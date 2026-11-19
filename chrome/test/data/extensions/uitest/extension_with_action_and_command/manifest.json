@@ -1,0 +1,14 @@
+{
+  "name": "Extension with action and command",
+  "manifest_version": 3,
+  "version": "0.1",
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "mac": "MacCtrl+Shift+F",
+        "default": "Ctrl+Shift+F"
+      }
+    }
+  },
+  "action": {}
+}

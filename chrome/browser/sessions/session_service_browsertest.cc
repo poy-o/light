@@ -1,0 +1,409 @@
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#include "chrome/browser/sessions/session_service.h"
+
+#include <ranges>
+
+#include "base/run_loop.h"
+#include "base/task/single_thread_task_runner.h"
+#include "base/test/metrics/histogram_tester.h"
+#include "base/test/test_future.h"
+#include "base/threading/thread_restrictions.h"
+#include "build/build_config.h"
+#include "chrome/browser/prefs/session_startup_pref.h"
+#include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
+#include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/sessions/session_service_factory.h"
+#include "chrome/browser/sessions/session_service_log.h"
+#include "chrome/browser/sessions/session_service_test_helper.h"
+#include "chrome/browser/ui/browser_tabstrip.h"
+#include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/test/base/in_process_browser_test.h"
+#include "chrome/test/base/ui_test_utils.h"
+#include "components/keep_alive_registry/keep_alive_types.h"
+#include "components/keep_alive_registry/scoped_keep_alive.h"
+#include "components/sessions/content/session_tab_helper.h"
+#include "components/sessions/core/command_storage_manager.h"
+#include "components/sessions/core/session_command.h"
+#include "components/sessions/core/session_id.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/test/browser_test.h"
+#include "url/url_constants.h"
+
+#if BUILDFLAG(IS_CHROMEOS)
+#include "chromeos/components/kiosk/kiosk_test_utils.h"
+#endif
+
+class SessionServiceBrowserTest : public InProcessBrowserTest {
+ protected:
+  SessionService* service() {
+    return SessionServiceFactory::GetForProfile(browser()->GetProfile());
+  }
+
+  std::optional<SessionServiceEvent> FindMostRecentEventOfType(
+      SessionServiceEventLogType type) {
+    auto events = GetSessionServiceEvents(browser()->GetProfile());
+    for (const SessionServiceEvent& event : std::views::reverse(events)) {
+      if (event.type == type) {
+        return event;
+      }
+    }
+    return std::nullopt;
+  }
+};
+
+// Tests that the workspace is saved in the browser session during
+// SetWindowWorkspace.
+IN_PROC_BROWSER_TEST_F(SessionServiceBrowserTest, Workspace) {
+  service()->ResetFromCurrentBrowsers();
+
+  sessions::CommandStorageManager* command_storage_manager =
+      SessionServiceTestHelper(service()).command_storage_manager();
+  const std::vector<std::unique_ptr<sessions::SessionCommand>>&
+      pending_commands = command_storage_manager->pending_commands();
+  bool found_workspace_command = false;
+  std::string expected_workspace =
+      BrowserWindow::FromBrowser(browser())->GetWorkspace();
+  std::unique_ptr<sessions::SessionCommand> workspace_command =
+      sessions::CreateSetWindowWorkspaceCommand(browser()->GetSessionID(),
+                                                expected_workspace);
+  for (const auto& command : pending_commands) {
+    if (command->id() == workspace_command->id() &&
+        command->contents() == workspace_command->contents()) {
+      found_workspace_command = true;
+      break;
+    }
+  }
+  EXPECT_TRUE(found_workspace_command);
+}
+
+// Tests that the workspace is saved in the browser session during
+// `SessionService::WindowOpened(),` called in `Browser()` constructor to
+// save the current workspace to newly created browser.
+IN_PROC_BROWSER_TEST_F(SessionServiceBrowserTest, WorkspaceSavedOnOpened) {
+  // Clear any pending commands first.
+  SessionServiceTestHelper helper(service());
+  helper.command_storage_manager()->ClearPendingCommands();
+
+  // Call WindowOpened manually on the browser, exactly like the original unit test.
+  service()->WindowOpened(browser());
+
+  const std::vector<std::unique_ptr<sessions::SessionCommand>>&
+      pending_commands = helper.command_storage_manager()->pending_commands();
+  bool found_workspace_command = false;
+  std::string expected_workspace =
+      BrowserWindow::FromBrowser(browser())->GetWorkspace();
+  std::unique_ptr<sessions::SessionCommand> workspace_command =
+      sessions::CreateSetWindowWorkspaceCommand(browser()->GetSessionID(),
+                                                expected_workspace);
+  for (const auto& command : pending_commands) {
+    if (command->id() == workspace_command->id() &&
+        command->contents() == workspace_command->contents()) {
+      found_workspace_command = true;
+      break;
+    }
+  }
+  EXPECT_TRUE(found_workspace_command);
+}
+
+// Tests that the visible on all workspaces state is saved during
+// SessionService::BuildCommandsForBrowser.
+IN_PROC_BROWSER_TEST_F(SessionServiceBrowserTest, VisibleOnAllWorkspaces) {
+  service()->ResetFromCurrentBrowsers();
+
+  sessions::CommandStorageManager* command_storage_manager =
+      SessionServiceTestHelper(service()).command_storage_manager();
+  const std::vector<std::unique_ptr<sessions::SessionCommand>>&
+      pending_commands = command_storage_manager->pending_commands();
+  bool found_visible_on_all_workspaces_command = false;
+  bool expected_visible =
+      BrowserWindow::FromBrowser(browser())->IsVisibleOnAllWorkspaces();
+  std::unique_ptr<sessions::SessionCommand> visible_on_all_workspaces_command =
+      sessions::CreateSetWindowVisibleOnAllWorkspacesCommand(
+          browser()->GetSessionID(), expected_visible);
+  for (const auto& command : pending_commands) {
+    if (command->id() == visible_on_all_workspaces_command->id() &&
+        command->contents() == visible_on_all_workspaces_command->contents()) {
+      found_visible_on_all_workspaces_command = true;
+      break;
+    }
+  }
+  EXPECT_TRUE(found_visible_on_all_workspaces_command);
+}
+
+IN_PROC_BROWSER_TEST_F(SessionServiceBrowserTest, PinnedAfterReset) {
+  browser()->GetTabStripModel()->SetTabPinned(0, true);
+  // Force a reset, to verify that SessionService::BuildCommandsForBrowser
+  // handles pinned tabs correctly.
+  service()->ResetFromCurrentBrowsers();
+
+  sessions::CommandStorageManager* command_storage_manager =
+      SessionServiceTestHelper(service()).command_storage_manager();
+  const std::vector<std::unique_ptr<sessions::SessionCommand>>&
+      pending_commands = command_storage_manager->pending_commands();
+  bool found_pinned_command = false;
+
+  sessions::SessionTabHelper* session_tab_helper =
+      sessions::SessionTabHelper::FromWebContents(
+          browser()->GetTabStripModel()->GetWebContentsAt(0));
+  std::unique_ptr<sessions::SessionCommand> pinned_command =
+      sessions::CreatePinnedStateCommand(session_tab_helper->session_id(),
+                                         true);
+
+  for (const auto& command : pending_commands) {
+    if (command->id() == pinned_command->id() &&
+        command->contents() == pinned_command->contents()) {
+      found_pinned_command = true;
+      break;
+    }
+  }
+  EXPECT_TRUE(found_pinned_command);
+}
+
+IN_PROC_BROWSER_TEST_F(SessionServiceBrowserTest, LogExit) {
+  EXPECT_FALSE(FindMostRecentEventOfType(SessionServiceEventLogType::kExit));
+  service()->WindowClosing(browser()->GetSessionID());
+  auto exit_event =
+      FindMostRecentEventOfType(SessionServiceEventLogType::kExit);
+  ASSERT_TRUE(exit_event);
+  EXPECT_EQ(1, exit_event->data.exit.window_count);
+  EXPECT_EQ(browser()->GetTabStripModel()->count(),
+            exit_event->data.exit.tab_count);
+
+  // Create another window, which should remove the exit.
+  SessionID window2_id = SessionID::NewUnique();
+  service()->SetWindowType(window2_id,
+                           BrowserWindowInterface::Type::TYPE_NORMAL);
+  EXPECT_FALSE(FindMostRecentEventOfType(SessionServiceEventLogType::kExit));
+}
+
+IN_PROC_BROWSER_TEST_F(SessionServiceBrowserTest,
+                       ResetDuringLastWindowTeardownKeepsAllTabs) {
+  base::HistogramTester histogram_tester;
+  auto keep_alive = std::make_unique<ScopedKeepAlive>(
+      KeepAliveOrigin::SESSION_RESTORE, KeepAliveRestartOption::DISABLED);
+  auto profile_keep_alive = std::make_unique<ScopedProfileKeepAlive>(
+      browser()->GetProfile(), ProfileKeepAliveOrigin::kSessionRestore);
+
+  SessionServiceTestHelper helper(service());
+  service()->ResetFromCurrentBrowsers();
+
+  AddBlankTabAndShow(browser());
+  AddBlankTabAndShow(browser());
+  SessionID window_id = browser()->GetSessionID();
+
+  helper.command_storage_manager()->Save();
+
+  // Crossing the rewrite threshold with the window open loses nothing.
+  for (int i = helper.command_storage_manager()->commands_since_reset();
+       i < SessionServiceBase::kWritesPerReset; ++i) {
+    service()->SetWindowVisibleOnAllWorkspaces(window_id, true);
+  }
+  histogram_tester.ExpectUniqueSample(
+      "Session.Counterfactual.RebuildWouldHaveDroppedTabs", false, 1);
+  // Performs and writes the deferred rewrite, restarting the count.
+  helper.command_storage_manager()->Save();
+
+  int current = helper.command_storage_manager()->commands_since_reset();
+  int target = SessionServiceBase::kWritesPerReset - 1;
+  for (int i = current; i < target; ++i) {
+    service()->SetWindowVisibleOnAllWorkspaces(window_id, true);
+  }
+
+  Profile* profile = browser()->GetProfile();
+
+  // We manually call WindowClosing() because we must push past kWritesPerReset
+  // precisely in the middle of teardown, which a real close path won't let us
+  // intercept easily.
+  service()->WindowClosing(window_id);
+  browser()->GetTabStripModel()->CloseWebContentsAt(
+      2, TabCloseTypes::CLOSE_USER_GESTURE);
+
+  // Push past kWritesPerReset DURING teardown.
+  service()->SetWindowVisibleOnAllWorkspaces(window_id, true);
+  histogram_tester.ExpectBucketCount(
+      "Session.Counterfactual.RebuildWouldHaveDroppedTabs", true, 1);
+
+  // Finish closing the browser.
+  CloseBrowserSynchronously(browser());
+
+  SessionStartupPref pref(SessionStartupPref::LAST);
+  SessionStartupPref::SetStartupPref(profile, pref);
+  BrowserWindowInterface* new_browser = CreateBrowser(profile);
+
+  base::test::TestFuture<std::vector<std::unique_ptr<sessions::SessionWindow>>,
+                         SessionID, sessions::CommandStorageReadStatus,
+                         sessions::SessionReplayResult>
+      future;
+  SessionServiceFactory::GetForProfile(new_browser->GetProfile())
+      ->GetLastSession(future.GetCallback());
+
+  auto windows = std::get<0>(future.Take());
+
+  bool found = false;
+  for (const auto& window : windows) {
+    if (window->window_id == window_id) {
+      EXPECT_EQ(3u, window->tabs.size());
+      found = true;
+      break;
+    }
+  }
+  EXPECT_TRUE(found);
+}
+
+IN_PROC_BROWSER_TEST_F(SessionServiceBrowserTest, EmptyWindowSaved) {
+  base::HistogramTester histogram_tester;
+  BrowserWindowInterface* empty_browser = CreateBrowserWindow(
+      BrowserWindowCreateParams(browser()->GetProfile(), true));
+
+  ASSERT_EQ(0, empty_browser->GetTabStripModel()->count());
+  service()->ResetFromCurrentBrowsers();
+
+  // A window that already had tabs at the rebuild is not counted.
+  std::ignore = chrome::AddSelectedTabWithURL(
+      browser(), GURL(url::kAboutBlankURL), ui::PAGE_TRANSITION_TYPED);
+  histogram_tester.ExpectTotalCount(
+      "Session.Counterfactual.EmptyWindowTabWouldHaveBeenLost", 0);
+
+  std::ignore = chrome::AddSelectedTabWithURL(
+      empty_browser, GURL(url::kAboutBlankURL), ui::PAGE_TRANSITION_TYPED);
+  histogram_tester.ExpectUniqueSample(
+      "Session.Counterfactual.EmptyWindowTabWouldHaveBeenLost", true, 1);
+
+  sessions::CommandStorageManager* command_storage_manager =
+      SessionServiceTestHelper(service()).command_storage_manager();
+  const std::vector<std::unique_ptr<sessions::SessionCommand>>&
+      pending_commands = command_storage_manager->pending_commands();
+
+  sessions::SessionTabHelper* session_tab_helper =
+      sessions::SessionTabHelper::FromWebContents(
+          empty_browser->GetTabStripModel()->GetWebContentsAt(0));
+  std::unique_ptr<sessions::SessionCommand> set_tab_window_command =
+      sessions::CreateSetTabWindowCommand(empty_browser->GetSessionID(),
+                                          session_tab_helper->session_id());
+
+  bool found = false;
+  for (const auto& command : pending_commands) {
+    if (command->id() == set_tab_window_command->id() &&
+        command->contents() == set_tab_window_command->contents()) {
+      found = true;
+      break;
+    }
+  }
+  EXPECT_TRUE(found);
+}
+
+IN_PROC_BROWSER_TEST_F(SessionServiceBrowserTest, NoRewriteOnSecondNavigation) {
+  base::HistogramTester histogram_tester;
+  ASSERT_TRUE(
+      ui_test_utils::NavigateToURL(browser(), GURL("data:text/html,first")));
+
+  service()->ResetFromCurrentBrowsers();
+  SessionServiceTestHelper helper(service());
+  EXPECT_TRUE(helper.command_storage_manager()->pending_reset());
+  helper.command_storage_manager()->Save();
+  EXPECT_FALSE(helper.command_storage_manager()->pending_reset());
+
+  content::WebContents* tab =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  std::pair<int, int> range;
+  sessions::SessionTabHelper* session_tab_helper =
+      sessions::SessionTabHelper::FromWebContents(tab);
+  ASSERT_TRUE(
+      helper.GetAvailableRange(session_tab_helper->session_id(), &range));
+  EXPECT_EQ(tab->GetController().GetLastCommittedEntryIndex(), range.second);
+
+  ASSERT_TRUE(
+      ui_test_utils::NavigateToURL(browser(), GURL("data:text/html,second")));
+  EXPECT_FALSE(helper.command_storage_manager()->pending_reset());
+  // The old code would not have rewritten here either.
+  histogram_tester.ExpectTotalCount("Session.Counterfactual.FullRewriteAvoided",
+                                    0);
+
+  ASSERT_TRUE(
+      ui_test_utils::NavigateToURL(browser(), GURL("data:text/html,third")));
+  EXPECT_FALSE(helper.command_storage_manager()->pending_reset());
+  histogram_tester.ExpectUniqueSample(
+      "Session.Counterfactual.FullRewriteAvoided", true, 1);
+
+  // The old code's rewrite reset the bound, so it skipped the 4th page and
+  // rewrote again on the 5th.
+  ASSERT_TRUE(
+      ui_test_utils::NavigateToURL(browser(), GURL("data:text/html,fourth")));
+  histogram_tester.ExpectUniqueSample(
+      "Session.Counterfactual.FullRewriteAvoided", true, 1);
+  ASSERT_TRUE(
+      ui_test_utils::NavigateToURL(browser(), GURL("data:text/html,fifth")));
+  histogram_tester.ExpectUniqueSample(
+      "Session.Counterfactual.FullRewriteAvoided", true, 2);
+
+  // No rewrite is avoided when one is already pending.
+  ASSERT_TRUE(
+      ui_test_utils::NavigateToURL(browser(), GURL("data:text/html,sixth")));
+  helper.command_storage_manager()->Save();
+  helper.command_storage_manager()->set_pending_reset(true);
+  ASSERT_TRUE(
+      ui_test_utils::NavigateToURL(browser(), GURL("data:text/html,seventh")));
+  histogram_tester.ExpectUniqueSample(
+      "Session.Counterfactual.FullRewriteAvoided", true, 2);
+}
+
+IN_PROC_BROWSER_TEST_F(SessionServiceBrowserTest,
+                       CommittedPendingCloseCountedAsOpenMetric) {
+  constexpr char kHistogram[] =
+      "Session.WindowClosing.CommittedPendingCloseCountedAsOpen";
+  base::HistogramTester histogram_tester;
+  Profile* profile = browser()->GetProfile();
+
+  // Closing a normal non-last window records a single `false` baseline sample
+  // even though `BrowserView::OnWindowCloseRequested()` invokes
+  // `WindowClosing()` twice (before and after `CloseAllTabs()`).
+  BrowserWindowInterface* extra_browser = CreateBrowser(profile);
+  CloseBrowserSynchronously(extra_browser);
+  histogram_tester.ExpectUniqueSample(kHistogram, false, 1);
+
+  // Window 1 starts closing as the last window (`pending_window_close_ids_`),
+  // recording a `false` baseline sample, but has not finished asynchronous
+  // teardown (`WindowClosed()`) yet.
+  service()->WindowClosing(browser()->GetSessionID());
+  histogram_tester.ExpectUniqueSample(kHistogram, false, 2);
+
+  // Window 2 opens while Window 1 is still alive, committing Window 1's
+  // pending close (`CommitPendingCloses()`).
+  BrowserWindowInterface* browser2 = CreateBrowser(profile);
+  histogram_tester.ExpectUniqueSample(kHistogram, false, 2);
+
+  // Window 2 now closes before Window 1's `WindowClosed()` runs. Because
+  // Window 1 is still in the browser collection and not in
+  // `window_closing_ids_`, `HasOpenTrackableBrowsers()` counts Window 1 as
+  // open. Even though `BrowserView::OnWindowCloseRequested()` invokes
+  // `WindowClosing()` twice, only a single `true` sample should be recorded.
+  CloseBrowserSynchronously(browser2);
+  histogram_tester.ExpectBucketCount(kHistogram, false, 2);
+  histogram_tester.ExpectBucketCount(kHistogram, true, 1);
+  histogram_tester.ExpectTotalCount(kHistogram, 3);
+
+  // Closing an untracked window (e.g. `omit_from_session_restore` or
+  // `TYPE_DEVTOOLS`) while Window 1 is still in
+  // `committed_pending_window_close_ids_` invokes `WindowClosed()` ->
+  // `HasOpenTrackableBrowsers()`, which must not record an extra sample.
+  BrowserWindowCreateParams untracked_params(profile, true);
+  untracked_params.omit_from_session_restore = true;
+  BrowserWindowInterface* untracked_browser =
+      CreateBrowserWindow(std::move(untracked_params));
+  CloseBrowserSynchronously(untracked_browser);
+  histogram_tester.ExpectTotalCount(kHistogram, 3);
+
+  // Finishing teardown of Window 1 (already in
+  // `committed_pending_window_close_ids_`) must not record another sample.
+  CloseBrowserSynchronously(browser());
+  histogram_tester.ExpectBucketCount(kHistogram, false, 2);
+  histogram_tester.ExpectBucketCount(kHistogram, true, 1);
+  histogram_tester.ExpectTotalCount(kHistogram, 3);
+}
