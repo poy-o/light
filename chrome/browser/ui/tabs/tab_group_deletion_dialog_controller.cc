@@ -31,6 +31,11 @@
 #include "ui/base/models/dialog_model.h"
 #include "ui/views/widget/widget.h"
 
+#if BUILDFLAG(IS_MAC)
+#include "chrome/browser/ui/views/frame/light_glass_modal_mac.h"
+#include "ui/base/base_window.h"
+#endif
+
 namespace tab_groups {
 
 namespace {
@@ -378,7 +383,21 @@ DeletionDialogController::DeletionDialogController(
       show_dialog_model_fn_(show_dialog_model_fn),
       tab_strip_model_(CHECK_DEREF(tab_strip_model)) {}
 
-DeletionDialogController::~DeletionDialogController() = default;
+#if BUILDFLAG(IS_MAC)
+DeletionDialogController::GlassDialogStrings::GlassDialogStrings() = default;
+DeletionDialogController::GlassDialogStrings::GlassDialogStrings(
+    GlassDialogStrings&&) = default;
+DeletionDialogController::GlassDialogStrings&
+DeletionDialogController::GlassDialogStrings::operator=(GlassDialogStrings&&) =
+    default;
+DeletionDialogController::GlassDialogStrings::~GlassDialogStrings() = default;
+#endif
+
+DeletionDialogController::~DeletionDialogController() {
+#if BUILDFLAG(IS_MAC)
+  CloseGlassDialogIfOpen();
+#endif
+}
 
 bool DeletionDialogController::CanShowDialog() const {
   return !IsShowingDialog();
@@ -391,6 +410,29 @@ bool DeletionDialogController::IsShowingDialog() const {
 void DeletionDialogController::CreateDialogFromBrowser(
     BrowserWindowInterface* browser,
     std::unique_ptr<ui::DialogModel> dialog_model) {
+#if BUILDFLAG(IS_MAC)
+  if (pending_glass_strings_.has_value()) {
+    GlassDialogStrings gs = std::move(*pending_glass_strings_);
+    pending_glass_strings_.reset();
+    gfx::NativeWindow parent_window =
+        (browser && browser->GetWindow())
+            ? browser->GetWindow()->GetNativeWindow()
+            : gfx::NativeWindow();
+    void* handle = LightShowGlassConfirmDialog(
+        parent_window, gs.title, gs.body, gs.ok_text, gs.cancel_text,
+        gs.checkbox_text, gs.sf_symbol,
+        base::BindOnce(&DeletionDialogController::OnGlassDialogResult,
+                       weak_ptr_factory_.GetWeakPtr()));
+    if (handle) {
+      light_glass_handle_ = handle;
+      if (state_) {
+        // Clear raw_ptr before `dialog_model` is destroyed on return.
+        state_->dialog_model = nullptr;
+      }
+      return;
+    }
+  }
+#endif
   // Showing a modal dialog can spin a nested run loop on macOS, during which
   // the owning browser and controller may be torn down. Guard the post-show
   // write with a weak pointer to avoid a use-after-free write if `this` is
@@ -422,12 +464,48 @@ bool DeletionDialogController::MaybeShowDialog(
     return false;
   }
 
+#if BUILDFLAG(IS_MAC)
+  {
+    DialogText strings = GetDialogText(GetProfile(), metadata);
+    GlassDialogStrings gs;
+    gs.title = strings.title;
+    gs.body = strings.body;
+    gs.ok_text = strings.ok_text;
+    if (strings.cancel_text.has_value()) {
+      gs.cancel_text = strings.cancel_text.value();
+    }
+    if (IsDialogSkippable(metadata.type)) {
+      gs.checkbox_text = l10n_util::GetStringUTF16(kDontAskId);
+    }
+    switch (metadata.type) {
+      case DialogType::UngroupSingle:
+        gs.sf_symbol = "rectangle.stack.badge.minus";
+        break;
+      case DialogType::LeaveGroup:
+      case DialogType::CloseTabAndKeepOrLeaveGroup:
+        gs.sf_symbol = "rectangle.portrait.and.arrow.right";
+        break;
+      case DialogType::DeleteSingle:
+      case DialogType::RemoveTabAndDelete:
+      case DialogType::CloseTabAndDelete:
+      case DialogType::DeleteSingleShared:
+      case DialogType::CloseTabAndKeepOrDeleteGroup:
+        gs.sf_symbol = "trash.fill";
+        break;
+    }
+    pending_glass_strings_ = std::move(gs);
+  }
+#endif
+
   std::unique_ptr<ui::DialogModel> dialog_model = BuildDialogModel(metadata);
 
   state_.emplace(metadata.type, dialog_model.get(), std::move(callback),
                  std::move(keep_groups));
 
   show_dialog_model_fn_.Run(std::move(dialog_model));
+#if BUILDFLAG(IS_MAC)
+  pending_glass_strings_.reset();
+#endif
   return true;
 }
 
@@ -435,10 +513,41 @@ void DeletionDialogController::OnTabStripModelChanged(
     TabStripModel* tab_strip_model,
     const TabStripModelChange& change,
     const TabStripSelectionChange& selection) {
+#if BUILDFLAG(IS_MAC)
+  CloseGlassDialogIfOpen();
+#endif
   if (widget_) {
     widget_->Close();
   }
 }
+
+#if BUILDFLAG(IS_MAC)
+void DeletionDialogController::CloseGlassDialogIfOpen() {
+  if (light_glass_handle_) {
+    void* handle = light_glass_handle_;
+    light_glass_handle_ = nullptr;
+    LightCloseGlassConfirmDialog(handle);
+  }
+}
+
+void DeletionDialogController::OnGlassDialogResult(int result,
+                                                   bool checkbox_checked) {
+  light_glass_handle_ = nullptr;
+  if (!state_) {
+    return;
+  }
+  if (result == 1) {
+    if (IsDialogSkippable(state_->type) && checkbox_checked) {
+      SetSkipDialogForType(GetProfile(), state_->type, true);
+    }
+    OnDialogOk();
+  } else if (result == 0) {
+    OnDialogCancel();
+  } else {
+    OnCloseAction();
+  }
+}
+#endif
 
 void DeletionDialogController::SetPrefsPreventShowingDialogForTesting(
     bool should_prevent_dialog) {

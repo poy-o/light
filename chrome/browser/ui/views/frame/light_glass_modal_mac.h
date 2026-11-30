@@ -67,6 +67,23 @@ void* LightShowGlassExtensionUninstallPopup(
 
 void LightCloseGlassExtensionUninstallPopup(void* handle);
 
+// Shows a centered native macOS Liquid Glass confirmation dialog (used for
+// Tab Group deletion / ungroup prompts). Returns an opaque handle for
+// programmatic closure via LightCloseGlassConfirmDialog.
+// `result`: 1 = OK/accept, 0 = Cancel, -1 = Dismissed/Closed (Escape, outside
+// click, or programmatic close).
+void* LightShowGlassConfirmDialog(
+    gfx::NativeWindow parent_window,
+    const std::u16string& title,
+    const std::u16string& body,
+    const std::u16string& ok_label,
+    const std::u16string& cancel_label,
+    const std::u16string& checkbox_label,
+    const std::string& sf_symbol,
+    base::OnceCallback<void(int result, bool checkbox_checked)> on_result);
+
+void LightCloseGlassConfirmDialog(void* handle);
+
 // Creates a native macOS Liquid Glass PermissionPrompt for site permissions
 // (camera, microphone, location, notifications, clipboard, etc.).
 std::unique_ptr<permissions::PermissionPrompt> LightCreateGlassPermissionPrompt(

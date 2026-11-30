@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "components/tab_groups/tab_group_id.h"
 #include "url/gurl.h"
 
 class BrowserWindowInterface;
@@ -61,11 +62,16 @@ void LightClearTabContainerData(Profile* profile,
 
 // Opens a new tab in `browser` whose WebContents is permanently locked to the
 // isolated StoragePartition for `container_id` (via
-// SiteInstance::CreateForFixedStoragePartition).
+// SiteInstance::CreateForFixedStoragePartition). When `insert_index >= 0`,
+// `group`, or `pinned` is specified, inserts at that position (preserving tab
+// group / pinned membership) rather than appending to the end of the tab strip.
 content::WebContents* LightOpenNewTabInContainer(
     BrowserWindowInterface* browser,
     const std::string& container_id,
-    const GURL& initial_url = GURL());
+    const GURL& initial_url = GURL(),
+    int insert_index = -1,
+    std::optional<tab_groups::TabGroupId> group = std::nullopt,
+    bool pinned = false);
 
 // Returns the container id for `web_contents`, or an empty string if the tab
 // uses the default browser storage partition.

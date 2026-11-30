@@ -7,11 +7,13 @@
 
 #include <memory>
 #include <optional>
+#include <string>
 
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/raw_ref.h"
 #include "base/memory/weak_ptr.h"
+#include "build/build_config.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
 #include "ui/views/widget/widget_observer.h"
@@ -172,6 +174,27 @@ class DeletionDialogController : public TabStripModelObserver {
   ShowDialogModelCallback show_dialog_model_fn_;
 
   raw_ptr<views::Widget> widget_;
+#if BUILDFLAG(IS_MAC)
+  struct GlassDialogStrings {
+    GlassDialogStrings();
+    GlassDialogStrings(GlassDialogStrings&&);
+    GlassDialogStrings& operator=(GlassDialogStrings&&);
+    ~GlassDialogStrings();
+
+    std::u16string title;
+    std::u16string body;
+    std::u16string ok_text;
+    std::u16string cancel_text;
+    std::u16string checkbox_text;
+    std::string sf_symbol;
+  };
+
+  void OnGlassDialogResult(int result, bool checkbox_checked);
+  void CloseGlassDialogIfOpen();
+
+  void* light_glass_handle_ = nullptr;
+  std::optional<GlassDialogStrings> pending_glass_strings_;
+#endif
   const raw_ref<TabStripModel> tab_strip_model_;
 
   base::WeakPtrFactory<DeletionDialogController> weak_ptr_factory_{this};

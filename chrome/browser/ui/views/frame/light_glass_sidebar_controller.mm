@@ -133,22 +133,35 @@ constexpr CGFloat kFooterHeight = 46.0;
 constexpr CGFloat kTabRowHeight = 34.0;
 constexpr CGFloat kTabRowSpacing = 2.0;
 
-bool IsLikelyURLInput(const std::string& utf8) {
+bool IsLikelyURLInput(const std::string& utf8, Profile* profile) {
   if (utf8.empty()) {
     return false;
+  }
+  const std::string lower = base::ToLowerASCII(utf8);
+  if (base::StartsWith(lower, "light://", base::CompareCase::SENSITIVE)) {
+    return true;
+  }
+  if (profile) {
+    url::Parsed parts;
+    std::u16string scheme;
+    GURL canonicalized_url;
+    const metrics::OmniboxInputType type = AutocompleteInput::Parse(
+        base::UTF8ToUTF16(utf8), std::string(),
+        ChromeAutocompleteSchemeClassifier(profile), &parts, &scheme,
+        &canonicalized_url);
+    return type == metrics::OmniboxInputType::URL;
   }
   for (unsigned char c : utf8) {
     if (std::isspace(c)) {
       return false;
     }
   }
-  const std::string lower = base::ToLowerASCII(utf8);
   static constexpr const char* kSchemes[] = {
-      "http://", "https://", "light://", "chrome://", "about:",
+      "http://", "https://", "chrome://", "about:",
       "file://", "data:",    "javascript:", "view-source:", "ftp://",
   };
-  for (const char* scheme : kSchemes) {
-    if (base::StartsWith(lower, scheme, base::CompareCase::SENSITIVE)) {
+  for (const char* s : kSchemes) {
+    if (base::StartsWith(lower, s, base::CompareCase::SENSITIVE)) {
       return true;
     }
   }
@@ -156,40 +169,6 @@ bool IsLikelyURLInput(const std::string& utf8) {
       base::StartsWith(lower, "localhost:", base::CompareCase::SENSITIVE) ||
       base::StartsWith(lower, "localhost/", base::CompareCase::SENSITIVE)) {
     return true;
-  }
-  // Host:port (e.g. myserver:3000 or 127.0.0.1:8080)
-  const size_t slash = lower.find('/');
-  const std::string authority =
-      (slash == std::string::npos) ? lower : lower.substr(0, slash);
-  const size_t colon = authority.rfind(':');
-  if (colon != std::string::npos && colon > 0 && colon + 1 < authority.size()) {
-    bool all_digits = true;
-    for (size_t i = colon + 1; i < authority.size(); ++i) {
-      if (!std::isdigit(static_cast<unsigned char>(authority[i]))) {
-        all_digits = false;
-        break;
-      }
-    }
-    if (all_digits) {
-      return true;
-    }
-  }
-  // Domain with a dot and valid TLD (at least 2 alpha chars or numeric IPv4)
-  const size_t dot = authority.rfind('.');
-  if (dot != std::string::npos && dot > 0 && dot + 1 < authority.size()) {
-    const std::string tld = authority.substr(dot + 1);
-    if (tld.size() >= 2) {
-      bool valid_tld = true;
-      for (unsigned char c : tld) {
-        if (!std::isalnum(c) && c != '-') {
-          valid_tld = false;
-          break;
-        }
-      }
-      if (valid_tld && authority.find("..") == std::string::npos) {
-        return true;
-      }
-    }
   }
   return false;
 }
@@ -1100,6 +1079,7 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
             containerColor:(NSColor*)containerColor
         ephemeralContainer:(BOOL)ephemeralContainer;
 - (void)animateBackingFadeInFast;
+- (void)cancelDragTracking;
 @end
 
 @implementation LightPinnedTileView {
@@ -1125,6 +1105,7 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
   BOOL _hovered;
   BOOL _pressed;
   NSPoint _dragStartScreen;
+  BOOL _mouseDownActive;
   BOOL _dragging;
 }
 
@@ -1549,8 +1530,22 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
   }
 }
 
+- (void)cancelDragTracking {
+  _mouseDownActive = NO;
+  _dragging = NO;
+  if (_pressed) {
+    [self animatePressState:NO];
+  }
+}
+
 - (void)mouseDown:(NSEvent*)event {
+  if ((event.modifierFlags & NSEventModifierFlagControl) != 0) {
+    [self cancelDragTracking];
+    [super mouseDown:event];
+    return;
+  }
   _dragStartScreen = [self.window convertPointToScreen:event.locationInWindow];
+  _mouseDownActive = YES;
   _dragging = NO;
   [self animatePressState:YES];
   NSEventModifierFlags mods =
@@ -1566,6 +1561,9 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
 }
 
 - (void)mouseDragged:(NSEvent*)event {
+  if (!_mouseDownActive || ([NSEvent pressedMouseButtons] & 1) == 0) {
+    return;
+  }
   NSPoint scr = [self.window convertPointToScreen:event.locationInWindow];
   if (!_dragging && std::hypot(scr.x - _dragStartScreen.x,
                               scr.y - _dragStartScreen.y) >= 5.0) {
@@ -1581,7 +1579,9 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
 }
 
 - (void)mouseUp:(NSEvent*)event {
-  if (_dragging && _onDragEnd) {
+  BOOL wasDown = _mouseDownActive;
+  _mouseDownActive = NO;
+  if (wasDown && _dragging && _onDragEnd) {
     NSPoint scr = [self.window convertPointToScreen:event.locationInWindow];
     _dragging = NO;
     _onDragEnd(_tabIndex, scr);
@@ -1589,6 +1589,11 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
     _dragging = NO;
   }
   [self animatePressState:NO];
+}
+
+- (void)rightMouseDown:(NSEvent*)event {
+  [self cancelDragTracking];
+  [super rightMouseDown:event];
 }
 
 - (void)otherMouseUp:(NSEvent*)event {
@@ -1606,6 +1611,21 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
 
 @end
 
+// Non-interactive flipped host for the rotating tab-group disclosure chevron so
+// `frameCenterRotation` rotates smoothly around the exact visual center while
+// clicks pass directly through to LightTabGroupBlockView.
+@interface LightGroupChevronHostView : NSView
+@end
+
+@implementation LightGroupChevronHostView
+- (BOOL)isFlipped {
+  return YES;
+}
+- (NSView*)hitTest:(NSPoint)point {
+  return nil;
+}
+@end
+
 // -----------------------------------------------------------------------------
 // Netnyahoo Tab Group Block View (GroupBlock.tsx: 12pt tinted card + 34pt
 // header with favicon/color dot, inline rename, chevron, +/x hover buttons,
@@ -1615,6 +1635,7 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
 @property(nonatomic, copy) NSString* groupToken;
 @property(nonatomic, assign) tab_groups::TabGroupColorId colorId;
 @property(nonatomic, assign) BOOL collapsed;
+@property(nonatomic, assign) BOOL dragDropHighlighted;
 @property(nonatomic, readonly) BOOL isRenaming;
 @property(nonatomic, copy) void (^onToggleCollapse)(NSString* token);
 @property(nonatomic, copy) void (^onCommitRename)(NSString* token,
@@ -1622,6 +1643,12 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
 @property(nonatomic, copy) void (^onCancelRename)(NSString* token);
 @property(nonatomic, copy) void (^onNewTabInGroup)(NSString* token);
 @property(nonatomic, copy) void (^onCloseGroup)(NSString* token);
+@property(nonatomic, copy) void (^onDragStart)(NSString* token,
+                                               NSView* view,
+                                               NSPoint screenPt);
+@property(nonatomic, copy) void (^onDragAtScreenPoint)(NSString* token,
+                                                       NSPoint screenPt);
+@property(nonatomic, copy) void (^onDragEnd)(NSString* token, NSPoint screenPt);
 @property(nonatomic, copy) NSMenu* (^menuProvider)(NSString* token);
 
 - (void)configureWithToken:(NSString*)token
@@ -1632,12 +1659,16 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
            firstTabFavicon:(NSImage*)favicon
                   renaming:(BOOL)renaming;
 - (void)focusInlineRenameEditor;
+- (void)cancelDragTracking;
+- (void)setCardLayerSuppressedForSnapshot:(BOOL)suppressed;
 @end
 
 @implementation LightTabGroupBlockView {
+  CALayer* __strong _headerHoverLayer;
   NSImageView* __strong _leadIconView;
   NSView* __strong _colorDotView;
   NSTextField* __strong _titleLabel;
+  LightGroupChevronHostView* __strong _chevronContainer;
   NSImageView* __strong _chevronView;
   NSTextField* __strong _renameField;
   LightIconButton* __strong _addTabButton;
@@ -1648,20 +1679,32 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
   BOOL _headerHovered;
   BOOL _isRenaming;
   BOOL _didHandleRenameEnd;
+  BOOL _suppressCardLayerForSnapshot;
+  NSPoint _dragStartScreen;
+  BOOL _mouseDownActive;
+  BOOL _dragging;
 }
 
 @synthesize groupToken = _groupToken;
 @synthesize colorId = _colorId;
 @synthesize collapsed = _collapsed;
+@synthesize dragDropHighlighted = _dragDropHighlighted;
 @synthesize isRenaming = _isRenaming;
 @synthesize onToggleCollapse = _onToggleCollapse;
 @synthesize onCommitRename = _onCommitRename;
 @synthesize onCancelRename = _onCancelRename;
 @synthesize onNewTabInGroup = _onNewTabInGroup;
 @synthesize onCloseGroup = _onCloseGroup;
+@synthesize onDragStart = _onDragStart;
+@synthesize onDragAtScreenPoint = _onDragAtScreenPoint;
+@synthesize onDragEnd = _onDragEnd;
 @synthesize menuProvider = _menuProvider;
 
 - (BOOL)isFlipped {
+  return YES;
+}
+
+- (BOOL)wantsUpdateLayer {
   return YES;
 }
 
@@ -1672,6 +1715,7 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
 - (instancetype)initWithFrame:(NSRect)frameRect {
   if ((self = [super initWithFrame:frameRect])) {
     self.wantsLayer = YES;
+    self.layerContentsRedrawPolicy = NSViewLayerContentsRedrawOnSetNeedsDisplay;
 
     _colorDotView = [[NSView alloc] initWithFrame:NSZeroRect];
     _colorDotView.wantsLayer = YES;
@@ -1689,9 +1733,20 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
     _titleLabel.maximumNumberOfLines = 1;
     [self addSubview:_titleLabel];
 
-    _chevronView = [[NSImageView alloc] initWithFrame:NSZeroRect];
+    _chevronContainer =
+        [[LightGroupChevronHostView alloc] initWithFrame:NSMakeRect(0, 0, 12, 12)];
+    _chevronContainer.wantsLayer = YES;
+    [self addSubview:_chevronContainer];
+
+    _chevronView = [[NSImageView alloc] initWithFrame:NSMakeRect(1, 1, 10, 10)];
+    _chevronView.wantsLayer = YES;
+    _chevronView.imageAlignment = NSImageAlignCenter;
     _chevronView.imageScaling = NSImageScaleProportionallyDown;
-    [self addSubview:_chevronView];
+    _chevronView.image =
+        SymbolImage(@"chevron.right", 9.0, NSFontWeightSemibold);
+    _chevronView.contentTintColor =
+        [NSColor.labelColor colorWithAlphaComponent:0.55];
+    [_chevronContainer addSubview:_chevronView];
 
     _renameField = [[NSTextField alloc] initWithFrame:NSZeroRect];
     _renameField.bordered = NO;
@@ -1743,6 +1798,46 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
   return self;
 }
 
+- (void)ensureHeaderHoverLayer {
+  if (!_headerHoverLayer && self.layer) {
+    _headerHoverLayer = [CALayer layer];
+    _headerHoverLayer.cornerRadius = 10.0;
+    _headerHoverLayer.cornerCurve = kCACornerCurveContinuous;
+    _headerHoverLayer.opacity = 0.0f;
+    [self.layer insertSublayer:_headerHoverLayer atIndex:0];
+  }
+}
+
+- (void)updateHeaderHoverOpacityAnimated:(BOOL)animated {
+  [self ensureHeaderHoverLayer];
+  if (!_headerHoverLayer) {
+    return;
+  }
+  float targetOpacity = (_headerHovered && !_isRenaming) ? 1.0f : 0.0f;
+  [CATransaction begin];
+  if (animated) {
+    [CATransaction setAnimationDuration:0.10];
+    [CATransaction
+        setAnimationTimingFunction:
+            [CAMediaTimingFunction
+                functionWithName:kCAMediaTimingFunctionEaseOut]];
+  } else {
+    [CATransaction setDisableActions:YES];
+  }
+  _headerHoverLayer.opacity = targetOpacity;
+  [CATransaction commit];
+}
+
+- (void)setCardLayerSuppressedForSnapshot:(BOOL)suppressed {
+  _suppressCardLayerForSnapshot = suppressed;
+  [self updateLayer];
+}
+
+- (void)viewDidChangeEffectiveAppearance {
+  [super viewDidChangeEffectiveAppearance];
+  [self setNeedsDisplay:YES];
+}
+
 - (void)configureWithToken:(NSString*)token
                      title:(NSString*)title
              fallbackLabel:(NSString*)fallbackLabel
@@ -1750,6 +1845,10 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
                  collapsed:(BOOL)collapsed
            firstTabFavicon:(NSImage*)favicon
                   renaming:(BOOL)renaming {
+  BOOL sameGroup = (_groupToken.length > 0 && token.length > 0 &&
+                    [_groupToken isEqualToString:token]);
+  BOOL collapsedChanged = sameGroup && (_collapsed != collapsed);
+
   _groupToken = [token copy];
   _rawTitle = title ?: @"";
   _displayLabel =
@@ -1770,11 +1869,20 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
   }
 
   _titleLabel.stringValue = _displayLabel;
-  _chevronView.image =
-      SymbolImage(collapsed ? @"chevron.right" : @"chevron.down", 9.0,
-                  NSFontWeightSemibold);
   _chevronView.contentTintColor =
       [NSColor.labelColor colorWithAlphaComponent:0.55];
+  CGFloat targetAngle = collapsed ? 0.0 : 90.0;
+  if (collapsedChanged) {
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext* ctx) {
+      ctx.duration = 0.24;
+      ctx.timingFunction =
+          [CAMediaTimingFunction functionWithControlPoints:0.22 :1.0 :0.36 :1.0];
+      _chevronView.animator.frameCenterRotation = targetAngle;
+    }
+                        completionHandler:nil];
+  } else if (std::abs(_chevronView.frameCenterRotation - targetAngle) > 0.01) {
+    _chevronView.frameCenterRotation = targetAngle;
+  }
 
   if (renaming != _isRenaming) {
     _isRenaming = renaming;
@@ -1786,10 +1894,11 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
   }
   _renameField.hidden = !_isRenaming;
   _titleLabel.hidden = _isRenaming;
-  _chevronView.hidden = _isRenaming;
+  _chevronContainer.hidden = _isRenaming;
   BOOL showHoverActions = _headerHovered && !_isRenaming;
   _addTabButton.hidden = !showHoverActions;
   _closeGroupButton.hidden = !showHoverActions;
+  [self updateHeaderHoverOpacityAnimated:NO];
 
   [self setNeedsLayout:YES];
   [self setNeedsDisplay:YES];
@@ -1809,6 +1918,15 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
   [super layout];
   CGFloat w = self.bounds.size.width;
   constexpr CGFloat kHdrH = 34.0;
+
+  [self ensureHeaderHoverLayer];
+  if (_headerHoverLayer) {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _headerHoverLayer.frame =
+        CGRectMake(2.0, 2.0, std::max<CGFloat>(0.0, w - 4.0), 30.0);
+    [CATransaction commit];
+  }
 
   if (!_leadIconView.isHidden) {
     _leadIconView.frame = NSMakeRect(10.0, 9.0, 15.0, 15.0);
@@ -1833,9 +1951,8 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
     CGFloat titleH = std::ceil(fit.height);
     _titleLabel.frame = NSMakeRect(textX, std::floor((kHdrH - titleH) * 0.5),
                                    titleW, titleH);
-    _chevronView.frame = NSMakeRect(textX + titleW + 4.0,
-                                    std::floor((kHdrH - 10.0) * 0.5), 10.0,
-                                    10.0);
+    _chevronContainer.frame = NSMakeRect(
+        textX + titleW + 3.0, std::floor((kHdrH - 12.0) * 0.5), 12.0, 12.0);
   }
 }
 
@@ -1859,41 +1976,96 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
     _addTabButton.hidden = NO;
     _closeGroupButton.hidden = NO;
   }
+  [self updateHeaderHoverOpacityAnimated:YES];
   [self setNeedsLayout:YES];
-  [self setNeedsDisplay:YES];
 }
 
 - (void)mouseExited:(NSEvent*)event {
   _headerHovered = NO;
   _addTabButton.hidden = YES;
   _closeGroupButton.hidden = YES;
+  [self updateHeaderHoverOpacityAnimated:YES];
   [self setNeedsLayout:YES];
-  [self setNeedsDisplay:YES];
+}
+
+- (void)cancelDragTracking {
+  _mouseDownActive = NO;
+  _dragging = NO;
 }
 
 - (void)mouseDown:(NSEvent*)event {
+  if ((event.modifierFlags & NSEventModifierFlagControl) != 0) {
+    [self cancelDragTracking];
+    [super mouseDown:event];
+    return;
+  }
   NSPoint local = [self convertPoint:event.locationInWindow fromView:nil];
   if (local.y > 34.0 || _isRenaming) {
     return;
   }
   if (event.clickCount == 2) {
+    [self cancelDragTracking];
     _isRenaming = YES;
     _didHandleRenameEnd = NO;
     _renameField.stringValue = _rawTitle ?: @"";
     _renameField.placeholderString = _displayLabel ?: @"Group Name";
     _renameField.hidden = NO;
     _titleLabel.hidden = YES;
-    _chevronView.hidden = YES;
+    _chevronContainer.hidden = YES;
     _addTabButton.hidden = YES;
     _closeGroupButton.hidden = YES;
+    [self updateHeaderHoverOpacityAnimated:NO];
     [self setNeedsLayout:YES];
     [self layoutSubtreeIfNeeded];
     [self focusInlineRenameEditor];
     return;
   }
-  if (_onToggleCollapse) {
-    _onToggleCollapse(_groupToken);
+  _dragStartScreen = [self.window convertPointToScreen:event.locationInWindow];
+  _mouseDownActive = YES;
+  _dragging = NO;
+}
+
+- (void)mouseDragged:(NSEvent*)event {
+  if (!_mouseDownActive || ([NSEvent pressedMouseButtons] & 1) == 0) {
+    return;
   }
+  NSPoint scr = [self.window convertPointToScreen:event.locationInWindow];
+  if (!_dragging && std::hypot(scr.x - _dragStartScreen.x,
+                               scr.y - _dragStartScreen.y) >= 5.0) {
+    _dragging = YES;
+    if (_onDragStart) {
+      _onDragStart(_groupToken, self, scr);
+    }
+  }
+  if (_dragging && _onDragAtScreenPoint) {
+    _onDragAtScreenPoint(_groupToken, scr);
+  }
+}
+
+- (void)mouseUp:(NSEvent*)event {
+  BOOL wasDown = _mouseDownActive;
+  _mouseDownActive = NO;
+  if (wasDown && _dragging) {
+    NSPoint scr = [self.window convertPointToScreen:event.locationInWindow];
+    _dragging = NO;
+    if (_onDragEnd) {
+      _onDragEnd(_groupToken, scr);
+    }
+  } else if (wasDown) {
+    _dragging = NO;
+    NSPoint local = [self convertPoint:event.locationInWindow fromView:nil];
+    if (NSPointInRect(local, self.bounds) && local.y <= 34.0 &&
+        _onToggleCollapse) {
+      _onToggleCollapse(_groupToken);
+    }
+  } else {
+    _dragging = NO;
+  }
+}
+
+- (void)rightMouseDown:(NSEvent*)event {
+  [self cancelDragTracking];
+  [super rightMouseDown:event];
 }
 
 - (NSMenu*)menuForEvent:(NSEvent*)event {
@@ -1940,26 +2112,175 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
   return NO;
 }
 
-- (void)drawRect:(NSRect)dirtyRect {
-  NSColor* gc = GroupColorForId(_colorId);
-  NSRect inset = NSInsetRect(self.bounds, 0.25, 0.25);
-  NSBezierPath* cardPath = [NSBezierPath bezierPathWithRoundedRect:inset
-                                                           xRadius:12.0
-                                                           yRadius:12.0];
-  [[gc colorWithAlphaComponent:0.16] setFill];
-  [cardPath fill];
-  [[gc colorWithAlphaComponent:0.32] setStroke];
-  cardPath.lineWidth = 0.5;
-  [cardPath stroke];
-
-  if (_headerHovered && !_isRenaming) {
-    NSRect hdrRect = NSMakeRect(2.0, 2.0, self.bounds.size.width - 4.0, 30.0);
-    NSBezierPath* hdrPath = [NSBezierPath bezierPathWithRoundedRect:hdrRect
-                                                            xRadius:10.0
-                                                            yRadius:10.0];
-    [[NSColor.labelColor colorWithAlphaComponent:0.09] setFill];
-    [hdrPath fill];
+- (void)setDragDropHighlighted:(BOOL)highlighted {
+  if (_dragDropHighlighted == highlighted) {
+    return;
   }
+  _dragDropHighlighted = highlighted;
+  [self setNeedsDisplay:YES];
+}
+
+- (void)updateLayer {
+  CALayer* layer = self.layer;
+  if (!layer) {
+    return;
+  }
+  layer.cornerRadius = 12.0;
+  layer.cornerCurve = kCACornerCurveContinuous;
+  layer.masksToBounds = YES;
+  if (_suppressCardLayerForSnapshot) {
+    layer.backgroundColor = nil;
+    layer.borderColor = nil;
+    layer.borderWidth = 0.0;
+  } else {
+    NSColor* gc = GroupColorForId(_colorId);
+    layer.backgroundColor =
+        [gc colorWithAlphaComponent:(_dragDropHighlighted ? 0.28 : 0.16)]
+            .CGColor;
+    layer.borderColor =
+        [gc colorWithAlphaComponent:(_dragDropHighlighted ? 0.85 : 0.32)]
+            .CGColor;
+    layer.borderWidth = _dragDropHighlighted ? 1.5 : 0.5;
+  }
+  [self ensureHeaderHoverLayer];
+  if (_headerHoverLayer) {
+    [self.effectiveAppearance performAsCurrentDrawingAppearance:^{
+      _headerHoverLayer.backgroundColor =
+          [NSColor.labelColor colorWithAlphaComponent:0.09].CGColor;
+    }];
+  }
+}
+
+@end
+
+// -----------------------------------------------------------------------------
+// Dedicated non-vibrant layer-cached tab title view so multi-color " | " runs
+// never trigger AppKit/NSGlassEffectView vibrancy pipeline flickering or
+// truncation kerning compression on hover, sidebar reveal, or tab drag.
+// -----------------------------------------------------------------------------
+@interface LightTabTitleView : NSView
+- (void)setTitle:(NSString*)title selected:(BOOL)selected;
+@end
+
+@implementation LightTabTitleView {
+  NSString* __strong _title;
+  BOOL _selected;
+}
+
+- (BOOL)isFlipped {
+  return YES;
+}
+
+- (BOOL)allowsVibrancy {
+  return NO;
+}
+
+- (BOOL)isOpaque {
+  return NO;
+}
+
+- (NSView*)hitTest:(NSPoint)point {
+  return nil;
+}
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+  if ((self = [super initWithFrame:frameRect])) {
+    self.wantsLayer = YES;
+    self.layerContentsRedrawPolicy = NSViewLayerContentsRedrawOnSetNeedsDisplay;
+  }
+  return self;
+}
+
+- (void)setTitle:(NSString*)title selected:(BOOL)selected {
+  NSString* clean = title.length > 0 ? title : @"New Tab";
+  if ([clean rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet]
+          .location != NSNotFound) {
+    clean = [[clean stringByReplacingOccurrencesOfString:@"\r" withString:@" "]
+        stringByReplacingOccurrencesOfString:@"\n"
+                                  withString:@" "];
+  }
+  if (_title && [_title isEqualToString:clean] && _selected == selected) {
+    return;
+  }
+  _title = [clean copy];
+  _selected = selected;
+  [self setNeedsDisplay:YES];
+}
+
+- (void)setFrameSize:(NSSize)newSize {
+  if (!NSEqualSizes(self.frame.size, newSize)) {
+    [super setFrameSize:newSize];
+    [self setNeedsDisplay:YES];
+  }
+}
+
+- (void)viewDidChangeEffectiveAppearance {
+  [super viewDidChangeEffectiveAppearance];
+  [self setNeedsDisplay:YES];
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+  if (_title.length == 0) {
+    return;
+  }
+  CGFloat w = self.bounds.size.width;
+  CGFloat h = self.bounds.size.height;
+  if (w <= 1.0 || h <= 1.0) {
+    return;
+  }
+  const bool dark = IsViewDarkAppearance(self);
+  NSColor* titleColor =
+      dark ? [NSColor colorWithSRGBRed:1.0
+                                 green:1.0
+                                  blue:1.0
+                                 alpha:(_selected ? 0.92 : 0.62)]
+           : [NSColor colorWithSRGBRed:0.0
+                                 green:0.0
+                                  blue:0.0
+                                 alpha:(_selected ? 0.88 : 0.56)];
+  NSColor* pipeColor =
+      dark ? [NSColor colorWithSRGBRed:1.0
+                                 green:1.0
+                                  blue:1.0
+                                 alpha:(_selected ? 0.36 : 0.24)]
+           : [NSColor colorWithSRGBRed:0.0
+                                 green:0.0
+                                  blue:0.0
+                                 alpha:(_selected ? 0.34 : 0.22)];
+  NSFont* font = [NSFont
+      systemFontOfSize:13.0
+                weight:(_selected ? NSFontWeightMedium : NSFontWeightRegular)];
+  NSMutableParagraphStyle* ps = [[NSMutableParagraphStyle alloc] init];
+  ps.lineBreakMode = NSLineBreakByTruncatingTail;
+  ps.allowsDefaultTighteningForTruncation = NO;
+
+  NSMutableAttributedString* attr = [[NSMutableAttributedString alloc]
+      initWithString:_title
+          attributes:@{
+            NSFontAttributeName : font,
+            NSForegroundColorAttributeName : titleColor,
+            NSParagraphStyleAttributeName : ps,
+          }];
+  for (NSString* sep in @[ @" | ", @" / ", @" - " ]) {
+    NSRange searchRange = NSMakeRange(0, _title.length);
+    while (searchRange.length > 0) {
+      NSRange found = [_title rangeOfString:sep options:0 range:searchRange];
+      if (found.location == NSNotFound) {
+        break;
+      }
+      [attr addAttribute:NSForegroundColorAttributeName
+                   value:pipeColor
+                   range:NSMakeRange(found.location + 1, 1)];
+      NSUInteger nextStart = NSMaxRange(found);
+      searchRange = NSMakeRange(nextStart, _title.length - nextStart);
+    }
+  }
+
+  CGFloat lineH = std::ceil(font.ascender - font.descender + font.leading);
+  CGFloat y = std::floor((h - lineH) * 0.5);
+  [attr drawWithRect:NSMakeRect(0.0, y, w, lineH)
+             options:(NSStringDrawingUsesLineFragmentOrigin |
+                      NSStringDrawingTruncatesLastVisibleLine)];
 }
 
 @end
@@ -1989,16 +2310,18 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
                     pinned:(BOOL)pinned
            containerSymbol:(NSString*)containerSymbol
             containerColor:(NSColor*)containerColor;
+- (void)cancelDragTracking;
 @end
 
 @implementation LightTabRowView {
   NSImageView* __strong _iconView;
-  NSTextField* __strong _titleField;
+  LightTabTitleView* __strong _titleView;
   NSColor* __strong _containerColor;
   LightIconButton* __strong _closeButton;
   NSTrackingArea* __strong _trackingArea;
   BOOL _hovered;
   NSPoint _dragStartScreen;
+  BOOL _mouseDownActive;
   BOOL _dragging;
 }
 
@@ -2030,14 +2353,8 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
     _iconView.imageScaling = NSImageScaleProportionallyUpOrDown;
     [self addSubview:_iconView];
 
-    _titleField = [NSTextField labelWithString:@""];
-    _titleField.lineBreakMode = NSLineBreakByTruncatingTail;
-    _titleField.maximumNumberOfLines = 1;
-    _titleField.drawsBackground = NO;
-    _titleField.bezeled = NO;
-    _titleField.editable = NO;
-    _titleField.selectable = NO;
-    [self addSubview:_titleField];
+    _titleView = [[LightTabTitleView alloc] initWithFrame:NSZeroRect];
+    [self addSubview:_titleView];
 
     __weak __typeof(self) weakSelf = self;
     _closeButton = [[LightIconButton alloc] initWithSymbol:@"xmark"
@@ -2066,45 +2383,17 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
            containerSymbol:(NSString*)containerSymbol
             containerColor:(NSColor*)containerColor {
   (void)containerSymbol;
+  BOOL visualChanged =
+      (_selected != selected) || (_multiSelected != multiSelected) ||
+      (_pinned != pinned) ||
+      ((_containerColor != containerColor) &&
+       ![_containerColor isEqual:containerColor]);
   _selected = selected;
   _multiSelected = multiSelected;
   _pinned = pinned;
   _containerColor = containerColor;
 
-  NSString* displayTitle = title.length > 0 ? title : @"New Tab";
-  NSFont* titleFont = [NSFont
-      systemFontOfSize:13.0
-                weight:selected ? NSFontWeightMedium : NSFontWeightRegular];
-  NSColor* titleColor =
-      selected ? NSColor.labelColor : NSColor.secondaryLabelColor;
-  NSMutableParagraphStyle* titlePS = [[NSMutableParagraphStyle alloc] init];
-  titlePS.lineBreakMode = NSLineBreakByTruncatingTail;
-  NSMutableAttributedString* attrTitle = [[NSMutableAttributedString alloc]
-      initWithString:displayTitle
-          attributes:@{
-            NSFontAttributeName : titleFont,
-            NSForegroundColorAttributeName : titleColor,
-            NSParagraphStyleAttributeName : titlePS,
-          }];
-  // Use native semantic vibrant colors so the separator stays subtly dimmer
-  // than titleColor in both selected and unselected / out-of-focus states.
-  NSColor* pipeGray =
-      selected ? NSColor.tertiaryLabelColor : NSColor.quaternaryLabelColor;
-  NSRange searchRange = NSMakeRange(0, displayTitle.length);
-  while (searchRange.length > 0) {
-    NSRange found = [displayTitle rangeOfString:@" | "
-                                        options:0
-                                          range:searchRange];
-    if (found.location == NSNotFound) {
-      break;
-    }
-    [attrTitle addAttribute:NSForegroundColorAttributeName
-                      value:pipeGray
-                      range:NSMakeRange(found.location + 1, 1)];
-    NSUInteger nextStart = NSMaxRange(found);
-    searchRange = NSMakeRange(nextStart, displayTitle.length - nextStart);
-  }
-  _titleField.attributedStringValue = attrTitle;
+  [_titleView setTitle:title selected:selected];
 
   if (isLoading) {
     _iconView.image = SymbolImage(@"arrow.trianglehead.2.clockwise", 12.0,
@@ -2124,9 +2413,15 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
         selected ? NSColor.labelColor : NSColor.secondaryLabelColor;
   }
 
-  _closeButton.hidden = !(_hovered || _selected);
-  [self setNeedsLayout:YES];
-  [self setNeedsDisplay:YES];
+  BOOL wantCloseHidden = !(_hovered || _selected);
+  BOOL closeChanged = (_closeButton.isHidden != wantCloseHidden);
+  _closeButton.hidden = wantCloseHidden;
+  if (visualChanged || closeChanged) {
+    [self setNeedsLayout:YES];
+  }
+  if (visualChanged) {
+    [self setNeedsDisplay:YES];
+  }
 }
 
 - (void)layout {
@@ -2144,12 +2439,8 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
   _iconView.frame = NSMakeRect(_containerColor ? 12.0 : 9.0,
                                std::floor((h - 16.0) * 0.5), 16.0, 16.0);
   CGFloat rightBound = showClose ? (w - closeSize - 10.0) : (w - 8.0);
-  CGFloat titleRight = rightBound;
-  NSSize fit = [_titleField sizeThatFits:NSMakeSize(1000.0, h)];
-  CGFloat titleH = std::min(h, std::ceil(fit.height));
-  _titleField.frame = NSMakeRect(titleX, std::floor((h - titleH) * 0.5),
-                                 std::max<CGFloat>(0.0, titleRight - titleX),
-                                 titleH);
+  _titleView.frame =
+      NSMakeRect(titleX, 0.0, std::max<CGFloat>(0.0, rightBound - titleX), h);
 }
 
 - (void)updateTrackingAreas {
@@ -2178,8 +2469,19 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
   [self setNeedsLayout:YES];
 }
 
+- (void)cancelDragTracking {
+  _mouseDownActive = NO;
+  _dragging = NO;
+}
+
 - (void)mouseDown:(NSEvent*)event {
+  if ((event.modifierFlags & NSEventModifierFlagControl) != 0) {
+    [self cancelDragTracking];
+    [super mouseDown:event];
+    return;
+  }
   _dragStartScreen = [self.window convertPointToScreen:event.locationInWindow];
+  _mouseDownActive = YES;
   _dragging = NO;
   if (_onSelect) {
     NSEventModifierFlags mods =
@@ -2189,6 +2491,9 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
 }
 
 - (void)mouseDragged:(NSEvent*)event {
+  if (!_mouseDownActive || ([NSEvent pressedMouseButtons] & 1) == 0) {
+    return;
+  }
   NSPoint scr = [self.window convertPointToScreen:event.locationInWindow];
   if (!_dragging && std::hypot(scr.x - _dragStartScreen.x,
                               scr.y - _dragStartScreen.y) >= 5.0) {
@@ -2203,13 +2508,20 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
 }
 
 - (void)mouseUp:(NSEvent*)event {
-  if (_dragging && _onDragEnd) {
+  BOOL wasDown = _mouseDownActive;
+  _mouseDownActive = NO;
+  if (wasDown && _dragging && _onDragEnd) {
     NSPoint scr = [self.window convertPointToScreen:event.locationInWindow];
     _dragging = NO;
     _onDragEnd(_tabIndex, scr);
   } else {
     _dragging = NO;
   }
+}
+
+- (void)rightMouseDown:(NSEvent*)event {
+  [self cancelDragTracking];
+  [super rightMouseDown:event];
 }
 
 - (void)otherMouseUp:(NSEvent*)event {
@@ -2368,6 +2680,11 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
   }
   _pressed = YES;
   [self setNeedsDisplay:YES];
+}
+
+- (void)mouseDragged:(NSEvent*)event {
+  // Swallow slight drags on the "+" button so they never bubble up to
+  // LightFlippedDocumentView (window drag) or other responders.
 }
 
 - (void)mouseUp:(NSEvent*)event {
@@ -3726,6 +4043,7 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
 @property(nonatomic, weak) NSView* sidebarContentView;
 @property(nonatomic, strong) NSView* expandedUrlPanel;
 @property(nonatomic, strong) NSView* findBarPanel;
+@property(nonatomic, strong) NSView* floatingDownloadPanel;
 @property(nonatomic, strong) NSView* resizeHandleView;
 @property(nonatomic, assign) BOOL sidebarInteractive;
 @property(nonatomic, assign) CGFloat appFramePadding;
@@ -3743,6 +4061,7 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
 @synthesize sidebarContentView = _sidebarContentView;
 @synthesize expandedUrlPanel = _expandedUrlPanel;
 @synthesize findBarPanel = _findBarPanel;
+@synthesize floatingDownloadPanel = _floatingDownloadPanel;
 @synthesize resizeHandleView = _resizeHandleView;
 @synthesize sidebarInteractive = _sidebarInteractive;
 @synthesize appFramePadding = _appFramePadding;
@@ -3822,6 +4141,12 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
   NSPoint local = [self convertPoint:point fromView:self.superview];
   if (_findBarPanel && !_findBarPanel.isHidden &&
       NSPointInRect(local, _findBarPanel.frame)) {
+    NSView* hit = [super hitTest:point];
+    return hit == self ? nil : hit;
+  }
+  if (_floatingDownloadPanel && !_floatingDownloadPanel.isHidden &&
+      !_sidebarInteractive &&
+      NSPointInRect(local, _floatingDownloadPanel.frame)) {
     NSView* hit = [super hitTest:point];
     return hit == self ? nil : hit;
   }
@@ -4574,6 +4899,162 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
 @end
 
 // -----------------------------------------------------------------------------
+// Elevated Liquid Glass floating ghost card when dragging a Tab Group.
+// -----------------------------------------------------------------------------
+API_AVAILABLE(macos(26.0))
+@interface LightGroupDragGhostView : NSView
+- (instancetype)initWithCardRect:(NSRect)cardRectInOverlay
+                        snapshot:(NSImage*)snapshot
+                      groupColor:(NSColor*)groupColor;
+- (void)moveCenterToOverlayPoint:(NSPoint)center;
+- (void)animateLandingToOverlayRect:(NSRect)landingInOverlay
+                           duration:(NSTimeInterval)duration
+                         completion:(void (^)(void))completion;
+@end
+
+@implementation LightGroupDragGhostView {
+  NSView* __strong _cardView;
+  NSGlassEffectView* __strong _glassView;
+  NSView* __strong _tintCardView;
+  NSImageView* __strong _snapshotView;
+  NSSize _cardSize;
+}
+
+- (BOOL)isFlipped {
+  return YES;
+}
+
+- (NSView*)hitTest:(NSPoint)point {
+  return nil;
+}
+
+- (instancetype)initWithCardRect:(NSRect)cardRectInOverlay
+                        snapshot:(NSImage*)snapshot
+                      groupColor:(NSColor*)groupColor {
+  constexpr CGFloat kPad = 24.0;
+  NSRect stageRect = NSInsetRect(cardRectInOverlay, -kPad, -kPad);
+  if ((self = [super initWithFrame:stageRect])) {
+    _cardSize = cardRectInOverlay.size;
+    self.wantsLayer = YES;
+    self.layer.masksToBounds = NO;
+
+    NSRect cardRect =
+        NSMakeRect(kPad, kPad, _cardSize.width, _cardSize.height);
+    _cardView = [[LightFlippedDocumentView alloc] initWithFrame:cardRect];
+    _cardView.wantsLayer = YES;
+    _cardView.layer.masksToBounds = NO;
+    _cardView.layer.shadowColor = NSColor.blackColor.CGColor;
+    _cardView.layer.shadowRadius = 14.0;
+    _cardView.layer.shadowOffset = CGSizeMake(0.0, 5.0);
+    _cardView.layer.shadowOpacity = 0.28f;
+    CGPathRef shadowPath = CGPathCreateWithRoundedRect(
+        CGRectMake(0.0, 0.0, _cardSize.width, _cardSize.height), 12.0, 12.0,
+        nullptr);
+    _cardView.layer.shadowPath = shadowPath;
+    CGPathRelease(shadowPath);
+    [self addSubview:_cardView];
+
+    _glassView = [[NSGlassEffectView alloc] initWithFrame:_cardView.bounds];
+    _glassView.wantsLayer = YES;
+    _glassView.style = NSGlassEffectViewStyleRegular;
+    _glassView.cornerRadius = 12.0;
+    [_cardView addSubview:_glassView];
+
+    if (groupColor) {
+      _tintCardView = [[NSView alloc] initWithFrame:_cardView.bounds];
+      _tintCardView.wantsLayer = YES;
+      _tintCardView.layer.cornerRadius = 12.0;
+      _tintCardView.layer.cornerCurve = kCACornerCurveContinuous;
+      _tintCardView.layer.masksToBounds = YES;
+      _tintCardView.layer.backgroundColor =
+          [groupColor colorWithAlphaComponent:0.16].CGColor;
+      _tintCardView.layer.borderColor =
+          [groupColor colorWithAlphaComponent:0.32].CGColor;
+      _tintCardView.layer.borderWidth = 0.5;
+      [_cardView addSubview:_tintCardView];
+    }
+
+    _snapshotView = [[NSImageView alloc] initWithFrame:_cardView.bounds];
+    _snapshotView.wantsLayer = YES;
+    _snapshotView.layer.cornerRadius = 12.0;
+    _snapshotView.layer.cornerCurve = kCACornerCurveContinuous;
+    _snapshotView.layer.masksToBounds = YES;
+    _snapshotView.imageScaling = NSImageScaleAxesIndependently;
+    _snapshotView.image = snapshot;
+    [_cardView addSubview:_snapshotView];
+
+    CAMediaTimingFunction* pickupEase =
+        [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+    CABasicAnimation* shIn =
+        [CABasicAnimation animationWithKeyPath:@"shadowOpacity"];
+    shIn.fromValue = @(0.0f);
+    shIn.toValue = @(0.28f);
+    shIn.duration = 0.12;
+    shIn.timingFunction = pickupEase;
+    [_cardView.layer addAnimation:shIn forKey:@"groupDragShadowFade"];
+
+    _glassView.alphaValue = 0.0;
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext* ctx) {
+      ctx.duration = 0.12;
+      ctx.timingFunction = pickupEase;
+      _glassView.animator.alphaValue = 1.0;
+    }
+                        completionHandler:nil];
+  }
+  return self;
+}
+
+- (void)moveCenterToOverlayPoint:(NSPoint)center {
+  NSPoint origin =
+      NSMakePoint(std::round(center.x - self.bounds.size.width * 0.5),
+                  std::round(center.y - self.bounds.size.height * 0.5));
+  [self setFrameOrigin:origin];
+}
+
+- (void)animateLandingToOverlayRect:(NSRect)landingInOverlay
+                           duration:(NSTimeInterval)duration
+                         completion:(void (^)(void))completion {
+  CAMediaTimingFunction* easeOut =
+      [CAMediaTimingFunction functionWithControlPoints:0.16 :1.0 :0.30 :1.0];
+  if (_cardView.layer) {
+    float fromShadow = _cardView.layer.shadowOpacity;
+    if (CALayer* pres = _cardView.layer.presentationLayer) {
+      fromShadow = pres.shadowOpacity;
+    }
+    [_cardView.layer removeAnimationForKey:@"groupDragShadowFade"];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _cardView.layer.shadowOpacity = 0.0f;
+    [CATransaction setDisableActions:NO];
+    CABasicAnimation* shOut =
+        [CABasicAnimation animationWithKeyPath:@"shadowOpacity"];
+    shOut.fromValue = @(fromShadow);
+    shOut.toValue = @(0.0f);
+    shOut.duration = duration;
+    shOut.timingFunction = easeOut;
+    [_cardView.layer addAnimation:shOut forKey:@"groupDragShadowFade"];
+    [CATransaction commit];
+  }
+
+  NSPoint targetCenter =
+      NSMakePoint(NSMidX(landingInOverlay), NSMidY(landingInOverlay));
+  NSRect targetStage = NSMakeRect(
+      std::round(targetCenter.x - self.bounds.size.width * 0.5),
+      std::round(targetCenter.y - self.bounds.size.height * 0.5),
+      self.bounds.size.width, self.bounds.size.height);
+
+  [NSAnimationContext runAnimationGroup:^(NSAnimationContext* ctx) {
+    ctx.duration = duration;
+    ctx.timingFunction = easeOut;
+    self.animator.frame = targetStage;
+    _glassView.animator.alphaValue = 0.0;
+  }
+                      completionHandler:completion];
+}
+
+@end
+
+// -----------------------------------------------------------------------------
 // Physical elevated frosted Liquid Glass tab drag ghost that smoothly morphs
 // between a full unpinned tab row and a compact pinned tile across zones.
 // -----------------------------------------------------------------------------
@@ -4620,7 +5101,7 @@ API_AVAILABLE(macos(26.0))
   NSView* __strong _contentOverlayView;
   CALayer* __strong _containerBarLayer;
   NSImageView* __strong _iconView;
-  NSTextField* __strong _titleLabel;
+  LightTabTitleView* __strong _titleLabel;
   NSColor* __strong _containerColor;
   LightPinVisualAnalysis* __strong _analysis;
   NSSize _targetCardSize;
@@ -4802,14 +5283,9 @@ API_AVAILABLE(macos(26.0))
     }
     [_contentOverlayView addSubview:_iconView];
 
-    _titleLabel =
-        [NSTextField labelWithString:(title.length > 0 ? title : @"New Tab")];
-    _titleLabel.wantsLayer = YES;
+    _titleLabel = [[LightTabTitleView alloc] initWithFrame:NSZeroRect];
+    [_titleLabel setTitle:title selected:selected];
     _titleLabel.layerUsesCoreImageFilters = YES;
-    _titleLabel.font = [NSFont systemFontOfSize:13.0 weight:NSFontWeightMedium];
-    _titleLabel.textColor = NSColor.labelColor;
-    _titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
-    _titleLabel.maximumNumberOfLines = 1;
     _titleLabel.layer.opacity = asPinned ? 0.0f : 1.0f;
     CIFilter* titleBlur = [CIFilter filterWithName:@"CIGaussianBlur"];
     [titleBlur setDefaults];
@@ -5118,14 +5594,11 @@ API_AVAILABLE(macos(26.0))
                          : NSMakeRect(_containerColor ? 12.0 : 9.0,
                                       std::floor((h - 16.0) * 0.5), 16.0, 16.0);
   CGFloat titleX = _containerColor ? 36.0 : 33.0;
-  NSSize fit = [_titleLabel sizeThatFits:NSMakeSize(500.0, h)];
-  CGFloat th = std::min(h, std::ceil(fit.height));
   CGFloat titleW = _morphedAsPinned
                        ? std::max<CGFloat>(100.0, _titleLabel.frame.size.width)
                        : std::max<CGFloat>(0.0, w - titleX - 10.0);
   NSRect titleFrame =
-      NSMakeRect(_morphedAsPinned ? (titleX - 10.0) : titleX,
-                 std::floor((h - th) * 0.5), titleW, th);
+      NSMakeRect(_morphedAsPinned ? (titleX - 10.0) : titleX, 0.0, titleW, h);
 
   _glassView.cornerRadius = _morphedAsPinned ? 10.0 : 9.0;
   _contentOverlayView.layer.cornerRadius = _morphedAsPinned ? 10.0 : 9.0;
@@ -5456,6 +5929,9 @@ API_AVAILABLE(macos(26.0))
 - (void)reloadTabsAndNavigation;
 - (void)updateNavigationStateOnly;
 - (void)downloadsDidUpdate;
+- (void)downloadDidStartCompleted:(BOOL)alreadyCompleted;
+- (void)downloadDidComplete;
+- (void)suppressFloatingDownloadIndicatorAnimated:(BOOL)animated;
 - (void)applyAutocompleteSuggestions:(NSArray<LightSuggestionItem*>*)items;
 - (void)applySuggestionFavicon:(NSImage*)favicon
                    forCacheKey:(NSString*)key
@@ -6387,6 +6863,17 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
   void OnDownloadCreated(content::DownloadManager* manager,
                          download::DownloadItem* item) override {
     ObserveDownloadItem(item);
+    if (item && !item->IsTransient() &&
+        item->GetDownloadCreationType() !=
+            download::DownloadItem::TYPE_HISTORY_IMPORT) {
+      if (@available(macOS 26.0, *)) {
+        if (controller_) {
+          [controller_
+              downloadDidStartCompleted:(item->GetState() ==
+                                         download::DownloadItem::COMPLETE)];
+        }
+      }
+    }
     NotifyDownloadsUpdated();
   }
 
@@ -6399,6 +6886,14 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
   }
 
   void OnDownloadUpdated(download::DownloadItem* item) override {
+    if (item && !item->IsTransient() &&
+        item->GetState() == download::DownloadItem::COMPLETE) {
+      if (@available(macOS 26.0, *)) {
+        if (controller_) {
+          [controller_ downloadDidComplete];
+        }
+      }
+    }
     NotifyDownloadsUpdated();
   }
 
@@ -6611,7 +7106,10 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
     return nil;
   }
 
-  void DropTabAt(int from_index, bool target_pinned, int target_index) {
+  void DropTabAt(int from_index,
+                 bool target_pinned,
+                 int target_index,
+                 NSString* target_group_token = nil) {
     BrowserWindowInterface* b = browser();
     if (!b) {
       return;
@@ -6640,12 +7138,53 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
     }
 
     int pinned_count = model->IndexOfFirstNonPinnedTab();
-    int min_idx = target_pinned ? 0 : pinned_count;
-    int max_idx = target_pinned ? std::max(0, pinned_count - 1)
-                                : std::max(pinned_count, model->count() - 1);
-    int clamped = std::clamp(target_index, min_idx, max_idx);
-    if (clamped != current_index && model->ContainsIndex(clamped)) {
-      model->MoveWebContentsAt(current_index, clamped, /*select_after_move=*/false);
+    if (target_pinned) {
+      int max_idx = std::max(0, pinned_count - 1);
+      int clamped = std::clamp(target_index, 0, max_idx);
+      if (clamped != current_index && model->ContainsIndex(clamped)) {
+        model->MoveWebContentsAt(current_index, clamped,
+                                 /*select_after_move=*/false);
+      }
+    } else {
+      std::optional<tab_groups::TabGroupId> target_group =
+          FindGroupByToken(target_group_token);
+      if (target_group.has_value() && model->group_model() &&
+          model->group_model()->ContainsTabGroup(*target_group)) {
+        // Compute valid contiguous range for `*target_group` in the list with
+        // `current_index` excluded so MoveWebContentsAt never breaks contiguity.
+        int group_start_without_self = -1;
+        int group_count_without_self = 0;
+        int pos = 0;
+        for (int i = 0; i < model->count(); ++i) {
+          if (i == current_index) {
+            continue;
+          }
+          if (model->GetTabGroupForTab(i) == target_group) {
+            if (group_start_without_self < 0) {
+              group_start_without_self = pos;
+            }
+            group_count_without_self++;
+          }
+          pos++;
+        }
+        if (group_count_without_self > 0) {
+          int clamped = std::clamp(
+              target_index, group_start_without_self,
+              group_start_without_self + group_count_without_self);
+          model->MoveWebContentsAt(current_index, clamped,
+                                   /*select_after_move=*/false, target_group);
+        }
+      } else {
+        int min_idx = pinned_count;
+        int max_idx = std::max(pinned_count, model->count() - 1);
+        int clamped = std::clamp(target_index, min_idx, max_idx);
+        const bool was_grouped =
+            model->GetTabGroupForTab(current_index).has_value();
+        if (clamped != current_index || was_grouped) {
+          model->MoveWebContentsAt(current_index, clamped,
+                                   /*select_after_move=*/false, std::nullopt);
+        }
+      }
     }
     if (@available(macOS 26.0, *)) {
       [controller_ reloadTabsAndNavigation];
@@ -6832,7 +7371,10 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
       if (content::WebContents* wc = model->GetWebContentsAt(index)) {
         const std::string cid = LightGetTabContainerIdForWebContents(wc);
         if (!cid.empty()) {
-          LightOpenNewTabInContainer(b, cid, wc->GetVisibleURL());
+          const bool pinned = model->IsTabPinned(index);
+          const auto old_group = model->GetTabGroupForTab(index);
+          LightOpenNewTabInContainer(b, cid, wc->GetVisibleURL(), index + 1,
+                                     old_group, pinned);
           return;
         }
       }
@@ -7007,6 +7549,60 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
     if (model && model->ContainsIndex(index)) {
       model->RemoveFromGroup({index});
     }
+  }
+
+  void MoveGroupTokenToIndex(NSString* nsToken, int target_index) {
+    BrowserWindowInterface* b = browser();
+    auto gid = FindGroupByToken(nsToken);
+    if (!b || !gid.has_value()) {
+      return;
+    }
+    TabStripModel* model = b->GetTabStripModel();
+    if (!model || !model->group_model() ||
+        !model->group_model()->ContainsTabGroup(*gid)) {
+      return;
+    }
+    TabGroup* tg = model->group_model()->GetTabGroup(*gid);
+    if (!tg) {
+      return;
+    }
+    const gfx::Range range = tg->ListTabs();
+    const int group_size = static_cast<int>(range.length());
+    if (group_size <= 0) {
+      return;
+    }
+    const int min_idx = model->IndexOfFirstNonPinnedTab();
+    const int max_idx = std::max(min_idx, model->count() - group_size);
+    const int clamped = std::clamp(target_index, min_idx, max_idx);
+    if (clamped != static_cast<int>(range.start())) {
+      model->MoveGroupTo(*gid, clamped);
+    }
+    if (@available(macOS 26.0, *)) {
+      [controller_ reloadTabsAndNavigation];
+    }
+  }
+
+  void SetGroupCollapsedToken(NSString* nsToken, bool collapsed) {
+    BrowserWindowInterface* b = browser();
+    auto gid = FindGroupByToken(nsToken);
+    if (!b || !gid.has_value()) {
+      return;
+    }
+    TabStripModel* model = b->GetTabStripModel();
+    if (!model || !model->group_model() ||
+        !model->group_model()->ContainsTabGroup(*gid)) {
+      return;
+    }
+    TabGroup* tg = model->group_model()->GetTabGroup(*gid);
+    if (!tg || !tg->visual_data() ||
+        tg->visual_data()->is_collapsed() == collapsed) {
+      return;
+    }
+    const auto* vd = tg->visual_data();
+    model->ChangeTabGroupVisuals(
+        *gid,
+        tab_groups::TabGroupVisualData(vd->title(), vd->color(), collapsed),
+        /*is_customized=*/true);
   }
 
   void ToggleCollapseGroupToken(NSString* nsToken) {
@@ -7184,7 +7780,7 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
 
     if (!destination_url.is_valid()) {
       Profile* profile = b->GetProfile();
-      if (IsLikelyURLInput(utf8_input)) {
+      if (IsLikelyURLInput(utf8_input, profile)) {
         // Resolve typed URLs directly without HistoryURLProvider hijacking
         // partial domains to unrelated history URLs.
         destination_url = url_formatter::FixupURL(utf8_input, std::string());
@@ -7560,8 +8156,10 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
     const std::string qLower = base::ToLowerASCII(qUtf8);
     const bool isLightSchemeQuery =
         base::StartsWith(qLower, "light:", base::CompareCase::SENSITIVE);
-    if (!last_autocomplete_query_.empty() && IsLikelyURLInput(qUtf8) &&
-        !isLightSchemeQuery) {
+    const bool isLikelyUrl =
+        !last_autocomplete_query_.empty() &&
+        IsLikelyURLInput(qUtf8, active_profile);
+    if (isLikelyUrl && !isLightSchemeQuery) {
       GURL fixed_url = url_formatter::FixupURL(qUtf8, std::string());
       if (fixed_url.is_valid()) {
         LightSuggestionItem* urlItem = [[LightSuggestionItem alloc] init];
@@ -7587,7 +8185,7 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
         }
         [items addObject:urlItem];
       }
-    } else if (!last_autocomplete_query_.empty() && !IsLikelyURLInput(qUtf8) &&
+    } else if (!last_autocomplete_query_.empty() && !isLikelyUrl &&
                !isLightSchemeQuery) {
       if (active_profile) {
         if (TemplateURLService* turl_service =
@@ -8053,6 +8651,10 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
   NSMutableArray* __strong _layoutEntries;
   LightInlinePlusButtonView* __strong _inlinePlusButton;
   NSString* __strong _renamingGroupToken;
+  NSMutableDictionary<NSString*, NSNumber*>* __strong _lastGroupCollapsedState;
+  NSUInteger _groupAnimGen;
+  BOOL _groupCollapseAnimInFlight;
+  NSMutableSet<LightTabRowView*>* __strong _groupAnimRows;
 
   NSBox* __strong _footerDivider;
   LightIconButton* __strong _settingsButton;
@@ -8068,6 +8670,15 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
   NSButton* __strong _downloadsClearButton;
   NSButton* __strong _downloadsShowAllButton;
   BOOL _downloadsPopupOpen;
+
+  // Compact-mode floating bottom-left Liquid Glass download indicator button.
+  NSGlassEffectView* __strong _floatingDownloadGlassView;
+  LightIconButton* __strong _floatingDownloadsButton;
+  BOOL _floatingDownloadIndicatorActive;
+  BOOL _floatingDownloadHadCompletion;
+  BOOL _floatingDownloadShown;
+  NSUInteger _floatingDownloadAnimGen;
+  NSTimer* __strong _floatingDownloadDismissTimer;
 
   // Spotlight / Raycast-style centered Liquid Glass Command/URL overlay (Cmd+T)
   LightSpotlightOverlayPanel* __strong _spotlightPanel;
@@ -8145,12 +8756,24 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
   BOOL _draggedFromPinned;
   NSView* __weak _dragSourceView;
   LightDragGhostView* __strong _dragGhostView;
+  // Physical Tab Group Drag-and-Drop.
+  NSString* __strong _draggedGroupToken;
+  LightTabGroupBlockView* __weak _draggedGroupBlock;
+  NSArray<LightTabRowView*>* __strong _draggedGroupRows;
+  LightGroupDragGhostView* __strong _groupDragGhostView;
+  CGFloat _draggedGroupHeight;
   NSPoint _dragGrabOffset;
   BOOL _dragDropTargetPinned;
   int _dragOriginSlot;
+  NSString* __strong _dragOriginGroupToken;
+  int _dragOriginGroupRowSlot;
   int _dragDropTargetSlot;
+  NSString* __strong _dragDropTargetGroupToken;
+  int _dragDropTargetGroupRowSlot;
   int _dragDropTargetIndex;
   NSRect _dragPreviewSlotFrameInDoc;
+  NSTimer* __strong _dragSpringLoadTimer;
+  NSString* __strong _dragSpringLoadGroupToken;
   uintptr_t _recentlyDroppedPinnedWC;
   BOOL _recentlyDroppedPinnedWasSelected;
 
@@ -8180,6 +8803,8 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
     _groupBlockViews = [NSMutableArray array];
     _tabRowViews = [NSMutableArray array];
     _layoutEntries = [NSMutableArray array];
+    _lastGroupCollapsedState = [NSMutableDictionary dictionary];
+    _groupAnimRows = [NSMutableSet set];
     _suggestionRowViews = [NSMutableArray array];
     _suggestionItems = @[];
     _spotlightSuggestionRows = [NSMutableArray array];
@@ -8343,6 +8968,11 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
     [_downloadsPanel orderOut:nil];
     _downloadsPanel = nil;
   }
+  [_floatingDownloadDismissTimer invalidate];
+  _floatingDownloadDismissTimer = nil;
+  [_floatingDownloadGlassView removeFromSuperview];
+  _floatingDownloadGlassView = nil;
+  _floatingDownloadsButton = nil;
   [self dismissExtensionsPopover];
   if (_extensionsPanel) {
     [_extensionsPanel orderOut:nil];
@@ -8353,8 +8983,13 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
     [_siteInfoPanel orderOut:nil];
     _siteInfoPanel = nil;
   }
+  [_dragSpringLoadTimer invalidate];
+  _dragSpringLoadTimer = nil;
+  _dragSpringLoadGroupToken = nil;
   [_dragGhostView removeFromSuperview];
   _dragGhostView = nil;
+  [_groupDragGhostView removeFromSuperview];
+  _groupDragGhostView = nil;
   _bridge = nullptr;
   [_overlayView removeFromSuperview];
   _overlayView = nil;
@@ -8399,6 +9034,9 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
   if (_downloadsGlassView) {
     _downloadsGlassView.style = glassStyle;
   }
+  if (_floatingDownloadGlassView) {
+    _floatingDownloadGlassView.style = glassStyle;
+  }
 
   NSInteger adaptiveVal = std::clamp<NSInteger>(
       SidebarUDInt(@"LightSidebarGlassAdaptive", 2), 0, 2);
@@ -8421,6 +9059,11 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
     [_downloadsGlassView setValue:@(adaptiveVal)
                            forKey:@"_adaptiveAppearance"];
   }
+  if (_floatingDownloadGlassView &&
+      [_floatingDownloadGlassView respondsToSelector:adaptiveSel]) {
+    [_floatingDownloadGlassView setValue:@(adaptiveVal)
+                                  forKey:@"_adaptiveAppearance"];
+  }
 
   if (@available(macOS 27.0, *)) {
     BOOL interactive = SidebarUDBool(@"LightSidebarGlassInteractive", true);
@@ -8433,6 +9076,9 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
     }
     if (_downloadsGlassView) {
       _downloadsGlassView.effectIsInteractive = interactive;
+    }
+    if (_floatingDownloadGlassView) {
+      _floatingDownloadGlassView.effectIsInteractive = interactive;
     }
     if (_extensionsGlassView) {
       _extensionsGlassView.effectIsInteractive = interactive;
@@ -8462,6 +9108,10 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
     }
     if (_downloadsGlassView) {
       _downloadsGlassView.tintColor =
+          [NSColor colorWithWhite:1.0 alpha:0.04];
+    }
+    if (_floatingDownloadGlassView) {
+      _floatingDownloadGlassView.tintColor =
           [NSColor colorWithWhite:1.0 alpha:0.04];
     }
     if (_extensionsGlassView) {
@@ -8509,6 +9159,13 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
     }
     if (_downloadsGlassView) {
       _downloadsGlassView.tintColor =
+          [NSColor colorWithSRGBRed:tr
+                              green:tg
+                               blue:tb
+                              alpha:std::min<CGFloat>(0.90, alpha + 0.03)];
+    }
+    if (_floatingDownloadGlassView) {
+      _floatingDownloadGlassView.tintColor =
           [NSColor colorWithSRGBRed:tr
                               green:tg
                                blue:tb
@@ -9204,9 +9861,58 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
   [self layoutOuterGlassGeometryForce:YES];
 }
 
+- (void)cancelDragSpringLoad {
+  [_dragSpringLoadTimer invalidate];
+  _dragSpringLoadTimer = nil;
+  _dragSpringLoadGroupToken = nil;
+  for (LightTabGroupBlockView* block in _groupBlockViews) {
+    block.dragDropHighlighted = NO;
+  }
+}
+
+- (void)cancelAllTabDragTracking {
+  [self cancelDragSpringLoad];
+  for (LightPinnedTileView* tile in _pinnedTileViews) {
+    [tile cancelDragTracking];
+  }
+  for (LightTabRowView* row in _tabRowViews) {
+    [row cancelDragTracking];
+  }
+  for (LightTabGroupBlockView* block in _groupBlockViews) {
+    [block cancelDragTracking];
+  }
+  BOOL hadDrag = NO;
+  if (_draggedTabIndex >= 0 || _dragGhostView) {
+    hadDrag = YES;
+    _draggedTabIndex = -1;
+    _dragSourceView.alphaValue = 1.0;
+    _dragSourceView = nil;
+    _dragDropTargetGroupToken = nil;
+    _dragOriginGroupToken = nil;
+    [_dragGhostView removeFromSuperview];
+    _dragGhostView = nil;
+  }
+  if (_draggedGroupToken.length > 0 || _groupDragGhostView) {
+    hadDrag = YES;
+    _draggedGroupToken = nil;
+    _draggedGroupBlock.alphaValue = 1.0;
+    _draggedGroupBlock = nil;
+    for (LightTabRowView* r in _draggedGroupRows) {
+      r.alphaValue = 1.0;
+    }
+    _draggedGroupRows = nil;
+    [_groupDragGhostView removeFromSuperview];
+    _groupDragGhostView = nil;
+  }
+  if (hadDrag) {
+    [self layoutTabRowsAnimated:NO];
+  }
+}
+
 - (void)windowKeyStateDidChange:(NSNotification*)note {
   [self hideNativeWindowFrameTrafficLights];
   if (!_window.isKeyWindow) {
+    [self cancelAllTabDragTracking];
     [_urlBarHoverTrail cancelAllAnimated:NO];
     [_expandedUrlHoverTrail cancelAllAnimated:NO];
     [_tabHoverTrail cancelAllAnimated:NO];
@@ -9252,11 +9958,12 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
          _settingsPreviewForceOpen || _extensionPopupCount > 0 ||
          _downloadsPopupOpen || _extensionsPopoverOpen ||
          _siteInfoPopoverOpen || _spotlightActive || _draggedTabIndex >= 0 ||
-         _resizingSidebar;
+         _draggedGroupToken.length > 0 || _resizingSidebar;
 }
 
 - (void)contextMenuDidBeginTracking:(NSNotification*)note {
   _openMenuCount += 1;
+  [self cancelAllTabDragTracking];
   if (_siteInfoPanel) {
     _siteInfoPanel.suppressResignDismiss = YES;
   }
@@ -9266,6 +9973,7 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
   if (_openMenuCount > 0) {
     _openMenuCount -= 1;
   }
+  [self cancelAllTabDragTracking];
   if (_siteInfoPanel) {
     _siteInfoPanel.suppressResignDismiss = NO;
   }
@@ -9325,6 +10033,7 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
              ![self isCursorInLeftTriggerOrSidebar]) {
     [self setSidebarVisible:NO animated:YES];
   }
+  [self updateFloatingDownloadButtonAnimated:YES fastHide:NO];
 }
 
 - (BOOL)isWindowFullScreen {
@@ -9439,7 +10148,8 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
   // Forward hover trail pointer tracking & clean non-pointer cancellation.
   if (evType == NSEventTypeMouseMoved) {
     NSPoint scrPt = NSEvent.mouseLocation;
-    if (event.window == _window && _sidebarVisible && _draggedTabIndex < 0) {
+    if (event.window == _window && _sidebarVisible && _draggedTabIndex < 0 &&
+        _draggedGroupToken.length == 0) {
       if (_editingAddress && _expandedUrlGlassView &&
           !_expandedUrlGlassView.isHidden) {
         [_expandedUrlHoverTrail handleMouseMovedInWindow:event.locationInWindow];
@@ -9465,6 +10175,10 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
              evType == NSEventTypeLeftMouseDown ||
              evType == NSEventTypeRightMouseDown ||
              evType == NSEventTypeOtherMouseDown) {
+    if (evType == NSEventTypeRightMouseDown ||
+        evType == NSEventTypeOtherMouseDown) {
+      [self cancelAllTabDragTracking];
+    }
     [_urlBarHoverTrail cancelAllAnimated:NO];
     [_expandedUrlHoverTrail cancelAllAnimated:NO];
     [_tabHoverTrail cancelAllAnimated:NO];
@@ -9703,6 +10417,7 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
   if (_resizeHandleView) {
     _resizeHandleView.hidden = !visible;
   }
+  [self updateFloatingDownloadButtonAnimated:animated fastHide:visible];
   NSUInteger gen = ++_visibilityGeneration;
   LightLogSidebarDiag(visible ? "SIDEBAR-SHOW" : "SIDEBAR-HIDE", _window,
                       NSZeroPoint, visible, animated ? "anim=1" : "anim=0");
@@ -9923,6 +10638,10 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
   }
   if (_findBarGlassView && !_findBarGlassView.isHidden) {
     _findBarGlassView.frame = [self findBarFrameInOverlay];
+  }
+  if (_floatingDownloadGlassView && !_floatingDownloadGlassView.isHidden &&
+      _floatingDownloadShown) {
+    _floatingDownloadGlassView.frame = [self floatingDownloadFrameInOverlay];
   }
 }
 
@@ -10202,6 +10921,268 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
 }
 
 // -----------------------------------------------------------------------------
+// Compact-mode floating bottom-left Liquid Glass download indicator.
+// Shows while a download is active (and for 10s after completion) when compact
+// mode is enabled and the sidebar is hidden; blur-fades quickly away when the
+// sidebar opens, when the download manager is opened, or after the 10s timeout.
+// -----------------------------------------------------------------------------
+- (BOOL)isActiveTabDownloadsPage {
+  if (!_bridge) {
+    return NO;
+  }
+  BrowserWindowInterface* browser = _bridge->browser();
+  if (!browser) {
+    return NO;
+  }
+  TabStripModel* model = browser->GetTabStripModel();
+  content::WebContents* activeWC =
+      model ? model->GetActiveWebContents() : nullptr;
+  if (!activeWC) {
+    return NO;
+  }
+  GURL url = activeWC->GetVisibleURL();
+  return (url.SchemeIs("chrome") || url.SchemeIs("light")) &&
+         url.GetHost() == "downloads";
+}
+
+- (NSRect)floatingDownloadFrameInOverlay {
+  const CGFloat pad = std::round(
+      kAppFramePadding * std::clamp<CGFloat>(_framePaddingProgress, 0.0, 1.0));
+  constexpr CGFloat kSize = 38.0;
+  const CGFloat margin = pad + 14.0;
+  return NSMakeRect(margin, margin, kSize, kSize);
+}
+
+- (void)ensureFloatingDownloadButtonCreated {
+  if (_floatingDownloadGlassView || !_overlayView) {
+    return;
+  }
+  NSRect f = [self floatingDownloadFrameInOverlay];
+  _floatingDownloadGlassView = [[NSGlassEffectView alloc] initWithFrame:f];
+  _floatingDownloadGlassView.wantsLayer = YES;
+  _floatingDownloadGlassView.layerUsesCoreImageFilters = YES;
+  _floatingDownloadGlassView.style = NSGlassEffectViewStyleRegular;
+  _floatingDownloadGlassView.cornerRadius = f.size.height * 0.5;
+  _floatingDownloadGlassView.layer.masksToBounds = NO;
+  _floatingDownloadGlassView.hidden = YES;
+
+  NSShadow* sh = [[NSShadow alloc] init];
+  sh.shadowColor = [NSColor.blackColor colorWithAlphaComponent:0.24];
+  sh.shadowBlurRadius = 14.0;
+  sh.shadowOffset = NSMakeSize(0.0, -4.0);
+  _floatingDownloadGlassView.shadow = sh;
+
+  NSView* content = [[NSView alloc] initWithFrame:_floatingDownloadGlassView.bounds];
+  content.wantsLayer = YES;
+  content.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+  _floatingDownloadGlassView.contentView = content;
+
+  __weak __typeof(self) weakSelf = self;
+  _floatingDownloadsButton = [[LightIconButton alloc]
+      initWithSymbol:@"arrow.down.circle"
+           pointSize:15.0
+              weight:NSFontWeightMedium
+             toolTip:@"Downloads"];
+  _floatingDownloadsButton.cornerRadius = 17.0;
+  _floatingDownloadsButton.frame = NSMakeRect(2.0, 2.0, 34.0, 34.0);
+  _floatingDownloadsButton.actionBlock = ^{
+    [weakSelf showDownloadsPopup];
+  };
+  [content addSubview:_floatingDownloadsButton];
+
+  if (_bridge) {
+    bool anyActive = false;
+    CGFloat progress = 0.0;
+    _bridge->GetDownloadProgressSummary(&anyActive, &progress);
+    _floatingDownloadsButton.showProgressRing = anyActive ? YES : NO;
+    _floatingDownloadsButton.progressFraction = progress;
+  }
+
+  _overlayView.floatingDownloadPanel = _floatingDownloadGlassView;
+  if (_slideHostView && _slideHostView.superview == _overlayView) {
+    [_overlayView addSubview:_floatingDownloadGlassView
+                  positioned:NSWindowBelow
+                  relativeTo:_slideHostView];
+  } else {
+    [_overlayView addSubview:_floatingDownloadGlassView];
+  }
+  [self applyGlassMaterialSettings];
+}
+
+- (void)suppressFloatingDownloadIndicatorAnimated:(BOOL)animated {
+  [_floatingDownloadDismissTimer invalidate];
+  _floatingDownloadDismissTimer = nil;
+  _floatingDownloadIndicatorActive = NO;
+  _floatingDownloadHadCompletion = NO;
+  [self updateFloatingDownloadButtonAnimated:animated fastHide:YES];
+}
+
+- (void)suppressFloatingDownloadIndicatorAllWindowsAnimated:(BOOL)animated {
+  for (LightGlassSidebarObjCController* ctrl in
+       [ActiveSidebarControllers() allObjects]) {
+    [ctrl suppressFloatingDownloadIndicatorAnimated:animated];
+  }
+}
+
+- (void)downloadDidStartCompleted:(BOOL)alreadyCompleted {
+  if (_downloadsPopupOpen || [self isActiveTabDownloadsPage]) {
+    return;
+  }
+  [_floatingDownloadDismissTimer invalidate];
+  _floatingDownloadDismissTimer = nil;
+  _floatingDownloadIndicatorActive = YES;
+  _floatingDownloadHadCompletion = alreadyCompleted;
+  [self updateFloatingDownloadButtonAnimated:YES fastHide:NO];
+}
+
+- (void)downloadDidComplete {
+  if (_floatingDownloadIndicatorActive) {
+    _floatingDownloadHadCompletion = YES;
+  }
+}
+
+- (void)updateFloatingDownloadButtonAnimated:(BOOL)animated
+                                    fastHide:(BOOL)fastHide {
+  const BOOL shouldShow =
+      !_pinned && !_sidebarVisible && _floatingDownloadIndicatorActive;
+  if (shouldShow) {
+    [self ensureFloatingDownloadButtonCreated];
+  }
+  if (!_floatingDownloadGlassView) {
+    return;
+  }
+
+  NSRect targetFrame = [self floatingDownloadFrameInOverlay];
+  if (shouldShow == _floatingDownloadShown) {
+    if (shouldShow && !_floatingDownloadGlassView.isHidden) {
+      _floatingDownloadGlassView.frame = targetFrame;
+    }
+    return;
+  }
+
+  _floatingDownloadShown = shouldShow;
+  NSUInteger gen = ++_floatingDownloadAnimGen;
+  CALayer* layer = _floatingDownloadGlassView.layer;
+
+  if (!animated || !layer) {
+    [layer removeAnimationForKey:@"dlFloatOp"];
+    [layer removeAnimationForKey:@"dlFloatBlur"];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    layer.filters = nil;
+    layer.opacity = shouldShow ? 1.0f : 0.0f;
+    [CATransaction commit];
+    _floatingDownloadGlassView.frame = targetFrame;
+    _floatingDownloadGlassView.hidden = !shouldShow;
+    return;
+  }
+
+  CALayer* pres = layer.presentationLayer ?: layer;
+  const BOOL wasHidden = _floatingDownloadGlassView.isHidden;
+  float fromOpacity = wasHidden ? 0.0f : pres.opacity;
+  CGFloat fromBlur = wasHidden ? 8.0 : 0.0;
+  if (!wasHidden && layer.filters.count > 0) {
+    NSNumber* b = [pres valueForKeyPath:@"filters.dlFloatBlur.inputRadius"];
+    if (b) {
+      fromBlur = b.doubleValue;
+    }
+  }
+
+  if (layer.filters.count == 0) {
+    CIFilter* blur = [CIFilter filterWithName:@"CIGaussianBlur"];
+    if (blur) {
+      [blur setDefaults];
+      blur.name = @"dlFloatBlur";
+      [blur setValue:@(fromBlur) forKey:@"inputRadius"];
+      [CATransaction begin];
+      [CATransaction setDisableActions:YES];
+      layer.filters = @[ blur ];
+      [CATransaction commit];
+    }
+  }
+
+  const float toOpacity = shouldShow ? 1.0f : 0.0f;
+  const CGFloat toBlur = shouldShow ? 0.0 : (fastHide ? 10.0 : 8.0);
+  const CFTimeInterval duration =
+      shouldShow ? 0.22 : (fastHide ? 0.11 : 0.20);
+  CAMediaTimingFunction* timing = shouldShow
+      ? [CAMediaTimingFunction functionWithControlPoints:0.16 :1.0 :0.30 :1.0]
+      : [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+
+  NSRect startFrame = wasHidden
+                          ? NSOffsetRect(targetFrame, 0.0, -6.0)
+                          : pres.frame;
+  NSRect endFrame =
+      shouldShow ? targetFrame
+                 : NSOffsetRect(targetFrame, fastHide ? -4.0 : 0.0, -5.0);
+
+  if (shouldShow) {
+    if (wasHidden) {
+      _floatingDownloadGlassView.frame = startFrame;
+      [CATransaction begin];
+      [CATransaction setDisableActions:YES];
+      layer.opacity = 0.0f;
+      [layer setValue:@(fromBlur)
+           forKeyPath:@"filters.dlFloatBlur.inputRadius"];
+      [CATransaction commit];
+      _floatingDownloadGlassView.hidden = NO;
+    } else {
+      _floatingDownloadGlassView.frame = startFrame;
+    }
+    [self applyGlassMaterialSettings];
+  } else if (!wasHidden) {
+    _floatingDownloadGlassView.frame = startFrame;
+  }
+
+  [layer removeAnimationForKey:@"dlFloatOp"];
+  [layer removeAnimationForKey:@"dlFloatBlur"];
+
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  layer.opacity = toOpacity;
+  [layer setValue:@(toBlur) forKeyPath:@"filters.dlFloatBlur.inputRadius"];
+  [CATransaction setDisableActions:NO];
+
+  CABasicAnimation* op = [CABasicAnimation animationWithKeyPath:@"opacity"];
+  op.fromValue = @(fromOpacity);
+  op.toValue = @(toOpacity);
+  op.duration = duration;
+  op.timingFunction = timing;
+  [layer addAnimation:op forKey:@"dlFloatOp"];
+
+  CABasicAnimation* bl =
+      [CABasicAnimation animationWithKeyPath:@"filters.dlFloatBlur.inputRadius"];
+  bl.fromValue = @(fromBlur);
+  bl.toValue = @(toBlur);
+  bl.duration = duration;
+  bl.timingFunction = timing;
+  [layer addAnimation:bl forKey:@"dlFloatBlur"];
+  [CATransaction commit];
+
+  __weak __typeof(self) weakSelf = self;
+  [NSAnimationContext runAnimationGroup:^(NSAnimationContext* ctx) {
+    ctx.duration = duration;
+    ctx.timingFunction = timing;
+    _floatingDownloadGlassView.animator.frame = endFrame;
+  }
+      completionHandler:^{
+        __strong __typeof(weakSelf) s = weakSelf;
+        if (!s || s->_floatingDownloadAnimGen != gen) {
+          return;
+        }
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        s->_floatingDownloadGlassView.layer.filters = nil;
+        if (!s->_floatingDownloadShown) {
+          s->_floatingDownloadGlassView.hidden = YES;
+          s->_floatingDownloadGlassView.layer.opacity = 1.0f;
+        }
+        s->_floatingDownloadGlassView.frame = [s floatingDownloadFrameInOverlay];
+        [CATransaction commit];
+      }];
+}
+
+// -----------------------------------------------------------------------------
 // Liquid Glass Downloads popup anchored immediately right of the sidebar footer.
 // -----------------------------------------------------------------------------
 - (void)downloadsDidUpdate {
@@ -10213,6 +11194,42 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
   _bridge->GetDownloadProgressSummary(&anyActive, &progress);
   _downloadsButton.showProgressRing = anyActive ? YES : NO;
   _downloadsButton.progressFraction = progress;
+  if (_floatingDownloadsButton) {
+    _floatingDownloadsButton.showProgressRing = anyActive ? YES : NO;
+    _floatingDownloadsButton.progressFraction = progress;
+  }
+  if (_floatingDownloadIndicatorActive) {
+    if (anyActive) {
+      if (_floatingDownloadDismissTimer) {
+        [_floatingDownloadDismissTimer invalidate];
+        _floatingDownloadDismissTimer = nil;
+      }
+    } else if (_floatingDownloadHadCompletion) {
+      if (!_floatingDownloadDismissTimer) {
+        __weak __typeof(self) weakSelf = self;
+        _floatingDownloadDismissTimer = [NSTimer
+            scheduledTimerWithTimeInterval:10.0
+                                   repeats:NO
+                                     block:^(NSTimer* timer) {
+                                       __strong __typeof(weakSelf) s = weakSelf;
+                                       if (!s) {
+                                         return;
+                                       }
+                                       s->_floatingDownloadDismissTimer = nil;
+                                       s->_floatingDownloadIndicatorActive = NO;
+                                       s->_floatingDownloadHadCompletion = NO;
+                                       [s updateFloatingDownloadButtonAnimated:YES
+                                                                      fastHide:NO];
+                                     }];
+      }
+    } else {
+      // Download stopped/cancelled before completing.
+      [_floatingDownloadDismissTimer invalidate];
+      _floatingDownloadDismissTimer = nil;
+      _floatingDownloadIndicatorActive = NO;
+      [self updateFloatingDownloadButtonAnimated:YES fastHide:NO];
+    }
+  }
   [_downloadsButton
       setSymbol:(_downloadsPopupOpen ? @"arrow.down.circle.fill"
                                      : @"arrow.down.circle")
@@ -10538,6 +11555,7 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
   [self dismissSiteInfoPopover];
   [self ensureDownloadsPanelCreated];
   [self applyGlassMaterialSettings];
+  [self suppressFloatingDownloadIndicatorAllWindowsAnimated:YES];
   _downloadsPopupOpen = YES;
   [self setSidebarVisible:YES animated:YES];
   [self updateBackmostOverlayTintAnimated:YES];
@@ -11576,6 +12594,23 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
                              36.0, 46.0);
 }
 
+- (void)cancelInFlightGroupAnimation {
+  if (!_groupCollapseAnimInFlight && _groupAnimRows.count == 0) {
+    return;
+  }
+  ++_groupAnimGen;
+  _groupCollapseAnimInFlight = NO;
+  for (LightTabRowView* r in _groupAnimRows) {
+    [r.layer removeAllAnimations];
+    r.layer.mask = nil;
+    if (r != _dragSourceView &&
+        (!_draggedGroupRows || ![_draggedGroupRows containsObject:r])) {
+      r.alphaValue = 1.0;
+    }
+  }
+  [_groupAnimRows removeAllObjects];
+}
+
 - (void)layoutTabRows {
   [self layoutTabRowsAnimated:NO];
 }
@@ -11584,20 +12619,25 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
   if (!_scrollView || !_tabsDocumentView) {
     return;
   }
+  if (!animated && _groupCollapseAnimInFlight) {
+    [self cancelInFlightGroupAnimation];
+  }
   CGFloat w = _scrollView.bounds.size.width;
   CGFloat y = 4.0;
-  const BOOL isDragging = (_draggedTabIndex >= 0 && _dragSourceView != nil);
+  const BOOL isDraggingTab = (_draggedTabIndex >= 0 && _dragSourceView != nil);
+  const BOOL isDraggingGroup =
+      (_draggedGroupToken.length > 0 && _draggedGroupBlock != nil);
 
   // Build visual lists: when dragging, remove the picked-up view and insert an
   // NSNull placeholder at the active drop slot so siblings glide out of the way.
   NSMutableArray* pinnedVisual = [NSMutableArray array];
   for (LightPinnedTileView* tile in _pinnedTileViews) {
-    if (isDragging && tile == _dragSourceView) {
+    if (isDraggingTab && tile == _dragSourceView) {
       continue;
     }
     [pinnedVisual addObject:tile];
   }
-  if (isDragging && _dragDropTargetPinned) {
+  if (isDraggingTab && _dragDropTargetPinned) {
     NSUInteger slot = static_cast<NSUInteger>(
         std::clamp<int>(_dragDropTargetSlot, 0,
                         static_cast<int>(pinnedVisual.count)));
@@ -11606,12 +12646,18 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
 
   NSMutableArray* unpinnedVisual = [NSMutableArray array];
   for (id entry in _layoutEntries) {
-    if (isDragging && entry == _dragSourceView) {
+    if (isDraggingTab && entry == _dragSourceView) {
+      continue;
+    }
+    if (isDraggingGroup && [entry isKindOfClass:[NSDictionary class]] &&
+        ((NSDictionary*)entry)[@"block"] == _draggedGroupBlock) {
       continue;
     }
     [unpinnedVisual addObject:entry];
   }
-  if (isDragging && !_dragDropTargetPinned) {
+  if ((isDraggingTab && !_dragDropTargetPinned &&
+       _dragDropTargetGroupToken.length == 0) ||
+      isDraggingGroup) {
     NSUInteger slot = static_cast<NSUInteger>(
         std::clamp<int>(_dragDropTargetSlot, 0,
                         static_cast<int>(unpinnedVisual.count)));
@@ -11654,9 +12700,16 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
 
   for (id entry in unpinnedVisual) {
     if (entry == [NSNull null]) {
-      _dragPreviewSlotFrameInDoc =
-          NSMakeRect(6.0, y, std::max<CGFloat>(0.0, w - 12.0), kTabRowHeight);
-      y += kTabRowHeight + kTabRowSpacing;
+      if (isDraggingGroup) {
+        CGFloat gh = std::max<CGFloat>(34.0, _draggedGroupHeight);
+        _dragPreviewSlotFrameInDoc =
+            NSMakeRect(6.0, y, std::max<CGFloat>(0.0, w - 12.0), gh);
+        y += gh + 4.0;
+      } else {
+        _dragPreviewSlotFrameInDoc =
+            NSMakeRect(6.0, y, std::max<CGFloat>(0.0, w - 12.0), kTabRowHeight);
+        y += kTabRowHeight + kTabRowSpacing;
+      }
     } else if ([entry isKindOfClass:[LightTabRowView class]]) {
       LightTabRowView* row = (LightTabRowView*)entry;
       row.hidden = NO;
@@ -11670,35 +12723,55 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
       LightTabGroupBlockView* block = dict[@"block"];
       NSArray<LightTabRowView*>* rows = dict[@"rows"];
       BOOL collapsed = [dict[@"collapsed"] boolValue];
+      BOOL isTargetGroup =
+          isDraggingTab && !_dragDropTargetPinned &&
+          _dragDropTargetGroupToken.length > 0 &&
+          [block.groupToken isEqualToString:_dragDropTargetGroupToken];
       constexpr CGFloat kGroupHdrH = 34.0;
       CGFloat blockX = 6.0;
       CGFloat blockW = std::max<CGFloat>(0.0, w - 12.0);
       if (collapsed) {
+        NSRect blockRect = NSMakeRect(blockX, y, blockW, kGroupHdrH);
+        if (isTargetGroup) {
+          _dragPreviewSlotFrameInDoc = blockRect;
+        }
         [viewsToPlace addObject:block];
-        [framesToPlace
-            addObject:[NSValue valueWithRect:NSMakeRect(blockX, y, blockW,
-                                                        kGroupHdrH)]];
+        [framesToPlace addObject:[NSValue valueWithRect:blockRect]];
         for (LightTabRowView* r in rows) {
           r.hidden = YES;
         }
         y += kGroupHdrH + 4.0;
       } else {
-        CGFloat innerY = y + kGroupHdrH + 2.0;
+        NSMutableArray* groupVisualRows = [NSMutableArray array];
         for (LightTabRowView* r in rows) {
-          if (isDragging && r == _dragSourceView) {
+          if (isDraggingTab && r == _dragSourceView) {
             continue;
           }
-          r.hidden = NO;
-          [viewsToPlace addObject:r];
-          [framesToPlace
-              addObject:[NSValue valueWithRect:NSMakeRect(
-                                                   blockX + 4.0, innerY,
-                                                   std::max<CGFloat>(
-                                                       0.0, blockW - 8.0),
-                                                   kTabRowHeight)]];
+          [groupVisualRows addObject:r];
+        }
+        if (isTargetGroup) {
+          NSUInteger rSlot = static_cast<NSUInteger>(
+              std::clamp<int>(_dragDropTargetGroupRowSlot, 0,
+                              static_cast<int>(groupVisualRows.count)));
+          [groupVisualRows insertObject:[NSNull null] atIndex:rSlot];
+        }
+        CGFloat innerY = y + kGroupHdrH + 2.0;
+        for (id item in groupVisualRows) {
+          NSRect rFrame = NSMakeRect(blockX + 4.0, innerY,
+                                     std::max<CGFloat>(0.0, blockW - 8.0),
+                                     kTabRowHeight);
+          if (item == [NSNull null]) {
+            _dragPreviewSlotFrameInDoc = rFrame;
+          } else {
+            LightTabRowView* r = (LightTabRowView*)item;
+            r.hidden = NO;
+            [viewsToPlace addObject:r];
+            [framesToPlace addObject:[NSValue valueWithRect:rFrame]];
+          }
           innerY += kTabRowHeight + kTabRowSpacing;
         }
-        CGFloat blockH = (innerY - y) + 3.0;
+        CGFloat blockH = (groupVisualRows.count > 0) ? ((innerY - y) + 3.0)
+                                                     : kGroupHdrH;
         [viewsToPlace addObject:block];
         [framesToPlace
             addObject:[NSValue valueWithRect:NSMakeRect(blockX, y, blockW,
@@ -11744,6 +12817,413 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
   [_pinnedHoverTrail syncCanvasBounds];
 }
 
+- (void)animateTabGroupTransitionsExpanded:(NSSet<NSString*>*)expandedTokens
+                                 collapsed:(NSSet<NSString*>*)collapsedTokens {
+  if (!_scrollView || !_tabsDocumentView) {
+    [self layoutTabRowsAnimated:NO];
+    return;
+  }
+
+  [_tabHoverTrail cancelAllAnimated:NO];
+  [_pinnedHoverTrail cancelAllAnimated:NO];
+
+  const NSUInteger animGen = ++_groupAnimGen;
+  _groupCollapseAnimInFlight = YES;
+
+  // Clear masks on any previously animating rows that aren't part of the new
+  // transition, while preserving live presentation positions for any rows
+  // reversing direction mid-flight.
+  NSMutableSet<LightTabRowView*>* prevAnimRows = [_groupAnimRows copy];
+  [_groupAnimRows removeAllObjects];
+
+  const CGFloat w = _scrollView.bounds.size.width;
+  CGFloat y = 4.0;
+  const BOOL isDraggingTab = (_draggedTabIndex >= 0 && _dragSourceView != nil);
+  const BOOL isDraggingGroup =
+      (_draggedGroupToken.length > 0 && _draggedGroupBlock != nil);
+
+  auto currentVisualFrame = ^NSRect(NSView* v) {
+    if (v.layer.presentationLayer) {
+      return v.layer.presentationLayer.frame;
+    }
+    return v.frame;
+  };
+  auto currentVisualAlpha = ^CGFloat(NSView* v) {
+    if (v.layer.presentationLayer) {
+      return static_cast<CGFloat>(v.layer.presentationLayer.opacity);
+    }
+    return v.alphaValue;
+  };
+
+  NSMutableArray* pinnedVisual = [NSMutableArray array];
+  for (LightPinnedTileView* tile in _pinnedTileViews) {
+    if (isDraggingTab && tile == _dragSourceView) {
+      continue;
+    }
+    [pinnedVisual addObject:tile];
+  }
+  if (isDraggingTab && _dragDropTargetPinned) {
+    NSUInteger slot = static_cast<NSUInteger>(
+        std::clamp<int>(_dragDropTargetSlot, 0,
+                        static_cast<int>(pinnedVisual.count)));
+    [pinnedVisual insertObject:[NSNull null] atIndex:slot];
+  }
+
+  NSMutableArray* unpinnedVisual = [NSMutableArray array];
+  for (id entry in _layoutEntries) {
+    if (isDraggingTab && entry == _dragSourceView) {
+      continue;
+    }
+    if (isDraggingGroup && [entry isKindOfClass:[NSDictionary class]] &&
+        ((NSDictionary*)entry)[@"block"] == _draggedGroupBlock) {
+      continue;
+    }
+    [unpinnedVisual addObject:entry];
+  }
+  if ((isDraggingTab && !_dragDropTargetPinned &&
+       _dragDropTargetGroupToken.length == 0) ||
+      isDraggingGroup) {
+    NSUInteger slot = static_cast<NSUInteger>(
+        std::clamp<int>(_dragDropTargetSlot, 0,
+                        static_cast<int>(unpinnedVisual.count)));
+    [unpinnedVisual insertObject:[NSNull null] atIndex:slot];
+  }
+
+  _dragPreviewSlotFrameInDoc = NSZeroRect;
+  NSMutableArray<NSView*>* viewsToPlace = [NSMutableArray array];
+  NSMutableArray<NSValue*>* framesToPlace = [NSMutableArray array];
+
+  struct GroupRowAnimSpec {
+    LightTabRowView* __strong row;
+    NSRect startFrame;
+    NSRect targetFrame;
+    CGFloat startYHdr;
+    CGFloat targetYHdr;
+    BOOL expanding;
+  };
+  std::vector<GroupRowAnimSpec> rowAnimSpecs;
+  NSMutableArray<LightTabRowView*>* collapsingRowsList = [NSMutableArray array];
+  NSMutableArray<LightTabRowView*>* expandingRowsList = [NSMutableArray array];
+
+  if (pinnedVisual.count > 0) {
+    constexpr CGFloat kPadX = 6.0;
+    constexpr CGFloat kGap = 6.0;
+    const CGFloat kTileH = [self pinnedTileHeightForWidth:w];
+    constexpr NSUInteger kMaxPerRow = 3;
+    CGFloat contentW = std::max<CGFloat>(0.0, w - kPadX * 2.0);
+    NSUInteger total = pinnedVisual.count;
+    NSUInteger idx = 0;
+    while (idx < total) {
+      NSUInteger rowCount = std::min<NSUInteger>(kMaxPerRow, total - idx);
+      CGFloat gaps = rowCount > 1 ? (rowCount - 1) * kGap : 0.0;
+      CGFloat tileW = std::max<CGFloat>(0.0, (contentW - gaps) / rowCount);
+      CGFloat x = kPadX;
+      for (NSUInteger c = 0; c < rowCount; ++c) {
+        id item = pinnedVisual[idx + c];
+        NSRect frame = NSMakeRect(x, y, tileW, kTileH);
+        if (item == [NSNull null]) {
+          _dragPreviewSlotFrameInDoc = frame;
+        } else {
+          [viewsToPlace addObject:(NSView*)item];
+          [framesToPlace addObject:[NSValue valueWithRect:frame]];
+        }
+        x += tileW + kGap;
+      }
+      y += kTileH + kGap;
+      idx += rowCount;
+    }
+    y += 4.0;
+  }
+
+  for (id entry in unpinnedVisual) {
+    if (entry == [NSNull null]) {
+      if (isDraggingGroup) {
+        CGFloat gh = std::max<CGFloat>(34.0, _draggedGroupHeight);
+        _dragPreviewSlotFrameInDoc =
+            NSMakeRect(6.0, y, std::max<CGFloat>(0.0, w - 12.0), gh);
+        y += gh + 4.0;
+      } else {
+        _dragPreviewSlotFrameInDoc =
+            NSMakeRect(6.0, y, std::max<CGFloat>(0.0, w - 12.0), kTabRowHeight);
+        y += kTabRowHeight + kTabRowSpacing;
+      }
+    } else if ([entry isKindOfClass:[LightTabRowView class]]) {
+      LightTabRowView* row = (LightTabRowView*)entry;
+      row.hidden = NO;
+      NSRect frame =
+          NSMakeRect(6.0, y, std::max<CGFloat>(0.0, w - 12.0), kTabRowHeight);
+      [viewsToPlace addObject:row];
+      [framesToPlace addObject:[NSValue valueWithRect:frame]];
+      y += kTabRowHeight + kTabRowSpacing;
+    } else if ([entry isKindOfClass:[NSDictionary class]]) {
+      NSDictionary* dict = (NSDictionary*)entry;
+      LightTabGroupBlockView* block = dict[@"block"];
+      NSArray<LightTabRowView*>* rows = dict[@"rows"];
+      BOOL collapsed = [dict[@"collapsed"] boolValue];
+      NSString* gToken = block.groupToken ?: @"";
+      BOOL isExpandingGroup =
+          !collapsed && [expandedTokens containsObject:gToken];
+      BOOL isCollapsingGroup =
+          collapsed && [collapsedTokens containsObject:gToken];
+      BOOL isTargetGroup =
+          isDraggingTab && !_dragDropTargetPinned &&
+          _dragDropTargetGroupToken.length > 0 &&
+          [gToken isEqualToString:_dragDropTargetGroupToken];
+      constexpr CGFloat kGroupHdrH = 34.0;
+      CGFloat blockX = 6.0;
+      CGFloat blockW = std::max<CGFloat>(0.0, w - 12.0);
+      NSRect curBlockFrame = currentVisualFrame(block);
+      CGFloat startBlockY =
+          NSIsEmptyRect(curBlockFrame) ? y : curBlockFrame.origin.y;
+      CGFloat startYHdr = startBlockY + kGroupHdrH;
+      CGFloat targetYHdr = y + kGroupHdrH;
+
+      if (collapsed) {
+        NSRect blockRect = NSMakeRect(blockX, y, blockW, kGroupHdrH);
+        if (isTargetGroup) {
+          _dragPreviewSlotFrameInDoc = blockRect;
+        }
+        [viewsToPlace addObject:block];
+        [framesToPlace addObject:[NSValue valueWithRect:blockRect]];
+
+        if (isCollapsingGroup) {
+          for (LightTabRowView* r in rows) {
+            if (isDraggingTab && r == _dragSourceView) {
+              continue;
+            }
+            NSRect curRowFrame = currentVisualFrame(r);
+            CGFloat curAlpha = currentVisualAlpha(r);
+            if (r.isHidden || NSIsEmptyRect(curRowFrame)) {
+              r.hidden = YES;
+              r.layer.mask = nil;
+              continue;
+            }
+            [r.layer removeAllAnimations];
+            r.hidden = NO;
+            r.frame = curRowFrame;
+            r.alphaValue = curAlpha;
+            NSRect collapsedRowFrame = NSMakeRect(
+                blockX + 4.0, y, std::max<CGFloat>(0.0, blockW - 8.0),
+                kTabRowHeight);
+            rowAnimSpecs.push_back(
+                {r, curRowFrame, collapsedRowFrame, startYHdr, targetYHdr, NO});
+            [collapsingRowsList addObject:r];
+            [_groupAnimRows addObject:r];
+          }
+        } else {
+          for (LightTabRowView* r in rows) {
+            r.hidden = YES;
+            r.layer.mask = nil;
+          }
+        }
+        y += kGroupHdrH + 4.0;
+      } else {
+        NSMutableArray* groupVisualRows = [NSMutableArray array];
+        for (LightTabRowView* r in rows) {
+          if (isDraggingTab && r == _dragSourceView) {
+            continue;
+          }
+          [groupVisualRows addObject:r];
+        }
+        if (isTargetGroup) {
+          NSUInteger rSlot = static_cast<NSUInteger>(
+              std::clamp<int>(_dragDropTargetGroupRowSlot, 0,
+                              static_cast<int>(groupVisualRows.count)));
+          [groupVisualRows insertObject:[NSNull null] atIndex:rSlot];
+        }
+        CGFloat innerY = y + kGroupHdrH + 2.0;
+        for (id item in groupVisualRows) {
+          NSRect rFrame = NSMakeRect(blockX + 4.0, innerY,
+                                     std::max<CGFloat>(0.0, blockW - 8.0),
+                                     kTabRowHeight);
+          if (item == [NSNull null]) {
+            _dragPreviewSlotFrameInDoc = rFrame;
+          } else {
+            LightTabRowView* r = (LightTabRowView*)item;
+            if (isExpandingGroup) {
+              NSRect startRowFrame;
+              if (r.isHidden || NSIsEmptyRect(currentVisualFrame(r))) {
+                startRowFrame = NSMakeRect(rFrame.origin.x, startBlockY,
+                                           rFrame.size.width,
+                                           rFrame.size.height);
+                [r.layer removeAllAnimations];
+                r.hidden = NO;
+                r.frame = startRowFrame;
+                r.alphaValue = 0.0;
+                [r layoutSubtreeIfNeeded];
+              } else {
+                startRowFrame = currentVisualFrame(r);
+                CGFloat curAlpha = currentVisualAlpha(r);
+                [r.layer removeAllAnimations];
+                r.hidden = NO;
+                r.frame = startRowFrame;
+                r.alphaValue = curAlpha;
+              }
+              rowAnimSpecs.push_back(
+                  {r, startRowFrame, rFrame, startYHdr, targetYHdr, YES});
+              [expandingRowsList addObject:r];
+              [_groupAnimRows addObject:r];
+            } else {
+              r.hidden = NO;
+              [viewsToPlace addObject:r];
+              [framesToPlace addObject:[NSValue valueWithRect:rFrame]];
+            }
+          }
+          innerY += kTabRowHeight + kTabRowSpacing;
+        }
+        CGFloat blockH =
+            (groupVisualRows.count > 0) ? ((innerY - y) + 3.0) : kGroupHdrH;
+        [viewsToPlace addObject:block];
+        [framesToPlace
+            addObject:[NSValue valueWithRect:NSMakeRect(blockX, y, blockW,
+                                                        blockH)]];
+        y += blockH + 4.0;
+      }
+    }
+  }
+
+  if (_inlinePlusButton) {
+    y += 2.0;
+    [viewsToPlace addObject:_inlinePlusButton];
+    [framesToPlace
+        addObject:[NSValue valueWithRect:NSMakeRect(6.0, y,
+                                                    std::max<CGFloat>(0.0,
+                                                                      w - 12.0),
+                                                    30.0)]];
+    y += 30.0 + 4.0;
+  }
+
+  for (LightTabRowView* stale in prevAnimRows) {
+    if (![_groupAnimRows containsObject:stale]) {
+      stale.layer.mask = nil;
+    }
+  }
+
+  // Keep document height at max(old, new) during the transition so expanding
+  // rows aren't clipped at the bottom and collapsing doesn't jump scroll offset.
+  const CGFloat finalY = y;
+  const CGFloat finalDocH =
+      std::max<CGFloat>(_scrollView.bounds.size.height, finalY + 6.0);
+  const CGFloat animDocH =
+      std::max<CGFloat>(_tabsDocumentView.frame.size.height, finalDocH);
+  _tabsDocumentView.frame = NSMakeRect(0.0, 0.0, w, animDocH);
+  [_tabHoverTrail syncCanvasBounds];
+  [_pinnedHoverTrail syncCanvasBounds];
+
+  constexpr NSTimeInterval kDuration = 0.24;
+  CAMediaTimingFunction* timing =
+      [CAMediaTimingFunction functionWithControlPoints:0.22 :1.0 :0.36 :1.0];
+
+  __weak __typeof(self) weakSelf = self;
+  [NSAnimationContext runAnimationGroup:^(NSAnimationContext* ctx) {
+    ctx.duration = kDuration;
+    ctx.timingFunction = timing;
+
+    for (NSUInteger i = 0; i < viewsToPlace.count; ++i) {
+      NSRect target = framesToPlace[i].rectValue;
+      if (!NSEqualRects(viewsToPlace[i].frame, target)) {
+        viewsToPlace[i].animator.frame = target;
+      }
+    }
+
+    for (const auto& spec : rowAnimSpecs) {
+      LightTabRowView* r = spec.row;
+      r.animator.frame = spec.targetFrame;
+      r.animator.alphaValue = spec.expanding ? 1.0 : 0.0;
+
+      // Synchronized header-edge clip mask: because row.y(p) and mask.top(p)
+      // use the identical timing curve, row.y(p) + mask.top(p) === Y_hdr(p)
+      // identically at every instant p in [0, 1], keeping rows cleanly tucked
+      // strictly beneath the 34pt group header line with zero text bleed.
+      CALayer* rowLayer = r.layer;
+      if (rowLayer) {
+        const CGFloat rW =
+            std::max<CGFloat>(spec.startFrame.size.width,
+                              spec.targetFrame.size.width);
+        const CGFloat rH = spec.targetFrame.size.height;
+        const CGFloat topClipStart = spec.startYHdr - spec.startFrame.origin.y;
+        const CGFloat topClipEnd = spec.targetYHdr - spec.targetFrame.origin.y;
+        const CGFloat hStart = std::max<CGFloat>(0.0, rH - topClipStart);
+        const CGFloat hEnd = std::max<CGFloat>(0.0, rH - topClipEnd);
+        const BOOL flipped = rowLayer.geometryFlipped;
+        const CGRect startRect =
+            flipped ? CGRectMake(0.0, rH - hStart, rW, hStart)
+                    : CGRectMake(0.0, 0.0, rW, hStart);
+        const CGRect endRect =
+            flipped ? CGRectMake(0.0, rH - hEnd, rW, hEnd)
+                    : CGRectMake(0.0, 0.0, rW, hEnd);
+
+        CALayer* mask = [CALayer layer];
+        mask.backgroundColor = NSColor.blackColor.CGColor;
+        mask.anchorPoint = CGPointZero;
+
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        mask.position = endRect.origin;
+        mask.bounds = CGRectMake(0.0, 0.0, endRect.size.width,
+                                 endRect.size.height);
+        rowLayer.mask = mask;
+        [CATransaction commit];
+
+        CABasicAnimation* posAnim =
+            [CABasicAnimation animationWithKeyPath:@"position"];
+        posAnim.fromValue = [NSValue valueWithPoint:startRect.origin];
+        posAnim.toValue = [NSValue valueWithPoint:endRect.origin];
+        posAnim.duration = kDuration;
+        posAnim.timingFunction = timing;
+        [mask addAnimation:posAnim forKey:@"groupClipPos"];
+
+        CABasicAnimation* boundsAnim =
+            [CABasicAnimation animationWithKeyPath:@"bounds"];
+        boundsAnim.fromValue = [NSValue
+            valueWithRect:CGRectMake(0.0, 0.0, startRect.size.width,
+                                     startRect.size.height)];
+        boundsAnim.toValue = [NSValue
+            valueWithRect:CGRectMake(0.0, 0.0, endRect.size.width,
+                                     endRect.size.height)];
+        boundsAnim.duration = kDuration;
+        boundsAnim.timingFunction = timing;
+        [mask addAnimation:boundsAnim forKey:@"groupClipBounds"];
+      }
+    }
+  }
+                      completionHandler:^{
+                        __strong __typeof(weakSelf) s = weakSelf;
+                        if (!s || s->_groupAnimGen != animGen) {
+                          return;
+                        }
+                        s->_groupCollapseAnimInFlight = NO;
+                        for (LightTabRowView* r in collapsingRowsList) {
+                          r.layer.mask = nil;
+                          r.hidden = YES;
+                          if (r != s->_dragSourceView &&
+                              (!s->_draggedGroupRows ||
+                               ![s->_draggedGroupRows containsObject:r])) {
+                            r.alphaValue = 1.0;
+                          }
+                        }
+                        for (LightTabRowView* r in expandingRowsList) {
+                          r.layer.mask = nil;
+                          if (r != s->_dragSourceView &&
+                              (!s->_draggedGroupRows ||
+                               ![s->_draggedGroupRows containsObject:r])) {
+                            r.alphaValue = 1.0;
+                          }
+                        }
+                        [s->_groupAnimRows removeAllObjects];
+                        CGFloat curW =
+                            s->_scrollView ? s->_scrollView.bounds.size.width : w;
+                        CGFloat settledDocH = std::max<CGFloat>(
+                            s->_scrollView ? s->_scrollView.bounds.size.height
+                                           : 0.0,
+                            finalY + 6.0);
+                        s->_tabsDocumentView.frame =
+                            NSMakeRect(0.0, 0.0, curW, settledDocH);
+                        [s->_tabHoverTrail syncCanvasBounds];
+                        [s->_pinnedHoverTrail syncCanvasBounds];
+                      }];
+}
+
 - (void)toggleCollapsed {
   _pinned = !_pinned;
   [NSUserDefaults.standardUserDefaults setBool:!_pinned
@@ -11758,6 +13238,7 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
   } else {
     [self ensureHoverWatchTimerRunning];
   }
+  [self updateFloatingDownloadButtonAnimated:YES fastHide:NO];
   [self animateAppFramePaddingToTarget];
   [self layoutOuterGlassGeometryForce:YES];
   if (_bridge) {
@@ -13088,6 +14569,9 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
     _securityIconView.image =
         SymbolImage(@"sparkles", 11.0, NSFontWeightMedium);
     _addressContainer.securityIconInteractive = YES;
+    if (host == "downloads" && _floatingDownloadIndicatorActive) {
+      [self suppressFloatingDownloadIndicatorAllWindowsAnimated:YES];
+    }
   } else {
     _fullAddressString = base::SysUTF8ToNSString(url.spec());
     std::u16string formatted = url_formatter::FormatUrl(
@@ -13126,7 +14610,10 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
   return NSMakeSize(std::max<CGFloat>(100.0, w - 12.0), kTabRowHeight);
 }
 
-- (int)modelIndexForVisualSlot:(int)slot pinned:(BOOL)targetPinned {
+- (int)modelIndexForVisualSlot:(int)slot
+                        pinned:(BOOL)targetPinned
+                    groupToken:(NSString*)groupToken
+                  groupRowSlot:(int)groupRowSlot {
   if (!_bridge || !_bridge->browser()) {
     return slot;
   }
@@ -13143,13 +14630,40 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
     }
     return std::clamp(slot, 0, otherPinned);
   }
-  // Unpinned visual slot -> count non-dragged unpinned tabs preceding `slot`.
   int nonDraggedPinned = 0;
   for (LightPinnedTileView* tile in _pinnedTileViews) {
     if (tile != _dragSourceView) {
       nonDraggedPinned++;
     }
   }
+  if (groupToken.length > 0) {
+    int tabsBefore = 0;
+    for (id entry in _layoutEntries) {
+      if (entry == _dragSourceView) {
+        continue;
+      }
+      if ([entry isKindOfClass:[LightTabRowView class]]) {
+        tabsBefore += 1;
+      } else if ([entry isKindOfClass:[NSDictionary class]]) {
+        NSDictionary* dict = (NSDictionary*)entry;
+        LightTabGroupBlockView* block = dict[@"block"];
+        NSArray<LightTabRowView*>* rows = dict[@"rows"];
+        int nonDraggedInGroup = 0;
+        for (LightTabRowView* r in rows) {
+          if (r != _dragSourceView) {
+            nonDraggedInGroup += 1;
+          }
+        }
+        if ([block.groupToken isEqualToString:groupToken]) {
+          tabsBefore += std::clamp(groupRowSlot, 0, nonDraggedInGroup);
+          return nonDraggedPinned + tabsBefore;
+        }
+        tabsBefore += nonDraggedInGroup;
+      }
+    }
+    return nonDraggedPinned + tabsBefore;
+  }
+  // Unpinned standalone visual slot -> count non-dragged unpinned tabs before `slot`.
   int tabsBefore = 0;
   int entryIdx = 0;
   for (id entry in _layoutEntries) {
@@ -13178,9 +14692,12 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
                          view:(NSView*)sourceView
                        pinned:(BOOL)fromPinned
                   screenPoint:(NSPoint)scrPt {
-  if (!_window || !_overlayView || !sourceView || !_bridge) {
+  if (!_window || !_overlayView || !sourceView || !_bridge ||
+      _openMenuCount > 0 || ([NSEvent pressedMouseButtons] & 1) == 0) {
     return;
   }
+  [self cancelInFlightGroupAnimation];
+  [self cancelDragSpringLoad];
   [_urlBarHoverTrail cancelAllAnimated:NO];
   [_tabHoverTrail cancelAllAnimated:NO];
   [_pinnedHoverTrail cancelAllAnimated:NO];
@@ -13189,8 +14706,12 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
   _dragSourceView = sourceView;
   _dragDropTargetPinned = fromPinned;
   _dragDropTargetIndex = tabIndex;
+  _dragOriginGroupToken = nil;
+  _dragOriginGroupRowSlot = 0;
+  _dragDropTargetGroupToken = nil;
+  _dragDropTargetGroupRowSlot = 0;
 
-  // Determine initial visual slot index in its starting zone.
+  // Determine initial visual slot index in its starting zone (including inside a group).
   _dragDropTargetSlot = 0;
   if (fromPinned) {
     for (NSUInteger i = 0; i < _pinnedTileViews.count; ++i) {
@@ -13205,6 +14726,20 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
       if (entry == sourceView) {
         _dragDropTargetSlot = slot;
         break;
+      }
+      if ([entry isKindOfClass:[NSDictionary class]]) {
+        NSDictionary* dict = (NSDictionary*)entry;
+        NSArray<LightTabRowView*>* rows = dict[@"rows"];
+        NSUInteger rowIdx = [rows indexOfObject:(LightTabRowView*)sourceView];
+        if (rowIdx != NSNotFound) {
+          LightTabGroupBlockView* block = dict[@"block"];
+          _dragOriginGroupToken = [block.groupToken copy];
+          _dragOriginGroupRowSlot = static_cast<int>(rowIdx);
+          _dragDropTargetGroupToken = [block.groupToken copy];
+          _dragDropTargetGroupRowSlot = static_cast<int>(rowIdx);
+          _dragDropTargetSlot = slot;
+          break;
+        }
       }
       slot++;
     }
@@ -13320,10 +14855,15 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
 
   BOOL targetPinned = _draggedFromPinned;
   int targetSlot = _dragOriginSlot;
+  NSString* targetGroupToken = _dragOriginGroupToken;
+  int targetGroupRowSlot = _dragOriginGroupRowSlot;
+  NSString* hoveredCollapsedGroupToken = nil;
 
   if (inSidebarX) {
     targetPinned = (docPt.y <= pinnedThresholdY);
     if (targetPinned) {
+      targetGroupToken = nil;
+      targetGroupRowSlot = 0;
       // Deterministic cell math in the 3-column pinned grid — zero oscillation!
       CGFloat contentW = std::max<CGFloat>(1.0, w - kPadX * 2.0);
       int row = std::max(
@@ -13337,7 +14877,9 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
                          static_cast<int>(std::floor(colFraction * itemsInRow)));
       targetSlot = std::clamp(rowStart + col, 0, otherPinnedCount);
     } else {
-      // Deterministic slot math in unpinned list from un-gapped entry heights!
+      targetGroupToken = nil;
+      targetGroupRowSlot = 0;
+      // Deterministic slot & group-interior math from un-gapped heights!
       int otherPinnedRows =
           otherPinnedCount > 0
               ? ((otherPinnedCount + kMaxPerRow - 1) / kMaxPerRow)
@@ -13350,23 +14892,60 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
         if (entry == _dragSourceView) {
           continue;
         }
-        CGFloat entryH = kTabRowHeight + kTabRowSpacing;
         if ([entry isKindOfClass:[NSDictionary class]]) {
           NSDictionary* dict = (NSDictionary*)entry;
+          LightTabGroupBlockView* block = dict[@"block"];
           BOOL collapsed = [dict[@"collapsed"] boolValue];
-          if (collapsed) {
-            entryH = 38.0;
-          } else {
-            NSArray<LightTabRowView*>* rows = dict[@"rows"];
-            int cnt = 0;
-            for (LightTabRowView* r in rows) {
-              if (r != _dragSourceView) {
-                cnt++;
-              }
+          NSArray<LightTabRowView*>* rows = dict[@"rows"];
+          int otherRows = 0;
+          for (LightTabRowView* r in rows) {
+            if (r != _dragSourceView) {
+              otherRows++;
             }
-            entryH = 36.0 + cnt * (kTabRowHeight + kTabRowSpacing) + 7.0;
+          }
+          if (collapsed) {
+            constexpr CGFloat kCollapsedH = 38.0;
+            if (docPt.y < baseY + 8.0) {
+              break;  // Standalone above collapsed group.
+            }
+            if (docPt.y <= baseY + 29.0) {
+              targetGroupToken = block.groupToken;
+              targetGroupRowSlot = otherRows;
+              hoveredCollapsedGroupToken = block.groupToken;
+              break;
+            }
+            baseY += kCollapsedH;
+            slot++;
+            continue;
+          } else {
+            CGFloat innerStart = baseY + 36.0;
+            CGFloat entryH =
+                (otherRows > 0)
+                    ? (36.0 + otherRows * (kTabRowHeight + kTabRowSpacing) + 7.0)
+                    : 38.0;
+            if (docPt.y < baseY + 11.0) {
+              break;  // Standalone above expanded group.
+            }
+            if (docPt.y < baseY + entryH - 6.0) {
+              targetGroupToken = block.groupToken;
+              int rSlot = 0;
+              for (int r = 0; r < otherRows; ++r) {
+                if (docPt.y <
+                    innerStart + r * (kTabRowHeight + kTabRowSpacing) +
+                        (kTabRowHeight + kTabRowSpacing) * 0.5) {
+                  break;
+                }
+                rSlot++;
+              }
+              targetGroupRowSlot = rSlot;
+              break;
+            }
+            baseY += entryH;
+            slot++;
+            continue;
           }
         }
+        CGFloat entryH = kTabRowHeight + kTabRowSpacing;
         if (docPt.y < baseY + entryH * 0.5) {
           break;
         }
@@ -13377,14 +14956,69 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
     }
   }
 
+  // Spring-load collapsed tab groups after hovering for 0.35s so the user can
+  // drop directly into an exact position inside the newly expanded group!
+  for (LightTabGroupBlockView* block in _groupBlockViews) {
+    block.dragDropHighlighted =
+        (hoveredCollapsedGroupToken.length > 0 &&
+         [block.groupToken isEqualToString:hoveredCollapsedGroupToken]);
+  }
+  BOOL springSame =
+      (hoveredCollapsedGroupToken == _dragSpringLoadGroupToken) ||
+      (hoveredCollapsedGroupToken && _dragSpringLoadGroupToken &&
+       [hoveredCollapsedGroupToken isEqualToString:_dragSpringLoadGroupToken]);
+  if (!springSame) {
+    [_dragSpringLoadTimer invalidate];
+    _dragSpringLoadTimer = nil;
+    _dragSpringLoadGroupToken = [hoveredCollapsedGroupToken copy];
+    if (_dragSpringLoadGroupToken.length > 0) {
+      NSString* tokenToExpand = [_dragSpringLoadGroupToken copy];
+      __weak __typeof(self) weakSelf = self;
+      _dragSpringLoadTimer = [NSTimer
+          scheduledTimerWithTimeInterval:0.35
+                                 repeats:NO
+                                   block:^(NSTimer* timer) {
+                                     __strong __typeof(weakSelf) s = weakSelf;
+                                     if (!s || s->_draggedTabIndex < 0 ||
+                                         ![s->_dragSpringLoadGroupToken
+                                             isEqualToString:tokenToExpand]) {
+                                       return;
+                                     }
+                                     s->_dragSpringLoadTimer = nil;
+                                     s->_dragSpringLoadGroupToken = nil;
+                                     if (s->_bridge) {
+                                       s->_bridge->SetGroupCollapsedToken(
+                                           tokenToExpand, false);
+                                       [[NSHapticFeedbackManager defaultPerformer]
+                                           performFeedbackPattern:
+                                               NSHapticFeedbackPatternAlignment
+                                                  performanceTime:
+                                                      NSHapticFeedbackPerformanceTimeNow];
+                                       [s updateTabDragAtScreenPoint:
+                                              NSEvent.mouseLocation];
+                                     }
+                                   }];
+    }
+  }
+
+  BOOL groupTokenChanged =
+      (targetGroupToken != _dragDropTargetGroupToken) &&
+      !(targetGroupToken && _dragDropTargetGroupToken &&
+        [targetGroupToken isEqualToString:_dragDropTargetGroupToken]);
   BOOL changed = (targetPinned != _dragDropTargetPinned) ||
-                 (targetSlot != _dragDropTargetSlot);
+                 (targetSlot != _dragDropTargetSlot) || groupTokenChanged ||
+                 (targetGroupRowSlot != _dragDropTargetGroupRowSlot);
   if (changed) {
     BOOL pinnedChanged = (targetPinned != _dragDropTargetPinned);
     _dragDropTargetPinned = targetPinned;
     _dragDropTargetSlot = targetSlot;
+    _dragDropTargetGroupToken = [targetGroupToken copy];
+    _dragDropTargetGroupRowSlot = targetGroupRowSlot;
     _dragDropTargetIndex =
-        [self modelIndexForVisualSlot:targetSlot pinned:targetPinned];
+        [self modelIndexForVisualSlot:targetSlot
+                               pinned:targetPinned
+                           groupToken:targetGroupToken
+                         groupRowSlot:targetGroupRowSlot];
 
     if (pinnedChanged && _dragGhostView) {
       // Smoothly center grab offset when morphing between wide row & compact tile.
@@ -13409,9 +15043,11 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
     return;
   }
   [self updateTabDragAtScreenPoint:scrPt];
+  [self cancelDragSpringLoad];
   int fromIdx = _draggedTabIndex;
   BOOL targetPinned = _dragDropTargetPinned;
   int targetIdx = _dragDropTargetIndex;
+  NSString* targetGroupTok = [_dragDropTargetGroupToken copy];
 
   LightDragGhostView* ghost = _dragGhostView;
   NSView* srcView = _dragSourceView;
@@ -13424,6 +15060,8 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
   _draggedTabIndex = -1;
   _dragSourceView = nil;
   _dragGhostView = nil;
+  _dragDropTargetGroupToken = nil;
+  _dragOriginGroupToken = nil;
 
   uintptr_t droppedWC = 0;
   BOOL droppedWasSelected = NO;
@@ -13444,7 +15082,8 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
       self->_recentlyDroppedPinnedWasSelected = droppedWasSelected;
     }
     if (self->_bridge) {
-      self->_bridge->DropTabAt(fromIdx, targetPinned ? true : false, targetIdx);
+      self->_bridge->DropTabAt(fromIdx, targetPinned ? true : false, targetIdx,
+                               targetGroupTok);
     }
   };
 
@@ -13454,6 +15093,219 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
     const NSTimeInterval landDuration = widthExpanding ? 0.20 : 0.16;
     [ghost animateLandingToOverlayRect:landingInOverlay
                               duration:landDuration
+                            completion:finishCommit];
+  } else {
+    finishCommit();
+  }
+}
+
+- (int)modelIndexForGroupVisualSlot:(int)slot {
+  int pinnedCount = static_cast<int>(_pinnedTileViews.count);
+  int tabsBefore = 0;
+  int entryIdx = 0;
+  for (id entry in _layoutEntries) {
+    if ([entry isKindOfClass:[NSDictionary class]] &&
+        ((NSDictionary*)entry)[@"block"] == _draggedGroupBlock) {
+      continue;
+    }
+    if (entryIdx >= slot) {
+      break;
+    }
+    if ([entry isKindOfClass:[LightTabRowView class]]) {
+      tabsBefore += 1;
+    } else if ([entry isKindOfClass:[NSDictionary class]]) {
+      NSArray<LightTabRowView*>* rows = entry[@"rows"];
+      tabsBefore += static_cast<int>(rows.count);
+    }
+    entryIdx += 1;
+  }
+  return pinnedCount + tabsBefore;
+}
+
+- (void)beginGroupDragWithToken:(NSString*)token
+                           view:(LightTabGroupBlockView*)blockView
+                    screenPoint:(NSPoint)scrPt {
+  if (!_window || !_overlayView || !blockView || token.length == 0 || !_bridge ||
+      _openMenuCount > 0 || ([NSEvent pressedMouseButtons] & 1) == 0) {
+    return;
+  }
+  [self cancelInFlightGroupAnimation];
+  [_urlBarHoverTrail cancelAllAnimated:NO];
+  [_tabHoverTrail cancelAllAnimated:NO];
+  [_pinnedHoverTrail cancelAllAnimated:NO];
+
+  // Find matching entry in _layoutEntries.
+  int originSlot = 0;
+  NSArray<LightTabRowView*>* memberRows = @[];
+  BOOL found = NO;
+  for (id entry in _layoutEntries) {
+    if ([entry isKindOfClass:[NSDictionary class]] &&
+        ((NSDictionary*)entry)[@"block"] == blockView) {
+      memberRows = ((NSDictionary*)entry)[@"rows"] ?: @[];
+      found = YES;
+      break;
+    }
+    originSlot++;
+  }
+  if (!found) {
+    return;
+  }
+
+  // Capture crisp live snapshot of the group card header + expanded member rows
+  // before hiding the originals (card tint/border is rendered directly on the
+  // GPU ghost layer so it never double-tints or drops on updateLayer views).
+  NSRect docRect = blockView.frame;
+  NSImage* snapshot = nil;
+  if (_tabsDocumentView && docRect.size.width > 1.0 &&
+      docRect.size.height > 1.0) {
+    [blockView setCardLayerSuppressedForSnapshot:YES];
+    NSBitmapImageRep* rep =
+        [_tabsDocumentView bitmapImageRepForCachingDisplayInRect:docRect];
+    if (rep) {
+      [_tabsDocumentView cacheDisplayInRect:docRect toBitmapImageRep:rep];
+      snapshot = [[NSImage alloc] initWithSize:docRect.size];
+      [snapshot addRepresentation:rep];
+    }
+    [blockView setCardLayerSuppressedForSnapshot:NO];
+  }
+
+  _draggedGroupToken = [token copy];
+  _draggedGroupBlock = blockView;
+  _draggedGroupRows = [memberRows copy];
+  _draggedGroupHeight = docRect.size.height;
+  _dragOriginSlot = originSlot;
+  _dragDropTargetSlot = originSlot;
+  _dragDropTargetPinned = NO;
+  _dragDropTargetIndex = [self modelIndexForGroupVisualSlot:originSlot];
+
+  NSPoint winPt = [_window convertPointFromScreen:scrPt];
+  NSPoint overlayPt = [_overlayView convertPoint:winPt fromView:nil];
+  NSRect srcInOverlay =
+      [_overlayView convertRect:blockView.bounds fromView:blockView];
+  _dragGrabOffset = NSMakePoint(overlayPt.x - NSMidX(srcInOverlay),
+                                overlayPt.y - NSMidY(srcInOverlay));
+
+  [_groupDragGhostView removeFromSuperview];
+  _groupDragGhostView = [[LightGroupDragGhostView alloc]
+      initWithCardRect:srcInOverlay
+              snapshot:snapshot
+            groupColor:GroupColorForId(blockView.colorId)];
+  [_overlayView addSubview:_groupDragGhostView
+                positioned:NSWindowAbove
+                relativeTo:nil];
+
+  blockView.alphaValue = 0.0;
+  for (LightTabRowView* r in _draggedGroupRows) {
+    r.alphaValue = 0.0;
+  }
+  [self layoutTabRowsAnimated:NO];
+}
+
+- (void)updateGroupDragAtScreenPoint:(NSPoint)scrPt {
+  if (_draggedGroupToken.length == 0 || !_window || !_overlayView ||
+      !_tabsDocumentView) {
+    return;
+  }
+  NSPoint winPt = [_window convertPointFromScreen:scrPt];
+  NSPoint overlayPt = [_overlayView convertPoint:winPt fromView:nil];
+  NSPoint ghostCenter = NSMakePoint(overlayPt.x - _dragGrabOffset.x,
+                                    overlayPt.y - _dragGrabOffset.y);
+  if (_groupDragGhostView) {
+    [_groupDragGhostView moveCenterToOverlayPoint:ghostCenter];
+  }
+
+  NSPoint docPt = [_tabsDocumentView convertPoint:winPt fromView:nil];
+  CGFloat w =
+      _scrollView ? _scrollView.bounds.size.width : [self currentSidebarWidth];
+  constexpr CGFloat kGap = 6.0;
+  const CGFloat kTileH = [self pinnedTileHeightForWidth:w];
+  constexpr int kMaxPerRow = 3;
+  int pinnedCount = static_cast<int>(_pinnedTileViews.count);
+  int pinnedRows =
+      pinnedCount > 0 ? ((pinnedCount + kMaxPerRow - 1) / kMaxPerRow) : 0;
+  CGFloat baseY =
+      pinnedRows > 0 ? (4.0 + pinnedRows * (kTileH + kGap) + 4.0) : 4.0;
+
+  constexpr CGFloat kHorizontalSlop = 28.0;
+  const BOOL inSidebarX =
+      (docPt.x >= -kHorizontalSlop && docPt.x <= w + kHorizontalSlop);
+  int targetSlot = _dragOriginSlot;
+  if (inSidebarX) {
+    int slot = 0;
+    for (id entry in _layoutEntries) {
+      if ([entry isKindOfClass:[NSDictionary class]] &&
+          ((NSDictionary*)entry)[@"block"] == _draggedGroupBlock) {
+        continue;
+      }
+      CGFloat entryH = kTabRowHeight + kTabRowSpacing;
+      if ([entry isKindOfClass:[NSDictionary class]]) {
+        NSDictionary* dict = (NSDictionary*)entry;
+        BOOL collapsed = [dict[@"collapsed"] boolValue];
+        if (collapsed) {
+          entryH = 38.0;
+        } else {
+          NSArray<LightTabRowView*>* rows = dict[@"rows"];
+          entryH = 36.0 + static_cast<int>(rows.count) *
+                              (kTabRowHeight + kTabRowSpacing) +
+                   7.0;
+        }
+      }
+      if (docPt.y < baseY + entryH * 0.5) {
+        break;
+      }
+      baseY += entryH;
+      slot++;
+    }
+    targetSlot = slot;
+  }
+
+  if (targetSlot != _dragDropTargetSlot) {
+    _dragDropTargetSlot = targetSlot;
+    _dragDropTargetIndex = [self modelIndexForGroupVisualSlot:targetSlot];
+    [[NSHapticFeedbackManager defaultPerformer]
+        performFeedbackPattern:NSHapticFeedbackPatternAlignment
+               performanceTime:NSHapticFeedbackPerformanceTimeNow];
+    [self layoutTabRowsAnimated:YES];
+  }
+}
+
+- (void)endGroupDragAtScreenPoint:(NSPoint)scrPt {
+  if (_draggedGroupToken.length == 0) {
+    return;
+  }
+  [self updateGroupDragAtScreenPoint:scrPt];
+  NSString* token = _draggedGroupToken;
+  int targetIdx = _dragDropTargetIndex;
+
+  LightGroupDragGhostView* ghost = _groupDragGhostView;
+  LightTabGroupBlockView* block = _draggedGroupBlock;
+  NSArray<LightTabRowView*>* rows = _draggedGroupRows;
+  NSRect landingInOverlay = NSZeroRect;
+  if (!NSIsEmptyRect(_dragPreviewSlotFrameInDoc) && _tabsDocumentView &&
+      _overlayView) {
+    landingInOverlay = [_overlayView convertRect:_dragPreviewSlotFrameInDoc
+                                        fromView:_tabsDocumentView];
+  }
+
+  _draggedGroupToken = nil;
+  _draggedGroupBlock = nil;
+  _draggedGroupRows = nil;
+  _groupDragGhostView = nil;
+
+  auto finishCommit = ^{
+    [ghost removeFromSuperview];
+    block.alphaValue = 1.0;
+    for (LightTabRowView* r in rows) {
+      r.alphaValue = 1.0;
+    }
+    if (self->_bridge) {
+      self->_bridge->MoveGroupTokenToIndex(token, targetIdx);
+    }
+  };
+
+  if (ghost && !NSIsEmptyRect(landingInOverlay)) {
+    [ghost animateLandingToOverlayRect:landingInOverlay
+                              duration:0.16
                             completion:finishCommit];
   } else {
     finishCommit();
@@ -13711,6 +15563,11 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
   }
 
   // Group unpinned rows into contiguous Tab Group blocks and standalone rows.
+  const NSUInteger prevGroupCount = _groupBlockViews.count;
+  NSMutableDictionary<NSString*, NSNumber*>* currentGroupCollapsed =
+      [NSMutableDictionary dictionary];
+  NSMutableSet<NSString*>* newlyExpandedTokens = [NSMutableSet set];
+  NSMutableSet<NSString*>* newlyCollapsedTokens = [NSMutableSet set];
   [_layoutEntries removeAllObjects];
   NSUInteger groupBlockCursor = 0;
   LightTabGroupBlockView* blockToFocusRename = nil;
@@ -13784,6 +15641,19 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
           s->_bridge->CloseGroupToken(tok);
         }
       };
+      block.onDragStart = ^(NSString* tok, NSView* v, NSPoint scrPt) {
+        [weakSelf beginGroupDragWithToken:tok
+                                     view:(LightTabGroupBlockView*)v
+                              screenPoint:scrPt];
+      };
+      block.onDragAtScreenPoint = ^(NSString* tok, NSPoint scrPt) {
+        (void)tok;
+        [weakSelf updateGroupDragAtScreenPoint:scrPt];
+      };
+      block.onDragEnd = ^(NSString* tok, NSPoint scrPt) {
+        (void)tok;
+        [weakSelf endGroupDragAtScreenPoint:scrPt];
+      };
       block.menuProvider = ^NSMenu*(NSString* tok) {
         __strong __typeof(weakSelf) s = weakSelf;
         return s ? [s buildGroupContextMenuForToken:tok] : nil;
@@ -13804,6 +15674,15 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
     tab_groups::TabGroupColorId gColor =
         vd ? vd->color() : tab_groups::TabGroupColorId::kGrey;
     BOOL gCollapsed = vd ? (vd->is_collapsed() ? YES : NO) : NO;
+    currentGroupCollapsed[token] = @(gCollapsed);
+    NSNumber* prevCollapsed = _lastGroupCollapsedState[token];
+    if (prevCollapsed != nil && prevCollapsed.boolValue != gCollapsed) {
+      if (gCollapsed) {
+        [newlyCollapsedTokens addObject:token];
+      } else {
+        [newlyExpandedTokens addObject:token];
+      }
+    }
     BOOL isRenaming =
         (_renamingGroupToken.length > 0 &&
          [_renamingGroupToken isEqualToString:token]);
@@ -13832,6 +15711,8 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
     [_groupBlockViews removeLastObject];
   }
 
+  _lastGroupCollapsedState = currentGroupCollapsed;
+
   // Ensure every live tab view is visible and sweep any orphaned tab subviews.
   for (LightPinnedTileView* tile in _pinnedTileViews) {
     if (tile != _dragSourceView) {
@@ -13839,8 +15720,15 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
     }
   }
   for (LightTabRowView* row in _tabRowViews) {
-    if (row != _dragSourceView) {
+    if (row != _dragSourceView &&
+        (!_draggedGroupRows || ![_draggedGroupRows containsObject:row]) &&
+        ![_groupAnimRows containsObject:row]) {
       row.alphaValue = 1.0;
+    }
+  }
+  for (LightTabGroupBlockView* block in _groupBlockViews) {
+    if (block != _draggedGroupBlock) {
+      block.alphaValue = 1.0;
     }
   }
   for (NSView* sub in [_tabsDocumentView.subviews copy]) {
@@ -13854,7 +15742,22 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
     }
   }
 
-  [self layoutTabRows];
+  const BOOL structureChanged =
+      (prevPinnedCount != pinnedIndices.size()) ||
+      (prevUnpinnedCount != unpinnedIndices.size()) ||
+      (prevGroupCount != _groupBlockViews.count);
+  const BOOL hasGroupToggle =
+      (newlyExpandedTokens.count > 0 || newlyCollapsedTokens.count > 0);
+  if (hasGroupToggle && _sidebarVisible && _window.isVisible) {
+    [self animateTabGroupTransitionsExpanded:newlyExpandedTokens
+                                   collapsed:newlyCollapsedTokens];
+  } else if (_groupCollapseAnimInFlight && !structureChanged &&
+             _draggedTabIndex < 0 && _draggedGroupToken.length == 0) {
+    // Let the in-flight group collapse/expand animation finish smoothly rather
+    // than snapping frames on incidental favicon/title/selection updates.
+  } else {
+    [self layoutTabRows];
+  }
 
   if (blockToFocusRename) {
     dispatch_async(dispatch_get_main_queue(), ^{

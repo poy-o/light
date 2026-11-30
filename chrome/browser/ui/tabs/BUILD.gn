@@ -261,6 +261,10 @@ if (!is_android) {
       "//components/saved_tab_groups/internal:tab_group_sync_bridge",
       "//components/tab_groups",
     ]
+
+    if (is_mac) {
+      deps += [ "//chrome/browser/ui/views/frame:light_glass_modal_mac" ]
+    }
   }
 
   source_set("tab_model") {

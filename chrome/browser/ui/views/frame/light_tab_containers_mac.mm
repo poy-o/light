@@ -18,6 +18,7 @@
 #include "base/time/time.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/render_frame_host.h"
@@ -264,7 +265,10 @@ void LightClearTabContainerData(Profile* profile,
 content::WebContents* LightOpenNewTabInContainer(
     BrowserWindowInterface* browser,
     const std::string& container_id,
-    const GURL& initial_url) {
+    const GURL& initial_url,
+    int insert_index,
+    std::optional<tab_groups::TabGroupId> group,
+    bool pinned) {
   if (!browser) {
     return nullptr;
   }
@@ -305,7 +309,16 @@ content::WebContents* LightOpenNewTabInContainer(
                   std::make_unique<LightTabContainerUserData>(container->id));
   content::WebContents* raw_wc = wc.get();
 
-  model->AppendWebContents(std::move(wc), /*foreground=*/true);
+  if (insert_index >= 0 || group.has_value() || pinned) {
+    const int target_idx =
+        (insert_index >= 0) ? insert_index : model->count();
+    const int add_types = AddTabTypes::ADD_ACTIVE |
+                          AddTabTypes::ADD_INHERIT_OPENER |
+                          (pinned ? AddTabTypes::ADD_PINNED : 0);
+    model->InsertWebContentsAt(target_idx, std::move(wc), add_types, group);
+  } else {
+    model->AppendWebContents(std::move(wc), /*foreground=*/true);
+  }
 
   if (target_url.is_valid() && target_url != GURL("about:blank")) {
     content::NavigationController::LoadURLParams load_params(target_url);

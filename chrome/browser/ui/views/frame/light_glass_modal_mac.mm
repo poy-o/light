@@ -1496,6 +1496,354 @@ void LightCloseGlassExtensionUninstallPopup(void* handle) {
 }
 
 // -----------------------------------------------------------------------------
+// Centered Liquid Glass Confirmation Dialog (Tab Group Deletion / Ungroup)
+// -----------------------------------------------------------------------------
+namespace {
+struct ConfirmDialogState {
+  LightGlassExtensionInstallPanel* __strong panel = nil;
+  NSView* __strong contentView = nil;
+  NSWindow* __weak parentWindow = nil;
+  base::OnceCallback<void(int, bool)> on_result;
+  BOOL finished = NO;
+};
+
+std::unordered_map<void*, std::unique_ptr<ConfirmDialogState>>&
+ActiveConfirmDialogs() {
+  static auto* map =
+      new std::unordered_map<void*, std::unique_ptr<ConfirmDialogState>>();
+  return *map;
+}
+
+void FinishConfirmDialog(void* handle, int result, bool checked) {
+  auto& map = ActiveConfirmDialogs();
+  auto it = map.find(handle);
+  if (it == map.end()) {
+    return;
+  }
+  auto state = std::move(it->second);
+  map.erase(it);
+  if (!state || state->finished) {
+    return;
+  }
+  state->finished = YES;
+
+  LightGlassExtensionInstallPanel* p = state->panel;
+  NSView* content = state->contentView;
+  NSWindow* parentWin = state->parentWindow;
+  auto cb = std::move(state->on_result);
+
+  if (p) {
+    p.onCancel = nil;
+    p.onAccept = nil;
+    [p removeKeyMonitor];
+
+    constexpr CGFloat kExitBlur = 12.0;
+    constexpr CFTimeInterval kExitDur = 0.16;
+    if (content && content.layer) {
+      content.layerUsesCoreImageFilters = YES;
+      if (id blur = MakeModalGaussianBlurFilter(0.0)) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        content.layer.filters = @[ blur ];
+        [CATransaction commit];
+      }
+      [CATransaction begin];
+      [CATransaction setDisableActions:YES];
+      [content.layer setValue:@(kExitBlur)
+                   forKeyPath:@"filters.permBlur.inputRadius"];
+      CABasicAnimation* blurAnim = [CABasicAnimation
+          animationWithKeyPath:@"filters.permBlur.inputRadius"];
+      blurAnim.fromValue = @(0.0);
+      blurAnim.toValue = @(kExitBlur);
+      blurAnim.duration = kExitDur;
+      blurAnim.timingFunction = [CAMediaTimingFunction
+          functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+      [content.layer addAnimation:blurAnim forKey:@"confirmExitBlur"];
+      [CATransaction commit];
+    }
+
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext* ctx) {
+      ctx.duration = kExitDur;
+      ctx.timingFunction = [CAMediaTimingFunction
+          functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+      p.animator.alphaValue = 0.0;
+    }
+        completionHandler:^{
+          if (parentWin && p.parentWindow == parentWin) {
+            [parentWin removeChildWindow:p];
+          }
+          [p orderOut:nil];
+        }];
+  }
+
+  if (cb) {
+    std::move(cb).Run(result, checked);
+  }
+}
+}  // namespace
+
+void* LightShowGlassConfirmDialog(
+    gfx::NativeWindow parent_window,
+    const std::u16string& title,
+    const std::u16string& body,
+    const std::u16string& ok_label,
+    const std::u16string& cancel_label,
+    const std::u16string& checkbox_label,
+    const std::string& sf_symbol,
+    base::OnceCallback<void(int result, bool checkbox_checked)> on_result) {
+  NSWindow* parentWindow =
+      parent_window ? parent_window.GetNativeNSWindow()
+                    : (NSApp.keyWindow ?: NSApp.mainWindow);
+  if (!parentWindow) {
+    return nullptr;
+  }
+
+  const CGFloat kWidth = 360.0;
+  const CGFloat kPad = 20.0;
+  const CGFloat kIconSize = 34.0;
+  const CGFloat kBtnH = 30.0;
+  const CGFloat kBtnGap = 8.0;
+
+  NSString* titleStr = base::SysUTF16ToNSString(title);
+  NSTextField* titleField =
+      [NSTextField wrappingLabelWithString:(titleStr.length > 0 ? titleStr : @"")];
+  titleField.font = [NSFont systemFontOfSize:14.5 weight:NSFontWeightSemibold];
+  titleField.textColor = NSColor.labelColor;
+  const CGFloat titleMaxW = kWidth - kPad * 2.0 - (kIconSize + 12.0);
+  NSSize titleFit = [titleField sizeThatFits:NSMakeSize(titleMaxW, 80.0)];
+  const CGFloat titleH = std::ceil(titleFit.height);
+  const CGFloat headerH = std::max<CGFloat>(kIconSize, titleH);
+
+  CGFloat bodySectionH = headerH;
+
+  NSTextField* bodyField = nil;
+  if (!body.empty()) {
+    bodyField =
+        [NSTextField wrappingLabelWithString:base::SysUTF16ToNSString(body)];
+    bodyField.font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightRegular];
+    bodyField.textColor = NSColor.secondaryLabelColor;
+    NSSize fit = [bodyField sizeThatFits:NSMakeSize(kWidth - kPad * 2.0, 220.0)];
+    bodyField.frame =
+        NSMakeRect(kPad, 0, kWidth - kPad * 2.0, std::ceil(fit.height));
+    bodySectionH += 10.0 + std::ceil(fit.height);
+  }
+
+  NSButton* dontAskCheckbox = nil;
+  if (!checkbox_label.empty()) {
+    dontAskCheckbox =
+        [NSButton checkboxWithTitle:base::SysUTF16ToNSString(checkbox_label)
+                             target:nil
+                             action:nil];
+    dontAskCheckbox.font = [NSFont systemFontOfSize:12.5];
+    dontAskCheckbox.state = NSControlStateValueOff;
+    bodySectionH += 12.0 + 22.0;
+  }
+
+  const CGFloat totalH = kPad + bodySectionH + 18.0 + kBtnH + kPad;
+
+  NSRect pf = parentWindow.frame;
+  NSRect frame = NSMakeRect(std::floor(NSMidX(pf) - kWidth * 0.5),
+                            std::floor(NSMidY(pf) - totalH * 0.5 + 30.0),
+                            kWidth, totalH);
+  NSScreen* scr = parentWindow.screen ?: NSScreen.mainScreen;
+  if (scr) {
+    NSRect vf = scr.visibleFrame;
+    if (NSMaxX(frame) > NSMaxX(vf) - 12.0) {
+      frame.origin.x = std::floor(NSMaxX(vf) - kWidth - 12.0);
+    }
+    if (NSMinX(frame) < NSMinX(vf) + 12.0) {
+      frame.origin.x = std::floor(NSMinX(vf) + 12.0);
+    }
+    if (NSMinY(frame) < NSMinY(vf) + 12.0) {
+      frame.origin.y = std::floor(NSMinY(vf) + 12.0);
+    }
+    if (NSMaxY(frame) > NSMaxY(vf) - 12.0) {
+      frame.origin.y = std::floor(NSMaxY(vf) - totalH - 12.0);
+    }
+  }
+
+  LightGlassExtensionInstallPanel* panel =
+      [[LightGlassExtensionInstallPanel alloc]
+          initWithContentRect:frame
+                    styleMask:(NSWindowStyleMaskBorderless |
+                               NSWindowStyleMaskNonactivatingPanel)
+                      backing:NSBackingStoreBuffered
+                        defer:NO];
+  panel.opaque = NO;
+  panel.backgroundColor = [NSColor clearColor];
+  panel.hasShadow = YES;
+  panel.level = NSModalPanelWindowLevel;
+  panel.collectionBehavior = NSWindowCollectionBehaviorMoveToActiveSpace;
+  panel.releasedWhenClosed = NO;
+  panel.autorecalculatesKeyViewLoop = NO;
+  panel.dismissOnOutsideClick = YES;
+
+  NSView* root = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, kWidth, totalH)];
+  root.wantsLayer = YES;
+  root.layerUsesCoreImageFilters = YES;
+  root.layer.cornerRadius = kModalCornerRadius;
+  root.layer.cornerCurve = kCACornerCurveContinuous;
+  root.layer.masksToBounds = YES;
+  root.layer.borderWidth = 0.0;
+  panel.contentView = root;
+
+  NSView* glass = MakeLiquidGlassBackdrop(NSMakeRect(0, 0, kWidth, totalH),
+                                          kModalCornerRadius, 0.035);
+  panel.adaptiveGlassView = glass;
+  panel.extraGlassTint = 0.035;
+  [root addSubview:glass];
+
+  NSView* content =
+      [[NSView alloc] initWithFrame:NSMakeRect(0, 0, kWidth, totalH)];
+  content.wantsLayer = YES;
+  content.layerUsesCoreImageFilters = YES;
+  content.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+  [glass addSubview:content];
+
+  CGFloat topY = totalH - kPad;
+
+  NSView* iconBadge = [[NSView alloc]
+      initWithFrame:NSMakeRect(kPad,
+                               topY - std::floor((headerH + kIconSize) * 0.5),
+                               kIconSize, kIconSize)];
+  iconBadge.wantsLayer = YES;
+  iconBadge.layer.cornerRadius = 9.0;
+  iconBadge.layer.cornerCurve = kCACornerCurveContinuous;
+  iconBadge.layer.backgroundColor =
+      [NSColor.labelColor colorWithAlphaComponent:0.10].CGColor;
+  [content addSubview:iconBadge];
+
+  NSString* symName =
+      sf_symbol.empty() ? @"trash.fill" : base::SysUTF8ToNSString(sf_symbol);
+  NSImageView* iconView =
+      [[NSImageView alloc] initWithFrame:NSMakeRect(0, 0, kIconSize, kIconSize)];
+  NSImage* img = [NSImage imageWithSystemSymbolName:symName
+                           accessibilityDescription:nil];
+  if (img) {
+    NSImageSymbolConfiguration* cfg = [NSImageSymbolConfiguration
+        configurationWithPointSize:14.5
+                            weight:NSFontWeightMedium];
+    iconView.image = [img imageWithSymbolConfiguration:cfg];
+  }
+  iconView.contentTintColor = NSColor.labelColor;
+  iconView.imageScaling = NSImageScaleNone;
+  iconView.imageAlignment = NSImageAlignCenter;
+  [iconBadge addSubview:iconView];
+
+  titleField.frame =
+      NSMakeRect(kPad + kIconSize + 12.0,
+                 topY - std::floor((headerH + titleH) * 0.5), titleMaxW, titleH);
+  [content addSubview:titleField];
+
+  CGFloat curY = topY - headerH;
+  if (bodyField) {
+    curY -= 10.0 + bodyField.frame.size.height;
+    bodyField.frame =
+        NSMakeRect(kPad, curY, kWidth - kPad * 2.0, bodyField.frame.size.height);
+    [content addSubview:bodyField];
+  }
+  if (dontAskCheckbox) {
+    curY -= 12.0 + 22.0;
+    dontAskCheckbox.frame = NSMakeRect(kPad, curY, kWidth - kPad * 2.0, 22.0);
+    [content addSubview:dontAskCheckbox];
+  }
+
+  auto state = std::make_unique<ConfirmDialogState>();
+  state->panel = panel;
+  state->contentView = content;
+  state->parentWindow = parentWindow;
+  state->on_result = std::move(on_result);
+  void* handle = state.get();
+  ActiveConfirmDialogs()[handle] = std::move(state);
+
+  panel.onCancel = ^{
+    FinishConfirmDialog(handle, /*result=*/-1, /*checked=*/false);
+  };
+  panel.onAccept = ^{
+    bool checked =
+        dontAskCheckbox && dontAskCheckbox.state == NSControlStateValueOn;
+    FinishConfirmDialog(handle, /*result=*/1, checked);
+  };
+
+  NSString* cancelTitle = !cancel_label.empty()
+                              ? base::SysUTF16ToNSString(cancel_label)
+                              : @"Cancel";
+  NSString* okTitle =
+      !ok_label.empty() ? base::SysUTF16ToNSString(ok_label) : @"OK";
+
+  CGFloat btnW = (kWidth - kPad * 2.0 - kBtnGap) * 0.5;
+  LightGlassPillButton* cancelBtn =
+      [[LightGlassPillButton alloc] initWithTitle:cancelTitle primary:NO];
+  cancelBtn.frame = NSMakeRect(kPad, kPad, btnW, kBtnH);
+  cancelBtn.onClick = ^{
+    FinishConfirmDialog(handle, /*result=*/0, /*checked=*/false);
+  };
+  [content addSubview:cancelBtn];
+
+  LightGlassPillButton* okBtn =
+      [[LightGlassPillButton alloc] initWithTitle:okTitle primary:YES];
+  okBtn.frame = NSMakeRect(kPad + btnW + kBtnGap, kPad, btnW, kBtnH);
+  okBtn.onClick = ^{
+    bool checked =
+        dontAskCheckbox && dontAskCheckbox.state == NSControlStateValueOn;
+    FinishConfirmDialog(handle, /*result=*/1, checked);
+  };
+  [content addSubview:okBtn];
+
+  [parentWindow addChildWindow:panel ordered:NSWindowAbove];
+  StripFocusRingsRecursively(panel.contentView);
+  [panel installKeyMonitor];
+
+  constexpr CGFloat kEnterBlur = 12.0;
+  constexpr CFTimeInterval kEnterDur = 0.20;
+  panel.alphaValue = 0.75;
+  if (content.layer) {
+    if (id blur = MakeModalGaussianBlurFilter(kEnterBlur)) {
+      [CATransaction begin];
+      [CATransaction setDisableActions:YES];
+      content.layer.filters = @[ blur ];
+      [CATransaction commit];
+    }
+  }
+  [panel orderFront:nil];
+
+  if (content.layer) {
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [CATransaction setCompletionBlock:^{
+      content.layer.filters = nil;
+    }];
+    [content.layer setValue:@(0.0)
+                 forKeyPath:@"filters.permBlur.inputRadius"];
+    CABasicAnimation* blurAnim = [CABasicAnimation
+        animationWithKeyPath:@"filters.permBlur.inputRadius"];
+    blurAnim.fromValue = @(kEnterBlur);
+    blurAnim.toValue = @(0.0);
+    blurAnim.duration = kEnterDur;
+    blurAnim.timingFunction = [CAMediaTimingFunction
+        functionWithControlPoints:0.16 :1.0 :0.30 :1.0];
+    [content.layer addAnimation:blurAnim forKey:@"confirmEnterBlur"];
+    [CATransaction commit];
+  }
+
+  [NSAnimationContext runAnimationGroup:^(NSAnimationContext* ctx) {
+    ctx.duration = kEnterDur;
+    ctx.timingFunction =
+        [CAMediaTimingFunction functionWithControlPoints:0.16 :1.0 :0.30 :1.0];
+    panel.animator.alphaValue = 1.0;
+  }
+                      completionHandler:nil];
+  return handle;
+}
+
+void LightCloseGlassConfirmDialog(void* handle) {
+  if (!handle) {
+    return;
+  }
+  FinishConfirmDialog(handle, /*result=*/-1, /*checked=*/false);
+}
+
+// -----------------------------------------------------------------------------
 // Native macOS Liquid Glass Site Permission Prompt
 // -----------------------------------------------------------------------------
 namespace {
