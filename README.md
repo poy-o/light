@@ -1,8 +1,9 @@
 # Light
 
-Liquid glass sidebar, native passkeys support (see below), redesigned UI.
+Liquid glass sidebar, native passkeys support, redesigned UI.
 
-Because `com.apple.developer.web-browser.public-key-credential`, `com.apple.application-identifier`, and `keychain-access-groups` are restricted Apple entitlements, macOS AMFI (`amfid`) rejects ad-hoc signed builds carrying them unless the binary's `cdhash` is allowed with [**Lakr233/amfi-allow**](https://github.com/Lakr233/amfi-allow).
+> [!NOTE]
+> Since native keychain access requires restricted apple entitlements, [**Lakr233/amfi-allow**](https://github.com/Lakr233/amfi-allow) is used to grant entitlements. Passkey support requires `./sign.sh`, as shown below.
 
 ## Building
 
@@ -12,17 +13,12 @@ Because `com.apple.developer.web-browser.public-key-credential`, `com.apple.appl
    autoninja -C out/Release_GN_arm64 chrome
    ```
 
-2. Ad-hoc sign the built app (`out/Release_GN_arm64/Chromium.app`) with Passkeys entitlements and register its `cdhash` with `amfi-allow` (auto-installs `amfi-allow` if missing):
+2. Ad-hoc sign the app (`out/Release_GN_arm64/Light.app`) with proper entitlements using this script:
    ```bash
-   ./sign_passkeys.sh
+   ./sign.sh
    ```
 
-   You can also pass one or more `.app` bundles explicitly:
+3. Launch:
    ```bash
-   ./sign_passkeys.sh --app out/Release_GN_arm64/Chromium.app
-   ```
-
-3. Launch the browser:
-   ```bash
-   open out/Release_GN_arm64/Chromium.app
+   open out/Release_GN_arm64/Light.app
    ```
