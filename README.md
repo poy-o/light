@@ -1,6 +1,6 @@
 # Light
 
-Liquid glass sidebar, native passkeys support, redesigned UI.
+Liquid glass sidebar, native passkeys support, redesigned UI. Built on [Chromium](https://github.com/chromium/chromium) (BSD-3-Clause).
 
 > [!NOTE]
 > Since native keychain access requires restricted apple entitlements, [**Lakr233/amfi-allow**](https://github.com/Lakr233/amfi-allow) is used to grant entitlements. Passkey support requires `./sign.sh`, as shown below.
