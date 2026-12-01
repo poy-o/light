@@ -1063,7 +1063,8 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
 @property(nonatomic, copy) void (^onClose)(int index);
 @property(nonatomic, copy) void (^onResetPin)(int index);
 @property(nonatomic, copy) void (^onDragStart)(int index, NSView* view,
-                                               NSPoint screenPt);
+                                               NSPoint screenPt,
+                                               BOOL duplicate);
 @property(nonatomic, copy) void (^onDragAtScreenPoint)(int index, NSPoint screenPt);
 @property(nonatomic, copy) void (^onDragEnd)(int index, NSPoint screenPt);
 @property(nonatomic, copy) NSMenu* (^menuProvider)(int index);
@@ -1105,6 +1106,8 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
   BOOL _hovered;
   BOOL _pressed;
   NSPoint _dragStartScreen;
+  NSEventModifierFlags _mouseDownMods;
+  BOOL _pendingCmdSelect;
   BOOL _mouseDownActive;
   BOOL _dragging;
 }
@@ -1533,6 +1536,7 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
 - (void)cancelDragTracking {
   _mouseDownActive = NO;
   _dragging = NO;
+  _pendingCmdSelect = NO;
   if (_pressed) {
     [self animatePressState:NO];
   }
@@ -1550,11 +1554,18 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
   [self animatePressState:YES];
   NSEventModifierFlags mods =
       event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+  _mouseDownMods = mods;
+  _pendingCmdSelect = NO;
   if (event.clickCount == 2 &&
       !(mods & (NSEventModifierFlagShift | NSEventModifierFlagCommand))) {
     if (_onResetPin) {
       _onResetPin(_tabIndex);
     }
+  } else if ((mods & NSEventModifierFlagCommand) != 0 &&
+             (mods & NSEventModifierFlagShift) == 0) {
+    // Defer Cmd+click multi-select until mouseUp so Cmd+drag duplicates
+    // cleanly without toggling multi-selection on the original tab.
+    _pendingCmdSelect = YES;
   } else if (_onSelect) {
     _onSelect(_tabIndex, mods);
   }
@@ -1568,9 +1579,12 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
   if (!_dragging && std::hypot(scr.x - _dragStartScreen.x,
                               scr.y - _dragStartScreen.y) >= 5.0) {
     _dragging = YES;
+    _pendingCmdSelect = NO;
     [self animatePressState:NO];
     if (_onDragStart) {
-      _onDragStart(_tabIndex, self, scr);
+      BOOL dup = ((_mouseDownMods & NSEventModifierFlagCommand) != 0) ||
+                 ((event.modifierFlags & NSEventModifierFlagCommand) != 0);
+      _onDragStart(_tabIndex, self, scr, dup);
     }
   }
   if (_dragging && _onDragAtScreenPoint) {
@@ -1580,13 +1594,19 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
 
 - (void)mouseUp:(NSEvent*)event {
   BOOL wasDown = _mouseDownActive;
+  BOOL pendingCmd = _pendingCmdSelect;
+  NSEventModifierFlags downMods = _mouseDownMods;
   _mouseDownActive = NO;
+  _pendingCmdSelect = NO;
   if (wasDown && _dragging && _onDragEnd) {
     NSPoint scr = [self.window convertPointToScreen:event.locationInWindow];
     _dragging = NO;
     _onDragEnd(_tabIndex, scr);
   } else {
     _dragging = NO;
+    if (wasDown && pendingCmd && _onSelect) {
+      _onSelect(_tabIndex, downMods);
+    }
   }
   [self animatePressState:NO];
 }
@@ -2297,7 +2317,8 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
                                             NSEventModifierFlags mods);
 @property(nonatomic, copy) void (^onClose)(int index);
 @property(nonatomic, copy) void (^onDragStart)(int index, NSView* view,
-                                               NSPoint screenPt);
+                                               NSPoint screenPt,
+                                               BOOL duplicate);
 @property(nonatomic, copy) void (^onDragAtScreenPoint)(int index, NSPoint screenPt);
 @property(nonatomic, copy) void (^onDragEnd)(int index, NSPoint screenPt);
 @property(nonatomic, copy) NSMenu* (^menuProvider)(int index);
@@ -2321,6 +2342,8 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
   NSTrackingArea* __strong _trackingArea;
   BOOL _hovered;
   NSPoint _dragStartScreen;
+  NSEventModifierFlags _mouseDownMods;
+  BOOL _pendingCmdSelect;
   BOOL _mouseDownActive;
   BOOL _dragging;
 }
@@ -2472,6 +2495,7 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
 - (void)cancelDragTracking {
   _mouseDownActive = NO;
   _dragging = NO;
+  _pendingCmdSelect = NO;
 }
 
 - (void)mouseDown:(NSEvent*)event {
@@ -2483,9 +2507,16 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
   _dragStartScreen = [self.window convertPointToScreen:event.locationInWindow];
   _mouseDownActive = YES;
   _dragging = NO;
-  if (_onSelect) {
-    NSEventModifierFlags mods =
-        event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+  NSEventModifierFlags mods =
+      event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+  _mouseDownMods = mods;
+  _pendingCmdSelect = NO;
+  if ((mods & NSEventModifierFlagCommand) != 0 &&
+      (mods & NSEventModifierFlagShift) == 0) {
+    // Defer Cmd+click multi-select until mouseUp so Cmd+drag duplicates
+    // cleanly without toggling multi-selection on the original tab.
+    _pendingCmdSelect = YES;
+  } else if (_onSelect) {
     _onSelect(_tabIndex, mods);
   }
 }
@@ -2498,8 +2529,11 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
   if (!_dragging && std::hypot(scr.x - _dragStartScreen.x,
                               scr.y - _dragStartScreen.y) >= 5.0) {
     _dragging = YES;
+    _pendingCmdSelect = NO;
     if (_onDragStart) {
-      _onDragStart(_tabIndex, self, scr);
+      BOOL dup = ((_mouseDownMods & NSEventModifierFlagCommand) != 0) ||
+                 ((event.modifierFlags & NSEventModifierFlagCommand) != 0);
+      _onDragStart(_tabIndex, self, scr, dup);
     }
   }
   if (_dragging && _onDragAtScreenPoint) {
@@ -2509,13 +2543,19 @@ NSMenuItem* MakeSymbolMenuItem(NSString* title,
 
 - (void)mouseUp:(NSEvent*)event {
   BOOL wasDown = _mouseDownActive;
+  BOOL pendingCmd = _pendingCmdSelect;
+  NSEventModifierFlags downMods = _mouseDownMods;
   _mouseDownActive = NO;
+  _pendingCmdSelect = NO;
   if (wasDown && _dragging && _onDragEnd) {
     NSPoint scr = [self.window convertPointToScreen:event.locationInWindow];
     _dragging = NO;
     _onDragEnd(_tabIndex, scr);
   } else {
     _dragging = NO;
+    if (wasDown && pendingCmd && _onSelect) {
+      _onSelect(_tabIndex, downMods);
+    }
   }
 }
 
@@ -7191,6 +7231,42 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
     }
   }
 
+  void DuplicateTabDropAt(int from_index,
+                          bool target_pinned,
+                          int target_index,
+                          NSString* target_group_token = nil) {
+    BrowserWindowInterface* b = browser();
+    if (!b) {
+      return;
+    }
+    TabStripModel* model = b->GetTabStripModel();
+    if (!model || !model->ContainsIndex(from_index)) {
+      return;
+    }
+    content::WebContents* dup_wc = nullptr;
+    if (content::WebContents* wc = model->GetWebContentsAt(from_index)) {
+      const std::string cid = LightGetTabContainerIdForWebContents(wc);
+      if (!cid.empty()) {
+        const bool src_pinned = model->IsTabPinned(from_index);
+        const auto src_group = model->GetTabGroupForTab(from_index);
+        dup_wc = LightOpenNewTabInContainer(b, cid, wc->GetVisibleURL(),
+                                            from_index + 1, src_group,
+                                            src_pinned);
+      }
+    }
+    if (!dup_wc && chrome::CanDuplicateTabAt(b, from_index)) {
+      dup_wc = chrome::DuplicateTabAt(b, from_index);
+    }
+    if (!dup_wc) {
+      return;
+    }
+    int dup_idx = model->GetIndexOfWebContents(dup_wc);
+    if (dup_idx == TabStripModel::kNoTab) {
+      return;
+    }
+    DropTabAt(dup_idx, target_pinned, target_index, target_group_token);
+  }
+
   void ClearCompletedDownloads() {
     if (!download_manager_) {
       return;
@@ -8754,6 +8830,9 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
   // Physical Tab Drag-and-Drop (pick up tab + live reflow + Pin/Unpin morph).
   int _draggedTabIndex;
   BOOL _draggedFromPinned;
+  BOOL _dragIsDuplicate;
+  BOOL _dragDuplicateHasSlot;
+  NSPoint _dragStartScreenPoint;
   NSView* __weak _dragSourceView;
   LightDragGhostView* __strong _dragGhostView;
   // Physical Tab Group Drag-and-Drop.
@@ -9884,7 +9963,12 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
   BOOL hadDrag = NO;
   if (_draggedTabIndex >= 0 || _dragGhostView) {
     hadDrag = YES;
+    if (_dragIsDuplicate) {
+      [[NSCursor arrowCursor] set];
+    }
     _draggedTabIndex = -1;
+    _dragIsDuplicate = NO;
+    _dragDuplicateHasSlot = NO;
     _dragSourceView.alphaValue = 1.0;
     _dragSourceView = nil;
     _dragDropTargetGroupToken = nil;
@@ -12625,19 +12709,24 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
   CGFloat w = _scrollView.bounds.size.width;
   CGFloat y = 4.0;
   const BOOL isDraggingTab = (_draggedTabIndex >= 0 && _dragSourceView != nil);
+  const BOOL showTabDropSlot =
+      isDraggingTab && (!_dragIsDuplicate || _dragDuplicateHasSlot);
+  NSView* hiddenDragSource =
+      (isDraggingTab && !_dragIsDuplicate) ? _dragSourceView : nil;
   const BOOL isDraggingGroup =
       (_draggedGroupToken.length > 0 && _draggedGroupBlock != nil);
 
-  // Build visual lists: when dragging, remove the picked-up view and insert an
-  // NSNull placeholder at the active drop slot so siblings glide out of the way.
+  // Build visual lists: when dragging, remove the picked-up view (unless
+  // Cmd-duplicating, which keeps the original in place) and insert an NSNull
+  // placeholder at the active drop slot so siblings glide out of the way.
   NSMutableArray* pinnedVisual = [NSMutableArray array];
   for (LightPinnedTileView* tile in _pinnedTileViews) {
-    if (isDraggingTab && tile == _dragSourceView) {
+    if (hiddenDragSource && tile == hiddenDragSource) {
       continue;
     }
     [pinnedVisual addObject:tile];
   }
-  if (isDraggingTab && _dragDropTargetPinned) {
+  if (showTabDropSlot && _dragDropTargetPinned) {
     NSUInteger slot = static_cast<NSUInteger>(
         std::clamp<int>(_dragDropTargetSlot, 0,
                         static_cast<int>(pinnedVisual.count)));
@@ -12646,7 +12735,7 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
 
   NSMutableArray* unpinnedVisual = [NSMutableArray array];
   for (id entry in _layoutEntries) {
-    if (isDraggingTab && entry == _dragSourceView) {
+    if (hiddenDragSource && entry == hiddenDragSource) {
       continue;
     }
     if (isDraggingGroup && [entry isKindOfClass:[NSDictionary class]] &&
@@ -12655,7 +12744,7 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
     }
     [unpinnedVisual addObject:entry];
   }
-  if ((isDraggingTab && !_dragDropTargetPinned &&
+  if ((showTabDropSlot && !_dragDropTargetPinned &&
        _dragDropTargetGroupToken.length == 0) ||
       isDraggingGroup) {
     NSUInteger slot = static_cast<NSUInteger>(
@@ -12724,7 +12813,7 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
       NSArray<LightTabRowView*>* rows = dict[@"rows"];
       BOOL collapsed = [dict[@"collapsed"] boolValue];
       BOOL isTargetGroup =
-          isDraggingTab && !_dragDropTargetPinned &&
+          showTabDropSlot && !_dragDropTargetPinned &&
           _dragDropTargetGroupToken.length > 0 &&
           [block.groupToken isEqualToString:_dragDropTargetGroupToken];
       constexpr CGFloat kGroupHdrH = 34.0;
@@ -12744,7 +12833,7 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
       } else {
         NSMutableArray* groupVisualRows = [NSMutableArray array];
         for (LightTabRowView* r in rows) {
-          if (isDraggingTab && r == _dragSourceView) {
+          if (hiddenDragSource && r == hiddenDragSource) {
             continue;
           }
           [groupVisualRows addObject:r];
@@ -12839,6 +12928,10 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
   const CGFloat w = _scrollView.bounds.size.width;
   CGFloat y = 4.0;
   const BOOL isDraggingTab = (_draggedTabIndex >= 0 && _dragSourceView != nil);
+  const BOOL showTabDropSlot =
+      isDraggingTab && (!_dragIsDuplicate || _dragDuplicateHasSlot);
+  NSView* hiddenDragSource =
+      (isDraggingTab && !_dragIsDuplicate) ? _dragSourceView : nil;
   const BOOL isDraggingGroup =
       (_draggedGroupToken.length > 0 && _draggedGroupBlock != nil);
 
@@ -12857,12 +12950,12 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
 
   NSMutableArray* pinnedVisual = [NSMutableArray array];
   for (LightPinnedTileView* tile in _pinnedTileViews) {
-    if (isDraggingTab && tile == _dragSourceView) {
+    if (hiddenDragSource && tile == hiddenDragSource) {
       continue;
     }
     [pinnedVisual addObject:tile];
   }
-  if (isDraggingTab && _dragDropTargetPinned) {
+  if (showTabDropSlot && _dragDropTargetPinned) {
     NSUInteger slot = static_cast<NSUInteger>(
         std::clamp<int>(_dragDropTargetSlot, 0,
                         static_cast<int>(pinnedVisual.count)));
@@ -12871,7 +12964,7 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
 
   NSMutableArray* unpinnedVisual = [NSMutableArray array];
   for (id entry in _layoutEntries) {
-    if (isDraggingTab && entry == _dragSourceView) {
+    if (hiddenDragSource && entry == hiddenDragSource) {
       continue;
     }
     if (isDraggingGroup && [entry isKindOfClass:[NSDictionary class]] &&
@@ -12880,7 +12973,7 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
     }
     [unpinnedVisual addObject:entry];
   }
-  if ((isDraggingTab && !_dragDropTargetPinned &&
+  if ((showTabDropSlot && !_dragDropTargetPinned &&
        _dragDropTargetGroupToken.length == 0) ||
       isDraggingGroup) {
     NSUInteger slot = static_cast<NSUInteger>(
@@ -12966,7 +13059,7 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
       BOOL isCollapsingGroup =
           collapsed && [collapsedTokens containsObject:gToken];
       BOOL isTargetGroup =
-          isDraggingTab && !_dragDropTargetPinned &&
+          showTabDropSlot && !_dragDropTargetPinned &&
           _dragDropTargetGroupToken.length > 0 &&
           [gToken isEqualToString:_dragDropTargetGroupToken];
       constexpr CGFloat kGroupHdrH = 34.0;
@@ -12988,7 +13081,7 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
 
         if (isCollapsingGroup) {
           for (LightTabRowView* r in rows) {
-            if (isDraggingTab && r == _dragSourceView) {
+            if (hiddenDragSource && r == hiddenDragSource) {
               continue;
             }
             NSRect curRowFrame = currentVisualFrame(r);
@@ -13020,7 +13113,7 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
       } else {
         NSMutableArray* groupVisualRows = [NSMutableArray array];
         for (LightTabRowView* r in rows) {
-          if (isDraggingTab && r == _dragSourceView) {
+          if (hiddenDragSource && r == hiddenDragSource) {
             continue;
           }
           [groupVisualRows addObject:r];
@@ -14621,10 +14714,11 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
   if (!model) {
     return slot;
   }
+  NSView* hiddenSource = _dragIsDuplicate ? nil : _dragSourceView;
   if (targetPinned) {
     int otherPinned = 0;
     for (LightPinnedTileView* tile in _pinnedTileViews) {
-      if (tile != _dragSourceView) {
+      if (tile != hiddenSource) {
         otherPinned++;
       }
     }
@@ -14632,14 +14726,14 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
   }
   int nonDraggedPinned = 0;
   for (LightPinnedTileView* tile in _pinnedTileViews) {
-    if (tile != _dragSourceView) {
+    if (tile != hiddenSource) {
       nonDraggedPinned++;
     }
   }
   if (groupToken.length > 0) {
     int tabsBefore = 0;
     for (id entry in _layoutEntries) {
-      if (entry == _dragSourceView) {
+      if (entry == hiddenSource) {
         continue;
       }
       if ([entry isKindOfClass:[LightTabRowView class]]) {
@@ -14650,7 +14744,7 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
         NSArray<LightTabRowView*>* rows = dict[@"rows"];
         int nonDraggedInGroup = 0;
         for (LightTabRowView* r in rows) {
-          if (r != _dragSourceView) {
+          if (r != hiddenSource) {
             nonDraggedInGroup += 1;
           }
         }
@@ -14667,7 +14761,7 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
   int tabsBefore = 0;
   int entryIdx = 0;
   for (id entry in _layoutEntries) {
-    if (entry == _dragSourceView) {
+    if (entry == hiddenSource) {
       continue;
     }
     if (entryIdx >= slot) {
@@ -14678,7 +14772,7 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
     } else if ([entry isKindOfClass:[NSDictionary class]]) {
       NSArray<LightTabRowView*>* rows = entry[@"rows"];
       for (LightTabRowView* r in rows) {
-        if (r != _dragSourceView) {
+        if (r != hiddenSource) {
           tabsBefore += 1;
         }
       }
@@ -14691,7 +14785,8 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
 - (void)beginTabDragFromIndex:(int)tabIndex
                          view:(NSView*)sourceView
                        pinned:(BOOL)fromPinned
-                  screenPoint:(NSPoint)scrPt {
+                  screenPoint:(NSPoint)scrPt
+                    duplicate:(BOOL)isDuplicate {
   if (!_window || !_overlayView || !sourceView || !_bridge ||
       _openMenuCount > 0 || ([NSEvent pressedMouseButtons] & 1) == 0) {
     return;
@@ -14703,6 +14798,9 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
   [_pinnedHoverTrail cancelAllAnimated:NO];
   _draggedTabIndex = tabIndex;
   _draggedFromPinned = fromPinned;
+  _dragIsDuplicate = isDuplicate;
+  _dragDuplicateHasSlot = NO;
+  _dragStartScreenPoint = scrPt;
   _dragSourceView = sourceView;
   _dragDropTargetPinned = fromPinned;
   _dragDropTargetIndex = tabIndex;
@@ -14809,8 +14907,13 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
                                                        asPinned:fromPinned];
   [_overlayView addSubview:_dragGhostView positioned:NSWindowAbove relativeTo:nil];
 
-  // Hide the original view completely — the user has physically picked it up!
-  sourceView.alphaValue = 0.0;
+  // Hide the original view on normal move drag; keep it solid in place when
+  // Cmd-duplicating so the user pulls a copy off the original tab.
+  if (!_dragIsDuplicate) {
+    sourceView.alphaValue = 0.0;
+  } else {
+    sourceView.alphaValue = 1.0;
+  }
   [self layoutTabRowsAnimated:NO];
 }
 
@@ -14833,9 +14936,10 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
   const CGFloat kTileH = [self pinnedTileHeightForWidth:w];
   constexpr int kMaxPerRow = 3;
 
+  NSView* hiddenSource = _dragIsDuplicate ? nil : _dragSourceView;
   int otherPinnedCount = 0;
   for (LightPinnedTileView* tile in _pinnedTileViews) {
-    if (tile != _dragSourceView) {
+    if (tile != hiddenSource) {
       otherPinnedCount++;
     }
   }
@@ -14853,13 +14957,21 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
   const BOOL inSidebarX =
       (docPt.x >= -kHorizontalSlop && docPt.x <= w + kHorizontalSlop);
 
+  BOOL hasSlot = YES;
+  if (_dragIsDuplicate) {
+    CGFloat pullDist = std::hypot(scrPt.x - _dragStartScreenPoint.x,
+                                  scrPt.y - _dragStartScreenPoint.y);
+    CGFloat armThreshold = _dragDuplicateHasSlot ? 10.0 : 14.0;
+    hasSlot = inSidebarX && (pullDist >= armThreshold);
+  }
+
   BOOL targetPinned = _draggedFromPinned;
   int targetSlot = _dragOriginSlot;
   NSString* targetGroupToken = _dragOriginGroupToken;
   int targetGroupRowSlot = _dragOriginGroupRowSlot;
   NSString* hoveredCollapsedGroupToken = nil;
 
-  if (inSidebarX) {
+  if (inSidebarX && hasSlot) {
     targetPinned = (docPt.y <= pinnedThresholdY);
     if (targetPinned) {
       targetGroupToken = nil;
@@ -14889,7 +15001,7 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
                           : 4.0;
       int slot = 0;
       for (id entry in _layoutEntries) {
-        if (entry == _dragSourceView) {
+        if (entry == hiddenSource) {
           continue;
         }
         if ([entry isKindOfClass:[NSDictionary class]]) {
@@ -14899,7 +15011,7 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
           NSArray<LightTabRowView*>* rows = dict[@"rows"];
           int otherRows = 0;
           for (LightTabRowView* r in rows) {
-            if (r != _dragSourceView) {
+            if (r != hiddenSource) {
               otherRows++;
             }
           }
@@ -15005,11 +15117,14 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
       (targetGroupToken != _dragDropTargetGroupToken) &&
       !(targetGroupToken && _dragDropTargetGroupToken &&
         [targetGroupToken isEqualToString:_dragDropTargetGroupToken]);
+  BOOL hasSlotChanged = (_dragIsDuplicate && hasSlot != _dragDuplicateHasSlot);
   BOOL changed = (targetPinned != _dragDropTargetPinned) ||
                  (targetSlot != _dragDropTargetSlot) || groupTokenChanged ||
-                 (targetGroupRowSlot != _dragDropTargetGroupRowSlot);
+                 (targetGroupRowSlot != _dragDropTargetGroupRowSlot) ||
+                 hasSlotChanged;
   if (changed) {
     BOOL pinnedChanged = (targetPinned != _dragDropTargetPinned);
+    _dragDuplicateHasSlot = hasSlot;
     _dragDropTargetPinned = targetPinned;
     _dragDropTargetSlot = targetSlot;
     _dragDropTargetGroupToken = [targetGroupToken copy];
@@ -15019,6 +15134,14 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
                                pinned:targetPinned
                            groupToken:targetGroupToken
                          groupRowSlot:targetGroupRowSlot];
+
+    if (_dragIsDuplicate && hasSlotChanged) {
+      if (hasSlot) {
+        [[NSCursor dragCopyCursor] set];
+      } else {
+        [[NSCursor arrowCursor] set];
+      }
+    }
 
     if (pinnedChanged && _dragGhostView) {
       // Smoothly center grab offset when morphing between wide row & compact tile.
@@ -15030,9 +15153,11 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
                                 animated:YES];
     }
     // Subtle macOS trackpad alignment haptic tick on slot / zone change!
-    [[NSHapticFeedbackManager defaultPerformer]
-        performFeedbackPattern:NSHapticFeedbackPatternAlignment
-               performanceTime:NSHapticFeedbackPerformanceTimeNow];
+    if (!_dragIsDuplicate || hasSlot) {
+      [[NSHapticFeedbackManager defaultPerformer]
+          performFeedbackPattern:NSHapticFeedbackPatternAlignment
+                 performanceTime:NSHapticFeedbackPerformanceTimeNow];
+    }
     // Physically slide all other pinned tiles & unpinned tabs out of the way!
     [self layoutTabRowsAnimated:YES];
   }
@@ -15045,6 +15170,8 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
   [self updateTabDragAtScreenPoint:scrPt];
   [self cancelDragSpringLoad];
   int fromIdx = _draggedTabIndex;
+  BOOL isDuplicate = _dragIsDuplicate;
+  BOOL shouldDuplicate = isDuplicate && _dragDuplicateHasSlot;
   BOOL targetPinned = _dragDropTargetPinned;
   int targetIdx = _dragDropTargetIndex;
   NSString* targetGroupTok = [_dragDropTargetGroupToken copy];
@@ -15052,12 +15179,24 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
   LightDragGhostView* ghost = _dragGhostView;
   NSView* srcView = _dragSourceView;
   NSRect landingInOverlay = NSZeroRect;
-  if (!NSIsEmptyRect(_dragPreviewSlotFrameInDoc) && _tabsDocumentView && _overlayView) {
+  if (isDuplicate && !shouldDuplicate) {
+    // Dropped back on the original tab or outside the sidebar: snap back cleanly.
+    if (srcView && _overlayView) {
+      landingInOverlay =
+          [_overlayView convertRect:srcView.bounds fromView:srcView];
+    }
+  } else if (!NSIsEmptyRect(_dragPreviewSlotFrameInDoc) && _tabsDocumentView &&
+             _overlayView) {
     landingInOverlay =
         [_overlayView convertRect:_dragPreviewSlotFrameInDoc fromView:_tabsDocumentView];
   }
 
+  if (isDuplicate) {
+    [[NSCursor arrowCursor] set];
+  }
   _draggedTabIndex = -1;
+  _dragIsDuplicate = NO;
+  _dragDuplicateHasSlot = NO;
   _dragSourceView = nil;
   _dragGhostView = nil;
   _dragDropTargetGroupToken = nil;
@@ -15065,7 +15204,7 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
 
   uintptr_t droppedWC = 0;
   BOOL droppedWasSelected = NO;
-  if (targetPinned && _bridge) {
+  if (!isDuplicate && targetPinned && _bridge) {
     BrowserWindowInterface* browser = _bridge->browser();
     TabStripModel* model = browser ? browser->GetTabStripModel() : nullptr;
     if (model && model->ContainsIndex(fromIdx)) {
@@ -15077,6 +15216,13 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
   auto finishCommit = ^{
     [ghost removeFromSuperview];
     srcView.alphaValue = 1.0;
+    if (isDuplicate) {
+      if (shouldDuplicate && self->_bridge) {
+        self->_bridge->DuplicateTabDropAt(
+            fromIdx, targetPinned ? true : false, targetIdx, targetGroupTok);
+      }
+      return;
+    }
     if (targetPinned && droppedWC != 0) {
       self->_recentlyDroppedPinnedWC = droppedWC;
       self->_recentlyDroppedPinnedWasSelected = droppedWasSelected;
@@ -15357,7 +15503,12 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
   if (_draggedTabIndex >= 0 &&
       (prevPinnedCount != pinnedIndices.size() ||
        prevUnpinnedCount != unpinnedIndices.size())) {
+    if (_dragIsDuplicate) {
+      [[NSCursor arrowCursor] set];
+    }
     _draggedTabIndex = -1;
+    _dragIsDuplicate = NO;
+    _dragDuplicateHasSlot = NO;
     _dragSourceView.alphaValue = 1.0;
     _dragSourceView = nil;
     [_dragGhostView removeFromSuperview];
@@ -15400,8 +15551,12 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
         s->_bridge->ResetPinnedTabAt(idx);
       }
     };
-    tile.onDragStart = ^(int idx, NSView* v, NSPoint scrPt) {
-      [weakSelf beginTabDragFromIndex:idx view:v pinned:YES screenPoint:scrPt];
+    tile.onDragStart = ^(int idx, NSView* v, NSPoint scrPt, BOOL duplicate) {
+      [weakSelf beginTabDragFromIndex:idx
+                                 view:v
+                               pinned:YES
+                          screenPoint:scrPt
+                            duplicate:duplicate];
     };
     tile.onDragAtScreenPoint = ^(int idx, NSPoint scrPt) {
       (void)idx;
@@ -15441,8 +15596,12 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
         s->_bridge->CloseTabAt(idx);
       }
     };
-    row.onDragStart = ^(int idx, NSView* v, NSPoint scrPt) {
-      [weakSelf beginTabDragFromIndex:idx view:v pinned:NO screenPoint:scrPt];
+    row.onDragStart = ^(int idx, NSView* v, NSPoint scrPt, BOOL duplicate) {
+      [weakSelf beginTabDragFromIndex:idx
+                                 view:v
+                               pinned:NO
+                          screenPoint:scrPt
+                            duplicate:duplicate];
     };
     row.onDragAtScreenPoint = ^(int idx, NSPoint scrPt) {
       (void)idx;
