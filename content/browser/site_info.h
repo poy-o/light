@@ -215,6 +215,8 @@ class CONTENT_EXPORT SiteInfo : public SecurityPrincipal {
   // Initializes |storage_partition_config_| with a value appropriate for
   // |browser_context|.
   explicit SiteInfo(BrowserContext* browser_context);
+  SiteInfo(BrowserContext* browser_context,
+           const StoragePartitionConfig& storage_partition_config);
 
   // The SiteInfo constructor should take in all values needed for comparing two
   // SiteInfos, to help ensure all creation sites are updated accordingly when

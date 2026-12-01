@@ -394,6 +394,7 @@ DeletionDialogController::GlassDialogStrings::~GlassDialogStrings() = default;
 #endif
 
 DeletionDialogController::~DeletionDialogController() {
+  weak_ptr_factory_.InvalidateWeakPtrs();
 #if BUILDFLAG(IS_MAC)
   CloseGlassDialogIfOpen();
 #endif

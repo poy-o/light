@@ -135,6 +135,11 @@ class CONTENT_EXPORT BrowsingInstance final
   // tags, this always returns true.
   bool is_fixed_storage_partition() { return is_fixed_storage_partition_; }
 
+  const std::optional<StoragePartitionConfig>& storage_partition_config()
+      const {
+    return storage_partition_config_;
+  }
+
   // Returns whether this BrowsingInstance has registered a SiteInstance for
   // the site of |site_info|.
   bool HasSiteInstance(const SiteInfo& site_info);

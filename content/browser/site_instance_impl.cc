@@ -109,7 +109,12 @@ SiteInstanceImpl::SiteInstanceImpl(BrowsingInstance* browsing_instance)
     : id_(g_site_instance_id_generator.GenerateNextId()),
       browsing_instance_(browsing_instance),
       can_associate_with_spare_process_(true),
-      site_info_(browsing_instance->isolation_context().browser_context()),
+      site_info_(
+          browsing_instance->storage_partition_config().has_value()
+              ? SiteInfo(browsing_instance->isolation_context().browser_context(),
+                         browsing_instance->storage_partition_config().value())
+              : SiteInfo(
+                    browsing_instance->isolation_context().browser_context())),
       has_site_(false),
       process_reuse_policy_(ProcessReusePolicy::kDefault),
       is_for_service_worker_(false),
