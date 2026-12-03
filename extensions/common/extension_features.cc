@@ -14,9 +14,6 @@ namespace extensions_features {
 // API Features
 ///////////////////////////////////////////////////////////////////////////////
 
-BASE_FEATURE(kApiAlarmsClearAllReturnUndefined,
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
 BASE_FEATURE(kApiTabsSplitView, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kApiContentSettingsClipboard, base::FEATURE_ENABLED_BY_DEFAULT);
@@ -34,6 +31,25 @@ BASE_FEATURE(kApiContextualTasksPrivate, base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kApiContextualTasksPrivateAba, base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kApiGlicPrivate, base::FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE(kApiGlicPrivateTabSharing, base::FEATURE_DISABLED_BY_DEFAULT);
+
+const base::FeatureParam<std::string> kGlicTabSharingUploadGrpcUrlParam(
+    &kApiGlicPrivateTabSharing,
+    /*name=*/"upload_grpc_url",
+    /*default_value=*/
+    "https://geminiweb-pa.googleapis.com/$rpc/"
+    "assistant.lamda.bard.GeminiWebService/ProcessFile");
+
+const base::FeatureParam<std::string> kGlicTabSharingUploadScottyUrlParam(
+    &kApiGlicPrivateTabSharing,
+    /*name=*/"upload_scotty_url",
+    /*default_value=*/"https://push.clients6.google.com/upload/");
+
+const base::FeatureParam<std::string> kGlicTabSharingUploadOAuth2ScopeParam(
+    &kApiGlicPrivateTabSharing,
+    /*name=*/"upload_oauth2_scope",
+    /*default_value=*/"https://www.googleapis.com/auth/gemini");
 
 BASE_FEATURE(kApiEnterpriseReportingPrivateOnDataMaskingRulesTriggered,
              base::FEATURE_ENABLED_BY_DEFAULT);
@@ -99,7 +115,7 @@ BASE_FEATURE(kApiDesktopAndroidNativeMessaging,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kApiDesktopAndroidNativeMessagingBypassExtensionAllowlist,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kApiSidebar, base::FEATURE_DISABLED_BY_DEFAULT);
 
@@ -136,6 +152,9 @@ BASE_FEATURE(kCWSReviewPromptingNativeUI, base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kDeclarativeNetRequestRestrictResponseHeaderValueMatching,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
+BASE_FEATURE(kDeferExtensionServiceWorkerStartup,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
 BASE_FEATURE(kEnableWebHidInWebView, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kExtensionAutoRejectIncognitoConnectability,
@@ -150,6 +169,9 @@ BASE_FEATURE(kExtensionDebuggerStrictPolicyRestrictions,
 // TODO(crbug.com/578677350): Remove this kill switch in M161.
 BASE_FEATURE(kExtensionDownloaderPublisherProofByUpdateUrl,
              base::FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE(kExtensionGetDynamicRulesOffThread,
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kExtensionLocalizationGuid, base::FEATURE_ENABLED_BY_DEFAULT);
 
@@ -205,6 +227,9 @@ BASE_FEATURE(kForceWebRequestProxyForTest, base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kInitialWebUIWithoutExtensions, base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kLaunchWindowsNativeHostsDirectly,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE(kRestrictScriptInjectionInMimeHandlerHostDocument,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kSafeBrowsingCrxAllowlistAutoDisable,

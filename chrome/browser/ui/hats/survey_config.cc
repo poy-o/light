@@ -731,9 +731,37 @@ std::vector<hats::SurveyConfig> GetAllSurveyConfigs() {
       /*product_specific_string_data_fields=*/cuj_string_psd_fields);
 
   survey_configs.emplace_back(
+      &metrics::kHappinessTrackingSurveysForShareUrlJourney,
+      metrics::kHatsSurveyTriggerShareUrlJourney,
+      /*presupplied_trigger_id=*/"gEAQsbU910ugnJ3q1cK0UaoRjpYW",
+      /*product_specific_bits_data_fields=*/std::vector<std::string>{},
+      /*product_specific_string_data_fields=*/cuj_string_psd_fields);
+
+  survey_configs.emplace_back(
+      &metrics::kHappinessTrackingSurveysForPrintPreviewJourney,
+      metrics::kHatsSurveyTriggerPrintPreviewJourney,
+      /*presupplied_trigger_id=*/"PfADLutFJ0ugnJ3q1cK0U8SsapjD",
+      /*product_specific_bits_data_fields=*/std::vector<std::string>{},
+      /*product_specific_string_data_fields=*/cuj_string_psd_fields);
+
+  survey_configs.emplace_back(
+      &metrics::kHappinessTrackingSurveysForSplitViewJourney,
+      metrics::kHatsSurveyTriggerSplitViewJourney,
+      /*presupplied_trigger_id=*/"JWstXsEYP0ugnJ3q1cK0V5mWVWfQ",
+      /*product_specific_bits_data_fields=*/std::vector<std::string>{},
+      /*product_specific_string_data_fields=*/cuj_string_psd_fields);
+
+  survey_configs.emplace_back(
       &metrics::kHappinessTrackingSurveysForTabSearchJourney,
       metrics::kHatsSurveyTriggerTabSearchJourney,
       /*presupplied_trigger_id=*/"AD85aHvUu0ugnJ3q1cK0UCSRt6XZ",
+      /*product_specific_bits_data_fields=*/std::vector<std::string>{},
+      /*product_specific_string_data_fields=*/cuj_string_psd_fields);
+
+  survey_configs.emplace_back(
+      &metrics::kHappinessTrackingSurveysForFocusModeJourney,
+      metrics::kHatsSurveyTriggerFocusModeJourney,
+      /*presupplied_trigger_id=*/"3yyNn5c7t0ugnJ3q1cK0YPkmCCXa",
       /*product_specific_bits_data_fields=*/std::vector<std::string>{},
       /*product_specific_string_data_fields=*/cuj_string_psd_fields);
 
@@ -921,27 +949,6 @@ std::vector<hats::SurveyConfig> GetAllSurveyConfigs() {
       /*product_specific_bits_data_fields=*/std::vector<std::string>{},
       /*product_specific_string_data_fields=*/
       std::vector<std::string>{"Filling assistance"});
-  survey_configs.emplace_back(
-      &::autofill::features::kAutofillPersonalizationAndTrustAtMemorySurvey,
-      kHatsSurveyTriggerAutofillPersonalizationAndTrustAtMemoryFilled,
-      /*presupplied_trigger_id=*/std::nullopt,
-      /*product_specific_bits_data_fields=*/std::vector<std::string>{},
-      /*product_specific_string_data_fields=*/
-      with_client_context_psd_fields({}));
-  survey_configs.emplace_back(
-      &::autofill::features::kAutofillPersonalizationAndTrustAtMemorySurvey,
-      kHatsSurveyTriggerAutofillPersonalizationAndTrustAtMemoryDismissed,
-      /*presupplied_trigger_id=*/std::nullopt,
-      /*product_specific_bits_data_fields=*/std::vector<std::string>{},
-      /*product_specific_string_data_fields=*/
-      with_client_context_psd_fields({
-          // Description of how the AtMemory popup was dismissed.
-          "Type of dismissal",
-          // Number of queries during AtMemory session.
-          "Query count",
-          // Number of results that were found for the last query.
-          "Query results count",
-      }));
   const std::vector<std::string>
       autofill_personalization_and_trust_fedcm_product_specific_data{
           // Whether the FedCM request was triggered using active or

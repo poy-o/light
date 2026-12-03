@@ -76,7 +76,7 @@ std::string FormatPhoneNumber(std::string_view phone_number,
 }
 
 std::string SanitizeRegion(std::string_view region,
-                           std::string_view app_locale) {
+                           const base::i18n::LanguageTag& app_locale) {
   if (region.length() == 2)
     return std::string(region);
 
@@ -306,7 +306,7 @@ bool PhoneNumbersMatch(const ::i18n::phonenumbers::PhoneNumber& number_a,
 bool PhoneNumbersMatch(std::u16string_view number_a,
                        std::u16string_view number_b,
                        std::string_view raw_region,
-                       std::string_view app_locale,
+                       const base::i18n::LanguageTag& app_locale,
                        bool support_short_nsn_match) {
   if (number_a.empty() && number_b.empty()) {
     return true;
@@ -346,14 +346,14 @@ std::u16string GetFormattedPhoneNumberForDisplay(
   // The reason for this is international phone numbers for another country. For
   // example, without adding a "+", the US number 1-415-123-1234 for an AU
   // address would be wrongly formatted as +61 1-415-123-1234 which is invalid.
-  std::string phone = base::UTF16ToUTF8(
-      profile.GetInfo(PHONE_HOME_WHOLE_NUMBER, locale.tag_string()));
+  std::string phone =
+      base::UTF16ToUTF8(profile.GetInfo(PHONE_HOME_WHOLE_NUMBER, locale));
   std::string tentative_intl_phone = "+" + phone;
 
   // Always favor the tentative international phone number if it's determined as
   // being a valid number.
   const std::string country_code =
-      data_util::GetCountryCodeWithFallback(profile, locale.tag_string());
+      data_util::GetCountryCodeWithFallback(profile, locale);
   if (IsValidPhoneNumber(tentative_intl_phone, country_code)) {
     return base::UTF8ToUTF16(FormatPhoneNumber(
         tentative_intl_phone, country_code, PhoneFormat::kInternational));

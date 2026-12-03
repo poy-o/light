@@ -2,6 +2,7 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
+import("//net/base/registry_controlled_domains/psl_dafsa.gni")
 import("//testing/libfuzzer/fuzzer_test.gni")
 import("//third_party/protobuf/proto_library.gni")
 
@@ -55,6 +56,12 @@ static_library("safety_tips") {
   ]
 }
 
+psl_dafsa("lookalike_test_psl") {
+  testonly = true
+  source = "lookalike_test_psl.gperf"
+  namespace = "lookalikes::test_psl"
+}
+
 source_set("unit_tests") {
   testonly = true
   sources = [
@@ -65,6 +72,7 @@ source_set("unit_tests") {
 
   deps = [
     ":core",
+    ":lookalike_test_psl",
     ":proto",
     ":safety_tips",
     "//base/test:test_support",
@@ -75,6 +83,7 @@ source_set("unit_tests") {
     "//components/url_formatter/spoof_checks/top_domains:test_top_bucket_domains",
     "//components/url_formatter/spoof_checks/top_domains:test_top_bucket_domains_header",
     "//components/version_info:channel",
+    "//net",
     "//net:test_support",
     "//testing/gtest",
   ]

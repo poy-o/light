@@ -15,8 +15,6 @@ class Profile;
 
 namespace default_browser {
 
-class DefaultBrowserController;
-
 // Notification handler for showing default browser changed notification on
 // supported platforms. This is instantiated and owned by the
 // NotificationDisplayService. It is bound with the the notification handle type
@@ -32,6 +30,12 @@ class DefaultBrowserChangedNotificationHandler : public NotificationHandler {
 
   ~DefaultBrowserChangedNotificationHandler() override;
 
+  // Records `DefaultBrowserInteractionType::kClosedOnDefaultRestored` and
+  // closes the OS notification for `profile`. Returns true if the notification
+  // was showing, or false if it had already been handled or the display service
+  // is unavailable.
+  static bool CloseNotification(Profile* profile);
+
  private:
   void OnShow(Profile* profile, const std::string& notification_id) override;
   void OnClose(Profile* profile,
@@ -46,9 +50,8 @@ class DefaultBrowserChangedNotificationHandler : public NotificationHandler {
                const std::optional<std::u16string>& reply,
                base::OnceClosure completed_closure) override;
 
-  // It manages the state and metrics for the active notification.
-  // It is created when the notification is shown and destroyed when closed.
-  std::unique_ptr<DefaultBrowserController> controller_;
+  // Whether the notification is showing and hasn't been clicked or closed yet.
+  bool showing_ = false;
 };
 
 }  // namespace default_browser

@@ -61,7 +61,7 @@
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 #include "components/services/font/public/mojom/font_service.mojom.h"  // nogncheck
-#include "content/browser/font_service.h"  // nogncheck
+#include "content/browser/font_service.h"
 #endif
 
 #if BUILDFLAG(USE_LINUX_VIDEO_ACCELERATION)
@@ -83,10 +83,6 @@
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
 #include "components/services/font_data/font_data_service_impl.h"
-#endif
-
-#if BUILDFLAG(ENABLE_PLUGINS)
-#include "content/browser/renderer_host/plugin_registry_impl.h"
 #endif
 
 #if BUILDFLAG(USE_MINIKIN_HYPHENATION)
@@ -291,11 +287,6 @@ void RenderProcessHostImpl::RegisterMojoInterfaces() {
                           storage_partition_impl_->GetBlobRegistry(), GetID()));
 
 #if BUILDFLAG(ENABLE_PLUGINS)
-  // Initialization can happen more than once (in the case of a child process
-  // crash), but we don't want to lose the plugin registry in this case.
-  if (!plugin_registry_) {
-    plugin_registry_ = std::make_unique<PluginRegistryImpl>(GetDeprecatedID());
-  }
   AddUIThreadInterface(
       registry.get(),
       base::BindRepeating(&RenderProcessHostImpl::BindPluginRegistry,

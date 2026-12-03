@@ -74,7 +74,7 @@ BASE_FEATURE(kArabicIndicDigitInput, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // If enabled, runs beforeunload handlers asynchronously when the user
 // hasn't interacted with the frame. (See: https://crbug.com/475716933)
-BASE_FEATURE(kAsyncBeforeUnload, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kAsyncBeforeUnload, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE_PARAM(base::TimeDelta,
                    kAsyncBeforeUnloadTimeout,
@@ -237,16 +237,6 @@ BASE_FEATURE(kDocumentIsolationPolicyWithoutSiteIsolation,
 // Enable document policy negotiation mechanism.
 BASE_FEATURE(kDocumentPolicyNegotiation, base::FEATURE_DISABLED_BY_DEFAULT);
 
-#if BUILDFLAG(IS_ANDROID)
-// When enabled, sandboxed renderer processes (except spare renderers) are
-// initially bound with a strong (BIND_IMPORTANT) binding right at creation
-// time, putting them immediately in the top-app cpuset group on Android.
-// Owner: khokhlov@google.com
-// TODO(crbug.com/536874828): Remove after the feature reaches 100% Stable.
-BASE_FEATURE(kEarlyTopAppForSandboxedRenderer,
-             base::FEATURE_ENABLED_BY_DEFAULT);
-#endif
-
 // When enabled `EditContext::updateSelection` calls from async selectionchange
 // handlers sync the selection to the browser.
 // See https://crbug.com/516839844
@@ -288,6 +278,14 @@ BASE_FEATURE(kEnforceGamepadPermissionsPolicy,
 // set mismatches currently use DumpWithoutCrashing to collect additional
 // diagnostics. Restore renderer termination after validating the fixes.
 BASE_FEATURE(kEnforceSameDocumentOriginInvariants,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Enforces same-origin validation for dedicated and shared worker main script
+// loads and redirects. This acts as a kill switch for
+// https://crbug.com/585384388.
+// TODO(crbug.com/585384388): Remove this kill switch once the checks have
+// shipped safely.
+BASE_FEATURE(kEnforceWorkerScriptSameOriginCheck,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Content counterpart of ExperimentalContentSecurityPolicyFeatures in
@@ -397,13 +395,6 @@ BASE_FEATURE(kGroupNIKByJoiningOrigin, base::FEATURE_DISABLED_BY_DEFAULT);
 // A feature to experiment with removing the soft process limit. See
 // https://crbug.com/369342694.
 BASE_FEATURE(kRemoveRendererProcessLimit, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Purge PartitionAlloc's Scheduler-Loop quarantine when the UI thread is done
-// executing a task. This allow purging memory without scanning the stack. See:
-// https://crbug.com/329027914
-BASE_FEATURE(
-    kPartitionAllocSchedulerLoopQuarantineTaskObserverForBrowserUIThread,
-    base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Killswitch for prefetch devtools UA override (crbug.com/422193319).
 BASE_FEATURE(kPrefetchDevtoolsUserAgentOverride,
@@ -574,16 +565,6 @@ BASE_FEATURE(kMediaStreamTrackTransfer, base::FEATURE_DISABLED_BY_DEFAULT);
 // IPCs. Otherwise it's configured to use Content's IO thread for that purpose.
 BASE_FEATURE(kMojoDedicatedThread, base::FEATURE_DISABLED_BY_DEFAULT);
 
-// When enabled, additional spare RPHs will be warmed up when the browser is
-// not busy.
-BASE_FEATURE(kMultipleSpareRPHs, base::FEATURE_ENABLED_BY_DEFAULT);
-
-BASE_FEATURE_PARAM(size_t,
-                   kMultipleSpareRPHsCount,
-                   &kMultipleSpareRPHs,
-                   "count",
-                   1u);
-
 // When enabled, performs a dry run of the Navigation Fast Fetch feature.
 // It determines eligibility of navigations and records metrics to measure
 // the potential benefit of fetching document resources early, without
@@ -627,6 +608,14 @@ BASE_FEATURE(kPointerLockRestoreScreenPosition,
              base::FEATURE_ENABLED_BY_DEFAULT
 #endif
 );
+
+// When enabled, the browser only shows a popup widget (e.g. a <select> popup)
+// if the frame that created it is the focused frame, and closes popup widgets
+// when focus moves to a different frame. See https://crbug.com/573982579.
+// TODO(crbug.com/573982579): Remove this killswitch after it has been on
+// stable for a few milestones.
+BASE_FEATURE(kPopupWidgetRequiresFocusedCreator,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 // If enabled, responses with an operative Cookie-Indices will not be used
 // if the relevant cookie values have changed.
@@ -709,8 +698,10 @@ BASE_FEATURE_PARAM(bool,
                    &kReduceMojoURLLoaderFactoryCloning,
                    false);
 
-// Controls whether lazy URLLoaderFactory cloning is used for subresource
-// proxying factory bundle during navigation commit.
+// Controls whether navigation commit reuses the UI-thread
+// `URLLoaderFactoryBundle` directly for subresource proxying instead of
+// performing a second `CloneFactoryBundle()`. The param name is preserved for
+// field trial compatibility.
 BASE_FEATURE_PARAM(bool,
                    kUseLazyURLLoaderFactoryForSubresourceProxying,
                    &kReduceMojoURLLoaderFactoryCloning,
@@ -985,6 +976,11 @@ BASE_FEATURE(kValidateNetworkServiceProcessIdentity,
              base::FEATURE_DISABLED_BY_DEFAULT);
 #endif  // BUILDFLAG(IS_MAC)
 
+// Gates DedicatedWorker BrowserInterfaceBroker binders until script load starts
+// (killswitch for crbug.com/585386594).
+BASE_FEATURE(kVerifyScriptLoadStartedForDedicatedWorkerBinders,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
 // Pre-warm up the network process on browser startup.
 #if BUILDFLAG(IS_ANDROID)
 BASE_FEATURE(kWarmUpNetworkProcess, base::FEATURE_DISABLED_BY_DEFAULT);
@@ -992,6 +988,15 @@ BASE_FEATURE(kWarmUpNetworkProcess, base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Enable WebAssembly dynamic tiering (only tier up hot functions).
 BASE_FEATURE(kWebAssemblyDynamicTiering, base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Loads unmodified WebUI resources (both compressed and uncompressed) directly
+// into a payload-sized Mojo data pipe instead of an intermediate buffer.
+// Eligible resources are written synchronously into the pipe regardless of
+// `kWebUISyncDataPipeWrite`, subsuming it for that subset; experiments
+// isolating this optimization should compare {WebUISyncDataPipeWrite} vs
+// {WebUISyncDataPipeWrite, WebUIDirectResourceDecompression}.
+BASE_FEATURE(kWebUIDirectResourceDecompression,
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Enables in-process resource loading for WebUI renderer processes.
 BASE_FEATURE(kWebUIInProcessResourceLoading, base::FEATURE_ENABLED_BY_DEFAULT);
@@ -1006,9 +1011,10 @@ BASE_FEATURE(kWebUIOptimizeLocalResourceLoaderConfig,
 // `mojo::DataPipeProducer` on the `ThreadPool`.
 BASE_FEATURE(kWebUISyncDataPipeWrite, base::FEATURE_DISABLED_BY_DEFAULT);
 
-// Enables WebOTP calls in cross-origin iframes if allowed by Permissions
-// Policy.
-BASE_FEATURE(kWebOTPAssertionFeaturePolicy, base::FEATURE_DISABLED_BY_DEFAULT);
+// Rejects redirects from local-scheme worker main script URLs and sanitizes
+// local-scheme worker main script response metadata.
+BASE_FEATURE(kWorkerScriptLocalSchemeRedirectCheck,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Please keep features in alphabetical order.
 

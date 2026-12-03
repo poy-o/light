@@ -4,6 +4,8 @@
 
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_actuation_handler.h"
 
+#import <optional>
+
 #import "base/functional/callback_helpers.h"
 #import "base/test/run_until.h"
 #import "base/test/scoped_feature_list.h"
@@ -253,6 +255,53 @@ TEST_F(GeminiActuationHandlerTest,
       nullptr,
       actor_service_->GetWebStateForID(
           web::WebStateID::FromSerializedValue(kOtherFakeWebStateID), task_id));
+}
+
+// Tests that `createTaskWithTitle:` returns a null task ID when no prior chat
+// message was intercepted.
+TEST_F(GeminiActuationHandlerTest, CreateTask_FailsWithoutPriorChatMessage) {
+  GeminiActuationHandler* handler = CreateHandler();
+  actor::ActorTaskId task_id = [handler createTaskWithTitle:kTestTaskTitle];
+  EXPECT_TRUE(task_id.is_null());
+  EXPECT_EQ(std::nullopt, actor_service_->GetActiveTaskState());
+}
+
+// Tests that `createTaskWithTitle:` returns a null task ID and does not fall
+// back to the currently active tab when the remembered tab has been closed.
+TEST_F(GeminiActuationHandlerTest, CreateTask_FailsWhenRememberedTabClosed) {
+  GeminiActuationHandler* handler = CreateHandler();
+
+  // Send a chat message while `fake_web_state_` (`kFakeWebStateID`) is active.
+  SendChatMessage(handler);
+
+  // Insert a second tab and close the remembered tab before task creation.
+  auto other_web_state = std::make_unique<web::FakeWebState>(
+      web::WebStateID::FromSerializedValue(kOtherFakeWebStateID));
+  web::WebState* other_web_state_ptr = other_web_state.get();
+  browser_->GetWebStateList()->InsertWebState(
+      std::move(other_web_state),
+      WebStateList::InsertionParams::AtIndex(1).Activate());
+  fake_web_state_ = nullptr;
+  browser_->GetWebStateList()->CloseWebStateAt(
+      0, WebStateList::ClosingReason::kUserAction);
+  ASSERT_EQ(other_web_state_ptr,
+            browser_->GetWebStateList()->GetActiveWebState());
+
+  actor::ActorTaskId task_id = [handler createTaskWithTitle:kTestTaskTitle];
+  EXPECT_TRUE(task_id.is_null());
+  EXPECT_EQ(std::nullopt, actor_service_->GetActiveTaskState());
+
+  GeminiActuationRequest* request =
+      [[GeminiActuationRequest alloc] initWithActionProtos:@[]
+                                                taskUpdate:@"Update"
+                                               yieldAction:nil];
+  base::test::TestFuture<GeminiActuationResponse*> future;
+  [handler dispatchActuationRequest:request
+                          forTaskID:task_id
+                    completionBlock:GetCompletionBlock(future)];
+  GeminiActuationResponse* response = future.Get();
+  ASSERT_NE(nil, response);
+  EXPECT_EQ(actor::mojom::ActionResultCode::kTaskWentAway, response.resultCode);
 }
 
 // Tests that chat messages are not consumed when there is no task.
@@ -839,12 +888,12 @@ TEST_F(GeminiActuationHandlerTest,
   ExpectConfirmedResponse(future.Get());
 }
 
-// Tests that a confirmation held through a user pause is answered
-// `kTaskPaused`, with an observation, once the user resumes.
+// Tests that a confirmation held through a user pause is answered `kOk` with
+// no user response and a fresh observation once the user resumes.
 TEST_F(GeminiActuationHandlerTest,
-       DispatchGeminiActuationRequest_Yield_Confirmation_UserPaused) {
+       DispatchGeminiActuationRequest_Yield_Confirmation_PausedAndResumed) {
   GeminiActuationHandler* handler = CreateHandler();
-  actor::ActorTaskId task_id = [handler createTaskWithTitle:@"Test Task"];
+  actor::ActorTaskId task_id = CreateTask(handler);
   base::test::TestFuture<GeminiActuationResponse*> future;
   FakeActorTaskInterventionDelegate* delegate = DispatchConfirmationRequest(
       handler, task_id, kConfirmationMessage, future);
@@ -860,30 +909,36 @@ TEST_F(GeminiActuationHandlerTest,
 
   GeminiActuationResponse* response = future.Get();
   ASSERT_NE(nil, response);
-  EXPECT_EQ(actor::mojom::ActionResultCode::kTaskPaused, response.resultCode);
+  EXPECT_EQ(actor::mojom::ActionResultCode::kOk, response.resultCode);
   EXPECT_EQ(nil, response.userResponse);
+  ASSERT_NE(nil, response.serializedActionsResult);
   optimization_guide::proto::ActionsResult actions_result;
   ASSERT_TRUE(
       actions_result.ParseFromArray([response.serializedActionsResult bytes],
                                     [response.serializedActionsResult length]));
-  EXPECT_EQ(static_cast<int32_t>(actor::mojom::ActionResultCode::kTaskPaused),
+  EXPECT_EQ(static_cast<int32_t>(actor::mojom::ActionResultCode::kOk),
             actions_result.action_result());
+  EXPECT_FALSE(actions_result.has_index_of_failed_action());
+  EXPECT_FALSE(actions_result.has_error_message());
   ASSERT_EQ(1, actions_result.tabs_size());
   EXPECT_EQ(kFakeWebStateID, actions_result.tabs(0).id());
 }
 
-// Tests that actions held through a user pause are answered `kTaskPaused`, with
-// an observation and without a failed action index, once the task resumes.
+// Tests that actions held through a user pause are skipped and answered `kOk`
+// with a fresh observation and without error details once the task resumes.
 TEST_F(GeminiActuationHandlerTest,
-       DispatchGeminiActuationRequest_PerformActions_UserPaused) {
+       DispatchGeminiActuationRequest_PerformActions_PausedAndResumed) {
   GeminiActuationHandler* handler = CreateHandler();
   actor::ActorTaskId task_id = CreateTask(handler);
   actor_service_->PauseTask(task_id);
 
-  GeminiActuationRequest* request =
-      [[GeminiActuationRequest alloc] initWithActionProtos:@[]
-                                                taskUpdate:@"Update"
-                                               yieldAction:nil];
+  // Use an unset action that fails with `kToolUnknown` if executed, proving
+  // the action is skipped while paused and `kTaskPaused` maps to `kOk`.
+  optimization_guide::proto::Action action;
+  GeminiActuationRequest* request = [[GeminiActuationRequest alloc]
+      initWithActionProtos:@[ SerializeProtoToNSData(action) ]
+                taskUpdate:@"Update"
+               yieldAction:nil];
   base::test::TestFuture<GeminiActuationResponse*> future;
   [handler dispatchActuationRequest:request
                           forTaskID:task_id
@@ -898,16 +953,55 @@ TEST_F(GeminiActuationHandlerTest,
   actor_service_->ResumeTask(task_id);
   GeminiActuationResponse* response = future.Get();
   ASSERT_NE(nil, response);
-  EXPECT_EQ(actor::mojom::ActionResultCode::kTaskPaused, response.resultCode);
+  EXPECT_EQ(actor::mojom::ActionResultCode::kOk, response.resultCode);
+  EXPECT_EQ(nil, response.userResponse);
+  ASSERT_NE(nil, response.serializedActionsResult);
   optimization_guide::proto::ActionsResult actions_result;
   ASSERT_TRUE(
       actions_result.ParseFromArray([response.serializedActionsResult bytes],
                                     [response.serializedActionsResult length]));
-  EXPECT_EQ(static_cast<int32_t>(actor::mojom::ActionResultCode::kTaskPaused),
+  EXPECT_EQ(static_cast<int32_t>(actor::mojom::ActionResultCode::kOk),
             actions_result.action_result());
   EXPECT_FALSE(actions_result.has_index_of_failed_action());
+  EXPECT_FALSE(actions_result.has_error_message());
   ASSERT_EQ(1, actions_result.tabs_size());
   EXPECT_EQ(kFakeWebStateID, actions_result.tabs(0).id());
+}
+
+// Tests that a paused `PerformActions` request whose actuated tab is closed
+// before resuming fails with `kTabWentAway`.
+TEST_F(
+    GeminiActuationHandlerTest,
+    DispatchGeminiActuationRequest_PerformActions_PausedAndResumed_TabClosed) {
+  GeminiActuationHandler* handler = CreateHandler();
+  actor::ActorTaskId task_id = CreateTask(handler);
+  actor_service_->PauseTask(task_id);
+
+  optimization_guide::proto::Action action;
+  GeminiActuationRequest* request = [[GeminiActuationRequest alloc]
+      initWithActionProtos:@[ SerializeProtoToNSData(action) ]
+                taskUpdate:@"Update"
+               yieldAction:nil];
+  base::test::TestFuture<GeminiActuationResponse*> future;
+  [handler dispatchActuationRequest:request
+                          forTaskID:task_id
+                    completionBlock:GetCompletionBlock(future)];
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return actor_service_->GetActiveTaskState() ==
+           actor::ActorTaskState::kPausedByUser;
+  }));
+  actor::FlushCurrentSequence();
+  EXPECT_FALSE(future.IsReady());
+
+  // Close the actuated tab while the task is paused.
+  fake_web_state_ = nullptr;
+  browser_->GetWebStateList()->CloseWebStateAt(
+      0, WebStateList::ClosingReason::kUserAction);
+
+  actor_service_->ResumeTask(task_id);
+  GeminiActuationResponse* response = future.Get();
+  ASSERT_NE(nil, response);
+  EXPECT_EQ(actor::mojom::ActionResultCode::kTabWentAway, response.resultCode);
 }
 
 // Tests that disconnecting ends a pending confirmation with `kTaskWentAway`.
@@ -1415,7 +1509,7 @@ TEST_F(
   fake_web_state_->SetCurrentURL(GURL("https://www.google.com"));
 
   GeminiActuationHandler* handler = CreateHandler();
-  actor::ActorTaskId task_id = [handler createTaskWithTitle:@"Book a flight"];
+  actor::ActorTaskId task_id = CreateTask(handler);
 
   __block bool next_decision = false;
   __block int confirmation_call_count = 0;
@@ -1494,7 +1588,7 @@ TEST_F(GeminiActuationHandlerTest,
   fake_web_state_->SetCurrentURL(GURL("https://www.google.com"));
 
   GeminiActuationHandler* handler = CreateHandler();
-  actor::ActorTaskId task_id = [handler createTaskWithTitle:@"Book a flight"];
+  actor::ActorTaskId task_id = CreateTask(handler);
 
   // Unknown task ID safely no-ops and does not approve navigations for
   // `task_id`.
@@ -1558,7 +1652,7 @@ TEST_F(GeminiActuationHandlerTest,
   fake_web_state_->SetCurrentURL(GURL("https://www.google.com"));
 
   GeminiActuationHandler* handler = CreateHandler();
-  actor::ActorTaskId task_id = [handler createTaskWithTitle:@"Book a flight"];
+  actor::ActorTaskId task_id = CreateTask(handler);
 
   __block int call_count = 0;
   [handler

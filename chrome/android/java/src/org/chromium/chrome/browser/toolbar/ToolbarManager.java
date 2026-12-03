@@ -1778,6 +1778,10 @@ public class ToolbarManager
                 new FullscreenManager.Observer() {
                     @Override
                     public void onEnterFullscreen(Tab tab, FullscreenOptions options) {
+                        if (ChromeFeatureList.sAndroidZoomImmersive.isEnabled()
+                                && isUrlBarFocused()) {
+                            endFuseboxInput();
+                        }
                         if (mFindToolbarManager != null) mFindToolbarManager.hideToolbar();
                         mFullscreenHairlineToken =
                                 setToolbarShadowVisibilityAndClearOldToken(
@@ -2966,9 +2970,10 @@ public class ToolbarManager
 
         PictureInPictureWindowManagerBridge.initializeWithNative();
 
-        if (DownloadFeatures.isDownloadToolbarButtonEnabled()) {
-            // The offline content aggregator requires native, so the download model, controller and
-            // tray are created here.
+        if (DownloadFeatures.isDownloadToolbarButtonEnabled()
+                && mToolbarLayout instanceof ToolbarTablet) {
+            // Only ToolbarTablet has the download button stub, and the offline content aggregator
+            // requires native, so the download model, controller and tray are created here.
             mDownloadStateModel = new DownloadStateModel(OfflineContentAggregatorFactory.get());
             mDownloadToolbarButtonController =
                     new DownloadToolbarButtonController(
@@ -2993,9 +2998,12 @@ public class ToolbarManager
         TraceEvent.end("ToolbarManager.initializeWithNative");
     }
 
-    private void onDownloadButtonClicked() {
+    private void onDownloadButtonClicked(boolean openedByTouch) {
+        if (mDownloadToolbarButtonController != null) {
+            mDownloadToolbarButtonController.recordButtonClicked();
+        }
         if (mDownloadTrayCoordinator != null) {
-            mDownloadTrayCoordinator.toggleFullTray();
+            mDownloadTrayCoordinator.toggleFullTray(openedByTouch);
         }
         if (mDownloadToolbarButtonController != null) {
             mDownloadToolbarButtonController.markActioned();
@@ -3377,7 +3385,12 @@ public class ToolbarManager
     public void onUrlFocusChange(boolean hasFocus) {
         // Detect and report Omnibox sessions originating from CCT.
         // This is important to reduce CCT ActivityType bleeding into Chrome Browser.
-        if (UmaActivityObserver.getCurrentActivityType() == ActivityType.CUSTOM_TAB) {
+        // Gate on mInitializedWithNative because ChromeTabbedActivity#startUmaSession() runs in
+        // startNativeInitialization() before initializeToolbarManager(), so focus churn before
+        // initializeWithNative() (e.g., during initializeState()) occurs before the CTA UMA session
+        // has started.
+        if (mInitializedWithNative
+                && UmaActivityObserver.getCurrentActivityType() == ActivityType.CUSTOM_TAB) {
             // TODO(b/339910285): Remove this once bleeding is negligile or eliminated completely.
             JavaExceptionReporter.reportException(
                     new Exception(
@@ -3980,6 +3993,16 @@ public class ToolbarManager
 
     public @BackPressResult int handleBackPress() {
         boolean ret = back();
+        if (ret) {
+            Tab tab = mActivityTabProvider.get();
+            if (tab != null && tab.getWebContents() != null) {
+                // Reveal the browser controls when a back press navigates tab history. The page
+                // may be handling all touch input, in which case no scroll gesture can bring the
+                // controls back on screen.
+                TabBrowserControlsConstraintsHelper.update(
+                        tab, BrowserControlsState.SHOWN, /* animate= */ true);
+            }
+        }
         onBackPressStateChanged();
         return ret ? BackPressResult.SUCCESS : BackPressResult.FAILURE;
     }

@@ -8,6 +8,7 @@
 
 #include "base/functional/bind.h"
 #include "base/i18n/base_i18n_switches.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/test/bind.h"
 #include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
@@ -20,6 +21,7 @@
 #include "chrome/browser/ui/tabs/features.h"
 #include "chrome/browser/ui/tabs/tab_group_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/tabs/tab_style.h"
 #include "chrome/browser/ui/tabs/vertical_tab_strip_state_controller.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/frame/base_tab_strip_region_view.h"
@@ -32,6 +34,7 @@
 #include "chrome/browser/ui/views/tabs/common/tab_strip_view.h"
 #include "chrome/browser/ui/views/tabs/common/tab_view.h"
 #include "chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.h"
+#include "chrome/browser/ui/views/tabs/dragging/tab_drag_controller.h"
 #include "chrome/browser/ui/views/test/vertical_tabs_interactive_test_mixin.h"
 #include "chrome/browser/ui/web_applications/test/web_app_browsertest_util.h"
 #include "chrome/browser/web_applications/model/display_override.h"
@@ -227,7 +230,6 @@ class TabDragTestBase
     auto enabled = VerticalTabsInteractiveTestMixin<
         InteractiveBrowserTest>::GetEnabledFeatures();
     enabled.push_back({tabs::kTabStripUnification, {}});
-    enabled.push_back({features::kCollapseTabGroupDuringDrag, {}});
     return enabled;
   }
 
@@ -2245,6 +2247,63 @@ IN_PROC_BROWSER_TEST_P(HorizontalTabDragTest, DragMultipleCompressedTabs) {
 }
 
 IN_PROC_BROWSER_TEST_P(HorizontalTabDragTest,
+                       MultiTabDragReversesQuicklyAfterSwap) {
+#if BUILDFLAG(IS_OZONE)
+  if (ui::OzonePlatform::RunningOnWaylandForTest()) {
+    GTEST_SKIP() << "Incremental dragging times out on Wayland Mutter";
+  }
+#endif
+  TabStripModel* tab_strip_model = browser()->GetTabStripModel();
+  ASSERT_NE(nullptr, tab_strip_model);
+  const int leading_step = LeadingStep();
+  const int trailing_step = TrailingStep();
+  tabs::TabInterface* tab8 = nullptr;
+
+  RunTestSequence(
+      Do([this, tab_strip_model, &tab8]() {
+        // Add 9 tabs so selecting 8 contiguous tabs still leaves trailing tabs.
+        for (int i = 0; i < 9; ++i) {
+          chrome::AddTabAt(browser(), GURL(url::kAboutBlankURL), -1,
+                           /*foreground=*/false);
+        }
+        views::test::RunScheduledLayout(&GetBrowserView());
+        tab8 = tab_strip_model->GetTabAtIndex(8);
+      }),
+      // Select tabs 0 through 7 and start dragging from tab 3.
+      SelectTabsInRange(0, 7), StartDragAtTab(3),
+      // Drag toward the trailing edge until the selected tabs swap past tab 8.
+      Do([this, tab_strip_model, &tab8, trailing_step]() {
+        const gfx::Rect draggable_bounds =
+            GetTabStripRegionView()->GetTabStripDraggableBounds();
+        while (tab_strip_model->GetIndexOfTab(tab8) != 0) {
+          StepDrag(trailing_step * 4);
+          if (HasFatalFailure()) {
+            return;
+          }
+          ASSERT_TRUE(draggable_bounds.Contains(current_mouse_pos_))
+              << "Reached edge of draggable bounds without swapping past tab8";
+        }
+        // Verify the collective width would yield a threshold larger than
+        // 20 DIP if scaled by all dragged tabs.
+        const int collective_width =
+            GetUnpinnedContainer()->GetDraggingViewsBounds().width();
+        const int n_scaled_threshold = base::ClampRound(
+            static_cast<double>(collective_width) /
+            TabStyle::Get()->GetStandardWidth(/*is_split=*/false) * 16);
+        ASSERT_GT(n_scaled_threshold, 20);
+      }),
+      // Drag back 20 DIP toward the leading edge. Since the threshold is scaled
+      // by a single tab (at most 16 DIP), the tabs should immediately swap
+      // back.
+      Do([this, leading_step]() { StepDrag(leading_step * 20); }),
+      Do([tab_strip_model, &tab8]() {
+        EXPECT_EQ(8, tab_strip_model->GetIndexOfTab(tab8));
+      }),
+      ReleaseMouseAsync(), PollState(kDragStatePoller, GetDragActive()),
+      WaitForState(kDragStatePoller, false));
+}
+
+IN_PROC_BROWSER_TEST_P(HorizontalTabDragTest,
                        DetachCompressedTabPreservesBoundsDuringDrag) {
   gfx::Rect initial_tab_bounds;
 
@@ -2550,8 +2609,16 @@ IN_PROC_BROWSER_TEST_P(HorizontalTabDragTest, DragTabReorders) {
       }));
 }
 
+// TODO(crbug.com/589969023): Flaky on Linux. Re-enable once deflaked.
+#if BUILDFLAG(IS_LINUX)
+#define MAYBE_DetachPinnedTabPreservesBoundsDuringDrag \
+  DISABLED_DetachPinnedTabPreservesBoundsDuringDrag
+#else
+#define MAYBE_DetachPinnedTabPreservesBoundsDuringDrag \
+  DetachPinnedTabPreservesBoundsDuringDrag
+#endif
 IN_PROC_BROWSER_TEST_P(HorizontalTabDragTest,
-                       DetachPinnedTabPreservesBoundsDuringDrag) {
+                       MAYBE_DetachPinnedTabPreservesBoundsDuringDrag) {
   gfx::Rect initial_tab_bounds;
 
   RunTestSequence(
@@ -2594,6 +2661,47 @@ IN_PROC_BROWSER_TEST_P(HorizontalTabDragTest,
               display::Screen::Get()->GetCursorScreenPoint()));
         }
       }),
+      ReleaseMouseAsync(), WaitForState(kDragStatePoller, false));
+}
+
+IN_PROC_BROWSER_TEST_P(HorizontalTabDragTest, VerticalDetachMagnetism) {
+  tabs::TabInterface* original_tab_0 = nullptr;
+  int target_x = 0;
+  auto move_below_strip = [this, &target_x](int vertical_offset) {
+    return MoveMouseTo(base::BindLambdaForTesting([this, &target_x,
+                                                   vertical_offset]() {
+      const gfx::Rect draggable_bounds =
+          GetTabStripRegionView()->GetTabStripDraggableBounds();
+      return gfx::Point(target_x, draggable_bounds.bottom() + vertical_offset);
+    }));
+  };
+
+  RunTestSequence(
+      Do([this, &original_tab_0, &target_x]() {
+        chrome::AddTabAt(browser(), GURL(url::kAboutBlankURL), -1,
+                         /*foreground=*/false);
+        chrome::AddTabAt(browser(), GURL(url::kAboutBlankURL), -1,
+                         /*foreground=*/false);
+        views::test::RunScheduledLayout(&GetBrowserView());
+        original_tab_0 = browser()->GetTabStripModel()->GetTabAtIndex(0);
+        target_x = GetTabViewAt(1)->GetBoundsInScreen().CenterPoint().x();
+      }),
+      PollState(kBrowserCountPoller, GetBrowserCount()),
+      PollState(kDragStatePoller, GetDragActive()),
+      StartDragTabByOffset(0, gfx::Vector2d(TrailingStep() * 15, 0)),
+      WaitForState(kDragStatePoller, true),
+      // Dragging within the vertical detach magnetism keeps the tab attached
+      // and reorders it within the tab strip.
+      move_below_strip(TabDragController::kVerticalDetachMagnetism - 1),
+      RunScheduledLayout(), Do([this, &original_tab_0]() {
+        EXPECT_EQ(1u, GlobalBrowserCollection::GetInstance()->GetSize());
+        EXPECT_TRUE(TabDragController::IsActive());
+        EXPECT_EQ(1,
+                  browser()->GetTabStripModel()->GetIndexOfTab(original_tab_0));
+      }),
+      // Dragging past the vertical detach magnetism detaches into a new window.
+      move_below_strip(TabDragController::kVerticalDetachMagnetism),
+      WaitForState(kBrowserCountPoller, 2u), WaitForDetachedWindowVisible(),
       ReleaseMouseAsync(), WaitForState(kDragStatePoller, false));
 }
 
@@ -2657,7 +2765,9 @@ IN_PROC_BROWSER_TEST_P(TabbedWebAppTabDragTest, IsHomeTabNotDetachable) {
 }
 
 // Detachable tabs are not supported for PWAs on Mac.
-#if !BUILDFLAG(IS_MAC)
+// TODO(crbug.com/40245163): Enable this test for Linux (uses
+// ReleaseMouseAsync(); see crbug.com/582409410 / crrev.com/c/7915696).
+#if !BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_LINUX)
 IN_PROC_BROWSER_TEST_P(TabbedWebAppTabDragTest, CantDragHomeTab) {
   ASSERT_NO_FATAL_FAILURE(SetUpTabbedWebAppWithHomeAndSecondTab());
 
@@ -2677,7 +2787,7 @@ IN_PROC_BROWSER_TEST_P(TabbedWebAppTabDragTest, CantDragHomeTab) {
         EXPECT_EQ(home_tab, browser()->GetTabStripModel()->GetTabAtIndex(0));
       }));
 }
-#endif  // !BUILDFLAG(IS_MAC)
+#endif  // !BUILDFLAG(IS_MAC) && !BUILDFLAG(IS_LINUX)
 
 namespace {
 

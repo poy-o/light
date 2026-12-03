@@ -25,6 +25,7 @@
 #include "chrome/browser/apps/link_capturing/link_capturing_tab_data.h"
 #include "chrome/browser/browser_about_handler.h"
 #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
+#include "chrome/browser/picture_in_picture/picture_in_picture_window_manager_uma_helper.h"
 #include "chrome/browser/platform_util.h"
 #include "chrome/browser/prefs/incognito_mode_prefs.h"
 #include "chrome/browser/profiles/profile.h"
@@ -70,8 +71,6 @@
 #include "content/public/browser/browser_url_handler.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
-#include "content/public/browser/permission_controller.h"
-#include "content/public/browser/permission_descriptor_util.h"
 #include "content/public/browser/picture_in_picture_window_controller.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/security_principal.h"
@@ -83,7 +82,6 @@
 #include "content/public/browser/web_contents.h"
 #include "extensions/buildflags/buildflags.h"
 #include "third_party/blink/public/common/features_generated.h"
-#include "third_party/blink/public/common/permissions/permission_utils.h"
 #include "third_party/blink/public/mojom/window_features/window_features.mojom.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/base/page_transition_types.h"
@@ -120,6 +118,9 @@ using content::WebContents;
 using WebExposedIsolationLevel = content::WebExposedIsolationLevel;
 
 namespace {
+
+using DocumentPipCreateResult =
+    PictureInPictureWindowManagerUmaHelper::DocumentPipCreateResult;
 
 struct AdditionalParams {
   bool tab_modal_popup = false;
@@ -244,8 +245,10 @@ bool AdjustNavigateParamsForURL(NavigateParams* params) {
   }
 
   // Clicking a link to the home tab in a tabbed web app should always open the
-  // link in the home tab.
-  if (web_app::IsHomeTabUrl(params->browser, params->url)) {
+  // link in the home tab, unless the target browsing context inherits sandbox
+  // flags.
+  if (web_app::IsHomeTabUrl(params->browser, params->url) &&
+      !web_app::HasInheritedSandboxFlags(*params)) {
     params->browser->GetTabStripModel()->ActivateTabAt(0);
     // If the navigation URL is the same as the current home tab URL, skip the
     // navigation.
@@ -432,28 +435,28 @@ std::tuple<BrowserWindowInterface*, int> GetBrowserAndTabForDisposition(
           BrowserWindowInterface::CreationStatus::kOk) {
         return {nullptr, -1};
       }
-      bool always_on_top = false;
-      if (params.window_features.always_on_top && params.source_contents) {
-        content::RenderFrameHost* opener_rfh =
-            params.source_contents->GetPrimaryMainFrame();
-        if (opener_rfh) {
-          content::PermissionController* permission_controller =
-              opener_rfh->GetBrowserContext()->GetPermissionController();
-          if (permission_controller &&
-              permission_controller->GetPermissionStatusForCurrentDocument(
-                  content::PermissionDescriptorUtil::
-                      CreatePermissionDescriptorForPermissionType(
-                          blink::PermissionType::WINDOW_MANAGEMENT),
-                  opener_rfh) == blink::mojom::PermissionStatus::GRANTED) {
-            always_on_top = true;
-          }
-        }
+      if (params.window_features.always_on_top) {
+        // Unlike standard popups below, always-on-top popups always use
+        // `TYPE_FLOATING` (even when `app_name` is non-empty, rather than
+        // `TYPE_APP_POPUP`), disallow maximize/fullscreen, and are omitted
+        // from session restore.
+        BrowserWindowCreateParams browser_params(
+            BrowserWindowInterface::TYPE_FLOATING, profile,
+            params.user_gesture);
+        browser_params.app_name = app_name;
+        browser_params.is_trusted_source = params.trusted_source;
+        browser_params.initial_bounds = params.window_features.bounds;
+        browser_params.initial_origin_specified = GetOriginSpecified(params);
+        browser_params.can_maximize = false;
+        browser_params.can_fullscreen = false;
+        browser_params.omit_from_session_restore = true;
+        browser_params.should_trigger_session_restore =
+            should_trigger_session_restore;
+        return {CreateBrowserWindow(std::move(browser_params)), -1};
       }
       if (app_name.empty()) {
         BrowserWindowCreateParams browser_params(
-            always_on_top ? BrowserWindowInterface::TYPE_FLOATING
-                          : BrowserWindowInterface::TYPE_POPUP,
-            profile, params.user_gesture);
+            BrowserWindowInterface::TYPE_POPUP, profile, params.user_gesture);
         browser_params.is_trusted_source = params.trusted_source;
         browser_params.initial_bounds = params.window_features.bounds;
         browser_params.initial_origin_specified = GetOriginSpecified(params);
@@ -855,11 +858,20 @@ base::WeakPtr<content::NavigationHandle> NavigateImpl(
   // details on what's allowed.
   if (params->disposition ==
       ui::mojom::WindowOpenDisposition::kNewPictureInPicture) {
+    // Common navigation checks above are outside the measured population.
+    // An outcome is recorded on rejection or first successful presentation.
+    PictureInPictureWindowManagerUmaHelper::RecordDocumentPipCreateResult(
+        DocumentPipCreateResult::kAttempt);
+
     const GURL& url = params->source_contents
                           ? params->source_contents->GetLastCommittedURL()
                           : GURL();
     if (!PictureInPictureWindowManager::IsSupportedForDocumentPictureInPicture(
             url)) {
+      PictureInPictureWindowManagerUmaHelper::RecordDocumentPipCreateResult(
+          params->source_contents
+              ? DocumentPipCreateResult::kUnsupportedOpenerUrl
+              : DocumentPipCreateResult::kInvalidOpener);
       return nullptr;
     }
   }
@@ -900,6 +912,19 @@ base::WeakPtr<content::NavigationHandle> NavigateImpl(
             params->source_contents) ||
         GetBrowserWindowCreationStatusForProfile(*params->initiating_profile) !=
             BrowserWindowInterface::CreationStatus::kOk) {
+      PictureInPictureWindowManagerUmaHelper::RecordDocumentPipCreateResult(
+          DocumentPipCreateResult::kInvalidOpener);
+      params->browser = nullptr;
+      return nullptr;
+    }
+
+    // Both backends require PiP options. Check them before entering PiP so a
+    // rejected request leaves the window manager untouched.
+    std::optional<blink::mojom::PictureInPictureWindowOptions> pip_options =
+        contents_to_navigate_or_insert->GetPictureInPictureOptions();
+    if (!pip_options.has_value()) {
+      PictureInPictureWindowManagerUmaHelper::RecordDocumentPipCreateResult(
+          DocumentPipCreateResult::kMissingPipOptions);
       params->browser = nullptr;
       return nullptr;
     }
@@ -909,20 +934,21 @@ base::WeakPtr<content::NavigationHandle> NavigateImpl(
     // takes ownership of the child WebContents and shows the window itself, so
     // Navigate() returns early without a Browser.
     if (base::FeatureList::IsEnabled(features::kDocumentPipStandaloneWindow)) {
-      std::optional<blink::mojom::PictureInPictureWindowOptions> pip_options =
-          contents_to_navigate_or_insert->GetPictureInPictureOptions();
-      if (pip_options.has_value()) {
-        // Showing the window can synchronously destroy the child.
-        base::WeakPtr<WebContents> weak_contents =
-            contents_to_navigate_or_insert->GetWeakPtr();
-        PictureInPictureWindowManager::GetInstance()
-            ->EnterStandaloneDocumentPictureInPicture(
-                params->source_contents, std::move(params->contents_to_insert),
-                std::move(*pip_options), params->user_gesture);
-        params->navigated_or_inserted_contents = weak_contents.get();
+      // Showing the window can synchronously destroy the child.
+      base::WeakPtr<WebContents> weak_contents =
+          contents_to_navigate_or_insert->GetWeakPtr();
+      const bool accepted =
+          PictureInPictureWindowManager::GetInstance()
+              ->EnterStandaloneDocumentPictureInPicture(
+                  params->source_contents,
+                  std::move(params->contents_to_insert),
+                  std::move(*pip_options), params->user_gesture);
+      if (!accepted) {
+        PictureInPictureWindowManagerUmaHelper::RecordDocumentPipCreateResult(
+            DocumentPipCreateResult::kEnterRejected);
       }
-      // If the WebContents doesn't have valid PiP options, don't enter PiP
-      // mode and don't create a browser window.
+      params->navigated_or_inserted_contents = weak_contents.get();
+      // Don't create a browser window.
       params->browser = nullptr;
       return nullptr;
     }
@@ -931,6 +957,8 @@ base::WeakPtr<content::NavigationHandle> NavigateImpl(
     pip_manager->EnterDocumentPictureInPicture(params->source_contents,
                                                contents_to_navigate_or_insert);
     if (pip_manager->GetChildWebContents() != contents_to_navigate_or_insert) {
+      PictureInPictureWindowManagerUmaHelper::RecordDocumentPipCreateResult(
+          DocumentPipCreateResult::kEnterRejected);
       params->browser = nullptr;
       return nullptr;
     }
@@ -956,6 +984,11 @@ base::WeakPtr<content::NavigationHandle> NavigateImpl(
   }
 
   if (!params->browser) {
+    if (params->disposition ==
+        ui::mojom::WindowOpenDisposition::kNewPictureInPicture) {
+      PictureInPictureWindowManagerUmaHelper::RecordDocumentPipCreateResult(
+          DocumentPipCreateResult::kEnterRejected);
+    }
     return nullptr;
   }
 

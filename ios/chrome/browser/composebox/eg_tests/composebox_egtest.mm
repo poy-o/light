@@ -12,11 +12,13 @@
 #import "base/strings/sys_string_conversions.h"
 #import "base/strings/utf_string_conversions.h"
 #import "base/test/ios/wait_util.h"
+#import "base/values.h"
 #import "components/omnibox/browser/aim_eligibility_service_features.h"
 #import "components/omnibox/common/composebox_features.h"
 #import "ios/chrome/browser/assistant/ui/assistant_container_constants.h"
 #import "ios/chrome/browser/composebox/coordinator/composebox_constants.h"
 #import "ios/chrome/browser/composebox/eg_tests/composebox_app_interface.h"
+#import "ios/chrome/browser/composebox/eg_tests/composebox_egtest_util.h"
 #import "ios/chrome/browser/composebox/public/features.h"
 #import "ios/chrome/browser/composebox/shared/metrics/composebox_metrics_constants.h"
 #import "ios/chrome/browser/composebox/shared/ui/composebox_ui_constants.h"
@@ -36,6 +38,8 @@
 #import "net/test/embedded_test_server/embedded_test_server.h"
 #import "third_party/omnibox_proto/tool_mode.pb.h"
 #import "ui/base/l10n/l10n_util.h"
+#import "url/gurl.h"
+#import "url/url_constants.h"
 
 namespace {
 
@@ -89,50 +93,6 @@ std::unique_ptr<net::test_server::HttpResponse> StandardResponse(
       "%d</title></head><body class='page-%d'>Content %d</body></html>",
       page_number, page_number, page_number));
   return http_response;
-}
-
-// Opens the tab picker from the composebox.
-void OpenTabPicker() {
-  NSError* error = nil;
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::FakeOmnibox()]
-      performAction:grey_tap()
-              error:&error];
-  if (error) {
-    [ChromeEarlGreyUI focusOmnibox];
-  }
-
-  // Wait for the composebox to be visible.
-  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:ComposeboxMatcher()];
-
-  // Tap the plus button.
-  [[EarlGrey
-      selectElementWithMatcher:
-          grey_accessibilityID(kComposeboxPlusButtonAccessibilityIdentifier)]
-      performAction:grey_tap()];
-
-  // Tap the select tabs button.
-  id<GREYMatcher> selectTabsMatcher = grey_allOf(
-      grey_accessibilityID(kComposeboxSelectTabsActionAccessibilityIdentifier),
-      grey_sufficientlyVisible(), nil);
-  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:selectTabsMatcher];
-  [[EarlGrey selectElementWithMatcher:selectTabsMatcher]
-      assertWithMatcher:grey_enabled()];
-  [[EarlGrey selectElementWithMatcher:selectTabsMatcher]
-      performAction:grey_tap()];
-}
-
-// Selects a tab in the tab picker with the given `title`.
-void SelectTabWithTitle(NSString* title) {
-  id<GREYMatcher> tab_matcher =
-      grey_allOf(TabWithTitle(title), grey_minimumVisiblePercent(0.8), nil);
-  [[[EarlGrey selectElementWithMatcher:tab_matcher]
-         usingSearchAction:grey_scrollInDirectionWithStartPoint(
-                               kGREYDirectionUp, /*amount=*/150,
-                               /*xOriginStartPercentage=*/0.5,
-                               /*yOriginStartPercentage=*/0.5)
-      onElementWithMatcher:grey_accessibilityID(
-                               kTabPickerCollectionViewAccessibilityIdentifier)]
-      performAction:grey_tap()];
 }
 
 id<GREYMatcher> TabCellAttachmentMatcherWithTitle(NSString* title) {
@@ -202,6 +162,33 @@ void RemoveAttachmentWithTitle(NSString* title) {
                  grey_ancestor(cellMatcher), nil);
   [[EarlGrey selectElementWithMatcher:closeButtonMatcher]
       performAction:grey_tap()];
+}
+
+// Text that `kJavaScriptURL` replaces the page content with.
+const char kJavaScriptURLExecutedText[] = "EXECUTED";
+
+// The `javascript:` URL typed in the Composebox.
+NSString* const kJavaScriptURL =
+    @"javascript:document.body.innerText='EXECUTED';";
+
+// Types `kJavaScriptURL` in the Composebox, accepts it and waits for the
+// Composebox to be dismissed.
+void TypeAndAcceptJavaScriptURL() {
+  [ChromeEarlGreyUI replaceTextInOmnibox:kJavaScriptURL];
+  // TODO(crbug.com/40916974): Use simulatePhysicalKeyboardEvent until
+  // replaceText can properly handle \n.
+  [ChromeEarlGrey simulatePhysicalKeyboardEvent:@"\n" flags:0];
+  [ChromeEarlGrey waitForUIElementToDisappearWithMatcher:ComposeboxMatcher()];
+}
+
+// Navigates the current tab to about:blank from a script of the current page.
+// The about:blank page is an empty document that still has a body, which
+// `kJavaScriptURL` can write to.
+void NavigateToAboutBlankFromPage() {
+  [ChromeEarlGrey
+      evaluateJavaScriptForSideEffect:@"window.location.href = 'about:blank';"];
+  [ChromeEarlGrey waitForWebStateVisibleURL:GURL(url::kAboutBlankURL)];
+  [ChromeEarlGrey waitForPageToFinishLoading];
 }
 
 }  // namespace
@@ -885,7 +872,7 @@ void RemoveAttachmentWithTitle(NSString* title) {
 - (void)testTabPickerUI {
   [ComposeboxAppInterface setFuseboxEligible:YES];
   [ChromeEarlGrey loadURL:self.testServer->GetURL("/")];
-  OpenTabPicker();
+  OpenComposeboxTabPicker();
 
   // Check that the tab picker is visible.
   [[EarlGrey
@@ -953,7 +940,7 @@ void RemoveAttachmentWithTitle(NSString* title) {
   [ChromeEarlGrey openNewTab];
   [ChromeEarlGrey waitForMainTabCount:2];
 
-  OpenTabPicker();
+  OpenComposeboxTabPicker();
 
   // Check that the empty state view is visible.
   [[EarlGrey
@@ -1006,7 +993,7 @@ void RemoveAttachmentWithTitle(NSString* title) {
                @"Page title failed to update.");
   }
   [ChromeEarlGrey waitForMainTabCount:totalNumberOfTabs];
-  OpenTabPicker();
+  OpenComposeboxTabPicker();
 
   // Ensure the current selected tab is visible as the tab picker requires to
   // scroll to the bottom to see the current tab.
@@ -1029,7 +1016,7 @@ void RemoveAttachmentWithTitle(NSString* title) {
   for (NSUInteger i = totalNumberOfTabs; i > 1; --i) {
     NSString* pageTitle =
         base::SysUTF8ToNSString(base::StringPrintf(kPageTitle, i));
-    SelectTabWithTitle(pageTitle);
+    SelectTabInTabPickerWithTitle(pageTitle);
     [[EarlGrey
         selectElementWithMatcher:grey_text(l10n_util::GetPluralNSStringF(
                                      IDS_IOS_TAB_GRID_SELECTED_TABS_TITLE,
@@ -1041,7 +1028,7 @@ void RemoveAttachmentWithTitle(NSString* title) {
   // is displayed.
   NSString* firstPageTitle =
       base::SysUTF8ToNSString(base::StringPrintf(kPageTitle, 1));
-  SelectTabWithTitle(firstPageTitle);
+  SelectTabInTabPickerWithTitle(firstPageTitle);
   [[EarlGrey selectElementWithMatcher:chrome_test_util::SnackbarViewMatcher()]
       assertWithMatcher:grey_sufficientlyVisible()];
   [[EarlGrey
@@ -1121,12 +1108,12 @@ void RemoveAttachmentWithTitle(NSString* title) {
       waitForWebStateContainingText:base::StringPrintf(kPageContent, 2)];
 
   // Open the Tab Picker from the Composebox.
-  OpenTabPicker();
+  OpenComposeboxTabPicker();
 
   // Select the first tab (which is currently unrealized).
   NSString* firstPageTitle =
       base::SysUTF8ToNSString(base::StringPrintf(kPageTitle, 1));
-  SelectTabWithTitle(firstPageTitle);
+  SelectTabInTabPickerWithTitle(firstPageTitle);
 
   // Attach the selected tab.
   [[EarlGrey
@@ -1150,7 +1137,7 @@ void RemoveAttachmentWithTitle(NSString* title) {
 
   [ComposeboxAppInterface setFuseboxEligible:YES];
   [ChromeEarlGrey loadURL:self.testServer->GetURL("/")];
-  OpenTabPicker();
+  OpenComposeboxTabPicker();
 
   // Tap the cancel button in the navigation bar.
   [[EarlGrey
@@ -1168,6 +1155,112 @@ void RemoveAttachmentWithTitle(NSString* title) {
                          forHistogram:
                              @"Omnibox.MobileFusebox.PickerOutcome.Tabs"],
       @"Failed to record manual user exit metric for tab picker cancellation.");
+}
+
+// Tests that a `javascript:` URL accepted in the Composebox runs on the current
+// page when the page didn't change while the Composebox was open.
+- (void)testJavaScriptURLRunsOnUnchangedPage {
+  [ChromeEarlGrey
+      loadURL:self.testServer->GetURL(base::StringPrintf(kPageURL, 1))];
+  [ChromeEarlGrey
+      waitForWebStateContainingText:base::StringPrintf(kPageContent, 1)];
+
+  [ChromeEarlGreyUI focusOmnibox];
+  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:ComposeboxMatcher()];
+  TypeAndAcceptJavaScriptURL();
+
+  [ChromeEarlGrey waitForWebStateContainingText:kJavaScriptURLExecutedText];
+}
+
+// Tests that a `javascript:` URL accepted in the Composebox doesn't run if the
+// tab navigated to another page while the Composebox was covering it.
+- (void)testJavaScriptURLBlockedAfterBackgroundNavigation {
+  [ChromeEarlGrey
+      loadURL:self.testServer->GetURL(base::StringPrintf(kPageURL, 1))];
+  [ChromeEarlGreyUI focusOmnibox];
+  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:ComposeboxMatcher()];
+
+  // Navigate the tab from a page script while the Composebox covers it.
+  NSString* otherPagePath =
+      base::SysUTF8ToNSString(base::StringPrintf(kPageURL, 2));
+  [ChromeEarlGrey
+      evaluateJavaScriptForSideEffect:
+          [NSString
+              stringWithFormat:@"window.location.href = '%@';", otherPagePath]];
+  const std::string otherPageContent = base::StringPrintf(kPageContent, 2);
+  [ChromeEarlGrey waitForWebStateContainingText:otherPageContent];
+  [ChromeEarlGrey waitForPageToFinishLoading];
+  [[EarlGrey selectElementWithMatcher:ComposeboxMatcher()]
+      assertWithMatcher:grey_notNil()];
+
+  TypeAndAcceptJavaScriptURL();
+
+  // Waiting for `otherPageContent` would pass vacuously, as the page already
+  // shows it. Instead, read the page content once the Composebox is dismissed:
+  // the typed script, if not blocked, was sent to the page before the
+  // dismissal, and scripts run in order, so it would have run before this read.
+  base::Value result =
+      [ChromeEarlGrey evaluateJavaScript:@"document.body.innerText"];
+  GREYAssertTrue(result.is_string(), @"Unexpected result type.");
+  GREYAssertEqualObjects(base::SysUTF8ToNSString(otherPageContent),
+                         base::SysUTF8ToNSString(result.GetString()),
+                         @"The `javascript:` URL ran on the new page.");
+}
+
+// Tests that a `javascript:` URL accepted in the Composebox runs on an
+// about:blank page that didn't change while the Composebox was open.
+- (void)testJavaScriptURLRunsOnUnchangedAboutBlankPage {
+  [ChromeEarlGrey
+      loadURL:self.testServer->GetURL(base::StringPrintf(kPageURL, 1))];
+  NavigateToAboutBlankFromPage();
+
+  [ChromeEarlGreyUI focusOmnibox];
+  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:ComposeboxMatcher()];
+  TypeAndAcceptJavaScriptURL();
+
+  [ChromeEarlGrey waitForWebStateContainingText:kJavaScriptURLExecutedText];
+}
+
+// Tests that a `javascript:` URL accepted in the Composebox doesn't run on
+// another about:blank page than the one the tab was on when the Composebox was
+// opened. Both pages have the same URL, but about:blank pages can have
+// different origins.
+- (void)testJavaScriptURLBlockedOnReplacedAboutBlankPage {
+  [ChromeEarlGrey
+      loadURL:self.testServer->GetURL(base::StringPrintf(kPageURL, 1))];
+  NavigateToAboutBlankFromPage();
+  [ChromeEarlGrey
+      evaluateJavaScriptForSideEffect:@"window.isInitialPage = true;"];
+  [ChromeEarlGreyUI focusOmnibox];
+  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:ComposeboxMatcher()];
+
+  // Replace the about:blank page while the Composebox covers it, by going to
+  // another page, which then goes to about:blank.
+  const GURL otherPageURL =
+      self.testServer->GetURL(base::StringPrintf(kPageURL, 2));
+  [ChromeEarlGrey
+      evaluateJavaScriptForSideEffect:
+          [NSString
+              stringWithFormat:@"window.location.href = '%@';",
+                               base::SysUTF8ToNSString(otherPageURL.spec())]];
+  [ChromeEarlGrey
+      waitForWebStateContainingText:base::StringPrintf(kPageContent, 2)];
+  NavigateToAboutBlankFromPage();
+  base::Value isInitialPage =
+      [ChromeEarlGrey evaluateJavaScript:@"window.isInitialPage === true"];
+  GREYAssertTrue(isInitialPage.is_bool() && !isInitialPage.GetBool(),
+                 @"The about:blank page wasn't replaced.");
+  [[EarlGrey selectElementWithMatcher:ComposeboxMatcher()]
+      assertWithMatcher:grey_notNil()];
+
+  TypeAndAcceptJavaScriptURL();
+
+  // As above, read the page content once the Composebox is dismissed.
+  base::Value result =
+      [ChromeEarlGrey evaluateJavaScript:@"document.body.innerText"];
+  GREYAssertTrue(result.is_string(), @"Unexpected result type.");
+  GREYAssertEqualObjects(@"", base::SysUTF8ToNSString(result.GetString()),
+                         @"The `javascript:` URL ran on the new page.");
 }
 
 @end
@@ -1243,10 +1336,10 @@ void RemoveAttachmentWithTitle(NSString* title) {
   [ChromeEarlGrey loadURL:URL];
   [ChromeEarlGrey
       waitForWebStateContainingText:base::StringPrintf(kPageContent, 1)];
-  OpenTabPicker();
+  OpenComposeboxTabPicker();
   NSString* pageTitle =
       base::SysUTF8ToNSString(base::StringPrintf(kPageTitle, 1));
-  SelectTabWithTitle(pageTitle);
+  SelectTabInTabPickerWithTitle(pageTitle);
   [[EarlGrey
       selectElementWithMatcher:chrome_test_util::NavigationBarDoneButton()]
       performAction:grey_tap()];
@@ -1392,7 +1485,7 @@ void RemoveAttachmentWithTitle(NSString* title) {
 
   [ChromeEarlGrey waitForMainTabCount:totalNumberOfTabs];
 
-  OpenTabPicker();
+  OpenComposeboxTabPicker();
 
   // The last tab opened is the active one.
   NSString* currentPageTitle = base::SysUTF8ToNSString(

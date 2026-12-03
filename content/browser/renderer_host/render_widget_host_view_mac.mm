@@ -14,7 +14,6 @@
 #include <utility>
 
 #include "base/apple/foundation_util.h"
-#include "base/apple/owned_objc.h"
 #include "base/apple/scoped_cftyperef.h"
 #include "base/auto_reset.h"
 #include "base/command_line.h"
@@ -88,6 +87,7 @@
 #include "ui/events/gesture_detection/gesture_provider_config_helper.h"
 #include "ui/events/keycodes/dom/dom_code.h"
 #include "ui/events/keycodes/dom/dom_keyboard_layout_map.h"
+#include "ui/gfx/apple/owned_objc.h"
 #include "ui/gfx/geometry/dip_util.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/transform.h"
@@ -2352,18 +2352,19 @@ void RenderWidgetHostViewMac::LookUpDictionaryOverlayAtPoint(
     return;
   }
 
-  // With zoom-for-dsf, RenderWidgetHost coordinate system is physical points,
-  // which means we have to scale the point by device scale factor.
-  gfx::PointF root_point = root_point_in_dips;
-  root_point.Scale(GetDeviceScaleFactor());
-
+  // The hit test takes and returns DIPs.
   gfx::PointF transformed_point;
   auto* view =
       host()->GetInputEventRouter()->GetRenderWidgetHostViewInputAtPoint(
-          this, root_point, &transformed_point);
+          this, root_point_in_dips, &transformed_point);
   if (!view) {
     return;
   }
+
+  // The renderer's coordinate system is physical pixels, so convert from
+  // points. This has to happen after the hit test above, which takes points.
+  transformed_point = gfx::ConvertPointToPixels(transformed_point,
+                                                view->GetDeviceScaleFactor());
 
   RenderWidgetHostImpl* widget_host = RenderWidgetHostImpl::From(
       static_cast<RenderWidgetHostViewBase*>(view)->GetRenderWidgetHost());
@@ -2393,6 +2394,7 @@ bool RenderWidgetHostViewMac::SyncGetCharacterIndexAtPoint(
     return true;
   }
 
+  // The hit test takes and returns DIPs.
   gfx::PointF transformed_point;
   auto* view =
       host()->GetInputEventRouter()->GetRenderWidgetHostViewInputAtPoint(
@@ -2400,6 +2402,11 @@ bool RenderWidgetHostViewMac::SyncGetCharacterIndexAtPoint(
   if (!view) {
     return true;
   }
+
+  // The renderer's coordinate system is physical pixels, so convert from point
+  // points; see LookUpDictionaryOverlayAtPoint().
+  transformed_point = gfx::ConvertPointToPixels(transformed_point,
+                                                view->GetDeviceScaleFactor());
 
   RenderWidgetHostImpl* widget_host = RenderWidgetHostImpl::From(
       static_cast<RenderWidgetHostViewBase*>(view)->GetRenderWidgetHost());
@@ -2654,7 +2661,7 @@ void RenderWidgetHostViewMac::ForwardKeyboardEventWithCommands(
   // native event serialization to reconstruct the NSEvent.
   // https://crbug.com/919167,943197,964052
   native_event.os_event =
-      base::apple::OwnedNSEvent(ui::EventFromData(native_event_data));
+      ui::OwnedNSEvent(ui::EventFromData(native_event_data));
   ForwardKeyboardEventWithCommands(native_event, input_event->latency_info(),
                                    std::move(edit_commands));
 }
@@ -2750,9 +2757,9 @@ void RenderWidgetHostViewMac::OnGotStringForDictionaryOverlay(
     ui::mojom::AttributedStringPtr attributed_string,
     const gfx::Point& baseline_point_in_layout_space) {
   if (!attributed_string || attributed_string->string.empty()) {
-    // The PDF plugin does not support getting the attributed string at point.
-    // Until it does, use NSPerformService(), which opens Dictionary.app.
-    // TODO(shuchen): Support GetStringAtPoint() & GetStringFromRange() for PDF.
+    // The PDF plugin does not support getting the attributed string for a
+    // range. Until it does, use NSPerformService(), which opens Dictionary.app.
+    // TODO(shuchen): Support GetStringFromRange() for PDF.
     // https://crbug.com/152438
     // This often just opens a blank dictionary, not the definition of |string|.
     // https://crbug.com/830047

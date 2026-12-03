@@ -6,8 +6,6 @@ package org.chromium.chrome.browser.educational_tip;
 
 import static org.chromium.build.NullUtil.assumeNonNull;
 
-import androidx.annotation.VisibleForTesting;
-
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.magic_stack.ModuleDelegate.ModuleType;
@@ -23,7 +21,9 @@ import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.ui.default_browser_promo.DefaultBrowserPromoUtils;
 import org.chromium.chrome.browser.ui.signin.history_sync.HistorySyncHelper;
 import org.chromium.components.feature_engagement.FeatureConstants;
+import org.chromium.components.feature_engagement.FeatureProperties;
 import org.chromium.components.feature_engagement.Tracker;
+import org.chromium.components.feature_engagement.UiFormat;
 import org.chromium.components.segmentation_platform.InputContext;
 import org.chromium.components.segmentation_platform.ProcessedValue;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
@@ -32,7 +32,6 @@ import org.chromium.components.tab_group_sync.TabGroupSyncService;
 @NullMarked
 public class EducationalTipCardProviderSignalHandler {
     /** Creates an instance of InputContext. */
-    @VisibleForTesting
     static InputContext createInputContext(
             @ModuleType int moduleType,
             EducationTipModuleActionDelegate actionDelegate,
@@ -67,6 +66,11 @@ public class EducationalTipCardProviderSignalHandler {
                 return inputContext;
             case ModuleType.QUICK_DELETE_PROMO:
                 return inputContext;
+            case ModuleType.FUSEBOX_PROMO:
+                inputContext.addEntry(
+                        "is_fusebox_eligible",
+                        ProcessedValue.fromBoolean(actionDelegate.isFuseboxGuidedTourEligible()));
+                return inputContext;
             case ModuleType.NTP_THEME_PROMO:
                 inputContext.addEntry(
                         "has_customized_ntp_background",
@@ -81,6 +85,9 @@ public class EducationalTipCardProviderSignalHandler {
                         ProcessedValue.fromBoolean(
                                 NtpCustomizationUtils
                                         .isThemeTipBottomSheetShownFromSharedPreference()));
+                inputContext.addEntry(
+                        "has_ntp_theme_promo_shown_in_other_surface",
+                        ProcessedValue.fromBoolean(hasNtpThemePromoShownInOtherSurface(tracker)));
                 return inputContext;
             case ModuleType.HISTORY_SYNC_PROMO:
                 inputContext.addEntry(
@@ -125,6 +132,24 @@ public class EducationalTipCardProviderSignalHandler {
         }
 
         return DefaultBrowserPromoUtils.hasPromoShownRecently() ? 1.0f : 0.0f;
+    }
+
+    /**
+     * Returns true if an NTP theme promotion has been displayed within the past 7 days on another
+     * surface (such as the 3-dot menu IPH), or if the Magic Stack card has reached its feature
+     * engagement limit. Returns false if the promotion can be shown.
+     */
+    private static boolean hasNtpThemePromoShownInOtherSurface(Tracker tracker) {
+        if (tracker.isInitialized()) {
+            return !tracker.wouldTriggerHelpUi(
+                    FeatureConstants.NEW_TAB_PAGE_THEME_CUSTOMIZATION_MAGIC_STACK_FEATURE,
+                    new FeatureProperties(UiFormat.MAGIC_STACK));
+        }
+
+        // Safe to return false on cold start: ntp_theme_promo.cc separately checks the IPH UMA
+        // signal during ranking, and EducationalTipModuleMediator#showModule() defers showing the
+        // card until the tracker finishes initializing.
+        return false;
     }
 
     /**

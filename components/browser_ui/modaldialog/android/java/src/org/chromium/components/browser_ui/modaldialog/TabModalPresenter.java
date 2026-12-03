@@ -26,8 +26,8 @@ import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.NullUnmarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.components.browser_ui.widget.animation.CancelAwareAnimatorListener;
-import org.chromium.content_public.browser.SelectionPopupController;
 import org.chromium.content_public.browser.WebContents;
+import org.chromium.content_public.browser.selection.SelectionPopupController;
 import org.chromium.ui.LayoutInflaterUtils;
 import org.chromium.ui.accessibility.AccessibilityState;
 import org.chromium.ui.interpolators.Interpolators;
@@ -143,6 +143,9 @@ public abstract class TabModalPresenter extends ModalDialogManager.Presenter {
         } else if (buttonStyles
                 == ModalDialogProperties.ButtonStyles.PRIMARY_OUTLINE_NEGATIVE_FILLED) {
             style = R.style.ThemeOverlay_BrowserUI_ModalDialog_FilledNegativeButton;
+        } else if (buttonStyles
+                == ModalDialogProperties.ButtonStyles.PRIMARY_FILLED_NEGATIVE_FILLED) {
+            style = R.style.ThemeOverlay_BrowserUI_ModalDialog_FilledButtons;
         }
         mDialogView = loadDialogView(style);
         mModelChangeProcessor =

@@ -24,7 +24,6 @@
 #include "build/buildflag.h"
 #include "components/autofill/core/browser/data_model/autofill_ai/entity_instance.h"
 #include "components/autofill/core/browser/field_types.h"
-#include "components/autofill/core/browser/integrators/at_memory/memory_data_type.h"
 #include "components/autofill/core/browser/suggestions/suggestion_type.h"
 #include "components/autofill/core/common/dense_set.h"
 #include "url/gurl.h"
@@ -242,25 +241,25 @@ std::string_view ConvertIconToPrintableString(Suggestion::Icon icon) {
 Suggestion::PasswordSuggestionDetails::PasswordSuggestionDetails() = default;
 Suggestion::PasswordSuggestionDetails::PasswordSuggestionDetails(
     std::u16string_view username,
-    std::u16string_view password,
+    password_manager::PasswordString password,
     std::string_view signon_realm,
     std::u16string_view display_signon_realm,
     bool is_cross_domain)
     : username(username),
-      password(password),
+      password(std::move(password)),
       signon_realm(signon_realm),
       display_signon_realm(display_signon_realm),
       is_cross_domain(is_cross_domain) {}
 
 Suggestion::PasswordSuggestionDetails::PasswordSuggestionDetails(
     std::u16string_view username,
-    std::u16string_view password,
-    std::u16string_view backup_password,
+    password_manager::PasswordString password,
+    password_manager::PasswordString backup_password,
     std::string_view signon_realm,
     bool is_cross_domain)
     : username(username),
-      password(password),
-      backup_password(backup_password),
+      password(std::move(password)),
+      backup_password(std::move(backup_password)),
       signon_realm(signon_realm),
       is_cross_domain(is_cross_domain) {}
 
@@ -280,10 +279,12 @@ Suggestion::PersonalContextSourceCitation::PersonalContextSourceCitation() =
     default;
 
 Suggestion::PersonalContextSourceCitation::PersonalContextSourceCitation(
+    SourceType source_type,
     GURL url,
     gfx::Range range,
     std::u16string accessible_name)
-    : url(std::move(url)),
+    : source_type(source_type),
+      url(std::move(url)),
       range(range),
       accessible_name(std::move(accessible_name)) {}
 
@@ -392,36 +393,6 @@ Suggestion::IdentityCredentialPayload::operator=(IdentityCredentialPayload&&) =
     default;
 
 Suggestion::IdentityCredentialPayload::~IdentityCredentialPayload() = default;
-
-Suggestion::AtMemoryPayload::AtMemoryPayload() = default;
-
-Suggestion::AtMemoryPayload::AtMemoryPayload(std::u16string value,
-                                             MemoryDataType memory_data_type)
-    : value(std::move(value)), memory_data_type(memory_data_type) {}
-
-Suggestion::AtMemoryPayload::AtMemoryPayload(const AtMemoryPayload&) = default;
-
-Suggestion::AtMemoryPayload::AtMemoryPayload(AtMemoryPayload&&) = default;
-
-Suggestion::AtMemoryPayload& Suggestion::AtMemoryPayload::operator=(
-    const AtMemoryPayload&) = default;
-
-Suggestion::AtMemoryPayload& Suggestion::AtMemoryPayload::operator=(
-    AtMemoryPayload&&) = default;
-
-Suggestion::AtMemoryPayload::~AtMemoryPayload() = default;
-
-Suggestion::OpenGeminiPayload::OpenGeminiPayload() = default;
-Suggestion::OpenGeminiPayload::OpenGeminiPayload(std::u16string prompt)
-    : prompt(std::move(prompt)) {}
-Suggestion::OpenGeminiPayload::OpenGeminiPayload(const OpenGeminiPayload&) =
-    default;
-Suggestion::OpenGeminiPayload::OpenGeminiPayload(OpenGeminiPayload&&) = default;
-Suggestion::OpenGeminiPayload& Suggestion::OpenGeminiPayload::operator=(
-    const OpenGeminiPayload&) = default;
-Suggestion::OpenGeminiPayload& Suggestion::OpenGeminiPayload::operator=(
-    OpenGeminiPayload&&) = default;
-Suggestion::OpenGeminiPayload::~OpenGeminiPayload() = default;
 
 Suggestion::PaymentsPayload::PaymentsPayload() = default;
 

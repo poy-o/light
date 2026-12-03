@@ -58,7 +58,7 @@ interface OnAlarmEvent : ExtensionEvent {
   static boolean hasListener(OnAlarmListener listener);
 };
 
-// Use the <code>chrome.alarms</code> API to schedule code to run
+// Use the <code>browser.alarms</code> API to schedule code to run
 // periodically or at a specified time in the future.
 interface Alarms {
   // Creates an alarm.  Near the time(s) specified by <var>alarmInfo</var>,
@@ -103,8 +103,8 @@ interface Alarms {
   static Promise<boolean> clear(optional DOMString name);
 
   // Clears all alarms.
-  // |PromiseValue|: wasCleared
-  static Promise<boolean?> clearAll();
+  // |Returns|: Promise that resolves when all alarms have been cleared.
+  static Promise<undefined> clearAll();
 
   // Fired when an alarm has elapsed. Useful for event pages.
   static attribute OnAlarmEvent onAlarm;

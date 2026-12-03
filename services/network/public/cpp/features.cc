@@ -105,13 +105,6 @@ BASE_FEATURE_PARAM(bool,
                    /*name=*/"SplitMaskedDomainList",
                    /*default_value=*/false);
 
-// If this feature is enabled, the mDNS responder service responds to queries
-// for TXT records associated with
-// "Generated-Names._mdns_name_generator._udp.local" with a list of generated
-// mDNS names (random UUIDs) in the TXT record data.
-BASE_FEATURE(kMdnsResponderGeneratedNameListing,
-             base::FEATURE_DISABLED_BY_DEFAULT);
-
 // Controls whether ORB content sniffers use the Rust implementation.
 BASE_FEATURE(kOrbSniffersInRust, base::FEATURE_DISABLED_BY_DEFAULT);
 
@@ -169,12 +162,6 @@ BASE_FEATURE_PARAM(bool,
 // https://fetch.spec.whatwg.org/#cors-non-wildcard-request-header-name
 BASE_FEATURE(kCorsNonWildcardRequestHeadersSupport,
              base::FEATURE_DISABLED_BY_DEFAULT);
-
-// When enabled, CORS preflight cache keys take the tainted origin flag into
-// account (using an opaque / null origin), preventing tainted preflight
-// results from satisfying untainted requests.
-BASE_FEATURE(kCorsPreflightCacheKeyTaintedOrigin,
-             base::FEATURE_ENABLED_BY_DEFAULT);
 
 // When enabled, the network service will disallow treating 'Intervention' as a
 // CORS-safelisted header, aligning with the WHATWG Fetch specification.
@@ -442,15 +429,10 @@ BASE_FEATURE_PARAM(bool,
                    "url_loader",
                    true);
 
-// TODO(crbug.com/549684526): Enable this universally across all platforms as
-// there is no reason to keep the disabled behavior.
+// TODO(crbug.com/549684526): Remove this feature once it is safe to drop the
+// kill switch.
 BASE_FEATURE(kUseUnexportableKeyServiceInBrowserProcess,
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
-             base::FEATURE_ENABLED_BY_DEFAULT
-#else
-             base::FEATURE_DISABLED_BY_DEFAULT
-#endif
-);
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kBypassRequestForbiddenHeadersCheck,
              base::FEATURE_ENABLED_BY_DEFAULT);
@@ -523,8 +505,6 @@ BASE_FEATURE(kDirectSocketsUdpSendRequireMulticastPermissionPolicy,
 BASE_FEATURE(kBrowserInitiatedFileUploadValidation,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
-BASE_FEATURE(kSafeRevalidation, base::FEATURE_ENABLED_BY_DEFAULT);
-
 BASE_FEATURE(kBindURLLoaderFactoryToHighPriorityTaskRunner,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
@@ -559,5 +539,7 @@ BASE_FEATURE(kClearPartitionedCookiesOnExitByTopLevelSite,
 
 BASE_FEATURE(kEnforceStorageAccessApiRestrictions,
              base::FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE(kStageNetToMojoBuffer, base::FEATURE_ENABLED_BY_DEFAULT);
 
 }  // namespace network::features

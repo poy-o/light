@@ -678,7 +678,9 @@ void ServiceWorkerVersion::StopWorker(base::OnceClosure callback) {
 
 void ServiceWorkerVersion::TriggerIdleTerminationAsap() {
   needs_to_be_terminated_asap_ = true;
-  endpoint()->SetIdleDelay(base::Seconds(0));
+  if (running_status() == blink::EmbeddedWorkerStatus::kRunning) {
+    endpoint()->SetIdleDelay(base::Seconds(0));
+  }
 }
 
 bool ServiceWorkerVersion::OnRequestTermination(
@@ -1072,6 +1074,10 @@ void ServiceWorkerVersion::AddControllee(
       context_->GetLiveRegistration(registration_id_);
   if (registration) {
     registration->set_self_update_delay(base::TimeDelta());
+    if (!registration->waiting_version() ||
+        !registration->waiting_version()->skip_waiting()) {
+      needs_to_be_terminated_asap_ = false;
+    }
   }
 
   // Notify observers asynchronously for consistency with RemoveControllee.
@@ -1204,6 +1210,9 @@ void ServiceWorkerVersion::Uncontrol(const std::string& client_uuid) {
 void ServiceWorkerVersion::EvictBackForwardCachedControllees(
     BackForwardCacheMetrics::NotRestoredReason reason) {
   DCHECK(IsBackForwardCacheEnabled());
+  // Evicting a controllee can drop the last reference to `this`. See
+  // EvictBackForwardCachedControllee().
+  scoped_refptr<ServiceWorkerVersion> protect(this);
   while (!bfcached_controllee_map_.empty()) {
     auto controllee = bfcached_controllee_map_.begin();
     EvictBackForwardCachedControllee(controllee->second.get(), reason);
@@ -1213,11 +1222,20 @@ void ServiceWorkerVersion::EvictBackForwardCachedControllees(
 void ServiceWorkerVersion::EvictBackForwardCachedControllee(
     ServiceWorkerClient* controllee,
     BackForwardCacheMetrics::NotRestoredReason reason) {
-  controllee->EvictFromBackForwardCache(reason);
-  controllees_to_be_evicted_[controllee->client_uuid()] = reason;
+  // Evicting the controllee can synchronously run arbitrary code (e.g. restart
+  // a navigation that was restoring the evicted page, destroy processes and
+  // start a prerender that activates another version, which re-entrantly calls
+  // EvictBackForwardCachedControllees() on `this` and drops the last reference
+  // to `this`). Keep `this` alive and update the back/forward cache controllee
+  // maps before evicting so re-entrant eviction or controllee destruction sees
+  // consistent state. See https://crbug.com/590071818.
+  scoped_refptr<ServiceWorkerVersion> protect(this);
+  const std::string client_uuid = controllee->client_uuid();
+  controllees_to_be_evicted_[client_uuid] = reason;
   if (controllee->was_controlled_when_entered_back_forward_cache()) {
-    RemoveControlleeFromBackForwardCacheMap(controllee->client_uuid());
+    RemoveControlleeFromBackForwardCacheMap(client_uuid);
   }
+  controllee->EvictFromBackForwardCache(reason);
 }
 
 void ServiceWorkerVersion::AddObserver(Observer* observer) {
@@ -1692,6 +1710,11 @@ void ServiceWorkerVersion::OnStarted(
     for (const auto& [uuid, timeout_type] : pending_external_requests) {
       StartExternalRequest(uuid, timeout_type);
     }
+  }
+
+  if (running_status() == blink::EmbeddedWorkerStatus::kRunning &&
+      needs_to_be_terminated_asap_) {
+    endpoint()->SetIdleDelay(base::Seconds(0));
   }
 }
 
@@ -2880,7 +2903,6 @@ void ServiceWorkerVersion::StartWorkerInternal() {
   max_request_expiration_time_ = tick_clock_->NowTicks() + kRequestTimeout;
 
   worker_is_idle_on_renderer_ = false;
-  needs_to_be_terminated_asap_ = false;
 
   auto provider_info =
       blink::mojom::ServiceWorkerProviderInfoForStartWorker::New();

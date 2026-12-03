@@ -81,9 +81,6 @@ GetSwitchDependentFeatureOverrides(const base::CommandLine& command_line) {
       {switches::kEnableExperimentalWebPlatformFeatures,
        std::cref(features::kDeviceBoundSessionJsApi),
        base::FeatureList::OVERRIDE_ENABLE_FEATURE},
-      {switches::kEnableExperimentalWebPlatformFeatures,
-       std::cref(blink::features::kWebMCPWaitForToolsUntil),
-       base::FeatureList::OVERRIDE_ENABLE_FEATURE},
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
     BUILDFLAG(IS_CHROMEOS)
       {switches::kEnableExperimentalWebPlatformFeatures,
@@ -143,6 +140,11 @@ GetSwitchDependentFeatureOverrides(const base::CommandLine& command_line) {
        base::FeatureList::OVERRIDE_ENABLE_FEATURE},
       {switches::kEnablePrivacySandboxAdsApis,
        std::cref(blink::features::kFencedFrames),
+       base::FeatureList::OVERRIDE_ENABLE_FEATURE},
+
+      // Overrides for --enable-blink-test-features.
+      {switches::kEnableBlinkTestFeatures,
+       std::cref(blink::features::kWindowOpenAlwaysOnTop),
        base::FeatureList::OVERRIDE_ENABLE_FEATURE},
   };
 

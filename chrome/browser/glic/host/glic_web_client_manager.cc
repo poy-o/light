@@ -21,6 +21,7 @@
 #include "base/notreached.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
+#include "chrome/browser/glic/gemini_enterprise/geic_guest_url.h"
 #include "chrome/browser/glic/gemini_enterprise/geic_sign_in_controller.h"
 #include "chrome/browser/glic/host/glic_guest_page_load_metrics_observer.h"
 #include "chrome/browser/glic/host/glic_web_client_handler.h"
@@ -40,6 +41,7 @@
 #include "content/public/browser/web_contents.h"
 #include "net/base/net_errors.h"
 #include "net/http/http_response_headers.h"
+#include "net/http/http_status_code.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 
@@ -128,6 +130,13 @@ class GlicWebClientManager::Metrics {
   void OnWebClientInitialized() {
     base::UmaHistogramEnumeration("Glic.Host.WebClientLifecycleEvent",
                                   GlicWebClientLifecycleEvent::kInitialized);
+    if (guest_client_type_.has_value()) {
+      // Justification: GEiC-only metric recording which GE web client
+      // initialized in the side panel; consumer Glic does not emit it, so
+      // provider splitting via GlicMetricReporter does not apply.
+      base::UmaHistogramEnumeration("Geic.GuestClient", *guest_client_type_);
+      guest_client_type_.reset();
+    }
   }
 
   void OnWebClientDisconnected(std::optional<GlicWebClientLifecycleEvent> event,
@@ -141,10 +150,25 @@ class GlicWebClientManager::Metrics {
                       kDisconnectedBeforeInitialization));
   }
 
-  void OnGuestNavigation(mojom::GuestPageType page_type, bool is_api_allowed) {
+  void OnGuestContentsAttached() {
+    guest_client_type_.reset();
+    latched_guest_client_type_.reset();
+  }
+
+  void OnGuestNavigation(mojom::GuestPageType page_type,
+                         bool is_api_allowed,
+                         Profile* profile = nullptr,
+                         const GURL& committed_url = GURL()) {
     if (page_type != mojom::GuestPageType::kRegular || !is_api_allowed) {
       has_error_or_crash_ = true;
+      // Pre-connect `kOriginBlocked` cancels only the blocked navigation and
+      // leaves the regular GE document live to recover and initialize later.
+      if (page_type != mojom::GuestPageType::kOriginBlocked) {
+        guest_client_type_.reset();
+      }
+      return;
     }
+    guest_client_type_ = ResolveAndLatchGuestClientType(profile, committed_url);
   }
 
   void OnProcessGone(base::TerminationStatus status) {
@@ -173,9 +197,43 @@ class GlicWebClientManager::Metrics {
   }
 
  private:
+  std::optional<geic::GeicGuestClientType> ResolveAndLatchGuestClientType(
+      Profile* profile,
+      const GURL& committed_url) {
+    if (!profile) {
+      return std::nullopt;
+    }
+    const GeicSpec* geic = GetGlicProviderSpec(profile).GetGeicSpec();
+    if (!geic) {
+      return std::nullopt;
+    }
+    const geic::GeicGuestUrl* guest_url = geic->GetGeicGuestUrl();
+    if (!guest_url) {
+      return std::nullopt;
+    }
+    geic::GeicGuestClientType client_type =
+        guest_url->GetClientTypeForNavigation(committed_url);
+    if (guest_url->IsBareRoot()) {
+      if (client_type == geic::GeicGuestClientType::kClassic ||
+          client_type == geic::GeicGuestClientType::kGeminiAgent) {
+        latched_guest_client_type_ = client_type;
+      } else if (latched_guest_client_type_.has_value()) {
+        client_type = *latched_guest_client_type_;
+      }
+    }
+    return client_type;
+  }
+
   const base::TimeTicks creation_time_ = base::TimeTicks::Now();
   bool has_recorded_time_to_warmed_ = false;
   bool has_error_or_crash_ = false;
+  // Resolved client type from the last regular, API-allowed cross-document
+  // primary navigation; emitted once when the web client initializes.
+  std::optional<geic::GeicGuestClientType> guest_client_type_;
+  // Latches the most recent recognized value (Classic or GeminiAgent) for a
+  // bare-root GEiC config across reloads in the same guest whose committed URL
+  // no longer carries `/side-panel`.
+  std::optional<geic::GeicGuestClientType> latched_guest_client_type_;
 };
 
 // Tracks guest presentation state for `Glic.Instance.TimeToActionable` and
@@ -444,8 +502,10 @@ void GlicWebClientManager::AttachGuestContents(
   DVLOG(1) << "Glic [WebClientManager] AttachGuestContents " << guest_contents;
   has_navigation_committed_ = false;
   blocked_navigation_ids_.clear();
+  consecutive_guest_canonicalizations_ = 0;
   guest_load_stage_ = GuestLoadStage::kNotStarted;
   last_committed_page_type_.reset();
+  metrics_->OnGuestContentsAttached();
   guest_main_page_loaded_ = false;
   if (base::FeatureList::IsEnabled(kGlicShowSecurityInterstitials)) {
     // Ensure SecurityInterstitialTabHelper is registered as a
@@ -496,6 +556,7 @@ void GlicWebClientManager::OnGuestNavigationBlocked(
   if (!blocked_navigation_ids_.insert(navigation_id).second) {
     return;
   }
+  consecutive_guest_canonicalizations_ = 0;
   DVLOG(1) << "Glic [WebClientManager] OnGuestNavigationBlocked " << page_type;
   // If a web client is already connected (or warmed) on the currently committed
   // page, a cancelled navigation (e.g. a subframe attempting to navigate the
@@ -554,6 +615,16 @@ void GlicWebClientManager::OnGuestNavigationBlocked(
   }
 }
 
+bool GlicWebClientManager::TryConsumeGuestCanonicalizationBudget() {
+  static constexpr int kMaxConsecutiveGuestCanonicalizations = 3;
+  if (consecutive_guest_canonicalizations_ >=
+      kMaxConsecutiveGuestCanonicalizations) {
+    return false;
+  }
+  ++consecutive_guest_canonicalizations_;
+  return true;
+}
+
 content::RenderFrameHost* GlicWebClientManager::GetGuestMainFrame() const {
   return web_contents() ? web_contents()->GetPrimaryMainFrame() : nullptr;
 }
@@ -562,8 +633,14 @@ content::WebContents* GlicWebClientManager::web_client_contents() const {
   return web_contents();
 }
 
+mojom::WebClientState GlicWebClientManager::web_client_state() const {
+  return web_client_owned_ ? web_client_owned_->web_client_state()
+                           : mojom::WebClientState::kUninitialized;
+}
+
 void GlicWebClientManager::SetPendingWebClientReceiver(
     mojo::PendingReceiver<glic::mojom::WebClientHandler> web_client_receiver) {
+  consecutive_guest_canonicalizations_ = 0;
   if (host_) {
     CreateWebClient(std::move(web_client_receiver));
   } else {
@@ -578,6 +655,7 @@ void GlicWebClientManager::SetPendingWebClientReceiver(
 void GlicWebClientManager::CreateWebClient(
     mojo::PendingReceiver<glic::mojom::WebClientHandler> web_client_receiver) {
   CHECK(host_);
+  consecutive_guest_canonicalizations_ = 0;
   metrics_->OnWebClientCreated();
   if (delegate_) {
     delegate_->OnWebClientCreated();
@@ -710,11 +788,21 @@ void GlicWebClientManager::OnPrimaryNavigationFinished(
           : 0;
   mojom::GuestPageType page_type =
       GetGuestPageType(guest_main_frame->GetLastCommittedURL());
+  // The sorry server serves its CAPTCHA challenge (/sorry/) with HTTP 429.
+  // Keep kGuestError for that response so the guest is shown and the user can
+  // solve it; kHttpClientError would hide it behind the generic error panel,
+  // where "Retry" only reloads the same challenge. This is a heuristic: it
+  // matches a 429 that committed the server's own document on a /sorry/ path,
+  // not the challenge itself. Any other 4xx there is still a client error.
+  const bool is_sorry_429_document =
+      page_type == mojom::GuestPageType::kGuestError &&
+      http_response_code == net::HTTP_TOO_MANY_REQUESTS &&
+      !navigation_handle->IsErrorPage();
   if (is_security_interstitial) {
     page_type = mojom::GuestPageType::kSecurityInterstitial;
   } else if (http_response_code >= 500) {
     page_type = mojom::GuestPageType::kHttpServerError;
-  } else if (http_response_code >= 400) {
+  } else if (http_response_code >= 400 && !is_sorry_429_document) {
     page_type = mojom::GuestPageType::kHttpClientError;
   } else if (navigation_handle->IsErrorPage()) {
     page_type =
@@ -730,7 +818,10 @@ void GlicWebClientManager::OnPrimaryNavigationFinished(
             : GuestLoadStage::kCommittedNonRegularOrDisallowed;
   }
   guest_main_page_loaded_ = false;
-  metrics_->OnGuestNavigation(page_type, is_api_allowed);
+  metrics_->OnGuestNavigation(
+      page_type, is_api_allowed,
+      Profile::FromBrowserContext(guest_main_frame->GetBrowserContext()),
+      guest_main_frame->GetLastCommittedURL());
   bool is_initial_commit = !has_navigation_committed_;
   has_navigation_committed_ = true;
 
@@ -777,6 +868,7 @@ void GlicWebClientManager::MaybeMarkGuestMainPageLoaded() {
 void GlicWebClientManager::OnPrimaryRenderProcessGone(
     base::TerminationStatus status) {
   blocked_navigation_ids_.clear();
+  consecutive_guest_canonicalizations_ = 0;
   guest_load_stage_ = GuestLoadStage::kNotStarted;
   last_committed_page_type_.reset();
   guest_main_page_loaded_ = false;

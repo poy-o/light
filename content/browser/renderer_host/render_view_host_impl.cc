@@ -281,7 +281,7 @@ void RenderViewHostImpl::GetPlatformSpecificPrefs(
   // TODO(crbug.com/40124608): Consider exposing this as a FIDL parameter.
   prefs->focus_ring_color = SK_AlphaTRANSPARENT;
 #endif
-#if BUILDFLAG(IS_OZONE)
+#if BUILDFLAG(IS_OZONE) && !BUILDFLAG(IS_CHROMEOS)
   prefs->selection_clipboard_buffer_available =
       ui::Clipboard::IsSupportedClipboardBuffer(
           ui::ClipboardBuffer::kSelection);
@@ -770,6 +770,28 @@ void RenderViewHostImpl::SetBackgroundOpaque(bool opaque) {
 
 bool RenderViewHostImpl::IsMainFrameActive() {
   return is_active();
+}
+
+bool RenderViewHostImpl::EvictIfInBackForwardCache(uint64_t reason) {
+  if (!is_in_back_forward_cache_) {
+    return false;
+  }
+  // Query the WebContents-level BackForwardCache via `render_frame_delegate()`
+  // rather than `frame_tree_->controller().GetBackForwardCache()` (which
+  // CHECKs `frame_tree_->is_primary()`) so inner FrameTrees stored in a
+  // BFCached page (such as fenced frames) as well as OOPIF RenderViewHosts
+  // also evict the owning BFCache entry.
+  if (!frame_tree_->render_frame_delegate()) {
+    return false;
+  }
+  for (auto* entry : frame_tree_->render_frame_delegate()
+                         ->GetBackForwardCache()
+                         .GetEntriesForRenderViewHostImpl(this)) {
+    if (RenderFrameHostImpl* rfh = entry->render_frame_host()) {
+      rfh->IsInactiveAndDisallowActivation(reason);
+    }
+  }
+  return true;
 }
 
 blink::web_pref::WebPreferences

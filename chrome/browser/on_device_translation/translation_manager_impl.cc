@@ -26,6 +26,7 @@
 #include "components/on_device_translation/component_manager.h"
 #include "components/on_device_translation/constants.h"
 #include "components/on_device_translation/features.h"
+#include "components/on_device_translation/installer.h"
 #include "components/on_device_translation/metrics.h"
 #include "components/on_device_translation/public/language_pack.h"
 #include "components/on_device_translation/public/pref_names.h"
@@ -88,6 +89,31 @@ blink::mojom::CanCreateTranslatorResult GetBlinkCanCreateTranslatorResult(
     case OnDeviceTranslationController::CanTranslateResult::
         kNoUnsupportedDevice:
       return blink::mojom::CanCreateTranslatorResult::kNoUnsupportedDevice;
+    case OnDeviceTranslationController::CanTranslateResult::
+        kNoNotEnoughDiskSpace:
+      return blink::mojom::CanCreateTranslatorResult::kNoNotEnoughDiskSpace;
+    case OnDeviceTranslationController::CanTranslateResult::kNoDataSaverEnabled:
+      return blink::mojom::CanCreateTranslatorResult::kNoDataSaverEnabled;
+    case OnDeviceTranslationController::CanTranslateResult::
+        kNoMeteredConnectionBlocked:
+      return blink::mojom::CanCreateTranslatorResult::
+          kNoMeteredConnectionBlocked;
+  }
+}
+
+blink::mojom::CanCreateTranslatorResult GetBlinkResultForEligibilityError(
+    InstallError error) {
+  switch (error) {
+    case InstallError::kNotEnoughDiskSpace:
+      return blink::mojom::CanCreateTranslatorResult::kNoNotEnoughDiskSpace;
+    case InstallError::kDataSaverEnabled:
+      return blink::mojom::CanCreateTranslatorResult::kNoDataSaverEnabled;
+    case InstallError::kMeteredConnectionBlocked:
+      return blink::mojom::CanCreateTranslatorResult::
+          kNoMeteredConnectionBlocked;
+    case InstallError::kFailed:
+    case InstallError::kOffline:
+      NOTREACHED();
   }
 }
 
@@ -97,10 +123,32 @@ void RunTranslationAvailableCallbackWithMasking(
     OnDeviceTranslationController::CanTranslateResult result) {
   blink::mojom::CanCreateTranslatorResult blink_result =
       GetBlinkCanCreateTranslatorResult(result);
-  if (result == OnDeviceTranslationController::CanTranslateResult::kReadily &&
-      mask_readily_result) {
-    blink_result =
-        CanCreateTranslatorResult::kAfterDownloadTranslatorCreationRequired;
+  if (mask_readily_result &&
+      (result == OnDeviceTranslationController::CanTranslateResult::kReadily ||
+       result == OnDeviceTranslationController::CanTranslateResult::
+                     kAfterDownloadLibraryNotReady)) {
+    if (result == OnDeviceTranslationController::CanTranslateResult::kReadily) {
+      blink_result =
+          CanCreateTranslatorResult::kAfterDownloadTranslatorCreationRequired;
+    }
+    // Check language-pack download eligibility so origins without a user
+    // gesture cannot distinguish installed packs from missing packs when
+    // downloads are blocked.
+    if (auto* installer = OnDeviceTranslationInstaller::GetInstance()) {
+      installer->CheckDownloadEligibility(
+          /*needs_library=*/false, /*needs_language_packs=*/true,
+          base::BindOnce(
+              [](blink::mojom::CanCreateTranslatorResult fallback_result,
+                 TranslationManagerImpl::TranslationAvailableCallback callback,
+                 std::optional<InstallError> error) {
+                std::move(callback).Run(
+                    error.has_value()
+                        ? GetBlinkResultForEligibilityError(*error)
+                        : fallback_result);
+              },
+              blink_result, std::move(callback)));
+      return;
+    }
   }
   std::move(callback).Run(blink_result);
 }
@@ -406,7 +454,8 @@ void TranslationManagerImpl::CreateTranslatorImpl(
                        IsTranslatorAllowed(browser_context.get());
               },
               browser_context_),
-          source_language, target_language, std::move(result.value())),
+          source_language, target_language, std::move(result.value()),
+          GetServiceManager().GetInputBudget(origin_)),
       blink_remote.InitWithNewPipeAndPassReceiver());
   const int max_input_size = kTranslationAPIMaxInputSizeBytes.Get();
   const std::optional<uint64_t> input_quota =
@@ -478,9 +527,13 @@ void TranslationManagerImpl::CreateTranslator(
       model_download_progress_manager = nullptr;
 
   if (options->observer_remote) {
-    base::flat_set<std::string> component_ids = {
-        crx_file::id_util::GenerateIdFromHash(
-            component_updater::kTranslateKitPublicKeySHA256)};
+    base::flat_set<std::string> component_ids;
+#if !BUILDFLAG(IS_ANDROID)
+    // On Android, the library ships in Chrome's base APK, so only language
+    // packs report download progress.
+    component_ids.insert(crx_file::id_util::GenerateIdFromHash(
+        component_updater::kTranslateKitPublicKeySHA256));
+#endif  // !BUILDFLAG(IS_ANDROID)
     std::set<LanguagePackKey> language_pack_keys =
         CalculateRequiredLanguagePacks(source_language, target_language);
 
@@ -491,13 +544,15 @@ void TranslationManagerImpl::CreateTranslator(
           crx_file::id_util::GenerateIdFromHash(config.public_key_sha));
     }
 
-    model_download_progress_manager = std::make_unique<
-        optimization_guide::OnDeviceModelDownloadProgressManager>(
-        component_update_service_, std::move(component_ids),
-        /*enable_unloadable_progress=*/false);
+    if (!component_ids.empty()) {
+      model_download_progress_manager = std::make_unique<
+          optimization_guide::OnDeviceModelDownloadProgressManager>(
+          component_update_service_, std::move(component_ids),
+          /*enable_unloadable_progress=*/false);
 
-    model_download_progress_manager->AddObserver(
-        std::move(options->observer_remote));
+      model_download_progress_manager->AddObserver(
+          std::move(options->observer_remote));
+    }
   }
 
   GetServiceManager().CreateTranslator(

@@ -181,22 +181,23 @@ class AutofillProfile : public FormGroup {
   static AutofillProfile CreateFromJavaObject(
       const base::android::JavaRef<jobject>& jprofile,
       const AutofillProfile* existing_profile,
-      std::string_view app_locale);
+      const base::i18n::LanguageTag& app_locale);
 #endif  // BUILDFLAG(IS_ANDROID)
 
   // FormGroup:
   void GetMatchingTypes(std::u16string_view text,
-                        std::string_view app_locale,
+                        const base::i18n::LanguageTag& app_locale,
                         FieldTypeSet* matching_types) const override;
-  std::u16string GetInfo(FieldType type,
-                         std::string_view app_locale) const override;
+  std::u16string GetInfo(
+      FieldType type,
+      const base::i18n::LanguageTag& app_locale) const override;
   std::u16string GetRawInfo(FieldType type) const override;
   void SetRawInfoWithVerificationStatus(FieldType type,
                                         std::u16string_view value,
                                         VerificationStatus status) override;
   bool SetInfoWithVerificationStatus(FieldType type,
                                      std::u16string_view value,
-                                     std::string_view app_locale,
+                                     const base::i18n::LanguageTag& app_locale,
                                      VerificationStatus status) override;
   VerificationStatus GetVerificationStatus(const FieldType type) const override;
   FieldTypeSet GetSupportedTypes() const override;
@@ -222,7 +223,7 @@ class AutofillProfile : public FormGroup {
   FieldTypeSet GetUserVisibleTypes() const;
 
   // Returns true if there are no values (field types) set.
-  bool IsEmpty(std::string_view app_locale) const;
+  bool IsEmpty(const base::i18n::LanguageTag& app_locale) const;
 
   // Comparison for Sync.  Returns 0 if the profile is the same as `this`,
   // or < 0, or > 0 if it is different.  The implied ordering can be used for
@@ -274,8 +275,9 @@ class AutofillProfile : public FormGroup {
   // whether `this` was modified. If mergeable, modifies `this` in-place.
   // Merging two `kAccountNameEmail` profiles will never happen, since there can
   // be at most one of them at any given time.
-  [[nodiscard]] ProfileMergeResult MergeDataFrom(const AutofillProfile& profile,
-                                                 std::string_view app_locale);
+  [[nodiscard]] ProfileMergeResult MergeDataFrom(
+      const AutofillProfile& profile,
+      const base::i18n::LanguageTag& app_locale);
 
   // Creates a differentiating label for each of the `profiles`.
   // Labels consist of the minimal differentiating combination of:

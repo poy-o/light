@@ -106,7 +106,6 @@
     return;
   }
   [self.consumer setNTPVisible:IsVisibleURLNewTabPage(webState)
-                isStartSurface:NO
                      isLoading:NO
                loadingProgress:0];
 }
@@ -162,8 +161,7 @@
       FullscreenModeTransitionTrigger::kForcedByUser;
 
   if (IsFullscreenRefactoringEnabled()) {
-    [self.fullscreenCommands exitForceFullscreen];
-    [self.fullscreenCommands exitFullscreenWithTrigger:trigger animated:YES];
+    [self.fullscreenCommands exitForceFullscreenWithTrigger:trigger];
     return;
   }
 

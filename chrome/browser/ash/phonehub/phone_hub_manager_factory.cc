@@ -16,6 +16,7 @@
 #include "chrome/browser/ash/profiles/profile_helper.h"
 #include "chrome/browser/ash/secure_channel/nearby_connector_factory.h"
 #include "chrome/browser/ash/secure_channel/secure_channel_client_provider.h"
+#include "chrome/browser/browser_process.h"
 #include "chrome/browser/download/download_prefs.h"
 #include "chrome/browser/favicon/history_ui_favicon_request_handler_factory.h"
 #include "chrome/browser/profiles/profile.h"
@@ -37,6 +38,7 @@
 #include "components/pref_registry/pref_registry_syncable.h"
 #include "components/sync/base/features.h"
 #include "components/user_manager/user_manager.h"
+#include "services/network/public/cpp/shared_url_loader_factory.h"
 
 namespace ash::phonehub {
 
@@ -50,13 +52,7 @@ bool IsProhibitedByPolicy(Profile* profile) {
 }
 
 bool IsLoggedInAsPrimaryUser(Profile* profile) {
-  // Guest/incognito/signin profiles cannot use Phone Hub.
-  if (ash::ProfileHelper::IsSigninProfile(profile) ||
-      profile->IsOffTheRecord()) {
-    return false;
-  }
-
-  // Likewise, kiosk users are ineligible.
+  // Kiosk users are ineligible.
   if (user_manager::UserManager::Get()->IsLoggedInAsAnyKioskApp()) {
     return false;
   }
@@ -87,9 +83,7 @@ PhoneHubManagerFactory::PhoneHubManagerFactory()
               // TODO(crbug.com/40257657): Check if this service is needed in
               // Guest mode.
               .WithGuest(ProfileSelection::kOriginalOnly)
-              // TODO(crbug.com/41488885): Check if this service is needed for
-              // Ash Internals.
-              .WithAshInternals(ProfileSelection::kOriginalOnly)
+              .WithAshInternals(ProfileSelection::kNone)
               .Build()) {
   DependsOn(device_sync::DeviceSyncClientFactory::GetInstance());
   DependsOn(HoldingSpaceKeyedServiceFactory::GetInstance());
@@ -124,8 +118,11 @@ PhoneHubManagerFactory::BuildServiceInstanceForBrowserContext(
     return nullptr;
   }
 
+  // NOTE: Allow g_browser_process here as this class is initialized lazily
+  // with base::NoDestructor.
   auto soft_bind_attestation_flow =
-      std::make_unique<attestation::SoftBindAttestationFlowImpl>();
+      std::make_unique<attestation::SoftBindAttestationFlowImpl>(
+          g_browser_process->shared_url_loader_factory());
 
   auto attestation_certificate_generator =
       std::make_unique<AttestationCertificateGeneratorImpl>(

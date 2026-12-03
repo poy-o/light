@@ -169,14 +169,14 @@ public class SupportLibWebViewChromiumFactory
                 Features.ADD_QUIC_HINTS_WILDCARDS,
                 Features.THEME_COLOR_CALLBACK + Features.DEV_SUFFIX,
                 Features.NAVIGATION_LISTENER_NAVIGATION_STATE,
-                Features.HEADER_INTERCEPTOR + Features.DEV_SUFFIX,
+                Features.HEADER_INTERCEPTOR,
                 Features.GOOGLE_ACCOUNTS_CALLBACK,
                 Features.PROFILE_SELECTED_SITE_ISOLATION_V1,
                 Features.WEBGPU + Features.DEV_SUFFIX,
                 WebFeatures.WEB_CONTENT_V2,
                 Features.SERIALIZE_STATE + Features.DEV_SUFFIX,
                 Features.WEBVIEW_NAVIGATE_REFERRER,
-                Features.DOWNLOAD_HANDLER + Features.DEV_SUFFIX,
+                Features.DOWNLOAD_HANDLER,
                 // Add new features above. New features must include `+ Features.DEV_SUFFIX`
                 // when they're initially added (this can be removed in a future CL). The one
                 // exception is when adding a new method to an interface that extends from
@@ -459,6 +459,9 @@ public class SupportLibWebViewChromiumFactory
         ApiCall.WEB_DOWNLOAD_GET_SUGGESTED_FILENAME,
         ApiCall.WEB_DOWNLOAD_SAVE_TO,
         ApiCall.WEB_DOWNLOAD_CANCEL,
+        ApiCall.WEB_DOWNLOAD_IS_EXPLICIT_DOWNLOAD,
+        ApiCall.WEB_DOWNLOAD_IS_FOR_MAIN_FRAME,
+        ApiCall.WEB_DOWNLOAD_HAS_GESTURE,
         // Add new constants above. The final constant should have a trailing comma for cleaner
         // diffs.
         ApiCall.COUNT, // Added to suppress WrongConstant in #recordApiCall
@@ -725,9 +728,12 @@ public class SupportLibWebViewChromiumFactory
         int WEB_DOWNLOAD_GET_SUGGESTED_FILENAME = 254;
         int WEB_DOWNLOAD_SAVE_TO = 255;
         int WEB_DOWNLOAD_CANCEL = 256;
+        int WEB_DOWNLOAD_IS_EXPLICIT_DOWNLOAD = 257;
+        int WEB_DOWNLOAD_IS_FOR_MAIN_FRAME = 258;
+        int WEB_DOWNLOAD_HAS_GESTURE = 259;
 
         // Remember to update AndroidXWebkitApiCall in enums.xml when adding new values here
-        int COUNT = 257;
+        int COUNT = 260;
     }
 
     // LINT.ThenChange(/tools/metrics/histograms/metadata/android/enums.xml:AndroidXWebkitApiCall)

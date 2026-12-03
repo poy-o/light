@@ -6,7 +6,10 @@ package org.chromium.chrome.browser.compositor.scene_layer;
 
 import android.content.Context;
 
+import androidx.annotation.VisibleForTesting;
+
 import org.jni_zero.JNINamespace;
+import org.jni_zero.JniType;
 import org.jni_zero.NativeMethods;
 
 import org.chromium.build.annotations.NullMarked;
@@ -50,12 +53,20 @@ public class ToolbarSwipeSceneLayer extends SceneLayer {
         assert mNativePtr != 0;
     }
 
+    @Override
+    public void destroy() {
+        super.destroy();
+        mNativePtr = 0;
+    }
+
     @NativeMethods
-    interface Natives {
+    @VisibleForTesting(otherwise = VisibleForTesting.PACKAGE_PRIVATE)
+    public interface Natives {
         long init(ToolbarSwipeSceneLayer self);
 
         void setTabContentManager(
-                long nativeToolbarSwipeSceneLayer, TabContentManager tabContentManager);
+                long nativeToolbarSwipeSceneLayer,
+                @JniType("android::TabContentManager*") TabContentManager tabContentManager);
 
         void updateLayer(
                 long nativeToolbarSwipeSceneLayer,

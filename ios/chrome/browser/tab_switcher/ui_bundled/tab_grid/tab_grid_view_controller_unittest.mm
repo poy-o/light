@@ -7,6 +7,7 @@
 #import "base/test/metrics/user_action_tester.h"
 #import "base/test/scoped_feature_list.h"
 #import "ios/chrome/browser/app_bar/ui/app_bar_constants.h"
+#import "ios/chrome/browser/shared/coordinator/scene/state/layout_state_test_passkey_factory.h"
 #import "ios/chrome/browser/shared/coordinator/scene/state/scene_layout_state.h"
 #import "ios/chrome/browser/shared/coordinator/scene/state/tab_grid_state.h"
 #import "ios/chrome/browser/shared/model/browser/test/test_browser.h"
@@ -143,6 +144,18 @@ TEST_F(TabGridViewControllerTest, TestTargetForAction) {
   id unhandledTarget = [view_controller_ targetForAction:@selector(copy:)
                                               withSender:nil];
   EXPECT_EQ(unhandledTarget, nil);
+
+  tab_grid_state_.tabGridVisible = NO;
+  EXPECT_EQ([view_controller_ targetForAction:@selector(keyCommand_find)
+                                   withSender:nil],
+            nil);
+  EXPECT_EQ([view_controller_ targetForAction:@selector(keyCommand_closeAll)
+                                   withSender:nil],
+            nil);
+  EXPECT_EQ(
+      [view_controller_ targetForAction:@selector(keyCommand_openNewRegularTab)
+                             withSender:nil],
+      nil);
 }
 
 // Checks whether TabGridViewController can perform the actions to open tabs.
@@ -338,6 +351,34 @@ TEST_F(TabGridViewControllerTest, InsetsAccountForAppBarInLandscape) {
   EXPECT_GE(insets.left, AppBarHeightLandscape());
 }
 
+// Tests that grid view bottom insets account for the App Bar in portrait when
+// `kChromeNextIa` is enabled.
+TEST_F(TabGridViewControllerTest, InsetsAccountForAppBarInPortrait) {
+  base::test::ScopedFeatureList scoped_feature_list(kChromeNextIa);
+  InitializeViewController(TabGridPageConfiguration::kAllPagesEnabled);
+  std::ignore = view_controller_.view;
+
+  IncognitoGridViewController* incognito_grid =
+      [[IncognitoGridViewController alloc] init];
+  view_controller_.incognitoTabsViewController = incognito_grid;
+
+  SceneLayoutState* layout_state = [[SceneLayoutState alloc] init];
+  view_controller_.layoutState = layout_state;
+  [layout_state setAppBarPosition:AppBarPosition::kBottom
+                          passKey:layout_state::LayoutStateTestPassKeyFactory::
+                                      CreateSceneKey()];
+  EXPECT_EQ(incognito_grid.contentInsets.bottom, AppBarHeightPortrait());
+
+  view_controller_.bottomToolbar.mode = TabGridMode::kSelection;
+  [view_controller_ setMode:TabGridMode::kSelection];
+  [view_controller_.view layoutIfNeeded];
+  CGFloat bottom_toolbar_height =
+      view_controller_.bottomToolbar.intrinsicContentSize.height;
+  EXPECT_GT(bottom_toolbar_height, 0);
+  EXPECT_EQ(incognito_grid.contentInsets.bottom,
+            AppBarHeightPortrait() + bottom_toolbar_height);
+}
+
 // Tests that `accessibilityElements` is reset to nil when inactive tabs are
 // visible so VoiceOver can navigate the inactive tabs view.
 TEST_F(TabGridViewControllerTest, AccessibilityElementsWithInactiveTabs) {
@@ -350,6 +391,47 @@ TEST_F(TabGridViewControllerTest, AccessibilityElementsWithInactiveTabs) {
 
   tab_grid_state_.inactiveTabsVisible = NO;
   EXPECT_NE(view_controller_.view.accessibilityElements, nil);
+}
+
+// Tests that Incognito tab creation and closing shortcuts are blocked while the
+// Incognito grid requires authentication, while regular tab shortcuts remain
+// available.
+TEST_F(TabGridViewControllerTest,
+       CantPerformIncognitoShortcutsWhenAuthenticationRequired) {
+  IncognitoGridViewController* incognito_grid =
+      [[IncognitoGridViewController alloc] init];
+  id mock_incognito_grid = OCMPartialMock(incognito_grid);
+  OCMStub([mock_incognito_grid isGridEmpty]).andReturn(NO);
+  incognito_grid.contentNeedsAuthentication = YES;
+  view_controller_.incognitoTabsViewController = incognito_grid;
+
+  [view_controller_ setActivePageFromPage:TabGridPageIncognitoTabs
+                                 behavior:TabGridScrollBehaviorNone];
+  [view_controller_ setCurrentPageAndPageControl:TabGridPageIncognitoTabs
+                                        animated:NO];
+  EXPECT_FALSE(CanPerform(@"keyCommand_openNewTab"));
+  EXPECT_FALSE(CanPerform(@"keyCommand_openNewIncognitoTab"));
+  EXPECT_FALSE(CanPerform(@"keyCommand_closeTab"));
+  EXPECT_TRUE(CanPerform(@"keyCommand_openNewRegularTab"));
+
+  // Switching to the Regular panel while the Incognito tab remains active must
+  // still block Incognito tab creation and closing the locked Incognito tab.
+  [view_controller_ setCurrentPageAndPageControl:TabGridPageRegularTabs
+                                        animated:NO];
+  EXPECT_FALSE(CanPerform(@"keyCommand_openNewIncognitoTab"));
+  EXPECT_FALSE(CanPerform(@"keyCommand_closeTab"));
+  EXPECT_TRUE(CanPerform(@"keyCommand_openNewTab"));
+  EXPECT_TRUE(CanPerform(@"keyCommand_openNewRegularTab"));
+
+  // Unlocking Incognito re-enables the Incognito shortcuts.
+  incognito_grid.contentNeedsAuthentication = NO;
+  [view_controller_ setCurrentPageAndPageControl:TabGridPageIncognitoTabs
+                                        animated:NO];
+  EXPECT_TRUE(CanPerform(@"keyCommand_openNewTab"));
+  EXPECT_TRUE(CanPerform(@"keyCommand_openNewIncognitoTab"));
+  EXPECT_TRUE(CanPerform(@"keyCommand_closeTab"));
+
+  [mock_incognito_grid stopMocking];
 }
 
 }  // namespace

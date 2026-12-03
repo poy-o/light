@@ -9,7 +9,6 @@ import static androidx.test.espresso.assertion.ViewAssertions.doesNotExist;
 import static androidx.test.espresso.matcher.ViewMatchers.withId;
 
 import static org.junit.Assert.assertEquals;
-import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
@@ -17,6 +16,7 @@ import static org.junit.Assert.assertTrue;
 import static org.chromium.base.test.transit.ViewFinder.waitForView;
 
 import android.annotation.SuppressLint;
+import android.content.res.Resources;
 import android.os.SystemClock;
 import android.view.KeyEvent;
 import android.widget.ImageView;
@@ -53,7 +53,7 @@ import org.chromium.chrome.browser.layouts.LayoutType;
 import org.chromium.chrome.browser.omnibox.status.StatusCoordinator;
 import org.chromium.chrome.browser.omnibox.styles.OmniboxResourceProvider;
 import org.chromium.chrome.browser.preferences.Pref;
-import org.chromium.chrome.browser.profiles.ProfileManager;
+import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.search_engines.TemplateUrlServiceFactory;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabObserver;
@@ -188,10 +188,10 @@ public class OmniboxTest {
     @Feature({"Omnibox"})
     public void testTabSelectsFirstSuggestionUpdatesUrlBarText() {
         mActivityTestRule.startOnBlankPage();
+        Profile profile = mActivityTestRule.getProfile(false);
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    UserPrefs.get(ProfileManager.getLastUsedRegularProfile())
-                            .setBoolean(Pref.SHOW_AI_MODE_OMNIBOX_BUTTON, false);
+                    UserPrefs.get(profile).setBoolean(Pref.SHOW_AI_MODE_OMNIBOX_BUTTON, false);
                 });
         OmniboxTestUtils omnibox = new OmniboxTestUtils(mActivityTestRule.getActivity());
         omnibox.requestFocus();
@@ -269,10 +269,10 @@ public class OmniboxTest {
         final LocationBarLayout locationBar =
                 (LocationBarLayout) mActivityTestRule.getActivity().findViewById(R.id.location_bar);
         StatusCoordinator statusCoordinator = locationBar.getStatusCoordinatorForTesting();
-        boolean securityIcon = statusCoordinator.isSecurityViewShown();
-        assertTrue("Omnibox should have a Security icon", securityIcon);
         assertEquals(
-                R.drawable.omnibox_info, statusCoordinator.getSecurityIconResourceIdForTesting());
+                "Omnibox should have a Security icon",
+                R.drawable.omnibox_info,
+                statusCoordinator.getSecurityIconResourceIdForTesting());
     }
 
     /** Test to verify that the security icon is present when visiting https:// URLs. */
@@ -305,14 +305,13 @@ public class OmniboxTest {
         final LocationBarLayout locationBar =
                 mActivityTestRule.getActivity().findViewById(R.id.location_bar);
         StatusCoordinator statusCoordinator = locationBar.getStatusCoordinatorForTesting();
-        boolean securityIcon = statusCoordinator.isSecurityViewShown();
-        assertTrue("Omnibox should have a Security icon", securityIcon);
         assertEquals(
                 "location_bar_status_icon with wrong resource-id",
                 R.id.location_bar_status_icon,
                 securityView.getId());
         assertTrue(securityView.isShown());
         assertEquals(
+                "Omnibox should have a Security icon",
                 R.drawable.omnibox_https_valid_page_info,
                 statusCoordinator.getSecurityIconResourceIdForTesting());
     }
@@ -344,11 +343,16 @@ public class OmniboxTest {
         final LocationBarLayout locationBar =
                 (LocationBarLayout) mActivityTestRule.getActivity().findViewById(R.id.location_bar);
         StatusCoordinator statusCoordinator = locationBar.getStatusCoordinatorForTesting();
-        boolean securityIcon = statusCoordinator.isSecurityViewShown();
         if (mActivityTestRule.getActivity().isTablet()) {
-            assertTrue("Omnibox should have a Security icon", securityIcon);
+            assertEquals(
+                    "Omnibox should have a Security icon",
+                    R.drawable.omnibox_https_valid_page_info,
+                    statusCoordinator.getSecurityIconResourceIdForTesting());
         } else {
-            assertFalse("Omnibox should not have a Security icon", securityIcon);
+            assertEquals(
+                    "Omnibox should not have a Security icon",
+                    Resources.ID_NULL,
+                    statusCoordinator.getSecurityIconResourceIdForTesting());
         }
     }
 
@@ -413,14 +417,13 @@ public class OmniboxTest {
             CriteriaHelper.pollUiThread(
                     () -> statusCoordinator.getSecurityIconResourceIdForTesting() != secondIcon);
 
-            boolean securityIcon = statusCoordinator.isSecurityViewShown();
-            assertTrue("Omnibox should have a Security icon", securityIcon);
             assertEquals(
                     "location_bar_status_icon with wrong resource-id",
                     R.id.location_bar_status_icon,
                     securityView.getId());
             assertTrue(securityView.isShown());
             assertEquals(
+                    "Omnibox should have a Security icon",
                     R.drawable.omnibox_https_valid_page_info,
                     statusCoordinator.getSecurityIconResourceIdForTesting());
         } finally {
@@ -429,11 +432,10 @@ public class OmniboxTest {
     }
 
     private void setNonDefaultSearchEngine() {
+        Profile profile = mActivityTestRule.getProfile(false);
         TemplateUrlService templateUrlService =
                 ThreadUtils.runOnUiThreadBlocking(
-                        () ->
-                                TemplateUrlServiceFactory.getForProfile(
-                                        ProfileManager.getLastUsedRegularProfile()));
+                        () -> TemplateUrlServiceFactory.getForProfile(profile));
         ThreadUtils.runOnUiThreadBlocking(() -> templateUrlService.load());
         CriteriaHelper.pollUiThread(() -> templateUrlService.isLoaded());
 
@@ -459,10 +461,10 @@ public class OmniboxTest {
     }
 
     private void restoreDefaultSearchEngine() {
+        Profile profile = mActivityTestRule.getProfile(false);
         ThreadUtils.runOnUiThreadBlocking(
                 () ->
-                        TemplateUrlServiceFactory.getForProfile(
-                                        ProfileManager.getLastUsedRegularProfile())
+                        TemplateUrlServiceFactory.getForProfile(profile)
                                 .setSearchEngine(mDefaultSearchEngineKeyword));
     }
 

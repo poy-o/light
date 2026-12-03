@@ -44,6 +44,72 @@
 - (void)setValue:(id)value forKey:(NSString*)key;
 @end
 
+@protocol LightModalCAFilterPrivate <NSObject>
++ (id)filterWithType:(NSString*)type;
+- (void)setValue:(id)value forKey:(NSString*)key;
+@end
+
+@interface LightModalGlassBlurBackdropView : NSView
+- (void)updateBlurRadius:(CGFloat)radius
+            cornerRadius:(CGFloat)cornerRadius
+            parentHidden:(BOOL)parentHidden;
+@end
+
+@implementation LightModalGlassBlurBackdropView
+
+- (CALayer*)makeBackingLayer {
+  Class backdropCls = NSClassFromString(@"CABackdropLayer");
+  CALayer* layer = backdropCls ? [backdropCls layer] : [CALayer layer];
+  layer.masksToBounds = YES;
+  layer.cornerCurve = kCACornerCurveContinuous;
+  return layer;
+}
+
+- (NSView*)hitTest:(NSPoint)point {
+  return nil;
+}
+
+- (void)updateBlurRadius:(CGFloat)radius
+            cornerRadius:(CGFloat)cornerRadius
+            parentHidden:(BOOL)parentHidden {
+  self.wantsLayer = YES;
+  CALayer* layer = self.layer;
+  if (!layer) {
+    return;
+  }
+  [CATransaction begin];
+  [CATransaction setDisableActions:YES];
+  layer.cornerRadius = cornerRadius;
+  layer.cornerCurve = kCACornerCurveContinuous;
+  layer.masksToBounds = YES;
+  if (radius <= 0.05) {
+    layer.filters = nil;
+    self.hidden = YES;
+  } else {
+    Class caFilterCls = NSClassFromString(@"CAFilter");
+    if (caFilterCls &&
+        [caFilterCls respondsToSelector:@selector(filterWithType:)]) {
+      id blur = [(Class<LightModalCAFilterPrivate>)caFilterCls
+          filterWithType:@"gaussianBlur"];
+      if (blur) {
+        [blur setValue:@(radius) forKey:@"inputRadius"];
+        [blur setValue:@YES forKey:@"inputNormalizeEdges"];
+        layer.filters = @[ blur ];
+      }
+    }
+    if ([layer respondsToSelector:NSSelectorFromString(@"setScale:")]) {
+      [layer setValue:@(radius <= 6.0 ? 1.0 : 0.5) forKey:@"scale"];
+    }
+    self.hidden = parentHidden;
+  }
+  [CATransaction commit];
+}
+
+@end
+
+static const void* kLightModalBlurBackdropAssocKey =
+    &kLightModalBlurBackdropAssocKey;
+
 namespace {
 
 constexpr CGFloat kModalCornerRadius = 15.0;
@@ -94,10 +160,51 @@ void ApplyAdaptiveGlassSettingsToView(NSView* view, CGFloat extraTintAlpha) {
       return;
     }
     NSGlassEffectView* glass = (NSGlassEffectView*)view;
-    NSInteger styleIdx =
-        std::clamp<NSInteger>(ModalUDInt(@"LightSidebarGlassStyle", 0), 0, 1);
-    glass.style = (styleIdx == 1) ? NSGlassEffectViewStyleClear
-                                  : NSGlassEffectViewStyleRegular;
+    const BOOL followSystem =
+        ModalUDBool(@"LightSidebarGlassFollowSystem", true);
+    double clearancePct = std::clamp<double>(
+        ModalUDDouble(@"LightSidebarGlassClearance", 0.0), 0.0, 100.0);
+    glass.style = followSystem ? NSGlassEffectViewStyleRegular
+                               : NSGlassEffectViewStyleClear;
+    CGFloat blurRadius =
+        (followSystem || clearancePct < 0.5)
+            ? 0.0
+            : static_cast<CGFloat>(24.0 * std::pow(clearancePct / 100.0, 1.25));
+    LightModalGlassBlurBackdropView* backdrop =
+        objc_getAssociatedObject(glass, kLightModalBlurBackdropAssocKey);
+    if (blurRadius <= 0.05) {
+      if (backdrop) {
+        [backdrop updateBlurRadius:0.0
+                      cornerRadius:glass.cornerRadius
+                      parentHidden:YES];
+      }
+    } else if (glass.superview) {
+      if (!backdrop) {
+        backdrop = [[LightModalGlassBlurBackdropView alloc]
+            initWithFrame:glass.frame];
+        backdrop.wantsLayer = YES;
+        objc_setAssociatedObject(glass, kLightModalBlurBackdropAssocKey,
+                                 backdrop, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+      }
+      backdrop.autoresizingMask = glass.autoresizingMask;
+      [glass.superview addSubview:backdrop
+                       positioned:NSWindowBelow
+                       relativeTo:glass];
+      backdrop.frame = glass.frame;
+      [backdrop updateBlurRadius:blurRadius
+                    cornerRadius:glass.cornerRadius
+                    parentHidden:glass.isHidden];
+    } else {
+      __weak NSGlassEffectView* weakGlass = glass;
+      dispatch_async(dispatch_get_main_queue(), ^{
+        __strong NSGlassEffectView* strongGlass = weakGlass;
+        if (strongGlass && strongGlass.superview) {
+          ApplyAdaptiveGlassSettingsToView(strongGlass, extraTintAlpha);
+        }
+      });
+    }
+    [glass setNeedsLayout:YES];
+    [glass setNeedsDisplay:YES];
 
     NSInteger adaptiveVal = std::clamp<NSInteger>(
         ModalUDInt(@"LightSidebarGlassAdaptive", 2), 0, 2);

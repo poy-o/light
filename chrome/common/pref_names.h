@@ -704,10 +704,6 @@ inline constexpr char kOverscrollHistoryNavigationEnabled[] =
     "settings.a11y.overscroll_history_navigation";
 #endif
 
-// Whether main node annotations are enabled.
-inline constexpr char kAccessibilityMainNodeAnnotationsEnabled[] =
-    "settings.a11y.enable_main_node_annotations";
-
 // Pref indicating the page colors option the user wants. Page colors is an
 // accessibility feature that simulates forced colors mode at the browser level.
 inline constexpr char kRequestedPageColors[] =
@@ -2978,6 +2974,10 @@ inline constexpr char kReadAloudPlaybackMode[] = "readaloud.playback_mode";
 inline constexpr char kReadAloudHighlightingEnabled[] =
     "readaloud.highlighting_enabled";
 
+// Boolean that specifies whether the user has opted into sharing page content
+// and URLs with Google for Read Aloud audio playback.
+inline constexpr char kReadAloudOptedIn[] = "readaloud.opted_in";
+
 // Boolean that specifies whether the ListenToThisPageEnabled policy is true or
 // not.
 inline constexpr char kListenToThisPageEnabled[] =
@@ -3071,12 +3071,6 @@ inline constexpr char kBreachedCredentialsCount[] =
 #endif  // BUILDFLAG(IS_ANDROID)
 
 #if BUILDFLAG(IS_MAC)
-// The integer value of the ExtensibleEnterpriseSSO of whether we should enable
-// extensible enterprise SSO. This is based on the value of the
-// ExtensibleEnterpriseSSOBlocklist.
-inline constexpr char kExtensibleEnterpriseSSOEnabled[] =
-    "extensible_enterprise_sso.enabled";
-
 // The list value of the enabled handlers for extensible enterprise SSO.
 // This is based on the ExtensibleEnterpriseSSOBlocklist policy.
 inline constexpr char kExtensibleEnterpriseSSOEnabledIdps[] =
@@ -3089,10 +3083,6 @@ inline constexpr char kExtensibleEnterpriseSSOConfiguredHosts[] =
     "extensible_enterprise_sso.configured_hosts";
 
 #endif  //  BUILDFLAG(IS_MAC)
-
-// Allow or don't allow bypassing WebAudio output buffering
-inline constexpr char kWebAudioOutputBufferingEnabled[] =
-    "web_audio_output_buffering_enabled";
 
 // Boolean that specifies whether a ServiceWorker can control srcdoc iframe.
 inline constexpr char kServiceWorkerToControlSrcdocIframeEnabled[] =

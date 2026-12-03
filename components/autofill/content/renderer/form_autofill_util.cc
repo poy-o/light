@@ -1130,6 +1130,8 @@ ButtonTitleList InferButtonTitlesForForm(
     const WebFormElement& web_form,
     base::span<const WebFormControlElement> owned_controls) {
   CHECK(web_form);
+  SCOPED_UMA_HISTOGRAM_TIMER_MICROS(
+      "Autofill.TimingPrecise.InferButtonTitlesForForm");
   // Different button types have different credibility of being the main button.
   // Highest - <input type='submit'>, <button type='submit'>, <button>.
   // Moderate - <input type='button'> <button type='button'>.
@@ -2003,11 +2005,7 @@ void WebFormControlElementToFormField(
   field->set_is_autofilled_according_to_renderer(element.IsAutofilled());
   field->set_is_focusable(element.IsFocusable());
   field->set_is_visible(IsWebElementVisible(element));
-  field->set_should_autocomplete(
-      element.AutoComplete() &&
-      !(field->parsed_autocomplete().has_value() &&
-        field->parsed_autocomplete().value().field_type ==
-            HtmlFieldType::kOneTimeCode));
+  field->set_should_autocomplete(element.AutoComplete());
   field->set_text_direction(GetTextDirectionForElement(element));
   field->set_is_enabled(element.IsEnabled());
   field->set_is_readonly(element.IsReadOnly());

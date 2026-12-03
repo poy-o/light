@@ -442,12 +442,8 @@ bool ShouldGoOffTheRecord(Profile* profile) {
 }  // namespace
 
 ProfileManager::ProfileManager(const base::FilePath& user_data_dir)
-    : user_data_dir_(user_data_dir)
-#if !BUILDFLAG(IS_ANDROID)
-      ,
-      delete_profile_helper_(std::make_unique<DeleteProfileHelper>(*this))
-#endif
-{
+    : user_data_dir_(user_data_dir),
+      delete_profile_helper_(std::make_unique<DeleteProfileHelper>(*this)) {
 #if !BUILDFLAG(IS_ANDROID)
   closing_all_browsers_subscription_ = chrome::AddClosingAllBrowsersCallback(
       base::BindRepeating(&ProfileManager::OnClosingAllBrowsersChanged,
@@ -931,7 +927,7 @@ base::FilePath ProfileManager::GetInitialProfileDir() {
   // that its ProfileImpl takes over the pre-created objects.
   StartupData* startup_data =
       g_browser_process ? g_browser_process->startup_data() : nullptr;
-  if (profiles::IsAndroidMultiprofileStartupDataEnabled() && startup_data &&
+  if (profiles::IsMultipleProfilesEnabled() && startup_data &&
       !startup_data->GetProfilePath().empty()) {
     return startup_data->GetProfilePath().BaseName();
   }
@@ -990,10 +986,9 @@ bool ProfileManager::CanCreateProfileAtPath(const base::FilePath& path) const {
     return false;
   }
 
-#if !BUILDFLAG(IS_ANDROID)
-  if (IsProfileDirectoryMarkedForDeletion(path))
+  if (IsProfileDirectoryMarkedForDeletion(path)) {
     return false;
-#endif
+  }
 
   return true;
 }
@@ -1002,6 +997,12 @@ Profile* ProfileManager::GetProfileByPath(const base::FilePath& path) const {
   TRACE_EVENT0("browser", "ProfileManager::GetProfileByPath");
   ProfileInfo* profile_info = GetProfileInfoByPath(path);
   return profile_info ? profile_info->GetCreatedProfile() : nullptr;
+}
+
+bool ProfileManager::HasProfileInstanceOrPendingDestruction(
+    const base::FilePath& path) const {
+  return GetProfileInfoByPath(path) != nullptr ||
+         profiles_pending_destruction_.contains(path);
 }
 
 // static
@@ -1036,9 +1037,6 @@ void ProfileManager::CreateMultiProfileAsync(
   // On Android, multiple profiles are only supported behind
   // `kAndroidMultiprofile`.
   CHECK(profiles::IsMultipleProfilesEnabled());
-#if BUILDFLAG(IS_ANDROID)
-  CHECK(profiles::IsAndroidMultiprofileStartupDataEnabled());
-#endif
   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M162);
   CHECK(!name.empty(), base::NotFatalUntil::M162);
   CHECK(profiles::IsDefaultAvatarIconIndex(icon_index),
@@ -1049,21 +1047,22 @@ void ProfileManager::CreateMultiProfileAsync(
   ProfileAttributesStorage& storage =
       profile_manager->GetProfileAttributesStorage();
   base::FilePath new_path;
-  ProfileAttributesEntry* entry = nullptr;
-  // In some crashes, it can happen that next profile dir (backed up by local
-  // pref) is out-of-sync with profiles dir. Keep generating next profile path
-  // until that path is _not_ present in `storage`.
+  // In some crashes (or when a profile directory was opened via
+  // --profile-directory without incrementing `prefs::kProfilesNumCreated`), the
+  // next profile dir pref can be out-of-sync with existing profiles. Keep
+  // generating next profile paths until one is unused.
+  auto is_path_unavailable = [&](const base::FilePath& path) {
+    return storage.GetProfileAttributesWithPath(path) != nullptr ||
+           profile_manager->HasProfileInstanceOrPendingDestruction(path) ||
+           IsProfileDirectoryMarkedForDeletion(path);
+  };
   do {
     new_path = profile_manager->GenerateNextProfileDirectoryPath();
-    // The generated path should be unused and free to use.
-    // TODO(crbug.com/577271507): CHECK-exclusion: Convert to a CHECK once we
-    // are confident it won't be triggered.
-    DCHECK_EQ(profile_manager->GetProfileByPath(new_path), nullptr);
-    CHECK(profile_manager->CanCreateProfileAtPath(new_path),
-          base::NotFatalUntil::M162);
+  } while (is_path_unavailable(new_path));
 
-    entry = storage.GetProfileAttributesWithPath(new_path);
-  } while (entry != nullptr);
+  // The generated path should be unused and free to use.
+  CHECK(profile_manager->CanCreateProfileAtPath(new_path),
+        base::NotFatalUntil::M162);
 
   // Add a storage entry early here to set up a new profile with user selected
   // name and avatar.
@@ -1938,8 +1937,6 @@ void ProfileManager::OnProfileCreationStarted(Profile* profile,
   RegisterUnownedProfile(profile);
 }
 
-#if !BUILDFLAG(IS_ANDROID)
-
 std::optional<base::FilePath> ProfileManager::FindLastActiveProfile(
     base::RepeatingCallback<bool(ProfileAttributesEntry*)> predicate) {
   bool found_entry_loaded = false;
@@ -1981,8 +1978,6 @@ std::optional<base::FilePath> ProfileManager::FindLastActiveProfile(
 DeleteProfileHelper& ProfileManager::GetDeleteProfileHelper() {
   return *delete_profile_helper_;
 }
-
-#endif  // !BUILDFLAG(IS_ANDROID)
 
 ProfileManager::ProfileInfo* ProfileManager::RegisterOwnedProfile(
     std::unique_ptr<Profile> profile) {
@@ -2203,13 +2198,11 @@ void ProfileManager::OnProfileDestructionComplete(
 }
 
 void ProfileManager::SetProfileAsLastUsed(Profile* last_active) {
-#if !BUILDFLAG(IS_ANDROID)
   // The profile may incorrectly become "active" during its destruction, caused
   // by the UI teardown. See https://crbug.com/40686320
   if (IsProfileDirectoryMarkedForDeletion(last_active->GetPath())) {
     return;
   }
-#endif
 
   // If there is a primary account, mark it as used "just now".
   signin::IdentityManager* identity_manager =

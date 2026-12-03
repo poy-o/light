@@ -4,7 +4,10 @@
 
 #include "third_party/blink/renderer/core/script_tools/model_context_supplement.h"
 
+#include "base/check_deref.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+#include "third_party/blink/renderer/core/script_tools/dom_model_context.h"
+#include "third_party/blink/renderer/core/script_tools/dom_tool_manager.h"
 
 namespace blink {
 
@@ -30,8 +33,36 @@ ModelContext* ModelContextSupplement::GetIfExists(Document& document) {
 }
 
 // static
+DOMModelContext* ModelContextSupplement::DOMModelContextIfExists(
+    Document& document) {
+  ModelContextSupplement* supplement =
+      Supplement<Document>::From<ModelContextSupplement>(document);
+  return supplement ? supplement->dom_model_context_.Get() : nullptr;
+}
+
+// static
+DOMToolManager* ModelContextSupplement::DOMToolManagerIfExists(
+    Document& document) {
+  ModelContextSupplement* supplement =
+      Supplement<Document>::From<ModelContextSupplement>(document);
+  return supplement ? supplement->dom_tool_manager_.Get() : nullptr;
+}
+
+// static
 ModelContext* ModelContextSupplement::modelContext(Document& document) {
   return From(document).modelContext();
+}
+
+// static
+DOMModelContext* ModelContextSupplement::domModelContext(Document& document) {
+  return From(document).domModelContext();
+}
+
+// static
+DOMToolManager* ModelContextSupplement::toolManager(LocalDOMWindow& window) {
+  // A window reachable from script always has a document: it is only cleared
+  // while the window is being reused for a new document.
+  return From(CHECK_DEREF(window.document())).toolManager();
 }
 
 ModelContextSupplement::ModelContextSupplement(Document& document)
@@ -39,6 +70,8 @@ ModelContextSupplement::ModelContextSupplement(Document& document)
 
 void ModelContextSupplement::Trace(Visitor* visitor) const {
   visitor->Trace(model_context_);
+  visitor->Trace(dom_model_context_);
+  visitor->Trace(dom_tool_manager_);
   Supplement<Document>::Trace(visitor);
 }
 
@@ -49,6 +82,24 @@ ModelContext* ModelContextSupplement::modelContext() {
     model_context_ = MakeGarbageCollected<ModelContext>(*document);
   }
   return model_context_.Get();
+}
+
+DOMModelContext* ModelContextSupplement::domModelContext() {
+  if (!dom_model_context_) {
+    ModelContext* model_context = modelContext();
+    dom_model_context_ = MakeGarbageCollected<DOMModelContext>(
+        *GetSupplementable(), *model_context);
+  }
+  return dom_model_context_.Get();
+}
+
+DOMToolManager* ModelContextSupplement::toolManager() {
+  if (!dom_tool_manager_) {
+    ModelContext* model_context = modelContext();
+    dom_tool_manager_ = MakeGarbageCollected<DOMToolManager>(
+        *GetSupplementable(), *model_context);
+  }
+  return dom_tool_manager_.Get();
 }
 
 }  // namespace blink

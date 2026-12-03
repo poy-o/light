@@ -7,9 +7,12 @@ package org.chromium.chrome.browser.tabmodel;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -22,6 +25,7 @@ import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -40,8 +44,10 @@ import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
+import org.chromium.base.Callback;
 import org.chromium.base.ContextUtils;
 import org.chromium.base.Token;
+import org.chromium.base.UserDataHost;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
@@ -66,6 +72,8 @@ import org.chromium.chrome.browser.tab_group_sync.TabGroupSyncFeaturesJni;
 import org.chromium.chrome.browser.tab_group_sync.TabGroupSyncServiceFactory;
 import org.chromium.chrome.browser.tab_ui.TabContentManager;
 import org.chromium.chrome.browser.tabmodel.NextTabPolicy.NextTabPolicySupplier;
+import org.chromium.chrome.browser.tabmodel.undo.UndoBarCallbackHost;
+import org.chromium.chrome.browser.tabmodel.undo.UndoClosureCallback;
 import org.chromium.chrome.browser.tabmodel.undo.UndoClosureSnapshot;
 import org.chromium.chrome.browser.tabmodel.undo.UndoClosureSnapshot.ClosedTab;
 import org.chromium.chrome.browser.tabmodel.undo.UndoClosureSnapshot.GroupData;
@@ -74,6 +82,7 @@ import org.chromium.components.browser_ui.site_settings.WebsitePreferenceBridgeJ
 import org.chromium.components.content_settings.ContentSetting;
 import org.chromium.components.content_settings.ContentSettingsType;
 import org.chromium.components.tab_group_sync.LocalTabGroupId;
+import org.chromium.components.tab_group_sync.OpeningSource;
 import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
 import org.chromium.components.tab_group_sync.TabGroupUiActionHandler;
@@ -108,7 +117,7 @@ public class TabCollectionTabModelImplUnitTest {
     private static final long TAB_COLLECTION_TAB_MODEL_IMPL_PTR = 378492L;
     private static final @TabRestoreEntryId int ENTRY_ID = 42;
     private static final Token HIDDEN_GROUP_ID = new Token(1L, 2L);
-    private static final Token REOPENED_GROUP_ID = new Token(3L, 4L);
+    private static final TabGroupId REOPENED_GROUP_ID = TabGroupId.generateNew();
     private static final String HIDDEN_GROUP_SYNC_ID = "sync-hidden-1";
 
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
@@ -116,6 +125,7 @@ public class TabCollectionTabModelImplUnitTest {
     @Mock private TabModelJniBridge.Natives mTabModelJniBridgeJni;
     @Mock private TabCollectionTabModelImpl.Natives mTabCollectionTabModelImplJni;
     @Mock private TabGroupSyncFeatures.Natives mTabGroupSyncFeaturesJni;
+    @Mock private MediaCaptureDevicesDispatcherAndroid.Natives mMediaCaptureJni;
     @Mock private Profile mProfile;
     @Mock private Profile mOtrProfile;
     @Mock private TabCreator mRegularTabCreator;
@@ -129,6 +139,7 @@ public class TabCollectionTabModelImplUnitTest {
     @Mock private TabUngrouper mTabUngrouper;
     @Mock private ScopedStorageBatch mScopedStorageBatch;
     @Mock private TabModelObserver mTabModelObserver;
+    @Mock private TabModelObserver mTrailingTabModelObserver;
     @Mock private PendingTabClosureManager mPendingTabClosureManager;
     @Mock private TabGroupSyncService mTabGroupSyncService;
     @Mock private TabGroupUiActionHandler mTabGroupUiActionHandler;
@@ -146,8 +157,7 @@ public class TabCollectionTabModelImplUnitTest {
         PriceTrackingFeatures.setPriceAnnotationsEnabledForTesting(false);
         TabGroupSyncFeaturesJni.setInstanceForTesting(mTabGroupSyncFeaturesJni);
         // Pending closures pause media, which queries media capture state.
-        MediaCaptureDevicesDispatcherAndroidJni.setInstanceForTesting(
-                mock(MediaCaptureDevicesDispatcherAndroid.Natives.class));
+        MediaCaptureDevicesDispatcherAndroidJni.setInstanceForTesting(mMediaCaptureJni);
 
         when(mProfile.isOffTheRecord()).thenReturn(false);
         when(mProfile.isIncognitoBranded()).thenReturn(false);
@@ -208,7 +218,7 @@ public class TabCollectionTabModelImplUnitTest {
                             TabGroupId newGroupId = invocation.getArgument(3);
                             Tab tab = mTabs.get(oldIndex);
                             mTabs.remove(oldIndex);
-                            tab.setTabGroupId(TabGroupId.toOptionalToken(newGroupId));
+                            tab.setTabGroupId(newGroupId);
                             mTabs.add(newIndex, tab);
                             return newIndex;
                         });
@@ -220,7 +230,7 @@ public class TabCollectionTabModelImplUnitTest {
                             if (groupId == null) return Collections.emptyList();
                             List<Tab> result = new ArrayList<>();
                             for (Tab t : mTabs) {
-                                if (groupId.getToken().equals(t.getTabGroupId())) {
+                                if (groupId.equals(t.getTabGroupId())) {
                                     result.add(t);
                                 }
                             }
@@ -234,7 +244,7 @@ public class TabCollectionTabModelImplUnitTest {
                             if (groupId == null) return 0;
                             int count = 0;
                             for (Tab t : mTabs) {
-                                if (groupId.getToken().equals(t.getTabGroupId())) {
+                                if (groupId.equals(t.getTabGroupId())) {
                                     count++;
                                 }
                             }
@@ -248,7 +258,7 @@ public class TabCollectionTabModelImplUnitTest {
                             int newIndex = invocation.getArgument(2);
                             List<Tab> groupTabs = new ArrayList<>();
                             for (Tab t : mTabs) {
-                                if (groupId.getToken().equals(t.getTabGroupId())) {
+                                if (groupId.equals(t.getTabGroupId())) {
                                     groupTabs.add(t);
                                 }
                             }
@@ -434,7 +444,7 @@ public class TabCollectionTabModelImplUnitTest {
 
         MockTab tab = createMockTab(tabId, mProfile);
         tab.setRootId(rootId);
-        tab.setTabGroupId(tabGroupId);
+        tab.setTabGroupId(TabGroupId.fromRawToken(tabGroupId));
         tab.setIsInitialized(true);
 
         mTabModel.addTab(
@@ -521,7 +531,7 @@ public class TabCollectionTabModelImplUnitTest {
         MockTab tab = createMockTab(123, mProfile);
         tab.setIsInitialized(true);
         assertFalse(mTabModel.isTabInTabGroup(tab));
-        tab.setTabGroupId(new Token(1L, 2L));
+        tab.setTabGroupId(TabGroupId.generateNew());
         assertTrue(mTabModel.isTabInTabGroup(tab));
     }
 
@@ -556,7 +566,7 @@ public class TabCollectionTabModelImplUnitTest {
 
     @Test
     public void testMergeListOfTabsToExistingGroup() {
-        Token groupId = new Token(1L, 2L);
+        TabGroupId groupId = TabGroupId.generateNew();
         MockTab tab0 = createMockTab(0, mProfile);
         MockTab tab1 = createMockTab(1, mProfile);
         MockTab tab2 = createMockTab(2, mProfile);
@@ -567,14 +577,12 @@ public class TabCollectionTabModelImplUnitTest {
         tab3.setTabGroupId(groupId);
         mTabs.addAll(List.of(tab0, tab1, tab2, tab3, tab4, tab5));
 
-        when(mTabCollectionTabModelImplJni.tabGroupExists(
-                        any(), eq(TabGroupId.fromRawToken(groupId))))
-                .thenReturn(true);
+        when(mTabCollectionTabModelImplJni.tabGroupExists(any(), eq(groupId))).thenReturn(true);
 
         // Merging into a non-existent group should no-op.
         mTabModel.mergeListOfTabsToExistingGroup(
                 List.of(tab1),
-                TabGroupId.fromRawToken(new Token(9L, 9L)),
+                TabGroupId.generateNew(),
                 /* indexInGroup= */ null,
                 TabGroupMergeNotificationType.DONT_NOTIFY);
         assertEquals(List.of(tab0, tab1, tab2, tab3, tab4, tab5), mTabs);
@@ -582,7 +590,7 @@ public class TabCollectionTabModelImplUnitTest {
         // Append tab5 to the end of the existing group.
         mTabModel.mergeListOfTabsToExistingGroup(
                 List.of(tab5),
-                TabGroupId.fromRawToken(groupId),
+                groupId,
                 /* indexInGroup= */ null,
                 TabGroupMergeNotificationType.DONT_NOTIFY);
         assertEquals(groupId, tab5.getTabGroupId());
@@ -591,7 +599,7 @@ public class TabCollectionTabModelImplUnitTest {
         // Insert tab1 at index 1 in the existing group.
         mTabModel.mergeListOfTabsToExistingGroup(
                 List.of(tab1),
-                TabGroupId.fromRawToken(groupId),
+                groupId,
                 /* indexInGroup= */ 1,
                 TabGroupMergeNotificationType.DONT_NOTIFY);
         assertEquals(groupId, tab1.getTabGroupId());
@@ -649,6 +657,7 @@ public class TabCollectionTabModelImplUnitTest {
                 createStandardModel(mOtrProfile, /* supportUndo= */ true);
 
         assertFalse(incognitoModel.supportsPendingClosures());
+        assertNull(incognitoModel.getUserDataHost());
         incognitoModel.destroy();
     }
 
@@ -874,6 +883,40 @@ public class TabCollectionTabModelImplUnitTest {
 
         assertEquals(tab, undoModel.getTabById(tab.getId()));
         verify(webContents, never()).setAudioMuted(false);
+        undoModel.destroy();
+    }
+
+    @Test
+    @DisableFeatures(ChromeFeatureList.UNDOABLE_TAB_CLOSURE_REWORK)
+    public void testCloseTabs_undoable_stopsMediaCapture() {
+        TabCollectionTabModelImpl undoModel =
+                createStandardModel(mProfile, /* supportUndo= */ true);
+        when(mTabModelDelegate.getModel(false)).thenReturn(undoModel);
+        when(mTabModelDelegate.getCurrentModel()).thenReturn(undoModel);
+
+        MockTab nonCapturingTab = spy(createMockTab(1, mProfile));
+        WebContents nonCapturingWebContents = nonCapturingTab.getWebContents();
+
+        MockTab capturingTab = spy(createMockTab(2, mProfile));
+        WebContents capturingWebContents = capturingTab.getWebContents();
+        when(mMediaCaptureJni.isCapturingAudio(capturingWebContents)).thenReturn(true);
+
+        undoModel.addTab(
+                nonCapturingTab,
+                0,
+                TabLaunchType.FROM_CHROME_UI,
+                TabCreationState.LIVE_IN_BACKGROUND);
+        undoModel.addTab(
+                capturingTab, 1, TabLaunchType.FROM_CHROME_UI, TabCreationState.LIVE_IN_BACKGROUND);
+        undoModel.closeTabs(
+                TabClosureParams.closeTabs(List.of(nonCapturingTab, capturingTab))
+                        .allowUndo(true)
+                        .build());
+
+        verify(mMediaCaptureJni, never()).notifyStopped(nonCapturingWebContents);
+        verify(nonCapturingTab, never()).discard();
+        verify(mMediaCaptureJni).notifyStopped(capturingWebContents);
+        verify(capturingTab).discard();
         undoModel.destroy();
     }
 
@@ -1421,6 +1464,241 @@ public class TabCollectionTabModelImplUnitTest {
     }
 
     @Test
+    public void testSetIndex_WithinMultiSelection_PreservesSelection() {
+        when(mOrderController.determineInsertionIndex(anyInt(), anyInt(), any()))
+                .thenAnswer(invocation -> invocation.getArgument(1));
+        setUpMultiSelectedTabs(
+                /* tabCount= */ 3, /* isActive= */ true, new LinkedHashSet<>(Arrays.asList(1, 2)));
+        Tab tab2 = mTabModel.getTabById(2);
+
+        mTabModel.setIndex(1, TabSelectionType.FROM_USER);
+
+        assertEquals(tab2, mTabModel.getCurrentTabSupplier().get());
+        assertTrue(mTabModel.isTabMultiSelected(1));
+        assertTrue(mTabModel.isTabMultiSelected(2));
+        assertFalse(mTabModel.isTabMultiSelected(3));
+        assertEquals(2, mTabModel.getMultiSelectedTabsCount());
+        assertEquals(List.of(1, 2), mTabModel.getOrderedMultiSelectedTabIds());
+        verify(mTabModelObserver).didSelectTab(tab2, TabSelectionType.FROM_USER, /* lastId= */ 1);
+        verify(mTabModelObserver, times(1)).onTabsSelectionChanged();
+    }
+
+    @Test
+    public void testSetIndex_OutsideMultiSelection_ClearsSelection() {
+        when(mOrderController.determineInsertionIndex(anyInt(), anyInt(), any()))
+                .thenAnswer(invocation -> invocation.getArgument(1));
+        setUpMultiSelectedTabs(
+                /* tabCount= */ 3, /* isActive= */ true, new LinkedHashSet<>(Arrays.asList(1, 2)));
+        Tab tab3 = mTabModel.getTabById(3);
+        int[] countDuringDidSelect = new int[1];
+        doAnswer(
+                        invocation -> {
+                            countDuringDidSelect[0] = mTabModel.getMultiSelectedTabsCount();
+                            return null;
+                        })
+                .when(mTabModelObserver)
+                .didSelectTab(eq(tab3), eq(TabSelectionType.FROM_USER), eq(/* lastId= */ 1));
+
+        mTabModel.setIndex(2, TabSelectionType.FROM_USER);
+
+        assertEquals(tab3, mTabModel.getCurrentTabSupplier().get());
+        assertEquals(1, countDuringDidSelect[0]);
+        assertFalse(mTabModel.isTabMultiSelected(1));
+        assertFalse(mTabModel.isTabMultiSelected(2));
+        assertTrue(mTabModel.isTabMultiSelected(3));
+        assertEquals(1, mTabModel.getMultiSelectedTabsCount());
+        assertEquals(List.of(3), mTabModel.getOrderedMultiSelectedTabIds());
+        verify(mTabModelObserver, times(1)).onTabsSelectionChanged();
+
+        // Subsequent multi-select update must preserve the active-tab-in-set invariant.
+        mTabModel.setTabsMultiSelected(
+                new LinkedHashSet<>(Arrays.asList(3, 1)), /* isSelected= */ true);
+        assertEquals(List.of(3, 1), mTabModel.getOrderedMultiSelectedTabIds());
+    }
+
+    @Test
+    public void testSetIndex_EmptyModel_ClearsStaleMultiSelection() {
+        mTabModel.setActive(true);
+        mTabModel.setTabsMultiSelected(Collections.singleton(99), /* isSelected= */ true);
+        reset(mTabModelObserver);
+
+        mTabModel.setIndex(0, TabSelectionType.FROM_USER);
+
+        assertFalse(mTabModel.isTabMultiSelected(99));
+        assertTrue(mTabModel.getOrderedMultiSelectedTabIds().isEmpty());
+        verify(mTabModelObserver, times(1)).onTabsSelectionChanged();
+    }
+
+    private void setUpLocationalCloseWithSelection(Set<Integer> selectedTabIds) {
+        when(mOrderController.determineInsertionIndex(anyInt(), anyInt(), any()))
+                .thenAnswer(invocation -> invocation.getArgument(1));
+        when(mNextTabPolicySupplier.get()).thenReturn(NextTabPolicy.LOCATIONAL);
+        setUpMultiSelectedTabs(/* tabCount= */ 3, /* isActive= */ true, selectedTabIds);
+    }
+
+    private MockTab setUpCrossModelCloseWithSelection(Set<Integer> selectedTabIds) {
+        when(mOrderController.determineInsertionIndex(anyInt(), anyInt(), any()))
+                .thenAnswer(invocation -> invocation.getArgument(1));
+        setUpMultiSelectedTabs(/* tabCount= */ 3, /* isActive= */ false, selectedTabIds);
+        MockTab nextTab = createMockTab(456, mOtrProfile);
+        nextTab.setIsInitialized(true);
+        when(mTabModelDelegate.getModel(true)).thenReturn(mIncognitoTabModel);
+        return nextTab;
+    }
+
+    @Test
+    public void testCloseTabs_ActiveTabNextUnselected_ClearsMultiSelection() {
+        setUpLocationalCloseWithSelection(new LinkedHashSet<>(Arrays.asList(1, 3)));
+        Tab tab1 = mTabModel.getTabById(1);
+        Tab tab2 = mTabModel.getTabById(2);
+
+        mTabModel.closeTabs(TabClosureParams.closeTab(tab1).allowUndo(false).build());
+
+        assertEquals(tab2, mTabModel.getCurrentTabSupplier().get());
+        assertFalse(mTabModel.isTabMultiSelected(1));
+        assertTrue(mTabModel.isTabMultiSelected(2));
+        assertFalse(mTabModel.isTabMultiSelected(3));
+        assertEquals(1, mTabModel.getMultiSelectedTabsCount());
+        assertEquals(List.of(2), mTabModel.getOrderedMultiSelectedTabIds());
+        verify(mTabModelObserver, times(1)).onTabsSelectionChanged();
+    }
+
+    @Test
+    public void testCloseTabs_ActiveTabNextSelected_PreservesMultiSelection() {
+        setUpLocationalCloseWithSelection(new LinkedHashSet<>(Arrays.asList(1, 2, 3)));
+        Tab tab1 = mTabModel.getTabById(1);
+        Tab tab2 = mTabModel.getTabById(2);
+
+        mTabModel.closeTabs(TabClosureParams.closeTab(tab1).allowUndo(false).build());
+
+        assertEquals(tab2, mTabModel.getCurrentTabSupplier().get());
+        assertFalse(mTabModel.isTabMultiSelected(1));
+        assertTrue(mTabModel.isTabMultiSelected(2));
+        assertTrue(mTabModel.isTabMultiSelected(3));
+        assertEquals(2, mTabModel.getMultiSelectedTabsCount());
+        assertEquals(List.of(2, 3), mTabModel.getOrderedMultiSelectedTabIds());
+        verify(mTabModelObserver, times(1)).onTabsSelectionChanged();
+    }
+
+    @Test
+    public void testCloseTabs_NextInOtherModel_NearbyUnselected_ClearsMultiSelection() {
+        MockTab nextTab =
+                setUpCrossModelCloseWithSelection(new LinkedHashSet<>(Arrays.asList(1, 3)));
+        Tab tab1 = mTabModel.getTabById(1);
+        Tab tab2 = mTabModel.getTabById(2);
+
+        mTabModel.closeTabs(
+                TabClosureParams.closeTab(tab1)
+                        .allowUndo(false)
+                        .recommendedNextTab(nextTab)
+                        .build());
+
+        assertEquals(tab2, mTabModel.getCurrentTabSupplier().get());
+        assertFalse(mTabModel.isTabMultiSelected(1));
+        assertTrue(mTabModel.isTabMultiSelected(2));
+        assertFalse(mTabModel.isTabMultiSelected(3));
+        assertEquals(1, mTabModel.getMultiSelectedTabsCount());
+        assertEquals(List.of(2), mTabModel.getOrderedMultiSelectedTabIds());
+        verify(mTabModelObserver, times(1)).onTabsSelectionChanged();
+    }
+
+    @Test
+    public void testCloseTabs_NextInOtherModel_NearbySelected_PreservesMultiSelection() {
+        MockTab nextTab =
+                setUpCrossModelCloseWithSelection(new LinkedHashSet<>(Arrays.asList(1, 2, 3)));
+        Tab tab1 = mTabModel.getTabById(1);
+        Tab tab2 = mTabModel.getTabById(2);
+
+        mTabModel.closeTabs(
+                TabClosureParams.closeTab(tab1)
+                        .allowUndo(false)
+                        .recommendedNextTab(nextTab)
+                        .build());
+
+        assertEquals(tab2, mTabModel.getCurrentTabSupplier().get());
+        assertFalse(mTabModel.isTabMultiSelected(1));
+        assertTrue(mTabModel.isTabMultiSelected(2));
+        assertTrue(mTabModel.isTabMultiSelected(3));
+        assertEquals(2, mTabModel.getMultiSelectedTabsCount());
+        assertEquals(List.of(2, 3), mTabModel.getOrderedMultiSelectedTabIds());
+        verify(mTabModelObserver, times(1)).onTabsSelectionChanged();
+    }
+
+    @Test
+    public void testDetachTabForReparenting_ActiveTab_ClearsRemainingSelectionSilently() {
+        setUpMultiSelectedTabs(
+                /* tabCount= */ 2, /* isActive= */ false, new LinkedHashSet<>(Arrays.asList(1, 2)));
+        Tab tab1 = mTabModel.getTabById(1);
+
+        mTabModel.detachTabForReparenting(tab1);
+
+        assertNull(mTabModel.getCurrentTabSupplier().get());
+        assertFalse(mTabModel.isTabMultiSelected(1));
+        assertFalse(mTabModel.isTabMultiSelected(2));
+        assertEquals(0, mTabModel.getMultiSelectedTabsCount());
+        assertTrue(mTabModel.getOrderedMultiSelectedTabIds().isEmpty());
+        verify(mTabModelObserver, never()).onTabsSelectionChanged();
+    }
+
+    @Test
+    public void testAddTab_Background_PreservesMultiSelection() {
+        addTabAfterMultiSelect(
+                TabLaunchType.FROM_LONGPRESS_BACKGROUND,
+                TabCreationState.LIVE_IN_BACKGROUND,
+                /* willOpenInForeground= */ false);
+        Tab tab1 = mTabModel.getTabById(1);
+
+        assertEquals(tab1, mTabModel.getCurrentTabSupplier().get());
+        assertTrue(mTabModel.isTabMultiSelected(1));
+        assertTrue(mTabModel.isTabMultiSelected(2));
+        assertFalse(mTabModel.isTabMultiSelected(3));
+        assertEquals(2, mTabModel.getMultiSelectedTabsCount());
+        assertEquals(List.of(1, 2), mTabModel.getOrderedMultiSelectedTabIds());
+        verify(mTabModelObserver, never()).onTabsSelectionChanged();
+    }
+
+    @Test
+    public void testAddTab_Foreground_ClearsMultiSelectionAndNotifiesOnce() {
+        MockTab foregroundTab =
+                addTabAfterMultiSelect(
+                        TabLaunchType.FROM_CHROME_UI,
+                        TabCreationState.LIVE_IN_FOREGROUND,
+                        /* willOpenInForeground= */ true);
+
+        assertEquals(foregroundTab, mTabModel.getCurrentTabSupplier().get());
+        assertFalse(mTabModel.isTabMultiSelected(1));
+        assertFalse(mTabModel.isTabMultiSelected(2));
+        assertTrue(mTabModel.isTabMultiSelected(3));
+        assertEquals(1, mTabModel.getMultiSelectedTabsCount());
+        assertEquals(List.of(3), mTabModel.getOrderedMultiSelectedTabIds());
+        verify(mTabModelObserver, times(1)).onTabsSelectionChanged();
+    }
+
+    @Test
+    public void testAddTab_FirstBackgroundTabInInactiveModel_ClearsStaleMultiSelection() {
+        mTabModel.setTabsMultiSelected(Collections.singleton(99), /* isSelected= */ true);
+        reset(mTabModelObserver);
+        MockTab firstTab = createMockTab(1, mProfile);
+        firstTab.setIsInitialized(true);
+        when(mOrderController.willOpenInForeground(
+                        TabLaunchType.FROM_RESTORE, /* isNewTabIncognitoBranded= */ false))
+                .thenReturn(false);
+
+        mTabModel.addTab(
+                firstTab,
+                /* index= */ 0,
+                TabLaunchType.FROM_RESTORE,
+                TabCreationState.FROZEN_ON_RESTORE);
+
+        assertEquals(firstTab, mTabModel.getCurrentTabSupplier().get());
+        assertFalse(mTabModel.isTabMultiSelected(99));
+        assertTrue(mTabModel.isTabMultiSelected(1));
+        assertEquals(1, mTabModel.getMultiSelectedTabsCount());
+        assertEquals(List.of(1), mTabModel.getOrderedMultiSelectedTabIds());
+        verify(mTabModelObserver, never()).onTabsSelectionChanged();
+    }
+
+    @Test
     public void testRestoreClosedTabsForUndo_unrestorableStateNotRestored() {
         // An archived snapshot with INVALID_TAB_RESTORE_ENTRY_ID is not restored.
         UndoClosureSnapshot archivedSnapshot =
@@ -1649,7 +1927,7 @@ public class TabCollectionTabModelImplUnitTest {
                 archivedModel.restoreClosedTabsForUndo(
                         snapshot, /* reselect= */ true, mTabGroupUiActionHandler));
         verifyBatchedAndReset();
-        verify(mTabGroupUiActionHandler, never()).openTabGroup(any());
+        verify(mTabGroupUiActionHandler, never()).openTabGroup(any(), anyInt());
         verify(mTabModelObserver, never())
                 .didSelectTab(any(), eq(TabSelectionType.FROM_UNDO), anyInt());
     }
@@ -1672,7 +1950,9 @@ public class TabCollectionTabModelImplUnitTest {
         stubRestoreForUndo(snapshot, restoredTab);
         doAnswer(
                         invocation -> {
-                            assertEquals(groupId, restoredTab.getTabGroupId());
+                            assertEquals(
+                                    groupId,
+                                    TabGroupId.toOptionalToken(restoredTab.getTabGroupId()));
                             return null;
                         })
                 .when(mTabModelObserver)
@@ -1684,7 +1964,7 @@ public class TabCollectionTabModelImplUnitTest {
                         snapshot, /* reselect= */ true, /* tabGroupUiActionHandler= */ null);
 
         assertArrayEquals(new int[] {105}, restoredIds);
-        assertEquals(groupId, restoredTab.getTabGroupId());
+        assertEquals(groupId, TabGroupId.toOptionalToken(restoredTab.getTabGroupId()));
         assertEquals(restoredTab, mTabModel.getCurrentTabSupplier().get());
         verify(mTabCollectionTabModelImplJni)
                 .createTabGroup(
@@ -1726,9 +2006,9 @@ public class TabCollectionTabModelImplUnitTest {
         assertArrayEquals(new int[] {201, 202}, restoredIds);
         assertEquals(List.of(existingTab1, reopenedTab1, reopenedTab2, existingTab2), mTabs);
         verify(mTabModelDelegate, never()).restoreForUndo(any(), anyInt(), any());
-        verify(mTabGroupUiActionHandler).openTabGroup(HIDDEN_GROUP_SYNC_ID);
-        verify(mTabCollectionTabModelImplJni)
-                .moveTabGroupTo(any(), eq(TabGroupId.fromRawToken(REOPENED_GROUP_ID)), eq(1));
+        verify(mTabGroupUiActionHandler)
+                .openTabGroup(HIDDEN_GROUP_SYNC_ID, OpeningSource.OPENED_FROM_REVISIT_UI);
+        verify(mTabCollectionTabModelImplJni).moveTabGroupTo(any(), eq(REOPENED_GROUP_ID), eq(1));
         assertEquals(reopenedTab2, mTabModel.getCurrentTabSupplier().get());
         verify(mTabModelObserver)
                 .didSelectTab(
@@ -1779,7 +2059,8 @@ public class TabCollectionTabModelImplUnitTest {
                         existingTab2),
                 mTabs);
         InOrder inOrder = inOrder(mTabGroupUiActionHandler, mTabModelDelegate);
-        inOrder.verify(mTabGroupUiActionHandler).openTabGroup(HIDDEN_GROUP_SYNC_ID);
+        inOrder.verify(mTabGroupUiActionHandler)
+                .openTabGroup(HIDDEN_GROUP_SYNC_ID, OpeningSource.OPENED_FROM_REVISIT_UI);
         inOrder.verify(mTabModelDelegate).restoreForUndo(mTabModel, ENTRY_ID, snapshot.tabs);
         assertEquals(tabRestoreServiceTab1, mTabModel.getCurrentTabSupplier().get());
     }
@@ -1816,6 +2097,154 @@ public class TabCollectionTabModelImplUnitTest {
                 mTabs);
     }
 
+    @Test
+    public void testSetTabContentManager_NullSkipsThumbnailRemovalAndRebindResumes() {
+        when(mTabModelDelegate.getModel(false)).thenReturn(mTabModel);
+        MockTab tab1 = addTabAtFront(/* tabId= */ 1);
+        MockTab tab2 = addTabAtFront(/* tabId= */ 2);
+
+        mTabModel.setTabContentManager(/* tabContentManager= */ null);
+        mTabModel.removeTabWithoutDestroy(tab1);
+        verify(mTabContentManager, never()).removeTabThumbnail(anyInt());
+
+        TabContentManager newManager = mock(TabContentManager.class);
+        mTabModel.setTabContentManager(newManager);
+        mTabModel.removeTabWithoutDestroy(tab2);
+        verify(newManager).removeTabThumbnail(2);
+        verify(mTabContentManager, never()).removeTabThumbnail(anyInt());
+    }
+
+    @Test
+    public void testGetUserDataHost_destroyedOnTabModelDestroy() {
+        UserDataHost userDataHost = mTabModel.getUserDataHost();
+        assertNotNull(userDataHost);
+
+        List<UndoClosureSnapshot> received = new ArrayList<>();
+        UndoBarCallbackHost.addCallback(mTabModel, received::add);
+        assertNotNull(userDataHost.getUserData(UndoBarCallbackHost.class));
+        assertTrue(UndoBarCallbackHost.hasCallbacks(mTabModel));
+
+        mTabModel.destroy();
+        assertNull(mTabModel.getUserDataHost());
+        assertFalse(UndoBarCallbackHost.hasCallbacks(mTabModel));
+        assertThrows(
+                IllegalStateException.class,
+                () -> userDataHost.getUserData(UndoBarCallbackHost.class));
+
+        UndoClosureSnapshot snapshot =
+                createSnapshot(ENTRY_ID, createClosedTab(/* id= */ 1, /* wasSelected= */ false));
+        UndoBarCallbackHost.setPendingClosure(mTabModel, snapshot);
+        UndoBarCallbackHost.dispatchPendingClosure(mTabModel);
+        assertTrue(received.isEmpty());
+
+        // Repeated destroy() is a safe no-op.
+        mTabModel.destroy();
+        assertNull(mTabModel.getUserDataHost());
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.UNDOABLE_TAB_CLOSURE_REWORK)
+    public void testUndoBarCallbacks_reentrantDispatchWithRemoval() {
+        when(mTabModelDelegate.getModel(false)).thenReturn(mTabModel);
+        setMockPendingTabClosureManager(mTabModel);
+        MockTab tab1 = addTabAtFront(/* tabId= */ 1);
+        MockTab tab2 = addTabAtFront(/* tabId= */ 2);
+
+        UndoClosureSnapshot firstSnapshot =
+                createSnapshot(
+                        ENTRY_ID,
+                        createClosedTab(/* id= */ tab1.getId(), /* wasSelected= */ false));
+        List<String> events = new ArrayList<>();
+        List<UndoClosureSnapshot> selfSnapshots = new ArrayList<>();
+        List<UndoClosureSnapshot> trailingSnapshots = new ArrayList<>();
+
+        Callback<UndoClosureSnapshot> peerCallback =
+                snapshot -> fail("Removed callback should not be invoked");
+        Callback<UndoClosureSnapshot> selfCallback =
+                snapshot -> {
+                    events.add("selfCallback");
+                    selfSnapshots.add(snapshot);
+                    assertNull(mTabModel.getTabById(tab1.getId()));
+                    assertEquals(1, mTabModel.getCount());
+                    UndoBarCallbackHost.removeCallback(mTabModel, peerCallback);
+                };
+        Callback<UndoClosureSnapshot> trailingCallback =
+                snapshot -> {
+                    events.add("trailingCallback");
+                    trailingSnapshots.add(snapshot);
+                };
+
+        UndoBarCallbackHost.addCallback(mTabModel, selfCallback);
+        UndoBarCallbackHost.addCallback(mTabModel, peerCallback);
+        UndoBarCallbackHost.addCallback(mTabModel, trailingCallback);
+
+        mTabModel.addObserver(
+                new TabModelObserver() {
+                    @Override
+                    public void onFinishingMultipleTabClosure(
+                            List<Tab> tabs,
+                            boolean canRestore,
+                            @TabClosingSource int closingSource,
+                            @Nullable UndoClosureCallback undoCallback,
+                            boolean isAllTabs,
+                            boolean isUndoable) {
+                        events.add("onFinishingMultipleTabClosure");
+                        UndoBarCallbackHost.setPendingClosure(mTabModel, firstSnapshot);
+                        assertTrue(selfSnapshots.isEmpty());
+                        assertTrue(trailingSnapshots.isEmpty());
+                    }
+
+                    @Override
+                    public void didRemoveTabForClosure(Tab tab) {
+                        events.add("didRemoveTabForClosure");
+                    }
+
+                    @Override
+                    public void onFinishingTabClosure(
+                            Tab tab, @TabClosingSource int closingSource) {
+                        events.add("onFinishingTabClosure");
+                    }
+
+                    @Override
+                    public void tabClosureCommitted(Tab tab) {
+                        events.add("tabClosureCommitted");
+                    }
+                });
+        mTabModel.addObserver(mTrailingTabModelObserver);
+
+        mTabModel.closeTabs(TabClosureParams.closeTab(tab1).allowUndo(true).build());
+
+        assertEquals(
+                List.of(
+                        "onFinishingMultipleTabClosure",
+                        "didRemoveTabForClosure",
+                        "selfCallback",
+                        "trailingCallback",
+                        "onFinishingTabClosure",
+                        "tabClosureCommitted"),
+                events);
+        assertEquals(List.of(firstSnapshot), selfSnapshots);
+        assertEquals(List.of(firstSnapshot), trailingSnapshots);
+        verify(mTrailingTabModelObserver)
+                .onFinishingMultipleTabClosure(
+                        eq(List.of(tab1)),
+                        eq(true),
+                        eq(TabClosingSource.UNKNOWN),
+                        isNull(),
+                        eq(false),
+                        eq(true));
+
+        UndoClosureSnapshot secondSnapshot =
+                createSnapshot(
+                        ENTRY_ID + 1,
+                        createClosedTab(/* id= */ tab2.getId(), /* wasSelected= */ false));
+        UndoBarCallbackHost.setPendingClosure(mTabModel, secondSnapshot);
+        UndoBarCallbackHost.dispatchPendingClosure(mTabModel);
+        assertEquals(List.of(firstSnapshot, secondSnapshot), selfSnapshots);
+        assertEquals(List.of(firstSnapshot, secondSnapshot), trailingSnapshots);
+        assertSame(secondSnapshot, selfSnapshots.get(1));
+    }
+
     private void setUpHiddenGroupRestore(MockTab... reopenedTabs) {
         mTabModel.setActive(/* active= */ true);
         when(mTabCollectionTabModelImplJni.getAllTabs(any()))
@@ -1839,7 +2268,7 @@ public class TabCollectionTabModelImplUnitTest {
         doAnswer(
                         inv -> {
                             when(mTabCollectionTabModelImplJni.tabGroupExists(
-                                            any(), eq(TabGroupId.fromRawToken(REOPENED_GROUP_ID))))
+                                            any(), eq(REOPENED_GROUP_ID)))
                                     .thenReturn(true);
                             for (MockTab reopenedTab : reopenedTabs) {
                                 reopenedTab.setTabGroupId(REOPENED_GROUP_ID);
@@ -1849,12 +2278,11 @@ public class TabCollectionTabModelImplUnitTest {
                                         TabLaunchType.FROM_SYNC_BACKGROUND,
                                         TabCreationState.LIVE_IN_BACKGROUND);
                             }
-                            savedGroup.localId =
-                                    new LocalTabGroupId(TabGroupId.fromRawToken(REOPENED_GROUP_ID));
-                            return null;
+                            savedGroup.localId = new LocalTabGroupId(REOPENED_GROUP_ID);
+                            return true;
                         })
                 .when(mTabGroupUiActionHandler)
-                .openTabGroup(HIDDEN_GROUP_SYNC_ID);
+                .openTabGroup(HIDDEN_GROUP_SYNC_ID, OpeningSource.OPENED_FROM_REVISIT_UI);
     }
 
     private static UndoClosureSnapshot createMixedHiddenGroupAndTabRestoreServiceSnapshot() {
@@ -1899,7 +2327,7 @@ public class TabCollectionTabModelImplUnitTest {
                 /* isAllTabs= */ false,
                 entryId,
                 TabClosingSource.UNKNOWN,
-                /* undoRunnable= */ null);
+                /* undoCallback= */ null);
     }
 
     private static ClosedTab createClosedTab(
@@ -1939,6 +2367,24 @@ public class TabCollectionTabModelImplUnitTest {
         if (isActive) mTabModel.setActive(true);
         mTabModel.setTabsMultiSelected(selectedTabIds, /* isSelected= */ true);
         reset(mTabModelObserver);
+    }
+
+    private MockTab addTabAfterMultiSelect(
+            @TabLaunchType int launchType,
+            @TabCreationState int creationState,
+            boolean willOpenInForeground) {
+        when(mOrderController.determineInsertionIndex(anyInt(), anyInt(), any()))
+                .thenAnswer(invocation -> invocation.getArgument(1));
+        setUpMultiSelectedTabs(
+                /* tabCount= */ 2, /* isActive= */ true, new LinkedHashSet<>(Arrays.asList(1, 2)));
+        MockTab newTab = createMockTab(3, mProfile);
+        newTab.setIsInitialized(true);
+        // Stub after setUpMultiSelectedTabs so addTabsAndResetObserver() keeps tab 1 active.
+        when(mOrderController.willOpenInForeground(
+                        launchType, /* isNewTabIncognitoBranded= */ false))
+                .thenReturn(willOpenInForeground);
+        mTabModel.addTab(newTab, /* index= */ 2, launchType, creationState);
+        return newTab;
     }
 
     private void verifyBatchedAndReset() {
@@ -2124,7 +2570,7 @@ public class TabCollectionTabModelImplUnitTest {
                 /* isAllTabs= */ false,
                 entryId,
                 TabClosingSource.UNKNOWN,
-                /* undoRunnable= */ null);
+                /* undoCallback= */ null);
     }
 
     private static ClosedTab createClosedTab(@TabId int id, boolean wasSelected) {

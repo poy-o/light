@@ -50,7 +50,7 @@
 #include "ui/views/style/typography.h"
 #include "ui/views/view_class_properties.h"
 
-BASE_FEATURE(kOnDeviceAiPageAction, base::FEATURE_ENABLED_BY_DEFAULT);
+BASE_FEATURE(kOnDeviceAiPageAction, base::FEATURE_DISABLED_BY_DEFAULT);
 
 DEFINE_ELEMENT_IDENTIFIER_VALUE(kOnDeviceAiBubbleElementId);
 
@@ -201,6 +201,7 @@ void AIPageActionController::OnModelSessionCreated(OnDeviceBaseModel base_model,
                                            : IDS_ON_DEVICE_AI_READY_TITLE);
   page_action_controller->OverrideText(kActionOnDeviceAi, chip_label);
   page_action_controller->OverrideTooltip(kActionOnDeviceAi, chip_label);
+  page_action_controller->OverrideAccessibleName(kActionOnDeviceAi, chip_label);
   page_action_controller->Show(kActionOnDeviceAi);
   page_action_controller->ShowSuggestionChip(kActionOnDeviceAi,
                                              {.should_announce_chip = true});

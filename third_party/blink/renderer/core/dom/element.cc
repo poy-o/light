@@ -309,6 +309,7 @@
 #include "third_party/blink/renderer/platform/bindings/dom_data_store.h"
 #include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
+#include "third_party/blink/renderer/platform/bindings/script_forbidden_scope.h"
 #include "third_party/blink/renderer/platform/bindings/script_state.h"
 #include "third_party/blink/renderer/platform/bindings/v8_dom_activity_logger.h"
 #include "third_party/blink/renderer/platform/bindings/v8_dom_wrapper.h"
@@ -2714,8 +2715,10 @@ int Element::clientWidth() {
   if (IsViewportScrollElement()) {
     auto* layout_view = GetDocument().GetLayoutView();
     if (layout_view) {
-      // TODO(crbug.com/740879): Use per-page overlay scrollbar settings.
-      if (!ScrollbarThemeSettings::OverlayScrollbarsEnabled() ||
+      if (!GetDocument()
+               .GetPage()
+               ->GetScrollbarTheme()
+               .UsesOverlayScrollbars() ||
           !GetDocument().GetFrame()->IsLocalRoot()) {
         GetDocument().UpdateStyleAndLayoutForNode(
             this, DocumentUpdateReason::kJavaScript);
@@ -2757,8 +2760,10 @@ int Element::clientHeight() {
   if (IsViewportScrollElement()) {
     auto* layout_view = GetDocument().GetLayoutView();
     if (layout_view) {
-      // TODO(crbug.com/740879): Use per-page overlay scrollbar settings.
-      if (!ScrollbarThemeSettings::OverlayScrollbarsEnabled() ||
+      if (!GetDocument()
+               .GetPage()
+               ->GetScrollbarTheme()
+               .UsesOverlayScrollbars() ||
           !GetDocument().GetFrame()->IsLocalRoot()) {
         GetDocument().UpdateStyleAndLayoutForNode(
             this, DocumentUpdateReason::kJavaScript);
@@ -3880,17 +3885,6 @@ AtomicString Element::TrustedTypesCheckForAttribute(
                               std::get<2>(data), exception_state);
 }
 
-void Element::ProcessElementRenderBlocking(const AtomicString& id_or_name) {
-  if (!GetDocument().HasPendingExpectLinkElements() || !isConnected() ||
-      !IsFinishedParsingChildren() || id_or_name.IsNull() ||
-      id_or_name.empty()) {
-    return;
-  }
-  DCHECK(GetDocument().GetRenderBlockingResourceManager());
-  GetDocument().GetRenderBlockingResourceManager()->RemovePendingParsingElement(
-      id_or_name, this);
-}
-
 DISABLE_CFI_PERF
 void Element::AttributeChanged(const AttributeModificationParams& params) {
   ParseAttribute(params);
@@ -3910,17 +3904,6 @@ void Element::AttributeChanged(const AttributeModificationParams& params) {
         GetDocument().MarkOverscrollCommandTargetsDirty();
       }
     }
-
-    ProcessElementRenderBlocking(new_id);
-
-    if (GetDocument().HasPendingExpectLinkElements() &&
-        IsFinishedParsingChildren()) {
-      DCHECK(GetDocument().GetRenderBlockingResourceManager());
-      GetDocument()
-          .GetRenderBlockingResourceManager()
-          ->RemovePendingParsingElement(GetIdAttribute(), this);
-    }
-
   } else if (name == html_names::kClassAttr) {
     if (params.old_value == params.new_value &&
         params.reason != AttributeModificationReason::kByMoveToNewDocument &&
@@ -4428,8 +4411,6 @@ Node::InsertionNotificationRequest Element::InsertedInto(
         ad_monitor->EnsureStarted();
       }
     }
-
-    ProcessElementRenderBlocking(GetIdAttribute());
   }
 
   if (isConnected()) {
@@ -5138,6 +5119,35 @@ void Element::AttachLayoutTree(AttachContext& context) {
     // NeedsReattachLayoutTree bit set.
     DCHECK(!ChildNeedsReattachLayoutTree());
 
+    if (skipped_container_descendants) {
+      // If style recalc was skipped for this size container's children,
+      // we don't attach the layout tree for its descendants. Notify that a
+      // reattach was blocked so descendants are marked for re-attachment when
+      // resuming style recalc.
+      //
+      // This may e.g. occur when we have nested size containers where:
+      //
+      // 1. The style recalc did not invalidate the outer container for layout
+      //    so that the style recalc would not be skipped for its descendants.
+      // 2. The inner container was marked for layout for the same style recalc
+      //    pass, causing its descendants to be skipped, but no ancestors were
+      //    mark for layout tree re-attachment so the stored child_change_ in
+      //    ContainerQueryData would not include and kReattach when resuming.
+      // 3. An ancestor box of the outer container changed size so that when the
+      //    outer container is laid out, its associated @container queries are
+      //    affected.
+      // 4. The interleaved style recalc for the outer container marks a
+      //    descendant for re-attachment due to display change resulting from a
+      //    @container evaluation change. This descendant is an ancestor of the
+      //    inner size container.
+      // 5. AttachLayoutTree() during layout tree rebuild for the interleaved
+      //    style update stops at the skipped inner size container, which is
+      //    right here.
+      // 6. Now, since the inner size container or any of its ancestors needed a
+      //    layout tree rebuild when it was skipped, we need to adjust the
+      //    ContainerQueryData::child_change_ to force re-attachment here.
+      GetContainerQueryData()->NotifyReattachLayoutTreeWasBlocked();
+    }
     if (skip_lock_descendants) {
       // If an element is locked we shouldn't attach the layout tree for its
       // descendants. We should notify that we blocked a reattach so that we
@@ -5529,8 +5539,9 @@ bool Element::SkipStyleRecalcForContainer(
 
   // This needs to be cleared to satisfy the DCHECKed invariants in
   // Element::RebuildLayoutTree(). ChildNeedsStyleRecalc() is flipped back on
-  // before resuming the style recalc when the container is laid out. The stored
-  // child_change contains the correct flags to resume recalc of child nodes.
+  // when resuming the skipped style recalc in Element::RecalcStyle(). The
+  // stored child_change contains the correct flags to resume recalc of child
+  // nodes.
   ClearChildNeedsStyleRecalc();
   return true;
 }
@@ -5636,6 +5647,10 @@ void Element::RecalcStyle(const StyleRecalcChange change,
       GetDocument().GetStyleEngine().DecrementSkippedContainerRecalc();
       child_change = cq_data->ClearAndReturnRecalcChangeForChildren().Combine(
           child_change);
+      // Mark ChildNeedsStyleRecalc() to make sure we traverse children even if
+      // the child_change itself does not say so. ChildNeedsStyleRecalc() was
+      // cleared when skipping.
+      SetChildNeedsStyleRecalc();
     }
   }
 
@@ -6636,6 +6651,11 @@ void Element::RebuildOverscrollAreaLayoutTree(
     return;
   }
 
+  // Iterates DOMSortedElements() directly; callers must forbid slot assignment
+  // recalc and script execution so overscroll_members_ cannot be mutated across
+  // the loop.
+  DCHECK(GetDocument().IsSlotAssignmentRecalcForbidden());
+  DCHECK(ScriptForbiddenScope::IsScriptForbidden());
   for (Element* overscroll_area :
        overscroll_area_tracker->DOMSortedElements()) {
     PseudoElement* pseudo_element =
@@ -6655,6 +6675,8 @@ void Element::AttachOverscrollPseudoElements(AttachContext& context) {
     return;
   }
 
+  DCHECK(GetDocument().IsSlotAssignmentRecalcForbidden());
+  DCHECK(ScriptForbiddenScope::IsScriptForbidden());
   for (Element* overscroll_area :
        overscroll_area_tracker->DOMSortedElements()) {
     PseudoElement* pseudo_element =
@@ -6671,6 +6693,11 @@ void Element::DetachOverscrollPseudoElements(bool performing_reattach) {
     return;
   }
 
+  // DetachLayoutTree() can run outside style/layout or DOM removal (e.g.
+  // display-lock teardown) while slot assignment is dirty; forbid
+  // recalculation and script across DOMSortedElements() iteration.
+  SlotAssignmentRecalcForbiddenScope forbid_slot_recalc(GetDocument());
+  ScriptForbiddenScope forbid_script;
   for (Element* overscroll_area :
        overscroll_area_tracker->DOMSortedElements()) {
     PseudoElement* pseudo_element =
@@ -7743,7 +7770,12 @@ void Element::SetNeedsAnimationStyleRecalc() {
   if (GetDocument().InStyleRecalc()) {
     return;
   }
-  if (GetDocument().GetStyleEngine().InApplyAnimationUpdate()) {
+  StyleEngine& style_engine = GetDocument().GetStyleEngine();
+  if (style_engine.InApplyAnimationUpdate()) {
+    if (!style_engine.IsApplyingAnimationUpdateFor(*this) &&
+        GetStyleChangeType() == kNoStyleChange) {
+      style_engine.AddPendingAnimationStyleRecalc(*this);
+    }
     return;
   }
   if (GetStyleChangeType() != kNoStyleChange) {
@@ -8485,11 +8517,12 @@ void Element::DidFinishParsingChildren() {
   CheckForSiblingStyleChanges(kFinishedParsingChildren, nullptr, lastChild(),
                               nullptr);
 
-  if (GetDocument().HasPendingExpectLinkElements()) {
+  if (GetDocument().HasPendingExpectLinkElements() && IsInDocumentTree() &&
+      GetDocument().CanLookupUsingFindAnchor(*this)) {
     DCHECK(GetDocument().GetRenderBlockingResourceManager());
     GetDocument()
         .GetRenderBlockingResourceManager()
-        ->RemovePendingParsingElement(GetIdAttribute(), this);
+        ->ReevaluatePendingExpectLinksForElement(*this);
   }
   GetDocument()
       .GetStyleEngine()
@@ -11347,7 +11380,8 @@ void Element::UpdateColumnPseudoElements(const StyleRecalcChange change,
   if (!CanGeneratePseudoElement(kPseudoIdColumn)) {
     return ClearColumnPseudoElements();
   }
-  for (ColumnPseudoElement* column : *columns) {
+  HeapVector<Member<ColumnPseudoElement>> columns_copy(*columns);
+  for (ColumnPseudoElement* column : columns_copy) {
     if (change.ShouldUpdatePseudoElement(*column)) {
       column->RecalcStyle(change, context);
     }
@@ -12346,12 +12380,9 @@ void Element::SetIsInTopLayer(bool in_top_layer) {
   }
 
   if (!GetDocument().InStyleRecalc()) {
-    if (in_top_layer) {
-      // Need to force re-attachment in case the element was removed and re-
-      // added between two lifecycle updates since the overlay computed value
-      // would not change, but the layout object order may have.
-      SetForceReattachLayoutTree();
-    }
+    // Mark the element for re-attachment because its box tree position most
+    // likely changed.
+    SetForceReattachLayoutTree();
 
     // Top layer elements can't be overscroll areas. An element leaving the top
     // layer isn't a valid area yet, but may become one.
@@ -14738,10 +14769,11 @@ void Element::SetElementAttributeEventListenerFromScriptBody(
     AttributeModificationReason reason,
     JSEventHandler::HandlerType type) {
   ExecutionContext* context = GetExecutionContext();
-  EventListener* listener = JSEventHandlerForContentAttribute::Create(
-      context, attribute_name, script_body, type);
+  JSEventHandlerForContentAttribute* listener =
+      JSEventHandlerForContentAttribute::Create(context, attribute_name,
+                                                script_body, type);
   if (!ShouldBlockInlineScriptAttributeSet(this, listener, reason)) {
-    SetAttributeEventListener(event_type_name, listener);
+    SetContentAttributeEventListener(event_type_name, listener);
   }
 }
 
@@ -14752,10 +14784,11 @@ void Element::SetDocumentAttributeEventListenerFromScriptBody(
     AttributeModificationReason reason,
     JSEventHandler::HandlerType type) {
   ExecutionContext* context = GetExecutionContext();
-  EventListener* listener = JSEventHandlerForContentAttribute::Create(
-      context, attribute_name, script_body, type);
+  JSEventHandlerForContentAttribute* listener =
+      JSEventHandlerForContentAttribute::Create(context, attribute_name,
+                                                script_body, type);
   if (!ShouldBlockInlineScriptAttributeSet(this, listener, reason)) {
-    GetDocument().SetAttributeEventListener(event_type_name, listener);
+    GetDocument().SetContentAttributeEventListener(event_type_name, listener);
   }
 }
 
@@ -14766,10 +14799,13 @@ void Element::SetWindowAttributeEventListenerFromScriptBody(
     AttributeModificationReason reason,
     JSEventHandler::HandlerType type) {
   ExecutionContext* context = GetExecutionContext();
-  EventListener* listener = JSEventHandlerForContentAttribute::Create(
-      context, attribute_name, script_body, type);
+  JSEventHandlerForContentAttribute* listener =
+      JSEventHandlerForContentAttribute::Create(context, attribute_name,
+                                                script_body, type);
   if (!ShouldBlockInlineScriptAttributeSet(this, listener, reason)) {
-    GetDocument().SetWindowAttributeEventListener(event_type_name, listener);
+    if (LocalDOMWindow* dom_window = GetDocument().domWindow()) {
+      dom_window->SetContentAttributeEventListener(event_type_name, listener);
+    }
   }
 }
 

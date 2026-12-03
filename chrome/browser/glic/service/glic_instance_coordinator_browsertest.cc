@@ -9,6 +9,7 @@
 
 #include <memory>
 #include <string_view>
+#include <utility>
 
 #include "base/memory_coordinator/memory_coordinator_features.h"
 #include "base/memory_coordinator/utils.h"
@@ -67,6 +68,7 @@
 #include "components/keep_alive_registry/keep_alive_registry.h"
 #include "components/keep_alive_registry/keep_alive_types.h"
 #include "components/keep_alive_registry/scoped_keep_alive.h"
+#include "components/optimization_guide/core/feature_registry/feature_registration.h"
 #include "components/prefs/pref_service.h"
 #include "components/signin/public/identity_manager/identity_test_utils.h"
 #include "components/tabs/public/mock_tab_interface.h"
@@ -96,9 +98,14 @@
 #else
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/ui/browser_commands.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/user_education/browser_user_education_interface.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/side_panel/side_panel.h"
+#include "chrome/common/pref_names.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "chrome/test/user_education/mock_browser_user_education_interface.h"
+#include "ui/base/unowned_user_data/user_data_factory.h"
 #include "ui/views/test/widget_activation_waiter.h"
 #include "ui/views/view_guard.h"
 #include "ui/views/view_tracker.h"
@@ -222,6 +229,44 @@ IN_PROC_BROWSER_TEST_F(GlicInstanceCoordinatorBrowserTest,
   auto* instance = result.value();
   EXPECT_OK(
       WaitForWebUiContentsVisibility(instance, content::Visibility::VISIBLE));
+}
+
+IN_PROC_BROWSER_TEST_F(GlicInstanceCoordinatorBrowserTest,
+                       ToggleAndShowNoOpWhenButtonDisallowed) {
+  GetProfile()->GetPrefs()->SetInteger(
+      optimization_guide::prefs::kGeminiSettings,
+      std::to_underlying(
+          optimization_guide::prefs::GeminiSettingsPolicyState::kDisabled));
+  ASSERT_FALSE(GlicEnabling::ShouldShowGlicButton(GetProfile()));
+
+  BrowserWindowInterface* browser =
+      GetTabListInterface()->GetActiveTab()->GetBrowserWindowInterface();
+  coordinator().Toggle(browser, /*prevent_close=*/false,
+                       mojom::InvocationSource::kTopChromeButton);
+  coordinator().Show(browser, mojom::InvocationSource::kTopChromeButton);
+
+  EXPECT_FALSE(coordinator().IsAnyPanelShowing());
+  EXPECT_TRUE(coordinator().GetInstances().empty());
+}
+
+IN_PROC_BROWSER_TEST_F(GlicInstanceCoordinatorBrowserTest,
+                       InvokeFinishedCallbackRunsAfterInvoke) {
+  tabs::TabInterface* tab = GetTabListInterface()->GetActiveTab();
+  base::RunLoop run_loop;
+  bool invoking_when_finished = true;
+  base::CallbackListSubscription subscription =
+      coordinator().AddInvokeFinishedCallback(base::BindLambdaForTesting([&]() {
+        GlicInstance* instance = coordinator().GetInstanceImplForTab(tab);
+        invoking_when_finished = instance && instance->IsInvoking();
+        run_loop.Quit();
+      }));
+
+  GlicInvokeOptions options(Target(*tab),
+                            mojom::InvocationSource::kTopChromeButton);
+  coordinator().Invoke(std::move(options));
+  run_loop.Run();
+
+  EXPECT_FALSE(invoking_when_finished);
 }
 
 // ClearPrimaryAccount is not supported on ChromeOS.
@@ -2923,6 +2968,90 @@ IN_PROC_BROWSER_TEST_F(GlicInstanceCoordinatorWayfindingBrowserTest,
   base::RunLoop().RunUntilIdle();
 
   histograms.ExpectTotalCount("Glic.Wayfinding.CueResult", 0);
+}
+
+IN_PROC_BROWSER_TEST_F(GlicInstanceCoordinatorWayfindingBrowserTest,
+                       PromotionsDisabledByPolicyIsSkipped) {
+  base::HistogramTester histograms;
+  g_browser_process->local_state()->SetBoolean(::prefs::kPromotionsEnabled,
+                                               false);
+  tabs::TabInterface* tab = GetTabListInterface()->GetActiveTab();
+  coordinator().Show(tab->GetBrowserWindowInterface(),
+                     mojom::InvocationSource::kWebContentsContextMenuPage);
+  ASSERT_OK_AND_ASSIGN(auto* instance, WaitForGlicOpen(tab));
+  PreventDeletionOnClose(instance);
+
+  instance->host().ClosePanel();
+  ASSERT_OK(WaitForGlicClose(instance));
+  base::RunLoop().RunUntilIdle();
+
+  histograms.ExpectUniqueSample("Glic.Wayfinding.CueResult",
+                                WayfindingCueResult::kPromotionsDisabled, 1);
+}
+
+IN_PROC_BROWSER_TEST_F(GlicInstanceCoordinatorWayfindingBrowserTest,
+                       UnpinnedButtonIsSkipped) {
+  base::HistogramTester histograms;
+  GetProfile()->GetPrefs()->SetBoolean(prefs::kGlicPinnedToTabstrip, false);
+  tabs::TabInterface* tab = GetTabListInterface()->GetActiveTab();
+  coordinator().Show(tab->GetBrowserWindowInterface(),
+                     mojom::InvocationSource::kWebContentsContextMenuPage);
+  ASSERT_OK_AND_ASSIGN(auto* instance, WaitForGlicOpen(tab));
+  PreventDeletionOnClose(instance);
+
+  instance->host().ClosePanel();
+  ASSERT_OK(WaitForGlicClose(instance));
+  base::RunLoop().RunUntilIdle();
+
+  histograms.ExpectUniqueSample("Glic.Wayfinding.CueResult",
+                                WayfindingCueResult::kButtonHidden, 1);
+}
+
+class GlicInstanceCoordinatorWayfindingPromoBrowserTest
+    : public GlicInstanceCoordinatorWayfindingBrowserTest {
+ public:
+  void SetUpInProcessBrowserTestFixture() override {
+    GlicInstanceCoordinatorWayfindingBrowserTest::
+        SetUpInProcessBrowserTestFixture();
+    user_education_override_ =
+        BrowserWindowFeatures::GetUserDataFactoryForTesting()
+            .AddOverrideForTesting(
+                base::BindRepeating([](BrowserWindowInterface& window) {
+                  return std::make_unique<
+                      testing::NiceMock<MockBrowserUserEducationInterface>>(
+                      &window);
+                }));
+  }
+
+ protected:
+  MockBrowserUserEducationInterface* user_education(
+      BrowserWindowInterface* window) {
+    return static_cast<MockBrowserUserEducationInterface*>(
+        BrowserUserEducationInterface::From(window));
+  }
+
+ private:
+  ui::UserDataFactory::ScopedOverride user_education_override_;
+};
+
+IN_PROC_BROWSER_TEST_F(GlicInstanceCoordinatorWayfindingPromoBrowserTest,
+                       PromoShowingIsSkipped) {
+  base::HistogramTester histograms;
+  tabs::TabInterface* tab = GetTabListInterface()->GetActiveTab();
+  BrowserWindowInterface* window = tab->GetBrowserWindowInterface();
+  coordinator().Show(window,
+                     mojom::InvocationSource::kWebContentsContextMenuPage);
+  ASSERT_OK_AND_ASSIGN(auto* instance, WaitForGlicOpen(tab));
+  PreventDeletionOnClose(instance);
+  EXPECT_CALL(*user_education(window), IsAnyFeaturePromoActive())
+      .WillRepeatedly(testing::Return(true));
+
+  instance->host().ClosePanel();
+  ASSERT_OK(WaitForGlicClose(instance));
+  base::RunLoop().RunUntilIdle();
+
+  histograms.ExpectUniqueSample("Glic.Wayfinding.CueResult",
+                                WayfindingCueResult::kPromoShowing, 1);
 }
 
 class GlicInstanceCoordinatorWayfindingDisabledBrowserTest

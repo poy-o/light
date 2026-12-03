@@ -16,7 +16,7 @@ import type {SearchAnimatedGlowElement} from 'chrome://resources/cr_components/s
 import {SearchboxBrowserProxy} from 'chrome://resources/cr_components/searchbox/searchbox_browser_proxy.js';
 import type {CrToastElement} from 'chrome://resources/cr_elements/cr_toast/cr_toast.js';
 import {I18nMixinLit} from 'chrome://resources/cr_elements/i18n_mixin_lit.js';
-import {assert, assertNotReached} from 'chrome://resources/js/assert.js';
+import {assert, assertNotReachedCase} from 'chrome://resources/js/assert.js';
 import type {ClickInfo} from 'chrome://resources/js/browser_command.mojom-webui.js';
 import {browserProxyFactory as browserCommandProxyFactory, Command} from 'chrome://resources/js/browser_command.mojom-webui.js';
 import {hexColorToSkColor, skColorToRgba} from 'chrome://resources/js/color_utils.js';
@@ -320,6 +320,8 @@ export class AppElement extends AppElementBase {
       },
 
       rhsWidth_: {type: Number},
+      activePresetId_: {type: String},
+      focusModeEnabled_: {type: Boolean, reflect: true},
 
       // =======================================================================
       // Private properties
@@ -390,8 +392,6 @@ export class AppElement extends AppElementBase {
   protected accessor showComposebox_: boolean = false;
   protected readonly caretAnimationsEnabled_: boolean =
       loadTimeData.getBoolean('caretAnimationEnabled');
-  protected readonly usePecApi_: boolean =
-      loadTimeData.getBoolean('contextualMenuUsePecApi');
   protected readonly smartTabSharingVisible_: boolean =
       loadTimeData.getBoolean('composeboxSmartTabSharingVisible');
   protected readonly contextManagementInComposeboxEnabled_: boolean =
@@ -432,6 +432,8 @@ export class AppElement extends AppElementBase {
       loadTimeData.getBoolean('searchboxCyclingPlaceholders');
   protected readonly ntpNextFeaturesEnabled_: boolean =
       loadTimeData.getBoolean('ntpNextFeaturesEnabled');
+  protected readonly widgetPlatformEnabled_: boolean =
+      loadTimeData.getBoolean('widgetPlatformEnabled');
   protected accessor maxTilesInCollapsedState_: number =
       loadTimeData.getInteger('maxTilesInCollapsedState');
   protected accessor maxShortcutsInExpandedState_: number =
@@ -465,6 +467,8 @@ export class AppElement extends AppElementBase {
       loadTimeData.getBoolean('contextMenuAnimationLimitingEnabled');
   protected accessor searchboxCallbackRouter_: SearchboxPageCallbackRouter;
   protected accessor rhsWidth_: number|null = null;
+  protected accessor activePresetId_: string = '';
+  protected accessor focusModeEnabled_: boolean = false;
 
   private voiceSearchActivatedByKeyboard_: boolean = false;
   private accessor selectedCustomizeDialogPage_: string|null = null;
@@ -721,7 +725,8 @@ export class AppElement extends AppElementBase {
     // showWallpaperSearchButton_, showBackgroundImage_
     this.showCustomizeChromeText_ = this.computeShowCustomizeChromeText_();
 
-    // modulesEnabled_, modulesShownToUser, modulesLoadedStatus_
+    // focusModeEnabled_, modulesEnabled_, modulesShownToUser,
+    // modulesLoadedStatus_
     this.showBrowserPromo_ = this.computeShowBrowserPromo_();
 
     if ((changedPrivateProperties.has('modulesLoadedStatus_') &&
@@ -791,7 +796,8 @@ export class AppElement extends AppElementBase {
     }
   }
 
-  override firstUpdated() {
+  override firstUpdated(changedProperties: PropertyValues<this>) {
+    super.firstUpdated(changedProperties);
     this.pageHandler_.onAppRendered(WindowProxy.getInstance().now());
     // Let the browser breathe and then render remaining elements.
     WindowProxy.getInstance().waitForLazyRender().then(async () => {
@@ -950,7 +956,13 @@ export class AppElement extends AppElementBase {
             this.rhsWidth_ >= REALBOX_SECONDARY_SIDE_MIN_WIDTH_PX;
       });
     }
-    this.rhsWrapperResizeObserver_.observe(this.$.rhsWrapper);
+    // The border box is not affected by #rhsWrapper's horizontal scrollbar.
+    // When the RHS narrows, the shortcuts and modules can overflow and show the
+    // scrollbar until this observer passes a new width, which removes the
+    // scrollbar in the same frame. Without border-box, that would re-trigger
+    // this observer, causing a ResizeObserver loop error.
+    this.rhsWrapperResizeObserver_.observe(
+        this.$.rhsWrapper, {box: 'border-box'});
   }
 
   protected onRhsContentScroll_() {
@@ -1203,7 +1215,7 @@ export class AppElement extends AppElementBase {
         recordVoiceAction(VoiceAction.QUERY_SUBMITTED);
         break;
       default:
-        assertNotReached();
+        assertNotReachedCase(e.detail.value);
     }
   }
 
@@ -1364,8 +1376,8 @@ export class AppElement extends AppElementBase {
 
   protected onVoiceSearchRecordingStopped_(e: CustomEvent<string>) {
     const query = e.detail;
-    const dialog = this.shadowRoot.querySelector<HTMLDialogElement>(
-        '#voiceSearchDialog');
+    const dialog =
+        this.shadowRoot.querySelector<HTMLDialogElement>('#voiceSearchDialog');
     if (dialog) {
       dialog.close();
     }
@@ -1450,8 +1462,7 @@ export class AppElement extends AppElementBase {
   }
 
   private onModulesLoadedChange_() {
-    if (this.modulesLoaded_ &&
-        loadTimeData.getBoolean('modulesEnabled')) {
+    if (this.modulesLoaded_ && loadTimeData.getBoolean('modulesEnabled')) {
       recordDuration(
           'NewTabPage.Modules.ShownTime', WindowProxy.getInstance().now());
     }
@@ -1604,6 +1615,9 @@ export class AppElement extends AppElementBase {
   }
 
   private computeShowBrowserPromo_(): boolean {
+    if (this.focusModeEnabled_) {
+      return false;
+    }
     return !this.modulesEnabled_ ||
         (this.modulesLoadedStatus_ !==
              ModuleLoadStatus.MODULE_LOAD_IN_PROGRESS &&
@@ -1642,7 +1656,7 @@ export class AppElement extends AppElementBase {
         recordShowBrowserPromosResult(ShowNtpPromosResult.kShown);
         break;
       default:
-        break;
+        assertNotReachedCase(this.browserPromoType_);
     }
   }
 
@@ -1967,6 +1981,14 @@ export class AppElement extends AppElementBase {
         element.removeAttribute('inert');
       }
     });
+  }
+
+  protected onPresetSelected_(e: CustomEvent<{presetId: string}>) {
+    this.activePresetId_ = e.detail.presetId;
+  }
+
+  protected onFocusModeChanged_(e: CustomEvent<{focusMode: boolean}>) {
+    this.focusModeEnabled_ = e.detail.focusMode;
   }
 
   private hasRealboxOverride(action?: FuseboxAction): boolean {

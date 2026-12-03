@@ -5,6 +5,7 @@
 #ifndef COMPONENTS_ON_DEVICE_TRANSLATION_INSTALLER_H_
 #define COMPONENTS_ON_DEVICE_TRANSLATION_INSTALLER_H_
 
+#include <optional>
 #include <set>
 
 #include "base/functional/callback.h"
@@ -81,6 +82,9 @@ class OnDeviceTranslationInstaller {
   virtual bool IsSupported() const = 0;
   // Returns whether the OnDeviceTranslation has completed initialization.
   virtual bool IsInit() const = 0;
+  // Runs `callback` once `IsSupported()` and `IsInit()` reflect the resolved
+  // library state. Some platforms find this out asynchronously the first time.
+  virtual void LoadLibraryState(base::OnceClosure callback);
   // Returns the set of registered language packs.
   virtual std::set<LanguagePackKey> RegisteredLanguagePacks() const = 0;
   // Returns the set of installed language packs.
@@ -99,6 +103,15 @@ class OnDeviceTranslationInstaller {
   virtual void InstallLanguagePack(LanguagePackKey language_pack) = 0;
   // Start uninstallation of a language pack.
   virtual void UnInstallLanguagePack(LanguagePackKey language_pack) = 0;
+  // Checks whether starting the requested downloads is currently blocked by
+  // Data Saver, metered-connection policy, or low disk space. Runs `callback`
+  // with `kDataSaverEnabled`, `kMeteredConnectionBlocked`,
+  // `kNotEnoughDiskSpace`, or `std::nullopt` when eligible (never `kFailed` or
+  // `kOffline`).
+  virtual void CheckDownloadEligibility(
+      bool needs_library,
+      bool needs_language_packs,
+      base::OnceCallback<void(std::optional<InstallError>)> callback) = 0;
 
   // Subscribes a new observer to be notified of events.
   virtual void AddObserver(Observer* observer) = 0;

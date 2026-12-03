@@ -4,6 +4,8 @@
 
 #include "chrome/browser/selection/suggestion_service.h"
 
+#include <initializer_list>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -38,8 +40,10 @@
 #include "chrome/browser/selection/mojom/action.mojom.h"
 #include "chrome/browser/selection/page_context.h"
 #include "chrome/browser/signin/identity_test_environment_profile_adaptor.h"
+#include "chrome/browser/ui/tabs/page_context_eligibility_helper.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
 #include "chrome/test/base/testing_profile.h"
+#include "components/optimization_guide/content/browser/page_context_eligibility_observer.h"
 #include "components/optimization_guide/core/model_execution/optimization_guide_model_execution_error.h"
 #include "components/optimization_guide/core/model_execution/test/mock_remote_model_executor.h"
 #include "components/optimization_guide/core/model_quality/model_quality_log_entry.h"
@@ -67,6 +71,7 @@
 #include "third_party/zlib/google/zip.h"
 #include "ui/gfx/codec/jpeg_codec.h"
 #include "ui/gfx/codec/png_codec.h"
+#include "ui/gfx/geometry/point.h"
 #include "ui/gfx/geometry/rect.h"
 
 namespace selection {
@@ -90,6 +95,7 @@ using ::testing::MockFunction;
 using ::testing::Pointee;
 using ::testing::Property;
 using ::testing::Return;
+using ::testing::UnorderedElementsAre;
 
 using SuggestionsFuture =
     TestFuture<std::vector<std::unique_ptr<Suggestion>>, FeedbackZipBuilder>;
@@ -134,6 +140,11 @@ auto SuggestionWithLabel(std::u16string_view label) {
   return Pointee(Property(&Suggestion::GetLabel, label));
 }
 
+auto SuggestionWith(Suggestion::ToolId tool_id, std::u16string label) {
+  return Pointee(AllOf(Property(&Suggestion::GetToolId, tool_id),
+                       Property(&Suggestion::GetLabel, std::move(label))));
+}
+
 auto ToolWithCapabilities(
     optimization_guide::proto::SmartSelectionToolId tool_id,
     auto capabilities_matcher) {
@@ -151,14 +162,16 @@ auto ToolWithCapabilities(
 
 class TestSuggestion : public Suggestion {
  public:
-  explicit TestSuggestion(std::u16string label) : label_(std::move(label)) {}
+  explicit TestSuggestion(
+      std::u16string label,
+      ToolId tool_id =
+          optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME)
+      : label_(std::move(label)), tool_id_(tool_id) {}
   ~TestSuggestion() override = default;
 
   // Suggestion:
   const std::u16string& GetLabel() const override { return label_; }
-  ToolId GetToolId() const override {
-    return optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME;
-  }
+  ToolId GetToolId() const override { return tool_id_; }
   void OnSuggestionPresented() override {}
   void OnSuggestionExecuted() override {}
   mojom::ActionPtr GetAction() const override {
@@ -167,6 +180,7 @@ class TestSuggestion : public Suggestion {
 
  private:
   std::u16string label_;
+  ToolId tool_id_;
 };
 
 class CustomTestTool : public SuggestionTool {
@@ -174,14 +188,22 @@ class CustomTestTool : public SuggestionTool {
   explicit CustomTestTool(
       ToolId tool_id =
           optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME,
-      std::vector<std::string> capabilities = {})
-      : tool_id_(tool_id), capabilities_(std::move(capabilities)) {}
+      std::vector<std::string> capabilities = {},
+      std::optional<mojom::PromptEndpointId> allowed_endpoint = std::nullopt)
+      : tool_id_(tool_id),
+        capabilities_(std::move(capabilities)),
+        allowed_endpoint_(allowed_endpoint) {}
   ~CustomTestTool() override = default;
 
   ToolId GetToolId() const override { return tool_id_; }
 
   std::vector<std::string> GetCapabilities() const override {
     return capabilities_;
+  }
+
+  bool IsAllowedForEndpoint(
+      mojom::PromptEndpointId endpoint_id) const override {
+    return !allowed_endpoint_.has_value() || *allowed_endpoint_ == endpoint_id;
   }
 
   std::unique_ptr<Suggestion> CreateSuggestion(
@@ -192,12 +214,29 @@ class CustomTestTool : public SuggestionTool {
       return nullptr;
     }
     return std::make_unique<TestSuggestion>(
-        base::UTF8ToUTF16(server_suggestion.label()));
+        base::UTF8ToUTF16(server_suggestion.label()), tool_id_);
   }
 
  private:
   const ToolId tool_id_;
   const std::vector<std::string> capabilities_;
+  const std::optional<mojom::PromptEndpointId> allowed_endpoint_;
+};
+
+class FakePageContextEligibilityHelper
+    : public tabs::PageContextEligibilityHelper {
+ public:
+  explicit FakePageContextEligibilityHelper(
+      tabs::TabInterface& tab,
+      optimization_guide::PageContextEligibilityStatus initial_status =
+          optimization_guide::PageContextEligibilityStatus::kEligible)
+      : tabs::PageContextEligibilityHelper(tab) {
+    SetStatus(initial_status);
+  }
+
+  void SetStatus(optimization_guide::PageContextEligibilityStatus status) {
+    NotifyEligibilityChanged(status);
+  }
 };
 
 class SuggestionServiceUnitTest : public testing::Test {
@@ -207,6 +246,7 @@ class SuggestionServiceUnitTest : public testing::Test {
         variations::prefs::kVariationsGoogleGroups);
     GoogleGroupsManager::RegisterProfilePrefs(source_prefs_.registry());
     google_groups_manager_.emplace(target_prefs_, "Default", source_prefs_);
+    eligibility_helper_.emplace(mock_tab_);
     service_.emplace(&mock_tab_, &mock_model_executor_,
                      &google_groups_manager_.value());
   }
@@ -214,12 +254,75 @@ class SuggestionServiceUnitTest : public testing::Test {
 
  protected:
   tabs::MockTabInterface& mock_tab() { return mock_tab_; }
+  FakePageContextEligibilityHelper& eligibility_helper() {
+    return *eligibility_helper_;
+  }
   optimization_guide::MockRemoteModelExecutor& mock_model_executor() {
     return mock_model_executor_;
   }
   SuggestionService& service() { return *service_; }
   void FastForwardBy(base::TimeDelta delta) {
     task_environment_.FastForwardBy(delta);
+  }
+
+  static SkBitmap MakeScreenshot(int width, int height) {
+    SkBitmap screenshot;
+    screenshot.allocN32Pixels(width, height);
+    screenshot.eraseColor(SK_ColorRED);
+    return screenshot;
+  }
+
+  struct CapturedServerRequest {
+    std::vector<std::unique_ptr<Suggestion>> suggestions;
+    FeedbackZipBuilder zip_builder;
+    std::optional<optimization_guide::proto::AreaOfInterest> proto_aoi;
+  };
+
+  CapturedServerRequest RequestSuggestionsAndCaptureAoi(
+      PageContextWithSelection context,
+      std::string_view response_label = "") {
+    optimization_guide::proto::SmartSelectionSuggestionsResponse response;
+    if (!response_label.empty()) {
+      optimization_guide::proto::SmartSelectionSuggestion* s =
+          response.add_suggestions();
+      s->set_tool(
+          optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME);
+      s->set_label(std::string(response_label));
+    }
+
+    std::optional<optimization_guide::proto::AreaOfInterest> captured_aoi;
+    EXPECT_CALL(mock_model_executor(),
+                ExecuteModel(optimization_guide::ModelBasedCapabilityKey::
+                                 kSmartSelectionSuggestions,
+                             _, _, _))
+        .WillOnce(
+            [&](optimization_guide::ModelBasedCapabilityKey feature,
+                const google::protobuf::MessageLite& request_metadata,
+                const optimization_guide::ModelExecutionOptions& options,
+                optimization_guide::
+                    OptimizationGuideModelExecutionResultCallback callback) {
+              const auto& request =
+                  static_cast<const optimization_guide::proto::
+                                  SmartSelectionSuggestionsRequest&>(
+                      request_metadata);
+              EXPECT_EQ(request.areas_of_interest().size(), 1);
+              if (request.areas_of_interest().size() == 1) {
+                captured_aoi = request.areas_of_interest(0);
+              }
+              std::move(callback).Run(
+                  optimization_guide::OptimizationGuideModelExecutionResult(
+                      base::ok(optimization_guide::AnyWrapProto(response)),
+                      /*execution_info=*/nullptr),
+                  /*log_entry=*/nullptr);
+            });
+
+    SuggestionsFuture future;
+    service().RequestSuggestions(std::move(context),
+                                 /*active_endpoint_id=*/std::nullopt,
+                                 future.GetCallback());
+    auto [suggestions, zip_builder] = future.Take();
+    return {std::move(suggestions), std::move(zip_builder),
+            std::move(captured_aoi)};
   }
 
  private:
@@ -229,6 +332,7 @@ class SuggestionServiceUnitTest : public testing::Test {
   sync_preferences::TestingPrefServiceSyncable source_prefs_;
   std::optional<GoogleGroupsManager> google_groups_manager_;
   tabs::MockTabInterface mock_tab_;
+  std::optional<FakePageContextEligibilityHelper> eligibility_helper_;
   optimization_guide::MockRemoteModelExecutor mock_model_executor_;
   std::optional<SuggestionService> service_;
 };
@@ -318,6 +422,7 @@ TEST_F(SuggestionServiceUnitTest,
   base::test::ScopedFeatureList feature_list{kSmartSelectionServerSuggestions};
 
   tabs::MockTabInterface tab_without_groups;
+  FakePageContextEligibilityHelper eligibility_helper(tab_without_groups);
   SuggestionService service_without_groups(&tab_without_groups,
                                            &mock_model_executor(),
                                            /*google_groups_manager=*/nullptr);
@@ -448,6 +553,215 @@ TEST_F(SuggestionServiceUnitTest, RequestSuggestionsWithServerSuggestions) {
               ElementsAre(SuggestionWithLabel(u"Server Gemini Action")));
 
   service().UnregisterTool(&gemini_tool);
+}
+
+// Fixture for testing prompt-endpoint-dependent tool filtering with server
+// suggestions enabled.
+class SuggestionServiceEndpointUnitTest : public SuggestionServiceUnitTest {
+ public:
+  struct RequestResult {
+    optimization_guide::proto::SmartSelectionSuggestionsRequest request;
+    std::vector<std::unique_ptr<Suggestion>> suggestions;
+  };
+
+  SuggestionServiceEndpointUnitTest() = default;
+  ~SuggestionServiceEndpointUnitTest() override {
+    for (const auto& tool : registered_tools_) {
+      service().UnregisterTool(tool.get());
+    }
+  }
+
+ protected:
+  void RegisterTool(
+      SuggestionTool::ToolId tool_id,
+      std::vector<std::string> capabilities = {},
+      std::optional<mojom::PromptEndpointId> allowed_endpoint = std::nullopt) {
+    auto tool = std::make_unique<CustomTestTool>(
+        tool_id, std::move(capabilities), allowed_endpoint);
+    service().RegisterTool(tool.get());
+    registered_tools_.push_back(std::move(tool));
+  }
+
+  RequestResult ExecuteRequest(
+      std::optional<mojom::PromptEndpointId> active_endpoint_id,
+      std::initializer_list<std::pair<SuggestionTool::ToolId, std::string_view>>
+          server_suggestions) {
+    optimization_guide::proto::SmartSelectionSuggestionsResponse response;
+    for (const auto& [tool_id, label] : server_suggestions) {
+      auto* suggestion = response.add_suggestions();
+      suggestion->set_tool(tool_id);
+      suggestion->set_label(std::string(label));
+    }
+
+    optimization_guide::proto::SmartSelectionSuggestionsRequest
+        captured_request;
+    EXPECT_CALL(mock_model_executor(),
+                ExecuteModel(optimization_guide::ModelBasedCapabilityKey::
+                                 kSmartSelectionSuggestions,
+                             _, _, _))
+        .WillOnce(DoAll(
+            testing::WithArg<1>(
+                [&](const google::protobuf::MessageLite& request_metadata) {
+                  captured_request =
+                      static_cast<const optimization_guide::proto::
+                                      SmartSelectionSuggestionsRequest&>(
+                          request_metadata);
+                }),
+            RunOnceCallback<3>(
+                optimization_guide::OptimizationGuideModelExecutionResult(
+                    base::ok(optimization_guide::AnyWrapProto(response)),
+                    /*execution_info=*/nullptr),
+                /*log_entry=*/nullptr)));
+
+    SuggestionsFuture future;
+    service().RequestSuggestions(PageContextWithSelection(), active_endpoint_id,
+                                 future.GetCallback());
+    std::vector<std::unique_ptr<Suggestion>> suggestions =
+        std::get<0>(future.Take());
+    return {std::move(captured_request), std::move(suggestions)};
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_{kSmartSelectionServerSuggestions};
+  std::vector<std::unique_ptr<CustomTestTool>> registered_tools_;
+};
+
+// Tests that the Google Search endpoint temporarily advertises bare
+// GEMINI_IN_CHROME (without GiC-only capabilities) and remaps returned
+// GEMINI_IN_CHROME suggestions to GOOGLE_SEARCH while preserving native
+// GOOGLE_SEARCH, GOOGLE_LENS, and QUICK_ANSWERS.
+TEST_F(SuggestionServiceEndpointUnitTest, GoogleSearchRemapsGeminiTool) {
+  RegisterTool(optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME,
+               /*capabilities=*/{"calendar_mcp"},
+               mojom::PromptEndpointId::kGemini);
+  RegisterTool(optimization_guide::proto::SMART_SELECTION_TOOL_GOOGLE_SEARCH,
+               /*capabilities=*/{}, mojom::PromptEndpointId::kGoogleSearch);
+  RegisterTool(optimization_guide::proto::SMART_SELECTION_TOOL_GOOGLE_LENS);
+  RegisterTool(optimization_guide::proto::SMART_SELECTION_TOOL_QUICK_ANSWERS);
+
+  RequestResult result = ExecuteRequest(
+      mojom::PromptEndpointId::kGoogleSearch,
+      {{optimization_guide::proto::SMART_SELECTION_TOOL_GOOGLE_SEARCH,
+        "Search this equation"},
+       {optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME,
+        "Remapped Gemini Action"},
+       {optimization_guide::proto::SMART_SELECTION_TOOL_GOOGLE_LENS,
+        "Search with Google Lens"},
+       {optimization_guide::proto::SMART_SELECTION_TOOL_QUICK_ANSWERS,
+        "Explain"}});
+
+  EXPECT_THAT(
+      result.request.client_capabilities().available_tools(),
+      UnorderedElementsAre(
+          ToolWithCapabilities(
+              optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME,
+              IsEmpty()),
+          ToolWithCapabilities(
+              optimization_guide::proto::SMART_SELECTION_TOOL_GOOGLE_LENS,
+              IsEmpty()),
+          ToolWithCapabilities(
+              optimization_guide::proto::SMART_SELECTION_TOOL_QUICK_ANSWERS,
+              IsEmpty())));
+  EXPECT_THAT(
+      result.suggestions,
+      ElementsAre(
+          SuggestionWith(
+              optimization_guide::proto::SMART_SELECTION_TOOL_GOOGLE_SEARCH,
+              u"Search this equation"),
+          SuggestionWith(
+              optimization_guide::proto::SMART_SELECTION_TOOL_GOOGLE_SEARCH,
+              u"Remapped Gemini Action"),
+          SuggestionWith(
+              optimization_guide::proto::SMART_SELECTION_TOOL_GOOGLE_LENS,
+              u"Search with Google Lens"),
+          SuggestionWith(
+              optimization_guide::proto::SMART_SELECTION_TOOL_QUICK_ANSWERS,
+              u"Explain")));
+}
+
+// Tests that the Google Search endpoint still requests bare GEMINI_IN_CHROME
+// and remaps responses even when no GEMINI_IN_CHROME tool is registered.
+TEST_F(SuggestionServiceEndpointUnitTest,
+       GoogleSearchWorksWithoutGeminiToolRegistered) {
+  RegisterTool(optimization_guide::proto::SMART_SELECTION_TOOL_GOOGLE_SEARCH);
+
+  RequestResult result = ExecuteRequest(
+      mojom::PromptEndpointId::kGoogleSearch,
+      {{optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME,
+        "Search this term"}});
+
+  EXPECT_THAT(
+      result.request.client_capabilities().available_tools(),
+      ElementsAre(ToolWithCapabilities(
+          optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME,
+          IsEmpty())));
+  EXPECT_THAT(result.suggestions,
+              ElementsAre(SuggestionWith(
+                  optimization_guide::proto::SMART_SELECTION_TOOL_GOOGLE_SEARCH,
+                  u"Search this term")));
+}
+
+// Tests that requesting suggestions for Google Search skips the MES call when
+// only GEMINI_IN_CHROME is registered (leaving no applicable tools).
+TEST_F(SuggestionServiceEndpointUnitTest,
+       GoogleSearchWithoutApplicableToolsSkipsServer) {
+  RegisterTool(optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME,
+               /*capabilities=*/{}, mojom::PromptEndpointId::kGemini);
+
+  EXPECT_CALL(mock_model_executor(), ExecuteModel).Times(0);
+
+  SuggestionsFuture future;
+  service().RequestSuggestions(PageContextWithSelection(),
+                               mojom::PromptEndpointId::kGoogleSearch,
+                               future.GetCallback());
+
+  EXPECT_THAT(std::get<0>(future.Take()), IsEmpty());
+}
+
+// Tests that the Gemini endpoint omits GOOGLE_SEARCH from the request, keeps
+// GiC tool capabilities, and drops any GOOGLE_SEARCH suggestions returned by
+// MES.
+TEST_F(SuggestionServiceEndpointUnitTest, GeminiFiltersOutGoogleSearchTool) {
+  RegisterTool(optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME,
+               /*capabilities=*/{"calendar_mcp"},
+               mojom::PromptEndpointId::kGemini);
+  RegisterTool(optimization_guide::proto::SMART_SELECTION_TOOL_GOOGLE_SEARCH,
+               /*capabilities=*/{}, mojom::PromptEndpointId::kGoogleSearch);
+
+  RequestResult result = ExecuteRequest(
+      mojom::PromptEndpointId::kGemini,
+      {{optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME,
+        "Add to calendar"},
+       {optimization_guide::proto::SMART_SELECTION_TOOL_GOOGLE_SEARCH,
+        "Ignored Search Action"}});
+
+  EXPECT_THAT(
+      result.request.client_capabilities().available_tools(),
+      ElementsAre(ToolWithCapabilities(
+          optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME,
+          ElementsAre("calendar_mcp"))));
+  EXPECT_THAT(
+      result.suggestions,
+      ElementsAre(SuggestionWith(
+          optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME,
+          u"Add to calendar")));
+}
+
+// Tests that requesting suggestions for Gemini skips the MES call when only
+// GOOGLE_SEARCH is registered (leaving no applicable tools).
+TEST_F(SuggestionServiceEndpointUnitTest,
+       GeminiWithoutApplicableToolsSkipsServer) {
+  RegisterTool(optimization_guide::proto::SMART_SELECTION_TOOL_GOOGLE_SEARCH,
+               /*capabilities=*/{}, mojom::PromptEndpointId::kGoogleSearch);
+
+  EXPECT_CALL(mock_model_executor(), ExecuteModel).Times(0);
+
+  SuggestionsFuture future;
+  service().RequestSuggestions(PageContextWithSelection(),
+                               mojom::PromptEndpointId::kGemini,
+                               future.GetCallback());
+
+  EXPECT_THAT(std::get<0>(future.Take()), IsEmpty());
 }
 
 // Tests that screenshots are encoded as JPEG when
@@ -848,6 +1162,542 @@ TEST_F(SuggestionServiceUnitTest, RequestSuggestionsWithCropAndDownscale) {
   service().UnregisterTool(&gemini_tool);
 }
 
+// Tests that a polyline selection populates `proto::AreaOfInterest::selection`
+// with its enclosing bounding box.
+TEST_F(SuggestionServiceUnitTest, RequestSuggestionsWithPolylineSelection) {
+  base::test::ScopedFeatureList feature_list{kSmartSelectionServerSuggestions};
+
+  CustomTestTool gemini_tool(
+      optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME);
+  service().RegisterTool(&gemini_tool);
+
+  PageContextWithSelection context;
+  context.page_context.screenshot = MakeScreenshot(100, 100);
+  context.area_of_interest.bounds = std::vector<gfx::Point>{
+      gfx::Point(10, 40),
+      gfx::Point(25, 20),
+      gfx::Point(40, 35),
+      gfx::Point(30, 60),
+  };
+
+  CapturedServerRequest result =
+      RequestSuggestionsAndCaptureAoi(std::move(context), "Polyline Action");
+  EXPECT_THAT(result.suggestions,
+              ElementsAre(SuggestionWithLabel(u"Polyline Action")));
+  ASSERT_TRUE(result.proto_aoi.has_value());
+  SkBitmap decoded = gfx::PNGCodec::Decode(
+      base::as_byte_span(result.proto_aoi->image_bytes()));
+  EXPECT_EQ(decoded.width(), 100);
+  EXPECT_EQ(decoded.height(), 100);
+  ASSERT_TRUE(result.proto_aoi->has_selection());
+  EXPECT_EQ(result.proto_aoi->selection().x(), 10);
+  EXPECT_EQ(result.proto_aoi->selection().y(), 20);
+  EXPECT_EQ(result.proto_aoi->selection().width(), 30);
+  EXPECT_EQ(result.proto_aoi->selection().height(), 40);
+
+  service().UnregisterTool(&gemini_tool);
+}
+
+// Tests that polyline selections participate in screenshot cropping,
+// downscaling, and feedback ZIP capture using their enclosing bounding box.
+TEST_F(SuggestionServiceUnitTest,
+       RequestSuggestionsWithPolylineCropAndDownscale) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      kSmartSelectionServerSuggestions,
+      {{kSmartSelectionServerCropPadding.name, "10"},
+       {kSmartSelectionServerMaxScreenshotDimension.name, "50"}});
+
+  CustomTestTool gemini_tool(
+      optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME);
+  service().RegisterTool(&gemini_tool);
+
+  PageContextWithSelection context;
+  context.page_context.screenshot = MakeScreenshot(200, 200);
+  context.area_of_interest.bounds = std::vector<gfx::Point>{
+      gfx::Point(40, 70),
+      gfx::Point(65, 40),
+      gfx::Point(100, 80),
+      gfx::Point(70, 100),
+  };
+
+  CapturedServerRequest result = RequestSuggestionsAndCaptureAoi(
+      std::move(context), "Cropped Polyline Action");
+  EXPECT_THAT(result.suggestions,
+              ElementsAre(SuggestionWithLabel(u"Cropped Polyline Action")));
+  ASSERT_TRUE(result.proto_aoi.has_value());
+  SkBitmap decoded = gfx::PNGCodec::Decode(
+      base::as_byte_span(result.proto_aoi->image_bytes()));
+  // Polyline enclosing rect is (40, 40, 60, 60), padded by 10 to (30, 30, 80,
+  // 80), then downscaled to 50x50 (scale 0.625).
+  EXPECT_EQ(decoded.width(), 50);
+  EXPECT_EQ(decoded.height(), 50);
+  ASSERT_TRUE(result.proto_aoi->has_selection());
+  EXPECT_EQ(result.proto_aoi->selection().x(), 6);
+  EXPECT_EQ(result.proto_aoi->selection().y(), 6);
+  EXPECT_EQ(result.proto_aoi->selection().width(), 38);
+  EXPECT_EQ(result.proto_aoi->selection().height(), 38);
+
+  base::flat_map<std::string, std::string> files =
+      CreateAndUnzip(result.zip_builder);
+  SkBitmap full_screenshot =
+      gfx::PNGCodec::Decode(base::as_byte_span(files["screenshot.png"]));
+  EXPECT_EQ(full_screenshot.width(), 200);
+  EXPECT_EQ(full_screenshot.height(), 200);
+  SkBitmap mes_screenshot =
+      gfx::PNGCodec::Decode(base::as_byte_span(files["mes_screenshot.png"]));
+  EXPECT_EQ(mes_screenshot.width(), 50);
+  EXPECT_EQ(mes_screenshot.height(), 50);
+  optimization_guide::proto::SmartSelectionSuggestionsRequest zip_request;
+  ASSERT_TRUE(zip_request.ParseFromString(files["request.pb"]));
+  ASSERT_EQ(zip_request.areas_of_interest_size(), 1);
+  EXPECT_THAT(zip_request.areas_of_interest(0), EqualsProto(*result.proto_aoi));
+
+  service().UnregisterTool(&gemini_tool);
+}
+
+// Tests that an empty polyline leaves `proto::AreaOfInterest::selection` unset
+// and does not crop the screenshot while still respecting downscaling.
+TEST_F(SuggestionServiceUnitTest,
+       RequestSuggestionsWithEmptyPolylineLeavesSelectionUnset) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      kSmartSelectionServerSuggestions,
+      {{kSmartSelectionServerCropPadding.name, "10"},
+       {kSmartSelectionServerMaxScreenshotDimension.name, "50"}});
+
+  CustomTestTool gemini_tool(
+      optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME);
+  service().RegisterTool(&gemini_tool);
+
+  PageContextWithSelection context;
+  context.page_context.screenshot = MakeScreenshot(200, 100);
+  context.area_of_interest.bounds = std::vector<gfx::Point>{};
+
+  CapturedServerRequest result =
+      RequestSuggestionsAndCaptureAoi(std::move(context));
+  EXPECT_THAT(result.suggestions, IsEmpty());
+  ASSERT_TRUE(result.proto_aoi.has_value());
+  EXPECT_FALSE(result.proto_aoi->has_selection());
+  SkBitmap decoded = gfx::PNGCodec::Decode(
+      base::as_byte_span(result.proto_aoi->image_bytes()));
+  // Original 200x100 uncropped, downscaled by 0.25 to fit within 50.
+  EXPECT_EQ(decoded.width(), 50);
+  EXPECT_EQ(decoded.height(), 25);
+
+  service().UnregisterTool(&gemini_tool);
+}
+
+// Tests that setting `kSmartSelectionServerMaxScreenshotDimension` to 0 drops
+// both the screenshot and `proto::AreaOfInterest::selection`.
+TEST_F(SuggestionServiceUnitTest,
+       RequestSuggestionsWithMaxDimensionZeroDropsImageAndSelection) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      kSmartSelectionServerSuggestions,
+      {{kSmartSelectionServerMaxScreenshotDimension.name, "0"}});
+
+  CustomTestTool gemini_tool(
+      optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME);
+  service().RegisterTool(&gemini_tool);
+
+  // Empty polyline with non-empty screenshot.
+  {
+    SCOPED_TRACE("empty polyline");
+    PageContextWithSelection context;
+    context.page_context.screenshot = MakeScreenshot(200, 100);
+    context.area_of_interest.bounds = std::vector<gfx::Point>{};
+    CapturedServerRequest result =
+        RequestSuggestionsAndCaptureAoi(std::move(context));
+    ASSERT_TRUE(result.proto_aoi.has_value());
+    EXPECT_FALSE(result.proto_aoi->has_image_bytes());
+    EXPECT_FALSE(result.proto_aoi->has_selection());
+  }
+
+  // Non-empty polyline with non-empty screenshot.
+  {
+    SCOPED_TRACE("non-empty polyline");
+    PageContextWithSelection context;
+    context.page_context.screenshot = MakeScreenshot(200, 100);
+    context.area_of_interest.bounds =
+        std::vector<gfx::Point>{gfx::Point(10, 20), gfx::Point(40, 60)};
+    CapturedServerRequest result =
+        RequestSuggestionsAndCaptureAoi(std::move(context));
+    ASSERT_TRUE(result.proto_aoi.has_value());
+    EXPECT_FALSE(result.proto_aoi->has_image_bytes());
+    EXPECT_FALSE(result.proto_aoi->has_selection());
+  }
+
+  // Non-empty polyline with already-empty screenshot.
+  {
+    SCOPED_TRACE("empty screenshot");
+    PageContextWithSelection context;
+    context.area_of_interest.bounds =
+        std::vector<gfx::Point>{gfx::Point(10, 20), gfx::Point(40, 60)};
+    CapturedServerRequest result =
+        RequestSuggestionsAndCaptureAoi(std::move(context));
+    ASSERT_TRUE(result.proto_aoi.has_value());
+    EXPECT_FALSE(result.proto_aoi->has_image_bytes());
+    EXPECT_FALSE(result.proto_aoi->has_selection());
+  }
+
+  service().UnregisterTool(&gemini_tool);
+}
+
+// Tests that downscaling keeps edge-adjacent 1px polylines inside the
+// downscaled screenshot bounds even when the shorter dimension rounds down.
+TEST_F(SuggestionServiceUnitTest,
+       RequestSuggestionsWithDownscaledEdgePolyline) {
+  CustomTestTool gemini_tool(
+      optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME);
+  service().RegisterTool(&gemini_tool);
+
+  // Uncropped 400x101 downscaled to 100x25 with bottom-row underline y=100.
+  {
+    SCOPED_TRACE("uncropped 400x101 bottom row");
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitAndEnableFeatureWithParameters(
+        kSmartSelectionServerSuggestions,
+        {{kSmartSelectionServerMaxScreenshotDimension.name, "100"}});
+
+    PageContextWithSelection context;
+    context.page_context.screenshot = MakeScreenshot(400, 101);
+    context.area_of_interest.bounds =
+        std::vector<gfx::Point>{gfx::Point(100, 100), gfx::Point(200, 100)};
+    CapturedServerRequest result =
+        RequestSuggestionsAndCaptureAoi(std::move(context));
+    ASSERT_TRUE(result.proto_aoi.has_value());
+    SkBitmap decoded = gfx::PNGCodec::Decode(
+        base::as_byte_span(result.proto_aoi->image_bytes()));
+    EXPECT_EQ(decoded.width(), 100);
+    EXPECT_EQ(decoded.height(), 25);
+    ASSERT_TRUE(result.proto_aoi->has_selection());
+    EXPECT_EQ(result.proto_aoi->selection().x(), 25);
+    EXPECT_EQ(result.proto_aoi->selection().y(), 24);
+    EXPECT_EQ(result.proto_aoi->selection().width(), 25);
+    EXPECT_EQ(result.proto_aoi->selection().height(), 1);
+  }
+
+  // Cropped + downscaled 500x500 (padding=5 -> 405x6 -> 100x1) bottom-edge
+  // underline y=499.
+  {
+    SCOPED_TRACE("cropped and downscaled 500x500 bottom edge");
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitAndEnableFeatureWithParameters(
+        kSmartSelectionServerSuggestions,
+        {{kSmartSelectionServerCropPadding.name, "5"},
+         {kSmartSelectionServerMaxScreenshotDimension.name, "100"}});
+
+    PageContextWithSelection context;
+    context.page_context.screenshot = MakeScreenshot(500, 500);
+    context.area_of_interest.bounds =
+        std::vector<gfx::Point>{gfx::Point(0, 499), gfx::Point(400, 499)};
+    CapturedServerRequest result =
+        RequestSuggestionsAndCaptureAoi(std::move(context));
+    ASSERT_TRUE(result.proto_aoi.has_value());
+    SkBitmap decoded = gfx::PNGCodec::Decode(
+        base::as_byte_span(result.proto_aoi->image_bytes()));
+    EXPECT_EQ(decoded.width(), 100);
+    EXPECT_EQ(decoded.height(), 1);
+    ASSERT_TRUE(result.proto_aoi->has_selection());
+    EXPECT_EQ(result.proto_aoi->selection().x(), 0);
+    EXPECT_EQ(result.proto_aoi->selection().y(), 0);
+    EXPECT_EQ(result.proto_aoi->selection().width(), 99);
+    EXPECT_EQ(result.proto_aoi->selection().height(), 1);
+  }
+
+  service().UnregisterTool(&gemini_tool);
+}
+
+// Tests that in-bounds collinear and single-point polylines expand their
+// degenerate axes by 1px inside the screenshot so cropping succeeds, while
+// out-of-bounds collinear polylines remain degenerate and do not crop.
+TEST_F(SuggestionServiceUnitTest,
+       RequestSuggestionsWithCollinearAndSinglePointPolylines) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      kSmartSelectionServerSuggestions,
+      {{kSmartSelectionServerCropPadding.name, "10"}});
+
+  CustomTestTool gemini_tool(
+      optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME);
+  service().RegisterTool(&gemini_tool);
+
+  auto run_case = [&](std::vector<gfx::Point> points,
+                      const SkBitmap& screenshot) {
+    PageContextWithSelection context;
+    context.page_context.screenshot = screenshot;
+    context.area_of_interest.bounds = std::move(points);
+    return RequestSuggestionsAndCaptureAoi(std::move(context));
+  };
+
+  const SkBitmap screenshot = MakeScreenshot(200, 100);
+
+  // Horizontal underline inside the screenshot expands via `++max_y`.
+  {
+    SCOPED_TRACE("horizontal interior");
+    CapturedServerRequest result =
+        run_case({gfx::Point(40, 50), gfx::Point(80, 50), gfx::Point(120, 50)},
+                 screenshot);
+    ASSERT_TRUE(result.proto_aoi.has_value());
+    SkBitmap decoded = gfx::PNGCodec::Decode(
+        base::as_byte_span(result.proto_aoi->image_bytes()));
+    EXPECT_EQ(decoded.width(), 100);
+    EXPECT_EQ(decoded.height(), 21);
+    ASSERT_TRUE(result.proto_aoi->has_selection());
+    EXPECT_EQ(result.proto_aoi->selection().x(), 10);
+    EXPECT_EQ(result.proto_aoi->selection().y(), 10);
+    EXPECT_EQ(result.proto_aoi->selection().width(), 80);
+    EXPECT_EQ(result.proto_aoi->selection().height(), 1);
+  }
+
+  // Vertical line inside the screenshot expands via `++max_x`.
+  {
+    SCOPED_TRACE("vertical interior");
+    CapturedServerRequest result =
+        run_case({gfx::Point(50, 20), gfx::Point(50, 80)}, screenshot);
+    ASSERT_TRUE(result.proto_aoi.has_value());
+    SkBitmap decoded = gfx::PNGCodec::Decode(
+        base::as_byte_span(result.proto_aoi->image_bytes()));
+    EXPECT_EQ(decoded.width(), 21);
+    EXPECT_EQ(decoded.height(), 80);
+    ASSERT_TRUE(result.proto_aoi->has_selection());
+    EXPECT_EQ(result.proto_aoi->selection().x(), 10);
+    EXPECT_EQ(result.proto_aoi->selection().y(), 10);
+    EXPECT_EQ(result.proto_aoi->selection().width(), 1);
+    EXPECT_EQ(result.proto_aoi->selection().height(), 60);
+  }
+
+  // Vertical line on the right edge nudges inward via `--min_x`.
+  {
+    SCOPED_TRACE("vertical right edge");
+    CapturedServerRequest result =
+        run_case({gfx::Point(200, 20), gfx::Point(200, 80)}, screenshot);
+    ASSERT_TRUE(result.proto_aoi.has_value());
+    SkBitmap decoded = gfx::PNGCodec::Decode(
+        base::as_byte_span(result.proto_aoi->image_bytes()));
+    EXPECT_EQ(decoded.width(), 11);
+    EXPECT_EQ(decoded.height(), 80);
+    ASSERT_TRUE(result.proto_aoi->has_selection());
+    EXPECT_EQ(result.proto_aoi->selection().x(), 10);
+    EXPECT_EQ(result.proto_aoi->selection().y(), 10);
+    EXPECT_EQ(result.proto_aoi->selection().width(), 1);
+    EXPECT_EQ(result.proto_aoi->selection().height(), 60);
+  }
+
+  // Single point on the bottom-right corner nudges inward to stay in-bounds.
+  {
+    SCOPED_TRACE("bottom-right corner single point");
+    CapturedServerRequest result = run_case({gfx::Point(200, 100)}, screenshot);
+    ASSERT_TRUE(result.proto_aoi.has_value());
+    SkBitmap decoded = gfx::PNGCodec::Decode(
+        base::as_byte_span(result.proto_aoi->image_bytes()));
+    EXPECT_EQ(decoded.width(), 11);
+    EXPECT_EQ(decoded.height(), 11);
+    ASSERT_TRUE(result.proto_aoi->has_selection());
+    EXPECT_EQ(result.proto_aoi->selection().x(), 10);
+    EXPECT_EQ(result.proto_aoi->selection().y(), 10);
+    EXPECT_EQ(result.proto_aoi->selection().width(), 1);
+    EXPECT_EQ(result.proto_aoi->selection().height(), 1);
+  }
+
+  // Partially overlapping horizontal line expands Y and clamps X on crop.
+  {
+    SCOPED_TRACE("partially overlapping horizontal");
+    CapturedServerRequest result =
+        run_case({gfx::Point(-20, 50), gfx::Point(30, 50)}, screenshot);
+    ASSERT_TRUE(result.proto_aoi.has_value());
+    SkBitmap decoded = gfx::PNGCodec::Decode(
+        base::as_byte_span(result.proto_aoi->image_bytes()));
+    EXPECT_EQ(decoded.width(), 40);
+    EXPECT_EQ(decoded.height(), 21);
+    ASSERT_TRUE(result.proto_aoi->has_selection());
+    EXPECT_EQ(result.proto_aoi->selection().x(), 0);
+    EXPECT_EQ(result.proto_aoi->selection().y(), 10);
+    EXPECT_EQ(result.proto_aoi->selection().width(), 30);
+    EXPECT_EQ(result.proto_aoi->selection().height(), 1);
+  }
+
+  // Boundary-touching out-of-bounds horizontal lines remain unexpanded.
+  for (const auto& [start, end] :
+       std::vector<std::pair<gfx::Point, gfx::Point>>{
+           {gfx::Point(200, 50), gfx::Point(300, 50)},
+           {gfx::Point(-20, 50), gfx::Point(0, 50)},
+       }) {
+    SCOPED_TRACE(start.ToString() + ".." + end.ToString());
+    CapturedServerRequest result = run_case({start, end}, screenshot);
+    ASSERT_TRUE(result.proto_aoi.has_value());
+    SkBitmap decoded = gfx::PNGCodec::Decode(
+        base::as_byte_span(result.proto_aoi->image_bytes()));
+    EXPECT_EQ(decoded.width(), 200);
+    EXPECT_EQ(decoded.height(), 100);
+    ASSERT_TRUE(result.proto_aoi->has_selection());
+    EXPECT_EQ(result.proto_aoi->selection().x(), start.x());
+    EXPECT_EQ(result.proto_aoi->selection().y(), start.y());
+    EXPECT_EQ(result.proto_aoi->selection().width(), end.x() - start.x());
+    EXPECT_EQ(result.proto_aoi->selection().height(), 0);
+  }
+
+  // Out-of-bounds X horizontal line does not expand and does not crop.
+  {
+    SCOPED_TRACE("out-of-bounds X");
+    CapturedServerRequest result =
+        run_case({gfx::Point(300, 50), gfx::Point(400, 50)}, screenshot);
+    ASSERT_TRUE(result.proto_aoi.has_value());
+    SkBitmap decoded = gfx::PNGCodec::Decode(
+        base::as_byte_span(result.proto_aoi->image_bytes()));
+    EXPECT_EQ(decoded.width(), 200);
+    EXPECT_EQ(decoded.height(), 100);
+    ASSERT_TRUE(result.proto_aoi->has_selection());
+    EXPECT_EQ(result.proto_aoi->selection().x(), 300);
+    EXPECT_EQ(result.proto_aoi->selection().y(), 50);
+    EXPECT_EQ(result.proto_aoi->selection().width(), 100);
+    EXPECT_EQ(result.proto_aoi->selection().height(), 0);
+  }
+
+  // Out-of-bounds Y horizontal line with in-bounds X does not expand.
+  {
+    SCOPED_TRACE("out-of-bounds Y");
+    CapturedServerRequest result =
+        run_case({gfx::Point(40, 101), gfx::Point(80, 101)}, screenshot);
+    ASSERT_TRUE(result.proto_aoi.has_value());
+    SkBitmap decoded = gfx::PNGCodec::Decode(
+        base::as_byte_span(result.proto_aoi->image_bytes()));
+    EXPECT_EQ(decoded.width(), 200);
+    EXPECT_EQ(decoded.height(), 100);
+    ASSERT_TRUE(result.proto_aoi->has_selection());
+    EXPECT_EQ(result.proto_aoi->selection().x(), 40);
+    EXPECT_EQ(result.proto_aoi->selection().y(), 101);
+    EXPECT_EQ(result.proto_aoi->selection().width(), 40);
+    EXPECT_EQ(result.proto_aoi->selection().height(), 0);
+  }
+
+  // Single point with an empty screenshot does not nudge into negative coords.
+  {
+    SCOPED_TRACE("empty screenshot");
+    CapturedServerRequest result = run_case({gfx::Point(0, 0)}, SkBitmap());
+    ASSERT_TRUE(result.proto_aoi.has_value());
+    ASSERT_TRUE(result.proto_aoi->has_selection());
+    EXPECT_EQ(result.proto_aoi->selection().x(), 0);
+    EXPECT_EQ(result.proto_aoi->selection().y(), 0);
+    EXPECT_EQ(result.proto_aoi->selection().width(), 0);
+    EXPECT_EQ(result.proto_aoi->selection().height(), 0);
+  }
+
+  service().UnregisterTool(&gemini_tool);
+}
+
+// Tests that partially out-of-bounds and extreme polyline coordinates clamp
+// cleanly during cropping and do not overflow when computing bounds.
+TEST_F(SuggestionServiceUnitTest,
+       RequestSuggestionsWithOutOfBoundsAndExtremePolylineCoordinates) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      kSmartSelectionServerSuggestions,
+      {{kSmartSelectionServerCropPadding.name, "15"}});
+
+  CustomTestTool gemini_tool(
+      optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME);
+  service().RegisterTool(&gemini_tool);
+
+  // Partially out-of-bounds polyline clamps to screenshot bounds when cropped.
+  {
+    SCOPED_TRACE("partially out-of-bounds");
+    PageContextWithSelection context;
+    context.page_context.screenshot = MakeScreenshot(100, 100);
+    context.area_of_interest.bounds =
+        std::vector<gfx::Point>{gfx::Point(-10, -20), gfx::Point(40, 60)};
+    CapturedServerRequest result =
+        RequestSuggestionsAndCaptureAoi(std::move(context));
+    ASSERT_TRUE(result.proto_aoi.has_value());
+    SkBitmap decoded = gfx::PNGCodec::Decode(
+        base::as_byte_span(result.proto_aoi->image_bytes()));
+    EXPECT_EQ(decoded.width(), 55);
+    EXPECT_EQ(decoded.height(), 75);
+    ASSERT_TRUE(result.proto_aoi->has_selection());
+    EXPECT_EQ(result.proto_aoi->selection().x(), 0);
+    EXPECT_EQ(result.proto_aoi->selection().y(), 0);
+    EXPECT_EQ(result.proto_aoi->selection().width(), 40);
+    EXPECT_EQ(result.proto_aoi->selection().height(), 60);
+  }
+
+  // Extreme int coordinates without screenshot saturate via `SetByBounds`.
+  {
+    SCOPED_TRACE("extreme without screenshot");
+    PageContextWithSelection context;
+    context.area_of_interest.bounds = std::vector<gfx::Point>{
+        gfx::Point(std::numeric_limits<int>::min(),
+                   std::numeric_limits<int>::min()),
+        gfx::Point(std::numeric_limits<int>::max(),
+                   std::numeric_limits<int>::max()),
+    };
+    CapturedServerRequest result =
+        RequestSuggestionsAndCaptureAoi(std::move(context));
+    ASSERT_TRUE(result.proto_aoi.has_value());
+    ASSERT_TRUE(result.proto_aoi->has_selection());
+    EXPECT_LE(result.proto_aoi->selection().x(), 0);
+    EXPECT_LE(result.proto_aoi->selection().y(), 0);
+    EXPECT_EQ(result.proto_aoi->selection().width(),
+              std::numeric_limits<int>::max());
+    EXPECT_EQ(result.proto_aoi->selection().height(),
+              std::numeric_limits<int>::max());
+  }
+
+  // Extreme spanning coordinates with a non-empty screenshot clamp cleanly to
+  // the full screenshot.
+  {
+    SCOPED_TRACE("extreme spanning with screenshot");
+    PageContextWithSelection context;
+    context.page_context.screenshot = MakeScreenshot(100, 100);
+    context.area_of_interest.bounds = std::vector<gfx::Point>{
+        gfx::Point(std::numeric_limits<int>::min(),
+                   std::numeric_limits<int>::min()),
+        gfx::Point(std::numeric_limits<int>::max(),
+                   std::numeric_limits<int>::max()),
+    };
+    CapturedServerRequest result =
+        RequestSuggestionsAndCaptureAoi(std::move(context));
+    ASSERT_TRUE(result.proto_aoi.has_value());
+    SkBitmap decoded = gfx::PNGCodec::Decode(
+        base::as_byte_span(result.proto_aoi->image_bytes()));
+    EXPECT_EQ(decoded.width(), 100);
+    EXPECT_EQ(decoded.height(), 100);
+    ASSERT_TRUE(result.proto_aoi->has_selection());
+    EXPECT_EQ(result.proto_aoi->selection().x(), 0);
+    EXPECT_EQ(result.proto_aoi->selection().y(), 0);
+    EXPECT_EQ(result.proto_aoi->selection().width(), 100);
+    EXPECT_EQ(result.proto_aoi->selection().height(), 100);
+  }
+
+  // Extreme degenerate point with a non-empty screenshot does not overflow or
+  // crop.
+  {
+    SCOPED_TRACE("extreme degenerate with screenshot");
+    PageContextWithSelection context;
+    context.page_context.screenshot = MakeScreenshot(100, 100);
+    context.area_of_interest.bounds = std::vector<gfx::Point>{
+        gfx::Point(std::numeric_limits<int>::max(),
+                   std::numeric_limits<int>::max()),
+    };
+    CapturedServerRequest result =
+        RequestSuggestionsAndCaptureAoi(std::move(context));
+    ASSERT_TRUE(result.proto_aoi.has_value());
+    SkBitmap decoded = gfx::PNGCodec::Decode(
+        base::as_byte_span(result.proto_aoi->image_bytes()));
+    EXPECT_EQ(decoded.width(), 100);
+    EXPECT_EQ(decoded.height(), 100);
+    ASSERT_TRUE(result.proto_aoi->has_selection());
+    EXPECT_EQ(result.proto_aoi->selection().x(),
+              std::numeric_limits<int>::max());
+    EXPECT_EQ(result.proto_aoi->selection().y(),
+              std::numeric_limits<int>::max());
+    EXPECT_EQ(result.proto_aoi->selection().width(), 0);
+    EXPECT_EQ(result.proto_aoi->selection().height(), 0);
+  }
+
+  service().UnregisterTool(&gemini_tool);
+}
+
 // Tests that server errors still complete the suggestion request.
 TEST_F(SuggestionServiceUnitTest, RequestSuggestionsServerError) {
   base::test::ScopedFeatureList feature_list;
@@ -901,6 +1751,7 @@ class SuggestionServiceMetricsTest : public ChromeRenderViewHostTestHarness {
         variations::prefs::kVariationsGoogleGroups);
     GoogleGroupsManager::RegisterProfilePrefs(source_prefs_.registry());
     google_groups_manager_.emplace(target_prefs_, "Default", source_prefs_);
+    eligibility_helper_.emplace(mock_tab_);
     service_.emplace(&mock_tab_, &mock_model_executor_,
                      &google_groups_manager_.value());
     service_->RegisterTool(&gemini_tool_);
@@ -909,6 +1760,7 @@ class SuggestionServiceMetricsTest : public ChromeRenderViewHostTestHarness {
   void TearDown() override {
     service_->UnregisterTool(&gemini_tool_);
     service_.reset();
+    eligibility_helper_.reset();
     ChromeRenderViewHostTestHarness::TearDown();
   }
 
@@ -974,6 +1826,7 @@ class SuggestionServiceMetricsTest : public ChromeRenderViewHostTestHarness {
   sync_preferences::TestingPrefServiceSyncable source_prefs_;
   std::optional<GoogleGroupsManager> google_groups_manager_;
   tabs::MockTabInterface mock_tab_;
+  std::optional<FakePageContextEligibilityHelper> eligibility_helper_;
   optimization_guide::MockRemoteModelExecutor mock_model_executor_;
   std::optional<SuggestionService> service_;
   CustomTestTool gemini_tool_{
@@ -1229,6 +2082,7 @@ TEST_F(SuggestionServiceUnitTest, CreateFeedbackZip) {
   base::DictValue metadata_dict = ParseJsonDict(files["metadata.json"]);
   EXPECT_THAT(metadata_dict, IsSupersetOfValue(R"({
     "page_url": "https://example.com/feedback",
+    "page_context_eligibility": "Eligible",
     "account": {
       "state": "Signed Out",
       "is_signed_in": false,
@@ -1387,8 +2241,42 @@ TEST_F(SuggestionServiceUnitTest,
 // `RequestSuggestions` call and produces a valid ZIP archive containing
 // `metadata.json`.
 TEST_F(SuggestionServiceUnitTest, CreateFeedbackZipBeforeAnyRequest) {
-  EXPECT_THAT(CreateAndUnzip(FeedbackZipBuilder()),
-              ElementsAre(Key("metadata.json")));
+  base::flat_map<std::string, std::string> files =
+      CreateAndUnzip(FeedbackZipBuilder());
+  ASSERT_THAT(files, ElementsAre(Key("metadata.json")));
+  EXPECT_FALSE(
+      ParseJsonDict(files["metadata.json"]).Find("page_context_eligibility"));
+}
+
+// Tests that `metadata.json` records the tab's page context eligibility status
+// for each eligibility state and when the helper is missing.
+TEST_F(SuggestionServiceUnitTest,
+       CreateFeedbackZipRecordsPageContextEligibility) {
+  auto get_eligibility_from_zip = [](tabs::TabInterface& tab) {
+    FeedbackZipBuilder zip_builder;
+    zip_builder.SetTab(tab, /*server_suggestions_enabled=*/true);
+    base::flat_map<std::string, std::string> files =
+        CreateAndUnzip(zip_builder);
+    const base::DictValue metadata_dict = ParseJsonDict(files["metadata.json"]);
+    const std::string* const value =
+        metadata_dict.FindString("page_context_eligibility");
+    return value ? *value : std::string();
+  };
+
+  eligibility_helper().SetStatus(
+      optimization_guide::PageContextEligibilityStatus::kEligible);
+  EXPECT_EQ(get_eligibility_from_zip(mock_tab()), "Eligible");
+
+  eligibility_helper().SetStatus(
+      optimization_guide::PageContextEligibilityStatus::kNotEligible);
+  EXPECT_EQ(get_eligibility_from_zip(mock_tab()), "Not Eligible");
+
+  eligibility_helper().SetStatus(
+      optimization_guide::PageContextEligibilityStatus::kUnknown);
+  EXPECT_EQ(get_eligibility_from_zip(mock_tab()), "Unknown");
+
+  tabs::MockTabInterface tab_without_helper;
+  EXPECT_EQ(get_eligibility_from_zip(tab_without_helper), "Missing");
 }
 
 // Tests that overlapping `RequestSuggestions` calls receive isolated
@@ -1728,6 +2616,182 @@ TEST_F(SuggestionServiceUnitTest,
       .Times(0);
 
   service().MaybePrewarmServerRequest();
+
+  service().UnregisterTool(&gemini_tool);
+}
+
+// Tests that server suggestions are not requested when the page is ineligible.
+TEST_F(SuggestionServiceUnitTest,
+       ServerSuggestionsNotRequestedWhenPageNotEligible) {
+  base::test::ScopedFeatureList feature_list{kSmartSelectionServerSuggestions};
+  eligibility_helper().SetStatus(
+      optimization_guide::PageContextEligibilityStatus::kNotEligible);
+
+  CustomTestTool gemini_tool(
+      optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME);
+  service().RegisterTool(&gemini_tool);
+
+  EXPECT_CALL(mock_model_executor(), PrewarmModelExecution).Times(0);
+  EXPECT_CALL(mock_model_executor(), ExecuteModel).Times(0);
+
+  PageContextWithSelection context;
+  SuggestionsFuture future;
+  service().RequestSuggestions(context, /*active_endpoint_id=*/std::nullopt,
+                               future.GetCallback());
+
+  EXPECT_THAT(std::get<0>(future.Take()), IsEmpty());
+
+  service().UnregisterTool(&gemini_tool);
+}
+
+// Tests that server suggestions are not requested when page eligibility is
+// unknown.
+TEST_F(SuggestionServiceUnitTest,
+       ServerSuggestionsNotRequestedWhenPageEligibilityUnknown) {
+  base::test::ScopedFeatureList feature_list{kSmartSelectionServerSuggestions};
+  eligibility_helper().SetStatus(
+      optimization_guide::PageContextEligibilityStatus::kUnknown);
+
+  CustomTestTool gemini_tool(
+      optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME);
+  service().RegisterTool(&gemini_tool);
+
+  EXPECT_CALL(mock_model_executor(), PrewarmModelExecution).Times(0);
+  EXPECT_CALL(mock_model_executor(), ExecuteModel).Times(0);
+
+  PageContextWithSelection context;
+  SuggestionsFuture future;
+  service().RequestSuggestions(context, /*active_endpoint_id=*/std::nullopt,
+                               future.GetCallback());
+
+  EXPECT_THAT(std::get<0>(future.Take()), IsEmpty());
+
+  service().UnregisterTool(&gemini_tool);
+}
+
+// Tests that server suggestions fail closed when no eligibility helper is
+// attached to the tab.
+TEST_F(SuggestionServiceUnitTest,
+       ServerSuggestionsNotRequestedWhenEligibilityHelperMissing) {
+  base::test::ScopedFeatureList feature_list{kSmartSelectionServerSuggestions};
+
+  tabs::MockTabInterface tab_without_helper;
+  SuggestionService service_without_helper(&tab_without_helper,
+                                           &mock_model_executor(),
+                                           /*google_groups_manager=*/nullptr);
+  CustomTestTool gemini_tool(
+      optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME);
+  service_without_helper.RegisterTool(&gemini_tool);
+
+  EXPECT_CALL(mock_model_executor(), PrewarmModelExecution).Times(0);
+  EXPECT_CALL(mock_model_executor(), ExecuteModel).Times(0);
+
+  PageContextWithSelection context;
+  SuggestionsFuture future;
+  service_without_helper.RequestSuggestions(
+      context, /*active_endpoint_id=*/std::nullopt, future.GetCallback());
+
+  EXPECT_THAT(std::get<0>(future.Take()), IsEmpty());
+
+  service_without_helper.UnregisterTool(&gemini_tool);
+}
+
+// Tests that prewarming is skipped when the page is ineligible without
+// consuming the prewarm cooldown.
+TEST_F(SuggestionServiceUnitTest,
+       MaybePrewarmServerRequestSkippedWhenPageNotEligible) {
+  base::test::ScopedFeatureList feature_list{kSmartSelectionServerSuggestions};
+  eligibility_helper().SetStatus(
+      optimization_guide::PageContextEligibilityStatus::kNotEligible);
+
+  CustomTestTool gemini_tool(
+      optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME);
+  service().RegisterTool(&gemini_tool);
+
+  EXPECT_CALL(mock_model_executor(), PrewarmModelExecution).Times(0);
+  service().MaybePrewarmServerRequest();
+
+  eligibility_helper().SetStatus(
+      optimization_guide::PageContextEligibilityStatus::kEligible);
+  EXPECT_CALL(
+      mock_model_executor(),
+      PrewarmModelExecution(optimization_guide::ModelBasedCapabilityKey::
+                                kSmartSelectionSuggestions));
+  service().MaybePrewarmServerRequest();
+
+  service().UnregisterTool(&gemini_tool);
+}
+
+// Tests that a request aborted by an eligibility transition during screenshot
+// encoding does not call ExecuteModel.
+TEST_F(SuggestionServiceUnitTest,
+       RequestSuggestionsAbortedBeforeExecuteModelWhenIneligibleDuringEncode) {
+  base::test::ScopedFeatureList feature_list{kSmartSelectionServerSuggestions};
+
+  CustomTestTool gemini_tool(
+      optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME);
+  service().RegisterTool(&gemini_tool);
+
+  EXPECT_CALL(mock_model_executor(), ExecuteModel).Times(0);
+
+  PageContextWithSelection context;
+  context.page_context.screenshot.allocN32Pixels(20, 20);
+  context.page_context.screenshot.eraseColor(SK_ColorRED);
+
+  SuggestionsFuture future;
+  service().RequestSuggestions(context, /*active_endpoint_id=*/std::nullopt,
+                               future.GetCallback());
+  eligibility_helper().SetStatus(
+      optimization_guide::PageContextEligibilityStatus::kNotEligible);
+
+  EXPECT_THAT(std::get<0>(future.Take()), IsEmpty());
+
+  service().UnregisterTool(&gemini_tool);
+}
+
+// Tests that a server response is discarded without recording latency metrics
+// if the page becomes ineligible while the RPC is in flight.
+TEST_F(SuggestionServiceUnitTest,
+       RequestSuggestionsDiscardsResponseWhenIneligibleDuringRpc) {
+  base::test::ScopedFeatureList feature_list{kSmartSelectionServerSuggestions};
+
+  CustomTestTool gemini_tool(
+      optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME);
+  service().RegisterTool(&gemini_tool);
+
+  optimization_guide::OptimizationGuideModelExecutionResultCallback
+      mes_callback;
+  EXPECT_CALL(mock_model_executor(),
+              ExecuteModel(optimization_guide::ModelBasedCapabilityKey::
+                               kSmartSelectionSuggestions,
+                           _, _, _))
+      .WillOnce(MoveArg<3>(&mes_callback));
+
+  base::HistogramTester histogram_tester;
+  PageContextWithSelection context;
+  SuggestionsFuture future;
+  service().RequestSuggestions(context, /*active_endpoint_id=*/std::nullopt,
+                               future.GetCallback());
+  ASSERT_TRUE(base::test::RunUntil([&] { return !mes_callback.is_null(); }));
+
+  eligibility_helper().SetStatus(
+      optimization_guide::PageContextEligibilityStatus::kNotEligible);
+
+  optimization_guide::proto::SmartSelectionSuggestionsResponse response;
+  optimization_guide::proto::SmartSelectionSuggestion* const suggestion =
+      response.add_suggestions();
+  suggestion->set_tool(
+      optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME);
+  suggestion->set_label("Stale Action");
+  std::move(mes_callback)
+      .Run(optimization_guide::OptimizationGuideModelExecutionResult(
+               base::ok(optimization_guide::AnyWrapProto(response)),
+               /*execution_info=*/nullptr),
+           /*log_entry=*/nullptr);
+
+  EXPECT_THAT(std::get<0>(future.Take()), IsEmpty());
+  histogram_tester.ExpectTotalCount(
+      "SmartSelection.Suggestions.Latency.EndToEnd", 0);
 
   service().UnregisterTool(&gemini_tool);
 }

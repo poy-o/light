@@ -83,6 +83,7 @@
 #include "ui/native_theme/native_theme.h"
 #include "ui/views/bubble/bubble_anchor.h"
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
+#include "ui/views/widget/widget.h"
 #include "ui/webui/tracked_element/tracked_element_handler.h"
 #include "ui/webui/tracked_element/tracked_element_handler_document_singleton.h"
 #endif
@@ -557,6 +558,9 @@ bool ContextualTasksPanelController::IsWebContentsInPanel(
   if (!controller) {
     return false;
   }
+  if (controller->GetActiveWebContents() == web_contents) {
+    return true;
+  }
   for (auto* wc : controller->GetPanelWebContentsList()) {
     if (wc == web_contents) {
       return true;
@@ -845,13 +849,36 @@ void ContextualTasksSidePanelCoordinator::Show(
 }
 
 void ContextualTasksSidePanelCoordinator::Close() {
+  const bool scoped_to_tab = ShouldScopeSidePanelStateToTab();
+  const std::optional<ContextualTask> current_task =
+      scoped_to_tab ? GetCurrentTask() : std::nullopt;
+  const bool is_open_on_other_tab =
+      current_task.has_value() &&
+      IsPanelOpenOnOtherTabOfTask(current_task->GetTaskId());
+
   if (content::WebContents* active_web_contents = GetActiveWebContents()) {
     if (auto* permission_request_manager =
             permissions::PermissionRequestManager::FromWebContents(
                 active_web_contents);
         permission_request_manager &&
         permission_request_manager->IsRequestInProgress()) {
+#if BUILDFLAG(IS_ANDROID)
+      // On Android, `PermissionPromptAndroid` uses `kKeepPromptAlive` (so
+      // hiding the WebContents does not dismiss the modal dialog) and
+      // reopening the panel does not call `WasShown()`, so keep dismissing
+      // via `Ignore()`.
       permission_request_manager->Ignore(/*prompt_options=*/std::monostate());
+#else
+      // When the side panel rearchitecture is disabled, prompts anchor to the
+      // main browser window's omnibox rather than side panel toolbar chips, so
+      // keep dismissing them on close unless another tab still shows the shared
+      // task. Otherwise, skip `Ignore()` and let `ContextualTasksWebView`
+      // teardown hide the `WebContents` so eligible requests stay pending.
+      if (!IsContextualTasksSidePanelRearchitectureEnabled() &&
+          !is_open_on_other_tab) {
+        permission_request_manager->Ignore(/*prompt_options=*/std::monostate());
+      }
+#endif
     }
     if (WebContentsCacheItem* cache_item =
             GetWebContentsCacheItemForWebContents(active_web_contents)) {
@@ -883,13 +910,10 @@ void ContextualTasksSidePanelCoordinator::Close() {
 
   // When scoped to the tab, only end the current task's session if no other tab
   // of the task still shows the panel, leaving other tasks' open panels intact.
-  const bool scoped_to_tab = ShouldScopeSidePanelStateToTab();
-  std::optional<ContextualTask> current_task =
-      scoped_to_tab ? GetCurrentTask() : std::nullopt;
   if (scoped_to_tab) {
     if (!current_task) {
       RecordSessionEndMetrics();
-    } else if (!IsPanelOpenOnOtherTabOfTask(current_task->GetTaskId())) {
+    } else if (!is_open_on_other_tab) {
       if (auto it =
               task_id_to_web_contents_cache_.find(current_task->GetTaskId());
           it != task_id_to_web_contents_cache_.end() && it->second) {
@@ -1314,6 +1338,10 @@ void ContextualTasksSidePanelCoordinator::UnshareTabs(
     }
   }
 
+  const bool is_rearchitecture_enabled =
+      IsContextualTasksRearchitectureEnabled() ||
+      IsContextualTasksSidePanelRearchitectureEnabled();
+
   // 3. For each unshared tab, remove its local underline and delete its tab
   // context from every collected thread WebContents.
   for (tabs::TabHandle tab_handle : tab_handles) {
@@ -1321,14 +1349,18 @@ void ContextualTasksSidePanelCoordinator::UnshareTabs(
       continue;
     }
     if (active_task_context_provider_) {
-      active_task_context_provider_->RemoveLocalTabUnderline(tab_handle);
+      active_task_context_provider_->RemoveLocalTabUnderline(
+          tab_handle, /*source_web_contents=*/nullptr);
     }
-    if (IsContextualTasksRearchitectureEnabled() ||
-        IsContextualTasksSidePanelRearchitectureEnabled()) {
-      for (content::WebContents* web_contents : target_web_contents) {
-        if (!web_contents) {
-          continue;
-        }
+    for (content::WebContents* web_contents : target_web_contents) {
+      if (!web_contents) {
+        continue;
+      }
+      if (active_task_context_provider_) {
+        active_task_context_provider_->RemoveLocalTabUnderline(tab_handle,
+                                                               web_contents);
+      }
+      if (is_rearchitecture_enabled) {
         ContextualTasksWebContentsUserData::GetOrCreateForWebContents(
             web_contents)
             ->DeleteTabContext(tab_handle.raw_value());
@@ -1481,6 +1513,12 @@ void ContextualTasksSidePanelCoordinator::DidFinishNavigation(
           navigation_handle->GetPageTransition(), ui::PAGE_TRANSITION_LINK)) {
     RecordUserActionAndHistogram(
         "ContextualTasks.ActiveTab.UserAction.LinkClicked");
+  }
+
+  // Same-document navigations change the URL without triggering
+  // `PrimaryPageChanged()`, and may not change the title either.
+  if (navigation_handle->IsSameDocument()) {
+    UpdateContextualTaskUI();
   }
 }
 
@@ -3112,7 +3150,8 @@ void ContextualTasksSidePanelCoordinator::AttachTabsToTask(
       base::UnguessableToken token =
           result.has_value() ? *result : session_handle->CreateContextToken();
       if (!result.has_value() && active_task_context_provider_) {
-        active_task_context_provider_->AddLocalTabUnderline(tab_handle);
+        active_task_context_provider_->AddLocalTabUnderline(tab_handle,
+                                                            panel_contents);
       }
       if (user_data) {
         user_data->RecordTabIdMapping(tab_handle_id, session_id.id());
@@ -3129,7 +3168,8 @@ void ContextualTasksSidePanelCoordinator::AttachTabsToTask(
           token, session_id.id(), url,
           base::UTF16ToUTF8(tab_contents->GetTitle()));
     } else if (active_task_context_provider_) {
-      active_task_context_provider_->AddLocalTabUnderline(tab_handle);
+      active_task_context_provider_->AddLocalTabUnderline(tab_handle,
+                                                          panel_contents);
     }
   }
 
@@ -3475,7 +3515,24 @@ void ContextualTasksSidePanelCoordinator::OnSeeExtensionsClicked() {
   } else {
     extensions_container_->SetWebContents(contents);
   }
-  extensions_container_->ShowExtensionsMenu();
+  extensions_container_->ShowExtensionsMenu(base::BindRepeating(
+      [](base::WeakPtr<ContextualTasksSidePanelCoordinator> self) {
+        if (!self) {
+          return;
+        }
+        // `page_info_bubble_suppressor_` treats a closing widget as still
+        // showing until async destruction runs (so focus-loss blur does not
+        // accidentally reopen bubbles). Finish closing the previous Page Info
+        // widget synchronously so returning via the back button is not
+        // suppressed.
+        if (views::Widget* widget =
+                self->page_info_bubble_suppressor_.GetWidget();
+            widget && widget->IsClosed()) {
+          widget->CloseNow();
+        }
+        self->ShowPageInfoBubble(/*is_pointer_interaction=*/false);
+      },
+      weak_ptr_factory_.GetWeakPtr()));
 }
 #endif
 

@@ -6,10 +6,8 @@
 
 #include <stddef.h>
 
-#include <map>
 #include <memory>
 #include <string_view>
-#include <tuple>
 #include <utility>
 
 #include "base/check_op.h"
@@ -35,10 +33,7 @@
 #include "google_apis/gcm/base/mcs_util.h"
 #include "google_apis/gcm/engine/checkin_request.h"
 #include "google_apis/gcm/engine/connection_factory_impl.h"
-#include "google_apis/gcm/engine/gcm_registration_request_handler.h"
 #include "google_apis/gcm/engine/gcm_store_impl.h"
-#include "google_apis/gcm/engine/gcm_unregistration_request_handler.h"
-#include "google_apis/gcm/engine/instance_id_delete_token_request_handler.h"
 #include "google_apis/gcm/monitoring/gcm_stats_recorder.h"
 #include "google_apis/gcm/protocol/checkin.pb.h"
 #include "google_apis/gcm/protocol/mcs.pb.h"
@@ -57,7 +52,6 @@ enum MessageType {
   SEND_ERROR,        // Error sending a message.
 };
 
-const int kMaxUnregistrationRetries = 5;
 const char kMessageTypeDataMessage[] = "gcm";
 const char kMessageTypeDeletedMessagesKey[] = "deleted_messages";
 const char kMessageTypeKey[] = "message_type";
@@ -341,89 +335,6 @@ void GCMClientImpl::ResetStore() {
                                      weak_ptr_factory_.GetWeakPtr()));
 }
 
-void GCMClientImpl::AddInstanceIDData(const std::string& app_id,
-                                      const std::string& instance_id,
-                                      const std::string& extra_data) {
-  DCHECK(io_task_runner_->RunsTasksInCurrentSequence());
-  CHECK(registration_manager_);
-  registration_manager_->AddInstanceIDData(app_id, instance_id, extra_data);
-}
-
-void GCMClientImpl::RemoveInstanceIDData(const std::string& app_id) {
-  DCHECK(io_task_runner_->RunsTasksInCurrentSequence());
-  CHECK(registration_manager_);
-  registration_manager_->RemoveInstanceIDData(app_id);
-}
-
-void GCMClientImpl::GetInstanceIDData(const std::string& app_id,
-                                      std::string* instance_id,
-                                      std::string* extra_data) {
-  CHECK(instance_id);
-  CHECK(extra_data);
-  CHECK(registration_manager_);
-  std::tie(*instance_id, *extra_data) =
-      registration_manager_->GetInstanceIDData(app_id);
-}
-
-void GCMClientImpl::GetToken(scoped_refptr<InstanceIDTokenInfo> token_info,
-                             GetTokenCallback callback) {
-  // TODO(crbug.com/589587357): Upgrade to `CHECK_EQ` once
-  // `GCMDriverDesktop::OnStoreReset()` re-gates `delayed_task_controller_`.
-  DCHECK_EQ(state_, READY);
-  DCHECK(io_task_runner_->RunsTasksInCurrentSequence());
-  CHECK(registration_manager_);
-  registration_manager_->GetToken(std::move(token_info), std::move(callback));
-}
-
-void GCMClientImpl::DeleteToken(scoped_refptr<InstanceIDTokenInfo> token_info,
-                                DeleteTokenCallback callback) {
-  // TODO(crbug.com/589587357): Upgrade to `CHECK_EQ` once
-  // `GCMDriverDesktop::OnStoreReset()` re-gates `delayed_task_controller_`.
-  DCHECK_EQ(state_, READY);
-  DCHECK(io_task_runner_->RunsTasksInCurrentSequence());
-  CHECK(token_info);
-  CHECK(callback);
-  CHECK(registration_manager_);
-
-  auto instance_id_iter =
-      registration_manager_->instance_id_data().find(token_info->app_id);
-  // Tokens must not be deleted when an InstanceID has not been created yet.
-  CHECK(instance_id_iter != registration_manager_->instance_id_data().end());
-
-  // Remove the token(s) from the cache and the store.
-  // TODO(crbug.com/589661362): Remove it only when the request is successful.
-  if (token_info->authorized_entity == "*" && token_info->scope == "*") {
-    // If no token is found for the Instance ID, don't need to unregister since
-    // the Instance ID is not sent to the server yet.
-    if (!RemoveAllCachedInstanceIDTokens(token_info->app_id)) {
-      std::move(callback).Run(SUCCESS);
-      return;
-    }
-  } else if (!RemoveCachedRegistration(token_info)) {
-    std::move(callback).Run(INVALID_PARAMETER);
-    return;
-  }
-
-  auto request_handler = std::make_unique<InstanceIDDeleteTokenRequestHandler>(
-      instance_id_iter->second.first, token_info->authorized_entity,
-      token_info->scope,
-      GCMRegistrationManagerImpl::ConstructGCMVersion(
-          chrome_build_info_.version));
-  std::string source_to_record =
-      token_info->authorized_entity + "/" + token_info->scope;
-
-  bool use_subtype = GCMRegistrationManagerImpl::InstanceIDUsesSubtypeForAppId(
-      token_info->app_id);
-  std::string category = use_subtype
-                             ? chrome_build_info_.product_category_for_subtypes
-                             : token_info->app_id;
-  std::string subtype = use_subtype ? token_info->app_id : std::string();
-
-  StartUnregistrationRequest(std::move(token_info), category, subtype,
-                             std::move(request_handler), source_to_record,
-                             std::move(callback));
-}
-
 void GCMClientImpl::WaitForInitialConnectionReady(base::OnceClosure callback) {
   DCHECK(io_task_runner_->RunsTasksInCurrentSequence());
   // TODO(crbug.com/589587357): Upgrade to `CHECK_EQ(state_, READY)` once
@@ -551,11 +462,6 @@ void GCMClientImpl::SetDeviceCredentialsCallback(bool success) {
   DCHECK(success);
 }
 
-void GCMClientImpl::UpdateRegistrationCallback(bool success) {
-  // TODO(fgorski): This is one of the signals that store needs a rebuild.
-  DCHECK(success);
-}
-
 void GCMClientImpl::DestroyStoreCallback(bool success) {
   ResetCache();
 
@@ -610,194 +516,8 @@ void GCMClientImpl::ResetCache() {
   if (registration_manager_) {
     registration_manager_->SetDeviceCheckinInfo(device_checkin_info_);
     registration_manager_->CancelPendingRequests();
+    registration_manager_->OnStoreClosed();
   }
-  pending_unregistration_requests_.clear();
-}
-
-void GCMClientImpl::Register(
-    scoped_refptr<GCMRegistrationInfo> gcm_registration_info) {
-  DCHECK_EQ(state_, READY);
-  DCHECK(io_task_runner_->RunsTasksInCurrentSequence());
-  CHECK(gcm_registration_info);
-  CHECK(registration_manager_);
-
-  // Registrations should never pass as an app_id the special category used
-  // internally when registering with a subtype. See security note in
-  // GCMClientImpl::HandleIncomingMessage.
-  CHECK_NE(gcm_registration_info->app_id,
-           chrome_build_info_.product_category_for_subtypes);
-
-  if (std::optional<std::string> cached_registration_id =
-          registration_manager_->GetCachedRegistrationId(
-              gcm_registration_info)) {
-    observers_.Notify(&Observer::OnRegisterFinished, gcm_registration_info,
-                      *cached_registration_id, SUCCESS);
-    return;
-  }
-
-  std::string senders;
-  for (const auto& kv : gcm_registration_info->sender_ids) {
-    if (!senders.empty()) {
-      senders.append(",");
-    }
-    senders.append(kv);
-  }
-  auto request_handler =
-      std::make_unique<GCMRegistrationRequestHandler>(senders);
-
-  registration_manager_->StartRegistrationRequest(
-      gcm_registration_info, /*category=*/gcm_registration_info->app_id,
-      /*subtype=*/std::string(), std::move(request_handler),
-      /*source_to_record=*/senders,
-      base::BindOnce(&GCMClientImpl::OnRegisterFinished,
-                     weak_ptr_factory_.GetWeakPtr(), gcm_registration_info));
-}
-
-void GCMClientImpl::OnRegisterFinished(
-    scoped_refptr<GCMRegistrationInfo> gcm_registration_info,
-    const std::string& registration_id,
-    Result result) {
-  observers_.Notify(&Observer::OnRegisterFinished,
-                    std::move(gcm_registration_info), registration_id, result);
-}
-
-bool GCMClientImpl::ValidateRegistration(
-    scoped_refptr<RegistrationInfo> registration_info,
-    const std::string& registration_id) {
-  DCHECK_EQ(state_, READY);
-  DCHECK(io_task_runner_->RunsTasksInCurrentSequence());
-  CHECK(registration_manager_);
-  return registration_manager_->ValidateRegistration(
-      std::move(registration_info), registration_id);
-}
-
-void GCMClientImpl::Unregister(
-    scoped_refptr<GCMRegistrationInfo> gcm_registration_info) {
-  DCHECK_EQ(state_, READY);
-  DCHECK(io_task_runner_->RunsTasksInCurrentSequence());
-  CHECK(gcm_registration_info);
-  CHECK(registration_manager_);
-
-  // Remove the registration from the cache and the store.
-  // TODO(crbug.com/589661362): Remove it only when the request is successful.
-  if (!RemoveCachedRegistration(gcm_registration_info)) {
-    NotifyUnregisterFinished(std::move(gcm_registration_info),
-                             INVALID_PARAMETER);
-    return;
-  }
-
-  auto request_handler = std::make_unique<GCMUnregistrationRequestHandler>(
-      gcm_registration_info->app_id);
-
-  StartUnregistrationRequest(
-      gcm_registration_info, /*category=*/gcm_registration_info->app_id,
-      /*subtype=*/std::string(), std::move(request_handler),
-      /*source_to_record=*/std::string(),
-      base::BindOnce(&GCMClientImpl::NotifyUnregisterFinished,
-                     weak_ptr_factory_.GetWeakPtr(), gcm_registration_info));
-}
-
-bool GCMClientImpl::RemoveCachedRegistration(
-    const scoped_refptr<RegistrationInfo>& registration_info) {
-  DCHECK(io_task_runner_->RunsTasksInCurrentSequence());
-  CHECK(registration_manager_);
-
-  RegistrationInfoMap& registrations =
-      registration_manager_->mutable_registrations();
-  auto iter = registrations.find(registration_info);
-  if (iter == registrations.end()) {
-    return false;
-  }
-  registrations.erase(iter);
-
-  gcm_store_->RemoveRegistration(
-      registration_info->GetSerializedKey(),
-      base::BindOnce(&GCMClientImpl::UpdateRegistrationCallback,
-                     weak_ptr_factory_.GetWeakPtr()));
-  return true;
-}
-
-bool GCMClientImpl::RemoveAllCachedInstanceIDTokens(const std::string& app_id) {
-  DCHECK(io_task_runner_->RunsTasksInCurrentSequence());
-  CHECK(registration_manager_);
-
-  size_t removed_count = std::erase_if(
-      registration_manager_->mutable_registrations(),
-      [this, &app_id](const auto& entry) {
-        const InstanceIDTokenInfo* cached_token_info =
-            InstanceIDTokenInfo::FromRegistrationInfo(entry.first.get());
-        if (!cached_token_info || cached_token_info->app_id != app_id) {
-          return false;
-        }
-        gcm_store_->RemoveRegistration(
-            cached_token_info->GetSerializedKey(),
-            base::BindOnce(&GCMClientImpl::UpdateRegistrationCallback,
-                           weak_ptr_factory_.GetWeakPtr()));
-        return true;
-      });
-  return removed_count > 0;
-}
-
-void GCMClientImpl::StartUnregistrationRequest(
-    scoped_refptr<RegistrationInfo> registration_info,
-    const std::string& category,
-    const std::string& subtype,
-    std::unique_ptr<UnregistrationRequest::CustomRequestHandler>
-        request_handler,
-    const std::string& source_to_record,
-    base::OnceCallback<void(Result result)> callback) {
-  DCHECK(io_task_runner_->RunsTasksInCurrentSequence());
-
-  UnregistrationRequest::RequestInfo request_info(
-      device_checkin_info_.android_id(), device_checkin_info_.secret(),
-      category, subtype);
-
-  auto unregistration_request = std::make_unique<UnregistrationRequest>(
-      gservices_settings_.GetRegistrationURL(), request_info,
-      std::move(request_handler), fcm::GetBackoffPolicy(),
-      base::BindOnce(&GCMClientImpl::OnUnregistrationRequestCompleted,
-                     weak_ptr_factory_.GetWeakPtr(), registration_info,
-                     std::move(callback)),
-      kMaxUnregistrationRetries, url_loader_factory_, io_task_runner_,
-      &recorder_, source_to_record);
-  unregistration_request->Start();
-  pending_unregistration_requests_.emplace(std::move(registration_info),
-                                           std::move(unregistration_request));
-}
-
-void GCMClientImpl::OnUnregistrationRequestCompleted(
-    scoped_refptr<RegistrationInfo> registration_info,
-    base::OnceCallback<void(Result result)> callback,
-    UnregistrationRequest::Status status) {
-  DCHECK(io_task_runner_->RunsTasksInCurrentSequence());
-  DVLOG(1) << "Unregister completed for app: " << registration_info->app_id
-           << " with " << (status ? "success." : "failure.");
-
-  Result result;
-  switch (status) {
-    case UnregistrationRequest::SUCCESS:
-      result = SUCCESS;
-      break;
-    case UnregistrationRequest::INVALID_PARAMETERS:
-      result = INVALID_PARAMETER;
-      break;
-    default:
-      // All other errors are currently treated as SERVER_ERROR (including
-      // REACHED_MAX_RETRIES due to the device being offline!).
-      result = SERVER_ERROR;
-      break;
-  }
-  std::move(callback).Run(result);
-
-  pending_unregistration_requests_.erase(registration_info);
-}
-
-void GCMClientImpl::NotifyUnregisterFinished(
-    scoped_refptr<GCMRegistrationInfo> gcm_registration_info,
-    Result result) {
-  DCHECK(io_task_runner_->RunsTasksInCurrentSequence());
-  observers_.Notify(&Observer::OnUnregisterFinished,
-                    std::move(gcm_registration_info), result);
 }
 
 void GCMClientImpl::Send(const std::string& app_id,
@@ -884,10 +604,11 @@ GCMClient::GCMStatistics GCMClientImpl::GetStatistics() const {
   }
 
   recorder_.CollectActivities(&stats.recorded_activities);
-
-  CHECK(registration_manager_);
-  stats.registered_app_ids = registration_manager_->GetRegisteredAppIds();
   return stats;
+}
+
+GCMRegistrationManager* GCMClientImpl::GetRegistrationManager() {
+  return registration_manager_.get();
 }
 
 void GCMClientImpl::OnActivityRecorded() {

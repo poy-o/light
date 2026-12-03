@@ -20,6 +20,7 @@ import static org.mockito.Mockito.when;
 
 import static org.chromium.chrome.browser.magic_stack.ModuleDelegate.ModuleType.AUXILIARY_SEARCH;
 import static org.chromium.chrome.browser.magic_stack.ModuleDelegate.ModuleType.DEFAULT_BROWSER_PROMO;
+import static org.chromium.chrome.browser.magic_stack.ModuleDelegate.ModuleType.FUSEBOX_PROMO;
 import static org.chromium.chrome.browser.magic_stack.ModuleDelegate.ModuleType.NTP_THEME_PROMO;
 import static org.chromium.chrome.browser.magic_stack.ModuleDelegate.ModuleType.PRICE_CHANGE;
 import static org.chromium.chrome.browser.magic_stack.ModuleDelegate.ModuleType.QUICK_DELETE_PROMO;
@@ -27,6 +28,7 @@ import static org.chromium.chrome.browser.magic_stack.ModuleDelegate.ModuleType.
 import static org.chromium.chrome.browser.magic_stack.ModuleDelegate.ModuleType.SINGLE_TAB;
 import static org.chromium.chrome.browser.magic_stack.ModuleDelegate.ModuleType.TAB_GROUP_PROMO;
 import static org.chromium.chrome.browser.magic_stack.ModuleDelegate.ModuleType.TAB_GROUP_SYNC_PROMO;
+import static org.chromium.chrome.browser.ntp_customization.NtpCustomizationViewProperties.ALL_NTP_CARDS_SWITCH_ON_CHECKED_CHANGE_LISTENER;
 import static org.chromium.chrome.browser.ntp_customization.NtpCustomizationViewProperties.BACK_PRESS_HANDLER;
 import static org.chromium.chrome.browser.ntp_customization.NtpCustomizationViewProperties.LIST_CONTAINER_VIEW_DELEGATE;
 
@@ -82,6 +84,7 @@ public class NtpCardsMediatorUnitTest {
     @Mock private PropertyModel mNtpCardsPropertyModel;
     @Mock private BottomSheetDelegate mDelegate;
     @Mock private Profile mProfile;
+    @Mock private Profile mOriginalProfile;
     @Mock private PrefService mPrefService;
     @Mock private HomeModulesConfigManager mHomeModulesConfigManager;
     @Mock private ModuleRegistry mModuleRegistry;
@@ -99,7 +102,6 @@ public class NtpCardsMediatorUnitTest {
         mCompoundButton = new CheckBox(mContext);
         mProfileSupplier = () -> mProfile;
         UserPrefs.setPrefServiceForTesting(mPrefService);
-        HomeModulesConfigManager.setInstanceForTesting(mHomeModulesConfigManager);
         mNtpCardsMediator =
                 new NtpCardsMediator(
                         mContainerPropertyModel,
@@ -107,7 +109,8 @@ public class NtpCardsMediatorUnitTest {
                         mNtpCardsPropertyModel,
                         mDelegate,
                         mProfileSupplier,
-                        mModuleRegistry);
+                        mModuleRegistry,
+                        mHomeModulesConfigManager);
         mListContainerViewDelegate = mNtpCardsMediator.createListDelegate();
     }
 
@@ -120,7 +123,9 @@ public class NtpCardsMediatorUnitTest {
     @Test
     public void testListContainerViewDelegate() {
         List<Integer> expectedModules = List.of(SINGLE_TAB, PRICE_CHANGE);
-        when(mModuleRegistry.getModuleListShownInSettings()).thenReturn(expectedModules);
+        when(mProfile.getOriginalProfile()).thenReturn(mOriginalProfile);
+        when(mModuleRegistry.getModuleListShownInSettings(mOriginalProfile))
+                .thenReturn(expectedModules);
 
         // Verifies that the content of the delegate.getListItems() comes from
         // homeModulesConfigManager.
@@ -137,7 +142,8 @@ public class NtpCardsMediatorUnitTest {
                         TAB_GROUP_PROMO,
                         TAB_GROUP_SYNC_PROMO,
                         QUICK_DELETE_PROMO,
-                        NTP_THEME_PROMO);
+                        NTP_THEME_PROMO,
+                        FUSEBOX_PROMO);
         for (int type : types) {
             assertEquals(
                     HomeModulesUtils.getTitleForModuleType(type, mContext),
@@ -189,7 +195,8 @@ public class NtpCardsMediatorUnitTest {
                 mNtpCardsPropertyModel,
                 mDelegate,
                 mProfileSupplier,
-                mModuleRegistry);
+                mModuleRegistry,
+                mHomeModulesConfigManager);
         verify(mBottomSheetPropertyModel).set(BACK_PRESS_HANDLER, null);
 
         // Verifies that when the feed settings bottom sheet is part of the navigation flow starting
@@ -204,7 +211,8 @@ public class NtpCardsMediatorUnitTest {
                 mNtpCardsPropertyModel,
                 mDelegate,
                 mProfileSupplier,
-                mModuleRegistry);
+                mModuleRegistry,
+                mHomeModulesConfigManager);
         verify(mBottomSheetPropertyModel)
                 .set(eq(BACK_PRESS_HANDLER), mBackPressHandlerCaptor.capture());
         mBackPressHandlerCaptor.getValue().onClick(backButton);
@@ -218,6 +226,8 @@ public class NtpCardsMediatorUnitTest {
 
         verify(mBottomSheetPropertyModel).set(eq(BACK_PRESS_HANDLER), eq(null));
         verify(mContainerPropertyModel).set(eq(LIST_CONTAINER_VIEW_DELEGATE), eq(null));
+        verify(mNtpCardsPropertyModel)
+                .set(eq(ALL_NTP_CARDS_SWITCH_ON_CHECKED_CHANGE_LISTENER), eq(null));
         verify(spy).updateUserPrefs();
     }
 

@@ -382,6 +382,13 @@ BASE_FEATURE(kWebRtcHWEncoding,
              "webrtc-hw-encoding",
              base::FEATURE_ENABLED_BY_DEFAULT);
 
+// When enabled, active WebRTC peer connections hold a kPreventAppSuspension
+// wake lock so the system does not suspend mid-call. Disabling this lets use
+// cases such as persistent security camera dashboards or receive-only
+// livestreams allow the system to suspend normally. Does not affect WebRTC
+// connectivity or any other wake lock mechanism.
+BASE_FEATURE(kWebRtcSuspendInhibition, base::FEATURE_ENABLED_BY_DEFAULT);
+
 // Enables a discard operation on WebContents to free associated resources.
 // Eliminates the need to destroy the WebContents object to free its resources.
 BASE_FEATURE(kWebContentsDiscard,
@@ -579,18 +586,6 @@ BASE_FEATURE_PARAM(std::string,
 // the WebUI implementation of top chrome. Individual features will be
 // additionally gated by this flag.
 BASE_FEATURE(kInitialWebUI, base::FEATURE_DISABLED_BY_DEFAULT);
-
-// If enabled, the initial WebUI will not share processes with other WebUIs,
-// including non-initial topchrome WebUIs. Process sharing will still happen
-// between initial WebUIs.
-// NOTE: This is explicitly not enabled by default, and exists only as a
-// pre-emptive killswitch if other topchrome WebUIs are incompatible with the
-// optimizations done for the initial WebUI.
-BASE_FEATURE_PARAM(bool,
-                   kInitialWebUIUseSeparateProcess,
-                   &features::kInitialWebUI,
-                   "use_separate_process",
-                   false);
 
 // If enabled, the initial WebUI GPU stream is set to UI priority.
 BASE_FEATURE_PARAM(bool,
@@ -872,11 +867,19 @@ const base::FeatureParam<bool>
 
 // If true, `PrefetchStreamingURLLoader` uses the prefetch timeout (see
 // `PrefetchTimeoutDuration()`) also for a prefetch ahead of an imminent
-// navigation.
+// navigation, unless overridden by a positive `prefetch_loader_timeout`.
 const base::FeatureParam<bool>
     kPrefetchAheadOfImminentNavigationUsePrefetchLoaderTimeout{
         &kPrefetchAheadOfImminentNavigation, "use_prefetch_loader_timeout",
         false};
+
+// If positive, overrides the `PrefetchStreamingURLLoader` timeout (see
+// `PrefetchTimeoutDuration()`) for a prefetch ahead of an imminent navigation.
+// Takes precedence over `use_prefetch_loader_timeout`.
+const base::FeatureParam<base::TimeDelta>
+    kPrefetchAheadOfImminentNavigationPrefetchLoaderTimeout{
+        &kPrefetchAheadOfImminentNavigation, "prefetch_loader_timeout",
+        base::Seconds(0)};
 
 // Allow starting prefetch request from off the main thread. Please see
 // crbug.com/452389538 for more details.
@@ -1342,7 +1345,7 @@ BASE_FEATURE(kTrackEmptyRendererProcessesForReuse,
 // Enables migration of the network context data from `unsandboxed_data_path` to
 // `data_path`. See the explanation in network_context.mojom.
 BASE_FEATURE(kTriggerNetworkDataMigration,
-#if BUILDFLAG(IS_WIN)
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
              base::FEATURE_ENABLED_BY_DEFAULT
 #else
              base::FEATURE_DISABLED_BY_DEFAULT
@@ -1464,10 +1467,6 @@ BASE_FEATURE(kWebUICodeCache, base::FEATURE_DISABLED_BY_DEFAULT);
 // Enables build-time generated resource-bundled code caches for WebUI pages.
 // See crbug.com/375509504 for details.
 BASE_FEATURE(kWebUIBundledCodeCache, base::FEATURE_DISABLED_BY_DEFAULT);
-
-// Enables populating the WebUI URL to code cache resource map.
-const base::FeatureParam<bool> kWebUIBundledCodeCacheGenerateResourceMap{
-    &kWebUIBundledCodeCache, "WebUIBundledCodeCacheGenerateResourceMap", true};
 
 #if !BUILDFLAG(IS_ANDROID)
 // Reports WebUI Javascript errors to the crash server on all desktop platforms.

@@ -255,6 +255,62 @@ TEST(EventTest, SingleClickRightLeft) {
   MouseEvent::ResetLastClickForTest();
 }
 
+// Verifies that disabling click-count synthesis prevents
+// MouseEvent::InitializeNative() from overwriting click counts via the
+// process-global last_click_event_.
+TEST(EventTest, SynthesizeClickCountDisabled) {
+  const bool old_enabled = MouseEvent::IsSynthesizeClickCountEnabled();
+  absl::Cleanup restore_state = [old_enabled] {
+    MouseEvent::SetSynthesizeClickCountEnabled(old_enabled);
+    MouseEvent::ResetLastClickForTest();
+  };
+  MouseEvent::ResetLastClickForTest();
+  MouseEvent::SetSynthesizeClickCountEnabled(true);
+
+  const gfx::Point point(10, 10);
+  const base::TimeTicks time1 = base::TimeTicks::Now();
+  const base::TimeTicks time2 = time1 + base::Milliseconds(50);
+  const base::TimeTicks time3 = time2 + base::Milliseconds(50);
+
+  // When enabled, InitializeNative() synthesizes repeat click counts.
+  MouseEvent press1(EventType::kMousePressed, point, point, time1,
+                    EF_LEFT_MOUSE_BUTTON, EF_LEFT_MOUSE_BUTTON);
+  press1.InitializeNative();
+  EXPECT_EQ(1, press1.GetClickCount());
+
+  MouseEvent press2(EventType::kMousePressed, point, point, time2,
+                    EF_LEFT_MOUSE_BUTTON, EF_LEFT_MOUSE_BUTTON);
+  press2.InitializeNative();
+  EXPECT_EQ(2, press2.GetClickCount());
+
+  // When disabled, InitializeNative() preserves existing click counts even when
+  // `last_click_event_` holds a recent click at the same coordinates.
+  MouseEvent::SetSynthesizeClickCountEnabled(false);
+  EXPECT_FALSE(MouseEvent::IsSynthesizeClickCountEnabled());
+
+  MouseEvent press3(EventType::kMousePressed, point, point, time3,
+                    EF_LEFT_MOUSE_BUTTON, EF_LEFT_MOUSE_BUTTON);
+  press3.InitializeNative();
+  EXPECT_EQ(1, press3.GetClickCount());
+
+  const base::TimeTicks time4 = time3 + base::Seconds(2);
+  MouseEvent explicit_double(EventType::kMousePressed, point, point, time4,
+                             EF_LEFT_MOUSE_BUTTON, EF_LEFT_MOUSE_BUTTON);
+  explicit_double.SetClickCount(2);
+  explicit_double.InitializeNative();
+  EXPECT_EQ(2, explicit_double.GetClickCount());
+
+#if BUILDFLAG(IS_OZONE)
+  // Wrapping an existing Ozone MouseEvent via PlatformEvent preserves its click
+  // count when click-count synthesis is disabled.
+  MouseEvent wrapped_single(static_cast<PlatformEvent>(&press3));
+  EXPECT_EQ(1, wrapped_single.GetClickCount());
+
+  MouseEvent wrapped_double(static_cast<PlatformEvent>(&explicit_double));
+  EXPECT_EQ(2, wrapped_double.GetClickCount());
+#endif  // BUILDFLAG(IS_OZONE)
+}
+
 TEST(EventTest, KeyEvent) {
   ui::ScopedKeyboardLayout keyboard_layout(ui::KEYBOARD_LAYOUT_ENGLISH_US);
 
@@ -383,6 +439,16 @@ TEST(EventTest, NormalizeKeyEventFlags) {
     keyev.NormalizeFlags();
     EXPECT_EQ(EF_NONE, keyev.flags());
   }
+  {
+    KeyEvent keyev(EventType::kKeyPressed, VKEY_LWIN, EF_NONE);
+    keyev.NormalizeFlags();
+    EXPECT_EQ(EF_COMMAND_DOWN, keyev.flags());
+  }
+  {
+    KeyEvent keyev(EventType::kKeyReleased, VKEY_RWIN, EF_COMMAND_DOWN);
+    keyev.NormalizeFlags();
+    EXPECT_EQ(EF_NONE, keyev.flags());
+  }
 }
 
 TEST(EventTest, KeyEventCopy) {
@@ -390,6 +456,47 @@ TEST(EventTest, KeyEventCopy) {
   std::unique_ptr<KeyEvent> copied_key(new KeyEvent(key));
   EXPECT_EQ(copied_key->type(), key.type());
   EXPECT_EQ(copied_key->key_code(), key.key_code());
+}
+
+// Tests that every event gets its own unique id regardless of its type.
+TEST(EventTest, UniqueEventId) {
+  const KeyEvent key1(EventType::kKeyPressed, VKEY_A, EF_NONE);
+  const KeyEvent key2(EventType::kKeyPressed, VKEY_A, EF_NONE);
+  const MouseEvent mouse(EventType::kMousePressed, gfx::Point(), gfx::Point(),
+                         EventTimeForNow(), EF_NONE, EF_NONE);
+  const TouchEvent touch(EventType::kTouchPressed, gfx::Point(),
+                         EventTimeForNow(), PointerDetails());
+  const GestureEvent gesture(0, 0, EF_NONE, EventTimeForNow(),
+                             GestureEventDetails(EventType::kGestureTap));
+
+  const std::array<uint32_t, 5> ids = {
+      key1.unique_event_id(), key2.unique_event_id(), mouse.unique_event_id(),
+      touch.unique_event_id(), gesture.unique_event_id()};
+  for (size_t i = 0; i < ids.size(); ++i) {
+    EXPECT_NE(0u, ids[i]);
+    for (size_t j = i + 1; j < ids.size(); ++j) {
+      EXPECT_NE(ids[i], ids[j]) << i << " vs " << j;
+    }
+  }
+}
+
+// Tests that a copy of an event shares the unique id of the original.
+TEST(EventTest, UniqueEventIdIsCopied) {
+  const KeyEvent key(EventType::kKeyPressed, VKEY_A, EF_NONE);
+  const KeyEvent copied_key(key);
+  EXPECT_EQ(key.unique_event_id(), copied_key.unique_event_id());
+  EXPECT_EQ(key.unique_event_id(), key.Clone()->unique_event_id());
+
+  KeyEvent assigned_key(EventType::kKeyReleased, VKEY_B, EF_NONE);
+  EXPECT_NE(key.unique_event_id(), assigned_key.unique_event_id());
+  assigned_key = key;
+  EXPECT_EQ(key.unique_event_id(), assigned_key.unique_event_id());
+
+  const TouchEvent touch(EventType::kTouchPressed, gfx::Point(),
+                         EventTimeForNow(), PointerDetails());
+  const TouchEvent copied_touch(touch);
+  EXPECT_EQ(touch.unique_event_id(), copied_touch.unique_event_id());
+  EXPECT_EQ(touch.unique_event_id(), touch.Clone()->unique_event_id());
 }
 
 TEST(EventTest, KeyEventCode) {

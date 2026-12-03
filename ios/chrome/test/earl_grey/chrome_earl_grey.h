@@ -47,6 +47,13 @@ void GREYAssertErrorNil(NSError* error);
 void GREYAssertErrorNil(NSError* error, NSString* format, ...)
     NS_FORMAT_FUNCTION(2, 3);
 
+// Returns the center of the band of `region` with the greatest clearance
+// outside `excluded` (above, below, left, or right of `excluded`). `excluded`
+// is clipped to `region` so views extending past `region` (e.g., into
+// safe-area insets) still produce an in-bounds point; callers must ensure
+// `excluded` does not cover all of `region`.
+CGPoint PointInRegionOutsideOfRect(CGRect region, CGRect excluded);
+
 }  // namespace chrome_test_util
 
 // Overload of grey_longPressWithDuration() taking a base::TimeDelta.
@@ -139,9 +146,9 @@ id<GREYAction> grey_longPressWithDuration(base::TimeDelta duration);
 // Waits for `matcher` to not return any elements.
 - (void)waitForUIElementToDisappearWithMatcher:(id<GREYMatcher>)matcher;
 
-// Performs a tap on `button` with a timeout, or a GREYAssert is induced.
-// Occasionally EG doesn't sync up properly to the animations of tab switcher,
-// so it is necessary to poll.
+// Waits for `button` to be sufficiently visible and taps it within a timeout,
+// or a GREYAssert is induced. Occasionally EG doesn't sync up properly to the
+// animations of tab switcher, so it is necessary to poll.
 - (void)waitForAndTapButton:(id<GREYMatcher>)button;
 
 // Taps on the Copy Link context menu action and verifies that the `text` has
@@ -1069,6 +1076,9 @@ id<GREYAction> grey_longPressWithDuration(base::TimeDelta duration);
 
 // Returns whether Next Old Design is enabled.
 - (BOOL)isNextOldDesignEnabled;
+
+// Returns whether the 5-button App Bar layout is enabled.
+- (BOOL)isFiveButtonAppBarLayoutEnabled;
 
 // Returns whether overflow menu refactoring on the NTP is enabled.
 - (BOOL)isOverflowMenuNTPRefactorEnabled;

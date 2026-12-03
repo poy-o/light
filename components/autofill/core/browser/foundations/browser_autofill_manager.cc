@@ -116,7 +116,6 @@
 #include "components/autofill/core/browser/payments/iban_manager.h"
 #include "components/autofill/core/browser/payments/save_and_fill_manager.h"
 #include "components/autofill/core/browser/permissions/autofill_ai/autofill_ai_permission_util.h"
-#include "components/autofill/core/browser/proto/api_v1.pb.h"
 #include "components/autofill/core/browser/single_field_fillers/autocomplete/autocomplete_history_manager.h"
 #include "components/autofill/core/browser/single_field_fillers/payments/merchant_promo_code_manager.h"
 #include "components/autofill/core/browser/studies/autofill_ablation_study.h"
@@ -519,10 +518,6 @@ bool IsTriggerSourceOnlyRelevantForCompose(
     case AutofillSuggestionTriggerSource::kProactivePasswordRecovery:
     case AutofillSuggestionTriggerSource::kGmailOneTimePasswordAvailable:
     case AutofillSuggestionTriggerSource::kGlic:
-    case AutofillSuggestionTriggerSource::kAtMemoryContextMenu:
-    case AutofillSuggestionTriggerSource::kAtMemoryDoubleCtrl:
-    case AutofillSuggestionTriggerSource::kAtMemoryInactivityNudge:
-    case AutofillSuggestionTriggerSource::kAtMemoryKeyboardShortcut:
       return false;
   }
   NOTREACHED();
@@ -530,7 +525,7 @@ bool IsTriggerSourceOnlyRelevantForCompose(
 
 // Returns `true` if this suggestion trigger source should replace the currently
 // showing suggestions. `true` for everything but IPH-like nudges to start using
-// a product (Compose, AtMemory).
+// a product (Compose).
 bool CanReplaceCurrentSuggestions(AutofillSuggestionTriggerSource source) {
   switch (source) {
     case mojom::AutofillSuggestionTriggerSource::kUnspecified:
@@ -549,12 +544,8 @@ bool CanReplaceCurrentSuggestions(AutofillSuggestionTriggerSource source) {
     case mojom::AutofillSuggestionTriggerSource::kProactivePasswordRecovery:
     case mojom::AutofillSuggestionTriggerSource::kGmailOneTimePasswordAvailable:
     case mojom::AutofillSuggestionTriggerSource::kGlic:
-    case mojom::AutofillSuggestionTriggerSource::kAtMemoryContextMenu:
-    case mojom::AutofillSuggestionTriggerSource::kAtMemoryDoubleCtrl:
-    case mojom::AutofillSuggestionTriggerSource::kAtMemoryKeyboardShortcut:
       return true;
     case mojom::AutofillSuggestionTriggerSource::kComposeDelayedProactiveNudge:
-    case mojom::AutofillSuggestionTriggerSource::kAtMemoryInactivityNudge:
       return false;
   }
   NOTREACHED();
@@ -607,12 +598,6 @@ FillingProductSet GetFillingProductsToSuggest(
     case kGlic:
       return {FillingProduct::kAddress, FillingProduct::kCreditCard,
               FillingProduct::kPassword};
-    case kAtMemoryContextMenu:
-    case kAtMemoryDoubleCtrl:
-    case kAtMemoryKeyboardShortcut:
-      return {FillingProduct::kAtMemory};
-    case kAtMemoryInactivityNudge:
-      return {};
     case kGmailOneTimePasswordAvailable:
       return {FillingProduct::kOneTimePassword};
   }
@@ -1136,9 +1121,15 @@ void BrowserAutofillManager::OnFormSubmittedImpl(const FormData& form,
       form, submitted_form.get());
 
   if (!submitted_form) {
-    // We always give Autocomplete a chance to save the data.
+    // We always give Autocomplete a chance to save the data. Pass an updated
+    // clone of the cached `FormStructure` if available so Autocomplete can
+    // respect cached field type predictions even when `ShouldUploadForm()` is
+    // false.
     if (!client().IsOffTheRecord()) {
-      client().GetSingleFieldFillRouter().OnWillSubmitForm(form, nullptr);
+      std::unique_ptr<FormStructure> cached_updated_form =
+          CloneAndUpdateCachedForm(form);
+      client().GetSingleFieldFillRouter().OnWillSubmitForm(
+          form, cached_updated_form.get());
     }
     return;
   }
@@ -1331,8 +1322,7 @@ void BrowserAutofillManager::OnAskForValuesToFillImpl(
   auto [form_structure, autofill_field] =
       FindMutableFormAndField(form.global_id(), field_id);
 
-  if (password_request.has_value() &&
-      !IsAtMemoryTriggerSource(trigger_source)) {
+  if (password_request.has_value()) {
     if (PasswordManagerDelegate* password_delegate =
             client().GetPasswordManagerDelegate(field_id)) {
       // This block implements the following behavior: For an <input
@@ -2049,8 +2039,7 @@ void BrowserAutofillManager::OnGenerateSuggestionsComplete(
   if (show_suggestions) {
     MaybeShowPrivateInferenceNotice(suggestions);
     // Send Autofill suggestions (could be an empty list).
-    external_delegate_->OnSuggestionsReturned(trigger_field, suggestions,
-                                              /*prefilled_query=*/{});
+    external_delegate_->OnSuggestionsReturned(trigger_field, suggestions);
   }
 }
 
@@ -2766,14 +2755,24 @@ void BrowserAutofillManager::OnDidDetectJavaScriptAutofillImpl(
   }
 }
 
-void BrowserAutofillManager::OnLoadedServerPredictionsImpl(
-    base::span<const raw_ref<FormStructure>> forms) {
-  for (const raw_ref<FormStructure>& form : forms) {
-    OnDidIdentifyFormForMetrics(
-        *form, autofill_metrics::FormEventLoggerBase::FormIdentificationTime::
-                   kAfterServerPredictions);
+void BrowserAutofillManager::OnFieldTypesDeterminedImpl(
+    base::span<const FormGlobalId> forms,
+    FieldTypeSource source) {
+  if (source != FieldTypeSource::kAutofillServer) {
+    return;
   }
-  HandleLoadedServerPredictionsForAutofillAi(forms);
+  // TODO(crbug.com/40232021): This is currently a no-op because
+  // `OnLoadedServerPredictions()` also calls `OnFormProcessed()`, which invokes
+  // `OnDidIdentifyFormForMetrics()` with `kAfterLocalHeuristics` (a strict
+  // superset of `kAfterServerPredictions`). Deduplicate once
+  // `OnFormProcessed()` is folded into `OnFieldTypesDeterminedImpl()`.
+  for (FormGlobalId form_id : forms) {
+    if (const FormStructure* form = FindCachedFormById(form_id)) {
+      OnDidIdentifyFormForMetrics(
+          *form, autofill_metrics::FormEventLoggerBase::FormIdentificationTime::
+                     kAfterServerPredictions);
+    }
+  }
 }
 
 void BrowserAutofillManager::HandleLoadedServerPredictionsForAutofillAi(
@@ -2822,7 +2821,8 @@ void BrowserAutofillManager::HandleLoadedServerPredictionsForAutofillAi(
     }
 
     auto deferred_add_cached_autofill_ai_predictions =
-        [](base::WeakPtr<AutofillManager> self, const FormGlobalId& form_id) {
+        [](base::WeakPtr<BrowserAutofillManager> self,
+           const FormGlobalId& form_id) {
           if (!self) {
             return;
           }
@@ -2840,8 +2840,7 @@ void BrowserAutofillManager::HandleLoadedServerPredictionsForAutofillAi(
           if (!form) {
             return;
           }
-          auto* self_as_bam = static_cast<BrowserAutofillManager*>(self.get());
-          self_as_bam->AddCachedAutofillAiPredictions(*model_cache, *form);
+          self->AddCachedAutofillAiPredictions(*model_cache, *form);
         };
     if (features::kAutofillAiServerModelSendPageContent.Get()) {
       LOG_AF(log_manager())
@@ -2852,7 +2851,7 @@ void BrowserAutofillManager::HandleLoadedServerPredictionsForAutofillAi(
           &AutofillAiModelExecutor::GetPredictions,
           model_executor->GetWeakPtr(), form->ToFormData(),
           base::BindOnce(deferred_add_cached_autofill_ai_predictions,
-                         GetWeakPtr())));
+                         weak_ptr_factory_.GetWeakPtr())));
     } else {
       LOG_AF(log_manager())
           << LoggingScope::kAutofillAi << "Requesting model run for form."
@@ -2860,64 +2859,10 @@ void BrowserAutofillManager::HandleLoadedServerPredictionsForAutofillAi(
       model_executor->GetPredictions(
           form->ToFormData(),
           base::BindOnce(deferred_add_cached_autofill_ai_predictions,
-                         GetWeakPtr()),
+                         weak_ptr_factory_.GetWeakPtr()),
           std::nullopt);
     }
   }
-}
-
-void BrowserAutofillManager::AddCachedAutofillAiPredictions(
-    const AutofillAiModelCache& cache,
-    FormStructure& form) {
-  // Mixing Autofill AI model predictions (which come from the online LLM) and
-  // Autofill AI server predictions (which come from the Autofill crowdsourcing
-  // server) may lead to too many false positives. We therefore favor server
-  // predictions over model predictions. (There's no specific reason for this
-  // precedence -- preferring model predictions may work just as well.)
-  if (std::ranges::any_of(form.fields(),
-                          [](const std::unique_ptr<AutofillField>& field) {
-                            return field->Type().GetGroups().contains(
-                                FieldTypeGroup::kAutofillAi);
-                          })) {
-    return;
-  }
-
-  using FieldIdentifier = AutofillAiModelCache::FieldIdentifier;
-  using ModelFieldPrediction = AutofillAiModelCache::FieldPrediction;
-  const base::flat_map<FieldIdentifier, ModelFieldPrediction> predictions =
-      cache.GetFieldPredictions(form.form_signature());
-  if (predictions.empty()) {
-    return;
-  }
-  for (const std::unique_ptr<AutofillField>& field : form.fields()) {
-    auto it = predictions.find(FieldIdentifier{
-        .signature = field->GetFieldSignature(),
-        .rank_in_signature_group = field->rank_in_signature_group()});
-    if (it == predictions.end()) {
-      continue;
-    }
-    const ModelFieldPrediction& prediction = it->second;
-    for (FieldType type : prediction.field_types) {
-      using ServerPrediction = AutofillQueryResponse::FormSuggestion::
-          FieldSuggestion::FieldPrediction;
-      ServerPrediction server_prediction;
-      server_prediction.set_type(type);
-      server_prediction.set_source(ServerPrediction::SOURCE_AUTOFILL_AI);
-      field->MaybeAddServerPrediction(std::move(server_prediction));
-    }
-    if (prediction.format_string &&
-        AutofillFormatString::IsValid(prediction.format_string->value,
-                                      prediction.format_string->type)) {
-      field->set_format_string_unless_overruled(
-          *prediction.format_string, AutofillFormatStringSource::kModelResult);
-    }
-  }
-  form.RationalizeAndAssignSections(client().GetVariationConfigCountryCode(),
-                                    GetCurrentPageLanguage(), log_manager());
-  LogCurrentFieldTypes(&form);
-  NotifyObservers(&Observer::OnFieldTypesDetermined, form.global_id(),
-                  Observer::FieldTypeSource::kAutofillAiModel,
-                  /*small_forms_were_parsed=*/client().IsTabInActorMode());
 }
 
 void BrowserAutofillManager::AnalyzeJavaScriptChangedAutofilledValue(
@@ -3221,21 +3166,18 @@ void BrowserAutofillManager::LogAndRecordLoyaltyCardFill(
       client().GetLastCommittedPrimaryMainFrameURL());
 }
 
-std::unique_ptr<FormStructure> BrowserAutofillManager::ValidateSubmittedForm(
-    const FormData& form) {
-  // Ignore forms not present in our cache.  These are typically forms with
-  // wonky JavaScript that also makes them not auto-fillable.
-  const FormStructure* cached_submitted_form =
-      FindCachedFormById(form.global_id());
-  if (!cached_submitted_form || !ShouldUploadForm(*cached_submitted_form)) {
+std::unique_ptr<FormStructure> BrowserAutofillManager::CloneAndUpdateCachedForm(
+    const FormData& form) const {
+  const FormStructure* cached_form = FindCachedFormById(form.global_id());
+  if (!cached_form) {
     return nullptr;
   }
 
   // TODO(crbug.com/40232021): Optimize this after improving the relationship
   // between `FormStructure` and `FormData`.
-  std::unique_ptr<FormStructure> submitted_form =
-      FormStructure::Clone(*cached_submitted_form, /*pass_key=*/{});
-  submitted_form->UpdateFormData(form, base::PassKey<BrowserAutofillManager>());
+  std::unique_ptr<FormStructure> updated_form =
+      FormStructure::Clone(*cached_form, /*pass_key=*/{});
+  updated_form->UpdateFormData(form, base::PassKey<BrowserAutofillManager>());
 
   // The form signatures should match between query and upload requests to the
   // server, because the server stores votes and serves predictions keyed by
@@ -3245,11 +3187,23 @@ std::unique_ptr<FormStructure> BrowserAutofillManager::ValidateSubmittedForm(
   // submitted form. Therefore, copy over the signatures that were used in the
   // query request: the `form_signature()` and the
   // `structural_form_signature()`.
-  submitted_form->set_form_signature(cached_submitted_form->form_signature());
-  submitted_form->set_structural_form_signature(
-      cached_submitted_form->structural_form_signature());
+  updated_form->set_form_signature(cached_form->form_signature());
+  updated_form->set_structural_form_signature(
+      cached_form->structural_form_signature());
 
-  return submitted_form;
+  return updated_form;
+}
+
+std::unique_ptr<FormStructure> BrowserAutofillManager::ValidateSubmittedForm(
+    const FormData& form) {
+  // Ignore forms not present in our cache.  These are typically forms with
+  // wonky JavaScript that also makes them not auto-fillable.
+  const FormStructure* cached_submitted_form =
+      FindCachedFormById(form.global_id());
+  if (!cached_submitted_form || !ShouldUploadForm(*cached_submitted_form)) {
+    return nullptr;
+  }
+  return CloneAndUpdateCachedForm(form);
 }
 
 AutofillManager::MutableFormAndField

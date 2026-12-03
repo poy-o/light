@@ -228,7 +228,7 @@ class AutofillAiManagerTest
                               features::kAutofillAiWalletPrivatePasses},
         /*disabled_features=*/{});
     InitAutofillClient();
-    CreateAutofillDriver();
+    CreateAndActivateAutofillDriver();
     autofill_client().set_sync_service(&sync_service_);
     autofill_client().GetSyncService()->GetUserSettings()->SetSelectedType(
         syncer::UserSelectableType::kPayments, true);
@@ -312,6 +312,8 @@ class AutofillAiManagerTest
     webdata_helper_.WaitUntilIdle();
     return edm().GetEntityInstances();
   }
+
+  void WaitForWebDataIdle() { webdata_helper_.WaitUntilIdle(); }
 
   EntityDataManager& edm() { return *autofill_client().GetEntityDataManager(); }
   AutofillAiManager& manager() { return *manager_; }
@@ -856,10 +858,13 @@ TEST_F(AutofillAiManagerPersonalContextSaveTest,
                 AttributeType(AttributeTypeName::kPassportExpirationDate),
                 u"2026-01-01")));
 
-  // Once saved to Wallet, the personal context entity is deduplicated.
-  ASSERT_TRUE(
-      base::test::RunUntil([&] { return GetEntityInstances().size() == 1u; }));
-  base::span<const EntityInstance> saved = GetEntityInstances();
+  // Wait for the DB write first so `RunUntil()` only polls in-memory state
+  // while `ThreadPool` deduplicates the personal context entity, avoiding
+  // nested `RunLoop`s inside `RunUntil()`'s idle callback.
+  WaitForWebDataIdle();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return edm().GetEntityInstances().size() == 1u; }));
+  base::span<const EntityInstance> saved = edm().GetEntityInstances();
   EXPECT_EQ(saved[0].record_type(), EntityInstance::RecordType::kServerWallet);
 }
 
@@ -884,9 +889,13 @@ TEST_F(AutofillAiManagerPersonalContextSaveTest,
 
   EXPECT_TRUE(manager().OnFormSubmitted(*form, /*ukm_source_id=*/{}));
 
-  ASSERT_TRUE(
-      base::test::RunUntil([&] { return GetEntityInstances().size() == 1u; }));
-  base::span<const EntityInstance> saved = GetEntityInstances();
+  // Wait for the DB write first so `RunUntil()` only polls in-memory state
+  // while `ThreadPool` deduplicates the personal context entity, avoiding
+  // nested `RunLoop`s inside `RunUntil()`'s idle callback.
+  WaitForWebDataIdle();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return edm().GetEntityInstances().size() == 1u; }));
+  base::span<const EntityInstance> saved = edm().GetEntityInstances();
   EXPECT_EQ(saved[0].record_type(), EntityInstance::RecordType::kLocal);
   EXPECT_NE(saved[0].guid(), masked_passport().guid());
   EXPECT_THAT(
@@ -1438,7 +1447,8 @@ TEST_F(AutofillAiManagerImportFormTest,
 
 // Tests that the import prompt is not shown for a private pass when
 // `kAutofillRegionalizedPrivatePassesUxRefine` is enabled and the account
-// capability is `kUnknown`.
+// capability is `kUnknown`, while still logging that the capability was
+// unknown.
 TEST_F(AutofillAiManagerImportFormTest,
        DoesNotShowPrivatePassPromptIfCapabilityUnknown) {
   base::test::ScopedFeatureList feature_list{
@@ -1446,10 +1456,13 @@ TEST_F(AutofillAiManagerImportFormTest,
   autofill_client().ResetAccountCapabilities();
   autofill_client().SetCanUseModelExecutionFeatures(true);
   autofill_client().SetSupportsWalletPrivatePassesInAutofill(true);
+  base::HistogramTester histogram_tester;
 
   EXPECT_CALL(autofill_client(), ShowEntityImportBubble).Times(0);
   EXPECT_FALSE(
       manager().OnFormSubmitted(*CreatePassportForm(), /*ukm_source_id=*/{}));
+  histogram_tester.ExpectUniqueSample(
+      "Autofill.Ai.Import.CapabilityUnknown.EquallyWeightedButtons", true, 1);
 }
 
 // Tests that migration prompts are only shown three times per url and entity
@@ -3325,14 +3338,13 @@ TEST_F(AutofillAiManagerTest,
   FormStructure form_structure = FormStructure(form);
   AddPredictionsToFormStructure(form_structure, {{PASSPORT_NUMBER}});
 
+  AddOrUpdateEntityInstance(GetPassportEntityInstance());
+
   base::HistogramTester histogram_tester;
   EXPECT_CALL(pcontext_manager(), GetPrefetchStatusByEntityType(
                                       EntityType(EntityTypeName::kPassport)))
       .WillRepeatedly(Return(
           AutofillAiPersonalContextAccessManager::RequestStatus::kSuccess));
-  EXPECT_CALL(pcontext_manager(), ServerHasSpiiPresenceSignal(
-                                      EntityType(EntityTypeName::kPassport)))
-      .WillRepeatedly(Return(true));
 
   ukm::SourceId ukm_source_id =
       ukm::ConvertToSourceId(1, ukm::SourceIdType::NAVIGATION_ID);
@@ -3475,7 +3487,6 @@ TEST_F(AutofillAiManagerTest,
 
 struct PersonalContextCacheReadinessTestCase {
   AutofillAiPersonalContextAccessManager::RequestStatus prefetch_status;
-  bool server_has_spii_data;
   bool has_entity_data;
   PersonalContextCacheReadinessOnFirstInteraction expected_readiness;
 };
@@ -3507,9 +3518,6 @@ TEST_P(AutofillAiManagerCacheReadinessTest,
   EXPECT_CALL(pcontext_manager(), GetPrefetchStatusByEntityType(
                                       EntityType(EntityTypeName::kPassport)))
       .WillRepeatedly(Return(test_case.prefetch_status));
-  EXPECT_CALL(pcontext_manager(), ServerHasSpiiPresenceSignal(
-                                      EntityType(EntityTypeName::kPassport)))
-      .WillRepeatedly(Return(test_case.server_has_spii_data));
 
   if (test_case.has_entity_data) {
     AddOrUpdateEntityInstance(GetPassportEntityInstance());
@@ -3545,27 +3553,22 @@ INSTANTIATE_TEST_SUITE_P(
     ::testing::Values(
         PersonalContextCacheReadinessTestCase{
             AutofillAiPersonalContextAccessManager::RequestStatus::kNotStarted,
-            false, false,
+            false,
             PersonalContextCacheReadinessOnFirstInteraction::kNotStarted},
         PersonalContextCacheReadinessTestCase{
             AutofillAiPersonalContextAccessManager::RequestStatus::kPending,
-            false, false,
+            false,
             PersonalContextCacheReadinessOnFirstInteraction::kPendingInFlight},
         PersonalContextCacheReadinessTestCase{
             AutofillAiPersonalContextAccessManager::RequestStatus::kFailure,
-            false, false,
-            PersonalContextCacheReadinessOnFirstInteraction::kFailed},
+            false, PersonalContextCacheReadinessOnFirstInteraction::kFailed},
         PersonalContextCacheReadinessTestCase{
             AutofillAiPersonalContextAccessManager::RequestStatus::kSuccess,
-            false, false,
+            false,
             PersonalContextCacheReadinessOnFirstInteraction::kResolvedEmpty},
         PersonalContextCacheReadinessTestCase{
             AutofillAiPersonalContextAccessManager::RequestStatus::kSuccess,
-            true, false,
-            PersonalContextCacheReadinessOnFirstInteraction::kResolvedWithData},
-        PersonalContextCacheReadinessTestCase{
-            AutofillAiPersonalContextAccessManager::RequestStatus::kSuccess,
-            false, true,
+            true,
             PersonalContextCacheReadinessOnFirstInteraction::
                 kResolvedWithData}));
 

@@ -45,6 +45,7 @@
 #include "chrome/common/url_constants.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "components/lookalikes/core/lookalike_test_psl-reversed-inc.cc"
 #include "components/lookalikes/core/lookalike_url_util.h"
 #include "components/lookalikes/core/safety_tip_test_utils.h"
 #include "components/lookalikes/core/safety_tips.pb.h"
@@ -60,6 +61,7 @@
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/prerender_test_util.h"
 #include "content/public/test/test_navigation_observer.h"
+#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "net/dns/mock_host_resolver.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
 #include "ui/accessibility/ax_action_data.h"
@@ -432,6 +434,11 @@ class SafetyTipPageInfoBubbleViewBrowserTest : public InProcessBrowserTest {
   LookalikeTestHelper* test_helper() { return test_helper_.get(); }
 
  private:
+  // Frozen Public Suffix List; see
+  // components/lookalikes/core/lookalike_test_psl.gperf. Installed before
+  // browser threads start to avoid racing with background PSL lookups.
+  net::registry_controlled_domains::ScopedFindDomainGraphForTesting scoped_psl_{
+      lookalikes::test_psl::kDafsa};
   // TODO(https://crbug.com/423465927): Explore a better approach to make the
   // existing tests run with the prewarm feature enabled.
   test::ScopedPrewarmFeatureList prewarm_feature_list_{
@@ -1366,6 +1373,37 @@ IN_PROC_BROWSER_TEST_F(SafetyTipPageInfoBubbleViewBrowserTest,
   test_helper()->CheckInterstitialUkmCount(0);
 }
 
+// Tests that crashing the primary main frame closes the Safety Tip without
+// recording kCloseTab, and switching back to the crashed tab does not re-show
+// the bubble while the frame is not live.
+IN_PROC_BROWSER_TEST_F(SafetyTipPageInfoBubbleViewBrowserTest,
+                       CloseOnPrimaryMainFrameCrash) {
+  base::HistogramTester histogram_tester;
+
+  const GURL kNavigatedUrl = GetURL("accounts-google.com");
+  SetEngagementScore(browser(), kNavigatedUrl, kLowEngagement);
+  NavigateToURL(browser(), kNavigatedUrl,
+                ui::mojom::WindowOpenDisposition::kCurrentTab);
+  ASSERT_TRUE(IsUIShowing());
+
+  views::test::WidgetDestroyedWaiter waiter(
+      PageInfoBubbleViewBase::GetPageInfoBubbleForTesting(web_contents())
+          ->GetWidget());
+  content::CrashTab(web_contents());
+  waiter.Wait();
+
+  EXPECT_FALSE(IsUIShowing());
+  histogram_tester.ExpectUniqueSample(
+      GetInteractionHistogram("SafetyTip_Lookalike"),
+      SafetyTipInteraction::kNoAction, 1);
+
+  NavigateToURL(browser(), GURL("about:blank"),
+                ui::mojom::WindowOpenDisposition::kNewForegroundTab);
+  browser()->GetTabStripModel()->ActivateTabAt(0);
+  base::RunLoop().RunUntilIdle();
+  EXPECT_FALSE(IsUIShowing());
+}
+
 // Ensure that a metrics-only heuristic doesn't show up in PageInfo. Also
 // a regression test for crbug.com/40122365.
 IN_PROC_BROWSER_TEST_F(SafetyTipPageInfoBubbleViewBrowserTest,
@@ -1818,6 +1856,11 @@ class SafetyTipPageInfoBubbleViewPrerenderBrowserTest
   }
 
  private:
+  // Frozen Public Suffix List; see
+  // components/lookalikes/core/lookalike_test_psl.gperf. Installed before
+  // browser threads start to avoid racing with background PSL lookups.
+  net::registry_controlled_domains::ScopedFindDomainGraphForTesting scoped_psl_{
+      lookalikes::test_psl::kDafsa};
   content::test::PrerenderTestHelper prerender_helper_;
 };
 

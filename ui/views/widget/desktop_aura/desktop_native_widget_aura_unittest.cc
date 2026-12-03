@@ -188,6 +188,49 @@ TEST_F(DesktopNativeWidgetAuraTest, HostDeactivationDoesNotActivateChild) {
   top_level.CloseNow();
 }
 
+// Verifies that a child widget (e.g. a bubble) that was active when the window
+// tree host lost activation becomes active again when the host regains
+// activation, e.g. after a native file chooser opened from the bubble closes.
+// See crbug.com/40700105.
+TEST_F(DesktopNativeWidgetAuraTest, HostReactivationRestoresActiveChild) {
+  MockActivationController activation_controller;
+
+  Widget top_level;
+  top_level.Init(CreateParams(Widget::InitParams::CLIENT_OWNS_WIDGET,
+                              Widget::InitParams::TYPE_WINDOW));
+  top_level.Show();
+  top_level.Activate();
+  ASSERT_TRUE(top_level.IsActive());
+
+  Widget child;
+  Widget::InitParams child_params =
+      CreateParams(Widget::InitParams::CLIENT_OWNS_WIDGET,
+                   Widget::InitParams::TYPE_WINDOW_FRAMELESS);
+  child_params.parent = top_level.GetNativeView();
+  child_params.context = top_level.GetNativeWindow();
+  child_params.native_widget = new NativeWidgetAura(&child);
+  child.Init(std::move(child_params));
+  child.Show();
+  ASSERT_TRUE(child.IsActive());
+
+  // Another top-level window, e.g. a native file chooser, takes activation.
+  auto dialog = std::make_unique<Widget>();
+  dialog->Init(CreateParams(Widget::InitParams::CLIENT_OWNS_WIDGET,
+                            Widget::InitParams::TYPE_WINDOW));
+  dialog->Show();
+  dialog->Activate();
+  ASSERT_TRUE(dialog->IsActive());
+  ASSERT_FALSE(child.IsActive());
+
+  // Closing it returns activation to `top_level`'s host.
+  dialog.reset();
+  EXPECT_TRUE(child.IsActive());
+  EXPECT_FALSE(wm::IsActiveWindow(top_level.GetNativeView()));
+
+  child.CloseNow();
+  top_level.CloseNow();
+}
+
 // Verifies that synchronously destroying a CLIENT_OWNS_WIDGET Widget during
 // HandleActivationChanged() (leaving `weak_this` alive while clearing
 // `native_widget_delegate_`) does not dereference a null Widget, and that
@@ -1120,6 +1163,47 @@ TEST_F(DesktopNativeWidgetAuraTest, TopLevelOwnedPopupRealignedOnPureMove) {
             popup_window.top_level_widget()->GetWindowBoundsInScreen());
   EXPECT_EQ(gfx::Rect(popup_size), popup_window.owned_window()->bounds());
   EXPECT_EQ(moved_bounds, popup_window.owned_window()->GetBoundsInScreen());
+
+  ASSERT_NO_FATAL_FAILURE(popup_window.DestroyOwnedWindow());
+}
+
+// This test validates that an owned popup keeps the screen position it asked
+// for when the hosting widget lands a rounding step away from it, as happens
+// on fractional device scale factors. Realigning the popup to the widget's
+// origin would move it off the requested position, and the popup's owner
+// would request it again forever.
+TEST_F(DesktopNativeWidgetAuraTest, TopLevelOwnedPopupKeepsRoundedPosition) {
+  base::test::ScopedFeatureList feature_list(
+      ::features::kChildWindowRealignedOnWidgetMove);
+  DesktopAuraTopLevelWindowTest popup_window;
+
+  popup_window.set_use_async_mode(false);
+
+  ASSERT_NO_FATAL_FAILURE(
+      popup_window.CreateTopLevelWindow(gfx::Rect(0, 0, 200, 200), false));
+
+  const gfx::Rect requested_bounds(
+      gfx::Point(40, 60), popup_window.owned_window()->bounds().size());
+  popup_window.owned_window()->SetBoundsInScreen(
+      requested_bounds,
+      display::Screen::Get()->GetDisplayNearestPoint(gfx::Point()));
+
+  // Simulate the hosting widget's origin being rounded one DIP up.
+  views::Widget* top_level_widget = popup_window.top_level_widget();
+  const gfx::Rect rounded_bounds(gfx::Point(40, 59), requested_bounds.size());
+  top_level_widget->SetBounds(rounded_bounds);
+
+  EXPECT_EQ(rounded_bounds, top_level_widget->GetWindowBoundsInScreen());
+  EXPECT_EQ(requested_bounds, popup_window.owned_window()->GetBoundsInScreen());
+
+  // Moving the widget by more than a rounding step realigns the popup to
+  // (0, 0).
+  const gfx::Rect far_bounds(gfx::Point(40, 70), requested_bounds.size());
+  top_level_widget->SetBounds(far_bounds);
+
+  EXPECT_EQ(far_bounds, top_level_widget->GetWindowBoundsInScreen());
+  EXPECT_EQ(gfx::Point(), popup_window.owned_window()->bounds().origin());
+  EXPECT_EQ(far_bounds, popup_window.owned_window()->GetBoundsInScreen());
 
   ASSERT_NO_FATAL_FAILURE(popup_window.DestroyOwnedWindow());
 }

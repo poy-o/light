@@ -4,6 +4,8 @@
 
 #include "components/on_device_translation/test/fake_installer.h"
 
+#include <utility>
+
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
 #include "base/test/gmock_callback_support.h"
@@ -43,6 +45,21 @@ base::FilePath FakeOnDeviceTranslationInstaller::GetLanguagePackPath(
     return it->second;
   }
   return fake_install_dir_.AppendASCII(GetPackageInstallDirName(language_pack));
+}
+
+void FakeOnDeviceTranslationInstaller::LoadLibraryState(
+    base::OnceClosure callback) {
+  if (defer_load_library_state_) {
+    load_library_state_callbacks_.push_back(std::move(callback));
+    return;
+  }
+  std::move(callback).Run();
+}
+
+void FakeOnDeviceTranslationInstaller::FinishLoadLibraryState() {
+  for (auto& callback : std::exchange(load_library_state_callbacks_, {})) {
+    std::move(callback).Run();
+  }
 }
 
 void FakeOnDeviceTranslationInstaller::SetLanguagePackPath(
@@ -120,6 +137,20 @@ void FakeOnDeviceTranslationInstaller::UnInstallLanguagePack(
   for (Observer& observer : observers_) {
     observer.OnLanguagePackInstallationChanged(language_pack);
   }
+}
+
+void FakeOnDeviceTranslationInstaller::CheckDownloadEligibility(
+    bool needs_library,
+    bool needs_language_packs,
+    base::OnceCallback<void(std::optional<InstallError>)> callback) {
+  const bool applies =
+      needs_language_packs ||
+      (needs_library &&
+       download_eligibility_error_ == InstallError::kMeteredConnectionBlocked);
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE, base::BindOnce(std::move(callback),
+                                applies ? download_eligibility_error_
+                                        : std::optional<InstallError>()));
 }
 
 void FakeOnDeviceTranslationInstaller::AddObserver(Observer* observer) {

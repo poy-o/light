@@ -21,6 +21,8 @@ namespace features {
 
 #if BUILDFLAG(IS_ANDROID)
 VIZ_COMMON_EXPORT BASE_DECLARE_FEATURE(kAndroidDumpForBadCompositedUiState);
+VIZ_COMMON_EXPORT BASE_DECLARE_FEATURE(
+    kAndroidEarlyGpuChannelAndCompositorPrewarm);
 VIZ_COMMON_EXPORT BASE_DECLARE_FEATURE(kAndroidSurfaceControlHdrOverlays);
 // Controls whether Android window occlusion state is propagated from the
 // browser client compositor to Viz display visibility.
@@ -122,6 +124,9 @@ VIZ_COMMON_EXPORT BASE_DECLARE_FEATURE(kEnableADPFRendererMain);
 VIZ_COMMON_EXPORT BASE_DECLARE_FEATURE(kEnableADPFSeparateRendererMainSession);
 VIZ_COMMON_EXPORT BASE_DECLARE_FEATURE(kEnableADPFWorkloadReset);
 VIZ_COMMON_EXPORT BASE_DECLARE_FEATURE(kEnableADPFScrollNoRendererMain);
+VIZ_COMMON_EXPORT BASE_DECLARE_FEATURE_PARAM(
+    bool,
+    kADPFScrollNoRendererMainUnlessScrollsOnMain);
 VIZ_COMMON_EXPORT BASE_DECLARE_FEATURE(kEnableADPFAsyncSetThreads);
 VIZ_COMMON_EXPORT BASE_DECLARE_FEATURE(kEnableADPFPendingRendererMain);
 VIZ_COMMON_EXPORT BASE_DECLARE_FEATURE(kSelectFutureFrameDeadline);
@@ -146,6 +151,9 @@ VIZ_COMMON_EXPORT extern const base::FeatureParam<base::TimeDelta>
     kAndroidCustomFrameDeadlineMaxInteractionIdleDuration;
 #endif
 VIZ_COMMON_EXPORT BASE_DECLARE_FEATURE(kUseDisplaySDRMaxLuminanceNits);
+#if BUILDFLAG(IS_OZONE)
+VIZ_COMMON_EXPORT BASE_DECLARE_FEATURE(kHdrVideoMetadataPassthrough);
+#endif
 VIZ_COMMON_EXPORT BASE_DECLARE_FEATURE(kHideDelegatedFrameHostMac);
 VIZ_COMMON_EXPORT BASE_DECLARE_FEATURE(kEvictionUnlocksResources);
 VIZ_COMMON_EXPORT BASE_DECLARE_FEATURE(kSingleVideoFrameRateThrottling);

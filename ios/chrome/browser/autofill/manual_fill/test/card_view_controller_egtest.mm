@@ -4,6 +4,8 @@
 
 #import <optional>
 
+#import "base/i18n/language_tag.h"
+#import "base/i18n/tag_converters.h"
 #import "base/ios/ios_util.h"
 #import "base/path_service.h"
 #import "base/strings/sys_string_conversions.h"
@@ -211,7 +213,9 @@ void CheckAutofillSuggestionAcceptedIndexMetricsCount(
 // Checks that the chip buttons of the local card are all visible.
 void CheckChipButtonsOfLocalCard() {
   autofill::CreditCard card = autofill::test::GetCreditCard();
-  std::string locale = l10n_util::GetLocaleOverride();
+  base::i18n::LanguageTag locale =
+      base::i18n::GetLanguageTagFromString(l10n_util::GetLocaleOverride())
+          .value_or(base::i18n::GetKnownLanguageTag("und"));
 
   // A rendering issue in tests prevents some cells from displaying correctly.
   // This scroll action ensures their proper visibility.
@@ -695,16 +699,13 @@ void DismissPaymentBottomSheet() {
   OpenPaymentMethodManualFillView();
 
   // Tap on a point outside of the popover.
-  // The way EarlGrey taps doesn't go through the window hierarchy. Because of
-  // this, the tap needs to be done in the same window as the popover.
-  [[EarlGrey
-      selectElementWithMatcher:manual_fill::CreditCardTableViewWindowMatcher()]
-      performAction:grey_tapAtPoint(CGPointMake(0, 0))];
+  [ChromeEarlGreyUI
+      tapOutsideElementWithMatcher:manual_fill::CreditCardTableViewMatcher()];
 
   // Verify the credit card controller table view and the credit card icon is
   // NOT visible.
-  [[EarlGrey selectElementWithMatcher:manual_fill::CreditCardTableViewMatcher()]
-      assertWithMatcher:grey_notVisible()];
+  [ChromeEarlGrey waitForUIElementToDisappearWithMatcher:
+                      manual_fill::CreditCardTableViewMatcher()];
   [[EarlGrey selectElementWithMatcher:manual_fill::KeyboardIconMatcher()]
       assertWithMatcher:grey_notVisible()];
 }
@@ -1132,7 +1133,9 @@ void DismissPaymentBottomSheet() {
 
 // Verify credit card infos are filled.
 - (void)verifyCreditCardInfosHaveBeenFilled:(autofill::CreditCard)card {
-  std::string locale = l10n_util::GetLocaleOverride();
+  base::i18n::LanguageTag locale =
+      base::i18n::GetLanguageTagFromString(l10n_util::GetLocaleOverride())
+          .value_or(base::i18n::GetKnownLanguageTag("und"));
 
   // Credit card name.
   NSString* name = base::SysUTF16ToNSString(

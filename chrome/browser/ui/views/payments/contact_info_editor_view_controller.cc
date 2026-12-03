@@ -153,7 +153,7 @@ void ContactInfoEditorViewController::PopulateProfile(
   for (const auto& field : text_fields()) {
     profile->SetInfoWithVerificationStatus(
         field.second.type, field.first->GetText(),
-        state()->GetApplicationLocale().tag_string(),
+        state()->GetApplicationLocale(),
         autofill::VerificationStatus::kUserVerified);
   }
 }
@@ -171,7 +171,7 @@ std::u16string ContactInfoEditorViewController::GetValueForType(
         profile, state()->GetApplicationLocale());
   }
 
-  return profile.GetInfo(type, state()->GetApplicationLocale().tag_string());
+  return profile.GetInfo(type, state()->GetApplicationLocale());
 }
 
 ContactInfoEditorViewController::ContactInfoValidationDelegate::
@@ -193,7 +193,7 @@ ContactInfoEditorViewController::ContactInfoValidationDelegate::Format(
     std::u16string_view text) {
   return base::UTF8ToUTF16(autofill::i18n::FormatPhoneForDisplay(
       base::UTF16ToUTF8(text),
-      autofill::AutofillCountry::CountryCodeForLocale(locale_.tag_string())));
+      autofill::AutofillCountry::CountryCodeForLocale(locale_)));
 }
 
 bool ContactInfoEditorViewController::ContactInfoValidationDelegate::
@@ -244,8 +244,7 @@ bool ContactInfoEditorViewController::ContactInfoValidationDelegate::
     switch (field_.type) {
       case autofill::PHONE_HOME_WHOLE_NUMBER: {
         const std::string default_region_code =
-            autofill::AutofillCountry::CountryCodeForLocale(
-                locale_.tag_string());
+            autofill::AutofillCountry::CountryCodeForLocale(locale_);
         if (!autofill::IsPossiblePhoneNumber(textfield->GetText(),
                                              default_region_code)) {
           is_valid = false;

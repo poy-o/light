@@ -24,6 +24,7 @@ import android.app.Activity;
 import android.content.Context;
 import android.view.View.OnClickListener;
 
+import androidx.annotation.StringRes;
 import androidx.test.core.app.ApplicationProvider;
 
 import org.junit.After;
@@ -46,11 +47,16 @@ import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.enterprise.util.ManagedBrowserUtils;
 import org.chromium.chrome.browser.enterprise.util.ManagedBrowserUtilsJni;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.incognito.IncognitoUtils;
 import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.NewWindowAppSource;
 import org.chromium.chrome.browser.multiwindow.MultiInstanceOrchestrator;
 import org.chromium.chrome.browser.multiwindow.MultiInstanceOrchestratorFactory;
+import org.chromium.chrome.browser.profiles.FakeProfileAttributesStorage;
 import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.profiles.ProfileAttributesStorage;
+import org.chromium.chrome.browser.profiles.ProfileManager;
+import org.chromium.chrome.browser.profiles.ProfileManagerJni;
 import org.chromium.chrome.browser.settings.SettingsNavigationFactory;
 import org.chromium.chrome.browser.signin.services.DisplayableProfileData;
 import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
@@ -69,6 +75,7 @@ import org.chromium.chrome.browser.toolbar.account_menu.AccountMenuProperties.Er
 import org.chromium.chrome.browser.toolbar.account_menu.AccountMenuProperties.IdentityCardProperties;
 import org.chromium.chrome.browser.toolbar.account_menu.AccountMenuProperties.ItemType;
 import org.chromium.chrome.browser.toolbar.account_menu.AccountMenuProperties.MenuItemProperties;
+import org.chromium.chrome.browser.toolbar.account_menu.AccountMenuProperties.ProfileRowProperties;
 import org.chromium.chrome.browser.toolbar.account_menu.AccountMenuProperties.PromoCardProperties;
 import org.chromium.chrome.browser.ui.signin.BottomSheetSigninAndHistorySyncCoordinator;
 import org.chromium.chrome.browser.ui.signin.SigninAndHistorySyncActivityLauncher;
@@ -89,6 +96,7 @@ import org.chromium.ui.modelutil.MVCListAdapter.ModelList;
 import org.chromium.ui.modelutil.PropertyModel;
 
 import java.lang.ref.WeakReference;
+import java.util.List;
 
 /** Unit tests for {@link AccountMenuMediator}. */
 @RunWith(BaseRobolectricTestRunner.class)
@@ -108,6 +116,7 @@ public class AccountMenuMediatorTest {
 
     @Mock private WindowAndroid mWindowAndroid;
     @Mock private @Nullable Profile mProfile;
+    @Mock private Profile mIncognitoProfile;
     @Mock private TabCreator mIncognitoTabCreator;
     @Mock private TabCreator mRegularTabCreator;
     @Mock private TabModelSelector mTabModelSelector;
@@ -122,7 +131,11 @@ public class AccountMenuMediatorTest {
     @Mock private SigninAndHistorySyncActivityLauncher mSigninLauncher;
     @Mock private SigninMetricsUtils.Natives mSigninMetricsUtilsNativeMock;
     @Mock private ManagedBrowserUtils.Natives mManagedBrowserUtilsNatives;
+    @Mock private ProfileManager.Natives mProfileManagerNatives;
     @Captor private ArgumentCaptor<Callback<Boolean>> mCallbackCaptor;
+
+    private final FakeProfileAttributesStorage mProfileAttributesStorage =
+            new FakeProfileAttributesStorage();
 
     private Activity mActivity;
     private Context mContext;
@@ -153,6 +166,9 @@ public class AccountMenuMediatorTest {
         IncognitoUtils.setEnabledForTesting(true);
 
         SigninMetricsUtilsJni.setInstanceForTesting(mSigninMetricsUtilsNativeMock);
+        ProfileAttributesStorage.setInstanceForTesting(mProfileAttributesStorage);
+        ProfileManagerJni.setInstanceForTesting(mProfileManagerNatives);
+        doReturn("Default").when(mProfile).getBaseName();
 
         mModelList = new ModelList();
         mMediator =
@@ -173,6 +189,7 @@ public class AccountMenuMediatorTest {
         IdentityServicesProvider.setInstanceForTests(null);
         SyncServiceFactory.setInstanceForTesting(null);
         ManagedBrowserUtilsJni.setInstanceForTesting(null);
+        ProfileManagerJni.setInstanceForTesting(null);
     }
 
     @Test
@@ -251,6 +268,7 @@ public class AccountMenuMediatorTest {
         mMediator.updateMenuItems(/* recordShownMetrics= */ false);
 
         doReturn(new WeakReference<>(mActivity)).when(mWindowAndroid).getActivity();
+        doReturn(mIncognitoProfile).when(mProfile).getOrCreatePrimaryOtrProfile();
 
         assertEquals(4, mModelList.size());
         assertEquals(ItemType.DIVIDER, mModelList.get(2).type);
@@ -266,7 +284,7 @@ public class AccountMenuMediatorTest {
         verify(mOrchestrator)
                 .createNewWindow(
                         eq(mActivity),
-                        eq(true),
+                        eq(mIncognitoProfile),
                         isNull(),
                         isNull(),
                         eq(NewWindowAppSource.ACCOUNT_MENU));
@@ -661,6 +679,18 @@ public class AccountMenuMediatorTest {
         clickListener.onClick(null);
     }
 
+    /** Returns the index of the menu item with the given title, failing if there isn't one. */
+    private int findMenuItemIndex(@StringRes int titleId) {
+        for (int i = 0; i < mModelList.size(); i++) {
+            ListItem item = mModelList.get(i);
+            if (item.type == ItemType.MENU_ITEM
+                    && item.model.get(MenuItemProperties.TITLE_ID) == titleId) {
+                return i;
+            }
+        }
+        throw new AssertionError("No menu item with title " + titleId);
+    }
+
     private void setAccountManaged(AccountInfo account, boolean isManaged) {
         doCallback(1, (Callback<Boolean> callback) -> callback.onResult(isManaged))
                 .when(mSigninManager)
@@ -737,5 +767,66 @@ public class AccountMenuMediatorTest {
                 R.string.profile_menu_account_settings_button,
                 accountSettingsItem.model.get(MenuItemProperties.TITLE_ID));
         assertFalse(accountSettingsItem.model.get(MenuItemProperties.SHOW_ICON_BADGE));
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ANDROID_MULTIPROFILE)
+    public void testAddProfileItem_flagEnabled_createsProfileOnClick() {
+        // TODO(crbug.com/565217896): Use TestProfiles instead of mocking ProfileManager natives
+        // once they exist.
+        doReturn(List.of(mProfile)).when(mProfileManagerNatives).getLoadedProfiles();
+
+        int addProfileIndex = findMenuItemIndex(R.string.account_menu_add_profile);
+        clickMenuItem(addProfileIndex);
+
+        verify(mDismissCallback).run();
+        verify(mProfileManagerNatives).createMultiProfileAsync(eq("Profile 1"), any());
+    }
+
+    @Test
+    @EnableFeatures({
+        ChromeFeatureList.ANDROID_MULTIPROFILE,
+        SigninFeatures.SIGNIN_BUTTON_PROFILE_MENU_REFINEMENTS
+    })
+    public void testSingleProfileDoesNotShowBrowseAs() {
+        // Creates the "Default" profile only.
+        mProfileAttributesStorage.setPrimaryAccountIds(List.of(TestAccounts.ACCOUNT1.getId()));
+        mMediator.updateMenuItems(/* recordShownMetrics= */ false);
+
+        for (ListItem item : mModelList) {
+            assertNotEquals(ItemType.PROFILE_ROW, item.type);
+        }
+    }
+
+    @Test
+    @EnableFeatures({
+        ChromeFeatureList.ANDROID_MULTIPROFILE,
+        SigninFeatures.SIGNIN_BUTTON_PROFILE_MENU_REFINEMENTS
+    })
+    public void testBrowseAs_showsOtherProfiles() {
+        // TODO(crbug.com/589721784): Add a render test for the profile rows once the account menu
+        // render tests land.
+        // TODO(crbug.com/565217896): Use TestProfiles instead of FakeProfileAttributesStorage
+        // once they exist.
+
+        // Creates the "Default", "Profile 1" and "Profile 2" profiles.
+        mProfileAttributesStorage.setPrimaryAccountIds(
+                List.of(
+                        TestAccounts.ACCOUNT1.getId(),
+                        TestAccounts.ACCOUNT2.getId(),
+                        TestAccounts.MANAGED_ACCOUNT.getId()));
+        mMediator.updateMenuItems(/* recordShownMetrics= */ false);
+
+        ListItem firstRow = mModelList.get(mModelList.size() - 3);
+        assertEquals(ItemType.PROFILE_ROW, firstRow.type);
+        assertEquals("Profile 1", firstRow.model.get(ProfileRowProperties.NAME));
+        assertTrue(firstRow.model.get(ProfileRowProperties.IS_SECTION_TOP));
+        assertFalse(firstRow.model.get(ProfileRowProperties.IS_SECTION_BOTTOM));
+
+        ListItem secondRow = mModelList.get(mModelList.size() - 2);
+        assertEquals(ItemType.PROFILE_ROW, secondRow.type);
+        assertEquals("Profile 2", secondRow.model.get(ProfileRowProperties.NAME));
+        assertFalse(secondRow.model.get(ProfileRowProperties.IS_SECTION_TOP));
+        assertTrue(secondRow.model.get(ProfileRowProperties.IS_SECTION_BOTTOM));
     }
 }

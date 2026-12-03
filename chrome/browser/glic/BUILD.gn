@@ -7,6 +7,8 @@ import("//build/config/ozone.gni")
 import("//chrome/common/features.gni")
 import("//components/enterprise/buildflags/buildflags.gni")
 import("//components/guest_view/buildflags/buildflags.gni")
+import("//components/proto_extras/proto_extras.gni")
+import("//components/stream_transport/public/features.gni")
 import("//mojo/public/tools/bindings/mojom.gni")
 
 # TODO(b/430371855): This target should eventually become Glic's public target,
@@ -104,6 +106,7 @@ source_set("glic") {
     "public/service/glic_activity_manager.h",
     "public/service/glic_activity_types.h",
     "public/service/glic_instance_coordinator.h",
+    "public/service/glic_web_document_session.h",
     "public/service/legacy_glic_activity_manager.h",
     "service/glic_instance_helper.h",
     "service/metrics/metrics_types.cc",
@@ -117,6 +120,7 @@ source_set("glic") {
     "//base",
     "//chrome/browser:shell_integration",
     "//chrome/browser/actor",
+    "//chrome/browser/actor:types",
     "//chrome/browser/actor/ui:states",
     "//chrome/browser/enterprise",
     "//chrome/browser/glic/public:features",
@@ -149,6 +153,7 @@ source_set("glic") {
     "//components/signin/public/identity_manager",
     "//components/skills/public",
     "//components/stream_transport/public",
+    "//components/stream_transport/public:buildflags",
     "//components/tabs:public",
     "//components/variations",
     "//content/public/browser",
@@ -187,6 +192,7 @@ source_set("glic") {
     ]
 
     public_deps += [
+      ":selection_context",
       "//chrome/browser/glic/browser_ui:selection_widget_controller_delegate",
       "//chrome/browser/glic/resources:browser_resources",
       "//chrome/browser/glic/selection:shake_trigger",
@@ -202,7 +208,6 @@ source_set("glic") {
 
     deps += [
       "//chrome/browser:primitives",
-      "//chrome/browser/actor:types",
       "//chrome/browser/ui/tabs",
     ]
   } else {  # is_android
@@ -214,7 +219,6 @@ source_set("glic") {
     ]
 
     deps += [
-      ":actor_types_for_migration",
       "//chrome/browser/android:tabs_public",
       "//chrome/browser/context_sharing/tab_bottom_sheet/android",
       "//chrome/browser/glic/android:jni_headers",
@@ -262,6 +266,7 @@ if (is_android) {
       "//chrome/browser/profiles/android:java",
       "//chrome/browser/tab:java",
       "//chrome/browser/tabmodel:java",
+      "//chrome/browser/ui/browser_window/public/android:browser_window_interface_java",
       "//chrome/browser/ui/browser_window/public/android:java",
       "//components/cached_flags:java",
       "//content/public/android:content_full_java",
@@ -449,6 +454,61 @@ source_set("provider_spec_impl") {
   }
 }
 
+# Local ToValue() serialization for GlicExperimentalTriggering, used by
+# chrome://browser-actuator-internals to display decoded payloads without
+# adding a proto_extras target to //components/sharing_message/proto.
+# Disabled on official and 32-bit Android builds to avoid APK binary size
+# growth in the base module from generated ToValue() code.
+# TODO(crbug.com/590587575): Move this target to
+# //components/sharing_message/proto/BUILD.gn with
+# `visibility = [ ":*", "//chrome/browser/glic:*" ]` to avoid potential
+# `timestamp.to_value.{h,cc}` output collisions if another proto_extras target
+# in //components/sharing_message/proto covers timestamp.proto.
+if (enable_stream_transport_payload_decoding) {
+  proto_extras("glic_experimental_triggering_extras") {
+    visibility = [ ":*" ]
+    sources = [
+      "//components/sharing_message/proto/glic_experimental_triggering.proto",
+      "//components/sharing_message/proto/timestamp.proto",
+    ]
+    proto_in_dir = "//components/sharing_message/proto"
+    import_dirs = [ "//" ]
+    deps = [
+      "//components/optimization_guide/proto:optimization_guide_proto",
+      "//components/sharing_message/proto",
+    ]
+    extras_deps = [
+      "//components/optimization_guide/proto:optimization_guide_proto_extras",
+    ]
+    omit_stream_operators = true
+    omit_equality = true
+  }
+}
+
+# glic_experimental_triggering_transport_handler.cc is split from :impl into an
+# internal source_set with public = [] so :glic_experimental_triggering_extras
+# harddeps do not propagate through :impl to //chrome/browser:browser.
+source_set("glic_experimental_triggering_transport_handler_impl") {
+  visibility = [ ":*" ]
+  public = []
+  sources = [
+    "experimental_triggering/glic_experimental_triggering_transport_handler.cc",
+  ]
+  deps = [
+    ":glic",
+    "//base",
+    "//chrome/browser/actor",
+    "//chrome/browser/glic/public:provider_metrics",
+    "//chrome/browser/profiles:profile",
+    "//components/sharing_message/proto",
+    "//components/stream_transport/public",
+    "//components/stream_transport/public:buildflags",
+  ]
+  if (enable_stream_transport_payload_decoding) {
+    deps += [ ":glic_experimental_triggering_extras_to_value" ]
+  }
+}
+
 # TODO(b/430371855): This is the better target for resources only needed
 # by the Glic implementation. Prefer adding to this target any new sources or
 # dependencies that are only needed internally.
@@ -479,7 +539,6 @@ source_set("impl") {
     "experimental_triggering/glic_experimental_triggering_coordinator.cc",
     "experimental_triggering/glic_experimental_triggering_manager.cc",
     "experimental_triggering/glic_experimental_triggering_metrics.cc",
-    "experimental_triggering/glic_experimental_triggering_transport_handler.cc",
     "gemini_act_on_web_settings_policy_handler.cc",
     "gemini_spark_settings_policy_handler.cc",
     "glic_fre_store_impl.cc",
@@ -533,6 +592,7 @@ source_set("impl") {
     "host/context/glic_tab_data_observer.h",
     "host/context/glic_tab_favicon_observer.cc",
     "host/context/glic_tab_favicon_observer.h",
+    "host/context/glic_web_tab_delegate.h",
     "host/glic_annotation_manager.cc",
     "host/glic_assistant_switcher.cc",
     "host/glic_assistant_switcher.h",
@@ -624,6 +684,8 @@ source_set("impl") {
     "service/glic_ui_types.cc",
     "service/glic_wayfinding_controller.cc",
     "service/glic_wayfinding_controller.h",
+    "service/glic_web_host.cc",
+    "service/glic_web_host.h",
     "service/legacy_glic_activity_manager.cc",
     "service/metrics/glic_instance_coordinator_metrics.cc",
     "service/metrics/glic_instance_coordinator_metrics.h",
@@ -644,6 +706,7 @@ source_set("impl") {
   deps = [
     ":drive_picker_types",
     ":glic",
+    ":glic_experimental_triggering_transport_handler_impl",
     ":glic_metrics",
     ":provider_spec_impl",
     ":selection_context",
@@ -689,6 +752,7 @@ source_set("impl") {
     "//chrome/browser/resources/glic/experimental_opt_in:resources",
     "//chrome/browser/safe_browsing",
     "//chrome/browser/search",
+    "//chrome/browser/send_tab_to_self",
     "//chrome/browser/signin",
     "//chrome/browser/skills",
     "//chrome/browser/skills:public",
@@ -830,6 +894,8 @@ source_set("impl") {
       "//chrome/browser/ui:chrome_pages",
       "//chrome/browser/ui:scoped_tabbed_browser_displayer",
       "//chrome/browser/ui/browser_window",
+      "//chrome/browser/ui/interaction",
+      "//chrome/browser/ui/send_tab_to_self",
       "//chrome/browser/ui/side_panel",
       "//chrome/browser/ui/side_panel:side_panel_views_dependent",
       "//chrome/browser/ui/tabs:tab_strip",
@@ -881,7 +947,6 @@ source_set("impl") {
     ]
 
     deps += [
-      ":actor_types_for_migration",
       "//chrome/browser/actor/android",
       "//chrome/browser/context_sharing/tab_bottom_sheet/android",
       "//chrome/browser/glic/android",
@@ -905,10 +970,6 @@ source_set("impl") {
     if (!enable_extensions_core) {
       deps += [ "//chrome/browser/resources/guest_view_shared:resources" ]
     }
-  }
-
-  if (!enable_extensions_core) {
-    deps += [ "//components/guest_view/browser/slim_web_view" ]
   }
 
   if (is_mac) {
@@ -943,6 +1004,11 @@ source_set("impl") {
   }
 }
 
+mojom("glic_provider_feature_mojom") {
+  sources = [ "host/glic_provider_feature.mojom" ]
+  webui_module_path = "/"
+}
+
 mojom("mojo_bindings") {
   sources = [
     "experimental_opt_in/glic_experimental_opt_in.mojom",
@@ -956,6 +1022,7 @@ mojom("mojo_bindings") {
   webui_module_path = "/"
 
   public_deps = [
+    ":glic_provider_feature_mojom",
     "//chrome/browser/ui/webui/ai_overlay_dialog/tools:mojo_bindings",
     "//chrome/common:actor_webui_mojom",
     "//chrome/common:glic_enums_mojom",
@@ -1116,6 +1183,7 @@ source_set("unit_tests") {
     "//components/skills:features",
     "//components/skills/public",
     "//components/split_tabs",
+    "//components/stream_transport/public:buildflags",
     "//components/stream_transport/public:payload_type_mapping",
     "//components/stream_transport/public:service",
     "//components/sync_preferences:test_support",
@@ -1255,6 +1323,7 @@ source_set("browser_tests") {
     "host/glic_permission_enforcement_browsertest.cc",
     "host/glic_site_settings_browsertest.cc",
     "host/glic_start_benchmark_browsertest.cc",
+    "host/glic_tab_context_decryption_token_browsertest.cc",
     "host/glic_web_client_manager_browsertest.cc",
     "host/glic_web_contents_warming_pool_browsertest.cc",
     "host/glic_web_drag_and_drop_browsertest.cc",
@@ -1263,6 +1332,7 @@ source_set("browser_tests") {
     "service/glic_instance_helper_browsertest.cc",
     "service/glic_invoke_browsertest.cc",
     "service/glic_tab_group_browsertest.cc",
+    "service/glic_web_host_browsertest.cc",
     "service/metrics/glic_instance_coordinator_metrics_browsertest.cc",
     "suggestions/contextual_cueing_helper_browsertest.cc",
   ]
@@ -1282,6 +1352,7 @@ source_set("browser_tests") {
     "//chrome/browser/contextual_tasks:ui",
     "//chrome/browser/glic/actor",
     "//chrome/browser/glic/actor:test_support",
+    "//chrome/browser/glic/browser_ui:modal",
     "//chrome/browser/glic/common",
     "//chrome/browser/glic/common:browser_tests",
     "//chrome/browser/glic/gemini_enterprise:browser_tests",
@@ -1336,7 +1407,10 @@ source_set("browser_tests") {
     "//components/signin/public/identity_manager:test_support",
     "//components/skills:features",
     "//components/skills/public",
+    "//components/sync/base",
     "//components/sync_device_info:test_support",
+    "//components/sync_tab_context",
+    "//components/sync_tab_context:test_support",
     "//components/ukm:test_support",
     "//components/zoom",
     "//content/test:test_support",
@@ -1366,8 +1440,6 @@ source_set("browser_tests") {
       "host/glic_paste_policy_browsertest.cc",
       "host/glic_relaunch_panel_browsertest.cc",
       "host/glic_visibility_browsertest.cc",
-      "host/glic_webui_browsertest.cc",
-      "host/guest_util_browsertest.cc",
       "public/glic_enabling_browsertest.cc",
       "public/glic_provider_change_browsertest.cc",
       "public/glic_provider_latch_browsertest.cc",
@@ -1622,23 +1694,5 @@ if (!is_android) {
   group("internal_tests") {
     testonly = true
     deps = [ "e2e_test:glic_internal_e2e_interactive_ui_tests" ]
-  }
-}
-
-if (is_android) {
-  source_set("actor_types_for_migration") {
-    sources = [
-      "//chrome/browser/actor/actor_task_delegate.h",
-      "//components/actor/core/task_id.h",
-    ]
-    deps = [
-      "//base",
-      "//chrome/common:actor_webui_mojom",
-      "//components/autofill/core/browser/integrators/actor:actor_form_filling_types",
-      "//components/password_manager/core/browser/actor_login:common",
-      "//components/tabs:public",
-      "//ui/gfx",
-      "//url",
-    ]
   }
 }

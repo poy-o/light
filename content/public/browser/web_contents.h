@@ -87,6 +87,7 @@ struct RendererPreferences;
 }  // namespace blink
 
 namespace cc {
+struct BrowserControlsAnimationParams;
 struct BrowserControlsOffsetTagModifications;
 }  // namespace cc
 
@@ -373,6 +374,17 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
 
     // See PrivilegedParams. Unset for ordinary WebContents.
     std::optional<PrivilegedParams> privileged_params;
+
+    // True if the WebContents is for the initial WebUI, i.e. the WebUI that
+    // renders the browser's own UI (see
+    // `ContentBrowserClient::IsInitialWebUIURL()`). A navigation is treated as
+    // an initial WebUI navigation (see
+    // `NavigationHandle::IsInitialWebUINavigation()`) only if it targets an
+    // initial WebUI URL in such a WebContents. In any other WebContents (e.g. a
+    // tab), a navigation to an initial WebUI URL is a regular navigation.
+    // Tests that create a WebContents to exercise initial WebUI navigations
+    // must set this as well.
+    bool is_for_initial_webui = false;
   };
 
   // Token that causes input to be blocked on this WebContents for at least as
@@ -1152,7 +1164,7 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
   //
   // Always returns a non-null value.
   //
-  // TODO(crbug.com/40939539): Consider replacing this with
+  // TODO(crbug.com/40287334): Consider replacing this with
   // GuestViewBase::GetTopLevelWebContents, since that is now the only case
   // where this would return a contents other than |this|.
   virtual WebContents* GetResponsibleWebContents() = 0;
@@ -1780,6 +1792,13 @@ class WebContents : public PageNavigator, public base::SupportsUserData {
       bool animate,
       const std::optional<cc::BrowserControlsOffsetTagModifications>&
           offset_tag_modifications) = 0;
+
+  // Starts an animation of the browser controls visible heights in the
+  // renderer of the primary page. See cc::BrowserControlsAnimationParams for
+  // the target heights, duration and easing curve. Does nothing if the primary
+  // main frame's renderer isn't live. ControlsInBrowser must be enabled.
+  virtual void StartBrowserControlsAnimation(
+      const cc::BrowserControlsAnimationParams& params) = 0;
 
   // Indicates that the primary main frame should collect draggable regions set
   // using the app-region CSS property.

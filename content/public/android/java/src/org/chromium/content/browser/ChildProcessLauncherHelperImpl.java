@@ -125,6 +125,9 @@ public final class ChildProcessLauncherHelperImpl {
     // Allocator used for SandboxedGpuProcessService when sandboxed GPU process is enabled.
     private static @Nullable ChildConnectionAllocator sSandboxedGpuChildConnectionAllocator;
 
+    // Number of GPU process launches attempted. Accessed only on LauncherThread.
+    private static int sGpuLaunchCount;
+
     // Used by tests to override the default sandboxed service allocator settings.
     private static ChildConnectionAllocator.@Nullable ConnectionFactory
             sSandboxedServiceFactoryForTesting;
@@ -440,8 +443,13 @@ public final class ChildProcessLauncherHelperImpl {
                 boolean useSandboxedGpuProcess =
                         delegate != null
                                 && delegate.isIsolatedGpuProcessEnabled()
+                                // TODO(crbug.com/583357788): Temporary behavior during testing of
+                                // sandboxed gpu process. Only use sandboxed process for first two
+                                // launches in case of crashes or failures.
+                                && sGpuLaunchCount < 2
                                 && ChildProcessLauncherHelperImplJni.get()
                                         .isSandboxedGpuProcessEnabled();
+                sGpuLaunchCount++;
                 serviceType =
                         useSandboxedGpuProcess ? ServiceType.SANDBOXED_GPU : ServiceType.PRIVILEGED;
                 reducePriorityOnBackground =
@@ -510,26 +518,31 @@ public final class ChildProcessLauncherHelperImpl {
     }
 
     /**
-     * @see {@link ChildProcessLauncherHelper#warmUp(Context)}.
+     * @see {@link ChildProcessLauncherHelper#warmUpOnAnyThread(Context, int)}.
      */
-    public static void warmUpOnAnyThread(final Context context) {
+    public static void warmUpOnAnyThread(final Context context, final int lowerPriorityDelayMs) {
         LauncherThread.post(
                 new Runnable() {
                     @Override
                     public void run() {
-                        warmUpOnLauncherThread(context);
+                        warmUpOnLauncherThread(context, lowerPriorityDelayMs);
                     }
                 });
     }
 
-    private static void warmUpOnLauncherThread(Context context) {
+    private static void warmUpOnLauncherThread(Context context, int lowerPriorityDelayMs) {
         if (sSpareSandboxedConnection != null && !sSpareSandboxedConnection.isEmpty()) {
             return;
         }
 
         Bundle serviceBundle = populateServiceBundle(new Bundle());
         ChildConnectionAllocator allocator = getConnectionAllocator(context, ServiceType.SANDBOXED);
-        sSpareSandboxedConnection = new SpareChildConnection(context, allocator, serviceBundle);
+        SpareChildConnection spareConnection =
+                new SpareChildConnection(context, allocator, serviceBundle);
+        if (lowerPriorityDelayMs >= 0) {
+            spareConnection.lowerPriorityAfterDelay(lowerPriorityDelayMs);
+        }
+        sSpareSandboxedConnection = spareConnection;
     }
 
     /**
@@ -841,9 +854,7 @@ public final class ChildProcessLauncherHelperImpl {
                 mEffectiveImportance = ChildProcessImportance.NORMAL;
             } else if (useNotPerceptibleBinding) {
                 mEffectiveImportance = ChildProcessImportance.NOT_PERCEPTIBLE;
-            } else if (!isSpareRenderer
-                    && isForOutermostMainFrame
-                    && ContentFeatureList.sEarlyTopAppForSandboxedRenderer.isEnabled()) {
+            } else if (!isSpareRenderer && isForOutermostMainFrame) {
                 mEffectiveImportance = ChildProcessImportance.IMPORTANT;
             } else {
                 mEffectiveImportance = ChildProcessImportance.MODERATE;

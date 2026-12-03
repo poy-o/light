@@ -136,14 +136,13 @@ redaction::PIIType GetPiiTypeFromProtoEnum(support_tool::PiiType pii_type) {
   }
 }
 
-std::set<redaction::PIIType> GetPiiTypes(
-    const base::ListValue& requested_pii_types) {
-  std::set<redaction::PIIType> pii_types;
+redaction::PIITypeSet GetPiiTypes(const base::ListValue& requested_pii_types) {
+  redaction::PIITypeSet pii_types;
   for (const auto& pii_type_value : requested_pii_types) {
     if (!support_tool::PiiType_IsValid(pii_type_value.GetInt())) {
       continue;
     }
-    pii_types.emplace(GetPiiTypeFromProtoEnum(
+    pii_types.Put(GetPiiTypeFromProtoEnum(
         static_cast<support_tool::PiiType>(pii_type_value.GetInt())));
   }
   return pii_types;
@@ -249,13 +248,11 @@ bool DeviceCommandFetchSupportPacketJob::ParseCommandPayloadImpl(
     return false;
   }
 
-  const std::string* case_id = details_dict->FindString(kIssueCaseIdKey);
-  support_packet_details_.issue_case_id = case_id ? *case_id : std::string();
+  support_packet_details_.issue_case_id =
+      details_dict->FindStr(kIssueCaseIdKey).value_or("");
 
-  const std::string* description =
-      details_dict->FindString(kIssueDescriptionKey);
   support_packet_details_.issue_description =
-      description ? *description : std::string();
+      details_dict->FindStr(kIssueDescriptionKey).value_or("");
 
   const base::ListValue* requested_data_collectors =
       details_dict->FindList(kRequestedDataCollectorsKey);
@@ -384,11 +381,10 @@ void DeviceCommandFetchSupportPacketJob::OnDataCollected(
       GetTargetDir(), kFilenamePrefix, support_tool_handler_->GetCaseId(),
       base::Time::Now());
 
-  std::set<redaction::PIIType> pii_types =
-      support_packet_details_.requested_pii_types;
+  redaction::PIITypeSet pii_types = support_packet_details_.requested_pii_types;
   if (!pii_types.empty() && !IsPiiAllowed()) {
     notes_.emplace(FetchSupportPacketResultNote::WARNING_PII_NOT_ALLOWED);
-    pii_types.clear();
+    pii_types.Clear();
   }
 
   support_tool_handler_->ExportCollectedData(

@@ -2,6 +2,7 @@
 <!DOCTYPE translationbundle>
 <translationbundle lang="pt-PT">
 <translation id="1001534784610492198">O arquivo do programa de instalação está corrompido ou é inválido. Descarregue de novo o Google Chrome.</translation>
+<translation id="1003032879891166432">Para usar as palavras-passe guardadas em vários dispositivos, leia o código QR com a câmara do telemóvel para iniciar sessão no Chrome.</translation>
 <translation id="1006034097353797313">Continue a partir de onde ficou: o Chrome restaura os seus separadores sempre que reinicia. Para desativar esta opção, aceda às</translation>
 <translation id="1018937009655463387">Para partilhar a sua janela, permita a gravação de ecrã para o Chrome nas Definições do sistema.</translation>
 <translation id="1026101648481255140">Retomar instalação</translation>
@@ -30,6 +31,7 @@
 <translation id="1278833599417554002">Reiniciar para atualizar o &amp;Chrome</translation>
 <translation id="1289911795790071537">Abrir pesquisa com o Chrome</translation>
 <translation id="1290883685122687410">Erro de configuração: <ph name="METAINSTALLER_EXIT_CODE" />. <ph name="WINDOWS_ERROR" /></translation>
+<translation id="1294709357058979305">Para usar este perfil com a Pesquisa com o Chrome, abra o Chrome e inicie sessão</translation>
 <translation id="1330562121671411446">Detetar idioma</translation>
 <translation id="1333654552732143316">Iniciar o Chrome</translation>
 <translation id="1341711321000856656">Pode mudar para ver as palavras-passe de outro perfil do Chrome</translation>
@@ -73,6 +75,7 @@
 <translation id="1640672724030957280">A transferir...</translation>
 <translation id="1651617469580841801">Quando usa o Google Lens, o título, o URL e o conteúdo da página, incluindo PDFs, são enviados para a Google. <ph name="LEARN_MORE" /></translation>
 <translation id="1674870198290878346">Abrir link numa janela de nave&amp;gação anónima do Chrome</translation>
+<translation id="167594665289110631"><ph name="WINDOW_TITLE" /> – Está a partilhar este separador com a Pesquisa Google</translation>
 <translation id="1682634494516646069">O Google Chrome não consegue ler e escrever no respetivo diretório de dados: <ph name="USER_DATA_DIRECTORY" /></translation>
 <translation id="1688214853608504530">Quando escreve na barra de endereço ou na caixa de pesquisa, o Chrome envia o que escreve para as ferramentas de pesquisa, IA e agente da sua organização de forma a receber sugestões.</translation>
 <translation id="1698376642261615901">O Google Chrome é um navegador de internet que executa páginas Web e aplicações de forma extremamente rápida. É rápido, estável e fácil de utilizar. Navegue na Web com mais segurança com proteção contra phishing e programas maliciosos incorporada no Google Chrome.</translation>
@@ -99,6 +102,7 @@
 <translation id="1896602904211344018">Obtenha a app Chrome</translation>
 <translation id="1919130412786645364">Permitir o início de sessão no Chrome</translation>
 <translation id="1925069572871307609">Para receber atualizações futuras do Google Chrome, precisa do Windows 10, versão 1809 ou posterior. Este computador está a usar uma versão antiga do Windows 10.</translation>
+<translation id="1975069140856174874">Da próxima vez que abrir o Chrome no seu <ph name="DEVICE_TYPE" />, é apresentada uma indicação para aceder às melhores funcionalidades de segurança da Google.</translation>
 <translation id="1975400514743766362">Beneficie da segurança da Google em qualquer lugar com a app Chrome no <ph name="DEVICE_TYPE" /></translation>
 <translation id="1979600810166324878">Mantenha-se em segurança quando estiver em viagem com a Navegação segura melhorada no Chrome para iOS</translation>
 <translation id="2001586581944147178">Torne mais difícil a visualização dos sites que visita por parte das pessoas com acesso ao seu tráfego da Internet. O Chrome usa uma ligação segura para procurar o endereço IP de um site no DNS (Sistema de Nomes de Domínio).</translation>
@@ -222,6 +226,7 @@ Se esta página não estiver a funcionar conforme esperado, experimente permitir
 <translation id="3100998948628680988">Atribua um nome ao seu perfil do Chrome</translation>
 <translation id="310459126943037700">Falha ao terminar as tarefas.</translation>
 <translation id="3112458742631356345">O Chrome bloqueou esta transferência porque o ficheiro não é habitualmente transferido e pode ser perigoso</translation>
+<translation id="3119234755690025886">Mostrar atalhos de sites do Chrome</translation>
 <translation id="3119573284443908657">O Chrome bloqueou esta transferência porque o ficheiro de arquivo inclui outros ficheiros que podem ocultar malware</translation>
 <translation id="3124332159330678621">Personalize o Chrome para dar um novo aspeto ao seu navegador</translation>
 <translation id="3125851611828811913">Pesquisar e fazer perguntas em qualquer lugar, mesmo que o Chrome esteja minimizado. Permite que o Chrome seja executado em segundo plano.</translation>
@@ -253,6 +258,7 @@ Se esta página não estiver a funcionar conforme esperado, experimente permitir
 <translation id="3380249972812870825">Para abrir o Gemini no Chrome, prima <ph name="GLOBAL_HOTKEY" /></translation>
 <translation id="3392127217442962664">O Chrome adicionou IA que é executada no seu dispositivo. Os sites e o Chrome podem usá-la para funcionalidades como:</translation>
 <translation id="3396977131400919238">Ocorreu um erro no sistema operativo durante a instalação. Descarregue de novo o Google Chrome.</translation>
+<translation id="3404531968986217414">Iniciar nova conversa com a Pesquisa Google</translation>
 <translation id="3428747202529429621">Mantém a sua segurança no Chrome e pode ser usado para melhorar a sua segurança noutras apps Google quando tem sessão iniciada.</translation>
 <translation id="3438681572027105609">Para aceder às suas palavras-passe e muito mais em todos os seus dispositivos, inicie sessão no Chrome</translation>
 <translation id="3450887623636316740">Este ficheiro pode ser perigoso<ph name="LINE_BREAK" />O Chrome pode verificar esta transferência se facultar a palavra-passe. As informações sobre o ficheiro são enviadas para a Navegação Segura do Google, mas o conteúdo do ficheiro e a palavra-passe permanecem no seu dispositivo.</translation>
@@ -395,6 +401,7 @@ Se esta página não estiver a funcionar conforme esperado, experimente permitir
 <translation id="5003967926796347400">Clique em "Gestor de Palavras-passe da Google"</translation>
 <translation id="5043786843026425788">Saber mais sobre a pesquisa com o Google Lens no Chrome</translation>
 <translation id="504867494566807945">Abra links no Chrome a partir de qualquer app. Além disso, para um acesso fácil, este é afixado à barra de tarefas.</translation>
+<translation id="507983337152787026">Iniciar nova conversa com a Pesquisa Google</translation>
 <translation id="5098698934038952252">{COUNT,plural, =1{A Proteção Avançada requer que reinicie o Chrome para aplicar uma atualização. Existe uma janela de navegação anónima ou isolada aberta. Não é possível reabri-la após o reinício.}other{A Proteção Avançada requer que reinicie o Chrome para aplicar uma atualização. Existem # janelas de navegação anónima e isoladas abertas em vários perfis. Não é possível reabri-las após o reinício.}}</translation>
 <translation id="5105120510934353742">Para receber atualizações futuras do Google Chrome, precisa do macOS 13 ou posterior. Este computador está a usar o macOS 12.</translation>
 <translation id="5114340746415930644">Introduza a sua frase de acesso para usar e guardar dados do Chrome na sua conta, <ph name="USER_EMAIL" /></translation>
@@ -419,6 +426,7 @@ Se esta página não estiver a funcionar conforme esperado, experimente permitir
 <translation id="524751727772074981">Pergunte o que quiser, em qualquer lugar, com o Gemini no Chrome</translation>
 <translation id="5247617065091903691">Pode fixar o painel lateral da Pesquisa Google para fazer perguntas enquanto navega</translation>
 <translation id="5271833978500241046">Use-as juntamente com outras funcionalidades do Gemini no Chrome</translation>
+<translation id="528611299569739095">Este navegador gerido pode usar o Gemini configurado para o trabalho por <ph name="DOMAIN" />. Este pode encontrar informações e dar respostas ancoradas nos ficheiros e serviços da organização. A mudança requer o reinício do Chrome.</translation>
 <translation id="5320351714793324716">Se permitir cookies, o Chrome pode usá-los durante o pré-carregamento</translation>
 <translation id="5321325624576443340">O Google Lens não está disponível. Tente mais tarde.</translation>
 <translation id="5346389065299425353">Aprofunde a sua pesquisa adicionando vários separadores, ficheiros e ferramentas</translation>
@@ -441,7 +449,9 @@ Se esta página não estiver a funcionar conforme esperado, experimente permitir
 <translation id="5596627076506792578">Mais opções</translation>
 <translation id="5600352656975192682">Afixe o Chrome à barra de tarefas para aceder rapidamente ao mesmo em qualquer altura</translation>
 <translation id="5602351063754773347">O Chrome recomenda que a remova. <ph name="BEGIN_LINK" />Saiba mais sobre as extensões suportadas<ph name="END_LINK" /></translation>
+<translation id="5608863008645990586">Mude para o Gemini Enterprise gerido por <ph name="DOMAIN" /></translation>
 <translation id="5610759359710387751">Personalize o Chrome</translation>
+<translation id="564257059644081091">{NUM_TABS,plural, =1{Cancelar partilha do separador com a Pesquisa Google}other{Cancelar partilha de # separadores com a Pesquisa Google}}</translation>
 <translation id="5649156266046089790">Com os perfis do Chrome, pode separar todos os seus itens do Chrome. Crie perfis para amigos e familiares ou separe o trabalho da diversão.</translation>
 <translation id="565744775970812598"><ph name="FILE_NAME" /> pode ser perigoso, por isso o Chrome bloqueou-o.</translation>
 <translation id="566568153320186256">O Chrome poupa a energia da bateria limitando a atividade em segundo plano e os efeitos visuais, como o deslocamento suave e as velocidades de frames do vídeo. <ph name="BEGIN_LINK" />Saiba mais sobre a Poupança de energia<ph name="END_LINK" /></translation>
@@ -451,6 +461,7 @@ Se esta página não estiver a funcionar conforme esperado, experimente permitir
 <translation id="568656514202614970">Êxito! Agora, pode fazer perguntas facilmente enquanto navega com o painel lateral da Pesquisa Google</translation>
 <translation id="5686916850681061684">Personalize e controle o Google Chrome. É necessária a sua atenção – clique para obter detalhes.</translation>
 <translation id="5690427481109656848">Google LLC</translation>
+<translation id="5690600720065756725">Usufrua das melhores funcionalidades de segurança da Google em qualquer lugar com o Chrome</translation>
 <translation id="569897634095159764">Não é possível ligar à Internet. O servidor proxy necessita de autenticação.</translation>
 <translation id="5709557627224531708">Definir o Chrome como o navegador predefinido</translation>
 <translation id="5715427327524421317">O Chrome transfere e atualiza automaticamente estes modelos de IA</translation>
@@ -477,6 +488,7 @@ Se esta página não estiver a funcionar conforme esperado, experimente permitir
 <translation id="5947104538377036631">Atalho do Chrome</translation>
 <translation id="5960071705175224773">As suas definições foram alteradas por uma app desconhecida</translation>
 <translation id="5980111191913430208">As extensões, as apps e os temas de fontes desconhecidas podem danificar o seu dispositivo. O Chrome recomenda instalá-los apenas a partir da <ph name="IDS_EXTENSION_WEB_STORE_TITLE" /></translation>
+<translation id="5985355560468572884">Para voltar sempre aos sites que adicionou aos marcadores, leia o código QR com a câmara do telemóvel para iniciar sessão no Chrome.</translation>
 <translation id="6004427865367382148">{COUNT,plural, =1{O seu administrador precisa que reinicie o Chrome para aplicar uma atualização. Existe uma janela de navegação anónima ou isolada aberta. Não é possível reabri-la após o reinício.}other{O seu administrador precisa que reinicie o Chrome para aplicar uma atualização. Existem # janelas de navegação anónima e isoladas abertas em vários perfis. Não é possível reabri-las após o reinício.}}</translation>
 <translation id="6009821354356307391">Faça uma pergunta de seguimento</translation>
 <translation id="6014316319780893079">Com as <ph name="BEGIN_LINK" />ferramentas do Chrome<ph name="END_LINK" />, pode navegar em segurança e manter o controlo</translation>
@@ -534,6 +546,7 @@ Se esta página não estiver a funcionar conforme esperado, experimente permitir
 <translation id="6417690341895039567">{COUNT,plural, =1{A sua organização fecha automaticamente o Chrome quando não é usado durante 1 minuto. Os dados de navegação são eliminados. Estas informações podem incluir o histórico, o preenchimento automático e as transferências.}other{A sua organização fecha automaticamente o Chrome quando não é usado durante # minutos. Os dados de navegação são eliminados. Estas informações podem incluir o histórico, o preenchimento automático e as transferências.}}</translation>
 <translation id="6418662306461808273">Mudar para o perfil do Chrome existente?</translation>
 <translation id="6426623519983252346">É apresentada uma indicação para experimentar o <ph name="FEATURE_NAME" /> da próxima vez que abrir o Chrome no iOS.</translation>
+<translation id="6431496891888891615">Pode mudar para o Gemini originalmente associado à sua Conta Google e não gerido por <ph name="DOMAIN" />. A mudança requer o reinício do Chrome.</translation>
 <translation id="6434035853014503219">Obrigado por escolher o Chrome como o navegador predefinido!</translation>
 <translation id="6438015621983209660">Expanda a Navegação segura melhorada com o Chrome no seu telemóvel</translation>
 <translation id="6442774133615368941">Compre, traduza e identifique o que vê com a câmara na app Chrome para iOS</translation>
@@ -570,6 +583,7 @@ Se esta página não estiver a funcionar conforme esperado, experimente permitir
 <translation id="6712881677154121168">Erro de transferência: <ph name="DOWNLOAD_ERROR" />.</translation>
 <translation id="6718739135284199302">Torne o Chrome mais rápido</translation>
 <translation id="6734827584173583205">Não visitou o site recentemente. O Chrome removeu <ph name="PERMISSION_1" />, <ph name="PERMISSION_2" /> e mais <ph name="COUNT" />.</translation>
+<translation id="6737759643107005803">Volte ao Gemini não gerido por <ph name="DOMAIN" /></translation>
 <translation id="674891594898436429">Ignorar pesquisa ativa neste separador</translation>
 <translation id="6750954913813541382">Para corrigir erros ortográficos, o Chrome envia o texto que escrever no navegador para a Google.</translation>
 <translation id="6760235774835597023">Acelera os sites com o motor V8 do Chrome, mas torna o Chrome ligeiramente menos resistente a ataques. Esta definição está ativada.</translation>
@@ -616,9 +630,11 @@ Se esta página não estiver a funcionar conforme esperado, experimente permitir
 <translation id="7099479769133613710">Reiniciar para atualizar o &amp;ChromeOS</translation>
 <translation id="7106741999175697885">Gestor de tarefas - Google Chrome</translation>
 <translation id="7121179479711575744">Iniciar sessão no Chrome</translation>
+<translation id="7137056136322108339">Usufrua das melhores funcionalidades de segurança da Google em qualquer lugar com a app Chrome no telemóvel</translation>
 <translation id="7140653346177713799">{COUNT,plural, =0{Está disponível uma atualização para o Chrome que será aplicada logo que o reinicie.}=1{Está disponível uma atualização para o Chrome que será aplicada logo que o reinicie. Não é possível reabrir a sua janela de navegação anónima.}other{Está disponível uma atualização para o Chrome que será aplicada logo que o reinicie. Não é possível reabrir as suas # janelas de navegação anónima.}}</translation>
 <translation id="7161904924553537242">Damos-lhe as boas-vindas ao Google Chrome</translation>
 <translation id="7193885263065350793">A sua organização fecha o Chrome quando este não é usado durante <ph name="TIMEOUT_DURATION" />.</translation>
+<translation id="7194833607346290233">Obtenha mais das suas informações guardadas do Chrome</translation>
 <translation id="7274402351400635015">Pode usar o Chrome sempre que clicar em links de mensagens, documentos e outras apps. Também vai ser afixado à barra de tarefas.</translation>
 <translation id="7285616922384953075">A <ph name="MANAGER" /> gere o Chrome</translation>
 <translation id="7285990705317078173">Transfira o Chrome para o seu telemóvel para acompanhar os preços e receber alertas quando o preço descer em qualquer site</translation>
@@ -647,12 +663,11 @@ Se esta página não estiver a funcionar conforme esperado, experimente permitir
 <translation id="7481213027396403996">Obtenha a segurança mais avançada do Chrome</translation>
 <translation id="749228101751499733">Enquanto tiver sessão iniciada, pode usar as palavras-passe e muito mais da sua Conta Google no Chrome. <ph name="SHORTCUT" /> pode alterar as suas definições dos serviços Google.</translation>
 <translation id="7496017508659652909">O Chrome pré-carrega páginas, o que torna a navegação e a pesquisa mais rápidas. <ph name="BEGIN_LINK" />Saiba mais sobre o pré-carregamento de páginas<ph name="END_LINK" /></translation>
+<translation id="7512102939658787283">Está a partilhar este separador com a Pesquisa Google</translation>
 <translation id="7514258452813684157">Serviço do Google Updater</translation>
 <translation id="7515191208480168435">Pode fixar o Google Lens para acesso fácil</translation>
 <translation id="7535429826459677826">Google Chrome Dev</translation>
-<translation id="7543146567111253230">Para ter este marcador e muito mais em todos os seus dispositivos, inicie sessão no Chrome</translation>
 <translation id="756134248912568991">Da próxima vez que abrir o Chrome no seu <ph name="DEVICE_TYPE" />, é apresentada uma indicação para usar grupos de separadores.</translation>
-<translation id="756809126120519699">Dados do Chrome limpos</translation>
 <translation id="7572537927358445944">Desativada • O Chrome não consegue validar a origem desta extensão</translation>
 <translation id="7583399374488819119">Instalador do <ph name="COMPANY_NAME" /></translation>
 <translation id="7596160425942761210">Pode usar o Chrome sempre que clicar em links de mensagens, documentos e outras apps</translation>
@@ -728,6 +743,7 @@ Se esta página não estiver a funcionar conforme esperado, experimente permitir
 <translation id="8221491193165283816">Normalmente, bloqueia as notificações. Para permitir que este site lhe apresente notificações, clique aqui.</translation>
 <translation id="8227493674161801700">Pesquise com o Chrome Beta</translation>
 <translation id="8233224921566021881">O Chrome precisa de aceder à sua rede local para descobrir e usar dispositivos próximos</translation>
+<translation id="8244830263498179936">Está a perder novas funcionalidades e correções de segurança. Para atualizar o Chrome, use o gestor de pacotes.</translation>
 <translation id="8253851811470049684">Abra links no Chrome a partir de qualquer app e mantenha o navegador acessível na barra de tarefas</translation>
 <translation id="8255190535488645436">O Google Chrome está a utilizar a câmara e o microfone.</translation>
 <translation id="8260086374035800939">Se o Gemini no Chrome estiver aberto, o painel lateral permanece aberto quando cria novos separadores</translation>
@@ -735,6 +751,7 @@ Se esta página não estiver a funcionar conforme esperado, experimente permitir
 <translation id="8286862437124483331">O Google Chrome está a tentar mostrar palavras-passe. Escreva a sua palavra-passe do Windows para permitir esta ação.</translation>
 <translation id="8291415872436043161">Transfira o Chrome</translation>
 <translation id="829923460755755423">Adicione um atalho para o Gestor de Palavras-passe da Google</translation>
+<translation id="8302613214059692501">{NUM_TABS,plural, =1{Partilhar separador com a Pesquisa Google}other{Partilhar # separadores com a Pesquisa Google}}</translation>
 <translation id="8313851650939857356">Erro de arranque: <ph name="STARTUP_ERROR" />.</translation>
 <translation id="8321058241987390452">Êxito! Agora, pode fazer perguntas facilmente enquanto navega com o painel da Pesquisa Google</translation>
 <translation id="8336463659890584292">Quando um site pede para pré-carregar links de forma privada na respetiva página, o Chrome usa os servidores da Google. Isto oculta a sua identidade no site pré-carregado, mas a Google aprende que sites são pré-carregados.</translation>
@@ -769,6 +786,7 @@ Não é possível guardar novos marcadores na sua conta até eliminar alguns. Se
 <translation id="8533056045953418157">Defina o Google Chrome como o seu visualizador de PDFs predefinido</translation>
 <translation id="854593887324189900">Pesquisar esta imagem com o Google Lens</translation>
 <translation id="8555465886620020932">Erro no serviço: <ph name="SERVICE_ERROR" />.</translation>
+<translation id="8563392812123748563">Quando usa a mesma conta no Chrome em todos os seus dispositivos, pode obter mais dos seus dados e retomar a partir do ponto onde ficou.</translation>
 <translation id="8564408666201523086">Concluído com êxito! Agora, pode fazer perguntas facilmente enquanto navega com a Pesquisa Google no painel lateral</translation>
 <translation id="856656450041460113">Pesquisar na lista de idiomas</translation>
 <translation id="8568499811906962479">Pode fixar o painel da Pesquisa Google para fazer perguntas enquanto navega</translation>
@@ -789,6 +807,7 @@ Não é possível guardar novos marcadores na sua conta até eliminar alguns. Se
 <translation id="8712767363896337380">Quase atualizado! Reinicie o Chrome para concluir a atualização.</translation>
 <translation id="8717554232729236539"><ph name="EXISTING_USER" /> já tem sessão iniciada. Para manter a sua navegação separada, inicie sessão no Chrome no seu perfil como <ph name="USER_EMAIL_ADDRESS" />. Também tem acesso à sua Lista de leitura e muito mais do <ph name="DEVICE" />.</translation>
 <translation id="8718062187489036808">Terminar sessão no Chrome</translation>
+<translation id="872566061310308038">{NUM_TABS,plural, =1{Partilhar separador com a Pesquisa Google}other{Partilhar # separadores com a Pesquisa Google}}</translation>
 <translation id="873133009373065397">O Google Chrome não consegue determinar ou definir o navegador predefinido</translation>
 <translation id="8747073452963259673">canto inferior esquerdo da área de pesquisa: esquerda <ph name="LEFT" />%, parte inferior <ph name="BOTTOM" />%</translation>
 <translation id="8748735421235723888">O Chrome liberta memória dos separadores inativos. Isto permite que os separadores ativos e outras apps tenham mais recursos do computador e mantém o Chrome rápido. Os seus separadores inativos ficam novamente ativos de forma automática quando regressa a eles. <ph name="BEGIN_LINK" />Saiba mais sobre a Poupança de memória<ph name="END_LINK" /></translation>
@@ -837,9 +856,11 @@ Não é possível guardar novos marcadores na sua conta até eliminar alguns. Se
 <translation id="911206726377975832">Eliminar também os seus dados de navegação?</translation>
 <translation id="9138603949443464873">Para aplicar as alterações, reinicie o Chrome.</translation>
 <translation id="9148058034647219655">Sair</translation>
+<translation id="9199638038421375114">Pode sempre gerir a sua conta no Chrome a partir deste menu.</translation>
 <translation id="9210313013767007472"><ph name="USER_NAME_OR_EMAIL" />. Subscrição da Google.</translation>
 <translation id="922152298093051471">Personalizar o Chrome</translation>
 <translation id="93760716455950538">Reinicie o ChromeOS Flex</translation>
+<translation id="942523836246905265">{NUM_TABS,plural, =1{Cancelar partilha do separador com a Pesquisa Google}other{Cancelar partilha de # separadores com a Pesquisa Google}}</translation>
 <translation id="945522503751344254">Enviar feedback</translation>
 <translation id="983803489796659991">A instalação falhou porque o servidor de atualização não tem dados hash para a aplicação.</translation>
 <translation id="989816563149873169">O atalho <ph name="SHORTCUT" /> permite alternar entre perfis do Chrome</translation>

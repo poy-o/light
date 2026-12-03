@@ -156,7 +156,6 @@ class ChromeAutofillClient : public ContentAutofillClient {
   GetPersonalContextFirstRunService() override;
   AutocompleteHistoryManager* GetAutocompleteHistoryManager() final;
   AutofillComposeDelegate* GetComposeDelegate() final;
-  AtMemoryQueryService* GetAtMemoryQueryService() override;
   personal_context::PersonalContextEligibilityState
   GetPersonalContextEligibilityState() const override;
   personal_context::PersonalContextEligibilityService*
@@ -217,16 +216,12 @@ class ChromeAutofillClient : public ContentAutofillClient {
   void HideSuggestions(SuggestionHidingReason reason,
                        std::optional<FillingProduct> product) final;
   void OpenGmailForOtps() final;
-  void OpenGeminiInSidebar(const std::u16string& prompt) final;
   bool IsGlicEnabled() const final;
   bool IsGlicConsented() const final;
   void TriggerDeclinedSaveAddressReasonSurvey() final;
   void TriggerPersonalizationAndTrustSurveys(
       FillingProduct filling_product,
       const HatsSurveyStringData& field_filling_stats_data) final;
-  void TriggerAtMemoryPersonalizationAndTrustSurvey(
-      bool is_dismissed,
-      const HatsSurveyStringData& product_specific_data) final;
   void TriggerOneTimePasswordDismissalPersonalizationAndTrustSurvey(
       const HatsSurveyStringData& product_specific_data) final;
   bool IsTabInActorMode() const final;
@@ -307,8 +302,6 @@ class ChromeAutofillClient : public ContentAutofillClient {
   void ShowAutofillAiLocalSaveNotification() final;
   void ShowAutofillAiSaveToWalletFailureNotification() final;
   void ShowAutofillAiFetchEntityFailureNotification() final;
-  void ShowAtMemoryFetchFailureNotification(
-      std::optional<std::u16string> message_override) final;
   void ShowAutofillAiPreFetchFailureNotification() final;
   void ShowAutofillAiPrivateInferenceNotice() final;
 #if !BUILDFLAG(IS_ANDROID)
@@ -370,19 +363,16 @@ class ChromeAutofillClient : public ContentAutofillClient {
       base::RepeatingCallback<
           std::unique_ptr<device_reauth::DeviceAuthAvailabilityChecker>()>;
 
-  class AtMemoryCopyPasteObserver : public content::WebContentsObserver {
+  class CrossTabCopyPasteObserver final : public content::WebContentsObserver {
    public:
-    explicit AtMemoryCopyPasteObserver(ChromeAutofillClient* client);
-    ~AtMemoryCopyPasteObserver() override = default;
+    explicit CrossTabCopyPasteObserver(content::WebContents* web_contents);
+    ~CrossTabCopyPasteObserver() override = default;
 
     // content::WebContentsObserver:
     void OnTextCopiedToClipboard(content::RenderFrameHost* render_frame_host,
                                  const std::u16string& copied_text) override;
     void OnPaste() override;
     void DidGetUserInteraction(const blink::WebInputEvent& event) override;
-
-   private:
-    const base::raw_ref<ChromeAutofillClient> client_;
   };
 
   Profile* GetProfile() const;
@@ -483,7 +473,7 @@ class ChromeAutofillClient : public ContentAutofillClient {
   std::unique_ptr<FormPredictionsTracker> form_predictions_tracker_;
   std::unique_ptr<ActorAutofillManager> actor_autofill_manager_;
 
-  AtMemoryCopyPasteObserver at_memory_copy_paste_observer_{this};
+  CrossTabCopyPasteObserver cross_tab_copy_paste_observer_{web_contents()};
 
   class OtpTabActivityObserver : public content::WebContentsObserver {
    public:

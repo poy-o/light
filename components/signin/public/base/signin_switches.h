@@ -223,6 +223,14 @@ BASE_DECLARE_FEATURE(kCrossDeviceSigninFromDesktopFollowup);
 // the What's New page.
 COMPONENT_EXPORT(SIGNIN_SWITCHES)
 extern const base::FeatureParam<bool> kCrossDeviceSigninFromDesktopWhatsNew;
+// Param to control if the cross-device sign-in QR code promo is enabled after
+// saving a bookmark.
+COMPONENT_EXPORT(SIGNIN_SWITCHES)
+extern const base::FeatureParam<bool> kCrossDeviceSigninFromDesktopBookmarkSave;
+// Param to control if the cross-device sign-in QR code promo is enabled after
+// saving a password.
+COMPONENT_EXPORT(SIGNIN_SWITCHES)
+extern const base::FeatureParam<bool> kCrossDeviceSigninFromDesktopPasswordSave;
 
 // Kill switch for recording the cross-device sign-in promo eligibility
 // (`Signin.CrossDeviceSigninPromo.ShouldShowResult.*`) even when the entry
@@ -412,6 +420,11 @@ enum class AccountPreviewSwitchingAccountDesktopArm {
 COMPONENT_EXPORT(SIGNIN_SWITCHES)
 BASE_DECLARE_FEATURE_PARAM(AccountPreviewSwitchingAccountDesktopArm,
                            kAccountPreviewSwitchingAccountDesktopArm);
+// Delay after profile startup before `AccountSwitchingManager` starts
+// evaluating and potentially triggers the cold-startup account switching promo.
+COMPONENT_EXPORT(SIGNIN_SWITCHES)
+BASE_DECLARE_FEATURE_PARAM(base::TimeDelta,
+                           kAccountPreviewSwitchingAccountStartupDelay);
 #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
 
 #if BUILDFLAG(IS_ANDROID)
@@ -533,14 +546,6 @@ extern const base::FeatureParam<base::TimeDelta> kSearchAIModePromoFrequency;
 COMPONENT_EXPORT(SIGNIN_SWITCHES)
 BASE_DECLARE_FEATURE(kEnableWebSigninLoadingDialog);
 #endif  // BUILDFLAG(IS_ANDROID)
-
-#if BUILDFLAG(ENABLE_DICE_SUPPORT)
-COMPONENT_EXPORT(SIGNIN_SWITCHES)
-BASE_DECLARE_FEATURE(kEnforceManagementDisclaimer);
-COMPONENT_EXPORT(SIGNIN_SWITCHES)
-extern const base::FeatureParam<base::TimeDelta>
-    kPolicyDisclaimerRegistrationRetryDelay;
-#endif
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 // This feature controls showing the visually refreshed enterprise signin
@@ -982,12 +987,6 @@ BASE_DECLARE_FEATURE(kUseAccountInfoFetcherIos);
 COMPONENT_EXPORT(SIGNIN_SWITCHES)
 BASE_DECLARE_FEATURE(kUserPolicyFetchRequiresAcceptance);
 #endif  // BUILDFLAG(IS_ANDROID)
-
-#if BUILDFLAG(IS_IOS)
-// Killswitch for verifying the request initiator when handling Mirror headers.
-COMPONENT_EXPORT(SIGNIN_SWITCHES)
-BASE_DECLARE_FEATURE(kVerifyRequestInitiatorForMirrorHeaders);
-#endif  // BUILDFLAG(IS_IOS)
 
 // keep-sorted end
 

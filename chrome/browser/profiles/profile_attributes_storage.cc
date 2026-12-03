@@ -1012,7 +1012,9 @@ void ProfileAttributesStorage::NotifyProfileAiSubscriptionTierUpdated(
 
 std::string ProfileAttributesStorage::StorageKeyFromProfilePath(
     const base::FilePath& profile_path) const {
-  CHECK_EQ(user_data_dir_, profile_path.DirName(), base::NotFatalUntil::M162);
+  // TODO(crbug.com/591015591): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK_EQ(user_data_dir_, profile_path.DirName());
   return profile_path.BaseName().AsUTF8Unsafe();
 }
 
@@ -1112,8 +1114,9 @@ ProfileAttributesEntry* ProfileAttributesStorage::InitEntryWithKey(
   base::FilePath path =
       user_data_dir_.Append(base::FilePath::FromUTF8Unsafe(key));
 
-  CHECK(!profile_attributes_entries_.contains(path.value()),
-        base::NotFatalUntil::M162);
+  // TODO(crbug.com/591452154): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK(!profile_attributes_entries_.contains(path.value()));
   ProfileAttributesEntry* new_entry =
       profile_attributes_entries_
           .emplace(path.value(), std::make_unique<ProfileAttributesEntry>())

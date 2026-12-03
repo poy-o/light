@@ -49,6 +49,8 @@ typedef NS_ENUM(NSInteger, SettingsItemType) {
   SettingsItemTypeViewControllerCatalog,
   SettingsItemTypeViewCatalog,
   SettingsItemTypeLottieCatalog,
+  SettingsItemTypePromosManagerCatalog,
+  SettingsItemTypeDefaultBrowserPromoCatalog,
   SettingsItemTypeArticlesForYou,
   SettingsItemTypeManagedArticlesForYou,
   SettingsItemTypeSafetyCheck,
@@ -141,6 +143,12 @@ extern NSString* const kSettingsPrivacyNoticeCellId;
 // The accessibility identifier of the Preload cell.
 extern NSString* const kSettingsPreloadCellId;
 
+// The accessibility identifier of the Managed Preload cell.
+extern NSString* const kSettingsManagedPreloadCellId;
+
+// The accessibility identifier of the bandwidth settings TableView.
+extern NSString* const kBandwidthSettingsTableViewId;
+
 // The accessibility identifier of the Block Popups cell.
 extern NSString* const kSettingsBlockPopupsCellId;
 
@@ -218,5 +226,13 @@ extern NSString* const kSettingsDetectUnitsCellId;
 // The accessibility identifier of the default browser passive promo cell.
 extern NSString* const kSettingsDefaultBrowserPassiveCellId;
 
+// The accessibility identifier of the Web Inspector settings TableView.
+extern NSString* const kWebInspectorSettingsTableViewId;
+
+// The accessibility identifier of the Web Inspector switch cell.
+extern NSString* const kSettingsWebInspectorSwitchCellId;
+
+// The accessibility identifier of the Web Inspector managed cell.
+extern NSString* const kSettingsWebInspectorManagedCellId;
 
 #endif  // IOS_CHROME_BROWSER_SETTINGS_UI_BUNDLED_SETTINGS_TABLE_VIEW_CONTROLLER_CONSTANTS_H_

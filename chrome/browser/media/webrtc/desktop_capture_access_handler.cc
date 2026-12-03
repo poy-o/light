@@ -62,7 +62,7 @@
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "ash/shell.h"
-#include "chrome/browser/chromeos/policy/dlp/dlp_content_manager.h"
+#include "chrome/browser/ash/policy/dlp/dlp_content_manager.h"
 #include "ui/base/ui_base_features.h"
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
@@ -127,23 +127,6 @@ gfx::NativeWindow FindParentWindowForWebContents(
   return gfx::NativeWindow();
 }
 #endif
-
-bool IsMediaTypeAllowed(AllowedScreenCaptureLevel allowed_capture_level,
-                        content::DesktopMediaID::Type media_type) {
-  switch (media_type) {
-    case content::DesktopMediaID::TYPE_NONE:
-      NOTREACHED();
-    case content::DesktopMediaID::TYPE_SCREEN:
-      return allowed_capture_level >= AllowedScreenCaptureLevel::kDesktop;
-    case content::DesktopMediaID::TYPE_WINDOW:
-      return allowed_capture_level >= AllowedScreenCaptureLevel::kWindow;
-    case content::DesktopMediaID::TYPE_WEB_CONTENTS:
-      // SameOrigin is more restrictive than just tabs; so as long as at least
-      // SameOrigin is allowed, then TYPE_WEB_CONTENTS can be included, and the
-      // origins will be filtered for the SameOrigin requirement later.
-      return allowed_capture_level >= AllowedScreenCaptureLevel::kSameOrigin;
-  }
-}
 
 // Checks whether audio should be captured for the given |media_id| and
 // |request|.
@@ -232,7 +215,36 @@ MediaStreamRequestResult CheckIfRequestApproved(
   NOTREACHED();
 }
 
+#if BUILDFLAG(IS_CHROMEOS)
+// Rejects the request with `PERMISSION_DENIED_BY_SYSTEM` and returns true if
+// `web_contents` is null or does not belong to the active ChromeOS user in an
+// `ACTIVE` session.
+[[nodiscard]] bool RejectIfNotActiveUserSession(
+    content::WebContents* web_contents,
+    content::MediaResponseCallback& callback) {
+  if (!base::FeatureList::IsEnabled(kDesktopCaptureRequireActiveUserSession)) {
+    return false;
+  }
+  if (web_contents &&
+      capture_policy::IsActiveUserSession(web_contents->GetBrowserContext())) {
+    return false;
+  }
+  if (callback) {
+    std::move(callback).Run(
+        blink::mojom::StreamDevicesSet(),
+        MediaStreamRequestResult::PERMISSION_DENIED_BY_SYSTEM,
+        /*ui=*/nullptr);
+  }
+  return true;
+}
+#endif  // BUILDFLAG(IS_CHROMEOS)
+
 }  // namespace
+
+#if BUILDFLAG(IS_CHROMEOS)
+BASE_FEATURE(kDesktopCaptureRequireActiveUserSession,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
 DesktopCaptureAccessHandler::DesktopCaptureAccessHandler()
     : picker_factory_(new DesktopMediaPickerFactoryImpl()),
@@ -287,6 +299,17 @@ void DesktopCaptureAccessHandler::ProcessScreenCaptureAccessRequest(
     return;
   }
 
+#if BUILDFLAG(IS_MAC)
+  if (system_media_permissions::CheckSystemScreenCapturePermission() !=
+      system_permission_settings::SystemPermission::kAllowed) {
+    std::move(pending_request->callback)
+        .Run(blink::mojom::StreamDevicesSet(),
+             MediaStreamRequestResult::PERMISSION_DENIED_BY_SYSTEM,
+             /*ui=*/nullptr);
+    return;
+  }
+#endif
+
   if (!request_approved_for_test_) {
     // May spawn a modal dialog synchronously.
     const MediaStreamRequestResult request_result = CheckIfRequestApproved(
@@ -315,6 +338,10 @@ void DesktopCaptureAccessHandler::ProcessScreenCaptureAccessRequest(
       ShouldCaptureSystemAudioForGumRequest(pending_request->request);
 
 #if BUILDFLAG(IS_CHROMEOS)
+  if (RejectIfNotActiveUserSession(web_contents, pending_request->callback)) {
+    return;
+  }
+
   const content::DesktopMediaID screen_id =
       content::DesktopMediaID::RegisterNativeWindow(
           content::DesktopMediaID::TYPE_SCREEN,
@@ -394,6 +421,12 @@ void DesktopCaptureAccessHandler::HandleRequest(
     return;
   }
 
+#if BUILDFLAG(IS_CHROMEOS)
+  if (RejectIfNotActiveUserSession(web_contents, pending_request->callback)) {
+    return;
+  }
+#endif  // BUILDFLAG(IS_CHROMEOS)
+
   if (request.request_type == blink::MEDIA_DEVICE_UPDATE) {
     ProcessChangeSourceRequest(web_contents, std::move(pending_request));
     return;
@@ -411,15 +444,6 @@ void DesktopCaptureAccessHandler::HandleRequest(
       return;
     }
 #if BUILDFLAG(IS_MAC)
-    if (system_media_permissions::ScreenCaptureNeedsSystemLevelPermissions() &&
-        system_media_permissions::CheckSystemScreenCapturePermission() !=
-            system_permission_settings::SystemPermission::kAllowed) {
-      std::move(pending_request->callback)
-          .Run(blink::mojom::StreamDevicesSet(),
-               MediaStreamRequestResult::PERMISSION_DENIED_BY_SYSTEM,
-               /*ui=*/nullptr);
-      return;
-    }
     if (IsFeedbackRequestWithSckPicker(request.security_origin)) {
       ProcessChangeSourceRequest(web_contents, std::move(pending_request));
       return;
@@ -469,15 +493,18 @@ void DesktopCaptureAccessHandler::HandleRequest(
     return;
   }
 
-  if (!IsMediaTypeAllowed(allowed_capture_level, media_id.type)) {
+  const MediaStreamRequestResult policy_result =
+      capture_policy::ValidateSelectedMediaId(
+          media_id, url::Origin::Create(request.security_origin),
+          allowed_capture_level);
+  if (policy_result != MediaStreamRequestResult::OK) {
     std::move(pending_request->callback)
-        .Run(blink::mojom::StreamDevicesSet(),
-             MediaStreamRequestResult::CAPTURE_NOT_ALLOWED_BY_POLICY,
+        .Run(blink::mojom::StreamDevicesSet(), policy_result,
              /*ui=*/nullptr);
     return;
   }
 #if BUILDFLAG(IS_MAC)
-  if (media_id.type != content::DesktopMediaID::TYPE_WEB_CONTENTS &&
+  if (system_media_permissions::NeedsSystemScreenCapturePermission(media_id) &&
       system_media_permissions::CheckSystemScreenCapturePermission() !=
           system_permission_settings::SystemPermission::kAllowed) {
     std::move(pending_request->callback)
@@ -487,18 +514,6 @@ void DesktopCaptureAccessHandler::HandleRequest(
     return;
   }
 #endif
-
-  if (media_id.type == content::DesktopMediaID::TYPE_WEB_CONTENTS &&
-      !content::WebContents::FromRenderFrameHost(
-          content::RenderFrameHost::FromID(
-              media_id.web_contents_id.render_process_id,
-              media_id.web_contents_id.main_render_frame_id))) {
-    std::move(pending_request->callback)
-        .Run(blink::mojom::StreamDevicesSet(),
-             MediaStreamRequestResult::CAPTURED_TAB_DESTROYED,
-             /*ui=*/nullptr);
-    return;
-  }
 
 #if BUILDFLAG(IS_CHROMEOS)
   const std::u16string application_title = pending_request->application_title;
@@ -607,22 +622,35 @@ void DesktopCaptureAccessHandler::ProcessQueuedAccessRequest(
     return;
   }
 
+#if BUILDFLAG(IS_CHROMEOS)
+  if (base::FeatureList::IsEnabled(kDesktopCaptureRequireActiveUserSession) &&
+      !capture_policy::IsActiveUserSession(web_contents->GetBrowserContext())) {
+    RejectRequest(web_contents,
+                  MediaStreamRequestResult::PERMISSION_DENIED_BY_SYSTEM);
+    return;
+  }
+#endif  // BUILDFLAG(IS_CHROMEOS)
+
   if (!pending_request.picker) {
     CHECK(!pending_request.request.requested_video_device_ids.empty(),
           base::NotFatalUntil::M161);
     content::WebContentsMediaCaptureId web_contents_id;
-    if (content::WebContentsMediaCaptureId::Parse(
+    if (!content::WebContentsMediaCaptureId::Parse(
             pending_request.request.requested_video_device_ids.front(),
             &web_contents_id)) {
-      content::DesktopMediaID media_id(
-          content::DesktopMediaID::TYPE_WEB_CONTENTS,
-          content::DesktopMediaID::kNullId, web_contents_id);
-      media_id.audio_share = pending_request.request.audio_type !=
-                             blink::mojom::MediaStreamType::NO_SERVICE;
-      OnPickerDialogResults(web_contents->GetWeakPtr(),
-                            pending_request.application_title, media_id);
+      RejectRequest(
+          web_contents,
+          blink::mojom::MediaStreamRequestResult::INVALID_VIDEO_DEVICE_ID);
       return;
     }
+    content::DesktopMediaID media_id(content::DesktopMediaID::TYPE_WEB_CONTENTS,
+                                     content::DesktopMediaID::kNullId,
+                                     web_contents_id);
+    media_id.audio_share = pending_request.request.audio_type !=
+                           blink::mojom::MediaStreamType::NO_SERVICE;
+    OnPickerDialogResults(web_contents->GetWeakPtr(),
+                          pending_request.application_title, media_id);
+    return;
   }
 
   const GURL& request_origin = pending_request.request.security_origin;
@@ -753,20 +781,41 @@ void DesktopCaptureAccessHandler::OnPickerDialogResults(
   } else {
     const content::DesktopMediaID media_id = result.value();
     CHECK(!media_id.is_null());
+
+    const GURL& request_origin = pending_request->request.security_origin;
+    AllowedScreenCaptureLevel capture_level =
+        capture_policy::GetAllowedCaptureLevel(request_origin,
+                                               web_contents.get());
+    const MediaStreamRequestResult policy_result =
+        capture_policy::ValidateSelectedMediaId(
+            media_id, url::Origin::Create(request_origin), capture_level);
+    if (policy_result != MediaStreamRequestResult::OK) {
+      if (pending_request->callback) {
+        std::move(pending_request->callback)
+            .Run(blink::mojom::StreamDevicesSet(), policy_result,
+                 /*ui=*/nullptr);
+      }
+    } else {
 #if BUILDFLAG(IS_CHROMEOS)
-    // base::Unretained(this) is safe because DesktopCaptureAccessHandler is
-    // owned by MediaCaptureDevicesDispatcher, which is a lazy singleton which
-    // is destroyed when the browser process terminates.
-    policy::DlpContentManager::Get()->CheckScreenShareRestriction(
-        media_id, application_title,
-        base::BindOnce(&DesktopCaptureAccessHandler::OnDlpRestrictionChecked,
-                       base::Unretained(this), web_contents,
-                       std::move(pending_request), media_id,
-                       media_id.audio_share));
+      // Do not early-return on rejection so remaining queued requests for
+      // `web_contents` are still drained below.
+      if (!RejectIfNotActiveUserSession(web_contents.get(),
+                                        pending_request->callback)) {
+        // base::Unretained(this) is safe because DesktopCaptureAccessHandler is
+        // owned by MediaCaptureDevicesDispatcher, which is a lazy singleton
+        // which is destroyed when the browser process terminates.
+        policy::DlpContentManager::Get()->CheckScreenShareRestriction(
+            media_id, application_title,
+            base::BindOnce(
+                &DesktopCaptureAccessHandler::OnDlpRestrictionChecked,
+                base::Unretained(this), web_contents,
+                std::move(pending_request), media_id, media_id.audio_share));
+      }
 #else   // BUILDFLAG(IS_CHROMEOS)
-    AcceptRequest(web_contents.get(), std::move(pending_request), media_id,
-                  media_id.audio_share);
+      AcceptRequest(web_contents.get(), std::move(pending_request), media_id,
+                    media_id.audio_share);
 #endif  // !BUILDFLAG(IS_CHROMEOS)
+    }
   }
 
   if (!queue.empty()) {
@@ -872,6 +921,11 @@ void DesktopCaptureAccessHandler::OnDlpRestrictionChecked(
   if (!web_contents) {
     // No need to do anything since WebContents is already destroyed by the time
     // this is invoked.
+    return;
+  }
+
+  if (RejectIfNotActiveUserSession(web_contents.get(),
+                                   pending_request->callback)) {
     return;
   }
 

@@ -55,6 +55,7 @@
 #include "ui/views/resources/grit/views_resources.h"
 #include "ui/views/style/typography.h"
 #include "ui/views/view_class_properties.h"
+#include "ui/views/view_hierarchy_changed_details.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_delegate.h"
 #include "ui/views/window/client_view.h"
@@ -625,8 +626,9 @@ void BubbleFrameView::Layout(PassKey) {
                            0, 0));
   }
 
-  CHECK_EQ(button_area_rect.size(), GetButtonAreaSize(),
-           base::NotFatalUntil::M163);
+  // TODO(crbug.com/590702820): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK_EQ(button_area_rect.size(), GetButtonAreaSize());
 
   // Lay out the header.
   gfx::Rect header_rect = contents_bounds;

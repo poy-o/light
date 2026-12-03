@@ -17,6 +17,7 @@ import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.actor.ActorKeyedService;
 import org.chromium.chrome.browser.actor.ActorKeyedServiceFactory;
 import org.chromium.chrome.browser.actor.ActorTask;
+import org.chromium.chrome.browser.actor.ActorTaskState;
 import org.chromium.chrome.browser.glic.GlicIntentConstants;
 import org.chromium.chrome.browser.notifications.NotificationConstants;
 import org.chromium.chrome.browser.profiles.Profile;
@@ -95,9 +96,10 @@ public interface ActorForegroundServiceController {
      * Handles task completion by persisting associated background tabs to disk and restoring warm
      * sessions.
      *
+     * @param service The {@link ActorKeyedService} that owns the completed task.
      * @param taskId The ID of the completed task.
      */
-    default void onTaskCompleted(int taskId) {}
+    default void onTaskCompleted(ActorKeyedService service, int taskId) {}
 
     /**
      * Returns whether the given task currently has an active background actuation session.
@@ -148,10 +150,17 @@ public interface ActorForegroundServiceController {
      * Creates an Intent that tells Chrome to bring an Activity for a particular Tab back to the
      * foreground and show the actor control bottom sheet.
      *
-     * @param task The {@link ActorTask} to bring to front.
-     * @return Created Intent.
+     * @param taskId The ID of the task to route to.
+     * @param targetTabId The ID of the tab to bring to front.
+     * @param glicConversationId The Glic conversation of the task, if any.
+     * @param taskState The current {@link ActorTaskState} of the task.
+     * @return Created Intent, or null if this controller cannot route to tabs.
      */
-    @Nullable Intent createTrustedBringTabToFrontIntent(ActorTask task);
+    @Nullable Intent createTrustedBringTabToFrontIntent(
+            int taskId,
+            @TabId int targetTabId,
+            @Nullable String glicConversationId,
+            @ActorTaskState int taskState);
 
     /**
      * Creates a trusted Intent to open a new tab on the New Tab Page in Chrome and mark it with
@@ -167,18 +176,27 @@ public interface ActorForegroundServiceController {
      */
     boolean isActivityVisibleForTabs(Set<Integer> tabIds);
 
+    /**
+     * Returns true if there is a visible Chrome activity that hosts at least one of the given tabs,
+     * including when the current tab is the New Tab Page if {@code tabIds} is empty or contains the
+     * current NTP tab ID.
+     */
+    boolean isActivityVisibleForTabsIncludingNtp(Set<Integer> tabIds);
+
     /** Returns true if a tabbed activity is currently visible. */
     boolean isTabbedActivityVisible();
 
     /**
-     * Resolves the target tab ID for an Actor notification intent.
+     * Resolves the {@link ActorTask} for an Actor notification intent, preferring {@link
+     * GlicIntentConstants#EXTRA_CONVERSATION_ID} over {@link
+     * NotificationConstants#EXTRA_ACTOR_TASK_ID}.
      *
      * @param intent The incoming {@link Intent}.
-     * @return The resolved tab ID, or {@link Tab#INVALID_TAB_ID} if none could be resolved.
+     * @return The resolved {@link ActorTask}, or {@code null} if none could be resolved.
      */
-    static @TabId int resolveActorIntentTabId(@Nullable Intent intent) {
+    static @Nullable ActorTask resolveActorIntentTask(@Nullable Intent intent) {
         if (intent == null) {
-            return Tab.INVALID_TAB_ID;
+            return null;
         }
 
         int taskId =
@@ -189,27 +207,41 @@ public interface ActorForegroundServiceController {
         String conversationId =
                 IntentUtils.safeGetStringExtra(intent, GlicIntentConstants.EXTRA_CONVERSATION_ID);
         if (taskId == ActorTask.INVALID_TASK_ID && TextUtils.isEmpty(conversationId)) {
-            return Tab.INVALID_TAB_ID;
+            return null;
         }
 
         if (!ProfileManager.isInitialized()) {
-            return Tab.INVALID_TAB_ID;
+            return null;
         }
         Profile profile = ProfileManager.getLastUsedRegularProfile();
         if (profile == null) {
-            return Tab.INVALID_TAB_ID;
+            return null;
         }
 
         ActorKeyedService service = ActorKeyedServiceFactory.getForProfile(profile);
         if (service == null) {
-            return Tab.INVALID_TAB_ID;
+            return null;
         }
 
         // A task ID cached by the sender may refer to a task that has already finished.
-        ActorTask task = service.getTaskByConversationId(conversationId);
+        ActorTask task =
+                TextUtils.isEmpty(conversationId)
+                        ? null
+                        : service.getTaskByConversationId(conversationId);
         if (task == null && taskId != ActorTask.INVALID_TASK_ID) {
             task = service.getTask(taskId);
         }
+        return task;
+    }
+
+    /**
+     * Resolves the target tab ID for an Actor notification intent.
+     *
+     * @param intent The incoming {@link Intent}.
+     * @return The resolved tab ID, or {@link Tab#INVALID_TAB_ID} if none could be resolved.
+     */
+    static @TabId int resolveActorIntentTabId(@Nullable Intent intent) {
+        ActorTask task = resolveActorIntentTask(intent);
         return task != null ? task.getTargetTabId() : Tab.INVALID_TAB_ID;
     }
 

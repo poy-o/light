@@ -93,7 +93,7 @@ void org.chromium.base.library_loader.LibraryPrefetcherJni.<init>()
 |  void org.chromium.base.library_loader.LibraryPrefetcher.asyncPrefetchLibrariesToMemory()
 ... more code path lines
 |- is referenced in keep rule:
-|  obj/chrome/android/chrome_public_apk/chrome_public_apk.resources.proguard.txt:104:1
+|  ../../chrome/android/proguard/main.flags:104:1
 
 Error: Discard checks failed.
 ```
@@ -141,7 +141,7 @@ Common causes:
       single Java target depend on the `srcjar` and have other targets depend on
       the containing Java target instead.
   * Accidentally enabling APK level generated files for multiple targets that
-    share generated code (ex. Trichrome or App Bundles):
+    share generated code (ex. App Bundles):
     * Solution: Make sure the generated file is only added once.
 
 Debugging ProGuard failures isn't easy, so please message java@chromium.org

@@ -50,9 +50,11 @@
 #include "third_party/blink/renderer/core/paint/fragment_data.h"
 #include "third_party/blink/renderer/core/paint/object_paint_properties.h"
 #include "third_party/blink/renderer/core/paint/paint_layer.h"
+#include "third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h"
 #include "third_party/blink/renderer/core/style/computed_style_constants.h"
 #include "third_party/blink/renderer/core/testing/core_unit_test_helper.h"
 #include "third_party/blink/renderer/core/testing/mock_function_scope.h"
+#include "third_party/blink/renderer/core/testing/scoped_mock_overlay_scrollbars.h"
 #include "third_party/blink/renderer/core/timing/layout_shift.h"
 #include "third_party/blink/renderer/core/view_transition/dom_view_transition.h"
 #include "third_party/blink/renderer/core/view_transition/scoped_view_transition.h"
@@ -3201,6 +3203,363 @@ TEST_P(ViewTransitionTest,
   transition = nullptr;
   ThreadState::Current()->CollectAllGarbageForTesting();
   EXPECT_FALSE(weak_detached_sr);
+}
+
+TEST_P(ViewTransitionTest,
+       EarlyCallbackSkipAfterUpdateCallbackDonePreservesPromiseOrder) {
+  SetHtmlInnerHTML(R"HTML(
+    <div id="result"></div>
+    <div id="log"></div>
+  )HTML");
+
+  web_view_helper_->LocalMainFrame()->ExecuteScript(WebScriptSource(R"JS(
+    (() => {
+      const order = [];
+      const record = (entry) => {
+        order.push(entry);
+        document.getElementById('log').textContent = order.join(',');
+      };
+      const transition = document.startViewTransition(() => {});
+      transition.updateCallbackDone.then(() => record('updateCallbackDone'));
+      transition.ready
+        .then(() => record('ready'))
+        .catch(() => record('readyCatch'));
+      transition.finished.then(() => record('finished'));
+
+      (async () => {
+        await transition.updateCallbackDone;
+        transition.skipTransition();
+        await transition.finished;
+        document.getElementById('result').textContent = order.join(',');
+      })();
+    })();
+  )JS"));
+
+  auto* vt = ViewTransitionUtils::GetTransition(GetDocument());
+  ASSERT_TRUE(vt);
+  auto* transition = vt->GetScriptDelegate();
+  ASSERT_TRUE(transition);
+
+  // Run capture frame and commit it without delivering capture rects yet.
+  // The early DOM callback runs and finishes, leaving the transition in
+  // kWaitingForCaptureRects.
+  UpdateAllLifecyclePhasesForTest();
+  ASSERT_EQ(GetState(transition), State::kCapturing);
+  vt->WillSnapshotCommitState();
+  test::RunPendingTasks();
+  EXPECT_EQ(GetState(transition), State::kWaitingForCaptureRects);
+
+  // updateCallbackDone must not resolve before capture rects arrive and the
+  // transition is ready to activate.
+  ScriptState* script_state = GetScriptState();
+  {
+    ScriptState::Scope scope(script_state);
+    script_state->GetContext()->GetMicrotaskQueue()->PerformCheckpoint(
+        script_state->GetIsolate());
+  }
+  EXPECT_EQ(GetDocument().getElementById(AtomicString("log"))->textContent(),
+            "");
+  EXPECT_EQ(GetDocument().getElementById(AtomicString("result"))->textContent(),
+            "");
+  EXPECT_EQ(GetState(transition), State::kWaitingForCaptureRects);
+
+  // Delivering capture rects activates the transition, resolving both
+  // updateCallbackDone and ready so that skipTransition() after awaiting
+  // updateCallbackDone does not reject ready.
+  UpdateAllLifecyclePhasesAndFinishDirectives();
+  {
+    ScriptState::Scope scope(script_state);
+    script_state->GetContext()->GetMicrotaskQueue()->PerformCheckpoint(
+        script_state->GetIsolate());
+  }
+  test::RunPendingTasks();
+  EXPECT_EQ(GetDocument().getElementById(AtomicString("result"))->textContent(),
+            "updateCallbackDone,ready,finished");
+}
+
+TEST_P(ViewTransitionTest,
+       EarlyCallbackSkipWhileWaitingForCaptureRectsSettlesAllPromises) {
+  SetHtmlInnerHTML(R"HTML(
+    <div id="log"></div>
+  )HTML");
+
+  web_view_helper_->LocalMainFrame()->ExecuteScript(WebScriptSource(R"JS(
+    (() => {
+      const order = [];
+      const record = (entry) => {
+        order.push(entry);
+        document.getElementById('log').textContent = order.join(',');
+      };
+      const transition = document.startViewTransition(() => {});
+      transition.updateCallbackDone.then(() => record('updateCallbackDone'));
+      transition.ready.then(
+          () => record('ready'),
+          (e) => record('readyRejected:' + e.name));
+      transition.finished.then(() => record('finished'));
+    })();
+  )JS"));
+
+  auto* vt = ViewTransitionUtils::GetTransition(GetDocument());
+  ASSERT_TRUE(vt);
+  auto* transition = vt->GetScriptDelegate();
+  ASSERT_TRUE(transition);
+
+  UpdateAllLifecyclePhasesForTest();
+  ASSERT_EQ(GetState(transition), State::kCapturing);
+  vt->WillSnapshotCommitState();
+  test::RunPendingTasks();
+  ASSERT_EQ(GetState(transition), State::kWaitingForCaptureRects);
+
+  ScriptState* script_state = GetScriptState();
+  {
+    ScriptState::Scope scope(script_state);
+    script_state->GetContext()->GetMicrotaskQueue()->PerformCheckpoint(
+        script_state->GetIsolate());
+  }
+  EXPECT_EQ(GetDocument().getElementById(AtomicString("log"))->textContent(),
+            "");
+
+  // Skipping while waiting for capture rects must reject ready and still
+  // resolve updateCallbackDone and finished.
+  transition->skipTransition();
+  {
+    ScriptState::Scope scope(script_state);
+    script_state->GetContext()->GetMicrotaskQueue()->PerformCheckpoint(
+        script_state->GetIsolate());
+  }
+  test::RunPendingTasks();
+  EXPECT_EQ(GetState(transition), State::kAborted);
+  EXPECT_EQ(GetDocument().getElementById(AtomicString("log"))->textContent(),
+            "readyRejected:AbortError,updateCallbackDone,finished");
+}
+
+TEST_P(ViewTransitionTest, EarlyCallbackActivationFailurePromiseOrder) {
+  SetHtmlInnerHTML(R"HTML(
+    <style>
+      .box { width: 50px; height: 50px; }
+    </style>
+    <div id="a" class="box"></div>
+    <div id="b" class="box"></div>
+    <div id="log"></div>
+  )HTML");
+
+  web_view_helper_->LocalMainFrame()->ExecuteScript(WebScriptSource(R"JS(
+    (() => {
+      const order = [];
+      const record = (entry) => {
+        order.push(entry);
+        document.getElementById('log').textContent = order.join(',');
+      };
+      const transition = document.startViewTransition(() => {
+        document.getElementById('a').style.viewTransitionName = 'dup';
+        document.getElementById('b').style.viewTransitionName = 'dup';
+      });
+      transition.updateCallbackDone.then(() => record('updateCallbackDone'));
+      transition.ready.then(
+          () => record('ready'),
+          (e) => record('readyRejected:' + e.name));
+      transition.finished.then(() => record('finished'));
+    })();
+  )JS"));
+
+  auto* vt = ViewTransitionUtils::GetTransition(GetDocument());
+  ASSERT_TRUE(vt);
+  auto* transition = vt->GetScriptDelegate();
+  ASSERT_TRUE(transition);
+
+  UpdateAllLifecyclePhasesForTest();
+  ASSERT_EQ(GetState(transition), State::kCapturing);
+  vt->WillSnapshotCommitState();
+  test::RunPendingTasks();
+  ASSERT_EQ(GetState(transition), State::kWaitingForCaptureRects);
+
+  ScriptState* script_state = GetScriptState();
+  {
+    ScriptState::Scope scope(script_state);
+    script_state->GetContext()->GetMicrotaskQueue()->PerformCheckpoint(
+        script_state->GetIsolate());
+  }
+  EXPECT_EQ(GetDocument().getElementById(AtomicString("log"))->textContent(),
+            "");
+
+  // Delivering capture rects attempts activation, which fails due to duplicate
+  // names in the new DOM. updateCallbackDone must resolve before ready rejects
+  // and finished resolves.
+  UpdateAllLifecyclePhasesAndFinishDirectives();
+  {
+    ScriptState::Scope scope(script_state);
+    script_state->GetContext()->GetMicrotaskQueue()->PerformCheckpoint(
+        script_state->GetIsolate());
+  }
+  test::RunPendingTasks();
+  EXPECT_EQ(GetState(transition), State::kAborted);
+  EXPECT_EQ(GetDocument().getElementById(AtomicString("log"))->textContent(),
+            "updateCallbackDone,readyRejected:InvalidStateError,finished");
+}
+
+TEST_P(ViewTransitionTest, SubframeNoOverflowClassicScrollbars) {
+  USE_NON_OVERLAY_SCROLLBARS_OR_QUIT();
+
+  SetHtmlInnerHTML(R"HTML(
+    <iframe id="frame" style="width: 200px; height: 200px" srcdoc="
+      <!DOCTYPE html>
+      <style>
+        body { overflow: scroll; }
+        ::view-transition-group(*) { animation-duration: 300s; }
+      </style>
+      <p>hello</p>
+    "></iframe>
+  )HTML");
+  test::RunPendingTasks();
+  UpdateAllLifecyclePhasesForTest();
+
+  auto& child_document =
+      *To<LocalFrame>(GetDocument().GetFrame()->Tree().FirstChild())
+           ->GetDocument();
+  auto* child_layout_view = child_document.GetLayoutView();
+  ASSERT_TRUE(child_layout_view);
+  auto* scrollable_area = child_layout_view->GetScrollableArea();
+  ASSERT_TRUE(scrollable_area);
+  ASSERT_TRUE(scrollable_area->VerticalScrollbar());
+  ASSERT_TRUE(scrollable_area->HorizontalScrollbar());
+  ASSERT_FALSE(scrollable_area->VerticalScrollbar()->IsOverlayScrollbar());
+  ASSERT_FALSE(scrollable_area->HorizontalScrollbar()->IsOverlayScrollbar());
+  ASSERT_FALSE(scrollable_area->ScrollsOverflow());
+
+  auto* child_properties = child_layout_view->FirstFragment().PaintProperties();
+  ASSERT_TRUE(child_properties);
+  EXPECT_FALSE(child_properties->Scroll());
+  EXPECT_FALSE(child_properties->ScrollTranslation());
+  EXPECT_FALSE(child_properties->VerticalScrollbarEffect());
+  EXPECT_FALSE(child_properties->HorizontalScrollbarEffect());
+  EXPECT_FALSE(child_properties->ScrollCornerEffect());
+
+  ScriptState* script_state = GetScriptState();
+  ScriptState::Scope scope(script_state);
+  auto* transition = ViewTransitionSupplement::startViewTransition(
+      script_state, child_document, ASSERT_NO_EXCEPTION);
+  ASSERT_TRUE(transition);
+
+  // Capture phase: scrollbar and scroll-corner effects should be created under
+  // ViewTransitionScopeRootEffect even without a Scroll/ScrollTranslation node.
+  UpdateAllLifecyclePhasesForTest();
+  ASSERT_EQ(GetState(transition), State::kCapturing);
+  ASSERT_TRUE(child_properties->ViewTransitionScopeRootEffect());
+  ASSERT_TRUE(child_properties->ViewTransitionEffect());
+  EXPECT_FALSE(child_properties->Scroll());
+  EXPECT_FALSE(child_properties->ScrollTranslation());
+  ASSERT_TRUE(child_properties->VerticalScrollbarEffect());
+  ASSERT_TRUE(child_properties->HorizontalScrollbarEffect());
+  ASSERT_TRUE(child_properties->ScrollCornerEffect());
+  EXPECT_EQ(child_properties->VerticalScrollbarEffect()->Parent(),
+            child_properties->ViewTransitionScopeRootEffect());
+  EXPECT_EQ(child_properties->HorizontalScrollbarEffect()->Parent(),
+            child_properties->ViewTransitionScopeRootEffect());
+  EXPECT_EQ(child_properties->ScrollCornerEffect()->Parent(),
+            child_properties->ViewTransitionScopeRootEffect());
+
+  // Animating phase: should not split ViewTransitionEffect or crash in
+  // PropertyTreeManager.
+  ViewTransitionTestUtils::ProcessPendingDirectives(child_document,
+                                                    LayerTreeHost());
+  test::RunPendingTasks();
+  ASSERT_EQ(GetState(transition), State::kAnimating);
+  UpdateAllLifecyclePhasesForTest();
+
+  ASSERT_TRUE(child_properties->VerticalScrollbarEffect());
+  ASSERT_TRUE(child_properties->HorizontalScrollbarEffect());
+  ASSERT_TRUE(child_properties->ScrollCornerEffect());
+  EXPECT_EQ(child_properties->VerticalScrollbarEffect()->Parent(),
+            child_properties->ViewTransitionScopeRootEffect());
+  EXPECT_EQ(child_properties->HorizontalScrollbarEffect()->Parent(),
+            child_properties->ViewTransitionScopeRootEffect());
+  EXPECT_EQ(child_properties->ScrollCornerEffect()->Parent(),
+            child_properties->ViewTransitionScopeRootEffect());
+
+  // Skipping the transition should clear the scrollbar and scroll-corner
+  // effects.
+  transition->skipTransition();
+  test::RunPendingTasks();
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_FALSE(child_properties->ViewTransitionScopeRootEffect());
+  EXPECT_FALSE(child_properties->ViewTransitionEffect());
+  EXPECT_FALSE(child_properties->VerticalScrollbarEffect());
+  EXPECT_FALSE(child_properties->HorizontalScrollbarEffect());
+  EXPECT_FALSE(child_properties->ScrollCornerEffect());
+}
+
+TEST_P(ViewTransitionTest, SubframeAndMainFrameTransitionWithScrollbar) {
+  USE_NON_OVERLAY_SCROLLBARS_OR_QUIT();
+
+  SetHtmlInnerHTML(R"HTML(
+    <style>
+      ::view-transition-group(*) { animation-duration: 300s; }
+    </style>
+    <iframe id="frame" style="width: 200px; height: 200px" srcdoc="
+      <!DOCTYPE html>
+      <style>
+        body { overflow: scroll; }
+        ::view-transition-group(*) { animation-duration: 300s; }
+        div { width: 500px; height: 500px; }
+      </style>
+      <div></div>
+    "></iframe>
+    <p>content after iframe</p>
+  )HTML");
+  test::RunPendingTasks();
+  UpdateAllLifecyclePhasesForTest();
+
+  auto& child_document =
+      *To<LocalFrame>(GetDocument().GetFrame()->Tree().FirstChild())
+           ->GetDocument();
+  auto* child_layout_view = child_document.GetLayoutView();
+  ASSERT_TRUE(child_layout_view);
+
+  ScriptState* script_state = GetScriptState();
+  ScriptState::Scope scope(script_state);
+
+  auto* main_transition = ViewTransitionSupplement::startViewTransition(
+      script_state, GetDocument(), ASSERT_NO_EXCEPTION);
+  ASSERT_TRUE(main_transition);
+  UpdateAllLifecyclePhasesAndFinishDirectives();
+  test::RunPendingTasks();
+  ASSERT_EQ(GetState(main_transition), State::kAnimating);
+
+  auto* child_transition = ViewTransitionSupplement::startViewTransition(
+      script_state, child_document, ASSERT_NO_EXCEPTION);
+  ASSERT_TRUE(child_transition);
+  UpdateAllLifecyclePhasesForTest();
+  ViewTransitionTestUtils::ProcessPendingDirectives(child_document,
+                                                    LayerTreeHost());
+  test::RunPendingTasks();
+  ASSERT_EQ(GetState(child_transition), State::kAnimating);
+
+  // Painting both transitions simultaneously must not split the main frame's
+  // ViewTransitionEffect.
+  UpdateAllLifecyclePhasesForTest();
+
+  auto* main_properties =
+      GetDocument().GetLayoutView()->FirstFragment().PaintProperties();
+  auto* child_properties = child_layout_view->FirstFragment().PaintProperties();
+  ASSERT_TRUE(main_properties && main_properties->ViewTransitionEffect());
+  ASSERT_TRUE(child_properties &&
+              child_properties->ViewTransitionScopeRootEffect());
+  ASSERT_TRUE(child_properties->VerticalScrollbarEffect());
+  ASSERT_TRUE(child_properties->HorizontalScrollbarEffect());
+  ASSERT_TRUE(child_properties->ScrollCornerEffect());
+  EXPECT_EQ(child_properties->VerticalScrollbarEffect()->Parent(),
+            child_properties->ViewTransitionScopeRootEffect());
+  EXPECT_EQ(child_properties->HorizontalScrollbarEffect()->Parent(),
+            child_properties->ViewTransitionScopeRootEffect());
+  EXPECT_EQ(child_properties->ScrollCornerEffect()->Parent(),
+            child_properties->ViewTransitionScopeRootEffect());
+  EXPECT_EQ(child_properties->ViewTransitionScopeRootEffect()->Parent(),
+            main_properties->ViewTransitionEffect());
+
+  child_transition->skipTransition();
+  main_transition->skipTransition();
+  test::RunPendingTasks();
+  UpdateAllLifecyclePhasesForTest();
 }
 
 }  // namespace blink

@@ -34,6 +34,7 @@
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_group_deletion_dialog_controller.h"
 #include "chrome/browser/ui/tabs/tab_group_model.h"
+#include "chrome/browser/ui/tabs/tab_group_strings.h"
 #include "chrome/browser/ui/tabs/tab_group_theme.h"
 #include "chrome/browser/ui/tabs/tab_menu_model.h"
 #include "chrome/browser/ui/tabs/tab_menu_model_delegate.h"
@@ -51,7 +52,6 @@
 #include "chrome/browser/ui/views/frame/browser_widget.h"
 #include "chrome/browser/ui/views/frame/glass_frame_service.h"
 #include "chrome/browser/ui/views/frame/tab_strip_region_view.h"
-#include "chrome/browser/ui/views/tabs/groups/tab_group_accessibility.h"
 #include "chrome/browser/ui/views/tabs/shared/tab_strip_types.h"
 #include "chrome/browser/ui/views/tabs/tab.h"
 #include "chrome/browser/ui/views/tabs/tab/tab_accessibility.h"
@@ -603,7 +603,8 @@ void BrowserTabStripController::OnTabStripModelChanged(
       for (const auto& contents : change.GetRemove()->contents) {
         hover_tab_selector_.CancelTabTransition();
         tabstrip_->RemoveTabAt(contents.contents, contents.index,
-                               contents.contents == selection.old_contents);
+                               contents.tab->GetHandle() ==
+                                   selection.old_state.active_tab_handle());
         if (contents.remove_reason ==
                 TabRemovedReason::kInsertedIntoSidePanel ||
             contents.remove_reason ==
@@ -739,18 +740,8 @@ void BrowserTabStripController::TabGroupedStateChanged(
 
 void BrowserTabStripController::OnSplitTabChanged(
     const SplitTabChange& change) {
-  auto to_handles =
-      [](const std::vector<std::pair<tabs::TabInterface*, int>>& tabs) {
-        std::vector<tabs::TabHandle> handles;
-        handles.reserve(tabs.size());
-        for (const auto& [tab, index] : tabs) {
-          handles.push_back(tab->GetHandle());
-        }
-        return handles;
-      };
-
   if (change.type == SplitTabChange::Type::kAdded) {
-    tabstrip_->OnSplitCreated(to_handles(change.GetAddedChange()->tabs()),
+    tabstrip_->OnSplitCreated(change.GetAddedChange()->tab_handles(),
                               change.split_id);
 
     // Stop animating if we are updating an active split.
@@ -759,7 +750,7 @@ void BrowserTabStripController::OnSplitTabChanged(
       tabstrip_->StopAnimating();
     }
   } else if (change.type == SplitTabChange::Type::kRemoved) {
-    tabstrip_->OnSplitRemoved(to_handles(change.GetRemovedChange()->tabs()));
+    tabstrip_->OnSplitRemoved(change.GetRemovedChange()->tab_handles());
 
     // Stop animating if we are updating an active split.
     if (change.GetRemovedChange()->reason() ==
@@ -768,7 +759,7 @@ void BrowserTabStripController::OnSplitTabChanged(
     }
   } else if (change.type == SplitTabChange::Type::kContentsChanged) {
     tabstrip_->OnSplitContentsChanged(
-        to_handles(change.GetContentsChange()->new_tabs()));
+        change.GetContentsChange()->new_tab_handles());
     tabstrip_->StopAnimating();
   }
 }

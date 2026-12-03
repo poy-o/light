@@ -63,12 +63,13 @@ import org.chromium.chrome.browser.readaloud.ReadAloudController;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
+import org.chromium.chrome.test.transit.page.WebPageStation;
 import org.chromium.components.embedder_support.view.ContentView;
-import org.chromium.content_public.browser.SelectAroundCaretResult;
-import org.chromium.content_public.browser.SelectionClient;
-import org.chromium.content_public.browser.SelectionPopupController;
 import org.chromium.content_public.browser.Visibility;
 import org.chromium.content_public.browser.WebContents;
+import org.chromium.content_public.browser.selection.SelectAroundCaretResult;
+import org.chromium.content_public.browser.selection.SelectionClient;
+import org.chromium.content_public.browser.selection.SelectionPopupController;
 import org.chromium.content_public.browser.test.util.DOMUtils;
 import org.chromium.content_public.browser.test.util.TestSelectionPopupController;
 import org.chromium.content_public.browser.test.util.TouchCommon;
@@ -326,7 +327,7 @@ public class ContextualSearchInstrumentationBase {
     protected static final String RELATED_SEARCHES_NODE = "intelligence";
 
     private static final String TAG = "CSIBase";
-    private static final int TEST_TIMEOUT = 1500;
+    private static final long TEST_TIMEOUT = CriteriaHelper.DEFAULT_MAX_TIME_TO_POLL_LONG;
     private static final int TEST_EXPECTED_FAILURE_TIMEOUT = 1000;
 
     private static final int PANEL_INTERACTION_RETRY_DELAY_MS = 200;
@@ -352,6 +353,9 @@ public class ContextualSearchInstrumentationBase {
     protected EmbeddedTestServer mTestServer;
 
     protected String mTestPage = "/chrome/test/data/android/contextualsearch/simple_test.html";
+
+    /** The test page loaded by {@link #setUp()}. */
+    protected WebPageStation mPage;
 
     protected ContextualSearchManagerWrapper mContextualSearchManager;
     protected OverlayPanelManagerWrapper mPanelManager;
@@ -394,7 +398,7 @@ public class ContextualSearchInstrumentationBase {
 
         mTestServer = mActivityTestRule.getTestServer();
 
-        mActivityTestRule.loadUrl(mTestServer.getURL(mTestPage));
+        mPage = mActivityTestRule.startOnTestServerUrl(mTestPage);
         // DOMUtils sometimes hits the wrong node due to an incorrect page scale factor,
         // so wait until that is set. https://crbug.com/40840940
         mActivityTestRule.assertWaitForPageScaleFactorMatch(1.0f);
@@ -902,9 +906,12 @@ public class ContextualSearchInstrumentationBase {
      * @param isFailure whether the request resulted in a failure.
      */
     protected void fakeContentViewDidNavigate(boolean isFailure) {
-        String url = mFakeServer.getLoadedUrl();
-        mManager.getOverlayPanelContentDelegate()
-                .onMainFrameNavigation(url, false, isFailure, false);
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    String url = mFakeServer.getLoadedUrl();
+                    mManager.getOverlayPanelContentDelegate()
+                            .onMainFrameNavigation(url, false, isFailure, false);
+                });
     }
 
     /**
@@ -914,8 +921,10 @@ public class ContextualSearchInstrumentationBase {
      * @param nodeId A string containing the node ID.
      */
     protected void clickWordNode(String nodeId) throws TimeoutException {
+        int lastPeekSequence =
+                ThreadUtils.runOnUiThreadBlocking(() -> mPanel.getLastPeekSequence());
         clickNode(nodeId);
-        waitForPanelToFreshlyPeek();
+        waitForPanelToFreshlyPeek(lastPeekSequence);
     }
 
     /**
@@ -1054,10 +1063,14 @@ public class ContextualSearchInstrumentationBase {
     protected void waitForNormalPriorityUrlLoaded() {
         CriteriaHelper.pollInstrumentationThread(
                 () -> {
-                    Criteria.checkThat(mFakeServer.getLoadedUrl(), Matchers.notNullValue());
+                    String loadedUrl = mFakeServer.getLoadedUrl();
+                    Criteria.checkThat(loadedUrl, Matchers.notNullValue());
                     Criteria.checkThat(
-                            mFakeServer.getLoadedUrl(),
-                            Matchers.containsString(NORMAL_PRIORITY_SEARCH_ENDPOINT));
+                            loadedUrl, Matchers.containsString(NORMAL_PRIORITY_SEARCH_ENDPOINT));
+                    Criteria.checkThat(
+                            loadedUrl,
+                            Matchers.not(
+                                    Matchers.containsString(CONTEXTUAL_SEARCH_PREFETCH_PARAM)));
                 },
                 TEST_TIMEOUT,
                 DEFAULT_POLLING_INTERVAL);
@@ -1091,10 +1104,11 @@ public class ContextualSearchInstrumentationBase {
 
     /**
      * Waits for the Search Panel (the Search Bar) to peek up from the bottom, and asserts that it
-     * did peek. Ignores an existing Search Panel that peeked.
+     * did peek since {@code lastPeekSequence}. Ignores an existing Search Panel that peeked.
+     *
+     * @param lastPeekSequence The peek sequence number captured before the triggering action.
      */
-    protected void waitForPanelToFreshlyPeek() {
-        int lastPeekSequence = mPanel.getLastPeekSequence();
+    protected void waitForPanelToFreshlyPeek(int lastPeekSequence) {
         final @PanelState int state = PanelState.PEEKED;
         CriteriaHelper.pollUiThread(
                 () -> {
@@ -1309,13 +1323,15 @@ public class ContextualSearchInstrumentationBase {
                     if (mFakeServer.getContentsObserver() != null) {
                         mFakeServer.getContentsObserver().onVisibilityChanged(Visibility.VISIBLE);
                     }
-                    mPanel.animatePanelToState(
-                            PanelState.EXPANDED,
-                            StateChangeReason.UNKNOWN,
-                            PANEL_INTERACTION_RETRY_DELAY_MS);
                     float tapX = (mPanel.getOffsetX() + mPanel.getWidth()) / 2f;
                     float tapY = (mPanel.getOffsetY() + mPanel.getBarContainerHeight()) / 2f;
                     mPanel.handleBarClick(tapX, tapY);
+                    if (!mPanel.isExpanded() && !mPanel.isHeightAnimationRunning()) {
+                        mPanel.animatePanelToState(
+                                PanelState.EXPANDED,
+                                StateChangeReason.UNKNOWN,
+                                PANEL_INTERACTION_RETRY_DELAY_MS);
+                    }
                 });
     }
 

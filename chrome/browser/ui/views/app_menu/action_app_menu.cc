@@ -9,11 +9,18 @@
 
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/metrics/histogram_functions.h"
+#include "base/strings/escape.h"
+#include "base/strings/strcat.h"
+#include "base/strings/utf_string_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/actions/chrome_action_id.h"
 #include "chrome/browser/ui/actions/chrome_action_properties.h"
+#include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/chrome_pages.h"
+#include "chrome/browser/ui/interaction/browser_elements.h"
 #include "chrome/browser/ui/side_panel/side_panel_action_callback.h"
 #include "chrome/browser/ui/side_panel/side_panel_enums.h"
 #include "chrome/browser/ui/user_education/browser_user_education_interface.h"
@@ -52,6 +59,7 @@
 #include "ui/views/controls/menu/menu_scroll_view_container.h"
 #include "ui/views/controls/menu/menu_separator.h"
 #include "ui/views/controls/menu/submenu_view.h"
+#include "ui/views/interaction/element_tracker_views.h"
 #include "ui/views/layout/layout_provider.h"
 #include "ui/views/style/typography.h"
 #include "ui/views/style/typography_provider.h"
@@ -63,6 +71,10 @@ namespace {
 
 // If non-zero, overrides the maximum width of a menu item's submenu.
 DEFINE_UI_CLASS_PROPERTY_KEY(int, kSubmenuMaxWidthKey, 0)
+
+// Exclusive upper bound for SelectedResultPosition (exact buckets 0..15,
+// covering the 15 search result slots plus a reserved settings fallback slot).
+constexpr int kMaxSelectedResultPositionExclusive = 16;
 
 bool ShouldRoundBottomCorners(size_t index,
                               const actions::ActionListVector& items) {
@@ -230,6 +242,7 @@ ActionAppMenu::~ActionAppMenu() {
         /*should_restore=*/!action_to_execute_on_close_.has_value());
     focus_controller_.reset();
   }
+  search_query_changed_subscription_ = {};
   search_bar_ = nullptr;
   command_to_action_map_.clear();
   search_controller_.reset();
@@ -280,6 +293,7 @@ void ActionAppMenu::RunMenu(views::Widget* parent,
 
   views::Widget* const owner_widget =
       parent ? parent : (host ? host->button()->GetWidget() : nullptr);
+  owner_widget_ = owner_widget ? owner_widget->GetWeakPtr() : nullptr;
   focus_controller_ = search_bar_ ? std::make_unique<AppMenuFocusController>(
                                         owner_widget, search_bar_)
                                   : nullptr;
@@ -442,7 +456,35 @@ void ActionAppMenu::ExecuteCommand(int id, int mouse_event_flags) {
   actions::ActionItem* action_ptr = base_action->GetActionItem();
   CHECK(action_ptr);
 
-  metrics_.LogMenuAction(base_action);
+  const bool is_search_result =
+      showing_search_results_ &&
+      base_action->GetProperty(AppMenuActionItem::kDisplayTypeKey) !=
+          AppMenuActionItem::DisplayType::kNotification;
+  metrics_.LogMenuAction(base_action,
+                         is_search_result
+                             ? ActionAppMenuMetrics::ActionSource::kSearchResult
+                             : ActionAppMenuMetrics::ActionSource::kMenu);
+
+  if (is_search_result) {
+    NotifySearchResultClicked();
+  }
+
+  // Pinned notification rows stay above the search bar while search results
+  // are shown; only rows carrying search result metadata are search hits.
+  if (showing_search_results_) {
+    if (const AppMenuSearchController::SearchResultMetadata* metadata =
+            base_action->GetProperty(
+                AppMenuSearchController::kSearchResultMetadataKey)) {
+      base::UmaHistogramEnumeration("WrenchMenu.Search.SelectedResultCategory",
+                                    metadata->category);
+      base::UmaHistogramExactLinear("WrenchMenu.Search.SelectedResultPosition",
+                                    metadata->position,
+                                    kMaxSelectedResultPositionExclusive);
+      if (search_controller_) {
+        search_controller_->OnSearchResultSelected();
+      }
+    }
+  }
 
   // A row's action runs before OnMenuClosed() gives the browser window its
   // focus back, which is too late for an action that needs that focus.
@@ -483,7 +525,9 @@ void ActionAppMenu::OnMenuClosed(views::MenuItemView* menu) {
     focus_controller_.reset();
   }
 
+  search_query_changed_subscription_ = {};
   search_bar_ = nullptr;
+  owner_widget_.reset();
   menu_width_lock_.RunAndReset();
   has_notification_header_ = false;
   showing_search_results_ = false;
@@ -706,6 +750,16 @@ void ActionAppMenu::RestoreMenu() {
   root_->ChildrenChanged();
 }
 
+void ActionAppMenu::OpenSettingsSearch(std::u16string_view query) {
+  metrics_.LogSettingsSearch();
+  // The settings page searches for the 'search' URL query parameter.
+  chrome::ShowSettingsSubPage(
+      browser_window_interface_,
+      base::StrCat(
+          {"?search=", base::EscapeQueryParamValue(base::UTF16ToUTF8(query),
+                                                   /*use_plus=*/true)}));
+}
+
 bool ActionAppMenu::ShouldDragActivateChildButtons() const {
   return true;
 }
@@ -781,6 +835,32 @@ void ActionAppMenu::CancelAndEvaluate(actions::ActionId action_id,
                                    .context = BuildActionInvocationContext(
                                        base_action, mouse_event_flags)};
     CloseMenu();
+  }
+}
+
+void ActionAppMenu::NotifySearchResultClicked() {
+  // MenuRunnerImpl destroys menu hosts before calling ExecuteCommand() for
+  // non-repeatable items, so BrowserView (in the same ElementContext) is the
+  // reliable anchor in production.
+  if (auto* browser_elements = BrowserElements::From(browser_window_interface_);
+      browser_elements &&
+      browser_elements->NotifyEvent(kBrowserViewElementId,
+                                    kAppMenuSearchResultClickedEventId)) {
+    return;
+  }
+  if (search_bar_) {
+    if (views::View* search_field =
+            search_bar_->GetViewByElementId(kAppMenuSearchFieldElementId);
+        search_field &&
+        views::ElementTrackerViews::GetInstance()->NotifyCustomEvent(
+            kAppMenuSearchResultClickedEventId, search_field)) {
+      return;
+    }
+  }
+  if (owner_widget_ && owner_widget_->IsVisible() &&
+      owner_widget_->GetRootView()) {
+    views::ElementTrackerViews::GetInstance()->NotifyCustomEvent(
+        kAppMenuSearchResultClickedEventId, owner_widget_->GetRootView());
   }
 }
 
@@ -1069,22 +1149,35 @@ void ActionAppMenu::PopulateSearchBar(views::MenuItemView* view_parent,
   search_item->SetIsPinned(true);
 
   const auto* provider = ChromeLayoutProvider::Get();
-  // The search bar applies its own insets, so only the gap below a
-  // notification is set here.
+  // The search bar applies its own insets
+  // (`INSETS_ACTION_APP_MENU_SEARCH_BAR_MARGIN`), whose top margin assumes the
+  // menu's top border sits directly above it. When a notification header sits
+  // above the search bar instead, add the difference so the gap above the
+  // search field matches the gap below it to the divider.
   gfx::Insets margins;
   if (has_notification_header_) {
-    margins.set_top(margins.top() +
-                    provider->GetDistanceMetric(
-                        DISTANCE_ACTION_APP_MENU_NOTIFICATION_MARGIN));
+    const gfx::Insets search_bar_margins =
+        provider->GetInsetsMetric(INSETS_ACTION_APP_MENU_SEARCH_BAR_MARGIN);
+    margins.set_top(search_bar_margins.bottom() - search_bar_margins.top());
   }
 
   auto search_bar = std::make_unique<AppMenuSearchBarView>();
   search_bar->SetProperty(views::kMarginsKey, margins);
   search_bar_ = search_item->AddChildView(std::move(search_bar));
 
+  search_query_changed_subscription_ =
+      search_bar_->AddQueryChangedCallback(base::BindRepeating(
+          &ActionAppMenu::OnSearchQueryChanged, base::Unretained(this)));
+
   search_controller_ = std::make_unique<AppMenuSearchController>(
       menu_manager_->GetAppMenuRoot(), search_bar_, /*delegate=*/this);
   search_controller_->InitializeSearchIndex();
+}
+
+void ActionAppMenu::OnSearchQueryChanged() {
+  if (search_bar_ && !search_bar_->GetText().empty()) {
+    metrics_.OnSearchInput();
+  }
 }
 
 void ActionAppMenu::PopulateFooter(views::MenuItemView* view_parent,

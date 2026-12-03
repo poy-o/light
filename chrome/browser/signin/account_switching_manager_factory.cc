@@ -6,11 +6,18 @@
 
 #include <memory>
 
+#include "chrome/browser/browser_process.h"
+#include "chrome/browser/metrics/profile_metrics_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_selections.h"
 #include "chrome/browser/signin/account_preview_data_service_factory.h"
+#include "chrome/browser/signin/account_reconcilor_factory.h"
 #include "chrome/browser/signin/account_switching_manager.h"
+#include "chrome/browser/signin/chrome_signin_client_factory.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
+#include "chrome/browser/ui/browser_manager_service_factory.h"
+#include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
+#include "chrome/browser/ui/signin/dice_migration_service_factory.h"
 #include "components/pref_registry/pref_registry_syncable.h"
 
 // static
@@ -32,8 +39,13 @@ AccountSwitchingManagerFactory* AccountSwitchingManagerFactory::GetInstance() {
 AccountSwitchingManagerFactory::AccountSwitchingManagerFactory()
     : ProfileKeyedServiceFactory("AccountSwitchingManager",
                                  ProfileSelections::BuildForRegularProfile()) {
+  DependsOn(ChromeSigninClientFactory::GetInstance());
   DependsOn(IdentityManagerFactory::GetInstance());
   DependsOn(AccountPreviewDataServiceFactory::GetInstance());
+  DependsOn(AccountReconcilorFactory::GetInstance());
+  DependsOn(ProfileMetricsServiceFactory::GetInstance());
+  DependsOn(BrowserManagerServiceFactory::GetInstance());
+  DependsOn(DiceMigrationServiceFactory::GetInstance());
 }
 
 AccountSwitchingManagerFactory::~AccountSwitchingManagerFactory() = default;
@@ -46,7 +58,20 @@ AccountSwitchingManagerFactory::BuildServiceInstanceForBrowserContext(
   }
 
   Profile* profile = Profile::FromBrowserContext(context);
-  return std::make_unique<signin::AccountSwitchingManager>(profile->GetPrefs());
+  return std::make_unique<signin::AccountSwitchingManager>(
+      profile->GetPrefs(),
+      g_browser_process ? g_browser_process->local_state() : nullptr,
+      ChromeSigninClientFactory::GetForProfile(profile),
+      IdentityManagerFactory::GetForProfile(profile),
+      AccountPreviewDataServiceFactory::GetForProfile(profile),
+      AccountReconcilorFactory::GetForProfile(profile),
+      ProfileMetricsServiceFactory::GetForProfile(profile),
+      ProfileBrowserCollection::GetForProfile(profile));
+}
+
+bool AccountSwitchingManagerFactory::ServiceIsCreatedWithBrowserContext()
+    const {
+  return true;
 }
 
 void AccountSwitchingManagerFactory::RegisterProfilePrefs(

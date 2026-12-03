@@ -206,6 +206,13 @@ base::WeakPtr<AsyncCheckTracker> GetAsyncCheckTracker(
              AwBrowserProcess::GetInstance()->GetSafeBrowsingUIManager())
       ->GetWeakPtr();
 }
+
+// ChildProcessSecurityPolicy can only be asked about a URL, so this asks about
+// a content:// URL that has no grant of its own.
+bool CanRequestContentScheme(int render_process_id) {
+  return content::ChildProcessSecurityPolicy::GetInstance()->CanRequestURL(
+      render_process_id, GURL("content://placeholder/"));
+}
 }  // anonymous namespace
 
 std::string GetProduct() {
@@ -424,8 +431,11 @@ void AwContentBrowserClient::RenderProcessWillLaunch(
   // Grant content: scheme access to the whole renderer process, since we impose
   // per-view access checks, and access is granted by default (see
   // AwSettings.mAllowContentUrlAccess).
-  content::ChildProcessSecurityPolicy::GetInstance()->GrantRequestScheme(
-      host->GetDeprecatedID(), url::kContentScheme);
+  if (!base::FeatureList::IsEnabled(
+          features::kWebViewGrantContentSchemeOnDemand)) {
+    content::ChildProcessSecurityPolicy::GetInstance()->GrantRequestScheme(
+        host->GetDeprecatedID(), url::kContentScheme);
+  }
 }
 
 bool AwContentBrowserClient::IsExplicitNavigation(
@@ -857,8 +867,7 @@ AwContentBrowserClient::CreateURLLoaderThrottles(
         static_cast<ui::PageTransition>(request.transition_type),
         ui::PAGE_TRANSITION_RELOAD);
     if (is_load_url || is_go_back_forward || is_reload) {
-      result.push_back(std::make_unique<AwURLLoaderThrottle>(
-          static_cast<AwBrowserContext*>(browser_context)));
+      result.push_back(std::make_unique<AwURLLoaderThrottle>(browser_context));
     }
   }
 
@@ -1092,6 +1101,8 @@ bool AwContentBrowserClient::HandleExternalProtocol(
                 /* intercept_only=*/true,
                 /* is_for_profile_initiated_prefetch=*/false,
                 /* security_options=*/std::nullopt,
+                /* is_for_network_service=*/false,
+                /* block_content_urls=*/false,
                 /* origin_matched_headers=*/{},
                 /* profile_header_interceptors=*/{},
                 /* web_contents_header_interceptors=*/{},
@@ -1157,6 +1168,20 @@ size_t AwContentBrowserClient::GetMaxRendererProcessCountOverride() {
   return 1u;
 }
 
+bool AwContentBrowserClient::AllowSharedWorker(
+    const GURL& worker_url,
+    const net::SiteForCookies& site_for_cookies,
+    const std::optional<url::Origin>& top_frame_origin,
+    const std::string& name,
+    const blink::StorageKey& storage_key,
+    const blink::mojom::SharedWorkerSameSiteCookies same_site_cookies,
+    content::BrowserContext* context,
+    int render_process_id,
+    int render_frame_id) {
+  // WebView does not support SharedWorkers.
+  return false;
+}
+
 bool AwContentBrowserClient::ShouldDisableSiteIsolation(
     content::SiteIsolationMode site_isolation_mode) {
   // Since AW does not yet support OOPIFs, we must return true here to disable
@@ -1220,11 +1245,16 @@ void AwContentBrowserClient::WillCreateURLLoaderFactory(
         target_factory_remote.InitWithNewPipeAndPassReceiver();
     (*factory_override)->skip_cors_enabled_scheme_check = true;
   } else {
-    // In this case, |factory_override| is not given. But all callers of
+    // In this case, |factory_override| is not given. For a factory for the
+    // network service, all callers of
     // ContentBrowserClient::WillCreateURLLoaderFactory guarantee that
     // |factory_override| is null only when the security features on the network
     // service is no-op for requests coming to the URLLoaderFactory. Hence we
     // can use |factory_builder| here.
+    // Other factories, such as the file:// subresource factory, have no CORS
+    // layer around the proxy. AwProxyingURLLoaderFactory applies
+    // |security_options| to the file:// responses provided by
+    // shouldInterceptRequest for them.
     std::tie(proxied_receiver, target_factory_remote) =
         factory_builder.Append();
   }
@@ -1255,6 +1285,14 @@ void AwContentBrowserClient::WillCreateURLLoaderFactory(
   using InterceptorEntryPtr = AwHeaderInterceptorStore::InterceptorEntryPtr;
   std::vector<InterceptorEntryPtr> profile_header_interceptors =
       aw_browser_context->GetHeaderInterceptorStore().GetInterceptors();
+
+  // Only renderers that ChildProcessSecurityPolicy allows to request
+  // content:// URLs may load content:// subresources.
+  const bool block_content_urls =
+      base::FeatureList::IsEnabled(
+          features::kWebViewRestrictContentUrlSubresources) &&
+      type != URLLoaderFactoryType::kNavigation &&
+      !CanRequestContentScheme(render_process_id);
 
   // The default security options block CORS-enabled requests, but when the
   // frame is set we consider the special settings and may override this.
@@ -1304,6 +1342,7 @@ void AwContentBrowserClient::WillCreateURLLoaderFactory(
             frame->GetFrameTreeNodeId(), std::move(proxied_receiver),
             std::move(target_factory_remote),
             /*is_for_profile_initiated_prefetch=*/false, security_options,
+            is_for_network_service, block_content_urls,
             aw_browser_context->GetOriginMatchedHeaders(),
             std::move(profile_header_interceptors),
             std::move(web_contents_header_interceptors),
@@ -1320,7 +1359,7 @@ void AwContentBrowserClient::WillCreateURLLoaderFactory(
             std::move(proxied_receiver), std::move(target_factory_remote),
             /*is_for_profile_initiated_prefetch=*/type ==
                 URLLoaderFactoryType::kPrefetch,
-            security_options,
+            security_options, is_for_network_service, block_content_urls,
             aw_browser_context->GetOriginMatchedHeaders(),
             std::move(profile_header_interceptors),
             /*web_contents_header_interceptors=*/
@@ -1548,13 +1587,21 @@ bool AwContentBrowserClient::IsAndroidAdvancedProtectionEnabled() {
 
 bool AwContentBrowserClient::IsClipboardPasteAllowed(
     content::RenderFrameHost* render_frame_host) {
-  // Require browser-observed recent user interaction, mirroring the first prong
-  // of ChromeContentBrowserClient::IsClipboardPasteAllowed().
-  // WebView intentionally has no CLIPBOARD_READ_WRITE grant flow yet
+  // Require browser-observed recent user interaction and that the requesting
+  // frame has focus, mirroring the first prong of
+  // ChromeContentBrowserClient::IsClipboardPasteAllowed(). WebView
+  // intentionally has no CLIPBOARD_READ_WRITE grant flow yet
   // (crbug.com/1271620), so there is no permission-based prong to mirror.
   content::WebContents* web_contents =
       content::WebContents::FromRenderFrameHost(render_frame_host);
-  return web_contents && web_contents->HasRecentInteraction();
+  if (!web_contents || !web_contents->HasRecentInteraction()) {
+    return false;
+  }
+  if (!base::FeatureList::IsEnabled(features::kWebViewRestrictClipboardPaste)) {
+    // Kill-switch for the logic below in case it causes breakage.
+    return true;
+  }
+  return render_frame_host->IsFocused();
 }
 
 }  // namespace android_webview

@@ -57,6 +57,7 @@
 #include "ui/base/class_property.h"
 #include "ui/base/mojom/ui_base_types.mojom-shared.h"
 #include "ui/base/mojom/window_show_state.mojom.h"
+#include "ui/compositor/compositor.h"
 #include "ui/compositor/layer.h"
 #include "ui/decoration/decoration.h"
 #include "ui/decoration/shadow.h"
@@ -557,6 +558,10 @@ void ShellSurfaceBase::SetSystemModal(bool system_modal) {
     return;
 
   if (system_modal) {
+    if (is_menu_) {
+      LOG(ERROR) << "Cannot set system modal on a menu surface";
+      return;
+    }
     SecurityDelegate* security = GetSecurityDelegate();
     if (!security || !security->CanSetSystemModal()) {
       return;
@@ -1023,6 +1028,10 @@ void ShellSurfaceBase::SetPersistable(bool persistable) {
 }
 
 void ShellSurfaceBase::SetMenu() {
+  if (system_modal_) {
+    LOG(ERROR) << "Cannot set menu on a system modal surface";
+    return;
+  }
   is_menu_ = true;
 }
 

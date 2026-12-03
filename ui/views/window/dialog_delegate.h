@@ -381,12 +381,6 @@ class VIEWS_EXPORT DialogDelegate : public WidgetDelegate {
   void set_margins(const gfx::Insets& margins) {
     set_frame_margins({.contents = margins});
   }
-  void set_title_margins(const gfx::Insets& title_margins) {
-    set_frame_margins({.title = title_margins});
-  }
-  void set_footnote_margins(const gfx::Insets& footnote_margins) {
-    set_frame_margins({.footnote = footnote_margins});
-  }
 
   // The margins between the content and the inside of the border.
   // Also includes title and footnote margins.
@@ -704,6 +698,7 @@ class VIEWS_EXPORT DialogDelegateView : public DialogDelegate, public View {
   Widget* GetWidget() override;
   const Widget* GetWidget() const override;
   View* GetContentsView() override;
+  const View* AsView(AsViewPassKey) const override;
 
  private:
   // DO NOT ADD TO THIS LIST!
@@ -865,9 +860,6 @@ VIEW_BUILDER_OVERLOAD_METHOD_CLASS(WidgetDelegate,
                                    SetTitle,
                                    const std::u16string&)
 VIEW_BUILDER_OVERLOAD_METHOD_CLASS(WidgetDelegate, SetTitle, int)
-#if defined(USE_AURA)
-VIEW_BUILDER_PROPERTY(bool, CenterTitle)
-#endif
 VIEW_BUILDER_PROPERTY(int, Buttons)
 VIEW_BUILDER_PROPERTY(int, DefaultButton)
 VIEW_BUILDER_METHOD(SetButtonLabel, ui::mojom::DialogButton, std::u16string)

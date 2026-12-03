@@ -29,13 +29,13 @@
 #include "chrome/common/pref_names.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/prefs/pref_service.h"
-#include "components/safe_browsing/buildflags.h"
 #include "components/url_formatter/elide_url.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/desktop_media_id.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/common/bindings_policy.h"
 #include "content/public/common/url_constants.h"
 #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom.h"
 #include "third_party/blink/public/common/features.h"
@@ -47,17 +47,12 @@
 #endif  // defined(TOOLKIT_VIEWS)
 
 #if BUILDFLAG(IS_CHROMEOS)
-#include "chrome/browser/chromeos/policy/dlp/dlp_content_manager.h"
+#include "chrome/browser/ash/policy/dlp/dlp_content_manager.h"
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
 #if BUILDFLAG(IS_MAC)
 #include "chrome/browser/media/webrtc/system_media_capture_permissions_mac.h"
 #endif  // BUILDFLAG(IS_MAC)
-
-#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
-#include "chrome/browser/safe_browsing/interstitials/user_interaction_observer.h"
-#endif
-
 
 namespace {
 using ::blink::mojom::MediaStreamRequestResult;
@@ -86,6 +81,19 @@ std::u16string GetApplicationTitle(WebContents* web_contents) {
   return url_identity.name;
 }
 
+// Returns true if `rfh` is a committed chrome:// WebUI frame. Checking the
+// committed origin alone is insufficient because `blob:chrome://` /
+// `filesystem:chrome://` URLs or `chrome://` documents without a WebUI
+// controller can have a `chrome://` origin while intentionally lacking WebUI
+// bindings (per `WebUIConfigMap::GetConfig()`). Checking the full
+// `kWebUIBindingsPolicySet` (rather than only `kWebUi`) is required so
+// Mojo-based WebUIs (such as `MojoWebUIController` using `kMojoWebUi`) are
+// also recognized.
+bool IsWebUIFrame(RenderFrameHost& rfh) {
+  return rfh.GetLastCommittedOrigin().scheme() == content::kChromeUIScheme &&
+         rfh.GetEnabledBindings().HasAny(content::kWebUIBindingsPolicySet);
+}
+
 #if !BUILDFLAG(IS_ANDROID)
 
 bool IsGlicWebUI(const WebContents* web_contents) {
@@ -97,14 +105,13 @@ bool IsGlicWebUI(const WebContents* web_contents) {
 DesktopMediaID GetMediaForSelectionDialogBypass(
     const HostContentSettingsMap& content_settings,
     WebContents* web_contents,
+    RenderFrameHost& rfh,
     const content::MediaStreamRequest& request) {
-  // Only bypass for chrome:// URLs.
-  if (web_contents->GetLastCommittedURL().GetScheme() !=
-      content::kChromeUIScheme) {
+  // Only bypass when the primary main frame is a chrome:// WebUI.
+  if (!IsWebUIFrame(*web_contents->GetPrimaryMainFrame())) {
     return DesktopMediaID();
   }
 
-  const GURL& origin_url = web_contents->GetLastCommittedURL();
   // Special behavior for chrome://glic: skip tab capture dialog.
   if (request.video_type ==
           blink::mojom::MediaStreamType::DISPLAY_VIDEO_CAPTURE_THIS_TAB &&
@@ -121,13 +128,16 @@ DesktopMediaID GetMediaForSelectionDialogBypass(
     return media_id;
   } else if (request.video_type == blink::mojom::MediaStreamType::NO_SERVICE &&
              request.audio_type != blink::mojom::MediaStreamType::NO_SERVICE &&
-             !request.exclude_system_audio &&
-             content_settings.GetContentSetting(
-                 origin_url, origin_url,
-                 ContentSettingsType::DISPLAY_MEDIA_SYSTEM_AUDIO) ==
-                 ContentSetting::CONTENT_SETTING_ALLOW) {
-    return DesktopMediaID(DesktopMediaID::TYPE_SCREEN, DesktopMediaID::kNullId,
-                          /*audio_share=*/true);
+             !request.exclude_system_audio && IsWebUIFrame(rfh)) {
+    const GURL origin_url = rfh.GetLastCommittedOrigin().GetURL();
+    if (content_settings.GetContentSetting(
+            origin_url, origin_url,
+            ContentSettingsType::DISPLAY_MEDIA_SYSTEM_AUDIO) ==
+        ContentSetting::CONTENT_SETTING_ALLOW) {
+      return DesktopMediaID(DesktopMediaID::TYPE_SCREEN,
+                            DesktopMediaID::kNullId,
+                            /*audio_share=*/true);
+    }
   }
   return DesktopMediaID();
 }
@@ -202,23 +212,6 @@ void DisplayMediaAccessHandler::HandleRequest(
     return;
   }
 
-#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
-  // SafeBrowsing Delayed Warnings experiment can delay some SafeBrowsing
-  // warnings until user interaction. If the current page has a delayed warning,
-  // it'll have a user interaction observer attached. Show the warning
-  // immediately in that case.
-  safe_browsing::SafeBrowsingUserInteractionObserver* observer =
-      safe_browsing::SafeBrowsingUserInteractionObserver::FromWebContents(
-          web_contents);
-  if (observer) {
-    std::move(callback).Run(blink::mojom::StreamDevicesSet(),
-                            MediaStreamRequestResult::SAFE_BROWSING_OBSERVER,
-                            /*ui=*/nullptr);
-    observer->OnDesktopCaptureRequest();
-    return;
-  }
-#endif
-
 #if BUILDFLAG(IS_MAC)
   // Do not allow picker UI to be shown on a page that isn't in the foreground
   // in Mac, because the UI implementation in Mac pops a window over any content
@@ -290,7 +283,7 @@ void DisplayMediaAccessHandler::HandleRequest(
           web_contents->GetBrowserContext());
   CHECK(content_settings);
   DesktopMediaID media_id = GetMediaForSelectionDialogBypass(
-      *content_settings, web_contents, request);
+      *content_settings, web_contents, *rfh, request);
   if (!media_id.is_null()) {
     BypassMediaSelectionDialog(web_contents, request, media_id,
                                std::move(callback));
@@ -377,8 +370,7 @@ void DisplayMediaAccessHandler::BypassMediaSelectionDialog(
     const DesktopMediaID& media_id,
     content::MediaResponseCallback callback) {
   CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
-  if (web_contents->GetLastCommittedURL().GetScheme() !=
-      content::kChromeUIScheme) {
+  if (!IsWebUIFrame(*web_contents->GetPrimaryMainFrame())) {
     std::move(callback).Run(blink::mojom::StreamDevicesSet(),
                             MediaStreamRequestResult::NOT_SUPPORTED,
                             /*ui=*/nullptr);
@@ -770,25 +762,23 @@ void DisplayMediaAccessHandler::OnDisplaySurfaceSelected(
   const DesktopMediaID media_id = result.value();
   CHECK(!media_id.is_null());
 
-  // If the media id is tied to a tab, check that it hasn't been destroyed.
-  if (media_id.type == DesktopMediaID::TYPE_WEB_CONTENTS &&
-      !WebContents::FromRenderFrameHost(content::RenderFrameHost::FromID(
-          media_id.web_contents_id.render_process_id,
-          media_id.web_contents_id.main_render_frame_id))) {
-    RejectRequest(web_contents.get(),
-                  MediaStreamRequestResult::CAPTURED_TAB_DESTROYED);
+  const PendingAccessRequest& pending_request = *queue.front();
+  const GURL& request_origin = pending_request.request.security_origin;
+  AllowedScreenCaptureLevel capture_level =
+      capture_policy::GetAllowedCaptureLevel(request_origin,
+                                             web_contents.get());
+
+  const MediaStreamRequestResult policy_result =
+      capture_policy::ValidateSelectedMediaId(
+          media_id, url::Origin::Create(request_origin), capture_level);
+  if (policy_result != MediaStreamRequestResult::OK) {
+    RejectRequest(web_contents.get(), policy_result);
     return;
   }
 
 #if BUILDFLAG(IS_MAC)
   // Check screen capture permissions on Mac if necessary.
-  // Do not check screen capture permissions when window_id is populated. The
-  // presence of the window_id indicates the window to be captured is a Chromium
-  // window which will be captured internally, the macOS screen capture APIs
-  // will not be used.
-  if (system_media_permissions::ScreenCaptureNeedsSystemLevelPermissions() &&
-      (media_id.type == DesktopMediaID::TYPE_SCREEN ||
-       (media_id.type == DesktopMediaID::TYPE_WINDOW && !media_id.window_id)) &&
+  if (system_media_permissions::NeedsSystemScreenCapturePermission(media_id) &&
       system_media_permissions::CheckSystemScreenCapturePermission() !=
           system_permission_settings::SystemPermission::kAllowed) {
     RejectRequest(web_contents.get(),

@@ -8,6 +8,8 @@
 
 #include <algorithm>
 #include <iterator>
+#include <optional>
+#include <string_view>
 #include <utility>
 
 #include "base/check_deref.h"
@@ -15,6 +17,7 @@
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/location.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/system/sys_info.h"
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
@@ -69,15 +72,13 @@ std::set<std::string> GetDifference(const std::set<std::string>& first,
 std::unique_ptr<em::AppInstallReportLogEvent> AddDiskSpaceInfoToEvent(
     std::unique_ptr<em::AppInstallReportLogEvent> event,
     const base::FilePath& stateful_path) {
-  const std::optional<int64_t> stateful_total =
-      base::SysInfo::AmountOfTotalDiskSpace(stateful_path);
-  if (stateful_total.has_value()) {
-    event->set_stateful_total(*stateful_total);
-  }
-  const std::optional<int64_t> stateful_free =
-      base::SysInfo::AmountOfFreeDiskSpace(stateful_path);
-  if (stateful_free.has_value()) {
-    event->set_stateful_free(*stateful_free);
+  const std::optional<base::SysInfo::DiskSpaceInfo> disk_space =
+      base::SysInfo::AmountOfDiskSpace(stateful_path);
+  if (disk_space) {
+    event->set_stateful_total(
+        base::checked_cast<int64_t>(disk_space->total.InBytes()));
+    event->set_stateful_free(
+        base::checked_cast<int64_t>(disk_space->available.InBytes()));
   }
   return event;
 }
@@ -94,7 +95,7 @@ std::set<std::string> GetRequestedPackagesFromPolicy(const PolicyMap& policy) {
     return {};
 
   return arc::policy_util::GetRequestedPackagesFromArcPolicy(
-      arc_policy->GetString());
+      arc_policy->GetStr());
 }
 
 // Returns `stateful_path_for_testing` if set, and the stateful partition path
@@ -220,11 +221,12 @@ void ArcAppInstallEventLogger::OnComplianceReportReceived(
     if (!reason || *reason != kNonComplianceReasonAppNotInstalled) {
       continue;
     }
-    const std::string* const app_name = details_dict.FindString("packageName");
+    std::optional<std::string_view> app_name =
+        details_dict.FindStr("packageName");
     if (!app_name || app_name->empty()) {
       continue;
     }
-    noncompliant_apps_in_report.insert(*app_name);
+    noncompliant_apps_in_report.emplace(*app_name);
   }
   const std::set<std::string> all_installed_apps = GetDifference(
       all_force_install_apps_in_policy, noncompliant_apps_in_report);
@@ -258,7 +260,7 @@ std::set<std::string> ArcAppInstallEventLogger::GetPackagesFromPref(
     if (!package.is_string()) {
       continue;
     }
-    packages.insert(package.GetString());
+    packages.emplace(package.GetStr());
   }
   return packages;
 }

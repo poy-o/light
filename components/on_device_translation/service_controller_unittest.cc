@@ -4,15 +4,23 @@
 
 #include "components/on_device_translation/service_controller.h"
 
+#include <initializer_list>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory_coordinator/memory_coordinator_features.h"
+#include "base/memory_coordinator/memory_limit.h"
+#include "base/memory_coordinator/test_memory_consumer_registry.h"
+#include "base/strings/strcat.h"
+#include "base/strings/string_split.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "base/test/test_future.h"
@@ -22,7 +30,9 @@
 #include "components/on_device_translation/service/service_launcher.h"
 #include "components/on_device_translation/service_controller_manager.h"
 #include "components/on_device_translation/test/fake_installer.h"
+#include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/receiver.h"
+#include "mojo/public/cpp/bindings/unique_receiver_set.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/features_generated.h"
@@ -38,6 +48,7 @@ using ::testing::Pair;
 using ::testing::UnorderedElementsAre;
 using CreateTranslatorError =
     OnDeviceTranslationController::CreateTranslatorError;
+using TranslateError = OnDeviceTranslationController::TranslateError;
 
 class MockServiceLauncher : public OnDeviceTranslationServiceLauncher {
  public:
@@ -59,7 +70,7 @@ class FakeOnDeviceTranslationService
     : public mojom::OnDeviceTranslationService {
  public:
   FakeOnDeviceTranslationService() = default;
-  ~FakeOnDeviceTranslationService() override = default;
+  ~FakeOnDeviceTranslationService() override { Disconnect(); }
 
   void SetServiceConfig(
       mojom::OnDeviceTranslationServiceConfigPtr config) override {}
@@ -69,6 +80,13 @@ class FakeOnDeviceTranslationService
       const std::string& target_lang,
       mojo::PendingReceiver<mojom::OnDeviceTranslator> receiver,
       CreateTranslatorCallback callback) override {
+    // Like the real service, keep translators alive until `ClearTranslators()`
+    // and drop them when creating a translator fails.
+    if (create_translator_result_ == mojom::CreateTranslatorResult::kSuccess) {
+      translators_.Add(
+          std::make_unique<FakeTranslator>(this, source_lang, target_lang),
+          std::move(receiver));
+    }
     std::move(callback).Run(create_translator_result_);
   }
 
@@ -81,16 +99,64 @@ class FakeOnDeviceTranslationService
   void set_create_translator_result(mojom::CreateTranslatorResult result) {
     create_translator_result_ = result;
   }
+  void set_hold_translate(bool hold) { hold_translate_ = hold; }
+  void AnswerPendingTranslate(const std::string& output) {
+    ASSERT_FALSE(pending_translates_.empty());
+    auto callback = std::move(pending_translates_.front());
+    pending_translates_.erase(pending_translates_.begin());
+    std::move(callback).Run(output);
+  }
+  void ClearTranslators() {
+    translators_.Clear();
+    pending_translates_.clear();
+  }
+  void Disconnect() {
+    translators_.Clear();
+    receiver_.reset();
+    pending_translates_.clear();
+  }
 
   mojo::PendingRemote<mojom::OnDeviceTranslationService>
   BindNewPipeAndPassRemote() {
+    Disconnect();
     return receiver_.BindNewPipeAndPassRemote();
   }
 
  private:
+  class FakeTranslator : public mojom::OnDeviceTranslator {
+   public:
+    FakeTranslator(FakeOnDeviceTranslationService* service,
+                   std::string source_lang,
+                   std::string target_lang)
+        : service_(service),
+          prefix_(base::StrCat({source_lang, "->", target_lang, ":"})) {}
+
+    void Translate(const std::string& input,
+                   TranslateCallback callback) override {
+      if (service_->hold_translate_) {
+        service_->pending_translates_.push_back(std::move(callback));
+        return;
+      }
+      std::move(callback).Run(base::StrCat({prefix_, input}));
+    }
+
+    void SplitSentences(const std::string& input,
+                        SplitSentencesCallback callback) override {
+      std::move(callback).Run(base::SplitString(
+          input, ".", base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY));
+    }
+
+   private:
+    raw_ptr<FakeOnDeviceTranslationService> service_;
+    std::string prefix_;
+  };
+
   mojo::Receiver<mojom::OnDeviceTranslationService> receiver_{this};
   mojom::CreateTranslatorResult create_translator_result_ =
       mojom::CreateTranslatorResult::kSuccess;
+  bool hold_translate_ = false;
+  std::vector<mojom::OnDeviceTranslator::TranslateCallback> pending_translates_;
+  mojo::UniqueReceiverSet<mojom::OnDeviceTranslator> translators_;
 };
 
 class OnDeviceTranslationServiceControllerTest : public testing::Test {
@@ -115,6 +181,16 @@ class OnDeviceTranslationServiceControllerTest : public testing::Test {
   }
 
  protected:
+  OnDeviceTranslationController::CanTranslateResult CanTranslate(
+      const std::string& source_lang,
+      const std::string& target_lang) {
+    base::test::TestFuture<OnDeviceTranslationController::CanTranslateResult>
+        future;
+    service_controller_->CanTranslate(source_lang, target_lang,
+                                      future.GetCallback());
+    return future.Get();
+  }
+
   base::test::TaskEnvironment task_environment_;
   std::unique_ptr<FakeOnDeviceTranslationInstaller> fake_installer_;
   raw_ptr<MockServiceLauncher> mock_launcher_;
@@ -123,11 +199,9 @@ class OnDeviceTranslationServiceControllerTest : public testing::Test {
 
 TEST_F(OnDeviceTranslationServiceControllerTest,
        CanTranslateWithRegionalLanguageTags) {
-  base::test::TestFuture<OnDeviceTranslationController::CanTranslateResult>
-      future;
-  service_controller_->CanTranslate("en-US", "es-419", future.GetCallback());
-  EXPECT_EQ(future.Get(), OnDeviceTranslationController::CanTranslateResult::
-                              kAfterDownloadLibraryAndLanguagePackNotReady);
+  EXPECT_EQ(CanTranslate("en-US", "es-419"),
+            OnDeviceTranslationController::CanTranslateResult::
+                kAfterDownloadLibraryAndLanguagePackNotReady);
 }
 
 TEST_F(OnDeviceTranslationServiceControllerTest,
@@ -506,12 +580,8 @@ TEST_F(OnDeviceTranslationServiceControllerTest,
   fake_installer_->set_supported(false);
   EXPECT_CALL(*mock_launcher_, Launch).Times(0);
 
-  base::test::TestFuture<OnDeviceTranslationController::CanTranslateResult>
-      can_translate_future;
-  service_controller_->CanTranslate("en", "es",
-                                    can_translate_future.GetCallback());
   EXPECT_EQ(
-      can_translate_future.Get(),
+      CanTranslate("en", "es"),
       OnDeviceTranslationController::CanTranslateResult::kNoUnsupportedDevice);
 
   base::test::TestFuture<base::expected<
@@ -654,13 +724,373 @@ TEST_F(OnDeviceTranslationServiceControllerTest,
   EXPECT_FALSE(service_controller_->IsServiceRunning());
 }
 
-class ServiceControllerManagerTest : public testing::Test {
+TEST_F(OnDeviceTranslationServiceControllerTest,
+       CanTranslateReflectsDownloadBlockers) {
+  using CanTranslateResult = OnDeviceTranslationController::CanTranslateResult;
+  fake_installer_->InitNow(base::DoNothing());
+  fake_installer_->InstallLanguagePackNow(LanguagePackKey::kEn_Fr);
+
+  for (const auto& [install_error, expected_result] :
+       std::initializer_list<std::pair<InstallError, CanTranslateResult>>{
+           {InstallError::kNotEnoughDiskSpace,
+            CanTranslateResult::kNoNotEnoughDiskSpace},
+           {InstallError::kDataSaverEnabled,
+            CanTranslateResult::kNoDataSaverEnabled},
+           {InstallError::kMeteredConnectionBlocked,
+            CanTranslateResult::kNoMeteredConnectionBlocked},
+       }) {
+    fake_installer_->set_download_eligibility_error(install_error);
+    // Uninstalled pair reports the download blocker; installed pair needs no
+    // download and remains kReadily.
+    EXPECT_EQ(CanTranslate("en", "es"), expected_result);
+    EXPECT_EQ(CanTranslate("en", "fr"), CanTranslateResult::kReadily);
+  }
+}
+
+// Tests of the service lifetime, with mock time.
+class OnDeviceTranslationServiceControllerLifetimeTest : public testing::Test {
  protected:
-  void SetUp() override {
+  void CreateController(base::TimeDelta idle_timeout) {
     fake_installer_ =
         std::make_unique<FakeOnDeviceTranslationInstaller>(base::FilePath());
     fake_installer_->InitNow(base::DoNothing());
     fake_installer_->InstallLanguagePackNow(LanguagePackKey::kEn_Es);
+    auto launcher = std::make_unique<MockServiceLauncher>();
+    EXPECT_CALL(*launcher, Launch).WillRepeatedly([this]() {
+      ++launch_count_;
+      return fake_service_.BindNewPipeAndPassRemote();
+    });
+    service_controller_ =
+        std::make_unique<OnDeviceTranslationServiceController>(
+            std::move(launcher), "test_suffix", fake_installer_.get());
+    service_controller_->SetServiceIdleTimeoutForTesting(idle_timeout);
+  }
+
+  void TearDown() override {
+    external_translators_.clear();
+    service_controller_.reset();
+  }
+
+  void CreateTranslator() {
+    base::test::TestFuture<base::expected<
+        mojo::PendingRemote<mojom::OnDeviceTranslator>, CreateTranslatorError>>
+        future;
+    service_controller_->CreateTranslator("en", "es", future.GetCallback());
+    auto result = future.Take();
+    ASSERT_TRUE(result.has_value());
+    external_translators_.push_back(std::move(*result));
+    ASSERT_TRUE(service_controller_->IsServiceRunning());
+    // Let the service report its idle state.
+    task_environment_.RunUntilIdle();
+  }
+
+  void DisconnectTranslators() {
+    external_translators_.clear();
+    fake_service_.ClearTranslators();
+    task_environment_.RunUntilIdle();
+  }
+
+  static constexpr base::TimeDelta kIdleTimeout = base::Minutes(1);
+
+  base::test::TaskEnvironment task_environment_{
+      base::test::TaskEnvironment::TimeSource::MOCK_TIME};
+  base::TestMemoryConsumerRegistry memory_consumer_registry_;
+  FakeOnDeviceTranslationService fake_service_;
+  int launch_count_ = 0;
+  std::unique_ptr<FakeOnDeviceTranslationInstaller> fake_installer_;
+  std::unique_ptr<OnDeviceTranslationServiceController> service_controller_;
+  std::vector<mojo::PendingRemote<mojom::OnDeviceTranslator>>
+      external_translators_;
+};
+
+TEST_F(OnDeviceTranslationServiceControllerLifetimeTest,
+       ZeroTimeoutShutsDownImmediatelyWhenIdle) {
+  CreateController(base::TimeDelta());
+  CreateTranslator();
+  ASSERT_TRUE(service_controller_->IsServiceRunning());
+
+  DisconnectTranslators();
+  EXPECT_FALSE(service_controller_->IsServiceRunning());
+}
+
+TEST_F(OnDeviceTranslationServiceControllerLifetimeTest,
+       IdleServiceShutsDownAfterTimeout) {
+  CreateController(kIdleTimeout);
+  CreateTranslator();
+  DisconnectTranslators();
+
+  task_environment_.FastForwardBy(kIdleTimeout - base::Seconds(1));
+  EXPECT_TRUE(service_controller_->IsServiceRunning());
+  task_environment_.FastForwardBy(base::Seconds(2));
+  EXPECT_FALSE(service_controller_->IsServiceRunning());
+}
+
+TEST_F(OnDeviceTranslationServiceControllerLifetimeTest,
+       ReuseInsideIdleWindowKeepsServiceAndCancelsTimeout) {
+  CreateController(kIdleTimeout);
+  CreateTranslator();
+  DisconnectTranslators();
+  ASSERT_EQ(launch_count_, 1);
+
+  task_environment_.FastForwardBy(kIdleTimeout - base::Seconds(1));
+  ASSERT_TRUE(service_controller_->IsServiceRunning());
+
+  CreateTranslator();
+  EXPECT_EQ(launch_count_, 1);
+
+  task_environment_.FastForwardBy(kIdleTimeout * 2);
+  EXPECT_TRUE(service_controller_->IsServiceRunning());
+}
+
+TEST_F(OnDeviceTranslationServiceControllerLifetimeTest,
+       BusyServiceStaysRunning) {
+  CreateController(kIdleTimeout);
+  CreateTranslator();
+
+  memory_consumer_registry_.NotifyUpdateMemoryLimitAndRelease(
+      base::MemoryLimit::ModeratePressureThreshold());
+  task_environment_.FastForwardBy(kIdleTimeout * 2);
+  EXPECT_TRUE(service_controller_->IsServiceRunning());
+}
+
+TEST_F(OnDeviceTranslationServiceControllerLifetimeTest,
+       IdleServiceShutsDownOnMemoryPressure) {
+  CreateController(kIdleTimeout);
+  CreateTranslator();
+  DisconnectTranslators();
+  ASSERT_TRUE(service_controller_->IsServiceRunning());
+
+  memory_consumer_registry_.NotifyUpdateMemoryLimitAndRelease(
+      base::MemoryLimit::ModeratePressureThreshold());
+  EXPECT_FALSE(service_controller_->IsServiceRunning());
+}
+
+TEST_F(OnDeviceTranslationServiceControllerLifetimeTest,
+       UsesShortIdleTimeoutUnderExistingMemoryPressure) {
+  CreateController(kIdleTimeout);
+
+  // Sustained memory pressure is active before a burst of calls.
+  memory_consumer_registry_.NotifyUpdateMemoryLimitAndRelease(
+      base::MemoryLimit::ModeratePressureThreshold());
+
+  base::test::TestFuture<base::expected<void, CreateTranslatorError>> prep;
+  service_controller_->PrepareTranslator("en", "es", prep.GetCallback());
+  ASSERT_TRUE(prep.Get().has_value());
+  ASSERT_EQ(launch_count_, 1);
+  ASSERT_TRUE(service_controller_->IsServiceRunning());
+
+  // A back-to-back call within the short grace window reuses the running
+  // service instead of killing and relaunching it on every call.
+  task_environment_.FastForwardBy(base::Seconds(1));
+  base::test::TestFuture<base::expected<std::string, TranslateError>> tr;
+  service_controller_->Translate("en", "es", "hello", tr.GetCallback());
+  EXPECT_EQ(tr.Get(), base::ok(std::string("en->es:hello")));
+  EXPECT_EQ(launch_count_, 1);
+  EXPECT_TRUE(service_controller_->IsServiceRunning());
+
+  // Once the burst ends, the service shuts down after the short grace period
+  // rather than waiting the full `kIdleTimeout`.
+  task_environment_.FastForwardBy(base::Seconds(2));
+  EXPECT_FALSE(service_controller_->IsServiceRunning());
+}
+
+TEST_F(OnDeviceTranslationServiceControllerLifetimeTest,
+       KeepsIdleServiceAfterMemoryPressureRecovers) {
+  CreateController(kIdleTimeout);
+  CreateTranslator();
+
+  memory_consumer_registry_.NotifyUpdateMemoryLimitAndRelease(
+      base::MemoryLimit::ModeratePressureThreshold());
+  memory_consumer_registry_.NotifyUpdateMemoryLimit(
+      base::MemoryLimit::NoPressureThreshold());
+
+  DisconnectTranslators();
+  task_environment_.FastForwardBy(kIdleTimeout - base::Seconds(1));
+  EXPECT_TRUE(service_controller_->IsServiceRunning());
+  task_environment_.FastForwardBy(base::Seconds(2));
+  EXPECT_FALSE(service_controller_->IsServiceRunning());
+}
+
+// Tests that an availability request gets its answer even if the controller
+// goes away while the library state loads.
+TEST_F(OnDeviceTranslationServiceControllerTest,
+       CanTranslateAnswersAfterControllerIsGone) {
+  fake_installer_->InitNow(base::DoNothing());
+  fake_installer_->set_defer_load_library_state(true);
+  base::test::TestFuture<OnDeviceTranslationController::CanTranslateResult>
+      future;
+  service_controller_->CanTranslate("en", "es", future.GetCallback());
+  EXPECT_FALSE(future.IsReady());
+
+  mock_launcher_ = nullptr;
+  service_controller_.reset();
+  fake_installer_->FinishLoadLibraryState();
+  EXPECT_EQ(future.Get(), OnDeviceTranslationController::CanTranslateResult::
+                              kAfterDownloadLanguagePackNotReady);
+}
+
+// Tests that a cold-start `CreateTranslator()` waits for `LoadLibraryState()`
+// before registering language packs, and rejects if the device turns out to be
+// unsupported.
+TEST_F(OnDeviceTranslationServiceControllerTest,
+       CreateTranslatorWaitsForLibraryStateBeforeDownloadingPacks) {
+  fake_installer_->set_defer_load_library_state(true);
+  base::test::TestFuture<base::expected<
+      mojo::PendingRemote<mojom::OnDeviceTranslator>, CreateTranslatorError>>
+      future;
+  service_controller_->CreateTranslator("en", "es", future.GetCallback());
+  EXPECT_FALSE(future.IsReady());
+  EXPECT_FALSE(service_controller_->IsIdle());
+  EXPECT_TRUE(fake_installer_->RegisteredLanguagePacks().empty());
+
+  fake_installer_->set_supported(false);
+  fake_installer_->FinishLoadLibraryState();
+  ASSERT_FALSE(future.Get().has_value());
+  EXPECT_EQ(future.Get().error(), CreateTranslatorError::kUnsupportedDevice);
+  EXPECT_TRUE(service_controller_->IsIdle());
+  EXPECT_TRUE(fake_installer_->RegisteredLanguagePacks().empty());
+}
+
+// Tests that a `CreateTranslator()` call waiting for `LoadLibraryState()`
+// settles if the controller is destroyed first.
+TEST_F(OnDeviceTranslationServiceControllerTest,
+       CreateTranslatorSettlesWhenControllerDestroyedDuringLibraryLoad) {
+  fake_installer_->set_defer_load_library_state(true);
+  base::test::TestFuture<base::expected<
+      mojo::PendingRemote<mojom::OnDeviceTranslator>, CreateTranslatorError>>
+      future;
+  service_controller_->CreateTranslator("en", "es", future.GetCallback());
+  EXPECT_FALSE(future.IsReady());
+
+  mock_launcher_ = nullptr;
+  service_controller_.reset();
+  fake_installer_->FinishLoadLibraryState();
+  ASSERT_FALSE(future.Get().has_value());
+  EXPECT_EQ(future.Get().error(),
+            CreateTranslatorError::kExceedsServiceCountLimitation);
+}
+
+TEST_F(OnDeviceTranslationServiceControllerLifetimeTest,
+       PrepareAndTranslateLifecycle) {
+  CreateController(kIdleTimeout);
+
+  base::test::TestFuture<base::expected<void, CreateTranslatorError>> prep;
+  service_controller_->PrepareTranslator("en", "es", prep.GetCallback());
+  ASSERT_TRUE(prep.Get().has_value());
+  EXPECT_EQ(launch_count_, 1);
+  EXPECT_TRUE(service_controller_->IsServiceRunning());
+  EXPECT_TRUE(service_controller_->IsIdle());
+
+  // Translate and SplitSentences reuse the warm service and cached pipe.
+  base::test::TestFuture<base::expected<std::string, TranslateError>> tr1;
+  service_controller_->Translate("en", "es", "hello", tr1.GetCallback());
+  EXPECT_EQ(tr1.Get(), base::ok(std::string("en->es:hello")));
+  EXPECT_EQ(launch_count_, 1);
+
+  base::test::TestFuture<
+      base::expected<std::vector<std::string>, TranslateError>>
+      split;
+  service_controller_->SplitSentences("en", "es", "a. b.", split.GetCallback());
+  ASSERT_TRUE(split.Get().has_value());
+  EXPECT_THAT(split.Get().value(), ElementsAre("a", "b"));
+  EXPECT_EQ(launch_count_, 1);
+
+  // Idle timeout shuts down the service; the next Translate relaunches it.
+  task_environment_.FastForwardBy(kIdleTimeout + base::Seconds(1));
+  EXPECT_FALSE(service_controller_->IsServiceRunning());
+
+  base::test::TestFuture<base::expected<std::string, TranslateError>> tr2;
+  service_controller_->Translate("en", "es", "again", tr2.GetCallback());
+  EXPECT_EQ(tr2.Get(), base::ok(std::string("en->es:again")));
+  EXPECT_EQ(launch_count_, 2);
+
+  // Memory pressure ends the idle service immediately; next call relaunches.
+  memory_consumer_registry_.NotifyUpdateMemoryLimitAndRelease(
+      base::MemoryLimit::ModeratePressureThreshold());
+  EXPECT_FALSE(service_controller_->IsServiceRunning());
+  memory_consumer_registry_.NotifyUpdateMemoryLimit(
+      base::MemoryLimit::NoPressureThreshold());
+
+  base::test::TestFuture<base::expected<std::string, TranslateError>> tr3;
+  service_controller_->Translate("en", "es", "after", tr3.GetCallback());
+  EXPECT_EQ(tr3.Get(), base::ok(std::string("en->es:after")));
+  EXPECT_EQ(launch_count_, 3);
+}
+
+TEST_F(OnDeviceTranslationServiceControllerLifetimeTest,
+       TranslateRejectsMissingPackAndHandlesCrash) {
+  CreateController(kIdleTimeout);
+
+  base::test::TestFuture<base::expected<std::string, TranslateError>> missing;
+  service_controller_->Translate("en", "ja", "hi", missing.GetCallback());
+  EXPECT_EQ(missing.Get(), base::unexpected(TranslateError::kFailed));
+  EXPECT_EQ(launch_count_, 0);
+  EXPECT_FALSE(fake_installer_->RegisteredLanguagePacks().contains(
+      LanguagePackKey::kEn_Ja));
+
+  base::test::TestFuture<base::expected<std::string, TranslateError>> same;
+  service_controller_->Translate("en", "en", "hi", same.GetCallback());
+  EXPECT_EQ(same.Get(), base::unexpected(TranslateError::kFailed));
+  EXPECT_EQ(launch_count_, 0);
+
+  // An in-flight Translate keeps the controller busy; crashing settles it with
+  // kServiceCrashed, and a subsequent call launches a fresh service.
+  fake_service_.set_hold_translate(true);
+  base::test::TestFuture<base::expected<std::string, TranslateError>> crashed;
+  service_controller_->Translate("en", "es", "boom", crashed.GetCallback());
+  task_environment_.RunUntilIdle();
+  EXPECT_FALSE(service_controller_->IsIdle());
+  fake_service_.Disconnect();
+  EXPECT_EQ(crashed.Get(), base::unexpected(TranslateError::kServiceCrashed));
+  EXPECT_FALSE(service_controller_->IsServiceRunning());
+
+  fake_service_.set_hold_translate(false);
+  base::test::TestFuture<base::expected<std::string, TranslateError>> ok;
+  service_controller_->Translate("en", "es", "ok", ok.GetCallback());
+  EXPECT_EQ(ok.Get(), base::ok(std::string("en->es:ok")));
+  EXPECT_EQ(launch_count_, 2);
+}
+
+// Tests that `CreateTranslator()` rejects same-language pairs instead of
+// launching the service with an empty language pack list.
+TEST_F(OnDeviceTranslationServiceControllerTest,
+       CreateTranslatorRejectsSameLanguagePair) {
+  fake_installer_->InitNow(base::DoNothing());
+  EXPECT_CALL(*mock_launcher_, Launch).Times(0);
+
+  base::test::TestFuture<base::expected<
+      mojo::PendingRemote<mojom::OnDeviceTranslator>, CreateTranslatorError>>
+      future;
+  service_controller_->CreateTranslator("en", "en", future.GetCallback());
+
+  ASSERT_FALSE(future.Get().has_value());
+  EXPECT_EQ(future.Get().error(), CreateTranslatorError::kNotSupportedLanguage);
+  EXPECT_FALSE(service_controller_->IsServiceRunning());
+  EXPECT_TRUE(fake_installer_->RegisteredLanguagePacks().empty());
+}
+
+class ServiceControllerManagerTest : public testing::Test {
+ protected:
+  void SetUp() override {
+    feature_list_.InitAndEnableFeatureWithParameters(
+        blink::features::kTranslationAPI,
+        {{"TranslationAPIMaxServiceCount", "2"},
+         {"TranslationAPIServiceIdleTimeout", "20s"}});
+    fake_installer_ =
+        std::make_unique<FakeOnDeviceTranslationInstaller>(base::FilePath());
+    fake_installer_->InitNow(base::DoNothing());
+    fake_installer_->InstallLanguagePackNow(LanguagePackKey::kEn_Es);
+    CreateManager();
+  }
+
+  void TearDown() override {
+    external_translators_.clear();
+    manager_.reset();
+    services_.clear();
+    fake_installer_.reset();
+  }
+
+  void CreateManager() {
     manager_ = std::make_unique<ServiceControllerManager>(
         /*local_state=*/nullptr,
         base::BindRepeating(&ServiceControllerManagerTest::CreateLauncher,
@@ -668,18 +1098,58 @@ class ServiceControllerManagerTest : public testing::Test {
     manager_->SetInstallerForTesting(fake_installer_.get());
   }
 
-  void TearDown() override {
-    manager_.reset();
-    fake_installer_.reset();
+  // Returns whether `CreateTranslator()` succeeds for `origin`.
+  bool CreateTranslator(const url::Origin& origin) {
+    base::test::TestFuture<base::expected<
+        mojo::PendingRemote<mojom::OnDeviceTranslator>, CreateTranslatorError>>
+        future;
+    manager_->CreateTranslator(origin, "en", "es", future.GetCallback());
+    auto result = future.Take();
+    if (!result.has_value()) {
+      return false;
+    }
+    external_translators_.push_back(std::move(*result));
+    return true;
   }
 
-  base::test::TaskEnvironment task_environment_;
+  OnDeviceTranslationController::CanTranslateResult CanTranslate(
+      const url::Origin& origin) {
+    base::test::TestFuture<OnDeviceTranslationController::CanTranslateResult>
+        future;
+    manager_->CanTranslate(origin, "en", "es", future.GetCallback());
+    return future.Get();
+  }
+
+  // Ends the service that was launched `index`-th and waits for `origin` to
+  // observe the disconnect.
+  void EndService(size_t index, const url::Origin& origin) {
+    services_.at(index).reset();
+    ASSERT_TRUE(base::test::RunUntil(
+        [&] { return !manager_->IsServiceRunning(origin); }));
+  }
+
+  base::test::ScopedFeatureList feature_list_;
+  base::test::SingleThreadTaskEnvironment task_environment_;
+  base::TestMemoryConsumerRegistry memory_consumer_registry_;
   std::unique_ptr<FakeOnDeviceTranslationInstaller> fake_installer_;
+  std::vector<std::unique_ptr<FakeOnDeviceTranslationService>> services_;
   std::unique_ptr<ServiceControllerManager> manager_;
+  std::vector<mojo::PendingRemote<mojom::OnDeviceTranslator>>
+      external_translators_;
+  // The result of `CreateTranslator()` in the services launched next.
+  mojom::CreateTranslatorResult create_translator_result_ =
+      mojom::CreateTranslatorResult::kSuccess;
 
  private:
   std::unique_ptr<OnDeviceTranslationServiceLauncher> CreateLauncher() {
-    return std::make_unique<MockServiceLauncher>();
+    auto launcher = std::make_unique<MockServiceLauncher>();
+    EXPECT_CALL(*launcher, Launch).WillRepeatedly([this]() {
+      auto& service = services_.emplace_back(
+          std::make_unique<FakeOnDeviceTranslationService>());
+      service->set_create_translator_result(create_translator_result_);
+      return service->BindNewPipeAndPassRemote();
+    });
+    return launcher;
   }
 };
 
@@ -699,6 +1169,200 @@ TEST_F(ServiceControllerManagerTest,
   ASSERT_TRUE(pending_future.IsReady());
   EXPECT_EQ(pending_future.Get().error(),
             CreateTranslatorError::kExceedsServiceCountLimitation);
+}
+
+TEST_F(ServiceControllerManagerTest, RefusesNewOriginWhenAllServicesRun) {
+  const auto origin_a = url::Origin::Create(GURL("https://a.test"));
+  const auto origin_b = url::Origin::Create(GURL("https://b.test"));
+  const auto origin_c = url::Origin::Create(GURL("https://c.test"));
+  EXPECT_TRUE(CreateTranslator(origin_a));
+  EXPECT_TRUE(CreateTranslator(origin_b));
+  EXPECT_FALSE(CreateTranslator(origin_c));
+  EXPECT_TRUE(manager_->IsServiceRunning(origin_a));
+  EXPECT_TRUE(manager_->IsServiceRunning(origin_b));
+}
+
+// Tests that a new origin replaces a controller whose service ended, even when
+// it isn't the least recently used one.
+TEST_F(ServiceControllerManagerTest, ReplacesControllerWithoutService) {
+  const auto origin_a = url::Origin::Create(GURL("https://a.test"));
+  const auto origin_b = url::Origin::Create(GURL("https://b.test"));
+  const auto origin_c = url::Origin::Create(GURL("https://c.test"));
+  EXPECT_TRUE(CreateTranslator(origin_a));
+  EXPECT_TRUE(CreateTranslator(origin_b));
+
+  // The service of `origin_b` ends, for example after its idle timeout. The
+  // least recently used controller, the one of `origin_a`, still runs.
+  EndService(1, origin_b);
+  ASSERT_FALSE(manager_->IsServiceRunning(origin_b));
+  ASSERT_TRUE(manager_->IsServiceRunning(origin_a));
+
+  EXPECT_TRUE(CreateTranslator(origin_c));
+  EXPECT_TRUE(manager_->IsServiceRunning(origin_a));
+  EXPECT_TRUE(manager_->IsServiceRunning(origin_c));
+}
+
+// Tests that a new origin replaces a controller whose service runs without a
+// translator, for example because `CreateTranslator()` failed in it. Such a
+// service only ends after the idle timeout, and must not hold a slot until
+// then.
+TEST_F(ServiceControllerManagerTest,
+       ReplacesControllerWhoseServiceHasNoTranslator) {
+  const auto origin_a = url::Origin::Create(GURL("https://a.test"));
+  const auto origin_b = url::Origin::Create(GURL("https://b.test"));
+  const auto origin_c = url::Origin::Create(GURL("https://c.test"));
+  EXPECT_TRUE(CreateTranslator(origin_a));
+
+  create_translator_result_ =
+      mojom::CreateTranslatorResult::kErrorFailedToCreateTranslator;
+  EXPECT_FALSE(CreateTranslator(origin_b));
+  task_environment_.RunUntilIdle();
+  ASSERT_TRUE(manager_->IsServiceRunning(origin_b));
+
+  create_translator_result_ = mojom::CreateTranslatorResult::kSuccess;
+  EXPECT_TRUE(CreateTranslator(origin_c));
+  EXPECT_TRUE(manager_->IsServiceRunning(origin_a));
+  EXPECT_FALSE(manager_->IsServiceRunning(origin_b));
+  EXPECT_TRUE(manager_->IsServiceRunning(origin_c));
+}
+
+// Tests that an availability probe from a third origin reports service limits
+// when all controllers are busy and leaves a warm idle service running when a
+// slot is reclaimable.
+TEST_F(ServiceControllerManagerTest, CanTranslateKeepsIdleService) {
+  const auto origin_a = url::Origin::Create(GURL("https://a.test"));
+  const auto origin_b = url::Origin::Create(GURL("https://b.test"));
+  const auto origin_c = url::Origin::Create(GURL("https://c.test"));
+  EXPECT_TRUE(CreateTranslator(origin_a));
+  EXPECT_TRUE(CreateTranslator(origin_b));
+
+  EXPECT_EQ(CanTranslate(origin_c),
+            OnDeviceTranslationController::CanTranslateResult::
+                kNoExceedsServiceCountLimitation);
+
+  // Drop the translator on origin_b so its service becomes idle while staying
+  // warm in memory.
+  services_.at(1)->ClearTranslators();
+  task_environment_.RunUntilIdle();
+  ASSERT_TRUE(manager_->IsServiceRunning(origin_a));
+  ASSERT_TRUE(manager_->IsServiceRunning(origin_b));
+
+  EXPECT_EQ(CanTranslate(origin_c),
+            OnDeviceTranslationController::CanTranslateResult::kReadily);
+  EXPECT_TRUE(manager_->IsServiceRunning(origin_a));
+  EXPECT_TRUE(manager_->IsServiceRunning(origin_b));
+
+  // A subsequent CreateTranslator call from origin_c still reclaims origin_b.
+  EXPECT_TRUE(CreateTranslator(origin_c));
+  EXPECT_TRUE(manager_->IsServiceRunning(origin_a));
+  EXPECT_FALSE(manager_->IsServiceRunning(origin_b));
+  EXPECT_TRUE(manager_->IsServiceRunning(origin_c));
+}
+
+// Tests that a controller with a request that waits for a download is kept,
+// even when its service isn't running.
+TEST_F(ServiceControllerManagerTest, KeepsControllerWithPendingRequest) {
+  const auto origin_a = url::Origin::Create(GURL("https://a.test"));
+  const auto origin_b = url::Origin::Create(GURL("https://b.test"));
+  const auto origin_c = url::Origin::Create(GURL("https://c.test"));
+  EXPECT_TRUE(CreateTranslator(origin_a));
+
+  // The en-ja language pack isn't installed, so the request waits.
+  fake_installer_->set_install_language_packs_automatically(false);
+  base::test::TestFuture<base::expected<
+      mojo::PendingRemote<mojom::OnDeviceTranslator>, CreateTranslatorError>>
+      pending_future;
+  manager_->CreateTranslator(origin_b, "en", "ja",
+                             pending_future.GetCallback());
+  ASSERT_FALSE(pending_future.IsReady());
+  ASSERT_FALSE(manager_->IsServiceRunning(origin_b));
+
+  EXPECT_FALSE(CreateTranslator(origin_c));
+  EXPECT_FALSE(pending_future.IsReady());
+
+  // The request still completes once the language pack is installed.
+  fake_installer_->InstallLanguagePackNow(LanguagePackKey::kEn_Ja);
+  EXPECT_TRUE(pending_future.Get().has_value());
+}
+
+// Tests that critical memory pressure with `kLRUCacheMemoryConsumer` enabled
+// does not shrink the controller cache or evict busy services.
+TEST_F(ServiceControllerManagerTest,
+       KeepsBusyControllersUnderCriticalMemoryPressure) {
+  manager_.reset();
+  feature_list_.Reset();
+  feature_list_.InitWithFeaturesAndParameters(
+      {{blink::features::kTranslationAPI,
+        {{"TranslationAPIMaxServiceCount", "2"},
+         {"TranslationAPIServiceIdleTimeout", "20s"}}},
+       {base::kLRUCacheMemoryConsumer, {}}},
+      {});
+  CreateManager();
+
+  const auto origin_a = url::Origin::Create(GURL("https://a.test"));
+  const auto origin_b = url::Origin::Create(GURL("https://b.test"));
+  const auto origin_c = url::Origin::Create(GURL("https://c.test"));
+  EXPECT_TRUE(CreateTranslator(origin_a));
+  EXPECT_TRUE(CreateTranslator(origin_b));
+
+  memory_consumer_registry_.NotifyUpdateMemoryLimitAndRelease(
+      base::MemoryLimit::CriticalPressureThreshold());
+
+  EXPECT_EQ(CanTranslate(origin_c),
+            OnDeviceTranslationController::CanTranslateResult::
+                kNoExceedsServiceCountLimitation);
+  EXPECT_FALSE(CreateTranslator(origin_c));
+  EXPECT_TRUE(manager_->IsServiceRunning(origin_a));
+  EXPECT_TRUE(manager_->IsServiceRunning(origin_b));
+}
+
+TEST_F(ServiceControllerManagerTest,
+       IdleControllerEvictedAndBusyControllerBlocks) {
+  const auto origin_a = url::Origin::Create(GURL("https://a.test"));
+  const auto origin_b = url::Origin::Create(GURL("https://b.test"));
+  const auto origin_c = url::Origin::Create(GURL("https://c.test"));
+
+  auto prepare = [this](const url::Origin& origin) {
+    base::test::TestFuture<base::expected<void, CreateTranslatorError>> future;
+    manager_->PrepareTranslator(origin, "en", "es", future.GetCallback());
+    return future.Get().has_value();
+  };
+  auto translate = [this](const url::Origin& origin, const std::string& input) {
+    base::test::TestFuture<base::expected<std::string, TranslateError>> future;
+    manager_->Translate(origin, "en", "es", input, future.GetCallback());
+    return future.Get();
+  };
+
+  ASSERT_TRUE(prepare(origin_a));
+  ASSERT_TRUE(prepare(origin_b));
+  ASSERT_TRUE(manager_->IsServiceRunning(origin_a));
+  ASSERT_TRUE(manager_->IsServiceRunning(origin_b));
+
+  // Both origins are idle, so origin_c immediately evicts origin_a and runs.
+  EXPECT_EQ(translate(origin_c, "hi"), base::ok(std::string("en->es:hi")));
+  EXPECT_FALSE(manager_->IsServiceRunning(origin_a));
+  EXPECT_TRUE(manager_->IsServiceRunning(origin_b));
+  EXPECT_TRUE(manager_->IsServiceRunning(origin_c));
+
+  // Hold active calls on origin_b and origin_c; origin_a is now blocked until
+  // one finishes.
+  services_.at(1)->set_hold_translate(true);
+  services_.at(2)->set_hold_translate(true);
+  base::test::TestFuture<base::expected<std::string, TranslateError>> held_b;
+  base::test::TestFuture<base::expected<std::string, TranslateError>> held_c;
+  manager_->Translate(origin_b, "en", "es", "b", held_b.GetCallback());
+  manager_->Translate(origin_c, "en", "es", "c", held_c.GetCallback());
+  task_environment_.RunUntilIdle();
+
+  EXPECT_EQ(translate(origin_a, "blocked"),
+            base::unexpected(TranslateError::kExceedsServiceCountLimitation));
+
+  services_.at(1)->AnswerPendingTranslate("en->es:b");
+  EXPECT_EQ(held_b.Get(), base::ok(std::string("en->es:b")));
+  EXPECT_EQ(translate(origin_a, "now-ok"),
+            base::ok(std::string("en->es:now-ok")));
+  services_.at(2)->AnswerPendingTranslate("en->es:c");
+  EXPECT_EQ(held_c.Get(), base::ok(std::string("en->es:c")));
 }
 
 }  // namespace

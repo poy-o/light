@@ -56,6 +56,7 @@ public class BottomSheetMediatorUnitTest {
 
     private @Mock BottomSheetObserver mObserver;
     private @Mock BottomSheetContent mContent;
+    private @Mock BottomSheetSwipeDetector mSwipeDetector;
 
     private PropertyModel mModel;
     private BottomSheetMediator mMediator;
@@ -548,25 +549,47 @@ public class BottomSheetMediatorUnitTest {
         assertEquals(
                 500,
                 mMediator.calculateContentContainerHeight(
-                        /* fullHeightPx= */ 1000f, /* currentOffsetPx= */ 300f));
+                        /* fullHeightPx= */ 1000f,
+                        /* currentOffsetPx= */ 300f,
+                        /* handlebarHeight= */ 0));
 
         // When currentOffset is between halfHeight and fullHeight, use currentOffset.
         assertEquals(
                 800,
                 mMediator.calculateContentContainerHeight(
-                        /* fullHeightPx= */ 1000f, /* currentOffsetPx= */ 800f));
+                        /* fullHeightPx= */ 1000f,
+                        /* currentOffsetPx= */ 800f,
+                        /* handlebarHeight= */ 0));
 
         // When currentOffset exceeds fullHeight, clamp to fullHeight.
         assertEquals(
                 1000,
                 mMediator.calculateContentContainerHeight(
-                        /* fullHeightPx= */ 1000f, /* currentOffsetPx= */ 1200f));
+                        /* fullHeightPx= */ 1000f,
+                        /* currentOffsetPx= */ 1200f,
+                        /* handlebarHeight= */ 0));
 
         // When currentOffset exceeds viewport height, clamp to viewport height.
         assertEquals(
                 1920,
                 mMediator.calculateContentContainerHeight(
-                        /* fullHeightPx= */ 2500f, /* currentOffsetPx= */ 2500f));
+                        /* fullHeightPx= */ 2500f,
+                        /* currentOffsetPx= */ 2500f,
+                        /* handlebarHeight= */ 0));
+
+        // Handlebar height is subtracted from the resulting height and clamped to >= 0.
+        assertEquals(
+                786,
+                mMediator.calculateContentContainerHeight(
+                        /* fullHeightPx= */ 1000f,
+                        /* currentOffsetPx= */ 800f,
+                        /* handlebarHeight= */ 14));
+        assertEquals(
+                0,
+                mMediator.calculateContentContainerHeight(
+                        /* fullHeightPx= */ 1000f,
+                        /* currentOffsetPx= */ 800f,
+                        /* handlebarHeight= */ 900));
     }
 
     @Test
@@ -908,6 +931,82 @@ public class BottomSheetMediatorUnitTest {
     }
 
     @Test
+    public void testKeyboardStateCaching_ScrollingWithTargetState() {
+        when(mContent.getHalfHeightRatio()).thenReturn((float) HeightMode.DEFAULT);
+        when(mContent.getFullHeightRatio()).thenReturn((float) HeightMode.RESIZE_CONTENT);
+        mMediator.setSheetContent(mContent);
+
+        mMediator.setTargetSheetState(SheetState.HALF);
+        mMediator.setInternalCurrentState(SheetState.SCROLLING);
+        mMediator.maybeCacheStateForImeAnimation(
+                /* typeMask= */ WindowInsetsCompat.Type.ime(), /* isKeyboardShowing= */ false);
+
+        assertEquals(SheetState.HALF, mMediator.getStateBeforeKeyboardShownForTesting());
+        assertTrue(mMediator.hasKeyboardTokenForTesting());
+
+        mMediator.setTargetSheetState(SheetState.NONE);
+        mMediator.setInternalCurrentState(SheetState.FULL);
+        assertEquals(
+                SheetState.HALF,
+                mMediator.maybeRevertStateOnLayoutChange(
+                        /* currentDecorHeight= */ 1000,
+                        /* previousScreenHeight= */ 1000,
+                        /* isKeyboardShowing= */ false));
+        assertFalse(mMediator.hasKeyboardTokenForTesting());
+        assertEquals(SheetState.NONE, mMediator.getStateBeforeKeyboardShownForTesting());
+    }
+
+    @Test
+    public void testKeyboardStateCaching_ScrollingWithoutValidTargetSkipsCaching() {
+        mMediator.setTargetSheetState(SheetState.NONE);
+        mMediator.setInternalCurrentState(SheetState.SCROLLING);
+        mMediator.maybeCacheStateForImeAnimation(
+                /* typeMask= */ WindowInsetsCompat.Type.ime(), /* isKeyboardShowing= */ false);
+
+        assertEquals(SheetState.NONE, mMediator.getStateBeforeKeyboardShownForTesting());
+        assertFalse(mMediator.hasKeyboardTokenForTesting());
+
+        // Repeated onPrepare calls when mTargetState is SCROLLING also skip caching without
+        // asserting.
+        mMediator.setTargetSheetState(SheetState.SCROLLING);
+        mMediator.maybeCacheStateForImeAnimation(
+                /* typeMask= */ WindowInsetsCompat.Type.ime(), /* isKeyboardShowing= */ false);
+        assertEquals(SheetState.NONE, mMediator.getStateBeforeKeyboardShownForTesting());
+        assertFalse(mMediator.hasKeyboardTokenForTesting());
+
+        assertEquals(
+                SheetState.NONE,
+                mMediator.maybeRevertStateOnLayoutChange(
+                        /* currentDecorHeight= */ 1000,
+                        /* previousScreenHeight= */ 1000,
+                        /* isKeyboardShowing= */ false));
+    }
+
+    @Test
+    public void testKeyboardStateCaching_ActiveDragWithStaleTargetStateSkipsCaching() {
+        when(mSwipeDetector.isScrolling()).thenReturn(true);
+        mMediator.setSwipeDetectorForTesting(mSwipeDetector);
+
+        mMediator.setTargetSheetState(SheetState.HALF);
+        mMediator.setInternalCurrentState(SheetState.SCROLLING);
+        mMediator.maybeCacheStateForImeAnimation(
+                /* typeMask= */ WindowInsetsCompat.Type.ime(), /* isKeyboardShowing= */ false);
+
+        assertEquals(SheetState.NONE, mMediator.getStateBeforeKeyboardShownForTesting());
+        assertFalse(mMediator.hasKeyboardTokenForTesting());
+    }
+
+    @Test
+    public void testKeyboardStateCaching_NoneStateSkipsCaching() {
+        mMediator.setSheetStateForTesting(SheetState.NONE);
+        mMediator.maybeCacheStateForImeAnimation(
+                /* typeMask= */ WindowInsetsCompat.Type.ime(), /* isKeyboardShowing= */ false);
+
+        assertEquals(SheetState.NONE, mMediator.getStateBeforeKeyboardShownForTesting());
+        assertFalse(mMediator.hasKeyboardTokenForTesting());
+    }
+
+    @Test
     public void testSetKeyboardCurtainHeight() {
         mMediator.setKeyboardCurtainHeight(350);
         assertEquals(350, mModel.get(BottomSheetProperties.KEYBOARD_CURTAIN_HEIGHT));
@@ -1178,8 +1277,9 @@ public class BottomSheetMediatorUnitTest {
                 /* fullHeightPx= */ 1000f,
                 /* stateHeightPx= */ 1000);
 
-        // Container height clamped by visibleViewportRect.height() (750) and bottom padding 0.
-        assertEquals(750, mModel.get(BottomSheetProperties.CONTAINER_HEIGHT));
+        // Container height clamped by visibleViewportRect.height() (750) minus handlebarHeight (12)
+        // and bottom padding 0.
+        assertEquals(738, mModel.get(BottomSheetProperties.CONTAINER_HEIGHT));
         assertEquals(0, mModel.get(BottomSheetProperties.CONTENT_BOTTOM_PADDING));
     }
 

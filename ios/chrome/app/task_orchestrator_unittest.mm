@@ -7,8 +7,10 @@
 #import <UIKit/UIKit.h>
 
 #import <memory>
+#import <utility>
 
 #import "base/apple/foundation_util.h"
+#import "base/functional/callback_helpers.h"
 #import "base/ios/block_types.h"
 #import "base/memory/raw_ptr.h"
 #import "base/test/metrics/histogram_tester.h"
@@ -21,9 +23,11 @@
 #import "ios/chrome/app/change_profile_commands.h"
 #import "ios/chrome/app/profile/profile_state.h"
 #import "ios/chrome/app/task_request+testing.h"
+#import "ios/chrome/app/task_request_private.h"
 #import "ios/chrome/app/task_scheduling_outcome.h"
 #import "ios/chrome/app/test/fake_change_profile_commands.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_delegate.h"
+#import "ios/chrome/browser/shared/coordinator/scene/scene_state+task_management.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_state.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/browser/browser_provider_interface.h"
@@ -139,6 +143,7 @@ TEST_F(TaskOrchestratorTest, TestAddTaskRequestQueueAndExecuteLater) {
 
   [orchestrator_ addTaskRequest:task];
   EXPECT_TRUE(scene_state.hasPendingIntent);
+  EXPECT_NSEQ(@[ task ], scene_state.pendingTasks);
 
   // Make sure that block is not run.
   [orchestrator_ updateToStage:TaskExecutionStage::TaskExecutionProfileLoaded
@@ -152,6 +157,76 @@ TEST_F(TaskOrchestratorTest, TestAddTaskRequestQueueAndExecuteLater) {
                       forScene:scene_state];
   EXPECT_TRUE(taskWasExecuted);
   EXPECT_FALSE(scene_state.hasPendingIntent);
+  EXPECT_EQ(0u, scene_state.pendingTasks.count);
+}
+
+// Tests that a task stays pending until its deferred execution completes, and
+// isn't executed again in the meantime.
+TEST_F(TaskOrchestratorTest, TestTaskStaysPendingUntilExecutionCompletes) {
+  SceneState* scene_state = CreateFakeSceneState(@"scene1");
+  __block int execution_count = 0;
+  __block __weak TaskRequest* weak_task = nil;
+  base::OnceClosure execution_completion;
+  base::OnceClosure* execution_completion_ptr = &execution_completion;
+  TaskRequest* task =
+      [TaskRequest taskForTestingWithScene:scene_state.scene
+                              executeBlock:^{
+                                ++execution_count;
+                                *execution_completion_ptr =
+                                    [weak_task deferExecutionCompletion];
+                              }];
+  weak_task = task;
+  task.minimumStage = TaskExecutionStage::TaskExecutionStageNone;
+
+  [orchestrator_ addTaskRequest:task];
+  [orchestrator_ updateToStage:TaskExecutionStage::TaskExecutionUIReady
+                      forScene:scene_state];
+
+  EXPECT_EQ(1, execution_count);
+  EXPECT_TRUE(task.executing);
+  EXPECT_NSEQ(@[ task ], scene_state.pendingTasks);
+  EXPECT_TRUE(scene_state.hasPendingIntent);
+
+  std::move(execution_completion).Run();
+
+  EXPECT_EQ(1, execution_count);
+  EXPECT_EQ(0u, scene_state.pendingTasks.count);
+  EXPECT_FALSE(scene_state.hasPendingIntent);
+}
+
+// Tests that a task isn't executed until the execution of the previous task
+// completes, and that it is executed once it does.
+TEST_F(TaskOrchestratorTest, TestTaskWaitsForPreviousTaskExecution) {
+  SceneState* scene_state = CreateFakeSceneState(@"scene1");
+  __block __weak TaskRequest* weak_first_task = nil;
+  base::OnceClosure first_task_completion;
+  base::OnceClosure* first_task_completion_ptr = &first_task_completion;
+  TaskRequest* first_task =
+      [TaskRequest taskForTestingWithScene:scene_state.scene
+                              executeBlock:^{
+                                *first_task_completion_ptr =
+                                    [weak_first_task deferExecutionCompletion];
+                              }];
+  weak_first_task = first_task;
+  base::test::TestFuture<void> future;
+  TaskRequest* second_task = [TaskRequest
+      taskForTestingWithScene:scene_state.scene
+                 executeBlock:base::CallbackToBlock(future.GetCallback())];
+
+  [orchestrator_ addTaskRequest:first_task];
+  [orchestrator_ addTaskRequest:second_task];
+  [orchestrator_ updateToStage:TaskExecutionStage::TaskExecutionUIReady
+                      forScene:scene_state];
+
+  EXPECT_TRUE(first_task.executing);
+  EXPECT_FALSE(future.IsReady());
+  EXPECT_NSEQ((@[ first_task, second_task ]), scene_state.pendingTasks);
+
+  std::move(first_task_completion).Run();
+
+  EXPECT_NSEQ(@[ second_task ], scene_state.pendingTasks);
+  EXPECT_TRUE(future.Wait());
+  EXPECT_NSEQ(@[], scene_state.pendingTasks);
 }
 
 // Tests that tasks for different scenes are handled independently.
@@ -587,11 +662,15 @@ TEST_F(TaskOrchestratorProfileSwitchTest,
   SetDelegateSceneState(nil);
   [change_profile_handler_ dropContinuation];
 
-  // Reconnecting the same scene session runs new tasks but not the stale ones.
-  SetDelegateSceneState(scene_state_);
-  ReachUIReadyAgain();
+  // Reconnecting the same scene session with a new `SceneState`, as
+  // `SceneDelegate` does, runs new tasks but not the stale ones.
+  SceneState* reconnected_scene_state = [[SceneState alloc] init];
+  reconnected_scene_state.scene = scene_state_.scene;
+  SetDelegateSceneState(reconnected_scene_state);
+  [orchestrator_ updateToStage:TaskExecutionStage::TaskExecutionUIReady
+                      forScene:reconnected_scene_state];
   EXPECT_FALSE(stale_task_executed);
-  EXPECT_NSEQ(nil, [orchestrator_ gaiaIDForScene:scene_state_]);
+  EXPECT_NSEQ(nil, [orchestrator_ gaiaIDForScene:reconnected_scene_state]);
   base::test::TestFuture<void> new_task_future;
   [orchestrator_ addTaskRequest:CreateNonSwitchingTask(base::CallbackToBlock(
                                     new_task_future.GetCallback()))];
@@ -636,6 +715,7 @@ TEST_F(TaskOrchestratorTest, TestClearTasksForSceneDropsPendingTasks) {
   [orchestrator_ clearTasksForScene:scene_state];
 
   EXPECT_FALSE(scene_state.hasPendingIntent);
+  EXPECT_EQ(0u, scene_state.pendingTasks.count);
   EXPECT_NSEQ(nil, [orchestrator_ gaiaIDForScene:scene_state]);
 
   // The dropped task must not run if the scene reaches the required stage.
@@ -674,9 +754,10 @@ TEST_F(TaskOrchestratorTest, TestClearTasksForSceneKeepsOtherScenesTasks) {
   EXPECT_TRUE(other_task_was_executed);
 }
 
-// Tests that clearTasksForScene: keeps the pending tasks while a profile or
+// Tests that clearTasksForScene: keeps the execution state while a profile or
 // account switch started by the orchestrator is in progress, as the switch
-// disconnects and reconnects the scene.
+// disconnects and reconnects the scene, so the moved tasks run once it
+// completes.
 TEST_F(TaskOrchestratorTest, TestClearTasksForSceneDuringProfileSwitch) {
   IOSChromeScopedTestingLocalState scoped_testing_local_state;
   TestProfileManagerIOS profile_manager;
@@ -734,11 +815,15 @@ TEST_F(TaskOrchestratorTest, TestClearTasksForSceneDuringProfileSwitch) {
                       forScene:scene_state];
   ASSERT_TRUE(change_profile_handler.lastChangeProfileParams.has_value());
 
-  // The switch disconnects the scene; its tasks must be kept.
+  // The switch disconnects the scene; its tasks are dropped, but its execution
+  // state is kept for the switch.
   [orchestrator_ clearTasksForScene:scene_state];
-  EXPECT_TRUE(scene_state.hasPendingIntent);
+  EXPECT_FALSE(scene_state.hasPendingIntent);
+  EXPECT_EQ(0u, scene_state.pendingTasks.count);
 
-  // Completing the switch runs the task.
+  // Completing the switch runs the task, once moved to the reconnected scene
+  // as `MainController` does.
+  [scene_state addPendingTask:task];
   ASSERT_TRUE(change_profile_handler.hasContinuation);
   [change_profile_handler runContinuationForSceneState:scene_state];
   EXPECT_TRUE(base::test::RunUntil([&]() { return task_was_executed; }));

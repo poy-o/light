@@ -39,6 +39,12 @@ chromium-metrics-reviews@google.com.
       summary="recovery_key_store/wrap_pin_and_secret"/>
 </variants>
 
+<variants name="PasskeyRequestMediation">
+  <variant name="" summary="all requests"/>
+  <variant name=".Conditional" summary="conditional mediation requests"/>
+  <variant name=".Modal" summary="modal mediation requests"/>
+</variants>
+
 <histogram name="WebAuthentication.Ambient.BubbleCredentialCount"
     units="credentials" expires_after="2027-05-01">
   <owner>kenrb@chromium.org</owner>
@@ -686,7 +692,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="WebAuthentication.EnclaveEvent"
-    enum="WebAuthenticationEnclaveEvent" expires_after="2027-03-28">
+    enum="WebAuthenticationEnclaveEvent" expires_after="2027-05-30">
   <owner>agl@chromium.org</owner>
   <owner>chrome-webauthn@google.com</owner>
   <summary>
@@ -792,7 +798,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="WebAuthentication.GetAssertion.Immediate.TimeoutWhileWaitingForUi"
-    enum="Boolean" expires_after="2027-03-28">
+    enum="Boolean" expires_after="2027-05-30">
   <owner>derinel@google.com</owner>
   <owner>chrome-webauthn@google.com</owner>
   <summary>
@@ -964,18 +970,21 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="WebAuthentication.IOS.ContentAreaEvent"
+<histogram name="WebAuthentication.IOS.ContentAreaEvent{Mediation}"
     enum="WebAuthenticationIOSContentAreaEvent" expires_after="2027-05-23">
   <owner>rgod@google.com</owner>
   <owner>tmartino@chromium.org</owner>
   <owner>bling-transactions@google.com</owner>
   <summary>
-    Logs WebAuthn API interactions in the content area in Chrome on iOS, such as
-    a site requesting passkeys, or an assertion being returned by a CPE. Note
-    that this is *not* limited to passkeys stored in Chrome. Requests handled by
-    any (or no) credential provider are counted here, as well as requests for
-    other types of WebAuthn credentials (e.g. security key credentials).
+    Logs WebAuthn API interactions in the content area in Chrome on iOS for
+    {Mediation}, such as a site requesting passkeys, or a passkey being created
+    or asserted via Chrome's in-browser GPM flow or a CPE. Note that this is
+    *not* limited to passkeys stored in Chrome. Requests handled by any (or no)
+    credential provider are counted here, as well as requests for other types of
+    WebAuthn credentials (e.g. security key credentials). Mediation-less Signal
+    API calls are logged only to the unsuffixed histogram.
   </summary>
+  <token key="Mediation" variants="PasskeyRequestMediation"/>
 </histogram>
 
 <histogram name="WebAuthentication.IOS.PasskeyParsingError"
@@ -1116,6 +1125,24 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="WebAuthentication.NonCanonicalRpIdOutcome.{RpIdForm}"
+    enum="WebAuthenticationNonCanonicalRpIdOutcome" expires_after="2027-06-30">
+  <owner>nsatragno@chromium.org</owner>
+  <owner>chrome-webauthn@google.com</owner>
+  <summary>
+    Records the RP ID validation outcome for a WebAuthn request whose RP ID is
+    not a canonical host and {RpIdForm}.
+  </summary>
+  <token key="RpIdForm">
+    <variant name="CaseOnly"
+        summary="only differs from its canonical form by ASCII case (e.g.
+                 Example.com)"/>
+    <variant name="Other"
+        summary="differs from its canonical form in other ways (e.g. Unicode
+                 or percent-encoded), or is not a valid host"/>
+  </token>
+</histogram>
+
 <histogram name="WebAuthentication.OnboardingEvents" enum="OnboardingEvents"
     expires_after="2027-04-04">
   <owner>natiahlyi@google.com</owner>
@@ -1152,7 +1179,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram name="WebAuthentication.PasskeyUnlock.ErrorUi.Event"
     enum="WebAuthenticationPasskeyUnlockErrorUiEvent"
-    expires_after="2027-03-22">
+    expires_after="2027-05-30">
   <owner>izuzic@google.com</owner>
   <owner>ylahodiuk@google.com</owner>
   <owner>chrome-webauthn@google.com</owner>
@@ -1168,6 +1195,17 @@ chromium-metrics-reviews@google.com.
   <owner>agl@google.com</owner>
   <owner>kenrb@chromium.org</owner>
   <summary>Records events related to GPM PIN renewals</summary>
+</histogram>
+
+<histogram name="WebAuthentication.RpIdCanonicalForm"
+    enum="WebAuthenticationRpIdCanonicalForm" expires_after="2027-06-30">
+  <owner>nsatragno@chromium.org</owner>
+  <owner>chrome-webauthn@google.com</owner>
+  <summary>
+    Records how the RP ID of a WebAuthn request compares to its canonical form,
+    i.e. the result of parsing it as a URL host. Recorded when validating the RP
+    ID of a WebAuthn request.
+  </summary>
 </histogram>
 
 <histogram

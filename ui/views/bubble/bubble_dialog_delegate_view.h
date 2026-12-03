@@ -403,12 +403,6 @@ class VIEWS_EXPORT BubbleDialogDelegate
   void set_shadow_config(const ShadowConfiguration& shadow_config) {
     shadow_config_ = shadow_config;
   }
-  // DEPRECATED: Use set_shadow_config() instead. Existing callers will be
-  // migrated and this method removed. Only updates the shadow type; other
-  // ShadowConfiguration fields are left unchanged.
-  void set_shadow(BubbleBorder::Shadow shadow) {
-    shadow_config_.shadow_type = shadow;
-  }
 
   //////////////////////////////////////////////////////////////////////////////
   // Border style:
@@ -897,6 +891,7 @@ class VIEWS_EXPORT BubbleDialogDelegateView : public View,
 
   // BubbleDialogDelegate:
   View* GetContentsView() override;
+  const View* AsView(AsViewPassKey) const override;
 
   // View:
   Widget* GetWidget() override;
@@ -1081,9 +1076,6 @@ VIEW_BUILDER_OVERLOAD_METHOD_CLASS(WidgetDelegate,
                                    SetTitle,
                                    const std::u16string&)
 VIEW_BUILDER_OVERLOAD_METHOD_CLASS(WidgetDelegate, SetTitle, int)
-#if defined(USE_AURA)
-VIEW_BUILDER_PROPERTY(bool, CenterTitle)
-#endif
 VIEW_BUILDER_PROPERTY(int, Buttons)
 VIEW_BUILDER_PROPERTY(int, DefaultButton)
 VIEW_BUILDER_METHOD(SetButtonLabel, ui::mojom::DialogButton, std::u16string)

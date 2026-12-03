@@ -68,6 +68,9 @@ BASE_FEATURE(kIPHCriticalActionAppMenuFeature,
 BASE_FEATURE(kIPHCriticalActionFilterChipFeature,
              "IPH_CriticalActionFilterChip",
              base::FEATURE_ENABLED_BY_DEFAULT);
+BASE_FEATURE(kIPHDelightDinoBookmarkFeature,
+             "IPH_DelightDinoBookmark",
+             base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kIPHDesktopSharedHighlightingFeature,
              "IPH_DesktopSharedHighlighting",
              base::FEATURE_DISABLED_BY_DEFAULT);
@@ -381,6 +384,9 @@ BASE_FEATURE(kIPHExtensionsPinnedByDefaultFeature,
 
 #if BUILDFLAG(IS_ANDROID)
 // BASE_FEATURE_ANDROID_START
+BASE_FEATURE(kIPHAccountSettingsAvatarCustomization,
+             "IPH_AccountSettingsAvatarCustomization",
+             base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kIPHAccountSettingsHistorySync,
              "IPH_AccountSettingsHistorySync",
              base::FEATURE_DISABLED_BY_DEFAULT);
@@ -593,9 +599,6 @@ BASE_FEATURE(kIPHGestureUserEducation,
 BASE_FEATURE(kIPHGlicPromoAndroidFeature,
              "IPH_GlicPromoAndroid",
              base::FEATURE_ENABLED_BY_DEFAULT);
-BASE_FEATURE(kIPHIdentityDiscFeature,
-             "IPH_IdentityDisc",
-             base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kIPHIncognitoIndicatorCloseAllWindows,
              "IPH_IncognitoIndicatorCloseAllWindows",
              base::FEATURE_ENABLED_BY_DEFAULT);
@@ -1028,11 +1031,11 @@ BASE_FEATURE(kIPHiOSGeminiImageRemixFeature,
 
 BASE_FEATURE(kIPHiOSNewIAPromoFeature,
              "IPH_iOSNewIAPromoFeature",
-             base::FEATURE_ENABLED_BY_DEFAULT);
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kIPHiOSBottomOmniboxFeature,
              "IPH_iOSBottomOmniboxFeature",
-             base::FEATURE_ENABLED_BY_DEFAULT);
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kIPHiOSGeminiExternalAppStoreEvent,
              "IPH_iOSGeminiExternalAppStoreEvent",
@@ -1050,9 +1053,6 @@ BASE_FEATURE(kIPHiOSActiveDaysTrackingFeature,
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_LINUX) || \
     BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FUCHSIA)
-BASE_FEATURE(kIPHAutofillAtMemoryFeature,
-             "IPH_AutofillAtMemory",
-             base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kIPHAutofillBnplAffirmOrZipSuggestionFeature,
              "IPH_AutofillBnplAffirmOrZipSuggestion",
              base::FEATURE_ENABLED_BY_DEFAULT);

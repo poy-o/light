@@ -11,8 +11,12 @@
 #include <variant>
 #include <vector>
 
+#include "base/containers/span.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
+#include "base/run_loop.h"
+#include "base/scoped_observation.h"
+#include "base/test/bind.h"
 #include "base/test/gmock_callback_support.h"
 #include "base/test/test_future.h"
 #include "base/time/time.h"
@@ -50,8 +54,43 @@ namespace {
 
 using ::base::test::RunOnceCallback;
 using ::testing::_;
+using ::testing::AllOf;
+using ::testing::ElementsAre;
+using ::testing::Field;
 using ::testing::FieldsAre;
+using ::testing::IsEmpty;
+using ::testing::Not;
+using ::testing::SizeIs;
 using ::testing::VariantWith;
+
+MATCHER_P(HasAutoTodosFetchMode, expected_mode, "") {
+  if (arg.GetTypeName() !=
+      personal_context::proto::AutoTodosRequest::default_instance()
+          .GetTypeName()) {
+    *result_listener << "unexpected proto type: " << arg.GetTypeName();
+    return false;
+  }
+  const auto& request =
+      static_cast<const personal_context::proto::AutoTodosRequest&>(arg);
+  if (request.fetch_mode() != expected_mode) {
+    *result_listener << "whose fetch_mode is "
+                     << static_cast<int>(request.fetch_mode());
+    return false;
+  }
+  return true;
+}
+
+class MockLaunchpadServiceObserver : public LaunchpadService::Observer {
+ public:
+  MOCK_METHOD(void,
+              OnTasksChanged,
+              (base::span<const LaunchpadTask>),
+              (override));
+  MOCK_METHOD(void,
+              OnTasksGenerationStateChanged,
+              (const TasksGenerationMetadata&),
+              (override));
+};
 
 class LaunchpadServiceTest : public testing::Test {
  public:
@@ -72,7 +111,6 @@ TEST_F(LaunchpadServiceTest, GenerateTasks_ServiceSuccess) {
   todo->set_id("task_1");
   todo->set_title("Test Todo");
   todo->set_description("Test Description");
-  todo->set_actionable_url("https://example.com/action");
   todo->set_importance_score(0.85f);
   todo->set_status(personal_context::proto::AutoTodoItem::STATUS_COMPLETED);
 
@@ -94,13 +132,35 @@ TEST_F(LaunchpadServiceTest, GenerateTasks_ServiceSuccess) {
       ->mutable_visit_timestamp()
       ->set_nanos(500000000);
 
+  auto* human_action = todo->add_actions();
+  human_action->set_label("  Pay bill  ");
+  human_action->mutable_human_action()->set_target_url(
+      "https://example.com/action");
+
+  auto* view_refs_action = todo->add_actions();
+  view_refs_action->set_label("Open sources");
+  *view_refs_action->mutable_view_references_action()->add_references() =
+      *ref_gmail;
+  *view_refs_action->mutable_view_references_action()->add_references() =
+      *ref_history;
+
+  auto* browser_task_action = todo->add_actions();
+  browser_task_action->set_label("Fill form");
+  browser_task_action->mutable_browser_task_action()->set_target_url(
+      "https://example.com/rsvp");
+  browser_task_action->mutable_browser_task_action()->set_action_prompt(
+      "  Complete the RSVP form  ");
+
   personal_context::proto::Any any_response;
   expected_response.SerializeToString(any_response.mutable_value());
 
   EXPECT_CALL(
       mock_personal_context_service_,
-      FetchContext(personal_context::proto::CONTEXT_MEMORY_FEATURE_AUTO_TODOS,
-                   _, _, _))
+      FetchContext(
+          personal_context::proto::CONTEXT_MEMORY_FEATURE_AUTO_TODOS,
+          HasAutoTodosFetchMode(personal_context::proto::AutoTodosRequest::
+                                    FETCH_MODE_FORCE_REGENERATE),
+          _, _))
       .WillOnce(RunOnceCallback<3>(personal_context::FetchContextResult(
           base::ok(std::move(any_response)))));
 
@@ -116,7 +176,6 @@ TEST_F(LaunchpadServiceTest, GenerateTasks_ServiceSuccess) {
   EXPECT_EQ(result->at(0).description, "Test Description");
   EXPECT_FLOAT_EQ(result->at(0).importance_score, 0.85f);
   EXPECT_EQ(result->at(0).status, LaunchpadTask::Status::kCompleted);
-  EXPECT_EQ(result->at(0).actionable_url, GURL("https://example.com/action"));
   ASSERT_EQ(result->at(0).source_references.size(), 2u);
   EXPECT_THAT(
       result->at(0).source_references[0],
@@ -128,6 +187,30 @@ TEST_F(LaunchpadServiceTest, GenerateTasks_ServiceSuccess) {
                   base::Time::UnixEpoch() + base::Seconds(1700000000) +
                       base::Nanoseconds(500000000))));
 
+  ASSERT_EQ(result->at(0).actions.size(), 3u);
+  EXPECT_EQ(result->at(0).actions[0].label, "Pay bill");
+  EXPECT_THAT(
+      result->at(0).actions[0].payload,
+      VariantWith<HumanAction>(FieldsAre(GURL("https://example.com/action"))));
+  EXPECT_EQ(result->at(0).actions[1].label, "Open sources");
+  const auto* view_refs =
+      std::get_if<ViewReferencesAction>(&result->at(0).actions[1].payload);
+  ASSERT_TRUE(view_refs);
+  ASSERT_EQ(view_refs->references.size(), 2u);
+  EXPECT_THAT(
+      view_refs->references[0],
+      VariantWith<GmailReference>(FieldsAre(
+          GURL("https://mail.google.com/mail/u/0/#inbox/123"), "Subject 1")));
+  EXPECT_THAT(view_refs->references[1],
+              VariantWith<ChromeHistoryEntry>(FieldsAre(
+                  GURL("https://example.com/history"), "History Title",
+                  base::Time::UnixEpoch() + base::Seconds(1700000000) +
+                      base::Nanoseconds(500000000))));
+  EXPECT_EQ(result->at(0).actions[2].label, "Fill form");
+  EXPECT_THAT(result->at(0).actions[2].payload,
+              VariantWith<BrowserTaskAction>(FieldsAre(
+                  GURL("https://example.com/rsvp"), "Complete the RSVP form")));
+
   base::test::TestFuture<std::vector<LaunchpadTask>> get_future;
   service_.GetAllTasks(get_future.GetCallback());
   std::vector<LaunchpadTask> cached_tasks = get_future.Take();
@@ -135,6 +218,7 @@ TEST_F(LaunchpadServiceTest, GenerateTasks_ServiceSuccess) {
   EXPECT_EQ(cached_tasks[0].id, "task_1");
   EXPECT_EQ(cached_tasks[0].title, "Test Todo");
   EXPECT_EQ(cached_tasks[0].status, LaunchpadTask::Status::kCompleted);
+  ASSERT_EQ(cached_tasks[0].actions.size(), 3u);
 }
 
 TEST_F(LaunchpadServiceTest, GenerateTasks_FiltersEmptyIdAndInvalidUrls) {
@@ -145,12 +229,55 @@ TEST_F(LaunchpadServiceTest, GenerateTasks_FiltersEmptyIdAndInvalidUrls) {
   auto* empty_id_todo = expected_response.add_todos();
   empty_id_todo->set_title("Missing ID");
 
-  // Task with valid ID but non-HTTP(S) URLs and sub-second Unix timestamp.
+  // Task with valid ID, non-HTTP(S) URLs, invalid actions, and sub-second Unix
+  // timestamp.
   auto* todo = expected_response.add_todos();
   todo->set_id("task_valid");
   todo->set_title("Valid Task");
-  todo->set_actionable_url("javascript:alert(1)");
   todo->set_status(personal_context::proto::AutoTodoItem::STATUS_DISMISSED);
+
+  auto* bad_human_action = todo->add_actions();
+  bad_human_action->set_label("Bad link");
+  bad_human_action->mutable_human_action()->set_target_url(
+      "javascript:alert(1)");
+
+  auto* empty_view_refs_action = todo->add_actions();
+  empty_view_refs_action->set_label("Bad refs");
+  empty_view_refs_action->mutable_view_references_action()
+      ->add_references()
+      ->mutable_chrome_history_entry()
+      ->set_url("chrome://settings");
+
+  auto* empty_prompt_action = todo->add_actions();
+  empty_prompt_action->set_label("No prompt");
+  empty_prompt_action->mutable_browser_task_action()->set_target_url(
+      "https://example.com/ok");
+  empty_prompt_action->mutable_browser_task_action()->set_action_prompt("   ");
+
+  auto* bad_url_browser_task_action = todo->add_actions();
+  bad_url_browser_task_action->set_label("Bad AB URL");
+  bad_url_browser_task_action->mutable_browser_task_action()->set_target_url(
+      "file:///etc/passwd");
+  bad_url_browser_task_action->mutable_browser_task_action()->set_action_prompt(
+      "Run something");
+
+  auto* unset_action = todo->add_actions();
+  unset_action->set_label("Unset oneof");
+
+  // Valid ViewReferencesAction containing one bad ref and one valid ref should
+  // keep only the valid ref.
+  auto* mixed_view_refs_action = todo->add_actions();
+  mixed_view_refs_action->set_label("   ");
+  mixed_view_refs_action->mutable_view_references_action()
+      ->add_references()
+      ->mutable_chrome_history_entry()
+      ->set_url("file:///etc/passwd");
+  auto* valid_action_ref =
+      mixed_view_refs_action->mutable_view_references_action()
+          ->add_references();
+  valid_action_ref->mutable_chrome_history_entry()->set_url(
+      "https://example.com/valid-ref");
+  valid_action_ref->mutable_chrome_history_entry()->set_title("Valid Ref");
 
   auto* bad_gmail = todo->add_source_references();
   bad_gmail->mutable_gmail()->mutable_message_urls()->set_desktop_web_url(
@@ -184,8 +311,11 @@ TEST_F(LaunchpadServiceTest, GenerateTasks_FiltersEmptyIdAndInvalidUrls) {
 
   EXPECT_CALL(
       mock_personal_context_service_,
-      FetchContext(personal_context::proto::CONTEXT_MEMORY_FEATURE_AUTO_TODOS,
-                   _, _, _))
+      FetchContext(
+          personal_context::proto::CONTEXT_MEMORY_FEATURE_AUTO_TODOS,
+          HasAutoTodosFetchMode(personal_context::proto::AutoTodosRequest::
+                                    FETCH_MODE_FORCE_REGENERATE),
+          _, _))
       .WillOnce(RunOnceCallback<3>(personal_context::FetchContextResult(
           base::ok(std::move(any_response)))));
 
@@ -198,7 +328,16 @@ TEST_F(LaunchpadServiceTest, GenerateTasks_FiltersEmptyIdAndInvalidUrls) {
   ASSERT_EQ(result->size(), 1u);
   EXPECT_EQ(result->at(0).id, "task_valid");
   EXPECT_EQ(result->at(0).status, LaunchpadTask::Status::kDismissed);
-  EXPECT_FALSE(result->at(0).actionable_url.has_value());
+  ASSERT_EQ(result->at(0).actions.size(), 1u);
+  EXPECT_EQ(result->at(0).actions[0].label, "");
+  const auto* view_refs =
+      std::get_if<ViewReferencesAction>(&result->at(0).actions[0].payload);
+  ASSERT_TRUE(view_refs);
+  ASSERT_EQ(view_refs->references.size(), 1u);
+  EXPECT_THAT(
+      view_refs->references[0],
+      VariantWith<ChromeHistoryEntry>(FieldsAre(
+          GURL("https://example.com/valid-ref"), "Valid Ref", base::Time())));
   ASSERT_EQ(result->at(0).source_references.size(), 2u);
   EXPECT_THAT(result->at(0).source_references[0],
               VariantWith<ChromeHistoryEntry>(FieldsAre(
@@ -229,8 +368,11 @@ TEST_F(LaunchpadServiceTest, GenerateTasks_ReplacesPreviouslyCachedTasks) {
 
   EXPECT_CALL(
       mock_personal_context_service_,
-      FetchContext(personal_context::proto::CONTEXT_MEMORY_FEATURE_AUTO_TODOS,
-                   _, _, _))
+      FetchContext(
+          personal_context::proto::CONTEXT_MEMORY_FEATURE_AUTO_TODOS,
+          HasAutoTodosFetchMode(personal_context::proto::AutoTodosRequest::
+                                    FETCH_MODE_FORCE_REGENERATE),
+          _, _))
       .WillOnce(RunOnceCallback<3>(
           personal_context::FetchContextResult(base::ok(std::move(first_any)))))
       .WillOnce(RunOnceCallback<3>(personal_context::FetchContextResult(
@@ -273,12 +415,12 @@ TEST_F(LaunchpadServiceTest, GenerateTasks_TracksIsGeneratingTasksState) {
   service_.GenerateTasks(future_1.GetCallback());
   EXPECT_TRUE(service_.IsGeneratingTasks());
 
-  // While a request is in flight, a second call is rejected without sending
-  // another RPC.
+  // While a request is in flight, a second call coalesces onto the active
+  // request without sending another RPC, and both callbacks receive the result.
   base::test::TestFuture<const std::optional<std::vector<LaunchpadTask>>&>
       future_2;
   service_.GenerateTasks(future_2.GetCallback());
-  EXPECT_FALSE(future_2.Get().has_value());
+  EXPECT_FALSE(future_2.IsReady());
   EXPECT_TRUE(service_.IsGeneratingTasks());
 
   personal_context::proto::AutoTodosResponse response;
@@ -291,7 +433,11 @@ TEST_F(LaunchpadServiceTest, GenerateTasks_TracksIsGeneratingTasksState) {
 
   EXPECT_FALSE(service_.IsGeneratingTasks());
   ASSERT_TRUE(future_1.Get().has_value());
-  EXPECT_EQ(future_1.Get()->size(), 1u);
+  ASSERT_EQ(future_1.Get()->size(), 1u);
+  EXPECT_EQ(future_1.Get()->at(0).id, "task_1");
+  ASSERT_TRUE(future_2.Get().has_value());
+  ASSERT_EQ(future_2.Get()->size(), 1u);
+  EXPECT_EQ(future_2.Get()->at(0).id, "task_1");
 }
 
 TEST_F(LaunchpadServiceTest, GenerateTasks_ServiceErrorPreservesCache) {
@@ -338,8 +484,11 @@ TEST_F(LaunchpadServiceTest, GenerateTasks_ParseError) {
 
   EXPECT_CALL(
       mock_personal_context_service_,
-      FetchContext(personal_context::proto::CONTEXT_MEMORY_FEATURE_AUTO_TODOS,
-                   _, _, _))
+      FetchContext(
+          personal_context::proto::CONTEXT_MEMORY_FEATURE_AUTO_TODOS,
+          HasAutoTodosFetchMode(personal_context::proto::AutoTodosRequest::
+                                    FETCH_MODE_FORCE_REGENERATE),
+          _, _))
       .WillOnce(RunOnceCallback<3>(personal_context::FetchContextResult(
           base::ok(std::move(any_response)))));
 
@@ -481,6 +630,343 @@ TEST_F(LaunchpadServiceRunTaskTest, RunTaskForProfile_FailsWhenProfileNull) {
 
   EXPECT_FALSE(LaunchpadService::RunTaskForProfile(
       /*profile=*/nullptr, "Task: Reply to Alice", &mock_browser_window_));
+}
+
+TEST_F(LaunchpadServiceTest, GenerateTasks_NotifiesObserversOnSuccess) {
+  personal_context::proto::AutoTodosResponse expected_response;
+  auto* todo = expected_response.add_todos();
+  todo->set_id("task_1");
+  todo->set_title("Test Todo");
+
+  personal_context::proto::Any any_response;
+  expected_response.SerializeToString(any_response.mutable_value());
+
+  EXPECT_CALL(
+      mock_personal_context_service_,
+      FetchContext(personal_context::proto::CONTEXT_MEMORY_FEATURE_AUTO_TODOS,
+                   _, _, _))
+      .WillOnce(RunOnceCallback<3>(personal_context::FetchContextResult(
+          base::ok(std::move(any_response)))));
+
+  testing::StrictMock<MockLaunchpadServiceObserver> observer;
+  base::ScopedObservation<LaunchpadService, LaunchpadService::Observer>
+      observation(&observer);
+  observation.Observe(&service_);
+
+  {
+    testing::InSequence s;
+    EXPECT_CALL(
+        observer,
+        OnTasksGenerationStateChanged(AllOf(
+            Field(&TasksGenerationMetadata::is_generating, true),
+            Field(&TasksGenerationMetadata::last_generation_time, std::nullopt),
+            Field(&TasksGenerationMetadata::has_error, false))));
+    EXPECT_CALL(
+        observer,
+        OnTasksChanged(ElementsAre(Field(&LaunchpadTask::id, "task_1"))));
+    EXPECT_CALL(observer,
+                OnTasksGenerationStateChanged(
+                    AllOf(Field(&TasksGenerationMetadata::is_generating, false),
+                          Field(&TasksGenerationMetadata::last_generation_time,
+                                Not(std::nullopt)),
+                          Field(&TasksGenerationMetadata::has_error, false))));
+  }
+
+  base::test::TestFuture<const std::optional<std::vector<LaunchpadTask>>&>
+      future;
+  service_.GenerateTasks(future.GetCallback());
+  ASSERT_TRUE(future.Get().has_value());
+  EXPECT_FALSE(service_.GetGenerationMetadata().is_generating);
+  EXPECT_TRUE(
+      service_.GetGenerationMetadata().last_generation_time.has_value());
+  EXPECT_FALSE(service_.GetGenerationMetadata().has_error);
+}
+
+TEST_F(LaunchpadServiceTest, GenerateTasks_NotifiesObserversOnEmptySuccess) {
+  personal_context::proto::AutoTodosResponse expected_response;
+  personal_context::proto::Any any_response;
+  expected_response.SerializeToString(any_response.mutable_value());
+
+  EXPECT_CALL(
+      mock_personal_context_service_,
+      FetchContext(personal_context::proto::CONTEXT_MEMORY_FEATURE_AUTO_TODOS,
+                   _, _, _))
+      .WillOnce(RunOnceCallback<3>(personal_context::FetchContextResult(
+          base::ok(std::move(any_response)))));
+
+  testing::StrictMock<MockLaunchpadServiceObserver> observer;
+  base::ScopedObservation<LaunchpadService, LaunchpadService::Observer>
+      observation(&observer);
+  observation.Observe(&service_);
+
+  {
+    testing::InSequence s;
+    EXPECT_CALL(observer, OnTasksGenerationStateChanged(Field(
+                              &TasksGenerationMetadata::is_generating, true)));
+    EXPECT_CALL(observer, OnTasksChanged(IsEmpty()));
+    EXPECT_CALL(observer,
+                OnTasksGenerationStateChanged(
+                    AllOf(Field(&TasksGenerationMetadata::is_generating, false),
+                          Field(&TasksGenerationMetadata::last_generation_time,
+                                Not(std::nullopt)),
+                          Field(&TasksGenerationMetadata::has_error, false))));
+  }
+
+  base::test::TestFuture<const std::optional<std::vector<LaunchpadTask>>&>
+      future;
+  service_.GenerateTasks(future.GetCallback());
+  ASSERT_TRUE(future.Get().has_value());
+  EXPECT_TRUE(future.Get()->empty());
+}
+
+TEST_F(LaunchpadServiceTest, GenerateTasks_NotifiesObserversOnError) {
+  personal_context::ContextMemoryError expected_error =
+      personal_context::ContextMemoryError::FromExecutionError(
+          personal_context::ContextMemoryError::ExecutionError::
+              kGenericFailure);
+
+  EXPECT_CALL(
+      mock_personal_context_service_,
+      FetchContext(personal_context::proto::CONTEXT_MEMORY_FEATURE_AUTO_TODOS,
+                   _, _, _))
+      .WillOnce(RunOnceCallback<3>(personal_context::FetchContextResult(
+          base::unexpected(expected_error))));
+
+  testing::StrictMock<MockLaunchpadServiceObserver> observer;
+  base::ScopedObservation<LaunchpadService, LaunchpadService::Observer>
+      observation(&observer);
+  observation.Observe(&service_);
+
+  {
+    testing::InSequence s;
+    EXPECT_CALL(observer, OnTasksGenerationStateChanged(Field(
+                              &TasksGenerationMetadata::is_generating, true)));
+    EXPECT_CALL(
+        observer,
+        OnTasksGenerationStateChanged(AllOf(
+            Field(&TasksGenerationMetadata::is_generating, false),
+            Field(&TasksGenerationMetadata::last_generation_time, std::nullopt),
+            Field(&TasksGenerationMetadata::has_error, true))));
+  }
+  EXPECT_CALL(observer, OnTasksChanged(_)).Times(0);
+
+  base::test::TestFuture<const std::optional<std::vector<LaunchpadTask>>&>
+      future;
+  service_.GenerateTasks(future.GetCallback());
+  EXPECT_FALSE(future.Get().has_value());
+  EXPECT_TRUE(service_.GetGenerationMetadata().has_error);
+  EXPECT_FALSE(
+      service_.GetGenerationMetadata().last_generation_time.has_value());
+}
+
+TEST_F(LaunchpadServiceTest,
+       GenerateTasks_ConcurrentCallCoalescesAndDoesNotNotifyObserversAgain) {
+  personal_context::FetchContextCallback saved_callback;
+  EXPECT_CALL(
+      mock_personal_context_service_,
+      FetchContext(personal_context::proto::CONTEXT_MEMORY_FEATURE_AUTO_TODOS,
+                   _, _, _))
+      .WillOnce([&](personal_context::proto::ContextMemoryFeature,
+                    const google::protobuf::MessageLite&,
+                    const personal_context::ContextMemoryRequestOptions&,
+                    personal_context::FetchContextCallback callback) {
+        saved_callback = std::move(callback);
+      });
+
+  testing::StrictMock<MockLaunchpadServiceObserver> observer;
+  base::ScopedObservation<LaunchpadService, LaunchpadService::Observer>
+      observation(&observer);
+  observation.Observe(&service_);
+
+  EXPECT_CALL(observer, OnTasksGenerationStateChanged(Field(
+                            &TasksGenerationMetadata::is_generating, true)))
+      .Times(1);
+
+  base::test::TestFuture<const std::optional<std::vector<LaunchpadTask>>&>
+      future_1;
+  service_.GenerateTasks(future_1.GetCallback());
+
+  base::test::TestFuture<const std::optional<std::vector<LaunchpadTask>>&>
+      future_2;
+  service_.GenerateTasks(future_2.GetCallback());
+  EXPECT_FALSE(future_2.IsReady());
+
+  testing::Mock::VerifyAndClearExpectations(&observer);
+
+  EXPECT_CALL(observer, OnTasksChanged(SizeIs(1)));
+  EXPECT_CALL(observer,
+              OnTasksGenerationStateChanged(
+                  AllOf(Field(&TasksGenerationMetadata::is_generating, false),
+                        Field(&TasksGenerationMetadata::last_generation_time,
+                              Not(std::nullopt)),
+                        Field(&TasksGenerationMetadata::has_error, false))));
+
+  personal_context::proto::AutoTodosResponse response;
+  response.add_todos()->set_id("task_1");
+  personal_context::proto::Any any_response;
+  response.SerializeToString(any_response.mutable_value());
+  std::move(saved_callback)
+      .Run(personal_context::FetchContextResult(
+          base::ok(std::move(any_response))));
+  ASSERT_TRUE(future_1.Get().has_value());
+  ASSERT_TRUE(future_2.Get().has_value());
+  EXPECT_EQ(future_2.Get()->size(), 1u);
+}
+
+TEST_F(LaunchpadServiceTest,
+       GenerateTasks_StartsNewGenerationFromCompletionCallback) {
+  personal_context::FetchContextCallback second_callback;
+  personal_context::proto::AutoTodosResponse first_response;
+  first_response.add_todos()->set_id("task_1");
+  personal_context::proto::Any first_any;
+  first_response.SerializeToString(first_any.mutable_value());
+
+  EXPECT_CALL(
+      mock_personal_context_service_,
+      FetchContext(personal_context::proto::CONTEXT_MEMORY_FEATURE_AUTO_TODOS,
+                   _, _, _))
+      .WillOnce(RunOnceCallback<3>(
+          personal_context::FetchContextResult(base::ok(std::move(first_any)))))
+      .WillOnce([&](personal_context::proto::ContextMemoryFeature,
+                    const google::protobuf::MessageLite&,
+                    const personal_context::ContextMemoryRequestOptions&,
+                    personal_context::FetchContextCallback callback) {
+        second_callback = std::move(callback);
+      });
+
+  testing::StrictMock<MockLaunchpadServiceObserver> observer;
+  base::ScopedObservation<LaunchpadService, LaunchpadService::Observer>
+      observation(&observer);
+  observation.Observe(&service_);
+
+  {
+    testing::InSequence s;
+    EXPECT_CALL(observer, OnTasksGenerationStateChanged(Field(
+                              &TasksGenerationMetadata::is_generating, true)))
+        .Times(1);
+    EXPECT_CALL(observer, OnTasksChanged(SizeIs(1))).Times(1);
+    EXPECT_CALL(observer, OnTasksGenerationStateChanged(Field(
+                              &TasksGenerationMetadata::is_generating, false)))
+        .Times(1);
+    EXPECT_CALL(observer, OnTasksGenerationStateChanged(Field(
+                              &TasksGenerationMetadata::is_generating, true)))
+        .Times(1);
+  }
+
+  base::RunLoop run_loop;
+  base::test::TestFuture<const std::optional<std::vector<LaunchpadTask>>&>
+      second_future;
+  service_.GenerateTasks(base::BindLambdaForTesting(
+      [&](const std::optional<std::vector<LaunchpadTask>>& first_result) {
+        ASSERT_TRUE(first_result.has_value());
+        EXPECT_EQ(first_result->size(), 1u);
+        service_.GenerateTasks(second_future.GetCallback());
+        run_loop.Quit();
+      }));
+  run_loop.Run();
+  EXPECT_TRUE(service_.IsGeneratingTasks());
+
+  testing::Mock::VerifyAndClearExpectations(&observer);
+
+  EXPECT_CALL(observer, OnTasksChanged(SizeIs(1)));
+  EXPECT_CALL(observer,
+              OnTasksGenerationStateChanged(
+                  AllOf(Field(&TasksGenerationMetadata::is_generating, false),
+                        Field(&TasksGenerationMetadata::last_generation_time,
+                              Not(std::nullopt)),
+                        Field(&TasksGenerationMetadata::has_error, false))));
+
+  personal_context::proto::AutoTodosResponse second_response;
+  second_response.add_todos()->set_id("task_2");
+  personal_context::proto::Any second_any;
+  second_response.SerializeToString(second_any.mutable_value());
+  std::move(second_callback)
+      .Run(personal_context::FetchContextResult(
+          base::ok(std::move(second_any))));
+  ASSERT_TRUE(second_future.Get().has_value());
+  EXPECT_EQ(second_future.Get()->size(), 1u);
+  EXPECT_FALSE(service_.IsGeneratingTasks());
+}
+
+TEST_F(LaunchpadServiceTest, GenerateTasks_StartsRetryFromErrorCallback) {
+  personal_context::ContextMemoryError expected_error =
+      personal_context::ContextMemoryError::FromExecutionError(
+          personal_context::ContextMemoryError::ExecutionError::
+              kGenericFailure);
+  personal_context::FetchContextCallback second_callback;
+
+  EXPECT_CALL(
+      mock_personal_context_service_,
+      FetchContext(personal_context::proto::CONTEXT_MEMORY_FEATURE_AUTO_TODOS,
+                   _, _, _))
+      .WillOnce(RunOnceCallback<3>(personal_context::FetchContextResult(
+          base::unexpected(expected_error))))
+      .WillOnce([&](personal_context::proto::ContextMemoryFeature,
+                    const google::protobuf::MessageLite&,
+                    const personal_context::ContextMemoryRequestOptions&,
+                    personal_context::FetchContextCallback callback) {
+        second_callback = std::move(callback);
+      });
+
+  testing::StrictMock<MockLaunchpadServiceObserver> observer;
+  base::ScopedObservation<LaunchpadService, LaunchpadService::Observer>
+      observation(&observer);
+  observation.Observe(&service_);
+
+  {
+    testing::InSequence s;
+    EXPECT_CALL(observer,
+                OnTasksGenerationStateChanged(
+                    AllOf(Field(&TasksGenerationMetadata::is_generating, true),
+                          Field(&TasksGenerationMetadata::has_error, false))))
+        .Times(1);
+    EXPECT_CALL(observer,
+                OnTasksGenerationStateChanged(
+                    AllOf(Field(&TasksGenerationMetadata::is_generating, false),
+                          Field(&TasksGenerationMetadata::has_error, true))))
+        .Times(1);
+    EXPECT_CALL(observer,
+                OnTasksGenerationStateChanged(
+                    AllOf(Field(&TasksGenerationMetadata::is_generating, true),
+                          Field(&TasksGenerationMetadata::has_error, false))))
+        .Times(1);
+  }
+  EXPECT_CALL(observer, OnTasksChanged(_)).Times(0);
+
+  base::RunLoop run_loop;
+  base::test::TestFuture<const std::optional<std::vector<LaunchpadTask>>&>
+      retry_future;
+  service_.GenerateTasks(base::BindLambdaForTesting(
+      [&](const std::optional<std::vector<LaunchpadTask>>& first_result) {
+        EXPECT_FALSE(first_result.has_value());
+        service_.GenerateTasks(retry_future.GetCallback());
+        run_loop.Quit();
+      }));
+  run_loop.Run();
+  EXPECT_TRUE(service_.IsGeneratingTasks());
+  EXPECT_FALSE(service_.GetGenerationMetadata().has_error);
+  EXPECT_FALSE(retry_future.IsReady());
+
+  testing::Mock::VerifyAndClearExpectations(&observer);
+
+  EXPECT_CALL(observer, OnTasksChanged(SizeIs(1)));
+  EXPECT_CALL(observer,
+              OnTasksGenerationStateChanged(
+                  AllOf(Field(&TasksGenerationMetadata::is_generating, false),
+                        Field(&TasksGenerationMetadata::last_generation_time,
+                              Not(std::nullopt)),
+                        Field(&TasksGenerationMetadata::has_error, false))));
+
+  personal_context::proto::AutoTodosResponse second_response;
+  second_response.add_todos()->set_id("task_2");
+  personal_context::proto::Any second_any;
+  second_response.SerializeToString(second_any.mutable_value());
+  std::move(second_callback)
+      .Run(personal_context::FetchContextResult(
+          base::ok(std::move(second_any))));
+  ASSERT_TRUE(retry_future.Get().has_value());
+  EXPECT_EQ(retry_future.Get()->size(), 1u);
+  EXPECT_FALSE(service_.IsGeneratingTasks());
 }
 
 }  // namespace

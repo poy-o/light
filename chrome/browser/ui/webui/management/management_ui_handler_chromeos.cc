@@ -6,6 +6,7 @@
 
 #include "ash/constants/ash_features.h"
 #include "ash/constants/ash_pref_names.h"
+#include "base/check_deref.h"
 #include "base/check_is_test.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
@@ -17,6 +18,8 @@
 #include "chrome/browser/ash/net/secure_dns_manager.h"
 #include "chrome/browser/ash/policy/core/browser_policy_connector_ash.h"
 #include "chrome/browser/ash/policy/core/device_cloud_policy_manager_ash.h"
+#include "chrome/browser/ash/policy/dlp/dlp_rules_manager.h"
+#include "chrome/browser/ash/policy/dlp/dlp_rules_manager_factory.h"
 #include "chrome/browser/ash/policy/handlers/minimum_version_policy_handler.h"
 #include "chrome/browser/ash/policy/reporting/metrics_reporting/metric_reporting_prefs.h"
 #include "chrome/browser/ash/policy/skyvault/policy_utils.h"
@@ -26,8 +29,6 @@
 #include "chrome/browser/ash/policy/uploading/system_log_uploader.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/browser_process_platform_part_ash.h"
-#include "chrome/browser/chromeos/policy/dlp/dlp_rules_manager.h"
-#include "chrome/browser/chromeos/policy/dlp/dlp_rules_manager_factory.h"
 #include "chrome/browser/enterprise/browser_management/management_service_factory.h"
 #include "chrome/browser/net/stub_resolver_config_reader.h"
 #include "chrome/browser/net/system_network_context_manager.h"
@@ -624,7 +625,8 @@ void ManagementUIHandlerChromeOS::AddDeskSyncNotice(Profile* profile,
                                                     base::DictValue* response) {
   const bool are_windows_synced =
       IsActiveProfile(profile) &&
-      ash::floating_workspace_util::IsFloatingWorkspaceV2Enabled();
+      ash::floating_workspace_util::IsFloatingWorkspaceEnabled(
+          CHECK_DEREF(profile->GetPrefs()));
   response->Set("showWindowsNoticeForDeskSync", are_windows_synced);
   response->Set("showCookiesNoticeForDeskSync", IsFloatingSsoEnabled(profile));
 }

@@ -185,6 +185,7 @@ source_set("unit_tests") {
     "//chrome/browser/signin:test_support",
     "//chrome/browser/skills",
     "//chrome/browser/ui/side_panel:test_support",
+    "//chrome/browser/ui/toasts:test_support",
     "//chrome/browser/ui/views/page_action:test_support",
     "//chrome/browser/user_education",
     "//chrome/common:chrome_features",
@@ -267,6 +268,7 @@ source_set("browser_tests") {
     "//ui/base/clipboard",
     "//ui/base/clipboard:clipboard_test_support",
     "//ui/display",
+    "//ui/gfx:gfx_switches",
   ]
 }
 

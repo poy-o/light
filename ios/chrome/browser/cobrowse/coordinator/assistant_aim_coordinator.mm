@@ -7,7 +7,6 @@
 #import <memory>
 #import <vector>
 
-#import "base/apple/foundation_util.h"
 #import "base/ios/block_types.h"
 #import "components/contextual_search/contextual_search_session_handle.h"
 #import "components/prefs/pref_service.h"
@@ -260,7 +259,11 @@ class AssistantAIMUIStateProvider
     return;
   }
   _isStopping = YES;
-  [_metricsRecorder recordSessionEnded];
+  // TODO(crbug.com/578950210): Consume the dismissal reason from
+  // `CobrowseBrowserAgent`.
+  [_metricsRecorder recordSessionEndedWithDismissalReason:
+                        AssistantAimDismissalReason::kUnknown
+                                                   detent:_currentDetent];
   _metricsRecorder = nil;
 
   [self stopTabSharingConsentAlert];
@@ -317,7 +320,11 @@ class AssistantAIMUIStateProvider
                              kAssistantAIMMediumDetentPercentage];
       [_containerHandler showAssistantContainerWithContent:_viewController
                                                   delegate:self];
-      if (targetDetent == AssistantContainerDetent::kMedium) {
+      // `kMedium` is not available in iPhone landscape, so fall back to the
+      // default expanded detent to avoid `animateAssistantContainerToDetent:`
+      // no-oping on an invalid detent.
+      if (targetDetent == AssistantContainerDetent::kMedium &&
+          IsIPhoneLandscapeLayout(_viewController.traitCollection)) {
         targetDetent = [self defaultExpandedDetent];
       }
       // Restore `_currentDetent` in case `showAssistantContainerWithContent:`
@@ -372,7 +379,7 @@ class AssistantAIMUIStateProvider
                              curve:(UIViewAnimationCurve)curve {
   // Only expand the assistant sheet if the focused field (main responder) is
   // inside the main view.
-  UIView* responder = base::apple::ObjCCast<UIView>(GetFirstResponder());
+  UIView* responder = GetFirstResponderView();
   if (!responder.window) {
     return;
   }
@@ -450,9 +457,13 @@ class AssistantAIMUIStateProvider
 // collection. `AssistantContainerDetent::kMedium` is not available in iPhone
 // landscape.
 - (AssistantContainerDetent)defaultExpandedDetent {
-  return IsIPhoneLandscapeLayout(_viewController.traitCollection)
-             ? AssistantContainerDetent::kLarge
-             : AssistantContainerDetent::kMedium;
+  if (IsAssistantAimLargeStateEnabled()) {
+    return AssistantContainerDetent::kLarge;
+  }
+  if (IsIPhoneLandscapeLayout(_viewController.traitCollection)) {
+    return AssistantContainerDetent::kLarge;
+  }
+  return AssistantContainerDetent::kMedium;
 }
 
 // Returns whether the tab sharing consent alert should be presented.
@@ -646,7 +657,9 @@ class AssistantAIMUIStateProvider
 // Handles the close snackbar dismissing without an Undo action.
 - (void)didConfirmCloseAssistant {
   [_metricsRecorder recordClosedSnackbarResolvedWithUndo:NO];
-  [_metricsRecorder recordSessionEnded];
+  [_metricsRecorder recordSessionEndedWithDismissalReason:
+                        AssistantAimDismissalReason::kCloseButton
+                                                   detent:_currentDetent];
   [self closeAssistant];
 }
 

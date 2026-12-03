@@ -99,7 +99,7 @@ import static org.chromium.content.browser.accessibility.AccessibilityNodeInfoBu
 import static org.chromium.content.browser.accessibility.AccessibilityNodeInfoBuilder.EXTRAS_KEY_UNCLIPPED_TOP;
 import static org.chromium.content.browser.accessibility.WebContentsAccessibilityImpl.EXTRA_DATA_ABSOLUTE_DRAWING_ORDER_KEY;
 import static org.chromium.ui.accessibility.AccessibilityState.EVENT_TYPE_MASK_NONE;
-import static org.chromium.ui.accessibility.AccessibilityState.KNOWN_SCREEN_READER_SERVICE_IDS;
+import static org.chromium.ui.accessibility.AccessibilityState.SAMSUNG_TALKBACK_PACKAGE_NAME;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
@@ -175,6 +175,7 @@ import org.chromium.content_public.browser.test.util.TestCallbackHelperContainer
 import org.chromium.content_public.common.ContentFeatures;
 import org.chromium.ui.accessibility.AccessibilityFeatures;
 import org.chromium.ui.accessibility.AccessibilityStateTestHelper;
+import org.chromium.ui.accessibility.AccessibilitySwitches;
 import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.test.util.DeviceRestriction;
 
@@ -1076,10 +1077,12 @@ public class WebContentsAccessibilityTest {
 
     @Test
     @SmallTest
-    @DisabledTest(message = "crbug.com/490529464")
     @MinAndroidSdkLevel(Build.VERSION_CODES.TIRAMISU)
     @EnableFeatures(ContentFeatures.ACCESSIBILITY_REQUEST_SCOPED_CONTENT_CHANGED_EVENTS)
     public void testStaleNode_LabeledBy() throws Throwable {
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> AccessibilityStateTestHelper.setIsAccessibilityToolPresentForTesting(true));
+
         // HTML from description.
         String html =
                 """
@@ -1107,11 +1110,6 @@ public class WebContentsAccessibilityTest {
         // To avoid targeting root node
         mActivityTestRule.mWcax.setMaxContentChangedEventsToFireForTesting(10);
 
-        var histogramWatcher =
-                HistogramWatcher.newBuilder()
-                        .expectIntRecord(ACCESSIBILITY_FAKE_CACHE_PERCENTAGE_STALE_NODES, 0)
-                        .build();
-
         int label1Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "label1");
         int infoPanel1Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "info_panel_1");
         int infoPanel2Vvid = waitForNodeMatching(sViewIdResourceNameMatcher, "info_panel_2");
@@ -1136,11 +1134,17 @@ public class WebContentsAccessibilityTest {
         // Signal end of test to trigger validation.
         mActivityTestRule.sendEndOfTestSignal();
 
-        // Record histograms.
-        mActivityTestRule.mWcax.forceRecordFakeCacheHistogramsForTesting();
-
-        // Assert histogram was recorded.
-        histogramWatcher.assertExpected();
+        // Record histograms on UI thread to match experiment callback threading.
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    var histogramWatcher =
+                            HistogramWatcher.newBuilder()
+                                    .expectIntRecord(
+                                            ACCESSIBILITY_FAKE_CACHE_PERCENTAGE_STALE_NODES, 0)
+                                    .build();
+                    mActivityTestRule.mWcax.forceRecordFakeCacheHistogramsForTesting();
+                    histogramWatcher.assertExpected();
+                });
     }
 
     /** Test that UMA histograms are recorded for AX Mode Complete. */
@@ -1484,7 +1488,6 @@ public class WebContentsAccessibilityTest {
     @Test
     @SmallTest
     @DisableFeatures(ContentFeatures.ACCESSIBILITY_DEPRECATE_JAVA_NODE_CACHE)
-    @DisabledTest(message = "Flaky, see crbug.com/457725708")
     public void testUMAHistograms_Cache() throws Throwable {
         // Build a simple web page with a few nodes to traverse.
         setupTestWithHTML(
@@ -1717,7 +1720,7 @@ public class WebContentsAccessibilityTest {
                     AccessibilityStateTestHelper.setIsKnownScreenReaderEnabledForTesting(true);
                     AccessibilityStateTestHelper.setIsOnlyPasswordManagersEnabledForTesting(false);
                     AccessibilityStateTestHelper.setServiceIdsForTesting(
-                            KNOWN_SCREEN_READER_SERVICE_IDS, true);
+                            SAMSUNG_TALKBACK_PACKAGE_NAME + "/.TalkbackService", true);
                 });
 
         var histogramWatcher =
@@ -1866,6 +1869,76 @@ public class WebContentsAccessibilityTest {
                     AccessibilityStateTestHelper.setIsOnlyPasswordManagersEnabledForTesting(true);
                     Assert.assertNull(wcax.getAccessibilityNodeProviderCompat());
                     Assert.assertTrue(wcax.isNativeInitialized());
+                });
+    }
+
+    /**
+     * Tests that --force-renderer-accessibility exempts an auto-disable candidate from the client
+     * check in getAccessibilityNodeProviderCompat() and does not schedule an auto-disable timer.
+     */
+    @Test
+    @SmallTest
+    @CommandLineFlags.Add({AccessibilitySwitches.FORCE_RENDERER_ACCESSIBILITY})
+    public void testGetAccessibilityNodeProvider_forceRendererAccessibilityBypassesClientCheck() {
+        mActivityTestRule.launchContentShellWithUrl(
+                UrlUtils.encodeHtmlDataUri("<p>This is a test</p>"));
+        mActivityTestRule.waitForActiveShellToBeDoneLoading();
+        mActivityTestRule.mockWebContentsAccessibilityImpl();
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    WebContentsAccessibilityImpl wcax =
+                            mActivityTestRule.getWebContentsAccessibility();
+                    mActivityTestRule.mWcax = wcax;
+                    wcax.setIsAutoDisableAccessibilityCandidateForTesting(true);
+
+                    AccessibilityStateTestHelper.setIsOnlyPasswordManagersEnabledForTesting(false);
+                    AccessibilityStateTestHelper.setIsAnyAccessibilityServiceEnabledForTesting(
+                            false);
+                    Assert.assertFalse(wcax.isNativeInitialized());
+                    wcax.getAccessibilityNodeProviderCompat();
+                    Assert.assertTrue(wcax.isNativeInitialized());
+                });
+
+        CriteriaHelper.pollUiThread(
+                () -> mActivityTestRule.mWcax.getAccessibilityNodeProviderCompat() != null);
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    AccessibilityStateTestHelper.setIsAnyAccessibilityServiceEnabledForTesting(
+                            false);
+                    Assert.assertFalse(mActivityTestRule.mWcax.hasAnyPendingTimersForTesting());
+                });
+    }
+
+    /**
+     * Tests that --disable-renderer-accessibility overrides --force-renderer-accessibility when
+     * both switches are present, so getAccessibilityNodeProviderCompat() returns null without
+     * initializing native.
+     */
+    @Test
+    @SmallTest
+    @CommandLineFlags.Add({
+        AccessibilitySwitches.FORCE_RENDERER_ACCESSIBILITY,
+        AccessibilitySwitches.DISABLE_RENDERER_ACCESSIBILITY
+    })
+    public void testGetAccessibilityNodeProvider_disableRendererAccessibilityOverridesForce() {
+        mActivityTestRule.launchContentShellWithUrl(
+                UrlUtils.encodeHtmlDataUri("<p>This is a test</p>"));
+        mActivityTestRule.waitForActiveShellToBeDoneLoading();
+        mActivityTestRule.mockWebContentsAccessibilityImpl();
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    WebContentsAccessibilityImpl wcax =
+                            mActivityTestRule.getWebContentsAccessibility();
+                    wcax.setIsAutoDisableAccessibilityCandidateForTesting(true);
+
+                    AccessibilityStateTestHelper.setIsOnlyPasswordManagersEnabledForTesting(false);
+                    AccessibilityStateTestHelper.setIsAnyAccessibilityServiceEnabledForTesting(
+                            false);
+                    Assert.assertFalse(wcax.isNativeInitialized());
+                    Assert.assertNull(wcax.getAccessibilityNodeProviderCompat());
+                    Assert.assertFalse(wcax.isNativeInitialized());
                 });
     }
 
@@ -4523,6 +4596,7 @@ public class WebContentsAccessibilityTest {
      */
     @Test
     @SmallTest
+    @DisabledTest(message = "https://crbug.com/592684022")
     public void testPerformAction_setExtendedSelection_ignoredNodes() throws Throwable {
         setupTestWithHTML("<p id=\"target\">Selectable text</p>");
 
@@ -5499,6 +5573,59 @@ public class WebContentsAccessibilityTest {
             throws Throwable {
         runTestGetExtendedSelection_containerWithAriaHiddenChild(
                 /* expectChildOffsetOnRoot= */ false);
+    }
+
+    /**
+     * Test extending selection right past a trailing {@code <br>} line break ({@code (br, 1,
+     * kText)}), both before and after inline text boxes are loaded. The trailing {@code
+     * aria-hidden} span keeps a valid DOM position after {@code <br>} while making {@code <br>} the
+     * last child of {@code p} in the accessibility tree so offset 7 resolves to {@code (br, 1)}.
+     */
+    @Test
+    @SmallTest
+    @EnableFeatures(AccessibilityFeatures.ACCESSIBILITY_SELECTION_OFFSET_TYPES)
+    public void testPerformAction_setExtendedSelection_acrossLineBreak() throws Throwable {
+        setupTestWithHTML("<p id='p'>Line 1<br><span aria-hidden='true'>Hidden</span></p>");
+
+        int rootVvid = waitForNodeMatching(sClassNameMatcher, "android.webkit.WebView");
+        int pVvid = waitForNodeMatching(sViewIdResourceNameMatcher, "p");
+
+        // Offset 6 is before `<br>`; offset 7 is immediately after `<br>`. Select up to 6 first so
+        // advancing to 7 changes the selection and dispatches a selection event.
+        setAndAssertExtendedSelection(
+                rootVvid, pVvid, 0, OFFSET_TYPE_TEXT, pVvid, 6, OFFSET_TYPE_TEXT);
+        setAndAssertExtendedSelection(
+                rootVvid, pVvid, 0, OFFSET_TYPE_TEXT, pVvid, 7, OFFSET_TYPE_TEXT);
+
+        // Repeat with inline text boxes loaded on `p`.
+        focusNode(pVvid);
+        setAndAssertExtendedSelection(
+                rootVvid, pVvid, 0, OFFSET_TYPE_TEXT, pVvid, 6, OFFSET_TYPE_TEXT);
+        setAndAssertExtendedSelection(
+                rootVvid, pVvid, 0, OFFSET_TYPE_TEXT, pVvid, 7, OFFSET_TYPE_TEXT);
+    }
+
+    /**
+     * End-to-end smoke test for legacy {@code ACTION_SET_SELECTION} on a {@code contenteditable}
+     * starting with a void {@code <img>} element, where {@code CreatePositionForSelectionAt(0)}
+     * sends {@code (img, 0, OffsetType::kText)}. Since {@code <img>} has text length 0 on Android,
+     * this verifies the action succeeds without hitting the {@code DUMP_WILL_BE_CHECK} in {@code
+     * WebAXObject::SetSelection()}, rather than distinguishing before vs. after {@code <img>}
+     * (covered by {@code WebAXObjectSetSelectionOnVoidLeafAndEmptyContainer} in Blink).
+     */
+    @Test
+    @SmallTest
+    @EnableFeatures(AccessibilityFeatures.ACCESSIBILITY_SELECTION_OFFSET_TYPES)
+    public void testPerformAction_setSelection_contentEditableStartingWithImage() throws Throwable {
+        setupTestWithHTML("<div id='ce' contenteditable='true'><img alt='pic'>Hello</div>");
+
+        int ceVvid = waitForNodeMatching(sViewIdResourceNameMatcher, "ce");
+        Assert.assertTrue(setSelection(ceVvid, /* start= */ 0, /* end= */ 3));
+
+        mActivityTestRule.sendEndOfTestSignal();
+        AccessibilityNodeInfoCompat ceNodeInfo = createAccessibilityNodeInfo(ceVvid);
+        Assert.assertEquals(PERFORM_ACTION_ERROR, 0, ceNodeInfo.getTextSelectionStart());
+        Assert.assertEquals(PERFORM_ACTION_ERROR, 3, ceNodeInfo.getTextSelectionEnd());
     }
 
     /** Test that the performAction for ACTION_CUT works properly with accessibility. */
@@ -6537,6 +6664,42 @@ public class WebContentsAccessibilityTest {
                 new String[] {"before_button", "math_root", "after_button"});
     }
 
+    /**
+     * Test that ANDROID_NEXT_HTML_ELEMENT visits children of a node with role="math" when the
+     * ACCESSIBILITY_ANDROID_MATH feature is enabled.
+     */
+    @Test
+    @MediumTest
+    @EnableFeatures(AccessibilityFeatures.ACCESSIBILITY_ANDROID_MATH)
+    public void testPerformAction_nextHtmlElement_roleMath() throws Throwable {
+        setupTestWithHTML(
+"""
+<button id='before_button'>before</button>
+<div role='math' id='aria_math'><span id='span_x'>x</span><sup id='sup_2'>2</sup></div>
+<button id='after_button'>after</button>\
+""");
+        assertNextMovesAccessibilityFocusInSequence(
+                new String[] {"before_button", "span_x", "sup_2", "after_button"});
+    }
+
+    /**
+     * Test that ANDROID_NEXT_HTML_ELEMENT visits a node with role="math" when the
+     * ACCESSIBILITY_ANDROID_MATH feature is enabled and node is a leaf.
+     */
+    @Test
+    @MediumTest
+    @EnableFeatures(AccessibilityFeatures.ACCESSIBILITY_ANDROID_MATH)
+    public void testPerformAction_nextHtmlElement_roleMathLeaf() throws Throwable {
+        setupTestWithHTML(
+"""
+<button id='before_button'>before</button>
+<div role='math' id='aria_math'>x+2</div>
+<button id='after_button'>after</button>\
+""");
+        assertNextMovesAccessibilityFocusInSequence(
+                new String[] {"before_button", "aria_math", "after_button"});
+    }
+
     /** Test that a screen reader can request Chromium to programmatically focus a MathML node. */
     @Test
     @MediumTest
@@ -7145,6 +7308,10 @@ public class WebContentsAccessibilityTest {
         Assert.assertNotNull(NODE_TIMEOUT_ERROR, nodeInfo1);
         Assert.assertNotNull(NODE_TIMEOUT_ERROR, nodeInfo2);
         Assert.assertNotNull(NODE_TIMEOUT_ERROR, nodeInfo3);
+
+        // Flush an atomic update so mMaxNodesInCache records all 4 cached nodes (root + 3
+        // paragraphs) before focusNode() evicts entries from mNodeInfoCache.
+        mActivityTestRule.sendReadyForTestSignal();
 
         // Focus each node in turn to generate events.
         focusNode(vvId1);

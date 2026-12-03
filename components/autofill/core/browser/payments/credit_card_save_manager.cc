@@ -19,7 +19,7 @@
 #include "base/check_deref.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
-#include "base/i18n/string_search.h"
+#include "base/i18n/language_tag.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
@@ -247,7 +247,7 @@ CreditCardSaveManager::~CreditCardSaveManager() = default;
 
 bool CreditCardSaveManager::AttemptToOfferCardLocalSave(
     const CreditCard& card) {
-  const std::string_view app_locale = client_->GetAppLocale().tag_string();
+  const base::i18n::LanguageTag& app_locale = client_->GetAppLocale();
   if (!payments_autofill_client().LocalCardSaveIsSupported()) {
     return false;
   }
@@ -795,7 +795,7 @@ bool CreditCardSaveManager::IsCreditCardUploadEnabled() {
 void CreditCardSaveManager::OnDidUploadCard(
     PaymentsRpcResult result,
     const payments::UploadCardResponseDetails& upload_card_response_details) {
-  const std::string_view app_locale = client_->GetAppLocale().tag_string();
+  const base::i18n::LanguageTag& app_locale = client_->GetAppLocale();
   if (observer_for_testing_) {
     observer_for_testing_->OnReceivedUploadCardResponse();
   }
@@ -1172,8 +1172,6 @@ void CreditCardSaveManager::OfferCardUploadSave(ukm::SourceId ukm_source_id) {
   payments::PaymentsAutofillClient::SaveCreditCardOptions options =
       payments::PaymentsAutofillClient::SaveCreditCardOptions()
           .with_has_multiple_legal_lines(legal_message_lines_.size() > 1)
-          .with_legal_lines_mention_personalization(
-              DoLegalMessageLinesMentionPersonalization())
           .with_should_request_name_from_user(should_request_name_from_user_)
           .with_should_request_expiration_date_from_user(
               should_request_expiration_date_from_user_)
@@ -1324,7 +1322,7 @@ void CreditCardSaveManager::LogStrikesPresentWhenCardSaved(
 void CreditCardSaveManager::SetProfilesForCreditCardUpload(
     const CreditCard& card,
     payments::UploadCardRequestDetails* upload_request) {
-  const std::string_view app_locale = client_->GetAppLocale().tag_string();
+  const base::i18n::LanguageTag& app_locale = client_->GetAppLocale();
   std::vector<AutofillProfile> candidate_profiles;
   const base::Time now = AutofillClock::Now();
   const base::TimeDelta fifteen_minutes = base::Minutes(15);
@@ -1435,7 +1433,7 @@ void CreditCardSaveManager::SetProfilesForCreditCardUpload(
 }
 
 int CreditCardSaveManager::GetDetectedValues() const {
-  const std::string_view app_locale = client_->GetAppLocale().tag_string();
+  const base::i18n::LanguageTag& app_locale = client_->GetAppLocale();
   int detected_values = 0;
 
   // Report detecting CVC if it was found.
@@ -1760,7 +1758,7 @@ void CreditCardSaveManager::OnUserDidAcceptExpirationDateFixFlow(
 void CreditCardSaveManager::OnUserDidAcceptUploadHelper(
     const payments::PaymentsAutofillClient::UserProvidedCardDetails&
         user_provided_card_details) {
-  const std::string_view app_locale = client_->GetAppLocale().tag_string();
+  const base::i18n::LanguageTag& app_locale = client_->GetAppLocale();
   // If cardholder name was explicitly requested for the user to enter/confirm,
   // replace the name on |upload_request_.card| with the entered name.  (Note
   // that it is possible a name already existed on the card if conflicting names
@@ -1969,7 +1967,7 @@ void CreditCardSaveManager::LogCardUploadDecisionsToAutofillInternals(
 }
 
 void CreditCardSaveManager::LogSaveCardRequestExpirationDateReasonMetric() {
-  const std::string_view app_locale = client_->GetAppLocale().tag_string();
+  const base::i18n::LanguageTag& app_locale = client_->GetAppLocale();
   bool is_month_empty =
       upload_request_.card.GetInfo(CREDIT_CARD_EXP_MONTH, app_locale).empty();
   bool is_year_empty =
@@ -2035,23 +2033,6 @@ bool CreditCardSaveManager::ShouldRequestCvcInclusiveLegalMessage() const {
 bool CreditCardSaveManager::IsCvcSaveFlowAllowed() const {
   return client_->IsCvcSavingSupported() &&
          payments_data_manager().IsPaymentCvcStorageEnabled();
-}
-
-bool CreditCardSaveManager::DoLegalMessageLinesMentionPersonalization() const {
-  if (!base::FeatureList::IsEnabled(
-          features::kAutofillParseLegalMessageLines)) {
-    return false;
-  }
-
-  base::i18n::FixedPatternStringSearchIgnoringCaseAndAccents searcher(
-      u"personalization");
-  for (LegalMessageLine line : legal_message_lines_) {
-    if (searcher.Search(line.text(), /*match_index=*/nullptr,
-                        /*match_length=*/nullptr)) {
-      return true;
-    }
-  }
-  return false;
 }
 
 PaymentsDataManager& CreditCardSaveManager::payments_data_manager() {

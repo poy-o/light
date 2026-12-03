@@ -20,6 +20,7 @@ namespace ntp_features {
 // The features should be documented alongside the definition of their values in
 // the .cc file.
 
+BASE_DECLARE_FEATURE(kCustomizeChromeRefresh);
 BASE_DECLARE_FEATURE(kCustomizeChromeSidePanelExtensionsCard);
 BASE_DECLARE_FEATURE(kCustomizeChromeWallpaperSearch);
 BASE_DECLARE_FEATURE(kCustomizeChromeWallpaperSearchButton);
@@ -104,6 +105,7 @@ BASE_DECLARE_FEATURE(kNtpShortcutsRedesign);
 BASE_DECLARE_FEATURE(kNtpSimplificationBookmarkBar);
 BASE_DECLARE_FEATURE(kBookmarkBarUpdatesForTesting);
 BASE_DECLARE_FEATURE(kNtpThreadsRail);
+BASE_DECLARE_FEATURE(kNtpThreadsRailBrandmarkOverlay);
 BASE_DECLARE_FEATURE(kNtpEnableInstantApiAndroid);
 BASE_DECLARE_FEATURE(kNtpShortcutsReorder);
 BASE_DECLARE_FEATURE(kNtpLazyLoadComposebox);
@@ -274,9 +276,6 @@ extern const base::FeatureParam<bool> kNtpNextShowDismissalUIParam;
 // Parameter determining if right-clicking an action chip should display the
 // disablement context menu.
 extern const base::FeatureParam<bool> kNtpNextDisablementContextMenuParam;
-
-// Parameter determining if the disablement is enabled for NTP Next.
-extern const base::FeatureParam<bool> kNtpNextDisablementParam;
 
 // Parameter determining if the tab upload should be delayed when tab context is
 // added from an action chip.

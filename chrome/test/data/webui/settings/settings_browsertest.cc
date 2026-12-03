@@ -89,6 +89,10 @@ IN_PROC_BROWSER_TEST_F(SettingsTest, A11yPage) {
 }
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC)
 
+IN_PROC_BROWSER_TEST_F(SettingsTest, A11yPageIndex) {
+  RunTest("settings/a11y_page_index_test.js", "mocha.run()");
+}
+
 IN_PROC_BROWSER_TEST_F(SettingsTest, AccountPage) {
   RunTest("settings/account_page_test.js", "mocha.run()");
 }
@@ -121,7 +125,6 @@ IN_PROC_BROWSER_TEST_F(SettingsTest, ContactInfoAddressValidation) {
           "mocha.run()");
 }
 
-
 IN_PROC_BROWSER_TEST_F(SettingsTest, ContactInfoPage) {
   RunTest("settings/contact_info_page_test.js", "mocha.run()");
 }
@@ -141,12 +144,6 @@ IN_PROC_BROWSER_TEST_F(SettingsTest, WalletablePassDetectionToggle) {
 IN_PROC_BROWSER_TEST_F(SettingsTest, WebUiListenerMixin) {
   RunTest("settings/web_ui_listener_mixin_test.js", "mocha.run()");
 }
-
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC)
-IN_PROC_BROWSER_TEST_F(SettingsTest, AxAnnotationsSection) {
-  RunTest("settings/ax_annotations_section_test.js", "mocha.run()");
-}
-#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC)
 
 IN_PROC_BROWSER_TEST_F(SettingsTest, BatteryPage) {
   RunTest("settings/battery_page_test.js", "mocha.run()");
@@ -313,6 +310,10 @@ IN_PROC_BROWSER_TEST_F(SettingsTest, ListPropertyUpdateMixin) {
 }
 
 #if !BUILDFLAG(IS_CHROMEOS)
+IN_PROC_BROWSER_TEST_F(SettingsTest, HomePage) {
+  RunTest("settings/home_page_test.js", "mocha.run()");
+}
+
 IN_PROC_BROWSER_TEST_F(SettingsTest, ImportDataDialog) {
   RunTest("settings/import_data_dialog_test.js", "mocha.run()");
 }
@@ -462,6 +463,10 @@ IN_PROC_BROWSER_TEST_F(SettingsTest, MAYBE_PrivacyPageIndexSiteSettings) {
           "runMochaSuite('PrivacyPageIndex SiteSettings')");
 }
 
+IN_PROC_BROWSER_TEST_F(SettingsTest, PrefKeyObserverMixinLit) {
+  RunTest("settings/pref_key_observer_mixin_lit_test.js", "mocha.run()");
+}
+
 IN_PROC_BROWSER_TEST_F(SettingsTest, PrefService) {
   RunTest("settings/pref_service_test.js", "mocha.run()");
 }
@@ -605,6 +610,10 @@ IN_PROC_BROWSER_TEST_F(SettingsGlicSubpageLearnMoreTest,
                        GlicSettingsLearnMoreEnabled) {
   RunTest("settings/glic_subpage_test.js",
           "runMochaSuite('GlicSubpage LearnMoreEnabled')");
+}
+
+IN_PROC_BROWSER_TEST_F(SettingsTest, GeicAssistantSwitcher) {
+  RunTest("settings/geic_assistant_switcher_test.js", "mocha.run()");
 }
 
 IN_PROC_BROWSER_TEST_F(SettingsTest, GeicSubpage) {
@@ -1711,7 +1720,6 @@ IN_PROC_BROWSER_TEST_F(SettingsPrivacyPageTest, PrivacyPage) {
   RunTest("settings/privacy_page_test.js", "runMochaSuite('PrivacyPage')");
 }
 
-
 IN_PROC_BROWSER_TEST_F(SettingsPrivacyPageTest,
                        CookiesSubpageRedesignDisabled) {
   RunTest("settings/privacy_page_test.js",
@@ -1849,8 +1857,7 @@ IN_PROC_BROWSER_TEST_F(SettingsSecurityPageTest, SafeBrowsingDialog) {
           "runMochaSuite('SafeBrowsingDialog')");
 }
 
-IN_PROC_BROWSER_TEST_F(SettingsSecurityPageTest,
-                       SafeBrowsingLabelsAndToggles) {
+IN_PROC_BROWSER_TEST_F(SettingsSecurityPageTest, SafeBrowsingLabelsAndToggles) {
   RunTest("settings/security/security_page_test.js",
           "runMochaSuite('SafeBrowsingLabelsAndToggles')");
 }
@@ -2025,6 +2032,11 @@ IN_PROC_BROWSER_TEST_F(SettingsTranslatePageTest, AlwaysTranslateDialog) {
 IN_PROC_BROWSER_TEST_F(SettingsTranslatePageTest, NeverTranslateDialog) {
   RunTest("settings/translate_page_test.js",
           "runMochaSuite('TranslatePage NeverTranslateDialog')");
+}
+
+IN_PROC_BROWSER_TEST_F(SettingsTranslatePageTest, SettingsRefresh2026) {
+  RunTest("settings/translate_page_test.js",
+          "runMochaSuite('TranslatePage SettingsRefresh2026')");
 }
 
 IN_PROC_BROWSER_TEST_F(SettingsTranslatePageTest, MetricsBrowser) {

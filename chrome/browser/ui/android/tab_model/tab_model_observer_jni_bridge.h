@@ -14,6 +14,7 @@
 #include "base/observer_list.h"
 #include "chrome/browser/tab_list/tab_list_interface_observer.h"
 #include "chrome/browser/ui/android/tab_model/tab_model_observer.h"
+#include "components/tab_groups/tab_group_id.h"
 
 class TabAndroid;
 class TabModel;
@@ -21,6 +22,15 @@ class TabModel;
 namespace base {
 class Token;
 }  // namespace base
+
+namespace split_tabs {
+class SplitTabId;
+class SplitTabVisualData;
+}  // namespace split_tabs
+
+namespace tabs {
+class TabInterface;
+}  // namespace tabs
 
 // Bridges calls between the C++ and the Java TabModelObservers. Functions in
 // this class do little more than translating between Java TabModelObserver
@@ -77,13 +87,20 @@ class TabModelObserverJniBridge {
 
   void TabRemoved(TabAndroid* tab);
 
-  void OnTabGroupCreated(base::Token group_id);
+  void OnTabGroupCreated(tab_groups::TabGroupId group_id);
 
   void OnTabGroupRemoving(base::Token group_id);
 
-  void OnTabGroupMoved(base::Token group_id);
+  void OnTabGroupMoved(tab_groups::TabGroupId group_id);
 
   void OnTabGroupVisualsChanged(base::Token group_id);
+
+  void OnSplitTabAdded(const split_tabs::SplitTabId& split_id,
+                       const std::vector<tabs::TabInterface*>& tabs,
+                       const split_tabs::SplitTabVisualData& visual_data);
+
+  void OnSplitTabRemoved(const split_tabs::SplitTabId& split_id,
+                         const std::vector<tabs::TabInterface*>& tabs);
 
   void OnWillActiveStateChange(TabModel* tab_model, bool active);
   void OnDidActiveStateChange(TabModel* tab_model, bool active);

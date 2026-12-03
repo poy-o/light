@@ -4,16 +4,15 @@
 
 #include "chrome/browser/ui/views/bookmarks/bookmark_bubble_view.h"
 
+#include <utility>
 #include <vector>
 
 #include "base/callback_list.h"
 #include "base/check_deref.h"
-#include "base/feature_list.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/metrics/user_metrics.h"
 #include "base/types/pass_key.h"
-#include "build/build_config.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/commerce/shopping_service_factory.h"
 #include "chrome/browser/favicon/favicon_utils.h"
@@ -23,8 +22,6 @@
 #include "chrome/browser/platform_util.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_key.h"
-#include "chrome/browser/signin/chrome_signin_client.h"
-#include "chrome/browser/signin/signin_promo_util.h"
 #include "chrome/browser/ui/actions/chrome_action_id.h"
 #include "chrome/browser/ui/bookmarks/bookmark_editor.h"
 #include "chrome/browser/ui/bookmarks/recently_used_folders_combo_model.h"
@@ -57,10 +54,7 @@
 #include "components/image_fetcher/core/image_fetcher_service.h"
 #include "components/page_image_service/image_service.h"
 #include "components/signin/public/base/signin_buildflags.h"
-#include "components/signin/public/base/signin_metrics.h"
-#include "components/signin/public/base/signin_switches.h"
 #include "components/strings/grit/components_strings.h"
-#include "components/sync/service/local_data_description.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/url_constants.h"
@@ -77,11 +71,11 @@
 #include "ui/views/bubble/bubble_dialog_model_host.h"
 #include "ui/views/controls/styled_label.h"
 
-#if !BUILDFLAG(IS_CHROMEOS)
-#include "chrome/browser/ui/signin/promos/bubble_signin_promo_view.h"
+#if BUILDFLAG(ENABLE_DICE_SUPPORT)
+#include "chrome/browser/signin/cross_device_signin_promo_manager.h"
+#include "chrome/browser/signin/signin_promo_util.h"
 #include "chrome/browser/ui/views/bookmarks/bookmark_sign_in_promo_bubble_view.h"
-#include "components/sync/base/features.h"
-#endif
+#endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
 
 using base::UserMetricsAction;
 using bookmarks::BookmarkModel;
@@ -165,16 +159,27 @@ actions::ActionItem& GetBookmarkActionItem(BrowserWindowInterface* bwi) {
   return *action_item;
 }
 
-#if !BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(ENABLE_DICE_SUPPORT)
+bool MaybeShowCrossDeviceSigninPromo(bool already_bookmarked,
+                                     BrowserWindowInterface* browser,
+                                     bookmarks::BookmarkModel* model,
+                                     const bookmarks::BookmarkNode* bookmark) {
+  if (!bookmark || already_bookmarked || !browser) {
+    return false;
+  }
+  // Bookmarks saved to a local-only folder are not available on other devices.
+  if (model->account_bookmark_bar_node() && model->IsLocalOnlyNode(*bookmark)) {
+    return false;
+  }
+  return MaybeShowCrossDeviceSigninQrPromo(
+      browser, CrossDeviceSigninPromoEntryPoint::kBookmarkSave);
+}
+
 void MaybeShowSignInPromo(bool already_bookmarked,
                           Profile* profile,
                           views::BubbleAnchor bubble_anchor,
                           content::WebContents* web_contents,
                           const bookmarks::BookmarkNode* bookmark) {
-  if (!base::FeatureList::IsEnabled(syncer::kUnoPhase2FollowUp)) {
-    return;
-  }
-
   if (!bubble_anchor) {
     return;
   }
@@ -193,7 +198,7 @@ void MaybeShowSignInPromo(bool already_bookmarked,
   views::BubbleDialogDelegateView::CreateBubble(std::move(bubble));
   bubble_ptr->ShowForReason(LocationBarBubbleDelegateView::USER_GESTURE);
 }
-#endif
+#endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
 
 }  // namespace
 
@@ -325,11 +330,36 @@ class BookmarkBubbleView::BookmarkBubbleDelegate
     close_callback_ = std::move(close_callback);
   }
 
+  void OnOkButton(bool already_bookmarked,
+                  views::BubbleAnchor bubble_anchor,
+                  content::WebContents* web_contents) {
+    ApplyEdits();
+#if BUILDFLAG(ENABLE_DICE_SUPPORT)
+    // Post-save sign-in promos are currently DICE-only.
+    Profile* const profile = browser_->GetProfile();
+    bookmarks::BookmarkModel* const model =
+        BookmarkModelFactory::GetForBrowserContext(profile);
+    const bookmarks::BookmarkNode* const bookmark =
+        model->GetMostRecentlyAddedUserNodeForURL(url_);
+    if (MaybeShowCrossDeviceSigninPromo(already_bookmarked, browser_, model,
+                                        bookmark)) {
+      // The QR promo replaces the other post-save promos and claims the star's
+      // showing-bubble state once its WebUI loads (which may happen before this
+      // bubble's widget is asynchronously destroyed).
+      ReleaseActionItem();
+      close_callback_.Reset();
+      return;
+    }
+    MaybeShowSignInPromo(already_bookmarked, profile, bubble_anchor,
+                         web_contents, bookmark);
+#endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
+  }
+
   void OnWindowClosing() {
     if (should_apply_edits_) {
       ApplyEdits();
     }
-    action_item_->SetIsShowingBubble(false);
+    ReleaseActionItem();
     bookmark_bubble_ = nullptr;
 
     if (close_callback_) {
@@ -433,11 +463,18 @@ class BookmarkBubbleView::BookmarkBubbleDelegate
     }
   }
 
+  void ReleaseActionItem() {
+    if (!std::exchange(released_action_item_, true)) {
+      action_item_->SetIsShowingBubble(false);
+    }
+  }
+
   const raw_ptr<BrowserWindowInterface> browser_;
   const GURL url_;
   base::OnceCallback<void()> close_callback_;
 
   bool should_apply_edits_ = true;
+  bool released_action_item_ = false;
   const raw_ref<actions::ActionItem> action_item_;
   // Keeps the bubble from outliving the tab it was opened for. Destroyed with
   // `this`, which is why the callbacks may use Unretained.
@@ -458,6 +495,10 @@ void BookmarkBubbleView::ShowBubble(
   Profile* profile = browser->GetProfile();
   CHECK(profile);
   CHECK(web_contents);
+
+#if BUILDFLAG(ENABLE_DICE_SUPPORT)
+  CloseCrossDeviceSigninQrBubble(browser);
+#endif
 
   bookmarks::BookmarkModel* bookmark_model =
       BookmarkModelFactory::GetForBrowserContext(profile);
@@ -510,17 +551,13 @@ void BookmarkBubbleView::ShowBubble(
       .SetDialogDestroyingCallback(
           base::BindOnce(&BookmarkBubbleDelegate::OnWindowClosing,
                          base::Unretained(bubble_delegate)))
-      .AddOkButton(base::BindOnce(&BookmarkBubbleDelegate::ApplyEdits,
-                                  base::Unretained(bubble_delegate))
-#if !BUILDFLAG(IS_CHROMEOS)
-                       .Then(base::BindOnce(
-                           MaybeShowSignInPromo, already_bookmarked, profile,
-                           bubble_anchor, web_contents, bookmark_node))
-#endif
-                       ,
-                   ui::DialogModel::Button::Params()
-                       .SetLabel(l10n_util::GetStringUTF16(IDS_DONE))
-                       .SetId(kBookmarkBubbleOkButtonId))
+      .AddOkButton(
+          base::BindOnce(&BookmarkBubbleDelegate::OnOkButton,
+                         base::Unretained(bubble_delegate), already_bookmarked,
+                         bubble_anchor, web_contents),
+          ui::DialogModel::Button::Params()
+              .SetLabel(l10n_util::GetStringUTF16(IDS_DONE))
+              .SetId(kBookmarkBubbleOkButtonId))
       .AddCancelButton(
           base::BindRepeating(&BookmarkBubbleDelegate::HandleSecondaryButton,
                               base::Unretained(bubble_delegate)),
@@ -580,19 +617,6 @@ void BookmarkBubbleView::ShowBubble(
                                            bookmark_node)) {
     bubble->SetFootnoteView(
         std::make_unique<commerce::ShoppingCollectionIphView>());
-  } else if (signin::ShouldShowBookmarkSignInPromo(*profile)) {
-#if !BUILDFLAG(IS_CHROMEOS)
-    if (!base::FeatureList::IsEnabled(syncer::kUnoPhase2FollowUp)) {
-      // TODO(pbos): Consider adding model support for footnotes so that this
-      // does not need to be tied to views.
-      // TODO(pbos): Consider updating ::SetFootnoteView so that it can resize
-      // the widget to account for it.
-      bubble->SetFootnoteView(std::make_unique<BubbleSignInPromoView>(
-          web_contents, signin_metrics::AccessPoint::kBookmarkBubble,
-          syncer::LocalDataItemModel::DataId(bookmark_node->id()),
-          ui::ButtonStyle::kDefault));
-    }
-#endif
   }
 
   bubble_delegate->SetCloseCallback(std::move(post_save_callback));
@@ -633,6 +657,7 @@ void BookmarkBubbleView::HandleImageUrlResponse(const Profile* profile,
           data:
             "A gstatic URL for an image on the active web page"
           destination: GOOGLE_OWNED_SERVICE
+          static_content: true
           internal {
             contacts {
               email: "top-chrome-desktop-ui@google.com"

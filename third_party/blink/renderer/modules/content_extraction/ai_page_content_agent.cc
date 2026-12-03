@@ -1597,7 +1597,7 @@ void ProcessVideoNode(const HTMLVideoElement& video_element,
   }
 
   auto video_data = mojom::blink::AIPageContentVideoData::New();
-  KURL video_url = video_element.SourceURL();
+  const KURL& video_url = video_element.currentSrc();
   // TODO(b/382558422): Consider filtering out data URLs.
   video_data->url = video_url;
   video_data->source_origin = GetOriginForUrl(video_url, &video_element);
@@ -3744,7 +3744,11 @@ void AIPageContentAgent::ContentBuilder::AddFrameData(
       // Tools annotated with `debugging: true` are intended for developer
       // tooling only, and must not be exposed to AI consumers such as the
       // actor. Developer tooling introspects them via the WebMCP CDP domain.
-      if (tool.annotations && tool.annotations->debugging) {
+      const mojom::blink::NaturalLanguageProperties*
+          natural_language_properties = tool.natural_language_properties.get();
+      if (natural_language_properties &&
+          natural_language_properties->annotations &&
+          natural_language_properties->annotations->debugging) {
         return;
       }
       frame_data.script_tools.push_back(tool.Clone());

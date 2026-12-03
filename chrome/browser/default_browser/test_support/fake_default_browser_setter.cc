@@ -11,17 +11,44 @@
 
 namespace default_browser {
 
-FakeDefaultBrowserSetter::FakeDefaultBrowserSetter(DefaultBrowserState state)
-    : state_(state) {}
+FakeDefaultBrowserSetter::FakeDefaultBrowserSetter(
+    DefaultBrowserState state,
+    DefaultBrowserSetterType type)
+    : state_(state), type_(type) {}
 
 DefaultBrowserSetterType FakeDefaultBrowserSetter::GetType() const {
-  return DefaultBrowserSetterType::kShellIntegration;
+  return type_;
 }
 
 void FakeDefaultBrowserSetter::Execute(
     DefaultBrowserSetterCompletionCallback on_complete,
     const ExecuteParams& /*params*/) {
   std::move(on_complete).Run(state_);
+}
+
+DeferredDefaultBrowserSetter::DeferredDefaultBrowserSetter(
+    DefaultBrowserSetterType type)
+    : type_(type) {}
+
+DeferredDefaultBrowserSetter::~DeferredDefaultBrowserSetter() = default;
+
+DefaultBrowserSetterType DeferredDefaultBrowserSetter::GetType() const {
+  return type_;
+}
+
+void DeferredDefaultBrowserSetter::Execute(
+    DefaultBrowserSetterCompletionCallback on_complete,
+    const ExecuteParams& /*params*/) {
+  on_complete_ = std::move(on_complete);
+}
+
+void DeferredDefaultBrowserSetter::Complete(DefaultBrowserState state) {
+  std::move(on_complete_).Run(state);
+}
+
+base::WeakPtr<DeferredDefaultBrowserSetter>
+DeferredDefaultBrowserSetter::GetWeakPtr() {
+  return weak_ptr_factory_.GetWeakPtr();
 }
 
 }  // namespace default_browser

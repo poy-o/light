@@ -16,6 +16,7 @@
 #import "components/feature_engagement/public/event_constants.h"
 #import "components/feature_engagement/test/mock_tracker.h"
 #import "ios/chrome/browser/feature_engagement/model/tracker_factory.h"
+#import "ios/chrome/browser/fullscreen/model/fullscreen_browser_agent.h"
 #import "ios/chrome/browser/fullscreen/ui_bundled/test/test_fullscreen_controller.h"
 #import "ios/chrome/browser/intelligence/bwg/first_run/coordinator/gemini_first_run_mediator_delegate.h"
 #import "ios/chrome/browser/intelligence/bwg/first_run/ui/gemini_consent_view_controller.h"
@@ -24,6 +25,7 @@
 #import "ios/chrome/browser/intelligence/bwg/first_run/ui/gemini_visual_rich_view_controller.h"
 #import "ios/chrome/browser/intelligence/bwg/metrics/gemini_metrics.h"
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_browser_agent.h"
+#import "ios/chrome/browser/intelligence/bwg/model/gemini_capabilities_manager_factory.h"
 #import "ios/chrome/browser/intelligence/bwg/utils/gemini_constants.h"
 #import "ios/chrome/browser/intelligence/features/features.h"
 #import "ios/chrome/browser/optimization_guide/model/optimization_guide_service_factory.h"
@@ -39,6 +41,7 @@
 #import "ios/chrome/browser/shared/public/commands/scene_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
+#import "ios/chrome/browser/signin/model/identity_manager_factory.h"
 #import "ios/chrome/browser/sync/model/sync_service_factory.h"
 #import "ios/chrome/browser/sync/model/test_sync_service_utils.h"
 #import "ios/chrome/test/ios_chrome_scoped_testing_local_state.h"
@@ -81,8 +84,13 @@ class GeminiFirstRunCoordinatorTest : public PlatformTest {
     browser_ = std::make_unique<TestBrowser>(personal_profile);
     browser_list_ = BrowserListFactory::GetForProfile(personal_profile);
     browser_list_->AddBrowser(browser_.get());
+    FullscreenBrowserAgent::CreateForBrowser(browser_.get());
     TestFullscreenController::CreateForBrowser(browser_.get());
-    GeminiBrowserAgent::CreateForBrowser(browser_.get());
+    GeminiBrowserAgent::CreateForBrowser(
+        browser_.get(), IdentityManagerFactory::GetForProfile(personal_profile),
+        AuthenticationServiceFactory::GetForProfile(personal_profile),
+        feature_engagement::TrackerFactory::GetForProfile(personal_profile),
+        GeminiCapabilitiesManagerFactory::GetForProfile(personal_profile));
 
     CommandDispatcher* dispatcher = browser_->GetCommandDispatcher();
     mock_gemini_handler_ = OCMProtocolMock(@protocol(GeminiCommands));
@@ -133,6 +141,7 @@ class GeminiFirstRunCoordinatorTest : public PlatformTest {
 // Tests fullscreen mode not exiting when promo shows from the AI Hub entry
 // point.
 TEST_F(GeminiFirstRunCoordinatorTest, FullscreenNotExitedOnAIHubEntryPoint) {
+  feature_list_.InitAndDisableFeature(kChromeNextIa);
   auto* tracker = static_cast<feature_engagement::test::MockTracker*>(
       feature_engagement::TrackerFactory::GetForProfile(
           browser_->GetProfile()));
@@ -155,6 +164,7 @@ TEST_F(GeminiFirstRunCoordinatorTest, FullscreenNotExitedOnAIHubEntryPoint) {
 // Tests AI Hub IPH starts when the user is shown the promo from initially
 // tapping a non AI Hub entry point.
 TEST_F(GeminiFirstRunCoordinatorTest, AIHubIPHWasTriggered) {
+  feature_list_.InitAndDisableFeature(kChromeNextIa);
   OCMExpect([mock_help_command_handler_
       presentInProductHelpWithType:InProductHelpType::kPageActionMenu]);
 
@@ -167,6 +177,7 @@ TEST_F(GeminiFirstRunCoordinatorTest, AIHubIPHWasTriggered) {
 // Tests AI Hub IPH doesn't start when the user is shown the promo from
 // initially tapping the AI Hub entry point.
 TEST_F(GeminiFirstRunCoordinatorTest, AIHubIPHNotTriggered) {
+  feature_list_.InitAndDisableFeature(kChromeNextIa);
   OCMReject([mock_help_command_handler_
       presentInProductHelpWithType:InProductHelpType::kPageActionMenu]);
 
@@ -179,6 +190,7 @@ TEST_F(GeminiFirstRunCoordinatorTest, AIHubIPHNotTriggered) {
 // Tests that kGeminiExternalAppStoreEvent IPH triggers when the user is shown
 // the promo from an external App Store event.
 TEST_F(GeminiFirstRunCoordinatorTest, ExternalAppStoreEventIPHWasTriggered) {
+  feature_list_.InitAndDisableFeature(kChromeNextIa);
   OCMExpect([mock_help_command_handler_
       presentInProductHelpWithType:InProductHelpType::
                                        kGeminiExternalAppStoreEvent]);

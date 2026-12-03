@@ -75,6 +75,7 @@ import org.chromium.chrome.browser.lifecycle.PauseResumeWithNativeObserver;
 import org.chromium.chrome.browser.omnibox.LocationBarDataProvider.AppInstallState;
 import org.chromium.chrome.browser.omnibox.LocationBarDataProvider.Observer;
 import org.chromium.chrome.browser.omnibox.LocationBarSelectionController.SelectableView;
+import org.chromium.chrome.browser.omnibox.OmniboxMetrics.ImeActionKeyDownResult;
 import org.chromium.chrome.browser.omnibox.UrlBar.ScrollType;
 import org.chromium.chrome.browser.omnibox.UrlBar.UrlBarDelegate;
 import org.chromium.chrome.browser.omnibox.fusebox.ComposeboxQueryControllerBridge;
@@ -140,6 +141,7 @@ import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.components.webapps.AddToHomescreenCoordinator;
 import org.chromium.components.webapps.AppBannerManager;
 import org.chromium.content_public.browser.WebContents;
+import org.chromium.omnibox.mojom.NavigationPredictor;
 import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.base.DeviceInput;
 import org.chromium.ui.base.KeyNavigationUtil;
@@ -257,6 +259,7 @@ public class LocationBarMediator
             ObservableSuppliers.createNonNull(false);
     private final Supplier<@Nullable ModalDialogManager> mModalDialogManagerSupplier;
     private final FuseboxCoordinator mFuseboxCoordinator;
+    private final FuseboxGuidedTourController mFuseboxGuidedTourController;
     private final Callback<@AutocompleteRequestType Integer> mAutocompleteRequestTypeObserver =
             this::onAutocompleteRequestTypeChanged;
     private final Callback<@DisplayState Integer> mDisplayStateObserver =
@@ -379,6 +382,7 @@ public class LocationBarMediator
             Supplier<@Nullable ModalDialogManager> modalDialogManagerSupplier,
             @Nullable PageZoomIndicatorCoordinator pageZoomIndicatorCoordinator,
             FuseboxCoordinator fuseboxCoordinator,
+            FuseboxGuidedTourController fuseboxGuidedTourController,
             LocationBarEmbedder locationBarEmbedder,
             @Nullable OmniboxChipManager omniboxChipManager,
             @Nullable LocationBarFocusScrimHandler scrimHandler,
@@ -390,6 +394,7 @@ public class LocationBarMediator
         mResourceProvider = resourceProvider;
         mLocationBarEmbedder = locationBarEmbedder;
         mFuseboxCoordinator = fuseboxCoordinator;
+        mFuseboxGuidedTourController = fuseboxGuidedTourController;
         mLocationBarDataProvider.addObserver(this);
         mEmbedderUiOverrides = embedderUiOverrides;
         mProfileSupplier = profileSupplier;
@@ -1506,7 +1511,7 @@ public class LocationBarMediator
                                     displayTextSelection,
                                     mUrlCoordinator.getTextWithoutAutocomplete(),
                                     mCurrentInput.getUserText());
-                    if (!editingTextSelection.isCollapsed() && !userTextDiffersFromInitial()) {
+                    if (!editingTextSelection.isCollapsed() && !userInputDiffersFromInitial()) {
                         mCurrentInput.setSelection(editingTextSelection);
                     }
 
@@ -1720,8 +1725,14 @@ public class LocationBarMediator
         assertNonNull(mToolbarParent)
                 .addView(mLocationBarLayout, mIndexInToolbar, marginLayoutParams);
         if (mLocationBarLayout.isInLayout()) {
-            PostTask.postDelayedTask(
-                    TaskTraits.UI_USER_VISIBLE, () -> mLocationBarLayout.removeView(mDropdown), 0);
+            LocationBarLayout locationBarLayout = mLocationBarLayout;
+            View dropdown = mDropdown;
+            if (dropdown != null) {
+                PostTask.postDelayedTask(
+                        TaskTraits.UI_USER_VISIBLE,
+                        () -> locationBarLayout.removeView(dropdown),
+                        0);
+            }
         } else {
             mLocationBarLayout.removeView(mDropdown);
         }
@@ -1803,7 +1814,7 @@ public class LocationBarMediator
             // because different focus change causes need to be handled differently. E.g., defocus
             // via scrim click should not detach the session, while defocus via tab change should.
         } else {
-            if (devicePermitsDraftingNoFocus() && userTextDiffersFromInitial()) {
+            if (devicePermitsDraftingNoFocus() && userInputDiffersFromInitial()) {
                 enterDraftingNoFocus();
             } else if (!displayStateEquals(DisplayState.DRAFTING_NO_FOCUS)) {
                 endInput();
@@ -2876,7 +2887,8 @@ public class LocationBarMediator
             if (KeyNavigationUtil.isEnter(event)
                     && mSelectionController.getSelectedView() == mUrlBarSelectableView
                     && OmniboxFeatures.sOmniboxSearchPrefetchOnEnterKeyDown.isEnabled()) {
-                mAutocompleteCoordinator.prefetchDefaultMatch(event.getEventTime());
+                mAutocompleteCoordinator.prefetchDefaultMatch(
+                        event.getEventTime(), NavigationPredictor.ENTER_KEY_DOWN);
             }
             mSelectionController.getSelectedView().handleActivationEvent(event);
             return true;
@@ -3170,7 +3182,7 @@ public class LocationBarMediator
         // Exclude DRAFTING_NO_FOCUS so NTP AIM/fakebox taps focus the omnibox (and use new input).
         if (mCurrentInput == state.getAutocompleteInput()
                 && !displayStateEquals(DisplayState.DRAFTING_NO_FOCUS)
-                && userTextDiffersFromInitial()) {
+                && userInputDiffersFromInitial()) {
             String newText = input.getUserText();
             if (TextUtils.isEmpty(newText)
                     || TextUtils.equals(newText, mCurrentInput.getUserText())) {
@@ -3184,6 +3196,9 @@ public class LocationBarMediator
             return;
         }
 
+        // Set guided tour mode before applyAutocompleteInput() so it is active before Fusebox
+        // enters COMPACT (including when transitioning out of DRAFTING_NO_FOCUS).
+        mFuseboxGuidedTourController.beginInput(input.getFocusReason());
         state.applyAutocompleteInput(input);
 
         if (!mUrlHasFocus) {
@@ -3268,6 +3283,7 @@ public class LocationBarMediator
                     false, /* animate= */ OmniboxCapabilities.areAnimationsEnabled());
         }
         disconnectObservers(input);
+        mFuseboxGuidedTourController.endInput();
         mFuseboxCoordinator.endInput();
         mHintTextUpdater.endInput();
         mIsTextWrapping = false;
@@ -3298,7 +3314,7 @@ public class LocationBarMediator
 
     @Override
     public void onScrimClicked() {
-        if (devicePermitsDraftingNoFocus() && userTextDiffersFromInitial()) {
+        if (devicePermitsDraftingNoFocus() && userInputDiffersFromInitial()) {
             enterDraftingNoFocus();
         } else {
             endInput();
@@ -3312,7 +3328,7 @@ public class LocationBarMediator
     /** Enter the DRAFTING_NO_FOCUS state, executing all necessary and convenient pre-processing. */
     @Override
     public void enterDraftingNoFocus() {
-        if (displayStateEquals(DisplayState.DRAFTING_NO_FOCUS) || !userTextDiffersFromInitial()) {
+        if (displayStateEquals(DisplayState.DRAFTING_NO_FOCUS) || !userInputDiffersFromInitial()) {
             return;
         }
 
@@ -3353,11 +3369,15 @@ public class LocationBarMediator
         return mCurrentInput != null && mCurrentInput.getDisplayState() == displayState;
     }
 
-    /** True when the current input is non-null & the user text differs from the initial text. */
+    /**
+     * True when the current input is non-null and either has an active site search chip or user
+     * text differing from the initial text.
+     */
     @VisibleForTesting
-    /* package */ boolean userTextDiffersFromInitial() {
+    /* package */ boolean userInputDiffersFromInitial() {
         return mCurrentInput != null
-                && !mCurrentInput.getUserText().equals(mCurrentInput.getInitialUserText());
+                && (mCurrentInput.getSiteSearchData() != null
+                        || !mCurrentInput.getUserText().equals(mCurrentInput.getInitialUserText()));
     }
 
     /** Clear focus from the url bar if we haven't already. */
@@ -3536,6 +3556,20 @@ public class LocationBarMediator
         if (mSelectionController.getSelectedView() != mUrlBarSelectableView) {
             mSelectionController.reset();
         }
+    }
+
+    @Override
+    public void onImeActionKeyDown(@Nullable Long downTimeMs) {
+        // The coordinator is only null after destruction; not worth recording.
+        if (mAutocompleteCoordinator == null) return;
+        // Mirror the Enter key-down prefetch: the IME action key activates the UrlBar text only
+        // when the UrlBar is the selected view.
+        if (mSelectionController.getSelectedView() != mUrlBarSelectableView) {
+            OmniboxMetrics.recordImeActionKeyDownResult(
+                    ImeActionKeyDownResult.DROPPED_URL_BAR_NOT_SELECTED);
+            return;
+        }
+        mAutocompleteCoordinator.onImeActionKeyDown(downTimeMs);
     }
 
     @Override
@@ -3896,6 +3930,11 @@ public class LocationBarMediator
                 || (mCurrentInput.getPreviewMatchUrl() != null
                         && !mCurrentInput.isInZeroPrefixContext())
                 || mCurrentInput.getDisplayState() == DisplayState.DRAFTING_NO_FOCUS) {
+            return false;
+        }
+        boolean isOneStepAimAccessEnabled = ChromeFeatureList.sOneStepAimAccess.isEnabled();
+        if (!PageClassificationUtils.isFuseboxSupportedPageClassification(
+                mCurrentInput.getRawPageClassification(), isOneStepAimAccessEnabled)) {
             return false;
         }
         Profile profile = mProfileSupplier.get();

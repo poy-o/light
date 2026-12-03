@@ -26,10 +26,12 @@ import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.IntentHandler;
 import org.chromium.chrome.browser.app.tab_activity_glue.ReparentingTabsTask;
 import org.chromium.chrome.browser.app.tabwindow.TabWindowManagerSingleton;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.incognito.IncognitoUtils;
 import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.NewWindowAppSource;
 import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.PersistedInstanceType;
 import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.profiles.ProfileTokenUtils;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabId;
 import org.chromium.chrome.browser.tab.TabLaunchType;
@@ -138,15 +140,29 @@ import java.util.function.Supplier;
     @Override
     public boolean createNewWindow(
             Activity sourceActivity,
-            boolean isIncognito,
+            @Nullable Profile profile,
             @Nullable Bundle additionalIntentExtras,
             @Nullable Bundle startActivityOptions,
             @NewWindowAppSource int source) {
+        boolean isIncognito = false;
+        if (profile != null && profile.isOffTheRecord()) {
+            // Non-primary OTR profiles (e.g. Ephemeral CCT) do not support opening their own
+            // windows.
+            assert profile.isPrimaryOtrProfile();
+            isIncognito = true;
+        }
+
         Intent intent = MultiWindowUtils.createNewWindowIntent(sourceActivity, isIncognito, source);
         if (intent == null) return false;
 
         if (additionalIntentExtras != null) {
             intent.putExtras(additionalIntentExtras);
+        }
+        if (profile != null
+                && MultiWindowUtils.isMultiInstanceApi31Enabled()
+                && ChromeFeatureList.sAndroidMultiprofile.isEnabled()) {
+            Profile originalProfile = isIncognito ? profile.getOriginalProfile() : profile;
+            ProfileTokenUtils.addProfileToIntent(originalProfile, intent);
         }
 
         MultiInstanceManager.onMultiInstanceModeStarted();

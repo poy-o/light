@@ -66,7 +66,7 @@ using base::UserMetricsAction;
 @property(nonatomic, assign) GURL latestFaviconURL;
 
 // The types the clipboard currently stores.
-@property(nonatomic, assign) std::set<ClipboardContentType> clipboardTypes;
+@property(nonatomic, assign) ClipboardContentTypeSet clipboardTypes;
 
 @end
 
@@ -91,7 +91,7 @@ using base::UserMetricsAction;
     _presentationContext = presentationContext;
 
     __weak __typeof(self) weakSelf = self;
-    [self checkClipboardContent:^(std::set<ClipboardContentType> types) {
+    [self checkClipboardContent:^(ClipboardContentTypeSet types) {
       weakSelf.clipboardTypes = types;
       [weakSelf beginMonitoringClipboard];
     }];
@@ -335,7 +335,8 @@ using base::UserMetricsAction;
     } else if ([itemProvider canLoadObjectOfClass:[NSString class]]) {
       RecordAction(
           UserMetricsAction("Mobile.OmniboxPasteButton.SearchCopiedText"));
-      default_browser::NotifyOmniboxTextCopyPasteAndNavigate(self.tracker);
+      default_browser::NotifyOmniboxTextCopyPasteAndNavigate(self.isIncognito,
+                                                             self.tracker);
       [itemProvider loadObjectOfClass:[NSString class]
                     completionHandler:textCompletion];
       break;
@@ -360,7 +361,8 @@ using base::UserMetricsAction;
 }
 
 - (void)searchCopiedText {
-  default_browser::NotifyOmniboxTextCopyPasteAndNavigate(self.tracker);
+  default_browser::NotifyOmniboxTextCopyPasteAndNavigate(self.isIncognito,
+                                                         self.tracker);
   __weak __typeof(self) weakSelf = self;
   ClipboardRecentContent::GetInstance()->GetRecentTextFromClipboard(
       base::BindOnce(^(std::optional<std::u16string> optionalText) {
@@ -553,7 +555,7 @@ using base::UserMetricsAction;
     return;
   }
 
-  [self checkClipboardContent:^(std::set<ClipboardContentType> types) {
+  [self checkClipboardContent:^(ClipboardContentTypeSet types) {
     if (types == weakSelf.clipboardTypes) {
       return;
     }
@@ -563,8 +565,7 @@ using base::UserMetricsAction;
   }];
 }
 
-- (void)checkClipboardContent:
-    (void (^)(std::set<ClipboardContentType>))completion {
+- (void)checkClipboardContent:(void (^)(ClipboardContentTypeSet))completion {
   ClipboardRecentContent* clipboardRecentContent =
       ClipboardRecentContent::GetInstance();
   if (!clipboardRecentContent) {
@@ -572,9 +573,7 @@ using base::UserMetricsAction;
     return;
   }
 
-  std::set<ClipboardContentType> desired_types = {ClipboardContentType::URL,
-                                                  ClipboardContentType::Text,
-                                                  ClipboardContentType::Image};
+  ClipboardContentTypeSet desired_types = ClipboardContentTypeSet::All();
   clipboardRecentContent->HasRecentContentFromClipboard(
       desired_types, base::BindOnce(completion));
 }

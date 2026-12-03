@@ -589,6 +589,7 @@ net::NetworkTrafficAnnotationTag GetNetworkTrafficAnnotation(
           trigger:
             "User interacts with the TTC interface."
           destination: GOOGLE_OWNED_SERVICE
+          api_service_name: "chromemodelexecution-pa.googleapis.com"
           data:
             "User query and session interaction context."
           internal {
@@ -611,6 +612,9 @@ net::NetworkTrafficAnnotationTag GetNetworkTrafficAnnotation(
         })");
     case ModelBasedCapabilityKey::kQuickAnswers:
       // TODO(crbug.com/564999158): Add network traffic annotation.
+      return MISSING_TRAFFIC_ANNOTATION;
+    case ModelBasedCapabilityKey::kRecordReplay:
+      // TODO(crbug.com/582753655): Add network traffic annotation.
       return MISSING_TRAFFIC_ANNOTATION;
   }
 }
@@ -647,6 +651,7 @@ bool IsAccessTokenRequiredForFeature(ModelBasedCapabilityKey feature) {
     case ModelBasedCapabilityKey::kSmartSelectionSuggestions:
     case ModelBasedCapabilityKey::kTtc:
     case ModelBasedCapabilityKey::kQuickAnswers:
+    case ModelBasedCapabilityKey::kRecordReplay:
       return true;
     case ModelBasedCapabilityKey::kFormsClassifications:
       return !base::FeatureList::IsEnabled(

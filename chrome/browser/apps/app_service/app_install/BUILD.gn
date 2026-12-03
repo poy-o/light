@@ -187,6 +187,8 @@ test("app_install_fuzztests") {
   deps = [
     ":navigation_throttle",
     "//base",
+    "//chrome/browser",
+    "//components/exo/wayland:ui_controls_protocol_stub",
     "//third_party/fuzztest:fuzztest_gtest_main",
   ]
 }

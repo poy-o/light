@@ -621,7 +621,7 @@ TEST_F(SelectionControllerTest,
 }
 
 // https://crbug.com/399412221
-#if BUILDFLAG(IS_OZONE)
+#if BUILDFLAG(IS_OZONE) && !BUILDFLAG(IS_CHROMEOS)
 #define MAYBE_MiddleClickPasteToggle MiddleClickPasteToggle
 #else
 #define MAYBE_MiddleClickPasteToggle DISABLED_MiddleClickPasteToggle
@@ -649,6 +649,50 @@ TEST_F(SelectionControllerTest, MAYBE_MiddleClickPasteToggle) {
                                  WebInputEvent::kIsCompatibilityEventForTouch,
                                  WebInputEvent::GetStaticTimeStampForTests());
   EXPECT_FALSE(Controller().HandlePasteGlobalSelection(mouse_event_down));
+}
+
+// https://crbug.com/40887639
+TEST_F(SelectionControllerTest, PenBarrelReleaseWhileDrawingDoesNotPaste) {
+  SetBodyContent("<div id=target style='width: 100px; height: 100px;'></div>");
+  GetFrame().GetSettings()->SetEditingBehaviorType(
+      mojom::EditingBehavior::kEditingUnixBehavior);
+  GetFrame().GetSettings()->SetMiddleClickPasteAllowed(true);
+  GetPage().GetFocusController().SetActive(true);
+  GetPage().GetFocusController().SetFocused(true);
+  UpdateAllLifecyclePhasesForTest();
+
+  const gfx::PointF point(25, 25);
+
+  // Releasing the pen's barrel button (mapped to kMiddle on Linux) while the
+  // tip is still touching (kLeftButtonDown) must not paste global selection.
+  WebMouseEvent barrel_up_while_drawing(
+      WebInputEvent::Type::kMouseUp, point, point,
+      WebMouseEvent::Button::kMiddle, 1,
+      WebInputEvent::Modifiers::kLeftButtonDown,
+      WebInputEvent::GetStaticTimeStampForTests());
+  barrel_up_while_drawing.pointer_type =
+      WebPointerProperties::PointerType::kPen;
+  barrel_up_while_drawing.SetFrameScale(1);
+  EXPECT_EQ(WebInputEventResult::kNotHandled,
+            GetFrame().GetEventHandler().HandleMouseReleaseEvent(
+                barrel_up_while_drawing));
+
+  // Releasing the barrel button while hovering pastes only when global
+  // selection is supported.
+  WebMouseEvent barrel_up_hovering(WebInputEvent::Type::kMouseUp, point, point,
+                                   WebMouseEvent::Button::kMiddle, 1,
+                                   WebInputEvent::Modifiers::kNoModifiers,
+                                   WebInputEvent::GetStaticTimeStampForTests());
+  barrel_up_hovering.pointer_type = WebPointerProperties::PointerType::kPen;
+  barrel_up_hovering.SetFrameScale(1);
+#if BUILDFLAG(IS_OZONE) && !BUILDFLAG(IS_CHROMEOS)
+  constexpr auto kExpectedResult = WebInputEventResult::kHandledSystem;
+#else
+  constexpr auto kExpectedResult = WebInputEventResult::kNotHandled;
+#endif
+  EXPECT_EQ(
+      kExpectedResult,
+      GetFrame().GetEventHandler().HandleMouseReleaseEvent(barrel_up_hovering));
 }
 
 // http://crbug.com/362901608
@@ -904,6 +948,66 @@ TEST_F(SelectionControllerTest, HandleGestureTwoFingerTapWithDirtyStyle) {
             Selection().GetSelectionInDomTree().Anchor());
   EXPECT_EQ(Position(other_text, 5),
             Selection().GetSelectionInDomTree().Focus());
+}
+
+// Regression test for crbug.com/591919003.
+TEST_F(SelectionControllerTest, SelectClosestWordOnUserSelectAllPseudoElement) {
+  SetBodyContent(
+      "<style>"
+      "#target::before {"
+      "  content: 'before';"
+      "  display: inline-block;"
+      "  width: 100px;"
+      "  height: 50px;"
+      "  user-select: all;"
+      "}"
+      "</style>"
+      "<div id='target'>hello</div>");
+  UpdateAllLifecyclePhasesForTest();
+
+  HitTestResult hit_test_result = HitTestResultAtLocation(10, 10);
+  ASSERT_TRUE(hit_test_result.InnerPossiblyPseudoNode());
+  ASSERT_TRUE(hit_test_result.InnerPossiblyPseudoNode()->IsPseudoElement());
+
+  SelectClosestWordFromHitTestResult(hit_test_result,
+                                     AppendTrailingWhitespace::kDontAppend,
+                                     SelectInputEventType::kMouse);
+
+  const SelectionInDomTree& selection = Selection().GetSelectionInDomTree();
+  ASSERT_FALSE(selection.IsNone());
+  EXPECT_FALSE(selection.Anchor().AnchorNode()->IsPseudoElement());
+  EXPECT_FALSE(selection.Focus().AnchorNode()->IsPseudoElement());
+  EXPECT_EQ("hello", Selection().SelectedText());
+}
+
+// Regression test for crbug.com/591919003.
+TEST_F(SelectionControllerTest, SetCaretAtHitTestResultOnEmptyPseudoElement) {
+  SetBodyContent(
+      "<style>"
+      "#target { user-select: none; }"
+      "#target::before {"
+      "  content: '';"
+      "  display: block;"
+      "  width: 100px;"
+      "  height: 100px;"
+      "  user-select: text;"
+      "}"
+      "</style>"
+      "<div id='target'></div>");
+  UpdateAllLifecyclePhasesForTest();
+
+  HitTestResult hit_test_result = HitTestResultAtLocation(10, 10);
+  ASSERT_TRUE(hit_test_result.InnerPossiblyPseudoNode());
+  ASSERT_TRUE(hit_test_result.InnerPossiblyPseudoNode()->IsPseudoElement());
+
+  // Should not DCHECK or anchor a Position at the pseudo-element when
+  // PositionWithAffinityOfHitTestResult() yields no visible position.
+  SetCaretAtHitTestResult(hit_test_result);
+  const SelectionInDomTree& selection = Selection().GetSelectionInDomTree();
+  if (!selection.IsNone()) {
+    EXPECT_FALSE(selection.Anchor().AnchorNode()->IsPseudoElement());
+    EXPECT_FALSE(selection.Focus().AnchorNode()->IsPseudoElement());
+  }
 }
 
 }  // namespace blink

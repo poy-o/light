@@ -270,9 +270,6 @@ BASE_FEATURE(kPartitionConnectionsByNetworkIsolationKey,
 BASE_FEATURE(kSplitHostCacheByNetworkAnonymizationKey,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
-BASE_FEATURE(kSearchEnginePreconnectInterval,
-             base::FEATURE_DISABLED_BY_DEFAULT);
-
 BASE_FEATURE(kSearchEnginePreconnect2, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE_PARAM(int,
@@ -616,6 +613,9 @@ BASE_FEATURE(kDeviceBoundSessionsDrainDeferredOnAllCanceled,
 BASE_FEATURE(kDeviceBoundSessionsConcurrentKeyRestore,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
+BASE_FEATURE(kDeviceBoundSessionsProactiveRefreshImprovements,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
 BASE_FEATURE(kSpdySessionForProxyAdditionalChecks,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
@@ -842,10 +842,6 @@ BASE_FEATURE(kRestrictAbusePorts, base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kRestrictAbusePortsOnLocalhost, base::FEATURE_ENABLED_BY_DEFAULT);
 
-BASE_FEATURE(kTLSTrustAnchorIDs, base::FEATURE_ENABLED_BY_DEFAULT);
-
-BASE_FEATURE(kNonMtcTrustAnchorIDs, base::FEATURE_ENABLED_BY_DEFAULT);
-
 BASE_FEATURE(kVerifyMTCs, base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kTcpSocketPoolLimitRandomization,
@@ -871,6 +867,9 @@ BASE_FEATURE_PARAM(double,
 
 BASE_FEATURE(kNetTaskScheduler, base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE(kNetTaskSchedulerHostResolver, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kNetTaskSchedulerSimpleDiskCache,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kNetTaskSchedulerQuic, base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE_PARAM(bool,
                    kNetTaskSchedulerHttpProxyConnectJob,
@@ -994,6 +993,9 @@ BASE_FEATURE(kQuicUseReadMultiple,
              base::FEATURE_DISABLED_BY_DEFAULT
 #endif
 );
+
+BASE_FEATURE(kQuicSetPriorityToInternalStream,
+             base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kConfigureQuicHints, base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE_PARAM(std::string,
@@ -1272,5 +1274,10 @@ BASE_FEATURE(kAssumeQuicBrokenUntilVerifiedOnCurrentNetwork,
 
 BASE_FEATURE(kAllowInvalidCertificateSerialNumbers,
              base::FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE(kQuicDefaultPragueCubic, base::FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE(kBlockCredentialsInPacFileFetcher,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 }  // namespace net::features

@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#import "base/i18n/language_tag.h"
+#import "base/i18n/tag_converters.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/test/ios/wait_util.h"
 #import "components/autofill/core/browser/test_utils/autofill_test_util.h"
@@ -15,6 +17,7 @@
 #import "ios/chrome/grit/ios_strings.h"
 #import "ios/chrome/test/earl_grey/chrome_actions.h"
 #import "ios/chrome/test/earl_grey/chrome_earl_grey.h"
+#import "ios/chrome/test/earl_grey/chrome_earl_grey_ui.h"
 #import "ios/chrome/test/earl_grey/chrome_matchers.h"
 #import "ios/chrome/test/earl_grey/chrome_test_case.h"
 #import "ios/chrome/test/scoped_eg_synchronization_disabler.h"
@@ -164,7 +167,9 @@ void CheckChipButtonVisibility(std::u16string title) {
 // Checks that the chip buttons of the example profile are all visible.
 void CheckChipButtonsOfExampleProfile() {
   autofill::AutofillProfile profile = autofill::test::GetFullProfile();
-  std::string locale = l10n_util::GetLocaleOverride();
+  base::i18n::LanguageTag locale =
+      base::i18n::GetLanguageTagFromString(l10n_util::GetLocaleOverride())
+          .value_or(base::i18n::GetKnownLanguageTag("und"));
 
   CheckChipButtonVisibility(profile.GetInfo(autofill::NAME_FIRST, locale));
   CheckChipButtonVisibility(profile.GetInfo(autofill::NAME_MIDDLE, locale));
@@ -377,11 +382,8 @@ void OpenAddressManualFillViewWithNoSavedAddresses() {
   OpenAddressManualFillView();
 
   // Tap on a point outside of the popover.
-  // The way EarlGrey taps doesn't go through the window hierarchy. Because of
-  // this, the tap needs to be done in the same window as the popover.
-  [[EarlGrey
-      selectElementWithMatcher:manual_fill::ProfileTableViewWindowMatcher()]
-      performAction:grey_tapAtPoint(CGPointMake(0, 0))];
+  [ChromeEarlGreyUI
+      tapOutsideElementWithMatcher:manual_fill::ProfilesTableViewMatcher()];
 
   // Verify the address controller table view and the address icon is NOT
   // visible.
@@ -541,7 +543,9 @@ void OpenAddressManualFillViewWithNoSavedAddresses() {
 
 // Verify that the address info has been filled.
 - (void)verifyAddressInfoHasBeenFilled:(autofill::AutofillProfile)profile {
-  std::string locale = l10n_util::GetLocaleOverride();
+  base::i18n::LanguageTag locale =
+      base::i18n::GetLanguageTagFromString(l10n_util::GetLocaleOverride())
+          .value_or(base::i18n::GetKnownLanguageTag("und"));
 
   // Full name.
   NSString* name =

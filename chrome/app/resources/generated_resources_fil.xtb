@@ -14,12 +14,14 @@
 <translation id="1006873397406093306">Maaaring basahin at baguhin ng extension na ito ang iyong data sa mga site. Maaari mong kontrolin kung aling mga site ang maaaring i-access ng extension.</translation>
 <translation id="1008186147501209563">I-export ang mga bookmark</translation>
 <translation id="1008261151167010035">Tinatandaan ng <ph name="BRAND" /> kung paano ka nag-sign in at awtomatiko kang isa-sign in kapag posible. Kapag naka-off, palaging manghihingi sa iyo ng kumpirmasyon.</translation>
+<translation id="1008557486741366299">Hindi Ngayon</translation>
 <translation id="100881991356161927">Pangalan ng site</translation>
 <translation id="1010833424573920260">{NUM_PAGES,plural, =1{Hindi Tumutugon ang Page}one{Hindi Tumutugon ang Mga Page}other{Hindi Tumutugon ang Mga Page}}</translation>
 <translation id="1011431628606634753">Palitan ang iyong PIN sa pag-recover para sa Google Password Manager</translation>
 <translation id="1015318665228971643">I-edit ang Pangalan ng Folder</translation>
 <translation id="1016566241875885511">Karagdagang impormasyon (opsyonal)</translation>
 <translation id="1016876401615857435">Para magamit ang iyong mga passkey sa device na ito, i-verify na ikaw ito</translation>
+<translation id="1017274157068243337">Ilunsad ulit para patuloy na magamit ang kasalukuyan mong Gemini</translation>
 <translation id="1017280919048282932">&amp;Idagdag sa talahulugan</translation>
 <translation id="1018656279737460067">Nakansela</translation>
 <translation id="1020008977311763380">Ang nominal na tier ng performance ay: <ph name="CPU_TIER" /></translation>
@@ -100,7 +102,6 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="1100040363679327583">Suriin ang gawain. Mag-ask sa Gemini</translation>
 <translation id="1100504063505580045">Kasalukuyang icon</translation>
 <translation id="1101267749138963680">Sinusuri ang kaligtasan...</translation>
-<translation id="1102759278139578486">Hindi ma-download ang mga file ng annotation ng pangunahing node. Subukan ulit sa ibang pagkakataon.</translation>
 <translation id="1103523840287552314">Palaging i-translate ang <ph name="LANGUAGE" /></translation>
 <translation id="1104098698795583187">Mawawalan ka kaagad ng access sa grupo ng tab na ito, at ide-delete ito sa lahat ng device mo</translation>
 <translation id="1106270460549661906">Mag-unshare sa Gemini</translation>
@@ -212,13 +213,13 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="1203247227716551969">I-verify ang Iyong Account</translation>
 <translation id="1203942045716040624">Nakabahaging Worker: <ph name="SCRIPT_URL" /></translation>
 <translation id="1206832039833782423">Nasa likod ng iyong card ang panseguridad na code mo</translation>
+<translation id="1207569719181453240">Gamitin ang inirerekomenda</translation>
 <translation id="1208339823324516598">{GROUP_COUNT,plural, =1{I-delete ang grupo}one{I-delete ang mga grupo}other{I-delete ang mga grupo}}</translation>
 <translation id="1210376751550516429">Pumili ng audio output device</translation>
 <translation id="1211769675100312947">Ikaw ang nagku-curate ng mga shortcut</translation>
 <translation id="1215411991991485844">Nadagdag ang bagong background na app</translation>
 <translation id="121586831132481915">I-off ang mga awtomatikong nag-e-expand na tab</translation>
 <translation id="1216628023580643945">Bigyan ng pangalan ang iyong skill</translation>
-<translation id="1216649545251458081">Puwede mong patuloy na gamitin ang Gemini sa Chrome, pero hindi na ito maghahanap o tutukoy ng impormasyong pinapamahalaan ng iyong organisasyon. Posibleng hindi mailipat ang iyong history ng chat.</translation>
 <translation id="1216891999012841486">Matuto pa tungkol sa pag-aayos ng mga error sa pag-update</translation>
 <translation id="1217117837721346030">I-download ang kahina-hinalang file</translation>
 <translation id="1217437913373100941">Bagong tab sa <ph name="GROUP_NAME" /></translation>
@@ -520,6 +521,7 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="1570990174567554976">Nagawa ang folder ng bookmark na '<ph name="BOOKMARK_TITLE" />.'</translation>
 <translation id="1571041387761170095">Walang password na mahina o ginamit ulit</translation>
 <translation id="1571304935088121812">Kopyahin ang username</translation>
+<translation id="1571371559291327711">&amp;Hanapin, i-edit, at higit pang tool</translation>
 <translation id="1571738973904005196">Tingnan ang tab: <ph name="TAB_ORIGIN" /></translation>
 <translation id="1572139610531470719"><ph name="WINDOW_TITLE" /> (Bisita)</translation>
 <translation id="1573127087832371028">Ilarawan ang isyu</translation>
@@ -541,6 +543,7 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="1594703455918849716">Pumunta sa page na Checkup</translation>
 <translation id="1596286373007273895">Available</translation>
 <translation id="1596780725094407793">- kasama ang mga subdomain</translation>
+<translation id="1597359766734075461">Kunin ang mga bookmark sa iyong telepono</translation>
 <translation id="1598163867407640634">Gamitin ang <ph name="SITE_ETLD_PLUS_ONE" /> gamit ang <ph name="IDENTITY_PROVIDER_ETLD_PLUS_ONE" /></translation>
 <translation id="1598233202702788831">Na-disable ng iyong administrator ang mga update.</translation>
 <translation id="1598293830962835699">Mabilis na gumawa ng split view kapag kailangan mo ito</translation>
@@ -662,7 +665,6 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="1709916727352927457">I-delete ang passkey</translation>
 <translation id="1712143791363119140">Isinasagawa</translation>
 <translation id="1714265454085143857">Mga naka-pin na tab</translation>
-<translation id="1714326320203665217">Na-download na ang mga file ng annotation ng pangunahing node</translation>
 <translation id="1716034099915639464">I-delete ang data ng site at mga pahintulot para sa <ph name="SITE_NAME" /> at naka-install na app nito?</translation>
 <translation id="1718835860248848330">Huling oras</translation>
 <translation id="1720244237656138008">Impressionism</translation>
@@ -804,7 +806,6 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="1871131409931646355">Buong History ng Pag-download</translation>
 <translation id="1872846000961079826">Habang pinapalitan ang password, ipinapadala sa Google ang content mula sa mga page ng password at nauugnay na impormasyon at puwede itong suriin ng mga tao para mapahusay ang kalidad ng feature na ito</translation>
 <translation id="1873513359268939357">Kalendaryo ng Outlook</translation>
-<translation id="1873841881061248761">Nag-update ng mga patakaran ang iyong organisasyon at nire-require ka nitong ilunsad ulit ang Chrome para patuloy na magamit ang Gemini Enterprise sa Chrome</translation>
 <translation id="1873920700418191231">Payagan ulit ang mga pahintulot para sa <ph name="WEBSITE" /></translation>
 <translation id="1874248162548993294">Pinapayagang magpakita ng anumang ad</translation>
 <translation id="1874972853365565008">{NUM_TABS,plural, =1{Ilipat ang tab sa isa pang window}one{Ilipat ang mga tab sa isa pang window}other{Ilipat ang mga tab sa isa pang window}}</translation>
@@ -818,7 +819,6 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="1885066963699478692">Mga XML file na ginagamit para itakda ang mga patakaran.</translation>
 <translation id="1885089541024391265">Google Calendar</translation>
 <translation id="188537499764410817">Lalabas dito ang mga site kung saan ka puwedeng i-sign in ng Gemini</translation>
-<translation id="1886996562706621347">Payagan ang mga site na hilinging maging default na mga handler para sa mga protocol (inirerekomenda)</translation>
 <translation id="1887210448491286312">Itigil ang pag-cast ng tab sa <ph name="DEVICE_NAME" /></translation>
 <translation id="1888096615505794228">Suriin ang iyong aktibidad</translation>
 <translation id="1888692623866312036">Na-save na kasanayan</translation>
@@ -968,6 +968,7 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="204914487372604757">Lumikha ng shortcut sa </translation>
 <translation id="2050339315714019657">Portrait</translation>
 <translation id="2051669996101374349">Gamitin ang HTTPS sa tuwing posible at makatanggap ng babala bago mag-load ng mga site na hindi sumusuporta rito. Hindi mo mababago ang setting na ito dahil naka-enable sa iyo ang Advanced na Proteksyon.</translation>
+<translation id="2052353138844549871">Posibleng hindi inirerekomenda ang paggamit ng Gemini Enterprise sa hindi pinapamahalaang profile</translation>
 <translation id="2052723746739622752">I-unpin ang Gemini</translation>
 <translation id="2061366302742593739">Walang ipapakita</translation>
 <translation id="2061589908388230480">Kung makikita ng Chromium ang isa sa iyong mga password sa isang pampublikong breach sa data, puwedeng mag-alok ang Google Password Manager na palitan ang password mo para sa iyo kung naka-sign in ka. <ph name="BEGIN_LINK" />Higit pa tungkol sa naka-automate na pagpapalit ng password<ph name="END_LINK" /></translation>
@@ -1035,6 +1036,7 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="2135420518376202233">Mga Pangalan ng Bluetooth Device</translation>
 <translation id="21354425047973905">Itago ang Mga PIN</translation>
 <translation id="2135787500304447609">&amp;Magpatuloy</translation>
+<translation id="2135817401849813046">Gumawa ng profile?</translation>
 <translation id="2136476978468204130">Mali ang inilagay mong passphrase</translation>
 <translation id="2137871148058020508">Tulong sa Produkto: Lumalabas ang mga pagsasalin ng PDF sa panel sa gilid ng reading mode</translation>
 <translation id="2142328300403846845">Buksan ang Link bilang</translation>
@@ -1172,6 +1174,7 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="2271452184061378400">Nase-save dito ang iyong mga grupo ng tab</translation>
 <translation id="2271986192355138465">Alamin kung paano mag-install ng mga web app</translation>
 <translation id="2275352532065325930">Posisyon ng Paghahanap sa tab</translation>
+<translation id="2276192166848926921">Magpalit ng Account?</translation>
 <translation id="227763434929139750">Huwag payagan ang mga site na gumamit ng mga sensor ng paggalaw o liwanag</translation>
 <translation id="2278193750452754829">Pinapayagan ang mga extension sa site na ito. Piliin para mabuksan ang menu</translation>
 <translation id="2278562042389100163">Magbukas ng browser window</translation>
@@ -1233,9 +1236,11 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="2343160676229467122">Hindi pinapayagan ang mga extension sa <ph name="SITE_NAME" /></translation>
 <translation id="2343390523044483367">Rocky Mountains National Park</translation>
 <translation id="234559068082989648">Hindi na bubukas ang mga lumang bersyon ng Chrome Apps pagkatapos ng Disyembre 2022. Makipag-ugnayan sa iyong administrator para mag-update sa bagong bersyon o alisin ang app na ito.</translation>
+<translation id="2346930159146218161">Sa computer na ito</translation>
 <translation id="2348729153658512593"><ph name="WINDOW_TITLE" /> - Humiling ng pahintulot, pindutin ang Ctrl + Forward para tumugon</translation>
 <translation id="2349610121459545414">Patuloy na payagan ang site na ito na i-access ang iyong lokasyon</translation>
 <translation id="2350133097354918058">Na-reload</translation>
+<translation id="2350411688004301551">Lumipat sa Gemini Enterprise</translation>
 <translation id="2352662711729498748">&lt; 1 MB</translation>
 <translation id="2353297238722298836">Pinapayagan ang camera at mikropono</translation>
 <translation id="2353682139907904963">I-pin ang mga bagong extension sa Toolbar</translation>
@@ -1283,6 +1288,7 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="2408955596600435184">Ilagay ang iyong PIN</translation>
 <translation id="2409709393952490731">Gumamit ng telepono o tablet</translation>
 <translation id="2410940059315936967">Puwedeng mag-embed ng content mula sa iba pang site ang site na binibisita mo, halimbawa, mga larawan, ad, at text. Ang cookies na itinatakda ng iba pang site na ito ay tinatawag na mga third-party na cookie.</translation>
+<translation id="2412885537108786454">{NUM_TABS,plural, =1{Naka-focus sa 1 tab}one{Naka-focus sa # tab}other{Naka-focus sa # na tab}}</translation>
 <translation id="2413009156320833859">I-customize pa ang iyong browser gamit ang mga extension mula sa <ph name="BEGIN_LINK1" />Chrome Web Store<ph name="END_LINK1" /></translation>
 <translation id="2414159296888870200">Ipagpatuloy ang pag-browse para sa <ph name="MODULE_TITLE" /></translation>
 <translation id="2414886740292270097">Madilim</translation>
@@ -1310,6 +1316,7 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="244071666433939959">Bubukas ang mga app sa isang window</translation>
 <translation id="2442916515643169563">Shadow ng text</translation>
 <translation id="2443487764245141020">Posibleng kailanganin ng mga site na matukoy ang iyong device sa pamamagitan ng identifier</translation>
+<translation id="2444282212665587861">update, mga update, upgrade, bersyon, build, impormasyon, tingnan kung may mga update</translation>
 <translation id="244475495405467108">Isara ang Mga Tab sa Kaliwa</translation>
 <translation id="2444874983932528148">Madaling makapagpatuloy kung saan ka huminto</translation>
 <translation id="2445081178310039857">Kinakailangan ang pinagmulang direktoryo ng extension.</translation>
@@ -1364,6 +1371,7 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="2491587035099903063">mag-preview ng boses para sa <ph name="LANGUAGE" /></translation>
 <translation id="2492461744635776704">Inihahanda ang certificate signing request</translation>
 <translation id="2496180316473517155">History ng Pag-browse</translation>
+<translation id="2496341582341465204">Puwede kang magpatuloy sa pag-browse at pagtatrabaho gamit ang Gemini, pero hindi ito nakakonekta sa mga source ng iyong organisasyon. Hindi ibabatay ang mga sagot sa mga file at serbisyo ng iyong organisasyon, at hindi maililipat ang history ng chat mo.</translation>
 <translation id="2496616243169085015">Photography</translation>
 <translation id="24977856422126200"><ph name="WINDOW_TITLE" /> - Shine-share mo ang tab na ito sa Gemini sa loob ng tagal ng pag-uusap na ito</translation>
 <translation id="2498539833203011245">I-minimize</translation>
@@ -1473,7 +1481,6 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="2620215283731032047">Hindi ligtas na mada-download ang file na<ph name="FILE_NAME" />.</translation>
 <translation id="2620436844016719705">System</translation>
 <translation id="2622280935687585828">Alisin ang <ph name="SITE_NAME" /> sa mga naka-disable na site</translation>
-<translation id="26224892172169984">Huwag payagan ang anumang site na mangasiwa ng mga protocol</translation>
 <translation id="2624045385113367716">Pinapayagan ang pagkontrol at pag-reprogram sa mga MIDI device</translation>
 <translation id="2624142942574147739">Ina-access ng pahinang ito ang iyong camera at mikropono.</translation>
 <translation id="2626746300781063303">Gumagamit ang mga site, kasama ang Google, ng sariling paghuhusga kapag sumasagot sa ganitong request</translation>
@@ -1755,6 +1762,7 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="2920346489891435227">Buksan ang Link sa Kanang View</translation>
 <translation id="2920852127376356161">Hindi pinapayagang mangasiwa ng mga protocol</translation>
 <translation id="292371311537977079">Mga setting ng Chrome</translation>
+<translation id="2924766244879918241">Nagawa ang Profile</translation>
 <translation id="2926085873880284723">I-restore ang mga default na shortcut</translation>
 <translation id="2926708162326352948">In-update ang tema sa in-upload na larawan</translation>
 <translation id="2928030851119977280">Na-save ang pinili. Maa-apply ang iyong pinili kapag nag-sign in ka sa iba pang serbisyo ng Google.</translation>
@@ -1885,6 +1893,7 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="3048742847101793553">Na-block ng iyong organisasyon ang file na ito dahil hindi ito na-scan.</translation>
 <translation id="3048917188684939573">Mga Log ng Cast at Device</translation>
 <translation id="3049356453907822148">Magdagdag ng bagong kasanayan</translation>
+<translation id="3049518648433463756">Umiiral</translation>
 <translation id="3053273573829329829">I-enable ang pin ng user</translation>
 <translation id="3057938290530993634">I-tap at i-hold para i-pin ang mga website na pinakamadalas mong bisitahin para sa madaling pag-access sa susunod</translation>
 <translation id="3058498974290601450">Maaari mong i-on ang pag-sync anumang oras sa mga setting.</translation>
@@ -1979,6 +1988,7 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="3159335509547415276">Matuto tungkol sa mga naka-block na account</translation>
 <translation id="3159493096109238499">Beige</translation>
 <translation id="3163085718713826852">Ilagay ang password ng certificate</translation>
+<translation id="3163123168164085995">Available na ang Gemini Enterprise sa Chrome</translation>
 <translation id="3163201441334626963">Hindi kilalang produkto na <ph name="PRODUCT_ID" /> mula sa vendor na <ph name="VENDOR_ID" /></translation>
 <translation id="3164329792803560526">Ibinabahagi ang tab na ito sa <ph name="APP_NAME" /></translation>
 <translation id="3164924738522238507">Bahay, trabaho, at higit pa</translation>
@@ -2147,6 +2157,7 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="3321512411079201586">&amp;Naka-isolate</translation>
 <translation id="3323288183237359315">I-install para sa Edge</translation>
 <translation id="332376831173229695">{NUM_SITES,plural, =1{Para protektahan ang iyong privacy, inalis ang mga pahintulot sa isang site}one{Para protektahan ang iyong privacy, inalis ang mga pahintulot sa ilang site}other{Para protektahan ang iyong privacy, inalis ang mga pahintulot sa ilang site}}</translation>
+<translation id="3325561120400598624">Sinusuri at ginagamit ang mga chat para i-train ang mga generative AI model. AI ang Gemini at puwede itong magkamali. Posibleng hindi naaangkop para sa lahat ang ilang content. Puwede mong <ph name="BEGIN_LINK_MANAGE_HISTORY" />pamahalaan ang iyong history<ph name="END_LINK_MANAGE_HISTORY" />, kasama ang <ph name="BEGIN_LINK_LOCATION_INFO" />impormasyon tungkol sa lokasyon mo<ph name="END_LINK_LOCATION_INFO" />. <ph name="BEGIN_LINK_LEARN_MORE" />Matuto pa tungkol sa iyong mga pagpipilian<ph name="END_LINK_LEARN_MORE" /></translation>
 <translation id="3325995804968971809">Istilo</translation>
 <translation id="3331974543021145906">Impormasyon ng app</translation>
 <translation id="3334632933872291866"><ph name="WINDOW_TITLE" /> - Nagpe-play ang video sa picture-in-picture mode</translation>
@@ -2272,6 +2283,7 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="3454276058453724464">{FILE_LIMIT,plural, =1{Mag-upload ng 1 .pdf file na gagamitin sa iyong tanong}one{Mag-upload ng hanggang # .pdf file na gagamitin sa iyong tanong}other{Mag-upload ng hanggang # na .pdf file na gagamitin sa iyong tanong}}</translation>
 <translation id="3456750372063895499">Buksan ang Link sa I&amp;solated Window</translation>
 <translation id="345693547134384690">Buksan ang &amp;imahe sa bagong tab</translation>
+<translation id="3456949031754827166">Muling ayusin</translation>
 <translation id="3459071708136098445">{NUM_GROUPS,plural, =1{Panatilihin ang Grupo}one{Panatilihin ang Mga Grupo}other{Panatilihin ang Mga Grupo}}</translation>
 <translation id="3460458947710119567">{NUM_BOOKMARKS,plural, =1{Na-delete ang 1 bookmark}one{Na-delete ang # bookmark}other{Na-delete ang # na bookmark}}</translation>
 <translation id="3471687177769494956">I-edit ang shortcut sa pag-navigate</translation>
@@ -2529,6 +2541,7 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="3721119614952978349">Ikaw at ang Google</translation>
 <translation id="3721178866505920080">Higit pang impormasyon tungkol sa pag-on sa extended na pag-preload</translation>
 <translation id="3722624153992426516">Natanggap ang tagubiling <ph name="IMPORT_CERTIFICATE__INSTRUCTION_NAME" /></translation>
+<translation id="3722965255780629153">Binago ang Account</translation>
 <translation id="3726334084188857295"><ph name="SITE_ETLD_PLUS_ONE" /> • <ph name="LAST_USED" /></translation>
 <translation id="3726965532284929944">QT</translation>
 <translation id="3727187387656390258">Siyasatin ang popup</translation>
@@ -2570,7 +2583,6 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="3756806135608816820">Puwedeng hilingin ng mga site na maghanap ng mga Bluetooth device</translation>
 <translation id="3756823472711156529">I-restore ang grupo</translation>
 <translation id="3757567010566591880">I-unpin sa Toolbar</translation>
-<translation id="3757645900890881944">Mga tool sa paghahanap</translation>
 <translation id="3757733214359997190">Walang nakitang site</translation>
 <translation id="375841316537350618">Dina-download ang script ng proxy...</translation>
 <translation id="375962596908891207"><ph name="DROPDOWN_NAME" /> buwan</translation>
@@ -2591,6 +2603,7 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="3771721161825963003">Ipakita ang Mga Tab nang Patayo</translation>
 <translation id="3771851622616482156">Masa-sign out ka sa site na ito, pati na rin sa mga nakabukas na tab</translation>
 <translation id="3772951945682043324">Walang kamakailang isinarang tab</translation>
+<translation id="3775389358290351377">Lumipat ng provider (Tab)</translation>
 <translation id="3775432569830822555">SSL Server Certificate</translation>
 <translation id="3776508619697147021">Puwedeng hilingin ng mga site na awtomatikong mag-download ng maraming file</translation>
 <translation id="3776796446459804932">Lumalabag ang extension na ito sa patakaran ng Chrome Web Store.</translation>
@@ -2638,6 +2651,7 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="3810593934879994994">Puwedeng tingnan ng <ph name="ORIGIN" /> ang mga file sa mga sumusunod na folder</translation>
 <translation id="3810770279996899697">Kailangan ng Password Manager ng access sa MacOS Keychain</translation>
 <translation id="3810973564298564668">Pamahalaan</translation>
+<translation id="3811424142236602772">Mag-browse gamit ang Gemini, na na-set up ng <ph name="DOMAIN" /> para sa trabaho. Magtanong habang nagba-browse ka sa pamamagitan ng pag-share ng mga tab bilang konteksto at makakuha ng mga sagot na nakabatay sa mga file at serbisyo ng iyong organisasyon.</translation>
 <translation id="3812525830114410218">Maling certificate</translation>
 <translation id="3813296892522778813">Pumunta sa <ph name="BEGIN_LINK_CHROMIUM" />tulong ng Google Chrome<ph name="END_LINK_CHROMIUM" /> kung hindi mo makita ang hinahanap mo</translation>
 <translation id="3815509884387832993">Pakinggan ang page na ito na parang podcast ito sa pamamagitan ng AI playback gamit ang button na I-on ang AI Playback sa toolbar ng Reading mode</translation>
@@ -2773,6 +2787,7 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="3950479158728806902">Awtomatikong gumawa ng passkey para mas mabilis na makapag-sign in</translation>
 <translation id="3950755269510650933">Pamahalaan ang impormasyong puwedeng gamitin ng Gemini para i-personalize ang iyong experience</translation>
 <translation id="3950820424414687140">Mag-sign in</translation>
+<translation id="3953908535048190971">Hindi available ang Gemini Enterprise sa Chrome dahil sa mga patakaran ng iyong organisasyon. Puwede kang magpatuloy sa pag-browse at pagtatrabaho gamit ang Gemini, pero hindi ito nakakonekta sa mga source ng iyong organisasyon. Hindi ibabatay ang mga sagot sa mga file at serbisyo ng iyong organisasyon.</translation>
 <translation id="3954953195017194676">Wala kang kamakailang nakuhang log ng event ng WebRTC.</translation>
 <translation id="3955321697524543127">Huwag payagan ang mga site na kumonekta sa mga USB device</translation>
 <translation id="3957663711862465084">Mga setting ng USB</translation>
@@ -2972,7 +2987,6 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="4209251085232852247">Naka-off</translation>
 <translation id="4210380525132844778">Dahilan: Nakita ang <ph name="RULE" /> sa listahang "<ph name="LIST_NAME" />."</translation>
 <translation id="4210428686880035809">Buksan ang Link sa Kaliwang View</translation>
-<translation id="4211362364312260125">Tukuyin ang pangunahing landmark sa mga web page para sa pantulong na teknolohiya</translation>
 <translation id="42126664696688958">I-export</translation>
 <translation id="4213540068152645535">Nagkakaproblema sa pagpapalit ng iyong password</translation>
 <translation id="42137655013211669">Ipinagbabawal ng server ang access sa mapagkukunang ito.</translation>
@@ -3056,6 +3070,7 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="429530814437327574">Ipakita ang naka-stack</translation>
 <translation id="4296632172536745000">Nakita ang iyong orihinal na password para sa site na ito sa isang pampublikong breach sa data. Noong <ph name="DATE" />, hiniling mo sa <ph name="BRAND" /> na awtomatikong palitan ang password mo para sa iyo.</translation>
 <translation id="42981349822642051">Palawakin</translation>
+<translation id="4298381759837744019">Hanapin ang “<ph name="QUERY" />” sa mga setting</translation>
 <translation id="4298660926525614540">Mga Pangalan ng Naaalis na Storage</translation>
 <translation id="4299022904780065004">Bagong &amp;Incognito window</translation>
 <translation id="4301231341924904092">Palitan Ito para sa Akin</translation>
@@ -3090,6 +3105,7 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="4330963457501417204">I-expand ang mga naka-collapse na tab sa pamamagitan ng pag-hover</translation>
 <translation id="4334768748331667190">Hindi mo na makikita ulit ang <ph name="MODULE_NAME" /></translation>
 <translation id="4335835283689002019">Naka-off ang Ligtas na Pag-browse</translation>
+<translation id="4336342431188283719">Gamitin ang Inirerekomenda</translation>
 <translation id="4336967529148557673">Kailangan mong mag-sign in bago matapos ng Chromium ang gawaing ito</translation>
 <translation id="433776600277609450">Magdagdag ng Filter</translation>
 <translation id="4339203724549370495">I-uninstall ang app</translation>
@@ -3125,6 +3141,7 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="4370759810292068807">Ang mga feature na ito ay gumagamit ng AI, sinisimulan pa lang i-develop, at hindi palaging tama</translation>
 <translation id="4373973310429385827">Parola</translation>
 <translation id="4375035964737468845">Buksan ang mga na-download na file</translation>
+<translation id="4375713324844644827">Sa <ph name="DEVICE" /></translation>
 <translation id="4376226992615520204">Naka-off ang lokasyon</translation>
 <translation id="4377363674125277448">Nagkaroon ng problema sa certificate ng server.</translation>
 <translation id="4378154925671717803">Telepono</translation>
@@ -3231,11 +3248,13 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="4490798467014431984">Hindi pinapayagan ang mga extension sa site na ito</translation>
 <translation id="4492265221907525667">Para magamit ang bagong pang-eksperimentong feature na ito, mag-sign in.</translation>
 <translation id="449232563137139956">Karaniwang nagpapakita ng mga larawan ang mga site bilang ilustrasyon, gaya ng mga litrato para sa mga online na store o artikulo ng balita</translation>
+<translation id="4492544090316143330">Kunin ang mga password sa iyong telepono</translation>
 <translation id="4493167769966437077">Alisin ang <ph name="LANGUAGE_NAME" /> sa mga hindi kailanman iaalok na isaling wika</translation>
 <translation id="4495002167047709180">Payagan ang extension na ito sa <ph name="SITE" />?</translation>
 <translation id="4500055235123625757">Masasagot ng Gemini ang mga tanong tungkol sa video o audio na na-play mo sa <ph name="LINK_BEGIN" />ilang website<ph name="LINK_END" />.</translation>
 <translation id="4500647907053779331">&amp;Isalin ang seleksyon sa <ph name="LANGUAGE" /></translation>
 <translation id="4502477450742595012">Mag-right click sa isang tab at piliin ang "Idagdag ang tab sa bagong grupo"</translation>
+<translation id="450300557121092531">Mga tab ayon sa device</translation>
 <translation id="4503362512377701151">Nakikita mo ang iyong mga kamakailang ginamit na grupo ng tab para madali kang makapagpatuloy kung saan ka huminto.
         <ph name="BREAK" />
         <ph name="BREAK" />
@@ -3257,6 +3276,7 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="4522570452068850558">Mga Detalye</translation>
 <translation id="4522600456902129422">Patuloy na payagan ang site na ito na makita ang clipboard</translation>
 <translation id="4523876148417776526">Hindi pa na-fetch ang mga sitelist ng XML.</translation>
+<translation id="4525145875333990752">Hindi available ang Gemini Enterprise sa Chrome</translation>
 <translation id="4526051299161934899">Mga naka-hide na na-save na grupo ng tab</translation>
 <translation id="4528216716764031072">Moderno (transparent)</translation>
 <translation id="4529455689802245339">Posibleng hindi gumana ang Live Caption ng Chrome</translation>
@@ -3288,6 +3308,7 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="4562155266774382038">I-dismiss ang suhestyon</translation>
 <translation id="4563883094055457792">I-restore ang split view</translation>
 <translation id="456449593072900590">I-delete sa paglabas</translation>
+<translation id="4564636746145660922">Suriin ang iyong koneksyon, pagkatapos ay subukan ulit.</translation>
 <translation id="4565377596337484307">Itago ang password</translation>
 <translation id="4565465014351935093">Ipakita Lang sa Page na Bagong Tab</translation>
 <translation id="4566417217121906555">I-mute ang mikropono</translation>
@@ -3326,6 +3347,7 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="4602776638371779614">Aktibong nagsa-scan ang tab na ito para sa mga Bluetooth device</translation>
 <translation id="4605026046465576953">Hindi mabubuksan ang app na ito dahil wala kang pahintulot para magpatakbo ng mga naka-isolate na web app</translation>
 <translation id="4606551464649945562">Huwag payagan ang mga site na gumawa ng 3D na mapa ng iyong kapaligiran o subaybayan ang posisyon ng camera</translation>
+<translation id="4606965546067937011">bilis, RAM, lag, pag-freeze, pag-crash, resource, paggamit, baterya, optimizer, mabagal, memory, memory saver</translation>
 <translation id="4607297000182742106">{GROUP_COUNT,plural, =1{I-delete ang grupo ng tab?}one{I-delete ang mga grupo ng tab?}other{I-delete ang mga grupo ng tab?}}</translation>
 <translation id="4607763915939540711">{FILE_LIMIT,plural, =1{Mag-upload ng 1 file na gagamitin sa iyong tanong}one{Mag-upload ng hanggang # file na gagamitin sa iyong tanong}other{Mag-upload ng hanggang # na file na gagamitin sa iyong tanong}}</translation>
 <translation id="4608500690299898628">&amp;Hanapin...</translation>
@@ -3380,6 +3402,7 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="4666483368282673356">Pamahalaan ang iyong history sa Gemini</translation>
 <translation id="4667646546186544608">mag-zoom out, paliitin, mas maliit, bawasan, babaan, i-scale down, pag-zoom ng page</translation>
 <translation id="4668929960204016307">,</translation>
+<translation id="4670516938999126440">Kailangang ilunsad ulit ang Chrome para patuloy na makapag-browse gamit ang Gemini na orihinal na nauugnay sa iyong Google Account</translation>
 <translation id="4670909875730475086">Congrats! Na-install na ang <ph name="APP_NAME" /> sa iyong device</translation>
 <translation id="4672759829555593783">Buksan ang <ph name="FILE_NAME" /> ngayon</translation>
 <translation id="4673785607287397025">Nagkakaproblema sa pagkonekta. Tiyaking gumagamit ng iisang network ang iyong Chromecast at computer, at subukan ulit.</translation>
@@ -3416,8 +3439,10 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="4699172675775169585">Mga naka-cache na larawan at file</translation>
 <translation id="4699357559218762027">(awtomatikong inilunsad)</translation>
 <translation id="4699473989647132421">Baybayin</translation>
+<translation id="4700248816060146237">Welcome sa Gemini Enterprise sa Chrome</translation>
 <translation id="4700734033170984447">Ibuod ang Page na Ito gamit ang Gemini</translation>
 <translation id="4705082603944362042">{MIN_PIN_LENGTH,plural, =1{Ilagay ang iyong bagong PIN. Dapat ay may hindi bababa sa isang character ang PIN, at puwede itong maglaman ng mga titik, numero, at iba pang character.}one{Ilagay ang iyong bagong PIN. Dapat ay may hindi bababa sa # character ang PIN, at puwede itong maglaman ng mga titik, numero, at iba pang character.}other{Ilagay ang iyong bagong PIN. Dapat ay may hindi bababa sa # na character ang PIN, at puwede itong maglaman ng mga titik, numero, at iba pang character.}}</translation>
+<translation id="4705416609012354006">Gamitin ang <ph name="USER_EMAIL_ADDRESS" /> sa bagong window ng profile. Mananatiling bukas ang iyong mga kasalukuyang tab.</translation>
 <translation id="4707337002099455863">Palagi sa Lahat ng Site</translation>
 <translation id="4708849949179781599">Quit <ph name="PRODUCT_NAME" /></translation>
 <translation id="4708892882822652439">Payagan din ang audio ng tab</translation>
@@ -3460,6 +3485,7 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="475088594373173692">Unang user</translation>
 <translation id="4751925628341802838">Para makuha ang iyong history mula sa iba mo pang device, mag-sign in at i-sync ang iyong history at mga tab sa <ph name="EMAIL" />. Makukuha mo rin ang iyong mga extension at higit pa sa lahat ng device mo. Puwede mong ihinto ang pag-sync anumang oras sa mga setting. Puwedeng i-personalize ng Google ang Search at iba pang serbisyo batay sa iyong history.</translation>
 <translation id="4754590344707355551">Pahusayin ang iyong browser gamit ang mga extension</translation>
+<translation id="4754903312643763797">Posibleng may mga nalalapat na ibang tuntunin sa privacy ng data</translation>
 <translation id="4756130875344525429">Para makuha ang iyong history mula sa <ph name="DEVICE" />, mag-sign in at mag-sync ng history at mga tab mo sa <ph name="EMAIL" />. Makukuha mo rin ang iyong naka-save na impormasyon at higit pa sa lahat ng device mo. Puwede mong ihinto ang pag-sync anumang oras sa mga setting. Puwedeng i-personalize ng Google ang Search at iba pang serbisyo batay sa iyong history.</translation>
 <translation id="4756378406049221019">Ihinto/I-reload</translation>
 <translation id="4756388243121344051">&amp;History</translation>
@@ -3565,7 +3591,6 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="485480310608090163">Higit pang setting at pahintulot</translation>
 <translation id="4857304314344645169">Makakita ng step-by-step na paliwanag ng anumang problem</translation>
 <translation id="4858913220355269194">Azkals</translation>
-<translation id="4860012864737017059">Kamakailang tab</translation>
 <translation id="4864334716800138793">Na-disable ng iyong organisasyon ang pag-set up ng profile sa trabaho</translation>
 <translation id="4865526064010209178"><ph name="TASK_TITLE" />: Ginagawa ang iyong gawain sa Gemini App sa Chrome. Tingnan ang Chrome para sa higit pang update</translation>
 <translation id="486635084936119914">Awtomatikong buksan ang ilang partikular na uri ng file pagkatapos ma-download</translation>
@@ -3705,7 +3730,6 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="5012016139642806466">Makuha ang iyong mga password at higit pa sa lahat ng device mo</translation>
 <translation id="5012523644916800014">Pamahalaan ang mga password at passkey</translation>
 <translation id="5015344424288992913">Nilulutas ang proxy...</translation>
-<translation id="5017250179386090956">Dina-download ang mga file ng annotation ng pangunahing node</translation>
 <translation id="5017529052065664584">Nakalipas na 15 minuto</translation>
 <translation id="5018207570537526145">Buksan ang website ng extension</translation>
 <translation id="5020008942039547742">Pumili ng ibang window</translation>
@@ -3752,6 +3776,7 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="5068553687099139861">ipakita ang mga password</translation>
 <translation id="5068919226082848014">Pizza</translation>
 <translation id="5070630163913211970">Ishe-share ang kasalukuyang tab sa Gemini kapag nagsimula ka ng bagong chat. <ph name="LINK_BEGIN" />Matuto pa tungkol sa AI at privacy<ph name="LINK_END" /></translation>
+<translation id="5071044909215005741">Ilunsad ulit ang Chrome para magsimulang mag-browse gamit ang Gemini Enterprise.</translation>
 <translation id="5071295820492622726">Bumalik sa mga kamakailang download</translation>
 <translation id="5071892329440114717">Ipakita ang mga detalye ng karaniwang proteksyon</translation>
 <translation id="5072836811783999860">Ipakita ang mga pinamamahalaang bookmark</translation>
@@ -3878,6 +3903,7 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="5206980963892466043">Nalalapat ang <ph name="BEGIN_LINK_TERMS" />Mga Tuntunin<ph name="END_LINK_TERMS" />, <ph name="BEGIN_LINK_LOCATION_TERMS" />Mga Tuntunin ng Lokasyon sa Korea<ph name="END_LINK_LOCATION_TERMS" />, at <ph name="BEGIN_LINK_PRIVACY" />Notification ng Privacy<ph name="END_LINK_PRIVACY" />.</translation>
 <translation id="5209320130288484488">Walang nahanap na mga device</translation>
 <translation id="5209513429611499188">Mga HID device na may mga paggamit mula sa page ng paggamit na <ph name="USAGE_PAGE" /></translation>
+<translation id="5210365745912300556">Isara ang tab</translation>
 <translation id="5211174138048232917">I-export ang Mga File ng History</translation>
 <translation id="5213114823401215820">Buksan ulit ang nakasarang grupo</translation>
 <translation id="5214639857958972833">Nagawa ang bookmark na '<ph name="BOOKMARK_TITLE" />.'</translation>
@@ -4143,6 +4169,7 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="5509914365760201064">Nagbigay: <ph name="CERTIFICATE_AUTHORITY" /></translation>
 <translation id="5510775624736435856">Kumuha ng Mga Paglalarawan ng Larawan mula sa Google</translation>
 <translation id="5512739112435045339">Magbakante ng espasyo sa iyong device. Pagkatapos, subukang mag-download ulit</translation>
+<translation id="5513121759801003159">Hindi maililipat ang history ng chat mo</translation>
 <translation id="5514315914873062345">Tab</translation>
 <translation id="5515048886012998157">Tumingin ng higit pang opsyon para sa <ph name="EXTENSION_NAME" /></translation>
 <translation id="5521078259930077036">Ito ba ang inaasahan mong home page?</translation>
@@ -4159,6 +4186,7 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="5535769176698670170">I-swap sa view sa itaas</translation>
 <translation id="5536642445914063887">Lumipat ng Profile</translation>
 <translation id="5537725057119320332">I-cast</translation>
+<translation id="553876896781261711">i-delete, alisin, seguridad, privacy, cleanup, storage, i-reset, cache, cookies, mabagal, bilis, history</translation>
 <translation id="5541091577812545428">Hindi nabago ang password</translation>
 <translation id="5542132724887566711">Profile</translation>
 <translation id="5543983818738093899">Hinahanap ang status...</translation>
@@ -4289,6 +4317,7 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="5689516760719285838">Lokasyon</translation>
 <translation id="568984110402742489">Hindi makapagpadala ng feedback</translation>
 <translation id="5691772641933328258">Hindi nakilala ang fingerprint</translation>
+<translation id="5693100627879528952">Matuto pa tungkol sa mga setting ng search engine at paghahanap sa site</translation>
 <translation id="5693255400847650006">Ginagamit ang mikropono</translation>
 <translation id="5693806089748511108">Mga skill mo</translation>
 <translation id="5694689722959820210">Gumawa ng grupo ng tab</translation>
@@ -4750,6 +4779,7 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="6214157047210274853">I-edit sa Google Wallet</translation>
 <translation id="621470880408090483">Huwag payagan ang mga site na kumonekta sa mga Bluetooth device</translation>
 <translation id="6215039389782910006">{1,plural, =1{Para mapanatiling ligtas ang iyong mga password, mala-lock ang <ph name="BRAND" /> pagkalipas ng 1 minutong walang aktibidad}one{Para mapanatiling ligtas ang iyong mga password, mala-lock ang <ph name="BRAND" /> pagkalipas ng # minutong walang aktibidad}other{Para mapanatiling ligtas ang iyong mga password, mala-lock ang <ph name="BRAND" /> pagkalipas ng # na minutong walang aktibidad}}</translation>
+<translation id="6215427500141060726">Sinusuri at ginagamit ang mga chat para i-train ang mga generative AI model. AI ang Gemini at puwede itong magkamali. Puwede mong <ph name="BEGIN_LINK_MANAGE_HISTORY" />pamahalaan ang iyong history<ph name="END_LINK_MANAGE_HISTORY" />, kasama ang <ph name="BEGIN_LINK_LOCATION_INFO" />impormasyon tungkol sa lokasyon mo<ph name="END_LINK_LOCATION_INFO" />. <ph name="BEGIN_LINK_LEARN_MORE" />Matuto pa tungkol sa iyong mga pagpipilian<ph name="END_LINK_LEARN_MORE" /></translation>
 <translation id="6216239400972191926">Mga tinanggihang site at app</translation>
 <translation id="6216696360484424239">Awtomatikong mag-sign in</translation>
 <translation id="6218961554829577610">Hindi ko gusto ang boses</translation>
@@ -4846,6 +4876,7 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="6334414747317381822">Makikita mo rito ang iyong mga skill</translation>
 <translation id="6336496072159969591">I-click ang icon na ito at pagkatapos ay i-save ito sa iyong computer</translation>
 <translation id="6337543438445391085">Posibleng may ilang personal na impormasyon pa ring kasama sa data. Tiyaking suriin ang mga na-export na file.</translation>
+<translation id="633872643108308775">Binago ang account</translation>
 <translation id="6339668969738228384">Gumawa ng bagong profile para sa <ph name="USER_EMAIL_ADDRESS" /></translation>
 <translation id="6341850831632289108">Tukuyin ang iyong aktwal na lokasyon</translation>
 <translation id="6342069812937806050">Ngayon lang</translation>
@@ -4897,10 +4928,12 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="6393550101331051049">Pinapayagang magpakita ng hindi secure na content</translation>
 <translation id="6394634179843537518">Magdagdag ng file</translation>
 <translation id="6395423953133416962">Ipadala ang <ph name="BEGIN_LINK1" />impormasyon ng system<ph name="END_LINK1" /> at <ph name="BEGIN_LINK2" />mga sukatan<ph name="END_LINK2" /></translation>
+<translation id="6397487714290370018">Ilunsad ulit para magsimulang mag-browse gamit ang Gemini Enterprise sa Chrome</translation>
 <translation id="6398765197997659313">Lumabas sa buong screen</translation>
 <translation id="639880411171387127">Ang pinili mo gamit ang Google Lens. Pindutin ang enter o backspace para i-delete ang iyong pinili gamit ang Google Lens</translation>
 <translation id="6400360390396538896">Palagi sa <ph name="ORIGIN" /></translation>
 <translation id="6400714103322134861">I-unfocus ang grupo ng tab</translation>
+<translation id="6401522392962817913">Sa pagpapatuloy, sumasang-ayon ka sa Mga Tuntunin ng Serbisyo ng Google Payments. Inilalarawan ng Notification ng Privacy kung paano pinapangasiwaan ang data mo. Sine-save sa Google Account mong <ph name="ACCOUNT" /> ang iyong card.</translation>
 <translation id="6402042774506839496">Para malaman kung bakit, makipag-ugnayan sa developer ng app</translation>
 <translation id="6402921224457714577">Puwedeng hilingin ng mga site na kontrolin at i-reprogram ang iyong mga MIDI device</translation>
 <translation id="6404511346730675251">I-edit ang bookmark</translation>
@@ -4948,6 +4981,7 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="6451861213630784801">Naka-sign out Ka</translation>
 <translation id="6453191633103419909">Kalidad ng Pag-project ng Tab/Screen</translation>
 <translation id="6453306703004115497">Isinalin sa <ph name="LANGUAGE" /></translation>
+<translation id="6454212815056355439">Maghanap sa on-device na AI</translation>
 <translation id="645433497989692531">Permanente nitong ide-delete ang iyong data mula sa pag-browse sa device na ito. Para ma-recover ang data, mag-sign in bilang</translation>
 <translation id="6455264371803474013">Sa mga partikular na site</translation>
 <translation id="6455521402703088376">Naka-off • In-unpublish ng developer nito ang extension na ito</translation>
@@ -4989,6 +5023,7 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="6499143127267478107">Nireresolba ang host sa proxy script...</translation>
 <translation id="6503077044568424649">Pinaka-nabisita</translation>
 <translation id="6504601948739128893">Hindi pinapayagang gamitin ang mga font na naka-install sa iyong device</translation>
+<translation id="6505525633061207363">mga kredensyal, pag-sign in, passkey, lock, vault, mga key, pag-log in, mag-log in, mag-sign in</translation>
 <translation id="6507194767856842483">{NUM_SUB_APP_INSTALLS,plural, =1{Gusto ng "<ph name="APP_NAME" />" na i-install ang sumusunod na app sa device na ito:}one{Gusto ng "<ph name="APP_NAME" />" na i-install ang mga sumusunod na app sa device na ito:}other{Gusto ng "<ph name="APP_NAME" />" na i-install ang mga sumusunod na app sa device na ito:}}</translation>
 <translation id="6508248480704296122">Kaugnay ng <ph name="NAME_PH" /></translation>
 <translation id="6508261954199872201">App: <ph name="APP_NAME" /></translation>
@@ -5021,6 +5056,7 @@ Suriin ang iyong mga password anumang oras sa <ph name="GOOGLE_PASSWORD_MANAGER"
 <translation id="6540488083026747005">Pinayagan mo ang third-party na cookies sa site na ito</translation>
 <translation id="6541638731489116978">Na-block ang site na ito sa pag-access sa iyong mga sensor ng paggalaw.</translation>
 <translation id="6542417422899025860">Awtomatikong alisin ang karamihan sa personal na impormasyon</translation>
+<translation id="6543442716664192638">Gumawa ng Profile?</translation>
 <translation id="654871471440386944">I-on ang caret browsing?</translation>
 <translation id="6549689063733911810">Kamakailan</translation>
 <translation id="6550675742724504774">Mga Pagpipilian</translation>
@@ -5119,6 +5155,7 @@ May # ka pang nakompromisong password. Inirerekomenda ng Google Password Manager
 <translation id="663569763553406962">Tingnan kung anong mga extension ang kayang magbasa o magbago ng site</translation>
 <translation id="6636258750460740634">History</translation>
 <translation id="6636623428211296678">Mag-explore pa ng mga setting sa ibaba o tapusin ngayon</translation>
+<translation id="6638255874883623697">Gemini Enterprise</translation>
 <translation id="6639405694338292402">Kasalukuyang naka-disable ang feature na Mga Kasanayan. I-update ang iyong Mga Setting ng Chrome para makapagsimula.</translation>
 <translation id="6639554308659482635">Memorya sa SQLite</translation>
 <translation id="6640268266988685324">Bukas na Tab</translation>
@@ -5141,6 +5178,7 @@ May # ka pang nakompromisong password. Inirerekomenda ng Google Password Manager
 <translation id="6659594942844771486">Tab</translation>
 <translation id="6660099350750552197"><ph name="WINDOW_TITLE" /> - Nagre-record ang camera</translation>
 <translation id="6660301751798595791">Pagpipiliang boses</translation>
+<translation id="6660618475263683726">Ilunsad ulit ang Chrome para patuloy na makapag-browse gamit ang Gemini.</translation>
 <translation id="666099631117081440">Mga server sa pag-print</translation>
 <translation id="6662339038589469159">Pumili ng text para magtanong sa Gemini</translation>
 <translation id="6662394424395160792">Gamitin ang Google Password Manager para mag-sign in nang mas mabilis sa mga site mula sa alinman sa iyong mga device</translation>
@@ -5155,6 +5193,7 @@ May # ka pang nakompromisong password. Inirerekomenda ng Google Password Manager
 <translation id="6670767097276846646">Puwedeng magdagdag ang ilang extension ng mga search engine sa Chrome</translation>
 <translation id="6672697278890207089">Ipasok ang iyong passphrase</translation>
 <translation id="6673353404516008367">Pinapanatili ng Incognito mode na <ph name="BEGIN_LINK" />pribado ang pag-browse mo sa ibang taong<ph name="END_LINK" /> gumagamit ng iyong device</translation>
+<translation id="6675643386639799976">Kung lilipat ka, hindi malilipat ang iyong history ng chat, pero puwede kang bumalik anumang oras sa mga setting.</translation>
 <translation id="6675717447295898330">Gumawa ng bagong profile para sa trabaho nang wala ang aking kasalukuyang data</translation>
 <translation id="6678604587151240716">Makikita ang malalaking alon sa dagat, at ang lupa sa malayong background. May mga bakas ng orange na liwanag sa kabilang bahagi ng horizon, sa isang kalangitang may madilim na mood.</translation>
 <translation id="6678717876183468697">URL ng Query</translation>
@@ -5174,6 +5213,7 @@ May # ka pang nakompromisong password. Inirerekomenda ng Google Password Manager
 <translation id="6694634756612002311">Pamahalaan ang pag-share</translation>
 <translation id="6697172646384837537">Piliin kung saan mag-i-import ng iyong mga password</translation>
 <translation id="6698810901424468597">Basahin at baguhin ang iyong data sa <ph name="WEBSITE_1" /> at <ph name="WEBSITE_2" /></translation>
+<translation id="6698843902793742388">Magpalipat-lipat sa mga profile anumang oras</translation>
 <translation id="6700480081846086223">I-cast ang <ph name="HOST_NAME" /></translation>
 <translation id="670121579181704262">Naka-on ang &amp;pag-sync</translation>
 <translation id="6701535245008341853">Hindi makuha ang profile.</translation>
@@ -5252,6 +5292,7 @@ May # ka pang nakompromisong password. Inirerekomenda ng Google Password Manager
 <translation id="6785779729084003225">Gamitin ang <ph name="FOCUS_TOGGLE_HOTKEY" /> para buksan ang Gemini sa Chrome</translation>
 <translation id="67862343314499040">Violet</translation>
 <translation id="6786480815699355166">Puwede lang isalin ang mga sinusuportahang wika para sa Instant Caption</translation>
+<translation id="6786498102134843646">Hindi ibabatay ang mga sagot sa mga file o serbisyong pinapamahalaan ng <ph name="DOMAIN" /></translation>
 <translation id="6786747875388722282">Mga Extension</translation>
 <translation id="6786804673213172567">Tier 3: MATAAS</translation>
 <translation id="6787531944787756058">naka-save lang ang username na <ph name="USER_EMAIL" /> sa device na ito. Tingnan ang mga detalye</translation>
@@ -5413,7 +5454,7 @@ May # ka pang nakompromisong password. Inirerekomenda ng Google Password Manager
 <translation id="6934597021412437058">Magagamit mo na ngayon ang split view para maghambing, mag-multitask, at higit pa</translation>
 <translation id="6941514251635934269">Magtanong tungkol sa dokumentong ito</translation>
 <translation id="694168622559714949">Nagtakda ang iyong administrator ng default na wika na hindi puwedeng baguhin</translation>
-<translation id="6941953303876950920">Nire-require ang muling paglulunsad para patuloy na makapag-browse gamit ang Gemini</translation>
+<translation id="6943803108751887058">Pindutin ang Escape para isara</translation>
 <translation id="6944854424004126054">Ibalik ang window</translation>
 <translation id="6945221475159498467">Pumili</translation>
 <translation id="694592694773692225">Na-block ang pag-redirect sa page na ito.</translation>
@@ -5491,7 +5532,7 @@ May # ka pang nakompromisong password. Inirerekomenda ng Google Password Manager
 <translation id="7015135594296285641">Payagan ang mga extension</translation>
 <translation id="7017219178341817193">Magdagdag ng bagong page </translation>
 <translation id="7017354871202642555">Hindi matakda ang mode pagkatapos matakda ang window.</translation>
-<translation id="7020606255631609371">Nire-require sa paglipat na ilunsad ulit ang Chrome.</translation>
+<translation id="7017401995560463366">Na-enable ng administrator ng browser na ito ang Gemini Enterprise sa Chrome. Na-set up ito ng <ph name="DOMAIN" /> para sa trabaho. Puwede itong maghanap ng impormasyon o magbigay ng mga sagot na nakabatay sa mga file at serbisyo ng organisasyon.</translation>
 <translation id="7020810150082302220">Binago ang iyong default browser</translation>
 <translation id="7020961208013161090">Mga extension at skill</translation>
 <translation id="7022562585984256452">Naitakda na ang iyong home page.</translation>
@@ -5611,6 +5652,7 @@ May # ka pang nakompromisong password. Inirerekomenda ng Google Password Manager
 <translation id="7165263843655074092">Mayroon kang standard na proteksyon sa seguridad sa device na ito</translation>
 <translation id="7166017546802325772">Walang update sa grupong ito</translation>
 <translation id="7167486101654761064">&amp;Laging buksan ang uri ng mga file na ito</translation>
+<translation id="7167492035723448423">Bumalik sa <ph name="USER_EMAIL" /></translation>
 <translation id="7168109975831002660">Minimum na laki ng font</translation>
 <translation id="7171000599584840888">Magdagdag ng Profile...</translation>
 <translation id="7172470549472604877">{NUM_TABS,plural, =1{Magdagdag ng tab sa bagong grupo}one{Magdagdag ng mga tab sa bagong grupo}other{Magdagdag ng mga tab sa bagong grupo}}</translation>
@@ -5681,11 +5723,13 @@ May # ka pang nakompromisong password. Inirerekomenda ng Google Password Manager
 <translation id="7227458944009118910">Puwede ring mangasiwa ng mga link ng protocol ang mga app na nakalista sa ibaba. Hihingi ng pahintulot ang iba pang app.</translation>
 <translation id="7232962679391151113">{BOOKMARK_COUNT,plural, =1{Mase-save ang 1 bookmark at iba pang item sa device lang na ito. Para magamit ang mga ito sa iba mo pang device, i-save ang mga ito sa iyong Google Account.}one{Mase-save ang {BOOKMARK_COUNT} bookmark at iba pang item sa device lang na ito. Para magamit ang mga ito sa iba mo pang device, i-save ang mga ito sa iyong Google Account.}other{Mase-save ang {BOOKMARK_COUNT} na bookmark at iba pang item sa device lang na ito. Para magamit ang mga ito sa iba mo pang device, i-save ang mga ito sa iyong Google Account.}}</translation>
 <translation id="723343421145275488">Maghanap ng Mga Larawan gamit ang <ph name="VISUAL_SEARCH_PROVIDER" /></translation>
+<translation id="7234562059184754703">Lumipat sa <ph name="USER_EMAIL_ADDRESS" /> sa window na ito. Mananatiling bukas ang iyong mga kasalukuyang tab.</translation>
 <translation id="7235716375204803342">Kinukuha ang mga aktibidad...</translation>
 <translation id="7235737137505019098">Walang sapat na espasyo para sa higit pang account ang iyong security key.</translation>
 <translation id="7235873936132740888">Mapapangasiwaan ng mga site ang mga espesyal na gawain kapag nag-click ka sa ilang partikular na uri ng mga link, tulad ng paggawa ng bagong mensahe sa iyong email client o pagdaragdag ng mga bagong event sa online na kalendaryo mo</translation>
 <translation id="7237454422623102448">Mga Setting ng System</translation>
 <translation id="7237820815228048635">Para sa <ph name="EXAMPLE_DOMAIN_1" />, <ph name="EXAMPLE_DOMAIN_2" /></translation>
+<translation id="7238677216545503547">Posibleng kailanganin mong i-refresh ang mga page para sa ilang Google app, gaya ng Gmail o YouTube.</translation>
 <translation id="7239401402533584029">Tinutulungan kang magsulat ng kahit ano sa web sa pamamagitan ng pagpapaganda pa rito o pagbibigay ng creative na inspirasyon</translation>
 <translation id="7241763419756062043">Piliin ang iyong kalidad ng paghahanap at pag-browse</translation>
 <translation id="7243092385765551741">I-delete ang passkey?</translation>
@@ -5761,6 +5805,7 @@ May # ka pang nakompromisong password. Inirerekomenda ng Google Password Manager
 <translation id="731827437403763009">Mga innovation sa AI</translation>
 <translation id="7319983568955948908">Ihinto ang Pagbabahagi</translation>
 <translation id="7321545336522791733">Hindi makakonekta sa server</translation>
+<translation id="7321838786611890851">Posibleng walang proteksyong na-set up ng <ph name="DOMAIN" /> ang iyong mga interaction sa Gemini, at posibleng may ibang mga tuntunin sa privacy ng data na nalalapat</translation>
 <translation id="7322515217754205362">Mga Pahintulot sa Site</translation>
 <translation id="7324020307732396723">Buksan ang Mga Setting ng Wika</translation>
 <translation id="7325209047678309347">Nag-jam ang papel</translation>
@@ -6057,6 +6102,7 @@ May # ka pang nakompromisong password. Inirerekomenda ng Google Password Manager
 <translation id="7653354650639364202">{0,plural, =1{Isara ang Isolated window}one{Isara ang Naka-isolate (# window)}other{Isara ang Naka-isolate (# na window)}}</translation>
 <translation id="7654941827281939388">Ginagamit na ang account na ito sa computer na ito.</translation>
 <translation id="7655411746932645568">Puwedeng hilingin ng mga site na kumonekta sa mga serial port</translation>
+<translation id="7656674791025857763">Mag-sign in para magamit ang <ph name="ASSISTANT_NAME" /></translation>
 <translation id="7657090467145778067">Maliliit na natipid</translation>
 <translation id="7657218410916651670">Posibleng ma-save ang <ph name="BEGIN_LINK_GOOGLE" />iba pang anyo ng aktibidad<ph name="END_LINK_GOOGLE" /> sa iyong Google Account kapag naka-sign in ka. Puwede mong i-delete ang mga ito anumang oras.</translation>
 <translation id="7658239707568436148">Kanselahin</translation>
@@ -6190,7 +6236,6 @@ Puwedeng kasama rito ang impormasyon tungkol sa naka-install na software, mga fi
 <translation id="7804072833593604762">Isinara ang Tab</translation>
 <translation id="7805768142964895445">Katayuan</translation>
 <translation id="7805906048382884326">Isara ang tip</translation>
-<translation id="7806659658565827531">I-annotate ang pangunahing node</translation>
 <translation id="7807711621188256451">Palaging pahintulutan ang <ph name="HOST" /> na i-access ang iyong camera</translation>
 <translation id="7810202088502699111">Hinarangan ang mga pop-up sa pahinang ito.</translation>
 <translation id="7810951505946824824">Nagiging posible ang Chrome sa pamamagitan ng open source na proyektong Chromium at iba pang <ph name="BEGIN_HIGHLIGHT" />open source<ph name="END_HIGHLIGHT" /> na software.</translation>
@@ -6243,9 +6288,9 @@ Puwedeng kasama rito ang impormasyon tungkol sa naka-install na software, mga fi
 <translation id="7870005751202275328">I-click ang address bar</translation>
 <translation id="7876027585589532670">Hindi ma-edit ang shortcut</translation>
 <translation id="7876243839304621966">Alisin lahat</translation>
+<translation id="7876303817029245204">Hindi maililipat ang history ng chat mo.</translation>
 <translation id="7877212753140190672">Magtanong tungkol sa larawang ito</translation>
 <translation id="7877451762676714207">Hindi alam na error sa server. Pakisubukang muli, o makipag-ugnay sa administrator ng server.</translation>
-<translation id="7878848322697986074">Hindi available ang Gemini Enterprise para sa Gemini sa Chrome</translation>
 <translation id="7879631849810108578">Naitakda na ang shortcut: <ph name="IDS_SHORT_SET_COMMAND" /></translation>
 <translation id="788453346724465748">Nilo-load ang impormasyon ng account...</translation>
 <translation id="7887174313503389866">Magsagawa ng guided tour tungkol sa mga pangunahing kontrol sa privacy at seguridad. Para sa higit pang opsyon, pumunta sa mga indibidwal na setting.</translation>
@@ -6269,6 +6314,7 @@ Puwedeng kasama rito ang impormasyon tungkol sa naka-install na software, mga fi
 <translation id="7904492297081735975">&amp;Buksan ang manager ng bookmark</translation>
 <translation id="7907312522152480478">Para makuha ang iyong mga tab mula sa iba mo pang device, i-verify na ikaw ito at i-sync ang iyong history at mga tab. Puwede mong ihinto ang pag-sync anumang oras sa mga setting. Puwedeng i-personalize ng Google ang Search at iba pang serbisyo batay sa iyong history.</translation>
 <translation id="7907837847548254634">Magpakita ng mabilisang highlight sa naka-focus na object</translation>
+<translation id="7908205867885088429">Matuto pa tungkol sa pag-restore ng mga setting sa default</translation>
 <translation id="7908835530772972485">I-delete ang data kapag isinara mo ang lahat ng window</translation>
 <translation id="7909324225945368569">I-rename ang iyong profile</translation>
 <translation id="7909969815743704077">Na-download sa Incognito</translation>
@@ -6309,6 +6355,7 @@ Puwedeng kasama rito ang impormasyon tungkol sa naka-install na software, mga fi
 <translation id="7946243258100028201">Magagawa ng <ph name="ORIGIN" /> na tingnan at gumawa ng sarili nitong mga kopya ng mga file sa <ph name="FOLDERNAME" /> hanggang sa isara mo ang lahat ng tab para sa site na ito</translation>
 <translation id="7946586320617670168">Dapat ay secure ang pinagmulan</translation>
 <translation id="794676567536738329">Kumpirmahin ang Mga Pagpapahintulot</translation>
+<translation id="7947179918742716848">Ginawa ang profile para kay <ph name="USER_EMAIL" />. Puwede kang bumalik sa iba mo pang profile sa menu na ito.</translation>
 <translation id="7947962633355574091">K&amp;opyahin ang Address ng Video</translation>
 <translation id="7947964080535614577">Karaniwang nagpapakita ng mga ad ang mga site para makapagbigay ang mga ito ng content o mga serbisyo nang libre. Pero, kilalang nagpapakita ng mga nakakasagabal o nakakapanlinlang na ad ang ilang site.</translation>
 <translation id="7949038991703929816">Hindi na-load ang history. Tiyaking may mga valid na log ng updater ang mga file.</translation>
@@ -6416,7 +6463,6 @@ Ilagay ang iyong key file sa ligtas na lugar. Kailangan mo ito upang lumikha ng 
 <translation id="8045752459073395242">Matuto pa tungkol sa paggamit ng generative AI sa trabaho</translation>
 <translation id="8045923671629973368">Maglagay ng application ID o URL ng webstore</translation>
 <translation id="804786196054284061">Kasunduan sa Lisensya ng End User</translation>
-<translation id="8048596485169033655">Dina-download ang mga file ng annotation ng pangunahing node… <ph name="PERCENT" />%</translation>
 <translation id="8048977114738515028">Gumawa ng desktop shortcut sa iyong device para direktang ma-access ang profile na ito</translation>
 <translation id="8049122382261047457">Maghanap ng anumang larawan gamit ang Google Lens</translation>
 <translation id="8050038245906040378">Microsoft Commercial Code Signing</translation>
@@ -6429,6 +6475,7 @@ Ilagay ang iyong key file sa ligtas na lugar. Kailangan mo ito upang lumikha ng 
 <translation id="8054517699425078995">Maaaring mapinsala ng ganitong uri ng file ang iyong device. Gusto mo pa rin bang panatilihin ang <ph name="FILE_NAME" />?</translation>
 <translation id="8054883179223321715">Available para sa mga partikular na site ng video</translation>
 <translation id="8058655154417507695">Taon ng pag-expire</translation>
+<translation id="8058859727260002063">Ginawang <ph name="USER_EMAIL" /></translation>
 <translation id="8058986560951482265">Magalaw</translation>
 <translation id="8059417245945632445">&amp;Inspeksyunin ang mga device</translation>
 <translation id="8061091456562007989">Ibalik ito sa dati</translation>
@@ -6521,11 +6568,13 @@ Ilagay ang iyong key file sa ligtas na lugar. Kailangan mo ito upang lumikha ng 
 <translation id="8163152278172770963">Huwag payagan ang mga site na awtomatikong pumasok sa picture-in-picture</translation>
 <translation id="8163708146810922598">pinakaluma</translation>
 <translation id="8164842729077473463">Patuloy na i-block ang site na ito sa paggamit ng mga identifier para mag-play ng pinoprotektahang content</translation>
+<translation id="8168423969194642240">Puwede ka na ngayong mag-browse gamit ang Gemini na binuo para sa trabaho. Puwede itong maghanap ng impormasyon o magbigay ng mga sagot na nakabatay sa mga file at serbisyo ng iyong organisasyon.</translation>
 <translation id="8168435359814927499">Content</translation>
 <translation id="8169165065843881617">{NUM_TABS,plural, =1{Idagdag ang Tab sa Listahan ng Babasahin}one{Idagdag ang Mga Tab sa Listahan ng Babasahin}other{Idagdag ang Mga Tab sa Listahan ng Babasahin}}</translation>
 <translation id="8174047975335711832">Impormasyon ng device</translation>
 <translation id="8176332201990304395">Pink at puti</translation>
 <translation id="8177318697334260664">{NUM_TABS,plural, =1{Ilipat ang tab sa bagong window}one{Maglipat ng mga tab sa bagong window}other{Maglipat ng mga tab sa bagong window}}</translation>
+<translation id="8177438555390725227">Nagawa ang profile</translation>
 <translation id="8178657161962192959">Binuksan mo kahapon</translation>
 <translation id="8180785270975217276">Na-on ang Energy Saver</translation>
 <translation id="8181132988581553950">Magkakaroon ng access ang Gemini sa mga site na may access ka rin, kasama ang mga site kung saan ka naka-sign in. Magse-share ito ng kinakailangang impormasyon sa mga third party, na posibleng may kasamang personal na impormasyon na posibleng sensitibo para sa iyo.</translation>
@@ -6733,7 +6782,6 @@ Ilagay ang iyong key file sa ligtas na lugar. Kailangan mo ito upang lumikha ng 
 <translation id="8403807918453631441">Masusuri ng <ph name="BRAND" /> ang iyong mga password kapag na-save mo ang mga ito</translation>
 <translation id="8405118833120731611">{0,plural, =1{Isara ang profile na ito}one{Isara ang profile na ito (# window)}other{Isara ang profile na ito (# na window)}}</translation>
 <translation id="8407199357649073301">Antas ng Log:</translation>
-<translation id="8410079205308393430">Ipakita ang mga suhestyon</translation>
 <translation id="8412136526970428322">Pinayagan ang <ph name="PERMISSION" /> at <ph name="COUNT" /> pa</translation>
 <translation id="8413795581997394485">Nagpoprotekta laban sa mga site, download, at extension na kilalang mapanganib. Kapag bumisita ka sa isang site, magpapadala ang Chrome ng na-obfuscate na bahagi ng URL sa Google sa pamamagitan ng server ng privacy na nagha-hide ng IP address. Kung may gagawing kahina-hinala ang isang site, ipapadala rin ang mga buong URL at bahagi ng content page.</translation>
 <translation id="8414396119627470038">Mag-sign in sa <ph name="SITE_ETLD_PLUS_ONE" /> gamit ang <ph name="IDENTITY_PROVIDER_ETLD_PLUS_ONE" /></translation>
@@ -6757,6 +6805,7 @@ Ilagay ang iyong key file sa ligtas na lugar. Kailangan mo ito upang lumikha ng 
 <translation id="8434837876193928924">Mga detalye ng grupo ng tab</translation>
 <translation id="8435951291982398331">{NUM_TABS,plural, =1{Ayusin ang tab na ito}one{Ayusin ang mga tab na ito}other{Ayusin ang mga tab na ito}}</translation>
 <translation id="8436800506934625875">Gumawa ng alphanumeric na PIN sa pag-recover para sa Google Password Manager</translation>
+<translation id="8437114898564982762">Naka-sign in ka sa iba pang Google app sa computer na ito bilang <ph name="USER_EMAIL" /></translation>
 <translation id="8438518537545182071">Papanatilihin ka nang mas ligtas online ng mga pinili ng iyong magulang</translation>
 <translation id="8438566539970814960">Mas pahusayin ang mga paghahanap at pag-browse</translation>
 <translation id="8439351243086395033">Magpadala ng mga mensahe sa at makatanggap ng mga mensahe mula sa mga Bluetooth device gamit ang Low Energy.</translation>
@@ -6867,6 +6916,7 @@ Ilagay ang iyong key file sa ligtas na lugar. Kailangan mo ito upang lumikha ng 
 <translation id="8551388862522347954">Mga Lisensya</translation>
 <translation id="8552102814346875916">I-save sa listahang "palaging panatilihing aktibo ang mga site na ito"</translation>
 <translation id="8552947739661397736">I-take over ang gawain, kasalukuyang kontrolado ng Gemini</translation>
+<translation id="8555042096950728024">I-drag o gamitin ang mga arrow key para ayusin ulit</translation>
 <translation id="8555069853078399592"><ph name="ACTION_TOOLTIP" /> - ipinapakita ang mga na-expand na content</translation>
 <translation id="8557022314818157177">Patuloy na pindutin ang iyong security key hanggang ma-capture ang fingerprint mo</translation>
 <translation id="8557100046150195444">Gamitin ang Touch ID para magpatuloy</translation>
@@ -6913,6 +6963,7 @@ Ilagay ang iyong key file sa ligtas na lugar. Kailangan mo ito upang lumikha ng 
 <translation id="8606857385325125054">Na-install ng <ph name="PARENT_APP_NAME" /> ang app na ito. Kapag na-uninstall ang <ph name="APP_NAME" />, hindi maaapektuhan ang <ph name="PARENT_APP_NAME" /> o anupamang app na na-install nito.</translation>
 <translation id="8607661817136110841">Ang iyong mga grupo ng tab</translation>
 <translation id="860907040896565281">I-customize ang Keyboard Shortcut...</translation>
+<translation id="8609384931113445781">Hindi maililipat ang iyong history ng chat, pero makikita mo pa rin ito sa <ph name="GEMINI_URL" />. Puwede ka ring bumalik sa Gemini na orihinal na nauugnay sa iyong Google Account anumang oras sa mga setting.</translation>
 <translation id="8609465669617005112">Ilipat sa itaas</translation>
 <translation id="8611922158252451755">Mae-edit ng sinumang may link ang lahat ng tab, kaya mag-ingat sa pag-share. Mag-e-expire ang link sa loob ng 48 oras.</translation>
 <translation id="8612252270453580753">&amp;Hanapin ang video frame gamit ang <ph name="VISUAL_SEARCH_PROVIDER" /></translation>
@@ -7031,6 +7082,7 @@ Ilagay ang iyong key file sa ligtas na lugar. Kailangan mo ito upang lumikha ng 
 <translation id="8715480913140015283">Ginagamit ng tab sa background ang iyong camera</translation>
 <translation id="8716050156658570300">Puwedeng hilingin ng mga site na gamitin ang mga sensor ng paggalaw at liwanag</translation>
 <translation id="8717864919010420084">Kopyahin ang Link</translation>
+<translation id="871802252366489669">Bumalik sa <ph name="USER_EMAIL" /></translation>
 <translation id="8719472795285728850">Nakikinig para sa mga aktibidad ng extension...</translation>
 <translation id="8721093493695533465">Ide-delete nito ang <ph name="TOTAL_USAGE" /> na data na na-store ng mga ipinapakitang site at naka-install na app</translation>
 <translation id="8724859055372736596">&amp;Ipakita sa Folder</translation>
@@ -7122,6 +7174,7 @@ Puwedeng kasama rito ang impormasyon tungkol sa naka-install na software, mga fi
 <translation id="8813937837706331325">Katamtamang natipid</translation>
 <translation id="8815742860876889867">Buksan ang link sa I&amp;solated window</translation>
 <translation id="881799181680267069">Hide Others</translation>
+<translation id="8820301999480837183">Naka-focus sa grupong <ph name="GROUP_NAME" /></translation>
 <translation id="8820817407110198400">Mga Bookmark</translation>
 <translation id="8821206216942230957">Walang access ang iyong account sa Gemini sa Chrome</translation>
 <translation id="8823514049557262177">Kopyahin ang text ng link</translation>
@@ -7161,6 +7214,7 @@ Puwedeng kasama rito ang impormasyon tungkol sa naka-install na software, mga fi
 <translation id="8863753581171631212">Buksan ang link sa bagong <ph name="APP" /></translation>
 <translation id="8864055848767439877">Ibinabahagi ang <ph name="TAB_NAME" /> sa <ph name="APP_NAME" /></translation>
 <translation id="8864104359314908853">Na-save ang password mo</translation>
+<translation id="8864621997418130768">Ilunsad ulit para patuloy na makapag-browse gamit ang Gemini</translation>
 <translation id="8866424952450451412">Pamahalaan ang iyong mga custom na workflow na pinapagana ng</translation>
 <translation id="8867102760244540173">Maghanap sa mga tab...</translation>
 <translation id="8867568208303837180">Ipinapadala...</translation>
@@ -7374,6 +7428,7 @@ Puwedeng kasama rito ang impormasyon tungkol sa naka-install na software, mga fi
 <translation id="9096776523567481218">hindi lokal na naka-install</translation>
 <translation id="9099383880226822604">Rainforest</translation>
 <translation id="9100765901046053179">Mga advanced na setting</translation>
+<translation id="9100928301185810363">Naka-focus sa grupong walang pangalan - <ph name="GROUP_CONTENTS" /></translation>
 <translation id="9103341231213089378">Para magkapag-cast, bigyan ng access ang Chrome sa: <ph name="IDS_MEDIA_ROUTER_LOCAL_DISCOVERY_PERMISSION_REJECTED_LINK" /> &gt; Lokal na Network &gt; Chrome</translation>
 <translation id="9103868373786083162">Pindutin upang bumalik, gamitin ang menu ng konteksto upang makita ang history</translation>
 <translation id="9107096627210171112">I&amp;salin...</translation>
@@ -7418,6 +7473,7 @@ Puwedeng kasama rito ang impormasyon tungkol sa naka-install na software, mga fi
 <translation id="9148126808321036104">Muling mag-sign in</translation>
 <translation id="9148963623915467028">Maa-access ng site na ito ang iyong lokasyon.</translation>
 <translation id="9149350223856106714">Magtanong sa Google Tungkol sa Page na Ito</translation>
+<translation id="9149838591339335235">Magpalit ng account?</translation>
 <translation id="9149866541089851383">I-edit...</translation>
 <translation id="9150045010208374699">Gamitin ang iyong camera</translation>
 <translation id="9154194610265714752">Na-update</translation>

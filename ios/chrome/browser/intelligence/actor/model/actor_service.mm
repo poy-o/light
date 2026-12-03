@@ -19,7 +19,9 @@
 #import "components/actor/core/journal_details_builder.h"
 #import "components/actor/core/task_source_info.h"
 #import "components/actor/public/mojom/actor_types.mojom.h"
+#import "components/optimization_guide/core/hints/optimization_guide_decider.h"
 #import "components/optimization_guide/proto/features/actions_data.pb.h"
+#import "components/optimization_guide/proto/hints.pb.h"
 #import "ios/chrome/browser/intelligence/actor/model/actor_engine.h"
 #import "ios/chrome/browser/intelligence/actor/model/actor_enterprise_policy_checker_ios.h"
 #import "ios/chrome/browser/intelligence/actor/model/actor_task.h"
@@ -147,6 +149,11 @@ ActorService::ActorService(ProfileIOS* profile)
   weak_this_ = weak_ptr_factory_.GetWeakPtr();
   can_act_on_web_subscription_ = policy_checker_->AddCanActOnWebChangedCallback(
       base::BindRepeating(&ActorService::OnCanActOnWebChanged, weak_this_));
+  if (optimization_guide::OptimizationGuideDecider* optimization_guide_decider =
+          profile_context_resolver_->GetOptimizationGuideDecider()) {
+    optimization_guide_decider->RegisterOptimizationTypes(
+        {optimization_guide::proto::GLIC_ACTION_PAGE_BLOCK});
+  }
 }
 
 ActorService::~ActorService() {
@@ -426,10 +433,17 @@ void ActorService::StartTabObservation(ActorTaskId task_id,
           last_committed_url, task_id, MakeBrowserTrackUUID(task_id),
           "RequestTabObservation", /*details=*/{});
 
+  // Includes Autofill annotations and paid content markers, like desktop.
+  // Cross-site frames stay excluded: they are redacted in the APC and
+  // recorded in `ScreenshotInfo.iframe_info` for server-side blackout.
+  // TODO(crbug.com/590593880): Include cross-site frames, like desktop, once
+  // `ScreenshotInfo.iframe_info` covers all grafted iframes, so the server can
+  // still black out cross-site frames in the screenshot.
   PageContextWrapperConfigBuilder builder;
-  builder.SetUseRichExtraction(true);
+  builder.SetDefaultRichExtraction(true);
   builder.SetUseRichExtractionWithActionable(true);
   builder.SetIncludeSameSiteOnly(true);
+  builder.SetExtractAutofill(true);
   builder.SetSnapshotCachePolicy(
       PageContextWrapperConfig::SnapshotCachePolicy::kBypassCache);
   PageContextWrapperConfig config = builder.Build();

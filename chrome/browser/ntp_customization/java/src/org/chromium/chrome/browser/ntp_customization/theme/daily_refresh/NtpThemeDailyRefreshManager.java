@@ -13,6 +13,7 @@ import androidx.annotation.ColorInt;
 import androidx.annotation.VisibleForTesting;
 
 import org.chromium.base.Callback;
+import org.chromium.base.ContextUtils;
 import org.chromium.base.ResettersForTesting;
 import org.chromium.base.TimeUtils;
 import org.chromium.build.annotations.NullMarked;
@@ -25,6 +26,7 @@ import org.chromium.chrome.browser.ntp_customization.theme.theme_collections.Cus
 import org.chromium.chrome.browser.ntp_customization.theme.upload_image.BackgroundImageInfo;
 import org.chromium.chrome.browser.ntp_customization.theme_sync.data.NtpBackgroundDataColor;
 import org.chromium.chrome.browser.ntp_customization.theme_sync.data.NtpBackgroundDataManager;
+import org.chromium.chrome.browser.ntp_customization.theme_sync.data.NtpBackgroundDataThemeCollection;
 import org.chromium.chrome.browser.ntp_customization.theme_sync.data.PlatformType;
 
 import java.util.concurrent.Executor;
@@ -100,13 +102,16 @@ public class NtpThemeDailyRefreshManager {
      * applied, it reads the image for the refreshed theme.
      */
     public void readNtpBackgroundImageForThemeCollection(
-            Callback<@Nullable Bitmap> callback, Executor executor, @Nullable String filePath) {
+            Callback<@Nullable Bitmap> callback, Executor executor) {
         if (mIsDailyUpdateApplied) {
             NtpCustomizationUtils.readDailyRefreshNtpBackgroundImage(callback, executor);
             return;
         }
 
-        NtpCustomizationUtils.readNtpBackgroundImage(callback, executor, filePath);
+        NtpCustomizationUtils.readNtpBackgroundImage(
+                callback,
+                executor,
+                NtpCustomizationUtils.getBackgroundImageFilePathFromSharedPreference());
     }
 
     /**
@@ -119,6 +124,27 @@ public class NtpThemeDailyRefreshManager {
         }
 
         return NtpCustomizationUtils.getCustomBackgroundInfoFromSharedPreference();
+    }
+
+    /**
+     * Returns the file ID hash for a theme collection image, or null when theme sync is off.
+     *
+     * <p>If a daily refresh just rotated to a new image, the saved path is still the old image, so
+     * this hashes the new image's URL. Otherwise, it reads the hash from the saved path.
+     *
+     * @param customBackgroundInfo The current {@link CustomBackgroundInfo}. Already points to the
+     *     new image during a daily refresh.
+     */
+    public @Nullable String getNtpBackgroundImageFileIdHashForThemeCollection(
+            CustomBackgroundInfo customBackgroundInfo) {
+        if (!NtpCustomizationUtils.isNTPCustomizationSyncEnabled()) return null;
+
+        if (mIsDailyUpdateApplied) {
+            return NtpCustomizationUtils.getFileIdHashFromUrl(customBackgroundInfo.backgroundUrl);
+        }
+
+        return NtpCustomizationUtils.getFileIdHashFromFilePath(
+                NtpCustomizationUtils.getBackgroundImageFilePathFromSharedPreference());
     }
 
     /**
@@ -140,8 +166,8 @@ public class NtpThemeDailyRefreshManager {
     /**
      * Checks if daily refresh for a theme collection should be applied and updates the status if
      * needed. The refresh is only applied if the next image has been prefetched. The daily refresh
-     * info is only saved after the image file has been completely written. Otherwise, it is skipped
-     * and the next image is fetched again in {@link #maybeSaveDailyRefreshAndReset}.
+     * info is only saved after the image file has been completely written. Otherwise, the refresh
+     * is skipped and the next image is fetched at deferred startup.
      */
     @VisibleForTesting
     public void maybeApplyDailyRefreshForThemeCollection() {
@@ -239,13 +265,10 @@ public class NtpThemeDailyRefreshManager {
      *
      * @param context The Activity context used to build the theme history entry of a rotated Chrome
      *     color; theme colors mustn't be resolved with the application context. It isn't retained.
-     * @param onDailyRefreshThemeCollectionApplied Run if the background is a theme collection and a
-     *     daily refresh was applied or skipped, to fetch the image for the next daily refresh.
      */
-    public void maybeSaveDailyRefreshAndReset(
-            Context context, Runnable onDailyRefreshThemeCollectionApplied) {
+    public void maybeSaveDailyRefreshAndReset(Context context) {
         if ((!mIsDailyUpdateApplied && !mShouldSkipDailyRefreshForThemeCollection)
-                || !NtpCustomizationUtils.isNtpThemeCustomizationEnabledByPolicy()) {
+                || !NtpCustomizationUtils.isNtpThemeEditableByUser()) {
             return;
         }
 
@@ -254,13 +277,13 @@ public class NtpThemeDailyRefreshManager {
             maybeReplaceDailyRefreshChromeColorInHistory(context, mNtpThemeColorId);
         }
 
-        if (NtpCustomizationUtils.getNtpBackgroundTypeFromSharedPreference() == THEME_COLLECTION) {
-            // A skipped daily refresh has no prefetched image to commit. A stale daily refresh
-            // image file may exist, which mustn't replace the current image.
-            if (mIsDailyUpdateApplied) {
-                NtpCustomizationUtils.commitThemeCollectionDailyRefresh();
-            }
-            onDailyRefreshThemeCollectionApplied.run();
+        // A skipped daily refresh has no prefetched image to commit. A stale daily refresh image
+        // file may exist, which mustn't replace the current image.
+        if (mIsDailyUpdateApplied
+                && NtpCustomizationUtils.getNtpBackgroundTypeFromSharedPreference()
+                        == THEME_COLLECTION) {
+            NtpCustomizationUtils.commitThemeCollectionDailyRefresh(
+                    NtpThemeDailyRefreshManager::maybeReplaceDailyRefreshThemeCollectionInHistory);
         }
 
         if (mLastDailyUpdateTimestamp != null) {
@@ -292,6 +315,20 @@ public class NtpThemeDailyRefreshManager {
                                 PlatformType.ANDROID,
                                 colorId,
                                 /* isChromeColorDailyRefreshEnabled= */ true));
+    }
+
+    /**
+     * Replaces the collection's local history entry with the rotated image and deletes the previous
+     * image file if nothing else uses it. Runs on a background thread.
+     *
+     * @param rotatedData The rotated background data after its image file has been moved.
+     */
+    private static void maybeReplaceDailyRefreshThemeCollectionInHistory(
+            NtpBackgroundDataThemeCollection rotatedData) {
+        // Use the application context instead of passing an Activity context to a background
+        // thread. Safe here: this only updates saved JSON and does not render UI.
+        new NtpBackgroundDataManager(ContextUtils.getApplicationContext())
+                .maybeReplaceUserSelectedBackgroundInPlace(rotatedData);
     }
 
     /**

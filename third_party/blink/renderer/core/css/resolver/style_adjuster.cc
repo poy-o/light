@@ -795,9 +795,9 @@ void StyleAdjuster::AdjustStyleForDisplay(
     builder.SetIsInBlockifyingDisplay();
     if (builder.Display() != EDisplay::kContents) {
       builder.SetDisplay(EquivalentBlockDisplay(builder.Display()));
-      if (!builder.HasOutOfFlowPosition()) {
-        builder.SetIsFlexOrGridOrCustomItem();
-      }
+      builder.SetIsFlexOrGridOrCustomItem(!builder.HasOutOfFlowPosition());
+    } else {
+      builder.SetIsFlexOrGridOrCustomItem(false);
     }
     if (layout_parent_style.IsDisplayFlex() ||
         layout_parent_style.IsDisplayWebkitBox() ||
@@ -811,6 +811,8 @@ void StyleAdjuster::AdjustStyleForDisplay(
       builder.SetIsContentDrawableCanvasChild();
       builder.SetPosition(EPosition::kStatic);
     }
+  } else {
+    builder.SetIsFlexOrGridOrCustomItem(false);
   }
 
   if (layout_parent_style.InlinifiesChildren() &&
@@ -829,8 +831,10 @@ void StyleAdjuster::AdjustStyleForDisplay(
       }
     }
     DCHECK(!builder.IsFloating());
-    builder.SetIsInInlinifyingDisplay();
+    builder.SetIsInInlinifyingDisplay(true);
     builder.SetDisplay(EquivalentInlineDisplay(builder.Display()));
+  } else {
+    builder.SetIsInInlinifyingDisplay(false);
   }
 
   if (builder.StyleType() == kPseudoIdScrollMarkerGroup) {
@@ -1217,12 +1221,11 @@ void StyleAdjuster::AdjustComputedStyle(StyleResolverState& state,
       builder.SetDisplay(EquivalentBlockDisplay(builder.Display()));
     }
 
-    // A <mtd> element creates an anonymous mrow. All children within MahtML
+    // A <mtd> element creates an anonymous mrow. All children within MathML
     // objects must be blockified.
-    if (IsA<MathMLTableCellElement>(element) &&
-        builder.Display() == EDisplay::kTableCell) {
-      builder.SetForcesBlockifiesChildren();
-    }
+    builder.SetForcesBlockifiesChildren(IsA<MathMLTableCellElement>(element) &&
+                                        builder.Display() ==
+                                            EDisplay::kTableCell);
     // "math" display values on non-MathML elements compute to flow display
     // values.
     if (!IsA<MathMLElement>(element) && builder.IsDisplayMath()) {
@@ -1266,6 +1269,10 @@ void StyleAdjuster::AdjustComputedStyle(StyleResolverState& state,
       builder.SetBackdropFilter(FilterOperations());
       builder.ClearAnimatedSource(CSSPropertyID::kBackdropFilter);
     }
+  } else {
+    builder.SetForcesBlockifiesChildren(false);
+    builder.SetIsFlexOrGridOrCustomItem(false);
+    builder.SetIsInInlinifyingDisplay(false);
   }
 
   // We don't adjust the first letter style earlier because we may change the
@@ -1299,6 +1306,8 @@ void StyleAdjuster::AdjustComputedStyle(StyleResolverState& state,
     if (!builder.HasAutoZIndex()) {
       builder.SetForcesStackingContext(true);
     }
+  } else {
+    builder.SetAllowsZIndex(false);
   }
 
   bool is_replaced_normal_flow_video =
@@ -1368,16 +1377,6 @@ void StyleAdjuster::AdjustComputedStyle(StyleResolverState& state,
     }
   }
 
-  // If this node is sticky it marks the creation of a sticky subtree, which we
-  // must track to properly handle document lifecycle in some cases.
-  //
-  // It is possible that this node is already in a sticky subtree (i.e. we have
-  // nested sticky nodes) - in that case the bit will already be set via
-  // inheritance from the ancestor and there is no harm to setting it again.
-  if (builder.GetPosition() == EPosition::kSticky) {
-    builder.SetSubtreeIsSticky(true);
-  }
-
   if (builder.InternalOverscrollContainer() !=
           EInternalOverscrollContainer::kNone &&
       !RuntimeEnabledFeatures::OverscrollAreasEnabled(
@@ -1405,6 +1404,7 @@ void StyleAdjuster::AdjustComputedStyle(StyleResolverState& state,
     builder.SetHasLayoutContainmentForOverscrollContainer(
         !is_root_scrolled_body);
   } else {
+    builder.SetIsInOverscrollContainer(parent_style.IsInOverscrollContainer());
     builder.SetHasLayoutContainmentForOverscrollContainer(false);
   }
 
@@ -1444,6 +1444,9 @@ void StyleAdjuster::AdjustComputedStyle(StyleResolverState& state,
   if (builder.ContentVisibility() == EContentVisibility::kAuto) {
     builder.SetContainIntrinsicSizeAuto();
   }
+
+  DCHECK(!builder.IsInInlinifyingDisplay() ||
+         (!builder.HasOutOfFlowPosition() && !builder.IsFloating()));
 }
 
 bool StyleAdjuster::MayAdjustStyleForTheme(const ComputedStyle& style) {

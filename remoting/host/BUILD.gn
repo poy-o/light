@@ -2,6 +2,7 @@
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
 
+import("//build/buildflag_header.gni")
 import("//build/config/chrome_build.gni")
 import("//build/config/linux/pkg_config.gni")
 import("//build/config/python.gni")
@@ -83,6 +84,11 @@ source_set("host") {
   deps = [ "//remoting/host/file_transfer" ]
 }
 
+buildflag_header("host_entry_point_buildflags") {
+  header = "host_entry_point_buildflags.h"
+  flags = [ "REMOTING_USE_HOST_ENTRY_POINT=$remoting_use_host_entry_point" ]
+}
+
 source_set("host_main_headers") {
   visibility = [
     ":*",
@@ -108,7 +114,10 @@ source_set("host_main_headers") {
     "//remoting/host/win:remoting_peer_connection",
   ]
   sources = [ "host_main.h" ]
-  public_deps = [ "//remoting/base:remoting_export" ]
+  public_deps = [
+    ":host_entry_point_buildflags",
+    "//remoting/base:remoting_export",
+  ]
 }
 
 source_set("common_headers") {
@@ -219,6 +228,9 @@ source_set("chromoting_host_services_client") {
   ]
   if (is_win) {
     deps += [ "//remoting/host/win:acl_util" ]
+  }
+  if (is_mac) {
+    deps += [ "//remoting/host/mac:constants" ]
   }
 }
 
@@ -792,6 +804,7 @@ static_library("common") {
     deps += [
       ":remoting_version",
       "//remoting/host/base",
+      "//remoting/host/mac:constants",
       "//remoting/host/mac:permission_checking",
       "//ui/events",
     ]
@@ -923,6 +936,7 @@ source_set("unit_tests") {
     "host_config_unittest.cc",
     "host_experiment_session_plugin_unittest.cc",
     "host_power_save_blocker_unittest.cc",
+    "host_window_proxy_unittest.cc",
     "input_monitor/local_input_monitor_unittest.cc",
     "it2me/it2me_confirmation_dialog_proxy_unittest.cc",
     "it2me/it2me_host_unittest.cc",
@@ -1209,10 +1223,15 @@ if (enable_me2me_host) {
         "//remoting/host/win:elevated_exe_manifest",
         "//remoting/host/win:remoting_windows_resources",
       ]
+
+      if (remoting_use_host_entry_point) {
+        no_default_deps = true
+        ldflags = [ "/ENTRY:HostEntryPoint" ]
+      }
     }
   }
 
-  action_foreach_with_pydeps("remoting_native_messaging_manifests") {
+  python_action_foreach("remoting_native_messaging_manifests") {
     if (is_mac) {
       me2me_host_path = "/Library/PrivilegedHelperTools/$me2me_host_bundle_name/Contents/MacOS/$native_messaging_host_bundle_name/Contents/MacOS/native_messaging_host"
       it2me_host_path = "/Library/PrivilegedHelperTools/$me2me_host_bundle_name/Contents/MacOS/$remote_assistance_host_bundle_name/Contents/MacOS/remote_assistance_host"
@@ -1256,7 +1275,7 @@ if (enable_me2me_host) {
     security_key_extension_ids_joined =
         string_join(",", security_key_extension_ids)
 
-    script = "../tools/build/remoting_localize.py"
+    python_binary = "//remoting/tools/build:remoting_localize"
 
     sources = [
       "it2me/com.google.chrome.remote_assistance-firefox.json.jinja2",
@@ -1292,7 +1311,7 @@ if (enable_me2me_host) {
   }
 
   if (is_mac) {
-    action_foreach_with_pydeps("remoting_infoplist_strings") {
+    python_action_foreach("remoting_infoplist_strings") {
       sources = [
         "installer/mac/uninstaller/remoting_uninstaller-InfoPlist.strings.jinja2",
         "it2me/remote_assistance_host-InfoPlist.strings.jinja2",
@@ -1305,7 +1324,7 @@ if (enable_me2me_host) {
         inputs += [ "${resources_locale_dir}/${locale}/messages.json" ]
       }
 
-      script = "//remoting/tools/build/remoting_localize.py"
+      python_binary = "//remoting/tools/build:remoting_localize"
       args = [
                "--locale_dir",
                rebase_path(resources_locale_dir, root_build_dir),

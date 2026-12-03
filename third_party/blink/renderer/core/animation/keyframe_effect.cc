@@ -268,10 +268,11 @@ KeyframeEffect* KeyframeEffect::Create(ScriptState* script_state,
   Timing new_timing = source->SpecifiedTiming();
   KeyframeEffectModelBase* model = source->Model()->Clone();
   // As we already have both target and EffectTarget, we can short-circuit
-  // the conversion.
+  // the conversion. A copied effect is a new script-created KeyframeEffect and
+  // does not inherit transition priority or CSS event delegates from `source`.
   KeyframeEffect* clone = MakeGarbageCollected<KeyframeEffect>(
-      source->target(), model, new_timing, source->GetPriority(),
-      source->GetEventDelegate());
+      source->target(), model, new_timing, kDefaultPriority,
+      /*event_delegate=*/nullptr);
   clone->effect_target_ = source->EffectTarget();
   clone->setPseudoElement(source->pseudoElement(), exception_state);
   if (source->EffectTarget()) {
@@ -451,6 +452,18 @@ void KeyframeEffect::setKeyframes(ScriptState* script_state,
 
   DCHECK(Model()->IsStringKeyframeEffectModel());
   SetKeyframes(new_keyframes);
+}
+
+void KeyframeEffect::SetModel(KeyframeEffectModelBase* model) {
+  DCHECK(model);
+  if (model_ == model) {
+    return;
+  }
+  model_ = model;
+  // Replacing the model invalidates any existing sampled effect (the new model
+  // may have already been sampled at the same fraction during style resolution,
+  // e.g. as part of an InertEffect in CSSAnimationUpdate).
+  ClearEffects();
 }
 
 void KeyframeEffect::SetKeyframes(StringKeyframeVector keyframes) {
@@ -665,34 +678,21 @@ bool KeyframeEffect::UpdateBoxSizeAndCheckTransformAxisAlignment(
   if (!has_transform)
     return true;
 
-  if (HasAnimation()) {
-    if (effect_target_size_) {
-      if ((size_dependencies & TransformOperation::kDependsWidth) &&
-          (effect_target_size_->width() != box_size.width()))
-        RestartRunningAnimationOnCompositor();
-      else if ((size_dependencies & TransformOperation::kDependsHeight) &&
-               (effect_target_size_->height() != box_size.height()))
-        RestartRunningAnimationOnCompositor();
+  if (Animation* animation = GetAnimation(); animation && effect_target_size_) {
+    bool restart_required =
+        ((size_dependencies & TransformOperation::kDependsWidth) &&
+         (effect_target_size_->width() != box_size.width())) ||
+        ((size_dependencies & TransformOperation::kDependsHeight) &&
+         (effect_target_size_->height() != box_size.height()));
+    if (restart_required) {
+      animation->RestartAnimationOnCompositor(
+          Animation::CompositorPendingReason::kPendingSafeRestart);
     }
   }
 
   effect_target_size_ = box_size;
 
   return preserves_axis_alignment;
-}
-
-void KeyframeEffect::RestartRunningAnimationOnCompositor() {
-  Animation* animation = GetAnimation();
-  if (!animation)
-    return;
-
-  // No need to to restart an animation that is in the process of starting up,
-  // paused or idle.
-  if (!animation->StartTimeInternal())
-    return;
-
-  animation->RestartAnimationOnCompositor(
-      Animation::CompositorPendingReason::kPendingSafeRestart);
 }
 
 bool KeyframeEffect::IsIdentityOrTranslation() const {

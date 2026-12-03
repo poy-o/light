@@ -516,9 +516,6 @@ BASE_FEATURE(kEnableExternalKeyboardsInDiagnostics,
              "EnableExternalKeyboardsInDiagnosticsApp",
              base::FEATURE_DISABLED_BY_DEFAULT);
 
-// Enables OAuth support when printing via the IPP protocol.
-BASE_FEATURE(kEnableOAuthIpp, base::FEATURE_DISABLED_BY_DEFAULT);
-
 // Enables RFC8925 (prefer IPv6-only on an IPv6-only-capable network).
 BASE_FEATURE(kEnableRFC8925, base::FEATURE_ENABLED_BY_DEFAULT);
 
@@ -960,6 +957,10 @@ BASE_FEATURE(kIppFirstSetupForUsbPrinters, base::FEATURE_DISABLED_BY_DEFAULT);
 // Enables Romaji/Kana mode switch for Japanese VK.
 BASE_FEATURE(kJapaneseInputModeSwitchInVK, base::FEATURE_ENABLED_BY_DEFAULT);
 
+// Kill switch for keeping user-set secure DNS settings out of Local State.
+BASE_FEATURE(kKeepUserSecureDnsOutOfLocalState,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
 // Reboots the device when a Kiosk app does not create its window within a
 // specified timeout. The app is assumed to be hung in this scenario.
 // Intended only for legacy Rooms Devices (CfMs).
@@ -1015,8 +1016,7 @@ BASE_FEATURE(kLocalAuthenticationWithPin, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Enables client certificate authentication for browser-process network
 // requests on the login screen (e.g. behind an mTLS proxy).
-BASE_FEATURE(kLoginScreenProxyClientCertAuth,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kLoginScreenProxyClientCertAuth, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Feature to allow MAC address randomization to be enabled for WiFi networks.
 BASE_FEATURE(kMacAddressRandomization, base::FEATURE_DISABLED_BY_DEFAULT);
@@ -1182,8 +1182,7 @@ BASE_FEATURE(kParentAccessJelly, base::FEATURE_DISABLED_BY_DEFAULT);
 // password auth factor is locked out (too many wrong attempts) to cryptohome
 // recovery if they have a recovery factor, instead of failing with a generic
 // error until the lockout expires. See b/578979328.
-BASE_FEATURE(kPasswordLockoutRecoveryRouting,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kPasswordLockoutRecoveryRouting, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Limits the items on the shelf to the ones associated with windows the
 // currently active desk.
@@ -1439,11 +1438,11 @@ BASE_FEATURE(kUseAndroidStagingSmds, base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Use direct XKB layout for Thai Kedmanee input method.
 BASE_FEATURE(kUseDirectXkbLayoutForThaiKedmaneeInputMethod,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Use direct XKB layout for Thai TIS 820-2531 input method.
 BASE_FEATURE(kUseDirectXkbLayoutForThaiTisInputMethod,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Use the AnnotatedAccountId for mapping between User and BrowserContext
 // (a.k.a. browser's Profile).
@@ -1582,10 +1581,6 @@ BASE_FEATURE(kDeviceActiveClientChurnObservationCheckMembership,
 // the churn observation check in ping.
 BASE_FEATURE(kDeviceActiveClientChurnObservationNewDeviceMetadata,
              base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enables or disables certain OOBE config options, set before a powerwash that
-// happens as part of a device move to a new domain.
-BASE_FEATURE(kDeviceMoveConfigSave, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Enables the OS migration wizard.
 BASE_FEATURE(kDeviceOsMigration, base::FEATURE_DISABLED_BY_DEFAULT);
@@ -1940,10 +1935,6 @@ bool IsDeskTemplateSyncEnabled() {
   return base::FeatureList::IsEnabled(kDeskTemplateSync);
 }
 
-bool IsDeviceMoveConfigSaveEnabled() {
-  return base::FeatureList::IsEnabled(kDeviceMoveConfigSave);
-}
-
 bool IsDeviceOsMigrationEnabled() {
   return base::FeatureList::IsEnabled(kDeviceOsMigration);
 }
@@ -2246,10 +2237,6 @@ bool AreEphemeralNetworkPoliciesEnabled() {
 
 bool IsNotificationLimitEnabled() {
   return base::FeatureList::IsEnabled(kNotificationLimit);
-}
-
-bool IsOAuthIppEnabled() {
-  return base::FeatureList::IsEnabled(kEnableOAuthIpp);
 }
 
 bool IsNotificationsInContextMenuEnabled() {

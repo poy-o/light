@@ -57,6 +57,7 @@ import org.chromium.chrome.browser.feed.FeedServiceBridge;
 import org.chromium.chrome.browser.feed.FeedServiceBridgeJni;
 import org.chromium.chrome.browser.magic_stack.ModuleRegistry;
 import org.chromium.chrome.browser.ntp_customization.ntp_cards.NtpCardsCoordinator;
+import org.chromium.chrome.browser.ntp_customization.policy.NtpCustomizationPolicyManager;
 import org.chromium.chrome.browser.ntp_customization.theme.NtpThemeCoordinator;
 import org.chromium.chrome.browser.ntp_customization.theme.theme_collections.NtpThemeCollectionBridge;
 import org.chromium.chrome.browser.ntp_customization.theme.theme_collections.NtpThemeCollectionBridge.NativeNtpThemeCollectionBridge;
@@ -387,13 +388,35 @@ public class NtpCustomizationCoordinatorUnitTest {
         testShowBottomSheetDoesNotCreateThemeSyncHistoryImpl(/* isDesktop= */ true);
     }
 
+    @Test
+    @EnableFeatures({NEW_TAB_PAGE_CUSTOMIZATION_THEME_SYNC})
+    public void testShowBottomSheet_policyThemeColorSet_doesNotCreateThemeSyncHistory() {
+        NtpCustomizationPolicyManager policyManager = mock(NtpCustomizationPolicyManager.class);
+        when(policyManager.isNtpCustomBackgroundEnabled()).thenReturn(true);
+        when(policyManager.getPolicyThemeColor()).thenReturn(0xFF1A73E8);
+        NtpCustomizationPolicyManager.setInstanceForTesting(policyManager);
+
+        testShowBottomSheetDoesNotCreateThemeSyncHistoryImpl(/* isDesktop= */ false);
+    }
+
     /**
      * Verifies that {@link NtpThemeSyncHistoryCoordinator} is not created when showing the main
      * bottom sheet.
      */
     private void testShowBottomSheetDoesNotCreateThemeSyncHistoryImpl(boolean isDesktop) {
         DeviceInfo.setIsDesktopForTesting(isDesktop);
-        mNtpCustomizationCoordinator.showBottomSheet();
-        assertNull(mNtpCustomizationCoordinator.getNtpThemeSyncHistoryCoordinatorForTesting());
+        NtpCustomizationCoordinator coordinator =
+                new NtpCustomizationCoordinator(
+                        mContext,
+                        mBottomSheetController,
+                        mProfileSupplier,
+                        MAIN,
+                        mWindowAndroid,
+                        mModuleRegistry,
+                        mSnackbarManager);
+        coordinator.setViewFlipperForTesting(mViewFlipper);
+        coordinator.setMediatorForTesting(mMediator);
+        coordinator.showBottomSheet();
+        assertNull(coordinator.getNtpThemeSyncHistoryCoordinatorForTesting());
     }
 }

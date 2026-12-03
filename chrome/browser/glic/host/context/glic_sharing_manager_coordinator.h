@@ -10,6 +10,7 @@
 #include "base/memory/raw_ptr.h"
 #include "chrome/browser/glic/host/context/glic_delegating_sharing_manager.h"
 #include "chrome/browser/glic/host/context/glic_sharing_manager_impl.h"
+#include "chrome/browser/glic/host/context/glic_web_tab_delegate.h"
 #include "chrome/browser/glic/host/glic.mojom.h"
 #include "chrome/browser/glic/public/context/glic_sharing_manager.h"
 #include "chrome/browser/glic/public/glic_instance.h"
@@ -24,7 +25,9 @@ class GlicPinnedTabManager;
 // (attached, detached, live mode).
 class GlicSharingManagerCoordinator {
  public:
-  GlicSharingManagerCoordinator(Profile* profile, GlicInstance* glic_instance);
+  GlicSharingManagerCoordinator(Profile* profile,
+                                GlicInstance* glic_instance,
+                                GlicWebTabDelegate* web_tab_delegate);
   ~GlicSharingManagerCoordinator();
 
   GlicSharingManagerCoordinator(const GlicSharingManagerCoordinator&) = delete;
@@ -44,26 +47,17 @@ class GlicSharingManagerCoordinator {
                    mojom::WebClientMode interaction_mode);
 
   GlicPinnedTabManager* GetPinnedTabManager();
+  GlicFocusedBrowserManager* GetDetachedFocusedBrowserManager();
 
   void OnGlicWindowActivationChanged(bool active);
 
  private:
-  GlicSharingManagerCoordinator(
-      Profile* profile,
-      GlicInstance* glic_instance,
-#if !BUILDFLAG(IS_ANDROID)
-      GlicFocusedBrowserManager* detached_mode_focused_browser_manager,
-      GlicFocusedBrowserManager* live_mode_focused_browser_manager
-#else
-      bool ignored
-#endif
-  );
-
   void UpdateSharingManagerDelegate();
 
   std::unique_ptr<GlicPinnedTabManager> pinned_tab_manager_;
 
 #if !BUILDFLAG(IS_ANDROID)
+  std::unique_ptr<GlicFocusedBrowserManager> detached_focused_browser_manager_;
   // managers for different modes
   GlicSharingManagerImpl detached_mode_sharing_manager_;
   GlicSharingManagerImpl live_mode_sharing_manager_;

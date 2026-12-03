@@ -10,6 +10,7 @@
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/test_future.h"
 #include "chrome/browser/ash/browser_delegate/browser_controller_impl.h"
 #include "chrome/browser/ash/input_method/autocorrect_prefs.h"
 #include "chrome/browser/ash/input_method/input_method_settings.h"
@@ -61,6 +62,8 @@ using OnFocusCallback = ime::mojom::InputMethod::OnFocusCallback;
 constexpr char kEngineIdUs[] = "xkb:us::eng";
 constexpr char kEngineIdEs[] = "xkb:es::spa";
 constexpr char kEngineIdPinyin[] = "zh-t-i0-pinyin";
+constexpr char kEngineIdThaiTis[] = "vkd_th_tis";
+constexpr char kEngineIdThaiKedmanee[] = "vkd_th";
 
 // This is a local copy of the JapaneseStartupActions used privately by
 // NativeInputMethodObserver.
@@ -97,6 +100,8 @@ class MockInputMethod : public ime::mojom::InputMethod {
     receiver_.Bind(std::move(receiver));
     host.Bind(std::move(pending_host));
   }
+
+  void ResetReceiver() { receiver_.reset(); }
 
   // ime::mojom::InputMethod:
   MOCK_METHOD(void,
@@ -286,6 +291,10 @@ class NativeInputMethodEngineTest : public ::testing::Test {
         /*disabled_features=*/DisabledFeatures());
   }
 
+  void SetVirtualKeyboardEnabled(bool enabled) {
+    keyboard_controller_client_test_helper_->SetKeyboardEnabled(enabled);
+  }
+
   base::test::ScopedFeatureList feature_list_;
 
  private:
@@ -371,6 +380,23 @@ TEST_F(NativeInputMethodEngineTest,
   engine.Enable(kEngineIdUs);
   engine.FlushForTesting();  // ensure input_method connected.
   EXPECT_TRUE(engine.IsConnectedForTesting());
+}
+
+TEST_F(NativeInputMethodEngineTest, DoesNotLaunchImeServiceOnLoginScreen) {
+  TestingProfile testing_profile;
+  SetEmptyPrefs(testing_profile);
+  StrictMock<MockInputMethod> mock_input_method;
+  ScopedInputMethodManagerForTesting<TestInputMethodManager>
+      input_method_manager(&mock_input_method);
+  input_method_manager->GetActiveIMEState()->SetUIStyle(
+      InputMethodManager::UIStyle::kLogin);
+  NativeInputMethodEngine engine;
+  engine.Initialize(std::make_unique<StubInputMethodEngineObserver>(),
+                    /*extension_id=*/"", &testing_profile);
+
+  engine.Enable(kEngineIdUs);
+  engine.FlushForTesting();
+  EXPECT_FALSE(engine.IsConnectedForTesting());
 }
 
 TEST_F(NativeInputMethodEngineTest, TogglesImeServiceWhenAutocorrectChanges) {
@@ -982,6 +1008,263 @@ TEST_F(NativeInputMethodEngineTest, DoesNotSendUnhandledNamedKeys) {
       {ui::EventType::kKeyReleased, ui::VKEY_HELP, ui::EF_NONE},
       base::DoNothing());
   engine.FlushForTesting();
+}
+
+class MockInputMethodEngineObserver : public StubInputMethodEngineObserver {
+ public:
+  MOCK_METHOD(void, OnActivate, (const std::string& engine_id), (override));
+  MOCK_METHOD(void,
+              OnKeyEvent,
+              (const std::string& engine_id,
+               const ui::KeyEvent& event,
+               TextInputMethod::KeyEventDoneCallback callback),
+              (override));
+};
+
+TEST_F(NativeInputMethodEngineTest,
+       ThaiTisLaunchesRuleBasedEngineWhenDirectXkbFlagDisabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      features::kUseDirectXkbLayoutForThaiTisInputMethod);
+
+  TestingProfile testing_profile;
+  testing::StrictMock<MockInputMethod> mock_input_method;
+  ScopedInputMethodManagerForTesting<TestInputMethodManager>
+      input_method_manager(&mock_input_method);
+  auto observer =
+      std::make_unique<testing::StrictMock<MockInputMethodEngineObserver>>();
+  EXPECT_CALL(*observer, OnActivate(kEngineIdThaiTis));
+  NativeInputMethodEngine engine;
+  engine.Initialize(std::move(observer), /*extension_id=*/"", &testing_profile);
+
+  engine.Enable(kEngineIdThaiTis);
+  engine.FlushForTesting();
+
+  EXPECT_TRUE(engine.IsConnectedForTesting());
+}
+
+TEST_F(NativeInputMethodEngineTest,
+       DirectXkbThaiTisStaysDormantUntilVirtualKeyboardEnabled) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      features::kUseDirectXkbLayoutForThaiTisInputMethod);
+
+  TestingProfile testing_profile;
+  testing::StrictMock<MockInputMethod> mock_input_method;
+  ScopedInputMethodManagerForTesting<TestInputMethodManager>
+      input_method_manager(&mock_input_method);
+  auto observer =
+      std::make_unique<testing::StrictMock<MockInputMethodEngineObserver>>();
+  auto* observer_ptr = observer.get();
+  NativeInputMethodEngine engine;
+  engine.Initialize(std::move(observer), /*extension_id=*/"", &testing_profile);
+
+  engine.Enable(kEngineIdThaiTis);
+  engine.FlushForTesting();
+  EXPECT_FALSE(engine.IsConnectedForTesting());
+
+  ui::ime::KeyEventHandledState handled_state =
+      ui::ime::KeyEventHandledState::kHandledByIME;
+  engine.ProcessKeyEvent(
+      {ui::EventType::kKeyPressed, ui::VKEY_A, ui::EF_NONE},
+      base::BindOnce([](ui::ime::KeyEventHandledState* out,
+                        ui::ime::KeyEventHandledState state) { *out = state; },
+                     &handled_state));
+  EXPECT_EQ(handled_state, ui::ime::KeyEventHandledState::kNotHandled);
+
+  EXPECT_CALL(*observer_ptr, OnActivate(kEngineIdThaiTis));
+  SetVirtualKeyboardEnabled(true);
+  engine.FlushForTesting();
+  EXPECT_FALSE(engine.IsConnectedForTesting());
+}
+
+TEST_F(NativeInputMethodEngineTest,
+       ThaiKedmaneeLaunchesRuleBasedEngineWhenDirectXkbFlagDisabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      features::kUseDirectXkbLayoutForThaiKedmaneeInputMethod);
+
+  TestingProfile testing_profile;
+  testing::StrictMock<MockInputMethod> mock_input_method;
+  ScopedInputMethodManagerForTesting<TestInputMethodManager>
+      input_method_manager(&mock_input_method);
+  auto observer =
+      std::make_unique<testing::StrictMock<MockInputMethodEngineObserver>>();
+  EXPECT_CALL(*observer, OnActivate(kEngineIdThaiKedmanee));
+  NativeInputMethodEngine engine;
+  engine.Initialize(std::move(observer), /*extension_id=*/"", &testing_profile);
+
+  engine.Enable(kEngineIdThaiKedmanee);
+  engine.FlushForTesting();
+
+  EXPECT_TRUE(engine.IsConnectedForTesting());
+}
+
+TEST_F(NativeInputMethodEngineTest,
+       DirectXkbThaiKedmaneeStaysDormantUntilVirtualKeyboardEnabled) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      features::kUseDirectXkbLayoutForThaiKedmaneeInputMethod);
+
+  TestingProfile testing_profile;
+  testing::StrictMock<MockInputMethod> mock_input_method;
+  ScopedInputMethodManagerForTesting<TestInputMethodManager>
+      input_method_manager(&mock_input_method);
+  auto observer =
+      std::make_unique<testing::StrictMock<MockInputMethodEngineObserver>>();
+  auto* observer_ptr = observer.get();
+  NativeInputMethodEngine engine;
+  engine.Initialize(std::move(observer), /*extension_id=*/"", &testing_profile);
+
+  engine.Enable(kEngineIdThaiKedmanee);
+  engine.FlushForTesting();
+  EXPECT_FALSE(engine.IsConnectedForTesting());
+
+  ui::ime::KeyEventHandledState handled_state =
+      ui::ime::KeyEventHandledState::kHandledByIME;
+  engine.ProcessKeyEvent(
+      {ui::EventType::kKeyPressed, ui::VKEY_A, ui::EF_NONE},
+      base::BindOnce([](ui::ime::KeyEventHandledState* out,
+                        ui::ime::KeyEventHandledState state) { *out = state; },
+                     &handled_state));
+  EXPECT_EQ(handled_state, ui::ime::KeyEventHandledState::kNotHandled);
+
+  EXPECT_CALL(*observer_ptr, OnActivate(kEngineIdThaiKedmanee));
+  SetVirtualKeyboardEnabled(true);
+  engine.FlushForTesting();
+  EXPECT_FALSE(engine.IsConnectedForTesting());
+}
+
+TEST_F(NativeInputMethodEngineTest,
+       IsReadyForTestingQueriesNativeMojoEngineAsynchronously) {
+  TestingProfile testing_profile;
+  SetInputMethodOptions(testing_profile, /*autocorrect_enabled=*/true,
+                        /*predictive_writing_enabled=*/false);
+
+  testing::StrictMock<MockInputMethod> mock_input_method;
+  ScopedInputMethodManagerForTesting<TestInputMethodManager>
+      input_method_manager(&mock_input_method);
+  NativeInputMethodEngine engine;
+  engine.Initialize(std::make_unique<StubInputMethodEngineObserver>(),
+                    /*extension_id=*/"", &testing_profile);
+
+  engine.Enable(kEngineIdUs);
+  engine.FlushForTesting();
+  ASSERT_TRUE(engine.IsConnectedForTesting());
+
+  for (bool expected_ready : {false, true}) {
+    MockInputMethod::IsReadyForTestingCallback pending_mojo_callback;
+    EXPECT_CALL(mock_input_method, IsReadyForTesting(_))
+        .WillOnce([&](MockInputMethod::IsReadyForTestingCallback callback) {
+          pending_mojo_callback = std::move(callback);
+        });
+
+    base::test::TestFuture<bool> ready_future;
+    engine.IsReadyForTesting(ready_future.GetCallback());
+    engine.FlushForTesting();
+
+    ASSERT_TRUE(pending_mojo_callback);
+    EXPECT_FALSE(ready_future.IsReady());
+
+    std::move(pending_mojo_callback).Run(expected_ready);
+    EXPECT_EQ(expected_ready, ready_future.Get());
+  }
+}
+
+TEST_F(NativeInputMethodEngineTest,
+       IsReadyForTestingReturnsFalseWhenMojoPipeDisconnects) {
+  TestingProfile testing_profile;
+  SetInputMethodOptions(testing_profile, /*autocorrect_enabled=*/true,
+                        /*predictive_writing_enabled=*/false);
+
+  testing::StrictMock<MockInputMethod> mock_input_method;
+  ScopedInputMethodManagerForTesting<TestInputMethodManager>
+      input_method_manager(&mock_input_method);
+  NativeInputMethodEngine engine;
+  engine.Initialize(std::make_unique<StubInputMethodEngineObserver>(),
+                    /*extension_id=*/"", &testing_profile);
+
+  engine.Enable(kEngineIdUs);
+  engine.FlushForTesting();
+  ASSERT_TRUE(engine.IsConnectedForTesting());
+
+  MockInputMethod::IsReadyForTestingCallback pending_mojo_callback;
+  EXPECT_CALL(mock_input_method, IsReadyForTesting(_))
+      .WillOnce([&](MockInputMethod::IsReadyForTestingCallback callback) {
+        pending_mojo_callback = std::move(callback);
+      });
+
+  base::test::TestFuture<bool> ready_future;
+  engine.IsReadyForTesting(ready_future.GetCallback());
+  engine.FlushForTesting();
+  ASSERT_TRUE(pending_mojo_callback);
+
+  // Reset the receiver before dropping the pending reply callback to simulate
+  // a pipe disconnect without triggering Mojo's dropped-callback DCHECK.
+  mock_input_method.ResetReceiver();
+  pending_mojo_callback.Reset();
+  EXPECT_FALSE(ready_future.Get());
+
+  // Subsequent queries on a bound-but-disconnected pipe must resolve
+  // synchronously to false without invoking the remote InputMethod.
+  base::test::TestFuture<bool> after_disconnect_future;
+  engine.IsReadyForTesting(after_disconnect_future.GetCallback());
+  EXPECT_TRUE(after_disconnect_future.IsReady());
+  EXPECT_FALSE(after_disconnect_future.Get());
+}
+
+TEST_F(NativeInputMethodEngineTest,
+       IsReadyForTestingReturnsFalseWhenNativeMojoEngineUnbound) {
+  TestingProfile testing_profile;
+  SetInputMethodOptions(testing_profile, /*autocorrect_enabled=*/false,
+                        /*predictive_writing_enabled=*/false);
+
+  testing::StrictMock<MockInputMethod> mock_input_method;
+  ScopedInputMethodManagerForTesting<TestInputMethodManager>
+      input_method_manager(&mock_input_method);
+  NativeInputMethodEngine engine;
+  engine.Initialize(std::make_unique<StubInputMethodEngineObserver>(),
+                    /*extension_id=*/"", &testing_profile);
+
+  engine.Enable(kEngineIdUs);
+  engine.FlushForTesting();
+  ASSERT_FALSE(engine.IsConnectedForTesting());
+
+  // Mark the base extension engine ready so the test verifies routing to the
+  // unbound native observer rather than falling back to InputMethodEngine.
+  engine.NotifyInputMethodExtensionReadyForTesting();
+
+  base::test::TestFuture<bool> ready_future;
+  engine.IsReadyForTesting(ready_future.GetCallback());
+  EXPECT_TRUE(ready_future.IsReady());
+  EXPECT_FALSE(ready_future.Get());
+}
+
+TEST_F(NativeInputMethodEngineTest,
+       IsReadyForTestingUsesExtensionReadinessForExtensionEngine) {
+  TestingProfile testing_profile;
+  SetEmptyPrefs(testing_profile);
+
+  testing::StrictMock<MockInputMethod> mock_input_method;
+  ScopedInputMethodManagerForTesting<TestInputMethodManager>
+      input_method_manager(&mock_input_method);
+  NativeInputMethodEngine engine;
+  engine.Initialize(std::make_unique<StubInputMethodEngineObserver>(),
+                    /*extension_id=*/"", &testing_profile);
+
+  engine.Enable("_ext_ime_id");
+  engine.FlushForTesting();
+  ASSERT_FALSE(engine.IsConnectedForTesting());
+
+  base::test::TestFuture<bool> initial_ready;
+  engine.IsReadyForTesting(initial_ready.GetCallback());
+  EXPECT_TRUE(initial_ready.IsReady());
+  EXPECT_FALSE(initial_ready.Get());
+
+  engine.NotifyInputMethodExtensionReadyForTesting();
+
+  base::test::TestFuture<bool> notified_ready;
+  engine.IsReadyForTesting(notified_ready.GetCallback());
+  EXPECT_TRUE(notified_ready.IsReady());
+  EXPECT_TRUE(notified_ready.Get());
 }
 
 class NativeInputMethodEngineWithRenderViewHostTest

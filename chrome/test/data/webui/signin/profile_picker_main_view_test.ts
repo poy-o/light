@@ -10,6 +10,7 @@ import type {CrCheckboxElement} from 'chrome://resources/cr_elements/cr_checkbox
 import type {CrToggleElement} from 'chrome://resources/cr_elements/cr_toggle/cr_toggle.js';
 import {webUIListenerCallback} from 'chrome://resources/js/cr.js';
 import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
+import type {PropertyValues} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 import {assertDeepEquals, assertEquals, assertFalse, assertGE, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {isChildVisible, isVisible, microtasksFinished} from 'chrome://webui-test/test_util.js';
 
@@ -25,7 +26,8 @@ class NavigationTestElement extends NavigationTestElementBase {
   changeCalled: boolean = false;
   route: string = '';
 
-  override firstUpdated() {
+  override firstUpdated(changedProperties: PropertyValues<this>) {
+    super.firstUpdated(changedProperties);
     this.reset();
   }
 
@@ -93,6 +95,7 @@ suite('ProfilePickerMainViewTest', function() {
       profilesReorderingEnabled: true,
       maxProfilesCountToShowOpenAllProfilesButton: 0,
       useRefreshedUI: false,
+      isOmniboxEverywhereVersion: false,
     });
   }
 
@@ -227,6 +230,36 @@ suite('ProfilePickerMainViewTest', function() {
     assertTrue(!!hoverUnderline && hoverUnderline?.hidden);
   });
 
+  test('OmniboxEverywhereDisablesEditAndMenu', async function() {
+    loadTimeData.overrideValues({isOmniboxEverywhereVersion: true});
+    resetTest();
+    await browserProxy.whenCalled('initializeMainView');
+    const profiles = [{
+      profilePath: 'profilePath',
+      localProfileName: 'Profile',
+      isSyncing: true,
+      needsSignin: false,
+      gaiaName: 'User',
+      userName: 'User@example.com',
+      avatarIcon: 'AvatarUrl',
+      avatarBadge: '',
+      profileCardButtonLabel: '',
+      hasEnterpriseLabel: false,
+      hasAvatarRing: false,
+    }];
+    await simulateProfilesListChanged(profiles);
+
+    const profileCard =
+        mainViewElement.shadowRoot.querySelector('profile-card')!;
+    assertTrue(profileCard.$.nameInput.disabled);
+    const hoverUnderline =
+        profileCard.shadowRoot.querySelector<HTMLElement>('#hoverUnderline');
+    assertTrue(!!hoverUnderline && hoverUnderline.hidden);
+    const profileCardMenu =
+        profileCard.shadowRoot.querySelector<HTMLElement>('profile-card-menu');
+    assertTrue(!!profileCardMenu && profileCardMenu.hidden);
+  });
+
   test('EditLocalProfileName', async function() {
     await browserProxy.whenCalled('initializeMainView');
     const profiles = generateProfilesList(1);
@@ -276,6 +309,18 @@ suite('ProfilePickerMainViewTest', function() {
     assertFalse(navigationElement.changeCalled);
   });
 
+  function assertPickerButtonsDisabled(
+      profileCards: NodeListOf<ProfileCardElement>, expectedDisabled: boolean) {
+    assertEquals(expectedDisabled, mainViewElement.$.addProfile.disabled);
+    assertEquals(
+        expectedDisabled, mainViewElement.$.browseAsGuestButton.disabled);
+    profileCards.forEach(profileCard => {
+      assertEquals(expectedDisabled, profileCard.$.profileCardButton.disabled);
+      const menu = profileCard.shadowRoot.querySelector('profile-card-menu')!;
+      assertEquals(expectedDisabled, menu.$.moreActionsButton.disabled);
+    });
+  }
+
   test('ProfileCreationDisableButtons', async function() {
     resetTest();
     const addProfileButton = mainViewElement.$.addProfile;
@@ -284,23 +329,17 @@ suite('ProfilePickerMainViewTest', function() {
     await simulateProfilesListChanged(generateProfilesList(2));
     navigationElement.reset();
     assertTrue(isVisible(addProfileButton));
-    assertFalse(addProfileButton.disabled);
     const profileCards =
         mainViewElement.shadowRoot.querySelectorAll<ProfileCardElement>(
             'profile-card');
-    profileCards.forEach(profileCard => {
-      assertFalse(profileCard.$.profileCardButton.disabled);
-    });
+    assertPickerButtonsDisabled(profileCards, false);
 
     // Clicking on the add profile button should disable all buttons.
     addProfileButton.click();
     await microtasksFinished();
     assertTrue(navigationElement.changeCalled);
     assertEquals(navigationElement.route, Routes.NEW_PROFILE);
-    assertTrue(addProfileButton.disabled);
-    profileCards.forEach(profileCard => {
-      assertTrue(profileCard.$.profileCardButton.disabled);
-    });
+    assertPickerButtonsDisabled(profileCards, true);
 
     // Navigating back to the main route should re-enable the buttons.
     navigationElement.reset();
@@ -308,10 +347,7 @@ suite('ProfilePickerMainViewTest', function() {
     await microtasksFinished();
     assertTrue(navigationElement.changeCalled);
     assertEquals(navigationElement.route, Routes.MAIN);
-    assertFalse(addProfileButton.disabled);
-    profileCards.forEach(profileCard => {
-      assertFalse(profileCard.$.profileCardButton.disabled);
-    });
+    assertPickerButtonsDisabled(profileCards, false);
   });
 
   test('ProfileCardClickDisableButtons', async function() {
@@ -321,32 +357,96 @@ suite('ProfilePickerMainViewTest', function() {
     await browserProxy.whenCalled('initializeMainView');
     await simulateProfilesListChanged(generateProfilesList(2));
     assertTrue(isVisible(addProfileButton));
-    assertFalse(addProfileButton.disabled);
     const profileCards =
         mainViewElement.shadowRoot.querySelectorAll<ProfileCardElement>(
             'profile-card');
-    profileCards.forEach(profileCard => {
-      assertFalse(profileCard.$.profileCardButton.disabled);
-    });
+    assertPickerButtonsDisabled(profileCards, false);
 
     // Clicking on a profile button should disable all buttons.
     assertGE(profileCards.length, 1);
     const firstProfileCard = profileCards[0]!;
     firstProfileCard.$.profileCardButton.click();
     await microtasksFinished();
-    assertTrue(addProfileButton.disabled);
-    profileCards.forEach(profileCard => {
-      assertTrue(profileCard.$.profileCardButton.disabled);
-    });
+    assertPickerButtonsDisabled(profileCards, true);
 
     // Receiving the signal that the step was completed should re-enable the
     // buttons.
     webUIListenerCallback('reset-picker-buttons');
     await microtasksFinished();
-    assertFalse(addProfileButton.disabled);
-    profileCards.forEach(profileCard => {
-      assertFalse(profileCard.$.profileCardButton.disabled);
-    });
+    assertPickerButtonsDisabled(profileCards, false);
+  });
+
+  test('ProfileCardMenuCustomizeDisableButtons', async function() {
+    resetTest();
+    await browserProxy.whenCalled('initializeMainView');
+    await simulateProfilesListChanged(generateProfilesList(2));
+    const profileCards =
+        mainViewElement.shadowRoot.querySelectorAll<ProfileCardElement>(
+            'profile-card');
+    assertGE(profileCards.length, 1);
+    assertPickerButtonsDisabled(profileCards, false);
+
+    const firstCardMenu =
+        profileCards[0]!.shadowRoot.querySelector('profile-card-menu')!;
+    firstCardMenu.$.moreActionsButton.click();
+    firstCardMenu.$.actionMenu
+        .querySelector<HTMLButtonElement>('.dropdown-item')!.click();
+    const profilePath = await browserProxy.whenCalled('openEditProfile');
+    assertEquals('profilePath0', profilePath);
+    await microtasksFinished();
+    assertPickerButtonsDisabled(profileCards, true);
+
+    webUIListenerCallback('reset-picker-buttons');
+    await microtasksFinished();
+    assertPickerButtonsDisabled(profileCards, false);
+  });
+
+  test('SigninErrorDialogReauthDisableButtons', async function() {
+    resetTest();
+    await browserProxy.whenCalled('initializeMainView');
+    await simulateProfilesListChanged(generateProfilesList(2));
+    const profileCards =
+        mainViewElement.shadowRoot.querySelectorAll<ProfileCardElement>(
+            'profile-card');
+    assertGE(profileCards.length, 1);
+    assertPickerButtonsDisabled(profileCards, false);
+
+    webUIListenerCallback(
+        'display-signin-error-dialog', 'title', 'body', 'profilePath0');
+    await microtasksFinished();
+    const signinErrorDialog = mainViewElement.$.signinErrorDialog;
+    assertTrue(signinErrorDialog.$.dialog.open);
+    signinErrorDialog.shadowRoot.querySelector<HTMLElement>(
+                                    '#button-sign-in')!.click();
+    const profilePath = await browserProxy.whenCalled('launchSelectedProfile');
+    assertEquals('profilePath0', profilePath);
+    await microtasksFinished();
+    assertPickerButtonsDisabled(profileCards, true);
+
+    webUIListenerCallback('reset-picker-buttons');
+    await microtasksFinished();
+    assertPickerButtonsDisabled(profileCards, false);
+  });
+
+  test('BrowseAsGuestDisableButtons', async function() {
+    resetTest();
+    await browserProxy.whenCalled('initializeMainView');
+    await simulateProfilesListChanged(generateProfilesList(2));
+    const profileCards =
+        mainViewElement.shadowRoot.querySelectorAll<ProfileCardElement>(
+            'profile-card');
+    assertGE(profileCards.length, 1);
+    assertTrue(isVisible(mainViewElement.$.browseAsGuestButton));
+    assertPickerButtonsDisabled(profileCards, false);
+
+    mainViewElement.$.browseAsGuestButton.click();
+    await browserProxy.whenCalled('launchGuestProfile');
+    await microtasksFinished();
+    assertPickerButtonsDisabled(profileCards, true);
+
+    webUIListenerCallback('reset-picker-buttons');
+    await microtasksFinished();
+    assertPickerButtonsDisabled(profileCards, false);
   });
 
   [true, false].forEach(isRefreshedUI => {

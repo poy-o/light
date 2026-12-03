@@ -1877,14 +1877,27 @@ void RenderWidgetHostImpl::ForwardKeyboardEventWithCommands(
   CHECK(WebInputEvent::IsKeyboardEventType(key_event.GetType()));
 
   TRACE_EVENT0("input", "RenderWidgetHostImpl::ForwardKeyboardEvent");
-  if (owner_delegate_ &&
-      !owner_delegate_->MayRenderWidgetForwardKeyboardEvent(key_event)) {
+  // When the delegate itself ignores input (e.g. a tab-modal dialog on this
+  // WebContents), drop the event before browser pre-handling as usual. Still
+  // invoke MayRenderWidgetForwardKeyboardEvent() for its ignored-input side
+  // effect (RenderViewHostImpl notifies delegate_->OnIgnoredUIEvent() on
+  // keydown so modal dialogs can re-focus).
+  // When input is ignored only because the renderer process is blocked (e.g. a
+  // sibling tab sharing this RenderProcessHost opened window.print() or a JS
+  // dialog), defer the forwarding gates below until after
+  // PreHandleKeyboardEvent() so browser-level shortcuts and Esc /
+  // press-and-hold Esc fullscreen exit still run before dropping dispatch to
+  // the renderer.
+  if (!delegate_ || delegate_->ShouldIgnoreWebInputEvents(key_event)) {
+    if (owner_delegate_) {
+      std::ignore =
+          owner_delegate_->MayRenderWidgetForwardKeyboardEvent(key_event);
+    }
     return;
   }
 
-  if (IsIgnoringWebInputEvents(key_event)) {
-    return;
-  }
+  const bool process_blocked =
+      agent_scheduling_group_->GetProcess()->IsBlocked();
 
   if (!GetProcess()->IsInitializedAndNotDead()) {
     return;
@@ -1907,9 +1920,9 @@ void RenderWidgetHostImpl::ForwardKeyboardEventWithCommands(
 
   // First, let keypress listeners take a shot at handling the event.  If a
   // listener handles the event, it should not be propagated to the renderer.
-  if (KeyPressListenersHandleEvent(key_event)) {
-    // Some keypresses that are accepted by the listener may be followed by Char
-    // and KeyUp events, which should be ignored.
+  if (!process_blocked && KeyPressListenersHandleEvent(key_event)) {
+    // Some keypresses that are accepted by the listener may be followed by
+    // Char and KeyUp events, which should be ignored.
     suppress_events_until_keydown_ = true;
     suppressed_keys_.insert(dom_code);
     return;
@@ -1972,10 +1985,28 @@ void RenderWidgetHostImpl::ForwardKeyboardEventWithCommands(
         break;
     }
 
+    if (!weak_this) {
+      return;
+    }
+
     if (key_event.GetType() == WebKeyboardEvent::Type::kRawKeyDown) {
       suppress_events_until_keydown_ = false;
       suppressed_keys_.erase(dom_code);
     }
+  }
+
+  // Check whether forwarding to the renderer is allowed (deferred until after
+  // PreHandleKeyboardEvent() so browser pre-handling still runs while the
+  // renderer process is blocked). Do not forward events that entered while the
+  // process was blocked even if PreHandleKeyboardEvent() unblocked it
+  // re-entrantly, since pre-forwarding gates above were bypassed.
+  if (owner_delegate_ &&
+      !owner_delegate_->MayRenderWidgetForwardKeyboardEvent(key_event)) {
+    return;
+  }
+
+  if (process_blocked || IsIgnoringWebInputEvents(key_event)) {
+    return;
   }
 
   auto* touch_emulator = GetTouchEmulator(/*create_if_necessary=*/false);
@@ -2541,7 +2572,11 @@ void RenderWidgetHostImpl::ResetStateForCreatedRenderWidget(
   //
   // This also stops the event ack timeout to ensure the hung renderer mechanism
   // is working properly.
+  auto weak_this = weak_factory_.GetWeakPtr();
   SetupInputRouter();
+  if (!weak_this) {
+    return;
+  }
 
   render_frame_metadata_provider_.ResetFrameTokenMessageQueue();
 }
@@ -2695,9 +2730,13 @@ void RenderWidgetHostImpl::OnMouseEventAck(
     const input::MouseEventWithLatencyInfo& mouse_event,
     blink::mojom::InputEventResultSource ack_source,
     blink::mojom::InputEventResultState ack_result) {
+  const auto weak_this = weak_factory_.GetWeakPtr();
   GetRenderInputRouter()->GetLatencyTracker()->OnInputEventAck(
       mouse_event.event, &mouse_event.latency, ack_result);
   NotifyObserversOfInputEventAcks(ack_source, ack_result, mouse_event.event);
+  if (!weak_this) {
+    return;
+  }
 
   // Give the delegate the ability to handle a mouse event that wasn't consumed
   // by the renderer. eg. Back/Forward mouse buttons.
@@ -2830,6 +2869,8 @@ void RenderWidgetHostImpl::RendererIsResponsive() {
     is_unresponsive_ = false;
     if (delegate_) {
       delegate_->RendererResponsive(this);
+      // Do not add code after this since the Delegate may delete this
+      // RenderWidgetHostImpl in RendererResponsive.
     }
   }
 }
@@ -2866,9 +2907,13 @@ void RenderWidgetHostImpl::OnKeyboardEventAck(
     const input::NativeWebKeyboardEventWithLatencyInfo& event,
     blink::mojom::InputEventResultSource ack_source,
     blink::mojom::InputEventResultState ack_result) {
+  const auto weak_this = weak_factory_.GetWeakPtr();
   GetRenderInputRouter()->GetLatencyTracker()->OnInputEventAck(
       event.event, &event.latency, ack_result);
   NotifyObserversOfInputEventAcks(ack_source, ack_result, event.event);
+  if (!weak_this) {
+    return;
+  }
 
   bool processed =
       (blink::mojom::InputEventResultState::kConsumed == ack_result);
@@ -2878,7 +2923,6 @@ void RenderWidgetHostImpl::OnKeyboardEventAck(
   // of this key event.
   if (delegate_ && !processed && !IsHidden() &&
       !event.event.skip_if_unhandled) {
-    const auto weak_this = weak_factory_.GetWeakPtr();
     if (delegate_->HandleKeyboardEvent(event.event)) {
       if (event.event.is_browser_shortcut) {
         DismissUnboundedSurfaceOnKeyDown(weak_this, event.event);
@@ -3016,8 +3060,12 @@ void RenderWidgetHostImpl::NotifyObserversOfInputEventWithSource(
     const WebInputEvent& event,
     input::InputEventSource source,
     bool dispatched_to_renderer) {
+  auto weak_this = weak_factory_.GetWeakPtr();
   for (auto& observer : input_event_observers_) {
     observer.OnInputEvent(*this, event, source);
+    if (!weak_this) {
+      return;
+    }
   }
 
   // This call includes non-dispatched events, see the header file comment.
@@ -3032,8 +3080,12 @@ void RenderWidgetHostImpl::NotifyObserversOfInputEventAcks(
     blink::mojom::InputEventResultSource ack_source,
     blink::mojom::InputEventResultState ack_result,
     const WebInputEvent& event) {
+  auto weak_this = weak_factory_.GetWeakPtr();
   for (auto& input_event_observer : input_event_observers_) {
     input_event_observer.OnInputEventAck(*this, ack_source, ack_result, event);
+    if (!weak_this) {
+      return;
+    }
   }
 }
 
@@ -3225,6 +3277,13 @@ void RenderWidgetHostImpl::StartDragging(
     const gfx::Vector2d& cursor_offset_in_dip,
     const gfx::Rect& drag_obj_rect_in_dip,
     blink::mojom::DragEventSourceInfoPtr event_info) {
+  for (const blink::mojom::DragItemPtr& item : drag_data->items) {
+    if (item->is_file_system_file() && item->get_file_system_file()->size < 0) {
+      mojo::ReportBadMessage("Invalid filesystem file size in drag data");
+      return;
+    }
+  }
+
   DropData drop_data = DragDataToDropData(*drag_data);
   DropData filtered_data(drop_data);
   RenderProcessHost* process = GetProcess();
@@ -3614,6 +3673,23 @@ TouchEmulatorImpl* RenderWidgetHostImpl::GetTouchEmulator(
 
 void RenderWidgetHostImpl::TextInputStateChanged(
     ui::mojom::TextInputStatePtr state) {
+  // A page in the back-forward cache must not claim text input. If any widget
+  // in a cached page (main frame, subframe, fenced frame, or popup) sends a
+  // non-NONE state, evict the page rather than silently dropping the update
+  // (which would leave cached TextInputState out of sync on restore). NONE is
+  // allowed since it cannot make this widget the active text input target.
+  if (state->type != ui::TEXT_INPUT_TYPE_NONE) {
+    const bool evicted =
+        view_ ? view_->EvictIfInBackForwardCache(
+                    DisallowActivationReasonId::kTextInputStateChanged)
+              : (owner_delegate_ &&
+                 owner_delegate_->EvictIfInBackForwardCache(
+                     DisallowActivationReasonId::kTextInputStateChanged));
+    if (evicted) {
+      return;
+    }
+  }
+
   saved_text_input_state_for_suppression_.reset();
   if (!view_) {
     return;
@@ -3997,13 +4073,23 @@ void RenderWidgetHostImpl::OnWheelEventAck(
     const input::MouseWheelEventWithLatencyInfo& wheel_event,
     blink::mojom::InputEventResultSource ack_source,
     blink::mojom::InputEventResultState ack_result) {
-  if (!IsHidden() && view_) {
-    if (ack_result != blink::mojom::InputEventResultState::kConsumed &&
-        delegate_ && delegate_->HandleWheelEvent(wheel_event.event)) {
+  if (IsHidden() || !view_) {
+    return;
+  }
+  if (ack_result != blink::mojom::InputEventResultState::kConsumed &&
+      delegate_) {
+    const auto weak_this = weak_factory_.GetWeakPtr();
+    const bool handled = delegate_->HandleWheelEvent(wheel_event.event);
+    // HandleWheelEvent() can show browser UI (e.g. the zoom bubble) that
+    // closes a popup and deletes `this`, or destroys `view_`.
+    if (!weak_this || !view_) {
+      return;
+    }
+    if (handled) {
       ack_result = blink::mojom::InputEventResultState::kConsumed;
     }
-    view_->WheelEventAck(wheel_event.event, ack_result);
   }
+  view_->WheelEventAck(wheel_event.event, ack_result);
 }
 
 bool RenderWidgetHostImpl::IsIgnoringWebInputEvents(
@@ -4785,6 +4871,52 @@ void RenderWidgetHostImpl::CompositorMetricRecorder::TryToRecordMetrics() {
   }
 }
 
+RenderWidgetHostImpl::ExpectedUserActivationNotificationQueue::
+    ExpectedUserActivationNotificationQueue() = default;
+
+RenderWidgetHostImpl::ExpectedUserActivationNotificationQueue::
+    ~ExpectedUserActivationNotificationQueue() = default;
+
+void RenderWidgetHostImpl::ExpectedUserActivationNotificationQueue::
+    PruneOlderEntries(base::TimeTicks time) {
+  while (!expiry_times_.empty() && expiry_times_.front() < time) {
+    expiry_times_.pop_front();
+  }
+}
+
+void RenderWidgetHostImpl::ExpectedUserActivationNotificationQueue::Add() {
+  const base::TimeTicks now = base::TimeTicks::Now();
+  PruneOlderEntries(now);
+
+  // Any update to `kExclusiveMaxBucket` would require changing the histogram!
+  constexpr int kExclusiveMaxBucket = 100;
+  static_assert(kMaxSize < kExclusiveMaxBucket);
+  base::UmaHistogramExactLinear("Event.UserActivation.Verification.QueueSize",
+                                static_cast<int>(expiry_times_.size()),
+                                kExclusiveMaxBucket);
+
+  if (expiry_times_.size() == kMaxSize) {
+    expiry_times_.pop_front();
+  }
+  expiry_times_.push_back(now + kVerificationTimeout);
+}
+
+void RenderWidgetHostImpl::ExpectedUserActivationNotificationQueue::Clear() {
+  expiry_times_.clear();
+}
+
+bool RenderWidgetHostImpl::ExpectedUserActivationNotificationQueue::
+    RemoveIfAvailable() {
+  PruneOlderEntries(base::TimeTicks::Now());
+  const bool available = !expiry_times_.empty();
+  if (available) {
+    expiry_times_.pop_front();
+  }
+  base::UmaHistogramBoolean("Event.UserActivation.Verification.Result",
+                            available);
+  return available;
+}
+
 void RenderWidgetHostImpl::AddExpectedUserActivationNotification(
     const blink::WebInputEvent& event) {
   if (base::FeatureList::IsEnabled(
@@ -4804,27 +4936,17 @@ void RenderWidgetHostImpl::AddExpectedUserActivationNotification(
       }
       return;
     }
-    expected_user_activation_notification_timer_.Start(
-        FROM_HERE, kUserActivationVerificationTimeout,
-        base::BindOnce(
-            &RenderWidgetHostImpl::ClearExpectedUserActivationNotifications,
-            base::Unretained(this)));
-    expected_user_activation_notifications_++;
+    expected_user_activation_notifications_.Add();
   }
 }
 
 void RenderWidgetHostImpl::ClearExpectedUserActivationNotifications() {
-  expected_user_activation_notifications_ = 0;
-  expected_user_activation_notification_timer_.Stop();
+  expected_user_activation_notifications_.Clear();
 }
 
 bool RenderWidgetHostImpl::
     RemoveExpectedUserActivationNotificationIfAvailable() {
-  if (expected_user_activation_notifications_ > 0) {
-    expected_user_activation_notifications_--;
-    return true;
-  }
-  return false;
+  return expected_user_activation_notifications_.RemoveIfAvailable();
 }
 
 }  // namespace content

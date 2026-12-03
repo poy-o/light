@@ -35,6 +35,7 @@
 #include "base/metrics/histogram_macros.h"
 #include "base/path_service.h"
 #include "base/rand_util.h"
+#include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/task/bind_post_task.h"
@@ -1052,6 +1053,7 @@ void GpuDataManagerImplPrivate::TerminateInfoCollectionGpuProcess() {
 
   // GpuProcessHost::Get() calls GpuDataManagerImpl functions and causes a
   // re-entry of lock.
+  owner_->lock_.AssertAcquired();
   base::AutoUnlock unlock(owner_->lock_);
   // GpuProcessHost::Get() only runs on the IO thread. Get() can be called
   // directly here from TerminateInfoCollectionGpuProcess(), which also runs on
@@ -1438,8 +1440,20 @@ base::ListValue GpuDataManagerImplPrivate::GetLogMessages() const {
   return value;
 }
 
+std::vector<std::string> GpuDataManagerImplPrivate::GetLogMessagesAsStrings()
+    const {
+  std::vector<std::string> messages;
+  messages.reserve(log_messages_.size());
+  for (const auto& log_message : log_messages_) {
+    messages.push_back(
+        base::StrCat({log_message.header, ": ", log_message.message}));
+  }
+  return messages;
+}
+
 void GpuDataManagerImplPrivate::OnDisplayAdded(
     const display::Display& new_display) {
+  owner_->lock_.AssertAcquired();
   base::AutoUnlock unlock(owner_->lock_);
 
   // Pass the notification to the GPU process to notify observers there.
@@ -1453,6 +1467,7 @@ void GpuDataManagerImplPrivate::OnDisplayAdded(
 
 void GpuDataManagerImplPrivate::OnDisplaysRemoved(
     const display::Displays& removed_displays) {
+  owner_->lock_.AssertAcquired();
   base::AutoUnlock unlock(owner_->lock_);
 
   // Pass the notification to the GPU process to notify observers there.
@@ -1467,6 +1482,7 @@ void GpuDataManagerImplPrivate::OnDisplaysRemoved(
 void GpuDataManagerImplPrivate::OnDisplayMetricsChanged(
     const display::Display& display,
     uint32_t changed_metrics) {
+  owner_->lock_.AssertAcquired();
   base::AutoUnlock unlock(owner_->lock_);
 
   // Pass the notification to the GPU process to notify observers there.
@@ -1676,5 +1692,15 @@ bool GpuDataManagerImplPrivate::IsGpuMemoryBufferNV12Supported() {
   return gpu_extra_info_.is_gmb_nv12_supported;
 }
 #endif  // BUILDFLAG(IS_LINUX)
+
+#if BUILDFLAG(IS_ANDROID)
+void GpuDataManagerImplPrivate::SetAndroidIsolated(bool android_isolated) {
+  android_isolated_ = android_isolated;
+}
+
+bool GpuDataManagerImplPrivate::IsAndroidIsolated() const {
+  return android_isolated_;
+}
+#endif  // BUILDFLAG(IS_ANDROID)
 
 }  // namespace content

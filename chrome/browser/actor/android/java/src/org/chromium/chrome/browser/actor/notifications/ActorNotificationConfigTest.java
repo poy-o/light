@@ -8,6 +8,9 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.when;
 
 import android.app.Notification;
@@ -274,7 +277,7 @@ public class ActorNotificationConfigTest {
     }
 
     @Test
-    public void testWarningMode_StepProgressAndResendKeepWarningForLaterRefresh() {
+    public void testWarningMode_RefreshAfterStepProgressRebuildsWarning() {
         ActorNotificationConfig warning =
                 forStateUpdate(
                         /* previous= */ null,
@@ -293,7 +296,10 @@ public class ActorNotificationConfigTest {
         ActorNotificationConfig refresh =
                 forTask(step, snapshot(ActorTaskState.PAUSED_BY_ACTOR), Trigger.TIMEOUT_WARNING);
 
-        assertFalse(refresh.shouldRebuild(step));
+        // Step progress showed the plain state, so the warning refresh rebuilds to show the
+        // warning again.
+        assertEquals(NotificationState.WARNING_LONG_RUNNING, refresh.getState());
+        assertTrue(refresh.shouldRebuild(step));
     }
 
     @Test
@@ -794,7 +800,8 @@ public class ActorNotificationConfigTest {
     public void testFactoryParity_LiveUpdatesEnabled() {
         when(mTask.getId()).thenReturn(TASK_ID);
         when(mTask.getTitle()).thenReturn(TASK_TITLE);
-        when(mServiceController.createTrustedBringTabToFrontIntent(mTask))
+        when(mServiceController.createTrustedBringTabToFrontIntent(
+                        eq(TASK_ID), anyInt(), any(), anyInt()))
                 .thenReturn(new Intent("DEFAULT_ACTION"));
         when(mTask.getCurrentActionName()).thenReturn(STEP);
         assertFactoryParity(STEP);
@@ -805,7 +812,8 @@ public class ActorNotificationConfigTest {
     public void testFactoryParity_LiveUpdatesDisabled() {
         when(mTask.getId()).thenReturn(TASK_ID);
         when(mTask.getTitle()).thenReturn(TASK_TITLE);
-        when(mServiceController.createTrustedBringTabToFrontIntent(mTask))
+        when(mServiceController.createTrustedBringTabToFrontIntent(
+                        eq(TASK_ID), anyInt(), any(), anyInt()))
                 .thenReturn(new Intent("DEFAULT_ACTION"));
         assertFactoryParity(/* stepProgressText= */ null);
     }

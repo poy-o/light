@@ -561,7 +561,7 @@ TEST_F(AutofillProfileTest, CreateInferredLabelsI18n_KR) {
                            .Build());
   profiles.back()->set_language_code("ko_Latn");
   profiles.back()->SetInfo(ADDRESS_HOME_DEPENDENT_LOCALITY, u"Yeoksam-Dong",
-                           "en-US");
+                           base::i18n::GetKnownLanguageTag("en-US"));
   static constexpr auto kExpectedLabelsOld = std::to_array<std::u16string_view>(
       {u"", u"Park Jae-sang", u"Park Jae-sang, Gangnam Finance Center",
        u"Park Jae-sang, Gangnam Finance Center, 152 Teheran-ro",
@@ -1089,7 +1089,8 @@ TEST_F(AutofillProfileTest, CreateInferredLabelsFlattensMultiLineValues) {
 }
 
 TEST_F(AutofillProfileTest, IsSubsetOf) {
-  AutofillProfileComparator comparator("en-US");
+  AutofillProfileComparator comparator(
+      base::i18n::GetKnownLanguageTag("en-US"));
   const AutofillProfile standard_profile = test::StandardProfile();
   const AutofillProfile subset_profile = test::SubsetOfStandardProfile();
 
@@ -1125,7 +1126,8 @@ TEST_F(AutofillProfileTest, IsSubsetOfForFieldSet_DifferentMiddleNames) {
                                    .with_country("US")
                                    .Build());
 
-  const AutofillProfileComparator comparator("en-US");
+  const AutofillProfileComparator comparator(
+      base::i18n::GetKnownLanguageTag("en-US"));
 
   // When a form has a NAME_FULL field rather than a NAME_MIDDLE field, consider
   // whether one profile's full name can be derived from the other's.
@@ -1175,7 +1177,8 @@ TEST_F(AutofillProfileTest, IsSubsetOfForFieldSet_DifferentFirstNames) {
                                    .with_country("US")
                                    .Build());
 
-  const AutofillProfileComparator comparator("en-US");
+  const AutofillProfileComparator comparator(
+      base::i18n::GetKnownLanguageTag("en-US"));
 
   EXPECT_FALSE(
       profile1.IsSubsetOfForFieldSet(comparator, profile2, {NAME_FULL}));
@@ -1202,7 +1205,8 @@ TEST_F(AutofillProfileTest, IsSubsetOfForFieldSet_DifferentLastNames) {
                                    .with_country("US")
                                    .Build());
 
-  const AutofillProfileComparator comparator("en-US");
+  const AutofillProfileComparator comparator(
+      base::i18n::GetKnownLanguageTag("en-US"));
 
   EXPECT_FALSE(
       profile1.IsSubsetOfForFieldSet(comparator, profile2, {NAME_FULL}));
@@ -1223,7 +1227,8 @@ TEST_F(AutofillProfileTest, IsSubsetOfForFieldSet_DifferentStreetAddresses) {
   profile2.SetRawInfo(ADDRESS_HOME_COUNTRY, u"US");
   profile2.SetRawInfo(ADDRESS_HOME_STREET_ADDRESS, u"275 Main Street");
 
-  const AutofillProfileComparator comparator("en-US");
+  const AutofillProfileComparator comparator(
+      base::i18n::GetKnownLanguageTag("en-US"));
   EXPECT_FALSE(profile1.IsSubsetOfForFieldSet(comparator, profile2,
                                               {ADDRESS_HOME_STREET_ADDRESS}));
   EXPECT_FALSE(profile2.IsSubsetOfForFieldSet(comparator, profile1,
@@ -1249,7 +1254,8 @@ TEST_F(AutofillProfileTest, IsSubsetOfForFieldSet_DifferentNonStreetAddresses) {
                                       .with_country("US")
                                       .Build());
 
-  const AutofillProfileComparator comparator("en-US");
+  const AutofillProfileComparator comparator(
+      base::i18n::GetKnownLanguageTag("en-US"));
 
   EXPECT_FALSE(profile1.IsSubsetOfForFieldSet(
       comparator, profile2,
@@ -1263,35 +1269,51 @@ TEST_F(AutofillProfileTest, SetInfo_DynamicallyCreatingAlternativeNameTree) {
   // Initially the profile's country does not support alternative names, so
   // setting it should do nothing.
   AutofillProfile profile(i18n_model_definition::kLegacyHierarchyCountryCode);
-  profile.SetInfoWithVerificationStatus(ALTERNATIVE_GIVEN_NAME, u"alt_name",
-                                        "en-US", VerificationStatus::kObserved);
-  ASSERT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME, "en-US"), IsEmpty());
+  profile.SetInfoWithVerificationStatus(
+      ALTERNATIVE_GIVEN_NAME, u"alt_name",
+      base::i18n::GetKnownLanguageTag("en-US"), VerificationStatus::kObserved);
+  ASSERT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME,
+                              base::i18n::GetKnownLanguageTag("en-US")),
+              IsEmpty());
 
   // Changing the profile's country does to one that supports alternative names
   // should result in the value being stored correctly.
-  profile.SetInfoWithVerificationStatus(ADDRESS_HOME_COUNTRY, u"JP", "en-US",
-                                        VerificationStatus::kObserved);
-  profile.SetInfoWithVerificationStatus(ALTERNATIVE_GIVEN_NAME, u"alt_name",
-                                        "en-US", VerificationStatus::kObserved);
-  EXPECT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME, "en-US"), u"alt_name");
+  profile.SetInfoWithVerificationStatus(
+      ADDRESS_HOME_COUNTRY, u"JP", base::i18n::GetKnownLanguageTag("en-US"),
+      VerificationStatus::kObserved);
+  profile.SetInfoWithVerificationStatus(
+      ALTERNATIVE_GIVEN_NAME, u"alt_name",
+      base::i18n::GetKnownLanguageTag("en-US"), VerificationStatus::kObserved);
+  EXPECT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME,
+                              base::i18n::GetKnownLanguageTag("en-US")),
+              u"alt_name");
 }
 
 TEST_F(AutofillProfileTest, SetInfo_DynamicallyDeletingAlternativeNameTree) {
   // Initially the profile's country supports alternative names, so setting it
   // should store the value as usual.
   AutofillProfile profile(AddressCountryCode("JP"));
-  profile.SetInfoWithVerificationStatus(ALTERNATIVE_GIVEN_NAME, u"alt_name",
-                                        "en-US", VerificationStatus::kObserved);
-  ASSERT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME, "en-US"), u"alt_name");
+  profile.SetInfoWithVerificationStatus(
+      ALTERNATIVE_GIVEN_NAME, u"alt_name",
+      base::i18n::GetKnownLanguageTag("en-US"), VerificationStatus::kObserved);
+  ASSERT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME,
+                              base::i18n::GetKnownLanguageTag("en-US")),
+              u"alt_name");
 
   // Changing the profile's country to one that doesn't support alternative
   // names should result in the value being wiped and not set in the future.
-  profile.SetInfoWithVerificationStatus(ADDRESS_HOME_COUNTRY, u"XX", "en-US",
-                                        VerificationStatus::kObserved);
-  EXPECT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME, "en-US"), IsEmpty());
-  profile.SetInfoWithVerificationStatus(ALTERNATIVE_GIVEN_NAME, u"alt_name",
-                                        "en-US", VerificationStatus::kObserved);
-  EXPECT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME, "en-US"), IsEmpty());
+  profile.SetInfoWithVerificationStatus(
+      ADDRESS_HOME_COUNTRY, u"XX", base::i18n::GetKnownLanguageTag("en-US"),
+      VerificationStatus::kObserved);
+  EXPECT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME,
+                              base::i18n::GetKnownLanguageTag("en-US")),
+              IsEmpty());
+  profile.SetInfoWithVerificationStatus(
+      ALTERNATIVE_GIVEN_NAME, u"alt_name",
+      base::i18n::GetKnownLanguageTag("en-US"), VerificationStatus::kObserved);
+  EXPECT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME,
+                              base::i18n::GetKnownLanguageTag("en-US")),
+              IsEmpty());
 }
 
 TEST_F(AutofillProfileTest,
@@ -1299,15 +1321,21 @@ TEST_F(AutofillProfileTest,
   // Initially the profile's country supports alternative names, so setting it
   // should store the value as usual.
   AutofillProfile profile(AddressCountryCode("JP"));
-  profile.SetInfoWithVerificationStatus(ALTERNATIVE_GIVEN_NAME, u"alt_name",
-                                        "en-US", VerificationStatus::kObserved);
-  ASSERT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME, "en-US"), u"alt_name");
+  profile.SetInfoWithVerificationStatus(
+      ALTERNATIVE_GIVEN_NAME, u"alt_name",
+      base::i18n::GetKnownLanguageTag("en-US"), VerificationStatus::kObserved);
+  ASSERT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME,
+                              base::i18n::GetKnownLanguageTag("en-US")),
+              u"alt_name");
 
   // Setting the profile's country value to the existing one, shouldn't wipe the
   // data in the tree.
-  profile.SetInfoWithVerificationStatus(ADDRESS_HOME_COUNTRY, u"Japan", "en-US",
-                                        VerificationStatus::kObserved);
-  EXPECT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME, "en-US"), u"alt_name");
+  profile.SetInfoWithVerificationStatus(
+      ADDRESS_HOME_COUNTRY, u"Japan", base::i18n::GetKnownLanguageTag("en-US"),
+      VerificationStatus::kObserved);
+  EXPECT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME,
+                              base::i18n::GetKnownLanguageTag("en-US")),
+              u"alt_name");
 }
 
 TEST_F(AutofillProfileTest, SetRawInfo_DynamicallyCreatingAlternativeNameTree) {
@@ -1316,7 +1344,9 @@ TEST_F(AutofillProfileTest, SetRawInfo_DynamicallyCreatingAlternativeNameTree) {
   AutofillProfile profile(i18n_model_definition::kLegacyHierarchyCountryCode);
   profile.SetRawInfoWithVerificationStatus(ALTERNATIVE_GIVEN_NAME, u"alt_name",
                                            VerificationStatus::kObserved);
-  ASSERT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME, "en-US"), IsEmpty());
+  ASSERT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME,
+                              base::i18n::GetKnownLanguageTag("en-US")),
+              IsEmpty());
 
   // Changing the profile's country does to one that supports alternative names
   // should result in the value being stored correctly.
@@ -1324,7 +1354,9 @@ TEST_F(AutofillProfileTest, SetRawInfo_DynamicallyCreatingAlternativeNameTree) {
                                            VerificationStatus::kObserved);
   profile.SetRawInfoWithVerificationStatus(ALTERNATIVE_GIVEN_NAME, u"alt_name",
                                            VerificationStatus::kObserved);
-  EXPECT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME, "en-US"), u"alt_name");
+  EXPECT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME,
+                              base::i18n::GetKnownLanguageTag("en-US")),
+              u"alt_name");
 }
 
 TEST_F(AutofillProfileTest, SetRawInfo_DynamicallyDeletingAlternativeNameTree) {
@@ -1333,16 +1365,22 @@ TEST_F(AutofillProfileTest, SetRawInfo_DynamicallyDeletingAlternativeNameTree) {
   AutofillProfile profile(AddressCountryCode("JP"));
   profile.SetRawInfoWithVerificationStatus(ALTERNATIVE_GIVEN_NAME, u"alt_name",
                                            VerificationStatus::kObserved);
-  ASSERT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME, "en-US"), u"alt_name");
+  ASSERT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME,
+                              base::i18n::GetKnownLanguageTag("en-US")),
+              u"alt_name");
 
   // Changing the profile's country to one that doesn't support alternative
   // names should result in the value being wiped and not set in the future.
   profile.SetRawInfoWithVerificationStatus(ADDRESS_HOME_COUNTRY, u"XX",
                                            VerificationStatus::kObserved);
-  EXPECT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME, "en-US"), IsEmpty());
+  EXPECT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME,
+                              base::i18n::GetKnownLanguageTag("en-US")),
+              IsEmpty());
   profile.SetRawInfoWithVerificationStatus(ALTERNATIVE_GIVEN_NAME, u"alt_name",
                                            VerificationStatus::kObserved);
-  EXPECT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME, "en-US"), IsEmpty());
+  EXPECT_THAT(profile.GetInfo(ALTERNATIVE_GIVEN_NAME,
+                              base::i18n::GetKnownLanguageTag("en-US")),
+              IsEmpty());
 }
 
 TEST_F(AutofillProfileTest,
@@ -1363,7 +1401,8 @@ TEST_F(AutofillProfileTest,
                                    .with_country("CA")
                                    .Build());
 
-  const AutofillProfileComparator comparator("en-CA");
+  const AutofillProfileComparator comparator(
+      base::i18n::GetKnownLanguageTag("en-CA"));
 
   EXPECT_TRUE(profile1.IsSubsetOfForFieldSet(comparator, profile2,
                                              {NAME_FULL, ADDRESS_HOME_ZIP}));
@@ -1389,7 +1428,8 @@ TEST_F(AutofillProfileTest,
                                    .with_phone("15144445454")
                                    .Build());
 
-  const AutofillProfileComparator comparator("en-CA");
+  const AutofillProfileComparator comparator(
+      base::i18n::GetKnownLanguageTag("en-CA"));
 
   EXPECT_TRUE(profile1.IsSubsetOfForFieldSet(
       comparator, profile2, {NAME_FULL, PHONE_HOME_WHOLE_NUMBER}));
@@ -1430,7 +1470,8 @@ TEST_F(AutofillProfileTest,
                                    .with_phone("4445454")
                                    .Build());
 
-  const AutofillProfileComparator comparator("en-US");
+  const AutofillProfileComparator comparator(
+      base::i18n::GetKnownLanguageTag("en-US"));
 
   EXPECT_TRUE(profile1.IsSubsetOfForFieldSet(
       comparator, profile2, {NAME_FULL, PHONE_HOME_WHOLE_NUMBER}));
@@ -1488,7 +1529,8 @@ TEST_F(AutofillProfileTest,
                                    .with_phone("987650000")
                                    .Build());
 
-  const AutofillProfileComparator comparator("pt-BR");
+  const AutofillProfileComparator comparator(
+      base::i18n::GetKnownLanguageTag("pt-BR"));
 
   EXPECT_TRUE(profile1.IsSubsetOfForFieldSet(
       comparator, profile2, {NAME_FULL, PHONE_HOME_WHOLE_NUMBER}));
@@ -1518,7 +1560,8 @@ TEST_F(AutofillProfileTest,
 }
 
 TEST_F(AutofillProfileTest, IsStrictSupersetOf) {
-  AutofillProfileComparator comparator("en-US");
+  AutofillProfileComparator comparator(
+      base::i18n::GetKnownLanguageTag("en-US"));
   const AutofillProfile standard_profile = test::StandardProfile();
   const AutofillProfile subset_profile = test::SubsetOfStandardProfile();
   const AutofillProfile different_profile =
@@ -1739,26 +1782,30 @@ TEST_F(AutofillProfileTest, SetAndGetInfoWithValidationStatus) {
             VerificationStatus::kNoStatus);
 
   // Set a value with verification status and verify the results.
-  profile.SetInfoWithVerificationStatus(NAME_FULL, u"full name", "en-US",
-                                        VerificationStatus::kFormatted);
+  profile.SetInfoWithVerificationStatus(
+      NAME_FULL, u"full name", base::i18n::GetKnownLanguageTag("en-US"),
+      VerificationStatus::kFormatted);
   EXPECT_EQ(profile.GetVerificationStatus(NAME_FULL),
             VerificationStatus::kFormatted);
   EXPECT_EQ(profile.GetRawInfo(NAME_FULL), u"full name");
 
   // Settings an unknown type should result in false.
   EXPECT_FALSE(profile.SetInfoWithVerificationStatus(
-      UNKNOWN_TYPE, u"DM", "en-US", VerificationStatus::kFormatted));
+      UNKNOWN_TYPE, u"DM", base::i18n::GetKnownLanguageTag("en-US"),
+      VerificationStatus::kFormatted));
 
   // Set a value with verification status and verify the results.
   EXPECT_TRUE(profile.SetInfoWithVerificationStatus(
-      NAME_MIDDLE_INITIAL, u"MK", "en-US", VerificationStatus::kFormatted));
+      NAME_MIDDLE_INITIAL, u"MK", base::i18n::GetKnownLanguageTag("en-US"),
+      VerificationStatus::kFormatted));
   EXPECT_EQ(profile.GetVerificationStatus(NAME_MIDDLE_INITIAL),
             VerificationStatus::kFormatted);
   EXPECT_EQ(profile.GetRawInfo(NAME_MIDDLE_INITIAL), u"MK");
 
   // Set a value with verification status and verify the results.
   EXPECT_TRUE(profile.SetInfoWithVerificationStatus(
-      NAME_MIDDLE_INITIAL, u"CS", "en-US", VerificationStatus::kFormatted));
+      NAME_MIDDLE_INITIAL, u"CS", base::i18n::GetKnownLanguageTag("en-US"),
+      VerificationStatus::kFormatted));
   EXPECT_EQ(profile.GetVerificationStatus(NAME_MIDDLE_INITIAL),
             VerificationStatus::kFormatted);
   EXPECT_EQ(profile.GetRawInfo(NAME_MIDDLE_INITIAL), u"CS");
@@ -1786,13 +1833,14 @@ TEST_F(AutofillProfileTest, MergeDataFrom_DifferentProfile) {
   b.FinalizeAfterImport();
   a.FinalizeAfterImport();
 
-  EXPECT_EQ(a.MergeDataFrom(b, "en-US"),
+  EXPECT_EQ(a.MergeDataFrom(b, base::i18n::GetKnownLanguageTag("en-US")),
             ProfileMergeResult::kMergeSucceededWithModification);
   // Merge has modified profile a, the validation is not updated.
   EXPECT_EQ(base::UTF16ToUTF8(a.GetRawInfo(ADDRESS_HOME_LINE2)),
             "Unit 5, area 51");
   EXPECT_EQ(a.GetRawInfo(COMPANY_NAME), u"Fox");
-  std::u16string name = a.GetInfo(NAME_FULL, "en-US");
+  std::u16string name =
+      a.GetInfo(NAME_FULL, base::i18n::GetKnownLanguageTag("en-US"));
   EXPECT_EQ(name, u"Marion Mitchell Morrison");
   EXPECT_EQ(a.language_code(), "en");
 }
@@ -1809,7 +1857,7 @@ TEST_F(AutofillProfileTest, MergeDataFrom_SameProfile) {
   b.SetRawInfoWithVerificationStatus(NAME_FULL, b.GetRawInfo(NAME_FULL),
                                      VerificationStatus::kUserVerified);
   b.set_guid(base::Uuid::GenerateRandomV4().AsLowercaseString());
-  EXPECT_EQ(a.MergeDataFrom(b, "en-US"),
+  EXPECT_EQ(a.MergeDataFrom(b, base::i18n::GetKnownLanguageTag("en-US")),
             ProfileMergeResult::kMergeSucceededWithModification);
   // Merge has modified profile a, the validation is not updated.
   EXPECT_EQ(1u, a.usage_history().use_count());
@@ -1819,7 +1867,7 @@ TEST_F(AutofillProfileTest, MergeDataFrom_SameProfile) {
   AutofillProfile c = a;
   c.set_guid(base::Uuid::GenerateRandomV4().AsLowercaseString());
   c.usage_history().set_use_count(3);
-  EXPECT_EQ(a.MergeDataFrom(c, "en-US"),
+  EXPECT_EQ(a.MergeDataFrom(c, base::i18n::GetKnownLanguageTag("en-US")),
             ProfileMergeResult::kMergeSucceededWithoutModification);
   // Merge has not modified anything.
   EXPECT_EQ(3u, a.usage_history().use_count());
@@ -1836,7 +1884,8 @@ TEST_F(AutofillProfileTest, MergeDataFrom_NotMergeable) {
   b.FinalizeAfterImport();
 
   const AutofillProfile expected_a = a;
-  EXPECT_EQ(a.MergeDataFrom(b, "en-US"), ProfileMergeResult::kMergeFailed);
+  EXPECT_EQ(a.MergeDataFrom(b, base::i18n::GetKnownLanguageTag("en-US")),
+            ProfileMergeResult::kMergeFailed);
   EXPECT_EQ(a, expected_a);
 }
 
@@ -1860,7 +1909,7 @@ TEST_F(AutofillProfileTest, MergeDataFrom_TokenQuality) {
   // Finalize, merge and verify expectations.
   a.FinalizeAfterImport();
   b.FinalizeAfterImport();
-  ASSERT_EQ(a.MergeDataFrom(b, "en-US"),
+  ASSERT_EQ(a.MergeDataFrom(b, base::i18n::GetKnownLanguageTag("en-US")),
             ProfileMergeResult::kMergeSucceededWithModification);
   EXPECT_THAT(
       a.token_quality().GetObservationTypesForFieldType(ADDRESS_HOME_STATE),
@@ -1884,7 +1933,7 @@ TEST_F(AutofillProfileTest, OverwriteName_AddNameFull) {
                                      VerificationStatus::kUserVerified);
   b.FinalizeAfterImport();
 
-  EXPECT_EQ(a.MergeDataFrom(b, "en-US"),
+  EXPECT_EQ(a.MergeDataFrom(b, base::i18n::GetKnownLanguageTag("en-US")),
             ProfileMergeResult::kMergeSucceededWithModification);
   EXPECT_EQ(a.GetRawInfo(NAME_FIRST), u"Marion");
   EXPECT_EQ(a.GetRawInfo(NAME_MIDDLE), u"Mitchell");
@@ -1915,7 +1964,7 @@ TEST_F(AutofillProfileTest, OverwriteName_DifferentCase) {
   a.FinalizeAfterImport();
   b.FinalizeAfterImport();
 
-  EXPECT_EQ(a.MergeDataFrom(b, "en-US"),
+  EXPECT_EQ(a.MergeDataFrom(b, base::i18n::GetKnownLanguageTag("en-US")),
             ProfileMergeResult::kMergeSucceededWithModification);
   EXPECT_EQ(a.GetRawInfo(NAME_FIRST), u"Marion");
   EXPECT_EQ(a.GetRawInfo(NAME_MIDDLE), u"Mitchell");
@@ -2126,7 +2175,7 @@ TEST_F(AutofillProfileTest, SetInfoPreservesLineBreaks) {
   profile.SetInfo(ADDRESS_HOME_STREET_ADDRESS,
                   u"123 Super St.\n"
                   u"Apt. #42",
-                  "en-US");
+                  base::i18n::GetKnownLanguageTag("en-US"));
   EXPECT_EQ(profile.GetRawInfo(ADDRESS_HOME_STREET_ADDRESS),
             u"123 Super St.\n"
             u"Apt. #42");
@@ -2155,7 +2204,8 @@ TEST_F(AutofillProfileTest, SetRawInfoWorksForBetweenStreets) {
 
 TEST_F(AutofillProfileTest, SetInfoTrimsWhitespace) {
   AutofillProfile profile(i18n_model_definition::kLegacyHierarchyCountryCode);
-  profile.SetInfo(EMAIL_ADDRESS, u"\tuser@example.com    ", "en-US");
+  profile.SetInfo(EMAIL_ADDRESS, u"\tuser@example.com    ",
+                  base::i18n::GetKnownLanguageTag("en-US"));
   EXPECT_EQ(profile.GetRawInfo(EMAIL_ADDRESS), u"user@example.com");
 }
 
@@ -2364,7 +2414,8 @@ TEST_F(AutofillProfileTest, GetMatchingTypes_EmptyValuePlaceholder) {
   profile.SetRawInfo(ADDRESS_HOME_STATE, u"none");
 
   FieldTypeSet matching_types;
-  profile.GetMatchingTypes(u"none", "en-US", &matching_types);
+  profile.GetMatchingTypes(u"none", base::i18n::GetKnownLanguageTag("en-US"),
+                           &matching_types);
   EXPECT_THAT(matching_types, IsEmpty());
 }
 
@@ -2387,7 +2438,8 @@ TEST_F(AutofillProfileTest, ProfilesMerge_InvalidCountryCode) {
   // 2. Countries are mergeable because `existing` has no country.
   // This will call `MergeDataFrom(incoming, "en-US")` region hint will be "US"
   // (from app_locale).
-  ASSERT_EQ(existing.MergeDataFrom(incoming, "en-US"),
+  ASSERT_EQ(existing.MergeDataFrom(incoming,
+                                   base::i18n::GetKnownLanguageTag("en-US")),
             ProfileMergeResult::kMergeSucceededWithModification);
 }
 
@@ -2404,7 +2456,8 @@ TEST_F(AutofillProfileTest, JavaObjectConversion_ExistingProfile) {
 
   // Reconstruct C++ profile using `existing_profile`.
   AutofillProfile reconstructed = AutofillProfile::CreateFromJavaObject(
-      jprofile, /*existing_profile=*/&profile, "en-US");
+      jprofile, /*existing_profile=*/&profile,
+      base::i18n::GetKnownLanguageTag("en-US"));
 
   // Using `existing_profile` preserves the usage stats of a profile.
   EXPECT_TRUE(test_api(reconstructed).EqualsIncludingUsageStats(profile));
@@ -2421,7 +2474,8 @@ TEST_F(AutofillProfileTest, JavaObjectConversion_WithoutExistingProfile) {
   ASSERT_TRUE(jprofile);
 
   const AutofillProfile reconstructed = AutofillProfile::CreateFromJavaObject(
-      jprofile, /*existing_profile=*/nullptr, "en-US");
+      jprofile, /*existing_profile=*/nullptr,
+      base::i18n::GetKnownLanguageTag("en-US"));
 
   // Check fields individually since the `VerificationStatus` does not match,
   // e.g. `NAME_FIRST` is `kParsed` in `reconstructed` since it was deduced from
@@ -2483,14 +2537,16 @@ TEST_F(AutofillProfileTest,
       profile.GetRawInfo(EMAIL_ADDRESS),
       std::to_underlying(VerificationStatus::kNoStatus));
 
-  AutofillProfile modified_profile =
-      AutofillProfile::CreateFromJavaObject(jprofile, &profile, "en-US");
+  AutofillProfile modified_profile = AutofillProfile::CreateFromJavaObject(
+      jprofile, &profile, base::i18n::GetKnownLanguageTag("en-US"));
 
   EXPECT_EQ(modified_profile.GetRawInfo(ADDRESS_HOME_COUNTRY), u"US");
   EXPECT_EQ(modified_profile.GetVerificationStatus(ADDRESS_HOME_COUNTRY),
             VerificationStatus::kUserVerified);
 
-  EXPECT_EQ(modified_profile.GetInfo(NAME_FULL, "en-US"), u"Something Else");
+  EXPECT_EQ(modified_profile.GetInfo(NAME_FULL,
+                                     base::i18n::GetKnownLanguageTag("en-US")),
+            u"Something Else");
   EXPECT_EQ(modified_profile.GetRawInfo(NAME_FIRST), u"Something");
   EXPECT_EQ(modified_profile.GetRawInfo(NAME_LAST), u"Else");
 

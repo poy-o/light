@@ -36,6 +36,7 @@ chromium-metrics-reviews@google.com.
   <variant name="DeprecatedTabResumption"/>
   <variant name="DeprecatedTipsNotificationsPromo"/>
   <variant name="EnhancedSafeBrowsingPromo"/>
+  <variant name="FuseboxPromo"/>
   <variant name="HistorySyncPromo"/>
   <variant name="NtpThemePromo"/>
   <variant name="PriceChange"/>
@@ -166,17 +167,6 @@ chromium-metrics-reviews@google.com.
     recyclerview becomes visible, i.e., the first highest ranking module returns
     valid data. The histogram is logged when showing the magic stack on
     NewTabPage, Android-only.
-  </summary>
-</histogram>
-
-<histogram name="MagicStack.Clank.NewTabPage.Module.ProfileReadyDelayMs"
-    units="ms" expires_after="2027-05-26">
-  <owner>hanxi@chromium.org</owner>
-  <owner>xinyiji@chromium.org</owner>
-  <summary>
-    Records the time spent between triggering to show modules and fetch the
-    module list when the profile is ready. The histogram is logged when showing
-    the magic stack on NewTabPage, Android-only.
   </summary>
 </histogram>
 

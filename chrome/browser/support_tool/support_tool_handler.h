@@ -12,7 +12,6 @@
 #include <vector>
 
 #include "base/files/file_path.h"
-#include "base/files/scoped_temp_dir.h"
 #include "base/functional/callback_forward.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
@@ -104,7 +103,7 @@ class SupportToolHandler {
   // export couldn't happen due to an error. This function should be called only
   // once on an instance of SupportToolHandler.
   void ExportCollectedData(
-      std::set<redaction::PIIType> pii_types_to_keep,
+      redaction::PIITypeSet pii_types_to_keep,
       base::FilePath target_path,
       SupportToolDataExportedCallback on_data_exported_callback);
 
@@ -133,7 +132,7 @@ class SupportToolHandler {
   // DataCollector with their name. The DataCollectors will export their output
   // to that path then the contents of the `tmp_path` will be put inside a zip
   // archive on `target_path`.
-  void ExportIntoTempDir(std::set<redaction::PIIType> pii_types_to_keep,
+  void ExportIntoTempDir(redaction::PIITypeSet pii_types_to_keep,
                          base::FilePath target_path,
                          base::FilePath tmp_path);
 
@@ -149,16 +148,15 @@ class SupportToolHandler {
   void OnAllDataCollectorsDoneExporting(
       base::FilePath tmp_path,
       base::FilePath target_path,
-      std::set<redaction::PIIType> pii_types_to_keep);
+      redaction::PIITypeSet pii_types_to_keep);
 
-  // OnMetadataFileWritten is called when metadata file is written. Archives
-  // the data exported by DataCollectors inside a .zip archive and calls
-  // OnDataExportDone().
+  // OnMetadataFileWritten is called when metadata file write completes.
+  // Archives the data exported by DataCollectors inside a .zip archive and
+  // calls OnDataExportDone().
   void OnMetadataFileWritten(base::FilePath tmp_path,
                              base::FilePath target_path);
 
-  // Cleans up the temporary directory created to store the output files and
-  // then calls `on_data_export_done_callback_`.
+  // Reports archiving result to `on_data_export_done_callback_`.
   void OnDataExportDone(base::FilePath exported_path);
 
   // Cleans up `this.temp_dir_`. We need to clean-up the temporary directory

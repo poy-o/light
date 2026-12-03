@@ -88,6 +88,7 @@ chromium-metrics-reviews@google.com.
   <variant name="ExitFullscreen" summary="Exit Fullscreen"/>
   <variant name="FileUpload" summary="File Upload"/>
   <variant name="FindAndHighlight" summary="Find And Highlight"/>
+  <variant name="GetPointer" summary="Get Pointer"/>
   <variant name="GetScreenshot" summary="Get Screenshot"/>
   <variant name="HistoryBack" summary="History Back"/>
   <variant name="HistoryForward" summary="History Forward"/>
@@ -324,8 +325,26 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="Actor.ExecutionEngine.Action.ResultCode.AfterSkippedWait"
+    enum="ActionResultCode" expires_after="2027-05-01">
+  <owner>ndestin@google.com</owner>
+  <owner>weiguo@google.com</owner>
+  <owner>yuhengh@google.com</owner>
+  <owner>chrome-synapse-team@google.com</owner>
+  <summary>
+    Reports the ActionResultCode of each action in ExecutionEngine that started
+    while a preceding bundled action's full page-stabilization wait was still
+    deferred. Only recorded when ActorStabilizeOncePerBundle is enabled. Unlike
+    Actor.ExecutionEngine.Action.ResultCode (which records once per Act()
+    sequence in CompleteActions()), this histogram records once per eligible
+    action when it completes or fails, so the two counts cannot be directly
+    divided as a subset. Includes failures before tool invocation as well as
+    cancellation and pause codes (for example kTaskPaused).
+  </summary>
+</histogram>
+
 <histogram name="Actor.ForegroundService.Duration" units="ms"
-    expires_after="2027-03-31">
+    expires_after="2027-05-30">
   <owner>bbetini@google.com</owner>
   <owner>ritkagup@google.com</owner>
   <summary>
@@ -337,7 +356,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Actor.ForegroundService.Lifecycle"
-    enum="ActorForegroundServiceLifecycle" expires_after="2027-03-31">
+    enum="ActorForegroundServiceLifecycle" expires_after="2027-05-30">
   <owner>bbetini@google.com</owner>
   <owner>ritkagup@google.com</owner>
   <summary>
@@ -348,7 +367,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Actor.ForegroundService.StopReason"
-    enum="ActorForegroundServiceStopReason" expires_after="2027-03-31">
+    enum="ActorForegroundServiceStopReason" expires_after="2027-05-30">
   <owner>bbetini@google.com</owner>
   <owner>ritkagup@google.com</owner>
   <summary>
@@ -363,7 +382,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Actor.Login.AccountAutoSelected" enum="Boolean"
-    expires_after="2027-02-25">
+    expires_after="2027-05-30">
   <owner>ioanap@google.com</owner>
   <owner>otara@google.com</owner>
   <owner>web-identity-eng@google.com</owner>
@@ -910,6 +929,22 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="Actor.RendererPageStability.ExitedStartDelayOnFirstPaint"
+    enum="Boolean" expires_after="2027-11-01">
+  <owner>ndestin@google.com</owner>
+  <owner>weiguo@google.com</owner>
+  <owner>yuhengh@google.com</owner>
+  <owner>chrome-synapse-team@google.com</owner>
+  <summary>
+    Records whether a positive monitoring start delay (kMonitorStartDelay)
+    exited early on the first interaction contentful paint (true) or waited out
+    the full configured start delay (false). Recorded when transitioning out of
+    kMonitorStartDelay to kWaitForNavigation. Not recorded when no positive
+    start delay was configured, or when the stability check was aborted during
+    the start delay (e.g., due to timeout, navigation, or Mojo disconnect).
+  </summary>
+</histogram>
+
 <histogram name="Actor.RendererPageStability.Outcome"
     enum="PageStabilityOutcome" expires_after="2027-04-18">
   <owner>linnan@google.com</owner>
@@ -949,7 +984,11 @@ chromium-metrics-reviews@google.com.
     overall stability check completes due to this condition or another. This
     provides an unbiased measurement for analyzing paint stability performance.
     Not recorded when the stability check is aborted because the render frame
-    was destroyed or timeout.
+    was destroyed or timeout. Note: when comparing configurations that shift
+    when kStartMonitoring or the initial paint timeout begins (e.g.
+    PageStabilityExitStartDelayOnFirstPaint or
+    PaintStabilityDeferInitialPaintTimeout), prefer TotalTimeToPaintStability
+    for apples-to-apples comparisons.
   </summary>
 </histogram>
 
@@ -963,6 +1002,22 @@ chromium-metrics-reviews@google.com.
     the stability check completes (due to paint or network/main thread idle).
     Not recorded for timeouts or aborted checks (e.g., Mojo disconnection or the
     render frame destroyed). It excludes any initial, tool-specific delay.
+  </summary>
+</histogram>
+
+<histogram name="Actor.RendererPageStability.TotalTimeToPaintStability"
+    units="ms" expires_after="2027-11-01">
+  <owner>ndestin@google.com</owner>
+  <owner>weiguo@google.com</owner>
+  <owner>yuhengh@google.com</owner>
+  <owner>chrome-synapse-team@google.com</owner>
+  <summary>
+    The total time from when NotifyWhenStable() is called until paint stability
+    is reached (including any initial monitoring start delay). Recorded
+    regardless of whether the overall stability check completes due to paint
+    stability or another condition. Not recorded when the stability check is
+    aborted because the render frame was destroyed or timed out before paint
+    stability was reached.
   </summary>
 </histogram>
 
@@ -1111,10 +1166,11 @@ chromium-metrics-reviews@google.com.
     Tracks the reason why the Browser Agent might be blocked from performing an
     actuation on a web page. This is recorded every time a new task is initiated
     via GlicActorTaskManager::CreateTask. The logged value comes from the
-    GlicActorPolicyChecker::CannotActReason enum, detailing the specific policy
-    or capability issue (e.g., kDisabledByPolicy, kAccountCapabilityIneligible).
-    Note that if a domain is exempted from a block via a URL allowlist, the
-    actuation succeeds and logs kNone.
+    GlicActorPolicyChecker::CannotActReason enum, detailing the specific policy,
+    capability or provider issue (e.g., kDisabledByPolicy,
+    kAccountCapabilityIneligible, kProviderUnsupported). Note that if a domain
+    is exempted from a block via a URL allowlist, the actuation succeeds and
+    logs kNone.
   </summary>
 </histogram>
 
@@ -1260,7 +1316,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Actor.Task.StoppedReason" enum="StoppedReasonEnum"
-    expires_after="2027-03-28">
+    expires_after="2027-05-30">
   <owner>dtapuska@google.com</owner>
   <owner>bokan@google.com</owner>
   <owner>chrome-synapse-team@google.com</owner>
@@ -1338,6 +1394,27 @@ chromium-metrics-reviews@google.com.
   <token key="ToolRequest" variants="ToolRequest"/>
 </histogram>
 
+<histogram name="Actor.Tools.GetPointer.CaptureLatency" units="ms"
+    expires_after="2027-02-13">
+  <owner>jamescook@chromium.org</owner>
+  <owner>src/chrome/browser/ttc/OWNERS</owner>
+  <summary>
+    How long it took to capture the page's screenshot and content for a call of
+    the get_pointer tool. Recorded when the capture succeeds.
+  </summary>
+</histogram>
+
+<histogram name="Actor.Tools.GetPointer.ImageBytes" units="bytes"
+    expires_after="2027-02-13">
+  <owner>jamescook@chromium.org</owner>
+  <owner>src/chrome/browser/ttc/OWNERS</owner>
+  <summary>
+    The size of the encoded image, of the page around where the user pointed,
+    that a call of the get_pointer tool answered with. Recorded for each call
+    that is answered with an image.
+  </summary>
+</histogram>
+
 <histogram name="Actor.Tools.PageStabilization.{ToolRequest}" units="ms"
     expires_after="2027-04-11">
   <owner>dtapuska@google.com</owner>
@@ -1365,7 +1442,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Actor.Tools.ScriptTool.ActionResultCode"
-    enum="ActionResultCode" expires_after="2027-03-05">
+    enum="ActionResultCode" expires_after="2027-05-30">
   <owner>mfoltz@google.com</owner>
   <owner>agentic-web-platform-team@google.com</owner>
   <summary>
@@ -1375,7 +1452,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Actor.Tools.ScriptTool.InputSizeBytes" units="bytes"
-    expires_after="2027-03-05">
+    expires_after="2027-05-30">
   <owner>mfoltz@google.com</owner>
   <owner>agentic-web-platform-team@google.com</owner>
   <summary>
@@ -1385,7 +1462,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Actor.Tools.ScriptTool.InvocationResult" enum="BooleanSuccess"
-    expires_after="2027-03-05">
+    expires_after="2027-05-30">
   <owner>mfoltz@google.com</owner>
   <owner>agentic-web-platform-team@google.com</owner>
   <summary>
@@ -1395,7 +1472,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Actor.Tools.ScriptTool.OutputSizeBytes" units="bytes"
-    expires_after="2027-03-05">
+    expires_after="2027-05-30">
   <owner>mfoltz@google.com</owner>
   <owner>agentic-web-platform-team@google.com</owner>
   <summary>
@@ -1417,7 +1494,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Actor.Tools.TimeOfUseValidation" enum="TimeOfUseResult"
-    expires_after="2027-03-28">
+    expires_after="2027-05-30">
   <owner>mfoltz@google.com</owner>
   <owner>rodneyding@google.com</owner>
   <summary>

@@ -1978,6 +1978,7 @@ targets.bundle(
 targets.bundle(
     name = "chromium_mac_scripts",
     targets = [
+        "check_network_annotations",
         "check_static_initializers",
         "metrics_python_tests",
         "blink_lint",
@@ -3036,9 +3037,6 @@ targets.bundle(
             linux_args = [
                 "--no-xvfb",
             ],
-            swarming = targets.swarming(
-                shards = 2,
-            ),
         ),
     },
 )
@@ -3400,9 +3398,6 @@ targets.bundle(
             linux_args = [
                 "--no-xvfb",
             ],
-            swarming = targets.swarming(
-                shards = 2,
-            ),
         ),
         "gl_unittests": [
             targets.mixin(
@@ -3433,9 +3428,6 @@ targets.bundle(
             args = [
                 "--use-gl=angle",
             ],
-            swarming = targets.swarming(
-                shards = 2,
-            ),
         ),
         "gl_unittests": [
             "skia_gold_test",
@@ -5221,12 +5213,34 @@ targets.bundle(
         ),
         targets.bundle(
             targets = [
-                "ios_eg2_tests_all",
                 "ios_web_shell_eg2tests_module",
             ],
             mixins = [
                 "xcodebuild_sim_runner",
                 "mac_26_vm_optional",
+            ],
+            variants = [
+                "SIM_IPAD_PRO_7TH_GEN_18_5",
+                "SIM_IPAD_PRO_7TH_GEN_26_5",
+                "SIM_IPAD_A16_27_0",
+                "SIM_IPHONE_15_18_5",
+                "SIM_IPHONE_16_26_5",
+                "SIM_IPHONE_16_27_0",
+            ],
+        ),
+        targets.bundle(
+            targets = [
+                "ios_eg2_tests_all",
+            ],
+            mixins = [
+                "xcodebuild_sim_runner",
+                "mac_26_vm_optional",
+                "ios_parallel_simulators",
+                targets.mixin(
+                    swarming = targets.swarming(
+                        shards = 46,
+                    ),
+                ),
             ],
             variants = [
                 "SIM_IPAD_PRO_7TH_GEN_18_5",
@@ -5409,7 +5423,6 @@ targets.bundle(
         ),
         targets.bundle(
             targets = [
-                "ios_eg2_tests_all",
                 "ios_web_shell_eg2tests_module",
             ],
             mixins = [
@@ -5427,11 +5440,51 @@ targets.bundle(
         targets.bundle(
             targets = [
                 "ios_eg2_tests_all",
+            ],
+            mixins = [
+                "ci_only",
+                "xcodebuild_sim_runner",
+                "mac_26_vm_optional",
+                "ios_parallel_simulators",
+                targets.mixin(
+                    swarming = targets.swarming(
+                        shards = 46,
+                    ),
+                ),
+            ],
+            variants = [
+                "SIM_IPAD_PRO_7TH_GEN_18_5",
+                "SIM_IPAD_A16_27_0",
+                "SIM_IPHONE_15_18_5",
+                "SIM_IPHONE_16_26_5",
+            ],
+        ),
+        targets.bundle(
+            targets = [
                 "ios_web_shell_eg2tests_module",
             ],
             mixins = [
                 "xcodebuild_sim_runner",
                 "mac_26_vm_optional",
+            ],
+            variants = [
+                "SIM_IPAD_PRO_7TH_GEN_26_5",
+                "SIM_IPHONE_16_27_0",
+            ],
+        ),
+        targets.bundle(
+            targets = [
+                "ios_eg2_tests_all",
+            ],
+            mixins = [
+                "xcodebuild_sim_runner",
+                "mac_26_vm_optional",
+                "ios_parallel_simulators",
+                targets.mixin(
+                    swarming = targets.swarming(
+                        shards = 46,
+                    ),
+                ),
             ],
             variants = [
                 "SIM_IPAD_PRO_7TH_GEN_26_5",

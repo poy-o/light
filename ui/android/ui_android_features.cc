@@ -77,13 +77,11 @@ BASE_FEATURE(kSubmenuTypeOverride, base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kSupportKeyboard, base::FEATURE_ENABLED_BY_DEFAULT);
 
-BASE_FEATURE(kUseNewEtc1Decoder, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kUseNewEtc1Decoder, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kCheckHitEligibility, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kAndroidTouchpadOverscrollHistoryNavigation,
              base::FEATURE_ENABLED_BY_DEFAULT);
-
-BASE_FEATURE(kAvoidPerContextColorProviders, base::FEATURE_ENABLED_BY_DEFAULT);
 
 }  // namespace ui

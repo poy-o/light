@@ -634,6 +634,13 @@ struct NetworkContextParams {
   // gets applied while constructing NetworkContext by updating the quic_params.
   int64? quic_idle_connection_timeout_seconds;
 
+  // Modifies the default value of the QUIC ping timeout, which controls how
+  // long a connection can remain idle before sending a PING frame to keep it
+  // alive. If null, the default timeout is used. This value is applied while
+  // constructing NetworkContext by updating `quic_params`. Added here as an
+  // embedder hook, not actually required by Chrome.
+  mojo_base.mojom.TimeDelta? quic_ping_timeout;
+
   // If true, the HTTP cache will be encrypted on disk.
   bool enable_encrypted_http_cache = false;
 
@@ -1034,6 +1041,14 @@ struct URLLoaderFactoryParams {
   // context). When false, requests with a non-kNone `storage_access_api_status`
   // are rejected and Storage Access Headers are disabled.
   bool is_storage_access_potentially_allowed = true;
+
+  // If set, the DevTools network conditions of this throttling profile apply
+  // to all requests of this factory, and
+  // `ResourceRequest::throttling_profile_id` is ignored. The browser sets this
+  // for contexts whose DevTools target owns the network conditions of their
+  // requests (e.g. dedicated workers), so that the conditions don't depend on
+  // a token that the renderer sets.
+  mojo_base.mojom.UnguessableToken? devtools_throttling_profile_id;
 };
 
 struct IdAndAllowlistedPatterns {

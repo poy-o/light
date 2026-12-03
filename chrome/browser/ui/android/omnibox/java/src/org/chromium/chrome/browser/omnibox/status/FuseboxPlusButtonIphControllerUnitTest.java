@@ -7,6 +7,7 @@ package org.chromium.chrome.browser.omnibox.status;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 
@@ -30,14 +31,18 @@ import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.SettableNonNullObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.build.annotations.NullMarked;
+import org.chromium.chrome.browser.omnibox.FuseboxSessionState;
 import org.chromium.chrome.browser.omnibox.R;
 import org.chromium.chrome.browser.omnibox.fusebox.Fusebox.FuseboxState;
+import org.chromium.chrome.browser.omnibox.fusebox.FuseboxMetrics;
 import org.chromium.chrome.browser.omnibox.status.StatusMediator.StatusIconType;
 import org.chromium.chrome.browser.user_education.IphCommand;
 import org.chromium.chrome.browser.user_education.UserEducationHelper;
 import org.chromium.components.feature_engagement.FeatureConstants;
 import org.chromium.components.omnibox.OmniboxCapabilities;
 import org.chromium.ui.base.TestActivity;
+
+import java.util.function.BooleanSupplier;
 
 /** Unit tests for {@link FuseboxPlusButtonIphController}. */
 @RunWith(BaseRobolectricTestRunner.class)
@@ -47,12 +52,15 @@ public class FuseboxPlusButtonIphControllerUnitTest {
     public final MockitoRule mMockitoRule = MockitoJUnit.rule().strictness(Strictness.STRICT_STUBS);
 
     @Mock private UserEducationHelper mUserEducationHelper;
+    @Mock private FuseboxSessionState mSessionState;
+    @Mock private FuseboxMetrics mMetrics;
     @Captor private ArgumentCaptor<IphCommand> mIphCommandCaptor;
 
     private final SettableNonNullObservableSupplier<@FuseboxState Integer> mFuseboxStateSupplier =
             ObservableSuppliers.createNonNull(FuseboxState.DISABLED);
     private final SettableNonNullObservableSupplier<@StatusIconType Integer>
             mStatusIconTypeSupplier = ObservableSuppliers.createNonNull(StatusIconType.NONE);
+    private boolean mIsFuseboxGuidedTourModeActive;
 
     private View mStatusView;
     private FuseboxPlusButtonIphController mController;
@@ -62,14 +70,23 @@ public class FuseboxPlusButtonIphControllerUnitTest {
         Activity activity = Robolectric.buildActivity(TestActivity.class).setup().get();
         mStatusView = new View(activity);
         activity.setContentView(mStatusView);
-        mController = createController(mFuseboxStateSupplier, mStatusIconTypeSupplier);
+        mController =
+                createController(
+                        mFuseboxStateSupplier,
+                        mStatusIconTypeSupplier,
+                        () -> mIsFuseboxGuidedTourModeActive);
     }
 
     private FuseboxPlusButtonIphController createController(
             SettableNonNullObservableSupplier<@FuseboxState Integer> fuseboxStateSupplier,
-            SettableNonNullObservableSupplier<@StatusIconType Integer> statusIconTypeSupplier) {
+            SettableNonNullObservableSupplier<@StatusIconType Integer> statusIconTypeSupplier,
+            BooleanSupplier isFuseboxGuidedTourModeActiveSupplier) {
         return new FuseboxPlusButtonIphController(
-                mUserEducationHelper, mStatusView, fuseboxStateSupplier, statusIconTypeSupplier);
+                mUserEducationHelper,
+                mStatusView,
+                fuseboxStateSupplier,
+                statusIconTypeSupplier,
+                isFuseboxGuidedTourModeActiveSupplier);
     }
 
     private void setIphShowingState() {
@@ -85,6 +102,8 @@ public class FuseboxPlusButtonIphControllerUnitTest {
 
     @Test
     public void updateVisibility_compactAndPlusButton_showsIph() {
+        doReturn(mMetrics).when(mSessionState).getMetrics();
+        mController.beginInput(mSessionState);
         setIphShowingState();
 
         assertTrue(mController.isShowingForTesting());
@@ -98,6 +117,8 @@ public class FuseboxPlusButtonIphControllerUnitTest {
         assertEquals(
                 mStatusView.getContext().getString(R.string.fusebox_attachment_button_iph),
                 command.contentString);
+        command.onShowCallback.run();
+        verify(mMetrics).notifyPlusButtonIphShown();
     }
 
     @Test
@@ -152,6 +173,18 @@ public class FuseboxPlusButtonIphControllerUnitTest {
     }
 
     @Test
+    public void fuseboxGuidedTourMode_usesAlwaysTriggerFeature() {
+        mIsFuseboxGuidedTourModeActive = true;
+
+        setIphShowingState();
+
+        assertTrue(mController.isShowingForTesting());
+        verify(mUserEducationHelper).requestShowIph(mIphCommandCaptor.capture());
+        IphCommand command = mIphCommandCaptor.getValue();
+        assertEquals(FeatureConstants.GENERIC_ALWAYS_TRIGGER_HELP_UI_FEATURE, command.featureName);
+    }
+
+    @Test
     public void updateVisibility_onNotShownCallback_resetsShowingState() {
         setIphShowingState();
         verify(mUserEducationHelper).requestShowIph(mIphCommandCaptor.capture());
@@ -188,7 +221,8 @@ public class FuseboxPlusButtonIphControllerUnitTest {
         var fuseboxStateSupplier = ObservableSuppliers.createNonNull(FuseboxState.DISABLED);
         var statusIconTypeSupplier = ObservableSuppliers.createNonNull(StatusIconType.NONE);
 
-        var controller = createController(fuseboxStateSupplier, statusIconTypeSupplier);
+        var controller =
+                createController(fuseboxStateSupplier, statusIconTypeSupplier, () -> false);
 
         assertFalse(fuseboxStateSupplier.hasObservers());
         assertFalse(statusIconTypeSupplier.hasObservers());
@@ -197,5 +231,30 @@ public class FuseboxPlusButtonIphControllerUnitTest {
 
         assertFalse(controller.isShowingForTesting());
         verifyNoInteractions(mUserEducationHelper);
+    }
+
+    @Test
+    public void updateVisibility_onNotShownCallback_doesNotNotifyMetrics() {
+        doReturn(mMetrics).when(mSessionState).getMetrics();
+        mController.beginInput(mSessionState);
+        setIphShowingState();
+        verify(mUserEducationHelper).requestShowIph(mIphCommandCaptor.capture());
+
+        mIphCommandCaptor.getValue().onBlockedCallback.run();
+
+        verifyNoInteractions(mMetrics);
+    }
+
+    @Test
+    public void onShowCallback_afterEndInput_doesNotNotifyMetrics() {
+        doReturn(mMetrics).when(mSessionState).getMetrics();
+        mController.beginInput(mSessionState);
+        setIphShowingState();
+        verify(mUserEducationHelper).requestShowIph(mIphCommandCaptor.capture());
+
+        mController.endInput();
+        mIphCommandCaptor.getValue().onShowCallback.run();
+
+        verifyNoInteractions(mMetrics);
     }
 }

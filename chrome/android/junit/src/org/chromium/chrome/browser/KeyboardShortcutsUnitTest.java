@@ -6,6 +6,7 @@ package org.chromium.chrome.browser;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -14,11 +15,15 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import android.content.Context;
 import android.os.SystemClock;
 import android.view.KeyEvent;
+import android.view.KeyboardShortcutGroup;
+import android.view.KeyboardShortcutInfo;
 
 import androidx.test.core.app.ApplicationProvider;
 
@@ -34,9 +39,12 @@ import org.robolectric.annotation.Config;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
+import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.blink_public.common.BlinkFeatures;
 import org.chromium.chrome.R;
+import org.chromium.chrome.browser.KeyboardShortcuts.KeyboardShortcutsSemanticMeaning;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.fullscreen.FullscreenManager;
 import org.chromium.chrome.browser.incognito.IncognitoUtils;
 import org.chromium.chrome.browser.incognito.IncognitoUtilsJni;
 import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
@@ -44,9 +52,12 @@ import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.components.browser_ui.widget.MenuOrKeyboardActionController;
+import org.chromium.content_public.browser.ContentFeatureList;
 import org.chromium.device.gamepad.GamepadList;
 import org.chromium.ui.base.DeviceInput;
 import org.chromium.ui.base.UiAndroidFeatures;
+
+import java.util.List;
 
 /** Unit tests for {@link KeyboardShortcuts} redirection. */
 @RunWith(BaseRobolectricTestRunner.class)
@@ -57,6 +68,7 @@ public class KeyboardShortcutsUnitTest {
     @Mock private TabModelSelector mTabModelSelector;
     @Mock private TabModel mTabModel;
     @Mock private Profile mProfile;
+    @Mock private FullscreenManager mFullscreenManager;
     @Mock private IncognitoUtils.Natives mIncognitoUtilsJniMock;
     @Mock private KeyboardShortcuts.Natives mKeyboardShortcutsJniMock;
 
@@ -317,9 +329,20 @@ public class KeyboardShortcutsUnitTest {
     }
 
     @Test
-    @EnableFeatures(UiAndroidFeatures.ANDROID_UNIFIED_KEYBOARD_SHORTCUTS)
+    @EnableFeatures({
+        UiAndroidFeatures.ANDROID_UNIFIED_KEYBOARD_SHORTCUTS,
+        ChromeFeatureList.ANDROID_ZOOM_IMMERSIVE
+    })
     public void testUnifiedShortcutsEnabled_DefersKeyboardShortcuts() {
+        when(mFullscreenManager.getPersistentFullscreenMode()).thenReturn(true);
         assertNull(dispatchKeyEvent(KeyEvent.KEYCODE_ESCAPE));
+        assertNull(
+                KeyboardShortcuts.dispatchKeyEvent(
+                        createKeyEvent(KeyEvent.KEYCODE_F11, /* metaState= */ 0),
+                        /* uiInitialized= */ true,
+                        mFullscreenManager,
+                        mController,
+                        ApplicationProvider.getApplicationContext()));
         assertNull(
                 KeyboardShortcuts.dispatchKeyEvent(
                         createKeyEvent(KeyEvent.KEYCODE_TAB, KeyEvent.META_CTRL_ON),
@@ -330,6 +353,89 @@ public class KeyboardShortcutsUnitTest {
         assertFalse(onKeyDown(KeyEvent.KEYCODE_T, KeyEvent.META_CTRL_ON));
         assertFalse(onKeyDown(KeyEvent.KEYCODE_F5));
         assertFalse(onKeyDown(KeyEvent.KEYCODE_F6));
+        assertFalse(onKeyDown(KeyEvent.KEYCODE_F11));
+        verify(mController, never()).onMenuOrKeyboardAction(anyInt(), anyBoolean());
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ANDROID_ZOOM_IMMERSIVE)
+    public void testToggleImmersive_F11_EntersInOnKeyDownAndExitsInDispatchWhenFullscreen() {
+        KeyEvent event = createKeyEvent(KeyEvent.KEYCODE_F11, /* metaState= */ 0);
+        doReturn(true)
+                .when(mController)
+                .onMenuOrKeyboardAction(eq(R.id.fullscreen_button), eq(false));
+
+        // 1. When not in fullscreen, dispatchKeyEvent defers F11 so web content gets first
+        // priority.
+        when(mFullscreenManager.getPersistentFullscreenMode()).thenReturn(false);
+        assertNull(
+                KeyboardShortcuts.dispatchKeyEvent(
+                        event,
+                        /* uiInitialized= */ true,
+                        mFullscreenManager,
+                        mController,
+                        ApplicationProvider.getApplicationContext()));
+        verify(mController, never()).onMenuOrKeyboardAction(anyInt(), anyBoolean());
+
+        // Ignored when no active tab is visible (e.g. in the Hub / tab switcher) or in non-tabbed
+        // windows (e.g. Custom Tabs where tabSwitchingEnabled is false).
+        assertFalse(
+                KeyboardShortcuts.onKeyDown(
+                        event,
+                        /* isCurrentTabVisible= */ false,
+                        /* tabSwitchingEnabled= */ true,
+                        mTabModelSelector,
+                        mController));
+        assertFalse(
+                KeyboardShortcuts.onKeyDown(
+                        event,
+                        /* isCurrentTabVisible= */ true,
+                        /* tabSwitchingEnabled= */ false,
+                        mTabModelSelector,
+                        mController));
+        verify(mController, never()).onMenuOrKeyboardAction(anyInt(), anyBoolean());
+
+        // Handled in onKeyDown when active tab is visible and page did not consume F11.
+        try (HistogramWatcher watcher =
+                HistogramWatcher.newSingleRecordWatcher(
+                        "Accessibility.Android.KeyboardShortcut.NoScreenReader8",
+                        KeyboardShortcutsSemanticMeaning.TOGGLE_IMMERSIVE)) {
+            assertTrue(onKeyDown(event));
+        }
+        verify(mController).onMenuOrKeyboardAction(eq(R.id.fullscreen_button), eq(false));
+
+        // 2. When already in fullscreen, dispatchKeyEvent consumes F11 before the page can consume
+        // it so web content cannot trap the user in fullscreen.
+        when(mFullscreenManager.getPersistentFullscreenMode()).thenReturn(true);
+        try (HistogramWatcher watcher =
+                HistogramWatcher.newSingleRecordWatcher(
+                        "Accessibility.Android.KeyboardShortcut.NoScreenReader8",
+                        KeyboardShortcutsSemanticMeaning.TOGGLE_IMMERSIVE)) {
+            assertTrue(
+                    KeyboardShortcuts.dispatchKeyEvent(
+                            event,
+                            /* uiInitialized= */ true,
+                            mFullscreenManager,
+                            mController,
+                            ApplicationProvider.getApplicationContext()));
+        }
+        verify(mController, times(2)).onMenuOrKeyboardAction(eq(R.id.fullscreen_button), eq(false));
+    }
+
+    @Test
+    @DisableFeatures(ChromeFeatureList.ANDROID_ZOOM_IMMERSIVE)
+    public void testToggleImmersive_F11_DisabledWhenFeatureOff() {
+        KeyEvent event = createKeyEvent(KeyEvent.KEYCODE_F11, /* metaState= */ 0);
+        when(mFullscreenManager.getPersistentFullscreenMode()).thenReturn(true);
+
+        assertNull(
+                KeyboardShortcuts.dispatchKeyEvent(
+                        event,
+                        /* uiInitialized= */ true,
+                        mFullscreenManager,
+                        mController,
+                        ApplicationProvider.getApplicationContext()));
+        assertFalse(onKeyDown(event));
         verify(mController, never()).onMenuOrKeyboardAction(anyInt(), anyBoolean());
     }
 
@@ -352,6 +458,45 @@ public class KeyboardShortcutsUnitTest {
 
         assertTrue(onKeyDown(KeyEvent.KEYCODE_MENU));
         verify(mController).onMenuOrKeyboardAction(eq(R.id.show_menu), eq(false));
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ANDROID_ZOOM_IMMERSIVE)
+    @DisableFeatures({
+        ChromeFeatureList.TASK_MANAGER_CLANK,
+        ContentFeatureList.ANDROID_DEV_TOOLS_FRONTEND,
+        UiAndroidFeatures.ANDROID_UNIFIED_KEYBOARD_SHORTCUTS
+    })
+    public void testCreateShortcutGroup_IncludesFullscreenWhenFeatureEnabled() {
+        KeyboardShortcutInfo info = findToggleFullscreenShortcut();
+        assertNotNull(info);
+        assertEquals(KeyEvent.KEYCODE_F11, info.getKeycode());
+        assertEquals(0, info.getModifiers());
+    }
+
+    @Test
+    @DisableFeatures({
+        ChromeFeatureList.ANDROID_ZOOM_IMMERSIVE,
+        ChromeFeatureList.TASK_MANAGER_CLANK,
+        ContentFeatureList.ANDROID_DEV_TOOLS_FRONTEND,
+        UiAndroidFeatures.ANDROID_UNIFIED_KEYBOARD_SHORTCUTS
+    })
+    public void testCreateShortcutGroup_ExcludesFullscreenWhenFeatureDisabled() {
+        assertNull(findToggleFullscreenShortcut());
+    }
+
+    private static KeyboardShortcutInfo findToggleFullscreenShortcut() {
+        Context context = ApplicationProvider.getApplicationContext();
+        String expectedGroup = context.getString(R.string.keyboard_shortcut_webpage_group_header);
+        String expectedLabel = context.getString(R.string.keyboard_shortcut_toggle_fullscreen);
+        List<KeyboardShortcutGroup> groups = KeyboardShortcuts.createShortcutGroup(context);
+        for (KeyboardShortcutGroup group : groups) {
+            if (!expectedGroup.contentEquals(group.getLabel())) continue;
+            for (KeyboardShortcutInfo item : group.getItems()) {
+                if (expectedLabel.contentEquals(item.getLabel())) return item;
+            }
+        }
+        return null;
     }
 
     private static KeyEvent createKeyEvent(int keyCode, int metaState) {

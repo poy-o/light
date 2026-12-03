@@ -17,10 +17,12 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import static org.chromium.chrome.browser.selection.TextSelectionActionMenuDelegate.ASK_GEMINI;
+import static org.chromium.content_public.browser.test.util.SelectionTestUtils.createCapabilitiesDelegate;
 
 import android.content.Context;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ResolveInfo;
+import android.view.View;
 
 import androidx.test.core.app.ApplicationProvider;
 
@@ -39,6 +41,7 @@ import org.chromium.base.SelectionActionMenuClientWrapper.MenuType;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.glic.GlicContextMenuUtils;
@@ -53,16 +56,17 @@ import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.reader_mode.ReaderModeManager;
 import org.chromium.chrome.browser.search_engines.TemplateUrlServiceFactory;
 import org.chromium.chrome.browser.tab.MockTab;
+import org.chromium.components.autofill.AutofillSelectionActionMenuDelegate;
 import org.chromium.components.embedder_support.util.UrlConstants;
 import org.chromium.components.search_engines.TemplateUrl;
 import org.chromium.components.search_engines.TemplateUrlService;
 import org.chromium.components.web_distiller.core.WebDistillerUrlUtilsJni;
 import org.chromium.content.browser.selection.SelectActionMenuHelper;
-import org.chromium.content_public.browser.PendingSelectionMenu;
 import org.chromium.content_public.browser.RenderFrameHost;
-import org.chromium.content_public.browser.SelectionMenuItem;
-import org.chromium.content_public.browser.SelectionMenuItem.ItemGroupOffset;
 import org.chromium.content_public.browser.WebContents;
+import org.chromium.content_public.browser.selection.PendingSelectionMenu;
+import org.chromium.content_public.browser.selection.SelectionMenuItem;
+import org.chromium.content_public.browser.selection.SelectionMenuItem.ItemGroupOffset;
 import org.chromium.url.GURL;
 
 import java.util.List;
@@ -214,6 +218,33 @@ public class TextSelectionActionMenuDelegateTest {
                         /* selectedText= */ "test");
 
         assertFalse(containsId(items, R.id.contextmenu_open_in_reading_mode));
+    }
+
+    @Test
+    public void testGetAdditionalMenuItems_autofill() {
+        SelectionMenuItem testItem = new SelectionMenuItem.Builder("test item").build();
+        AutofillSelectionActionMenuDelegate autofillDelegate =
+                new AutofillSelectionActionMenuDelegate() {
+                    @Override
+                    public List<SelectionMenuItem> getAdditionalMenuItems(
+                            int menuType,
+                            boolean isSelectionPassword,
+                            boolean isSelectionReadOnly,
+                            String selectedText) {
+                        return List.of(testItem);
+                    }
+                };
+        mDelegate.setAutofillDelegate(autofillDelegate);
+        assertTrue(
+                mDelegate
+                        .getAdditionalMenuItems(MenuType.DROPDOWN, false, false, "test")
+                        .contains(testItem));
+
+        mDelegate.setAutofillDelegate(null);
+        assertFalse(
+                mDelegate
+                        .getAdditionalMenuItems(MenuType.DROPDOWN, false, false, "test")
+                        .contains(testItem));
     }
 
     @Test
@@ -528,6 +559,27 @@ public class TextSelectionActionMenuDelegateTest {
 
         assertFalse(handled);
         histogramWatcher.assertExpected();
+    }
+
+    @Test
+    public void testHandleMenuItemClick_autofill() {
+        String testItemTitle = "test item";
+        SelectionMenuItem testItem = new SelectionMenuItem.Builder(testItemTitle).build();
+        AutofillSelectionActionMenuDelegate autofillDelegate =
+                new AutofillSelectionActionMenuDelegate() {
+                    @Override
+                    public boolean handleMenuItemClick(
+                            SelectionMenuItem item,
+                            WebContents webContents,
+                            @Nullable View containerView) {
+                        return testItemTitle.contentEquals(item.getTitle(mTab.getContext()));
+                    }
+                };
+        mDelegate.setAutofillDelegate(autofillDelegate);
+        assertTrue(mDelegate.handleMenuItemClick(testItem, mWebContents, mTab.getView()));
+
+        mDelegate.setAutofillDelegate(null);
+        assertFalse(mDelegate.handleMenuItemClick(testItem, mWebContents, mTab.getView()));
     }
 
     @Test
@@ -1117,45 +1169,5 @@ public class TextSelectionActionMenuDelegateTest {
                 true,
                 mDelegate);
         return menu;
-    }
-
-    private SelectActionMenuHelper.TextSelectionCapabilitiesDelegate createCapabilitiesDelegate(
-            Set<@DefaultItem Integer> capabilities) {
-        return new SelectActionMenuHelper.TextSelectionCapabilitiesDelegate() {
-            @Override
-            public boolean canCut() {
-                return capabilities.contains(DefaultItem.CUT);
-            }
-
-            @Override
-            public boolean canCopy() {
-                return capabilities.contains(DefaultItem.COPY);
-            }
-
-            @Override
-            public boolean canPaste() {
-                return capabilities.contains(DefaultItem.PASTE);
-            }
-
-            @Override
-            public boolean canShare(int menuType) {
-                return capabilities.contains(DefaultItem.SHARE);
-            }
-
-            @Override
-            public boolean canSelectAll(int menuType) {
-                return capabilities.contains(DefaultItem.SELECT_ALL);
-            }
-
-            @Override
-            public boolean canWebSearch(int menuType) {
-                return capabilities.contains(DefaultItem.WEB_SEARCH);
-            }
-
-            @Override
-            public boolean canPasteAsPlainText() {
-                return capabilities.contains(DefaultItem.PASTE_AS_PLAIN_TEXT);
-            }
-        };
     }
 }

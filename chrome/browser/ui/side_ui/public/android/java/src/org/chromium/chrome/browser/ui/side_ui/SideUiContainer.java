@@ -55,6 +55,17 @@ public interface SideUiContainer {
     int getAnchorSide();
 
     /**
+     * Called by {@link SideUiCoordinator} to determine the minimum {@link
+     * SideUiSize#mReservedWidth} in px required to show this container, or {@code null} if
+     * unshowable regardless of available width (e.g. in fullscreen). Must be independent of {@link
+     * #hasContentToShow}.
+     *
+     * @param isFullscreen Whether the app is currently in persistent fullscreen mode.
+     */
+    @Px
+    @Nullable Integer determineMinWidth(boolean isFullscreen);
+
+    /**
      * Called by {@link SideUiCoordinator} for this container to determine its <i>showable</i> size,
      * given the constraints of {@code availableWidth} and {@code windowWidth}.
      *
@@ -70,6 +81,12 @@ public interface SideUiContainer {
      * <p>A container that overlays other browser UI returns a {@link SideUiSize#mRenderedWidth}
      * larger than its {@link SideUiSize#mReservedWidth}; only the reserved width is taken from the
      * available width.
+     *
+     * <p>Implementations must be side-effect-free (idempotent with no state mutations), as this
+     * method may be called speculatively (e.g. from {@link
+     * SideUiStateProvider#getExpectedSideUiSpecsForTab}) or skipped when {@link #determineMinWidth}
+     * does not fit. Use {@link #onLayoutConstraintsUpdated} to synchronize container state with
+     * layout constraints.
      *
      * @param availableWidth The available width that this container can consume in px.
      * @param windowWidth The new window width in px.
@@ -133,6 +150,25 @@ public interface SideUiContainer {
             @HeightType int newHeightType) {}
 
     /**
+     * Called during a UI update for each non-paused container that has content to show, to
+     * synchronize container-internal state with the current layout constraints even when its {@link
+     * SideUiSize} does not change.
+     *
+     * <p>Unlike {@link #determineMinWidth} and {@link #determineShowableSize}, which may be called
+     * speculatively (e.g. from {@link SideUiStateProvider#getExpectedSideUiSpecsForTab}), this is
+     * only invoked when applying an active UI update. For animated updates, it runs after the
+     * starting transition state has been captured so any resulting view changes participate in the
+     * animation.
+     *
+     * @param availableWidth The width allocated as available for this container to consume in px,
+     *     or {@code 0} if its minimum width cannot fit or it is unshowable.
+     * @param windowWidth The current window width in px.
+     * @param isFullscreen Whether the app is currently in persistent fullscreen mode.
+     */
+    default void onLayoutConstraintsUpdated(
+            @Px int availableWidth, @Px int windowWidth, boolean isFullscreen) {}
+
+    /**
      * Called after {@link SideUiCoordinator} completes a UI update <i>and</i> that update changed
      * this {@link SideUiContainer}.
      *
@@ -163,7 +199,8 @@ public interface SideUiContainer {
      * <ul>
      *   <li>the {@link UiUpdateRequest} isn't from the container, and
      *   <li>the container has informed {@link SideUiCoordinator} that it should be closed, via
-     *       {@link #determineShowableSize} and {@link #hasContentToShow}.
+     *       {@link #determineMinWidth}, {@link #determineShowableSize}, and {@link
+     *       #hasContentToShow}.
      * </ul>
      *
      * <p>The typical reason this API is invoked is a change in available space, such as:
@@ -181,8 +218,9 @@ public interface SideUiContainer {
      * <ul>
      *   <li>t0: Container_1 and Container_2 are open.
      *   <li>t1: Container_2 prepares its internal states for closing itself. These internal states
-     *       will be used by {@link #determineShowableSize} and {@link #hasContentToShow} to inform
-     *       {@link SideUiCoordinator} that Container_2 should be closed.
+     *       will be used by {@link #determineMinWidth}, {@link #determineShowableSize}, and {@link
+     *       #hasContentToShow} to inform {@link SideUiCoordinator} that Container_2 should be
+     *       closed.
      *   <li>t2: Before Container_2 sends a {@link UiUpdateRequest}, something else (Container_1, or
      *       some OS signal we are observing) sends a request.
      *   <li>t3: Container_2's {@code onWillAutoClose} will be invoked.
@@ -248,9 +286,12 @@ public interface SideUiContainer {
         return Resources.ID_NULL;
     }
 
+    // TODO(crbug.com/571238658): Rename to reflect that this now centers the handle on the
+    // container's inner gutter rather than sizing the strip.
     /**
-     * Returns the width of the resize handle in px, e.g. the container's inner edge padding so that
-     * the handle doesn't overlap the container's content, or null to use the Side UI default.
+     * Returns the container's inner gutter width in px, e.g. its inner edge padding, used to center
+     * the resize handle when {@link #getResizeHandleBarInsetPx()} is null, or null to use the Side
+     * UI default.
      *
      * <p>Only called while {@link #supportsManualResize()} returns true, when the handle is
      * created.

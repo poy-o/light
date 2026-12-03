@@ -93,6 +93,7 @@ class InstantController;
 class IOSPromoController;
 class LocationBarModel;
 class MemorySaverOptInIPHController;
+class OmniboxLatencyTracker;
 class ProfileMenuCoordinator;
 class OrganizerPanelController;
 class ReadingListSidePanelCoordinator;
@@ -104,6 +105,7 @@ class SharingWindowController;
 class SidePanelRegistry;
 class SidePanelUI;
 class SigninViewController;
+class SplitViewCujController;
 class SplitViewIphController;
 class TabDragServiceFeature;
 class TabGroupFocusIphController;
@@ -123,7 +125,6 @@ class TranslateController;
 class UnloadController;
 class UpgradeNotificationController;
 class VerticalTabIphController;
-class WebUIBrowserSidePanelUI;
 class WindowFeatureController;
 class WindowMetadataController;
 class ZoomBubbleCoordinator;
@@ -144,10 +145,6 @@ class DownloadToolbarUIController;
 #if defined(USE_AURA)
 class OverscrollPrefManager;
 #endif  // defined(USE_AURA)
-
-#if BUILDFLAG(ENABLE_EXTENSIONS) && (BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC))
-class DefaultSearchExtensionControlledController;
-#endif
 
 #if BUILDFLAG(USE_ON_DEVICE_MODEL_SERVICE) && BUILDFLAG(GOOGLE_CHROME_BRANDING)
 class AIPageActionController;
@@ -196,6 +193,7 @@ class ExtensionSidePanelManager;
 namespace glic {
 class GlicIphController;
 class GlicSplitButtonController;
+class SelectionToolbarController;
 }  // namespace glic
 
 namespace lens {
@@ -403,6 +401,8 @@ class BrowserWindowFeatures {
   std::unique_ptr<FindBarOwner> find_bar_owner_;
   std::unique_ptr<BrowserWindowFullscreenController> fullscreen_controller_;
   std::unique_ptr<glic::GlicIphController> glic_iph_controller_;
+  std::unique_ptr<glic::SelectionToolbarController>
+      glic_selection_toolbar_controller_;
   std::unique_ptr<glic::GlicSplitButtonController>
       glic_split_button_controller_;
   std::unique_ptr<HistoryClustersSidePanelCoordinator>
@@ -448,6 +448,7 @@ class BrowserWindowFeatures {
   std::unique_ptr<SharingWindowController> sharing_window_controller_;
   std::unique_ptr<SidePanelRegistry> side_panel_registry_;
   std::unique_ptr<SigninViewController> signin_view_controller_;
+  std::unique_ptr<SplitViewCujController> split_view_cuj_controller_;
   std::unique_ptr<SplitViewIphController> split_view_iph_controller_;
   std::unique_ptr<BrowserSyncedWindowDelegate> synced_window_delegate_;
   std::unique_ptr<TabDragServiceFeature> tab_drag_service_feature_;
@@ -510,18 +511,16 @@ class BrowserWindowFeatures {
       memory_saver_opt_in_iph_controller_;
   std::unique_ptr<new_tab_footer::NewTabFooterController>
       new_tab_footer_controller_;
+  std::unique_ptr<OmniboxLatencyTracker> omnibox_latency_tracker_;
   std::unique_ptr<omnibox::OmniboxPopupCloser> omnibox_popup_closer_;
   std::unique_ptr<ScrimViewController> scrim_view_controller_;
   std::unique_ptr<tab_groups::SharedTabGroupFeedbackController>
       shared_tab_group_feedback_controller_;
-  std::unique_ptr<SidePanelUI> side_panel_coordinator_;
+  std::unique_ptr<SidePanelUI> side_panel_ui_;
   std::unique_ptr<skills::SkillsUiWindowController>
       skills_ui_window_controller_;
   std::unique_ptr<split_tabs::SplitTabHighlightController>
       split_tab_highlight_controller_;
-
-  // Members owned only when a WebUIBrowserWindow is used.
-  std::unique_ptr<WebUIBrowserSidePanelUI> webui_browser_side_panel_ui_;
 
   // Platform-specific members.
 #if BUILDFLAG(IS_MAC)
@@ -562,11 +561,6 @@ class BrowserWindowFeatures {
 #if BUILDFLAG(ENABLE_EXTENSIONS)
   std::unique_ptr<extensions::ExtensionBrowserWindowHelper>
       extension_browser_window_helper_;
-
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
-  std::unique_ptr<DefaultSearchExtensionControlledController>
-      default_search_extension_controlled_controller_;
-#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
 #endif  // BUILDFLAG(ENABLE_EXTENSIONS)
 
 #if BUILDFLAG(USE_ON_DEVICE_MODEL_SERVICE) && BUILDFLAG(GOOGLE_CHROME_BRANDING)

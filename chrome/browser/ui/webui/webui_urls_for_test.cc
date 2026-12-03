@@ -9,6 +9,9 @@
 #include "base/containers/span.h"
 #include "build/branding_buildflags.h"
 #include "build/build_config.h"
+#include "chrome/browser/ttc/core/buildflags.h"
+#include "components/bidi_mapper/buildflags.h"
+#include "components/on_device_translation/buildflags/buildflags.h"
 #include "components/signin/public/base/signin_buildflags.h"
 #include "device/vr/buildflags/buildflags.h"
 #include "printing/buildflags/buildflags.h"
@@ -33,10 +36,15 @@ base::span<const std::string_view> GetChromeUrlsForTest() {
 #endif
       "chrome://actor-internals",
       "chrome://actor-overlay",
+      "chrome://actor-task-side-panel.top-chrome",
       "chrome://autofill-ml-internals",
       "chrome://autofill-internals",
 
       "chrome://batch-upload",
+
+#if BUILDFLAG(ENABLE_BIDI_MAPPER)
+      "chrome-untrusted://bidi-mapper",
+#endif
 
       "chrome://bookmarks",
       "chrome://bookmarks-side-panel.top-chrome",
@@ -132,7 +140,7 @@ base::span<const std::string_view> GetChromeUrlsForTest() {
       "chrome://omnibox-internals",
       "chrome://on-device-internals",
 
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+#if BUILDFLAG(ENABLE_ON_DEVICE_TRANSLATION) && !BUILDFLAG(IS_CHROMEOS)
       "chrome://on-device-translation-internals",
 #endif
 
@@ -180,6 +188,9 @@ base::span<const std::string_view> GetChromeUrlsForTest() {
       "chrome://traces-internals",
       "chrome://tracing",
       "chrome://translate-internals",
+#if BUILDFLAG(ENABLE_TTC_DEBUG_TOOLS)
+      "chrome://ttc-internals",
+#endif
       "chrome://ukm",
       "chrome://usb-internals",
       "chrome://user-actions",
@@ -259,7 +270,6 @@ base::span<const std::string_view> GetChromeUrlsForTest() {
       "chrome://apps",
       "chrome://browser-switch",
       "chrome://browser-switch/internals",
-      "chrome://profile-picker",
       "chrome://intro",
       "chrome://profile-customization/?debug",
       "chrome://signin-email-confirmation",
@@ -293,10 +303,6 @@ base::span<const std::string_view> GetUntestedChromeUrlsForTest() {
   // exempted from these basic checks.
   static constexpr std::string_view kChromeUntestedUrls[] = {
       "chrome-untrusted://ai-overlay-dialog",
-      // Only exists when the ChromeDriverExtensionApi feature is enabled from
-      // the command line. This will be moved to GetChromeUrlsForTest() in a
-      // follow up CL http://crrev.com/c/8849991.
-      "chrome-untrusted://bidi-mapper",
       "chrome-untrusted://compose",
       "chrome-untrusted://data-sharing",
       "chrome-untrusted://drive-picker-host",
@@ -336,10 +342,14 @@ base::span<const std::string_view> GetUntestedChromeUrlsForTest() {
       "chrome://omnibox-everywhere.top-chrome",
       "chrome://omnibox-popup.top-chrome",
       "chrome://profile-customization",
+#if !BUILDFLAG(IS_CHROMEOS)
+      // Only enabled for the System profile, so it cannot be loaded in a
+      // regular browser tab.
+      "chrome://profile-picker",
+#endif
       "chrome://signin-dice-web-intercept.top-chrome",
       "chrome://signin-error",
       "chrome://skills",
-      "chrome://tab-group-home",
       // TODO(crbug.com/40137562): Navigating to chrome://tab-strip and quickly
       // navigating away cause DCHECK failure.
       "chrome://tab-strip.top-chrome",

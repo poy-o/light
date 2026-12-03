@@ -149,6 +149,22 @@ static void ThrowAlreadyInitialized(ExceptionState& exception_state) {
                                     "The session is already initialized.");
 }
 
+static void ThrowInvalidContext(ExceptionState& exception_state) {
+  exception_state.ThrowDOMException(DOMExceptionCode::kInvalidStateError,
+                                    "The context provided is invalid.");
+}
+
+// Returns true if |script_state| has a valid V8 context whose ExecutionContext
+// is not destroyed. A MediaKeySession wrapper can live in a detached realm
+// (e.g. a removed iframe); promises created there can never settle.
+static bool IsValidScriptState(ScriptState* script_state) {
+  if (!script_state->ContextIsValid()) {
+    return false;
+  }
+  ExecutionContext* execution_context = ExecutionContext::From(script_state);
+  return execution_context && !execution_context->IsContextDestroyed();
+}
+
 // A class holding a pending action.
 class MediaKeySession::PendingAction final
     : public GarbageCollected<MediaKeySession::PendingAction> {
@@ -403,27 +419,27 @@ class SimpleResultPromise : public ContentDecryptionModuleResultPromise {
   Member<MediaKeySession> session_;
 };
 
-MediaKeySession::MediaKeySession(ScriptState* script_state,
+MediaKeySession::MediaKeySession(ExecutionContext* execution_context,
                                  MediaKeys* media_keys,
                                  WebEncryptedMediaSessionType session_type,
                                  const MediaKeysConfig& config)
     : ActiveScriptWrappable<MediaKeySession>({}),
-      ExecutionContextLifecycleObserver(ExecutionContext::From(script_state)),
+      ExecutionContextLifecycleObserver(execution_context),
       async_event_queue_(
-          MakeGarbageCollected<EventQueue>(GetExecutionContext(),
+          MakeGarbageCollected<EventQueue>(execution_context,
                                            TaskType::kMediaElementEvent)),
       media_keys_(media_keys),
       session_type_(session_type),
       config_(config),
       expiration_(std::numeric_limits<double>::quiet_NaN()),
       key_statuses_map_(MakeGarbageCollected<MediaKeyStatusMap>()),
-      closed_promise_(MakeGarbageCollected<ClosedPromise>(
-          ExecutionContext::From(script_state))),
-      action_timer_(ExecutionContext::From(script_state)
-                        ->GetTaskRunner(TaskType::kMediaElementEvent),
-                    this,
-                    &MediaKeySession::ActionTimerFired) {
+      closed_promise_(MakeGarbageCollected<ClosedPromise>(execution_context)),
+      action_timer_(
+          execution_context->GetTaskRunner(TaskType::kMediaElementEvent),
+          this,
+          &MediaKeySession::ActionTimerFired) {
   DVLOG(MEDIA_KEY_SESSION_LOG_LEVEL) << __func__ << "(" << this << ")";
+  CHECK(!execution_context->IsContextDestroyed());
   InstanceCounters::IncrementCounter(InstanceCounters::kMediaKeySessionCounter);
 
   // Create the matching Chromium object. It will not be usable until
@@ -495,6 +511,13 @@ ScriptPromise<IDLUndefined> MediaKeySession::generateRequest(
     ExceptionState& exception_state) {
   DVLOG(MEDIA_KEY_SESSION_LOG_LEVEL)
       << __func__ << "(" << this << ") " << init_data_type_string;
+
+  // Reject early if the receiver wrapper's realm is invalid or destroyed so we
+  // do not send work to the CDM for a promise that can never settle.
+  if (!IsValidScriptState(script_state)) {
+    ThrowInvalidContext(exception_state);
+    return EmptyPromise();
+  }
 
   // From https://w3c.github.io/encrypted-media/#generateRequest:
   // Generates a request based on the initData. When this method is invoked,
@@ -619,6 +642,11 @@ ScriptPromise<IDLBoolean> MediaKeySession::load(
     ExceptionState& exception_state) {
   DVLOG(MEDIA_KEY_SESSION_LOG_LEVEL)
       << __func__ << "(" << this << ") " << session_id;
+
+  if (!IsValidScriptState(script_state)) {
+    ThrowInvalidContext(exception_state);
+    return EmptyPromise();
+  }
 
   // From https://w3c.github.io/encrypted-media/#load:
   // Loads the data stored for the specified session into this object. When
@@ -763,6 +791,11 @@ ScriptPromise<IDLUndefined> MediaKeySession::update(
     ExceptionState& exception_state) {
   DVLOG(MEDIA_KEY_SESSION_LOG_LEVEL) << __func__ << "(" << this << ")";
 
+  if (!IsValidScriptState(script_state)) {
+    ThrowInvalidContext(exception_state);
+    return EmptyPromise();
+  }
+
   // From https://w3c.github.io/encrypted-media/#update:
   // Provides messages, including licenses, to the CDM. When this method is
   // invoked, the user agent must run the following steps:
@@ -828,6 +861,11 @@ ScriptPromise<IDLUndefined> MediaKeySession::close(
     ExceptionState& exception_state) {
   DVLOG(MEDIA_KEY_SESSION_LOG_LEVEL) << __func__ << "(" << this << ")";
 
+  if (!IsValidScriptState(script_state)) {
+    ThrowInvalidContext(exception_state);
+    return EmptyPromise();
+  }
+
   // From https://w3c.github.io/encrypted-media/#close:
   // Indicates that the application no longer needs the session and the CDM
   // should release any resources associated with the session and close it.
@@ -884,6 +922,11 @@ ScriptPromise<IDLUndefined> MediaKeySession::remove(
     ScriptState* script_state,
     ExceptionState& exception_state) {
   DVLOG(MEDIA_KEY_SESSION_LOG_LEVEL) << __func__ << "(" << this << ")";
+
+  if (!IsValidScriptState(script_state)) {
+    ThrowInvalidContext(exception_state);
+    return EmptyPromise();
+  }
 
   // From https://w3c.github.io/encrypted-media/#remove:
   // Removes stored session data associated with this object. When this
@@ -1098,8 +1141,11 @@ void MediaKeySession::OnSessionKeysChange(
   // 4.1 Empty statuses.
   key_statuses_map_->Clear();
 
-  auto* ukm_recorder = GetExecutionContext()->UkmRecorder();
-  const ukm::SourceId source_id = GetExecutionContext()->UkmSourceID();
+  // ContextDestroyed() resets |session_|, so callbacks cannot arrive after
+  // context destruction and the ExecutionContext remains strongly reachable.
+  ExecutionContext* execution_context = GetExecutionContext();
+  CHECK(execution_context);
+  CHECK(!execution_context->IsContextDestroyed());
 
   // 4.2 For each pair in input statuses.
   for (size_t i = 0; i < keys.size(); ++i) {
@@ -1110,9 +1156,9 @@ void MediaKeySession::OnSessionKeysChange(
     key_statuses_map_->AddEntry(
         key.Id(), EncryptedMediaUtils::ConvertKeyStatusToEnum(key.Status()));
 
-    ukm::builders::Media_EME_CdmSystemCode(source_id)
+    ukm::builders::Media_EME_CdmSystemCode(execution_context->UkmSourceID())
         .SetCdmSystemCode(key.SystemCode())
-        .Record(ukm_recorder);
+        .Record(execution_context->UkmRecorder());
   }
 
   // 5. Queue a task to fire a simple event named keystatuseschange

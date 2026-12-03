@@ -149,6 +149,7 @@ source_set("impl") {
     "//chrome/browser/send_tab_to_self",
     "//chrome/browser/ui:accelerator_table",
     "//chrome/browser/ui:browser_actions",
+    "//chrome/browser/ui:browser_element_identifiers",
     "//chrome/browser/ui:layout_constants",
     "//chrome/browser/ui:ui_features",
     "//chrome/browser/ui/contextual_search",
@@ -255,9 +256,11 @@ source_set("unit_tests") {
   deps = [
     ":omnibox",
     ":test_support",
+    "//base/test:test_support",
     "//chrome/app:command_ids",
     "//chrome/browser/autocomplete",
     "//chrome/browser/signin:test_support",
+    "//chrome/browser/ui:browser_element_identifiers",
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/browser_window/test:test_support",
     "//chrome/browser/ui/omnibox",
@@ -272,6 +275,7 @@ source_set("unit_tests") {
     "//components/omnibox/browser",
     "//components/omnibox/browser:test_support",
     "//components/startup_metric_utils",
+    "//components/tabs:test_support",
     "//content/public/browser",
     "//content/test:test_support",
     "//testing/gmock",
@@ -373,6 +377,7 @@ source_set("browser_tests") {
     "//chrome/browser/ui/views/location_bar",
     "//chrome/browser/ui/views/toolbar",
     "//chrome/browser/ui/webui:webui_util",
+    "//chrome/browser/ui/webui/cr_components/composebox",
     "//chrome/browser/ui/webui/omnibox_popup",
     "//chrome/common",
     "//chrome/common:chrome_features",
@@ -418,6 +423,7 @@ if (!is_chromeos_device) {
     sources = [
       "inline_location_signaling_interactive_uitest.cc",
       "omnibox_aim_popup_interactive_uitest.cc",
+      "omnibox_latency_tracker_interactive_uitest.cc",
       "omnibox_popup_location_bar_host_interactive_uitest.cc",
       "omnibox_popup_view_views_interactive_uitest.cc",
       "omnibox_popup_view_webui_interactive_uitest.cc",
@@ -440,8 +446,10 @@ if (!is_chromeos_device) {
       "//chrome/browser/sync",
       "//chrome/browser/themes:test_support",
       "//chrome/browser/ui:browser_commands",
+      "//chrome/browser/ui:browser_tabstrip",
       "//chrome/browser/ui:browser_window_header",
       "//chrome/browser/ui:ui_features",
+      "//chrome/browser/ui/browser_window:create_browser_window",
       "//chrome/browser/ui/hats:test_support",
       "//chrome/browser/ui/location_bar",
       "//chrome/browser/ui/omnibox",
@@ -475,6 +483,7 @@ if (!is_chromeos_device) {
       "//testing/gmock",
       "//testing/gtest",
       "//ui/events:test_support",
+      "//url",
     ]
 
     if (use_ozone) {

@@ -8,7 +8,6 @@
 #include <memory>
 #include <string>
 
-#include "base/cancelable_callback.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_forward.h"
 #include "base/functional/callback_helpers.h"
@@ -35,7 +34,6 @@
 
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
 #include "chrome/browser/signin/cross_device_signin_promo_manager.h"
-#include "chrome/browser/signin/signin_promo.h"
 #include "chrome/browser/signin/web_signin_interceptor.h"
 #include "chrome/browser/ui/webui/signin/signin_email_confirmation_dialog.h"
 #endif
@@ -46,6 +44,7 @@
 
 class AccountInfo;
 class BrowserWindowInterface;
+class CrossDeviceSigninQrBubbleAnchor;
 class Profile;
 class SigninUIError;
 class TabStripModel;
@@ -65,6 +64,9 @@ enum class SourceForRefreshTokenOperation;
 
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
 class DiceWebSigninInterceptionBubbleView;
+namespace signin {
+enum class AccountSwitchingPromoResult;
+}  // namespace signin
 namespace {
 class NewTabWebContentsObserver;
 }
@@ -116,9 +118,10 @@ class SigninViewController {
   // Returns true if a tabbed browser of `profile` has a Chrome signin tab that
   // can be reused for an extension request, i.e. a tab for the signin page
   // that `ShowEnableHistorySyncTab()` (if `enable_history_sync` is true) or
-  // `ShowDiceAddAccountTab()` would open for `AccessPoint::kExtensions` and
-  // `email_hint`. Extensions do not activate an existing signin tab, so there
-  // is nothing to show for the request in this case.
+  // `ShowDiceAddAccountTab()` would open for `email_hint`. The signin URL does
+  // not depend on the access point, so tabs opened from other access points
+  // match too. Extensions do not activate an existing signin tab, so there is
+  // nothing to show for the request in this case.
   static bool HasDiceSigninTabForExtensions(Profile* profile,
                                             bool enable_history_sync,
                                             const std::string& email_hint);
@@ -178,13 +181,29 @@ class SigninViewController {
       const std::string& email,
       SigninEmailConfirmationDialog::Callback callback);
 
-  // Shows the cross-device sign-in QR code bubble. The bubble is anchored to
-  // the profile menu button if available, or centered on the browser window
-  // otherwise.
+  // Shows the cross-device sign-in QR code bubble. Post-save entry points
+  // anchor to the corresponding omnibox page action; other entry points anchor
+  // to the AvatarButton if available, or float centered on the browser window
+  // otherwise (e.g. in popup windows without a toolbar). `closing_callback`
+  // runs when the bubble closes for any reason (including failing to show).
+  // `explicit_dismissal_callback` runs only if the user explicitly dismisses
+  // the bubble (close button or Escape key).
   void ShowCrossDeviceSigninQrBubble(
       GURL qr_code_url,
       base::OnceClosure closing_callback,
-      CrossDeviceSigninPromoEntryPoint entry_point);
+      CrossDeviceSigninPromoEntryPoint entry_point,
+      base::OnceClosure explicit_dismissal_callback = base::NullCallback());
+
+  // Shows the Smart Account Switching prompt bubble offering to switch from
+  // `primary_account` to `target_account`, anchored to the profile avatar
+  // button. Invokes `callback` once with the outcome (including
+  // `kNotDisplayedNoAvatarButton` if no visible avatar button is available, or
+  // `kNotDisplayed` if aborted before display). Returns a scoped handle that
+  // closes or cancels this bubble session when run or destroyed.
+  [[nodiscard]] base::ScopedClosureRunner ShowAccountSwitchingBubble(
+      const AccountInfo& primary_account,
+      const AccountInfo& target_account,
+      base::OnceCallback<void(signin::AccountSwitchingPromoResult)> callback);
 
   // Shows the Dice web sign-in interception bubble and returns a handle that
   // closes the bubble when destroyed. Replaces any existing interception
@@ -238,7 +257,16 @@ class SigninViewController {
 #endif
 
   // Returns true if the modal dialog is shown.
-  bool ShowsModalDialog();
+  bool ShowsModalDialog() const;
+
+  // Returns true if a bubble-based signin flow (e.g., interception bubble,
+  // Chrome Signin bubble, cross-device QR bubble, or Smart Account Switching
+  // bubble) is currently shown or pending display.
+  bool ShowsOrHasPendingBubble() const;
+
+  // Returns true if any signin modal dialog or bubble is currently shown or
+  // pending display.
+  bool HasActiveOrPendingSigninUi() const;
 
   // Closes the tab-modal signin flow previously shown using this
   // SigninViewController, if one exists. Does nothing otherwise.
@@ -247,6 +275,17 @@ class SigninViewController {
   // Closes the bubble-based signin flow previously shown using this
   // SigninViewController, if one exists. Does nothing otherwise.
   void CloseBubbleSignin();
+
+#if BUILDFLAG(ENABLE_DICE_SUPPORT)
+  // Closes any cross-device sign-in QR code bubble (or pending avatar anchor
+  // resolution) owned by this controller and synchronously flushes any deferred
+  // omnibox anchor cleanup from a `kLostFocus` close, without affecting
+  // unrelated sign-in bubbles.
+  void CloseCrossDeviceSigninQrBubble();
+#endif
+
+  // Returns whether `widget` is the currently open sign-in bubble widget.
+  bool IsShowingBubbleWidget(const views::Widget* widget) const;
 
   // Sets the height of the modal signin dialog.
   void SetModalSigninHeight(int height);
@@ -284,8 +323,7 @@ class SigninViewController {
                          signin_metrics::AccessPoint access_point,
                          signin_metrics::PromoAction promo_action,
                          const std::string& email_hint,
-                         const GURL& redirect_url,
-                         signin::Flow signin_flow = signin::Flow::NONE);
+                         const GURL& redirect_url);
 
   // Called by `SignoutOrReauthWithPrompt()` once the unsynced datatypes are
   // fetched.
@@ -313,8 +351,26 @@ class SigninViewController {
       GURL qr_code_url,
       CrossDeviceSigninPromoEntryPoint entry_point,
       const CoreAccountId& expected_account_id,
+      base::OnceClosure explicit_dismissal_callback);
+
+  // Runs synchronously when the cross-device sign-in QR code bubble widget
+  // closes. Static so `explicit_dismissal_callback` and `on_widget_closing` run
+  // even after `controller` is destroyed. On `kLostFocus`, retains
+  // `flush_anchor_state` until the widget is destroyed by `DeleteSoon()`.
+  static void OnCrossDeviceSigninQrBubbleClosing(
+      base::WeakPtr<SigninViewController> controller,
+      base::OnceClosure explicit_dismissal_callback,
+      base::OnceCallback<void(views::Widget::ClosedReason)> on_widget_closing,
+      base::OnceClosure flush_anchor_state,
+      views::Widget::ClosedReason reason);
+
+  void OnAccountSwitchingBubbleAnchorResolved(
+      const AccountInfo& primary_account,
+      const AccountInfo& target_account,
       views::BubbleAnchor anchor,
       base::ScopedClosureRunner keep_visible);
+
+  void OnAccountSwitchingBubbleClosed(views::Widget::ClosedReason reason);
 
   // Resolves the avatar button anchor and shows the Dice web sign-in
   // interception bubble once the button is visible. `CloseInterceptBubble()`
@@ -334,6 +390,7 @@ class SigninViewController {
                                   SigninInterceptionResult result);
 
   void CloseInterceptBubble();
+  void CloseActiveBubbles();
 #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
 
   // Helper to create an on close callback for `SigninModalDialog`.
@@ -363,11 +420,25 @@ class SigninViewController {
 
   std::unique_ptr<NewTabWebContentsObserver> new_tab_web_contents_observer_;
 
-  // Pending state while waiting for the avatar anchor of the QR bubble.
+  // TODO(crbug.com/564793759): Encapsulate QR bubble state and lifetime into a
+  // dedicated helper.
+  // Pending state while waiting for the QR bubble anchor to resolve.
   base::OnceClosure pending_qr_bubble_closing_callback_;
-  base::CancelableOnceCallback<void(views::BubbleAnchor,
-                                    base::ScopedClosureRunner)>
-      qr_bubble_anchor_callback_;
+  std::unique_ptr<CrossDeviceSigninQrBubbleAnchor> pending_qr_bubble_anchor_;
+  // Whether a cross-device sign-in QR code bubble owned by this controller is
+  // open or resolving its anchor.
+  bool is_showing_qr_bubble_ = false;
+  // Weak-bound callback retained when a `kLostFocus` close defers widget
+  // destruction to `DeleteSoon()`, so `CloseBubbleSignin()` /
+  // `CloseCrossDeviceSigninQrBubble()` can flush its omnibox anchor state
+  // synchronously before a replacement bubble claims it. May be stale (a
+  // no-op) once the widget has been destroyed.
+  base::OnceClosure flush_closing_qr_bubble_anchor_state_;
+
+  // Pending callback while waiting for the avatar anchor of the Smart Account
+  // Switching prompt bubble.
+  base::OnceCallback<void(signin::AccountSwitchingPromoResult)>
+      pending_account_switching_bubble_callback_;
 
   // State for the active or pending Dice web sign-in interception bubble.
   std::unique_ptr<PendingInterceptBubble> pending_intercept_bubble_;
@@ -382,6 +453,11 @@ class SigninViewController {
   // interception bubble.
   base::WeakPtrFactory<SigninViewController> intercept_bubble_weak_factory_{
       this};
+  // Invalidated when closing or preempting the Smart Account Switching prompt
+  // bubble to cancel pending anchor resolution, late widget-close
+  // notifications, and scoped close handles.
+  base::WeakPtrFactory<SigninViewController>
+      account_switching_bubble_weak_factory_{this};
 #endif
   base::WeakPtrFactory<SigninViewController> weak_ptr_factory_{this};
 };

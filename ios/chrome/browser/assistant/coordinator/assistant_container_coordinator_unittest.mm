@@ -14,6 +14,7 @@
 #import "base/test/scoped_feature_list.h"
 #import "ios/chrome/browser/assistant/ui/assistant_container_delegate.h"
 #import "ios/chrome/browser/assistant/ui/assistant_container_detent.h"
+#import "ios/chrome/browser/assistant/ui/assistant_container_presenter.h"
 #import "ios/chrome/browser/assistant/ui/assistant_container_view_controller.h"
 #import "ios/chrome/browser/fullscreen/coordinator/fullscreen_mediator.h"
 #import "ios/chrome/browser/fullscreen/model/fullscreen_browser_agent.h"
@@ -62,6 +63,56 @@
 
 @end
 
+// Fake presenter conforming to `AssistantContainerPresenter` for hosting the
+// assistant container in unit tests.
+@interface FakeAssistantContainerPresenterViewController
+    : UIViewController <AssistantContainerPresenter>
+@end
+
+@implementation FakeAssistantContainerPresenterViewController {
+  AssistantContainerViewController* _assistantContainerViewController;
+}
+
+- (void)addAssistantContainerViewController:
+    (AssistantContainerViewController*)assistantContainerViewController {
+  _assistantContainerViewController = assistantContainerViewController;
+  [self addChildViewController:assistantContainerViewController];
+  UIView* containerView = assistantContainerViewController.view;
+  containerView.clipsToBounds = YES;
+  containerView.translatesAutoresizingMaskIntoConstraints = NO;
+  [self.view addSubview:containerView];
+  NSLayoutConstraint* bottomConstraint = [containerView.bottomAnchor
+      constraintEqualToAnchor:self.view.bottomAnchor];
+  bottomConstraint.priority = UILayoutPriorityDefaultHigh;
+  [NSLayoutConstraint activateConstraints:@[
+    [containerView.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+    [containerView.leadingAnchor
+        constraintEqualToAnchor:self.view.leadingAnchor],
+    [containerView.trailingAnchor
+        constraintEqualToAnchor:self.view.trailingAnchor],
+    bottomConstraint,
+  ]];
+  [assistantContainerViewController didMoveToParentViewController:self];
+}
+
+- (void)removeAssistantContainerViewController {
+  if (!_assistantContainerViewController) {
+    return;
+  }
+  [_assistantContainerViewController willMoveToParentViewController:nil];
+  [_assistantContainerViewController.view removeFromSuperview];
+  [_assistantContainerViewController removeFromParentViewController];
+  _assistantContainerViewController = nil;
+}
+
+- (void)setAssistantContainerVisible:(BOOL)visible {
+}
+
+- (void)setAssistantPanelActive:(BOOL)active {
+}
+
+@end
+
 namespace {
 
 constexpr CGRect kWindowFrame = {{0.0, 0.0}, {390.0, 844.0}};
@@ -105,7 +156,8 @@ class AssistantContainerCoordinatorTest : public PlatformTest {
     window_ = [[UIWindow alloc]
         initWithWindowScene:chrome_test_util::GetAnyWindowScene()];
     window_.frame = kWindowFrame;
-    base_view_controller_ = [[UIViewController alloc] init];
+    base_view_controller_ =
+        [[FakeAssistantContainerPresenterViewController alloc] init];
     base_view_controller_.view.frame = window_.bounds;
     base_view_controller_.traitOverrides.horizontalSizeClass =
         UIUserInterfaceSizeClassCompact;
@@ -353,6 +405,47 @@ TEST_F(AssistantContainerCoordinatorTest,
   [coordinator_ didCompletePresentationAnimationForContainer:second_container];
   EXPECT_EQ(1, delegate_.didAppearCallCount);
   EXPECT_EQ(second_container, delegate_.lastAppearedContainer);
+}
+
+// Tests that dismissing the container resigns a first responder inside the
+// container's content view before the dismissal animation completes.
+TEST_F(AssistantContainerCoordinatorTest, DismissesKeyboardOnDismissal) {
+  UIViewController* content_view_controller = [[UIViewController alloc] init];
+  UITextField* text_field = [[UITextField alloc] init];
+  [content_view_controller.view addSubview:text_field];
+
+  [coordinator_ showAssistantContainerWithContent:content_view_controller
+                                         delegate:delegate_];
+  ASSERT_TRUE(GetPresentedContainerViewController());
+  ASSERT_TRUE([text_field becomeFirstResponder]);
+  ASSERT_TRUE(text_field.isFirstResponder);
+
+  [coordinator_ dismissAssistantContainerAnimated:YES completion:nil];
+
+  // The container is still animating out, but the keyboard must already be
+  // dismissed.
+  EXPECT_TRUE(GetPresentedContainerViewController());
+  EXPECT_FALSE(text_field.isFirstResponder);
+}
+
+// Tests that dismissing the container does not resign a first responder outside
+// the container's view hierarchy.
+TEST_F(AssistantContainerCoordinatorTest,
+       DoesNotDismissExternalKeyboardOnDismissal) {
+  UITextField* external_text_field = [[UITextField alloc] init];
+  [base_view_controller_.view addSubview:external_text_field];
+
+  UIViewController* content_view_controller = [[UIViewController alloc] init];
+  [coordinator_ showAssistantContainerWithContent:content_view_controller
+                                         delegate:delegate_];
+  ASSERT_TRUE(GetPresentedContainerViewController());
+  ASSERT_TRUE([external_text_field becomeFirstResponder]);
+  ASSERT_TRUE(external_text_field.isFirstResponder);
+
+  [coordinator_ dismissAssistantContainerAnimated:YES completion:nil];
+
+  EXPECT_TRUE(external_text_field.isFirstResponder);
+  [external_text_field resignFirstResponder];
 }
 
 }  // namespace

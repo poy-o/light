@@ -30,6 +30,7 @@
 #include "chrome/browser/actor/actor_task.h"
 #include "chrome/browser/actor/actor_task_delegate.h"
 #include "chrome/browser/actor/actor_task_options.h"
+#include "chrome/browser/actor/task_ui/buildflags.h"
 #include "chrome/browser/actor/tools/registry/tool_registry.h"
 #include "chrome/browser/actor/tools/tool_result.h"
 #include "chrome/browser/glic/host/glic.mojom.h"
@@ -67,7 +68,9 @@ class UiEventDispatcher;
 }  // namespace ui
 
 class ActorKeyedService;
+class ActorKeyedServiceFactory;
 class ActorSurfaceRegistry;
+class ActorTaskUiModel;
 class ChromeActuationTransportHandlerFactory;
 class EnterprisePolicyChecker;
 class ActorTaskMetadata;
@@ -245,6 +248,18 @@ class ActorKeyedService : public KeyedService,
   ui::ActorUiStateManager* GetActorUiStateManager(
       base::PassKey<ui::ActorUiStateManager>);
 
+  // Returns the per-profile task UI model for surfaces outside the tab. Null
+  // after `Shutdown()`, which destroys the model, so observers must stop
+  // observing it before then.
+  ActorTaskUiModel* GetActorTaskUiModel();
+#if BUILDFLAG(ENABLE_ACTOR_TASK_UI_FAKE_SCENARIO)
+  // Replaces the default task UI model with a fake for trying the UI without
+  // a server (`--actor-task-ui-fake-scenario`). Called only during factory
+  // construction, before any UI surface observes the model.
+  void SetActorTaskUiModel(base::PassKey<ActorKeyedServiceFactory>,
+                           std::unique_ptr<ActorTaskUiModel> model);
+#endif
+
   // Returns true if there is a task that is actively (i.e. not paused) acting
   // in the given `tab`.
   bool IsActiveOnTab(const tabs::TabInterface& tab) const;
@@ -327,6 +342,19 @@ class ActorKeyedService : public KeyedService,
       TaskStepProgressChangedCallback callback);
   void NotifyTaskStepProgressChanged(ActorTask& task,
                                      const std::string& step_progress);
+
+  // Notifies subscribers when an active `ActorTask`'s controlled surfaces
+  // change (a surface is added, removed, promoted to a tab, or becomes
+  // `last_actuated_tab_`). Not emitted for per-surface teardown removals
+  // performed inside `ActorTask::Stop()`. Subscribers must not synchronously
+  // mutate or stop `task`.
+  // TODO(b/587942594): Temporary hook; remove once the Glic locality
+  // consumer can read surface changes from the task UI model or
+  // `ActorFlowDelegate`.
+  using TaskSurfacesChangedCallback = base::RepeatingCallback<void(ActorTask&)>;
+  base::CallbackListSubscription AddTaskSurfacesChangedCallback(
+      TaskSurfacesChangedCallback callback);
+  void NotifyTaskSurfacesChanged(ActorTask& task);
 
   // Returns the acting task for web_contents. Returns nullptr if acting task
   // does not exist.
@@ -469,6 +497,10 @@ class ActorKeyedService : public KeyedService,
   // ActorUiStateManagerInterface* passed in via CreateTaskImpl instead.
   std::unique_ptr<ui::ActorUiStateManager> actor_ui_state_manager_;
 
+  // Lists the profile's browser actuation tasks for UI surfaces outside the
+  // tab, such as a side panel or notifications. See `GetActorTaskUiModel()`.
+  std::unique_ptr<ActorTaskUiModel> actor_task_ui_model_;
+
   // Declared before `surface_registry_` so the manager outlives the registry
   // that uses it, and before `active_tasks_` so tasks are destroyed before
   // surfaces.
@@ -507,6 +539,11 @@ class ActorKeyedService : public KeyedService,
 
   base::RepeatingCallbackList<void(ActorTask&)>
       task_state_change_callback_list_;
+
+  // TODO(b/587942594): Temporary hook; remove with
+  // `AddTaskSurfacesChangedCallback()`.
+  base::RepeatingCallbackList<void(ActorTask&)>
+      task_surfaces_changed_callback_list_;
 
   base::ObserverList<BackgroundActuationObserver> observers_;
 

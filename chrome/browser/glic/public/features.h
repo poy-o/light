@@ -58,8 +58,6 @@ BASE_DECLARE_FEATURE(kGlicSmartSelectionToolbarButton);
 
 BASE_DECLARE_FEATURE(kGlicCreateTabAdjacent);
 
-BASE_DECLARE_FEATURE(kGlicLiveMode);
-
 BASE_DECLARE_FEATURE(kGlicSummarizeVideoSuggestion);
 
 BASE_DECLARE_FEATURE(kGlicContextMenu);
@@ -137,7 +135,6 @@ extern const base::FeatureParam<int> kGlicPreLoadingTimeMs;
 extern const base::FeatureParam<int> kGlicMinLoadingTimeMs;
 extern const base::FeatureParam<int> kGlicMaxLoadingTimeMs;
 
-BASE_DECLARE_FEATURE(kGlicContextualCueingV2AutoSubmit);
 BASE_DECLARE_FEATURE(kGlicContextualCuesHandleEdu);
 BASE_DECLARE_FEATURE(kGlicContextualCuesHandleShopping);
 BASE_DECLARE_FEATURE(kGlicContextualCueV2ActiveUserBackoff);
@@ -226,7 +223,6 @@ BASE_DECLARE_FEATURE(kGlicCrossProfileTransfer);
 BASE_DECLARE_FEATURE(kGlicTabGroups);
 BASE_DECLARE_FEATURE(kGlicSparkSettingsAccessibleLabels);
 
-BASE_DECLARE_FEATURE(kGlicOptInDialogA11yFix);
 BASE_DECLARE_FEATURE(kGlicStructuredYieldMetadata);
 
 BASE_DECLARE_FEATURE(kGlicNoWebview);
@@ -269,6 +265,8 @@ BASE_DECLARE_FEATURE(kGlicExperimentalOptInBottomSheet);
 
 // Enables the native FRE on Android.
 BASE_DECLARE_FEATURE(kGlicNativeFreAndroid);
+BASE_DECLARE_FEATURE_PARAM(int, kGlicNativeFreAndroidSkeletonTimeoutMs);
+BASE_DECLARE_FEATURE_PARAM(bool, kGlicNativeFreAndroidUseTrainEnterpriseCopy);
 #endif  // BUILDFLAG(IS_ANDROID)
 
 BASE_DECLARE_FEATURE(kGlicActionFirstFRE);
@@ -350,14 +348,6 @@ extern const base::FeatureParam<base::TimeDelta>
 // document) to allowed consumer Gemini NoWebview guest frames instead of
 // sending it via `glic-bootstrap` postMessage.
 BASE_DECLARE_FEATURE(kGlicApiBundleResource);
-
-// Lets Glic show Chrome's modal Google Drive picker
-// (chrome://drive-picker-host) by advertising `HostCapability::kDrivePicker`
-// to the web client, starting in M160. This does not turn on Drive upload in
-// Glic by itself: the web client decides server-side whether to offer "Add
-// from Drive", and whether to open this modal picker or its own in-panel
-// picker. Kept as a kill switch for the modal picker.
-BASE_DECLARE_FEATURE(kGlicDrivePicker);
 
 // Enables loading the Google-internal CiC client inside the Glic guest via a
 // browser-process proxy while keeping Blink's committed origin at the Glic

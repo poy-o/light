@@ -102,7 +102,7 @@
 #include "url/origin.h"
 
 #if !defined(NET_DISABLE_ZSTD)
-#include "third_party/zstd/src/lib/zstd.h"
+#include "third_party/zstd/src/lib/zstd.h"  // nogncheck
 #endif
 
 using base::test::RunClosure;
@@ -8144,6 +8144,27 @@ TEST_F(HttpCacheSimpleDeleteTest, DontInvalidate416) {
   EXPECT_EQ(1, cache.disk_cache()->create_count());
 }
 
+// Tests that a DELETE with LOAD_BYPASS_CACHE does not create an empty entry.
+TEST_F(HttpCacheSimpleDeleteTest, BypassCacheErrorDoesNotCreateEntry) {
+  MockHttpCache cache;
+
+  ScopedMockTransaction transaction(kSimpleGET_Transaction);
+  transaction.method = "DELETE";
+  transaction.load_flags = LOAD_BYPASS_CACHE;
+  transaction.status = "HTTP/1.1 405 Method Not Allowed";
+
+  RunTransactionTest(cache.http_cache(), transaction);
+
+  EXPECT_EQ(1, cache.network_layer()->transaction_count());
+  EXPECT_EQ(0, cache.disk_cache()->open_count());
+  EXPECT_EQ(0, cache.disk_cache()->create_count());
+
+  transaction.method = "GET";
+  transaction.load_flags = LOAD_ONLY_FROM_CACHE;
+  transaction.start_return_code = ERR_CACHE_MISS;
+  RunTransactionTest(cache.http_cache(), transaction);
+}
+
 using HttpCacheSimplePatchTest = HttpCacheTest;
 
 // Tests that we invalidate entries as a result of a PATCH.
@@ -8411,6 +8432,44 @@ TEST_F(HttpCacheGetTest, Crazy416) {
   EXPECT_EQ(1, cache.network_layer()->transaction_count());
   EXPECT_EQ(0, cache.disk_cache()->open_count());
   EXPECT_EQ(1, cache.disk_cache()->create_count());
+
+  // The newly created entry should be doomed rather than left empty.
+  transaction.load_flags = LOAD_ONLY_FROM_CACHE;
+  transaction.start_return_code = ERR_CACHE_MISS;
+  RunTransactionTest(cache.http_cache(), transaction);
+}
+
+// Tests that receiving 416 for a regular request when a cached entry already
+// exists returns the 416 response body from the network rather than the cached
+// entry's body, while preserving the cached entry.
+TEST_F(HttpCacheGetTest, Crazy416DoesNotServeCachedBody) {
+  MockHttpCache cache;
+
+  ScopedMockTransaction transaction(kSimpleGET_Transaction);
+  transaction.response_headers =
+      "Cache-Control: no-cache\n"
+      "ETag: \"v1\"\n";
+  transaction.data = "cached body";
+  RunTransactionTest(cache.http_cache(), transaction);
+
+  EXPECT_EQ(1, cache.network_layer()->transaction_count());
+  EXPECT_EQ(0, cache.disk_cache()->open_count());
+  EXPECT_EQ(1, cache.disk_cache()->create_count());
+
+  // Revalidate and return 416 with a distinct body.
+  transaction.status = "HTTP/1.1 416 Requested Range Not Satisfiable";
+  transaction.data = "range error";
+  RunTransactionTest(cache.http_cache(), transaction);
+
+  EXPECT_EQ(2, cache.network_layer()->transaction_count());
+  EXPECT_EQ(1, cache.disk_cache()->open_count());
+  EXPECT_EQ(1, cache.disk_cache()->create_count());
+
+  // The original cached entry should still be intact.
+  transaction.status = "HTTP/1.1 200 OK";
+  transaction.data = "cached body";
+  transaction.load_flags = LOAD_SKIP_CACHE_VALIDATION | LOAD_ONLY_FROM_CACHE;
+  RunTransactionTest(cache.http_cache(), transaction);
 }
 
 // Tests that we don't store partial responses that can't be validated.
@@ -8699,6 +8758,38 @@ TEST_F(HttpCacheRangeGetTest, CacheReadError) {
   EXPECT_EQ(2, cache.network_layer()->transaction_count());
   EXPECT_EQ(1, cache.disk_cache()->open_count());
   EXPECT_EQ(2, cache.disk_cache()->create_count());
+
+  // The restarted range request should have re-initialized partial state and
+  // cached the 206 response so a subsequent request for the same range hits
+  // the cache.
+  RunTransactionTestWithResponse(cache.http_cache(), kRangeGET_TransactionOK,
+                                 &headers);
+
+  Verify206Response(headers, 40, 49);
+  EXPECT_EQ(2, cache.network_layer()->transaction_count());
+  EXPECT_EQ(2, cache.disk_cache()->open_count());
+  EXPECT_EQ(2, cache.disk_cache()->create_count());
+}
+
+// Tests that a range request encountering a cache read error restart followed
+// by a 416 response returns the 416 body from the network.
+TEST_F(HttpCacheRangeGetTest, CacheReadErrorThen416) {
+  MockHttpCache cache;
+
+  ScopedMockTransaction transaction(kSimpleGET_Transaction);
+  transaction.response_headers = "Cache-Control: no-cache\n";
+  transaction.data = "cached body";
+  RunTransactionTest(cache.http_cache(), transaction);
+
+  cache.disk_cache()->set_soft_failures_one_instance(MockDiskEntry::FAIL_ALL);
+
+  transaction.request_headers = "Range: bytes=100-199\r\n";
+  transaction.status = "HTTP/1.1 416 Requested Range Not Satisfiable";
+  transaction.response_headers = "Content-Range: bytes */11\n";
+  transaction.data = "range error";
+  RunTransactionTest(cache.http_cache(), transaction);
+
+  EXPECT_EQ(2, cache.network_layer()->transaction_count());
 }
 
 // Tests that range requests with no-store get correct content-length
@@ -11988,6 +12079,246 @@ TEST_F(HttpCacheTest, UpdatesRequestResponseTimeOn304) {
       "Date: Wed, 22 Jul 2009 03:15:26 GMT\n"
       "Last-Modified: Wed, 06 Feb 2008 22:38:21 GMT\n",
       ToSimpleString(response.headers));
+}
+
+// Verifies that an unsolicited 304 response on a concurrent LOAD_VALIDATE_CACHE
+// request does not overwrite headers or truncate cached body data while another
+// transaction is actively writing to the entry.
+TEST_F(HttpCacheTest, Unsolicited304DoesNotTruncateConcurrentWriter) {
+  MockHttpCache cache;
+
+  constexpr char kFirstHalf[] = "first_half_";
+  constexpr char kSecondHalf[] = "second_half";
+  const std::string kFullBody = std::string(kFirstHalf) + kSecondHalf;
+
+  ScopedMockTransaction mock_tx(kSimpleGET_Transaction);
+  mock_tx.status = "HTTP/1.1 200 OK";
+  mock_tx.response_headers = "Cache-Control: max-age=3600\n";
+  mock_tx.data = kFullBody;
+
+  // Start transaction 1 and read only the first half so it remains an active
+  // writer with partial body data written to the cache entry.
+  MockHttpRequest req1(mock_tx);
+  std::unique_ptr<HttpTransaction> trans1 =
+      cache.http_cache()->CreateTransaction(DEFAULT_PRIORITY);
+  ASSERT_TRUE(trans1);
+  TestCompletionCallback cb1;
+  ASSERT_THAT(cb1.GetResult(trans1->Start(
+                  &req1, cb1.callback(),
+                  NetLogWithSource::Make(NetLogSourceType::NONE))),
+              IsOk());
+
+  auto buf1 = base::MakeRefCounted<IOBufferWithSize>(strlen(kFirstHalf));
+  int rv =
+      cb1.GetResult(trans1->Read(buf1.get(), buf1->size(), cb1.callback()));
+  ASSERT_EQ(rv, static_cast<int>(strlen(kFirstHalf)));
+  EXPECT_EQ(std::string(buf1->data(), rv), kFirstHalf);
+
+  // While transaction 1 is still writing, start transaction 2 with
+  // LOAD_VALIDATE_CACHE and have the server return an unsolicited 304.
+  mock_tx.status = "HTTP/1.1 304 Not Modified";
+  mock_tx.response_headers = "Cache-Control: max-age=3600\n";
+  mock_tx.data = "";
+
+  MockHttpRequest req2(mock_tx);
+  req2.load_flags = LOAD_VALIDATE_CACHE;
+  std::unique_ptr<HttpTransaction> trans2 =
+      cache.http_cache()->CreateTransaction(DEFAULT_PRIORITY);
+  ASSERT_TRUE(trans2);
+  TestCompletionCallback cb2;
+  ASSERT_THAT(cb2.GetResult(trans2->Start(
+                  &req2, cb2.callback(),
+                  NetLogWithSource::Make(NetLogSourceType::NONE))),
+              IsOk());
+  ASSERT_TRUE(trans2->GetResponseInfo()->headers);
+  EXPECT_EQ(trans2->GetResponseInfo()->headers->response_code(), 304);
+
+  std::string body2;
+  ASSERT_THAT(ReadTransaction(trans2.get(), &body2), IsOk());
+  EXPECT_TRUE(body2.empty());
+  trans2.reset();
+
+  // Finish reading transaction 1 so it completes writing the cache entry.
+  std::string remainder1;
+  ASSERT_THAT(ReadTransaction(trans1.get(), &remainder1), IsOk());
+  EXPECT_EQ(remainder1, kSecondHalf);
+  trans1.reset();
+
+  // Transaction 3 should hit the cache and read the complete, untruncated body.
+  EXPECT_EQ(2, cache.network_layer()->transaction_count());
+  MockHttpRequest req3(mock_tx);
+  std::unique_ptr<HttpTransaction> trans3 =
+      cache.http_cache()->CreateTransaction(DEFAULT_PRIORITY);
+  ASSERT_TRUE(trans3);
+  TestCompletionCallback cb3;
+  ASSERT_THAT(cb3.GetResult(trans3->Start(
+                  &req3, cb3.callback(),
+                  NetLogWithSource::Make(NetLogSourceType::NONE))),
+              IsOk());
+  ASSERT_TRUE(trans3->GetResponseInfo()->headers);
+  EXPECT_EQ(trans3->GetResponseInfo()->headers->response_code(), 200);
+  EXPECT_TRUE(trans3->GetResponseInfo()->was_cached);
+
+  std::string body3;
+  ASSERT_THAT(ReadTransaction(trans3.get(), &body3), IsOk());
+  EXPECT_EQ(body3, kFullBody);
+  EXPECT_EQ(2, cache.network_layer()->transaction_count());
+}
+
+// Verifies that an unsolicited 304 response on a concurrent LOAD_VALIDATE_CACHE
+// request does not overwrite headers or truncate cached body data while another
+// transaction is actively reading from the entry.
+TEST_F(HttpCacheTest, Unsolicited304DoesNotTruncateConcurrentReader) {
+  MockHttpCache cache;
+
+  constexpr char kFirstHalf[] = "first_half_";
+  constexpr char kSecondHalf[] = "second_half";
+  const std::string kFullBody = std::string(kFirstHalf) + kSecondHalf;
+
+  ScopedMockTransaction mock_tx(kSimpleGET_Transaction);
+  mock_tx.status = "HTTP/1.1 200 OK";
+  mock_tx.response_headers = "Cache-Control: max-age=3600\n";
+  mock_tx.data = kFullBody;
+
+  // Populate the cache entry.
+  RunTransactionTest(cache.http_cache(), mock_tx);
+  EXPECT_EQ(1, cache.network_layer()->transaction_count());
+
+  // Start transaction 1 as a cache reader and read only the first half so it
+  // remains in `readers_`.
+  MockHttpRequest req1(mock_tx);
+  std::unique_ptr<HttpTransaction> trans1 =
+      cache.http_cache()->CreateTransaction(DEFAULT_PRIORITY);
+  ASSERT_TRUE(trans1);
+  TestCompletionCallback cb1;
+  ASSERT_THAT(cb1.GetResult(trans1->Start(
+                  &req1, cb1.callback(),
+                  NetLogWithSource::Make(NetLogSourceType::NONE))),
+              IsOk());
+  EXPECT_TRUE(trans1->GetResponseInfo()->was_cached);
+
+  auto buf1 = base::MakeRefCounted<IOBufferWithSize>(strlen(kFirstHalf));
+  int rv =
+      cb1.GetResult(trans1->Read(buf1.get(), buf1->size(), cb1.callback()));
+  ASSERT_EQ(rv, static_cast<int>(strlen(kFirstHalf)));
+  EXPECT_EQ(std::string(buf1->data(), rv), kFirstHalf);
+
+  // While transaction 1 is still reading, start transaction 2 with
+  // LOAD_VALIDATE_CACHE and have the server return an unsolicited 304.
+  mock_tx.status = "HTTP/1.1 304 Not Modified";
+  mock_tx.response_headers = "Cache-Control: max-age=3600\n";
+  mock_tx.data = "";
+
+  MockHttpRequest req2(mock_tx);
+  req2.load_flags = LOAD_VALIDATE_CACHE;
+  std::unique_ptr<HttpTransaction> trans2 =
+      cache.http_cache()->CreateTransaction(DEFAULT_PRIORITY);
+  ASSERT_TRUE(trans2);
+  TestCompletionCallback cb2;
+  ASSERT_THAT(cb2.GetResult(trans2->Start(
+                  &req2, cb2.callback(),
+                  NetLogWithSource::Make(NetLogSourceType::NONE))),
+              IsOk());
+  ASSERT_TRUE(trans2->GetResponseInfo()->headers);
+  EXPECT_EQ(trans2->GetResponseInfo()->headers->response_code(), 304);
+
+  std::string body2;
+  ASSERT_THAT(ReadTransaction(trans2.get(), &body2), IsOk());
+  EXPECT_TRUE(body2.empty());
+  trans2.reset();
+
+  // Finish reading transaction 1 and verify the remainder is intact.
+  std::string remainder1;
+  ASSERT_THAT(ReadTransaction(trans1.get(), &remainder1), IsOk());
+  EXPECT_EQ(remainder1, kSecondHalf);
+  trans1.reset();
+
+  // Transaction 3 should still hit the intact cached entry.
+  EXPECT_EQ(2, cache.network_layer()->transaction_count());
+  MockHttpRequest req3(mock_tx);
+  std::unique_ptr<HttpTransaction> trans3 =
+      cache.http_cache()->CreateTransaction(DEFAULT_PRIORITY);
+  ASSERT_TRUE(trans3);
+  TestCompletionCallback cb3;
+  ASSERT_THAT(cb3.GetResult(trans3->Start(
+                  &req3, cb3.callback(),
+                  NetLogWithSource::Make(NetLogSourceType::NONE))),
+              IsOk());
+  ASSERT_TRUE(trans3->GetResponseInfo()->headers);
+  EXPECT_EQ(trans3->GetResponseInfo()->headers->response_code(), 200);
+  EXPECT_TRUE(trans3->GetResponseInfo()->was_cached);
+
+  std::string body3;
+  ASSERT_THAT(ReadTransaction(trans3.get(), &body3), IsOk());
+  EXPECT_EQ(body3, kFullBody);
+  EXPECT_EQ(2, cache.network_layer()->transaction_count());
+}
+
+// Verifies that an unsolicited 304 response on a LOAD_VALIDATE_CACHE request
+// for an idle cached entry dooms the entry rather than leaving it stale or
+// overwriting it with a 304.
+TEST_F(HttpCacheTest, Unsolicited304OnIdleEntryDoomsEntry) {
+  MockHttpCache cache;
+
+  constexpr char kInitialBody[] = "initial_body";
+  constexpr char kUpdatedBody[] = "updated_body";
+
+  ScopedMockTransaction mock_tx(kSimpleGET_Transaction);
+  mock_tx.status = "HTTP/1.1 200 OK";
+  mock_tx.response_headers = "Cache-Control: max-age=3600\n";
+  mock_tx.data = kInitialBody;
+
+  // Populate the cache entry and let it become idle.
+  RunTransactionTest(cache.http_cache(), mock_tx);
+  EXPECT_EQ(1, cache.network_layer()->transaction_count());
+
+  // Revalidate with LOAD_VALIDATE_CACHE and return an unsolicited 304.
+  mock_tx.status = "HTTP/1.1 304 Not Modified";
+  mock_tx.response_headers = "Cache-Control: max-age=3600\n";
+  mock_tx.data = "";
+
+  MockHttpRequest req2(mock_tx);
+  req2.load_flags = LOAD_VALIDATE_CACHE;
+  std::unique_ptr<HttpTransaction> trans2 =
+      cache.http_cache()->CreateTransaction(DEFAULT_PRIORITY);
+  ASSERT_TRUE(trans2);
+  TestCompletionCallback cb2;
+  ASSERT_THAT(cb2.GetResult(trans2->Start(
+                  &req2, cb2.callback(),
+                  NetLogWithSource::Make(NetLogSourceType::NONE))),
+              IsOk());
+  ASSERT_TRUE(trans2->GetResponseInfo()->headers);
+  EXPECT_EQ(trans2->GetResponseInfo()->headers->response_code(), 304);
+
+  std::string body2;
+  ASSERT_THAT(ReadTransaction(trans2.get(), &body2), IsOk());
+  EXPECT_TRUE(body2.empty());
+  trans2.reset();
+  EXPECT_EQ(2, cache.network_layer()->transaction_count());
+
+  // The idle entry should have been doomed, so a subsequent request goes to
+  // the network and receives the updated response.
+  mock_tx.status = "HTTP/1.1 200 OK";
+  mock_tx.response_headers = "Cache-Control: max-age=3600\n";
+  mock_tx.data = kUpdatedBody;
+
+  MockHttpRequest req3(mock_tx);
+  std::unique_ptr<HttpTransaction> trans3 =
+      cache.http_cache()->CreateTransaction(DEFAULT_PRIORITY);
+  ASSERT_TRUE(trans3);
+  TestCompletionCallback cb3;
+  ASSERT_THAT(cb3.GetResult(trans3->Start(
+                  &req3, cb3.callback(),
+                  NetLogWithSource::Make(NetLogSourceType::NONE))),
+              IsOk());
+  ASSERT_TRUE(trans3->GetResponseInfo()->headers);
+  EXPECT_EQ(trans3->GetResponseInfo()->headers->response_code(), 200);
+  EXPECT_FALSE(trans3->GetResponseInfo()->was_cached);
+
+  std::string body3;
+  ASSERT_THAT(ReadTransaction(trans3.get(), &body3), IsOk());
+  EXPECT_EQ(body3, kUpdatedBody);
+  EXPECT_EQ(3, cache.network_layer()->transaction_count());
 }
 
 TEST_F(HttpCacheTestSplitCacheFeatureEnabled,
@@ -18594,6 +18925,43 @@ TEST_F(HttpCacheTest, SetMaxBytesZeroAfterInit) {
   // Internally converts to 1 to avoid confusion with the special 0 value that
   // means "pick a default".
   EXPECT_EQ(base::ByteSize(1), backend->GetMaxBytesForTesting());
+}
+
+TEST_F(HttpCacheTest, ReadReleasesBufferOnSyncCompletion) {
+  MockHttpCache cache;
+  MockHttpCache::SetTestMode(TEST_MODE_SYNC_ALL);
+  base::ScopedClosureRunner reset_mode(
+      base::BindOnce(&MockHttpCache::SetTestMode, 0));
+
+  ScopedMockTransaction transaction(kSimpleGET_Transaction);
+  transaction.test_mode = TEST_MODE_SYNC_ALL;
+
+  // Verify both an uncached network read and a subsequent cache hit release
+  // `read_buf_` when `Read()` completes synchronously.
+  for (int i = 0; i < 2; ++i) {
+    MockHttpRequest request(transaction);
+    std::unique_ptr<HttpTransaction> trans = cache.CreateTransaction();
+    ASSERT_TRUE(trans);
+
+    TestCompletionCallback callback;
+    int rv = trans->Start(&request, callback.callback(), NetLogWithSource());
+    rv = callback.GetResult(rv);
+    ASSERT_THAT(rv, IsOk());
+
+    auto buf = base::MakeRefCounted<IOBufferWithSize>(256);
+    rv = trans->Read(buf.get(), buf->size(), callback.callback());
+    ASSERT_GT(rv, 0);
+    EXPECT_TRUE(buf->HasOneRef());
+
+    // Drain to EOF so the first pass commits the entry to the cache.
+    while (rv > 0) {
+      rv = trans->Read(buf.get(), buf->size(), callback.callback());
+      ASSERT_NE(rv, ERR_IO_PENDING);
+      EXPECT_TRUE(buf->HasOneRef());
+    }
+    EXPECT_EQ(0, rv);
+  }
+  EXPECT_EQ(1, cache.network_layer()->transaction_count());
 }
 
 }  // namespace net

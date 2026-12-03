@@ -4,19 +4,27 @@
 
 package org.chromium.chrome.browser.history;
 
+import static org.chromium.build.NullUtil.assumeNonNull;
+
 import org.jni_zero.CalledByNative;
+import org.jni_zero.JniPtr;
 import org.jni_zero.JniType;
+import org.jni_zero.JniTypeToken;
+import org.jni_zero.JniUniquePtr;
 import org.jni_zero.NativeMethods;
 
 import org.chromium.base.Callback;
+import org.chromium.base.CallbackController;
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.history.HistoryProvider.ClientGroup;
 import org.chromium.chrome.browser.history.HistoryProvider.TimePeriodOption;
 import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.components.browsing_data.DeleteBrowsingDataAction;
 import org.chromium.components.critical_actions.ActionType;
+import org.chromium.components.critical_actions.OpenConversationResult;
 import org.chromium.url.GURL;
 
 import java.util.ArrayList;
@@ -27,12 +35,18 @@ import java.util.Map;
 /** The JNI bridge for Android to fetch and manipulate browsing history. */
 @NullMarked
 public class BrowsingHistoryBridge implements HistoryProvider {
+    @JniType("::BrowsingHistoryBridge")
+    interface NativeBrowsingHistoryBridge extends JniTypeToken {}
+
+    // Drops pending openCriticalActionConversation() callbacks on destroy().
+    private final CallbackController mCallbackController = new CallbackController();
     private @Nullable BrowsingHistoryObserver mObserver;
-    private long mNativeHistoryBridge;
+    private @Nullable JniUniquePtr<NativeBrowsingHistoryBridge> mNativeHistoryBridge;
     private boolean mRemovingItems;
     private boolean mHasPendingRemoveRequest;
 
     public BrowsingHistoryBridge(Profile profile) {
+        assert !profile.isOffTheRecord();
         mNativeHistoryBridge = BrowsingHistoryBridgeJni.get().init(this, profile);
     }
 
@@ -43,9 +57,11 @@ public class BrowsingHistoryBridge implements HistoryProvider {
 
     @Override
     public void destroy() {
-        if (mNativeHistoryBridge != 0) {
-            BrowsingHistoryBridgeJni.get().destroy(mNativeHistoryBridge);
-            mNativeHistoryBridge = 0;
+        if (mNativeHistoryBridge != null) {
+            mNativeHistoryBridge.destroy();
+            mNativeHistoryBridge = null;
+            // Must stay inside the check, as CallbackController#destroy() asserts if called twice.
+            mCallbackController.destroy();
         }
     }
 
@@ -53,7 +69,7 @@ public class BrowsingHistoryBridge implements HistoryProvider {
     public void queryHistory(String query, QueryOptions options) {
         BrowsingHistoryBridgeJni.get()
                 .queryHistory(
-                        mNativeHistoryBridge,
+                        assumeNonNull(mNativeHistoryBridge),
                         new ArrayList<>(),
                         query,
                         options.appId,
@@ -68,19 +84,25 @@ public class BrowsingHistoryBridge implements HistoryProvider {
     @Override
     public void queryHistoryContinuation() {
         BrowsingHistoryBridgeJni.get()
-                .queryHistoryContinuation(mNativeHistoryBridge, new ArrayList<>());
+                .queryHistoryContinuation(assumeNonNull(mNativeHistoryBridge), new ArrayList<>());
+    }
+
+    @Override
+    public void retryPendingWebHistoryNow() {
+        if (mNativeHistoryBridge == null) return;
+        BrowsingHistoryBridgeJni.get().retryPendingWebHistoryNow(mNativeHistoryBridge);
     }
 
     @Override
     public void queryApps() {
-        BrowsingHistoryBridgeJni.get().getAllAppIds(mNativeHistoryBridge);
+        BrowsingHistoryBridgeJni.get().getAllAppIds(assumeNonNull(mNativeHistoryBridge));
         // Native will call onQueryAppsComplete asynchronously.
     }
 
     @Override
     public void queryClients() {
         List<ClientGroup> clients =
-                BrowsingHistoryBridgeJni.get().getAllClients(mNativeHistoryBridge);
+                BrowsingHistoryBridgeJni.get().getAllClients(assumeNonNull(mNativeHistoryBridge));
         if (mObserver != null) mObserver.onQueryClientsComplete(clients);
     }
 
@@ -111,14 +133,14 @@ public class BrowsingHistoryBridge implements HistoryProvider {
             String hostName, Callback<Long> callback) {
         BrowsingHistoryBridgeJni.get()
                 .getLastVisitToHostBeforeRecentNavigations(
-                        mNativeHistoryBridge, hostName, callback);
+                        assumeNonNull(mNativeHistoryBridge), hostName, callback);
     }
 
     @Override
     public void markItemForRemoval(HistoryItem item) {
         BrowsingHistoryBridgeJni.get()
                 .markItemForRemoval(
-                        mNativeHistoryBridge,
+                        assumeNonNull(mNativeHistoryBridge),
                         item.getUrl(),
                         item.getAppId(),
                         item.getAllTimestamps());
@@ -140,7 +162,27 @@ public class BrowsingHistoryBridge implements HistoryProvider {
                 DeleteBrowsingDataAction.HISTORY_PAGE_ENTRIES,
                 DeleteBrowsingDataAction.MAX_VALUE + 1);
 
-        BrowsingHistoryBridgeJni.get().removeItems(mNativeHistoryBridge);
+        BrowsingHistoryBridgeJni.get().removeItems(assumeNonNull(mNativeHistoryBridge));
+    }
+
+    @Override
+    public void openCriticalActionConversation(
+            String criticalActionId,
+            @Nullable Tab tab,
+            Callback<@OpenConversationResult Integer> callback) {
+        // A destroyed or uninitialized tab would reach native as a null TabAndroid*, which means
+        // that no tab was requested, so the conversation would open on another window's tab.
+        if (mNativeHistoryBridge == null
+                || (tab != null && (tab.isDestroyed() || !tab.isInitialized()))) {
+            callback.onResult(OpenConversationResult.ERROR_INTERNAL);
+            return;
+        }
+        BrowsingHistoryBridgeJni.get()
+                .openCriticalActionConversation(
+                        mNativeHistoryBridge,
+                        criticalActionId,
+                        tab,
+                        mCallbackController.makeCancelable(callback));
     }
 
     @CalledByNative
@@ -248,14 +290,13 @@ public class BrowsingHistoryBridge implements HistoryProvider {
 
     @NativeMethods
     interface Natives {
-        long init(BrowsingHistoryBridge self, @JniType("Profile*") Profile profile);
-
-        void destroy(long nativeBrowsingHistoryBridge);
+        JniUniquePtr<NativeBrowsingHistoryBridge> init(
+                BrowsingHistoryBridge self, @JniType("Profile*") Profile profile);
 
         boolean isBrowsingHistoryFilterByDeviceEnabled();
 
         void queryHistory(
-                long nativeBrowsingHistoryBridge,
+                JniPtr<NativeBrowsingHistoryBridge> self,
                 List<HistoryItem> historyItems,
                 @JniType("std::u16string") String query,
                 @JniType("std::optional<std::string>") @Nullable String appId,
@@ -267,10 +308,12 @@ public class BrowsingHistoryBridge implements HistoryProvider {
                 long endTimeMs);
 
         void queryHistoryContinuation(
-                long nativeBrowsingHistoryBridge, List<HistoryItem> historyItems);
+                JniPtr<NativeBrowsingHistoryBridge> self, List<HistoryItem> historyItems);
+
+        void retryPendingWebHistoryNow(JniPtr<NativeBrowsingHistoryBridge> self);
 
         void getLastVisitToHostBeforeRecentNavigations(
-                long nativeBrowsingHistoryBridge,
+                JniPtr<NativeBrowsingHistoryBridge> self,
                 @JniType("std::string") String hostName,
                 Callback<Long> callback);
 
@@ -283,18 +326,24 @@ public class BrowsingHistoryBridge implements HistoryProvider {
          *     their native microsecond visit timestamps.
          */
         void markItemForRemoval(
-                long nativeBrowsingHistoryBridge,
+                JniPtr<NativeBrowsingHistoryBridge> self,
                 @JniType("GURL") GURL url,
                 @JniType("std::optional<std::string>") @Nullable String appId,
                 @JniType("std::map<GURL, std::vector<int64_t>>")
                         Map<GURL, long[]> nativeTimestampsMap);
 
-        void removeItems(long nativeBrowsingHistoryBridge);
+        void removeItems(JniPtr<NativeBrowsingHistoryBridge> self);
 
-        void getAllAppIds(long nativeBrowsingHistoryBridge);
+        void openCriticalActionConversation(
+                JniPtr<NativeBrowsingHistoryBridge> self,
+                @JniType("std::string") String criticalActionId,
+                @JniType("TabAndroid*") @Nullable Tab tab,
+                Callback<@OpenConversationResult Integer> callback);
+
+        void getAllAppIds(JniPtr<NativeBrowsingHistoryBridge> self);
 
         @JniType("std::vector<history::BrowsingHistoryService::ClientGroup>")
-        List<ClientGroup> getAllClients(long nativeBrowsingHistoryBridge);
+        List<ClientGroup> getAllClients(JniPtr<NativeBrowsingHistoryBridge> self);
 
         @JniType("std::vector<history::TimePeriodOption>")
         List<TimePeriodOption> getTimePeriodOptions();

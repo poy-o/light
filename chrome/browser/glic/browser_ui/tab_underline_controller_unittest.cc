@@ -19,6 +19,7 @@
 #include "chrome/browser/dictation/dictation_keyed_service.h"
 #include "chrome/browser/dictation/dictation_keyed_service_factory.h"
 #include "chrome/browser/dictation/features.h"
+#include "chrome/browser/dictation/metrics.h"
 #include "chrome/browser/dictation/target.h"
 #include "chrome/browser/dictation/test_util.h"
 #include "chrome/browser/glic/glic_profile_manager.h"
@@ -43,6 +44,7 @@
 #include "components/prefs/pref_service.h"
 #include "components/tabs/public/mock_tab_interface.h"
 #include "components/tabs/public/tab_interface.h"
+#include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_task_environment.h"
 #include "content/public/test/test_renderer_host.h"
 #include "content/public/test/web_contents_tester.h"
@@ -102,8 +104,12 @@ class FakeActiveTaskContextProvider
   }
   void SetContextualTasksPanelController(
       contextual_tasks::ContextualTasksPanelController* controller) override {}
-  void AddLocalTabUnderline(tabs::TabHandle tab_handle) override {}
-  void RemoveLocalTabUnderline(tabs::TabHandle tab_handle) override {}
+  void AddLocalTabUnderline(
+      tabs::TabHandle tab_handle,
+      content::WebContents* source_web_contents) override {}
+  void RemoveLocalTabUnderline(
+      tabs::TabHandle tab_handle,
+      content::WebContents* source_web_contents) override {}
   void ClearAllLocalTabUnderlines() override {}
   void RefreshContext() override {}
 
@@ -317,7 +323,8 @@ class TabUnderlineControllerTest : public testing::Test {
 
   void TearDown() override {
     if (auto* session_controller = dictation_service_->session_controller()) {
-      session_controller->EndSessionSynchronously();
+      session_controller->EndSessionSynchronously(
+          dictation::DictationStreamEndTrigger::kTest);
     }
     glic_service_->sharing_manager().SetPinnedTabs({});
     controller_.reset();
@@ -445,7 +452,8 @@ TEST_F(TabUnderlineControllerTest, DictationNoOpAndTransitions) {
   dictation_service_->StartSessionForTesting(
       *other_tab_, dictation::TargetDetails(),
       dictation::DictationSessionEntryPoint::kContextMenu);
-  dictation_service_->session_controller()->EndSessionSynchronously();
+  dictation_service_->session_controller()->EndSessionSynchronously(
+      dictation::DictationStreamEndTrigger::kTest);
   testing::Mock::VerifyAndClearExpectations(&ui_delegate_);
 
   // Starting dictation on this tab shows the underline.
@@ -461,7 +469,8 @@ TEST_F(TabUnderlineControllerTest, DictationNoOpAndTransitions) {
 
   // Ending dictation hides the underline once.
   EXPECT_CALL(ui_delegate_, StopShowing()).Times(1);
-  dictation_service_->session_controller()->EndSessionSynchronously();
+  dictation_service_->session_controller()->EndSessionSynchronously(
+      dictation::DictationStreamEndTrigger::kTest);
   EXPECT_FALSE(ui_delegate_.IsShowing());
 
   // Subsequent dictation updates on other tabs must not stop showing again.
@@ -469,7 +478,8 @@ TEST_F(TabUnderlineControllerTest, DictationNoOpAndTransitions) {
   dictation_service_->StartSessionForTesting(
       *other_tab_, dictation::TargetDetails(),
       dictation::DictationSessionEntryPoint::kContextMenu);
-  dictation_service_->session_controller()->EndSessionSynchronously();
+  dictation_service_->session_controller()->EndSessionSynchronously(
+      dictation::DictationStreamEndTrigger::kTest);
 }
 
 TEST_F(TabUnderlineControllerTest, MultipleSourcesKeepUnderlineUntilAllHidden) {
@@ -491,7 +501,8 @@ TEST_F(TabUnderlineControllerTest, MultipleSourcesKeepUnderlineUntilAllHidden) {
 
   // Ending Dictation now hides the underline.
   EXPECT_CALL(ui_delegate_, StopShowing()).Times(1);
-  dictation_service_->session_controller()->EndSessionSynchronously();
+  dictation_service_->session_controller()->EndSessionSynchronously(
+      dictation::DictationStreamEndTrigger::kTest);
   EXPECT_FALSE(ui_delegate_.IsShowing());
 }
 

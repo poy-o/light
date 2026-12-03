@@ -248,10 +248,10 @@ rust_static_library("xml_ffi") {
   ]
   cxx_bindings = [ crate_root ]
   deps = [
-    "//third_party/blink/renderer/platform/wtf",
     "//third_party/rust/cxx/v1:lib",
     "//third_party/rust/xml/v1:lib",
   ]
+  cxx_deps = [ "//third_party/blink/renderer/platform/wtf" ]
 }
 
 component("core") {
@@ -408,7 +408,6 @@ component("core") {
     ":core_generated_cc_only",
     ":font_resource",
     ":generate_eventhandler_names",
-    ":ift_custom_font_data",
     ":make_deprecation_info",
     ":xml_ffi",
     "//base",
@@ -465,7 +464,6 @@ component("core") {
     ":core_generated",
     ":core_generated_cc_only",
     ":core_hot",
-    ":ift_custom_font_data",
     "//third_party/blink/renderer/core/animation",
     "//third_party/blink/renderer/core/exported",
     "//third_party/blink/renderer/core/probe",
@@ -483,8 +481,8 @@ component("core") {
   }
 }
 
-# Isolate loader/resource/font_resource.{h,cc} from component("core") because
-# font_resource.cc is the only non-test file in core that includes
+# Isolate loader/resource/{font_resource,ift_font}.{h,cc} from component("core")
+# because those .cc files are the only non-test files in core that include
 # //third_party/blink/renderer/platform:font_rust_headers. Keeping
 # :font_rust_headers on a headerless target (":font_resource") prevents
 # Crubit-generated font bindings from being added to core's harddeps and
@@ -493,31 +491,21 @@ component("core") {
 # These use blink_core_sources (like ":core_hot") so that they inherit the
 # common configs and deps of core from core.gni.
 blink_core_sources("font_resource_header") {
-  sources = [ "loader/resource/font_resource.h" ]
+  sources = [
+    "loader/resource/font_resource.h",
+    "loader/resource/ift_font.h",
+  ]
 }
 
 blink_core_sources("font_resource") {
   public = []
-  sources = [ "loader/resource/font_resource.cc" ]
+  sources = [
+    "loader/resource/font_resource.cc",
+    "loader/resource/ift_font.cc",
+  ]
 
   deps = [
     ":buildflags",
-    ":font_resource_header",
-    "//third_party/blink/public/common",
-    "//third_party/blink/renderer/platform:font_rust_headers",
-  ]
-}
-
-# Like ":font_resource", css/ift_custom_font_data.cc includes
-# //third_party/blink/renderer/platform:font_rust_headers, so it is kept on a
-# headerless target. Its header (in core's sources) only forward declares the
-# Crubit-backed types. It includes core headers, so ":core" lists it in
-# allow_circular_includes_from.
-blink_core_sources("ift_custom_font_data") {
-  public = []
-  sources = [ "css/ift_custom_font_data.cc" ]
-
-  deps = [
     ":font_resource_header",
     "//services/network/public/cpp",
     "//third_party/blink/public/common",
@@ -996,14 +984,15 @@ code_generator("make_core_generated_css_value_keywords") {
 }
 
 process_json5_files("make_core_generated_html_element_factory") {
-  script = "../build/scripts/make_element_factory.py"
+  python_binary =
+      "//third_party/blink/renderer/build/scripts:make_element_factory"
 
   in_files = [
     "html/aria_properties.json5",
     "html/html_tag_names.json5",
     "html/html_attribute_names.json5",
   ]
-  other_inputs = make_element_factory_files
+  other_inputs = make_element_factory_templates
   outputs = [
     "$blink_core_output_dir/html_element_factory.cc",
     "$blink_core_output_dir/html_element_factory.h",
@@ -1026,10 +1015,11 @@ process_json5_files("make_core_generated_element_type_enum") {
 }
 
 process_json5_files("make_core_generated_html_element_type_helpers") {
-  script = "../build/scripts/make_element_type_helpers.py"
+  python_binary =
+      "//third_party/blink/renderer/build/scripts:make_element_type_helpers"
 
   in_files = [ "html/html_tag_names.json5" ]
-  other_inputs = make_element_type_helpers_files
+  other_inputs = make_element_type_helpers_templates
   outputs = [
     "$blink_core_output_dir/html_element_type_helpers.cc",
     "$blink_core_output_dir/html_element_type_helpers.h",
@@ -1037,13 +1027,14 @@ process_json5_files("make_core_generated_html_element_type_helpers") {
 }
 
 process_json5_files("make_core_generated_mathml_names") {
-  script = "../build/scripts/make_element_factory.py"
+  python_binary =
+      "//third_party/blink/renderer/build/scripts:make_element_factory"
 
   in_files = [
     "mathml/mathml_tag_names.json5",
     "mathml/mathml_attribute_names.json5",
   ]
-  other_inputs = make_element_factory_files
+  other_inputs = make_element_factory_templates
   outputs = [
     "$blink_core_output_dir/mathml_element_factory.cc",
     "$blink_core_output_dir/mathml_element_factory.h",
@@ -1053,10 +1044,11 @@ process_json5_files("make_core_generated_mathml_names") {
 }
 
 process_json5_files("make_core_generated_mathml_element_type_helpers") {
-  script = "../build/scripts/make_element_type_helpers.py"
+  python_binary =
+      "//third_party/blink/renderer/build/scripts:make_element_type_helpers"
 
   in_files = [ "mathml/mathml_tag_names.json5" ]
-  other_inputs = make_element_type_helpers_files
+  other_inputs = make_element_type_helpers_templates
   outputs = [
     "$blink_core_output_dir/mathml_element_type_helpers.cc",
     "$blink_core_output_dir/mathml_element_type_helpers.h",
@@ -1064,13 +1056,14 @@ process_json5_files("make_core_generated_mathml_element_type_helpers") {
 }
 
 process_json5_files("make_core_generated_svg_names") {
-  script = "../build/scripts/make_element_factory.py"
+  python_binary =
+      "//third_party/blink/renderer/build/scripts:make_element_factory"
 
   in_files = [
     "svg/svg_tag_names.json5",
     "svg/svg_attribute_names.json5",
   ]
-  other_inputs = make_element_factory_files
+  other_inputs = make_element_factory_templates
   outputs = [
     "$blink_core_output_dir/svg_element_factory.cc",
     "$blink_core_output_dir/svg_element_factory.h",
@@ -1080,10 +1073,11 @@ process_json5_files("make_core_generated_svg_names") {
 }
 
 process_json5_files("make_core_generated_svg_element_type_helpers") {
-  script = "../build/scripts/make_element_type_helpers.py"
+  python_binary =
+      "//third_party/blink/renderer/build/scripts:make_element_type_helpers"
 
   in_files = [ "svg/svg_tag_names.json5" ]
-  other_inputs = make_element_type_helpers_files
+  other_inputs = make_element_type_helpers_templates
   outputs = [ "$blink_core_output_dir/svg_element_type_helpers.h" ]
 }
 
@@ -1161,30 +1155,14 @@ make_names("make_core_generated_pointer_type_names") {
   output_dir = blink_core_output_dir
 }
 
-code_generator("make_core_generated_preference_names") {
-  script = "../build/scripts/make_names.py"
-  json_inputs = [ "preferences/preference_names.json5" ]
-  templates = [
-    "../build/scripts/templates/make_names.cc.tmpl",
-    "../build/scripts/templates/make_names.h.tmpl",
-  ]
-  outputs = [
-    "$blink_core_output_dir/preferences/preference_names.cc",
-    "$blink_core_output_dir/preferences/preference_names.h",
-  ]
+make_names("make_core_generated_preference_names") {
+  in_files = [ "preferences/preference_names.json5" ]
+  output_dir = "$blink_core_output_dir/preferences"
 }
 
-code_generator("make_core_generated_preference_values") {
-  script = "../build/scripts/make_names.py"
-  json_inputs = [ "preferences/preference_values.json5" ]
-  templates = [
-    "../build/scripts/templates/make_names.cc.tmpl",
-    "../build/scripts/templates/make_names.h.tmpl",
-  ]
-  outputs = [
-    "$blink_core_output_dir/preferences/preference_values.cc",
-    "$blink_core_output_dir/preferences/preference_values.h",
-  ]
+make_names("make_core_generated_preference_values") {
+  in_files = [ "preferences/preference_values.json5" ]
+  output_dir = "$blink_core_output_dir/preferences"
 }
 
 make_names("make_core_generated_script_type_names") {
@@ -1818,6 +1796,7 @@ source_set("perf_tests") {
     "css/parser/css_parser_fast_paths_perftest.cc",
     "css/style_perftest.cc",
     "html/html_perftest.cc",
+    "html/parser/patch_perftest.cc",
     "layout/inline/inline_node_data_perftest.cc",
     "layout/svg/svg_hit_test_perftest.cc",
     "layout/visual_rect_mapping_perftest.cc",

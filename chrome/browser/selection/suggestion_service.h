@@ -105,9 +105,15 @@ class SuggestionService {
   // `base::FeatureList::IsEnabled` if `google_groups_manager_` is null.
   bool IsFeatureGroupEnabled(const base::Feature& feature) const;
 
+  // Returns whether `tab_` is currently eligible for page context sharing.
+  // Fails closed if `PageContextEligibilityHelper` is missing or its status is
+  // not `kEligible`.
+  bool IsPageContextEligible() const;
+
   // Attaches `image` (if any) to `request` and sends it to MES.
   void SendServerSuggestionsRequest(
       PageContextWithSelection context,
+      std::optional<mojom::PromptEndpointId> active_endpoint_id,
       SuggestionsCallback callback,
       base::TimeTicks request_start_time,
       optimization_guide::proto::SmartSelectionSuggestionsRequest request,
@@ -117,6 +123,7 @@ class SuggestionService {
   // `Suggestion`s and calling the initial `callback` with them.
   void OnServerSuggestions(
       PageContextWithSelection context,
+      std::optional<mojom::PromptEndpointId> active_endpoint_id,
       SuggestionsCallback callback,
       FeedbackZipBuilder feedback_zip_builder,
       base::TimeTicks request_start_time,

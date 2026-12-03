@@ -1069,7 +1069,8 @@ public class CrossDeviceSettingImporter implements TopResumedActivityChangedObse
                     nonNtp);
             return;
         }
-        @Nullable ImageFetcher imageFetcher = NtpCustomizationUtils.createImageFetcher(profile);
+        @Nullable ImageFetcher imageFetcher =
+                NtpCustomizationUtils.createNetworkImageFetcher(profile);
         if (imageFetcher == null) {
             applyAndNotifySettingImport(
                     profile,
@@ -1102,7 +1103,7 @@ public class CrossDeviceSettingImporter implements TopResumedActivityChangedObse
                                         ? candidateCollection.getPrimaryColor()
                                         : NtpCustomizationUtils.getContentBasedSeedColor(bitmap);
                         @Nullable String fileIdHash =
-                                NtpCustomizationUtils.getFileName(info.backgroundUrl.getPath());
+                                NtpCustomizationUtils.getFileIdHashFromUrl(info.backgroundUrl);
                         // TODO(crbug.com/517615321): Preserve seed color and browser color variant
                         // from candidateCollection (or set UNSPECIFIED when extracted from bitmap)
                         // once NtpBackgroundDataThemeCollection stores them.
@@ -1453,7 +1454,7 @@ public class CrossDeviceSettingImporter implements TopResumedActivityChangedObse
     boolean isThemeFeatureEnabled() {
         return ChromeFeatureList.sXplatSyncedSetupThemes.isEnabled()
                 && ChromeFeatureList.sNewTabPageCustomizationThemeSync.isEnabled()
-                && NtpCustomizationUtils.isNtpThemeCustomizationEnabledByPolicy();
+                && NtpCustomizationUtils.isNtpThemeEditableByUser();
     }
 
     /**
@@ -1692,7 +1693,8 @@ public class CrossDeviceSettingImporter implements TopResumedActivityChangedObse
         PrefService userPrefs = UserPrefs.get(profile);
         if (userPrefs == null) return;
 
-        HomeModulesConfigManager homeModulesConfigManager = HomeModulesConfigManager.getInstance();
+        HomeModulesConfigManager homeModulesConfigManager =
+                HomeModulesConfigManager.getForProfile(profile);
 
         String allCardsPref = Pref.MAGIC_STACK_HOME_MODULE_ENABLED;
         @Nullable Object allCardsPrefValue = preferencesToApply.get(allCardsPref);

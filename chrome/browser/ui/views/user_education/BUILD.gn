@@ -88,6 +88,7 @@ source_set("impl") {
     "//chrome/browser/desktop_to_mobile_promos:utils",
     "//chrome/browser/devtools",
     "//chrome/browser/dictation",
+    "//chrome/browser/dino",
     "//chrome/browser/indigo",
     "//chrome/browser/indigo/resources:indigo_strings",
     "//chrome/browser/profiles",
@@ -177,7 +178,10 @@ source_set("impl") {
 
   if (is_mac) {
     sources += [ "browser_help_bubble_event_relay_mac.mm" ]
-    deps += [ "//components/remote_cocoa/app_shim" ]
+    deps += [
+      "//components/remote_cocoa/app_shim",
+      "//ui/gfx:native_ui_types",
+    ]
   }
 
   if (is_win) {
@@ -185,7 +189,16 @@ source_set("impl") {
   }
 
   if (enable_extensions_core) {
-    deps += [ "//chrome/browser/ui/webui/extensions_zero_state_promo" ]
+    deps += [
+      "//chrome/browser/ui/views/controls",
+      "//chrome/browser/ui/views/extensions:extensions_menu_entry_view",
+      "//chrome/browser/ui/views/extensions:extensions_menu_main_page_view",
+      "//chrome/browser/ui/views/extensions:extensions_menu_site_permissions_page_view",
+      "//chrome/browser/ui/views/extensions:extensions_toolbar_button",
+      "//chrome/browser/ui/views/extensions:extensions_toolbar_desktop",
+      "//chrome/browser/ui/webui/extensions_zero_state_promo",
+      "//extensions/common",
+    ]
   }
 
   if (enable_pdf_ink2) {

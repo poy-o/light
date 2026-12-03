@@ -168,6 +168,11 @@ export class HistoryAppElement extends HistoryAppElementBase {
       clientIds_: {type: Array},
       timePeriodOptions_: {type: Array},
       selectedTimePeriodOptionId_: {type: Number},
+      historyPageRefreshEnabled_: {
+        type: Boolean,
+        reflect: true,
+        attribute: 'history-page-refresh-enabled',
+      },
     };
   }
 
@@ -177,8 +182,6 @@ export class HistoryAppElement extends HistoryAppElementBase {
     geminiAppsActivity: loadTimeData.getBoolean('isGlicEnabled'),
   };
   // <if expr="not is_chromeos">
-  private readonly unoPhase2FollowUpEnabled_: boolean =
-      loadTimeData.getBoolean('unoPhase2FollowUp');
   private accessor shouldShowHistorySyncPromo_: boolean = false;
   // </if>
   // <if expr="not is_chromeos and not is_android">
@@ -249,7 +252,7 @@ export class HistoryAppElement extends HistoryAppElementBase {
   protected accessor timePeriodOptions_: TimePeriodOption[] = [];
   protected accessor selectedTimePeriodOptionId_: TimePeriodOptionId =
       TimePeriodOptionId.kAllTime;
-  private readonly historyPageRefreshEnabled_: boolean =
+  private accessor historyPageRefreshEnabled_: boolean =
       loadTimeData.getBoolean('isHistoryPageRefreshEnabled');
 
   private callbackRouter_: PageCallbackRouter;
@@ -790,12 +793,11 @@ export class HistoryAppElement extends HistoryAppElementBase {
 
   // <if expr="not is_chromeos">
   // History sync promo is shown based on the following conditions:
-  // 1. UNO phase 2 follow up feature flag is enabled.
-  // 2. Should be shown based on user prefs (the promo was closed < 5 times)
-  // 3. History sync is not disabled.
-  // 4. User is not already signed in and syncing history.
+  // 1. Should be shown based on user prefs (e.g., shown < 5 times).
+  // 2. History sync is not disabled.
+  // 3. User is not already signed in and syncing history.
   protected shouldShowHistoryPageHistorySyncPromo_(): boolean {
-    return this.unoPhase2FollowUpEnabled_ && this.shouldShowHistorySyncPromo_ &&
+    return this.shouldShowHistorySyncPromo_ &&
         this.identityState_.historySync !== SyncState.kDisabled &&
         !(this.identityState_.signIn === HistorySignInState.kSignedIn &&
           this.identityState_.historySync === SyncState.kTurnedOn);
@@ -838,9 +840,20 @@ export class HistoryAppElement extends HistoryAppElementBase {
     this.historyClustersVisible_ = e.detail.value;
   }
 
-  protected onDomainFilterSelected_(e: CustomEvent<{domain: string}>) {
+  protected async onDomainFilterSelected_(e: CustomEvent<{domain: string}>) {
     this.domain_ = e.detail.domain;
     this.fireChangeQuery_();
+
+    // Move focus to the search field, otherwise it is lost: selecting a domain
+    // triggers a re-query, which replaces the focused history entry.
+    // While history entries are selected, the toolbar is hidden behind the
+    // selection overlay and cannot take focus, so clear the selection first.
+    if (this.$.toolbar.count > 0) {
+      this.unselectAll();
+      await this.$.toolbar.updateComplete;
+    }
+    // `showAndFocus()` focuses asynchronously, after the entry menu closes.
+    this.$.toolbar.searchField.showAndFocus();
   }
 
   protected onFilterChanged_(e: CustomEvent<{

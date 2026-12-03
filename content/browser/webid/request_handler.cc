@@ -25,8 +25,10 @@
 #include "base/strings/to_string.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
+#include "base/types/optional_util.h"
 #include "base/values.h"
 #include "content/browser/bad_message.h"
+#include "content/browser/connection_allowlist_utils.h"
 #include "content/browser/devtools/devtools_instrumentation.h"
 #include "content/browser/renderer_host/render_frame_host_impl.h"
 #include "content/browser/web_contents/web_contents_impl.h"
@@ -41,7 +43,6 @@
 #include "content/browser/webid/user_info_request.h"
 #include "content/browser/webid/webid_utils.h"
 #include "content/public/browser/browser_context.h"
-#include "content/public/browser/connection_allowlist_util.h"
 #include "content/public/browser/content_browser_client.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_handle.h"
@@ -322,6 +323,25 @@ bool RequestHandler::RequestToken(scoped_refptr<Request> req,
         TokenStatus::kRpOriginIsOpaque,
         /*should_delay_callback=*/false);
     return false;
+  }
+
+  if (!IsActiveModeMultipleIdentityProvidersEnabled() &&
+      req_->rp_mode() == RpMode::kActive && req_->providers().size() > 1u) {
+    render_frame_host().AddMessageToConsole(
+        blink::mojom::ConsoleMessageLevel::kError,
+        "Active mode is not currently supported with multiple identity "
+        "providers.");
+    // Delay rejection when the extra providers came from registered IdPs so
+    // the page cannot distinguish whether (or how many) IdPs are registered.
+    const size_t num_explicit_idps =
+        std::ranges::count_if(req_->providers(), [](const auto& provider) {
+          return !provider->config->from_idp_registration_api;
+        });
+    const bool should_delay_rejection = num_explicit_idps <= 1u;
+    CompleteRequestWithError(FederatedRequestResult::kError,
+                             /*token_status=*/std::nullopt,
+                             should_delay_rejection);
+    return should_delay_rejection;
   }
 
   FederatedApiPermissionStatus permission_status = GetApiPermissionStatus();
@@ -1521,7 +1541,19 @@ void RequestHandler::OnDialogDismissed(
 void RequestHandler::ShowModalDialog(DialogType dialog_type,
                                      const GURL& idp_config_url,
                                      const GURL& url_to_show) {
-  if (!content::FrameConnectionAllowlistAllowsRequestAndReportIfNeeded(
+  // Callers validate modal URLs before reaching here, so this check is
+  // preventative defense-in-depth across all embedders.
+  if (!url_to_show.is_valid() || !url_to_show.SchemeIsHTTPOrHTTPS()) {
+    CompleteRequestWithError(FederatedRequestResult::kError,
+                             /*token_status=*/std::nullopt,
+                             /*should_delay_callback=*/false);
+    return;
+  }
+
+  // Modal dialog URLs (`continue_on`, `login_url`, `error.url`) are supplied by
+  // the IDP and must not be disclosed to the RP via Connection-Allowlist
+  // violation reports.
+  if (!content::FrameConnectionAllowlistAllowsRequestWithoutReporting(
           &render_frame_host(), url_to_show, /*is_redirect=*/false)) {
     CompleteRequestWithError(
         FederatedRequestResult::kPopupBlockedByConnectionAllowlist,
@@ -1608,14 +1640,13 @@ void RequestHandler::OnContinueOnResponseReceived(
   GetContentClient()->browser()->LogWebFeatureForCurrentPage(
       &render_frame_host(), blink::mojom::WebFeature::kFedCmContinueOnResponse);
 
-  url::Origin idp_origin = url::Origin::Create(idp->config->config_url);
-  // We only allow loading continue_on urls that are same-origin
-  // with the IdP.
+  // We only allow loading `continue_on` URLs that are valid HTTP(S) URLs
+  // same-origin with the IdP.
   // This isn't necessarily final, but seemed like a safer
   // and sufficient default for now.
   // This behavior may change in https://crbug.com/1429083
   bool is_same_origin =
-      url::Origin::Create(continue_on).IsSameOriginWith(idp_origin);
+      IsEndpointSameOrigin(idp->config->config_url, continue_on);
 
   bool can_show_popup = CanShowContinueOnPopup();
   if (!is_same_origin || !can_show_popup) {
@@ -2280,6 +2311,36 @@ void RequestHandler::OnIntentResolved(const std::string& token) {
   OnResolve(config_url_, std::nullopt, std::move(params));
 }
 
+void RequestHandler::CompleteRequestWithNativeAppError(
+    const GURL& idp_config_url,
+    const TokenError* error) {
+  if (error) {
+    // A native identity provider application is no more trusted than an IdP
+    // HTTP response, so its error URL gets the exact same treatment: it is
+    // resolved against `idp_config_url` and non-HTTP(S) or cross-site URLs are
+    // dropped rather than being surfaced to the RP. Unlike the HTTP response,
+    // the URL here arrives already parsed, so a relative or unparsable value
+    // shows up as an invalid `GURL` and is discarded without calling
+    // `GURL::spec()`.
+    const std::string* error_url_spec =
+        error->url.is_valid() ? &error->url.spec() : nullptr;
+    auto [error_url, error_url_type] =
+        webid::GetErrorUrlAndType(error_url_spec, idp_config_url);
+    token_error_ = TokenError{error->code, error_url};
+
+    if (error_url_type && *error_url_type == ErrorUrlType::kCrossSite) {
+      CompleteRequestWithError(
+          FederatedRequestResult::kIdTokenCrossSiteIdpErrorResponse,
+          TokenStatus::kIdTokenCrossSiteIdpErrorResponse,
+          /*should_delay_callback=*/false);
+      return;
+    }
+  }
+  CompleteRequestWithError(FederatedRequestResult::kIdTokenIdpErrorResponse,
+                           TokenStatus::kIdTokenIdpErrorResponse,
+                           /*should_delay_callback=*/false);
+}
+
 void RequestHandler::OnNativeAppUiResult(
     const GURL& idp_config_url,
     IdentityRequestDialogController::NativeAppResult result) {
@@ -2300,29 +2361,8 @@ void RequestHandler::OnNativeAppUiResult(
   }
   if (result.type ==
       IdentityRequestDialogController::NativeAppResult::Type::kError) {
-    if (result.error) {
-      // A native identity provider application is no more trusted than an IdP
-      // HTTP response, so its error URL gets the exact same treatment: it is
-      // resolved against the config URL and cross-site URLs are dropped rather
-      // than being surfaced to the RP. Unlike the HTTP response, the URL here
-      // arrives already parsed, so a relative or unparsable value shows up as
-      // an invalid GURL with an empty spec and is discarded below.
-      const std::string error_url_spec = result.error->url.spec();
-      auto [error_url, error_url_type] =
-          webid::GetErrorUrlAndType(&error_url_spec, idp_config_url);
-      token_error_ = TokenError{result.error->code, error_url};
-
-      if (error_url_type && *error_url_type == ErrorUrlType::kCrossSite) {
-        CompleteRequestWithError(
-            FederatedRequestResult::kIdTokenCrossSiteIdpErrorResponse,
-            TokenStatus::kIdTokenCrossSiteIdpErrorResponse,
-            /*should_delay_callback=*/false);
-        return;
-      }
-    }
-    CompleteRequestWithError(FederatedRequestResult::kIdTokenIdpErrorResponse,
-                             TokenStatus::kIdTokenIdpErrorResponse,
-                             /*should_delay_callback=*/false);
+    CompleteRequestWithNativeAppError(idp_config_url,
+                                      base::OptionalToPtr(result.error));
     return;
   }
   // kLoginFinished is not expected for native app UI. Complete with error to
@@ -2350,12 +2390,8 @@ void RequestHandler::OnNativeAppResult(
     OnIntentResolved(result.token);
   } else if (result.type ==
              IdentityRequestDialogController::NativeAppResult::Type::kError) {
-    if (result.error) {
-      token_error_ = result.error;
-    }
-    CompleteRequestWithError(FederatedRequestResult::kIdTokenIdpErrorResponse,
-                             TokenStatus::kIdTokenIdpErrorResponse,
-                             /*should_delay_callback=*/false);
+    CompleteRequestWithNativeAppError(idp_config_url,
+                                      base::OptionalToPtr(result.error));
   } else if (result.type == IdentityRequestDialogController::NativeAppResult::
                                 Type::kLoginFinished) {
     if (dialog_type != DialogType::kLoginToIdpPopup) {

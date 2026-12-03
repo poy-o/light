@@ -124,6 +124,9 @@ class SelectionOverlayController
   // applying to every entry point.
   bool CanStartSession();
 
+  // Returns whether `tab`'s page is eligible and no actor task acts on it.
+  static bool IsTabEligibleForSession(tabs::TabInterface& tab);
+
   void Show(mojom::TabContextOptionsPtr options,
             ::selection::EntryPoint entry_point);
   // Shows the overlay with a region pre-selected around `selection_bounds`,
@@ -140,6 +143,10 @@ class SelectionOverlayController
   // without auto-submitting a prompt.
   void InvokeFromSuggestion(std::string prompt,
                             ::selection::mojom::PromptEndpointId endpoint_id);
+
+  base::WeakPtr<SelectionOverlayController> GetWeakPtr() {
+    return weak_factory_.GetWeakPtr();
+  }
 
   // Starts loading the overlay WebUI while idle, so a following
   // `ShowWithSelection()` with the same options can show it without waiting
@@ -192,7 +199,6 @@ class SelectionOverlayController
   // This is the same event that drives `OnFocusedTabChanged()`, but it also
   // fires when no Glic instance is active.
   void OnActiveTabChanged(BrowserWindowInterface* window);
-  void UpdateToolbarButtonHighlight(bool is_showing);
   void UpdateForTabVisibility();
   void ObserveActiveTabChanges();
   // Subscribes to the Glic side panel state for `tab_` for the length of the
@@ -284,7 +290,6 @@ class SelectionOverlayController
       base::expected<glic::mojom::GetContextResultPtr,
                      page_content_annotations::FetchPageContextErrorDetails>
           fetch_result);
-  bool IsPageContextEligible() const;
   void OnPageContextEligibilityChanged(
       optimization_guide::PageContextEligibilityStatus status);
 
@@ -351,6 +356,10 @@ class SelectionOverlayController
     std::vector<std::pair<base::UnguessableToken,
                           std::unique_ptr<::selection::Suggestion>>>
         suggestions;
+    // Prefix count of `suggestions` already reported via
+    // `OnSuggestionPresented()`, so batched arrivals and cached re-fetches
+    // notify each chip once when first shown.
+    size_t presented_suggestion_count = 0;
     bool suggestions_requested = false;
     bool suggestions_complete = false;
     // The generation of the region. Incremented each time the region is
@@ -406,6 +415,7 @@ class SelectionOverlayController
       bool complete,
       std::vector<std::unique_ptr<::selection::Suggestion>> suggestions,
       ::selection::FeedbackZipBuilder feedback_zip_builder);
+  static void NotifySuggestionsPresented(SelectedRegionData& region_data);
 
   // Everything that belongs to one overlay session. Staged by the entry points
   // before the session starts, and replaced with a fresh one by `Reset()` when

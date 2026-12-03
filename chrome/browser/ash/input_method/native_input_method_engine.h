@@ -62,7 +62,7 @@ class NativeInputMethodEngine
                   const char* extension_id,
                   Profile* profile) override;
   void CandidateClicked(uint32_t index) override;
-  bool IsReadyForTesting() override;
+  void IsReadyForTesting(IsReadyForTestingCallback callback) override;
 
   // ChromeKeyboardControllerClient:
   void OnKeyboardEnabledChanged(bool enabled) override;
@@ -109,8 +109,6 @@ class NativeInputMethodEngine
                        std::string* error) override;
 
   void OnInputMethodOptionsChanged() override;
-
-  bool ShouldRouteToNativeMojoEngine(const std::string& engine_id) const;
 
   raw_ptr<AssistiveSuggester> assistive_suggester_ = nullptr;
   raw_ptr<AutocorrectManager> autocorrect_manager_ = nullptr;

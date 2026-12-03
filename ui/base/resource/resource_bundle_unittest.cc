@@ -12,6 +12,7 @@
 #include <atomic>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -20,10 +21,15 @@
 #include "base/check_op.h"
 #include "base/compiler_specific.h"
 #include "base/containers/span.h"
+#include "base/debug/dump_without_crashing.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
+#include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
+#include "base/i18n/icubridge/default_icu_locale.h"
 #include "base/i18n/language_tag.h"
+#include "base/i18n/test/scoped_icu_locale.h"
 #include "base/memory/ref_counted_memory.h"
 #include "base/numerics/byte_conversions.h"
 #include "base/strings/string_view_util.h"
@@ -288,6 +294,24 @@ TEST_F(ResourceBundleTest, DelegateLoadDataResourceBytes) {
   EXPECT_EQ(static_memory, result);
 }
 
+TEST_F(ResourceBundleTest, DelegateLoadDataResourceInto) {
+  ResourceBundle* resource_bundle = CreateResourceBundle(&delegate_);
+  // SAFETY: `kSampleCompressPakContentsV5` has `kSampleCompressPakSizeV5`
+  // bytes.
+  resource_bundle->AddDataPackFromBuffer(
+      UNSAFE_BUFFERS(
+          base::span(kSampleCompressPakContentsV5, kSampleCompressPakSizeV5)),
+      kScaleFactorNone);
+  EXPECT_CALL(delegate_, LoadDataResourceBytes).Times(0);
+  EXPECT_CALL(delegate_, GetRawDataResource).Times(0);
+
+  EXPECT_FALSE(resource_bundle->LoadDataResourceInto(
+      4, [](size_t) -> base::span<uint8_t> {
+        ADD_FAILURE();
+        return {};
+      }));
+}
+
 TEST_F(ResourceBundleTest, DelegateGetRawDataResource) {
   ResourceBundle* resource_bundle = CreateResourceBundle(&delegate_);
 
@@ -387,6 +411,37 @@ TEST_F(ResourceBundleTest, LocaleDataPakExists) {
       GetKnownLanguageTag("en-JP"), ResourceBundle::Gender::kDefault));
 }
 
+TEST(ResourceBundleLocaleTest, GetLocaleFilePathMatchesStringOverload) {
+  EXPECT_EQ(ResourceBundle::GetLocaleFilePath(GetKnownLanguageTag("fr-FR")),
+            ResourceBundle::GetLocaleFilePath("fr-FR"));
+}
+
+#if !BUILDFLAG(IS_ANDROID)
+TEST_F(ResourceBundleTest, ReloadLocaleResourcesWithLanguageTag) {
+  // The `LanguageTag` overload must not change the default ICU locale.
+  base::i18n::ScopedDefaultIcuLocale scoped_icu_locale(
+      GetKnownLanguageTag("de"));
+  ResourceBundle* resource_bundle = CreateResourceBundle(nullptr);
+
+  EXPECT_TRUE(
+      resource_bundle->ReloadLocaleResources(GetKnownLanguageTag("en-US")));
+  EXPECT_EQ(GetKnownLanguageTag("en-US"), resource_bundle->GetLoadedLocale());
+  EXPECT_EQ(GetKnownLanguageTag("de"), base::i18n::GetDefaultIcuLocale());
+}
+
+TEST_F(ResourceBundleTest, ReloadLocaleResourcesWithMissingLanguageTag) {
+  ResourceBundle* resource_bundle = CreateResourceBundle(nullptr);
+  ASSERT_TRUE(
+      resource_bundle->ReloadLocaleResources(GetKnownLanguageTag("en-US")));
+
+  // There is no locale pak for "en-JP": the reload fails and leaves no locale
+  // loaded, rather than the previous or a bogus one.
+  EXPECT_FALSE(
+      resource_bundle->ReloadLocaleResources(GetKnownLanguageTag("en-JP")));
+  EXPECT_EQ(std::nullopt, resource_bundle->GetLoadedLocale());
+}
+#endif  // !BUILDFLAG(IS_ANDROID)
+
 class ResourceBundleImageTest : public ResourceBundleTest {
  public:
   ResourceBundleImageTest() {}
@@ -402,19 +457,23 @@ class ResourceBundleImageTest : public ResourceBundleTest {
     ASSERT_TRUE(temp_dir_.CreateUniqueTempDir());
   }
 
+  // Returns resource bundle which uses `locale_path` for locale data.
+  ResourceBundle* CreateResourceBundleWithLocalePak(
+      const base::FilePath& locale_path) {
+    ui::ResourceBundle* resource_bundle = CreateResourceBundle(nullptr);
+    resource_bundle->LoadTestResources(base::FilePath(), locale_path);
+    return resource_bundle;
+  }
+
   // Returns resource bundle which uses an empty data pak for locale data.
   ResourceBundle* CreateResourceBundleWithEmptyLocalePak() {
     // Write an empty data pak for locale data.
-    const base::FilePath& locale_path = dir_path().Append(
-        FILE_PATH_LITERAL("locale.pak"));
+    const base::FilePath& locale_path =
+        dir_path().Append(FILE_PATH_LITERAL("locale.pak"));
     UNSAFE_TODO(EXPECT_TRUE(
         base::WriteFile(locale_path, {kEmptyPakContents, kEmptyPakSize})));
 
-    ui::ResourceBundle* resource_bundle = CreateResourceBundle(nullptr);
-
-    // Load the empty locale data pak.
-    resource_bundle->LoadTestResources(base::FilePath(), locale_path);
-    return resource_bundle;
+    return CreateResourceBundleWithLocalePak(locale_path);
   }
 
   // Returns the path of temporary directory to write test data packs into.
@@ -540,6 +599,35 @@ TEST_F(ResourceBundleImageTest, LoadLocalizedResourceString) {
   EXPECT_EQ("this is id 9", resource_bundle->LoadLocalizedResourceString(9));
 }
 
+// Regression test for b/585076655: intentionally empty string resources (such
+// as IDS_SYNC_EMPTY_STRING) are valid zero-length entries in a locale pak and
+// must not trigger DumpWithoutCrashing().
+TEST_F(ResourceBundleImageTest, GetLocalizedStringEmptyEntryDoesNotDump) {
+  base::FilePath locale_path =
+      dir_path().Append(FILE_PATH_LITERAL("locale.pak"));
+  std::map<uint16_t, std::string_view> resources = {
+      {1, ""},
+      {2, "non-empty"},
+  };
+  ASSERT_TRUE(DataPack::WritePack(locale_path, resources, DataPack::UTF8));
+
+  ResourceBundle* resource_bundle =
+      CreateResourceBundleWithLocalePak(locale_path);
+
+  static int dump_calls = 0;
+  dump_calls = 0;
+  base::debug::ResetDumpWithoutCrashingThrottlingForTesting();
+  base::debug::SetDumpWithoutCrashingFunction([] { ++dump_calls; });
+  base::ScopedClosureRunner reset_dump(base::BindOnce([] {
+    base::debug::SetDumpWithoutCrashingFunction(nullptr);
+    base::debug::ResetDumpWithoutCrashingThrottlingForTesting();
+  }));
+
+  EXPECT_EQ(u"", resource_bundle->GetLocalizedString(1));
+  EXPECT_EQ(u"non-empty", resource_bundle->GetLocalizedString(2));
+  EXPECT_EQ(0, dump_calls);
+}
+
 TEST_F(ResourceBundleImageTest, LoadDataResourceString) {
   base::FilePath data_path = dir_path().Append(FILE_PATH_LITERAL("sample.pak"));
   // Dump content into pak file.
@@ -564,6 +652,92 @@ TEST_F(ResourceBundleImageTest, LoadDataResourceString) {
 
   // Resource ID 4 is plain text (not compressed), expect to return as-is.
   EXPECT_EQ("this is id 4", resource_bundle->LoadDataResourceString(4));
+}
+
+TEST_F(ResourceBundleImageTest, LoadDataResourceInto) {
+  base::FilePath data_path = dir_path().Append(FILE_PATH_LITERAL("sample.pak"));
+  // SAFETY: `kSampleCompressPakContentsV5` has `kSampleCompressPakSizeV5`
+  // bytes.
+  ASSERT_TRUE(base::WriteFile(
+      data_path, UNSAFE_BUFFERS(base::span(kSampleCompressPakContentsV5,
+                                           kSampleCompressPakSizeV5))));
+  ResourceBundle* resource_bundle = CreateResourceBundleWithEmptyLocalePak();
+  resource_bundle->AddDataPackFromPath(data_path, kScaleFactorNone);
+
+  // Uncompressed, brotli, gzip, and zstd.
+  struct TestCase {
+    int resource_id;
+    std::string_view expected;
+  };
+  constexpr TestCase kTestCases[] = {
+      {4, "this is id 4"},
+      {6, "this is id 6"},
+      {8, "this is id 8"},
+      {9, "this is id 9"},
+  };
+  for (const TestCase& test_case : kTestCases) {
+    SCOPED_TRACE(test_case.resource_id);
+    std::vector<uint8_t> buffer;
+    int allocate_calls = 0;
+    EXPECT_TRUE(resource_bundle->LoadDataResourceInto(
+        test_case.resource_id, [&](size_t size) {
+          ++allocate_calls;
+          buffer.resize(size);
+          return base::span(buffer);
+        }));
+    EXPECT_EQ(1, allocate_calls);
+    EXPECT_EQ(test_case.expected, base::as_string_view(buffer));
+
+    // Returning an empty span aborts without writing.
+    int abort_calls = 0;
+    size_t abort_size = 0;
+    EXPECT_FALSE(resource_bundle->LoadDataResourceInto(
+        test_case.resource_id, [&](size_t size) -> base::span<uint8_t> {
+          ++abort_calls;
+          abort_size = size;
+          return {};
+        }));
+    EXPECT_EQ(1, abort_calls);
+    EXPECT_EQ(test_case.expected.size(), abort_size);
+  }
+
+  // Non-existent resource.
+  EXPECT_FALSE(resource_bundle->LoadDataResourceInto(
+      200, [](size_t) -> base::span<uint8_t> {
+        ADD_FAILURE();
+        return {};
+      }));
+}
+
+TEST_F(ResourceBundleImageTest, LoadDataResourceIntoCompressedEmpty) {
+  // Compressed empty payloads still have non-empty headers in the pak file.
+  static constexpr char kGzipEmpty[] =
+      "\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03"
+      "\x03\x00\x00\x00\x00\x00\x00\x00\x00\x00";
+  static constexpr char kBrotliEmpty[] = "\x1e\x9b\x00\x00\x00\x00\x00\x00\x06";
+  static constexpr char kZstdEmpty[] = "\x28\xb5\x2f\xfd\x20\x00\x01\x00\x00";
+
+  base::FilePath data_path =
+      dir_path().Append(FILE_PATH_LITERAL("compressed_empty.pak"));
+  std::map<uint16_t, std::string_view> resources = {
+      {1, std::string_view(kGzipEmpty, sizeof(kGzipEmpty) - 1)},
+      {2, std::string_view(kBrotliEmpty, sizeof(kBrotliEmpty) - 1)},
+      {3, std::string_view(kZstdEmpty, sizeof(kZstdEmpty) - 1)},
+  };
+  ASSERT_TRUE(DataPack::WritePack(data_path, resources, DataPack::BINARY));
+
+  ResourceBundle* resource_bundle = CreateResourceBundleWithEmptyLocalePak();
+  resource_bundle->AddDataPackFromPath(data_path, kScaleFactorNone);
+
+  for (int resource_id : {1, 2, 3}) {
+    SCOPED_TRACE(resource_id);
+    EXPECT_EQ("", resource_bundle->LoadDataResourceString(resource_id));
+    EXPECT_FALSE(resource_bundle->LoadDataResourceInto(
+        resource_id, [](size_t) -> base::span<uint8_t> {
+          ADD_FAILURE();
+          return {};
+        }));
+  }
 }
 
 TEST_F(ResourceBundleImageTest, GetRawDataResource) {

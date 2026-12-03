@@ -738,6 +738,9 @@
   <message name="IDS_AUTOFILL_OFFERS_AND_LOYALTY_CARDS_TITLE" desc="Title for the Your saved info settings sub page that allows user to manage their saved offers and loyalty cards from Google Wallet. Sentence-Cased.">
     Offers and loyalty cards
   </message>
+  <message name="IDS_AUTOFILL_OFFERS_TITLE" desc="The title of a chip on the Your saved info settings page that shows how many offers, such as promo codes, the user has saved in Google Wallet. Also the header of the list of these offers on the 'Offers and loyalty cards' settings page. Sentence-Cased.">
+    Offers
+  </message>
   <message name="IDS_AUTOFILL_TRAVEL_TITLE" desc="Title for the Your saved info settings sub page that allows user to manage their list of saved travel info. Sentence-Cased." formatter_data="android_java">
     Travel
   </message>
@@ -752,6 +755,12 @@
   </message>
   <message name="IDS_AUTOFILL_IDENTITY_DOCS_OPT_IN_TOGGLE_SUB_LABEL" desc="Sub-label for a toggle allowing users to opt into Autofill AI for identity docs. Sentence-Cased." formatter_data="android_java">
     Includes information such as passports and driver's licenses
+  </message>
+  <message name="IDS_AUTOFILL_OFFERS_AND_LOYALTY_CARDS_OPT_IN_TOGGLE_LABEL" desc="Label for a toggle allowing users to enable filling of their Google Wallet offers and loyalty cards. Sentence-Cased.">
+    Fill offers and loyalty cards
+  </message>
+  <message name="IDS_AUTOFILL_OFFERS_AND_LOYALTY_CARDS_OPT_IN_TOGGLE_SUB_LABEL" desc="Sub-label for a toggle allowing users to enable filling of their Google Wallet offers and loyalty cards. Sentence-Cased.">
+    Includes information such as promo codes and loyalty cards
   </message>
 
   <!-- TODO(crbug.com/498115758): Make this string translateable. -->
@@ -857,9 +866,6 @@
     <message name="IDS_AUTOFILL_POPUP_SEARCH_BAR_PASSWORDS_INPUT_PLACEHOLDER" desc="The placeholder of the autofill popup search bar input for passwords.">
       Search passwords
     </message>
-    <message name="IDS_AUTOFILL_AT_MEMORY_POPUP_SEARCH_BAR_PLACEHOLDER" desc="Main action pattern for enhanced autofill. It functions as a concise command or header explaining that Chrome will locate relevant information and insert it into a form.">
-      Find and fill
-    </message>
 
     <message name="IDS_AUTOFILL_POPUP_SEARCH_BAR_PASSWORDS_NOT_FOUND" desc="On the autofill popup for paswords, the label to be used when no passwords matching user's request were found.">
       No passwords found
@@ -895,26 +901,11 @@
   <message name="IDS_AUTOFILL_AT_MEMORY_NO_DATA" desc="Message shown when no data is found in AtMemory search." translateable="false">
     Couldn't find this info
   </message>
-  <message name="IDS_AUTOFILL_AT_MEMORY_AI_DISCLOSURE" desc="The text shown at the bottom of the AtMemory search popup to set user expectations regarding potential incorrect suggestions. $1 is the link text." translateable="false">
-    Gemini is AI and can make mistakes. <ph name="LEARN_MORE">$1</ph>
-  </message>
-  <message name="IDS_AUTOFILL_AT_MEMORY_AI_DISCLOSURE_LINK" desc="Link text for the AI disclosure that points to a settings page." translateable="false">
-    More about relevant data sent to Google
-  </message>
-  <message name="IDS_AUTOFILL_AT_MEMORY_SHORTCUT_SETTINGS_PROMO" desc="The text shown at the bottom of the AtMemory search popup to inform the user that the keyboard shortcut for enhanced autofill can be changed in settings. $1 is the link text." translateable="false">
-    You can change keyboard shortcut for enhanced autofill in <ph name="SETTINGS_LINK">$1</ph>
-  </message>
-  <message name="IDS_AUTOFILL_AT_MEMORY_SHORTCUT_SETTINGS_PROMO_LINK" desc="Link text for the AtMemory shortcut promo that points to a settings page." translateable="false">
-    settings
-  </message>
   <message name="IDS_AUTOFILL_AT_MEMORY_NO_CONNECTION" desc="Message shown when AtMemory search fails to connect to the server." translateable="false">
     Couldn't connect
   </message>
   <message name="IDS_AUTOFILL_AT_MEMORY_GENERIC_ERROR" desc="Message shown when AtMemory search fails due to a generic or internal error." translateable="false">
     Something went wrong
-  </message>
-  <message name="IDS_AUTOFILL_AT_MEMORY_FETCH_ERROR_NOTIFICATION" desc="A toast message appearing at the top of the screen when fetching AtMemory information fails." translateable="false">
-    Something went wrong. Try again
   </message>
   <message name="IDS_AUTOFILL_AT_MEMORY_SEARCH_AFFORDANCE_SUBTITLE" desc="Descriptor under the query for enhanced autofill. 'Gemini' is a brand name and should match standard branding guidelines across languages.">
     Find and fill with Gemini
@@ -946,18 +937,6 @@
   <message name="IDS_AUTOFILL_AT_MEMORY_YOUR_SAVED_INFO" desc="Title shown in the AtMemory suggestions above Autofill-sourced suggestions." translateable="false">
     Your saved info
   </message>
-  <message name="IDS_AUTOFILL_AT_MEMORY_ZERO_STATE_SUBTITLE_ORDER_NUMBER" desc="Example search query shown in the AtMemory zero state for finding an order number." translateable="false">
-    Try "running shoes order number"
-  </message>
-  <message name="IDS_AUTOFILL_AT_MEMORY_ZERO_STATE_SUBTITLE_FLIGHT_CONFIRMATION_CODE" desc="Example search query shown in the AtMemory zero state for finding a flight confirmation code." translateable="false">
-    Try "confirmation code for LAX flight"
-  </message>
-  <message name="IDS_AUTOFILL_AT_MEMORY_ZERO_STATE_SUBTITLE_TRACKING_NUMBER" desc="Example search query shown in the AtMemory zero state for finding a shipment tracking number." translateable="false">
-    Try "running shoes tracking number"
-  </message>
-  <message name="IDS_AUTOFILL_AT_MEMORY_ZERO_STATE_SUBTITLE_HOTEL_ADDRESS" desc="Example search query shown in the AtMemory zero state for finding a hotel address." translateable="false">
-    Try "address for my hotel in Tokyo"
-  </message>
   <message name="IDS_AUTOFILL_AI_SUGGESTED_BY_GEMINI" desc="Sublabel text or accessibility description indicating that a suggestion is sourced from Gemini." formatter_data="android_java" translateable="false">
     Suggested by Gemini
   </message>
@@ -985,9 +964,6 @@
   </message>
   <message name="IDS_AUTOFILL_AI_REMOVE_INFO" desc="Text for a child menu option to remove an Autofill AI suggestion.">
     Remove this info
-  </message>
-  <message name="IDS_AUTOFILL_AT_MEMORY_MANAGE_CONTACT_INFO" desc="The text displayed at the bottom of the AtMemory popup to allow the user to manage their Autofill preferences for contact information. When the user clicks on it, opens the Contact info settings page." translateable="false">
-    Manage contact info
   </message>
 
   <!-- Autofill Address Edit Dialog -->
@@ -1229,9 +1205,6 @@
   <message name="IDS_AUTOFILL_AI_ORDER_PRODUCT_NAMES_ATTRIBUTE_NAME" desc="Used as a general label for the order product names attribute.">
     Product names
   </message>
-  <message name="IDS_AUTOFILL_AI_ORDER_GRAND_TOTAL_ATTRIBUTE_NAME" desc="Used as a general label for the total amount of money paid for an order, including taxes and shipping costs.">
-    Total
-  </message>
 
   <!-- Attributes of the shipment entity -->
   <message name="IDS_AUTOFILL_AI_SHIPMENT_TRACKING_NUMBER_ATTRIBUTE_NAME" desc="Used as a general label for the shipment tracking number attribute.">
@@ -1255,15 +1228,6 @@
   <message name="IDS_AUTOFILL_AI_SHIPMENT_PRODUCT_NAMES_ATTRIBUTE_NAME" desc="Used as a general label for the shipment product names attribute.">
     Product names
   </message>
-  <message name="IDS_AUTOFILL_AI_SHIPMENT_DELIVERY_ADDRESS_ATTRIBUTE_NAME" desc="Used as a general label for the address a shipment is delivered to.">
-    Delivery address
-  </message>
-  <message name="IDS_AUTOFILL_AI_SHIPMENT_ESTIMATED_DELIVERY_DATE_ATTRIBUTE_NAME" desc="Used as a general label for the date a shipment is expected to be delivered on.">
-    Estimated delivery date
-  </message>
-  <message name="IDS_AUTOFILL_AI_SHIPMENT_ASSOCIATED_ORDER_ID_ATTRIBUTE_NAME" desc="Used as a general label for the id of the order that a shipment belongs to. The id of the order itself is IDS_AUTOFILL_AI_ORDER_ID_ATTRIBUTE_NAME.">
-    Order ID
-  </message>
 
   <!-- Attributes of the flight reservation entity -->
   <message name="IDS_AUTOFILL_AI_FLIGHT_RESERVATION_FLIGHT_NUMBER_ATTRIBUTE_NAME" desc="Used as a general label for the flight reservation flight number attribute.">
@@ -1286,9 +1250,6 @@
   </message>
   <message name="IDS_AUTOFILL_AI_FLIGHT_RESERVATION_DEPARTURE_DATE_ATTRIBUTE_NAME" desc="Used as a general label for the flight reservation departure date attribute.">
     Departure date
-  </message>
-  <message name="IDS_AUTOFILL_AI_FLIGHT_RESERVATION_ARRIVAL_DATE_ATTRIBUTE_NAME" desc="Used as a general label for the flight reservation arrival date attribute.">
-    Arrival date
   </message>
 
   <!-- Attributes of the driver's license entity -->
@@ -1454,9 +1415,6 @@
   </message>
   <message name="IDS_AUTOFILL_MANAGE_YOUR_INFO_LINK" desc="Clickable link text that replaces MANAGE_INFO_LINK inside the middle of the sentence: 'Save your info in Google Wallet and get things done faster, like filling forms across Google products. You can MANAGE_INFO_LINK in Google Wallet for alexpark@gmail.com.'. The capitalization, punctuation and grammar must fit into the full sentence after insertion.">
     manage your info
-  </message>
-  <message name="IDS_AUTOFILL_AI_SAVE_ENTITY_TO_WALLET_DIALOG_SUBTITLE" desc="A description that appears beneath the Save title prompt asking users whether they want to save their data to Google Wallet.">
-    Save your info to get things done faster, across Google products. Your info is saved to <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE">$1<ex>Google Wallet</ex></ph> for <ph name="ACCOUNT">$2<ex>alexpark@gmail.com</ex></ph>.
   </message>
   <!-- Prompt strings used on Desktop -->
   <if expr="not is_android">

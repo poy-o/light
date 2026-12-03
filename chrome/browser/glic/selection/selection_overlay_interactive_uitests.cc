@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <optional>
+
 #include "base/callback_list.h"
 #include "base/check_deref.h"
 #include "base/files/file_util.h"
@@ -11,6 +13,7 @@
 #include "base/strings/strcat.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/metrics/user_action_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/threading/thread_restrictions.h"
 #include "base/timer/timer.h"
@@ -35,6 +38,7 @@
 #include "chrome/browser/glic/selection/selection_suggestion.h"
 #include "chrome/browser/glic/test_support/interactive_glic_test.h"
 #include "chrome/browser/global_features.h"
+#include "chrome/browser/lens/google_search_prompt_endpoint.h"
 #include "chrome/browser/optimization_guide/optimization_guide_keyed_service.h"
 #include "chrome/browser/optimization_guide/optimization_guide_keyed_service_factory.h"
 #include "chrome/browser/selection/features.h"
@@ -308,6 +312,18 @@ class SelectionOverlayInteractiveTestWithPolyline
   base::test::ScopedFeatureList feature_list_;
 };
 
+class SelectionOverlayInteractiveTestWithTouchPolyline
+    : public SelectionOverlayInteractiveTest {
+ public:
+  SelectionOverlayInteractiveTestWithTouchPolyline() {
+    feature_list_.InitWithFeatures({features::kGlicRegionSelectionLineForTouch},
+                                   {features::kGlicRegionSelectionLine});
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
 namespace {
 
 class FakePromptSuggestionTool : public ::selection::SuggestionTool {
@@ -319,6 +335,10 @@ class FakePromptSuggestionTool : public ::selection::SuggestionTool {
 
   ToolId GetToolId() const override {
     return optimization_guide::proto::SMART_SELECTION_TOOL_GEMINI_IN_CHROME;
+  }
+  bool IsAllowedForEndpoint(
+      ::selection::mojom::PromptEndpointId) const override {
+    return true;
   }
 
   std::unique_ptr<::selection::Suggestion> CreateSuggestion(
@@ -1984,6 +2004,86 @@ IN_PROC_BROWSER_TEST_F(SelectionOverlayInteractiveTestWithPolyline,
                         })"));
 }
 
+IN_PROC_BROWSER_TEST_F(SelectionOverlayInteractiveTestWithTouchPolyline,
+                       TouchDragSelectsPolylineAndMouseDragSelectsRect) {
+  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlayWebContentsId);
+
+  const DeepQuery kOverlay = {"selection-overlay-app",
+                              "glic-selection-overlay"};
+  const DeepQuery kRenderer = {"selection-overlay-app",
+                               "glic-selection-overlay",
+                               "post-selection-renderer"};
+
+  RunTestSequence(OpenGlic(), ClickMockGlicElement({"#captureRegionBtn"}),
+                  WaitForShow(OverlayBaseController::kOverlayId),
+                  InstrumentNonTabWebView(kOverlayWebContentsId,
+                                          OverlayBaseController::kOverlayId),
+                  WaitForJsResultAt(kOverlayWebContentsId, kOverlay,
+                                    "el => el.isScreenshotRendered && "
+                                    "el.getBoundingRect().width > 0 && "
+                                    "el.getBoundingRect().height > 0"),
+
+                  // Simulate a touch drag in the overlay WebUI, followed by a
+                  // real mouse drag.
+                  CheckJsResultAt(kOverlayWebContentsId, kOverlay, R"(
+        async overlay => {
+          const rect = overlay.getBoundingRect();
+          const toClient = (x, y) => ({
+            x: rect.left + x * rect.width,
+            y: rect.top + y * rect.height,
+          });
+          const nextFrame = () =>
+              new Promise(r => requestAnimationFrame(() => r()));
+          const dispatch = (type, pt) => {
+            overlay.dispatchEvent(new PointerEvent(type, {
+              pointerId: 1,
+              pointerType: 'touch',
+              bubbles: true,
+              composed: true,
+              button: 0,
+              clientX: pt.x,
+              clientY: pt.y,
+              isPrimary: true,
+            }));
+          };
+          const points = [
+            {x: 0.1, y: 0.1},
+            {x: 0.2, y: 0.2},
+            {x: 0.3, y: 0.25},
+            {x: 0.35, y: 0.15},
+          ];
+          dispatch('pointerdown', toClient(points[0].x, points[0].y));
+          for (let i = 1; i < points.length; i++) {
+            dispatch('pointermove', toClient(points[i].x, points[i].y));
+            await nextFrame();
+          }
+          const last = points[points.length - 1];
+          dispatch('pointerup', toClient(last.x, last.y));
+          return true;
+        }
+      )"),
+                  WaitForJsResultAt(kOverlayWebContentsId, kRenderer,
+                                    "el => el.selectedRegions.length === 1"),
+                  MoveMouseTo(OverlayBaseController::kOverlayId,
+                              GetPointWithOffset(300, 300)),
+                  DragMouseTo(OverlayBaseController::kOverlayId,
+                              GetPointWithOffset(400, 400)),
+
+                  // Verify the browser accepted and echoed back one polyline
+                  // region and one rectangular region.
+                  WaitForJsResultAt(kOverlayWebContentsId, kRenderer,
+                                    R"(el => {
+                          if (el.selectedRegions.length !== 2) {
+                            return false;
+                          }
+                          const polylines = el.selectedRegions.filter(
+                              r => r.polyline && r.polyline.length > 2);
+                          const rects = el.selectedRegions.filter(
+                              r => !r.polyline || r.polyline.length === 0);
+                          return polylines.length === 1 && rects.length === 1;
+                        })"));
+}
+
 IN_PROC_BROWSER_TEST_F(SelectionOverlayInteractiveTestWithSplitView,
                        OverlayRemainsOnFocusChangeInSplitView) {
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlayWebContentsId);
@@ -2413,6 +2513,168 @@ IN_PROC_BROWSER_TEST_F(SelectionOverlayInteractiveTestWithPrompt,
           "  input.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', "
           "bubbles: true}));"
           "}"));
+}
+
+namespace {
+
+class SelectionOverlayInteractiveTestWithGoogleSearch
+    : public SelectionOverlayInteractiveTestWithPrompt {
+ public:
+  SelectionOverlayInteractiveTestWithGoogleSearch() {
+    feature_list_.InitAndEnableFeature(lens::kSmartSelectionGoogleSearch);
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+}  // namespace
+
+IN_PROC_BROWSER_TEST_F(SelectionOverlayInteractiveTestWithGoogleSearch,
+                       TabKeyCyclesEndpointsAndRetainsFocusInInput) {
+  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kActiveTab);
+  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlayWebContentsId);
+  DEFINE_LOCAL_STATE_IDENTIFIER_VALUE(
+      ui::test::PollingStateObserver<
+          std::optional<::selection::mojom::PromptEndpointId>>,
+      kActiveEndpointId);
+  const DeepQuery kSelectionOverlay = {"selection-overlay-app",
+                                       "glic-selection-overlay"};
+
+  RunTestSequence(
+      LoadPageAndWaitForPaint(kActiveTab), Do([this]() {
+        ShowWithSelection(selection::InteractionOptions::New(
+            /*hide_handles=*/true, /*skip_intro_animation=*/true));
+      }),
+      WaitForShow(OverlayBaseController::kOverlayId),
+      InstrumentNonTabWebView(kOverlayWebContentsId,
+                              OverlayBaseController::kOverlayId),
+      WaitForJsResultAt(kOverlayWebContentsId, kSelectionOverlay,
+                        "el => document.hasFocus() && "
+                        "el.shadowRoot.activeElement === "
+                        "el.shadowRoot.querySelector('#promptInput') && "
+                        "el.promptEndpoints.length === 2"),
+      CheckResult(
+          [this]() {
+            return GetController()->GetActivePromptEndpointIdForTesting();
+          },
+          ::selection::mojom::PromptEndpointId::kGemini),
+      ExecuteJsAt(kOverlayWebContentsId, kSelectionOverlay,
+                  "el => { "
+                  "el.shadowRoot.querySelector('#promptInput').value = "
+                  "'test prompt'; }"),
+      PollState(
+          kActiveEndpointId,
+          [this]() -> std::optional<::selection::mojom::PromptEndpointId> {
+            return GetController()
+                       ? GetController()->GetActivePromptEndpointIdForTesting()
+                       : std::nullopt;
+          }),
+      SendKeyPress(kOverlayWebContentsId, ui::VKEY_TAB),
+      WaitForJsResultAt(kOverlayWebContentsId, kSelectionOverlay,
+                        "el => document.hasFocus() && "
+                        "el.activeEndpointIndex === 1 && "
+                        "el.shadowRoot.activeElement === "
+                        "el.shadowRoot.querySelector('#promptInput') && "
+                        "el.shadowRoot.querySelector('#promptInput').value "
+                        "=== 'test prompt'"),
+      WaitForState(kActiveEndpointId,
+                   std::make_optional(
+                       ::selection::mojom::PromptEndpointId::kGoogleSearch)),
+      SendKeyPress(kOverlayWebContentsId, ui::VKEY_TAB, ui::EF_SHIFT_DOWN),
+      WaitForJsResultAt(kOverlayWebContentsId, kSelectionOverlay,
+                        "el => document.hasFocus() && "
+                        "el.activeEndpointIndex === 0 && "
+                        "el.shadowRoot.activeElement === "
+                        "el.shadowRoot.querySelector('#promptInput') && "
+                        "el.shadowRoot.querySelector('#promptInput').value "
+                        "=== 'test prompt'"),
+      WaitForState(
+          kActiveEndpointId,
+          std::make_optional(::selection::mojom::PromptEndpointId::kGemini)));
+}
+
+IN_PROC_BROWSER_TEST_F(
+    SelectionOverlayInteractiveTestWithGoogleSearch,
+    ClickEndpointSwitcherButtonSwitchesEndpointsAndRetainsFocusInInput) {
+  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kActiveTab);
+  DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlayWebContentsId);
+  DEFINE_LOCAL_STATE_IDENTIFIER_VALUE(
+      ui::test::PollingStateObserver<
+          std::optional<::selection::mojom::PromptEndpointId>>,
+      kActiveEndpointId);
+  const DeepQuery kSelectionOverlay = {"selection-overlay-app",
+                                       "glic-selection-overlay"};
+  const DeepQuery kEndpointIcon = {"selection-overlay-app",
+                                   "glic-selection-overlay", "#endpointIcon"};
+  const DeepQuery kEndpointSwitcherButton = {"selection-overlay-app",
+                                             "glic-selection-overlay",
+                                             ".endpoint-switcher-button"};
+
+  RunTestSequence(
+      LoadPageAndWaitForPaint(kActiveTab), Do([this]() {
+        ShowWithSelection(selection::InteractionOptions::New(
+            /*hide_handles=*/true, /*skip_intro_animation=*/true));
+      }),
+      WaitForShow(OverlayBaseController::kOverlayId),
+      InstrumentNonTabWebView(kOverlayWebContentsId,
+                              OverlayBaseController::kOverlayId),
+      WaitForJsResultAt(kOverlayWebContentsId, kSelectionOverlay,
+                        "el => document.hasFocus() && "
+                        "el.shadowRoot.activeElement === "
+                        "el.shadowRoot.querySelector('#promptInput') && "
+                        "el.promptEndpoints.length === 2"),
+      WaitForElementVisible(kOverlayWebContentsId, kEndpointSwitcherButton),
+      ExecuteJsAt(kOverlayWebContentsId, kSelectionOverlay,
+                  "el => { "
+                  "el.shadowRoot.querySelector('#promptInput').value = "
+                  "'test prompt'; }"),
+      // Clicking the icon inside the pill focuses the input without switching.
+      ClickElement(kOverlayWebContentsId, kEndpointIcon),
+      CheckJsResultAt(kOverlayWebContentsId, kSelectionOverlay,
+                      "el => el.activeEndpointIndex === 0 && "
+                      "el.shadowRoot.activeElement === "
+                      "el.shadowRoot.querySelector('#promptInput') && "
+                      "el.shadowRoot.querySelector('#promptInput').value === "
+                      "'test prompt'",
+                      true),
+      PollState(
+          kActiveEndpointId,
+          [this]() -> std::optional<::selection::mojom::PromptEndpointId> {
+            return GetController()
+                       ? GetController()->GetActivePromptEndpointIdForTesting()
+                       : std::nullopt;
+          }),
+      // Clicking the circle button switches to Google Search and retains focus.
+      ClickElement(kOverlayWebContentsId, kEndpointSwitcherButton),
+      WaitForJsResultAt(kOverlayWebContentsId, kSelectionOverlay,
+                        "el => document.hasFocus() && "
+                        "el.activeEndpointIndex === 1 && "
+                        "el.shadowRoot.activeElement === "
+                        "el.shadowRoot.querySelector('#promptInput') && "
+                        "el.shadowRoot.querySelector('#promptInput').value "
+                        "=== 'test prompt'"),
+      WaitForState(kActiveEndpointId,
+                   std::make_optional(
+                       ::selection::mojom::PromptEndpointId::kGoogleSearch)),
+      // Wait for any slide-in switch animation to finish and clean up before
+      // clicking the button back to Gemini.
+      WaitForJsResultAt(
+          kOverlayWebContentsId, kSelectionOverlay,
+          "el => !el.shadowRoot.querySelector('.searchbox-pill-ghost') && "
+          "!el.shadowRoot.querySelector('.searchbox-pill-spacer') && "
+          "el.shadowRoot.getAnimations().length === 0"),
+      ClickElement(kOverlayWebContentsId, kEndpointSwitcherButton),
+      WaitForJsResultAt(kOverlayWebContentsId, kSelectionOverlay,
+                        "el => document.hasFocus() && "
+                        "el.activeEndpointIndex === 0 && "
+                        "el.shadowRoot.activeElement === "
+                        "el.shadowRoot.querySelector('#promptInput') && "
+                        "el.shadowRoot.querySelector('#promptInput').value "
+                        "=== 'test prompt'"),
+      WaitForState(
+          kActiveEndpointId,
+          std::make_optional(::selection::mojom::PromptEndpointId::kGemini)));
 }
 
 // A session the side panel started stays up after a prompt is submitted: the
@@ -3143,6 +3405,10 @@ class FakeExplainSuggestionTool : public ::selection::SuggestionTool {
   ToolId GetToolId() const override {
     return optimization_guide::proto::SMART_SELECTION_TOOL_QUICK_ANSWERS;
   }
+  bool IsAllowedForEndpoint(
+      ::selection::mojom::PromptEndpointId) const override {
+    return true;
+  }
 
   std::unique_ptr<::selection::Suggestion> CreateSuggestion(
       const ::selection::PageContextWithSelection& context,
@@ -3241,8 +3507,14 @@ class SelectionOverlayInteractiveTestWithExplainRegion
 
 IN_PROC_BROWSER_TEST_F(SelectionOverlayInteractiveTestWithExplainRegion,
                        ClickCardAskGeminiWithRegionSendsRegion) {
+  base::HistogramTester histogram_tester;
+  base::UserActionTester user_action_tester;
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kActiveTab);
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlayWebContentsId);
+  const DeepQuery kExplanationParagraph = {
+      "selection-overlay-app", "glic-selection-overlay",
+      "#inlineFulfillmentHost > glic-explain-fulfillment > .content > "
+      ".explanation > p"};
   const DeepQuery kAskGemini = {
       "selection-overlay-app", "glic-selection-overlay",
       "#inlineFulfillmentHost > glic-explain-fulfillment > .ask-gemini"};
@@ -3260,6 +3532,7 @@ IN_PROC_BROWSER_TEST_F(SelectionOverlayInteractiveTestWithExplainRegion,
       WaitForPageContext(kOverlayWebContentsId),
       WaitForJsResultAt(kOverlayWebContentsId, kSelectionOverlay,
                         kClickExplainChipJs),
+      WaitForElementVisible(kOverlayWebContentsId, kExplanationParagraph),
       WaitForElementVisible(kOverlayWebContentsId, kAskGemini),
       ClickElement(kOverlayWebContentsId, kAskGemini,
                    ExecuteJsMode::kFireAndForget),
@@ -3270,6 +3543,24 @@ IN_PROC_BROWSER_TEST_F(SelectionOverlayInteractiveTestWithExplainRegion,
       CheckJsResultAt(kGlicContentsElementId, DeepQuery{"#invocationLog"},
                       "el => el.textContent.includes('\"autoSubmit\": false') "
                       "&& !el.textContent.includes('\"prompts\"')"));
+
+  EXPECT_EQ(user_action_tester.GetActionCount(
+                "SmartSelection.QuickAnswers.ExplainChipShown"),
+            1);
+  EXPECT_EQ(user_action_tester.GetActionCount(
+                "SmartSelection.QuickAnswers.ExplainChipClicked"),
+            1);
+  EXPECT_EQ(user_action_tester.GetActionCount(
+                "SmartSelection.QuickAnswers.CardAskGeminiClicked"),
+            1);
+  histogram_tester.ExpectTotalCount("SmartSelection.QuickAnswers.AnswerLatency",
+                                    1);
+  histogram_tester.ExpectUniqueSample(
+      "SmartSelection.QuickAnswers.AnswerLength", 30, 1);
+  histogram_tester.ExpectUniqueSample(
+      "SmartSelection.QuickAnswers.AnswerWordCount", 5, 1);
+  histogram_tester.ExpectUniqueSample(
+      "SmartSelection.QuickAnswers.SearchLinksCount", 0, 1);
 }
 
 // With the side panel open, the small chip starts a capture session through
@@ -3307,6 +3598,7 @@ IN_PROC_BROWSER_TEST_F(SelectionOverlayInteractiveTestWithInlineFulfillment,
 
 IN_PROC_BROWSER_TEST_F(SelectionOverlayInteractiveTestWithInlineFulfillment,
                        ClickSettingsButtonOpensInlineCueMenuSettings) {
+  base::UserActionTester user_action_tester;
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kActiveTab);
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlayWebContentsId);
   const DeepQuery kSettingsButton = {
@@ -3329,6 +3621,9 @@ IN_PROC_BROWSER_TEST_F(SelectionOverlayInteractiveTestWithInlineFulfillment,
                 ->GetVisibleURL();
           },
           GURL("chrome://settings/ai/inlineCueMenu")));
+  EXPECT_EQ(user_action_tester.GetActionCount(
+                "SmartSelection.QuickAnswers.SettingsClicked"),
+            1);
 }
 
 class SelectionOverlayInteractiveTestWithDogfoodFeedback

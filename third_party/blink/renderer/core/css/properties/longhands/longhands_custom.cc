@@ -5,7 +5,6 @@
 #include <optional>
 
 #include "base/memory/values_equivalent.h"
-#include "base/no_destructor.h"
 #include "base/numerics/clamped_math.h"
 #include "third_party/blink/public/strings/grit/blink_strings.h"
 #include "third_party/blink/renderer/core/animation/css/css_animation_data.h"
@@ -44,6 +43,7 @@
 #include "third_party/blink/renderer/core/css/css_value.h"
 #include "third_party/blink/renderer/core/css/css_value_list.h"
 #include "third_party/blink/renderer/core/css/css_value_pair.h"
+#include "third_party/blink/renderer/core/css/css_value_pool.h"
 #include "third_party/blink/renderer/core/css/css_variable_data.h"
 #include "third_party/blink/renderer/core/css/parser/css_parser_context.h"
 #include "third_party/blink/renderer/core/css/parser/css_parser_fast_paths.h"
@@ -96,14 +96,11 @@
 #include "third_party/blink/renderer/platform/geometry/length.h"
 #include "third_party/blink/renderer/platform/graphics/color.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
-#include "third_party/blink/renderer/platform/heap/persistent.h"
 #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/text/platform_locale.h"
 #include "third_party/blink/renderer/platform/text/quotes_data.h"
-#include "third_party/blink/renderer/platform/wtf/leak_annotations.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
-#include "third_party/blink/renderer/platform/wtf/thread_specific.h"
 
 // Implementations of methods in Longhand subclasses that aren't generated.
 
@@ -480,15 +477,8 @@ const CSSValue* AnimationDelay::CSSValueFromComputedStyleInternal(
 }
 
 const CSSValue* AnimationDelay::InitialValue() const {
-  static base::NoDestructor<ThreadSpecific<Persistent<const CSSValue>>>
-      thread_specific_value;
-  Persistent<const CSSValue>& value = **thread_specific_value;
-  if (!value) [[unlikely]] {
-    value = ComputedStyleUtils::ValueForAnimationDelay(
-        CSSTimingData::InitialDelayStart());
-    LEAK_SANITIZER_IGNORE_OBJECT(&value);
-  }
-  return value;
+  return ComputedStyleUtils::ValueForAnimationDelay(
+      CSSTimingData::InitialDelayStart());
 }
 
 const CSSValue* AnimationDirection::ParseSingleValue(
@@ -581,16 +571,9 @@ const CSSValue* AnimationIterationCount::CSSValueFromComputedStyleInternal(
 }
 
 const CSSValue* AnimationIterationCount::InitialValue() const {
-  static base::NoDestructor<ThreadSpecific<Persistent<const CSSValue>>>
-      thread_specific_value;
-  Persistent<const CSSValue>& value = **thread_specific_value;
-  if (!value) [[unlikely]] {
-    value = CSSNumericLiteralValue::Create(
-        CSSAnimationData::InitialIterationCount(),
-        CSSPrimitiveValue::UnitType::kNumber);
-    LEAK_SANITIZER_IGNORE_OBJECT(&value);
-  }
-  return value;
+  return CSSNumericLiteralValue::Create(
+      CSSAnimationData::InitialIterationCount(),
+      CSSPrimitiveValue::UnitType::kNumber);
 }
 
 const CSSValue* AnimationName::ParseSingleValue(
@@ -1399,10 +1382,7 @@ const CSSValue* BackgroundRepeat::CSSValueFromComputedStyleInternal(
 }
 
 const CSSValue* BackgroundRepeat::InitialValue() const {
-  static const base::NoDestructor<Persistent<CSSValue>> value(
-      MakeGarbageCollected<CSSRepeatStyleValue>(
-          CSSIdentifierValue::Create(CSSValueID::kRepeat)));
-  return *value;
+  return CssValuePool().RepeatStyleInitialValue();
 }
 
 const CSSValue* BaselineSource::CSSValueFromComputedStyleInternal(
@@ -1633,17 +1613,7 @@ const CSSValue* BorderImageOutset::CSSValueFromComputedStyleInternal(
 }
 
 const CSSValue* BorderImageOutset::InitialValue() const {
-  static base::NoDestructor<ThreadSpecific<Persistent<const CSSQuadValue>>>
-      thread_specific_value;
-  Persistent<const CSSQuadValue>& value = **thread_specific_value;
-  if (!value) [[unlikely]] {
-    value = MakeGarbageCollected<CSSQuadValue>(
-        CSSNumericLiteralValue::Create(0,
-                                       CSSPrimitiveValue::UnitType::kInteger),
-        CSSQuadValue::kSerializeAsQuad);
-    LEAK_SANITIZER_IGNORE_OBJECT(&value);
-  }
-  return value;
+  return CssValuePool().BorderImageOutsetInitialValue();
 }
 
 const CSSValue* BorderImageRepeat::ParseSingleValue(
@@ -1662,17 +1632,7 @@ const CSSValue* BorderImageRepeat::CSSValueFromComputedStyleInternal(
 }
 
 const CSSValue* BorderImageRepeat::InitialValue() const {
-  static base::NoDestructor<ThreadSpecific<Persistent<const CSSValuePair>>>
-      thread_specific_value;
-  Persistent<const CSSValuePair>& value = **thread_specific_value;
-  if (!value) [[unlikely]] {
-    value = MakeGarbageCollected<CSSValuePair>(
-        CSSIdentifierValue::Create(CSSValueID::kStretch),
-        CSSIdentifierValue::Create(CSSValueID::kStretch),
-        CSSValuePair::kDropIdenticalValues);
-    LEAK_SANITIZER_IGNORE_OBJECT(&value);
-  }
-  return value;
+  return CssValuePool().BorderImageRepeatInitialValue();
 }
 
 const CSSValue* BorderImageSlice::ParseSingleValue(
@@ -1693,21 +1653,7 @@ const CSSValue* BorderImageSlice::CSSValueFromComputedStyleInternal(
 }
 
 const CSSValue* BorderImageSlice::InitialValue() const {
-  static base::NoDestructor<
-      ThreadSpecific<Persistent<const cssvalue::CSSBorderImageSliceValue>>>
-      thread_specific_value;
-  Persistent<const cssvalue::CSSBorderImageSliceValue>& value =
-      **thread_specific_value;
-  if (!value) [[unlikely]] {
-    value = MakeGarbageCollected<cssvalue::CSSBorderImageSliceValue>(
-        MakeGarbageCollected<CSSQuadValue>(
-            CSSNumericLiteralValue::Create(
-                100, CSSPrimitiveValue::UnitType::kPercentage),
-            CSSQuadValue::kSerializeAsQuad),
-        /* fill */ false);
-    LEAK_SANITIZER_IGNORE_OBJECT(&value);
-  }
-  return value;
+  return CssValuePool().BorderImageSliceInitialValue();
 }
 
 const CSSValue* BorderImageSource::CSSValueFromComputedStyleInternal(
@@ -1749,17 +1695,7 @@ const CSSValue* BorderImageWidth::CSSValueFromComputedStyleInternal(
 }
 
 const CSSValue* BorderImageWidth::InitialValue() const {
-  static base::NoDestructor<ThreadSpecific<Persistent<const CSSQuadValue>>>
-      thread_specific_value;
-  Persistent<const CSSQuadValue>& value = **thread_specific_value;
-  if (!value) [[unlikely]] {
-    value = MakeGarbageCollected<CSSQuadValue>(
-        CSSNumericLiteralValue::Create(1,
-                                       CSSPrimitiveValue::UnitType::kInteger),
-        CSSQuadValue::kSerializeAsQuad);
-    LEAK_SANITIZER_IGNORE_OBJECT(&value);
-  }
-  return value;
+  return CssValuePool().BorderImageWidthInitialValue();
 }
 
 const CSSValue* BorderInlineEndWidth::ParseSingleValue(
@@ -2078,6 +2014,15 @@ const CSSValue* ConsumeBasicShapeAndGeometryBox(
   return shape;
 }
 
+const CSSValue& StripDefaultBox(const CSSValue& value, CSSValueID default_box) {
+  if (const auto* pair = DynamicTo<CSSValuePair>(value);
+      pair &&
+      To<CSSIdentifierValue>(pair->Second()).GetValueID() == default_box) {
+    return pair->First();
+  }
+  return value;
+}
+
 }  // namespace
 
 const CSSValue* BorderShape::ParseSingleValue(
@@ -2105,12 +2050,12 @@ const CSSValue* BorderShape::ParseSingleValue(
   // circle() border-box circle() padding-box.
   if (!inner || (outer->IsBaseValuePair() && inner->IsBaseValuePair() &&
                  base::ValuesEquivalent(inner, outer))) {
-    return outer;
+    return &StripDefaultBox(*outer, CSSValueID::kHalfBorderBox);
   }
 
   CSSValueList* list = CSSValueList::CreateSpaceSeparated();
-  list->Append(*outer);
-  list->Append(*inner);
+  list->Append(StripDefaultBox(*outer, CSSValueID::kBorderBox));
+  list->Append(StripDefaultBox(*inner, CSSValueID::kPaddingBox));
   return list;
 }
 
@@ -2122,47 +2067,29 @@ const CSSValue* BorderShape::CSSValueFromComputedStyleInternal(
   if (!style.HasBorderShape()) {
     return CSSIdentifierValue::Create(CSSValueID::kNone);
   }
-  const StyleBorderShape& border_shape = *style.BorderShape();
-
-  const CSSValue* outer = nullptr;
-  const CSSValue* inner = nullptr;
-  bool is_single_shape = !border_shape.HasSeparateInnerShape();
-
-  // Outer shape and coord box
-  CSSValue* outer_shape = ValueForBasicShape(style, border_shape.OuterShape());
-  GeometryBox outer_box = border_shape.OuterBox();
-  // For single-shape border-shape, half-border-box is the default and should
-  // be omitted from serialization
-  bool should_omit_outer_box =
-      (is_single_shape && outer_box == GeometryBox::kHalfBorderBox) ||
-      (!is_single_shape && outer_box == GeometryBox::kBorderBox);
-  if (!should_omit_outer_box) {
-    CSSValue* outer_box_value = CSSIdentifierValue::Create(outer_box);
-    outer = MakeGarbageCollected<CSSValuePair>(
-        outer_shape, outer_box_value, CSSValuePair::kKeepIdenticalValues);
-  } else {
-    outer = outer_shape;
-  }
-
-  // Inner shape and coord box
-  if (!is_single_shape) {
-    CSSValue* inner_shape =
-        ValueForBasicShape(style, border_shape.InnerShape());
-    GeometryBox inner_box = border_shape.InnerBox();
-    if (inner_box != GeometryBox::kPaddingBox) {
-      CSSValue* inner_box_value = CSSIdentifierValue::Create(inner_box);
-      inner = MakeGarbageCollected<CSSValuePair>(
-          inner_shape, inner_box_value, CSSValuePair::kKeepIdenticalValues);
-    } else {
-      inner = inner_shape;
+  auto to_css_value = [&style](const BasicShape& shape,
+                               GeometryBox geometry_box,
+                               GeometryBox default_box) -> const CSSValue* {
+    const CSSValue* css_shape = ValueForBasicShape(style, shape);
+    if (geometry_box == default_box) {
+      return css_shape;
     }
-  } else {
-    return outer;
+    return MakeGarbageCollected<CSSValuePair>(
+        css_shape, CSSIdentifierValue::Create(geometry_box),
+        CSSValuePair::kKeepIdenticalValues);
+  };
+
+  const StyleBorderShape& border_shape = *style.BorderShape();
+  if (!border_shape.HasSeparateInnerShape()) {
+    return to_css_value(border_shape.OuterShape(), border_shape.OuterBox(),
+                        GeometryBox::kHalfBorderBox);
   }
 
   CSSValueList* list = CSSValueList::CreateSpaceSeparated();
-  list->Append(*outer);
-  list->Append(*inner);
+  list->Append(*to_css_value(border_shape.OuterShape(), border_shape.OuterBox(),
+                             GeometryBox::kBorderBox));
+  list->Append(*to_css_value(border_shape.InnerShape(), border_shape.InnerBox(),
+                             GeometryBox::kPaddingBox));
   return list;
 }
 
@@ -9571,20 +9498,8 @@ const CSSValue* ShapeOutside::ParseSingleValue(
   CSSValueList* list = CSSValueList::CreateSpaceSeparated();
   CSSValue* box_value = css_parsing_utils::ConsumeShapeBox(stream);
 
-  const bool allow_path_shape =
-      RuntimeEnabledFeatures::CSSShapeOutsidePathAndShapeSupportEnabled();
-  const bool allow_rect_xywh =
-      RuntimeEnabledFeatures::CSSShapeOutsideRectAndXywhSupportEnabled();
-  CSSValue* shape_value = css_parsing_utils::ConsumeBasicShape(
-      stream, context, local_context,
-      allow_path_shape ? css_parsing_utils::AllowPathValue::kAllow
-                       : css_parsing_utils::AllowPathValue::kForbid,
-      allow_path_shape ? css_parsing_utils::AllowShapeValue::kAllow
-                       : css_parsing_utils::AllowShapeValue::kForbid,
-      allow_rect_xywh ? css_parsing_utils::AllowBasicShapeRectValue::kAllow
-                      : css_parsing_utils::AllowBasicShapeRectValue::kForbid,
-      allow_rect_xywh ? css_parsing_utils::AllowBasicShapeXYWHValue::kAllow
-                      : css_parsing_utils::AllowBasicShapeXYWHValue::kForbid);
+  CSSValue* shape_value =
+      css_parsing_utils::ConsumeBasicShape(stream, context, local_context);
 
   if (shape_value) {
     list->Append(*shape_value);
@@ -10869,15 +10784,8 @@ const CSSValue* TransitionDelay::CSSValueFromComputedStyleInternal(
 }
 
 const CSSValue* TransitionDelay::InitialValue() const {
-  static base::NoDestructor<ThreadSpecific<Persistent<const CSSValue>>>
-      thread_specific_value;
-  Persistent<const CSSValue>& value = **thread_specific_value;
-  if (!value) [[unlikely]] {
-    value = ComputedStyleUtils::ValueForAnimationDelay(
-        CSSTimingData::InitialDelayStart());
-    LEAK_SANITIZER_IGNORE_OBJECT(&value);
-  }
-  return value;
+  return ComputedStyleUtils::ValueForAnimationDelay(
+      CSSTimingData::InitialDelayStart());
 }
 
 const CSSValue* TransitionDuration::ParseSingleValue(
@@ -10903,16 +10811,9 @@ const CSSValue* TransitionDuration::CSSValueFromComputedStyleInternal(
 }
 
 const CSSValue* TransitionDuration::InitialValue() const {
-  static base::NoDestructor<ThreadSpecific<Persistent<const CSSValue>>>
-      thread_specific_value;
-  Persistent<const CSSValue>& value = **thread_specific_value;
-  if (!value) [[unlikely]] {
-    value = CSSNumericLiteralValue::Create(
-        CSSTransitionData::InitialDuration().value(),
-        CSSPrimitiveValue::UnitType::kSeconds);
-    LEAK_SANITIZER_IGNORE_OBJECT(&value);
-  }
-  return value;
+  return CSSNumericLiteralValue::Create(
+      CSSTransitionData::InitialDuration().value(),
+      CSSPrimitiveValue::UnitType::kSeconds);
 }
 
 const CSSValue* TransitionProperty::ParseSingleValue(
@@ -11961,10 +11862,7 @@ const CSSValue* MaskRepeat::CSSValueFromComputedStyleInternal(
 }
 
 const CSSValue* MaskRepeat::InitialValue() const {
-  static const base::NoDestructor<Persistent<CSSValue>> value(
-      MakeGarbageCollected<CSSRepeatStyleValue>(
-          CSSIdentifierValue::Create(CSSValueID::kRepeat)));
-  return *value;
+  return CssValuePool().RepeatStyleInitialValue();
 }
 
 const CSSValue* MaskSize::CSSValueFromComputedStyleInternal(
@@ -12825,11 +12723,11 @@ void WillChange::ApplyValue(StyleResolverState& state,
     return;
   }
 
-  static CSSBitset transform_properties({CSSPropertyID::kTransform,
-                                         CSSPropertyID::kPerspective,
-                                         CSSPropertyID::kTransformStyle});
+  static constexpr CSSBitset kTransformProperties(
+      {CSSPropertyID::kTransform, CSSPropertyID::kPerspective,
+       CSSPropertyID::kTransformStyle});
 
-  static CSSBitset any_transform_properties(
+  static constexpr CSSBitset kAnyTransformProperties(
       {CSSPropertyID::kTransform, CSSPropertyID::kPerspective,
        CSSPropertyID::kTransformStyle, CSSPropertyID::kTranslate,
        CSSPropertyID::kScale, CSSPropertyID::kRotate,
@@ -12848,10 +12746,10 @@ void WillChange::ApplyValue(StyleResolverState& state,
 
   auto process_longhand = [&](CSSPropertyID id) {
     resolved_longhand_ids.Set(id);
-    if (transform_properties.Has(id)) {
+    if (kTransformProperties.Has(id)) {
       has_transform_property = true;
     }
-    if (any_transform_properties.Has(id)) {
+    if (kAnyTransformProperties.Has(id)) {
       has_any_transform_property = true;
     }
   };

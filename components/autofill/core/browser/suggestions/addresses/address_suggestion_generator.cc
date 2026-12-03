@@ -155,8 +155,8 @@ std::u16string GetFormattedPhoneNumber(
     const AutofillProfile& profile,
     const base::i18n::LanguageTag& app_locale,
     FieldType trigger_field_type) {
-  const std::string phone_home_whole_number = base::UTF16ToUTF8(
-      profile.GetInfo(PHONE_HOME_WHOLE_NUMBER, app_locale.tag_string()));
+  const std::string phone_home_whole_number =
+      base::UTF16ToUTF8(profile.GetInfo(PHONE_HOME_WHOLE_NUMBER, app_locale));
   const std::string address_home_country =
       base::UTF16ToUTF8(profile.GetRawInfo(ADDRESS_HOME_COUNTRY));
 
@@ -203,18 +203,17 @@ std::u16string GetProfileSuggestionMainText(
   if (trigger_field_type == ADDRESS_HOME_STREET_ADDRESS) {
     std::string street_address_line;
     ::i18n::addressinput::GetStreetAddressLinesAsSingleLine(
-        *i18n::CreateAddressDataFromAutofillProfile(profile,
-                                                    app_locale.tag_string()),
+        *i18n::CreateAddressDataFromAutofillProfile(profile, app_locale),
         &street_address_line);
     return base::UTF8ToUTF16(street_address_line);
   }
   if (ShouldTransliterateMainTextToKatakana(profile, trigger_field,
                                             trigger_field_type)) {
     return TransliterateAlternativeName(
-        profile.GetInfo(trigger_field_type, app_locale.tag_string()),
+        profile.GetInfo(trigger_field_type, app_locale),
         /*inverse_transliteration=*/true);
   }
-  return profile.GetInfo(trigger_field_type, app_locale.tag_string());
+  return profile.GetInfo(trigger_field_type, app_locale);
 }
 
 // Returns for each profile in `profiles` a differentiating label string to be
@@ -306,7 +305,7 @@ std::optional<Suggestion> GetSuggestionForTestAddresses(
   for (const AutofillProfile& test_address : test_addresses) {
     CHECK(test_address.is_devtools_testing_profile());
     const std::u16string test_address_country =
-        test_address.GetInfo(ADDRESS_HOME_COUNTRY, locale.tag_string());
+        test_address.GetInfo(ADDRESS_HOME_COUNTRY, locale);
     suggestion.children.emplace_back(test_address_country,
                                      SuggestionType::kDevtoolsTestAddressEntry);
     suggestion.children.back().payload = Suggestion::AutofillProfilePayload(
@@ -498,7 +497,7 @@ std::vector<AutofillProfile> GetProfilesToSuggest(
   // another profile that is later removed by another filtering strategy.
   profiles_to_suggest = DeduplicatedProfilesForSuggestions(
       profiles_to_suggest, field_types,
-      AutofillProfileComparator(address_data.app_locale().tag_string()));
+      AutofillProfileComparator(address_data.app_locale()));
 
   // For field-by-field filling suggestions, we also want to remove suggestions
   // that have the same value as the trigger field. Such suggestions would be
@@ -655,11 +654,18 @@ MaybeFetchAddressOnTypingSuggestionData(
   if constexpr (BUILDFLAG(IS_IOS)) {
     return {};
   }
-  if ((!trigger_field.should_autocomplete() &&
-       !base::FeatureList::IsEnabled(
-           features::kAutofillOnTypingIgnoresAutocompleteOff)) ||
-      !base::FeatureList::IsEnabled(
+  if constexpr (!BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)) {
+    if (!trigger_field.should_autocomplete()) {
+      return {};
+    }
+  }
+  if (!base::FeatureList::IsEnabled(
           features::kAutofillAddressSuggestionsOnTyping)) {
+    return {};
+  }
+  // Never offer plaintext address suggestions on `<input type="password">`
+  // fields.
+  if (trigger_field.IsPasswordInputElement()) {
     return {};
   }
   if (trigger_autofill_field &&
@@ -726,20 +732,25 @@ MaybeFetchAddressOnTypingSuggestionData(
   std::vector<AddressOnTypingSuggestionData> suggestion_data;
   const AddressOnTypingSuggestionStrikeDatabase* strike_database =
       address_data_manager.GetAddressOnTypingSuggestionStrikeDatabase();
+  // TODO(crbug.com/585485879): Simplify once
+  // `kAutofillOnTypingIgnoresAutocompleteOff` is launched — remove
+  // `has_matching_profile_data` and the post-loop flag check.
+  bool has_matching_profile_data = false;
   auto maybe_add_suggestion =
       [&](const AutofillProfile& profile, FieldType type,
           const std::u16string& normalized_field_contents,
           std::u16string suggestion_text, const std::u16string& profile_data) {
-        if (strike_database &&
-            strike_database->ShouldBlockFeature(base::NumberToString(type))) {
-          return;
-        }
         if (!IsValidAddressSuggestionForFieldContents(
                 profile_data, normalized_field_contents, type)) {
           return;
         }
         if (profile_data.size() - normalized_field_contents.size() <
             min_missing_characters_number) {
+          return;
+        }
+        has_matching_profile_data = true;
+        if (strike_database &&
+            strike_database->ShouldBlockFeature(base::NumberToString(type))) {
           return;
         }
         // Do not allow duplicated suggestions, for example if
@@ -769,8 +780,8 @@ MaybeFetchAddressOnTypingSuggestionData(
         if (seen_profile_data.size() == kMaxValuesToUsePerFieldType) {
           break;
         }
-        std::u16string suggestion_text = profile->GetInfo(
-            type, address_data_manager.app_locale().tag_string());
+        std::u16string suggestion_text =
+            profile->GetInfo(type, address_data_manager.app_locale());
         const std::u16string profile_data =
             NormalizeForComparisonForType(suggestion_text, type);
         if (profile_data.empty() ||
@@ -782,38 +793,57 @@ MaybeFetchAddressOnTypingSuggestionData(
                              std::move(suggestion_text), profile_data);
       }
     }
-    return suggestion_data;
+  } else {
+    // The number of profiles that data will be derived from when generating
+    // suggestions.
+    static constexpr size_t kMaxNumberProfilesToUse = 2;
+    size_t profiles_used_count = 0;
+    for (const AutofillProfile* profile : profiles) {
+      if (profiles_used_count == kMaxNumberProfilesToUse) {
+        break;
+      }
+      profiles_used_count++;
+
+      for (FieldType type : field_types) {
+        const std::optional<std::u16string> normalized_field_contents =
+            get_normalized_field_contents(type);
+        if (!normalized_field_contents) {
+          continue;
+        }
+
+        std::u16string suggestion_text =
+            profile->GetInfo(type, address_data_manager.app_locale());
+        const std::u16string profile_data =
+            NormalizeForComparisonForType(suggestion_text, type);
+        if (profile_data.empty()) {
+          continue;
+        }
+
+        maybe_add_suggestion(*profile, type, *normalized_field_contents,
+                             std::move(suggestion_text), profile_data);
+      }
+    }
   }
 
-  // The number of profiles that data will be derived from when generating
-  // suggestions.
-  static constexpr size_t kMaxNumberProfilesToUse = 2;
-  size_t profiles_used_count = 0;
-  for (const AutofillProfile* profile : profiles) {
-    if (profiles_used_count == kMaxNumberProfilesToUse) {
-      break;
-    }
-    profiles_used_count++;
-
-    for (FieldType type : field_types) {
-      const std::optional<std::u16string> normalized_field_contents =
-          get_normalized_field_contents(type);
-      if (!normalized_field_contents) {
-        continue;
-      }
-
-      std::u16string suggestion_text = profile->GetInfo(
-          type, address_data_manager.app_locale().tag_string());
-      const std::u16string profile_data =
-          NormalizeForComparisonForType(suggestion_text, type);
-      if (profile_data.empty()) {
-        continue;
-      }
-
-      maybe_add_suggestion(*profile, type, *normalized_field_contents,
-                           std::move(suggestion_text), profile_data);
-    }
+  if (!has_matching_profile_data) {
+    return {};
   }
+
+#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
+  // Evaluate `kAutofillOnTypingIgnoresAutocompleteOff` unconditionally (for
+  // both `trigger_field.should_autocomplete()` == true and false) once the
+  // input matches stored profile data, and independently of
+  // `AddressOnTypingSuggestionStrikeDatabase` suppression. Deferring until
+  // after prefix matching avoids diluting the study on non-matching inputs
+  // (e.g., focus or `< 3` characters), while checking independently of strikes
+  // prevents Enabled clients (which accrue more persisted strikes across
+  // restarts) from dropping out of the study (SRM).
+  const bool ignore_autocomplete_off = base::FeatureList::IsEnabled(
+      features::kAutofillOnTypingIgnoresAutocompleteOff);
+  if (!trigger_field.should_autocomplete() && !ignore_autocomplete_off) {
+    return {};
+  }
+#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
 
   return suggestion_data;
 }

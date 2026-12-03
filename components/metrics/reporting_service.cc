@@ -20,12 +20,12 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/stringprintf.h"
 #include "build/ios_buildflags.h"
-#include "components/metrics/data_use_tracker.h"
 #include "components/metrics/log_store.h"
 #include "components/metrics/metrics_features.h"
 #include "components/metrics/metrics_log_uploader.h"
 #include "components/metrics/metrics_service_client.h"
 #include "components/metrics/metrics_upload_scheduler.h"
+#include "components/prefs/pref_service.h"
 
 #if BUILDFLAG(IS_ANDROID)
 #include "components/background_task_scheduler/background_task_scheduler.h"
@@ -40,9 +40,7 @@
 namespace metrics {
 
 // static
-void ReportingService::RegisterPrefs(PrefRegistrySimple* registry) {
-  DataUseTracker::RegisterPrefs(registry);
-}
+void ReportingService::RegisterPrefs(PrefRegistrySimple* registry) {}
 
 ReportingService::ReportingService(
     MetricsServiceClient* client,
@@ -55,7 +53,6 @@ ReportingService::ReportingService(
       max_retransmit_size_(max_retransmit_size),
       logs_event_manager_(logs_event_manager),
       reporting_active_(false),
-      data_use_tracker_(DataUseTracker::Create(local_state)),
       background_upload_task_id_(background_upload_task_id) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   DCHECK(client_);

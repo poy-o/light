@@ -121,6 +121,7 @@ import org.chromium.chrome.browser.night_mode.NightModeStateProvider;
 import org.chromium.chrome.browser.profiles.OtrProfileId;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileProvider;
+import org.chromium.chrome.browser.profiles.ProfileTokenUtils;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabDestroyStatus;
 import org.chromium.chrome.browser.tab.TabState;
@@ -146,7 +147,6 @@ import org.chromium.chrome.browser.webapps.WebappActionsNotificationManager;
 import org.chromium.chrome.browser.webapps.WebappActivityCoordinator;
 import org.chromium.chrome.browser.webapps.WebappDeferredStartupWithStorageHandler;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
-import org.chromium.components.browser_ui.share.ShareHelper;
 import org.chromium.components.browser_ui.util.motion.MotionEventInfo;
 import org.chromium.components.browser_ui.widget.gesture.BackPressHandler;
 import org.chromium.components.embedder_support.delegate.WebContentsDelegateAndroid;
@@ -397,21 +397,15 @@ public abstract class BaseCustomTabActivity extends ChromeActivity {
     }
 
     @Override
-    public void onNewIntent(Intent intent) {
-        // Drop the cleaner intent since it's created in order to clear up the OS share sheet.
-        if (ShareHelper.isCleanerIntent(intent)) {
-            return;
-        }
-
-        Intent originalIntent = getIntent();
-        super.onNewIntent(intent);
+    public void onNewIntent(Intent newIntent, Intent oldIntent) {
+        super.onNewIntent(newIntent, oldIntent);
         // Currently we can't handle arbitrary updates of intent parameters, so make sure
         // getIntent() returns the same intent as before.
-        setIntent(originalIntent);
+        setIntent(oldIntent);
 
         // Color scheme doesn't matter here: currently we don't support updating UI using Intents.
         BrowserServicesIntentDataProvider dataProvider =
-                assertNonNull(buildIntentDataProvider(intent, COLOR_SCHEME_LIGHT));
+                assertNonNull(buildIntentDataProvider(newIntent, COLOR_SCHEME_LIGHT));
 
         assumeNonNull(mCustomTabIntentHandler);
         mCustomTabIntentHandler.onNewIntent(dataProvider);
@@ -544,7 +538,8 @@ public abstract class BaseCustomTabActivity extends ChromeActivity {
 
     @Override
     protected OneshotSupplier<ProfileProvider> createProfileProvider() {
-        return new ActivityProfileProvider(getLifecycleDispatcher()) {
+        return new ActivityProfileProvider(
+                getLifecycleDispatcher(), ProfileTokenUtils.getProfileToken(getIntent())) {
 
             @Override
             protected @Nullable OtrProfileId createOffTheRecordProfileId() {
@@ -825,7 +820,6 @@ public abstract class BaseCustomTabActivity extends ChromeActivity {
                         getCompositorViewHolderSupplier(),
                         getTabContentManagerSupplier(),
                         /* compositorViewHolderInitializer= */ this,
-                        getToolbarThemeColorProvider(),
                         getLifecycleDispatcher());
 
         var windowAndroid = assertNonNull(getWindowAndroid());
@@ -1192,7 +1186,21 @@ public abstract class BaseCustomTabActivity extends ChromeActivity {
     }
 
     @Override
-    protected boolean maybeApplyCustomizedColors() {
+    protected boolean shouldApplyBrowserThemeToWindow() {
+        // BaseCustomTabActivity (including popups) uses CustomTabNightModeStateController and
+        // returns false from shouldApplyNtpThemeCustomization(), so keep its WindowAndroid on
+        // Activity night mode rather than Chrome's ThemeService.
+        return false;
+    }
+
+    @Override
+    public boolean isIncognitoWindow() {
+        return mIntentDataProvider != null
+                && mIntentDataProvider.getCustomTabMode() == CustomTabProfileType.INCOGNITO;
+    }
+
+    @Override
+    protected boolean shouldApplyNtpThemeCustomization() {
         return false;
     }
 
@@ -1201,12 +1209,21 @@ public abstract class BaseCustomTabActivity extends ChromeActivity {
         return getCustomTabActivityTabFactory().createTabModelOrchestrator();
     }
 
-    @Override
-    protected @TabDestroyStatus int destroyTabModels() {
+    /**
+     * Releases this activity from its {@link CustomTabAppTabModelOrchestrator}, if attached. Safe
+     * to call multiple times (e.g. when retiring tabs on finish in {@code onStopWithNative()} and
+     * later during {@link #destroyTabModels()}).
+     */
+    private void releaseAppTabModelOrchestrator() {
         if (mAppTabModelOrchestrator != null) {
             mAppTabModelOrchestrator.releaseActivity(this);
             mAppTabModelOrchestrator = null;
         }
+    }
+
+    @Override
+    protected @TabDestroyStatus int destroyTabModels() {
+        releaseAppTabModelOrchestrator();
         @TabDestroyStatus int status = TabDestroyStatus.NO_SHUTDOWN;
         if (mTabFactory != null) {
             status = mTabFactory.destroyTabModelOrchestrator();
@@ -1894,6 +1911,8 @@ public abstract class BaseCustomTabActivity extends ChromeActivity {
                         CustomTabAppTabModelOrchestrator.getOrCreate(
                                 this, clientPackageName, persistencePolicy.getAccountId());
                 persistencePolicy.setTaskRunner(mAppTabModelOrchestrator.getTaskRunner());
+                mTabFactory.setReleaseAppTabModelOrchestratorCallback(
+                        this::releaseAppTabModelOrchestrator);
             }
         }
         return mTabFactory;

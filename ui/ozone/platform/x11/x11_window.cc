@@ -377,6 +377,10 @@ void X11Window::Initialize(PlatformWindowInitProperties properties) {
       window_type = connection_->GetAtom("_NET_WM_WINDOW_TYPE_TOOLTIP");
       break;
     case PlatformWindowType::kBubble:
+      window_type = connection_->GetAtom(
+          override_redirect_ ? "_NET_WM_WINDOW_TYPE_NOTIFICATION"
+                             : "_NET_WM_WINDOW_TYPE_UTILITY");
+      break;
     case PlatformWindowType::kPopup:
       window_type = connection_->GetAtom("_NET_WM_WINDOW_TYPE_NOTIFICATION");
       break;
@@ -399,6 +403,17 @@ void X11Window::Initialize(PlatformWindowInitProperties properties) {
        properties.type == PlatformWindowType::kBubble)) {
     window_properties_.insert(
         connection_->GetAtom("_NET_WM_STATE_SKIP_TASKBAR"));
+    if (!override_redirect_) {
+      window_properties_.insert(
+          connection_->GetAtom("_NET_WM_STATE_SKIP_PAGER"));
+    }
+  }
+
+  if (!override_redirect_ && properties.type == PlatformWindowType::kBubble &&
+      properties.parent_widget != gfx::kNullAcceleratedWidget) {
+    connection_->SetProperty(
+        xwindow_, x11::Atom::WM_TRANSIENT_FOR, x11::Atom::WINDOW,
+        static_cast<x11::Window>(properties.parent_widget));
   }
 
   // If the window should stay on top of other windows, add the
@@ -428,6 +443,7 @@ void X11Window::Initialize(PlatformWindowInitProperties properties) {
   } else if (!properties.workspace.empty()) {
     int32_t workspace;
     if (base::StringToInt(properties.workspace, &workspace)) {
+      initial_workspace_ = workspace;
       connection_->SetProperty(xwindow_,
                                connection_->GetAtom("_NET_WM_DESKTOP"),
                                x11::Atom::CARDINAL, workspace);
@@ -894,7 +910,7 @@ PlatformWindowState X11Window::GetPlatformWindowState() const {
 }
 
 void X11Window::Activate() {
-  if (!IsVisible() || !activatable_) {
+  if (!IsVisible() || !activatable_ || (map_pending_ && initial_workspace_)) {
     return;
   }
 
@@ -979,7 +995,10 @@ void X11Window::Deactivate() {
 
 void X11Window::SetUseNativeFrame(bool use_native_frame) {
   use_native_frame_ = use_native_frame;
-  SetUseOSWindowFrame(xwindow_, use_native_frame);
+  UpdateMotifWmHints();
+  SetHideTitlebarWhenMaximizedProperty(
+      xwindow_, use_native_frame ? SHOW_TITLEBAR_WHEN_MAXIMIZED
+                                 : HIDE_TITLEBAR_WHEN_MAXIMIZED);
   ResetWindowRegion();
 }
 
@@ -1205,6 +1224,9 @@ void X11Window::SetWindowIcons(const gfx::ImageSkia& window_icon,
 
 void X11Window::SizeConstraintsChanged() {
   X11Window::UpdateMinAndMaxSize();
+  if (can_maximize_ != platform_window_delegate_->CanMaximize()) {
+    UpdateMotifWmHints();
+  }
 }
 
 void X11Window::SetOpacity(float opacity) {
@@ -1237,17 +1259,10 @@ bool X11Window::CanSetDecorationInsets() const {
   // c26c9394), while all older releases do, so use that to detect a buggy
   // Xfwm4. The block below should be removed once Xfwm4 4.16 and older are no
   // longer supported. See https://crbug.com/40804717.
-  {
-    static WindowManagerName wm_name = WM_OTHER;
-    static bool checked_for_wm = false;
-    if (!checked_for_wm) {
-      wm_name = GuessWindowManager();
-      checked_for_wm = true;
-    }
-    if (wm_name == WM_XFWM4 && connection_->WmSupportsHint(connection_->GetAtom(
-                                   "_NET_SYSTEM_TRAY_OPCODE"))) {
-      return false;
-    }
+  if (GuessWindowManager() == WM_XFWM4 &&
+      connection_->WmSupportsHint(
+          connection_->GetAtom("_NET_SYSTEM_TRAY_OPCODE"))) {
+    return false;
   }
   return connection_->WmSupportsHint(
       connection_->GetAtom("_GTK_FRAME_EXTENTS"));
@@ -1338,6 +1353,25 @@ void X11Window::NotifyStartupComplete(const std::string& startup_id) {
   }
 
   connection_->DestroyWindow(window);
+  connection_->Flush();
+}
+
+void X11Window::SetGtkApplicationDBusProperties(
+    const std::string& unique_bus_name,
+    const std::string& application_object_path) {
+  const x11::Atom bus_name_atom = connection_->GetAtom("_GTK_UNIQUE_BUS_NAME");
+  const x11::Atom object_path_atom =
+      connection_->GetAtom("_GTK_APPLICATION_OBJECT_PATH");
+  if (unique_bus_name.empty() || application_object_path.empty()) {
+    connection_->DeleteProperty(xwindow_, bus_name_atom);
+    connection_->DeleteProperty(xwindow_, object_path_atom);
+  } else {
+    const x11::Atom utf8_string = connection_->GetAtom("UTF8_STRING");
+    connection_->SetStringProperty(xwindow_, bus_name_atom, utf8_string,
+                                   unique_bus_name);
+    connection_->SetStringProperty(xwindow_, object_path_atom, utf8_string,
+                                   application_object_path);
+  }
   connection_->Flush();
 }
 
@@ -1445,27 +1479,39 @@ bool X11Window::IsWmSyncActiveForTest() {
 }
 
 void X11Window::OnFrameTypeChanged() {
-  const std::optional<gfx::Insets> old_insets_px = decoration_insets_in_pixels_;
+  OnDecorationInsetsChanged();
+}
+
+void X11Window::OnDecorationInsetsChanged() {
+  // Before the window is mapped, the initial bounds already account for the
+  // current frame, so there is nothing to adjust.
+  if (!window_mapped_in_client_) {
+    UpdateDecorationInsets();
+    return;
+  }
+  const gfx::Insets old_insets_px =
+      decoration_insets_in_pixels_.value_or(gfx::Insets());
   UpdateDecorationInsets();
-  // Before the insets are first set, the initial bounds already account for
-  // the current frame, so there is nothing to adjust.
-  if (!old_insets_px || *decoration_insets_in_pixels_ == *old_insets_px) {
+  const gfx::Insets new_insets_px =
+      decoration_insets_in_pixels_.value_or(gfx::Insets());
+  if (new_insets_px == old_insets_px) {
     return;
   }
 
   // The insets are only non-empty in the normal state, so the window is not
   // maximized, fullscreen or minimized here. Keep the area inside the
   // client-side decorations at the same place and size, so that switching
-  // between the system title bar and the custom frame does not move or grow
-  // the visible window. Window managers that honor _GTK_FRAME_EXTENTS (e.g.
-  // Mutter) would otherwise keep the old frame rectangle and add the new
-  // shadow insets around it. See https://crbug.com/394152435.
+  // between the system title bar and the custom frame, or between framed and
+  // unframed modes, does not move or grow the visible window. Window managers
+  // that honor _GTK_FRAME_EXTENTS (e.g. Mutter) would otherwise keep the old
+  // frame rectangle and add the new shadow insets around it. See
+  // https://crbug.com/394152435.
   // _NET_FRAME_EXTENTS is stale until the window manager handles the frame
   // change, so use StaticGravity until OnWmSynced().
   SetWinGravity(x11::WIN_GRAVITY_HINT_STATIC_GRAVITY);
   gfx::Rect bounds = GetBoundsInPixels();
-  bounds.Inset(*old_insets_px);
-  bounds.Inset(-*decoration_insets_in_pixels_);
+  bounds.Inset(old_insets_px);
+  bounds.Inset(-new_insets_px);
   SetBoundsInPixels(bounds);
 }
 
@@ -2113,8 +2159,23 @@ void X11Window::CreateXWindow(const PlatformWindowInitProperties& properties) {
                              ? properties.background_color.value()
                              : connection_->default_screen().white_pixel;
 
+  // Managed bubbles with a managed parent use WM_TRANSIENT_FOR instead of
+  // override_redirect so the window manager stacks them above their parent
+  // without floating above unrelated windows.
+  auto* parent_window =
+      properties.parent_widget != gfx::kNullAcceleratedWidget
+          ? X11WindowManager::GetInstance()->GetWindow(properties.parent_widget)
+          : nullptr;
+  const bool is_managed_bubble =
+      properties.type == PlatformWindowType::kBubble && parent_window &&
+      !parent_window->override_redirect_;
+
   switch (properties.type) {
     case PlatformWindowType::kBubble:
+      if (!is_managed_bubble) {
+        req.override_redirect = x11::Bool32(true);
+      }
+      break;
     case PlatformWindowType::kDrag:
     case PlatformWindowType::kMenu:
     case PlatformWindowType::kPopup:
@@ -2251,6 +2312,16 @@ void X11Window::Map(bool inactive) {
   connection_->SetWmNormalHints(xwindow_, size_hints);
   static_gravity_ = true;
 
+  // A window on another workspace (e.g. from session restore) is mapped
+  // inactive; see `initial_workspace_`.
+  int32_t current_workspace;
+  if (initial_workspace_ && *initial_workspace_ != kAllWorkspaces &&
+      GetCurrentDesktop(&current_workspace) &&
+      current_workspace != *initial_workspace_) {
+    inactive = true;
+  } else {
+    initial_workspace_.reset();
+  }
   ignore_keyboard_input_ = inactive;
   auto wm_user_time_ms = ignore_keyboard_input_
                              ? x11::Time::CurrentTime
@@ -2412,6 +2483,11 @@ void X11Window::UpdateMinAndMaxSize() {
   }
 
   connection_->SetWmNormalHints(xwindow_, hints);
+}
+
+void X11Window::UpdateMotifWmHints() {
+  can_maximize_ = platform_window_delegate_->CanMaximize();
+  SetMotifWmHints(xwindow_, use_native_frame_, can_maximize_);
 }
 
 void X11Window::BeforeActivationStateChanged() {
@@ -2742,6 +2818,7 @@ void X11Window::OnMapPending() {
 void X11Window::OnWindowMapped() {
   window_mapped_in_server_ = true;
   map_pending_ = false;
+  initial_workspace_.reset();
   // Use NorthWestGravity, like most X11 clients, so that moves requested by
   // other clients (e.g. xdotool) position the frame rather than the client
   // window. See https://crbug.com/338741570.

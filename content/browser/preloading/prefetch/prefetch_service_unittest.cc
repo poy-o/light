@@ -16,20 +16,28 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
 #include "base/byte_size.h"
 #include "base/containers/linear_find.h"
+#include "base/functional/callback.h"
+#include "base/location.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/run_loop.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
+#include "base/task/thread_pool/thread_pool_instance.h"
+#include "base/test/bind.h"
 #include "base/test/mock_callback.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
+#include "base/test/test_waitable_event.h"
 #include "base/time/time.h"
 #include "base/timer/elapsed_timer.h"
 #include "content/browser/browser_context_impl.h"
@@ -55,8 +63,14 @@
 #include "content/browser/preloading/preloading_data_impl.h"
 #include "content/browser/preloading/speculation_rules/speculation_rules_tags.h"
 #include "content/browser/renderer_host/render_frame_host_impl.h"
+#include "content/browser/service_worker/service_worker_context_core.h"
+#include "content/browser/service_worker/service_worker_context_wrapper.h"
+#include "content/browser/service_worker/service_worker_registration.h"
+#include "content/browser/service_worker/service_worker_registry.h"
+#include "content/browser/service_worker/service_worker_test_utils.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/frame_accept_header.h"
+#include "content/public/browser/prefetch_handle.h"
 #include "content/public/browser/prefetch_priority.h"
 #include "content/public/browser/prefetch_request_status_listener.h"
 #include "content/public/browser/preload_pipeline_info.h"
@@ -91,7 +105,10 @@
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/navigation/preloading_headers.h"
+#include "third_party/blink/public/common/service_worker/service_worker_status_code.h"
+#include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "url/gurl.h"
+#include "url/origin.h"
 
 namespace content {
 namespace {
@@ -3726,12 +3743,12 @@ TEST_P(PrefetchServiceAlwaysBlockUntilHeadTest, BlockUntilHeadReceived) {
       GetMetricsSuffixTriggerTypeAndEagerness(prefetch_type, std::nullopt);
   histogram_tester().ExpectUniqueTimeSample(
       base::StrCat(
-          {"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.Served.",
+          {"Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.Served.",
            histogram_suffix}),
       base::Milliseconds(500), 1);
   histogram_tester().ExpectTotalCount(
       base::StrCat(
-          {"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.NotServed.",
+          {"Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.NotServed.",
            histogram_suffix}),
       0);
   histogram_tester().ExpectUniqueSample(
@@ -3797,12 +3814,12 @@ TEST_P(PrefetchServiceAlwaysBlockUntilHeadTest, NVSBlockUntilHeadReceived) {
       GetMetricsSuffixTriggerTypeAndEagerness(prefetch_type, std::nullopt);
   histogram_tester().ExpectUniqueTimeSample(
       base::StrCat(
-          {"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.Served.",
+          {"Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.Served.",
            histogram_suffix}),
       base::Milliseconds(600), 1);
   histogram_tester().ExpectTotalCount(
       base::StrCat(
-          {"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.NotServed.",
+          {"Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.NotServed.",
            histogram_suffix}),
       0);
   histogram_tester().ExpectUniqueSample(
@@ -3874,12 +3891,12 @@ TEST_P(PrefetchServiceAlwaysBlockUntilHeadTest,
       GetMetricsSuffixTriggerTypeAndEagerness(prefetch_type, std::nullopt);
   histogram_tester().ExpectTotalCount(
       base::StrCat(
-          {"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.Served.",
+          {"Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.Served.",
            histogram_suffix}),
       0);
   histogram_tester().ExpectUniqueTimeSample(
       base::StrCat(
-          {"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.NotServed.",
+          {"Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.NotServed.",
            histogram_suffix}),
       base::Milliseconds(700), 1);
   histogram_tester().ExpectUniqueSample(
@@ -3955,12 +3972,12 @@ TEST_P(PrefetchServiceAlwaysBlockUntilHeadTest,
       GetMetricsSuffixTriggerTypeAndEagerness(prefetch_type, std::nullopt);
   histogram_tester().ExpectTotalCount(
       base::StrCat(
-          {"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.Served.",
+          {"Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.Served.",
            histogram_suffix}),
       0);
   histogram_tester().ExpectUniqueTimeSample(
       base::StrCat(
-          {"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.NotServed.",
+          {"Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.NotServed.",
            histogram_suffix}),
       base::Milliseconds(kAddedToURLRequestStartLatency + kHeaderLatency), 1);
   histogram_tester().ExpectUniqueSample(
@@ -4031,12 +4048,12 @@ TEST_P(PrefetchServiceAlwaysBlockUntilHeadTest,
       GetMetricsSuffixTriggerTypeAndEagerness(prefetch_type, std::nullopt);
   histogram_tester().ExpectTotalCount(
       base::StrCat(
-          {"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.Served.",
+          {"Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.Served.",
            histogram_suffix}),
       0);
   histogram_tester().ExpectUniqueTimeSample(
       base::StrCat(
-          {"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.NotServed.",
+          {"Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.NotServed.",
            histogram_suffix}),
       base::Milliseconds(800), 1);
   histogram_tester().ExpectUniqueSample(
@@ -4088,12 +4105,12 @@ TEST_P(PrefetchServiceAlwaysBlockUntilHeadTest,
       GetMetricsSuffixTriggerTypeAndEagerness(prefetch_type, std::nullopt);
   histogram_tester().ExpectTotalCount(
       base::StrCat(
-          {"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.Served.",
+          {"Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.Served.",
            histogram_suffix}),
       0);
   histogram_tester().ExpectUniqueTimeSample(
       base::StrCat(
-          {"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.NotServed.",
+          {"Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.NotServed.",
            histogram_suffix}),
       base::Milliseconds(kBlockUntilHeadTimeout), 1);
   histogram_tester().ExpectUniqueSample(
@@ -4161,12 +4178,12 @@ TEST_P(PrefetchServiceAlwaysBlockUntilHeadTest,
       GetMetricsSuffixTriggerTypeAndEagerness(prefetch_type, std::nullopt);
   histogram_tester().ExpectTotalCount(
       base::StrCat(
-          {"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.Served.",
+          {"Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.Served.",
            histogram_suffix}),
       0);
   histogram_tester().ExpectUniqueTimeSample(
       base::StrCat(
-          {"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.NotServed.",
+          {"Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.NotServed.",
            histogram_suffix}),
       base::Milliseconds(kBlockUntilHeadTimeout), 2);
   histogram_tester().ExpectUniqueSample(
@@ -4189,12 +4206,12 @@ TEST_P(PrefetchServiceAlwaysBlockUntilHeadTest,
   // thus shouldn't be considered as a candidate in the first place.
   histogram_tester().ExpectTotalCount(
       base::StrCat(
-          {"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.Served.",
+          {"Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.Served.",
            histogram_suffix}),
       0);
   histogram_tester().ExpectUniqueTimeSample(
       base::StrCat(
-          {"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.NotServed.",
+          {"Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.NotServed.",
            histogram_suffix}),
       base::Milliseconds(kBlockUntilHeadTimeout), 2);
   histogram_tester().ExpectUniqueSample(
@@ -4242,12 +4259,12 @@ TEST_P(PrefetchServiceAlwaysBlockUntilHeadTest,
       GetMetricsSuffixTriggerTypeAndEagerness(prefetch_type, std::nullopt);
   histogram_tester().ExpectTotalCount(
       base::StrCat(
-          {"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.Served.",
+          {"Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.Served.",
            histogram_suffix}),
       0);
   histogram_tester().ExpectUniqueTimeSample(
       base::StrCat(
-          {"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.NotServed.",
+          {"Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.NotServed.",
            histogram_suffix}),
       base::Milliseconds(300), 1);
   histogram_tester().ExpectUniqueSample(
@@ -4354,12 +4371,12 @@ TEST_P(PrefetchServiceAlwaysBlockUntilHeadTest,
       GetMetricsSuffixTriggerTypeAndEagerness(prefetch_type, std::nullopt);
   histogram_tester().ExpectUniqueTimeSample(
       base::StrCat(
-          {"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.Served.",
+          {"Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.Served.",
            histogram_suffix}),
       base::Milliseconds(kAddedToURLRequestStartLatency + kHeaderLatency), 1);
   histogram_tester().ExpectTotalCount(
       base::StrCat(
-          {"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.NotServed.",
+          {"Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.NotServed.",
            histogram_suffix}),
       0);
   histogram_tester().ExpectUniqueSample(
@@ -4607,12 +4624,12 @@ TEST_P(PrefetchServiceAlwaysBlockUntilHeadTest,
       GetMetricsSuffixTriggerTypeAndEagerness(prefetch_type, std::nullopt);
   histogram_tester().ExpectTotalCount(
       base::StrCat(
-          {"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.Served.",
+          {"Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.Served.",
            histogram_suffix}),
       0);
   histogram_tester().ExpectUniqueTimeSample(
       base::StrCat(
-          {"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.NotServed.",
+          {"Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.NotServed.",
            histogram_suffix}),
       base::Milliseconds(0), 1);
   histogram_tester().ExpectUniqueSample(
@@ -4665,12 +4682,12 @@ TEST_P(PrefetchServiceAlwaysBlockUntilHeadTest, BlockUntilHeadTimedout) {
       GetMetricsSuffixTriggerTypeAndEagerness(prefetch_type, std::nullopt);
   histogram_tester().ExpectTotalCount(
       base::StrCat(
-          {"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.Served.",
+          {"Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.Served.",
            histogram_suffix}),
       0);
   histogram_tester().ExpectUniqueTimeSample(
       base::StrCat(
-          {"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.NotServed.",
+          {"Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.NotServed.",
            histogram_suffix}),
       base::Milliseconds(1000), 1);
   histogram_tester().ExpectUniqueSample(
@@ -4729,12 +4746,12 @@ TEST_P(PrefetchServiceAlwaysBlockUntilHeadTest, HeadReceivedBeforeTimeout) {
       GetMetricsSuffixTriggerTypeAndEagerness(prefetch_type, std::nullopt);
   histogram_tester().ExpectTotalCount(
       base::StrCat(
-          {"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.Served.",
+          {"Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.Served.",
            histogram_suffix}),
       0);
   histogram_tester().ExpectUniqueTimeSample(
       base::StrCat(
-          {"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.NotServed.",
+          {"Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.NotServed.",
            histogram_suffix}),
       base::Milliseconds(1000), 1);
   histogram_tester().ExpectUniqueSample(
@@ -4800,12 +4817,12 @@ TEST_P(PrefetchServiceAlwaysBlockUntilHeadTest, MultipleGetPrefetchToServe) {
       GetMetricsSuffixTriggerTypeAndEagerness(prefetch_type, std::nullopt);
   histogram_tester().ExpectTotalCount(
       base::StrCat(
-          {"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.Served.",
+          {"Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.Served.",
            histogram_suffix}),
       0);
   histogram_tester().ExpectUniqueTimeSample(
       base::StrCat(
-          {"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.NotServed.",
+          {"Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.NotServed.",
            histogram_suffix}),
       base::Milliseconds(1000), 2);
   histogram_tester().ExpectUniqueSample(
@@ -4892,12 +4909,12 @@ TEST_P(PrefetchServiceDisableBlockUntilHeadTimeoutTest,
       true, 1);
   histogram_tester().ExpectUniqueTimeSample(
       base::StrCat(
-          {"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.NotServed.",
+          {"Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.NotServed.",
            metrics_suffix}),
       base::Milliseconds(kBlockUntilHeadTimeout), 1);
   histogram_tester().ExpectTotalCount(
       base::StrCat(
-          {"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.Served.",
+          {"Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.Served.",
            metrics_suffix}),
       0);
 }
@@ -4950,12 +4967,12 @@ TEST_P(PrefetchServiceDisableBlockUntilHeadTimeoutTest,
       true, 1);
   histogram_tester().ExpectUniqueTimeSample(
       base::StrCat(
-          {"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.Served.",
+          {"Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.Served.",
            metrics_suffix}),
       base::Milliseconds(kBlockUntilHeadTimeout), 1);
   histogram_tester().ExpectTotalCount(
       base::StrCat(
-          {"Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.NotServed.",
+          {"Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.NotServed.",
            metrics_suffix}),
       0);
 }
@@ -5352,6 +5369,123 @@ TEST_P(PrefetchServiceAheadOfImminentNavigationTest,
   EXPECT_FALSE(navigation_result->serving_handle_future.Take());
 }
 
+// Tests that explicit `prefetch_loader_timeout` bounds a hung prefetch ahead of
+// an imminent navigation without enabling the default speculative timeout.
+//
+// Scenario:
+//
+// - Configure `prefetch_loader_timeout` to 5s (shorter than `kPrefetchTimeout`
+//   = 10s) and leave `use_prefetch_loader_timeout` false.
+// - Start an ahead-of-imminent-navigation prefetch and block navigation on it.
+// - Verify the navigation stays blocked at 4s, unblocks when the loader times
+//   out at 5s, and records 5s in `BlockUntilHeadDuration2`.
+TEST_P(PrefetchServiceAheadOfImminentNavigationTest,
+       PrefetchLoaderTimeout_TimesOut) {
+  base::HistogramTester histogram_tester;
+  base::test::ScopedFeatureList local_feature_list;
+  local_feature_list.InitAndEnableFeatureWithParameters(
+      features::kPrefetchAheadOfImminentNavigation,
+      {
+          {"force_wait_no_vary_search_header_policy", "UseIfNoHint"},
+          {"prefetch_loader_timeout", "5s"},
+      });
+
+  MakePrefetchService(
+      std::make_unique<testing::NiceMock<MockPrefetchServiceDelegate>>());
+
+  const PrefetchType prefetch_type(PreloadingTriggerType::kEmbedder,
+                                   /*use_prefetch_proxy=*/false);
+  std::unique_ptr<PrefetchHandle> handle = MakePrefetchFromEmbedder(
+      GURL("https://example.com/?a=1"), prefetch_type,
+      /*referrer=*/{}, /*referring_origin=*/std::nullopt,
+      /*is_ahead_of_imminent_navigation=*/true);
+  task_environment()->RunUntilIdle();
+
+  std::unique_ptr<NavigationResult> navigation_result =
+      SimulatePartOfNavigation(GURL("https://example.com/"),
+                               /*is_renderer_initiated=*/false,
+                               /*is_nav_prerender=*/false);
+  task_environment()->RunUntilIdle();
+  ASSERT_FALSE(navigation_result->serving_handle_future.IsReady());
+
+  task_environment()->FastForwardBy(base::Seconds(4));
+  ASSERT_FALSE(navigation_result->serving_handle_future.IsReady());
+
+  task_environment()->FastForwardBy(base::Seconds(1));
+  ASSERT_TRUE(navigation_result->serving_handle_future.IsReady());
+  EXPECT_FALSE(navigation_result->serving_handle_future.Take());
+
+  const std::string histogram_suffix = GetMetricsSuffixTriggerTypeAndEagerness(
+      prefetch_type, test::kPreloadingEmbedderHistogramSuffixForTesting);
+  histogram_tester.ExpectUniqueTimeSample(
+      base::StrCat(
+          {"Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.NotServed.",
+           histogram_suffix}),
+      base::Seconds(5), 1);
+}
+
+// Tests that a positive `prefetch_loader_timeout` takes precedence over
+// `use_prefetch_loader_timeout`.
+//
+// Scenario:
+//
+// - Set both `use_prefetch_loader_timeout` to true (`kPrefetchTimeout` = 10s)
+//   and `prefetch_loader_timeout` to 15s (longer than `kPrefetchTimeout`).
+// - Start an ahead-of-imminent-navigation prefetch and block navigation on it.
+// - Verify the navigation stays blocked at 10s and at `15s - 1ms`, then
+//   unblocks when the loader times out at 15s and records 15s in
+//   `BlockUntilHeadDuration2`.
+TEST_P(PrefetchServiceAheadOfImminentNavigationTest,
+       PrefetchLoaderTimeout_OverridesUsePrefetchLoaderTimeout) {
+  base::HistogramTester histogram_tester;
+  base::test::ScopedFeatureList local_feature_list;
+  local_feature_list.InitAndEnableFeatureWithParameters(
+      features::kPrefetchAheadOfImminentNavigation,
+      {
+          {"force_wait_no_vary_search_header_policy", "UseIfNoHint"},
+          {"use_prefetch_loader_timeout", "true"},
+          {"prefetch_loader_timeout", "15s"},
+      });
+
+  MakePrefetchService(
+      std::make_unique<testing::NiceMock<MockPrefetchServiceDelegate>>());
+
+  const PrefetchType prefetch_type(PreloadingTriggerType::kEmbedder,
+                                   /*use_prefetch_proxy=*/false);
+  std::unique_ptr<PrefetchHandle> handle = MakePrefetchFromEmbedder(
+      GURL("https://example.com/?a=1"), prefetch_type,
+      /*referrer=*/{}, /*referring_origin=*/std::nullopt,
+      /*is_ahead_of_imminent_navigation=*/true);
+  task_environment()->RunUntilIdle();
+
+  std::unique_ptr<NavigationResult> navigation_result =
+      SimulatePartOfNavigation(GURL("https://example.com/"),
+                               /*is_renderer_initiated=*/false,
+                               /*is_nav_prerender=*/false);
+  task_environment()->RunUntilIdle();
+  ASSERT_FALSE(navigation_result->serving_handle_future.IsReady());
+
+  task_environment()->FastForwardBy(base::Milliseconds(kPrefetchTimeout));
+  ASSERT_FALSE(navigation_result->serving_handle_future.IsReady());
+
+  task_environment()->FastForwardBy(base::Seconds(15) -
+                                    base::Milliseconds(kPrefetchTimeout) -
+                                    base::Milliseconds(1));
+  ASSERT_FALSE(navigation_result->serving_handle_future.IsReady());
+
+  task_environment()->FastForwardBy(base::Milliseconds(1));
+  ASSERT_TRUE(navigation_result->serving_handle_future.IsReady());
+  EXPECT_FALSE(navigation_result->serving_handle_future.Take());
+
+  const std::string histogram_suffix = GetMetricsSuffixTriggerTypeAndEagerness(
+      prefetch_type, test::kPreloadingEmbedderHistogramSuffixForTesting);
+  histogram_tester.ExpectUniqueTimeSample(
+      base::StrCat(
+          {"Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.NotServed.",
+           histogram_suffix}),
+      base::Seconds(15), 1);
+}
+
 // Tests that a prefetch ahead of an imminent navigation gets burst scheduler
 // priority (`kBurstAheadOfImminentNavigation`) with active set size limit
 // `base + 1`.
@@ -5509,6 +5643,411 @@ TEST_P(PrefetchServiceTest, PrefetchEviction) {
   histogram_tester().ExpectUniqueSample(
       "Preloading.Prefetch.PrefetchStatus",
       PrefetchStatus::kPrefetchEvictedAfterBrowsingDataRemoved, 6);
+}
+
+// Staleness-related tests, accessed via the following interfaces:
+// +-----------------------------+-----------------------------------------+
+// | `HandleOrContainerType`     | `HandleOrContainerPtr`                  |
+// +-----------------------------+-----------------------------------------+
+// | `PrefetchHandle`            | `unique_ptr<PrefetchHandle>`            |
+// | `CrossThreadPrefetchHandle` | `unique_ptr<CrossThreadPrefetchHandle>` |
+// | `PrefetchContainer`         | `WeakPtr<PrefetchContainer>`            |
+// +-----------------------------+-----------------------------------------+
+template <typename HandleOrContainerType>
+using HandleOrContainerPtr =
+    std::conditional_t<std::is_same_v<HandleOrContainerType, PrefetchContainer>,
+                       base::WeakPtr<PrefetchContainer>,
+                       std::unique_ptr<HandleOrContainerType>>;
+
+// Posts `task` to a non-UI (`base::ThreadPool`) thread and blocks the calling
+// thread until it completes, without pumping the UI `RunLoop` (avoiding
+// `MOCK_TIME` fast-forwarding and UI-thread reentrancy).
+bool PostTaskToNonUIThreadAndWait(base::OnceCallback<bool()> task) {
+  bool result = false;
+  base::TestWaitableEvent done_event;
+  CHECK(base::ThreadPool::PostTask(
+      FROM_HERE, base::BindOnce(
+                     [](base::OnceCallback<bool()> task, bool* out_result,
+                        base::TestWaitableEvent* done_event) {
+                       *out_result = std::move(task).Run();
+                       done_event->Signal();
+                     },
+                     std::move(task), base::Unretained(&result),
+                     base::Unretained(&done_event))));
+  done_event.Wait();
+  return result;
+}
+
+// Posts a task to call `PrefetchContainer::GetStalenessAtomicState()` and read
+// `IsStale()` on a non-UI (`base::ThreadPool`) thread while `container` remains
+// alive on the UI thread, verifying identity against `expected_state`.
+bool PostReadContainerStalenessAtomicStateToNonUIThreadAndWait(
+    const PrefetchContainer& container,
+    scoped_refptr<const PrefetchStalenessAtomicState> expected_state) {
+  return PostTaskToNonUIThreadAndWait(base::BindOnce(
+      [](const PrefetchContainer* container,
+         scoped_refptr<const PrefetchStalenessAtomicState> expected) {
+        scoped_refptr<const PrefetchStalenessAtomicState> state =
+            container->GetStalenessAtomicState();
+        EXPECT_EQ(state, expected);
+        return state->IsStale();
+      },
+      base::Unretained(&container), std::move(expected_state)));
+}
+
+// Verifies `handle_or_container.IsPrefetchStale()` (and
+// `PrefetchContainer::GetStalenessAtomicState()` when `HandleOrContainerType`
+// is `PrefetchContainer`) matches `expected_is_stale` (on the UI thread and,
+// for `CrossThreadPrefetchHandle` and `PrefetchContainer`, on a non-UI thread).
+template <typename HandleOrContainerType>
+void CheckIsStale(const HandleOrContainerType& handle_or_container,
+                  bool expected_is_stale,
+                  const base::Location& location = base::Location::Current()) {
+  SCOPED_TRACE(location.ToString());
+  EXPECT_EQ(handle_or_container.IsPrefetchStale(), expected_is_stale);
+
+  if constexpr (std::is_same_v<HandleOrContainerType,
+                               CrossThreadPrefetchHandle>) {
+    EXPECT_EQ(PostTaskToNonUIThreadAndWait(
+                  base::BindOnce(&CrossThreadPrefetchHandle::IsPrefetchStale,
+                                 base::Unretained(&handle_or_container))),
+              expected_is_stale);
+  } else if constexpr (std::is_same_v<HandleOrContainerType,
+                                      PrefetchContainer>) {
+    scoped_refptr<const PrefetchStalenessAtomicState> staleness_atomic_state =
+        handle_or_container.GetStalenessAtomicState();
+    ASSERT_TRUE(staleness_atomic_state);
+    EXPECT_EQ(staleness_atomic_state->IsStale(), expected_is_stale);
+    EXPECT_EQ(PostReadContainerStalenessAtomicStateToNonUIThreadAndWait(
+                  handle_or_container, staleness_atomic_state),
+              expected_is_stale);
+  } else {
+    static_assert(std::is_same_v<HandleOrContainerType, PrefetchHandle>);
+  }
+}
+
+class PrefetchServiceIsPrefetchStaleTest : public PrefetchServiceTest {
+ public:
+  void SetUp() override {
+    PrefetchServiceTest::SetUp();
+    MakePrefetchService(
+        std::make_unique<testing::NiceMock<MockPrefetchServiceDelegate>>());
+  }
+
+  void TearDown() override {
+    test_prefetch_handles_.clear();
+    PrefetchServiceTest::TearDown();
+  }
+
+ protected:
+  template <typename HandleOrContainerType>
+  std::pair<HandleOrContainerPtr<HandleOrContainerType>,
+            base::WeakPtr<PrefetchContainer>>
+  MakeUnstartedHandleFromEmbedder(const GURL& prefetch_url) {
+    std::unique_ptr<PrefetchHandle> handle = MakePrefetchFromEmbedder(
+        prefetch_url, PrefetchType(PreloadingTriggerType::kEmbedder,
+                                   /*use_prefetch_proxy=*/false));
+    CHECK(handle);
+    const PrefetchContainer* container_ptr =
+        prefetch_service().GetPrefetchContainerForTesting(
+            PrefetchKey(std::nullopt, prefetch_url));
+    base::WeakPtr<PrefetchContainer> prefetch_container =
+        container_ptr ? container_ptr->GetMutableWeakPtr() : nullptr;
+    if constexpr (std::is_same_v<HandleOrContainerType, PrefetchHandle>) {
+      return {std::move(handle), prefetch_container};
+    } else if constexpr (std::is_same_v<HandleOrContainerType,
+                                        CrossThreadPrefetchHandle>) {
+      std::unique_ptr<CrossThreadPrefetchHandle> cross_thread_handle =
+          CrossThreadPrefetchHandle::CreateOnUIThread(std::move(handle));
+      CHECK(cross_thread_handle);
+      return {std::move(cross_thread_handle), prefetch_container};
+    } else {
+      static_assert(std::is_same_v<HandleOrContainerType, PrefetchContainer>);
+      // Keep the handle alive so `~PrefetchHandleImpl()` does not prematurely
+      // call `PrefetchService::MayReleasePrefetch()`.
+      test_prefetch_handles_.push_back(std::move(handle));
+      return {prefetch_container, prefetch_container};
+    }
+  }
+
+  void Evict(base::WeakPtr<PrefetchContainer> prefetch_container) {
+    CHECK(prefetch_container);
+    prefetch_service().MayReleasePrefetch(
+        prefetch_container,
+        /*prefetch_status_on_destruction=*/std::nullopt);
+    CHECK(!prefetch_container);
+  }
+
+  // Starts an embedder prefetch for `prefetch_url`, runs until it enters
+  // `PrefetchContainer::LoadState::kStarted`, and verifies non-staleness.
+  template <typename HandleOrContainerType>
+  std::pair<HandleOrContainerPtr<HandleOrContainerType>,
+            base::WeakPtr<PrefetchContainer>>
+  MakeHandleFromEmbedder(const GURL& prefetch_url) {
+    auto [handle_or_container, prefetch_container] =
+        MakeUnstartedHandleFromEmbedder<HandleOrContainerType>(prefetch_url);
+    task_environment()->RunUntilIdle();
+    CHECK(prefetch_container);
+    EXPECT_EQ(prefetch_container->GetLoadState(),
+              PrefetchContainer::LoadState::kStarted);
+    CheckIsStale(*handle_or_container, false);
+    return {std::move(handle_or_container), prefetch_container};
+  }
+
+  // Verifies that `IsPrefetchStale()` is `false` while started and remains
+  // `false` when the prefetch completes successfully
+  // (`PrefetchContainer::LoadState::kCompleted`, servable and unexpired).
+  template <typename HandleOrContainerType>
+  void TestNotStaleWhenCompleted() {
+    const GURL kUrl("https://a.test/1");
+    auto [handle_or_container, prefetch_container] =
+        MakeHandleFromEmbedder<HandleOrContainerType>(kUrl);
+
+    scoped_refptr<const PrefetchStalenessAtomicState> staleness_atomic_state;
+    if constexpr (std::is_same_v<HandleOrContainerType, PrefetchContainer>) {
+      staleness_atomic_state = prefetch_container->GetStalenessAtomicState();
+    }
+
+    MakeResponseAndWait(net::HTTP_OK, net::OK, kHTMLMimeType,
+                        /*use_prefetch_proxy=*/false, /*headers=*/{},
+                        kHTMLBody);
+    ASSERT_TRUE(prefetch_container);
+    ASSERT_EQ(prefetch_container->GetLoadState(),
+              PrefetchContainer::LoadState::kCompleted);
+
+    CheckIsStale(*handle_or_container, false);
+
+    if constexpr (std::is_same_v<HandleOrContainerType, PrefetchContainer>) {
+      Evict(prefetch_container);
+      // Staleness remains readable after `PrefetchContainer` destruction.
+      EXPECT_TRUE(staleness_atomic_state->IsStale());
+    }
+  }
+
+  // A duplicate request merged into the existing `PrefetchContainer`
+  // (`kTakeOldWithMigration`) gets an empty handle -> immediately stale,
+  // without affecting the existing handle.
+  template <typename HandleOrContainerType>
+  void TestMergedDuplicateRequest() {
+    // This test is for handles only.
+    static_assert(!std::is_same_v<HandleOrContainerType, PrefetchContainer>);
+    const GURL kUrl("https://a.test/1");
+    auto [handle, prefetch_container] =
+        MakeHandleFromEmbedder<HandleOrContainerType>(kUrl);
+
+    auto [merged_handle, existing_container] =
+        MakeUnstartedHandleFromEmbedder<HandleOrContainerType>(kUrl);
+    EXPECT_EQ(existing_container.get(), prefetch_container.get());
+    CheckIsStale(*merged_handle, true);
+    CheckIsStale(*handle, false);
+  }
+
+  // Eligibility failure synchronously during `PrefetchUrl()` -> immediately
+  // stale.
+  template <typename HandleOrContainerType>
+  void TestSynchronouslyIneligible() {
+    const GURL kIneligibleUrl("http://a.test/ineligible");
+    auto [ineligible_handle_or_container, ineligible_container] =
+        MakeUnstartedHandleFromEmbedder<HandleOrContainerType>(kIneligibleUrl);
+    ASSERT_TRUE(ineligible_container);
+    ASSERT_EQ(ineligible_container->GetLoadState(),
+              PrefetchContainer::LoadState::kFailedIneligible);
+
+    CheckIsStale(*ineligible_handle_or_container, true);
+  }
+
+  // Non-2xx response -> immediately stale.
+  template <typename HandleOrContainerType>
+  void TestBecomesStaleOnFailure() {
+    const GURL kUrl("https://a.test/1");
+    auto [handle_or_container, prefetch_container] =
+        MakeHandleFromEmbedder<HandleOrContainerType>(kUrl);
+
+    MakeResponseAndWait(net::HTTP_NOT_FOUND, net::OK, kHTMLMimeType,
+                        /*use_prefetch_proxy=*/false, /*headers=*/{},
+                        kHTMLBody);
+    ASSERT_TRUE(prefetch_container);
+    ASSERT_EQ(prefetch_container->GetLoadState(),
+              PrefetchContainer::LoadState::kFailed);
+    CheckIsStale(*handle_or_container, true);
+  }
+
+  // `PrefetchContainer` destruction -> immediately stale.
+  template <typename HandleOrContainerType>
+  void TestBecomesStaleOnDestruction() {
+    // This test is for handles only.
+    static_assert(!std::is_same_v<HandleOrContainerType, PrefetchContainer>);
+    const GURL kUrl("https://a.test/1");
+    auto [handle_or_container, prefetch_container] =
+        MakeHandleFromEmbedder<HandleOrContainerType>(kUrl);
+
+    Evict(prefetch_container);
+    CheckIsStale(*handle_or_container, true);
+  }
+
+  // Tests the known difference between `PrefetchContainer::IsPrefetchStale()`
+  // and handle staleness: the expiration of `PrefetchCacheableDuration()`
+  // makes `PrefetchContainer::IsPrefetchStale()` `true`, while handles are not
+  // updated upon the expiration and remain non-stale until e.g.
+  // `PrefetchContainer` destruction.
+  // TODO(crbug.com/551306029): Update this test when handle staleness also
+  // updates upon `PrefetchCacheableDuration()` expiration.
+  template <typename HandleOrContainerType>
+  void TestCacheableDuration() {
+    const GURL kUrl("https://a.test/1");
+    auto [handle_or_container, prefetch_container] =
+        MakeHandleFromEmbedder<HandleOrContainerType>(kUrl);
+
+    scoped_refptr<const PrefetchStalenessAtomicState> staleness_atomic_state;
+    if constexpr (std::is_same_v<HandleOrContainerType, PrefetchContainer>) {
+      staleness_atomic_state = prefetch_container->GetStalenessAtomicState();
+    }
+
+    MakeResponseAndWait(net::HTTP_OK, net::OK, kHTMLMimeType,
+                        /*use_prefetch_proxy=*/false, /*headers=*/{},
+                        kHTMLBody);
+    ASSERT_TRUE(prefetch_container);
+    ASSERT_EQ(prefetch_container->GetLoadState(),
+              PrefetchContainer::LoadState::kCompleted);
+    CheckIsStale(*handle_or_container, false);
+
+    task_environment()->FastForwardBy(2 * PrefetchCacheableDuration());
+    ASSERT_TRUE(prefetch_container);
+    // `PrefetchContainer::IsPrefetchStale()` reflects the expiration.
+    EXPECT_TRUE(prefetch_container->IsPrefetchStale());
+    if constexpr (std::is_same_v<HandleOrContainerType, PrefetchContainer>) {
+      EXPECT_FALSE(staleness_atomic_state->IsStale());
+    } else {
+      // Handles remain non-stale (not notified of expiration).
+      CheckIsStale(*handle_or_container, false);
+    }
+
+    Evict(prefetch_container);
+    if constexpr (std::is_same_v<HandleOrContainerType, PrefetchContainer>) {
+      EXPECT_TRUE(staleness_atomic_state->IsStale());
+    } else {
+      // Handles still reflect the container destruction.
+      CheckIsStale(*handle_or_container, true);
+    }
+  }
+};
+
+INSTANTIATE_TEST_SUITE_P(,
+                         PrefetchServiceIsPrefetchStaleTest,
+                         testing::ValuesIn(PrefetchRearchParam::Params()));
+
+TEST_P(PrefetchServiceIsPrefetchStaleTest,
+       PrefetchHandle_NotStaleWhenCompleted) {
+  TestNotStaleWhenCompleted<PrefetchHandle>();
+}
+
+TEST_P(PrefetchServiceIsPrefetchStaleTest,
+       CrossThreadPrefetchHandle_NotStaleWhenCompleted) {
+  TestNotStaleWhenCompleted<CrossThreadPrefetchHandle>();
+}
+
+TEST_P(PrefetchServiceIsPrefetchStaleTest,
+       PrefetchContainer_NotStaleWhenCompleted) {
+  TestNotStaleWhenCompleted<PrefetchContainer>();
+}
+
+TEST_P(PrefetchServiceIsPrefetchStaleTest,
+       PrefetchHandle_MergedDuplicateRequest) {
+  TestMergedDuplicateRequest<PrefetchHandle>();
+}
+
+TEST_P(PrefetchServiceIsPrefetchStaleTest,
+       CrossThreadPrefetchHandle_MergedDuplicateRequest) {
+  TestMergedDuplicateRequest<CrossThreadPrefetchHandle>();
+}
+
+TEST_P(PrefetchServiceIsPrefetchStaleTest,
+       PrefetchHandle_SynchronouslyIneligible) {
+  TestSynchronouslyIneligible<PrefetchHandle>();
+}
+
+TEST_P(PrefetchServiceIsPrefetchStaleTest,
+       CrossThreadPrefetchHandle_SynchronouslyIneligible) {
+  TestSynchronouslyIneligible<CrossThreadPrefetchHandle>();
+}
+
+TEST_P(PrefetchServiceIsPrefetchStaleTest,
+       PrefetchContainer_SynchronouslyIneligible) {
+  TestSynchronouslyIneligible<PrefetchContainer>();
+}
+
+TEST_P(PrefetchServiceIsPrefetchStaleTest,
+       PrefetchHandle_BecomesStaleOnFailure) {
+  TestBecomesStaleOnFailure<PrefetchHandle>();
+}
+
+TEST_P(PrefetchServiceIsPrefetchStaleTest,
+       CrossThreadPrefetchHandle_BecomesStaleOnFailure) {
+  TestBecomesStaleOnFailure<CrossThreadPrefetchHandle>();
+}
+
+TEST_P(PrefetchServiceIsPrefetchStaleTest,
+       PrefetchContainer_BecomesStaleOnFailure) {
+  TestBecomesStaleOnFailure<PrefetchContainer>();
+}
+
+TEST_P(PrefetchServiceIsPrefetchStaleTest,
+       PrefetchHandle_BecomesStaleOnDestruction) {
+  TestBecomesStaleOnDestruction<PrefetchHandle>();
+}
+
+TEST_P(PrefetchServiceIsPrefetchStaleTest,
+       CrossThreadPrefetchHandle_BecomesStaleOnDestruction) {
+  TestBecomesStaleOnDestruction<CrossThreadPrefetchHandle>();
+}
+
+TEST_P(PrefetchServiceIsPrefetchStaleTest,
+       PrefetchContainer_BecomesStaleOnDestruction) {
+  const GURL kUrl("https://a.test/1");
+  base::WeakPtr<PrefetchContainer> prefetch_container =
+      MakeHandleFromEmbedder<PrefetchContainer>(kUrl).second;
+  scoped_refptr<const PrefetchStalenessAtomicState> staleness_atomic_state =
+      prefetch_container->GetStalenessAtomicState();
+  ASSERT_TRUE(staleness_atomic_state);
+
+  Evict(prefetch_container);
+  EXPECT_TRUE(staleness_atomic_state->IsStale());
+}
+
+TEST_P(PrefetchServiceIsPrefetchStaleTest, PrefetchHandle_CacheableDuration) {
+  TestCacheableDuration<PrefetchHandle>();
+}
+
+TEST_P(PrefetchServiceIsPrefetchStaleTest,
+       CrossThreadPrefetchHandle_CacheableDuration) {
+  TestCacheableDuration<CrossThreadPrefetchHandle>();
+}
+
+TEST_P(PrefetchServiceIsPrefetchStaleTest,
+       PrefetchContainer_CacheableDuration) {
+  TestCacheableDuration<PrefetchContainer>();
+}
+
+TEST_P(PrefetchServiceIsPrefetchStaleTest,
+       CrossThreadPrefetchHandle_MovedFrom) {
+  const GURL kUrl("https://a.test/1");
+  auto [handle, prefetch_container] =
+      MakeHandleFromEmbedder<CrossThreadPrefetchHandle>(kUrl);
+
+  // Move construction: moved-from handle is stale while moved-to stays active.
+  CrossThreadPrefetchHandle moved_handle(std::move(*handle));
+  CheckIsStale(*handle, true);  // NOLINT(bugprone-use-after-move)
+  CheckIsStale(moved_handle, false);
+
+  // Move assignment: moved-from handle becomes stale while moved-to continues
+  // tracking live `false` -> `true` transitions.
+  *handle = std::move(moved_handle);
+  CheckIsStale(moved_handle, true);  // NOLINT(bugprone-use-after-move)
+  CheckIsStale(*handle, false);
+
+  Evict(prefetch_container);
+  CheckIsStale(*handle, true);
+  CheckIsStale(moved_handle, true);  // NOLINT(bugprone-use-after-move)
 }
 
 // Tests that the prefetch eviction for eligible but not started triggers (i.e.
@@ -9362,27 +9901,27 @@ TEST_P(
       "Prerender.SpeculationRule_Immediate2",
       0);
   histogram_tester().ExpectUniqueTimeSample(
-      "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.Served."
+      "Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.Served."
       "SpeculationRule_Immediate2",
       base::Milliseconds(kHeaderLatency), 1);
   histogram_tester().ExpectTotalCount(
-      "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.NotServed."
+      "Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.NotServed."
       "SpeculationRule_Immediate2",
       0);
   histogram_tester().ExpectUniqueTimeSample(
-      "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.NonPrerender."
+      "Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.NonPrerender."
       "Served.SpeculationRule_Immediate2",
       base::Milliseconds(kHeaderLatency), 1);
   histogram_tester().ExpectTotalCount(
-      "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.NonPrerender."
+      "Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.NonPrerender."
       "NotServed.SpeculationRule_Immediate2",
       0);
   histogram_tester().ExpectTotalCount(
-      "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.Prerender.Served."
+      "Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.Prerender.Served."
       "SpeculationRule_Immediate2",
       0);
   histogram_tester().ExpectTotalCount(
-      "Prefetch.BlockUntilHeadDuration.PerMatchingCandidate.Prerender."
+      "Prefetch.BlockUntilHeadDuration2.PerMatchingCandidate.Prerender."
       "NotServed.SpeculationRule_Immediate2",
       0);
 }
@@ -9406,6 +9945,134 @@ TEST_P(PrefetchServiceTest, BlockCertainEmbedderPrefetchOnRedirectToSearch) {
   histogram_tester().ExpectUniqueSample(
       "Preloading.Prefetch.PrefetchStatus",
       PrefetchStatus::kPrefetchFailedInvalidRedirect, 1);
+}
+
+// A `PrefetchStreamingURLLoader` can be cancelled (here, by destroying its
+// `PrefetchHandle`, which destroys its `PrefetchContainer`) while the reply of
+// its ServiceWorker registration lookup is already queued. That reply must not
+// start a network request on the loader, whose deletion is already scheduled.
+TEST_P(PrefetchServiceTest,
+       ServiceWorkerLookupReplyAfterCancelDoesNotStartRequest) {
+  if (rearch_param().force_off_the_main_thread) {
+    GTEST_SKIP() << "The prefetch is then started via `PrePrefetchService`, "
+                    "which issues the network request before the ServiceWorker "
+                    "registration lookup.";
+  }
+
+  ServiceWorkerContextCore* sw_context =
+      static_cast<ServiceWorkerContextWrapper*>(
+          browser_context()
+              ->GetDefaultStoragePartition()
+              ->GetServiceWorkerContext())
+          ->context();
+  sw_context->registry().WaitForRegistrationsInitializedForTest();
+
+  // A registration for another scope of the same origin makes the lookup for
+  // `url` asynchronous (it needs a storage lookup), which finds nothing.
+  const GURL scope("https://example.com/other_scope/");
+  scoped_refptr<ServiceWorkerRegistration> registration =
+      CreateServiceWorkerRegistrationAndVersion(
+          sw_context, scope, scope.Resolve("sw.js"),
+          blink::StorageKey::CreateFirstParty(url::Origin::Create(scope)),
+          /*resource_id=*/1);
+  base::test::TestFuture<blink::ServiceWorkerStatusCode> stored;
+  sw_context->registry().StoreRegistration(registration.get(),
+                                           registration->waiting_version(),
+                                           stored.GetCallback());
+  ASSERT_EQ(stored.Get(), blink::ServiceWorkerStatusCode::kOk);
+
+  const GURL url("https://example.com/target");
+  std::unique_ptr<PrefetchHandle> handle = MakePrefetchFromBrowserContext(
+      url, /*no_vary_search_data=*/std::nullopt, /*additional_headers=*/{},
+      /*request_status_listener=*/nullptr);
+
+  // Destroy `handle` in the first task that sees the prefetch started. Because
+  // this polling task is already queued on the UI thread when the prefetch
+  // starts, it runs before the ServiceWorker lookup reply. Inside it, flushing
+  // the ThreadPool waits for the lookup to complete and queue its reply on the
+  // UI thread before `handle.reset()` cancels `PrefetchStreamingURLLoader` and
+  // schedules its deletion via `DeleteSoon()`, so the reply is guaranteed to
+  // run after cancellation and before `DeleteSoon()`.
+  base::RunLoop run_loop;
+  base::RepeatingClosure destroy_handle_when_started;
+  destroy_handle_when_started = base::BindLambdaForTesting([&] {
+    const PrefetchContainer* prefetch_container =
+        prefetch_service().GetPrefetchContainerForTesting(
+            PrefetchKey(/*referring_document_token=*/std::nullopt, url));
+    if (prefetch_container && prefetch_container->GetLoadState() ==
+                                  PrefetchContainer::LoadState::kStarted) {
+      base::ThreadPoolInstance::Get()->FlushForTesting();
+      handle.reset();
+      run_loop.Quit();
+      return;
+    }
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, destroy_handle_when_started);
+  });
+  destroy_handle_when_started.Run();
+  run_loop.Run();
+  task_environment()->RunUntilIdle();
+
+  EXPECT_EQ(test_url_loader_factory_.total_requests(), 0u);
+}
+
+// Verifies that `BrowserContextImpl::ShutdownStoragePartitions()` destroys a
+// `PrefetchService` with an active `PrefetchContainer` without recreating
+// `storage_partition_map_`, independent of
+// `features::kPrefetchOffTheMainThread`.
+TEST_P(PrefetchServiceTest, ShutdownStoragePartitionsDestroysActivePrefetch) {
+  auto local_browser_context = std::make_unique<TestBrowserContext>();
+  BrowserContextImpl* local_browser_context_impl =
+      BrowserContextImpl::From(local_browser_context.get());
+  const base::WeakPtr<PrefetchService> weak_prefetch_service =
+      local_browser_context_impl->GetPrefetchService()->GetWeakPtr();
+  ASSERT_TRUE(weak_prefetch_service);
+
+  const GURL prefetch_url("https://example.com/prefetch");
+  std::unique_ptr<PrefetchHandle> prefetch_handle =
+      local_browser_context->StartBrowserPrefetchRequest(
+          prefetch_url, test::kPreloadingEmbedderHistogramSuffixForTesting,
+          /*javascript_enabled=*/true,
+          /*no_vary_search_hint=*/std::nullopt,
+          /*priority=*/PrefetchPriority::kHighest,
+          PreloadPipelineInfo::Create(
+              /*planned_max_preloading_type=*/PreloadingType::kPrefetch),
+          /*additional_headers=*/{},
+          /*request_status_listener=*/nullptr, base::TimeDelta(),
+          /*should_append_variations_header=*/false,
+          /*should_disable_block_until_head_timeout=*/false,
+          /*should_bypass_http_cache=*/false);
+  ASSERT_NE(prefetch_handle, nullptr);
+  task_environment()->RunUntilIdle();
+
+  const PrefetchKey prefetch_key(/*referring_document_token=*/std::nullopt,
+                                 prefetch_url);
+  ASSERT_NE(weak_prefetch_service->GetPrefetchContainerForTesting(prefetch_key),
+            nullptr);
+
+  bool checked_after_shutdown = false;
+  GetUIThreadTaskRunner()->PostTask(
+      FROM_HERE,
+      base::BindLambdaForTesting(
+          [&, weak_browser_context = local_browser_context->GetWeakPtr()]() {
+            ASSERT_TRUE(weak_browser_context);
+            EXPECT_TRUE(weak_browser_context->ShutdownStarted());
+            EXPECT_FALSE(weak_prefetch_service);
+            EXPECT_EQ(BrowserContextImpl::From(weak_browser_context.get())
+                          ->storage_partition_map(),
+                      nullptr);
+            checked_after_shutdown = true;
+          }));
+
+  // `~TestBrowserContext()` calls `NotifyWillBeDestroyed()`,
+  // `ShutdownStoragePartitions()`, and `RunAllTasksUntilIdle()` (which runs
+  // the verification task above), and `~BrowserContextImpl()` verifies
+  // `!prefetch_service_` and `!storage_partition_map_`.
+  local_browser_context.reset();
+  EXPECT_TRUE(checked_after_shutdown);
+
+  // Destroying the handle after `PrefetchService` teardown is a safe no-op.
+  prefetch_handle.reset();
 }
 
 }  // namespace

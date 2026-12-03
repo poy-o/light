@@ -75,12 +75,6 @@ BASE_FEATURE(kHideSuggestionGroupHeaders,
              "OmniboxHideSuggestionGroupHeaders",
              ENABLED);
 
-// Enables local history zero-prefix suggestions in every context in which the
-// remote zero-prefix suggestions are enabled.
-// On SRPs and web pages, the corresponding zero-suggest prefetching feature
-// must also be enabled.
-BASE_FEATURE(kLocalHistoryZeroSuggestBeyondNTP, DISABLED);
-
 // Enables showing tabs from other devices in zero-prefix suggest.
 BASE_FEATURE(kOmniboxCrossDeviceTabZeroSuggest, DISABLED);
 BASE_FEATURE_PARAM(int,
@@ -288,10 +282,6 @@ BASE_FEATURE(kOmniboxWebUIDetachWebContentsOnHide, ENABLED);
 // when hidden.
 BASE_FEATURE(kOmniboxFullWebUIDetachWebContentsOnHide, ENABLED);
 
-// When enabled, the Omnibox WebUI popup will mark its web contents as hidden
-// when hidden, to unlock frames from compositor cache.
-BASE_FEATURE(kOmniboxWebUIPopupMarkAsHidden, ENABLED);
-
 // When enabled, the Omnibox WebUI popup will evict its saved compositor frame
 // when hidden.
 BASE_FEATURE(kOmniboxWebUIEvictOnHide, DISABLED);
@@ -331,11 +321,6 @@ BASE_FEATURE(kOmniboxWebUISizeWebViewToPreferredHeight, DISABLED);
 // preferred height in RoundedOmniboxResultsFrame and eliminates transient
 // height resets on hide/tab switch.
 BASE_FEATURE(kOmniboxFullWebUISizeWebViewToPreferredHeight, DISABLED);
-
-// When enabled, the Omnibox WebUI popup presenter will explicitly hide the
-// widget upon creation, preventing pre-warmed child widgets from inheriting
-// parent window visibility and locking compositor frames.
-BASE_FEATURE(kOmniboxWebUIPopupHideOnCreation, DISABLED);
 
 // When enabled, a WebUI omnibox popup presenter creates its native widget on
 // the first `Show()` instead of when the popup is created with the browser
@@ -449,6 +434,10 @@ BASE_FEATURE(kOmniboxPrefetchSelectedSuggestionsOmtAndroid, DISABLED);
 // Enables simultaneous prefetch and navigation on Enter KeyDown in Omnibox.
 BASE_FEATURE(kOmniboxSearchPrefetchOnEnterKeyDown, DISABLED);
 
+// Enables search prefetch when the soft keyboard (IME) signals a touch-down on
+// its Search/Go action key, ahead of the key release.
+BASE_FEATURE(kOmniboxSearchPrefetchOnImeActionKeyDown, DISABLED);
+
 // If enabled, surfaces recent tabs, including tabs from other devices, as
 // suggestions in the Android Tab Search overlay.
 BASE_FEATURE(kAndroidTabSearchRecentTabs, DISABLED);
@@ -482,11 +471,11 @@ BASE_FEATURE(kOmniboxAppendInvocationSource, DISABLED);
 
 // When enabled, truncates the length of the value attached to the "oq" URL
 // parameter of search URLs.
-BASE_FEATURE(kTruncateSearchUrlOq, DISABLED);
+BASE_FEATURE(kTruncateSearchUrlOq, ENABLED);
 
 // When enabled, truncates the length of the value attached to the "q" URL
 // parameter of search URLs.
-BASE_FEATURE(kTruncateSearchUrlQ, DISABLED);
+BASE_FEATURE(kTruncateSearchUrlQ, ENABLED);
 
 // When enabled, the Android omnibox suggestions container starts inflating on a
 // background thread as soon as AutocompleteCoordinator is created (rather than
@@ -509,6 +498,11 @@ BASE_FEATURE(kOmniboxMobileParityUpdateV2, ENABLED);
 // hands back a precise fix for a site that only holds approximate location
 // permission, rather than sending the precise coordinates tagged as coarse.
 BASE_FEATURE(kOmniboxXGeoFailClosedOnPreciseLeak, ENABLED);
+
+// Kill switch. If enabled, BaseSearchProvider::SetDeletionURL() validates that
+// the deletion URL is valid, uses HTTP or HTTPS, and is same-origin with the
+// suggesting TemplateURL's search URL.
+BASE_FEATURE(kOmniboxValidateDeletionUrl, ENABLED);
 
 // When the first suggestion is a url, the favicon is shown in the status view.
 BASE_FEATURE(kExactMatchFavicons, ENABLED);
@@ -611,7 +605,7 @@ BASE_FEATURE(kForceDriveDisclaimerAccepted,
 BASE_FEATURE(kComposeboxVerbatimMatchZeroSuggest, ENABLED);
 
 // Whether to disable warmup requests for the composebox.
-BASE_FEATURE(kDisableComposeboxWarmupRequests, DISABLED);
+BASE_FEATURE(kDisableComposeboxWarmupRequests, ENABLED);
 
 // Enables passthrough params to be sent to the AIM eligibility service.
 BASE_FEATURE(kAimUrlInterceptPassthrough, DISABLED);
@@ -736,6 +730,11 @@ BASE_FEATURE(kOmniboxVoicePlateIntent, DISABLED);
 // from Android XML drawables.
 BASE_FEATURE(kOmniboxNativeVectorIcons, DISABLED);
 
+// If enabled, Fusebox icons identified by IconResourceIds (e.g. tool and model
+// icons) are rendered from the native OmniboxIconSource, falling back to the
+// bundled Android drawables when an icon is unavailable.
+BASE_FEATURE(kOmniboxFuseboxNativeIcons, DISABLED);
+
 // If enabled, the AI Mode button in the desktop omnibox is stateful: it stays
 // visible in AI Mode, and turns into a send button once there is something to
 // submit.
@@ -773,6 +772,7 @@ static int64_t JNI_OmniboxFeatureMap_GetNativeMap(JNIEnv* env) {
       &kExactMatchFavicons,
       &kStarterPackExpansion,
       &kOmniboxSearchPrefetchOnEnterKeyDown,
+      &kOmniboxSearchPrefetchOnImeActionKeyDown,
       &kOmniboxAimImageDownscaling,
       &kOmniboxDebounceKeyboardVisibility,
       &kOmniboxDisableTabsForCanvas,
@@ -783,6 +783,7 @@ static int64_t JNI_OmniboxFeatureMap_GetNativeMap(JNIEnv* env) {
       &kAndroidTabSearchCloseTabButton,
       &kOmniboxVoicePlateIntent,
       &kOmniboxNativeVectorIcons,
+      &kOmniboxFuseboxNativeIcons,
       &kOmniboxStatefulAiModeButton};
   static base::NoDestructor<base::android::FeatureMap> kFeatureMap(
       kFeaturesExposedToJava);

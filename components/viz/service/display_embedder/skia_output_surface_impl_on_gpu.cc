@@ -71,6 +71,7 @@
 #include "gpu/vulkan/buildflags.h"
 #include "skia/buildflags.h"
 #include "skia/ext/rgba_to_yuva.h"
+#include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
 #include "third_party/libyuv/include/libyuv/planar_functions.h"
 #include "third_party/skia/include/core/SkAlphaType.h"
 #include "third_party/skia/include/core/SkBlendMode.h"
@@ -79,6 +80,7 @@
 #include "third_party/skia/include/core/SkColorFilter.h"
 #include "third_party/skia/include/core/SkColorSpace.h"
 #include "third_party/skia/include/core/SkColorType.h"
+#include "third_party/skia/include/core/SkImage.h"
 #include "third_party/skia/include/core/SkImageInfo.h"
 #include "third_party/skia/include/core/SkSamplingOptions.h"
 #include "third_party/skia/include/core/SkSwizzle.h"
@@ -340,8 +342,8 @@ SkiaOutputSurfaceImplOnGpu::SkiaOutputSurfaceImplOnGpu(
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
 
   weak_ptr_ = weak_ptr_factory_.GetWeakPtr();
-  buffer_presented_callback_ = CreateSafeRepeatingCallback(
-      weak_ptr_, std::move(buffer_presented_callback));
+  buffer_presented_callback_ = base::BindPostTask(
+      dependency_->GetClientTaskRunner(), std::move(buffer_presented_callback));
 }
 
 void SkiaOutputSurfaceImplOnGpu::ReleaseAsyncReadResultHelpers() {
@@ -877,37 +879,9 @@ void SkiaOutputSurfaceImplOnGpu::CopyOutputRGBAInMemory(
       std::make_unique<ReadPixelsContext>(
           std::move(request), geometry.result_selection, dest_color_space,
           geometry.tracked_element_rects, weak_ptr_);
-  // Skia readback could be synchronous. Incremement counter in case
-  // ReadbackCompleted is called immediately.
-  num_readbacks_pending_++;
-  if (auto* graphite_shared_context =
-          context_state_->graphite_shared_context()) {
-    // SkImage/SkSurface asyncRescaleAndReadPixels methods won't be implemented
-    // for Graphite. Instead the equivalent methods will be on Graphite Context.
-    if (SkSurface* surface = source.surface()) {
-      graphite_shared_context->asyncRescaleAndReadPixels(
-          surface, dst_info, src_rect, SkSurface::RescaleGamma::kSrc,
-          rescale_mode,
-          base::BindOnce(&CopyOutputResultSkiaRGBA::OnReadbackDone),
-          context.release());
-    } else {
-      graphite_shared_context->asyncRescaleAndReadPixels(
-          source.image(), dst_info, src_rect, SkSurface::RescaleGamma::kSrc,
-          rescale_mode,
-          base::BindOnce(&CopyOutputResultSkiaRGBA::OnReadbackDone),
-          context.release());
-    }
-  } else {
-    if (SkSurface* surface = source.surface()) {
-      surface->asyncRescaleAndReadPixels(
-          dst_info, src_rect, SkSurface::RescaleGamma::kSrc, rescale_mode,
-          &CopyOutputResultSkiaRGBA::OnReadbackDone, context.release());
-    } else {
-      source.image()->asyncRescaleAndReadPixels(
-          dst_info, src_rect, SkSurface::RescaleGamma::kSrc, rescale_mode,
-          &CopyOutputResultSkiaRGBA::OnReadbackDone, context.release());
-    }
-  }
+  AsyncRescaleAndReadPixels(source, dst_info, src_rect, rescale_mode,
+                            &CopyOutputResultSkiaRGBA::OnReadbackDone,
+                            context.release());
 }
 
 namespace {
@@ -1183,9 +1157,45 @@ void SkiaOutputSurfaceImplOnGpu::RenderSurface(
   dest_canvas->restoreToCount(state_depth);
 }
 
+void SkiaOutputSurfaceImplOnGpu::AsyncRescaleAndReadPixels(
+    const gpu::SkiaReadbackSource& source,
+    const SkImageInfo& dst_info,
+    const SkIRect& src_rect,
+    SkSurface::RescaleMode rescale_mode,
+    SkSurface::ReadPixelsCallback callback,
+    SkSurface::ReadPixelsContext context) {
+  // Skia readback could be synchronous. Increment counter in case
+  // ReadbackCompleted is called immediately.
+  num_readbacks_pending_++;
+  if (auto* graphite_shared_context =
+          context_state_->graphite_shared_context()) {
+    // SkImage/SkSurface asyncRescaleAndReadPixels methods won't be implemented
+    // for Graphite. Instead the equivalent methods will be on Graphite Context.
+    if (SkSurface* surface = source.surface()) {
+      graphite_shared_context->asyncRescaleAndReadPixels(
+          surface, dst_info, src_rect, SkSurface::RescaleGamma::kSrc,
+          rescale_mode, base::BindOnce(callback), context);
+    } else {
+      graphite_shared_context->asyncRescaleAndReadPixels(
+          source.image(), dst_info, src_rect, SkSurface::RescaleGamma::kSrc,
+          rescale_mode, base::BindOnce(callback), context);
+    }
+  } else {
+    if (SkSurface* surface = source.surface()) {
+      surface->asyncRescaleAndReadPixels(dst_info, src_rect,
+                                         SkSurface::RescaleGamma::kSrc,
+                                         rescale_mode, callback, context);
+    } else {
+      source.image()->asyncRescaleAndReadPixels(
+          dst_info, src_rect, SkSurface::RescaleGamma::kSrc, rescale_mode,
+          callback, context);
+    }
+  }
+}
+
 bool SkiaOutputSurfaceImplOnGpu::FlushSurface(
     SkSurface* surface,
-    std::vector<GrBackendSemaphore>& end_semaphores,
+    base::span<GrBackendSemaphore> end_semaphores,
     gpu::SkiaImageRepresentation::ScopedWriteAccess* scoped_write_access,
     GrGpuFinishedProc ganesh_finished_proc,
     skgpu::graphite::GpuFinishedProc graphite_finished_proc,
@@ -1256,9 +1266,17 @@ bool SkiaOutputSurfaceImplOnGpu::FlushAndSubmitCopyOutput(
     return false;
   }
 
-  if (!end_semaphores.empty()) {
-    CHECK(gr_context());
-    if (!gr_context()->submit()) {
+  if (gr_context()) {
+    const bool sync_cpu =
+        gpu::ShouldVulkanSyncCpuForSkiaSubmit(vulkan_context_provider_);
+    // When DrDC is enabled, SharedImages shared across threads (such as
+    // WrappedSkImageBacking) do not always produce signal semaphores. Submit
+    // the GrDirectContext before ending write access and sending the result,
+    // matching SharedContextState::SubmitIfNecessary().
+    const bool need_submit = sync_cpu || !end_semaphores.empty() ||
+                             context_state_->is_drdc_enabled();
+    if (need_submit &&
+        !gr_context()->submit(sync_cpu ? GrSyncCpu::kYes : GrSyncCpu::kNo)) {
       DLOG(ERROR) << copy_output_type << " gr_context->submit() failed";
       return false;
     }
@@ -1601,10 +1619,9 @@ void SkiaOutputSurfaceImplOnGpu::CopyOutputNV12(
           auto context =
               std::make_unique<NV12PlanePixelReadContext>(nv12_readback, i);
 
-          num_readbacks_pending_++;
-          plane_surfaces[i]->asyncRescaleAndReadPixels(
-              dst_info, SkIRect::MakeSize(size), SkSurface::RescaleGamma::kSrc,
-              SkSurface::RescaleMode::kRepeatedLinear,
+          AsyncRescaleAndReadPixels(
+              gpu::SkiaReadbackSource(plane_surfaces[i]), dst_info,
+              SkIRect::MakeSize(size), SkSurface::RescaleMode::kRepeatedLinear,
               &CopyOutputResultSkiaNV12::OnNV12PlaneReadbackDone,
               context.release());
         }
@@ -1684,17 +1701,43 @@ void SkiaOutputSurfaceImplOnGpu::CopyOutput(
   DCHECK(scoped_output_device_paint_ || !from_framebuffer);
 
   std::unique_ptr<gpu::SkiaImageRepresentation> backing_representation;
-  std::unique_ptr<gpu::SkiaImageRepresentation::ScopedWriteAccess>
-      scoped_access;
+  std::unique_ptr<gpu::SkiaImageRepresentation::ScopedReadAccess> scoped_access;
   std::vector<GrBackendSemaphore> begin_semaphores;
   std::vector<GrBackendSemaphore> end_semaphores;
-
+  sk_sp<SkImage> image;
   std::optional<gpu::SkiaReadbackSource> source;
-  if (from_framebuffer) {
-    // Vulkan secondary command buffer doesn't support readback.
-    if (SkSurface* surface = scoped_output_device_paint_->sk_surface()) {
-      source.emplace(surface);
+
+  // Runs at the end of the function, or on early return for an error.
+  absl::Cleanup end_access_cleanup = [&] {
+    // Reset SkImage before transitions and end semaphores.
+    source.reset();
+    image.reset();
+
+    // Ensures any pending commands and end access semaphores are flushed.
+    if (!FlushSurface(/*surface=*/nullptr, end_semaphores,
+                      /*scoped_write_access=*/nullptr)) {
+      FailedSkiaFlush("CopyOutput FlushSurface() failed.");
     }
+
+    if (scoped_access) {
+      scoped_access->ApplyBackendSurfaceEndState();
+      if (!end_semaphores.empty()) {
+        // If there are end access semaphores then submit before scoped_access
+        // is destroyed so that VkSemaphores can be exported.
+        gr_context()->submit();
+      }
+      // A graphite submit could be needed here if `scoped_access` required
+      // submit before ending access, but in practice that doesn't happen.
+    }
+  };
+
+  if (from_framebuffer) {
+    SkSurface* surface = scoped_output_device_paint_->sk_surface();
+    if (!surface) {
+      // Vulkan secondary command buffer doesn't support readback.
+      return;
+    }
+    source.emplace(surface);
   } else {
     auto overlay_pass_access = overlay_pass_accesses_.find(mailbox);
     if (overlay_pass_access != overlay_pass_accesses_.end()) {
@@ -1702,31 +1745,29 @@ void SkiaOutputSurfaceImplOnGpu::CopyOutput(
     } else {
       backing_representation =
           shared_image_representation_factory_->ProduceSkia(
-              mailbox, context_state_.get());
+              mailbox, context_state_.get(),
+              /*required_usages=*/{gpu::SHARED_IMAGE_USAGE_DISPLAY_READ});
       CHECK(backing_representation);
 
-      SkSurfaceProps surface_props;
-      // TODO(crbug.com/40776586): Use BeginScopedReadAccess instead
-      scoped_access = backing_representation->BeginScopedWriteAccess(
-          /*final_msaa_count=*/1, surface_props, &begin_semaphores,
-          &end_semaphores,
-          gpu::SharedImageRepresentation::AllowUnclearedAccess::kNo);
+      scoped_access = backing_representation->BeginScopedReadAccess(
+          &begin_semaphores, &end_semaphores);
       if (!scoped_access) {
         DLOG(ERROR) << "Failed begin access to CopyOutputRequest source";
         return;
       }
-      source.emplace(scoped_access->surface());
       if (!begin_semaphores.empty()) {
-        auto result = source->surface()->wait(
-            begin_semaphores.size(), begin_semaphores.data(),
-            /*deleteSemaphoresAfterWait=*/false);
+        auto result =
+            gr_context()->wait(begin_semaphores.size(), begin_semaphores.data(),
+                               /*deleteSemaphoresAfterWait=*/false);
         DCHECK(result);
       }
+      image = scoped_access->CreateSkImage(context_state_.get());
+      if (!image) {
+        DLOG(ERROR) << "Failed to create SkImage for CopyOutputRequest source";
+        return;
+      }
+      source.emplace(image.get());
     }
-  }
-
-  if (!source) {
-    return;
   }
 
   // If a platform doesn't support RGBX_8888 format, we will use RGBA_8888
@@ -1744,7 +1785,7 @@ void SkiaOutputSurfaceImplOnGpu::CopyOutput(
     paint.setColor(SK_ColorBLACK);
     paint.setBlendMode(SkBlendMode::kDstATop);
     source->surface()->getCanvas()->drawPaint(paint);
-    if (!FlushSurface(source->surface(), end_semaphores, nullptr)) {
+    if (!FlushSurface(source->surface(), {}, nullptr)) {
       FailedSkiaFlush("CopyOutputRGBA need_discard_alpha flush");
       return;
     }
@@ -1854,18 +1895,14 @@ void SkiaOutputSurfaceImplOnGpu::CopyOutput(
     }
   }
 
-  if (!FlushSurface(source->surface(), end_semaphores, scoped_access.get())) {
-    // TODO(penghuang): handle vulkan device lost.
-    FailedSkiaFlush("surface->flush() failed.");
-    return;
-  }
+  std::move(end_access_cleanup).Invoke();
 
   if (graphite_shared_context() && num_readbacks_pending_ > 0) {
-    // Submit pending readback recordings and flush the backend (e.g. Dawn D3D11
-    // with `d3d11_delay_flush_to_gpu`) immediately so readback polling in
+    // Ensure the next submit flushes the backend (e.g. Dawn D3D11 with
+    // `d3d11_delay_flush_to_gpu`) so readback polling in
     // CheckReadbackCompletion() does not stall waiting for a root swap-chain
     // Present() or GraphiteSharedContext::ForceSubmit().
-    graphite_shared_context()->submitAndFlushBackend();
+    graphite_shared_context()->ForceFlushBackendOnNextSubmit();
   }
 
   ScheduleCheckReadbackCompletion();
@@ -2705,29 +2742,6 @@ void SkiaOutputSurfaceImplOnGpu::CreateSharedImage(
   skia_representations_.emplace(mailbox, nullptr);
 }
 
-void SkiaOutputSurfaceImplOnGpu::CreateSolidColorSharedImage(
-    gpu::Mailbox mailbox,
-    const SkColor4f& color,
-    const gfx::ColorSpace& color_space) {
-  gfx::Size size(1, 1);
-  // Premultiply the SkColor4f to support transparent quads.
-  SkColor4f premul{color[0] * color[3], color[1] * color[3],
-                   color[2] * color[3], color[3]};
-  const uint32_t premul_rgba_bytes = premul.toBytes_RGBA();
-  uint32_t premul_bytes = premul_rgba_bytes;
-  auto pixel_span = base::byte_span_from_ref(premul_bytes);
-
-  shared_image_factory_->CreateSharedImage(
-      mailbox,
-      gpu::SharedImageInfo(SinglePlaneFormat::kRGBA_8888, size, color_space,
-                           kTopLeft_GrSurfaceOrigin, kPremul_SkAlphaType,
-                           gpu::SHARED_IMAGE_USAGE_SCANOUT |
-                               gpu::SHARED_IMAGE_USAGE_DISPLAY_READ,
-                           "SkiaSolidColor"),
-      pixel_span);
-  solid_color_images_.insert(mailbox);
-}
-
 void SkiaOutputSurfaceImplOnGpu::DestroySharedImage(gpu::Mailbox mailbox) {
   shared_image_factory_->DestroySharedImage(mailbox);
   // Under normal circumstances the write access should be destroyed already in
@@ -2736,7 +2750,6 @@ void SkiaOutputSurfaceImplOnGpu::DestroySharedImage(gpu::Mailbox mailbox) {
   DCHECK(!overlay_pass_accesses_.contains(mailbox) || context_is_lost_);
   overlay_pass_accesses_.erase(mailbox);
   skia_representations_.erase(mailbox);
-  solid_color_images_.erase(mailbox);
 }
 
 void SkiaOutputSurfaceImplOnGpu::SetSharedImagePurgeable(

@@ -20,6 +20,7 @@ static_assert(BUILDFLAG(IS_MAC));
 #include "base/memory/weak_ptr.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
+#include "base/timer/elapsed_timer.h"
 #include "base/timer/timer.h"
 #include "content/browser/media/capture/native_screen_capture_picker.h"
 #include "content/public/browser/desktop_capture.h"
@@ -41,6 +42,37 @@ class SkBitmap;
 namespace content {
 
 class NativeScreenCapturePicker;
+
+// Tracks whether an `Open()` attempt reached any terminal `RequestOutcome`,
+// allowing comparison of `kOpened` against `kOutcomeRecorded` within a single
+// histogram.
+// These values are persisted to logs. Entries should not be renumbered and
+// numeric values should never be reused.
+//
+// LINT.IfChange(SCContentSharingPickerRequestTracking)
+enum class SCContentSharingPickerRequestTracking {
+  kOpened = 0,
+  kOutcomeRecorded = 1,
+  kMaxValue = kOutcomeRecorded,
+};
+// LINT.ThenChange(//tools/metrics/histograms/metadata/media/enums.xml:SCContentSharingPickerRequestTracking)
+
+// Outcome of a single `NativeScreenCapturePickerMac::Open()` request.
+// These values are persisted to logs. Entries should not be renumbered and
+// numeric values should never be reused.
+//
+// LINT.IfChange(SCContentSharingPickerRequestOutcome)
+enum class SCContentSharingPickerRequestOutcome {
+  kSelected = 0,
+  kCancelledByUser = 1,
+  kFailedWithError = 2,
+  kClosedBeforeResponse = 3,
+  kScreenLockedBeforeResponse = 4,
+  kDestroyedBeforeResponse = 5,
+  kRejectedAlreadyPending = 6,
+  kMaxValue = kRejectedAlreadyPending,
+};
+// LINT.ThenChange(//tools/metrics/histograms/metadata/media/enums.xml:SCContentSharingPickerRequestOutcome)
 
 CONTENT_EXPORT std::unique_ptr<NativeScreenCapturePicker>
 CreateNativeScreenCapturePickerMac();
@@ -75,7 +107,14 @@ class API_AVAILABLE(macos(14.0)) CONTENT_EXPORT NativeScreenCapturePickerMac
   // picker request is active.
   //
   // Retained sessions are for repeated screenshots only (`CreateDevice()`
-  // returns nullptr for them).
+  // returns nullptr for them). A retained session keeps its content filter
+  // after a successful `CaptureScreenshot()`, and both requesting and
+  // completing a successful screenshot restart its idle timer. A screenshot
+  // that fails (returns an empty bitmap) releases the session. Callers must
+  // retain a session before `CaptureScreenshot()` completes; otherwise the
+  // unretained session is released before its callback runs. `Close()`
+  // releases a retained session immediately rather than keeping the 60-second
+  // grace period used for live capture devices.
   //
   // Returns false without creating or changing any state if:
   // - `idle_timeout` is not positive,
@@ -85,6 +124,13 @@ class API_AVAILABLE(macos(14.0)) CONTENT_EXPORT NativeScreenCapturePickerMac
   bool RetainSessionForScreenshots(DesktopMediaID::Id session_id,
                                    base::TimeDelta idle_timeout);
 
+  // Captures a single screenshot for `session_id`. The first screenshot on a
+  // session waits `kPickerFadeOutDelay` so the system picker UI finishes fading
+  // out; repeat screenshots on a retained session capture immediately. May
+  // invoke `callback` synchronously if `session_id` is not capturable or stream
+  // setup fails on the immediate path (production callers via
+  // `CaptureScreenshotFromMacNativePicker()` always receive `callback`
+  // asynchronously).
   void CaptureScreenshot(DesktopMediaID::Id session_id,
                          base::OnceCallback<void(const SkBitmap&)> callback);
 
@@ -119,6 +165,10 @@ class API_AVAILABLE(macos(14.0)) CONTENT_EXPORT NativeScreenCapturePickerMac
     bool received_first_response = false;
     // True once `RetainSessionForScreenshots()` has succeeded for this session.
     bool is_retained_for_screenshots = false;
+    // True once a screenshot has completed for this session, meaning the system
+    // picker's fade-out animation has finished and subsequent captures can skip
+    // `kPickerFadeOutDelay`.
+    bool has_captured_screenshot = false;
     // How long a retained session may stay idle before `cleanup_timer` releases
     // it. Already clamped to the configured maximum idle timeout. Only
     // meaningful when `is_retained_for_screenshots` is true.
@@ -151,6 +201,8 @@ class API_AVAILABLE(macos(14.0)) CONTENT_EXPORT NativeScreenCapturePickerMac
   void ScheduleCleanup(DesktopMediaID::Id id);
   void CleanupContentFilter(DesktopMediaID::Id id);
   void OnRetainedSessionIdleTimeout(DesktopMediaID::Id id);
+  void StartRetainedSessionIdleTimer(DesktopMediaID::Id session_id,
+                                     CaptureSession& session);
 
   // Callback called by `ScreenCaptureKitDeviceMac` on creating a new stream.
   void UpdateStreamMap(DesktopMediaID::Id id, SCStream* stream);
@@ -166,6 +218,10 @@ class API_AVAILABLE(macos(14.0)) CONTENT_EXPORT NativeScreenCapturePickerMac
 
   void MaybeDeactivatePicker();
 
+  // Records `outcome` and elapsed wait duration for the currently pending
+  // picker request, then clears `active_picker_timer_`.
+  void RecordPendingPickerOutcome(SCContentSharingPickerRequestOutcome outcome);
+
   // Get the capture session or create it if it doesn't exist.
   CaptureSession& GetOrCreateCaptureSession(DesktopMediaID::Id id);
 
@@ -175,6 +231,7 @@ class API_AVAILABLE(macos(14.0)) CONTENT_EXPORT NativeScreenCapturePickerMac
   base::OnceCallback<void(webrtc::DesktopCapturer::Source)> picker_callback_;
   base::OnceClosure cancel_callback_;
   base::OnceClosure error_callback_;
+  std::optional<base::ElapsedTimer> active_picker_timer_;
 
   // On every new getDisplayMedia request, we increment
   // `active_picker_source_id_` and assign `active_picker_type_` the type of the

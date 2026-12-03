@@ -36,7 +36,7 @@ import time
 import psutil
 import tempfile
 from dataclasses import dataclass, field, replace
-from typing import List, Optional
+from typing import Optional
 
 _SRC_DIR = pathlib.Path(__file__).parents[2]
 _TELEMETRY_DIR = _SRC_DIR / 'third_party/catapult/telemetry'
@@ -109,9 +109,9 @@ class Benchmark:
     '''Describes a benchmark and the set of arguments needed to run it.'''
 
     name: str
-    args: List[str]
-    enable_features: List[str] = field(default_factory=list)
-    disable_features: List[str] = field(default_factory=list)
+    args: list[str]
+    enable_features: list[str] = field(default_factory=list)
+    disable_features: list[str] = field(default_factory=list)
     pageset_repeat: int = 1
     weight: int = 1
 
@@ -131,7 +131,7 @@ class Benchmark:
         )
 
     def ProduceBrowserArgs(
-        self, extra_disabled_features: Optional[List[str]] = None
+        self, extra_disabled_features: Optional[list[str]] = None
     ):
         '''Returns the browser flags this benchmark needs.'''
         if extra_disabled_features is None:
@@ -160,8 +160,8 @@ class Benchmark:
 
     def ProduceBenchmarkArgs(
         self,
-        extra_disabled_features: Optional[List[str]] = None,
-        browser_args: Optional[List[str]] = None,
+        extra_disabled_features: Optional[list[str]] = None,
+        browser_args: Optional[list[str]] = None,
     ):
         if any(a.startswith('--extra-browser-args') for a in self.args):
             raise RuntimeError(
@@ -181,6 +181,11 @@ class Benchmark:
 
 # This error is raised when LLVM failed to merge successfully.
 class MergeError(RuntimeError):
+    pass
+
+
+# Raised when builddir child processes remain after the post-benchmark wait.
+class LingeringProcessesError(RuntimeError):
     pass
 
 
@@ -473,7 +478,7 @@ def get_crossbench_driver_path(args: OptionsNamespace):
     raise FileNotFoundError(f"chromedriver not found for {args.builddir}")
 
 
-def build_crossbench_flags_dict(browser_args: List[str]):
+def build_crossbench_flags_dict(browser_args: list[str]):
     '''Turns `--flag` / `--flag=value` strings into crossbench's dict form.
 
     Valueless flags map to ''. Rejects anything else (e.g. a space-separated
@@ -481,7 +486,7 @@ def build_crossbench_flags_dict(browser_args: List[str]):
     letting it silently turn into a broken flag, and rejects conflicting
     duplicates instead of silently keeping the last value.
     '''
-    flags = {}
+    flags: dict[str, str] = {}
     for flag in browser_args:
         name, _, value = flag.partition('=')
         if not name.startswith('-') or ' ' in name:
@@ -499,7 +504,7 @@ def build_crossbench_flags_dict(browser_args: List[str]):
 
 
 def write_crossbench_browser_config(
-    args: OptionsNamespace, browser_args: List[str], config_path: str
+    args: OptionsNamespace, browser_args: list[str], config_path: str
 ):
     '''Writes a crossbench browser config and returns the args selecting it.'''
     # TODO(crbug.com/479547498): Support passing flags directly as a list in
@@ -537,7 +542,7 @@ def write_crossbench_browser_config(
     return [f'--browser-config={config_path}']
 
 
-def get_crossbench_variations_browser_args(browser_args: List[str]):
+def get_crossbench_variations_browser_args(browser_args: list[str]):
     '''Returns `browser_args` plus the field trials telemetry applies.'''
     # Telemetry enables the field trial testing config for every perf benchmark.
     # On Android it cannot use --enable-field-trial-config, because the config's
@@ -611,6 +616,70 @@ def get_crossbench_pgo_probe_args(args: OptionsNamespace):
         )
     root = args.android_device_path[: -len(suffix)]
     return [f'--probe=chromium_pgo:{{remote_pgo_root_path: "{root}"}}']
+
+
+def _find_builddir_processes(builddir: str) -> list[psutil.Process]:
+    builddir_abs = os.path.join(os.path.abspath(builddir).lower(), '')
+    running_processes = []
+    for proc in psutil.process_iter(['exe']):
+        exe_path = proc.info['exe']
+        # Ignore non-absolute paths: on Windows, psutil returns bare names
+        # like 'Registry' or 'MemCompression' for kernel-backed processes,
+        # which os.path.abspath() would resolve against cwd (args.builddir
+        # on Swarming) and falsely match.
+        if not exe_path or not os.path.isabs(exe_path):
+            continue
+        if os.path.abspath(exe_path).lower().startswith(builddir_abs):
+            running_processes.append(proc)
+    return running_processes
+
+
+def _wait_for_builddir_processes(builddir: str, max_wait_seconds: int) -> None:
+    _LOGGER.info(f'Waiting for all child processes in {builddir} to exit...')
+    running_processes: list[psutil.Process] = []
+    start_time = time.time()
+    while time.time() - start_time < max_wait_seconds:
+        running_processes = _find_builddir_processes(builddir)
+        if not running_processes:
+            return
+        _LOGGER.info(
+            'Still waiting for child PIDs to exit: '
+            f'{[p.pid for p in running_processes]}...'
+        )
+        time.sleep(1)
+    _LOGGER.warning(
+        'Timed out waiting for child processes to exit after '
+        f'{max_wait_seconds}s: {[p.pid for p in running_processes]}'
+    )
+
+
+def _try_kill_processes(
+    processes: list[psutil.Process], max_wait_seconds: int
+) -> None:
+    '''Kills processes and waits up to max_wait_seconds for them to exit.'''
+    if not processes:
+        return
+    _LOGGER.warning(
+        'Killing lingering child processes: %s', [p.pid for p in processes]
+    )
+    killed: list[psutil.Process] = []
+    for proc in processes:
+        try:
+            proc.kill()
+            killed.append(proc)
+        except psutil.NoSuchProcess:
+            pass
+    if not killed:
+        return
+    # TerminateProcess is asynchronous on Windows and tearing down many
+    # PGO-instrumented processes mid-flush can take several seconds.
+    _, alive = psutil.wait_procs(killed, timeout=max_wait_seconds)
+    if alive:
+        _LOGGER.warning(
+            'Child processes still alive %ds after kill: %s',
+            max_wait_seconds,
+            [p.pid for p in alive],
+        )
 
 
 def run_benchmark(benchmark: Benchmark, args: OptionsNamespace):
@@ -810,51 +879,35 @@ def run_benchmark(benchmark: Benchmark, args: OptionsNamespace):
         )
 
     if not args.dry_run:
-        subprocess.run(
-            cmd,
-            check=True,
-            shell=sys.platform == 'win32',
-            env=env,
-            cwd=_ROOT_DIR,
-        )
-
-    # When using separate renderer binaries, child processes (e.g., renderers
-    # or helpers) need time to exit cleanly so that LLVM profile handlers
-    # write out all .profraw files before classification and merging begin.
-    if not args.dry_run:
-        builddir_abs = os.path.join(os.path.abspath(args.builddir).lower(), '')
-        _LOGGER.info(
-            f"Waiting for all child processes in {args.builddir} to exit..."
-        )
-        max_wait_seconds = 30
-        start_time = time.time()
-        while time.time() - start_time < max_wait_seconds:
-            running_processes = []
-            for proc in psutil.process_iter(['name', 'exe', 'pid']):
-                try:
-                    exe_path = proc.info['exe']
-                    if exe_path and os.path.abspath(
-                        exe_path
-                    ).lower().startswith(builddir_abs):
-                        running_processes.append(proc.info['pid'])
-                except (
-                    psutil.NoSuchProcess,
-                    psutil.AccessDenied,
-                    psutil.ZombieProcess,
-                ):
-                    pass
-                except Exception:
-                    pass
-            if not running_processes:
-                break
-            _LOGGER.info(
-                f"Still waiting for child PIDs to exit: {running_processes}..."
+        try:
+            subprocess.run(
+                cmd,
+                check=True,
+                shell=sys.platform == 'win32',
+                env=env,
+                cwd=_ROOT_DIR,
             )
-            time.sleep(1)
-        else:
-            _LOGGER.warning(
-                f"Timed out waiting for child processes to exit after "
-                f"{max_wait_seconds}s: {running_processes}"
+        except BaseException:
+            # Kill lingering processes right away without waiting: the failed
+            # attempt's profraw_path will be wiped on retry anyway, and leaving
+            # orphaned processes alive holds files open and fails
+            # shutil.rmtree(profraw_path) with [WinError 32] (sharing
+            # violation).
+            _try_kill_processes(
+                _find_builddir_processes(args.builddir), max_wait_seconds=30
+            )
+            raise
+        # When using separate renderer binaries, child processes (e.g.,
+        # renderers or helpers) need time to exit cleanly so that LLVM profile
+        # handlers write out all .profraw files before classification and
+        # merging begin.
+        _wait_for_builddir_processes(args.builddir, max_wait_seconds=30)
+        if remaining := _find_builddir_processes(args.builddir):
+            _try_kill_processes(remaining, max_wait_seconds=30)
+            raise LingeringProcessesError(
+                'Child processes did not exit cleanly after benchmark '
+                f'completion (PIDs: {[p.pid for p in remaining]}); '
+                'discarding profile.'
             )
 
     if args.skip_profdata or args.dry_run:
@@ -883,7 +936,7 @@ def run_benchmark(benchmark: Benchmark, args: OptionsNamespace):
         # basename.
         # e.g., 'default-12345.profraw' -> prefix 'default'
         # e.g., 'renderer-12345.profraw' -> prefix 'renderer'
-        files_by_prefix = {}
+        files_by_prefix: dict[str, list[str]] = {}
         for f in profraw_files:
             filename = os.path.basename(f)
             prefix = (
@@ -909,10 +962,10 @@ def run_benchmark(benchmark: Benchmark, args: OptionsNamespace):
             _LOGGER.warning(f'No non-default profile files found for {name}')
 
     # Test merge to prevent issues like: https://crbug.com/353702041
-    with tempfile.NamedTemporaryFile() as f:
+    with tempfile.NamedTemporaryFile() as tmp_file:
         _LOGGER.debug("Testing profdata merge")
 
-        run_profdata_merge(f.name, [profdata_path], args)
+        run_profdata_merge(tmp_file.name, [profdata_path], args)
 
 
 def run_benchmark_with_repeats(benchmark: Benchmark, args: OptionsNamespace):
@@ -926,7 +979,11 @@ def run_benchmark_with_repeats(benchmark: Benchmark, args: OptionsNamespace):
             _LOGGER.info(f"Benchmark succeeded on attempt {idx + 1}")
 
             return idx
-        except (subprocess.CalledProcessError, MergeError) as e:
+        except (
+            subprocess.CalledProcessError,
+            MergeError,
+            LingeringProcessesError,
+        ) as e:
             if isinstance(e, subprocess.CalledProcessError):
                 if e.stdout:
                     _LOGGER.error(f"Stdout:\n{e.stdout}")
@@ -988,7 +1045,7 @@ def get_stories(benchmark: Benchmark, args: OptionsNamespace):
     return stories
 
 
-def run_benchmarks(benchmarks: List[Benchmark], args: OptionsNamespace):
+def run_benchmarks(benchmarks: list[Benchmark], args: OptionsNamespace):
     fail_count = 0
     for benchmark in benchmarks:
         _LOGGER.info(f"Starting benchmark: {benchmark.name}")
@@ -1014,7 +1071,7 @@ def run_benchmarks(benchmarks: List[Benchmark], args: OptionsNamespace):
 def merge_profdata(
     profile_output_path: str,
     args: OptionsNamespace,
-    benchmarks: Optional[List[Benchmark]] = None,
+    benchmarks: Optional[list[Benchmark]] = None,
 ):
     _LOGGER.info(f"Merging all profdata files into: {profile_output_path}")
     all_profdata = glob.glob(f'{args.profiledir}/*.profdata')
@@ -1052,7 +1109,7 @@ def merge_profdata(
     else:
         benchmark_names = {b.name for b in benchmarks} if benchmarks else set()
         default_profdata = []
-        files_by_prefix = {}
+        files_by_prefix: dict[str, list[str]] = {}
         for f in all_profdata:
             basename = os.path.basename(f)
             stem = (
@@ -1117,6 +1174,12 @@ def write_isolated_script_test_output(
     if output_dir:
         os.makedirs(output_dir, exist_ok=True)
     status = 'PASS' if passed else 'FAIL'
+    test_entry: dict[str, str | bool] = {
+        'expected': 'PASS',
+        'actual': status,
+    }
+    if not passed:
+        test_entry['is_unexpected'] = True
     results = {
         'version': 3,
         'interrupted': False,
@@ -1125,17 +1188,12 @@ def write_isolated_script_test_output(
             start_time if start_time is not None else time.time()
         ),
         'tests': {
-            'generate_profile': {
-                'expected': 'PASS',
-                'actual': status,
-            }
+            'generate_profile': test_entry,
         },
         'num_failures_by_type': {
             status: 1,
         },
     }
-    if not passed:
-        results['tests']['generate_profile']['is_unexpected'] = True
     with open(output_path, 'w') as f:
         json.dump(results, f)
 
@@ -1180,6 +1238,7 @@ def main():
     # On Apple Silicon, Speedometer3 executes quickly enough that 3 repeats and
     # a 5x merge weight (see https://crbug.com/363195532) are used to match the
     # mac-arm-pgo builder configuration.
+    # TODO(crbug.com/590548281): Unify PGO weights across platforms.
     is_mac_arm = (
         not args.android_browser
         and sys.platform == 'darwin'

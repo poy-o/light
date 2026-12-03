@@ -27,6 +27,7 @@
 #include "chrome/browser/actor/ui/actor_ui_state_manager_interface.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/glic/actor/glic_actor_policy_checker.h"
+#include "chrome/browser/glic/browser_ui/glic_modal.h"
 #include "chrome/browser/glic/common/application_hotkey_delegate.h"
 #include "chrome/browser/glic/common/future_browser_features.h"
 #include "chrome/browser/glic/common/glic_navigation.h"
@@ -213,8 +214,13 @@ GlicKeyedService::GlicKeyedService(
                     profile_,
                     actor_keyed_service)),
       is_no_webview_enabled_(
+#if BUILDFLAG(IS_ANDROID)
+          true
+#else
           base::FeatureList::IsEnabled(features::kGlicNoWebview) ||
-          provider_spec().RequiresNoWebview()),
+          provider_spec().RequiresNoWebview()
+#endif
+          ),
       auth_controller_(
           is_no_webview_enabled_
               ? nullptr
@@ -235,7 +241,7 @@ GlicKeyedService::GlicKeyedService(
 
   metrics_->RecordGlicProfilePreferences();
 
-  if (base::FeatureList::IsEnabled(features::kGlicShareImage)) {
+  if (provider_spec().SupportsFeature(GlicFeature::kShareImage)) {
     share_image_handler_ = std::make_unique<GlicShareImageHandler>(*this);
   }
 
@@ -319,9 +325,13 @@ bool GlicKeyedService::IsNoWebviewEnabled(content::BrowserContext* context) {
   // GlicKeyedService; fall back to checking the feature flag for regular
   // profiles.
   Profile* profile = Profile::FromBrowserContext(context);
+#if BUILDFLAG(IS_ANDROID)
+  return profile && profile->IsRegularProfile();
+#else
   return profile && profile->IsRegularProfile() &&
          (base::FeatureList::IsEnabled(features::kGlicNoWebview) ||
           base::FeatureList::IsEnabled(features::kGlicCic));
+#endif
 }
 
 bool GlicKeyedService::IsNoWebviewEnabled() const {
@@ -411,8 +421,16 @@ void GlicKeyedService::CloseAndShutdown(
 }
 
 void GlicKeyedService::CloseAllForLockedFullscreen() {
-  static_cast<GlicInstanceCoordinatorImpl&>(instance_coordinator())
-      .CloseAllForLockedFullscreen();
+  instance_coordinator_->CloseAllForLockedFullscreen();
+  GlicModal::CloseAllForLockedFullscreen();
+  close_all_for_locked_fullscreen_callback_list_.Notify();
+}
+
+base::CallbackListSubscription
+GlicKeyedService::AddCloseAllForLockedFullscreenCallback(
+    base::RepeatingClosure callback) {
+  return close_all_for_locked_fullscreen_callback_list_.Add(
+      std::move(callback));
 }
 
 GlicInstanceCoordinator& GlicKeyedService::instance_coordinator() const {
@@ -534,7 +552,7 @@ base::CallbackListSubscription GlicKeyedService::AddUserInputSubmittedCallback(
 void GlicKeyedService::ShareContextImage(tabs::TabInterface* tab,
                                          content::RenderFrameHost* frame,
                                          const ::GURL& src_url) {
-  CHECK(base::FeatureList::IsEnabled(features::kGlicShareImage));
+  CHECK(provider_spec().SupportsFeature(GlicFeature::kShareImage));
   CHECK(share_image_handler_);
   share_image_handler_->ShareContextImage(tab, frame, src_url);
 }

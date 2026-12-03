@@ -72,14 +72,14 @@
 #include "chrome/browser/ash/fileapi/file_system_backend.h"
 #include "chrome/browser/ash/fileapi/recent_disk_source.h"
 #include "chrome/browser/ash/policy/dlp/dialogs/files_policy_dialog.h"
+#include "chrome/browser/ash/policy/dlp/dlp_file_destination.h"
 #include "chrome/browser/ash/policy/dlp/dlp_files_controller_ash.h"
+#include "chrome/browser/ash/policy/dlp/dlp_rules_manager.h"
+#include "chrome/browser/ash/policy/dlp/dlp_rules_manager_factory.h"
 #include "chrome/browser/ash/policy/dlp/files_policy_notification_manager.h"
 #include "chrome/browser/ash/policy/dlp/files_policy_notification_manager_factory.h"
 #include "chrome/browser/ash/policy/skyvault/policy_utils.h"
 #include "chrome/browser/browser_process.h"
-#include "chrome/browser/chromeos/policy/dlp/dlp_file_destination.h"
-#include "chrome/browser/chromeos/policy/dlp/dlp_rules_manager.h"
-#include "chrome/browser/chromeos/policy/dlp/dlp_rules_manager_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_types.h"
@@ -152,14 +152,11 @@ const char kRootPath[] = "/";
 void GetSizeStatsAsync(const base::FilePath& mount_path,
                        uint64_t* total_size,
                        uint64_t* remaining_size) {
-  std::optional<int64_t> size =
-      base::SysInfo::AmountOfTotalDiskSpace(mount_path);
-  if (size) {
-    *total_size = *size;
-  }
-  size = base::SysInfo::AmountOfFreeDiskSpace(mount_path);
-  if (size) {
-    *remaining_size = *size;
+  const std::optional<base::SysInfo::DiskSpaceInfo> disk_space =
+      base::SysInfo::AmountOfDiskSpace(mount_path);
+  if (disk_space) {
+    *total_size = disk_space->total.InBytes();
+    *remaining_size = disk_space->available.InBytes();
   }
 }
 
@@ -559,11 +556,10 @@ ExtensionFunction::ResponseAction FileWatchFunctionBase::Run() {
   }
 
   // First param is url of a file to watch.
-  if (args().empty() || !args()[0].is_string() ||
-      args()[0].GetString().empty()) {
+  if (args().empty() || !args()[0].is_string() || args()[0].GetStr().empty()) {
     return RespondNow(Error("Empty watch URL"));
   }
-  const std::string& url = args()[0].GetString();
+  std::string_view url = args()[0].GetStr();
 
   Profile* const profile = Profile::FromBrowserContext(browser_context());
   scoped_refptr<storage::FileSystemContext> file_system_context =

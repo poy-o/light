@@ -41,6 +41,7 @@
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
+#include "net/cookies/site_for_cookies.h"
 #include "services/network/public/cpp/features.h"
 #include "services/network/public/cpp/permissions_policy/permissions_policy.h"
 #include "services/network/public/cpp/resource_request.h"
@@ -157,6 +158,9 @@ class ResourceFetcherTestBase : public testing::Test {
 
   class TestResourceLoadObserver final : public ResourceLoadObserver {
    public:
+    explicit TestResourceLoadObserver(ResourceFetcher* fetcher = nullptr)
+        : fetcher_(fetcher) {}
+
     // ResourceLoadObserver implementation.
     void DidStartRequest(const FetchParameters&, ResourceType) override {}
     void WillSendRequest(const ResourceRequest& request,
@@ -167,6 +171,10 @@ class ResourceFetcherTestBase : public testing::Test {
                          const Resource*) override {
       request_ = PartialResourceRequest(request);
       world_for_csp_ = options.WorldForCsp();
+      if (fetcher_) {
+        is_initiating_request_during_will_send_ =
+            fetcher_->IsInitiatingRequest();
+      }
     }
     void DidChangePriority(uint64_t identifier,
                            ResourceLoadPriority,
@@ -185,7 +193,11 @@ class ResourceFetcherTestBase : public testing::Test {
                           base::TimeTicks finish_time,
                           int64_t encoded_data_length,
                           uint64_t encoded_body_length,
-                          int64_t decoded_body_length) override {}
+                          int64_t decoded_body_length) override {
+      if (fetcher_) {
+        is_initiating_request_during_finish_ = fetcher_->IsInitiatingRequest();
+      }
+    }
     void DidFailLoading(const KURL&,
                         uint64_t identifier,
                         const ResourceError&,
@@ -206,6 +218,12 @@ class ResourceFetcherTestBase : public testing::Test {
     const DOMWrapperWorld* GetLastWorldForCsp() const {
       return world_for_csp_.Get();
     }
+    std::optional<bool> IsInitiatingRequestDuringWillSend() const {
+      return is_initiating_request_during_will_send_;
+    }
+    std::optional<bool> IsInitiatingRequestDuringFinish() const {
+      return is_initiating_request_during_finish_;
+    }
 
     void ClearLastRequest() {
       request_ = std::nullopt;
@@ -213,14 +231,18 @@ class ResourceFetcherTestBase : public testing::Test {
     }
 
     void Trace(Visitor* visitor) const override {
+      visitor->Trace(fetcher_);
       visitor->Trace(world_for_csp_);
       ResourceLoadObserver::Trace(visitor);
     }
 
    private:
+    Member<ResourceFetcher> fetcher_;
     std::optional<PartialResourceRequest> request_;
     bool interested_in_all_requests_ = false;
     Member<const DOMWrapperWorld> world_for_csp_;
+    std::optional<bool> is_initiating_request_during_will_send_;
+    std::optional<bool> is_initiating_request_during_finish_;
   };
 
  protected:
@@ -3474,6 +3496,98 @@ TEST_P(ResourceFetcherTest, UpdateImagePrioritiesWithAdditionalRequests) {
   fetcher->UpdateImagePrioritiesAndSpeculativeDecodes();
   EXPECT_EQ(cached_update_count, 1);
   EXPECT_EQ(pending_update_count, 1);
+}
+
+class ResourceFetcherSiteForCookiesTest : public ResourceFetcherTestBase {
+ protected:
+  void SetUp() override {
+    ResourceFetcherTestBase::SetUp();
+    ResourceResponse response(url_);
+    response.SetHttpStatusCode(200);
+    response.SetHttpHeaderField(http_names::kCacheControl,
+                                AtomicString("private, max-age=3600"));
+    platform_->GetURLLoaderMockFactory()->RegisterURL(
+        url_, WrappedResourceResponse(response),
+        test::PlatformTestDataPath(kTestResourceFilename));
+  }
+
+  Resource* FetchAndServe(const net::SiteForCookies& site_for_cookies) {
+    ResourceRequest request(url_);
+    request.SetRequestorOrigin(origin_);
+    request.SetSiteForCookies(site_for_cookies);
+    FetchParameters fetch_params =
+        FetchParameters::CreateForTest(std::move(request));
+    Resource* resource =
+        MockResource::Fetch(fetch_params, CreateFetcher(), nullptr);
+    if (!resource) {
+      return nullptr;
+    }
+    platform_->GetURLLoaderMockFactory()->ServeAsynchronousRequests();
+    EXPECT_TRUE(resource->IsLoaded());
+    EXPECT_TRUE(MemoryCache::Get()->Contains(resource));
+    return resource;
+  }
+
+  const KURL url_{"http://127.0.0.1:8000/foo.js"};
+  const scoped_refptr<const SecurityOrigin> origin_ =
+      SecurityOrigin::Create(url_);
+  const net::SiteForCookies first_party_site_ =
+      net::SiteForCookies::FromUrl(GURL(url_));
+};
+
+TEST_F(ResourceFetcherSiteForCookiesTest, MismatchFirstPartyToCrossSite) {
+  // Fetch the resource in a first-party context.
+  Resource* resource_1 = FetchAndServe(first_party_site_);
+  ASSERT_TRUE(resource_1);
+
+  // A subsequent fetch with an equivalent first-party SiteForCookies should
+  // reuse the cached resource.
+  Resource* resource_2 = FetchAndServe(first_party_site_);
+  EXPECT_EQ(resource_1, resource_2);
+
+  // A subsequent fetch from the same origin in a cross-site context (null
+  // SiteForCookies) must not reuse the first-party cached resource.
+  Resource* resource_3 = FetchAndServe(net::SiteForCookies());
+  ASSERT_TRUE(resource_3);
+  EXPECT_NE(resource_1, resource_3);
+}
+
+TEST_F(ResourceFetcherSiteForCookiesTest, MismatchCrossSiteToFirstParty) {
+  // Fetch the resource in a cross-site context (null SiteForCookies).
+  Resource* resource_1 = FetchAndServe(net::SiteForCookies());
+  ASSERT_TRUE(resource_1);
+
+  // A subsequent fetch in a first-party context must not reuse the resource
+  // cached with a null (cross-site) SiteForCookies.
+  Resource* resource_2 = FetchAndServe(first_party_site_);
+  ASSERT_TRUE(resource_2);
+  EXPECT_NE(resource_1, resource_2);
+}
+
+TEST_P(ResourceFetcherTest, IsInitiatingRequestDuringDirectStartLoad) {
+  auto* fetcher = CreateFetcher();
+  auto* observer = MakeGarbageCollected<TestResourceLoadObserver>(fetcher);
+  fetcher->SetResourceLoadObserver(observer);
+
+  KURL url("https://example.com/image.png");
+  RegisterMockedURLLoad(url);
+  ResourceRequest request(url);
+  request.SetRequestContext(mojom::blink::RequestContextType::IMAGE);
+  FetchParameters params = FetchParameters::CreateForTest(std::move(request));
+  params.SetLazyImageDeferred();
+  Resource* resource =
+      fetcher->RequestResource(params, TestImageResourceFactory(), nullptr);
+  ASSERT_TRUE(resource);
+  ASSERT_TRUE(resource->StillNeedsLoad());
+
+  EXPECT_FALSE(fetcher->IsInitiatingRequest());
+  EXPECT_TRUE(fetcher->StartLoad(resource));
+  EXPECT_FALSE(fetcher->IsInitiatingRequest());
+  EXPECT_EQ(observer->IsInitiatingRequestDuringWillSend(), true);
+  EXPECT_EQ(observer->IsInitiatingRequestDuringFinish(), std::nullopt);
+
+  platform_->GetURLLoaderMockFactory()->ServeAsynchronousRequests();
+  EXPECT_EQ(observer->IsInitiatingRequestDuringFinish(), false);
 }
 
 }  // namespace blink

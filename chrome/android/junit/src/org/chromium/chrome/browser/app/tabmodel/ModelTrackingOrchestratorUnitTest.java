@@ -59,6 +59,7 @@ import org.chromium.chrome.browser.tabmodel.TabGroupObserver;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.tabmodel.TabModelType;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.components.tabs.TabStripCollection;
 import org.chromium.url.GURL;
 import org.chromium.url.JUnitTestGURLs;
@@ -570,8 +571,8 @@ public class ModelTrackingOrchestratorUnitTest {
         verify(mRegularTabModel).addTabGroupObserver(mTabGroupObserverCaptor.capture());
         TabGroupObserver observer = mTabGroupObserverCaptor.getValue();
 
-        Token groupId = Token.createRandom();
-        observer.didChangeTabGroupCollapsed(groupId, true, false);
+        TabGroupId groupId = TabGroupId.generateNew();
+        observer.didChangeTabGroupCollapsed(groupId.getToken(), true, false);
         observer.didChangeTabGroupTitle(groupId, "New Title");
 
         // Verifies saveStructureSnapshot is called for collapsing and title changes.
@@ -1228,7 +1229,7 @@ public class ModelTrackingOrchestratorUnitTest {
         MockTab alreadyPinnedNtp = createTabWithUrl(9, JUnitTestGURLs.NTP_URL);
         alreadyPinnedNtp.setIsPinned(true);
         MockTab alreadyGroupedNtp = createTabWithUrl(10, JUnitTestGURLs.NTP_URL);
-        alreadyGroupedNtp.setTabGroupId(Token.createRandom());
+        alreadyGroupedNtp.setTabGroupId(TabGroupId.generateNew());
 
         for (MockTab t :
                 Arrays.asList(
@@ -1269,7 +1270,7 @@ public class ModelTrackingOrchestratorUnitTest {
         // Active tab change triggers saveStructureSnapshot -> drainDirtyTabs.
         ntpTab.setGurlOverrideForTesting(JUnitTestGURLs.EXAMPLE_URL);
         pinnedNtp.setIsPinned(true);
-        groupedNtp.setTabGroupId(Token.createRandom());
+        groupedNtp.setTabGroupId(TabGroupId.generateNew());
         mRegularTabSupplier.set(ntpTab);
 
         verify(mTabStateStorageService, times(1)).createBatch();

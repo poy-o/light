@@ -2,11 +2,13 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+import {assertNotReachedCase} from '//resources/js/assert.js';
 import type {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
 
 import {LineFocusType} from '../content/read_anything_types.js';
 import type {AudioBrowserProxy} from '../read_aloud/audio_browser_proxy.js';
 import {AudioBrowserProxyImpl} from '../read_aloud/audio_browser_proxy.js';
+import {Colors, LineSpacing} from '../read_anything_webui_enums.mojom-webui.js';
 
 import type {VisualBrowserProxy} from './visual_browser_proxy.js';
 import {VisualBrowserProxyImpl} from './visual_browser_proxy.js';
@@ -161,8 +163,8 @@ export class AppStyleUpdater {
         this.visualBrowserProxy_.getLineSpacing());
     this.setStyle_('--line-height', `${lineHeight}`);
 
-    const minLineHeight = this.visualBrowserProxy_.getLineSpacingValue(
-        this.visualBrowserProxy_.getStandardLineSpacing());
+    const minLineHeight =
+        this.visualBrowserProxy_.getLineSpacingValue(LineSpacing.kStandard);
     const pSpacing = minLineHeight ? (lineHeight / minLineHeight) : lineHeight;
     this.setStyle_('--paragraph-spacing', `${pSpacing}em`);
   }
@@ -266,19 +268,19 @@ export class AppStyleUpdater {
 
   private getCurrentColorSuffix_(): ColorSuffix {
     switch (this.visualBrowserProxy_.getColorTheme()) {
-      case this.visualBrowserProxy_.getLightTheme():
+      case Colors.kLight:
         return ColorSuffix.LIGHT;
-      case this.visualBrowserProxy_.getDarkTheme():
+      case Colors.kDark:
         return ColorSuffix.DARK;
-      case this.visualBrowserProxy_.getYellowTheme():
+      case Colors.kYellow:
         return ColorSuffix.YELLOW;
-      case this.visualBrowserProxy_.getBlueTheme():
+      case Colors.kBlue:
         return ColorSuffix.BLUE;
-      case this.visualBrowserProxy_.getHighContrastTheme():
+      case Colors.kHighContrast:
         return ColorSuffix.HIGH_CONTRAST;
-      case this.visualBrowserProxy_.getLowContrastLightTheme():
+      case Colors.kLowContrastLight:
         return ColorSuffix.LOW_CONTRAST_LIGHT;
-      case this.visualBrowserProxy_.getLowContrastDarkTheme():
+      case Colors.kLowContrastDark:
         return ColorSuffix.LOW_CONTRAST_DARK;
       default:
         return ColorSuffix.DEFAULT;
@@ -289,8 +291,16 @@ export class AppStyleUpdater {
     switch (colorSuffix) {
       case ColorSuffix.DEFAULT:
         return EMPTY_STATE_BODY_DEFAULT;
-      default:
+      case ColorSuffix.DARK:
+      case ColorSuffix.LIGHT:
+      case ColorSuffix.YELLOW:
+      case ColorSuffix.BLUE:
+      case ColorSuffix.HIGH_CONTRAST:
+      case ColorSuffix.LOW_CONTRAST_LIGHT:
+      case ColorSuffix.LOW_CONTRAST_DARK:
         return `${EMPTY_STATE_HEADING}${colorSuffix})`;
+      default:
+        assertNotReachedCase(colorSuffix);
     }
   }
 

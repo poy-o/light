@@ -81,6 +81,7 @@
 #include "net/socket/next_proto.h"
 #include "net/socket/socket_performance_watcher.h"
 #include "net/socket/socket_performance_watcher_factory.h"
+#include "net/socket/socket_tag.h"
 #include "net/socket/udp_client_socket.h"
 #include "net/spdy/multiplexed_session_creation_initiator.h"
 #include "net/third_party/quiche/src/quiche/quic/core/crypto/crypto_protocol.h"
@@ -621,10 +622,13 @@ void QuicSessionRequest::SetSession(
 QuicSessionPool::QuicCryptoClientConfigOwner::QuicCryptoClientConfigOwner(
     NetworkAnonymizationKey network_anonymization_key,
     std::unique_ptr<quic::ProofVerifier> proof_verifier,
-    std::unique_ptr<quic::QuicClientSessionCache> session_cache,
+    std::unique_ptr<QuicTrackingSessionCache> session_cache,
     QuicSessionPool* quic_session_pool)
     : network_anonymization_key_(std::move(network_anonymization_key)),
       config_(std::move(proof_verifier), std::move(session_cache)),
+      // `config_` was just given a QuicTrackingSessionCache.
+      session_cache_(
+          *static_cast<QuicTrackingSessionCache*>(config_.session_cache())),
       clock_(quic_session_pool->clock_for_testing_
                  ? quic_session_pool->clock_for_testing_.get()
                  : base::DefaultClock::GetInstance()),
@@ -740,6 +744,13 @@ QuicSessionPool::CryptoClientConfigHandle::GetConfig() const {
   return map_iterator_->second->config();
 }
 
+std::optional<QuicZeroRttNoTicketReason>
+QuicSessionPool::CryptoClientConfigHandle::TakeNoTicketReasonForLastLookup(
+    const quic::QuicServerId& server_id) {
+  return map_iterator_->second->session_cache().TakeNoTicketReasonForLastLookup(
+      server_id);
+}
+
 QuicSessionPool::QuicSessionPool(
     NetLog* net_log,
     HostResolver* host_resolver,
@@ -774,7 +785,8 @@ QuicSessionPool::QuicSessionPool(
       socket_performance_watcher_factory_(socket_performance_watcher_factory),
       recent_crypto_config_map_(kMaxRecentCryptoConfigs),
       config_(InitializeQuicConfig(*quic_context->params())),
-      ping_timeout_(quic::QuicTime::Delta::FromSeconds(quic::kPingTimeoutSecs)),
+      ping_timeout_(quic::QuicTime::Delta::FromMicroseconds(
+          quic_context->params()->ping_timeout.InMicroseconds())),
       reduced_ping_timeout_(quic::QuicTime::Delta::FromMicroseconds(
           quic_context->params()->reduced_ping_timeout.InMicroseconds())),
       retransmittable_on_wire_timeout_(quic::QuicTime::Delta::FromMicroseconds(
@@ -2398,6 +2410,7 @@ int QuicSessionPool::CreateSessionAsync(
   const bool is_startup_check_socket = ConfigureEmulatedConnectIfEnabled(
       socket.get(), key.session_key().target_network(), network);
   DatagramClientSocket* socket_ptr = socket.get();
+  const SocketTag socket_tag = key.session_key().socket_tag();
   ConnectAndConfigureCallback connect_and_configure_callback = base::BindOnce(
       [](CompletionOnceCallback cb, int rv,
          std::optional<QuicSocketConfigStep> /*error_step*/) {
@@ -2425,8 +2438,7 @@ int QuicSessionPool::CreateSessionAsync(
                             // network that should be used due to connection
                             // migration via ConnectAndConfigureSocket. Instead,
                             // rely on the new parameter in `CreateSocket`.
-                            network, key.session_key().socket_tag(),
-                            is_startup_check_socket);
+                            network, socket_tag, is_startup_check_socket);
   return ERR_IO_PENDING;
 }
 
@@ -3169,8 +3181,8 @@ QuicSessionPool::CreateCryptoConfigHandle(QuicCryptoClientConfigKey key) {
               cert_verifier_, transport_security_state_, sct_auditing_delegate_,
               std::move(hostnames_to_allow_unknown_roots),
               key.network_anonymization_key),
-          std::make_unique<quic::QuicClientSessionCache>(
-              kDefaultQuicSessionCacheSize),
+          std::make_unique<QuicTrackingSessionCache>(
+              kDefaultQuicSessionCacheSize, session_ticket_lookup_history_),
           this);
 
   quic::QuicCryptoClientConfig* crypto_config = crypto_config_owner->config();

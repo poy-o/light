@@ -115,6 +115,20 @@ const base::FeatureParam<bool> kCSDClipboardCopyApiSuspiciousTokenFilter{
     &kClientSideDetectionClipboardCopyApi, "SuspiciousTokenFilter",
     /*default_value=*/true};
 
+BASE_FEATURE(kClientSideDetectionClipboardObfuscationSignals,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+constexpr base::FeatureParam<std::string>
+    kCsdClipboardCopyApiAdditionalDelimiters{
+        &kClientSideDetectionClipboardObfuscationSignals,
+        "AdditionalDelimiters", /*default_value=*/"='&"};
+constexpr base::FeatureParam<std::string> kCsdClipboardCopyApiLocators{
+    &kClientSideDetectionClipboardObfuscationSignals, "Locators",
+    /*default_value=*/"where,which"};
+constexpr base::FeatureParam<int>
+    kCsdClipboardCopyApiVariableExpansionThreshold{
+        &kClientSideDetectionClipboardObfuscationSignals,
+        "VariableExpansionThreshold", /*default_value=*/3};
+
 BASE_FEATURE(kClientSideDetectionCopyFromSurface,
              base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE_PARAM(base::TimeDelta,
@@ -226,16 +240,6 @@ BASE_FEATURE(kClientSideDetectionSecondForceRequestWithDelay,
 constexpr base::FeatureParam<int> kCsdForceRequestDelayMs{
     &kClientSideDetectionSecondForceRequestWithDelay, "RequestDelayMs", 2000};
 
-#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
-BASE_FEATURE(kClientSideDetectionServerModelForScamDetectionDesktop,
-             base::FEATURE_ENABLED_BY_DEFAULT);
-constexpr base::FeatureParam<int>
-    kClientSideDetectionServerModelMaxScansPerDayDesktop{
-        &kClientSideDetectionServerModelForScamDetectionDesktop,
-        "MaxIntelligentScansPerDayDesktop",
-        /*default_value=*/5};
-#endif
-
 #if BUILDFLAG(IS_IOS)
 BASE_FEATURE(kClientSideDetectionServerModelForScamDetectionIos,
              base::FEATURE_DISABLED_BY_DEFAULT);
@@ -302,16 +306,6 @@ BASE_FEATURE(kCreateNotificationsAcceptedClientSafeBrowsingReports,
 
 BASE_FEATURE(kCreateWarningShownClientSafeBrowsingReports,
              base::FEATURE_ENABLED_BY_DEFAULT);
-
-BASE_FEATURE(kDelayedWarnings,
-             "SafeBrowsingDelayedWarnings",
-             base::FEATURE_DISABLED_BY_DEFAULT);
-// If true, a delayed warning will be shown when the user clicks on the page.
-// If false, the warning won't be shown, but a metric will be recorded on the
-// first click.
-constexpr base::FeatureParam<bool> kDelayedWarningsEnableMouseClicks{
-    &kDelayedWarnings, "mouse",
-    /*default_value=*/false};
 
 BASE_FEATURE(kDlpRegionalizedEndpoints, base::FEATURE_ENABLED_BY_DEFAULT);
 
@@ -592,7 +586,7 @@ constexpr base::FeatureParam<bool>
         /*default_value=*/false};
 
 BASE_FEATURE(kSkipImageClassificationScoringForNonPageLoadTriggers,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kSuspiciousSiteTriggerQuotaFeature,
              "SafeBrowsingSuspiciousSiteTriggerQuota",
@@ -646,6 +640,7 @@ base::ListValue GetFeatureStatusList() {
       &kBundledSecuritySettings,
       &kBundledSecuritySettingsAskBeforeHttp,
       &kClientSideDetectionClipboardCopyApi,
+      &kClientSideDetectionClipboardObfuscationSignals,
       &kClientSideDetectionCopyFromSurface,
       &kClientSideDetectionEnabledIos,
       &kClientSideDetectionForcedLlamaRedirectChainKillswitch,
@@ -658,7 +653,6 @@ base::ListValue GetFeatureStatusList() {
       &kClientSideDetectionRedirectChainKillswitch,
       &kClientSideDetectionSecondForceRequestWithDelay,
       &kCreateNotificationsAcceptedClientSafeBrowsingReports,
-      &kDelayedWarnings,
       &kDlpRegionalizedEndpoints,
       &kEnhancedFieldsForSecOps,
       &kEnhancedSafeBrowsingPromo,

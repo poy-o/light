@@ -108,7 +108,10 @@ enum class CannotActReason {
   // the policy. Actuation is disabled because the policy pref default value
   // is disabled.
   kEnterpriseWithoutManagement = 4,
-  kMaxValue = kEnterpriseWithoutManagement,
+  // The profile's Glic provider doesn't support actuation (see
+  // `GlicProviderSpec::IsActuationSupported()`).
+  kProviderUnsupported = 5,
+  kMaxValue = kProviderUnsupported,
 };
 // LINT.ThenChange(//tools/metrics/histograms/metadata/actor/enums.xml:ActorTaskCreateFailedReason)
 
@@ -171,6 +174,25 @@ enum class ClientLoadState {
 // LINT.ThenChange(//chrome/browser/glic/service/glic_invoke_handler.cc:ClientLoadStateToDiagnosticString)
 
 std::ostream& operator<<(std::ostream& os, ClientLoadState state);
+
+// What the guest WebContents is showing.
+// LINT.IfChange(GuestState)
+enum class GuestState {
+  // Navigation in progress or waiting for the Glic web client to connect. Also
+  // the state while an error panel replaces the guest.
+  kLoading,
+  // The Glic web client has connected (`WebClientCreated()`), so the guest can
+  // be displayed. The client may still be initializing; see
+  // `mojom::WebClientState`.
+  kReady,
+  // Guest is displaying a web login or proxy authentication page.
+  kLogin,
+  // Guest is displaying an in-page error page (e.g. /sorry/ or CAPTCHA).
+  kGuestError,
+  // Guest is displaying a security interstitial (e.g. enterprise warning).
+  kSecurityInterstitial,
+};
+// LINT.ThenChange(//tools/metrics/structured/sync/structured.xml,//chrome/browser/glic/service/metrics/glic_invoke_metrics.cc:ToStructuredGuestState)
 
 // Why the Glic client failed to load, i.e. failed to become usable. Scoped to
 // failures that prevent the client from reaching a usable state; errors raised

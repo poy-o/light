@@ -293,9 +293,7 @@ void TabStripSceneLayer::SetProfile(Profile* profile) {
   static_cast<TabStripRootLayer*>(layer().get())->SetProfile(profile);
 }
 
-void TabStripSceneLayer::SetContentTree(JNIEnv* env,
-                                        const JavaRef<jobject>& jcontent_tree) {
-  SceneLayer* content_tree = FromJavaObject(env, jcontent_tree);
+void TabStripSceneLayer::SetContentTree(SceneLayer* content_tree) {
   if (content_tree_ &&
       (!content_tree_->layer()->parent() ||
        content_tree_->layer()->parent()->id() != layer()->id())) {
@@ -318,13 +316,13 @@ void TabStripSceneLayer::SetContentTree(JNIEnv* env,
 void TabStripSceneLayer::BeginBuildingFrame(
     bool visible,
     const JavaRef<jobject>& jresource_manager,
-    const JavaRef<jobject>& jlayer_title_cache) {
+    LayerTitleCache* layer_title_cache) {
   write_index_ = 0;
   group_write_index_ = 0;
   background_layer_->SetHideLayerAndSubtree(!visible);
   resource_manager_ =
       ui::ResourceManagerImpl::FromJavaObject(jresource_manager);
-  layer_title_cache_ = LayerTitleCache::FromJavaObject(jlayer_title_cache);
+  layer_title_cache_ = layer_title_cache;
 }
 
 void TabStripSceneLayer::FinishBuildingFrame() {
@@ -1068,12 +1066,11 @@ void TabStripSceneLayer::PutStripTabLayer(
 }
 
 void TabStripSceneLayer::PutGroupIndicatorLayer(
-    JNIEnv* env,
     bool incognito,
     bool foreground,
     bool collapsed,
     bool show_bubble,
-    const base::android::JavaRef<jobject>& jgroup_token,
+    const base::Token& group_token,
     int32_t tint,
     int32_t reorder_background_tint,
     int32_t bubble_tint,
@@ -1112,10 +1109,9 @@ void TabStripSceneLayer::PutGroupIndicatorLayer(
     }
   }
 
-  const tab_groups::TabGroupId& group_token =
-      tab_groups::TabGroupId::FromRawToken(
-          base::android::TokenAndroid::FromJavaToken(env, jgroup_token));
-  layer->SetProperties(group_token, tint, reorder_background_tint, bubble_tint,
+  const tab_groups::TabGroupId& group_id =
+      tab_groups::TabGroupId::FromRawToken(group_token);
+  layer->SetProperties(group_id, tint, reorder_background_tint, bubble_tint,
                        incognito, foreground, collapsed, show_bubble, x, y,
                        width, height, title_start_padding, title_end_padding,
                        corner_radius, bottom_indicator_width,

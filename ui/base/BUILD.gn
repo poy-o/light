@@ -184,7 +184,6 @@ component("base") {
     "models/tree_model.cc",
     "models/tree_model.h",
     "models/tree_node_iterator.h",
-    "models/tree_node_model.h",
     "nine_image_painter_factory.cc",
     "nine_image_painter_factory.h",
     "page_transition_types.cc",
@@ -480,6 +479,7 @@ component("base") {
     ":ui_data_pack",
     ":webui_resource_path",
     "//base",
+    "//base/i18n:language_tag",
     "//skia",
     "//third_party/abseil-cpp:absl",
     "//ui/base/mojom:ui_base_types",
@@ -501,7 +501,6 @@ component("base") {
     "//net",
     "//third_party/brotli:dec",
     "//third_party/icu",
-    "//third_party/modp_b64",
     "//third_party/zlib",
     "//third_party/zlib/google:compression_utils",
     "//third_party/zstd:decompress",
@@ -808,13 +807,6 @@ static_library("test_support") {
       "test/view_tree_validator.mm",
       "test/windowed_nsnotification_observer.h",
       "test/windowed_nsnotification_observer.mm",
-    ]
-  }
-
-  if (is_win) {
-    sources += [
-      "test/ui_controls_internal_win.cc",
-      "test/ui_controls_internal_win.h",
     ]
   }
 
@@ -1156,7 +1148,7 @@ test("ui_base_unittests") {
       "models/dialog_model_unittest.cc",
       "models/list_model_unittest.cc",
       "models/list_selection_model_unittest.cc",
-      "models/tree_node_model_unittest.cc",
+      "models/tree_model_unittest.cc",
       "text/bytes_formatting_unittest.cc",
       "themed_vector_icon_unittest.cc",
       "webui/web_ui_util_unittest.cc",
@@ -1272,12 +1264,14 @@ test("ui_base_unittests") {
   if (is_win) {
     sources += [
       "dragdrop/os_exchange_data_win_unittest.cc",
+      "fullscreen_win_unittest.cc",
       "view_prop_unittest.cc",
       "win/hwnd_subclass_unittest.cc",
       "win/shell_unittest.cc",
       "win/win_cursor_factory_unittest.cc",
     ]
     deps += [
+      ":fullscreen_win",
       "//ui/base/cursor",
       "//ui/base/cursor/mojom:cursor_type_shared",
       "//ui/base/idle:unit_tests",
@@ -1409,6 +1403,7 @@ if (is_win) {
       "fullscreen_win.cc",
       "fullscreen_win.h",
     ]
+    deps = [ "//base" ]
   }
 }
 

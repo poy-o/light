@@ -197,8 +197,8 @@ class ContextualSearchboxHandler
   // `exclude_page_context_ineligible_tabs` is true, tabs known to be
   // page-context-ineligible (`kNotEligible`) are excluded. Tabs whose
   // `SessionID` is in `always_include_tab_ids` are included even if they are
-  // internal or page-context-ineligible pages (e.g. an NTP tab attached via
-  // Lens Overlay).
+  // internal, AI Mode or page-context-ineligible pages (e.g. an NTP tab
+  // attached via Lens Overlay).
   static std::vector<searchbox::mojom::TabInfoPtr> GetRecentTabInfos(
       BrowserWindowInterface* browser_window_interface,
       std::optional<int> max_tab_suggestions = std::nullopt,
@@ -277,6 +277,7 @@ class ContextualSearchboxHandler
       std::vector<drive_picker_host::mojom::DriveFilePtr> files) override;
   void OnCancel() override;
   void OnError(drive_picker_host::mojom::DrivePickerError error) override;
+  void OnPickerLoaded() override;
 #endif
 
   // Returns true if smart tab sharing is active for the current query.
@@ -417,6 +418,9 @@ class ContextualSearchboxHandler
       GURL url,
       const ui::mojom::WindowOpenDisposition disposition);
 
+  // Opens `url`. An override that navigates the tab hosting this handler must
+  // do so with `OpenUrlAsync()`: that navigation can destroy `this`, and
+  // callers keep using `this` after `OpenUrl()` returns.
   virtual void OpenUrl(GURL url,
                        const ui::mojom::WindowOpenDisposition disposition,
                        base::OnceCallback<void(content::NavigationHandle&)>

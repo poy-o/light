@@ -51,6 +51,7 @@ import org.chromium.chrome.browser.ui.theme.BrandedColorScheme;
 import org.chromium.components.omnibox.AutocompleteMatch;
 import org.chromium.components.omnibox.AutocompleteStopReason;
 import org.chromium.components.omnibox.OmniboxFeatures;
+import org.chromium.omnibox.mojom.NavigationPredictor;
 import org.chromium.ui.AsyncViewProvider;
 import org.chromium.ui.AsyncViewStub;
 import org.chromium.ui.ViewProvider;
@@ -441,12 +442,28 @@ public class AutocompleteCoordinator implements OmniboxSuggestionsVisualState {
         return mMediator.getSuggestionAtForTest(index);
     }
 
-    /** Triggers a prefetch for the default (first) autocomplete suggestion, if available. */
-    public void prefetchDefaultMatch(long eventTime) {
-        AutocompleteMatch suggestion = mMediator.getDefaultMatch();
-        if (suggestion != null) {
-            mMediator.onSuggestionTouchDown(suggestion, 0, eventTime);
-        }
+    /**
+     * Triggers a prefetch for the default (first) autocomplete suggestion, if available and not
+     * already forwarded by the IME action key-down signal.
+     *
+     * @param eventTime Uptime of the triggering input event in milliseconds.
+     * @param navigationPredictor The user interaction that triggered this signal.
+     */
+    public void prefetchDefaultMatch(
+            long eventTime, @NavigationPredictor.EnumType int navigationPredictor) {
+        mMediator.prefetchDefaultMatch(eventTime, navigationPredictor);
+    }
+
+    /**
+     * Handles the IME signal for a touch-down on its action key (e.g. Go/Search), sent before the
+     * key is released. Triggers a prefetch for the default (first) autocomplete suggestion, only if
+     * the suggestions were computed for the current Omnibox text.
+     *
+     * @param downTimeMs The validated touch-down time in the uptimeMillis time base, or {@code
+     *     null} if the IME did not provide a valid timestamp.
+     */
+    public void onImeActionKeyDown(@Nullable Long downTimeMs) {
+        mMediator.onImeActionKeyDown(downTimeMs);
     }
 
     /** Signals that native initialization has completed. */

@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/check_op.h"
 #include "base/command_line.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
@@ -22,7 +23,6 @@
 #include "chrome/browser/bookmarks/bookmark_bar_policy_handler.h"
 #include "chrome/browser/browsing_data/browsing_data_lifetime_policy_handler.h"
 #include "chrome/browser/contextual_tasks/smart_tab_sharing_settings_policy_handler.h"
-#include "chrome/browser/enterprise/reporting/legacy_tech/legacy_tech_report_policy_handler.h"
 #include "chrome/browser/glic/gemini_act_on_web_settings_policy_handler.h"
 #include "chrome/browser/glic/gemini_spark_settings_policy_handler.h"
 #include "chrome/browser/glic/glic_pref_names.h"
@@ -37,7 +37,6 @@
 #include "chrome/browser/policy/developer_tools_policy_handler.h"
 #include "chrome/browser/policy/drive_file_sync_available_policy_handler.h"
 #include "chrome/browser/policy/file_selection_dialogs_policy_handler.h"
-#include "chrome/browser/policy/gemini_enterprise_url_policy_handler.h"
 #include "chrome/browser/policy/homepage_location_policy_handler.h"
 #include "chrome/browser/policy/isolate_origins_policy_handler.h"
 #include "chrome/browser/policy/javascript_policy_handler.h"
@@ -156,6 +155,7 @@
 #include "media/media_buildflags.h"
 #include "pdf/buildflags.h"
 #include "printing/buildflags/buildflags.h"
+#include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/public_buildflags.h"
 #include "ui/accessibility/accessibility_prefs.h"
 
@@ -188,6 +188,11 @@
 
 #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 #include "chrome/browser/enterprise/reporting/extension_request/extension_request_policy_handler.h"
+#endif
+
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || \
+    BUILDFLAG(IS_ANDROID)
+#include "chrome/browser/enterprise/reporting/legacy_tech/legacy_tech_report_policy_handler.h"
 #endif
 
 #if BUILDFLAG(IS_MAC)
@@ -291,6 +296,12 @@
 #include "components/device_signals/core/browser/pref_names.h"  // nogncheck due to crbug.com/40147906
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
+    BUILDFLAG(IS_CHROMEOS)
+#include "chrome/browser/glic/gemini_enterprise/gemini_enterprise_url_policy_handler.h"
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
+        // BUILDFLAG(IS_CHROMEOS)
+
 #if BUILDFLAG(ENTERPRISE_PROXY)
 #include "components/enterprise/net/core/proxy_provisioning_domains_policy_handler.h"
 #endif  // BUILDFLAG(ENTERPRISE_PROXY)
@@ -323,6 +334,9 @@ using ::ash::MagnifierType;
 // clang-format off
 const PolicyToPreferenceMapEntry kSimplePolicyMap[] = {
 // Policies for all platforms - Start
+  { key::kAbusiveExperienceInterventionEnforce,
+    blocked_content::prefs::kAbusiveExperienceInterventionEnforce,
+    base::Value::Type::BOOLEAN },
   { key::kAdsSettingForIntrusiveAdsSites,
     prefs::kManagedDefaultAdsSetting,
     base::Value::Type::INTEGER },
@@ -389,6 +403,9 @@ const PolicyToPreferenceMapEntry kSimplePolicyMap[] = {
   { key::kEditBookmarksEnabled,
     bookmarks::prefs::kEditBookmarksEnabled,
     base::Value::Type::BOOLEAN },
+  { key::kEnableOnlineRevocationChecks,
+    prefs::kCertRevocationCheckingEnabled,
+    base::Value::Type::BOOLEAN },
   { key::kFeedbackSurveysEnabled,
     policy::policy_prefs::kFeedbackSurveysEnabled,
     base::Value::Type::BOOLEAN },
@@ -431,6 +448,9 @@ const PolicyToPreferenceMapEntry kSimplePolicyMap[] = {
     prefs::kOopPrintDriversAllowedByPolicy,
     base::Value::Type::BOOLEAN },
 #endif
+  { key::kRequireOnlineRevocationChecksForLocalAnchors,
+    prefs::kCertRevocationCheckingRequiredLocalAnchors,
+    base::Value::Type::BOOLEAN },
   { key::kSafeBrowsingAllowlistDomains,
     prefs::kSafeBrowsingAllowlistDomains,
     base::Value::Type::LIST },
@@ -633,9 +653,6 @@ const PolicyToPreferenceMapEntry kSimplePolicyMap[] = {
     contextual_search::kSearchContentSharingSettings,
     base::Value::Type::INTEGER },
 #else // !BUILDFLAG(IS_ANDROID)
-  { key::kAbusiveExperienceInterventionEnforce,
-    blocked_content::prefs::kAbusiveExperienceInterventionEnforce,
-    base::Value::Type::BOOLEAN },
   { key::kAccessCodeCastDeviceDuration,
     media_router::prefs::kAccessCodeCastDeviceDuration,
     base::Value::Type::INTEGER },
@@ -686,9 +703,6 @@ const PolicyToPreferenceMapEntry kSimplePolicyMap[] = {
   { key::kDNSInterceptionChecksEnabled,
     prefs::kDNSInterceptionChecksEnabled,
     base::Value::Type::BOOLEAN },
-  { key::kDefaultFileSystemReadGuardSetting,
-    prefs::kManagedDefaultFileSystemReadGuardSetting,
-    base::Value::Type::INTEGER },
   { key::kDefaultFileSystemWriteGuardSetting,
     prefs::kManagedDefaultFileSystemWriteGuardSetting,
     base::Value::Type::INTEGER },
@@ -759,9 +773,6 @@ const PolicyToPreferenceMapEntry kSimplePolicyMap[] = {
 #endif
   { key::kEnableAuthNegotiatePort,
     prefs::kEnableAuthNegotiatePort,
-    base::Value::Type::BOOLEAN },
-  { key::kEnableOnlineRevocationChecks,
-    prefs::kCertRevocationCheckingEnabled,
     base::Value::Type::BOOLEAN },
   { key::kFetchKeepaliveDurationSecondsOnShutdown,
     prefs::kFetchKeepaliveDurationOnShutdown,
@@ -840,9 +851,6 @@ const PolicyToPreferenceMapEntry kSimplePolicyMap[] = {
     base::Value::Type::LIST},
   { key::kPdfUseSkiaRendererEnabled,
     prefs::kPdfUseSkiaRendererEnabled,
-    base::Value::Type::BOOLEAN },
-  { key::kPdfViewerOutOfProcessIframeEnabled,
-    prefs::kPdfViewerOutOfProcessIframeEnabled,
     base::Value::Type::BOOLEAN },
 #if BUILDFLAG(IS_CHROMEOS)
   { key::kPdfXfaFormsEnabled,
@@ -1045,9 +1053,6 @@ const PolicyToPreferenceMapEntry kSimplePolicyMap[] = {
 #endif // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 #if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_WIN) \
      || BUILDFLAG(IS_MAC)
-  { key::kRequireOnlineRevocationChecksForLocalAnchors,
-    prefs::kCertRevocationCheckingRequiredLocalAnchors,
-    base::Value::Type::BOOLEAN },
   { key::kPasswordManagerBlocklist,
     password_manager::prefs::kPasswordManagerBlocklist,
     base::Value::Type::LIST },
@@ -1167,6 +1172,9 @@ const PolicyToPreferenceMapEntry kSimplePolicyMap[] = {
 #if !BUILDFLAG(IS_CHROMEOS)
   { key::kAllowFileSelectionDialogs,
     prefs::kAllowFileSelectionDialogs,
+    base::Value::Type::BOOLEAN },
+  { key::kBrowserNetworkTimeQueriesEnabled,
+    network_time::prefs::kNetworkTimeQueriesEnabled,
     base::Value::Type::BOOLEAN },
   { key::kChromeVariations,
     variations::prefs::kVariationsRestrictionsByPolicy,
@@ -2101,9 +2109,6 @@ const PolicyToPreferenceMapEntry kSimplePolicyMap[] = {
   { key::kForceEphemeralProfiles,
     prefs::kForceEphemeralProfiles,
     base::Value::Type::BOOLEAN },
-  { key::kBrowserNetworkTimeQueriesEnabled,
-    network_time::prefs::kNetworkTimeQueriesEnabled,
-    base::Value::Type::BOOLEAN },
   { key::kExternalProtocolDialogShowAlwaysOpenCheckbox,
     prefs::kExternalProtocolDialogShowAlwaysOpenCheckbox,
     base::Value::Type::BOOLEAN },
@@ -2404,12 +2409,6 @@ const PolicyToPreferenceMapEntry kSimplePolicyMap[] = {
   { key::kShowFullUrlsInAddressBar,
     omnibox::kPreventUrlElisionsInOmnibox,
     base::Value::Type::BOOLEAN },
-  { key::kXSLTEnabled,
-    policy_prefs::kXSLTEnabled,
-    base::Value::Type::BOOLEAN},
-  { key::kStandardizedBrowserZoomEnabled,
-    policy_prefs::kStandardizedBrowserZoomEnabled,
-    base::Value::Type::BOOLEAN},
   { key::kRestrictBackgroundFetchFromServiceWorkerEnabled,
     policy_prefs::kRestrictBackgroundFetchFromServiceWorkerEnabled,
     base::Value::Type::BOOLEAN},
@@ -2524,9 +2523,6 @@ const PolicyToPreferenceMapEntry kSimplePolicyMap[] = {
     base::Value::Type::INTEGER },
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
-  { key::kWebAudioOutputBufferingEnabled,
-    prefs::kWebAudioOutputBufferingEnabled,
-    base::Value::Type::BOOLEAN },
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
   { key::kNTPFooterManagementNoticeEnabled,
     prefs::kNTPFooterManagementNoticeEnabled,
@@ -2561,6 +2557,11 @@ const PolicyToPreferenceMapEntry kSimplePolicyMap[] = {
 const SchemaValidatingPolicyToPreferenceMapEntry kSchemaValidatingPolicyMap[] =
     {
   // Policies for all platforms - Start.
+  { key::kDefaultFileSystemReadGuardSetting,
+    prefs::kManagedDefaultFileSystemReadGuardSetting,
+    SCHEMA_STRICT,
+    SimpleSchemaValidatingPolicyHandler::RECOMMENDED_PROHIBITED,
+    SimpleSchemaValidatingPolicyHandler::MANDATORY_ALLOWED },
 #if !BUILDFLAG(IS_CHROMEOS)
   { key::kManagedClientCertificateForBrowserConfig,
     client_certificates::prefs::kManagedClientCertificateForBrowserConfigPrefs,
@@ -2568,6 +2569,14 @@ const SchemaValidatingPolicyToPreferenceMapEntry kSchemaValidatingPolicyMap[] =
     SimpleSchemaValidatingPolicyHandler::RECOMMENDED_PROHIBITED,
     SimpleSchemaValidatingPolicyHandler::MANDATORY_ALLOWED },
 #endif  // !BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
+  { key::kExemptDomainFileTypePairsFromFileTypeDownloadWarnings,
+    safe_browsing::file_type::prefs::
+        kExemptDomainFileTypePairsFromFileTypeDownloadWarnings,
+    SCHEMA_ALLOW_UNKNOWN,
+    SimpleSchemaValidatingPolicyHandler::RECOMMENDED_PROHIBITED,
+    SimpleSchemaValidatingPolicyHandler::MANDATORY_ALLOWED },
+#endif  // BUILDFLAG(SAFE_BROWSING_AVAILABLE)
   // Policies for all platforms - End.
   // Policies for ChromeOS - Start.
 #if BUILDFLAG(IS_CHROMEOS)
@@ -2589,6 +2598,11 @@ const SchemaValidatingPolicyToPreferenceMapEntry kSchemaValidatingPolicyMap[] =
   { key::kDeviceOnlinePasswordMismatchBehavior,
     ash::prefs::kDeviceOnlinePasswordMismatchBehavior,
     SCHEMA_ALLOW_UNKNOWN,
+    SimpleSchemaValidatingPolicyHandler::RECOMMENDED_PROHIBITED,
+    SimpleSchemaValidatingPolicyHandler::MANDATORY_ALLOWED },
+  { key::kDeviceSystemNetworkRequestsAutoSelectCertificateForUrls,
+    ash::prefs::kDeviceSystemNetworkRequestsAutoSelectCertificateForUrls,
+    SCHEMA_ALLOW_UNKNOWN_AND_INVALID_LIST_ENTRY,
     SimpleSchemaValidatingPolicyHandler::RECOMMENDED_PROHIBITED,
     SimpleSchemaValidatingPolicyHandler::MANDATORY_ALLOWED },
 #endif  // BUILDFLAG(IS_CHROMEOS)
@@ -2656,6 +2670,17 @@ std::unique_ptr<ConfigurationPolicyHandlerList> BuildHandlerList(
         entry.policy_name, entry.preference_path, entry.value_type));
   }
 
+  for (const auto& entry :
+       blink::features::GetEnterprisePolicyFeatureEntries()) {
+    Schema policy_schema = chrome_schema.GetKnownProperty(entry.policy_name);
+    if (!policy_schema.valid()) {
+      continue;
+    }
+    CHECK_EQ(policy_schema.type(), base::Value::Type::BOOLEAN);
+    handlers->AddHandler(std::make_unique<SimplePolicyHandler>(
+        entry.policy_name, entry.pref_name, base::Value::Type::BOOLEAN));
+  }
+
   for (const auto& entry : kSchemaValidatingPolicyMap) {
     handlers->AddHandler(std::make_unique<SimpleSchemaValidatingPolicyHandler>(
         entry.policy_name, entry.preference_path, chrome_schema, entry.strategy,
@@ -2683,8 +2708,11 @@ std::unique_ptr<ConfigurationPolicyHandlerList> BuildHandlerList(
   handlers->AddHandler(
       std::make_unique<
           enterprise_reporting::CloudReportingFrequencyPolicyHandler>());
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || \
+    BUILDFLAG(IS_ANDROID)
   handlers->AddHandler(
       std::make_unique<enterprise_reporting::LegacyTechReportPolicyHandler>());
+#endif
   handlers->AddHandler(std::make_unique<DefaultSearchPolicyHandler>());
   handlers->AddHandler(
       std::make_unique<bookmarks::ManagedBookmarksPolicyHandler>(
@@ -2884,16 +2912,6 @@ std::unique_ptr<ConfigurationPolicyHandlerList> BuildHandlerList(
           SimpleSchemaValidatingPolicyHandler::RECOMMENDED_ALLOWED,
           SimpleSchemaValidatingPolicyHandler::MANDATORY_ALLOWED));
 
-#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
-  handlers->AddHandler(std::make_unique<SimpleSchemaValidatingPolicyHandler>(
-      key::kExemptDomainFileTypePairsFromFileTypeDownloadWarnings,
-      safe_browsing::file_type::prefs::
-          kExemptDomainFileTypePairsFromFileTypeDownloadWarnings,
-      chrome_schema, SCHEMA_ALLOW_UNKNOWN,
-      SimpleSchemaValidatingPolicyHandler::RECOMMENDED_PROHIBITED,
-      SimpleSchemaValidatingPolicyHandler::MANDATORY_ALLOWED));
-#endif
-
   handlers->AddHandler(std::make_unique<SimpleSchemaValidatingPolicyHandler>(
       key::kManagedConfigurationPerOrigin,
       prefs::kManagedConfigurationPerOrigin, chrome_schema,
@@ -3069,10 +3087,13 @@ std::unique_ptr<ConfigurationPolicyHandlerList> BuildHandlerList(
           key::kUserContextAwareAccessSignalsAllowlist,
           enterprise_connectors::kUserContextAwareAccessSignalsAllowlistPref,
           chrome_schema));
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || \
+    BUILDFLAG(IS_ANDROID)
+  handlers->AddHandler(std::make_unique<ThemeColorPolicyHandler>());
+#endif
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
   handlers->AddHandler(std::make_unique<GuestModePolicyHandler>());
   handlers->AddHandler(std::make_unique<LocalSyncPolicyHandler>());
-  handlers->AddHandler(std::make_unique<ThemeColorPolicyHandler>());
   handlers->AddHandler(
       std::make_unique<SingleDeprecatedPolicyToMultipleNewPolicyHandler>(
           std::make_unique<ManagedAccountRestrictionsPolicyHandler>(

@@ -4,10 +4,18 @@
 
 #include "components/metrics/content/subprocess_metrics_provider.h"
 
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
+#include "base/base64.h"
+#include "base/compiler_specific.h"
+#include "base/containers/span.h"
+#include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram.h"
 #include "base/metrics/histogram_snapshot_manager.h"
 #include "base/metrics/persistent_histogram_allocator.h"
@@ -15,6 +23,8 @@
 #include "base/metrics/sparse_histogram.h"
 #include "base/metrics/statistics_recorder.h"
 #include "base/test/bind.h"
+#include "components/metrics/mapping/metrics_name_mapper.h"
+#include "components/metrics/mapping/metrics_name_mapping.pb.h"
 #include "content/public/test/browser_task_environment.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -164,12 +174,45 @@ class SubprocessMetricsProviderTest : public testing::Test {
         id, std::move(allocator));
   }
 
+  class ScopedWebiumMetricsNameMapper {
+   public:
+    ScopedWebiumMetricsNameMapper(
+        content::BrowserTaskEnvironment* task_environment,
+        std::unique_ptr<MetricsNameMapper> mapper)
+        : task_environment_(task_environment), mapper_(std::move(mapper)) {
+      SubprocessMetricsProvider::GetInstance()
+          ->webium_metrics_name_mapper_.swap(mapper_);
+    }
+
+    ScopedWebiumMetricsNameMapper(const ScopedWebiumMetricsNameMapper&) =
+        delete;
+    ScopedWebiumMetricsNameMapper& operator=(
+        const ScopedWebiumMetricsNameMapper&) = delete;
+
+    ~ScopedWebiumMetricsNameMapper() {
+      task_environment_->RunUntilIdle();
+      SubprocessMetricsProvider::GetInstance()
+          ->webium_metrics_name_mapper_.swap(mapper_);
+    }
+
+   private:
+    raw_ptr<content::BrowserTaskEnvironment> task_environment_;
+    std::unique_ptr<MetricsNameMapper> mapper_;
+  };
+
   void DeregisterSubprocessAllocator(content::ChildProcessId id) {
     SubprocessMetricsProvider::GetInstance()->DeregisterSubprocessAllocator(id);
   }
 
   void RecreateTaskRunnerForTesting() {
     SubprocessMetricsProvider::GetInstance()->RecreateTaskRunnerForTesting();
+  }
+
+  std::string_view GetHistogramNameForMerging(
+      bool is_webium_renderer,
+      const base::HistogramBase& histogram LIFETIME_BOUND) {
+    return SubprocessMetricsProvider::GetHistogramNameForMerging(
+        is_webium_renderer, histogram);
   }
 
   content::BrowserTaskEnvironment* task_environment() {
@@ -393,6 +436,124 @@ TEST_F(SubprocessMetricsProviderTest, AllocatorRefCounted) {
                   HistogramData{"_bar", /*total_count=*/1, /*sum=*/84},
                   HistogramData{"_baz", /*total_count=*/3, /*sum=*/6},
                   HistogramData{"_foobar", /*total_count=*/3, /*sum=*/15}));
+}
+
+TEST_F(SubprocessMetricsProviderTest, WebiumRendererExemptFromNameMapping) {
+  MetricsNameMappingConfiguration config;
+  auto* rule = config.add_rules();
+  rule->set_metric_name("_flagged_ruled");
+  rule->set_new_metric_name("_renamed_flagged");
+  rule = config.add_rules();
+  rule->set_metric_name("_unflagged_ruled");
+  rule->set_new_metric_name("_renamed");
+
+  ScopedWebiumMetricsNameMapper scoped_mapper(
+      task_environment(), std::make_unique<MetricsNameMapper>(
+                              base::Base64Encode(config.SerializeAsString())));
+
+  constexpr int32_t kUma = base::HistogramBase::kUmaTargetedHistogramFlag;
+  constexpr int32_t kExempt =
+      kUma | base::HistogramBase::kExemptFromNameMappingFlag;
+  base::Histogram::FactoryGet("_flagged", 1, 100, 10, kExempt)->Add(1);
+  base::Histogram::FactoryGet("_flagged_ruled", 1, 100, 10, kExempt)->Add(2);
+  base::SparseHistogram::FactoryGet("_flagged_sparse", kExempt)->Add(5);
+  base::Histogram::FactoryGet("_unflagged_ruled", 1, 100, 10, kUma)->Add(3);
+  base::Histogram::FactoryGet("_unflagged_dropped", 1, 100, 10, kUma)->Add(4);
+
+  SubprocessMetricsProvider::GetInstance()->RegisterSubprocessAllocator(
+      content::ChildProcessId(123),
+      CreateDuplicateAllocator(
+          base::GlobalHistogramAllocator::ReleaseForTesting()),
+      /*is_webium_renderer=*/true);
+  SubprocessMetricsProvider::MergeHistogramDeltasForTesting();
+  EXPECT_THAT(GetSnapshotHistograms(),
+              UnorderedElementsAre(HistogramData{"_flagged", 1, 1},
+                                   HistogramData{"_renamed_flagged", 1, 2},
+                                   HistogramData{"_flagged_sparse", 1, 5},
+                                   HistogramData{"_renamed", 1, 3}));
+  DeregisterSubprocessAllocator(content::ChildProcessId(123));
+  for (const char* name : {"_flagged", "_renamed_flagged", "_flagged_sparse"}) {
+    base::HistogramBase* merged = base::StatisticsRecorder::FindHistogram(name);
+    ASSERT_TRUE(merged) << name;
+    EXPECT_FALSE(
+        merged->HasFlags(base::HistogramBase::kExemptFromNameMappingFlag));
+  }
+}
+
+TEST_F(SubprocessMetricsProviderTest,
+       WebiumRendererMutatedNameAfterGetHistogramCannotBypassAllowlist) {
+  constexpr std::string_view kAllowedName = "_allowed_metric";
+  constexpr std::string_view kBlockedName = "_blocked_metric";
+  static_assert(kAllowedName.size() == kBlockedName.size());
+
+  MetricsNameMappingConfiguration config;
+  config.add_rules()->set_metric_name(std::string(kAllowedName));
+
+  ScopedWebiumMetricsNameMapper scoped_mapper(
+      task_environment(), std::make_unique<MetricsNameMapper>(
+                              base::Base64Encode(config.SerializeAsString())));
+
+  base::Histogram::FactoryGet(kAllowedName, 1, 100, 10,
+                              base::HistogramBase::kUmaTargetedHistogramFlag)
+      ->Add(42);
+
+  base::GlobalHistogramAllocator* global_allocator =
+      base::GlobalHistogramAllocator::ReleaseForTesting();
+  auto duplicate_allocator = CreateDuplicateAllocator(global_allocator);
+
+  using PersistentHistogramData =
+      base::PersistentHistogramAllocator::PersistentHistogramData;
+  base::PersistentMemoryAllocator::Reference ref = 0;
+  std::unique_ptr<base::HistogramBase> recovered;
+  base::PersistentMemoryAllocator::Iterator mem_iter(
+      duplicate_allocator->memory_allocator());
+  while (base::PersistentMemoryAllocator::Reference candidate =
+             mem_iter.GetNextOfType<PersistentHistogramData>()) {
+    std::unique_ptr<base::HistogramBase> histogram =
+        duplicate_allocator->GetHistogram(candidate);
+    if (histogram && histogram->histogram_name() == kAllowedName) {
+      ref = candidate;
+      recovered = std::move(histogram);
+      break;
+    }
+  }
+  ASSERT_NE(0u, ref);
+  ASSERT_TRUE(recovered);
+  EXPECT_EQ(kAllowedName, recovered->histogram_name());
+
+  // Resolve the allowed name BEFORE mutating shared memory to exercise the
+  // TOCTOU window between allowlist evaluation and merging.
+  std::string_view final_name =
+      GetHistogramNameForMerging(/*is_webium_renderer=*/true, *recovered);
+  ASSERT_EQ(kAllowedName, final_name);
+
+  // Simulate a compromised renderer overwriting the histogram name in shared
+  // memory in-place after GetHistogram() and GetHistogramNameForMerging().
+  size_t alloc_size = 0;
+  PersistentHistogramData* data =
+      duplicate_allocator->memory_allocator()
+          ->GetAsObject<PersistentHistogramData>(ref, &alloc_size);
+  ASSERT_TRUE(data);
+  // SAFETY: `GetAsObject()` guarantees `data` points to an allocation of at
+  // least `alloc_size` valid bytes.
+  base::span<char> name_area =
+      UNSAFE_BUFFERS(base::span(reinterpret_cast<char*>(data), alloc_size))
+          .subspan<offsetof(PersistentHistogramData, name)>();
+  ASSERT_GT(name_area.size(), kBlockedName.size());
+  name_area.copy_prefix_from(kBlockedName);
+  name_area[kBlockedName.size()] = '\0';
+
+  EXPECT_EQ(kAllowedName, final_name);
+  EXPECT_EQ(kAllowedName, recovered->histogram_name());
+  EXPECT_EQ(base::PersistentHistogramAllocator::MergeResult::kSuccess,
+            duplicate_allocator->MergeHistogramDeltaToStatisticsRecorder(
+                recovered.get(), final_name));
+
+  EXPECT_THAT(GetSnapshotHistograms(),
+              UnorderedElementsAre(
+                  HistogramData{kAllowedName, /*count=*/1, /*sum=*/42}));
+  EXPECT_EQ(nullptr, base::StatisticsRecorder::FindHistogram(kBlockedName));
+  EXPECT_NE(nullptr, base::StatisticsRecorder::FindHistogram(kAllowedName));
 }
 
 }  // namespace metrics

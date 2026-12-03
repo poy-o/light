@@ -7,7 +7,6 @@ import("//build/rust/gni_impl/crubit_shared_args.gni")
 import("//build/rust/gni_impl/libclang_args.gni")
 import("//build/rust/rust_static_library.gni")
 import("//build/toolchain/kythe.gni")
-import("//build/toolchain/toolchain.gni")
 import("//build_overrides/crubit.gni")
 
 # Template to generate and build Rust bindings for a set of C++ headers using
@@ -130,6 +129,15 @@ template("rust_api_from_cpp") {
   assert(defined(invoker.bindings_target),
          "Must specify the C/C++ target to make bindings for.")
   _bindings_target = invoker.bindings_target
+
+  # Crubit features for this target (see `crubit_feature_denylists`).
+  _crubit_features = crubit_globally_enabled_features
+  foreach(_denylist, crubit_feature_denylists) {
+    _label = get_label_info(":${target_name}", "label_no_toolchain")
+    if (filter_include([ _label ], _denylist.targets) != []) {
+      _crubit_features -= [ _denylist.feature ]
+    }
+  }
 
   # Mandatory/unavoidable parameter: target_name
   _lib_target_name = target_name
@@ -319,7 +327,7 @@ template("rust_api_from_cpp") {
         {
           t = _current_lib_target_full_label
           h = _rebased_target_headers
-          f = crubit_globally_enabled_features
+          f = _crubit_features
           c = _lib_target_crate_name
         },
       ]
@@ -390,6 +398,13 @@ template("rust_api_from_cpp") {
       ":${_gen_bindings_target_name}",
       "//build/rust/crubit:rust_api_from_cpp_bindings_rs_deps",
     ]
+
+    # The generated `.rs` crate exposes types from `_bindings_target`.  C++
+    # bindings of Rust APIs that use these types (see
+    # `cpp_api_from_rust.bindings_deps`) `#include` the original C++ headers,
+    # and therefore need `_bindings_target` as a (transitive, public)
+    # dependency.
+    public_deps = [ _bindings_target ]
 
     # `_lib_target_crate_name` is either mangled/unique (see calculations above)
     # or forwarded from `invoker.unsafe_globally_unique_crate_name`.
@@ -470,17 +485,7 @@ template("rust_api_from_cpp") {
       rebase_path(_flagfile_path, root_build_dir),
       "--target-args-path",
       rebase_path(_metadata_path, root_build_dir),
-    ]
 
-    # TODO(https://crbug.com/587508854): Remove this block in the CL that rolls
-    # Crubit past the switch from Abseil's `--flagfile` to LLVM's `@<file>`
-    # response files (ToT Crubit is built only when `rust_force_head_revision`
-    # is true; pinned Crubit still requires `--flagfile`).
-    if (!rust_force_head_revision) {
-      args += [ "--use-legacy-abseil-flagfile" ]
-    }
-
-    args += [
       # This `--` is consumed by `argparse` in the wrapper script.  The second
       # `--` (further below) separates `rs_bindings_from_cc` flags from Clang
       # args.

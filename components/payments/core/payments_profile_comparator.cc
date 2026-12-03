@@ -30,8 +30,7 @@ namespace payments {
 PaymentsProfileComparator::PaymentsProfileComparator(
     const base::i18n::LanguageTag& app_locale,
     const PaymentOptionsProvider& options)
-    : autofill::AutofillProfileComparator(app_locale.tag_string()),
-      options_(options) {}
+    : autofill::AutofillProfileComparator(app_locale), options_(options) {}
 
 PaymentsProfileComparator::~PaymentsProfileComparator() = default;
 

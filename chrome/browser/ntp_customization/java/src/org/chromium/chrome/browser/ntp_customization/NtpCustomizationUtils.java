@@ -29,6 +29,7 @@ import static org.chromium.chrome.browser.preferences.ChromePreferenceKeys.NTP_C
 import static org.chromium.chrome.browser.preferences.ChromePreferenceKeys.NTP_CUSTOMIZATION_PRIMARY_COLOR;
 import static org.chromium.chrome.browser.preferences.ChromePreferenceKeys.NTP_CUSTOMIZATION_PRIMARY_COLOR_DARK;
 import static org.chromium.chrome.browser.preferences.ChromePreferenceKeys.NTP_CUSTOMIZATION_PRIMARY_COLOR_FOR_DAILY_REFRESH;
+import static org.chromium.chrome.browser.preferences.ChromePreferenceKeys.NTP_CUSTOMIZATION_SKIP_OS_THEME_COLOR;
 import static org.chromium.chrome.browser.preferences.ChromePreferenceKeys.NTP_CUSTOMIZATION_THEME_IS_SNACKBAR_SHOWN;
 import static org.chromium.chrome.browser.preferences.ChromePreferenceKeys.NTP_CUSTOMIZATION_THEME_TIP_BOTTOM_SHEET_SHOWN_TIMESTAMP_MS;
 import static org.chromium.chrome.browser.url_constants.UrlOverrideUtils.isWebUiNtpOverrideEnabled;
@@ -109,6 +110,7 @@ import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.search_engines.TemplateUrlServiceFactory;
 import org.chromium.chrome.browser.tab.Tab;
+import org.chromium.chrome.browser.util.HashUtil;
 import org.chromium.components.browser_ui.util.GlobalDiscardableReferencePool;
 import org.chromium.components.browser_ui.widget.displaystyle.HorizontalDisplayStyle;
 import org.chromium.components.browser_ui.widget.displaystyle.UiConfig;
@@ -204,14 +206,14 @@ public class NtpCustomizationUtils {
          * @param bitmap The loaded bitmap, or null if loading failed.
          * @param fileIdHash The hash of the image file metadata.
          */
-        void onImageLoaded(@Nullable Bitmap bitmap, String fileIdHash);
+        void onImageLoaded(@Nullable Bitmap bitmap, @Nullable String fileIdHash);
     }
 
     private static class ImageLoadResult {
         public final byte @Nullable [] data;
-        public final String fileIdHash;
+        public final @Nullable String fileIdHash;
 
-        ImageLoadResult(byte @Nullable [] data, String fileIdHash) {
+        ImageLoadResult(byte @Nullable [] data, @Nullable String fileIdHash) {
             this.data = data;
             this.fileIdHash = fileIdHash;
         }
@@ -234,11 +236,16 @@ public class NtpCustomizationUtils {
     static final String NTP_BACKGROUND_IMAGE_FILE_FOR_DAILY_REFRESH =
             "ntp_background_image_for_daily_refresh";
 
+    // Theme collection wallpapers are photos without transparency. JPEG at quality 90 cuts file
+    // size from ~8-10 MB (PNG) to ~0.5-1.5 MB without noticeable quality loss. User-uploaded images
+    // still use PNG to preserve transparency.
+    private static final int THEME_COLLECTION_IMAGE_JPEG_QUALITY = 90;
     private static final int IMAGE_SIZE_FOR_EXTRACTING_COLOR = 100;
     private static final String TAG = "NtpCustomization";
     private static final String DELIMITER = "|";
     private static final int LEGACY_CUSTOM_BACKGROUND_INFO_NUM_FIELDS = 4;
     private static @Nullable ImageFetcher sImageFetcherForTesting;
+    private static @Nullable ImageFetcher sNetworkImageFetcherForTesting;
 
     /**
      * Every list in NTP customization bottom sheets should use this function to get the background
@@ -370,26 +377,47 @@ public class NtpCustomizationUtils {
     }
 
     /**
-     * Returns whether custom Ntp's background theme is enabled.
+     * Returns whether the user is allowed to edit the NTP background theme (custom background
+     * policy enabled, WebUI NTP override not active, and no enterprise BrowserThemeColor policy
+     * set).
+     */
+    public static boolean isNtpThemeEditableByUser() {
+        return isNtpThemeCustomizationEnabledByPolicy()
+                && !isWebUiNtpOverrideEnabled()
+                && NtpCustomizationPolicyManager.getInstance().getPolicyThemeColor() == null;
+    }
+
+    /**
+     * Returns whether the given window and form factor support NTP theme customization (either a
+     * tablet/LFF device or a phone on Android R+ with edge-to-edge enabled), independent of WebUI
+     * NTP override or enterprise policy.
+     */
+    public static boolean isNtpThemeSupportedForDevice(WindowAndroid windowAndroid, boolean isLff) {
+        if (isLff) return true;
+
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                && EdgeToEdgeStateProvider.isEdgeToEdgeEnabledForWindow(windowAndroid);
+    }
+
+    /**
+     * Returns whether the user can edit the NTP background theme on the given window/form factor.
      *
      * @param windowAndroid The instance of {@link WindowAndroid}
      * @param isLff Whether the current device is a large form factor (LFF) device.
      */
-    public static boolean isNtpThemeCustomizationEnabled(
-            WindowAndroid windowAndroid, boolean isLff) {
-        if (!isNtpThemeCustomizationEnabledByPolicy()) {
-            return false;
-        }
+    public static boolean isNtpThemeEditableByUser(WindowAndroid windowAndroid, boolean isLff) {
+        return isNtpThemeEditableByUser() && isNtpThemeSupportedForDevice(windowAndroid, isLff);
+    }
 
+    /**
+     * Returns the managed BrowserThemeColor if it applies to the Java NTP (i.e. not overridden by
+     * WebUI NTP), or null otherwise.
+     */
+    public static @Nullable @ColorInt Integer getEffectivePolicyThemeColor() {
         if (isWebUiNtpOverrideEnabled()) {
-            return false;
+            return null;
         }
-
-        if (isLff) return true;
-
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return false;
-
-        return EdgeToEdgeStateProvider.isEdgeToEdgeEnabledForWindow(windowAndroid);
+        return NtpCustomizationPolicyManager.getInstance().getPolicyThemeColor();
     }
 
     /**
@@ -403,6 +431,13 @@ public class NtpCustomizationUtils {
         @NtpBackgroundType int imageType = getNtpBackgroundType();
         if (imageType == NtpBackgroundType.DEFAULT) {
             return null;
+        }
+
+        @Nullable
+        @ColorInt
+        Integer policyColor = getEffectivePolicyThemeColor();
+        if (policyColor != null) {
+            return NtpCustomizationPolicyManager.getPolicyPrimaryColor(context, policyColor);
         }
 
         NtpThemeDailyRefreshManager ntpThemeDailyRefreshManager =
@@ -508,14 +543,49 @@ public class NtpCustomizationUtils {
 
     /**
      * Gets the current NTP's background type from the SharedPreference. Returns
-     * NtpBackgroundType.DEFAULT if NTP theme customization is disabled by policy.
+     * NtpBackgroundType.DEFAULT if NTP theme customization is disabled by policy, or
+     * NtpBackgroundType.COLOR_FROM_HEX if BrowserThemeColor policy is active and not overridden by
+     * WebUI NTP.
      */
     public static @NtpBackgroundType int getNtpBackgroundType() {
         if (!isNtpThemeCustomizationEnabledByPolicy()) {
             return NtpBackgroundType.DEFAULT;
         }
 
+        if (getEffectivePolicyThemeColor() != null) {
+            return NtpBackgroundType.COLOR_FROM_HEX;
+        }
+
         return getNtpBackgroundTypeFromSharedPreference();
+    }
+
+    /**
+     * Sets whether the browser UI should skip OS dynamic theme colors when the NTP background type
+     * is {@link NtpBackgroundType#DEFAULT}.
+     *
+     * @param skip Whether to skip applying OS dynamic theme colors.
+     */
+    public static void setShouldSkipOsThemeColor(boolean skip) {
+        SharedPreferencesManager prefsManager = ChromeSharedPreferences.getInstance();
+        if (skip) {
+            prefsManager.writeBoolean(NTP_CUSTOMIZATION_SKIP_OS_THEME_COLOR, true);
+        } else {
+            prefsManager.removeKey(NTP_CUSTOMIZATION_SKIP_OS_THEME_COLOR);
+        }
+    }
+
+    /**
+     * Returns whether the browser UI should skip OS dynamic theme colors when no custom NTP theme
+     * is active. Defaults to false, and returns false if NTP theme customization is disabled by
+     * policy.
+     */
+    public static boolean shouldSkipOsThemeColor() {
+        if (!isNtpThemeCustomizationEnabledByPolicy()) {
+            return false;
+        }
+
+        return ChromeSharedPreferences.getInstance()
+                .readBoolean(NTP_CUSTOMIZATION_SKIP_OS_THEME_COLOR, false);
     }
 
     /**
@@ -528,18 +598,21 @@ public class NtpCustomizationUtils {
             NtpBackgroundDataImageBase imageData, @Nullable Bitmap backgroundImageBitmap) {
         String filePath = imageData.getLastUploadImageFilePath();
         File file = getBackgroundImageFileFromPath(filePath);
-        saveBitmapImageToFile(backgroundImageBitmap, file);
+        boolean useJpeg = imageData.getBackgroundType() == NtpBackgroundType.THEME_COLLECTION;
+        saveBitmapImageToFile(backgroundImageBitmap, file, useJpeg);
         imageData.setIsBitmapSaved(backgroundImageBitmap != null);
     }
 
     /**
-     * Saves the background image if it isn't null, otherwise removes the file.
+     * Saves the background image to disk, or deletes the file if the bitmap is null.
      *
-     * @param backgroundImageBitmap The bitmap of the background image.
+     * @param backgroundImageBitmap The bitmap to save.
      * @param file The file to save the image to.
+     * @param useJpeg Whether to compress as JPEG instead of PNG.
      */
     @VisibleForTesting
-    public static void saveBitmapImageToFile(@Nullable Bitmap backgroundImageBitmap, File file) {
+    public static void saveBitmapImageToFile(
+            @Nullable Bitmap backgroundImageBitmap, File file, boolean useJpeg) {
         if (backgroundImageBitmap == null) {
             deleteBackgroundImageFile(file);
             return;
@@ -548,7 +621,7 @@ public class NtpCustomizationUtils {
         new BackgroundOnlyAsyncTask<Void>() {
             @Override
             protected Void doInBackground() {
-                saveBitmapImageToFileImpl(backgroundImageBitmap, file);
+                saveBitmapImageToFileImpl(backgroundImageBitmap, file, useJpeg);
                 return null;
             }
         }.executeOnExecutor(AsyncTask.THREAD_POOL_EXECUTOR);
@@ -628,11 +701,16 @@ public class NtpCustomizationUtils {
      *
      * @param backgroundImageBitmap The bitmap to save.
      * @param file The file to save the image to.
+     * @param useJpeg Whether to compress as JPEG instead of lossless PNG.
      * @return Whether the image is saved.
      */
-    private static boolean saveBitmapImageToFileImpl(Bitmap backgroundImageBitmap, File file) {
+    private static boolean saveBitmapImageToFileImpl(
+            Bitmap backgroundImageBitmap, File file, boolean useJpeg) {
+        Bitmap.CompressFormat format =
+                useJpeg ? Bitmap.CompressFormat.JPEG : Bitmap.CompressFormat.PNG;
+        int quality = useJpeg ? THEME_COLLECTION_IMAGE_JPEG_QUALITY : 100;
         try (FileOutputStream fileOutputStream = new FileOutputStream(file)) {
-            return backgroundImageBitmap.compress(Bitmap.CompressFormat.PNG, 100, fileOutputStream);
+            return backgroundImageBitmap.compress(format, quality, fileOutputStream);
         } catch (IOException e) {
             Log.i(TAG, "Failed to save background image to: " + file.getAbsolutePath());
             return false;
@@ -653,31 +731,36 @@ public class NtpCustomizationUtils {
      * @param fileName The file name of the upload image file to create.
      */
     public static File createThemeImageFileInDir(String fileName, String dirName) {
-        File themeImageDir = new File(ContextUtils.getApplicationContext().getFilesDir(), dirName);
+        File file = getThemeImageFileWithoutCreatingDir(fileName, dirName);
+        File themeImageDir = file.getParentFile();
         // Check if the directory already exists; if not, create it.
-        if (!themeImageDir.exists()) {
+        if (themeImageDir != null && !themeImageDir.exists()) {
             themeImageDir.mkdirs();
         }
 
-        return new File(themeImageDir, fileName);
+        return file;
     }
 
-    /** Returns a unique file name from the path. */
-    public static @Nullable String getFileName(@Nullable String path) {
-        if (path == null || path.isEmpty()) {
-            return null;
-        }
+    /**
+     * Returns the {@link File} for a theme image in {@code dirName} without creating directories on
+     * disk.
+     *
+     * @param fileName The file name of the image.
+     * @param dirName The subdirectory name under the app files directory.
+     */
+    private static File getThemeImageFileWithoutCreatingDir(String fileName, String dirName) {
+        return new File(
+                new File(ContextUtils.getApplicationContext().getFilesDir(), dirName), fileName);
+    }
 
-        // Find the position of the last File.separator ("/").
-        int lastFileSeparatorIndex = path.lastIndexOf(File.separator);
+    /**
+     * Returns a SHA-256 hash of {@code url} to use as the local image file name. Returns null if
+     * {@code url} is empty or invalid.
+     */
+    public static @Nullable String getFileIdHashFromUrl(@Nullable GURL url) {
+        if (GURL.isEmptyOrInvalid(url)) return null;
 
-        // If lastFileSeparatorIndex is -1, it means file separator wasn't found in the string.
-        if (lastFileSeparatorIndex == -1) {
-            return path;
-        }
-
-        // Extract everything after the last file separator.
-        return path.substring(lastFileSeparatorIndex + 1);
+        return HashUtil.getSha256Hash(new HashUtil.Params(url.getSpec()));
     }
 
     /**
@@ -1145,6 +1228,7 @@ public class NtpCustomizationUtils {
         prefsManager.removeKey(ChromePreferenceKeys.NTP_CUSTOMIZATION_THEME_COLOR_ID);
         prefsManager.removeKey(
                 ChromePreferenceKeys.NTP_CUSTOMIZATION_CHROME_COLOR_DAILY_REFRESH_ENABLED);
+        prefsManager.removeKey(NTP_CUSTOMIZATION_SKIP_OS_THEME_COLOR);
         prefsManager.removeKey(NTP_CUSTOMIZATION_BACKGROUND_IMAGE_FILE_PATH);
         prefsManager.removeKey(NTP_CUSTOMIZATION_PRIMARY_COLOR);
         prefsManager.removeKey(NTP_CUSTOMIZATION_PRIMARY_COLOR_DARK);
@@ -1165,6 +1249,7 @@ public class NtpCustomizationUtils {
     public static void resetNtpCustomBackgroundDataForPolicy() {
         SharedPreferencesManager prefsManager = ChromeSharedPreferences.getInstance();
         if (!prefsManager.contains(NTP_CUSTOMIZATION_BACKGROUND_TYPE)
+                && !prefsManager.contains(NTP_CUSTOMIZATION_SKIP_OS_THEME_COLOR)
                 && prefsManager
                         .readStringsWithPrefix(
                                 ChromePreferenceKeys.NTP_CUSTOMIZATION_SYNC_HISTORY_DATA)
@@ -1186,9 +1271,8 @@ public class NtpCustomizationUtils {
     public static boolean supportsEnableEdgeToEdgeOnTop(
             WindowAndroid windowAndroid, boolean isLff) {
         return !isLff
-                && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
                 && isNtpThemeCustomizationEnabledByPolicy()
-                && EdgeToEdgeStateProvider.isEdgeToEdgeEnabledForWindow(windowAndroid);
+                && isNtpThemeSupportedForDevice(windowAndroid, isLff);
     }
 
     /**
@@ -1310,7 +1394,7 @@ public class NtpCustomizationUtils {
     }
 
     /**
-     * Creates an {@link ImageFetcher} for fetching theme collection images.
+     * Creates an {@link ImageFetcher} with in-memory and disk caches, for preview thumbnails.
      *
      * @param profile The profile to create the image fetcher for.
      */
@@ -1323,6 +1407,21 @@ public class NtpCustomizationUtils {
                 ImageFetcherConfig.IN_MEMORY_WITH_DISK_CACHE,
                 profile.getProfileKey(),
                 GlobalDiscardableReferencePool.getReferencePool());
+    }
+
+    /**
+     * Creates a network-only {@link ImageFetcher} without in-memory or disk caches, for full-size
+     * theme collection images. NTP saves those images to its own files on disk.
+     *
+     * @param profile The profile to create the image fetcher for.
+     */
+    public static ImageFetcher createNetworkImageFetcher(Profile profile) {
+        if (sNetworkImageFetcherForTesting != null) {
+            return sNetworkImageFetcherForTesting;
+        }
+
+        return ImageFetcherFactory.createImageFetcher(
+                ImageFetcherConfig.NETWORK_ONLY, profile.getProfileKey());
     }
 
     /**
@@ -1600,7 +1699,10 @@ public class NtpCustomizationUtils {
             @Override
             protected @Nullable Integer doInBackground() {
                 mIsImageSaved =
-                        saveBitmapImageToFileImpl(bitmap, createDailyRefreshBackgroundImageFile());
+                        saveBitmapImageToFileImpl(
+                                bitmap,
+                                createDailyRefreshBackgroundImageFile(),
+                                /* useJpeg= */ true);
                 return mIsImageSaved ? getContentBasedSeedColor(bitmap) : null;
             }
 
@@ -1715,13 +1817,39 @@ public class NtpCustomizationUtils {
     }
 
     /**
-     * Applies the daily refresh theme collection image by overwriting the current theme collection
-     * image settings with the daily refresh settings. This includes updating SharedPreferences and
-     * renaming the background image file.
+     * Makes the pre-fetched daily refresh image the current background. Copies its info, matrices,
+     * and primary color in SharedPreferences, clears the daily refresh keys, and moves the image
+     * file on a background thread.
+     *
+     * <p>When NTP theme sync is enabled, the image is moved into {@code theme_collection_images/}
+     * under the hash of its URL. Once the move succeeds, {@code onImageMoved} runs on the
+     * background thread. When sync is disabled, the image is moved to {@code ntp_background_image}
+     * and {@code onImageMoved} is not called.
+     *
+     * @param onImageMoved Called on a background thread with the rotated background data after the
+     *     image file is moved when NTP theme sync is enabled.
      */
-    public static void commitThemeCollectionDailyRefresh() {
+    public static void commitThemeCollectionDailyRefresh(
+            Callback<NtpBackgroundDataThemeCollection> onImageMoved) {
+        @Nullable CustomBackgroundInfo dailyRefreshInfo =
+                getDailyRefreshCustomBackgroundInfoFromSharedPreference();
+        if (dailyRefreshInfo == null) return;
+
+        @Nullable String fileIdHash =
+                isNTPCustomizationSyncEnabled()
+                        ? getFileIdHashFromUrl(dailyRefreshInfo.backgroundUrl)
+                        : null;
+        // Build the path without touching disk on the UI thread. The directory is created on the
+        // background thread.
+        File targetFile =
+                fileIdHash != null
+                        ? getThemeImageFileWithoutCreatingDir(
+                                fileIdHash, NTP_THEME_COLLECTION_IMAGES_DIR)
+                        : createBackgroundImageFile();
+
         // 1. Overwrite current theme collection image info with daily refresh image info in
         // SharedPreferences.
+        setBackgroundImageFilePathToSharedPreference(targetFile.getAbsolutePath());
         BackgroundImageInfo dailyRefreshNtpBackgroundImageInfo =
                 readDailyRefreshNtpBackgroundImageInfo();
         if (dailyRefreshNtpBackgroundImageInfo != null) {
@@ -1736,41 +1864,64 @@ public class NtpCustomizationUtils {
         } else {
             removeCustomizedPrimaryColorFromSharedPreference();
         }
-        CustomBackgroundInfo dailyRefreshCustomBackgroundInfo =
-                getDailyRefreshCustomBackgroundInfoFromSharedPreference();
-        if (dailyRefreshCustomBackgroundInfo != null) {
-            setCustomBackgroundInfoToSharedPreference(dailyRefreshCustomBackgroundInfo);
-        }
+        setCustomBackgroundInfoToSharedPreference(dailyRefreshInfo);
 
         // 2. Remove the daily refresh info from SharedPreferences.
         removeDailyRefreshNtpBackgroundImageInfo();
         removeDailyRefreshCustomizedPrimaryColorFromSharedPreference();
         removeDailyRefreshCustomBackgroundInfoFromSharedPreference();
 
-        // 3. Atomically swap the image files in the background.
+        // 3. Move the image file on a background thread.
         new BackgroundOnlyAsyncTask<Void>() {
             @Override
             protected Void doInBackground() {
-                File dailyRefreshBackgroundImageFile = createDailyRefreshBackgroundImageFile();
-                if (!dailyRefreshBackgroundImageFile.exists()) {
+                if (!moveDailyRefreshImageFile(targetFile) || fileIdHash == null) {
                     return null;
                 }
 
-                File mainFile = createBackgroundImageFile();
-                // Delete the old main file before renaming. This is necessary because renameTo
-                // might fail if the destination file already exists on some systems.
-                if (mainFile.exists()) {
-                    mainFile.delete();
-                }
-
-                if (!dailyRefreshBackgroundImageFile.renameTo(mainFile)) {
-                    Log.i(TAG, "Failed to rename daily refresh background image file.");
-                    // As a fallback, try to delete the daily refresh file to clean up.
-                    dailyRefreshBackgroundImageFile.delete();
-                }
+                // Build this on the background thread because its constructor checks and creates
+                // the image directory on disk.
+                NtpBackgroundDataThemeCollection rotatedData =
+                        new NtpBackgroundDataThemeCollection(
+                                PlatformType.ANDROID,
+                                dailyRefreshInfo,
+                                dailyRefreshNtpBackgroundImageInfo,
+                                /* bitmap= */ null,
+                                dailyRefreshPrimaryColor,
+                                fileIdHash);
+                // The image file was moved into place above, so mark it as saved on disk.
+                rotatedData.setIsBitmapSaved(/* isBitmapSaved= */ true);
+                onImageMoved.onResult(rotatedData);
                 return null;
             }
         }.executeOnExecutor(AsyncTask.THREAD_POOL_EXECUTOR);
+    }
+
+    /**
+     * Moves the daily refresh image file to {@code targetFile}, replacing any existing file. If the
+     * move fails, the daily refresh file is deleted to clean up. Runs on a background thread.
+     *
+     * @param targetFile The destination file for the rotated background image.
+     * @return Whether the file was moved.
+     */
+    private static boolean moveDailyRefreshImageFile(File targetFile) {
+        File dailyRefreshBackgroundImageFile = createDailyRefreshBackgroundImageFile();
+        if (!dailyRefreshBackgroundImageFile.exists()) return false;
+
+        File parentDir = targetFile.getParentFile();
+        if (parentDir != null && !parentDir.exists() && !parentDir.mkdirs()) {
+            Log.i(TAG, "Failed to create directory for daily refresh background image file.");
+            return false;
+        }
+
+        // On Android, renameTo replaces an existing file directly. Do not delete targetFile first,
+        // so a shared image file is kept if the rename fails.
+        if (dailyRefreshBackgroundImageFile.renameTo(targetFile)) return true;
+
+        Log.i(TAG, "Failed to rename daily refresh background image file.");
+        // As a fallback, try to delete the daily refresh file to clean up.
+        dailyRefreshBackgroundImageFile.delete();
+        return false;
     }
 
     /**
@@ -1940,11 +2091,18 @@ public class NtpCustomizationUtils {
         prefsManager.removeKey(NTP_CUSTOMIZATION_THEME_IS_SNACKBAR_SHOWN);
         prefsManager.removeKey(NTP_CUSTOMIZATION_LAST_APPLY_THEME_TIMESTAMP_MS);
         NtpBackgroundDataManager.resetSharedPreference();
+        NtpCustomizationPolicyManager.resetSharedPreferenceForTesting();
     }
 
     public static void setImageFetcherForTesting(ImageFetcher imageFetcher) {
         sImageFetcherForTesting = imageFetcher;
         ResettersForTesting.register(() -> sImageFetcherForTesting = null);
+    }
+
+    /** Sets the {@link ImageFetcher} returned by {@link #createNetworkImageFetcher} in tests. */
+    public static void setNetworkImageFetcherForTesting(ImageFetcher imageFetcher) {
+        sNetworkImageFetcherForTesting = imageFetcher;
+        ResettersForTesting.register(() -> sNetworkImageFetcherForTesting = null);
     }
 
     /**
@@ -1960,7 +2118,8 @@ public class NtpCustomizationUtils {
         new AsyncTask<ImageLoadResult>() {
             @Override
             protected ImageLoadResult doInBackground() {
-                String fileIdHash = NtpBackgroundDataUtils.getMetadataFingerprint(context, uri);
+                @Nullable String fileIdHash =
+                        NtpBackgroundDataUtils.getMetadataFingerprint(context, uri);
                 try (AssetFileDescriptor afd =
                         context.getContentResolver().openAssetFileDescriptor(uri, "r")) {
                     if (afd != null) {
@@ -2022,9 +2181,24 @@ public class NtpCustomizationUtils {
         prefsManager.removeKey(NTP_CUSTOMIZATION_THEME_TIP_BOTTOM_SHEET_SHOWN_TIMESTAMP_MS);
     }
 
-    /** Returns whether NTP theme customization sync is enabled. */
+    /**
+     * Returns whether the NTP theme customization sync feature flag is enabled. Callers that have a
+     * {@link WindowAndroid} should prefer {@link #isNTPCustomizationSyncEnabled(WindowAndroid,
+     * boolean)} so policy, form factor, and window eligibility are also checked.
+     */
     public static boolean isNTPCustomizationSyncEnabled() {
         return ChromeFeatureList.sNewTabPageCustomizationThemeSync.isEnabled();
+    }
+
+    /**
+     * Returns whether NTP theme customization sync is enabled for the given window and form factor.
+     *
+     * @param windowAndroid The instance of {@link WindowAndroid}.
+     * @param isLff Whether the current device is a large form factor (LFF) device.
+     */
+    public static boolean isNTPCustomizationSyncEnabled(
+            WindowAndroid windowAndroid, boolean isLff) {
+        return isNTPCustomizationSyncEnabled() && isNtpThemeEditableByUser(windowAndroid, isLff);
     }
 
     /**

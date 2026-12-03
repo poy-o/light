@@ -59,6 +59,7 @@
 <translation id="1183189057400844278">आफ्नो Google खातामा सेभ गरिएका पासवर्डहरू सधैँ प्रयोग गर्न सकियोस् भन्नाका लागि आफ्नो पहिचान पुष्टि गर्नुहोस्</translation>
 <translation id="1187810343066461819">यो कारबाट बुकमार्क, हिस्ट्री र अन्य डेटा पनि मेटाउनुहोस्</translation>
 <translation id="1191987227666124897">अप्ट-आउट गर्ने अनुरोध</translation>
+<translation id="119220636935771414">निष्क्रिय ट्याबहरू, अन्य डिभाइसका समूहहरू</translation>
 <translation id="1193729455103054076">भरपर्दो पासवर्ड प्रयोग गर्ने हो?</translation>
 <translation id="11947597112837849">इमेल ठेगाना</translation>
 <translation id="1197267115302279827">बुकमार्कहरू सार्नुहोस्</translation>
@@ -115,6 +116,7 @@
 Chrome मा तपाईंलाई अझ राम्रो ब्राउजिङ सुविधा दिने प्रयोजनका लागि जानकारी प्रयोग गर्ने अन्य सेटिङ मिलाउन <ph name="BEGIN_LINK2" />Google का सेवाहरू<ph name="END_LINK2" />मा जानुहोस्।</translation>
 <translation id="1407069428457324124">अँध्यारो थिम</translation>
 <translation id="1407135791313364759">सबै खोल्नुहोस्</translation>
+<translation id="1408135466133328510">डिफल्ट जुम, क्याप्सनहरू</translation>
 <translation id="1409879593029778104"><ph name="FILE_NAME" /> फाइल पहिल्यै अवस्थित भएकाले डाउनलोड रोकियो।</translation>
 <translation id="1413446866325418126">आफ्नो Google खातामा डेटा सेभ गर्नुहोस्</translation>
 <translation id="1414919006379339073">हालको विन्डो बन्द गर्नुहोस्</translation>
@@ -177,6 +179,7 @@ Chrome मा तपाईंलाई अझ राम्रो ब्राउ
 <translation id="1672586136351118594">फेरि नदेखाउनुहोस्</translation>
 <translation id="1683774088349393383">\u0020र <ph name="MONTHS_ARCHIVED" /> महिनापछि बन्द गरिन्छन्</translation>
 <translation id="1689333818294560261">उपनाम</translation>
+<translation id="1692712537475336402">ब्राउजिङ डेटा, सुरक्षा जाँच</translation>
 <translation id="1696555181932908973">तपाईं <ph name="SITE_ETLD_PLUS_ONE" /> मा जाने अन्य तरिका अपनाई हेर्न सक्नुहुन्छ।</translation>
 <translation id="1702543251015153180">अँध्यारो थिमसम्बन्धी सेटिङ बदल्ने हो?</translation>
 <translation id="1702907158640575240">व्यवस्थापन गरिएको ब्राउजर</translation>
@@ -210,6 +213,7 @@ Chrome मा तपाईंलाई अझ राम्रो ब्राउ
 <translation id="1820408774134375111">साइन इन गर्ने पुछारको पाना</translation>
 <translation id="1824902652744048041">"ब्राउजिङ डेटा मेटाउनुहोस्" मा ट्याप गर्नुहोस्</translation>
 <translation id="1829244130665387512">पृष्ठमा फेला पार्नुहोस्</translation>
+<translation id="1831587114257679402">तपाईं ढुक्क भएर ब्राउज गर्न सक्नुहोस् भन्नाका लागि सुरक्षालाई ध्यानमा राखेर बनाइएको</translation>
 <translation id="1832459821645506983">अँ, म सहमत छु</translation>
 <translation id="1845958458910716240">तपाईंको जानकारीको सुरक्षार्थ Chrome लाई तपाईंले हालसालै नखोलेका साइटहरूलाई दिइएका अनुमति रद्द गर्न दिनुहोस्</translation>
 <translation id="1851551847729706116">यो ट्याबमा <ph name="TAB_NAME" /> सेयर गरिँदै छ</translation>
@@ -980,7 +984,6 @@ Chrome मा तपाईंलाई अझ राम्रो ब्राउ
 <translation id="4777866634702576038">ट्याब समूह मेटाउने हो?</translation>
 <translation id="4778653490315793244">कुनै पनि सामग्री छैन</translation>
 <translation id="4782929588435725897"><ph name="SEARCH_ENGINE" /> तपाईंको डिफल्ट सर्च इन्जिन हो</translation>
-<translation id="4784349455504343791"><ph name="WEBSITE_ORIGIN" /> ले तपाईंको डिजिटल वालेटमा भएको व्यक्तिगत जानकारी प्रयोग गर्ने अनुमति माग्दै छ।</translation>
 <translation id="4787736314074622408">तपाईं <ph name="ITEM_TITLE" /> मेटाउन चाहनुहुन्छ?</translation>
 <translation id="4793679854893018356">Chrome ले तपाईंलाई कसरी सुरक्षित राख्छ भन्ने कुरा जान्नुहोस्</translation>
 <translation id="4794291718671962615">(<ph name="MEGABYTES" />) <ph name="URL" /></translation>
@@ -2084,8 +2087,10 @@ Chrome मा तपाईंलाई अझ राम्रो ब्राउ
 <translation id="8863714995118816041"><ph name="SITE_NAME" /> लाई फेरि अनुमतिहरू दिइएका छन्</translation>
 <translation id="8864055848767439877"><ph name="APP_NAME" /> सँग <ph name="TAB_NAME" /> आदान प्रदान गर्दै</translation>
 <translation id="8865415417596392024">तपाईंको खातामा रहेको Chrome को डेटा</translation>
+<translation id="8866771569205959287">रुचाइएका भाषाहरू, अनुवादहरू</translation>
 <translation id="886968456388055613">ब्राउज गर्ने व्यक्तिअनुसार फिल्टर गर्नुहोस्</translation>
 <translation id="8872506776304248286">एपमा खोल्नुहोस्</translation>
+<translation id="8876112961028111440">आफ्ना सबै डिभाइसमा आफ्ना बुकमार्क, पासवर्ड, अटोफिलसम्बन्धी जानकारी र थप कुराहरू प्राप्त गर्न साइन इन गर्नुहोस्।</translation>
 <translation id="8880275451109933094">दुई वटा पेज देखिने भ्यू</translation>
 <translation id="8890668505403261809">आफ्ना इन्कोग्निटो ट्याबहरू खोज्नुहोस्</translation>
 <translation id="8892234476517513962">तपाईं साइन इन अवस्थामै हुनुहुन्छ</translation>
@@ -2157,6 +2162,7 @@ Chrome मा तपाईंलाई अझ राम्रो ब्राउ
 <translation id="9106148373857059373">बुकमार्क सेभ गर्ने फ्लो बन्द गरिएको छ</translation>
 <translation id="9108808586816295166">सुरक्षित DNS सधैँ उपलब्ध नहुन सक्छ</translation>
 <translation id="9112483451228487295">ब्राउजिङ डेटा तुरुन्तै मेटाउनुहोस्</translation>
+<translation id="9114157328827328761">थिम, होमपेज, टुलबारको सर्टकट</translation>
 <translation id="9124978074365039456">आफ्नो डिभाइसको क्यामेरा र फोटो ग्यालेरी प्रयोग गरी आफूले फोटोमा देखेका कुराहरू किनमेल, अनुवाद तथा पहिचान गर्नुहोस्</translation>
 <translation id="9130135798965366513"><ph name="IDENTITY_PROVIDER_ETLD_PLUS_ONE" /> ले जारी राख्ने प्रयोजनका लागि तपाईंको <ph name="FIELDS_STRING" /> यो साइटसँग सेयर गर्ने छ। यो साइटको <ph name="BEGIN_LINK1" />गोपनीयता नीति<ph name="END_LINK1" /> र <ph name="BEGIN_LINK2" />सेवाका सर्तहरू<ph name="END_LINK2" /> हेर्नुहोस्।</translation>
 <translation id="9133397713400217035">अफलाइनमा अन्वेषण गर्नुहोस्</translation>
@@ -2166,7 +2172,6 @@ Chrome मा तपाईंलाई अझ राम्रो ब्राउ
 <translation id="9153056436992761257">आफूले एड्रेस बार राख्न चाहेको स्थान छनौट गर्नुहोस्</translation>
 <translation id="9157212632995922070"><ph name="SITE_ETLD_PLUS_ONE" /> मा जारी राख्नका निम्ति कुनै खाता छनौट गर्नुहोस्</translation>
 <translation id="9158770349521403363">सामग्री मात्र सेयर गर्नुहोस्</translation>
-<translation id="9161172953291434881">तपाईंलाई यो साइटले तपाईंको जानकारीको दुरुपयोग गर्दैन भन्ने कुराको विश्वास छ?</translation>
 <translation id="916607977885256133">Picture in Picture</translation>
 <translation id="9168847423516963845">एड्रेस बार सारेर पुछारमा लैजानुहोस्</translation>
 <translation id="9169507124922466868">नेभिगेसनको इतिहास आधा खुला छ</translation>

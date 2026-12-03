@@ -210,6 +210,7 @@
 <translation id="1820408774134375111">Нижній екран для входу</translation>
 <translation id="1824902652744048041">Натисніть "Видалити дані вебперегляду"</translation>
 <translation id="1829244130665387512">Знайти на сторінці</translation>
+<translation id="1831587114257679402">Надійний захист для впевненого вебперегляду</translation>
 <translation id="1832459821645506983">Гаразд</translation>
 <translation id="1845958458910716240">Щоб захистити ваші дані, дозвольте Chrome скасовувати дозволи для сайтів, які ви останнім часом не відвідували</translation>
 <translation id="1851551847729706116">Цій вкладці надано доступ до вкладки "<ph name="TAB_NAME" />"</translation>
@@ -981,7 +982,6 @@
 <translation id="4777866634702576038">Видалити групу вкладок?</translation>
 <translation id="4778653490315793244">Немає контенту</translation>
 <translation id="4782929588435725897">Ваша пошукова система за умовчанням – <ph name="SEARCH_ENGINE" /></translation>
-<translation id="4784349455504343791"><ph name="WEBSITE_ORIGIN" /> хоче використовувати особисту інформацію з вашого цифрового гаманця.</translation>
 <translation id="4787736314074622408">Видалити файл "<ph name="ITEM_TITLE" />"?</translation>
 <translation id="4793679854893018356">Дізнайтесь, як Chrome дбає про вашу безпеку</translation>
 <translation id="4794291718671962615">(<ph name="MEGABYTES" />) <ph name="URL" /></translation>
@@ -1525,7 +1525,7 @@
 <translation id="6858893072923394368">Додати сторінку…</translation>
 <translation id="6864459304226931083">Завантажити зображення</translation>
 <translation id="686490460830618322">Панель фільтра додатків</translation>
-<translation id="6865313869410766144">Дані автозаповнення форм</translation>
+<translation id="6865313869410766144">Дані для автозаповнення форм</translation>
 <translation id="6867400383614725881">Нова анонімна вкладка</translation>
 <translation id="686899695320434745">Адреси не шифруються за допомогою парольної фрази. Це дає змогу використовувати їх в інших сервісах Google.</translation>
 <translation id="6870625088374152862">Ви ввійшли в обліковий запис <ph name="USER_EMAIL_ADDRESS" /></translation>
@@ -2087,6 +2087,7 @@
 <translation id="8865415417596392024">Дані Chrome у вашому обліковому записі</translation>
 <translation id="886968456388055613">Фільтрувати за користувачем, який переглядав вебсторінки</translation>
 <translation id="8872506776304248286">Відкрити в додатку</translation>
+<translation id="8876112961028111440">Увійдіть в обліковий запис, щоб отримати доступ до своїх закладок, паролів, даних автозаповнення й іншої інформації на всіх пристроях.</translation>
 <translation id="8880275451109933094">Перегляд по дві сторінки</translation>
 <translation id="8890668505403261809">Пошук на анонімних вкладках</translation>
 <translation id="8892234476517513962">Ви вже ввійшли в обліковий запис</translation>
@@ -2167,7 +2168,6 @@
 <translation id="9153056436992761257">Виберіть потрібне положення</translation>
 <translation id="9157212632995922070">Виберіть обліковий запис, щоб увійти на сайті <ph name="SITE_ETLD_PLUS_ONE" /></translation>
 <translation id="9158770349521403363">Поділитися лише контентом</translation>
-<translation id="9161172953291434881">Ви довіряєте цьому сайту свої дані?</translation>
 <translation id="916607977885256133">Картинка в картинці</translation>
 <translation id="9168847423516963845">Перемістити адресний рядок униз</translation>
 <translation id="9169507124922466868">Історію навігації відкрито на половину висоти</translation>

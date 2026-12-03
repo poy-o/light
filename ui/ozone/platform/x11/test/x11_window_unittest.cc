@@ -10,6 +10,7 @@
 #include "base/location.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/test/task_environment.h"
 #include "build/build_config.h"
@@ -28,6 +29,7 @@
 #include "ui/gfx/native_ui_types.h"
 #include "ui/gfx/x/connection.h"
 #include "ui/gfx/x/sync.h"
+#include "ui/gfx/x/wm_sync.h"
 #include "ui/gfx/x/xproto.h"
 #include "ui/ozone/test/mock_platform_window_delegate.h"
 #include "ui/platform_window/extensions/x11_extension_delegate.h"
@@ -108,12 +110,16 @@ class TestPlatformWindowDelegate : public PlatformWindowDelegate {
     return insets_;
   }
 
+  bool CanMaximize() const override { return can_maximize_; }
+
   void set_window(X11Window* window) { window_ = window; }
   void set_insets(const gfx::Insets& insets) { insets_ = insets; }
+  void set_can_maximize(bool can_maximize) { can_maximize_ = can_maximize; }
 
  private:
   raw_ptr<X11Window> window_ = nullptr;
   gfx::Insets insets_;
+  bool can_maximize_ = false;
   gfx::AcceleratedWidget widget_ = gfx::kNullAcceleratedWidget;
   PlatformWindowState state_ = PlatformWindowState::kUnknown;
   PlatformWindowDelegate::BoundsChange changed_{false};
@@ -428,6 +434,42 @@ TEST_F(X11WindowTest, FrameTypeChangeUpdatesDecorationInsets) {
   EXPECT_EQ(kBounds, window->GetBoundsInPixels());
 
   delegate.set_window(nullptr);
+}
+
+// Windows that can't be maximized must not advertise the maximize function in
+// _MOTIF_WM_HINTS, or window managers like Muffin edge-tile them, e.g. a
+// Picture-in-Picture window dragged to a screen edge.
+// https://crbug.com/41399355
+TEST_F(X11WindowTest, MotifHintsOmitMaximizeWhenCannotMaximize) {
+  constexpr uint32_t kMwmHintsFunctions = 1u << 0;
+  constexpr uint32_t kMwmFuncMaximize = 1u << 4;
+  auto get_motif_hints = [](x11::Window window) {
+    std::vector<uint32_t> hints;
+    auto* connection = x11::Connection::Get();
+    connection->GetArrayProperty(window, connection->GetAtom("_MOTIF_WM_HINTS"),
+                                 &hints);
+    return hints;
+  };
+
+  TestPlatformWindowDelegate delegate;
+  delegate.set_can_maximize(false);
+  auto window =
+      CreateX11Window(&delegate, gfx::Rect(10, 10, 100, 100), nullptr);
+  const x11::Window x11_window = static_cast<x11::Window>(delegate.widget());
+  ASSERT_NE(x11_window, x11::Window::None);
+
+  std::vector<uint32_t> hints = get_motif_hints(x11_window);
+  ASSERT_EQ(5u, hints.size());
+  EXPECT_TRUE(hints[0] & kMwmHintsFunctions);
+  EXPECT_FALSE(hints[1] & kMwmFuncMaximize);
+  EXPECT_NE(0u, hints[1]);
+
+  // Once the window can be maximized, no function restrictions are set.
+  delegate.set_can_maximize(true);
+  window->SizeConstraintsChanged();
+  hints = get_motif_hints(x11_window);
+  ASSERT_EQ(5u, hints.size());
+  EXPECT_FALSE(hints[0] & kMwmHintsFunctions);
 }
 
 // https://crbug.com/898742: Test is flaky.
@@ -1124,5 +1166,130 @@ TEST_F(X11WindowTest, ActivatingOverrideRedirectWindowDeactivatesOthers) {
 
   delegate.set_window(nullptr);
 }
+
+// A window restored to a workspace other than the current one must not be
+// activated, since that makes some window managers (e.g. xfwm4) move it to
+// the current workspace. https://crbug.com/41454453
+TEST_F(X11WindowTest, ShowOnOtherWorkspaceDoesNotActivate) {
+  auto* connection = x11::Connection::Get();
+  int32_t current_desktop = 0;
+  if (!GetCurrentDesktop(&current_desktop)) {
+    GTEST_SKIP() << "Requires a window manager with workspaces.";
+  }
+  const int32_t other_desktop = current_desktop == 0 ? 1 : 0;
+
+  TestPlatformWindowDelegate delegate;
+  PlatformWindowInitProperties init_params(gfx::Rect(10, 10, 100, 100));
+  init_params.workspace = base::NumberToString(other_desktop);
+  auto window = std::make_unique<X11Window>(&delegate);
+  delegate.set_window(window.get());
+  window->Initialize(std::move(init_params));
+  const auto x11_window = static_cast<x11::Window>(delegate.widget());
+
+  window->Show(/*inactive=*/false);
+  window->Activate();
+  {
+    base::RunLoop run_loop;
+    x11::WmSync wm_sync(connection, run_loop.QuitClosure());
+    run_loop.Run();
+  }
+
+  uint32_t user_time = 1;
+  EXPECT_TRUE(connection->GetPropertyAs(
+      x11_window, connection->GetAtom("_NET_WM_USER_TIME"), &user_time));
+  EXPECT_EQ(user_time, 0u);
+  int32_t desktop = -1;
+  EXPECT_TRUE(GetCurrentDesktop(&desktop));
+  EXPECT_EQ(desktop, current_desktop);
+  std::vector<x11::Atom> wm_state;
+  connection->GetArrayProperty(x11_window, connection->GetAtom("_NET_WM_STATE"),
+                               &wm_state);
+  EXPECT_FALSE(std::ranges::contains(
+      wm_state, connection->GetAtom("_NET_WM_STATE_DEMANDS_ATTENTION")));
+
+  delegate.set_window(nullptr);
+}
+
+#if !BUILDFLAG(IS_CHROMEOS)
+// A bubble with a managed parent window must be WM-managed with
+// WM_TRANSIENT_FOR instead of override_redirect so it does not float above
+// unrelated windows, while a bubble anchored to an override-redirect parent
+// (such as a menu) stays override_redirect. https://crbug.com/394644375
+// Guarded to !IS_CHROMEOS because ChromeOS X11Window unconditionally overrides
+// override_redirect based on UseTestConfigForPlatformWindows().
+TEST_F(X11WindowTest, BubbleWithManagedParentUsesTransientFor) {
+  auto* connection = x11::Connection::Get();
+
+  TestPlatformWindowDelegate parent_delegate;
+  auto parent =
+      CreateX11Window(&parent_delegate, gfx::Rect(10, 10, 200, 200), nullptr);
+  const auto parent_xwindow =
+      static_cast<x11::Window>(parent_delegate.widget());
+
+  TestPlatformWindowDelegate bubble_delegate;
+  PlatformWindowInitProperties bubble_params(gfx::Rect(50, 50, 100, 80));
+  bubble_params.type = PlatformWindowType::kBubble;
+  bubble_params.parent_widget = parent_delegate.widget();
+  auto bubble = std::make_unique<X11Window>(&bubble_delegate);
+  bubble_delegate.set_window(bubble.get());
+  bubble->Initialize(std::move(bubble_params));
+  const auto bubble_xwindow =
+      static_cast<x11::Window>(bubble_delegate.widget());
+
+  auto bubble_attrs = connection->GetWindowAttributes({bubble_xwindow}).Sync();
+  ASSERT_TRUE(bubble_attrs);
+  EXPECT_FALSE(bubble_attrs->override_redirect);
+
+  x11::Window transient_for = x11::Window::None;
+  EXPECT_TRUE(connection->GetPropertyAs(
+      bubble_xwindow, x11::Atom::WM_TRANSIENT_FOR, &transient_for));
+  EXPECT_EQ(transient_for, parent_xwindow);
+
+  x11::Atom window_type = x11::Atom::None;
+  EXPECT_TRUE(connection->GetPropertyAs(
+      bubble_xwindow, connection->GetAtom("_NET_WM_WINDOW_TYPE"),
+      &window_type));
+  EXPECT_EQ(window_type, connection->GetAtom("_NET_WM_WINDOW_TYPE_UTILITY"));
+
+  // A bubble anchored to an override-redirect parent (e.g. a menu) must remain
+  // override_redirect so it can stack above that parent.
+  TestPlatformWindowDelegate menu_delegate;
+  PlatformWindowInitProperties menu_params(gfx::Rect(20, 20, 100, 100));
+  menu_params.type = PlatformWindowType::kMenu;
+  auto menu = std::make_unique<X11Window>(&menu_delegate);
+  menu_delegate.set_window(menu.get());
+  menu->Initialize(std::move(menu_params));
+
+  TestPlatformWindowDelegate menu_bubble_delegate;
+  PlatformWindowInitProperties menu_bubble_params(gfx::Rect(60, 60, 100, 80));
+  menu_bubble_params.type = PlatformWindowType::kBubble;
+  menu_bubble_params.parent_widget = menu_delegate.widget();
+  auto menu_bubble = std::make_unique<X11Window>(&menu_bubble_delegate);
+  menu_bubble_delegate.set_window(menu_bubble.get());
+  menu_bubble->Initialize(std::move(menu_bubble_params));
+  const auto menu_bubble_xwindow =
+      static_cast<x11::Window>(menu_bubble_delegate.widget());
+
+  auto menu_bubble_attrs =
+      connection->GetWindowAttributes({menu_bubble_xwindow}).Sync();
+  ASSERT_TRUE(menu_bubble_attrs);
+  EXPECT_TRUE(menu_bubble_attrs->override_redirect);
+
+  x11::Window menu_transient_for = x11::Window::None;
+  EXPECT_FALSE(connection->GetPropertyAs(
+      menu_bubble_xwindow, x11::Atom::WM_TRANSIENT_FOR, &menu_transient_for));
+
+  x11::Atom menu_bubble_type = x11::Atom::None;
+  EXPECT_TRUE(connection->GetPropertyAs(
+      menu_bubble_xwindow, connection->GetAtom("_NET_WM_WINDOW_TYPE"),
+      &menu_bubble_type));
+  EXPECT_EQ(menu_bubble_type,
+            connection->GetAtom("_NET_WM_WINDOW_TYPE_NOTIFICATION"));
+
+  menu_bubble_delegate.set_window(nullptr);
+  menu_delegate.set_window(nullptr);
+  bubble_delegate.set_window(nullptr);
+}
+#endif  // !BUILDFLAG(IS_CHROMEOS)
 
 }  // namespace ui

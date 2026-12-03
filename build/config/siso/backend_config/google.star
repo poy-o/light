@@ -17,7 +17,7 @@ def __is_cros_rbe(ctx):
     return ctx.flags.get("reapi_instance", "").startswith("projects/chromeos-")
 
 def __platform_properties(ctx):
-    container_image = "docker://gcr.io/chops-public-images-prod/rbe/siso-chromium/linux@sha256:45f889c885b8ad7012520412ee8e57f8cdad87c4c1e8f3f4bdda3026a46ed8b2"
+    container_image = "docker://gcr.io/chops-public-images-prod/rbe/siso-chromium/linux@sha256:bef480b69b891a56617f31c2920152a1c2f36323446a654226e6f438f131133e"
 
     if __is_cros_rbe(ctx):
         # Note: this intentionally does not use dockerChrootPath=. (chroot

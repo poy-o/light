@@ -23,11 +23,16 @@ class AuthenticationService;
 typedef NS_ENUM(NSInteger, GeminiSettingsContext);
 
 using GeminiEligibilityCallback = void (^)(BOOL eligible);
+using GeminiNavigationConfirmationCallback = void (^)(BOOL allowed);
 
 namespace gemini {
 enum class EntryPoint;
 enum class InputType;
 }
+
+namespace url {
+class Origin;
+}  // namespace url
 
 namespace ios::provider {
 
@@ -223,6 +228,16 @@ id<BWGGatewayProtocol> CreateGeminiGateway();
 void CheckGeminiEligibility(AuthenticationService* auth_service,
                             GeminiEligibilityCallback completion);
 
+// Confirms whether an out-of-turn navigation to `destination_origin` is
+// permitted for `conversation_id`. Must be called on the main sequence.
+// Invokes `completion` asynchronously on the calling sequence with YES to
+// allow or NO to block (failing closed on opaque origins, missing inputs, or
+// errors).
+void ConfirmNavigationToOrigin(AuthenticationService* auth_service,
+                               NSString* conversation_id,
+                               const url::Origin& destination_origin,
+                               GeminiNavigationConfirmationCallback completion);
+
 // Resets the Gemini instance by clearing its state.
 void ResetGemini();
 
@@ -304,6 +319,10 @@ bool IsLiveStopButtonHidden();
 // Sets and gets the number of caption lines in Gemini Live mode.
 void SetLiveCaptionsNumberOfLines(int number_of_lines);
 int GetLiveCaptionsNumberOfLines();
+
+// Returns the Gemini Live voice captions view to embed in Chrome's view
+// hierarchy, or `nil` if Live mode is unavailable.
+UIView* GetLiveVoiceCaptionsView();
 
 // Sets whether the suggestion chips should be shown on the floaty.
 void SetShouldShowSuggestionChips(bool should_show);

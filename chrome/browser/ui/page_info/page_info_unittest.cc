@@ -1872,6 +1872,25 @@ TEST_F(PageInfoTest, InternalPage) {
   EXPECT_EQ(PageInfo::SITE_IDENTITY_STATUS_INTERNAL_PAGE,
             page_info()->site_identity_status());
 }
+
+TEST_F(PageInfoTest, DevToolsPage) {
+  SetURL("devtools://devtools/bundled/devtools_app.html");
+  EXPECT_CALL(*mock_ui(), SetPermissionInfoStub());
+  ExpectInitialSetCookieInfoCall(mock_ui());
+  EXPECT_CALL(*mock_ui(), SetIdentityInfo(_))
+      .WillOnce([](const PageInfoUI::IdentityInfo& identity_info) {
+        EXPECT_EQ(PageInfo::SITE_IDENTITY_STATUS_DEVTOOLS_PAGE,
+                  identity_info.identity_status);
+        EXPECT_EQ(PageInfo::SITE_CONNECTION_STATUS_INTERNAL_PAGE,
+                  identity_info.connection_status);
+        EXPECT_EQ(l10n_util::GetStringUTF8(IDS_PAGE_INFO_DEVTOOLS_PAGE),
+                  identity_info.identity_status_description_android);
+      });
+  EXPECT_EQ(PageInfo::SITE_CONNECTION_STATUS_INTERNAL_PAGE,
+            page_info()->site_connection_status());
+  EXPECT_EQ(PageInfo::SITE_IDENTITY_STATUS_DEVTOOLS_PAGE,
+            page_info()->site_identity_status());
+}
 #endif
 
 // Tests that "Re-Enable Warnings" button on PageInfo both removes certificate
@@ -3303,25 +3322,18 @@ TEST_F(PageInfoTest, ContextualTasksSurfacePermissionChangeHistogram) {
       popups_histogram_value, 1);
 }
 
-// The origin is embargoed in the regular profile, and the permission is then
-// reset from Page Info in an incognito window. The reset should lift the
-// embargo for the incognito profile.
-TEST_F(PageInfoTest, IncognitoResetLiftsInheritedEmbargo) {
-  auto* regular_auto_blocker =
-      PermissionDecisionAutoBlockerFactory::GetForProfile(profile());
-  for (int i = 0; i < 3; ++i) {
-    regular_auto_blocker->RecordDismissAndEmbargo(
-        url(), ContentSettingsType::NOTIFICATIONS, false);
-  }
-  ASSERT_TRUE(regular_auto_blocker->IsEmbargoed(
-      url(), ContentSettingsType::NOTIFICATIONS));
-
+// The origin is embargoed in incognito, and the permission is then reset from
+// Page Info in the incognito window. The reset should lift the embargo for the
+// incognito profile.
+TEST_F(PageInfoTest, IncognitoResetLiftsEmbargo) {
   PageInfo* incognito_info = incognito_page_info();
   auto* incognito_auto_blocker =
       PermissionDecisionAutoBlockerFactory::GetForProfile(
           profile()->GetPrimaryOTRProfile(/*create_if_needed=*/true));
-  ASSERT_NE(regular_auto_blocker, incognito_auto_blocker);
-  // The incognito profile inherits the embargo from the regular profile.
+  for (int i = 0; i < 3; ++i) {
+    incognito_auto_blocker->RecordDismissAndEmbargo(
+        url(), ContentSettingsType::NOTIFICATIONS, false);
+  }
   ASSERT_TRUE(incognito_auto_blocker->IsEmbargoed(
       url(), ContentSettingsType::NOTIFICATIONS));
 

@@ -212,6 +212,8 @@ BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE_PARAM(
     std::string,
     kBackgroundTracingPerformanceMark_AllowList);
 
+BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE(kBigString16Use8BitIfPossible);
+
 // Block all MIDI access with the MIDI_SYSEX permission
 BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE(kBlockMidiByDefault);
 
@@ -228,13 +230,6 @@ BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE(kCacheStorageCodeCacheHintHeader);
 BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE_PARAM(
     std::string,
     kCacheStorageCodeCacheHintHeaderName);
-
-// Flushes canvas if the recording limit has been exceeded.
-BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE(kCanvas2DAutoFlushParams);
-BLINK_COMMON_EXPORT extern const base::FeatureParam<int> kMaxRecordedOpKB;
-BLINK_COMMON_EXPORT extern const base::FeatureParam<int> kMaxPinnedImageKB;
-BLINK_COMMON_EXPORT extern const base::FeatureParam<int>
-    kMaxRecordedOpGraphiteKB;
 
 BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE(kCanvas2DHibernation);
 BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE(kCanvas2DHibernationDefer);
@@ -615,8 +610,15 @@ BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE_PARAM(
     kHTMLTokenizerSimdScanAttributeValue);
 // Minimum remaining length of the current input buffer (SegmentedSubstring)
 // required to enter the SIMD scanning fast path.
-BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE_PARAM(size_t,
-                                               kHTMLTokenizerSimdScanMinLength);
+BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE_PARAM(
+    size_t,
+    kHTMLTokenizerSimdScanMinRemainingLength);
+// Minimum number of characters already buffered in the current token or
+// attribute value before entering the SIMD scanning fast path. This avoids
+// SIMD setup overhead on short attribute values or short text blocks.
+BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE_PARAM(
+    size_t,
+    kHTMLTokenizerSimdScanMinBufferedLength);
 
 // Whether blink::HeapVector promptly frees its backing store via
 // Allocator::FreeVectorBacking(). When disabled, the backing store is left to
@@ -1299,6 +1301,10 @@ BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE(kOriginAgentClusterDefaultEnabled);
 
 BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE(kPath2DPaintCache);
 
+// When enabled, wheel scrolling under pointer lock starts from the locked
+// element's scroll target rather than the cursor position.
+BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE(kPointerLockWheelScrollTarget);
+
 BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE(kPaintHolding);
 
 #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_CHROMEOS)
@@ -1469,13 +1475,6 @@ BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE(
     kReleaseResourceStrongReferencesOnMemoryPressure);
 
 BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE(kRemoveCommitRedirectUrlsArray);
-
-// When enabled, this ensures only XHR sync requests from contexts attached to a
-// DOMWindow (as opposed to a worker) can bypass TCP Socket Pool limits.
-// When disabled, any XHR sync request can bypass TCP Socket Pool limits.
-// See crbug.com/563817431.
-BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE(
-    kRequiresLoadIgnoreLimitsForDomWindowsOnly);
 
 // Allows same-document available-image reuse for no-store images.
 BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE(
@@ -1676,6 +1675,14 @@ BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE_PARAM(
     bool,
     kServiceWorkerSyntheticResponseCaptureInterceptedHeaders);
 
+BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE_PARAM(
+    base::TimeDelta,
+    kServiceWorkerSyntheticResponseMaxStoredHeaderAge);
+
+BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE_PARAM(
+    bool,
+    kServiceWorkerSyntheticResponsePersistHeadersAcrossSessions);
+
 BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE(kBoostRenderProcessForLoading);
 
 BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE_PARAM(
@@ -1742,6 +1749,12 @@ BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE(kUrgentMainFrameForInput);
 // If enabled, URLPattern will use standard defined dummy URL canonicalization
 // to canonicalize URL properties. See https://crbug.com/409350827
 BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE(kURLPatternDummyURLCanonicalization);
+
+#if BUILDFLAG(IS_ANDROID)
+// If set, the PerformanceHelper determines when to boost CPU performance
+// via affinity hints.
+BLINK_COMMON_EXPORT BASE_DECLARE_FEATURE(kUsePerformanceHelper);
+#endif  // BUILDFLAG(IS_ANDROID)
 
 // Always use IsPersistentCacheForCodeCacheEnabled() rather than checking this
 // feature directly.

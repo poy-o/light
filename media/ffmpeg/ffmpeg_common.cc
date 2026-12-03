@@ -4,8 +4,10 @@
 
 #include "media/ffmpeg/ffmpeg_common.h"
 
+#include <array>
+#include <string_view>
+
 #include "base/containers/span.h"
-#include "base/hash/sha1.h"
 #include "base/logging.h"
 #include "base/no_destructor.h"
 #include "base/numerics/byte_conversions.h"
@@ -13,6 +15,7 @@
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "build/build_config.h"
+#include "crypto/obsolete/sha1.h"
 #include "media/base/audio_decoder_config.h"
 #include "media/base/audio_timestamp_helper.h"
 #include "media/base/decoder_buffer.h"
@@ -1155,11 +1158,18 @@ std::string AVErrorToString(int errnum) {
   return std::string(errbuf);
 }
 
+std::array<uint8_t, crypto::obsolete::kSha1Size> Sha1ForCodecName(
+    std::string_view codec_name) {
+  return crypto::obsolete::Sha1::Hash(codec_name);
+}
+
 int32_t HashCodecName(const char* codec_name) {
   // Use the first 32-bits from the SHA1 hash as the identifier.
+  const std::array<uint8_t, crypto::obsolete::kSha1Size> digest =
+      Sha1ForCodecName(codec_name);
   int32_t hash;
   base::byte_span_from_ref(hash).copy_from_nonoverlapping(
-      base::as_byte_span(base::SHA1HashString(codec_name)).first<4>());
+      base::span(digest).first<4>());
   return hash;
 }
 
@@ -1170,7 +1180,17 @@ const char* GetAllowedAudioDecoders() {
 #define EXTRA_CODECS
 #endif
 
-  // This should match the configured lists in //third_party/ffmpeg.
+  // Audio decoders that FFmpeg may open. FFmpeg checks this list (set as the
+  // `codec_whitelist`) both when FFmpegAudioDecoder opens a decoder and when
+  // FFmpegDemuxer probes streams in avformat_find_stream_info(), which opens a
+  // decoder internally to fill in stream details such as the sample format.
+  // The list only filters decoders that are compiled in, so beyond matching
+  // the configured lists in //third_party/ffmpeg, it is the main guard for
+  // builds that use a system FFmpeg (see //build/linux/unbundle/ffmpeg.gn).
+  //
+  // TODO(crbug.com/40074653): Reduce this to AAC when the FFmpeg configs are
+  // regenerated without the FLAC, MP3, Opus, PCM, and Vorbis decoders, which
+  // SymphoniaAudioDecoder and OpusAudioDecoder now handle.
   static constexpr std::string_view kAllowedAudioCodecs =
       "vorbis,libopus,flac,pcm_u8,pcm_s16le,pcm_s24le,pcm_s32le,pcm_f32le,"
       "mp3,pcm_s16be,pcm_s24be,pcm_mulaw,pcm_alaw" EXTRA_CODECS;

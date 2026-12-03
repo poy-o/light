@@ -60,11 +60,12 @@ BLINK_COMMON_EXPORT extern const char kNetworkQuietTimeout[];
 BLINK_COMMON_EXPORT extern const char kShowContentfulPaintRects[];
 BLINK_COMMON_EXPORT extern const char kShowLayoutShiftRegions[];
 BLINK_COMMON_EXPORT extern const char kShowPaintRects[];
+#if BUILDFLAG(IS_WIN)
+BLINK_COMMON_EXPORT extern const char kSuppressDebugUrlStackTraces[];
+#endif
 BLINK_COMMON_EXPORT extern const char kTouchTextSelectionStrategy[];
 BLINK_COMMON_EXPORT extern const char kTouchTextSelectionStrategy_Character[];
 BLINK_COMMON_EXPORT extern const char kTouchTextSelectionStrategy_Direction[];
-BLINK_COMMON_EXPORT extern const char kDisableStandardizedBrowserZoom[];
-BLINK_COMMON_EXPORT extern const char kWebAudioBypassOutputBufferingOptOut[];
 BLINK_COMMON_EXPORT extern const char kXSLTEnabledPolicy[];
 BLINK_COMMON_EXPORT extern const char
     kRestrictBackgroundFetchFromServiceWorker[];

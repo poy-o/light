@@ -17,6 +17,7 @@
 #include "partition_alloc/partition_alloc_forward.h"
 #include "partition_alloc/partition_alloc_public_constants.h"
 #include "partition_alloc/partition_page_constants.h"
+#include "partition_alloc/slot_start.h"
 
 namespace partition_alloc::internal {
 
@@ -78,7 +79,7 @@ struct PartitionBucket {
   // |PartitionRoot::AllocFromBucket|.)
   //
   // Note the matching Free() functions are in SlotSpanMetadata.
-  PA_NOINLINE PA_COMPONENT_EXPORT(PARTITION_ALLOC) uintptr_t
+  [[nodiscard]] PA_NOINLINE PA_COMPONENT_EXPORT(PARTITION_ALLOC) SlotStart
       SlowPathAlloc(PartitionRoot* root,
                     AllocFlags flags,
                     size_t raw_size,
@@ -130,12 +131,15 @@ struct PartitionBucket {
   // decommitted list and full slot spans are unlinked from any list.
   //
   // This is where the guts of the bucket maintenance is done!
-  bool SetNewActiveSlotSpan();
+  bool SetNewActiveSlotSpan(PartitionRoot* root)
+      PA_EXCLUSIVE_LOCKS_REQUIRED(PartitionRootLock(root));
 
   // Walks the entire active slot span list, and perform regular maintenance,
   // where empty, decommitted and full slot spans are moved to their
   // steady-state place.
-  PA_COMPONENT_EXPORT(PARTITION_ALLOC) void MaintainActiveList();
+  PA_COMPONENT_EXPORT(PARTITION_ALLOC)
+  void MaintainActiveList(PartitionRoot* root)
+      PA_EXCLUSIVE_LOCKS_REQUIRED(PartitionRootLock(root));
 
   // Returns a slot number starting from the beginning of the slot span.
   PA_ALWAYS_INLINE size_t GetSlotNumber(size_t offset_in_slot_span) const {
@@ -159,9 +163,12 @@ struct PartitionBucket {
   }
 
   // Sort the freelists of all slot spans.
-  void SortSmallerSlotSpanFreeLists([[maybe_unused]] const PartitionRoot* root);
+  void SortSmallerSlotSpanFreeLists(PartitionRoot* root)
+      PA_EXCLUSIVE_LOCKS_REQUIRED(PartitionRootLock(root));
   // Sort the active slot span list in ascending freelist length.
-  PA_COMPONENT_EXPORT(PARTITION_ALLOC) void SortActiveSlotSpans();
+  PA_COMPONENT_EXPORT(PARTITION_ALLOC)
+  void SortActiveSlotSpans(PartitionRoot* root)
+      PA_EXCLUSIVE_LOCKS_REQUIRED(PartitionRootLock(root));
 
   // We need `AllocNewSuperPageSpan` and `InitializeSlotSpan` to stay
   // PA_ALWAYS_INLINE for speed, but we also need to use them from a separate
@@ -170,7 +177,9 @@ struct PartitionBucket {
                                             size_t super_page_count,
                                             AllocFlags flags)
       PA_EXCLUSIVE_LOCKS_REQUIRED(PartitionRootLock(root));
-  void InitializeSlotSpanForGwpAsan(SlotSpanMetadata* slot_span);
+  void InitializeSlotSpanForGwpAsan(SlotSpanMetadata* slot_span,
+                                    PartitionRoot* root)
+      PA_EXCLUSIVE_LOCKS_REQUIRED(PartitionRootLock(root));
 
   size_t SlotSpanCommittedSize(PartitionRoot* root) const;
 
@@ -207,7 +216,9 @@ struct PartitionBucket {
   // for the span (in PartitionPage::SlotSpanMetadata) and registers this bucket
   // as the owner of the span. It does NOT put the slots into the bucket's
   // freelist.
-  PA_ALWAYS_INLINE void InitializeSlotSpan(SlotSpanMetadata* slot_span);
+  PA_ALWAYS_INLINE void InitializeSlotSpan(SlotSpanMetadata* slot_span,
+                                           PartitionRoot* root)
+      PA_EXCLUSIVE_LOCKS_REQUIRED(PartitionRootLock(root));
 
   // Initializes a super page. Returns the address of the super page's payload.
   PA_ALWAYS_INLINE uintptr_t InitializeSuperPage(PartitionRoot* root,
@@ -222,7 +233,7 @@ struct PartitionBucket {
   //
   // If |slot_span| was freshly allocated, it must have been passed through
   // InitializeSlotSpan() first.
-  PA_ALWAYS_INLINE uintptr_t
+  [[nodiscard]] PA_ALWAYS_INLINE SlotStart
   ProvisionMoreSlotsAndAllocOne(PartitionRoot* root,
                                 AllocFlags flags,
                                 SlotSpanMetadata* slot_span)

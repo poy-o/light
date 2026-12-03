@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 #include <optional>
+#include <string_view>
 
 #include "ash/constants/ash_pref_names.h"
 #include "base/compiler_specific.h"
@@ -23,8 +24,8 @@
 #include "chrome/browser/ash/platform_keys/key_permissions/key_permissions_manager_impl.h"
 #include "chrome/browser/ash/platform_keys/platform_keys_service.h"
 #include "chrome/browser/ash/platform_keys/platform_keys_service_factory.h"
-#include "chrome/browser/ash/profiles/profile_helper.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "chromeos/ash/components/cryptohome/cryptohome_parameters.h"
 #include "chromeos/ash/components/dbus/attestation/attestation_client.h"
 #include "chromeos/ash/components/dbus/attestation/interface.pb.h"
@@ -50,7 +51,7 @@ std::optional<AccountId> GetAccountId(CertScope scope, Profile* profile) {
     }
     case CertScope::kUser: {
       user_manager::User* user =
-          ProfileHelper::Get()->GetUserByProfile(profile);
+          BrowserContextHelper::Get()->GetUserByBrowserContext(profile);
       if (!user) {
         return std::nullopt;
       }
@@ -90,7 +91,7 @@ void DeleteVaKeysWithMatchBehavior(
       request, base::BindOnce(wrapped_callback, std::move(callback)));
 }
 
-bool IsValidKeyType(const std::string& key_type) {
+bool IsValidKeyType(std::string_view key_type) {
   return key_type == "rsa" || key_type == "ec";
 }
 
@@ -174,11 +175,10 @@ std::optional<CertProfile> CertProfile::MakeFromValue(
     const base::DictValue& value) {
   static_assert(kVersion == 7, "This function should be updated");
 
-  const std::string* id = value.FindString(kCertProfileIdKey);
-  const std::string* name = value.FindString(kCertProfileNameKey);
-  const std::string* policy_version =
-      value.FindString(kCertProfilePolicyVersionKey);
-  const std::string* key_type = value.FindString(kCertProfileKeyType);
+  std::optional<std::string_view> id = value.FindStr(kCertProfileIdKey);
+  std::optional<std::string_view> policy_version =
+      value.FindStr(kCertProfilePolicyVersionKey);
+  std::optional<std::string_view> key_type = value.FindStr(kCertProfileKeyType);
   std::optional<bool> is_va_enabled =
       value.FindBool(kCertProfileIsVaEnabledKey);
   std::optional<int> renewal_period_sec =
@@ -197,7 +197,7 @@ std::optional<CertProfile> CertProfile::MakeFromValue(
 
   CertProfile result;
   result.profile_id = *id;
-  result.name = name ? *name : std::string();
+  result.name = value.FindStr(kCertProfileNameKey).value_or("");
   result.policy_version = *policy_version;
   result.is_va_enabled = is_va_enabled.value_or(true);
   result.renewal_period = base::Seconds(renewal_period_sec.value_or(0));

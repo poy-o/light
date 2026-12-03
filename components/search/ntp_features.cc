@@ -16,6 +16,11 @@
 
 namespace ntp_features {
 
+// If enabled, applies the Customize Chrome side panel UI refresh on Desktop
+// and Android desktop. Exposed to WebUI as the `customize-chrome-refresh`
+// attribute on <html> in customize_chrome.html.
+BASE_FEATURE(kCustomizeChromeRefresh, base::FEATURE_DISABLED_BY_DEFAULT);
+
 // If enabled, shows an extension card within the Customize Chrome Side
 // Panel for access to the Chrome Web Store extensions.
 BASE_FEATURE(kCustomizeChromeSidePanelExtensionsCard,
@@ -338,6 +343,11 @@ BASE_FEATURE(kBookmarkBarUpdatesForTesting, base::FEATURE_DISABLED_BY_DEFAULT);
 // when the Composebox dialog is open.
 BASE_FEATURE(kNtpThreadsRail, base::FEATURE_DISABLED_BY_DEFAULT);
 
+// If enabled, the NTP Threads Rail renders the persistent animated brandmark
+// overlay above the folded rail and expanded iframe.
+BASE_FEATURE(kNtpThreadsRailBrandmarkOverlay,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
 // If enabled, will enable Instant API for Android devices.
 BASE_FEATURE(kNtpEnableInstantApiAndroid, base::FEATURE_DISABLED_BY_DEFAULT);
 
@@ -433,10 +443,6 @@ const base::FeatureParam<bool> kNtpNextShowDismissalUIParam(
 const base::FeatureParam<bool> kNtpNextDisablementContextMenuParam(
     &ntp_features::kNtpNextFeatures,
     "NtpNextDisablementContextMenuParam",
-    false);
-const base::FeatureParam<bool> kNtpNextDisablementParam(
-    &ntp_features::kNtpNextFeatures,
-    "NtpNextDisablementParam",
     false);
 const base::FeatureParam<bool> kAddTabUploadDelayOnActionChipClick(
     &ntp_features::kNtpNextFeatures,

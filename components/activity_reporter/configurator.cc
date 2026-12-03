@@ -23,6 +23,7 @@
 #include "base/version.h"
 #include "base/version_info/channel.h"
 #include "base/version_info/version_info.h"
+#include "build/branding_buildflags.h"
 #include "components/activity_reporter/constants.h"
 #include "components/policy/core/common/management/platform_management_service.h"
 #include "components/update_client/activity_data_service.h"
@@ -254,6 +255,15 @@ ActivityReporterConfigurator::GetCrxCache() const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   return base::MakeRefCounted<update_client::CrxCache>(std::nullopt);
 }
+
+#if BUILDFLAG(CHROME_FOR_TESTING)
+std::vector<std::string> ActivityReporterConfigurator::GetRequiredComponents()
+    const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  // `activity_reporter` does not install components, so it requires none.
+  return {};
+}
+#endif
 
 bool ActivityReporterConfigurator::IsConnectionMetered() const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);

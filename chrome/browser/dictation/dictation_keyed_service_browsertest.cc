@@ -4,6 +4,7 @@
 
 #include "chrome/browser/dictation/dictation_keyed_service.h"
 
+#include <memory>
 #include <optional>
 #include <string_view>
 
@@ -15,11 +16,11 @@
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/dictation/dictation_browser_test_base.h"
 #include "chrome/browser/dictation/dictation_keyed_service_factory.h"
+#include "chrome/browser/dictation/dom_target.h"
 #include "chrome/browser/dictation/features.h"
 #include "chrome/browser/dictation/listener_stream_provider.h"
 #include "chrome/browser/dictation/metrics.h"
 #include "chrome/browser/dictation/stream_provider.h"
-#include "chrome/browser/dictation/target.h"
 #include "chrome/browser/dictation/test_util.h"
 #include "chrome/browser/feature_engagement/tracker_factory.h"
 #include "chrome/browser/glic/browser_ui/tab_underline_view.h"
@@ -151,7 +152,8 @@ IN_PROC_BROWSER_TEST_F(DictationKeyedServiceBrowserTest,
 
   EXPECT_TRUE(dictation_service().ShouldShowContextMenuItem());
 
-  dictation_service().session_controller()->EndSessionSynchronously();
+  dictation_service().session_controller()->EndSessionSynchronously(
+      DictationStreamEndTrigger::kTest);
 
   EXPECT_TRUE(dictation_service().ShouldShowContextMenuItem());
 }
@@ -191,9 +193,13 @@ IN_PROC_BROWSER_TEST_F(DictationKeyedServiceBrowserTest,
   StreamProvider* provider = session_controller()->attached_stream_provider();
   ASSERT_NE(provider, nullptr);
   ASSERT_NE(provider->GetTarget(), nullptr);
-  EXPECT_EQ(provider->GetTarget()->global_dom_node_id().target_element_dom_id,
+  ASSERT_NE(provider->GetTarget()->AsDomTarget(), nullptr);
+  EXPECT_EQ(provider->GetTarget()
+                ->AsDomTarget()
+                ->global_dom_node_id()
+                .target_element_dom_id,
             blink::DOMNodeIdType(123));
-  EXPECT_FALSE(provider->GetTarget()->richly_editable());
+  EXPECT_FALSE(provider->GetTarget()->AsDomTarget()->richly_editable());
 }
 
 // Ensure the context menu item can be used to start a new stream in the same
@@ -222,8 +228,11 @@ IN_PROC_BROWSER_TEST_F(DictationKeyedServiceBrowserTest,
   ASSERT_NE(attached_stream(), nullptr);
   auto stream2_id = attached_stream()->stream_id_for_testing();
   EXPECT_NE(stream1_id, stream2_id);
+  ASSERT_NE(attached_stream()->GetTarget(), nullptr);
+  ASSERT_NE(attached_stream()->GetTarget()->AsDomTarget(), nullptr);
   EXPECT_EQ(attached_stream()
                 ->GetTarget()
+                ->AsDomTarget()
                 ->global_dom_node_id()
                 .target_element_dom_id,
             blink::DOMNodeIdType(456));
@@ -266,16 +275,14 @@ IN_PROC_BROWSER_TEST_F(
   ASSERT_NE(attached_stream(), nullptr);
   auto stream2_id = attached_stream()->stream_id_for_testing();
   EXPECT_NE(stream1_id, stream2_id);
-  EXPECT_EQ(attached_stream()
-                ->GetTarget()
-                ->global_dom_node_id()
-                .target_element_dom_id,
+  ASSERT_NE(attached_stream()->GetTarget(), nullptr);
+  DomTarget* dom_target = attached_stream()->GetTarget()->AsDomTarget();
+  ASSERT_NE(dom_target, nullptr);
+  EXPECT_EQ(dom_target->global_dom_node_id().target_element_dom_id,
             blink::DOMNodeIdType(456));
-  EXPECT_EQ(attached_stream()
-                ->GetTarget()
-                ->global_dom_node_id()
-                .document.AsRenderFrameHostIfValid(),
-            window2_contents->GetPrimaryMainFrame());
+  EXPECT_EQ(
+      dom_target->global_dom_node_id().document.AsRenderFrameHostIfValid(),
+      window2_contents->GetPrimaryMainFrame());
 
   // Ensure final transcript can be sent for stream 1 after stream 2 started.
   ExtensionSendTranscriptUpdate(
@@ -305,9 +312,13 @@ IN_PROC_BROWSER_TEST_F(DictationKeyedServiceBrowserTest,
   StreamProvider* provider = session_controller()->attached_stream_provider();
   ASSERT_NE(provider, nullptr);
   ASSERT_NE(provider->GetTarget(), nullptr);
-  EXPECT_EQ(provider->GetTarget()->global_dom_node_id().target_element_dom_id,
+  ASSERT_NE(provider->GetTarget()->AsDomTarget(), nullptr);
+  EXPECT_EQ(provider->GetTarget()
+                ->AsDomTarget()
+                ->global_dom_node_id()
+                .target_element_dom_id,
             blink::DOMNodeIdType(123));
-  EXPECT_TRUE(provider->GetTarget()->richly_editable());
+  EXPECT_TRUE(provider->GetTarget()->AsDomTarget()->richly_editable());
 }
 
 class DictationPasswordLikeFieldBrowserTest
@@ -385,7 +396,8 @@ IN_PROC_BROWSER_TEST_F(DictationPasswordLikeFieldBrowserTest,
   dictation_service().ToggleHotkeyHandler();
   ASSERT_NE(session_controller(), nullptr);
   EXPECT_NE(session_controller()->attached_stream_provider(), nullptr);
-  dictation_service().session_controller()->EndSessionSynchronously();
+  dictation_service().session_controller()->EndSessionSynchronously(
+      DictationStreamEndTrigger::kTest);
 }
 
 // Checks the Feature Engagement events that the dictation hotkey IPH is based
@@ -524,6 +536,20 @@ IN_PROC_BROWSER_TEST_F(DictationHotkeyIphEventsBrowserTest,
   EXPECT_EQ(GetHotkeyUsedCount(), 0);
 }
 
+IN_PROC_BROWSER_TEST_F(DictationHotkeyIphEventsBrowserTest,
+                       SelectionOverlayDoesNotRecordInvoked) {
+  tabs::TabInterface* tab = chrome_test_utils::GetActiveTab(this);
+  ASSERT_NE(tab, nullptr);
+  dictation_service().StartSessionForTesting(
+      *tab, DefaultInPageTarget(web_contents()),
+      DictationSessionEntryPoint::kSelectionOverlay);
+  ASSERT_NE(session_controller(), nullptr);
+  EXPECT_EQ(GetInvokedCount(), 0);
+  EXPECT_EQ(GetHotkeyUsedCount(), 0);
+  session_controller()->EndSessionSynchronously(
+      DictationStreamEndTrigger::kTest);
+}
+
 // TODO(crbug.com/502587072): Add tests which have the test extension simulate
 // stream failures, including on start and mid stream.
 
@@ -638,9 +664,9 @@ IN_PROC_BROWSER_TEST_F(DictationKeyedServiceBrowserTest,
 
   // Start a second stream while the first is finalizing. The controller should
   // immediately enter kStreamInitializing.
-  controller->StartDictationStream(DefaultInPageTarget(web_contents()),
-                                   DictationStreamStartTrigger::kSessionStart,
-                                   base::TimeTicks::Now());
+  controller->StartDictationStream(
+      std::make_unique<DomTarget>(DefaultInPageTarget(web_contents())),
+      DictationStreamStartTrigger::kSessionStart, base::TimeTicks::Now());
   EXPECT_EQ(controller->GetState(), SessionState::kStreamInitializing);
 
   // Wait for the stream to enter transcribing state.
@@ -1002,11 +1028,16 @@ class DictationGlicBrowserTest : public glic::GlicBrowserTest,
     StreamProvider* provider = controller->attached_stream_provider();
     ASSERT_NE(provider, nullptr);
     ASSERT_NE(provider->GetTarget(), nullptr);
+    ASSERT_NE(provider->GetTarget()->AsDomTarget(), nullptr);
     EXPECT_EQ(provider->GetTarget()
+                  ->AsDomTarget()
                   ->global_dom_node_id()
                   .document.AsRenderFrameHostIfValid(),
               rfh);
-    EXPECT_EQ(provider->GetTarget()->global_dom_node_id().target_element_dom_id,
+    EXPECT_EQ(provider->GetTarget()
+                  ->AsDomTarget()
+                  ->global_dom_node_id()
+                  .target_element_dom_id,
               blink::DOMNodeIdType(*expected_node_id));
   }
 
@@ -1064,7 +1095,8 @@ IN_PROC_BROWSER_TEST_P(DictationGlicBrowserTest, BasicStreamFunctions) {
 
   if (SessionController* const active_controller =
           dictation_service().session_controller()) {
-    active_controller->EndSessionSynchronously();
+    active_controller->EndSessionSynchronously(
+        DictationStreamEndTrigger::kTest);
   }
 }
 
@@ -1088,7 +1120,8 @@ IN_PROC_BROWSER_TEST_P(DictationGlicBrowserTest, TabUnderlineVisibility) {
   EXPECT_TRUE(underline->IsShowing());
 
   // End session.
-  dictation_service().session_controller()->EndSessionSynchronously();
+  dictation_service().session_controller()->EndSessionSynchronously(
+      DictationStreamEndTrigger::kTest);
 
   EXPECT_FALSE(underline->IsShowing());
 }
@@ -1144,7 +1177,8 @@ IN_PROC_BROWSER_TEST_P(DictationGlicBrowserTest,
   histogram_tester.ExpectUniqueSample(kSessionUrlCategoryHistogramName,
                                       DictationUrlCategory::kGlic, 1);
 
-  dictation_service().session_controller()->EndSessionSynchronously();
+  dictation_service().session_controller()->EndSessionSynchronously(
+      DictationStreamEndTrigger::kTest);
 }
 
 IN_PROC_BROWSER_TEST_P(DictationGlicBrowserTest,
@@ -1184,7 +1218,8 @@ IN_PROC_BROWSER_TEST_P(DictationGlicBrowserTest,
       dictation_service().session_controller()->attached_stream_provider(),
       nullptr);
 
-  dictation_service().session_controller()->EndSessionSynchronously();
+  dictation_service().session_controller()->EndSessionSynchronously(
+      DictationStreamEndTrigger::kTest);
 }
 
 class DictationGlicSelectionOverlayBrowserTest
@@ -1225,7 +1260,8 @@ IN_PROC_BROWSER_TEST_P(DictationGlicSelectionOverlayBrowserTest,
   EXPECT_EQ(dictation_service().GetActiveDictationTab(), tab);
   histogram_tester.ExpectUniqueSample(kSessionUrlCategoryHistogramName,
                                       DictationUrlCategory::kWebUI, 1);
-  dictation_service().session_controller()->EndSessionSynchronously();
+  dictation_service().session_controller()->EndSessionSynchronously(
+      DictationStreamEndTrigger::kTest);
 
   // Focus an input inside the selection overlay and verify the hotkey targets
   // it.

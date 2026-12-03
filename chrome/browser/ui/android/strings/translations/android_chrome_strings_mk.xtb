@@ -210,6 +210,7 @@
 <translation id="1820408774134375111">Долен лист за најавување</translation>
 <translation id="1824902652744048041">Допрете „Избришете ги податоците од прелистување“</translation>
 <translation id="1829244130665387512">Најди на страница</translation>
+<translation id="1831587114257679402">Создаден за безбедност за да може да прелистувате самоуверено</translation>
 <translation id="1832459821645506983">Да, може</translation>
 <translation id="1845958458910716240">За да ги заштитите вашите податоци, дозволете Chrome да ги отстрани дозволите од сајтовите што не сте ги отвориле неодамна</translation>
 <translation id="1851551847729706116">Се споделува <ph name="TAB_NAME" /> со картичкава</translation>
@@ -981,7 +982,6 @@
 <translation id="4777866634702576038">Да се избрише групата картички?</translation>
 <translation id="4778653490315793244">Сѐ уште нема што да се прикаже</translation>
 <translation id="4782929588435725897"><ph name="SEARCH_ENGINE" /> е вашиот стандарден пребарувач</translation>
-<translation id="4784349455504343791"><ph name="WEBSITE_ORIGIN" /> сака да користи лични податоци од вашиот дигитален паричник.</translation>
 <translation id="4787736314074622408">Сакате да се избрише <ph name="ITEM_TITLE" />?</translation>
 <translation id="4793679854893018356">Дознајте како Chrome ве штити</translation>
 <translation id="4794291718671962615">(<ph name="MEGABYTES" />) <ph name="URL" /></translation>
@@ -2087,6 +2087,7 @@
 <translation id="8865415417596392024">Податоци од Chrome во вашата сметка</translation>
 <translation id="886968456388055613">Филтрирајте според тоа кој прелистувал</translation>
 <translation id="8872506776304248286">Отвори во апликација</translation>
+<translation id="8876112961028111440">Најавете се за да ги добиете обележувачите, лозинките, податоците за „Автоматско пополнување“ и друго на сите ваши уреди.</translation>
 <translation id="8880275451109933094">Приказ на две страници</translation>
 <translation id="8890668505403261809">Пребарајте ги картичките „Инкогнито“</translation>
 <translation id="8892234476517513962">Веќе сте најавени</translation>
@@ -2167,7 +2168,6 @@
 <translation id="9153056436992761257">Изберете ја претпочитаната позиција</translation>
 <translation id="9157212632995922070">Изберете сметка за да продолжите на <ph name="SITE_ETLD_PLUS_ONE" /></translation>
 <translation id="9158770349521403363">Сподели само содржини</translation>
-<translation id="9161172953291434881">Дали му верувате на сајтов за да му ги доверите вашите податоци?</translation>
 <translation id="916607977885256133">Слика во слика</translation>
 <translation id="9168847423516963845">Премести ја лентата за адреса најдолу</translation>
 <translation id="9169507124922466868">Историјата на навигација е отворена до половина екран</translation>

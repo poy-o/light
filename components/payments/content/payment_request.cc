@@ -194,6 +194,12 @@ void PaymentRequest::Init(
     return;
   }
 
+  if (!web_contents() || web_contents()->WasDiscarded()) {
+    RecordFirstAbortReason(JourneyLogger::ABORT_REASON_OTHER);
+    ResetAndDeleteThis();
+    return;
+  }
+
   journey_logger_.RecordCheckoutStep(
       JourneyLogger::CheckoutFunnelStep::kInitiated);
   content::RenderFrameHost* rfh = delegate_->GetRenderFrameHost();
@@ -214,21 +220,26 @@ void PaymentRequest::Init(
     return;
   }
 
-  bool allowed_origin =
+  const bool opaque_origin =
+      base::FeatureList::IsEnabled(
+          features::kPaymentRequestRejectOpaqueOrigins) &&
+      frame_security_origin_.opaque();
+  const bool allowed_origin =
       UrlUtil::IsOriginAllowedToUseWebPaymentApis(last_committed_url);
-  if (!allowed_origin) {
-    reject_show_error_message_ = errors::kProhibitedOrigin;
-  }
-
   bool invalid_ssl = false;
-  if (last_committed_url.SchemeIsCryptographic()) {
+
+  if (opaque_origin) {
+    reject_show_error_message_ = errors::kProhibitedSandboxOrOpaqueOrigin;
+  } else if (!allowed_origin) {
+    reject_show_error_message_ = errors::kProhibitedOrigin;
+  } else if (last_committed_url.SchemeIsCryptographic()) {
     DCHECK(reject_show_error_message_.empty());
     reject_show_error_message_ =
         delegate_->GetInvalidSslCertificateErrorMessage();
     invalid_ssl = !reject_show_error_message_.empty();
   }
 
-  if (!allowed_origin || invalid_ssl) {
+  if (opaque_origin || !allowed_origin || invalid_ssl) {
     // Intentionally don't set |spec_| and |state_|, so the UI is never shown.
     log_.Error(reject_show_error_message_);
     log_.Error(errors::kProhibitedOriginOrInvalidSslExplanation);
@@ -314,7 +325,7 @@ void PaymentRequest::Init(
   spec_ = std::make_unique<PaymentRequestSpec>(
       std::move(options), std::move(details), std::move(method_data),
       /*observer=*/weak_ptr_factory_.GetWeakPtr(),
-      std::string(delegate_->GetApplicationLocale().tag_string()));
+      delegate_->GetApplicationLocale());
   state_ = std::make_unique<PaymentRequestState>(
       std::make_unique<PaymentAppService>(
           render_frame_host().GetBrowserContext()),
@@ -969,8 +980,16 @@ void PaymentRequest::OnPaymentResponseAvailable(
   // apps request a CVC, so they are always interactive at this point. A payment
   // handler may elect to be non-interactive by not showing a confirmation page
   // to the user.
-  if (delegate_->IsInteractive())
+  if (delegate_->IsInteractive()) {
+    // ShowProcessingSpinner() can synchronously change view visibility and
+    // trigger re-entrant teardown of the document or WebContents, deleting
+    // `this`.
+    auto weak_this = weak_ptr_factory_.GetWeakPtr();
     delegate_->ShowProcessingSpinner();
+    if (!weak_this) {
+      return;
+    }
+  }
 
   client_->OnPaymentResponse(std::move(response));
 }
@@ -1124,6 +1143,21 @@ void PaymentRequest::ReadyToCommitNavigation(
   RecordFirstAbortReason(is_user_initiated
                              ? JourneyLogger::ABORT_REASON_USER_NAVIGATION
                              : JourneyLogger::ABORT_REASON_MERCHANT_NAVIGATION);
+}
+
+void PaymentRequest::WasDiscarded() {
+  // WebContentsImpl::Discard() notifies observers even when
+  // FrameTree::Discard() declines the discard (e.g., pending-commit
+  // navigation), leaving WebContents::WasDiscarded() false.
+  if (!web_contents() || !web_contents()->WasDiscarded()) {
+    return;
+  }
+  // Under kWebContentsDiscard, discarding a tab preserves the RenderFrameHost
+  // and its DocumentServices until the next reload. Tear down the
+  // PaymentRequest immediately so it and its dialog cannot outlive the
+  // discarded document.
+  RecordFirstAbortReason(JourneyLogger::ABORT_REASON_OTHER);
+  ResetAndDeleteThis();
 }
 
 void PaymentRequest::WillBeDestroyed(

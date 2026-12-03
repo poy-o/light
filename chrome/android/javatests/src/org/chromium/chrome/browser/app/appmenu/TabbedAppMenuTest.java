@@ -45,7 +45,7 @@ import org.chromium.chrome.R;
 import org.chromium.chrome.browser.bookmarks.PowerBookmarkUtils;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.layouts.animation.CompositorAnimationHandler;
-import org.chromium.chrome.browser.profiles.ProfileManager;
+import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.sync.FakeSyncServiceImpl;
 import org.chromium.chrome.browser.sync.SyncServiceFactory;
 import org.chromium.chrome.browser.tab.Tab;
@@ -129,12 +129,11 @@ public class TabbedAppMenuTest {
 
         CompositorAnimationHandler.setTestingMode(false);
 
+        Profile profile = mActivityTestRule.getProfile(false);
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     WebsitePreferenceBridge.setCategoryEnabled(
-                            ProfileManager.getLastUsedRegularProfile(),
-                            ContentSettingsType.REQUEST_DESKTOP_SITE,
-                            false);
+                            profile, ContentSettingsType.REQUEST_DESKTOP_SITE, false);
                 });
     }
 
@@ -253,12 +252,11 @@ public class TabbedAppMenuTest {
         mRenderTestRule.render(
                 getMenuItemView(R.id.request_desktop_site_id), "request_desktop_site_uncheck");
 
+        Profile profile = mActivityTestRule.getProfile(false);
         ThreadUtils.runOnUiThreadBlocking(
                 () ->
                         WebsitePreferenceBridge.setCategoryEnabled(
-                                ProfileManager.getLastUsedRegularProfile(),
-                                ContentSettingsType.REQUEST_DESKTOP_SITE,
-                                true));
+                                profile, ContentSettingsType.REQUEST_DESKTOP_SITE, true));
         mPage =
                 mPage.runOnUiThreadTo(tab::reload)
                         .withPossiblyAlreadyFulfilled()
@@ -415,6 +413,12 @@ public class TabbedAppMenuTest {
 
     private View getMenuItemView(@IdRes int itemId) {
         CriteriaHelper.pollUiThread(() -> getListView().getChildAt(0) != null);
+        // Settle AppMenu enter animations before checking layout and syncing idle so ending
+        // animations cannot leave a relayout pending.
+        ThreadUtils.runOnUiThreadBlocking(
+                () ->
+                        AppMenuTestSupport.finishAnimationsForTests(
+                                mActivityTestRule.getAppMenuCoordinator()));
 
         AtomicReference<View> targetView = new AtomicReference<>();
         CriteriaHelper.pollUiThread(
@@ -439,9 +443,18 @@ public class TabbedAppMenuTest {
                             "Menu item view is not laid out.",
                             view.getWidth() > 0 && view.getHeight() > 0,
                             Matchers.is(true));
+                    Criteria.checkThat(
+                            "ListView layout is still pending.",
+                            listView.isLayoutRequested(),
+                            Matchers.is(false));
                     targetView.set(view);
                 });
 
-        return targetView.get();
+        InstrumentationRegistry.getInstrumentation().waitForIdleSync();
+        View view = targetView.get();
+        // Settle RippleDrawable focus highlight transitions triggered by ListView#setSelection()
+        // before RenderTestRule captures the view bitmap.
+        ThreadUtils.runOnUiThreadBlocking(view::jumpDrawablesToCurrentState);
+        return view;
     }
 }

@@ -25,6 +25,8 @@ source_set("default_browser") {
     "default_browser_controller.cc",
     "default_browser_features.cc",
     "default_browser_manager.cc",
+    "default_browser_metrics.cc",
+    "default_browser_metrics.h",
     "default_browser_monitor.cc",
     "default_browser_monitor.h",
     "default_browser_notification_observer.cc",
@@ -42,10 +44,12 @@ source_set("default_browser") {
   public_deps = [ "//base" ]
 
   deps = [
+    "//base/i18n:language_tag",
     "//chrome/app:branded_strings_grit",
     "//chrome/app:generated_resources_grit",
     "//chrome/app/theme:chrome_unscaled_resources_grit",
     "//chrome/browser:browser_process",
+    "//chrome/browser:global_features",
     "//chrome/browser:shell_integration",
     "//chrome/browser/notifications",
     "//chrome/browser/notifications:system_notification_helper",
@@ -58,6 +62,7 @@ source_set("default_browser") {
     "//chrome/browser/ui/views/default_browser",
     "//chrome/common:chrome_features",
     "//chrome/common:constants",
+    "//components/application_locale_storage",
     "//components/prefs",
     "//components/tabs:public",
     "//components/vector_icons",

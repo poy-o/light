@@ -13,6 +13,7 @@
 #include <utility>
 
 #include "base/feature_list.h"
+#include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
@@ -22,14 +23,18 @@
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "base/types/expected.h"
+#include "build/build_config.h"
 #include "chrome/browser/on_device_translation/service_controller_manager_factory.h"
 #include "chrome/test/base/testing_profile.h"
 #include "components/component_updater/mock_component_updater_service.h"
 #include "components/keyed_service/core/keyed_service.h"
+#include "components/language/core/browser/pref_names.h"
+#include "components/on_device_translation/installer.h"
 #include "components/on_device_translation/public/pref_names.h"
 #include "components/on_device_translation/service/service_launcher.h"
 #include "components/on_device_translation/service_controller.h"
 #include "components/on_device_translation/service_controller_manager.h"
+#include "components/on_device_translation/test/fake_installer.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/test/browser_task_environment.h"
@@ -37,6 +42,7 @@
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
+#include "services/on_device_model/public/mojom/download_observer.mojom.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/features_generated.h"
@@ -70,6 +76,19 @@ class FakeServiceControllerManager : public ServiceControllerManager {
     pending_callback_future_.SetValue(std::move(callback));
   }
 
+  void CanTranslate(
+      const url::Origin& origin,
+      const std::string& source_lang,
+      const std::string& target_lang,
+      OnDeviceTranslationController::CanTranslateCallback callback) override {
+    std::move(callback).Run(can_translate_result_);
+  }
+
+  void set_can_translate_result(
+      OnDeviceTranslationController::CanTranslateResult result) {
+    can_translate_result_ = result;
+  }
+
   OnDeviceTranslationController::CreateTranslatorCallback
   TakePendingCallback() {
     return pending_callback_future_.Take();
@@ -81,6 +100,8 @@ class FakeServiceControllerManager : public ServiceControllerManager {
 
  private:
   int create_translator_call_count_ = 0;
+  OnDeviceTranslationController::CanTranslateResult can_translate_result_ =
+      OnDeviceTranslationController::CanTranslateResult::kReadily;
   base::test::TestFuture<
       OnDeviceTranslationController::CreateTranslatorCallback>
       pending_callback_future_;
@@ -123,6 +144,29 @@ class TestCreateTranslatorClient
   base::test::TestFuture<blink::mojom::CreateTranslatorResultPtr>
       result_future_;
   base::test::TestFuture<void> disconnect_future_;
+};
+
+class TestDownloadObserver : public on_device_model::mojom::DownloadObserver {
+ public:
+  TestDownloadObserver() = default;
+  ~TestDownloadObserver() override = default;
+
+  mojo::PendingRemote<on_device_model::mojom::DownloadObserver>
+  BindNewPipeAndPassRemote() {
+    return receiver_.BindNewPipeAndPassRemote();
+  }
+
+  int progress_update_count() const { return progress_update_count_; }
+
+  // on_device_model::mojom::DownloadObserver:
+  void OnDownloadProgressUpdate(uint64_t downloaded_bytes,
+                                uint64_t total_bytes) override {
+    ++progress_update_count_;
+  }
+
+ private:
+  int progress_update_count_ = 0;
+  mojo::Receiver<on_device_model::mojom::DownloadObserver> receiver_{this};
 };
 
 class TestSupportsUserData : public base::SupportsUserData {
@@ -269,6 +313,74 @@ TEST_F(TranslationManagerImplTest, DoesNotRecordErrorOnEarlyPolicyRejection) {
             blink::mojom::CreateTranslatorError::kDisallowedByPolicy);
   EXPECT_EQ(controller_manager_->create_translator_call_count(), 0);
   histogram_tester.ExpectTotalCount(kCreateTranslatorErrorHistogram, 0);
+}
+
+// Passing a bound `observer_remote` for a same-language pair leaves
+// `component_ids` empty on Android (no library component and no language packs)
+// and must skip `OnDeviceModelDownloadProgressManager` cleanly instead of
+// reporting bogus download progress or observing an empty component set.
+TEST_F(TranslationManagerImplTest,
+       CreateTranslatorWithObserverForSameLanguagePair) {
+#if BUILDFLAG(IS_ANDROID)
+  EXPECT_CALL(component_updater_, AddObserver).Times(0);
+#else
+  EXPECT_CALL(component_updater_, AddObserver).Times(1);
+#endif  // BUILDFLAG(IS_ANDROID)
+
+  TestCreateTranslatorClient client;
+  TestDownloadObserver download_observer;
+  manager_remote_->CreateTranslator(
+      client.BindNewPipeAndPassRemote(),
+      blink::mojom::TranslatorCreateOptions::New(
+          blink::mojom::TranslatorLanguageCode::New("en"),
+          blink::mojom::TranslatorLanguageCode::New("en"),
+          download_observer.BindNewPipeAndPassRemote()));
+
+  OnDeviceTranslationController::CreateTranslatorCallback callback =
+      controller_manager_->TakePendingCallback();
+  std::move(callback).Run(
+      base::unexpected(OnDeviceTranslationController::CreateTranslatorError::
+                           kNotSupportedLanguage));
+
+  blink::mojom::CreateTranslatorResultPtr result = client.TakeResult();
+  ASSERT_TRUE(result->is_error());
+  EXPECT_EQ(result->get_error(),
+            blink::mojom::CreateTranslatorError::kNotSupportedLanguage);
+  task_environment_.RunUntilIdle();
+  EXPECT_EQ(download_observer.progress_update_count(), 0);
+}
+
+TEST_F(TranslationManagerImplTest, MaskedReadilyResultReportsDownloadBlocker) {
+  using BlinkResult = blink::mojom::CanCreateTranslatorResult;
+  FakeOnDeviceTranslationInstaller fake_installer(base::FilePath{});
+  controller_manager_->set_can_translate_result(
+      OnDeviceTranslationController::CanTranslateResult::kReadily);
+
+  auto check_available = [this](const std::string& source,
+                                const std::string& target) {
+    base::test::TestFuture<BlinkResult> future;
+    manager_remote_->TranslationAvailable(
+        blink::mojom::TranslatorLanguageCode::New(source),
+        blink::mojom::TranslatorLanguageCode::New(target),
+        future.GetCallback());
+    return future.Get();
+  };
+
+  for (const auto& [install_error, expected_result] :
+       std::to_array<std::pair<InstallError, BlinkResult>>({
+           {InstallError::kNotEnoughDiskSpace,
+            BlinkResult::kNoNotEnoughDiskSpace},
+           {InstallError::kDataSaverEnabled, BlinkResult::kNoDataSaverEnabled},
+           {InstallError::kMeteredConnectionBlocked,
+            BlinkResult::kNoMeteredConnectionBlocked},
+       })) {
+    fake_installer.set_download_eligibility_error(install_error);
+    profile_.GetPrefs()->SetString(language::prefs::kAcceptLanguages, "en");
+    EXPECT_EQ(check_available("en", "fr"), expected_result);
+
+    profile_.GetPrefs()->SetString(language::prefs::kAcceptLanguages, "en,fr");
+    EXPECT_EQ(check_available("en", "fr"), BlinkResult::kReadily);
+  }
 }
 
 TEST(TranslationManagerImplBindingTest, BindingNotAllowedByDefault) {

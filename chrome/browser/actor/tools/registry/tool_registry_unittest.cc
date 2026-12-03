@@ -23,6 +23,7 @@
 #include "chrome/browser/actor/tools/file_upload_tool_request.h"
 #include "chrome/browser/actor/tools/find_and_highlight_tool_request.h"
 #include "chrome/browser/actor/tools/gemini_panel_tool_request.h"
+#include "chrome/browser/actor/tools/get_pointer/get_pointer_tool_request.h"
 #include "chrome/browser/actor/tools/get_screenshot_tool_request.h"
 #include "chrome/browser/actor/tools/history_tool_request.h"
 #include "chrome/browser/actor/tools/media_control_tool_request.h"
@@ -50,6 +51,7 @@
 #include "chrome/common/buildflags.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/test/base/testing_profile.h"
+#include "components/actor/core/actor_features.h"
 #include "components/optimization_guide/proto/features/wire/tool_declaration.pb.h"
 #include "content/public/test/browser_task_environment.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -88,6 +90,10 @@ TEST(ToolRegistryTest, ClickToolDefinition) {
   EXPECT_THAT(*definition,
               HasParamOfType(ClickToolRequest::kDomNodeIdParam, "integer"));
   EXPECT_THAT(*definition, RequiresParam(ClickToolRequest::kDomNodeIdParam));
+  EXPECT_THAT(
+      definition->resolved_arguments,
+      testing::UnorderedElementsAre(testing::Pair(
+          ClickToolRequest::kDomNodeIdParam, ArgumentResolution::kDomNode)));
 }
 
 TEST(ToolRegistryTest, SwitchTabToolDefinition) {
@@ -116,6 +122,10 @@ TEST(ToolRegistryTest, ScrollToolDefinition) {
   EXPECT_THAT(*definition,
               HasParamOfType(ScrollToolRequest::kDomNodeIdParam, "integer"));
   EXPECT_THAT(*definition, RequiresParam(ScrollToolRequest::kDomNodeIdParam));
+  EXPECT_THAT(
+      definition->resolved_arguments,
+      testing::UnorderedElementsAre(testing::Pair(
+          ScrollToolRequest::kDomNodeIdParam, ArgumentResolution::kDomNode)));
 }
 TEST(ToolRegistryTest, SelectOptionToolDefinition) {
   const std::optional<ToolDefinition> definition =
@@ -129,6 +139,10 @@ TEST(ToolRegistryTest, SelectOptionToolDefinition) {
   EXPECT_THAT(*definition,
               HasParamOfType(SelectToolRequest::kValueParam, "string"));
   EXPECT_THAT(*definition, RequiresParam(SelectToolRequest::kValueParam));
+  EXPECT_THAT(
+      definition->resolved_arguments,
+      testing::UnorderedElementsAre(testing::Pair(
+          SelectToolRequest::kDomNodeIdParam, ArgumentResolution::kDomNode)));
 }
 
 TEST(ToolRegistryTest, TypeToolDefinition) {
@@ -146,6 +160,10 @@ TEST(ToolRegistryTest, TypeToolDefinition) {
   EXPECT_THAT(*definition,
               HasParamOfType(TypeToolRequest::kFollowByEnterParam, "boolean"));
   EXPECT_THAT(*definition, RequiresParam(TypeToolRequest::kFollowByEnterParam));
+  EXPECT_THAT(
+      definition->resolved_arguments,
+      testing::UnorderedElementsAre(testing::Pair(
+          TypeToolRequest::kDomNodeIdParam, ArgumentResolution::kDomNode)));
 }
 
 TEST(ToolRegistryTest, TranslatePageToolDefinition) {
@@ -273,6 +291,10 @@ TEST(ToolRegistryTest, AttemptFormFillingToolDefinition) {
   EXPECT_THAT(actual_enum,
               testing::ElementsAreArray(
                   AttemptFormFillingToolRequest::kRequestedDataValues));
+  EXPECT_THAT(definition->resolved_arguments,
+              testing::UnorderedElementsAre(
+                  testing::Pair(AttemptFormFillingToolRequest::kDomNodeIdParam,
+                                ArgumentResolution::kDomNode)));
 }
 
 TEST(ToolRegistryTest, AttemptLoginToolDefinition) {
@@ -431,6 +453,10 @@ TEST(ToolRegistryTest, FileUploadToolDefinition) {
               HasParamOfType(FileUploadToolRequest::kFileUrlsParam, "array"));
   EXPECT_THAT(*definition,
               RequiresParam(FileUploadToolRequest::kFileUrlsParam));
+  EXPECT_THAT(definition->resolved_arguments,
+              testing::UnorderedElementsAre(
+                  testing::Pair(FileUploadToolRequest::kDomNodeIdParam,
+                                ArgumentResolution::kDomNode)));
 }
 
 TEST(ToolRegistryTest, ScrollToToolDefinition) {
@@ -442,6 +468,10 @@ TEST(ToolRegistryTest, ScrollToToolDefinition) {
   EXPECT_THAT(*definition,
               HasParamOfType(ScrollToToolRequest::kDomNodeIdParam, "integer"));
   EXPECT_THAT(*definition, RequiresParam(ScrollToToolRequest::kDomNodeIdParam));
+  EXPECT_THAT(
+      definition->resolved_arguments,
+      testing::UnorderedElementsAre(testing::Pair(
+          ScrollToToolRequest::kDomNodeIdParam, ArgumentResolution::kDomNode)));
 }
 
 TEST(ToolRegistryTest, AddBookmarkToolDefinition) {
@@ -489,6 +519,10 @@ TEST(ToolRegistryTest, ScrollPageToolDefinition) {
       HasParamOfType(ScrollPageToolRequest::kDomNodeIdParam, "integer"));
   EXPECT_THAT(*definition,
               RequiresParam(ScrollPageToolRequest::kDomNodeIdParam));
+  EXPECT_THAT(definition->resolved_arguments,
+              testing::UnorderedElementsAre(
+                  testing::Pair(ScrollPageToolRequest::kDomNodeIdParam,
+                                ArgumentResolution::kDomNode)));
 }
 
 TEST(ToolRegistryTest, MoveMouseToolDefinition) {
@@ -501,6 +535,10 @@ TEST(ToolRegistryTest, MoveMouseToolDefinition) {
               HasParamOfType(MoveMouseToolRequest::kDomNodeIdParam, "integer"));
   EXPECT_THAT(*definition,
               RequiresParam(MoveMouseToolRequest::kDomNodeIdParam));
+  EXPECT_THAT(definition->resolved_arguments,
+              testing::UnorderedElementsAre(
+                  testing::Pair(MoveMouseToolRequest::kDomNodeIdParam,
+                                ArgumentResolution::kDomNode)));
 }
 TEST(ToolRegistryTest, DragAndReleaseToolDefinition) {
   const std::optional<ToolDefinition> definition =
@@ -518,6 +556,12 @@ TEST(ToolRegistryTest, DragAndReleaseToolDefinition) {
       HasParamOfType(DragAndReleaseToolRequest::kToDomNodeIdParam, "integer"));
   EXPECT_THAT(*definition,
               RequiresParam(DragAndReleaseToolRequest::kToDomNodeIdParam));
+  EXPECT_THAT(definition->resolved_arguments,
+              testing::UnorderedElementsAre(
+                  testing::Pair(DragAndReleaseToolRequest::kFromDomNodeIdParam,
+                                ArgumentResolution::kDomNode),
+                  testing::Pair(DragAndReleaseToolRequest::kToDomNodeIdParam,
+                                ArgumentResolution::kDomNode)));
 }
 TEST(ToolRegistryTest, WaitToolDefinition) {
   const std::optional<ToolDefinition> definition =
@@ -571,6 +615,50 @@ TEST(ToolRegistryTest, CloseGeminiPanelToolDefinition) {
   EXPECT_THAT(definition->parameters_json_schema,
               base::test::DictionaryHasValue("properties",
                                              base::Value(base::DictValue())));
+}
+
+TEST(ToolRegistryTest, GetPointerToolDefinition) {
+  const std::optional<ToolDefinition> definition =
+      GetPointerToolRequest::GetToolDefinition();
+  ASSERT_TRUE(definition.has_value());
+  EXPECT_EQ(definition->id, ToolId::kGetPointer);
+  EXPECT_EQ(definition->name, GetPointerToolRequest::kModelFacingName);
+  EXPECT_THAT(definition->parameters_json_schema,
+              base::test::DictionaryHasValue("properties",
+                                             base::Value(base::DictValue())));
+}
+
+// The description tells the model what a result holds, so it follows the
+// params that requests are made with.
+TEST(ToolRegistryTest, GetPointerToolDescriptionFollowsParams) {
+  {
+    const std::optional<ToolDefinition> by_default =
+        GetPointerToolRequest::GetToolDefinition();
+    ASSERT_TRUE(by_default.has_value());
+    EXPECT_THAT(by_default->description,
+                testing::HasSubstr("without a node id"));
+    EXPECT_THAT(by_default->description,
+                testing::Not(testing::HasSubstr("selection")));
+  }
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitAndEnableFeatureWithParameters(
+        kActorGetPointerTool, {{"include_node_identity", "true"}});
+    const std::optional<ToolDefinition> with_node_identity =
+        GetPointerToolRequest::GetToolDefinition();
+    ASSERT_TRUE(with_node_identity.has_value());
+    EXPECT_THAT(with_node_identity->description,
+                testing::Not(testing::HasSubstr("without a node id")));
+  }
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitAndEnableFeatureWithParameters(
+        kActorGetPointerTool, {{"use_selection", "true"}});
+    const std::optional<ToolDefinition> with_selection =
+        GetPointerToolRequest::GetToolDefinition();
+    ASSERT_TRUE(with_selection.has_value());
+    EXPECT_THAT(with_selection->description, testing::HasSubstr("selection"));
+  }
 }
 
 TEST(ToolRegistryTest, GetScreenshotToolDefinition) {
@@ -967,6 +1055,17 @@ TEST(ToolRegistryTest, GetAllToolsContainsCloseGeminiPanelTool) {
                                     &ToolDefinition::id));
 }
 
+TEST(ToolRegistryTest, GetAllToolsContainsGetPointerTool) {
+  base::test::ScopedFeatureList scoped_feature_list(features::kGlicActor);
+  content::BrowserTaskEnvironment task_environment;
+  TestingProfile profile;
+  ActorKeyedService* service = ActorKeyedService::Get(&profile);
+  ASSERT_TRUE(service);
+
+  EXPECT_TRUE(std::ranges::contains(service->tool_registry().GetAllTools(),
+                                    ToolId::kGetPointer, &ToolDefinition::id));
+}
+
 TEST(ToolRegistryTest, GetAllToolsContainsGetScreenshotTool) {
   base::test::ScopedFeatureList scoped_feature_list(features::kGlicActor);
   content::BrowserTaskEnvironment task_environment;
@@ -1046,6 +1145,10 @@ TEST(ToolRegistryTest, SiteBasedSearchToolDefinition) {
       HasParamOfType(SiteBasedSearchToolRequest::kQueryParam, "string"));
   EXPECT_THAT(*definition,
               RequiresParam(SiteBasedSearchToolRequest::kQueryParam));
+  EXPECT_THAT(*definition,
+              HasParamOfType(SiteBasedSearchToolRequest::kUrlParam, "string"));
+  EXPECT_THAT(*definition,
+              RequiresParam(SiteBasedSearchToolRequest::kUrlParam));
 }
 
 TEST(ToolRegistryTest, GetAllToolsContainsSiteBasedSearchTool) {
@@ -1224,6 +1327,21 @@ TEST(ToolRegistryCompletenessTest, AllRegisteredToolsConvertToProto) {
         tool.parameters_json_schema.FindDict("properties");
     ASSERT_TRUE(properties);
     EXPECT_EQ(proto.has_parameters_json_schema(), !properties->empty());
+  }
+}
+
+TEST(ToolRegistryCompletenessTest,
+     AllRegisteredToolsHaveMatchingResolvedArgumentSchemas) {
+  ToolRegistry registry;
+  for (const ToolDefinition& tool : registry.GetAllTools()) {
+    SCOPED_TRACE(tool.name);
+    for (const auto& [param, resolution] : tool.resolved_arguments) {
+      switch (resolution) {
+        case ArgumentResolution::kDomNode:
+          EXPECT_THAT(tool, HasParamOfType(param, "integer"));
+          break;
+      }
+    }
   }
 }
 

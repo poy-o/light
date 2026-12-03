@@ -76,6 +76,11 @@ if (enable_java_templates) {
     proguard_configs = [ "chromium_annotations.flags" ]
   }
 
+  java_library("stored_zip_writer_java") {
+    jacoco_never_instrument = true
+    sources = [ "java/src/org/chromium/build/StoredZipWriter.java" ]
+  }
+
   # Not all //build embedders pull in junit_binary deps that live in
   # //third_party.
   if (build_with_chromium) {
@@ -170,6 +175,10 @@ group("apk_installer_data") {
 python_library("apk_operations_py") {
   pydeps_file = "apk_operations.pydeps"
   deps = [ ":apk_installer_data" ]
+  if (build_with_chromium) {
+    # Used by bundletool.py for "dump manifest".
+    data = [ "//third_party/android_build_tools/bundletool/cipd/bundletool" ]
+  }
 }
 
 group("test_runner_py") {
@@ -269,6 +278,10 @@ python_binary("bytecode_rewriter") {
 
 python_binary("check_for_missing_direct_deps") {
   script = "gyp/check_for_missing_direct_deps.py"
+}
+
+python_binary("compile_java") {
+  script = "gyp/compile_java.py"
 }
 
 python_binary("compile_kt") {

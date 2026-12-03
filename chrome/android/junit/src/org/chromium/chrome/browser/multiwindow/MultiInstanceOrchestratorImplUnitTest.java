@@ -50,7 +50,6 @@ import org.chromium.base.ApplicationStatus;
 import org.chromium.base.Callback;
 import org.chromium.base.DeviceInfo;
 import org.chromium.base.IntentUtils;
-import org.chromium.base.Token;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
@@ -66,6 +65,9 @@ import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.SessionStart
 import org.chromium.chrome.browser.multiwindow.TabbedStartupWindowPolicyDelegate.StartupMode;
 import org.chromium.chrome.browser.price_tracking.PriceTrackingFeatures;
 import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.profiles.ProfileResolver;
+import org.chromium.chrome.browser.profiles.ProfileResolverJni;
+import org.chromium.chrome.browser.profiles.ProfileTokenUtils;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tabmodel.SupportedProfileType;
 import org.chromium.chrome.browser.tabmodel.TabGroupMetadata;
@@ -74,6 +76,7 @@ import org.chromium.chrome.browser.tabmodel.TabList;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.util.AndroidTaskUtils;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.content_public.browser.AdditionalNavigationParams;
 import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.content_public.browser.WebContents;
@@ -82,6 +85,8 @@ import org.chromium.ui.test.util.MockitoHelper;
 import org.chromium.url.JUnitTestGURLs;
 
 import java.lang.ref.WeakReference;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.List;
 
 /** Unit tests for {@link MultiInstanceOrchestratorImpl}. */
@@ -111,8 +116,8 @@ public class MultiInstanceOrchestratorImplUnitTest {
 
         @Override
         @SuppressWarnings("MissingSuperCall")
-        public void onNewIntent(Intent intent) {
-            mLastNewIntent = intent;
+        public void onNewIntent(Intent newIntent, Intent oldIntent) {
+            mLastNewIntent = newIntent;
         }
     }
 
@@ -152,8 +157,10 @@ public class MultiInstanceOrchestratorImplUnitTest {
         TabbedStartupWindowPolicyDelegate.setInstanceForTesting(mTabbedStartupWindowPolicyDelegate);
         mActivity = Robolectric.buildActivity(Activity.class).get();
         mTabbedActivity1 = Robolectric.buildActivity(TestChromeTabbedActivity.class).get();
+        mTabbedActivity1.setInitializedForTesting(true);
         mTabbedActivity1.mTabModelSelector = mTabModelSelector1;
         mTabbedActivity2 = Robolectric.buildActivity(TestChromeTabbedActivity.class).get();
+        mTabbedActivity2.setInitializedForTesting(true);
         mMultiInstanceOrchestrator = MultiInstanceOrchestratorImpl.getInstance();
         mMultiInstanceOrchestrator.onInitialize(mTabbedActivity1, mMultiInstanceManager1);
         mMultiInstanceOrchestrator.onInitialize(mTabbedActivity2, mMultiInstanceManager2);
@@ -191,7 +198,7 @@ public class MultiInstanceOrchestratorImplUnitTest {
         boolean result =
                 mMultiInstanceOrchestrator.createNewWindow(
                         mActivity,
-                        /* isIncognito= */ false,
+                        /* profile= */ null,
                         /* additionalIntentExtras= */ null,
                         /* startActivityOptions= */ null,
                         NewWindowAppSource.UNKNOWN);
@@ -212,7 +219,7 @@ public class MultiInstanceOrchestratorImplUnitTest {
         boolean result =
                 mMultiInstanceOrchestrator.createNewWindow(
                         mActivity,
-                        /* isIncognito= */ false,
+                        /* profile= */ null,
                         extrasBundle,
                         /* startActivityOptions= */ null,
                         NewWindowAppSource.BROWSER_WINDOW_CREATOR);
@@ -237,7 +244,7 @@ public class MultiInstanceOrchestratorImplUnitTest {
         boolean result =
                 mMultiInstanceOrchestrator.createNewWindow(
                         mActivity,
-                        /* isIncognito= */ false,
+                        /* profile= */ null,
                         /* additionalIntentExtras= */ null,
                         startActivityBundle,
                         NewWindowAppSource.BROWSER_WINDOW_CREATOR);
@@ -262,13 +269,131 @@ public class MultiInstanceOrchestratorImplUnitTest {
         boolean result =
                 mMultiInstanceOrchestrator.createNewWindow(
                         mActivity,
-                        /* isIncognito= */ false,
+                        /* profile= */ null,
                         /* additionalIntentExtras= */ null,
                         /* startActivityOptions= */ null,
                         NewWindowAppSource.BROWSER_WINDOW_CREATOR);
 
         // Verify.
         assertFalse(result);
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ANDROID_MULTIPROFILE)
+    public void testCreateNewWindow_withProfile_attachesProfileToken() {
+        MultiWindowUtils.setMultiInstanceApi31EnabledForTesting(true);
+        Profile profile = mock(Profile.class);
+        ProfileResolver.Natives resolverNatives = mock(ProfileResolver.Natives.class);
+        ProfileResolverJni.setInstanceForTesting(resolverNatives);
+        byte[] tokenBytes = "profile-token".getBytes(StandardCharsets.UTF_8);
+        when(resolverNatives.tokenizeProfileToBytes(profile)).thenReturn(tokenBytes);
+
+        assertTrue(
+                mMultiInstanceOrchestrator.createNewWindow(
+                        mActivity,
+                        profile,
+                        /* additionalIntentExtras= */ null,
+                        /* startActivityOptions= */ null,
+                        NewWindowAppSource.ACCOUNT_MENU));
+        Intent intent = Shadows.shadowOf(mActivity).getNextStartedActivity();
+        assertNotNull(intent);
+        assertFalse(intent.getBooleanExtra(IntentHandler.EXTRA_OPEN_NEW_INCOGNITO_WINDOW, true));
+        assertTrue(ProfileTokenUtils.hasProfileToken(intent));
+        assertEquals(
+                "profile-token",
+                new String(
+                        Base64.getUrlDecoder().decode(intent.getIdentifier()),
+                        StandardCharsets.UTF_8));
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ANDROID_MULTIPROFILE)
+    public void testCreateNewWindow_withOtrProfile_setsIncognito() {
+        MultiWindowUtils.setMultiInstanceApi31EnabledForTesting(true);
+        Profile originalProfile = mock(Profile.class);
+        Profile otrProfile = mock(Profile.class);
+        when(otrProfile.isOffTheRecord()).thenReturn(true);
+        when(otrProfile.isPrimaryOtrProfile()).thenReturn(true);
+        when(otrProfile.getOriginalProfile()).thenReturn(originalProfile);
+        ProfileResolver.Natives resolverNatives = mock(ProfileResolver.Natives.class);
+        ProfileResolverJni.setInstanceForTesting(resolverNatives);
+        byte[] tokenBytes = "profile-token".getBytes(StandardCharsets.UTF_8);
+        when(resolverNatives.tokenizeProfileToBytes(originalProfile)).thenReturn(tokenBytes);
+
+        assertTrue(
+                mMultiInstanceOrchestrator.createNewWindow(
+                        mActivity,
+                        otrProfile,
+                        /* additionalIntentExtras= */ null,
+                        /* startActivityOptions= */ null,
+                        NewWindowAppSource.ACCOUNT_MENU));
+        Intent intent = Shadows.shadowOf(mActivity).getNextStartedActivity();
+        assertNotNull(intent);
+        assertTrue(intent.getBooleanExtra(IntentHandler.EXTRA_OPEN_NEW_INCOGNITO_WINDOW, false));
+        assertTrue(ProfileTokenUtils.hasProfileToken(intent));
+        assertEquals(
+                "profile-token",
+                new String(
+                        Base64.getUrlDecoder().decode(intent.getIdentifier()),
+                        StandardCharsets.UTF_8));
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ANDROID_MULTIPROFILE)
+    public void testCreateNewWindow_withProfile_api31Disabled_omitsProfileToken() {
+        MultiWindowUtils.setMultiInstanceApi31EnabledForTesting(false);
+        Shadows.shadowOf(mTabbedActivity1).setInMultiWindowMode(true);
+        Profile profile = mock(Profile.class);
+
+        assertTrue(
+                mMultiInstanceOrchestrator.createNewWindow(
+                        mTabbedActivity1,
+                        profile,
+                        /* additionalIntentExtras= */ null,
+                        /* startActivityOptions= */ null,
+                        NewWindowAppSource.ACCOUNT_MENU));
+        Intent intent = Shadows.shadowOf(mTabbedActivity1).getNextStartedActivity();
+        assertNotNull(intent);
+        assertFalse(ProfileTokenUtils.hasProfileToken(intent));
+    }
+
+    @Test
+    @DisableFeatures(ChromeFeatureList.ANDROID_MULTIPROFILE)
+    public void testCreateNewWindow_withProfile_featureDisabled_omitsProfileToken() {
+        MultiWindowUtils.setMultiInstanceApi31EnabledForTesting(true);
+        Profile profile = mock(Profile.class);
+
+        assertTrue(
+                mMultiInstanceOrchestrator.createNewWindow(
+                        mActivity,
+                        profile,
+                        /* additionalIntentExtras= */ null,
+                        /* startActivityOptions= */ null,
+                        NewWindowAppSource.ACCOUNT_MENU));
+        Intent intent = Shadows.shadowOf(mActivity).getNextStartedActivity();
+        assertNotNull(intent);
+        assertFalse(ProfileTokenUtils.hasProfileToken(intent));
+    }
+
+    @Test
+    @DisableFeatures(ChromeFeatureList.ANDROID_MULTIPROFILE)
+    public void testCreateNewWindow_withOtrProfile_featureDisabled_omitsProfileToken() {
+        MultiWindowUtils.setMultiInstanceApi31EnabledForTesting(true);
+        Profile otrProfile = mock(Profile.class);
+        when(otrProfile.isOffTheRecord()).thenReturn(true);
+        when(otrProfile.isPrimaryOtrProfile()).thenReturn(true);
+
+        assertTrue(
+                mMultiInstanceOrchestrator.createNewWindow(
+                        mActivity,
+                        otrProfile,
+                        /* additionalIntentExtras= */ null,
+                        /* startActivityOptions= */ null,
+                        NewWindowAppSource.ACCOUNT_MENU));
+        Intent intent = Shadows.shadowOf(mActivity).getNextStartedActivity();
+        assertNotNull(intent);
+        assertTrue(intent.getBooleanExtra(IntentHandler.EXTRA_OPEN_NEW_INCOGNITO_WINDOW, false));
+        assertFalse(ProfileTokenUtils.hasProfileToken(intent));
     }
 
     @Test
@@ -1700,7 +1825,7 @@ public class MultiInstanceOrchestratorImplUnitTest {
     private void setupTabGroupMetadata(boolean isIncognito) {
         when(mTab1.isIncognitoBranded()).thenReturn(isIncognito);
         when(mTab1.getUrl()).thenReturn(JUnitTestGURLs.EXAMPLE_URL);
-        when(mTab1.getTabGroupId()).thenReturn(Token.createRandom());
+        when(mTab1.getTabGroupId()).thenReturn(TabGroupId.generateNew());
         when(mTab2.getUrl()).thenReturn(JUnitTestGURLs.EXAMPLE_URL);
         mTabGroupMetadata =
                 TabGroupMetadataExtractor.extractTabGroupMetadata(

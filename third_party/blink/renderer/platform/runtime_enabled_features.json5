@@ -220,6 +220,7 @@
     // This option is mutually exclusive with:
     // - `browser_process_read_access`
     // - `browser_process_read_write_access`
+    // - `enterprise_policy`
     // - `origin_trial_feature_name`
     // - `public`
     // - `settable_from_internals`
@@ -233,6 +234,22 @@
     custom_enable_check: {
       default: "",
       valid_type: "str",
+    },
+
+    // Controls a RuntimeEnabledFeature via a boolean Enterprise Policy.
+    // Set `enterprise_policy: true` to use `<FeatureName>Enabled`, or
+    // `enterprise_policy: "CustomPolicyEnabled"` (the full policy name,
+    // including any suffix such as `Enabled`) when the policy name differs
+    // from `<FeatureName>Enabled`. Omit this parameter for features without an
+    // Enterprise Policy (`enterprise_policy: false` is disallowed). Generates
+    // the `SimplePolicyHandler`, profile pref
+    // ("policy.<snake_case_policy_name>"), renderer command-line switch
+    // ("<kebab-case-policy-name>-policy"), and startup override in
+    // `WebRuntimeFeaturesBase::ApplyEnterprisePolicySwitchesFromCommandLine`.
+    // Does not require `public: true` because
+    // `ApplyEnterprisePolicySwitchesFromCommandLine` is generated in Blink and
+    // calls `RuntimeEnabledFeatures::Set<Name>Enabled` directly.
+    enterprise_policy: {
     }
   },
 
@@ -306,9 +323,10 @@
       status: "experimental",
     },
     {
-      name: "AccessibilityUseAXPositionForDocumentMarkers",
-      base_feature: "none",
-      public: true,
+      // Treat an <img> whose alt contains only whitespace like alt="". Kill
+      // switch; remove once it has shipped safely. crbug.com/526669134
+      name: "AccessibilityWhitespaceOnlyAltIsEmpty",
+      status: "stable",
     },
     {
       // https://chromestatus.com/feature/5113389252739072
@@ -642,6 +660,15 @@
       public: true,
     },
     {
+      // Restricts the `align` presentational hint to the HTML elements the
+      // spec lists, so unknown and custom elements, and generic hosts like
+      // <span>, no longer map `align` to `text-align`. Off by default so the
+      // existing behavior ships while
+      // kHTMLAlignAttributeNonSpecListedElement measures real usage; finch
+      // flips this on later. https://crbug.com/41441191
+      name: "AlignAttributeOnlyForSpecListedElements",
+    },
+    {
       name: "AlignZoomToCenter",
       status: "stable",
     },
@@ -719,7 +746,7 @@
     {
       // crbug.com/538260158
       name: "AnnotationSpaceForMultiCol",
-      status: "experimental",
+      status: "stable",
     },
     {
       name: "AnonymousIframe",
@@ -926,6 +953,11 @@
       // Disables the synchronous focus blur behavior when a focused form control
       // is disabled.
       name: "AvoidSynchronousBlurOnDisabledAttributeChange",
+      status: "stable",
+    },
+    {
+      // https://crbug.com/591240690.
+      name: "AvoidSynchronousBlurOnFieldsetChange",
       status: "stable",
     },
     // When enabled, enforces new interoperable semantics for 3D transforms.
@@ -1216,7 +1248,7 @@
       // Enables icon-only mode for capability elements.
       // https://issues.chromium.org/issues/514564817
       name: "CapabilityElementIconOnlyMode",
-      status: "experimental",
+      status: "stable",
     },
     {
       // Considers the full previous code point (not one UTF-16 code unit) for
@@ -1468,13 +1500,15 @@
       status: "stable",
     },
     {
+      // Composite background-color animations as a deferred property instead of
+      // using a native paint worklet.
+      name: "CompositeBackgroundColorAsDeferredProperty",
+      depends_on: ["TrackAnimatedSources"],
+    },
+    {
       name: "CompositeClipPathAnimation",
       status: "stable",
       public: true,
-    },
-    {
-      name: "CompositeColorAnimation",
-      depends_on: ["TrackAnimatedSources"],
     },
     {
       name: "CompositedSelectionUpdate",
@@ -1606,19 +1640,17 @@
       status: "stable",
     },
     {
-      // Enable support for requesting SecurityInfo in WebRequest API
-      // for controlled frames. See
-      // https://wicg.github.io/controlled-frame/#dictdef-securityinfo for more
-      // info.
-      name: "ControlledFrameWebRequestSecurityInfo",
-      status: "stable",
-      depends_on: ["ControlledFrame"],
-    },
-    {
       // Enables setting the `maxAge` option when creating a cookie in the
       // Cookie Store API.
       name: "CookieStoreAPIMaxAge",
       public: true,
+      status: "stable",
+    },
+    {
+      // Kill-switch for stopping the Cookie Store API from appending a
+      // trailing '/' to cookie paths that do not end with '/'.
+      // https://crbug.com/458852787
+      name: "CookieStoreAPINoTrailingSlashInPath",
       status: "stable",
     },
     {
@@ -2081,6 +2113,7 @@
       // Ignore the stylesheet encoding when parsing URLs, always using UTF-8.
       // See crbug.com/1485525.
       name: "CSSParserIgnoreCharsetForURLs",
+      status: "stable",
     },
     {
       // Support `polygon(round <length>, ...)` per CSS Shapes Level 1.
@@ -2274,22 +2307,6 @@
       // scroll-target-group property sets aria-current=true on :target-current html scroll marker.
       name: "CSSScrollTargetGroupAriaCurrent",
       status: "experimental",
-    },
-    {
-      // path() and shape() basic shapes for shape-outside.
-      // https://drafts.csswg.org/css-shapes-1/#basic-shape-functions
-      // https://drafts.csswg.org/css-shapes/#shape-outside-property
-      // ChromeStatus: https://chromestatus.com/feature/5080980370096128
-      name: "CSSShapeOutsidePathAndShapeSupport",
-      status: "stable",
-    },
-    {
-      // rect() and xywh() basic shapes for shape-outside.
-      // https://drafts.csswg.org/css-shapes-1/#basic-shape-functions
-      // https://drafts.csswg.org/css-shapes/#shape-outside-property
-      // ChromeStatus: https://chromestatus.com/feature/6323071520735232
-      name: "CSSShapeOutsideRectAndXywhSupport",
-      status: "stable",
     },
     {
       // crbug.com/537526308
@@ -2753,6 +2770,12 @@
     },
 
     {
+      // https://crbug.com/41248621: document.applets must return an
+      // HTMLCollection whose filter matches nothing.
+      name: "DocumentAppletsAlwaysEmpty",
+      status: "experimental",
+    },
+    {
       name: "DocumentCookie",
     },
     {
@@ -2923,6 +2946,11 @@
       status: "stable",
     },
     {
+      // Dispatch beforeinput for undo/redo with an active EditContext.
+      name: "EditContextBeforeInputForUndoRedo",
+      status: "stable",
+    },
+    {
       // Schedule a main frame when EditContext.updateControlBounds() or
       // updateSelectionBounds() changes the bounds of the active EditContext,
       // so the new bounds are sent to the browser in TextInputStateChanged even
@@ -2952,6 +2980,11 @@
       // Update EditContext selectionStart/End before TextUpdateEvent while
       // handling deletion. See https://crbug.com/529413105
       name: "EditContextSelectionUpdateBeforeTextUpdateEvent",
+      status: "stable",
+    },
+    {
+      // https://crbug.com/589891966
+      name: "EditingCommandAbortOnDocumentChange",
       status: "stable",
     },
     {
@@ -3193,7 +3226,7 @@
     {
       name: "FedCmActiveModeMultipleIdentityProviders",
       depends_on: ["FedCmMultipleIdentityProviders"],
-      status: "experimental",
+      status: "test",
       base_feature: "none",
       public: true,
     },
@@ -3579,6 +3612,11 @@
       status: "stable",
     },
     {
+      // Kill switch for https://crbug.com/590484039.
+      name: "FontSinglePassTextIntercepts",
+      status: "stable",
+    },
+    {
       // crbug.com/325826179
       name: "FontUniqueNameTypefaceCache",
       status: "stable",
@@ -3619,7 +3657,7 @@
     {
       name: "FractionalScrollOffsets",
       implied_by: ["FractionalScrollOffsetsForWebAPI"],
-      status: "stable",
+      status: "experimental",
     },
     {
       // https://crbug.com/40384509.
@@ -3812,7 +3850,17 @@
       },
     },
     {
+      // Kill switch for crbug.com/576572140: HarfBuzz and HarfRust read a
+      // font's tables from the SkData that SkTypeface::copyTableData() hands
+      // out, which CoreText and DirectWrite typefaces provide without copying
+      // the table. When disabled, every face gets its own copy of each table.
+      name: "HarfBuzzSharedFontTables",
+      status: "stable",
+    },
+    {
+      // crbug.com/427409139
       name: "HarfRustShaping",
+      status: "test",
     },
     {
       name: "HasUAVisualTransition",
@@ -3957,6 +4005,13 @@
       status: "stable",
     },
     {
+      // Kill switch for marking parser-open elements as parsing children before
+      // DOM insertion and updating that state across open-element stack pushes
+      // and replacements. https://crbug.com/403162503
+      name: "HTMLParserTrackOpenElements",
+      status: "stable",
+    },
+    {
       // Killswitch for crbug.com/40727112: emit a bogus comment for an
       // incomplete markup declaration at end of input instead of dropping the
       // rest of the document.
@@ -3973,6 +4028,19 @@
     {
       name: "HTMLParserYieldByUserTiming",
       status: "test",
+    },
+    {
+      // Indexes <?start> and <?marker> processing instructions by name so
+      // <template for> lookup is O(1) instead of walking the DOM tree.
+      // https://crbug.com/590209746
+      name: "HTMLPatchingMarkerMap",
+      status: "stable",
+    },
+    {
+      // Kill switch for rejecting non-HTML (e.g. SVG/MathML) targets in
+      // <template for> DOM patching.
+      name: "HTMLPatchingOnlyHTMLTarget",
+      status: "stable",
     },
     {
       // Defers image loads triggered from
@@ -4085,6 +4153,12 @@
       status: "stable",
     },
     {
+      // Stops `NeedsCollectInlines` propagation at the parent IFC root when
+      // `initial-letter` is turned on or off. https://crbug.com/590922484
+      name: "InitialLetterChildCollectInlines",
+      status: "stable",
+    },
+    {
       // See crbug.com/40695399
       name: "InlineBlockLineNavigation",
       status: "stable",
@@ -4101,6 +4175,19 @@
     },
     {
       name: "InlineCursorSkipNonIfc",
+      status: "stable",
+    },
+    {
+      // Keeps InlineNodeData intact when InlineNode::SetTextWithOffset() bails
+      // out on a variable-length text-transform. https://crbug.com/591244133
+      name: "InlineNodeSetTextKeepData",
+      status: "stable",
+    },
+    {
+      // Skips InlineNode::SetTextWithOffset() for LayoutSVGInlineText because
+      // LayoutSVGInlineText::TextDidChange() normalizes whitespace afterward.
+      // https://crbug.com/591900986
+      name: "InlineNodeSetTextSkipSvg",
       status: "stable",
     },
     {
@@ -4307,11 +4394,23 @@
       name: "LayoutIgnoreMarginsForSticky",
     },
     {
+      // Killswitch for marking NeedsCollectInlines when inserting a child into
+      // a LayoutBlockFlow that already has InlineNodeData before its first
+      // layout. See crbug.com/591900986.
+      name: "LayoutInsertChildCollectInlinesFix",
+      status: "stable",
+    },
+    {
       name: "LayoutOOFCollectInlinesFix",
       status: "stable",
     },
     {
       name: "LayoutSegmentationFastPathForLatinAndPunctuation",
+      status: "stable",
+    },
+    {
+      // https://crbug.com/592258114
+      name: "LayoutTextGetTextBoxInfoFirstLineOffsetMap",
       status: "stable",
     },
     {
@@ -4336,6 +4435,13 @@
       // stylesheets already get in StyleSheetContents::ParseAuthorStyleSheet.
       // Rules that never match never pay for their declarations.
       name: "LazyParseInlineStyleSheets",
+    },
+    {
+      // Enables the effective visual size rounding from the LCP spec and takes
+      // element transforms into account when adjusting for image upscaling.
+      // https://crbug.com/1484431
+      name: "LcpImageUpscaling",
+      status: "experimental",
     },
     {
       // Allow triggering the word suggestion from left click.
@@ -4388,6 +4494,13 @@
     {
       // crbug.com/542686223 crbug.com/568304685
       name: "LineBreakerHanKerningEnd",
+      status: "stable",
+    },
+    {
+      // CHECKs that LocalFrameView::plugins_ is not mutated during iteration.
+      // When disabled, falls back to iterating a snapshot.
+      // https://crbug.com/591965513
+      name: "LocalFrameViewCheckPluginsIteration",
       status: "stable",
     },
     {
@@ -4784,6 +4897,12 @@
       status: "experimental",
     },
     {
+      // Kill switch for not adding transient registrations to removed
+      // CharacterData nodes when the observer doesn't observe characterData.
+      name: "MutationObserverSkipUnusedTransientRegistrations",
+      status: "stable",
+    },
+    {
       // Support Nastaliq script. crbug.com/569667449
       name: "NastaliqScript",
       status: "stable",
@@ -4986,6 +5105,11 @@
     {
       //See crbug.com/512385682
       name: "OffsetMappingReuseFullWidthSpaceFix",
+      status: "stable",
+    },
+    {
+      // https://crbug.com/591079666
+      name: "OffsetMappingSkipPseudoElement",
       status: "stable",
     },
     {
@@ -5246,6 +5370,12 @@
       name: "PasswordReveal",
     },
     {
+      // Pastes multi-line plain text into a table cell as block elements
+      // instead of cloning the cell. https://crbug.com/41170588
+      name: "PasteMultilineTextIntoTableCellAsBlocks",
+      status: "stable",
+    },
+    {
       name: "PaymentApp",
       public: true,
       status: "experimental",
@@ -5312,6 +5442,7 @@
     {
       name: "PermissionsPolicyForDedicatedWorkers",
       status: "experimental",
+      public: true,
     },
     {
       name: "PermissionsPolicyForSharedWorkers",
@@ -5386,6 +5517,11 @@
       status: "stable",
     },
     {
+      // https://crbug.com/589701327.
+      name: "PositionForPointSkipPseudoElement",
+      status: "stable",
+    },
+    {
       name: "PositionOutsideTabSpanCheckSiblingNode",
       status: "stable",
     },
@@ -5439,6 +5575,10 @@
       origin_trial_allows_third_party: true,
       status: "experimental",
       public: true,
+    },
+    {
+      name: "PrefersBoldText",
+      status: "experimental",
     },
     {
       name: "PrefersReducedData",
@@ -5500,6 +5640,16 @@
       status: "stable",
     },
     {
+      // When enabled, a range selection whose endpoint has no visible position
+      // but is itself editable keeps its raw position during selection
+      // canonicalization instead of collapsing to a caret. This keeps
+      // cut/copy/delete working when a contenteditable=false element is the
+      // first or last child of an editable root.
+      // Kill switch for https://crbug.com/40780668
+      name: "PreserveSelectionAcrossNonEditableIsland",
+      status: "stable",
+    },
+    {
       // When enabled, a text control's cached selection is preserved while the
       // control is not focused or has a post-layout selection restore pending,
       // instead of being refreshed from the live DOM selection. Kill switch
@@ -5545,12 +5695,6 @@
       name: "ProfilerAPIForDedicatedWorker",
       origin_trial_feature_name: "JSSelfProfilingInDedicatedWorker",
       status: "experimental",
-    },
-    // Promisify programmatic scroll methods in Element and Window.
-    // https://crbug.com/41406914
-    {
-      name: "ProgrammaticScrollPromise",
-      status: "stable",
     },
     {
       // Expose `ProgressEvent` in service workers.
@@ -5624,6 +5768,7 @@
       // inputs on a shared track while preserving each input's semantics.
       // https://open-ui.org/components/enhanced-range-input.explainer/
       name: "RangeGroup",
+      status: "experimental",
     },
     {
       name: "RasterInducingScroll",
@@ -5943,6 +6088,12 @@
       status: "experimental",
     },
     {
+      // Non-standard RTCPeerConnection.createDTMFSender() method. Off by
+      // default (method removed). Enable via Finch to restore if sites break.
+      // https://crbug.com/553274713
+      name: "RTCPeerConnectionCreateDTMFSender",
+    },
+    {
       name: "RTCRequireSessionDescriptionType",
       status: "experimental",
     },
@@ -5981,6 +6132,21 @@
     // Spec: https://w3c.github.io/webrtc-svc/
     {
       name: "RTCSvcScalabilityMode",
+      status: "stable",
+    },
+    {
+      // https://crbug.com/591950863
+      name: "RubyAnnotationPropagationByAncestry",
+      status: "stable",
+    },
+    {
+      // https://crbug.com/591253706
+      name: "RubyDeferFloats",
+      status: "stable",
+    },
+    {
+      // https://crbug.com/591937782
+      name: "RubyHandleOverflowBreakToken",
       status: "stable",
     },
     {
@@ -6061,6 +6227,12 @@
     },
     {
       name: "ScoreLineBreakerAbort",
+      status: "stable",
+    },
+    {
+      // Stops score line breaking and clears cached lines when leading floats
+      // remain unconsumed or cannot be preserved across lines.
+      name: "ScoreLineBreakerUnconsumedLeadingFloats",
       status: "stable",
     },
     {
@@ -6228,6 +6400,15 @@
       },
     },
     {
+      // Kill switch. Always hides the autofill preview popover of a listbox
+      // <select> when the suggestion is cleared, even without a layout object,
+      // and never exposes the popover's text via TextIterator when autofilled
+      // values are excluded. https://crbug.com/574306198
+      // Shipped in M161, safe to remove in M164.
+      name: "SelectAutofillPreviewAlwaysHide",
+      status: "stable",
+    },
+    {
       // The selectedcontentelement attribute is for connecting select elements
       // to arbitrary <selectedcontent> elements.
       // https://github.com/openui/open-ui/issues/1063
@@ -6304,6 +6485,14 @@
       status: "stable",
     },
     {
+      // Uses the line's resolved base direction (e.g. from unicode-bidi:
+      // plaintext) instead of the enclosing block's CSS direction for left and
+      // right line-boundary movement and extension.
+      // See https://crbug.com/590772371
+      name: "SelectionLineBoundaryUsesLineDirection",
+      status: "stable",
+    },
+    {
       // Skip pseudo-element inline leaves in AbstractLineBox::PositionForPoint.
       // See https://crbug.com/589812279
       name: "SelectionLineSkipPseudoElement",
@@ -6319,6 +6508,11 @@
       name: "SelectionSetBaseAndExtentNonNullNode",
       status: "experimental",
       settable_from_internals: true,
+    },
+    {
+      // https://crbug.com/591919003
+      name: "SelectionSkipPseudoElement",
+      status: "stable",
     },
     {
       // See https://chromestatus.com/feature/4811835974615040
@@ -6668,6 +6862,12 @@
       status: {"Android": "test"},
     },
     {
+      // Kill switch for clearing event- and DOM-created SMIL instance times
+      // when the timeline is seeked backwards. crbug.com/40957718
+      name: "SmilBackwardsSeekClearsInstanceTimes",
+      status: "stable",
+    },
+    {
       // Snapshot scroll-timelines post layout only. See
       // RunSnapshotPostLayoutStateSteps flag.
       name: "SnapshotScrollTimelinesPostLayout",
@@ -6736,6 +6936,19 @@
       // https://chromestatus.com/feature/6185007701557248
       name: "SpellCheckCustomDictionaryAPI",
       status: "experimental",
+      public: true,
+      // Not exposed where there is no spell checker, so authors can detect
+      // whether supplying words would have any effect.
+      depends_on: ["SpellCheckSupported"],
+    },
+    {
+      // Enabled by embedders that provide a spell checker. This reflects the
+      // embedder's capability, not whether the user has spell checking turned
+      // on. The "test" status also enables it wherever Blink test features are
+      // enabled, e.g. in web tests, where content_shell provides a mock spell
+      // checker.
+      name: "SpellCheckSupported",
+      status: "test",
       public: true,
     },
     {
@@ -6809,8 +7022,8 @@
     {
       // See https://github.com/w3c/csswg-drafts/issues/9398
       name: "StandardizedBrowserZoom",
+      enterprise_policy: true,
       status: "stable",
-      public: true,
     },
     {
       name: "StandardizedBrowserZoomOptOut",
@@ -6885,6 +7098,16 @@
 
     {
       name: "SvgAnimateMotionDiscreteCalcMode",
+      status: "stable",
+    },
+    {
+      // Apply rotate="<number>" on <animateMotion> as a constant rotation.
+      // https://crbug.com/543906425
+      name: "SvgAnimateMotionRotateAngle",
+      status: "stable",
+    },
+    {
+      name: "SvgAnimationIgnoreAttributeType",
       status: "stable",
     },
     {
@@ -6974,6 +7197,10 @@
       status: "stable",
     },
     {
+      name: "SvgNaturalSizeOnlyAbsoluteNumeric",
+      status: "stable",
+    },
+    {
       name: "SvgNewZoom",
     },
     {
@@ -6981,6 +7208,12 @@
       // https://crbug.com/491070386
       name: "SvgOverflowAutoClipsViewport",
       status: "stable",
+    },
+    {
+      // Interpolate SVG path arc flags per SVG 2: any interpolated value > 0 is
+      // true. https://crbug.com/514531762
+      name: "SvgPathArcFlagZeroThreshold",
+      status: "experimental",
     },
     {
       // Structured access to SVG path segments via getPathData/setPathData.
@@ -6991,6 +7224,13 @@
     {
       name: "SvgPathLengthCssProperty",
       status: "experimental",
+    },
+    {
+      // Kill switch for skipping restricted embedded content (cross-origin
+      // frames, remote frames, and plugins) when painting an SVG resource
+      // subtree (e.g., <feImage> element references).
+      name: "SvgResourceSubtreePreventSvgFilterPaint",
+      status: "stable",
     },
     {
       name: "SvgScriptElementAsyncAttribute",
@@ -7131,6 +7371,12 @@
       name: "TestFeatureDependent",
       depends_on: ["TestFeatureImplied"],
       base_feature: "none",
+    },
+    // For unit tests.
+    {
+      name: "TestFeatureEnterprisePolicy",
+      base_feature: "none",
+      enterprise_policy: true,
     },
     // This is a feature used for testing what happens when an origin trial
     // feature has browser-process read/write access. It should never be used
@@ -7337,7 +7583,7 @@
       // element(s) that each property's computed value is derived from.
       // Used when deciding which animations can run on the compositor.
       name: "TrackAnimatedSources",
-      status: "stable",
+      status: "test",
     },
     {
       // Also tracks properties that inherit-by-default, such as `color`.
@@ -7779,7 +8025,7 @@
       // https://chromestatus.com/feature/5077691662073856
       // Allows an Enterprise Policy to override WebAudioBypassOutputBuffering
       name: "WebAudioBypassOutputBufferingOptOut",
-      public: true,
+      enterprise_policy: "WebAudioOutputBufferingEnabled",
     },
     {
       // https://webaudio.github.io/web-audio-api/#dom-baseaudiocontext-renderquantumsize
@@ -8040,7 +8286,7 @@
         "WebMCPContinuations",
         "WebMCPDeclarativeFileInput",
         "WebMCPFormAssociatedCustomElements",
-        "WebMCPWaitForToolsUntil"
+        "WebMCPv2"
       ],
       status: "experimental",
     },
@@ -8062,9 +8308,9 @@
       status: "experimental",
     },
     {
-      // `document.modelContext.waitForToolsUntil()`, which lets a document
-      // signal that it is still registering tools.
-      name: "WebMCPWaitForToolsUntil",
+      // The WebMCP APIs on `window` that will replace `document.modelContext`.
+      // Implies `WebMCP` (see `implied_by` there).
+      name: "WebMCPv2",
       status: "experimental",
     },
     {
@@ -8075,13 +8321,6 @@
     },
     {
       name: "WebOTP",
-      public: true,
-      status: "stable",
-      base_feature: "none",
-    },
-    {
-      name: "WebOTPAssertionFeaturePolicy",
-      depends_on: ["WebOTP"],
       public: true,
       status: "stable",
       base_feature: "none",
@@ -8496,6 +8735,10 @@
       // See XSLTSpecialTrial below.
       // crbug.com/435623334.
       name: "XSLT",
+      // Generates the `--xslt-enabled-policy` renderer switch, which must stay
+      // in sync with `blink::switches::kXSLTEnabledPolicy` read by
+      // `XSLTProcessor`.
+      enterprise_policy: true,
       public: true,
       origin_trial_feature_name: "XSLT",
       origin_trial_type: "deprecation",

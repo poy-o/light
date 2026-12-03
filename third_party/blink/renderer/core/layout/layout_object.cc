@@ -136,6 +136,7 @@
 #include "third_party/blink/renderer/core/layout/table/layout_table_section.h"
 #include "third_party/blink/renderer/core/layout/unpositioned_float.h"
 #include "third_party/blink/renderer/core/overscroll/overscroll_area_tracker.h"
+#include "third_party/blink/renderer/core/overscroll/overscroll_utils.h"
 #include "third_party/blink/renderer/core/page/autoscroll_controller.h"
 #include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/core/paint/clip_path_clipper.h"
@@ -146,6 +147,7 @@
 #include "third_party/blink/renderer/core/paint/paint_property_tree_builder.h"
 #include "third_party/blink/renderer/core/paint/timing/paint_timing_detector.h"
 #include "third_party/blink/renderer/core/scroll/scroll_into_view_util.h"
+#include "third_party/blink/renderer/core/style/animated_color.h"
 #include "third_party/blink/renderer/core/style/computed_style_base_constants.h"
 #include "third_party/blink/renderer/core/style/computed_style_constants.h"
 #include "third_party/blink/renderer/core/style/content_data.h"
@@ -3751,8 +3753,10 @@ void LayoutObject::StyleDidChange(
 
   if (diff.NeedsNormalPaintInvalidation() && old_style &&
       !InvisibleBeforeAndAfterStyleChange(*this, old_style, new_style)) {
-    if (ResolveColor(*old_style, GetCSSPropertyBackgroundColor()) !=
-            ResolveColor(new_style, GetCSSPropertyBackgroundColor()) ||
+    if (old_style->VisitedDependentAnimatedColor(
+            GetCSSPropertyBackgroundColor()) !=
+            new_style.VisitedDependentAnimatedColor(
+                GetCSSPropertyBackgroundColor()) ||
         old_style->BackgroundLayers() != new_style.BackgroundLayers()) {
       SetBackgroundNeedsFullPaintInvalidation();
     }
@@ -4505,31 +4509,21 @@ PhysicalOffset LayoutObject::OffsetFromOverscrollContainer(
     return PhysicalOffset();
   }
 
-  OverscrollAreaTracker* tracker =
-      To<Element>(container->GetNode())->GetOverscrollAreaTracker();
-  if (!tracker) {
-    return PhysicalOffset();
-  }
-  const VectorOf<Element>& overscroll_areas = tracker->DOMSortedElements();
   // If we have a non-overlay overscroll area, the content is shifted by the
   // scroll of all overscroll areas, and each individual overscroll area is
   // shifted by each one before it.
-  wtf_size_t affecting_overscroll_areas =
+  const Element* stop_before =
       IsOverscrollAreaParent()
-          ? overscroll_areas.Find(
-                &To<PseudoElement>(GetNode())->UltimateOriginatingElement())
-          : overscroll_areas.size();
-  CHECK_LE(affecting_overscroll_areas, overscroll_areas.size());
+          ? &To<PseudoElement>(GetNode())->UltimateOriginatingElement()
+          : nullptr;
 
   PhysicalOffset offset;
-  for (wtf_size_t i = 0; i < affecting_overscroll_areas; ++i) {
-    auto* area_parent =
-        overscroll_areas[i]->GetPseudoElement(kPseudoIdOverscrollAreaParent);
-    if (auto* area_parent_object =
-            area_parent ? area_parent->GetLayoutObject() : nullptr) {
-      offset += OffsetFromScrollableContainer(area_parent_object, mode);
-    }
-  }
+  OverscrollUtils::ForEachPushAreaParent(
+      *To<Element>(container->GetNode()),
+      [&](const LayoutBox& area_parent_box) {
+        offset += OffsetFromScrollableContainer(&area_parent_box, mode);
+      },
+      stop_before);
   return offset;
 }
 

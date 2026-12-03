@@ -13,6 +13,7 @@
 #include "base/metrics/histogram_functions.h"
 #include "base/no_destructor.h"
 #include "base/task/thread_pool.h"
+#include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
@@ -20,11 +21,33 @@
 #include "chrome/browser/profiles/profile_metrics.h"
 #include "chrome/common/chrome_paths_internal.h"
 #include "chrome/common/pref_names.h"
+#include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
 
+#if BUILDFLAG(IS_ANDROID)
+#include "base/base_paths.h"
+#include "base/path_service.h"
+#endif
+
 namespace {
+
+bool ShouldDeleteCacheDirectory(const base::FilePath& cache_path) {
+#if BUILDFLAG(IS_ANDROID)
+  // On Android, `GetUserCacheDirectory()` places secondary profiles' caches
+  // under `base::DIR_CACHE` when `kAndroidKeepProfilePartitionDirsInCacheDir`
+  // is enabled and the profile lives under `DIR_USER_DATA`. Otherwise (e.g.,
+  // killswitch disabled, tests with profiles outside `DIR_USER_DATA`, or the
+  // initial profile), it returns the shared `base::DIR_CACHE` root itself,
+  // which must never be deleted.
+  base::FilePath cache_root;
+  return base::PathService::Get(base::DIR_CACHE, &cache_root) &&
+         cache_root.IsParent(cache_path);
+#else
+  return true;
+#endif
+}
 
 // Used in metrics for NukeProfileFromDisk(). Keep in sync with enums.xml.
 //
@@ -91,7 +114,9 @@ void NukeProfileFromDiskImpl(const base::FilePath& profile_path,
   chrome::GetUserCacheDirectory(profile_path, &cache_path);
 
   bool success = base::DeletePathRecursively(profile_path);
-  success = base::DeletePathRecursively(cache_path) && success;
+  if (ShouldDeleteCacheDirectory(cache_path)) {
+    success = base::DeletePathRecursively(cache_path) && success;
+  }
 
   base::UmaHistogramEnumeration("Profile.NukeFromDisk.Result",
                                 GetNukeProfileResult(retry_count, success));
@@ -115,6 +140,16 @@ void NukeProfileFromDiskImpl(const base::FilePath& profile_path,
 }
 
 }  // namespace
+
+void FlushLocalStateIfNeeded(PrefService* local_state) {
+#if BUILDFLAG(IS_ANDROID)
+  // Android terminates cached processes via SIGKILL without running browser
+  // shutdown hooks, so flush Local State immediately.
+  if (local_state) {
+    local_state->CommitPendingWrite();
+  }
+#endif
+}
 
 void NukeDeletedProfilesFromDisk() {
   for (const auto& item : ProfilesToDelete()) {
@@ -163,16 +198,19 @@ void MarkProfileDirectoryForDeletion(const base::FilePath& path) {
   ProfilesToDelete()[path] = ProfileDeletionStage::MARKED;
   // Remember that this profile was deleted and files should have been deleted
   // on shutdown. In case of a crash remaining files are removed on next start.
-  ScopedListPrefUpdate deleted_profiles(g_browser_process->local_state(),
-                                        prefs::kProfilesDeleted);
-  deleted_profiles->Append(base::FilePathToValue(path.BaseName()));
+  PrefService* local_state = g_browser_process->local_state();
+  {
+    ScopedListPrefUpdate deleted_profiles(local_state, prefs::kProfilesDeleted);
+    deleted_profiles->Append(base::FilePathToValue(path.BaseName()));
+  }
 
   // Set profile as ephemeral.
   ProfileAttributesEntry* entry = g_browser_process->profile_manager()
                                       ->GetProfileAttributesStorage()
                                       .GetProfileAttributesWithPath(path);
-  if (!entry->IsEphemeral()) {
+  if (entry && !entry->IsEphemeral()) {
     entry->SetIsEphemeral(true);
     entry->SetIsOmitted(true);
   }
+  FlushLocalStateIfNeeded(local_state);
 }

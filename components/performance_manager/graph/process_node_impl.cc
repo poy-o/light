@@ -94,9 +94,6 @@ ProcessNodeImpl::ProcessNodeImpl(content::ProcessType process_type,
 ProcessNodeImpl::~ProcessNodeImpl() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   CHECK(frame_nodes_.empty());
-  // Crash if this process node is destroyed while still hosting a worker node.
-  // TODO(crbug.com/40051698): Turn this into a DCHECK once the issue is
-  //                                  resolved.
   CHECK(worker_nodes_.empty());
 }
 
@@ -448,14 +445,6 @@ ProcessNode::NodeSetView<const WorkerNode*> ProcessNodeImpl::GetWorkerNodes()
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   CHECK(graph()->NodeEdgesArePublic(this) || worker_nodes_.empty());
   return NodeSetView<const WorkerNode*>(worker_nodes_);
-}
-
-void ProcessNodeImpl::OnAllFramesInProcessFrozen() {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  DCHECK_EQ(process_type_, content::PROCESS_TYPE_RENDERER);
-  for (auto& observer : GetObservers()) {
-    observer.OnAllFramesInProcessFrozen(this);
-  }
 }
 
 // static

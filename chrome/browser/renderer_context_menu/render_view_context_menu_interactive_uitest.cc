@@ -25,6 +25,7 @@
 #include "chrome/browser/glic/host/glic_features.mojom.h"
 #include "chrome/browser/glic/host/guest_util.h"
 #include "chrome/browser/glic/public/glic_keyed_service.h"
+#include "chrome/browser/glic/public/provider_features.h"
 #include "chrome/browser/glic/test_support/interactive_glic_test.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_test_util.h"
@@ -88,6 +89,7 @@
 #include "components/enterprise/connectors/core/cloud_content_scanning/common.h"  // nogncheck
 #include "components/enterprise/content/clipboard_restriction_service.h"  // nogncheck
 #include "components/enterprise/data_controls/core/browser/test_utils.h"
+#include "ui/base/clipboard/clipboard_format_type.h"
 #endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
 
 using testing::_;
@@ -233,6 +235,7 @@ class GlicInteractiveContextMenuTestBase
     if (glic::GlicKeyedService::IsNoWebviewEnabled(browser()->GetProfile())) {
       return Steps(UninstrumentWebContents(glic::kGlicContentsElementId, false),
                    UninstrumentWebContents(glic::kGlicHostElementId, false),
+                   WaitForGlicViewWebContents(),
                    InAnyContext(Steps(
                        InstrumentNonTabWebView(glic::kGlicContentsElementId,
                                                kGlicViewElementId),
@@ -511,7 +514,7 @@ class ClipboardTestContentAnalysisDelegate
   using FakeContentAnalysisDelegate::FakeContentAnalysisDelegate;
 
   void FakeUploadClipboardDataForDeepScanning(
-      enterprise_connectors::ClipboardRequestHandler::Type type,
+      ui::ClipboardFormatType format_type,
       std::unique_ptr<enterprise_connectors::BinaryUploadRequest> request)
       override;
 };
@@ -631,7 +634,7 @@ class GlicInteractiveContextMenuPolicyTest
 
 void ClipboardTestContentAnalysisDelegate::
     FakeUploadClipboardDataForDeepScanning(
-        enterprise_connectors::ClipboardRequestHandler::Type type,
+        ui::ClipboardFormatType format_type,
         std::unique_ptr<enterprise_connectors::BinaryUploadRequest> request) {
   if (GlicInteractiveContextMenuPolicyTest::GetPastePolicyCallbackHook()) {
     auto hook = std::move(
@@ -639,11 +642,12 @@ void ClipboardTestContentAnalysisDelegate::
     GlicInteractiveContextMenuPolicyTest::GetPastePolicyCallbackHook().Reset();
     hook.Run(base::BindOnce(
         &FakeContentAnalysisDelegate::FakeUploadClipboardDataForDeepScanning,
-        weakptr_factory_.GetWeakPtr(), type, std::move(request)));
+        weakptr_factory_.GetWeakPtr(), std::move(format_type),
+        std::move(request)));
     return;
   }
   FakeContentAnalysisDelegate::FakeUploadClipboardDataForDeepScanning(
-      type, std::move(request));
+      std::move(format_type), std::move(request));
 }
 
 IN_PROC_BROWSER_TEST_F(GlicInteractiveContextMenuPolicyTest,

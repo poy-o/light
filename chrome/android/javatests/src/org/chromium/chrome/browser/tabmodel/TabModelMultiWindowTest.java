@@ -16,7 +16,6 @@ import static org.mockito.Mockito.when;
 import static org.chromium.base.ThreadUtils.runOnUiThreadBlocking;
 import static org.chromium.chrome.test.util.ChromeTabUtils.getTabCountOnUiThread;
 
-import android.content.Context;
 import android.os.Build;
 
 import androidx.test.filters.LargeTest;
@@ -46,11 +45,13 @@ import org.chromium.chrome.browser.media.MediaCaptureDevicesDispatcherAndroid;
 import org.chromium.chrome.browser.media.MediaCaptureDevicesDispatcherAndroidJni;
 import org.chromium.chrome.browser.multiwindow.MultiWindowTestHelper;
 import org.chromium.chrome.browser.tab.Tab;
-import org.chromium.chrome.browser.ui.browser_window.ChromeAndroidTask.NativeBrowserWindowInterface;
 import org.chromium.chrome.browser.ui.browser_window.ChromeAndroidTaskTrackerFactory;
+import org.chromium.chrome.browser.ui.browser_window.NativeBrowserWindowInterface;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
+import org.chromium.chrome.test.transit.page.CtaPageStation;
+import org.chromium.chrome.test.transit.page.WebPageStation;
 import org.chromium.chrome.test.util.ChromeTabUtils;
 import org.chromium.components.embedder_support.util.UrlConstants;
 import org.chromium.components.tab_groups.TabGroupId;
@@ -78,10 +79,11 @@ public class TabModelMultiWindowTest {
     private MediaCaptureDevicesDispatcherAndroid.Natives mMediaCaptureDevicesDispatcherAndroidJni;
 
     private TabModelJniBridge mTabModelJni;
+    private WebPageStation mPage;
 
     @Before
     public void setUp() {
-        mActivityTestRule.startOnBlankPage();
+        mPage = mActivityTestRule.startOnBlankPage();
         mTabModelJni =
                 (TabModelJniBridge)
                         mActivityTestRule.getActivity().getTabModelSelector().getModel(false);
@@ -100,7 +102,7 @@ public class TabModelMultiWindowTest {
         int initialTabCount = getTabCountOnUiThread(mTabModelJni);
 
         // Create a new window.
-        ChromeTabbedActivity activity2 = createNewWindow(activity1);
+        ChromeTabbedActivity activity2 = createNewWindow();
         assertNotNull(activity2);
         assertNotEquals(activity1, activity2);
 
@@ -125,11 +127,11 @@ public class TabModelMultiWindowTest {
         ChromeTabbedActivity activity1 = mActivityTestRule.getActivity();
         TabModel tabModel = activity1.getTabModelSelector().getModel(false);
         List<Tab> group = createTabGroup(2, tabModel);
-        Token groupId = group.get(0).getTabGroupId();
+        TabGroupId groupId = group.get(0).getTabGroupId();
         int initialTabCount = getTabCountOnUiThread(mTabModelJni);
 
         // Create a new window.
-        ChromeTabbedActivity activity2 = createNewWindow(activity1);
+        ChromeTabbedActivity activity2 = createNewWindow();
         assertNotNull(activity2);
         assertNotEquals(activity1, activity2);
 
@@ -140,9 +142,7 @@ public class TabModelMultiWindowTest {
                 () -> {
                     boolean moved =
                             mTabModelJni.moveTabGroupToWindowForTesting(
-                                    TabGroupId.fromRawToken(groupId),
-                                    nativeBrowserWindow2,
-                                    /* newIndex= */ 0);
+                                    groupId, nativeBrowserWindow2, /* newIndex= */ 0);
                     assertTrue(moved);
                 });
 
@@ -170,7 +170,7 @@ public class TabModelMultiWindowTest {
         Token invalidGroupId = Token.EMPTY;
 
         // Create a new window.
-        ChromeTabbedActivity activity2 = createNewWindow(activity1);
+        ChromeTabbedActivity activity2 = createNewWindow();
         assertNotNull(activity2);
         assertNotEquals(activity1, activity2);
         JniPtr<NativeBrowserWindowInterface> nativeBrowserWindow2 =
@@ -219,11 +219,12 @@ public class TabModelMultiWindowTest {
         return tabs;
     }
 
-    private ChromeTabbedActivity createNewWindow(Context context) {
-        ChromeTabbedActivity activity =
-                MultiWindowTestHelper.createNewChromeTabbedActivity(context);
-        Tab tab = ThreadUtils.runOnUiThreadBlocking(() -> activity.getActivityTab());
-        ChromeTabUtils.loadUrlOnUiThread(tab, UrlConstants.GOOGLE_URL);
-        return activity;
+    private ChromeTabbedActivity createNewWindow() {
+        CtaPageStation page2 =
+                mPage.startActivityTo(
+                                MultiWindowTestHelper.createNewWindowIntent(mPage.getActivity()))
+                        .reach(CtaPageStation.newGenericBuilder().inNewWindow());
+        ChromeTabUtils.loadUrlOnUiThread(page2.getTab(), UrlConstants.GOOGLE_URL);
+        return page2.getActivity();
     }
 }

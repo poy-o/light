@@ -7,40 +7,104 @@
 
 #include <optional>
 
-#include "base/functional/callback.h"
+#include "base/auto_reset.h"
+#include "base/functional/callback_forward.h"
 #include "base/functional/callback_helpers.h"
+#include "base/memory/raw_ptr.h"
 #include "base/memory/raw_ref.h"
+#include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "components/keyed_service/core/keyed_service.h"
+#include "components/signin/core/browser/account_preview_data_service.h"
 #include "components/signin/public/base/signin_buildflags.h"
+#include "components/signin/public/identity_manager/account_info.h"
 #include "google_apis/gaia/gaia_id.h"
 
 static_assert(BUILDFLAG(ENABLE_DICE_SUPPORT));
 
+class AccountReconcilor;
+class BrowserWindowInterface;
 class PrefRegistrySimple;
 class PrefService;
+class ProfileBrowserCollection;
+class SigninClient;
+
+namespace metrics {
+class ProfileMetricsService;
+}
 
 namespace signin {
 
-// Manages Desktop Smart Account Switching promo throttling and
-// account-switching execution for a single regular profile (controlled by
+class IdentityManager;
+
+// Outcome of presenting the Desktop Smart Account Switching prompt bubble.
+enum class AccountSwitchingPromoResult {
+  // The user clicked the accept button to proceed with account switching.
+  kAccepted,
+  // The user explicitly declined the promo ("Not now").
+  kDeclined,
+  // The user closed the promo without an explicit accept/decline choice (e.g.
+  // close button, Escape key, or clicking the avatar pill).
+  kDismissed,
+  // The promo was closed or destroyed without any user interaction (e.g.
+  // browser window close, preemption by another bubble, or account
+  // invalidation while visible).
+  kIgnored,
+  // The promo bubble was never displayed (e.g. controller unavailable, or
+  // aborted before display while waiting for the avatar anchor).
+  kNotDisplayed,
+  // The promo bubble was not displayed because the browser window has no
+  // visible profile avatar button to anchor to.
+  kNotDisplayedNoAvatarButton,
+};
+
+// Manages Desktop Smart Account Switching promo eligibility, cold-startup
+// triggering, presentation, throttling, and account-switching execution for a
+// single regular profile (controlled by
 // `switches::kEnableAccountPreviewSwitchingAccount`, which covers both
-// in-profile switching and creating a new profile — experiment arms 1 and 2).
+// in-profile switching and creating a new profile).
 class AccountSwitchingManager : public KeyedService {
  public:
+  using ShowBubbleCallback = base::RepeatingCallback<base::ScopedClosureRunner(
+      BrowserWindowInterface*,
+      const AccountInfo&,
+      const AccountInfo&,
+      base::OnceCallback<void(AccountSwitchingPromoResult)>)>;
+
   static constexpr base::TimeDelta kPrimaryAccountSigninGracePeriod =
       base::Days(28);
   static constexpr int kMaxGlobalIgnores = 5;
   static constexpr base::TimeDelta kGlobalIgnoreCooldown = base::Days(7);
   static constexpr base::TimeDelta kGlobalExplicitDismissalCooldown =
       base::Days(28);
+  static constexpr base::TimeDelta kPostSwitchCooldown = base::Days(7);
   static constexpr int kMaxPairExplicitDismissals = 2;
 
   static bool IsFeatureEnabled();
   static void RegisterProfilePrefs(PrefRegistrySimple* registry);
+  static base::AutoReset<ShowBubbleCallback*> SetShowBubbleCallbackForTesting(
+      ShowBubbleCallback* callback);
+  static base::AutoReset<std::optional<base::TimeDelta>>
+  SetStartupEvaluationDelayForTesting(base::TimeDelta delay);
 
-  // `prefs` must be non-null and outlive `this`.
-  explicit AccountSwitchingManager(PrefService* prefs);
+  // `prefs`, `signin_client`, `identity_manager`, `account_reconcilor`, and
+  // `profile_metrics_service` must be non-null and outlive `this`.
+  // `local_state`, `account_preview_data_service`, and `browser_collection` may
+  // be null (e.g. in tests) and must outlive `this` until `Shutdown()` if
+  // non-null. When `browser_collection` is non-null and the feature is enabled,
+  // cold-startup promo presentation is attempted once after
+  // `switches::kAccountPreviewSwitchingAccountStartupDelay` (skipping for the
+  // session if refresh tokens or an eligible browser window are not ready).
+  AccountSwitchingManager(
+      PrefService* prefs,
+      const PrefService* local_state,
+      SigninClient* signin_client,
+      IdentityManager* identity_manager,
+      AccountPreviewDataService* account_preview_data_service,
+      AccountReconcilor* account_reconcilor,
+      metrics::ProfileMetricsService* profile_metrics_service,
+      ProfileBrowserCollection* browser_collection);
 
   AccountSwitchingManager(const AccountSwitchingManager&) = delete;
   AccountSwitchingManager& operator=(const AccountSwitchingManager&) = delete;
@@ -50,52 +114,63 @@ class AccountSwitchingManager : public KeyedService {
   // KeyedService:
   void Shutdown() override;
 
-  // Returns whether offering a Smart Account Switching promo from
-  // `primary_gaia_id` to `target_gaia_id` is currently allowed. Checks
-  // feature enablement, account validity, whether a switch is in progress or
-  // a switch-back window is active, and (unless the skip-cooldown param is
-  // enabled) the sign-in grace period, global ignore/dismissal limits, and
-  // bi-directional per-pair suppression in `SigninPrefs`.
-  bool CanShowPromo(const GaiaId& primary_gaia_id,
-                    const GaiaId& target_gaia_id) const;
-
-  void RecordPromoIgnored();
-  // Records an explicit dismissal, updating the global cooldown and
-  // incrementing the bi-directional per-pair count in `SigninPrefs`.
-  void RecordPromoExplicitlyDismissed(const GaiaId& primary_gaia_id,
-                                      const GaiaId& target_gaia_id);
-
-  // Attempts to start switching from `primary_gaia_id` to `target_gaia_id`.
-  // Returns true and runs `on_switch_finished` (if non-null) once switching
-  // completes or aborts, or drops `on_switch_finished` without running it if
-  // `AccountSwitchingManager` is shut down or destroyed first (e.g. on profile
-  // shutdown). When switching completes successfully, records bi-directional
-  // per-pair suppression for `{primary_gaia_id, target_gaia_id}` in
-  // `SigninPrefs`. Returns false without running `on_switch_finished` if
-  // switching is disabled by feature flags, accounts are invalid, a switch is
-  // already in progress, or a switch-back window is active; promo-display
-  // throttling does not block `StartSwitching()`.
-  bool StartSwitching(
-      const GaiaId& primary_gaia_id,
-      const GaiaId& target_gaia_id,
-      base::OnceClosure on_switch_finished = base::NullCallback());
-
+  bool CanShowPromoForTesting() const;
+  void TriggerStartupEvaluationForTesting();
   void CompleteSwitchForTesting(bool success);
+  bool IsPromoActiveForTesting() const;
+  bool IsSwitchInProgressForTesting() const;
+  bool HasCompletedStartupEvaluationForTesting() const;
 
  private:
-  struct ActiveSwitch {
+  struct AccountPair {
     GaiaId primary_gaia_id;
     GaiaId target_gaia_id;
-    base::OnceClosure on_finished_callback;
+
+    bool operator==(const AccountPair&) const = default;
   };
 
-  bool CanStartSwitching(const GaiaId& primary_gaia_id,
-                         const GaiaId& target_gaia_id) const;
+  // Promo eligibility checks.
+  std::optional<AccountPair> GetEligiblePromoPair(
+      bool check_promo_eligibility = true) const;
+  std::optional<CoreAccountInfo> GetEligiblePrimaryAccount() const;
+  std::optional<AccountPreviewDataService::AccountPreviewPreference>
+  GetEligibleAccountForSwitching() const;
+  bool IsAccountEligible(const AccountInfo& account_info) const;
+  bool CanShowPromoForPair(const AccountPair& pair) const;
+
+  // Promo result handling and throttling state updates.
+  void OnPromoResult(AccountSwitchingPromoResult result);
+  void RecordPromoIgnored();
+  void RecordPromoExplicitlyDismissed(const AccountPair& pair);
+
+  // Account switching checks and execution.
+  bool IsProfileEligibleForSwitching() const;
   bool IsSwitchBackWindowActive() const;
+  bool StartSwitching(AccountPair pair);
   void OnSwitchFinished(bool success);
 
+  // Cold-startup promo trigger and presentation.
+  void TryShowStartupPromo();
+  void ShowPromo(BrowserWindowInterface* browser_window);
+
   const raw_ref<PrefService> prefs_;
-  std::optional<ActiveSwitch> active_switch_;
+  const raw_ptr<const PrefService> local_state_;
+  const raw_ref<SigninClient> signin_client_;
+  const raw_ref<IdentityManager> identity_manager_;
+  const raw_ptr<AccountPreviewDataService> account_preview_data_service_;
+  const raw_ref<AccountReconcilor> account_reconcilor_;
+  const raw_ref<metrics::ProfileMetricsService> profile_metrics_service_;
+  raw_ptr<ProfileBrowserCollection> browser_collection_;
+
+  base::OneShotTimer startup_delay_timer_;
+
+  std::optional<AccountPair> active_promo_;
+  std::optional<AccountPair> active_switch_;
+  base::ScopedClosureRunner close_promo_bubble_;
+
+  // Declared last so pending promo callbacks are invalidated before
+  // `close_promo_bubble_` closes any open bubble on destruction.
+  base::WeakPtrFactory<AccountSwitchingManager> weak_ptr_factory_{this};
 };
 
 }  // namespace signin

@@ -17,9 +17,9 @@ namespace android {
 
 OverscrollSceneLayer::OverscrollSceneLayer(JNIEnv* env,
                                            const JavaRef<jobject>& jobj,
-                                           const JavaRef<jobject>& jwindow)
+                                           ui::WindowAndroid* window)
     : SceneLayer(env, jobj),
-      window_(ui::WindowAndroid::FromJavaWindowAndroid(jwindow)),
+      window_(window),
       glow_effect_(std::make_unique<ui::OverscrollGlow>(this)) {
   window_->AddObserver(this);
 }
@@ -30,8 +30,7 @@ std::unique_ptr<ui::EdgeEffect> OverscrollSceneLayer::CreateEdgeEffect() {
   return std::make_unique<ui::EdgeEffect>(resource_manager_);
 }
 
-void OverscrollSceneLayer::Prepare(JNIEnv* env,
-                                   float start_x,
+void OverscrollSceneLayer::Prepare(float start_x,
                                    float start_y,
                                    int32_t width,
                                    int32_t height) {
@@ -50,8 +49,7 @@ void OverscrollSceneLayer::Prepare(JNIEnv* env,
                                content_scroll_offset);
 }
 
-bool OverscrollSceneLayer::Update(JNIEnv* env,
-                                  const JavaRef<jobject>& jresource_manager,
+bool OverscrollSceneLayer::Update(const JavaRef<jobject>& jresource_manager,
                                   float accumulated_overscroll_x,
                                   float delta_x) {
   if (!resource_manager_) {
@@ -86,10 +84,7 @@ void OverscrollSceneLayer::OnDetachCompositor() {
   window_->RemoveObserver(this);
 }
 
-void OverscrollSceneLayer::SetContentTree(
-    JNIEnv* env,
-    const JavaRef<jobject>& jcontent_tree) {
-  SceneLayer* content_tree = FromJavaObject(env, jcontent_tree);
+void OverscrollSceneLayer::SetContentTree(SceneLayer* content_tree) {
   if (!content_tree || !content_tree->layer()) {
     return;
   }
@@ -100,16 +95,16 @@ void OverscrollSceneLayer::SetContentTree(
   }
 }
 
-void OverscrollSceneLayer::OnReset(JNIEnv* env) {
+void OverscrollSceneLayer::OnReset() {
   glow_effect_->Reset();
 }
 
 static jni_zero::JniRawPtr<OverscrollSceneLayer> JNI_OverscrollSceneLayer_Init(
     JNIEnv* env,
     const JavaRef<jobject>& jobj,
-    const JavaRef<jobject>& jwindow) {
+    ui::WindowAndroid* window) {
   // This will automatically bind to the Java object and pass ownership there.
-  return jni_zero::MakeRaw(new OverscrollSceneLayer(env, jobj, jwindow));
+  return jni_zero::MakeRaw(new OverscrollSceneLayer(env, jobj, window));
 }
 
 }  // namespace android

@@ -62,6 +62,7 @@
 #import "ios/chrome/browser/composebox/public/composebox_attachment_selection.h"
 #import "ios/chrome/browser/composebox/public/composebox_entrypoint.h"
 #import "ios/chrome/browser/composebox/public/composebox_focus_params.h"
+#import "ios/chrome/browser/composebox/public/features.h"
 #import "ios/chrome/browser/composebox/shared/coordinator/composebox_picker_image_result.h"
 #import "ios/chrome/browser/composebox/shared/coordinator/composebox_picker_presenter.h"
 #import "ios/chrome/browser/content_suggestions/coordinator/content_suggestions_coordinator.h"
@@ -147,7 +148,6 @@
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
-#import "ios/chrome/browser/shared/model/profile/features.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
 #import "ios/chrome/browser/shared/public/commands/browser_coordinator_commands.h"
@@ -643,19 +643,6 @@
     if (!IsNTPRedesignEnabled()) {
       [self.NTPViewController willUpdateSnapshot];
     }
-  }
-}
-
-- (void)focusFakebox {
-  [self dismissCustomizationMenu];
-  if (MaybeShowComposebox(self.browser, ComposeboxEntrypoint::kNTPFakebox)) {
-    return;
-  }
-  _fakeboxTapped = NO;
-  if (!IsNTPRedesignEnabled()) {
-    [self.NTPViewController focusOmnibox];
-  } else if (self.NTPRedesignViewController) {
-    [self focusOmnibox];
   }
 }
 
@@ -1626,6 +1613,7 @@
                                                        SigninContextStyle::
                                                            kDefault
                                                     accessPoint:accessPoint
+                                                 prefilledEmail:nil
                                            confirmChangeProfile:nil
                                            prepareChangeProfile:nil
                                            continuationProvider:
@@ -2342,8 +2330,6 @@
     }
     // Check if feed is visible before reporting NTP visibility as the feed
     // needs to be visible in order to use for metrics.
-    // TODO(crbug.com/40871863) Move isFeedVisible check to the metrics
-    // recorder
     if ([self isFeedVisible]) {
       [self.feedMetricsRecorder recordNTPDidChangeVisibility:visible];
     }
@@ -2571,10 +2557,18 @@
                                                             files:nil
                                                        driveItems:nil];
 
+  // With dynamic AIM fulfillment, the image opens in regular search and routing
+  // decides whether it needs AI Mode.
+  BOOL dynamicAimFulfillment = [_composeboxInputStateManager isEligibleToAIM] &&
+                               IsDynamicAimFulfillmentEnabled(
+                                   ComposeboxEntrypoint::kNTPAttachImageButton);
+  omnibox::ToolMode toolMode = dynamicAimFulfillment
+                                   ? omnibox::ToolMode::TOOL_MODE_UNSPECIFIED
+                                   : omnibox::ToolMode::TOOL_MODE_AIM;
   ComposeboxFocusParams* params = [[ComposeboxFocusParams alloc]
       initWithEntrypoint:ComposeboxEntrypoint::kNTPAttachImageButton
                    query:nil
-                toolMode:omnibox::ToolMode::TOOL_MODE_AIM
+                toolMode:toolMode
                modelMode:omnibox::ModelMode::MODEL_MODE_UNSPECIFIED
           attachmentList:attachments];
 

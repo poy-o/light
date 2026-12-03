@@ -59,9 +59,9 @@
 #include "chrome/browser/indigo/indigo_cue_target.h"
 #include "chrome/browser/indigo/indigo_page_action_controller.h"
 #include "chrome/browser/lens/google_search_prompt_endpoint.h"
+#include "chrome/browser/lens/google_search_suggestion_tool.h"
 #include "chrome/browser/lens/lens_suggestion_tool.h"
 #include "chrome/browser/loader/from_gws_navigation_and_keep_alive_request_observer.h"
-#include "chrome/browser/login_detection/login_detection_tab_helper.h"
 #include "chrome/browser/lookalikes/safety_tip_web_contents_observer.h"
 #include "chrome/browser/media/media_engagement_service.h"
 #include "chrome/browser/metrics/variations/google_groups_manager_factory.h"
@@ -109,7 +109,6 @@
 #include "chrome/browser/sync/sessions/sync_sessions_router_tab_helper.h"
 #include "chrome/browser/sync/sessions/sync_sessions_web_contents_router_factory.h"
 #include "chrome/browser/sync/sync_service_factory.h"
-#include "chrome/browser/sync_tab_context/tab_context_decryption_token_tab_helper.h"
 #include "chrome/browser/tab_contents/form_interaction_tab_helper.h"
 #include "chrome/browser/tab_contents/navigation_metrics_recorder.h"
 #include "chrome/browser/tab_group_sync/tab_group_sync_service_factory.h"
@@ -209,6 +208,7 @@
 #include "components/history/core/browser/top_sites.h"
 #include "components/infobars/content/content_infobar_manager.h"
 #include "components/javascript_dialogs/tab_modal_dialog_manager.h"
+#include "components/login_detection/login_detection_tab_helper.h"
 #include "components/multistep_filter/core/features.h"
 #include "components/payments/content/web_payments_observer.h"
 #include "components/payments/core/features.h"
@@ -227,7 +227,6 @@
 #include "chrome/browser/contextual_tasks/contextual_tasks_tab_visit_tracker.h"
 #include "chrome/browser/contextual_tasks/search_journey_tab_feature.h"
 #include "chrome/browser/record_replay/chrome_record_replay_client.h"
-#include "chrome/browser/ui/views/location_bar/record_replay_page_action_controller.h"
 #include "chrome/browser/wallet/chrome_walletable_pass_client.h"
 #include "components/record_replay/core/common/record_replay_features.h"
 #endif
@@ -308,8 +307,8 @@
 #include "chrome/browser/ash/boot_times_recorder/boot_times_recorder_tab_helper.h"
 #include "chrome/browser/ash/growth/campaigns_manager_session_tab_helper.h"
 #include "chrome/browser/ash/mahi/web_contents/mahi_tab_helper.h"
+#include "chrome/browser/ash/policy/dlp/dlp_content_tab_helper.h"
 #include "chrome/browser/chromeos/gemini_app/gemini_app_tab_helper.h"
-#include "chrome/browser/chromeos/policy/dlp/dlp_content_tab_helper.h"
 #include "chrome/browser/ui/ash/google_one/google_one_offer_iph_tab_helper.h"
 #include "chrome/browser/ui/views/web_apps/protocol_handler_picker_coordinator.h"
 #include "chromeos/ash/experiences/isolated_web_app/cros_isolated_web_app_enabler.h"
@@ -599,14 +598,6 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
             tab, tab, profile->GetPrefs(), *page_action_controller_);
   }
 
-  if (base::FeatureList::IsEnabled(
-          record_replay::features::kRecordReplayBase) &&
-      page_action_controller_->ActionExists(kActionRecordReplay)) {
-    record_replay_page_action_controller_ =
-        GetUserDataFactory().CreateInstance<RecordReplayPageActionController>(
-            tab, tab, *page_action_controller_);
-  }
-
   if (page_action_controller_->ActionExists(kActionShowJsOptimizationsIcon)) {
     js_optimizations_page_action_controller_ =
         GetUserDataFactory()
@@ -732,6 +723,12 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
           base::FeatureList::IsEnabled(lens::kSmartSelectionGoogleSearch)) {
         glic_selection_overlay_controller_->RegisterPromptEndpoint(
             std::make_unique<lens::GoogleSearchPromptEndpoint>());
+        google_search_suggestion_tool_ =
+            std::make_unique<lens::GoogleSearchSuggestionTool>(
+                tab,
+                base::BindRepeating(
+                    &glic::SelectionOverlayController::InvokeFromSuggestion,
+                    glic_selection_overlay_controller_->GetWeakPtr()));
       }
       if (base::FeatureList::IsEnabled(features::kGlicWarmOnGeminiWeb)) {
         glic_gemini_web_warming_observer_ =
@@ -1207,9 +1204,6 @@ void TabFeatures::Init(TabInterface& tab, Profile* profile) {
 
   glic_marketing_page_tab_helper_ =
       glic::GlicMarketingPageTabHelper::MaybeCreate(tab.GetContents());
-
-  tab_context_decryption_token_tab_helper_ =
-      TabContextDecryptionTokenTabHelper::MaybeCreate(tab.GetContents());
 
   v8_compile_hints_tab_helper_ =
       v8_compile_hints::V8CompileHintsTabHelper::MaybeCreate(tab.GetContents());
@@ -1864,9 +1858,6 @@ void TabFeatures::WillDiscardContents(tabs::TabInterface* tab,
     glic_marketing_page_tab_helper_ =
         glic::GlicMarketingPageTabHelper::MaybeCreate(new_contents);
   }
-
-  tab_context_decryption_token_tab_helper_ =
-      TabContextDecryptionTokenTabHelper::MaybeCreate(new_contents);
 
   v8_compile_hints_tab_helper_ =
       v8_compile_hints::V8CompileHintsTabHelper::MaybeCreate(new_contents);

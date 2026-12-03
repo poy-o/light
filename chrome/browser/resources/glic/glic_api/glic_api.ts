@@ -113,6 +113,7 @@ export import SelectCredentialDialogResponse =
 export import SelectRolloutStageOptions = generated.SelectRolloutStageOptions;
 export import SelectRolloutStageResponse = generated.SelectRolloutStageResponse;
 export import SendTabToSelfDevice = generated.SendTabToSelfDevice;
+export import SendTabToSelfRequest = generated.SendTabToSelfRequest;
 export import Skill = generated.Skill;
 export import SkillPreview = generated.SkillPreview;
 export import SkillsPayload = generated.SkillsPayload;
@@ -182,6 +183,7 @@ export import ScreenshotImageFormat = generated.ScreenshotImageFormat;
 export import ScriptToolRejectionReason = generated.ScriptToolRejectionReason;
 export import ScrollToErrorReason = generated.ScrollToErrorReason;
 export import SelectRolloutStageResult = generated.SelectRolloutStageResult;
+export import SendTabToSelfErrorReason = generated.SendTabToSelfErrorReason;
 export import SettingsPageField = generated.SettingsPageField;
 export import SkillSource = generated.SkillSource;
 export import SkillsWebClientEvent = generated.SkillsWebClientEvent;
@@ -483,6 +485,15 @@ export declare interface GlicBrowserHost {
    * Resolves to an empty list if sync is disabled or the model is not ready.
    */
   getSendTabToSelfDevices?(): Promise<SendTabToSelfDevice[]>;
+
+  /**
+   * Sends a tab or custom URL to a specific target device.
+   * Resolves once the entry is queued in the local Send Tab to Self sync model
+   * (delivery to the target device depends on sync connectivity).
+   *
+   * @throws {SendTabToSelfError} on failure.
+   */
+  sendTabToSelf?(request: SendTabToSelfRequest): Promise<void>;
 
   /**
    * Set the state of the panel's user drag-to-resize capability, or if the
@@ -868,6 +879,18 @@ export declare interface GlicBrowserHost {
    * Returns the state of the panel.
    */
   getPanelState?(): ObservableValue<PanelState>;
+
+  /**
+   * Returns the observable actuation locality state for this Glic panel
+   * instance's registered conversation.
+   *
+   * Emits the current locality state immediately on subscribe (`NOT_LOCAL` when
+   * no conversation is registered or no matching local actuation tab is
+   * active), and updates whenever a matching actuation task starts, switches or
+   * closes its tab, stops, or when this Glic instance changes panel/tab
+   * adjacency.
+   */
+  getActuationLocalityState?(): ObservableValue<ActuationLocalityState>;
 
   /**
    * Whether the glic panel is in the active state. In the inactive state,
@@ -1986,6 +2009,42 @@ export declare interface FocusedTabDataHasNoFocus {
 }
 
 /**
+ * Locality of an active browser actuation task relative to the current Glic
+ * panel instance.
+ */
+export enum ActuationLocality {
+  /**
+   * No active non-completed actuation task with a live tab exists for this
+   * instance's registered conversation in this profile.
+   */
+  NOT_LOCAL = 0,
+  /**
+   * The active actuation tab is adjacent to this Glic side panel instance, or
+   * is the active tab in the currently focused browser window while this Glic
+   * instance is showing in floating mode.
+   */
+  ADJACENT_TAB = 1,
+  /**
+   * An active actuation tab exists in this profile, but this Glic instance is
+   * showing on another tab, in another window, in floating mode while the
+   * controlled tab is not active in the focused browser window, or is closed,
+   * hidden, or showing an inactive placeholder.
+   */
+  OTHER_LOCAL_TAB = 2,
+}
+
+/**
+ * Current locality state for this instance's registered conversation's
+ * actuation task.
+ */
+export declare interface ActuationLocalityState {
+  /** Locality relative to this Glic instance. */
+  locality: ActuationLocality;
+  /** Unset when `locality` is NOT_LOCAL. */
+  actuationTabId?: string;
+}
+
+/**
  * Annotates an image, providing security relevant information about the origins
  * from which image is composed.
  *
@@ -2004,6 +2063,7 @@ export declare interface ErrorReasonTypes {
   performActions: PerformActionsErrorReason;
   switchConversation: SwitchConversationErrorReason;
   registerConversation: RegisterConversationErrorReason;
+  sendTabToSelf: SendTabToSelfErrorReason;
 }
 
 /** Reason why the web client could not initialize. */
@@ -2074,6 +2134,9 @@ export type PerformActionsError = ErrorWithReason<'performActions'>;
 
 /** Error type used for scrollTo(). */
 export type ScrollToError = ErrorWithReason<'scrollTo'>;
+
+/** Error type used for sendTabToSelf(). */
+export type SendTabToSelfError = ErrorWithReason<'sendTabToSelf'>;
 
 /**
  * A generic interface for observing a stream of values.

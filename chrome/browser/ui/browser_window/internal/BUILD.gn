@@ -80,8 +80,10 @@ source_set("internal") {
       "//chrome/browser/glic",
       "//chrome/browser/glic/browser_ui",
       "//chrome/browser/glic/browser_ui/activity_list_bubble:controller",
+      "//chrome/browser/glic/selection",
       "//chrome/browser/lens/region_search",
       "//chrome/browser/media/router:media_router_feature",
+      "//chrome/browser/metrics/critical_user_journeys",
       "//chrome/browser/prefs",
       "//chrome/browser/profiles",
       "//chrome/browser/signin",
@@ -182,10 +184,6 @@ source_set("internal") {
         "//chrome/browser/ui/pdf/infobar",
         "//chrome/browser/ui/startup/default_browser_prompt/pin_infobar",
       ]
-
-      if (enable_extensions_core) {
-        deps += [ "//chrome/browser/ui/search_engines" ]
-      }
     }
 
     if (is_win || is_mac || is_linux) {
@@ -325,6 +323,7 @@ if (is_android) {
       "//chrome/browser/tabmodel:java",
       "//chrome/browser/ui/android/desktop_windowing:java",
       "//chrome/browser/ui/android/multiwindow:java",
+      "//chrome/browser/ui/browser_window/public/android:browser_window_interface_java",
       "//chrome/browser/ui/browser_window/public/android:java",
       "//chrome/browser/util:java",
       "//components/browser_ui/desktop_windowing/android:java",
@@ -379,6 +378,7 @@ if (is_android) {
       "//chrome/browser/tabmodel:java",
       "//chrome/browser/ui/android/desktop_windowing:java",
       "//chrome/browser/ui/android/multiwindow:java",
+      "//chrome/browser/ui/browser_window/public/android:browser_window_interface_java",
       "//chrome/browser/ui/browser_window/public/android:java",
       "//chrome/browser/ui/browser_window/test:junit_test_support",
       "//chrome/browser/util:java",
@@ -442,6 +442,7 @@ if (is_android) {
       "//base",
       "//chrome/browser",
       "//chrome/browser/flags:flags_android",
+      "//chrome/browser/prefs",
       "//chrome/browser/preloading",
       "//chrome/browser/profiles",
       "//chrome/browser/tab_list",

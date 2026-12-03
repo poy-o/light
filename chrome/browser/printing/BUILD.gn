@@ -148,6 +148,7 @@ if (enable_printing) {
     if (is_android) {
       deps += [
         "//chrome/browser/android:tabs_public",
+        "//chrome/browser/printing/android:jni_headers",
         "//ui/android",
       ]
     }
@@ -227,8 +228,8 @@ if (enable_printing) {
         ]
         deps += [
           "//chrome/browser/ash/arc/print_spooler",
+          "//chrome/browser/ash/policy/dlp",
           "//chrome/browser/ash/printing",
-          "//chrome/browser/chromeos/policy/dlp",
           "//chromeos/ash/components/browser_context_helper",
         ]
         if (use_cups) {
@@ -291,7 +292,10 @@ if (enable_printing) {
       ]
     } else {
       sources += [ "print_view_manager_basic_unittest.cc" ]
-      deps += [ "//chrome/test:test_support" ]
+      deps += [
+        "//chrome/browser:bad_message",
+        "//chrome/test:test_support",
+      ]
     }
 
     if (enable_oop_printing) {

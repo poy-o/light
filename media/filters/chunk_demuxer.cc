@@ -1097,6 +1097,9 @@ void ChunkDemuxer::ResetParserState(const std::string& id,
   base::AutoLock auto_lock(lock_);
   DCHECK(!id.empty());
   CHECK(IsValidId_Locked(id));
+  if (state_ == SHUTDOWN || state_ == PARSE_ERROR) {
+    return;
+  }
   bool old_waiting_for_data = IsSeekWaitingForData_Locked();
   source_state_map_[id]->ResetParserState(append_window_start,
                                           append_window_end,
@@ -1260,6 +1263,14 @@ bool ChunkDemuxer::IsParsingMediaSegment(const std::string& id) {
   return source_state_map_[id]->parsing_media_segment();
 }
 
+bool ChunkDemuxer::HasUnparsedData(const std::string& id) {
+  base::AutoLock auto_lock(lock_);
+  DVLOG(1) << "HasUnparsedData(" << id << ")";
+  CHECK(IsValidId_Locked(id));
+
+  return source_state_map_[id]->HasUnparsedData();
+}
+
 bool ChunkDemuxer::GetGenerateTimestampsFlag(const std::string& id) {
   base::AutoLock auto_lock(lock_);
   DVLOG(1) << "GetGenerateTimestampsFlag(" << id << ")";
@@ -1313,7 +1324,11 @@ void ChunkDemuxer::MarkEndOfStream(PipelineStatus status) {
   bool old_waiting_for_data = IsSeekWaitingForData_Locked();
   for (auto itr = source_state_map_.begin(); itr != source_state_map_.end();
        ++itr) {
-    itr->second->MarkEndOfStream();
+    if (!itr->second->MarkEndOfStream()) {
+      ReportError_Locked(
+          status != PIPELINE_OK ? status : CHUNK_DEMUXER_ERROR_APPEND_FAILED);
+      return;
+    }
   }
 
   CompletePendingReadsIfPossible();

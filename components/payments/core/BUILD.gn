@@ -23,6 +23,8 @@ static_library("core") {
     "has_enrolled_instrument_query.h",
     "journey_logger.cc",
     "journey_logger.h",
+    "merchant_page_classifier.cc",
+    "merchant_page_classifier.h",
     "payer_data.cc",
     "payer_data.h",
     "payment_address.cc",
@@ -125,7 +127,11 @@ static_library("currency_formatter") {
     "currency_formatter.cc",
     "currency_formatter.h",
   ]
-  deps = [ "//base" ]
+  deps = [
+    "//base",
+    "//base:i18n",
+    "//base/i18n:language_tag",
+  ]
   public_deps = [ "//third_party/icu" ]
 }
 
@@ -187,6 +193,7 @@ source_set("unit_tests") {
     "error_message_util_unittest.cc",
     "has_enrolled_instrument_query_unittest.cc",
     "journey_logger_unittest.cc",
+    "merchant_page_classifier_unittest.cc",
     "payment_currency_amount_unittest.cc",
     "payment_details_modifier_unittest.cc",
     "payment_details_unittest.cc",
@@ -218,6 +225,7 @@ source_set("unit_tests") {
     ":currency_formatter",
     ":test_support",
     "//base",
+    "//base/i18n:language_tag",
     "//base/test:fuzztest_support",
     "//base/test:test_support",
     "//components/autofill/core/browser",
@@ -240,5 +248,6 @@ source_set("unit_tests") {
     "//third_party/fuzztest",
     "//third_party/libaddressinput:test_support",
     "//ui/base",
+    "//url",
   ]
 }

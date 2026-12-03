@@ -26,6 +26,10 @@
 #include "third_party/blink/renderer/core/css/css_value_pool.h"
 
 #include "base/no_destructor.h"
+#include "third_party/blink/renderer/core/css/css_border_image_slice_value.h"
+#include "third_party/blink/renderer/core/css/css_quad_value.h"
+#include "third_party/blink/renderer/core/css/css_repeat_style_value.h"
+#include "third_party/blink/renderer/core/css/css_value_pair.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/wtf/leak_annotations.h"
 #include "third_party/blink/renderer/platform/wtf/thread_specific.h"
@@ -55,6 +59,7 @@ CSSValuePool::CSSValuePool()
           MakeGarbageCollected<CSSCyclicVariableValue>(PassKey())),
       initial_color_value_(
           MakeGarbageCollected<CSSInitialColorValue>(PassKey())),
+      mixin_parameter_value_(MakeGarbageCollected<CSSMixinParameterValue>()),
       color_transparent_(
           MakeGarbageCollected<cssvalue::CSSColor>(Color::kTransparent)),
       color_white_(MakeGarbageCollected<cssvalue::CSSColor>(Color::kWhite)),
@@ -63,6 +68,57 @@ CSSValuePool::CSSValuePool()
   pixel_value_cache_.resize(kMaximumCacheableIntegerValue + 1);
   percent_value_cache_.resize(kMaximumCacheableIntegerValue + 1);
   number_value_cache_.resize(kMaximumCacheableIntegerValue + 1);
+}
+
+const CSSValue* CSSValuePool::RepeatStyleInitialValue() {
+  if (!repeat_style_initial_value_) [[unlikely]] {
+    repeat_style_initial_value_ = MakeGarbageCollected<CSSRepeatStyleValue>(
+        CSSIdentifierValue::Create(CSSValueID::kRepeat));
+  }
+  return repeat_style_initial_value_.Get();
+}
+
+const CSSValue* CSSValuePool::BorderImageOutsetInitialValue() {
+  if (!border_image_outset_initial_value_) [[unlikely]] {
+    border_image_outset_initial_value_ = MakeGarbageCollected<CSSQuadValue>(
+        CSSNumericLiteralValue::Create(0,
+                                       CSSPrimitiveValue::UnitType::kInteger),
+        CSSQuadValue::kSerializeAsQuad);
+  }
+  return border_image_outset_initial_value_.Get();
+}
+
+const CSSValue* CSSValuePool::BorderImageRepeatInitialValue() {
+  if (!border_image_repeat_initial_value_) [[unlikely]] {
+    border_image_repeat_initial_value_ = MakeGarbageCollected<CSSValuePair>(
+        CSSIdentifierValue::Create(CSSValueID::kStretch),
+        CSSIdentifierValue::Create(CSSValueID::kStretch),
+        CSSValuePair::kDropIdenticalValues);
+  }
+  return border_image_repeat_initial_value_.Get();
+}
+
+const CSSValue* CSSValuePool::BorderImageSliceInitialValue() {
+  if (!border_image_slice_initial_value_) [[unlikely]] {
+    border_image_slice_initial_value_ =
+        MakeGarbageCollected<cssvalue::CSSBorderImageSliceValue>(
+            MakeGarbageCollected<CSSQuadValue>(
+                CSSNumericLiteralValue::Create(
+                    100, CSSPrimitiveValue::UnitType::kPercentage),
+                CSSQuadValue::kSerializeAsQuad),
+            /*fill=*/false);
+  }
+  return border_image_slice_initial_value_.Get();
+}
+
+const CSSValue* CSSValuePool::BorderImageWidthInitialValue() {
+  if (!border_image_width_initial_value_) [[unlikely]] {
+    border_image_width_initial_value_ = MakeGarbageCollected<CSSQuadValue>(
+        CSSNumericLiteralValue::Create(1,
+                                       CSSPrimitiveValue::UnitType::kInteger),
+        CSSQuadValue::kSerializeAsQuad);
+  }
+  return border_image_width_initial_value_.Get();
 }
 
 void CSSValuePool::Trace(Visitor* visitor) const {
@@ -75,9 +131,16 @@ void CSSValuePool::Trace(Visitor* visitor) const {
   visitor->Trace(invalid_variable_value_);
   visitor->Trace(cyclic_variable_value_);
   visitor->Trace(initial_color_value_);
+  visitor->Trace(mixin_parameter_value_);
   visitor->Trace(color_transparent_);
   visitor->Trace(color_white_);
   visitor->Trace(color_black_);
+  visitor->Trace(repeat_style_initial_value_);
+  visitor->Trace(border_image_outset_initial_value_);
+  visitor->Trace(border_image_repeat_initial_value_);
+  visitor->Trace(border_image_slice_initial_value_);
+  visitor->Trace(border_image_width_initial_value_);
+  visitor->Trace(zero_seconds_value_);
   visitor->Trace(identifier_value_cache_);
   visitor->Trace(pixel_value_cache_);
   visitor->Trace(percent_value_cache_);

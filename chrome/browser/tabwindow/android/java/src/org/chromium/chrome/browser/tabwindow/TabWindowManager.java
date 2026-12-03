@@ -85,6 +85,13 @@ public interface TabWindowManager {
          * new selectors.
          */
         default void onAllTabModelStateInitialized() {}
+
+        /**
+         * Called when all activities have been destroyed (after any recreation grace period) and
+         * loaded tab model state is reset, as well as when the manager itself is destroyed via
+         * {@code TabWindowManagerImpl#destroy()}.
+         */
+        default void onAllWindowsDestroyed() {}
     }
 
     /** Add an observer. */
@@ -219,6 +226,13 @@ public interface TabWindowManager {
      * selectors for custom tabs.
      */
     Collection<TabModelSelector> getAllTabModelSelectors();
+
+    /**
+     * Returns a read-only {@link ProfileTabWindowLookup} scoped to {@code profile}.
+     *
+     * @param profile The {@link Profile} to scope queries to.
+     */
+    ProfileTabWindowLookup forProfile(Profile profile);
 
     /** Returns whether the tab with the given id can safely be deleted. */
     boolean canTabStateBeDeleted(@TabId int tabId);

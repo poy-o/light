@@ -153,6 +153,7 @@ PersonalContextSourceReferenceToSource(
     case personal_context::proto::SourceReference::kDrive:
     case personal_context::proto::SourceReference::kChromeHistoryEntry:
     case personal_context::proto::SourceReference::kSearchQuery:
+    case personal_context::proto::SourceReference::kCalendarEvent:
     case personal_context::proto::SourceReference::SOURCE_REFERENCE_NOT_SET:
       return std::nullopt;
   }
@@ -494,46 +495,6 @@ AutofillEntityTypeToPersonalContextEntityType(EntityType type) {
     case EntityTypeName::kRedressNumber:
       // These entities are not supported by personal context.
       return personal_context::proto::EntityType::UNSPECIFIED;
-  }
-}
-
-std::optional<EntityType> ToEntityType(
-    personal_context::proto::Entity::EntityCase entity_case) {
-  switch (entity_case) {
-    case personal_context::proto::Entity::kPassport:
-      return EntityType(EntityTypeName::kPassport);
-    case personal_context::proto::Entity::kDriversLicense:
-      return EntityType(EntityTypeName::kDriversLicense);
-    case personal_context::proto::Entity::kNationalId:
-      return EntityType(EntityTypeName::kNationalIdCard);
-    case personal_context::proto::Entity::kFlightReservation:
-      return EntityType(EntityTypeName::kFlightReservation);
-    case personal_context::proto::Entity::kVehicle:
-      return EntityType(EntityTypeName::kVehicle);
-    case personal_context::proto::Entity::kOrder:
-      return EntityType(EntityTypeName::kOrder);
-    case personal_context::proto::Entity::kShipment:
-      return EntityType(EntityTypeName::kShipment);
-    case personal_context::proto::Entity::kKnownTravelerNumber:
-      return EntityType(EntityTypeName::kKnownTravelerNumber);
-    case personal_context::proto::Entity::kSensitivePiiPresence:
-    case personal_context::proto::Entity::kEncryptedEntity:
-    case personal_context::proto::Entity::ENTITY_NOT_SET:
-      return std::nullopt;
-  }
-}
-
-std::optional<EntityType> ToEntityType(
-    personal_context::proto::SensitivePiiPresence::Type presence_type) {
-  switch (presence_type) {
-    case personal_context::proto::SensitivePiiPresence::DRIVERS_LICENSE:
-      return EntityType(EntityTypeName::kDriversLicense);
-    case personal_context::proto::SensitivePiiPresence::PASSPORT:
-      return EntityType(EntityTypeName::kPassport);
-    case personal_context::proto::SensitivePiiPresence::NATIONAL_ID:
-      return EntityType(EntityTypeName::kNationalIdCard);
-    case personal_context::proto::SensitivePiiPresence::UNSPECIFIED:
-      return std::nullopt;
   }
 }
 

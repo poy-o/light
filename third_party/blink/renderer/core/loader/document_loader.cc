@@ -398,6 +398,7 @@ struct SameSizeAsDocumentLoader
   scoped_refptr<EncodedFormData> http_body;
   AtomicString http_content_type;
   scoped_refptr<const SecurityOrigin> requestor_origin;
+  scoped_refptr<const SecurityOrigin> generated_document_owner_origin;
   KURL unreachable_url;
   KURL pre_redirect_url_for_failed_navigations;
   std::unique_ptr<WebNavigationBodyLoader> body_loader;
@@ -591,6 +592,8 @@ DocumentLoader::DocumentLoader(
       http_body_(params_->http_body),
       http_content_type_(static_cast<String>(params_->http_content_type)),
       requestor_origin_(params_->requestor_origin),
+      generated_document_owner_origin_(
+          params_->generated_document_owner_origin),
       unreachable_url_(params_->unreachable_url),
       pre_redirect_url_for_failed_navigations_(
           params_->pre_redirect_url_for_failed_navigations),
@@ -787,6 +790,8 @@ DocumentLoader::CreateWebNavigationParamsToCloneDocument() {
   // with the sandbox flags set in CalculateSandboxFlags().
   // |is_client_redirect_| is not copied since future same-document navigations
   // will reset the state anyways.
+  // |generated_document_owner_origin_| is not copied since the embedder did not
+  // generate the new document.
   // |archive_| and other states might need to be copied, but we need to add
   // fields to WebNavigationParams and create WebMHTMLArchive, etc.
   // TODO(https://crbug.com/1151954): Copy |archive_| and other attributes.
@@ -984,7 +989,7 @@ void DocumentLoader::DispatchLcppFontPreloads(
     fonts_link.Append(">; rel=\"preload\"; as=\"font\"");
   }
   PreloadHelper::LoadLinksFromHeader(
-      fonts_link.ToString(), GetResponse().CurrentRequestUrl(), *frame_,
+      fonts_link, GetResponse().CurrentRequestUrl(), *frame_,
       frame_->GetDocument(), mode, viewport,
       nullptr /* alternate_resource_info */,
       nullptr /* recursive_prefetch_token */, nullptr /* initiator_world */);
@@ -1217,20 +1222,20 @@ void DocumentLoader::UpdateForSameDocumentNavigation(
     // Apply a heuristic to mitigate inaccurate stack tagging caused by common
     // API monkey patches (e.g., pushState or replaceState). This ensures the
     // execution is attributed to the true originator of the call.
-    AdTracker::MonkeyPatchableApi monkey_patchable_api =
-        AdTracker::MonkeyPatchableApi::kNone;
+    AdTracker::MonkeyPatchableApiSet monkey_patchable_apis;
     if (same_document_navigation_type ==
         mojom::blink::SameDocumentNavigationType::kHistoryApi) {
       if (type == WebFrameLoadType::kStandard) {
-        monkey_patchable_api = AdTracker::MonkeyPatchableApi::kHistoryPushState;
+        monkey_patchable_apis = {
+            AdTracker::MonkeyPatchableApi::kHistoryPushState};
       } else if (type == WebFrameLoadType::kReplaceCurrentItem) {
-        monkey_patchable_api =
-            AdTracker::MonkeyPatchableApi::kHistoryReplaceState;
+        monkey_patchable_apis = {
+            AdTracker::MonkeyPatchableApi::kHistoryReplaceState};
       }
     }
 
     caused_by_ad = ad_tracker->IsAdScriptInStack(
-        /*ignore_monkey_patch=*/monkey_patchable_api);
+        /*ignore_monkey_patches=*/monkey_patchable_apis);
   }
 
   if (frame_->DomWindow() &&
@@ -1351,25 +1356,30 @@ void DocumentLoader::SetHistoryItemStateForCommit(
     return;
   }
 
+  WebHistoryCommitType history_commit_type = LoadTypeToCommitType(load_type);
+  bool is_same_origin_inert_commit =
+      history_commit_type == kWebHistoryInertCommit &&
+      SecurityOrigin::Create(old_item->Url())
+          ->CanAccess(SecurityOrigin::Create(history_item_->Url()).get());
+
   // The navigation API key corresponds to a "slot" in the back/forward list,
   // and should be shared for all replacing navigations so long as the
   // navigation isn't cross-origin.
-  WebHistoryCommitType history_commit_type = LoadTypeToCommitType(load_type);
-  if (history_commit_type == kWebHistoryInertCommit &&
-      SecurityOrigin::Create(old_item->Url())
-          ->CanAccess(SecurityOrigin::Create(history_item_->Url()).get())) {
+  if (is_same_origin_inert_commit) {
     history_item_->SetNavigationApiKey(old_item->GetNavigationApiKey());
   }
 
   // The navigation API id corresponds to a "session history entry", and so
-  // should be carried over across reloads.
-  if (IsReloadLoadType(load_type))
+  // should be carried over across same-origin reloads.
+  if (IsReloadLoadType(load_type) && is_same_origin_inert_commit) {
     history_item_->SetNavigationApiId(old_item->GetNavigationApiId());
+  }
 
   // The navigation API's state is stickier than the legacy History state. It
-  // always propagates by default to a same-document navigation.
+  // always propagates by default to a same-document navigation, and across
+  // same-origin reloads.
   if (navigation_type == HistoryNavigationType::kFragment ||
-      IsReloadLoadType(load_type)) {
+      (IsReloadLoadType(load_type) && is_same_origin_inert_commit)) {
     history_item_->SetNavigationApiState(old_item->GetNavigationApiState());
   }
 
@@ -3079,6 +3089,8 @@ void DocumentLoader::InitializeWindow(Document* owner_document) {
   // SecurityContext so same-process descendants see it in
   // HasInsecureContextInAncestors().
   security_context.SetIsSecureContextRoot(is_secure_context_root_);
+  security_context.SetGeneratedDocumentOwnerOrigin(
+      generated_document_owner_origin_);
   // Requires SecurityOrigin to be initialized.
   OriginTrialContext::AddTokensFromHeader(
       frame_->DomWindow(), response_.HttpHeaderField(http_names::kOriginTrial));

@@ -66,16 +66,23 @@ public class TripBuilder {
     }
 
     /**
-     * Add a |conditionalState| as context.
+     * Set |conditionalState| as context, replacing any previous context.
      *
      * <p>When later any transition methods that involves Stations or Facilities is called, this
      * context is used. e.g. {@link #exitFacility()} without arguments exists the context Facility.
+     *
+     * <p>For a {@link Facility}, its host {@link Station} is also set as context. For a {@link
+     * State}, walking up {@link ConditionalState#getParent()} also sets the nearest ancestor {@link
+     * Facility} (if any) and {@link Station} (if any) as context.
      *
      * <p>The context Facility is typically set by either getting a TripBuilder from a {@link
      * ViewElement} or from a {@link ConditionalState}.
      */
     @CheckReturnValue
     public TripBuilder withContext(ConditionalState conditionalState) {
+        mContextStation = null;
+        mContextFacility = null;
+        mContextState = null;
         if (conditionalState instanceof Station<?> station) {
             mContextStation = station;
         } else if (conditionalState instanceof Facility<?> facility) {
@@ -83,6 +90,18 @@ public class TripBuilder {
             mContextStation = facility.getHostStation();
         } else if (conditionalState instanceof State state) {
             mContextState = state;
+            for (ConditionalState ancestor = state.getParent();
+                    ancestor != null;
+                    ancestor = ancestor.getParent()) {
+                if (ancestor instanceof Facility<?> facility) {
+                    mContextFacility = facility;
+                    mContextStation = facility.getHostStation();
+                    break;
+                } else if (ancestor instanceof Station<?> station) {
+                    mContextStation = station;
+                    break;
+                }
+            }
         }
         return this;
     }
@@ -384,11 +403,12 @@ public class TripBuilder {
         boolean inNewTask = mOutcome.isInNewTask();
         assert !hopOn || !inNewTask : "Hopping on cannot be combined with a new task";
         List<Facility<?>> facilitiesToEnter = mOutcome.getFacilitiesToEnter();
+        List<State> statesToEnter = mOutcome.getStatesToEnter();
         assert !inNewTask || destinationStation != null
                 : "A new Station needs to be entered in the new task";
-        List<Facility<?>> defaultFacilitiesToSkip = mOutcome.getDefaultFacilitiesToSkip();
-        assert defaultFacilitiesToSkip.isEmpty() || destinationStation != null
-                : "Outcome#withoutDefaultFacility() requires a destination Station";
+        List<ConditionalState> defaultChildrenToSkip = mOutcome.getDefaultChildrenToSkip();
+        assert defaultChildrenToSkip.isEmpty() || destinationStation != null
+                : "Outcome#withoutDefaultChild() requires a destination Station";
 
         // Hopping on means entering Public Transit from outside of it: there is no origin Station
         // to infer, and whatever was still considered active is abandoned.
@@ -404,10 +424,11 @@ public class TripBuilder {
         }
 
         // If a context Station is required, infer it from the active Stations.
-        // A context Station is required to travel to a Station or to enter Facilities.
+        // A context Station is required to travel to a Station or to enter Facilities without a
+        // parent.
         if (!hopOn
                 && mContextStation == null
-                && (destinationStation != null || !facilitiesToEnter.isEmpty())) {
+                && (destinationStation != null || hasFacilitiesToEnterWithoutParent())) {
             List<Station<?>> activeStations = TrafficControl.getActiveStations();
             if (activeStations.size() == 1) {
                 mContextStation = activeStations.get(0);
@@ -433,34 +454,48 @@ public class TripBuilder {
                 mOriginStation.assertInPhase(Phase.ACTIVE);
                 destinationStation.requireToBeInSameTask(mOriginStation);
             }
-            List<Facility<?>> defaultFacilities = destinationStation.getDefaultFacilities();
-            for (Facility<?> facility : defaultFacilitiesToSkip) {
-                assert defaultFacilities.contains(facility)
+            List<ConditionalState> defaultChildren = destinationStation.getDefaultChildren();
+            for (ConditionalState child : defaultChildrenToSkip) {
+                assert defaultChildren.contains(child)
                         : String.format(
-                                "%s is not a default Facility of %s", facility, destinationStation);
-                assert !facilitiesToEnter.contains(facility)
-                        : String.format("%s is both skipped and entered", facility);
+                                "%s is not a default child of %s", child, destinationStation);
+                assert !facilitiesToEnter.contains(child) && !statesToEnter.contains(child)
+                        : String.format("%s is both skipped and entered", child);
             }
-            for (Facility<?> facility : defaultFacilities) {
-                if (!facilitiesToEnter.contains(facility)
-                        && !defaultFacilitiesToSkip.contains(facility)) {
-                    facilitiesToEnter.add(facility);
+            for (ConditionalState child : defaultChildren) {
+                if (defaultChildrenToSkip.contains(child)) continue;
+                if (child instanceof Facility<?> facility) {
+                    if (!facilitiesToEnter.contains(facility)) {
+                        facilitiesToEnter.add(facility);
+                    }
+                } else {
+                    State state = (State) child;
+                    if (!statesToEnter.contains(state)) {
+                        statesToEnter.add(state);
+                    }
+                    if (state.getParent() == null) {
+                        state.setParent(destinationStation);
+                    }
                 }
             }
-            for (Facility<?> facility : facilitiesToEnter) {
-                facility.setParent(destinationStation);
-            }
-        } else if (!facilitiesToEnter.isEmpty()) {
+        } else if (hasFacilitiesToEnterWithoutParent()) {
             assert mContextStation != null : "No Station to enter the Facilities in";
             mContextStation.assertInPhase(Phase.ACTIVE);
-            // TODO(crbug.com/406325581): Support entering Facilities from multiple Stations in
-            // multi-window.
-            for (Facility<?> facility : facilitiesToEnter) {
-                facility.setParent(mContextStation);
+        }
+
+        // Facilities entered without a parent get the Station as parent. States have no default
+        // parent unless declared as a default child of a Station.
+        // TODO(crbug.com/406325581): Support entering Facilities from multiple Stations in
+        // multi-window.
+        Station<?> station = destinationStation != null ? destinationStation : mContextStation;
+        for (Facility<?> facility : facilitiesToEnter) {
+            if (facility.getParent() == null) {
+                facility.setParent(station);
             }
         }
 
         addActiveDescendantsToExit();
+        assertParentsValid(destinationStation);
 
         List<Condition> conditions = mOutcome.getConditions();
         if (!conditions.isEmpty()) {
@@ -477,7 +512,7 @@ public class TripBuilder {
                         mOutcome.getFacilitiesToExit(),
                         facilitiesToEnter,
                         mOutcome.getStatesToExit(),
-                        mOutcome.getStatesToEnter(),
+                        statesToEnter,
                         mOptions,
                         buildCompleteTrigger());
         trip.transitionSync();
@@ -516,6 +551,48 @@ public class TripBuilder {
      */
     public <StateT extends ConditionalState> StateT completeAndGet(Class<StateT> stateClass) {
         return complete().get(stateClass);
+    }
+
+    private List<ConditionalState> getStatesToEnter() {
+        List<ConditionalState> statesToEnter = new ArrayList<>(mOutcome.getFacilitiesToEnter());
+        statesToEnter.addAll(mOutcome.getStatesToEnter());
+        return statesToEnter;
+    }
+
+    private boolean hasFacilitiesToEnterWithoutParent() {
+        for (Facility<?> facility : mOutcome.getFacilitiesToEnter()) {
+            if (facility.getParent() == null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Assert every ConditionalState to enter whose parent is set has a parent that is either ACTIVE
+     * (and not being exited in this Transition) or entered in this same Transition.
+     */
+    private void assertParentsValid(@Nullable Station<?> destinationStation) {
+        List<ConditionalState> statesToEnter = getStatesToEnter();
+        List<Facility<?>> facilitiesToExit = mOutcome.getFacilitiesToExit();
+        List<State> statesToExit = mOutcome.getStatesToExit();
+        for (ConditionalState state : statesToEnter) {
+            ConditionalState parent = state.getParent();
+            if (parent == null) continue;
+            assert parent != mOriginStation
+                            && !facilitiesToExit.contains(parent)
+                            && !statesToExit.contains(parent)
+                    : String.format(
+                            "Cannot enter %s as a child of %s, which is being exited",
+                            state, parent);
+            boolean isEnteredInThisTrip =
+                    parent == destinationStation || statesToEnter.contains(parent);
+            assert parent.getPhase() == Phase.ACTIVE || isEnteredInThisTrip
+                    : String.format(
+                            "Cannot enter %s as a child of %s, which is in %s and not entered in"
+                                    + " this Transition",
+                            state, parent, ConditionalState.phaseToString(parent.getPhase()));
+        }
     }
 
     /**

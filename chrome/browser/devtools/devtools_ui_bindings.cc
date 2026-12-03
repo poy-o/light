@@ -775,6 +775,11 @@ class DevToolsUIBindings::FrontendWebContentsObserver
       content::NavigationHandle* navigation_handle) override;
   void DocumentOnLoadCompletedInPrimaryMainFrame() override;
   void PrimaryPageChanged(content::Page& page) override;
+#if BUILDFLAG(IS_ANDROID)
+  // On desktop, theme changes arrive via
+  // ThemeServiceObserver::OnThemeChanged().
+  void OnColorProviderChanged() override;
+#endif
 
   raw_ptr<DevToolsUIBindings> devtools_bindings_;
 };
@@ -860,6 +865,12 @@ void DevToolsUIBindings::FrontendWebContentsObserver::PrimaryPageChanged(
     content::Page&) {
   devtools_bindings_->PrimaryPageChanged();
 }
+
+#if BUILDFLAG(IS_ANDROID)
+void DevToolsUIBindings::FrontendWebContentsObserver::OnColorProviderChanged() {
+  devtools_bindings_->OnColorProviderChanged();
+}
+#endif
 
 // DevToolsUIBindings ---------------------------------------------------------
 
@@ -1511,22 +1522,34 @@ void DevToolsUIBindings::SaveToFile(const std::string& url,
                                     const std::string& content,
                                     bool save_as,
                                     bool is_base64) {
-  if (!is_local_frontend_) {
-    CanceledFileSaveAs(url);
-    return;
+  const bool is_remote = !is_local_frontend_;
+  if (is_remote) {
+    if (pending_remote_save_dialog_) {
+      CanceledFileSaveAs(url, /*is_remote=*/false);
+      return;
+    }
+    // Remote frontends may only write to files the user picks in a Save As
+    // dialog shown for this save.
+    file_helper_.RestrictToUserMediatedSaves();
+    pending_remote_save_dialog_ = true;
   }
   file_helper_.Save(
       url, content, save_as, is_base64,
       base::BindOnce(&DevToolsSelectFileDialog::SelectFile, web_contents_,
                      ui::SelectFileDialog::SELECT_SAVEAS_FILE),
       base::BindOnce(&DevToolsUIBindings::FileSavedAs,
-                     weak_factory_.GetWeakPtr(), url),
+                     weak_factory_.GetWeakPtr(), url, is_remote),
       base::BindOnce(&DevToolsUIBindings::CanceledFileSaveAs,
-                     weak_factory_.GetWeakPtr(), url));
+                     weak_factory_.GetWeakPtr(), url, is_remote));
 }
 
 void DevToolsUIBindings::AppendToFile(const std::string& url,
                                       const std::string& content) {
+  if (!is_local_frontend_) {
+    // Drops files saved while the frontend was still local, so that a remote
+    // frontend can only append to files the user picked for it.
+    file_helper_.RestrictToUserMediatedSaves();
+  }
   file_helper_.Append(url, content,
                       base::BindOnce(&DevToolsUIBindings::AppendedTo,
                                      weak_factory_.GetWeakPtr(), url));
@@ -2401,6 +2424,12 @@ base::DictValue DevToolsUIBindings::GetHostConfigDictionary(Profile* profile) {
           "enabled", base::FeatureList::IsEnabled(
                          ::features::kDevToolsAiNaturalLanguageInterface)));
 
+  response_dict.Set(
+      "devToolsAiAssistanceFirstPromptConsent",
+      base::DictValue().Set(
+          "enabled", base::FeatureList::IsEnabled(
+                         ::features::kDevToolsAiAssistanceFirstPromptConsent)));
+
   return response_dict;
 }
 
@@ -2607,7 +2636,7 @@ void DevToolsUIBindings::MaybeStartLogging() {
     session_start_time_ = base::TimeTicks::Now();
     base::DictValue sync_info = GetSyncInformationForProfile(profile_);
     int64_t session_tags = 0;
-    bool is_signed_in = sync_info.FindBool("accountEmail").has_value() &&
+    bool is_signed_in = sync_info.FindStr("accountEmail").has_value() &&
                         !sync_info.FindBool("isSyncPaused").value_or(false);
     if (is_signed_in) {
       session_tags |= SessionTags::kUserSignedIn;
@@ -2766,12 +2795,21 @@ void DevToolsUIBindings::DevicesUpdated(const std::string& source,
 }
 
 void DevToolsUIBindings::FileSavedAs(const std::string& url,
+                                     bool is_remote,
                                      const std::string& file_system_path) {
+  if (is_remote) {
+    pending_remote_save_dialog_ = false;
+  }
+  // Do not expose local filesystem paths to remote frontends.
   CallClientMethod("DevToolsAPI", "savedURL", base::Value(url),
-                   base::Value(file_system_path));
+                   base::Value(is_local_frontend_ ? file_system_path : ""));
 }
 
-void DevToolsUIBindings::CanceledFileSaveAs(const std::string& url) {
+void DevToolsUIBindings::CanceledFileSaveAs(const std::string& url,
+                                            bool is_remote) {
+  if (is_remote) {
+    pending_remote_save_dialog_ = false;
+  }
   CallClientMethod("DevToolsAPI", "canceledSaveURL", base::Value(url));
 }
 
@@ -3423,6 +3461,13 @@ void DevToolsUIBindings::PrimaryPageChanged() {
     SetDevicesUpdatesEnabled(false);
   }
 }
+
+#if BUILDFLAG(IS_ANDROID)
+void DevToolsUIBindings::OnColorProviderChanged() {
+  CallClientMethod("DevToolsAPI", "colorThemeChanged",
+                   base::Value(GetUserColorSource(profile_)));
+}
+#endif
 
 void DevToolsUIBindings::FrontendLoaded() {
   if (frontend_loaded_) {

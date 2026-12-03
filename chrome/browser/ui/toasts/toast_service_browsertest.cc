@@ -28,7 +28,6 @@
 #include "chrome/browser/ui/toasts/api/toast_specification.h"
 #include "chrome/browser/ui/toasts/test/mock_toast_controller.h"
 #include "chrome/browser/ui/toasts/toast_controller.h"
-#include "chrome/browser/ui/toasts/toast_features.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "components/autofill/core/common/autofill_features.h"
@@ -48,8 +47,10 @@ using ToastIdEnumSet = base::EnumSet<ToastId>;
 constexpr auto kDeprecatedToastIds =
     std::to_array<std::underlying_type_t<ToastId>>(
         {/*kLensOverlay=*/4, /*kAddedToComparisonTable=*/6,
-         /*kPlusAddressOverride=*/8, /*kMultistepFilterSuggestion=*/31,
-         /*kMultistepFilterSuggestionRecent=*/32});
+         /*kClearBrowsingData=*/7, /*kPlusAddressOverride=*/8,
+         /*kMultistepFilterSuggestion=*/31,
+         /*kMultistepFilterSuggestionRecent=*/32,
+         /*kAtMemorySpiiFetchErrorMessage=*/55});
 
 ToastIdEnumSet GetNonDeprecatedToastIds() {
   auto result = ToastIdEnumSet::All();
@@ -77,13 +78,11 @@ class ToastServiceBrowserTest : public InProcessBrowserTest {
         {{autofill::features::kAutofillAiWalletPrivatePasses, {}},
          {safe_browsing::kEsbAsASyncedSetting, {}},
          {data_sharing::features::kDataSharingFeature, {}},
-         {toast_features::kTranslateToast, {}},
          {features::kGlicActorUi, {{features::kGlicActorUiToastName, "true"}}},
          {multistep_filter::kMultistepFilter, {}},
          {features::kIndigo, {}},
          {autofill::features::kAutofillAmbientAutofill, {}},
          {autofill::features::kAutofillAmbientAutofillSuppression, {}},
-         {autofill::features::kAutofillAtMemory, {}},
          {dictation::kDictation, {}},
          {ttc::kTtc, {}}},
         /*disabled_features*/ {});

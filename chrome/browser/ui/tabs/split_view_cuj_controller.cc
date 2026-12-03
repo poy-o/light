@@ -32,6 +32,8 @@
 namespace {
 
 const void* const kProfileSplitViewCujStateKey = &kProfileSplitViewCujStateKey;
+base::TimeDelta g_sustained_delay =
+    SplitViewCujController::kDefaultSustainedComparisonDelay;
 
 class SplitPaneNavObserver : public content::WebContentsObserver {
  public:
@@ -158,7 +160,7 @@ struct ProfileSplitViewCujState : public base::SupportsUserData::Data {
     if (FindVisiblePopulatedElements()) {
       if (!sustained_timer.IsRunning()) {
         sustained_timer.Start(
-            FROM_HERE, SplitViewCujController::kDefaultSustainedComparisonDelay,
+            FROM_HERE, g_sustained_delay,
             base::BindOnce(&ProfileSplitViewCujState::OnTimerFired,
                            base::Unretained(this)));
       }
@@ -272,6 +274,13 @@ void SplitViewCujController::OnTabStripModelChanged(
   }
 }
 
+// static
+base::AutoReset<base::TimeDelta>
+SplitViewCujController::SetSustainedComparisonDelayForTesting(
+    base::TimeDelta delay) {
+  return base::AutoReset<base::TimeDelta>(&g_sustained_delay, delay);
+}
+
 void SplitViewCujController::OnSplitTabChanged(const SplitTabChange& change) {
   using AddReason = SplitTabChange::SplitTabAddReason;
   using RemoveReason = SplitTabChange::SplitTabRemoveReason;
@@ -327,9 +336,11 @@ void SplitViewCujController::OnSplitTabChanged(const SplitTabChange& change) {
     return;
   }
 
-  if (std::ranges::none_of(removed->tabs(), [profile](const auto& entry) {
-        return IsUnpopulatedTab(entry.first, profile);
-      })) {
+  if (std::ranges::none_of(removed->tab_handles(),
+                           [profile](tabs::TabHandle handle) {
+                             tabs::TabInterface* tab = handle.Get();
+                             return tab && IsUnpopulatedTab(tab, profile);
+                           })) {
     state.had_populated_split = true;
   }
   // Keep the session alive while other splits remain open or mid-drag in the

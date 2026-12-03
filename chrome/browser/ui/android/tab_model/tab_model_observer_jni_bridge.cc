@@ -14,6 +14,11 @@
 #include "chrome/browser/ui/android/tab_model/tab_model.h"
 #include "chrome/browser/ui/android/tab_model/tab_model_jni_bridge.h"
 #include "chrome/browser/ui/android/tab_model/tab_model_observer.h"
+#include "components/split_tabs/android/split_tab_id_jni_conversion.h"
+#include "components/split_tabs/android/split_tab_visual_data_jni_conversion.h"
+#include "components/split_tabs/split_tab_id.h"
+#include "components/split_tabs/split_tab_visual_data.h"
+#include "components/tab_groups/android/tab_group_id_jni_conversion.h"
 #include "components/tab_groups/tab_group_id.h"
 #include "third_party/jni_zero/jni_zero.h"
 
@@ -204,11 +209,11 @@ void TabModelObserverJniBridge::TabRemoved(TabAndroid* tab) {
   }
 }
 
-void TabModelObserverJniBridge::OnTabGroupCreated(base::Token group_id) {
-  auto tab_group_id = tab_groups::TabGroupId::FromRawToken(group_id);
-  CHECK(!tab_group_id.is_empty());
+void TabModelObserverJniBridge::OnTabGroupCreated(
+    tab_groups::TabGroupId group_id) {
+  CHECK(!group_id.is_empty());
   for (auto& observer : model_observers_) {
-    observer.OnTabGroupCreated(tab_group_id);
+    observer.OnTabGroupCreated(group_id);
   }
 }
 
@@ -220,11 +225,11 @@ void TabModelObserverJniBridge::OnTabGroupRemoving(base::Token group_id) {
   }
 }
 
-void TabModelObserverJniBridge::OnTabGroupMoved(base::Token group_id) {
-  auto tab_group_id = tab_groups::TabGroupId::FromRawToken(group_id);
-  CHECK(!tab_group_id.is_empty());
+void TabModelObserverJniBridge::OnTabGroupMoved(
+    tab_groups::TabGroupId group_id) {
+  CHECK(!group_id.is_empty());
   for (auto& observer : model_observers_) {
-    observer.OnTabGroupMoved(tab_group_id);
+    observer.OnTabGroupMoved(group_id);
   }
 }
 
@@ -233,6 +238,23 @@ void TabModelObserverJniBridge::OnTabGroupVisualsChanged(base::Token group_id) {
   CHECK(!tab_group_id.is_empty());
   for (auto& observer : model_observers_) {
     observer.OnTabGroupVisualsChanged(tab_group_id);
+  }
+}
+
+void TabModelObserverJniBridge::OnSplitTabAdded(
+    const split_tabs::SplitTabId& split_id,
+    const std::vector<tabs::TabInterface*>& tabs,
+    const split_tabs::SplitTabVisualData& visual_data) {
+  for (auto& observer : interface_observers_) {
+    observer.OnSplitTabAdded(*tab_model_, split_id, tabs, visual_data);
+  }
+}
+
+void TabModelObserverJniBridge::OnSplitTabRemoved(
+    const split_tabs::SplitTabId& split_id,
+    const std::vector<tabs::TabInterface*>& tabs) {
+  for (auto& observer : interface_observers_) {
+    observer.OnSplitTabRemoved(*tab_model_, split_id, tabs);
   }
 }
 

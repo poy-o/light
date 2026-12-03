@@ -20,6 +20,7 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "components/device_event_log/device_event_log.h"
+#include "components/trusted_vault/trusted_vault_key_and_version.h"
 #include "components/webauthn/core/browser/passkey_model.h"
 #include "components/webauthn/core/browser/passkey_model_utils.h"
 #include "crypto/random.h"
@@ -171,8 +172,7 @@ void GpmBrowserAuthenticator::MakeCredential(
           request.rp.id,
           webauthn::PasskeyModel::UserEntity(
               request.user.id, *request.user.name, *request.user.display_name),
-          make_credential_data.trusted_vault_key.key,
-          make_credential_data.trusted_vault_key.version,
+          make_credential_data.trusted_vault_key,
           /*device_authorization_key=*/std::nullopt,
           passkey_model_utils::ExtensionInputData(request.prf,
                                                   request.prf_input),
@@ -210,7 +210,8 @@ void GpmBrowserAuthenticator::GetAssertion(
   CHECK_EQ(request.allow_list.size(), 1u);
   CHECK(std::ranges::equal(request.allow_list[0].id, credential_id));
 
-  // `TrustedVaultClient::FetchKeys()` does not expose key versions and
+  // TODO(crbug.com/570170982): Key versions from
+  // `TrustedVaultClient::FetchKeys()` are not yet plumbed here, and
   // `entity.key_version()` might be unset, so try keys from newest to oldest.
   std::optional<sync_pb::WebauthnCredentialSpecifics_Encrypted> secrets;
   for (const std::vector<uint8_t>& trusted_vault_key :

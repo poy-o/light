@@ -22,6 +22,7 @@ static_library("optin") {
     "//ash/constants",
     "//base",
     "//chrome/browser/ash/settings",
+    "//chrome/browser/extensions/api/settings_private",
     "//chrome/browser/metrics",
     "//chrome/browser/profiles:profile",
     "//chrome/common/extensions/api",
@@ -31,7 +32,6 @@ static_library("optin") {
     "//components/prefs",
     "//components/session_manager/core",
     "//components/user_manager",
-    "//third_party/nearby:presence_types",
     "//third_party/private_membership",
   ]
 

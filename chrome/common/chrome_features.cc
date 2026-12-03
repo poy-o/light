@@ -87,12 +87,6 @@ BASE_FEATURE(kAutofillPasswordSurvey, base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kAndroidKeepProfilePartitionDirsInCacheDir,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
-// When enabled, Android profile startup supports more than one profile: only
-// the profile that StartupData was built for takes over its pre-created
-// objects, and other profiles load their own prefs.
-BASE_FEATURE(kAndroidMultiprofileStartupData,
-             base::FEATURE_DISABLED_BY_DEFAULT);
-
 // When enabled, renderers for Top Chrome WebUIs (e.g. the tab strip new tab
 // button) do not create URL loader throttles for their resource requests.
 // Android counterpart of kWebUIReloadButtonBypassLoaderThrottles.
@@ -128,6 +122,9 @@ bool IsUseUnifiedLockedStateControllerEnabled() {
   return base::FeatureList::IsEnabled(kUseUnifiedLockedStateController);
 }
 #endif  // BUILDFLAG(IS_CHROMEOS)
+
+// Enables agents in Chrome.
+BASE_FEATURE(kAgents, base::FEATURE_DISABLED_BY_DEFAULT);
 
 // Enables stricter cryptography settings for CNSA2 compliance. This is not
 // needed for security, but may be required by some organizations.
@@ -314,6 +311,10 @@ const base::FeatureParam<std::string>
 BASE_FEATURE(kGlicActorUi, base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE(kGlicConfirmTabClose, base::FEATURE_ENABLED_BY_DEFAULT);
 
+// Enables the actor task UI: chrome://actor-task-side-panel.top-chrome, its
+// side panel entry, and the task model and caller registry behind them.
+BASE_FEATURE(kActorTaskUi, base::FEATURE_DISABLED_BY_DEFAULT);
+
 // Controls theming updates for Actor UI, including the tab indicator spinner
 // and other elements.
 BASE_FEATURE(kActorUiThemed, base::FEATURE_ENABLED_BY_DEFAULT);
@@ -343,10 +344,6 @@ BASE_FEATURE(kGlicHandoffButtonResetFocusAndHoverStatus,
 
 // If enabled, hide handoff button when omnibox popup is opened.
 BASE_FEATURE(kGlicHandoffButtonHideWhenOmniboxPopupOpened,
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
-// If enabled, hide handoff button when tab modal UI is shown.
-BASE_FEATURE(kGlicHandoffButtonHideWhenModalUIShown,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
 // If enabled, the magic cursor is shown during actuation for mouse movements
@@ -925,6 +922,16 @@ BASE_FEATURE(kGlicRecordMemoryFootprintMetrics,
 
 BASE_FEATURE(kGlicRegionSelectionLine, base::FEATURE_DISABLED_BY_DEFAULT);
 
+// Enables non-rectangular (polyline) region selection for touch and pen
+// gestures in the Glic selection overlay.
+BASE_FEATURE(kGlicRegionSelectionLineForTouch,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+bool IsGlicRegionSelectionLineAllowed() {
+  return base::FeatureList::IsEnabled(kGlicRegionSelectionLine) ||
+         base::FeatureList::IsEnabled(kGlicRegionSelectionLineForTouch);
+}
+
 BASE_FEATURE(kGlicWebClientUnresponsiveMetrics,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
@@ -1005,8 +1012,6 @@ const base::FeatureParam<int> kGlicWebContinuityMaxTurnIdLength{
     &kGlicWebContinuity, "glic-web-continuity-max-turn-id-length", 32};
 
 BASE_FEATURE(kGlicUseToolbarHeightSidePanel, base::FEATURE_DISABLED_BY_DEFAULT);
-
-BASE_FEATURE(kGlicShareImage, base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kGlicWebActuationSetting, base::FEATURE_ENABLED_BY_DEFAULT);
 
@@ -1303,6 +1308,9 @@ const base::FeatureParam<std::string> kIndigoOnboardingUrl{
     &kIndigo, "indigo_onboarding_url", ""};
 const base::FeatureParam<std::string> kIndigoSavedUrl{
     &kIndigo, "indigo_saved_url", "about:blank"};
+const base::FeatureParam<std::string> kIndigoWebAndAppActivityUrl{
+    &kIndigo, "indigo_web_and_app_activity_url",
+    "https://myactivity.google.com/personalization/settings/waa"};
 const base::FeatureParam<std::string> kIndigoScopes{
     &kIndigo, "indigo_scopes",
     "https://www.googleapis.com/auth/userinfo.email"};
@@ -1386,17 +1394,6 @@ BASE_FEATURE(kIsolatedWebAppUnmanagedInstall,
 // session.
 BASE_FEATURE(kIsolatedWebAppBundleCache, base::FEATURE_ENABLED_BY_DEFAULT);
 #endif  // BUILDFLAG(IS_CHROMEOS)
-
-#if BUILDFLAG(IS_LINUX) && !BUILDFLAG(IS_CHROMEOS)
-BASE_FEATURE(kLinuxLowMemoryMonitor, base::FEATURE_DISABLED_BY_DEFAULT);
-// Values taken from the low-memory-monitor documentation and also apply to the
-// portal API:
-// https://hadess.pages.freedesktop.org/low-memory-monitor/gdbus-org.freedesktop.LowMemoryMonitor.html
-constexpr base::FeatureParam<int> kLinuxLowMemoryMonitorModerateLevel{
-    &kLinuxLowMemoryMonitor, "moderate_level", 50};
-constexpr base::FeatureParam<int> kLinuxLowMemoryMonitorCriticalLevel{
-    &kLinuxLowMemoryMonitor, "critical_level", 255};
-#endif  // BUILDFLAG(IS_LINUX) && !BUILDFLAG(IS_CHROMEOS)
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
 BASE_FEATURE(kListWebAppsSwitch, base::FEATURE_DISABLED_BY_DEFAULT);
@@ -1807,10 +1804,6 @@ BASE_FEATURE(kProcessPerSiteForDSE,
 BASE_FEATURE(kSystemProxyResolver, base::FEATURE_DISABLED_BY_DEFAULT);
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 
-// Disable downloads of unsafe file types over insecure transports if initiated
-// from a secure page. As of M89, mixed downloads are blocked on all platforms.
-BASE_FEATURE(kTreatUnsafeDownloadsAsActive, base::FEATURE_ENABLED_BY_DEFAULT);
-
 // TrustSafetySentimentSurvey
 #if !BUILDFLAG(IS_ANDROID)
 // Enables surveying of users of Trust & Safety features with HaTS.
@@ -2009,13 +2002,14 @@ BASE_FEATURE(kWebAppInstallDialogWinPin, base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kWebUIToolbarFrameEvictionOptOut,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
+BASE_FEATURE(kTopChromeWebUISharedRenderer, base::FEATURE_DISABLED_BY_DEFAULT);
+
 #if !BUILDFLAG(IS_ANDROID)
 BASE_FEATURE(kWebium, base::FEATURE_DISABLED_BY_DEFAULT);
 // When enable, the reload button will be replaced with the a WebView, and
 // chrome://webui-toolbar.top-chrome will be loaded as the content.
 // crbug.com/444358999
 BASE_FEATURE(kWebUIReloadButton, base::FEATURE_DISABLED_BY_DEFAULT);
-BASE_FEATURE(kTopChromeWebUISharedRenderer, base::FEATURE_DISABLED_BY_DEFAULT);
 // Keeps one prewarmed WebUI toolbar ready for each profile's next window, and
 // builds a new one shortly after each window takes it, so later windows can
 // also adopt one, not only the first. It only takes effect when the WebUI

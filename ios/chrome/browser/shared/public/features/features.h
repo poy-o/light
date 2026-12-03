@@ -425,42 +425,9 @@ bool ShouldCancelTouchesInViewForIPH();
 // Returns true if the IPH gesture recognition improvements are enabled.
 bool IsIPHGestureRecognitionImprovementEnabled();
 
-// Feature flags for enhanced One Tap Minimap experiment
-// The main feature that controls of these restrictions. Different parameters
-// control the different available restrictions.
-BASE_DECLARE_FEATURE(kIOSOneTapMiniMapRestrictions);
-// A parameter that requires revalidating the address using NSDataDetector.
-extern const char kIOSOneTapMiniMapRestrictionCrossValidateParamName[];
-extern const base::FeatureParam<bool>
-    kIOSOneTapMiniMapRestrictionCrossValidateParam;
-// A parameter that requires a higher confidence.
-extern const char kIOSOneTapMiniMapRestrictionThreshholdParamName[];
-extern const base::FeatureParam<double>
-    kIOSOneTapMiniMapRestrictionThreshholdParam;
-// A parameter that requires a minimum length for the address.
-extern const char kIOSOneTapMiniMapRestrictionMinCharsParamName[];
-extern const base::FeatureParam<int> kIOSOneTapMiniMapRestrictionMinCharsParam;
-// A parameter that requires a maximum number of sections for the address.
-extern const char kIOSOneTapMiniMapRestrictionMaxSectionsParamName[];
-extern const base::FeatureParam<int>
-    kIOSOneTapMiniMapRestrictionMaxSectionsParam;
-// A parameter that the address contains a word (separated by spaces) of at
-// least that number of characters.
-extern const char kIOSOneTapMiniMapRestrictionLongestWordMinCharsParamName[];
-extern const base::FeatureParam<int>
-    kIOSOneTapMiniMapRestrictionLongestWordMinCharsParam;
-// A parameter that requires having a higher proportion of alphanumerical
-// characters.
-extern const char kIOSOneTapMiniMapRestrictionMinAlphanumProportionParamName[];
-extern const base::FeatureParam<double>
-    kIOSOneTapMiniMapRestrictionMinAlphanumProportionParam;
-
 // Returns true if Maps Universal links are enabled (i.e. the current country
 // is not in the excluded list).
 bool IsMiniMapUniversalLinkEnabled();
-
-// Feature flag to open linkified address in Maps native preview.
-BASE_DECLARE_FEATURE(kIOSMiniMapLinkifiedAddress);
 
 // Returns whether notification collision management is enabled.
 bool IsNotificationCollisionManagementEnabled();
@@ -773,12 +740,6 @@ BASE_DECLARE_FEATURE(kAskAboutThisPage);
 // Returns true if the AskAboutThisPage feature is enabled.
 bool IsAskAboutThisPageEnabled();
 
-// Enables the PageToolsFeatureUnavailability feature.
-BASE_DECLARE_FEATURE(kPageToolsFeatureUnavailability);
-
-// Returns true if the PageToolsFeatureUnavailability feature is enabled.
-bool IsPageToolsFeatureUnavailabilityEnabled();
-
 // Feature flag to guard against snapshot updates in the grid mediator during
 // batch operations.
 BASE_DECLARE_FEATURE(kGridMediatorSnapshotUpdateBatchGuard);
@@ -863,7 +824,9 @@ BASE_DECLARE_FEATURE(kAiSubscriptionAvatarRingFollowupIOS);
 // Returns true if the AiSubscriptionAvatarRingIOS feature is enabled.
 bool IsAiSubscriptionAvatarRingIOSEnabled();
 
-// Returns true if the AiSubscriptionAvatarRingFollowupIOS feature is enabled.
+// Returns true if both `kAiSubscriptionAvatarRingIOS` and
+// `kAiSubscriptionAvatarRingFollowupIOS` features are enabled. This way, the
+// follow-up enabled group is a subset of the original group.
 bool IsAiSubscriptionAvatarRingFollowupIOSEnabled();
 
 // Feature flag to enable the Infobar Banner Revamp (UI Refactor of the
@@ -1040,5 +1003,41 @@ BASE_DECLARE_FEATURE(kIOSSupportMediaCapturePolicies);
 
 // Returns true if the IOSSupportMediaCapturePolicies feature is enabled.
 bool IsIOSSupportMediaCapturePoliciesEnabled();
+
+// Enables the AssistantAimLargeState feature.
+BASE_DECLARE_FEATURE(kAssistantAimLargeState);
+
+// Returns true if the AssistantAimLargeState feature is enabled.
+bool IsAssistantAimLargeStateEnabled();
+
+// Enables site-level geolocation permissions and Site Settings on iOS 27+.
+BASE_DECLARE_FEATURE(kIOSGeolocationSitePermissions);
+
+// Returns true if running on iOS 27.0+ and both
+// `kIOSGeolocationSitePermissions` and
+// `web::features::kNewGeolocationPermissionDelegate` are enabled.
+bool IsIOSGeolocationSitePermissionsEnabled();
+
+// Enables client-side surface-aware score adjustments for Magic Stack permanent
+// cards (Start surface vs. NTP). Offsets are additive (rather than
+// multiplicative) on `IosModuleRanker`'s unnormalized linear score scale, where
+// raw scores can be strongly negative.
+BASE_DECLARE_FEATURE(kMagicStackSurfaceAwareRanking);
+
+// Additive score boost applied to Resume-intent cards (`TabResumption`) on the
+// Start surface.
+BASE_DECLARE_FEATURE_PARAM(double, kMagicStackStartSurfaceResumeBoost);
+
+// Optional extra additive score boost applied to cross-device synced
+// `TabResumption` cards (`kLastSyncedTab`) on the Start surface, added on top
+// of `kMagicStackStartSurfaceResumeBoost`.
+BASE_DECLARE_FEATURE_PARAM(double, kMagicStackStartSurfaceCrossDeviceBoost);
+
+// Additive score boost applied to Accelerate-intent cards (`Shortcuts`) on the
+// mid-session NTP surface (non-Start).
+BASE_DECLARE_FEATURE_PARAM(double, kMagicStackNTPAccelerateBoost);
+
+// Returns true if `kMagicStackSurfaceAwareRanking` is enabled.
+bool IsMagicStackSurfaceAwareRankingEnabled();
 
 #endif  // IOS_CHROME_BROWSER_SHARED_PUBLIC_FEATURES_FEATURES_H_

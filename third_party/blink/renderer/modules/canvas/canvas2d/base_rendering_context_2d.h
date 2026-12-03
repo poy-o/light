@@ -28,6 +28,7 @@
 #include "third_party/blink/public/platform/web_graphics_shared_image_interface_provider.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_canvas_fill_rule.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_image_smoothing_quality.h"
+#include "third_party/blink/renderer/core/html/canvas/canvas_performance_monitor.h"
 #include "third_party/blink/renderer/core/html/canvas/canvas_rendering_context.h"
 #include "third_party/blink/renderer/core/typed_arrays/dom_typed_array.h"
 #include "third_party/blink/renderer/modules/canvas/canvas2d/canvas_2d_recorder_context.h"
@@ -134,11 +135,23 @@ class MODULES_EXPORT BaseRenderingContext2D
   }
   Color GetCurrentColor() const override { return Color::kBlack; }
 
+  void WillDraw(const gfx::Rect& dirty_rect,
+                CanvasPerformanceMonitor::DrawType draw_type) override;
+
   bool clear_frame() const { return clear_frame_; }
   void set_clear_frame(bool clear_frame) { clear_frame_ = clear_frame; }
 
+  // Recording limits for auto-flushing.
+  static constexpr size_t kMaxRecordedOpBytes = 2 * 1024 * 1024;
+  // Graphite can generally handle more ops, increase the size accordingly.
+  static constexpr size_t kMaxRecordedOpGraphiteBytes = 6 * 1024 * 1024;
+  static constexpr size_t kMaxPinnedImageBytes = 32 * 1024 * 1024;
+
   size_t max_recorded_op_bytes() const { return max_recorded_op_bytes_; }
   size_t max_pinned_image_bytes() const { return max_pinned_image_bytes_; }
+  void SetMaxPinnedImageBytesForTesting(size_t bytes) final {
+    max_pinned_image_bytes_ = bytes;
+  }
 
   static constexpr unsigned kFallbackToCPUAfterReadbacks = 2;
 
@@ -199,12 +212,12 @@ class MODULES_EXPORT BaseRenderingContext2D
   virtual bool CanCreateBacking() = 0;
   virtual bool InitializeBacking() = 0;
   bool HasBacking() const;
-  virtual bool IsBackingValid() const;
+  bool IsBackingValid() const;
   bool IsBackingAccelerated() const;
   virtual void ResetBacking();
   bool IsSingleBuffered() const;
 
-  std::optional<cc::PaintRecord> FlushCanvas(FlushReason) override = 0;
+  std::optional<cc::PaintRecord> FlushCanvas(FlushReason reason) override;
 
   String lang() const;
   void setLang(const String&);
@@ -326,7 +339,7 @@ class MODULES_EXPORT BaseRenderingContext2D
            color_params_.GetAlphaType() == kOpaque_SkAlphaType;
   }
   bool IsPaintable() const override;
-  bool Is2DCanvasAccelerated() const override;
+  bool Is2DCanvasAccelerated() const final;
   base::ByteSize AllocatedBufferSize() const override;
   scoped_refptr<StaticBitmapImage> PaintRenderingResultsToSnapshot(
       SourceDrawingBuffer source_buffer) override;
@@ -334,6 +347,7 @@ class MODULES_EXPORT BaseRenderingContext2D
       SourceDrawingBuffer source_buffer,
       FlushReason reason) override;
   void DisableAccelerationForCanvas2D() final { DisableAcceleration(); }
+  void LoseContext(LostContextMode lost_mode) final;
   void PageVisibilityChanged() override {}
 
   CanvasRenderingContextHost* GetCanvasRenderingContextHost() const override;
@@ -358,8 +372,6 @@ class MODULES_EXPORT BaseRenderingContext2D
   unsigned try_restore_context_attempt_count_ = 0;
 
  protected:
-  std::optional<cc::PaintRecord> FlushCanvasInternal(FlushReason reason);
-
   void FlushIfRecordingLimitExceeded();
 
   void ConfigureRecorder(const gfx::Size& size, bool is_graphite);
@@ -434,9 +446,11 @@ class MODULES_EXPORT BaseRenderingContext2D
   scoped_refptr<ExportedCanvasResource> CreateExportedResource(
       scoped_refptr<Resource> resource);
 
-  void UpdateRecordingLimits(bool is_graphite);
   virtual bool IsHibernating() const { return false; }
   virtual void EnableAccelerationIfPossible() {}
+  // Schedules dispatching the contextlost event (or defers it until the
+  // context is visible). Called at the end of `LoseContext()`.
+  virtual void ScheduleContextLostEvent() = 0;
   // When glyph_run is non-null, draws its slice directly from the
   // PlainTextNode and direction captured by shapeText() instead of reshaping
   void DrawTextInternal(const String& text,
@@ -548,8 +562,8 @@ class MODULES_EXPORT BaseRenderingContext2D
   bool is_cleared_ = false;
   std::unique_ptr<MemoryManagedPaintRecorder> recorder_;
   bool clear_frame_ = true;
-  size_t max_recorded_op_bytes_ = 0;
-  size_t max_pinned_image_bytes_ = 0;
+  size_t max_recorded_op_bytes_ = kMaxRecordedOpBytes;
+  size_t max_pinned_image_bytes_ = kMaxPinnedImageBytes;
   int num_readbacks_performed_ = 0;
   unsigned read_count_ = 0;
   base::RepeatingClosure on_restore_failed_callback_for_testing_;

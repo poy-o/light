@@ -215,6 +215,10 @@ BASE_FEATURE(kCrossDeviceSigninFromDesktopFollowup,
              base::FEATURE_DISABLED_BY_DEFAULT);
 const base::FeatureParam<bool> kCrossDeviceSigninFromDesktopWhatsNew{
     &kCrossDeviceSigninFromDesktopFollowup, "whats_new", true};
+const base::FeatureParam<bool> kCrossDeviceSigninFromDesktopBookmarkSave{
+    &kCrossDeviceSigninFromDesktopFollowup, "bookmark_save", true};
+const base::FeatureParam<bool> kCrossDeviceSigninFromDesktopPasswordSave{
+    &kCrossDeviceSigninFromDesktopFollowup, "password_save", true};
 
 BASE_FEATURE(kCrossDeviceSigninPromoEligibilityLogging,
              base::FEATURE_ENABLED_BY_DEFAULT);
@@ -428,6 +432,10 @@ BASE_FEATURE_ENUM_PARAM(
     &kEnableAccountPreviewSwitchingAccount,
     AccountPreviewSwitchingAccountDesktopArm::kInProfileSwitch,
     &kAccountPreviewSwitchingAccountDesktopArmOptions);
+BASE_FEATURE_PARAM(base::TimeDelta,
+                   kAccountPreviewSwitchingAccountStartupDelay,
+                   &kEnableAccountPreviewSwitchingAccount,
+                   base::Seconds(5));
 #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
 
 #if BUILDFLAG(IS_ANDROID)
@@ -624,20 +632,6 @@ const base::FeatureParam<base::TimeDelta> kSearchAIModePromoFrequency{
 BASE_FEATURE(kEnableWebSigninLoadingDialog, base::FEATURE_DISABLED_BY_DEFAULT);
 #endif  // BUILDFLAG(IS_ANDROID)
 
-#if BUILDFLAG(ENABLE_DICE_SUPPORT)
-// Enables the management disclaimer for managed signed profiles. All signed in
-// profiles that never saw the management disclaimer will be shown the
-// management disclaimer when they open Chrome. Every time the primary signed in
-// account changes to a managed account, the management disclaimer will be
-// shown. This is only for desktop platforms.
-BASE_FEATURE(kEnforceManagementDisclaimer, base::FEATURE_ENABLED_BY_DEFAULT);
-// The delay between policy registration retry.
-const base::FeatureParam<base::TimeDelta>
-    kPolicyDisclaimerRegistrationRetryDelay{
-        &kEnforceManagementDisclaimer, "PolicyDisclaimerRegistrationRetryDelay",
-        base::Hours(8)};
-#endif
-
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 BASE_FEATURE(kEnterpriseSigninDialogsRefresh,
              base::FEATURE_DISABLED_BY_DEFAULT);
@@ -744,7 +738,7 @@ BASE_FEATURE(kGaiaAccountIdEnforcement, base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE(kGaiaAndAvatarCustomization, base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kHandleMdmErrorsForDasherAccounts,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 #if BUILDFLAG(IS_ANDROID)
 BASE_FEATURE(kHandleMdmErrorsForDasherAccountsOnAndroid,
@@ -950,11 +944,6 @@ BASE_FEATURE(kUseAccountInfoFetcherIos, base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kUserPolicyFetchRequiresAcceptance,
              base::FEATURE_ENABLED_BY_DEFAULT);
 #endif  // BUILDFLAG(IS_ANDROID)
-
-#if BUILDFLAG(IS_IOS)
-BASE_FEATURE(kVerifyRequestInitiatorForMirrorHeaders,
-             base::FEATURE_ENABLED_BY_DEFAULT);
-#endif  // BUILDFLAG(IS_IOS)
 
 // keep-sorted end
 

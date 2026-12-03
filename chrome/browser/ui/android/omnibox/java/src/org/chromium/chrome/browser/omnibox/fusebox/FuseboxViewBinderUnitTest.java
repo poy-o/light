@@ -64,6 +64,7 @@ import org.chromium.chrome.browser.omnibox.fusebox.PopupButtonData.PopupButtonTy
 import org.chromium.chrome.browser.omnibox.styles.OmniboxResourceProvider;
 import org.chromium.chrome.browser.ui.theme.BrandedColorScheme;
 import org.chromium.components.browser_ui.styles.ChromeColors;
+import org.chromium.components.browser_ui.widget.highlight.ViewHighlighterTestUtils;
 import org.chromium.components.omnibox.AutocompleteRequestType;
 import org.chromium.components.omnibox.IconResourceIdsProtoIntDef.IconResourceIds;
 import org.chromium.components.omnibox.OmniboxFeatureList;
@@ -230,7 +231,6 @@ public class FuseboxViewBinderUnitTest {
                 .with(
                         FuseboxProperties.REQUEST_TYPE_BUTTON_ICON_ID,
                         IconResourceIds.SEARCH_LOUPE_WITH_SPARKLE)
-                .with(FuseboxProperties.REQUEST_TYPE_BUTTON_SHOULD_TINT_ICON, false)
                 .with(FuseboxProperties.REQUEST_TYPE_BUTTON_TEXT, "test label")
                 .with(FuseboxProperties.REQUEST_TYPE_BUTTON_VISIBLE, false)
                 .build();
@@ -681,18 +681,6 @@ public class FuseboxViewBinderUnitTest {
     }
 
     @Test
-    public void requestTypeDrawable_tintToggleKeepsStartIcon() {
-        mModel.set(FuseboxProperties.REQUEST_TYPE_BUTTON_ICON_ID, IconResourceIds.BANANA);
-        assertStartDrawable(R.drawable.create_image_24dp);
-
-        mModel.set(FuseboxProperties.REQUEST_TYPE_BUTTON_SHOULD_TINT_ICON, true);
-        assertStartDrawable(R.drawable.create_image_24dp);
-
-        mModel.set(FuseboxProperties.REQUEST_TYPE_BUTTON_SHOULD_TINT_ICON, false);
-        assertStartDrawable(R.drawable.create_image_24dp);
-    }
-
-    @Test
     public void modelButtonClickListener_isCalled() {
         mModel.set(
                 FuseboxProperties.POPUP_MODEL_BUTTON_DATA_LIST,
@@ -899,6 +887,22 @@ public class FuseboxViewBinderUnitTest {
     }
 
     @Test
+    public void toolButtonHighlighted_togglesHighlight() {
+        PopupButtonData.Builder builder =
+                new PopupButtonData.Builder().setType(PopupButtonType.TOOL);
+
+        mModel.set(
+                FuseboxProperties.POPUP_TOOL_BUTTON_DATA_LIST,
+                List.of(builder.setHighlighted(true).build()));
+        assertTrue(ViewHighlighterTestUtils.checkHighlightOn(getDynamicToolButton(0)));
+
+        mModel.set(
+                FuseboxProperties.POPUP_TOOL_BUTTON_DATA_LIST,
+                List.of(builder.setHighlighted(false).build()));
+        assertTrue(ViewHighlighterTestUtils.checkHighlightOff(getDynamicToolButton(0)));
+    }
+
+    @Test
     public void toolButtonIcon_setsIcon() {
         PopupButtonData buttonData =
                 new PopupButtonData.Builder()
@@ -908,6 +912,33 @@ public class FuseboxViewBinderUnitTest {
         mModel.set(FuseboxProperties.POPUP_TOOL_BUTTON_DATA_LIST, List.of(buttonData));
         assertNotNull(
                 ((ImageView) getDynamicToolButton(0).findViewById(R.id.start_icon)).getDrawable());
+    }
+
+    @Test
+    public void toolButtonIcon_tintsMonochromeOnly() {
+        PopupButtonData multiColorTool =
+                new PopupButtonData.Builder()
+                        .setType(PopupButtonType.TOOL)
+                        .setIconId(IconResourceIds.BANANA)
+                        .build();
+        PopupButtonData monochromeTool =
+                new PopupButtonData.Builder()
+                        .setType(PopupButtonType.TOOL)
+                        .setIconId(IconResourceIds.IMAGE_CREATE)
+                        .build();
+        mModel.set(
+                FuseboxProperties.POPUP_TOOL_BUTTON_DATA_LIST,
+                List.of(multiColorTool, monochromeTool));
+
+        View multiColorButton = getDynamicToolButton(0);
+        ImageView multiColorIcon = multiColorButton.findViewById(R.id.start_icon);
+        assertNull(multiColorIcon.getImageTintList());
+        assertFalse(mPopup.mDynamicThemedButtons.contains(multiColorButton));
+
+        View monochromeButton = getDynamicToolButton(1);
+        ImageView monochromeIcon = monochromeButton.findViewById(R.id.start_icon);
+        assertNotNull(monochromeIcon.getImageTintList());
+        assertTrue(mPopup.mDynamicThemedButtons.contains(monochromeButton));
     }
 
     @Test
@@ -1057,8 +1088,7 @@ public class FuseboxViewBinderUnitTest {
                 new PopupButtonData.Builder()
                         .setType(PopupButtonType.RECENT_TAB)
                         .setText("very long tab title")
-                        .setCustomIcon(favicon)
-                        .setHasColor(true)
+                        .setFavicon(favicon)
                         .build();
 
         mModel.set(FuseboxProperties.POPUP_RECENT_TABS_BUTTON_DATA_LIST, List.of(data));
@@ -1096,8 +1126,7 @@ public class FuseboxViewBinderUnitTest {
         PopupButtonData dataWithFavicon =
                 new PopupButtonData.Builder()
                         .setType(PopupButtonType.RECENT_TAB)
-                        .setCustomIcon(favicon)
-                        .setHasColor(true)
+                        .setFavicon(favicon)
                         .build();
         PopupButtonData dataWithoutFavicon =
                 new PopupButtonData.Builder().setType(PopupButtonType.RECENT_TAB).build();

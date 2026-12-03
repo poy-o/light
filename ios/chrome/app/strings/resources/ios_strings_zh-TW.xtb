@@ -129,7 +129,7 @@
 <translation id="1358214951266274152">前往你複製的連結</translation>
 <translation id="1360432990279830238">要登出並關閉同步處理功能嗎？</translation>
 <translation id="1363028406613469049">追蹤</translation>
-<translation id="1365106417372288489">你的 iPhone 最近執行過還原作業，可能已變更預設瀏覽器。</translation>
+<translation id="1365106417372288489">你的 iPhone 最近執行過還原作業，預設瀏覽器可能已變更。</translation>
 <translation id="1366297852155605523">與我共用的項目</translation>
 <translation id="1369286077209859800">顯示分頁群組中的所有分頁</translation>
 <translation id="136942498637440594">你可以搜尋圖片和看到的內容。</translation>
@@ -150,6 +150,7 @@
 <translation id="1408847409015257906">輕觸「隱私權和安全性」。</translation>
 <translation id="1411386976162024013">智慧鏡頭影像搜尋功能</translation>
 <translation id="1414315029670184034">禁止網站使用攝影機</translation>
+<translation id="141484693809490782"><ph name="WEBSITE" /> 想要下載檔案並在「錢包」中開啟。</translation>
 <translation id="1426410128494586442">是</translation>
 <translation id="1430915738399379752">列印</translation>
 <translation id="1433478348197382180">閱讀模式</translation>
@@ -168,7 +169,6 @@
 <ph name="BEGIN_LINK" />瞭解詳情<ph name="END_LINK" /></translation>
 <translation id="147259385261660284">自完成「建立分頁群組」後</translation>
 <translation id="147982357559798527">已變更</translation>
-<translation id="1481450969185702334">尋找並填入</translation>
 <translation id="1483493594462132177">傳送</translation>
 <translation id="1486096554574027028">搜尋密碼</translation>
 <translation id="1491277525950327607">輕觸兩下即可切換設定</translation>
@@ -227,6 +227,7 @@
 <translation id="1621729191093924223">需要麥克風的功能將無法運作</translation>
 <translation id="1622717322707146952">選取「新增至 Google 日曆」或「新增至 Apple 行事曆」。</translation>
 <translation id="1629162218487290695">驗證你的身分</translation>
+<translation id="1633084385573994059">不使用這個網站</translation>
 <translation id="1634520742547161889">MM/YY</translation>
 <translation id="1636234353664774105">使用導航功能即時規劃前往目的地的路線</translation>
 <translation id="1641113438599504367">安全瀏覽</translation>
@@ -315,7 +316,7 @@
 <translation id="1888854257756214946">選取密碼…</translation>
 <translation id="1890237935065108104">無法使用這項設定。</translation>
 <translation id="1894023287452300670">追蹤這個地區的價格</translation>
-<translation id="189531189292803889">你的 iPad 最近執行過還原作業，可能已變更預設瀏覽器。</translation>
+<translation id="189531189292803889">你的 iPad 最近執行過還原作業，預設瀏覽器可能已變更。</translation>
 <translation id="1898804291554630487">詢問這個網頁的內容</translation>
 <translation id="1901366738768303267">如何使用這項功能？</translation>
 <translation id="1901600657316773839">保留所選項目</translation>
@@ -387,6 +388,7 @@
 <translation id="2102396546234652240">禁止網站使用麥克風</translation>
 <translation id="2104436223719117661">熱門搜尋</translation>
 <translation id="21133533946938348">固定分頁</translation>
+<translation id="2113761902638026426">要允許 Gemini 前往「<ph name="SITE_DOMAIN" />」嗎？</translation>
 <translation id="2117650889962717098">切換到無痕模式，保護瀏覽隱私</translation>
 <translation id="2119636449201577317">開啟方式…</translation>
 <translation id="2119962645034852864">你的帳戶無法使用某些服務</translation>
@@ -423,7 +425,6 @@
 <translation id="2236949375853147973">我的活動</translation>
 <translation id="2237869114829007407">取得任何網頁或主題的總覽資訊和重要洞察</translation>
 <translation id="2240256190924001613">有可用的組態設定檔</translation>
-<translation id="2244080985779413662">這個網站想要下載檔案並在「錢包」中開啟。</translation>
 <translation id="2245007488813216650">翻譯中…</translation>
 <translation id="2246445006133863463">授予權限後，你就能用語音與 Gemini 對話</translation>
 <translation id="2249119578464404734">輕觸畫面頂端的「搜尋」圖示</translation>
@@ -768,6 +769,7 @@
 <translation id="3350976670663926380">已儲存編輯內容</translation>
 <translation id="3353037916374303415"><ph name="EMAIL" /> 是代管帳戶</translation>
 <translation id="3365529507898144230">儲存到相簿</translation>
+<translation id="3371168305258344914">Gemini 即將執行操作的網站上可能含有你的私密資訊</translation>
 <translation id="3371831930909698441">有可用的翻譯。翻譯選項的位置接近畫面底部。</translation>
 <translation id="3377063233124932127">你儲存的書籤、密碼等內容現在會顯示在頂端。</translation>
 <translation id="3378214228000661758">使用以下名稱建立密碼金鑰：</translation>
@@ -972,7 +974,6 @@
 <translation id="4004204301268239848">系統會將密碼儲存在你的 Google 帳戶中，方便你在任何裝置上使用密碼。</translation>
 <translation id="4007463141047732631">編輯群組</translation>
 <translation id="4011489366247192265">原文</translation>
-<translation id="4014099645251211155">使用 Chrome 內建 Gemini 詢問網頁上的任何內容</translation>
 <translation id="4017599800655151880">縮圖</translation>
 <translation id="4018440314314549819">自動填入已儲存的密碼</translation>
 <translation id="4021447724486050609">更新瀏覽器</translation>
@@ -1003,7 +1004,6 @@
 <translation id="4133265950310064865">強化防護</translation>
 <translation id="4145507240503767005"><ph name="SEARCH_ENGINE_NAME" />，<ph name="SEARCH_ENGINE_DOMAIN" /></translation>
 <translation id="4147897805161313378">Google 相簿</translation>
-<translation id="4148023517926189160">這個網站想要下載檔案並將其新增至你的日曆中。</translation>
 <translation id="4152011295694446843">這裡會顯示你的書籤</translation>
 <translation id="4154753961803534698">透過相機搜尋</translation>
 <translation id="4158491215857439601">密碼管理工具</translation>
@@ -1102,7 +1102,6 @@
 <translation id="443295142249850475">系統會使用你開啟的分頁標題和網址，提供相關建議。</translation>
 <translation id="4439968635693513370">想規劃週末行程，就用</translation>
 <translation id="4442550905108052454">開啟「設定」<ph name="BEGIN_BOLD" /><ph name="END_BOLD" /></translation>
-<translation id="4444574452810111637">{count,plural, =1{有 {count} 項結果。}other{有 {count} 項結果。}}</translation>
 <translation id="4445840280797509738">更多「<ph name="CELL_ACCESSIBILITY_LABEL" />」的選項</translation>
 <translation id="4455710003856931944">滑動邊緣即可前往上一個或下一個畫面。</translation>
 <translation id="4460014764210899310">取消分組</translation>
@@ -1124,7 +1123,6 @@
 <translation id="4509345063551561634">位置：</translation>
 <translation id="4517684186578051919">裝置資訊</translation>
 <translation id="4520798012560649652">進一步瞭解無痕模式</translation>
-<translation id="4524737913322680818">使用 Chrome 內建 Gemini 購物、規劃行程及處理更多事情</translation>
 <translation id="452503091941773389">{count,plural, =1{{count} 個書籤}other{{count} 個書籤}}</translation>
 <translation id="4525629404718770519">顯示連結預覽</translation>
 <translation id="452750746583162491">查看已同步處理的資料</translation>
@@ -1398,7 +1396,6 @@
 <translation id="5300589172476337783">顯示</translation>
 <translation id="5311061401280561833">已允許存取相機和麥克風</translation>
 <translation id="5313967007315987356">新增網站</translation>
-<translation id="5315029634103634221">Gemini 是 AI，可能會出錯。<ph name="BEGIN_LINK" />進一步瞭解傳送給 Google 的相關資料<ph name="END_LINK" /></translation>
 <translation id="5315870524563628285">沒有任何可匯入的資料</translation>
 <translation id="5316356981864168850"><ph name="INDEX" />/<ph name="NUM_SUGGESTIONS" /></translation>
 <translation id="5316823130598991834">登入 <ph name="SITE_DOMAIN" /></translation>
@@ -1513,6 +1510,7 @@
 <translation id="567881659373499783">版本 <ph name="PRODUCT_VERSION" /></translation>
 <translation id="5683499062697987550">如要將密碼儲存到 Google 帳戶及使用當中的密碼，請驗證身分。</translation>
 <translation id="5684761169742812828">這組密碼因網際網路資料侵害事件遭到外洩。如果無法立即變更密碼，Google 建議你保留這則警告，做為日後提醒。</translation>
+<translation id="5691020463738411542">在各裝置上同步安全瀏覽偏好設定</translation>
 <translation id="5694848685995373177">已儲存到 <ph name="USER_EMAIL" /> 的雲端硬碟。</translation>
 <translation id="570209299585559496">如要將預設網站檢視畫面變更為電腦版，請依序前往「設定」&gt;「內容設定」</translation>
 <translation id="5702108177581350218">當你分享使用者名稱和密碼副本後，家庭成員就能使用 Google 密碼管理工具填寫這類資訊。</translation>
@@ -1591,6 +1589,7 @@
 <translation id="5948605885471592910">查看及管理所有開啟的項目</translation>
 <translation id="5952641243319721872">確定要捨棄所選項目嗎？</translation>
 <translation id="5956112131836209882">分頁群組分頁。第 <ph name="TAB_INDEX_IN_GROUP" /> 個，共 <ph name="NUMBER_OF_TABS_IN_GROUP" /> 個。</translation>
+<translation id="595662449352471176">開始任務</translation>
 <translation id="595769230373966252">使用「<ph name="SEARCH_PROVIDER" />」搜尋</translation>
 <translation id="5963694076845073027">下次直接在這裡開啟連結</translation>
 <translation id="5963939892571022323">無法建立醒目顯示文字的連結。</translation>
@@ -1811,6 +1810,7 @@
 <translation id="656065428026159829">顯示更多</translation>
 <translation id="6565899972286925956">創作任何內容</translation>
 <translation id="6571070086367343653">編輯信用卡</translation>
+<translation id="6571502147204686607">防範不安全網站</translation>
 <translation id="6574092468346088891">開啟安全檢查通知</translation>
 <translation id="6579867704846662339">你可以選擇以無痕模式開啟其他應用程式傳入的網址。</translation>
 <translation id="6585618849026997638">你可以將重要網頁加入書籤，方便日後查看</translation>
@@ -1963,7 +1963,7 @@
 <translation id="6998236305642926573">所有任務</translation>
 <translation id="7004032350256606903">貴機構要求你使用私密瀏覽模式。
 <ph name="BEGIN_LINK" />瞭解詳情<ph name="END_LINK" /></translation>
-<translation id="7005768247344091502">在「設定」中設為預設…</translation>
+<translation id="7005768247344091502">前往「設定」設為預設…</translation>
 <translation id="7007970306646738803">請選擇如何處理這部裝置上的現有瀏覽資料，例如分頁、歷史記錄和密碼。</translation>
 <translation id="701134422972919485">這個網站的麥克風存取權</translation>
 <translation id="7012978439516925343">驗證身分以建立密碼金鑰</translation>
@@ -2251,6 +2251,7 @@
 <translation id="7921559948846049514">為背景選擇主題、顏色等</translation>
 <translation id="792357691529995513">未發現任何問題</translation>
 <translation id="7925108652071887026">自動填入資料</translation>
+<translation id="7926290435065552539">確保密碼安全無虞</translation>
 <translation id="7926975587469166629">卡片暱稱</translation>
 <translation id="792762900715361006">拍攝相片或影片</translation>
 <translation id="7927711904086083099">未選取</translation>
@@ -2419,7 +2420,7 @@
 <translation id="8407831512155324054">你的密碼強度夠高</translation>
 <translation id="8414283596511250978">再也不必擔心忘記密碼</translation>
 <translation id="8415120635186642416">研究任何內容</translation>
-<translation id="842523302461531262">在「設定」中設為預設…</translation>
+<translation id="842523302461531262">前往「設定」設為預設…</translation>
 <translation id="8428045167754449968">鄉/鎮/市/區</translation>
 <translation id="8428213095426709021">設定</translation>
 <translation id="8428634594422941299">我知道了</translation>
@@ -2594,6 +2595,7 @@
 <translation id="8909459547399237818">選取「密碼管理工具」，然後輕觸「加入小工具」</translation>
 <translation id="891282356902782456">這個密碼只會儲存到這部裝置。如要用於其他裝置，請將密碼儲存到 Google 帳戶 (<ph name="EMAIL" />)。</translation>
 <translation id="8915916167043355778">全部關閉</translation>
+<translation id="8917404568798356367"><ph name="WEBSITE" /> 想要下載檔案並新增至你的日曆。</translation>
 <translation id="892185197271200809">所有使用者都會立即失去「<ph name="GROUP_NAME" />」分頁群組的存取權，且該群組將從所有裝置中刪除</translation>
 <translation id="8923178205567790913">密碼</translation>
 <translation id="8926498511977337209">使用無痕模式瀏覽</translation>
@@ -2669,6 +2671,7 @@
 <translation id="9144230693397287797">接收你在其他裝置上設定的提醒和分頁最新動態</translation>
 <translation id="914781932147356857">全部標示…</translation>
 <translation id="9148126808321036104">重新登入</translation>
+<translation id="914964947703922647">查看任務</translation>
 <translation id="9149866541089851383">編輯...</translation>
 <translation id="9152637745605628097">選擇主題、顏色或上傳圖片</translation>
 <translation id="9153159728062222866">免去複製貼上的麻煩</translation>

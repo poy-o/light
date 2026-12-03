@@ -143,6 +143,7 @@ source_set("impl") {
     "//chrome/browser/signin",
     "//chrome/browser/sync",
     "//chrome/browser/ui/browser_window",
+    "//components/application_locale_storage",
     "//components/history/content/browser",
     "//components/infobars/content",
     "//components/input",
@@ -663,7 +664,6 @@ if (is_android) {
       "android/java/src/org/chromium/chrome/browser/supervised_user/SupervisedUserServiceTestBridge.java",
     ]
     deps = [
-      ":test_support_jni_headers",
       "//build/android:build_java",
       "//chrome/android:chrome_java",
       "//chrome/browser/profiles/android:java",

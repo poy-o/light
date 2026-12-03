@@ -190,7 +190,7 @@ SlotSpanMetadata* PartitionDirectMap(PartitionRoot* root,
             std::has_single_bit(slot_span_alignment));
 
   // No static EXCLUSIVE_LOCKS_REQUIRED(), as the checker doesn't understand
-  // scoped unlocking.
+  // scoped unlocking on early-return paths.
   PartitionRootLock(root).AssertAcquired();
 
   const bool return_null = ContainsFlags(flags, AllocFlags::kReturnNull);
@@ -232,6 +232,7 @@ SlotSpanMetadata* PartitionDirectMap(PartitionRoot* root,
 
   PartitionDirectMapExtent* map_extent = nullptr;
   PartitionPageMetadata* page_metadata = nullptr;
+  FreelistEntry* next_entry = nullptr;
 
   {
     // Getting memory for direct-mapped allocations doesn't interact with the
@@ -342,7 +343,8 @@ SlotSpanMetadata* PartitionDirectMap(PartitionRoot* root,
 
     PartitionPageMetadata* first_page_metadata = PA_UNSAFE_TODO(
         reinterpret_cast<PartitionPageMetadata*>(super_page_extent) + 1);
-    page_metadata = PartitionPageMetadata::FromAddr(slot_start.value(), root);
+    page_metadata =
+        PartitionPageMetadata::FromAddr(slot_start.AsUntaggedAddr(), root);
     // |first_page_metadata| and |page_metadata| may be equal, if there is no
     // alignment padding.
     if (page_metadata != first_page_metadata) {
@@ -375,8 +377,6 @@ SlotSpanMetadata* PartitionDirectMap(PartitionRoot* root,
     PA_DCHECK(!page_metadata->slot_span_metadata.num_unprovisioned_slots);
     PA_DCHECK(!page_metadata->slot_span_metadata.in_empty_cache());
 
-    PA_DCHECK(!direct_map_metadata->second_page_metadata
-                   .subsequent_page_metadata.raw_size);
     // Raw size is set later, by the caller.
     direct_map_metadata->second_page_metadata.slot_span_metadata_offset = 1;
 
@@ -391,6 +391,7 @@ SlotSpanMetadata* PartitionDirectMap(PartitionRoot* root,
 
     new (&page_metadata->slot_span_metadata)
         SlotSpanMetadata(&direct_map_metadata->bucket);
+    PA_DCHECK(!page_metadata->slot_span_metadata.GetRawSizeUnsynchronized());
 
     // It is typically possible to map a large range of inaccessible pages, and
     // this is leveraged in multiple places, including the pools. However,
@@ -431,9 +432,7 @@ SlotSpanMetadata* PartitionDirectMap(PartitionRoot* root,
       return nullptr;
     }
 
-    auto* next_entry = FreelistEntry::EmplaceAndInitNull(slot_start);
-
-    page_metadata->slot_span_metadata.SetFreelistHead(next_entry);
+    next_entry = FreelistEntry::EmplaceAndInitNull(slot_start.WithoutTag());
 
     map_extent = &direct_map_metadata->direct_map_extent;
     map_extent->reservation_size = reservation_size;
@@ -442,6 +441,7 @@ SlotSpanMetadata* PartitionDirectMap(PartitionRoot* root,
   }
 
   PartitionRootLock(root).AssertAcquired();
+  page_metadata->slot_span_metadata.SetFreelistHead(next_entry, root);
 
   // Maintain the doubly-linked list of all direct mappings.
   map_extent->next_extent = root->direct_map_list_;
@@ -643,10 +643,12 @@ PA_ALWAYS_INLINE SlotSpanMetadata* PartitionBucket::AllocNewSlotSpan(
              root->next_partition_page_end_);
   }
 
-  auto* gap_start_page =
-      PartitionPageMetadata::FromAddr(root->next_partition_page_, root);
-  auto* gap_end_page =
-      PartitionPageMetadata::FromAddr(adjusted_next_partition_page, root);
+  auto* gap_start_page = PartitionPageMetadata::FromAddr(
+      tagging::UntaggedAddr::FromUntaggedValue(root->next_partition_page_),
+      root);
+  auto* gap_end_page = PartitionPageMetadata::FromAddr(
+      tagging::UntaggedAddr::FromUntaggedValue(adjusted_next_partition_page),
+      root);
   for (auto* page = gap_start_page; page < gap_end_page;
        PA_UNSAFE_TODO(++page)) {
     PA_DCHECK(!page->is_valid);
@@ -657,7 +659,7 @@ PA_ALWAYS_INLINE SlotSpanMetadata* PartitionBucket::AllocNewSlotSpan(
 
   uintptr_t slot_span_start = adjusted_next_partition_page;
   auto* slot_span = &gap_end_page->slot_span_metadata;
-  InitializeSlotSpan(slot_span);
+  InitializeSlotSpan(slot_span, root);
   // Now that slot span is initialized, it's safe to call FromSlotStart.
   PA_DCHECK(slot_span ==
             SlotSpanMetadata::FromSlotStart(
@@ -876,10 +878,11 @@ PartitionBucket::InitializeSuperPage(PartitionRoot* root,
 }
 
 PA_ALWAYS_INLINE void PartitionBucket::InitializeSlotSpan(
-    SlotSpanMetadata* slot_span) {
+    SlotSpanMetadata* slot_span,
+    PartitionRoot* root) {
   new (slot_span) SlotSpanMetadata(this);
 
-  slot_span->Reset();
+  slot_span->Reset(root);
 
   uint16_t num_partition_pages = get_pages_per_slot_span();
   auto* page_metadata = reinterpret_cast<PartitionPageMetadata*>(slot_span);
@@ -891,7 +894,7 @@ PA_ALWAYS_INLINE void PartitionBucket::InitializeSlotSpan(
   }
 }
 
-PA_ALWAYS_INLINE uintptr_t
+PA_ALWAYS_INLINE SlotStart
 PartitionBucket::ProvisionMoreSlotsAndAllocOne(PartitionRoot* root,
                                                AllocFlags flags,
                                                SlotSpanMetadata* slot_span) {
@@ -957,7 +960,7 @@ PartitionBucket::ProvisionMoreSlotsAndAllocOne(PartitionRoot* root,
         ScopedUnlockGuard unlock{PartitionRootLock(root)};
         PartitionOutOfMemoryCommitFailure(root, slot_size);
       }
-      return 0;
+      return SlotStart{};
     }
   }
 
@@ -974,13 +977,20 @@ PartitionBucket::ProvisionMoreSlotsAndAllocOne(PartitionRoot* root,
                 slot_span->num_unprovisioned_slots <=
             get_slots_per_span());
 
+  SlotStart return_slot_tagged;
 #if PA_BUILDFLAG(HAS_MEMORY_TAGGING)
-  const bool use_tagging =
-      root->IsMemoryTaggingEnabled() && slot_size <= kMaxMemoryTaggingSize;
-  if (use_tagging) [[likely]] {
-    // Ensure the MTE-tag of the memory pointed by |return_slot| is unguessable.
-    TagMemoryRangeRandomly(return_slot, slot_size);
+  const bool use_tagging = root->ShouldTagSlotsOfSize(slot_size);
+  if (use_tagging) [[unlikely]] {
+    // Ensure the MTE-tag of the memory pointed by |return_slot| is unguessable,
+    // and retain the resulting tagged SlotStart through the allocation path.
+    return_slot_tagged =
+        SlotStart::Unchecked(tagging::AssignRandomTagToMemoryRange(
+            tagging::UntaggedAddr::FromUntaggedValue(return_slot), slot_size));
+  } else {
+    return_slot_tagged = UntaggedSlotStart::Unchecked(return_slot).WithoutTag();
   }
+#else
+  return_slot_tagged = UntaggedSlotStart::Unchecked(return_slot).WithoutTag();
 #endif  // PA_BUILDFLAG(HAS_MEMORY_TAGGING)
   // Add all slots that fit within so far committed pages to the free list.
   FreelistEntry* prev_entry = nullptr;
@@ -990,11 +1000,12 @@ PartitionBucket::ProvisionMoreSlotsAndAllocOne(PartitionRoot* root,
   while (next_slot_end <= commit_end) {
     void* next_slot_ptr;
 #if PA_BUILDFLAG(HAS_MEMORY_TAGGING)
-    if (use_tagging) [[likely]] {
+    if (use_tagging) [[unlikely]] {
       // Ensure the MTE-tag of the memory pointed by other provisioned slot is
       // unguessable. They will be returned to the app as is, and the MTE-tag
       // will only change upon calling Free().
-      next_slot_ptr = TagMemoryRangeRandomly(next_slot, slot_size);
+      next_slot_ptr = tagging::AssignRandomTagToMemoryRange(
+          tagging::UntaggedAddr::FromUntaggedValue(next_slot), slot_size);
     } else {
       // No MTE-tagging for larger slots, just cast.
       next_slot_ptr = reinterpret_cast<void*>(next_slot);
@@ -1008,7 +1019,7 @@ PartitionBucket::ProvisionMoreSlotsAndAllocOne(PartitionRoot* root,
     if (!slot_span->get_freelist_head()) {
       PA_DCHECK(!prev_entry);
       PA_DCHECK(!free_list_entries_added);
-      slot_span->SetFreelistHead(entry);
+      slot_span->SetFreelistHead(entry, root);
     } else {
       PA_DCHECK(free_list_entries_added);
       prev_entry->SetNext(entry);
@@ -1034,12 +1045,13 @@ PartitionBucket::ProvisionMoreSlotsAndAllocOne(PartitionRoot* root,
 #endif
 
   // We had no free slots, and created some (potentially 0) in sorted order.
-  slot_span->set_freelist_sorted();
+  slot_span->set_freelist_sorted(root);
 
-  return return_slot;
+  return return_slot_tagged;
 }
 
-bool PartitionBucket::SetNewActiveSlotSpan() {
+bool PartitionBucket::SetNewActiveSlotSpan(PartitionRoot* root) {
+  PartitionRootLock(root).AssertAcquired();
   SlotSpanMetadata* slot_span = active_slot_spans_head;
   if (slot_span == SlotSpanMetadata::get_sentinel_slot_span()) {
     return false;
@@ -1149,7 +1161,8 @@ bool PartitionBucket::SetNewActiveSlotSpan() {
   return usable_active_list_head;
 }
 
-void PartitionBucket::MaintainActiveList() {
+void PartitionBucket::MaintainActiveList(PartitionRoot* root) {
+  PartitionRootLock(root).AssertAcquired();
   SlotSpanMetadata* slot_span = active_slot_spans_head;
   if (slot_span == SlotSpanMetadata::get_sentinel_slot_span()) {
     return;
@@ -1198,8 +1211,8 @@ void PartitionBucket::MaintainActiveList() {
   active_slot_spans_head = new_active_slot_spans_head;
 }
 
-void PartitionBucket::SortSmallerSlotSpanFreeLists(
-    [[maybe_unused]] const PartitionRoot* root) {
+void PartitionBucket::SortSmallerSlotSpanFreeLists(PartitionRoot* root) {
+  PartitionRootLock(root).AssertAcquired();
   for (auto* slot_span = active_slot_spans_head; slot_span;
        slot_span = slot_span->next_slot_span) {
     // No need to sort the freelist if it's already sorted. Note that if the
@@ -1245,7 +1258,8 @@ bool CompareSlotSpans(const SlotSpanMetadata* a, const SlotSpanMetadata* b) {
   return criteria_tuple(a) < criteria_tuple(b);
 }
 
-void PartitionBucket::SortActiveSlotSpans() {
+void PartitionBucket::SortActiveSlotSpans(PartitionRoot* root) {
+  PartitionRootLock(root).AssertAcquired();
   // Sorting up to |kMaxSlotSpansToSort| slot spans. This is capped for two
   // reasons:
   // - Limiting execution time
@@ -1303,7 +1317,7 @@ void PartitionBucket::SortActiveSlotSpans() {
   }
 }
 
-uintptr_t PartitionBucket::SlowPathAlloc(PartitionRoot* root,
+SlotStart PartitionBucket::SlowPathAlloc(PartitionRoot* root,
                                          AllocFlags flags,
                                          size_t raw_size,
                                          size_t slot_span_alignment,
@@ -1345,7 +1359,7 @@ uintptr_t PartitionBucket::SlowPathAlloc(PartitionRoot* root,
 
     // No fast path for direct-mapped allocations.
     if (ContainsFlags(flags, AllocFlags::kFastPathOrReturnNull)) {
-      return 0;
+      return SlotStart{};
     }
 
     new_slot_span =
@@ -1355,7 +1369,8 @@ uintptr_t PartitionBucket::SlowPathAlloc(PartitionRoot* root,
     }
     // Memory from PageAllocator is always zeroed.
     *is_already_zeroed = true;
-  } else if (!allocate_aligned_slot_span && SetNewActiveSlotSpan()) [[likely]] {
+  } else if (!allocate_aligned_slot_span && SetNewActiveSlotSpan(root))
+      [[likely]] {
     // First, did we find an active slot span in the active list?
     new_slot_span = active_slot_spans_head;
     PA_DCHECK(new_slot_span->is_active());
@@ -1391,7 +1406,7 @@ uintptr_t PartitionBucket::SlowPathAlloc(PartitionRoot* root,
       if (decommitted_slot_spans_head != nullptr) [[likely]] {
         // Commit can be expensive, don't do it.
         if (ContainsFlags(flags, AllocFlags::kFastPathOrReturnNull)) {
-          return 0;
+          return SlotStart{};
         }
 
         new_slot_span = decommitted_slot_spans_head;
@@ -1418,12 +1433,12 @@ uintptr_t PartitionBucket::SlowPathAlloc(PartitionRoot* root,
               PartitionOutOfMemoryCommitFailure(
                   root, new_slot_span->bucket->get_bytes_per_span());
             }
-            return 0;
+            return SlotStart{};
           }
         }
 
         decommitted_slot_spans_head = new_slot_span->next_slot_span;
-        new_slot_span->Reset();
+        new_slot_span->Reset(root);
         *is_already_zeroed = DecommittedMemoryIsAlwaysZeroed();
       }
       PA_DCHECK(new_slot_span);
@@ -1431,7 +1446,7 @@ uintptr_t PartitionBucket::SlowPathAlloc(PartitionRoot* root,
   } else {
     // Getting a new slot span is expensive, don't do it.
     if (ContainsFlags(flags, AllocFlags::kFastPathOrReturnNull)) {
-      return 0;
+      return SlotStart{};
     }
 
     // Third. If we get here, we need a brand new slot span.
@@ -1447,7 +1462,7 @@ uintptr_t PartitionBucket::SlowPathAlloc(PartitionRoot* root,
     PA_DCHECK(active_slot_spans_head ==
               SlotSpanMetadata::get_sentinel_slot_span());
     if (ContainsFlags(flags, AllocFlags::kReturnNull)) {
-      return 0;
+      return SlotStart{};
     }
     // See comment in PartitionDirectMap() for unlocking.
     ScopedUnlockGuard unlock{PartitionRootLock(root)};
@@ -1459,20 +1474,20 @@ uintptr_t PartitionBucket::SlowPathAlloc(PartitionRoot* root,
   PA_DCHECK(new_bucket != &root->SentinelBucket());
   new_bucket->active_slot_spans_head = new_slot_span;
   if (new_slot_span->CanStoreRawSize()) {
-    new_slot_span->SetRawSize(raw_size);
+    new_slot_span->SetRawSize(raw_size, root);
     *stored_raw_size = true;
   }
 
   // If we found an active slot span with free slots, or an empty slot span, we
   // have a usable freelist head.
   if (new_slot_span->get_freelist_head() != nullptr) [[likely]] {
-    FreelistEntry* entry = new_slot_span->PopForAlloc(new_bucket->slot_size);
+    FreelistEntry* entry =
+        new_slot_span->PopForAlloc(new_bucket->slot_size, root);
 
     // We may have set *is_already_zeroed to true above, make sure that the
     // freelist entry doesn't contain data. Either way, it wouldn't be a good
     // idea to let users see our internal data.
-    uintptr_t slot_start = entry->ClearForAllocation();
-    return slot_start;
+    return entry->ClearForAllocation();
   }
 
   // Otherwise, we need to provision more slots by committing more pages. Build
@@ -1488,9 +1503,9 @@ uintptr_t PartitionBucket::AllocNewSuperPageSpanForGwpAsan(
   return AllocNewSuperPageSpan(root, super_page_count, flags);
 }
 
-void PartitionBucket::InitializeSlotSpanForGwpAsan(
-    SlotSpanMetadata* slot_span) {
-  InitializeSlotSpan(slot_span);
+void PartitionBucket::InitializeSlotSpanForGwpAsan(SlotSpanMetadata* slot_span,
+                                                   PartitionRoot* root) {
+  InitializeSlotSpan(slot_span, root);
 }
 
 size_t PartitionBucket::SlotSpanCommittedSize(PartitionRoot* root) const {

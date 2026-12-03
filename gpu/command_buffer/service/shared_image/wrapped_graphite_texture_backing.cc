@@ -17,6 +17,7 @@
 #include "gpu/command_buffer/service/shared_image/shared_image_format_service_utils.h"
 #include "gpu/command_buffer/service/shared_image/shared_image_representation.h"
 #include "gpu/config/gpu_finch_features.h"
+#include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
 #include "third_party/skia/include/core/SkRefCnt.h"
 #include "third_party/skia/include/core/SkSurface.h"
 #include "third_party/skia/include/core/SkSurfaceProps.h"
@@ -185,14 +186,13 @@ WrappedGraphiteTextureBacking::~WrappedGraphiteTextureBacking() {
 
 bool WrappedGraphiteTextureBacking::Initialize() {
   CHECK(!format().IsCompressed());
-  const bool mipmapped = usage().Has(SHARED_IMAGE_USAGE_MIPMAP);
   const int num_planes = format().NumberOfPlanes();
   texture_holders_.resize(num_planes);
   for (int plane = 0; plane < num_planes; ++plane) {
     // is_yuv_plane is false here because the planes are separate single plane
     // textures, not planes of a multi-planar YUV texture.
     skgpu::graphite::TextureInfo texture_info = gpu::GraphiteBackendTextureInfo(
-        context_state_->gr_context_type(), format(), plane, mipmapped,
+        context_state_->gr_context_type(), format(), plane,
         /*scanout_dcomp_surface=*/false);
     auto sk_size = gfx::SizeToSkISize(format().GetPlaneSize(plane, size()));
     auto texture = recorder()->createBackendTexture(sk_size, texture_info);
@@ -216,8 +216,7 @@ bool WrappedGraphiteTextureBacking::InitializeWithData(
 
   skgpu::graphite::TextureInfo texture_info = gpu::GraphiteBackendTextureInfo(
       context_state_->gr_context_type(), format(),
-      /*plane_index=*/0,
-      /*mipmapped=*/false, /*scanout_dcomp_surface=*/false);
+      /*plane_index=*/0, /*scanout_dcomp_surface=*/false);
   skgpu::graphite::BackendTexture texture = recorder()->createBackendTexture(
       gfx::SizeToSkISize(size()), texture_info);
   if (!texture.isValid()) {
@@ -278,6 +277,11 @@ bool WrappedGraphiteTextureBacking::UploadFromMemory(
     return false;
   }
 
+  if (!BeginAccess(/*readonly=*/false)) {
+    return false;
+  }
+  absl::Cleanup end_access = [this]() { EndAccess(/*readonly=*/false); };
+
   skgpu::graphite::Recorder* graphite_recorder =
       context_state->gpu_main_graphite_recorder();
   bool updated = true;
@@ -302,6 +306,11 @@ bool WrappedGraphiteTextureBacking::ReadbackToMemory(
   if (!context_state || context_state->context_lost()) {
     return false;
   }
+
+  if (!BeginAccess(/*readonly=*/true)) {
+    return false;
+  }
+  absl::Cleanup end_access = [this]() { EndAccess(/*readonly=*/true); };
 
   std::vector<ReadPixelsContext> contexts(format().NumberOfPlanes());
   std::vector<sk_sp<SkImage>> sk_images(format().NumberOfPlanes());

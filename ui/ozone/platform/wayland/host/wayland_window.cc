@@ -499,6 +499,7 @@ void WaylandWindow::Show(bool inactive) {
   // Initially send the window geometry. After this, we only update window
   // geometry when the value in latched_state_ updates.
   SetWindowGeometry(latched_state_);
+  frame_manager_->OnWindowVisibilityChanged();
   frame_manager_->MaybeProcessPendingFrame();
 }
 
@@ -1284,6 +1285,8 @@ bool WaylandWindow::IsActive() const {
 bool WaylandWindow::IsSuspended() const {
   return false;
 }
+
+void WaylandWindow::OnFrameCallbackOcclusionChanged() {}
 
 WaylandBubble* WaylandWindow::AsWaylandBubble() {
   return nullptr;

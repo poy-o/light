@@ -38,6 +38,7 @@
 #include "base/memory/raw_ptr_exclusion.h"
 #include "base/time/time.h"
 #include "third_party/blink/renderer/bindings/core/v8/js_based_event_listener.h"
+#include "third_party/blink/renderer/bindings/core/v8/js_event_handler_for_content_attribute.h"
 #include "third_party/blink/renderer/bindings/core/v8/js_event_listener.h"
 #include "third_party/blink/renderer/bindings/core/v8/to_v8_traits.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_add_event_listener_options.h"
@@ -68,6 +69,7 @@
 #include "third_party/blink/renderer/core/pointer_type_names.h"
 #include "third_party/blink/renderer/core/probe/core_probes.h"
 #include "third_party/blink/renderer/core/scheduler/task_attribution_util.h"
+#include "third_party/blink/renderer/core/svg/svg_element.h"
 #include "third_party/blink/renderer/core/timing/event_timing.h"
 #include "third_party/blink/renderer/core/workers/worker_or_worklet_global_scope.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
@@ -226,7 +228,8 @@ void CountFiringEventListeners(const Event& event,
 class ObservableEventListener final : public NativeEventListener {
  public:
   ObservableEventListener(Subscriber*,
-                          ScriptState*,
+                          ScriptState* script_state,
+                          ScriptState* incumbent_script_state,
                           const AtomicString&,
                           EventTarget*,
                           const ObservableEventListenerOptions*);
@@ -245,19 +248,26 @@ class ObservableEventListener final : public NativeEventListener {
   // transform the events into `ScriptValue` objects (which requires a
   // `ScriptState`) and forward them to `subscriber_` above.
   const Member<ScriptState> script_state_;
+  // The incumbent `ScriptState` when the subscription was created, used to
+  // establish the backup incumbent settings object during `Invoke()`.
+  const Member<ScriptState> incumbent_script_state_;
 };
 
 ObservableEventListener::ObservableEventListener(
     Subscriber* subscriber,
     ScriptState* script_state,
+    ScriptState* incumbent_script_state,
     const AtomicString& event_type,
     EventTarget* event_target,
     const ObservableEventListenerOptions* options)
-    : subscriber_(subscriber), script_state_(script_state) {
+    : subscriber_(subscriber),
+      script_state_(script_state),
+      incumbent_script_state_(incumbent_script_state) {
   // `event_target_` is non-null here. If the event target were null (i.e.,
   // garbage collected before this gets called), then this constructor would not
   // be invoked with it.
   CHECK(event_target);
+  CHECK(incumbent_script_state_);
 
   // `this` only gets constructed if `subscriber_` is active. If the subscriber
   // becomes inactive immediately upon subscription (i.e., an already-aborted
@@ -285,6 +295,10 @@ void ObservableEventListener::Invoke(ExecutionContext* execution_context,
   // is detached.
   DCHECK(script_state_->ContextIsValid());
 
+  if (!incumbent_script_state_->ContextIsValid()) {
+    return;
+  }
+
   // Some events are bound to the `DOMWrapperWorld` they were created in (see
   // `Event::CanBeDispatchedInWorld()`), and must not be surfaced to script in
   // any other world. Ordinary event listeners enforce this in
@@ -300,6 +314,14 @@ void ObservableEventListener::Invoke(ExecutionContext* execution_context,
   }
 
   ScriptState::Scope scope(script_state_);
+  // Establish the subscription-time incumbent realm before invoking
+  // `subscriber_->next()`. Even when the downstream observer is a native
+  // promise-producing operator (e.g., `first()`), resolving a promise with an
+  // object synchronously accesses its `"then"` property before any promise
+  // reaction runs, which can invoke arbitrary getters (including bound
+  // built-ins that push no JS frame onto the stack).
+  v8::Context::BackupIncumbentScope backup_incumbent_scope(
+      incumbent_script_state_->GetContext());
   ScriptValue script_value = ScriptValue::From(script_state_, event);
 
   subscriber_->next(script_value);
@@ -308,6 +330,7 @@ void ObservableEventListener::Invoke(ExecutionContext* execution_context,
 void ObservableEventListener::Trace(Visitor* visitor) const {
   visitor->Trace(subscriber_);
   visitor->Trace(script_state_);
+  visitor->Trace(incumbent_script_state_);
 
   NativeEventListener::Trace(visitor);
 }
@@ -324,7 +347,9 @@ class ObservableSubscribeDelegate final : public Observable::SubscribeDelegate {
                               const ObservableEventListenerOptions*);
 
   // Observable::SubscribeDelegate overrides:
-  void OnSubscribe(Subscriber*, ScriptState*) final;
+  void OnSubscribe(Subscriber*,
+                   ScriptState* script_state,
+                   ScriptState* incumbent_script_state) final;
 
   void Trace(Visitor*) const override;
 
@@ -353,8 +378,10 @@ ObservableSubscribeDelegate::ObservableSubscribeDelegate(
     const ObservableEventListenerOptions* options)
     : event_target_(event_target), event_type_(event_type), options_(options) {}
 
-void ObservableSubscribeDelegate::OnSubscribe(Subscriber* subscriber,
-                                              ScriptState* script_state) {
+void ObservableSubscribeDelegate::OnSubscribe(
+    Subscriber* subscriber,
+    ScriptState* script_state,
+    ScriptState* incumbent_script_state) {
   // This should have already been checked by `Observable::subscribe()` before
   // getting here.
   CHECK(script_state->ContextIsValid());
@@ -385,7 +412,8 @@ void ObservableSubscribeDelegate::OnSubscribe(Subscriber* subscriber,
   // `event_target_`'s event listener vector. `this` does not need to hold onto
   // any of the event listeners created here.
   MakeGarbageCollected<ObservableEventListener>(
-      subscriber, script_state, event_type_, event_target_, options_);
+      subscriber, script_state, incumbent_script_state, event_type_,
+      event_target_, options_);
 }
 
 void ObservableSubscribeDelegate::Trace(Visitor* visitor) const {
@@ -653,15 +681,7 @@ bool EventTarget::AddEventListenerInternal(
     }
   }
 
-  V8DOMActivityLogger* activity_logger =
-      V8DOMActivityLogger::CurrentActivityLoggerIfIsolatedWorld(
-          execution_context->GetIsolate());
-  if (activity_logger) {
-    Vector<String> argv;
-    argv.push_back(ToNode() ? ToNode()->nodeName() : InterfaceName());
-    argv.push_back(event_type);
-    activity_logger->LogEvent(execution_context, "blinkAddEventListener", argv);
-  }
+  MaybeLogAddEventListener(event_type);
 
   RegisteredEventListener* registered_listener = nullptr;
   bool added = EnsureEventTargetData().event_listener_map.Add(
@@ -815,31 +835,78 @@ void EventTarget::RemovedEventListener(
     const AtomicString& event_type,
     const RegisteredEventListener& registered_listener) {}
 
+void EventTarget::MaybeLogAddEventListener(const AtomicString& event_type) {
+  ExecutionContext* execution_context = GetExecutionContext();
+  if (!execution_context) {
+    return;
+  }
+  if (V8DOMActivityLogger* activity_logger =
+          V8DOMActivityLogger::CurrentActivityLoggerIfIsolatedWorld(
+              execution_context->GetIsolate())) {
+    const String argv[] = {ToNode() ? ToNode()->nodeName() : InterfaceName(),
+                           event_type};
+    activity_logger->LogEvent(execution_context, "blinkAddEventListener", argv);
+  }
+}
+
 RegisteredEventListener* EventTarget::GetAttributeRegisteredEventListener(
-    const AtomicString& event_type) {
+    const AtomicString& event_type,
+    EventHandlerWorld world) {
   EventListenerVector* listener_vector = GetEventListeners(event_type);
   if (!listener_vector)
     return nullptr;
 
+  ExecutionContext* execution_context = nullptr;
+  if (world == EventHandlerWorld::kCurrent) {
+    execution_context = GetExecutionContext();
+    if (!execution_context) {
+      return nullptr;
+    }
+  }
+
   for (auto& registered_listener : *listener_vector) {
     EventListener* listener = registered_listener->Callback();
-    if (GetExecutionContext() && listener->IsEventHandler() &&
-        listener->BelongsToTheCurrentWorld(GetExecutionContext()))
+    if (!listener->IsEventHandler()) {
+      continue;
+    }
+    const bool matches_world =
+        world == EventHandlerWorld::kMain
+            ? listener->BelongsToTheMainWorld()
+            : listener->BelongsToTheCurrentWorld(execution_context);
+    if (matches_world) {
       return registered_listener.Get();
+    }
   }
   return nullptr;
 }
 
 bool EventTarget::SetAttributeEventListener(const AtomicString& event_type,
                                             EventListener* listener) {
+  DCHECK(!listener || !listener->IsEventHandlerForContentAttribute());
+  return SetAttributeEventListenerInternal(event_type, listener,
+                                           EventHandlerWorld::kCurrent);
+}
+
+bool EventTarget::SetContentAttributeEventListener(
+    const AtomicString& event_type,
+    JSEventHandlerForContentAttribute* listener) {
+  return SetAttributeEventListenerInternal(event_type, listener,
+                                           EventHandlerWorld::kMain);
+}
+
+bool EventTarget::SetAttributeEventListenerInternal(
+    const AtomicString& event_type,
+    EventListener* listener,
+    EventHandlerWorld world) {
   RegisteredEventListener* registered_listener =
-      GetAttributeRegisteredEventListener(event_type);
+      GetAttributeRegisteredEventListener(event_type, world);
   if (!listener) {
     if (registered_listener)
       removeEventListener(event_type, registered_listener->Callback(), false);
     return false;
   }
   if (registered_listener) {
+    MaybeLogAddEventListener(event_type);
     registered_listener->SetCallback(listener);
     return true;
   }
@@ -1046,6 +1113,9 @@ bool EventTarget::FireEventListeners(Event& event,
         now - event.PlatformTimeStamp() > blocked_event_threshold;
   }
   bool fired_listener = false;
+  const auto* svg_element = DynamicTo<SVGElement>(ToNode());
+  const bool in_svg_use_shadow_tree =
+      svg_element && svg_element->InUseShadowTree();
 
   // Animation triggers are processed first
   {
@@ -1093,6 +1163,13 @@ bool EventTarget::FireEventListeners(Event& event,
     event.SetHandlingPassive(EventPassiveMode(*registered_listener));
 
     probe::UserCallback probe(context, nullptr, event.type(), false, this);
+
+    if (in_svg_use_shadow_tree && listener->IsJSBasedEventListener()) {
+      UseCounter::Count(context,
+                        listener->IsEventHandlerForContentAttribute()
+                            ? WebFeature::kSVGUseShadowTreeInlineEventHandler
+                            : WebFeature::kSVGUseShadowTreeEventListener);
+    }
 
     // To match Mozilla, the AT_TARGET phase fires both capturing and bubbling
     // event listeners, even though that violates some versions of the DOM spec.

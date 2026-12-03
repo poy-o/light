@@ -392,6 +392,7 @@ group("gn_all") {
       deps += [
         "//base:base_junit_tests",
         "//base/android/linker:chromium_android_linker",
+        "//build/android/bytecode:bytecode_rewriter_java",
         "//build/android/gyp/test:hello_world",
         "//build/android/stacktrace:java_deobfuscate",
         "//build/config/android/test/proto:test_build_protos",
@@ -930,6 +931,23 @@ if (is_android && !is_cronet_build) {
       "//chrome/android:chrome_public_apk",
       "//tools/traffic_annotation:annotations_xml",
     ]
+  }
+}
+
+if (is_mac) {
+  # On CQ, run the Traffic Annotation Auditor when a change affects one of these
+  # targets.
+  group("traffic_annotation_auditor_dependencies") {
+    deps = [
+      "//chrome",
+      "//tools/traffic_annotation:annotations_xml",
+    ]
+    if (enable_remoting) {
+      deps += [ "//remoting/host" ]
+    }
+    if (enable_enterprise_companion) {
+      deps += [ "//chrome/enterprise_companion" ]
+    }
   }
 }
 

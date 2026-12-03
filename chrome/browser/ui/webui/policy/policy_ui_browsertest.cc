@@ -72,8 +72,10 @@
 #include "content/public/common/content_features.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
+#include "content/public/test/scoped_accessibility_mode_override.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/accessibility/ax_mode.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/page_transition_types.h"
 #include "url/gurl.h"
@@ -1193,12 +1195,16 @@ std::vector<std::string> EvalStringVec(content::WebContents* web_contents,
                                             policy_name)) == true;
 }
 
+constexpr char kHomepageDetailElementCountJs[] =
+    "getChromePolicyRow('HomepageLocation').shadowRoot.querySelectorAll("
+    "'.row:not(.policy.row), policy-conflict').length";
+
 }  // namespace
 
-// TODO(crbug.com/587108581): Flaky timeouts on Linux and ChromeOS.
-IN_PROC_BROWSER_TEST_P(PolicyUITest,
-                       DISABLED_FilterPoliciesViaUrlAndSearchSync) {
+IN_PROC_BROWSER_TEST_P(PolicyUITest, FilterPoliciesViaUrlAndSearchSync) {
   SetHomepageAndUrlBlocklistPolicies(provider_);
+  content::ScopedAccessibilityModeOverride ax_mode(
+      web_contents(), ui::kAXModeComplete | ui::AXMode::kScreenReader);
 
   const GURL initial_url =
       GURL(chrome::kChromeUIPolicyURL).Resolve("?filter=Homepage&extra=1");
@@ -1212,35 +1218,23 @@ IN_PROC_BROWSER_TEST_P(PolicyUITest,
             "Homepage");
   EXPECT_THAT(EvalStringVec(web_contents(), "getVisiblePolicies()"),
               ElementsAre(policy::key::kHomepageLocation));
+  EXPECT_EQ(0, content::EvalJs(web_contents(), kHomepageDetailElementCountJs));
   const int initial_entries = web_contents()->GetController().GetEntryCount();
+
+  // Create a second same-document history entry via a fragment navigation,
+  // update its filter via `replaceState`, and verify that `HistoryGoBack`
+  // fires `popstate` to restore `Homepage`.
+  ASSERT_TRUE(content::NavigateToURL(
+      web_contents(), GURL(chrome::kChromeUIPolicyURL)
+                          .Resolve("?filter=Homepage&extra=1#section")));
+  EXPECT_EQ(web_contents()->GetController().GetEntryCount(),
+            initial_entries + 1);
 
   ASSERT_TRUE(SetToolbarSearchValue(web_contents(), "URLBlock"));
   EXPECT_EQ(web_contents()->GetLastCommittedURL().query(),
             "filter=URLBlock&extra=1");
-  EXPECT_EQ(web_contents()->GetController().GetEntryCount(), initial_entries);
-  EXPECT_THAT(EvalStringVec(web_contents(), "getVisiblePolicies()"),
-              ElementsAre(policy::key::kURLBlocklist));
-
-  ASSERT_TRUE(SetToolbarSearchValue(web_contents(), ""));
-  EXPECT_EQ(web_contents()->GetLastCommittedURL().query(), "extra=1");
-  EXPECT_THAT(
-      EvalStringVec(web_contents(), "getVisiblePolicies()"),
-      ElementsAre(policy::key::kHomepageLocation, policy::key::kURLBlocklist));
-
-  // Navigate to `?filter=Homepage`, create a second same-document history entry
-  // via a fragment navigation, update its filter via `replaceState`, and verify
-  // that `HistoryGoBack` fires `popstate` to restore `Homepage`.
-  ASSERT_TRUE(content::NavigateToURL(
-      web_contents(),
-      GURL(chrome::kChromeUIPolicyURL).Resolve("?filter=Homepage")));
-  {
-    SCOPED_TRACE("waiting for Homepage filtered table");
-    ASSERT_TRUE(WaitForChromePolicyTableReady(web_contents()));
-  }
-  ASSERT_TRUE(content::NavigateToURL(
-      web_contents(),
-      GURL(chrome::kChromeUIPolicyURL).Resolve("?filter=Homepage#section")));
-  ASSERT_TRUE(SetToolbarSearchValue(web_contents(), "URLBlock"));
+  EXPECT_EQ(web_contents()->GetController().GetEntryCount(),
+            initial_entries + 1);
   EXPECT_THAT(EvalStringVec(web_contents(), "getVisiblePolicies()"),
               ElementsAre(policy::key::kURLBlocklist));
 
@@ -1249,14 +1243,25 @@ IN_PROC_BROWSER_TEST_P(PolicyUITest,
     SCOPED_TRACE("waiting for policy table after HistoryGoBack");
     ASSERT_TRUE(WaitForChromePolicyTableReady(web_contents()));
   }
-  EXPECT_EQ(web_contents()->GetLastCommittedURL().query(), "filter=Homepage");
+  EXPECT_EQ(web_contents()->GetLastCommittedURL().query(),
+            "filter=Homepage&extra=1");
   EXPECT_EQ(content::EvalJs(web_contents(), "getToolbarSearchValue()"),
             "Homepage");
   EXPECT_THAT(EvalStringVec(web_contents(), "getVisiblePolicies()"),
               ElementsAre(policy::key::kHomepageLocation));
 
   ASSERT_TRUE(SetToolbarSearchValue(web_contents(), ""));
-  EXPECT_FALSE(web_contents()->GetLastCommittedURL().has_query());
+  EXPECT_EQ(web_contents()->GetLastCommittedURL().query(), "extra=1");
+  EXPECT_THAT(
+      EvalStringVec(web_contents(), "getVisiblePolicies()"),
+      ElementsAre(policy::key::kHomepageLocation, policy::key::kURLBlocklist));
+}
+
+IN_PROC_BROWSER_TEST_P(PolicyUITest,
+                       NormalizeUnknownSubpathPreservesUrlFilter) {
+  SetHomepageAndUrlBlocklistPolicies(provider_);
+  content::ScopedAccessibilityModeOverride ax_mode(
+      web_contents(), ui::kAXModeComplete | ui::AXMode::kScreenReader);
 
   // Unrecognized subpaths normalize `pathname` to `/` via `replaceState` while
   // preserving `?filter=`.
@@ -1275,6 +1280,12 @@ IN_PROC_BROWSER_TEST_P(PolicyUITest,
             "Homepage");
   EXPECT_THAT(EvalStringVec(web_contents(), "getVisiblePolicies()"),
               ElementsAre(policy::key::kHomepageLocation));
+
+  ASSERT_TRUE(SetToolbarSearchValue(web_contents(), ""));
+  EXPECT_FALSE(web_contents()->GetLastCommittedURL().has_query());
+  EXPECT_THAT(
+      EvalStringVec(web_contents(), "getVisiblePolicies()"),
+      ElementsAre(policy::key::kHomepageLocation, policy::key::kURLBlocklist));
 }
 
 IN_PROC_BROWSER_TEST_P(PolicyUITest,
@@ -1322,6 +1333,9 @@ IN_PROC_BROWSER_TEST_P(PolicyUITest,
                   l10n_util::GetStringUTF8(IDS_POLICY_LEVEL_MANDATORY),
                   l10n_util::GetStringUTF8(IDS_POLICY_OK), ""));
 
+  // Detail subtrees render lazily only while the policy row is expanded.
+  EXPECT_EQ(0, content::EvalJs(web_contents(), kHomepageDetailElementCountJs));
+
   ASSERT_TRUE(
       TogglePolicyRowExpanded(web_contents(), policy::key::kHomepageLocation));
   EXPECT_THAT(
@@ -1344,6 +1358,125 @@ IN_PROC_BROWSER_TEST_P(PolicyUITest,
   EXPECT_THAT(
       EvalStringVec(web_contents(), "getVisibleDetailRows('HomepageLocation')"),
       ElementsAre("value", "source", "scope", "level", "messages"));
+
+  ASSERT_TRUE(
+      TogglePolicyRowExpanded(web_contents(), policy::key::kHomepageLocation));
+  EXPECT_EQ(0, content::EvalJs(web_contents(), kHomepageDetailElementCountJs));
+}
+
+IN_PROC_BROWSER_TEST_P(PolicyUITest, MoreActionsMenuOpensBelowButton) {
+  SetHomepageAndUrlBlocklistPolicies(provider_);
+
+  ASSERT_TRUE(
+      content::NavigateToURL(web_contents(), GURL(chrome::kChromeUIPolicyURL)));
+  {
+    SCOPED_TRACE("waiting for policy table");
+    ASSERT_TRUE(WaitForChromePolicyTableReady(web_contents()));
+  }
+
+  static constexpr char kMeasureMoreActionsMenuJs[] = R"JS(
+    (async () => {
+      const app = document.querySelector('policy-app');
+      const button = app.shadowRoot.querySelector('#more-actions-button');
+      const icon = button.querySelector('cr-icon');
+      const menu = app.shadowRoot.querySelector('#actionMenu');
+      const dialog = menu.getDialog();
+      // Widen `#more-actions-button` beyond `#actionMenu` so horizontal
+      // `BEFORE_END` and `AFTER_START` alignments do not coincide.
+      button.style.minWidth = '240px';
+      await Promise.all([
+        app.updateComplete,
+        button.updateComplete,
+        icon.updateComplete,
+        menu.updateComplete,
+      ]);
+
+      const initiallyClosed = !menu.open && !dialog.open;
+
+      // Click the button directly.
+      button.click();
+      await Promise.all([app.updateComplete, menu.updateComplete]);
+      const openAfterButtonClick = menu.open && dialog.open;
+      const buttonRect = button.getBoundingClientRect();
+      const dialogRect = dialog.getBoundingClientRect();
+      const viewportWidth = document.scrollingElement.clientWidth;
+      const viewportHeight = document.scrollingElement.clientHeight;
+      menu.close();
+      const closedAfterClose = !menu.open && !dialog.open;
+
+      // Blur the button, then click the slotted suffix `cr-icon` directly
+      // to verify `e.currentTarget` anchors and restores focus to `cr-button`.
+      button.blur();
+      const focusClearedBeforeIconClick =
+          app.shadowRoot.activeElement !== button;
+      icon.click();
+      await Promise.all([app.updateComplete, menu.updateComplete]);
+      const iconDialogRect = dialog.getBoundingClientRect();
+      menu.close();
+      const focusAfterIconClose = app.shadowRoot.activeElement === button;
+
+      return {
+        initiallyClosed,
+        openAfterButtonClick,
+        closedAfterClose,
+        focusClearedBeforeIconClick,
+        focusAfterIconClose,
+        viewportWidth,
+        viewportHeight,
+        buttonLeft: buttonRect.left,
+        buttonBottom: buttonRect.bottom,
+        buttonWidth: buttonRect.width,
+        buttonHeight: buttonRect.height,
+        dialogLeft: dialogRect.left,
+        dialogTop: dialogRect.top,
+        dialogWidth: dialogRect.width,
+        dialogHeight: dialogRect.height,
+        iconDialogLeft: iconDialogRect.left,
+        iconDialogTop: iconDialogRect.top,
+      };
+    })();
+  )JS";
+
+  content::EvalJsResult eval_result =
+      content::EvalJs(web_contents(), kMeasureMoreActionsMenuJs);
+  ASSERT_TRUE(eval_result.is_ok()) << eval_result.ExtractError();
+  ASSERT_TRUE(eval_result.is_dict());
+  const base::DictValue& result = eval_result.ExtractDict();
+
+  EXPECT_EQ(result.FindBool("initiallyClosed"), true);
+  EXPECT_EQ(result.FindBool("openAfterButtonClick"), true);
+  EXPECT_EQ(result.FindBool("closedAfterClose"), true);
+  // Guards the icon-click focus check: the button must not already hold focus,
+  // or `<dialog>` would restore it and hide a wrong anchor element.
+  EXPECT_EQ(result.FindBool("focusClearedBeforeIconClick"), true);
+  EXPECT_EQ(result.FindBool("focusAfterIconClose"), true);
+
+  const double viewport_width = result.FindDouble("viewportWidth").value();
+  const double viewport_height = result.FindDouble("viewportHeight").value();
+  const double button_left = result.FindDouble("buttonLeft").value();
+  const double button_bottom = result.FindDouble("buttonBottom").value();
+  const double button_width = result.FindDouble("buttonWidth").value();
+  const double button_height = result.FindDouble("buttonHeight").value();
+  const double dialog_left = result.FindDouble("dialogLeft").value();
+  const double dialog_top = result.FindDouble("dialogTop").value();
+  const double dialog_width = result.FindDouble("dialogWidth").value();
+  const double dialog_height = result.FindDouble("dialogHeight").value();
+
+  ASSERT_GT(button_height, 0.0);
+  ASSERT_GT(dialog_height, 0.0);
+  ASSERT_GT(button_width, dialog_width);
+  // Preconditions: viewport fits the widened button and has room below it so
+  // `cr-action-menu` does not clamp horizontally or flip upward.
+  ASSERT_LE(button_left + button_width, viewport_width);
+  ASSERT_LE(button_bottom + dialog_height, viewport_height);
+
+  // Menu opens cleanly below the button and aligns to its inline-start edge.
+  EXPECT_NEAR(dialog_top, button_bottom, 1.0);
+  EXPECT_NEAR(dialog_left, button_left, 1.0);
+
+  // Clicking the slotted suffix `cr-icon` produces the exact same anchor rect.
+  EXPECT_NEAR(result.FindDouble("iconDialogTop").value(), button_bottom, 1.0);
+  EXPECT_NEAR(result.FindDouble("iconDialogLeft").value(), dialog_left, 1.0);
 }
 
 #if !BUILDFLAG(IS_ANDROID)

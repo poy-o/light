@@ -292,7 +292,8 @@ void DesksClient::OnActiveUserSessionChanged(const AccountId& account_id) {
 
   if (ash::features::IsDeskTemplateSyncEnabled() &&
       (ash::saved_desk_util::AreDesksTemplatesEnabled() ||
-       ash::floating_workspace_util::IsFloatingWorkspaceV2Enabled())) {
+       ash::floating_workspace_util::IsFloatingWorkspaceEnabled(
+           CHECK_DEREF(profile->GetPrefs())))) {
     saved_desk_storage_manager_ =
         std::make_unique<desks_storage::DeskModelWrapper>(
             save_and_recall_desks_storage_manager_.get());
@@ -511,8 +512,12 @@ void DesksClient::LaunchAppsFromTemplate(
   // Some tests reach into this class and install a handler ahead of time. In
   // all other cases, we create a handler for the launch here.
   if (!handler) {
+    // `active_account_id_` is for the regular user's Profile (see
+    // IsSupportedProfile()), so AppService must be available.
     handler = std::make_unique<DesksTemplatesAppLaunchHandler>(
-        active_profile_, DesksTemplatesAppLaunchHandler::Type::kTemplate);
+        active_profile_,
+        apps::AppServiceRegistry::Get()->Find(active_account_id_),
+        DesksTemplatesAppLaunchHandler::Type::kTemplate);
   }
 
   handler->LaunchTemplate(*desk_template, launch_id);
@@ -535,7 +540,8 @@ desks_storage::DeskModel* DesksClient::GetDeskModel() {
   if ((!desk_sync_service || !desk_sync_service->GetDeskModel()) ||
       !ash::features::IsDeskTemplateSyncEnabled() ||
       (!ash::saved_desk_util::AreDesksTemplatesEnabled() &&
-       !ash::floating_workspace_util::IsFloatingWorkspaceV2Enabled())) {
+       !ash::floating_workspace_util::IsFloatingWorkspaceEnabled(
+           CHECK_DEREF(active_profile_->GetPrefs())))) {
     CHECK(save_and_recall_desks_storage_manager_.get(),
           base::NotFatalUntil::M162);
     return save_and_recall_desks_storage_manager_.get();

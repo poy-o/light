@@ -8,6 +8,7 @@ import androidx.annotation.IntDef;
 
 import org.jni_zero.JniPtr;
 
+import org.chromium.base.UserDataHost;
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.supplier.LazyOneshotSupplier;
 import org.chromium.base.supplier.NonNullObservableSupplier;
@@ -75,6 +76,19 @@ public interface TabModel extends TabList {
 
     /** Returns the profile associated with the current model. */
     @Nullable Profile getProfile();
+
+    /**
+     * Returns the {@link UserDataHost} associated with this {@link TabModel}, or {@code null} if
+     * this model does not support per-model user data (e.g., {@link EmptyTabModel}) or has been
+     * destroyed.
+     *
+     * <p>Incognito models currently return {@code null} because per-model user data is not needed
+     * for incognito yet. If needed in the future, it should be scoped to {@code
+     * IncognitoTabModelImpl}'s lifetime and shared with its delegate model.
+     */
+    default @Nullable UserDataHost getUserDataHost() {
+        return null;
+    }
 
     /**
      * Associates this tab model with a native {@code AndroidBrowserWindow}. This should be called
@@ -216,7 +230,9 @@ public interface TabModel extends TabList {
     NextTabPolicySupplier getNextTabPolicySupplier();
 
     /**
-     * Activates a tab by its index (setting it as the current tab).
+     * Activates a tab by its index (setting it as the current tab). If a multi-selection is active
+     * and does not contain the newly activated tab, the multi-selection is cleared so the current
+     * tab always remains part of any non-empty multi-selection.
      *
      * @param i The index of the tab to activate.
      * @param type The type of selection.

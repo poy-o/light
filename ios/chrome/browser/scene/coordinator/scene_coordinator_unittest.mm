@@ -12,6 +12,7 @@
 #import "base/functional/callback.h"
 #import "base/memory/raw_ptr.h"
 #import "base/run_loop.h"
+#import "base/test/metrics/histogram_tester.h"
 #import "base/test/scoped_feature_list.h"
 #import "base/test/task_environment.h"
 #import "base/time/time.h"
@@ -28,9 +29,12 @@
 #import "ios/chrome/browser/passwords/bottom_sheet/coordinator/remote_actor_credential_bottom_sheet_coordinator.h"
 #import "ios/chrome/browser/passwords/model/remote_actor/proto/remote_actor_password_upload_request.pb.h"
 #import "ios/chrome/browser/passwords/model/remote_actor/remote_actor_constants.h"
+#import "ios/chrome/browser/passwords/model/remote_actor/remote_actor_metrics.h"
 #import "ios/chrome/browser/scene/coordinator/signin_modal_host.h"
 #import "ios/chrome/browser/scene/ui/scene_view_controller.h"
 #import "ios/chrome/browser/scene/ui/scene_view_controller_delegate.h"
+#import "ios/chrome/browser/settings/ui_bundled/password/password_settings/password_settings_coordinator.h"
+#import "ios/chrome/browser/settings/ui_bundled/password/password_settings/password_settings_coordinator_delegate.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_state.h"
 #import "ios/chrome/browser/shared/coordinator/scene/state/incognito_state.h"
 #import "ios/chrome/browser/shared/coordinator/scene/test/fake_scene_state.h"
@@ -749,6 +753,8 @@ TEST_F(SceneCoordinatorTest,
                                          kRemoteActorStatusQueryParam,
                                          kRemoteActorReasonQueryParam]];
 
+  base::HistogramTester histogram_tester;
+
   // `activeViewController` is nil.
   OCMExpect([mock_application openURL:expected_url
                               options:@{}
@@ -821,6 +827,13 @@ TEST_F(SceneCoordinatorTest,
   EXPECT_EQ(started_coordinator, nil);
   EXPECT_OCMOCK_VERIFY(mock_application);
 
+  histogram_tester.ExpectUniqueSample(
+      kRemoteActorCredentialSharingResultHistogram,
+      password_manager::RemoteActorCredentialSharingResult::kOtherError, 6);
+  histogram_tester.ExpectUniqueSample(
+      kRemoteActorCredentialSharingGeminiResultHistogram,
+      password_manager::RemoteActorCredentialSharingResult::kOtherError, 6);
+
   [partial_scene_coordinator stopMocking];
   [mock_application stopMocking];
 }
@@ -865,6 +878,7 @@ TEST_F(SceneCoordinatorTest,
 TEST_F(SceneCoordinatorTest,
        ShowRemoteActorCredentialBottomSheetFailsIfUnavailableAfterDismissal) {
   ASSERT_NO_FATAL_FAILURE(SetUpRemoteActorModalDismissalHarness());
+  base::HistogramTester histogram_tester;
 
   Browser* regular_browser = scene_state_.browserProviderInterface.mainBrowser;
   Browser* incognito_browser =
@@ -888,6 +902,13 @@ TEST_F(SceneCoordinatorTest,
   disconnect_dismissal();
   EXPECT_EQ(started_remote_actor_coordinator_, nil);
   EXPECT_OCMOCK_VERIFY(mock_application_);
+
+  histogram_tester.ExpectUniqueSample(
+      kRemoteActorCredentialSharingResultHistogram,
+      password_manager::RemoteActorCredentialSharingResult::kOtherError, 2);
+  histogram_tester.ExpectUniqueSample(
+      kRemoteActorCredentialSharingGeminiResultHistogram,
+      password_manager::RemoteActorCredentialSharingResult::kOtherError, 2);
 }
 
 // Tests that an in-flight Remote Actor modal dismissal is silently cancelled
@@ -1140,6 +1161,44 @@ TEST_F(
                 geminiDismissalBehavior:GeminiDismissalBehavior::kDismiss];
   EXPECT_TRUE(completed);
   EXPECT_OCMOCK_VERIFY(mocks.gemini_handler);
+}
+
+// Tests that stopping `SceneCoordinator` stops and releases an active
+// standalone `PasswordSettingsCoordinator`.
+TEST_F(SceneCoordinatorTest, StopStopsPasswordSettingsCoordinator) {
+  scene_state_.activationLevel = SceneActivationLevelForegroundActive;
+  SetUpDismissModalDialogsHandlers();
+
+  __block __weak PasswordSettingsCoordinator* weak_password_settings = nil;
+  __block bool stop_called = false;
+  auto start_swizzler = std::make_unique<ScopedBlockSwizzler>(
+      [PasswordSettingsCoordinator class], @selector(start),
+      ^(PasswordSettingsCoordinator* self_coordinator) {
+        weak_password_settings = self_coordinator;
+      });
+  auto stop_swizzler = std::make_unique<ScopedBlockSwizzler>(
+      [PasswordSettingsCoordinator class], @selector(stop),
+      ^(PasswordSettingsCoordinator* self_coordinator) {
+        if (self_coordinator == weak_password_settings) {
+          stop_called = true;
+        }
+      });
+
+  @autoreleasepool {
+    [coordinator_ showPasswordSettingsFromViewController:base_view_controller_];
+    ASSERT_NE(weak_password_settings, nil);
+    EXPECT_EQ([coordinator_ valueForKey:@"_passwordSettingsCoordinator"],
+              weak_password_settings);
+    EXPECT_EQ(
+        weak_password_settings.delegate,
+        static_cast<id<PasswordSettingsCoordinatorDelegate>>(coordinator_));
+
+    [coordinator_ stop];
+  }
+
+  EXPECT_TRUE(stop_called);
+  EXPECT_EQ([coordinator_ valueForKey:@"_passwordSettingsCoordinator"], nil);
+  EXPECT_EQ(weak_password_settings, nil);
 }
 
 }  // namespace

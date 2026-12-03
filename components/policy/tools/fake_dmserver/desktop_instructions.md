@@ -1,13 +1,50 @@
 # Local Policy Testing on the Desktop
 
 This workflow is for users who want to run `fake_dmserver` for desktop Chrome on
-Linux. You will use the generator script to create a policy blob, and then
-manually start `fake_dmserver`.
+Linux or macOS. You start `fake_dmserver`, and then edit the policies while the
+server runs.
 
-### Step 1: Define Your Policies
+### Step 1: Start `fake_dmserver`
 
-Create a simple JSON file with the policies you want to test (e.g.,
-`$HOME/dmserver_data/policies.json`).
+```bash
+# Build the server binary first.
+autoninja -C out/Default fake_dmserver
+
+# Start the server.
+out/Default/fake_dmserver
+```
+
+On macOS, the `fake_dmserver` target exists only when `target_cpu` is the same
+as the CPU of the build machine.
+
+`fake_dmserver` keeps its files in its data directory, which is
+`$HOME/.fake-dmserver` by default:
+
+- `policy.json`: the policies that the server sends to Chrome.
+- `state.json`: the internal state of the server.
+- Browser reports, profile reports, and real-time reporting events.
+
+The server creates the directory if it does not exist. If there is no
+`policy.json`, the server writes one that has no policies. The server does not
+change a `policy.json` that exists.
+
+Optional arguments:
+- `--help`, `-h`: Show help message.
+- `--data-dir=...`: Use a different data directory. Use a directory outside of
+  `chromium/src`, so you don't accidentally commit these files or upload them to
+  Gerrit.
+- `--policy-path=...`: Use this policy file instead of `policy.json` in
+  `--data-dir`. Without `--data-dir`, the server keeps its other files in the
+  directory of the policy file.
+- `--port=...`: Set the server port (defaults to 6112; 0 for random port).
+- `--fcm-port=...`: Set the mock FCM push notification port (defaults to 6113;
+  0 for random port).
+- `--no-fcm`: Disable the mock FCM push notification server.
+
+### Step 2: Define Your Policies
+
+Edit `$HOME/.fake-dmserver/policy.json`, or use the web dashboard (see Step 5).
+You do not need to restart the server.
 
 > **Important**: Desktop Chrome and Chromium validate cloud policy signatures
 > against Google's production verification key compiled into the browser binary.
@@ -39,48 +76,26 @@ policies.
 }
 ```
 
-You should put this file somewhere outside of `chromium/src`, so you don't
-accidentally commit or upload them to Gerrit.
-
 More examples of JSON files are at the end of this document.
-
-### Step 2: Start `fake_dmserver`
-
-Manually start the `fake_dmserver` on the device, pointing it to the file from
-step 1.
-
-```bash
-# Build the server binary first.
-autoninja -C out/Default fake_dmserver
-
-# Start the server.
-out/Default/fake_dmserver --policy-path=$HOME/dmserver_data/policies.json
-```
-
-This will create a `state.json` file in the same directory as `policies.json`,
-for `fake_dmserver` to save/load its internal state.
-
-Optional arguments:
-- `--help`, `-h`: Show help message.
-- `--port=...`: Set the server port (defaults to 6112; 0 for random port).
-- `--fcm-port=...`: Set the mock FCM push notification port (defaults to 6113;
-  0 for random port).
-- `--no-fcm`: Disable the mock FCM push notification server.
 
 ### Step 3: Launch Chrome
 
 When launching Chromium or Chrome, tell it to use your local server. Use
-`--use-fake-dmserver` to configure default DMServer and real-time reporting
-URLs, and automatically enable cloud management:
+`--use-fake-dmserver` to configure default DMServer, real-time reporting, and
+FCM push endpoints, and automatically enable cloud management:
 
 ```bash
 ./out/Default/chrome --use-fake-dmserver
 ```
 
+On macOS, the browser binary is in the app bundle. Use
+`./out/Default/Chromium.app/Contents/MacOS/Chromium` instead of
+`./out/Default/chrome` in each command of this step.
+
 The `--use-fake-dmserver` switch is available only when the
 `allow_fake_dmserver` GN arg is true. The arg is true by default in Chromium
-builds on Linux, and false in Google Chrome builds. To use the switch in a local
-Google Chrome build, add this line to `args.gn`:
+builds on Linux and macOS, and false in Google Chrome builds. To use the switch
+in a local Google Chrome build, add this line to `args.gn`:
 
 ```
 allow_fake_dmserver = true
@@ -95,6 +110,20 @@ configuring an OS-level `CloudManagementEnrollmentToken`, use:
 
 This supplies a dummy enrollment token when no token is provided by the
 operating system, allowing machine-level enrollment to proceed immediately.
+
+> **Warning (macOS)**: With `--use-fake-dmserver`, the browser keeps the DM
+> token in `Policy/Enrollment/` in the user data directory, as on Linux, so
+> `--user-data-dir` isolates it. `--user-data-dir` does not isolate these items:
+> - The enrollment token. It comes from the `com.google.Chrome` managed
+>   preference or from `/Library/Google/Chrome/CloudManagementEnrollmentToken`.
+>   On a Mac that has one of these, the browser sends the real enrollment token
+>   to `fake_dmserver`.
+> - The DM token, if you use the manual parameters below instead of
+>   `--use-fake-dmserver`. The DM token is then in
+>   `~/Library/Application Support/Google/Chrome Cloud Enrollment/`. All Chrome
+>   and Chromium browsers of the same OS user share this directory. The browser
+>   sends the DM token of the installed browser to `fake_dmserver`, and it can
+>   overwrite that token.
 
 Alternatively, or for builds where `allow_fake_dmserver` is false, specify the
 parameters manually:
@@ -114,15 +143,17 @@ Note that some features only work with `--use-fake-dmserver`.
 
 ### Step 4: Test Your Feature
 
-Use server logs for debugging. `policies.json` will auto-reload without
-needing to restart the server. When Chrome is launched with the GCM flags
-above (`--gcm-mcs-endpoint`, `--gcm-checkin-url`, `--gcm-registration-url`),
-changes to `policies.json` also push invalidations to Chrome automatically;
-otherwise (such as with `--use-fake-dmserver` alone), click "Reload policies"
-on `chrome://policy` to fetch updated policies.
+Use server logs for debugging. `policy.json` will auto-reload without
+needing to restart the server.
+
+Changes to `policy.json` also push invalidations to Chrome automatically when
+Chrome uses the mock FCM server. This is the case with `--use-fake-dmserver`, or
+with the GCM flags above (`--gcm-mcs-endpoint`, `--gcm-checkin-url`,
+`--gcm-registration-url`). Otherwise, click "Reload policies" on
+`chrome://policy` to fetch updated policies.
 
 Browser reports, profile reports, and real-time reporting events are saved in
-`$HOME/dmserver_data`.
+the data directory.
 
 ### Step 5: Web Administration Dashboard
 
@@ -140,9 +171,9 @@ Supported features:
 `fake_dmserver` also provides a REST API for automated testing and scripting.
 See [rest_api.md](rest_api.md) for endpoint details and examples.
 
-## 2. How to Set Valid Policies (`policies.json`)
+## 2. How to Set Valid Policies (`policy.json`)
 
-The `policies.json` file has a simple structure. The top-level keys are used to
+The `policy.json` file has a simple structure. The top-level keys are used to
 configure the `fake_dmserver` itself, while the `user` and `device` sections
 define the actual policies to be applied.
 
@@ -193,7 +224,7 @@ define the actual policies to be applied.
 *   `initial_enrollment_state`: (Object) A dictionary defining the initial
     state for zero-touch enrollment.
 
-### Example `policies.json`
+### Example `policy.json`
 
 More complete example showcasing some of `fake_dmserver`'s features:
 

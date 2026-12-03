@@ -53,10 +53,13 @@ import android.view.View;
 import android.widget.TextView;
 
 import androidx.annotation.Nullable;
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat;
 import androidx.fragment.app.FragmentManager;
 import androidx.lifecycle.Lifecycle;
 import androidx.preference.Preference;
+import androidx.preference.PreferenceGroupAdapter;
 import androidx.preference.PreferenceScreen;
+import androidx.recyclerview.widget.RecyclerView;
 import androidx.test.espresso.contrib.RecyclerViewActions;
 import androidx.test.espresso.intent.Intents;
 import androidx.test.filters.LargeTest;
@@ -127,6 +130,9 @@ import org.chromium.chrome.browser.sync.settings.SignInPreference;
 import org.chromium.chrome.browser.tasks.tab_management.TabsSettings;
 import org.chromium.chrome.browser.toolbar.settings.AddressBarSettingsFragment;
 import org.chromium.chrome.browser.tracing.settings.DeveloperSettings;
+import org.chromium.chrome.browser.ttc.TtcKeyedService;
+import org.chromium.chrome.browser.ttc.TtcKeyedServiceFactory;
+import org.chromium.chrome.browser.ttc.settings.TtcSettings;
 import org.chromium.chrome.browser.ui.default_browser_promo.DefaultBrowserPromoUtils;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
 import org.chromium.chrome.browser.ui.signin.BottomSheetSigninAndHistorySyncConfig;
@@ -399,6 +405,113 @@ public class MainSettingsFragmentTest {
 
         assertSectionId(SettingsIaArmHelper.GROUP_SUPPORT, MainSettings.PREF_DEVELOPER);
         Assert.assertEquals(before, getVisibleGroupedKeysInOrder());
+    }
+
+    @Test
+    @SmallTest
+    @EnableFeatures(ChromeFeatureList.SETTINGS_IA_REORGANIZATION)
+    public void testSettingsIaReorganization_firstRowOfGroupAnnouncesGroupName() {
+        startSettings();
+
+        // Autofill and passwords is the first row of the safety and protection group in every
+        // arm, followed by Privacy and security.
+        CharSequence firstRow = getRowAccessibilityLabel(MainSettings.PREF_AUTOFILL_AND_PASSWORDS);
+        String groupName = mMainSettings.getString(R.string.prefs_group_safety_and_protection);
+        assertTrue(
+                "Unexpected label: " + firstRow,
+                firstRow != null && firstRow.toString().startsWith(groupName + ", "));
+        assertNull(getRowAccessibilityLabel(MainSettings.PREF_PRIVACY));
+    }
+
+    @Test
+    @SmallTest
+    @DisableFeatures(ChromeFeatureList.SETTINGS_IA_REORGANIZATION)
+    public void testSettingsIaReorganizationDisabled_noGroupNameAnnounced() {
+        startSettings();
+
+        Assert.assertFalse(
+                mMainSettings.getListView().getCompatAccessibilityDelegate()
+                        instanceof SectionTitleAccessibilityDelegate);
+    }
+
+    /** Returns the content description accessibility services get for the row of {@code key}. */
+    private @Nullable CharSequence getRowAccessibilityLabel(String key) {
+        RecyclerView listView = mMainSettings.getListView();
+        int position =
+                ThreadUtils.runOnUiThreadBlocking(
+                        () -> {
+                            PreferenceGroupAdapter adapter =
+                                    (PreferenceGroupAdapter) listView.getAdapter();
+                            int adapterPosition =
+                                    adapter.getPreferenceAdapterPosition(
+                                            mMainSettings.findPreference(key));
+                            listView.scrollToPosition(adapterPosition);
+                            return adapterPosition;
+                        });
+        // scrollToPosition() lays out asynchronously, so wait for the row to be bound.
+        CriteriaHelper.pollUiThread(
+                () -> listView.findViewHolderForAdapterPosition(position) != null);
+        return ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    RecyclerView.ViewHolder holder =
+                            listView.findViewHolderForAdapterPosition(position);
+                    Assert.assertNotNull(holder);
+                    // Query the list's item delegate directly: RecyclerView only attaches it to
+                    // rows while an accessibility service is enabled.
+                    AccessibilityNodeInfoCompat info = AccessibilityNodeInfoCompat.obtain();
+                    listView.getCompatAccessibilityDelegate()
+                            .getItemDelegate()
+                            .onInitializeAccessibilityNodeInfo(holder.itemView, info);
+                    return info.getContentDescription();
+                });
+    }
+
+    @Test
+    @SmallTest
+    @EnableFeatures(ChromeFeatureList.SETTINGS_IA_REORGANIZATION)
+    public void testSettingsIaReorganization_rowsHaveSummaries() {
+        startSettings();
+
+        Assert.assertEquals(
+                mMainSettings.getString(R.string.prefs_summary_privacy),
+                mMainSettings.findPreference(MainSettings.PREF_PRIVACY).getSummary().toString());
+        Assert.assertEquals(
+                mMainSettings.getString(R.string.prefs_summary_languages),
+                mMainSettings.findPreference(MainSettings.PREF_LANGUAGES).getSummary().toString());
+        Assert.assertNull(mMainSettings.findPreference(MainSettings.PREF_DOWNLOADS).getSummary());
+    }
+
+    @Test
+    @SmallTest
+    @EnableFeatures(ChromeFeatureList.SETTINGS_IA_REORGANIZATION)
+    public void testSettingsIaReorganization_valueSummariesAreKept() {
+        Mockito.doReturn(true).when(mMockTemplateUrlService).isLoaded();
+        configureMockSearchEngine();
+
+        startSettings();
+
+        Assert.assertEquals(
+                SEARCH_ENGINE_SHORT_NAME,
+                mMainSettings
+                        .findPreference(MainSettings.PREF_SEARCH_ENGINE)
+                        .getSummary()
+                        .toString());
+        // The homepage row isn't shown on every device, e.g. when it moves into appearance.
+        Preference homepage = mMainSettings.findPreference(MainSettings.PREF_HOMEPAGE);
+        if (homepage != null) {
+            Assert.assertEquals(
+                    mMainSettings.getString(R.string.text_on), homepage.getSummary().toString());
+        }
+    }
+
+    @Test
+    @SmallTest
+    @DisableFeatures(ChromeFeatureList.SETTINGS_IA_REORGANIZATION)
+    public void testSettingsIaReorganizationDisabled_noRowSummaries() {
+        startSettings();
+
+        Assert.assertNull(mMainSettings.findPreference(MainSettings.PREF_PRIVACY).getSummary());
+        Assert.assertNull(mMainSettings.findPreference(MainSettings.PREF_LANGUAGES).getSummary());
     }
 
     @Test
@@ -1223,6 +1336,41 @@ public class MainSettingsFragmentTest {
 
     @Test
     @SmallTest
+    public void testTtcSettingsShownWhenTtcIsAvailable() {
+        FeatureOverrides.enable(ChromeFeatureList.TTC);
+        TtcKeyedService service = Mockito.mock(TtcKeyedService.class);
+        when(service.isEnabled()).thenReturn(true);
+        TtcKeyedServiceFactory.setForTesting(service);
+
+        startSettings();
+
+        assertSettingsExists(MainSettings.PREF_TTC, TtcSettings.class);
+
+        updateSearchIndex();
+        verify(mSearchIndexDataMock, never())
+                .removeEntry(
+                        MainSettings.SEARCH_INDEX_DATA_PROVIDER.getUniqueId(MainSettings.PREF_TTC));
+    }
+
+    @Test
+    @SmallTest
+    public void testTtcSettingsHiddenWhenTtcIsUnavailable() {
+        FeatureOverrides.disable(ChromeFeatureList.TTC);
+
+        startSettings();
+
+        Assert.assertNull(
+                "TTC settings should be hidden when TTC can't be used",
+                mMainSettings.findPreference(MainSettings.PREF_TTC));
+
+        updateSearchIndex();
+        verify(mSearchIndexDataMock)
+                .removeEntry(
+                        MainSettings.SEARCH_INDEX_DATA_PROVIDER.getUniqueId(MainSettings.PREF_TTC));
+    }
+
+    @Test
+    @SmallTest
     public void testNotificationSettings_launchesInNewTask() {
         Assume.assumeTrue(supportNotificationSettings());
         startSettings();
@@ -1548,6 +1696,16 @@ public class MainSettingsFragmentTest {
         ThreadUtils.runOnUiThreadBlocking(clickablePref::performClick);
         verify(mTestTracker).notifyEvent(EventConstants.SETTINGS_ON_STARTUP_OPENED);
         assertEquals(titleWithoutNewLabel, clickablePref.getTitle().toString());
+    }
+
+    /** Runs the main settings search index update for dynamic rows on mSearchIndexDataMock. */
+    private void updateSearchIndex() {
+        ThreadUtils.runOnUiThreadBlocking(
+                () ->
+                        MainSettings.SEARCH_INDEX_DATA_PROVIDER.updateDynamicPreferences(
+                                mSettingsTestRule.getActivity(),
+                                mSearchIndexDataMock,
+                                mMainSettings.getProfile()));
     }
 
     private void startSettings() {

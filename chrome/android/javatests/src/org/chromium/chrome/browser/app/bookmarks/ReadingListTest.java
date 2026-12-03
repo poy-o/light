@@ -296,7 +296,6 @@ public class ReadingListTest {
 
     @Test
     @SmallTest
-    @DisableIf.Device(DeviceFormFactor.DESKTOP_FREEFORM) // crbug.com/511287565
     public void testReadingListItemMenuItems_ReadItem() throws Exception {
         SigninPromoCoordinator.disablePromoForTesting();
         BookmarkId id = addReadingListBookmark(TEST_PAGE_TITLE_GOOGLE, mTestUrlA);
@@ -370,7 +369,6 @@ public class ReadingListTest {
 
     @Test
     @SmallTest
-    @DisableIf.Device(DeviceFormFactor.DESKTOP_FREEFORM) // crbug.com/511287565
     public void testReadingListEmptyStateView() throws Exception {
         SigninPromoCoordinator.disablePromoForTesting();
         openBookmarkManager();
@@ -395,10 +393,14 @@ public class ReadingListTest {
     @Test
     @SmallTest
     @Restriction({DeviceFormFactor.PHONE})
-    @DisabledTest(message = "Flaky, crbug.com/409606217")
     public void testReadingListOpenInRegularTab() throws Exception {
         SigninPromoCoordinator.disablePromoForTesting();
-        addReadingListBookmark(TEST_PAGE_TITLE_GOOGLE, mTestUrlA);
+        GURL testUrl =
+                new GURL(
+                        mActivityTestRule
+                                .getTestServer()
+                                .getURL("/chrome/test/data/android/google.html"));
+        addReadingListBookmark(TEST_PAGE_TITLE_GOOGLE, testUrl);
 
         openBookmarkManager();
         openRootFolder();
@@ -417,7 +419,7 @@ public class ReadingListTest {
                     Tab activityTab = activity.getActivityTab();
                     Criteria.checkThat(activityTab, Matchers.notNullValue());
                     Criteria.checkThat(activityTab.getUrl(), Matchers.notNullValue());
-                    Criteria.checkThat(activityTab.getUrl(), Matchers.is(mTestUrlA));
+                    Criteria.checkThat(activityTab.getUrl(), Matchers.is(testUrl));
                     Criteria.checkThat(activityTab.isIncognito(), Matchers.is(false));
                 });
         pressBack();

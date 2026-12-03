@@ -113,7 +113,8 @@ export class SettingsSearchEngineListDialogElement extends
     }
   }
 
-  override firstUpdated() {
+  override firstUpdated(changedProperties: PropertyValues<this>) {
+    super.firstUpdated(changedProperties);
     // The title is in the header slot rather than the title slot, so that the
     // "More options" button can be next to it without being in the <h2>.
     this.$.dialog.setTitleAriaLabel(this.getTitle_());
@@ -129,8 +130,9 @@ export class SettingsSearchEngineListDialogElement extends
 
   protected getTitle_(): string {
     return loadTimeData.getString(
-        this.pickerWithMoreEnginesEnabled_ ? 'searchEnginesPickerTitle' :
-                                             'searchPageTitle');
+        this.pickerWithMoreEnginesEnabled_ || this.settingsRefresh2026Enabled_ ?
+            'searchEnginesPickerTitle' :
+            'searchPageTitle');
   }
 
   protected getSubtitle_(): string {

@@ -160,18 +160,26 @@ source_set("screenshot_service") {
 }
 
 source_set("page_embeddings") {
-  public = [ "page_embeddings_service_factory.h" ]
-  sources = [ "page_embeddings_service_factory.cc" ]
+  public = [
+    "page_embeddings_dark_experiment_service.h",
+    "page_embeddings_dark_experiment_service_factory.h",
+    "page_embeddings_service_factory.h",
+  ]
+  sources = [
+    "page_embeddings_dark_experiment_service.cc",
+    "page_embeddings_dark_experiment_service_factory.cc",
+    "page_embeddings_service_factory.cc",
+  ]
   public_deps = [
     "//base",
     "//chrome/browser/profiles:profile",
+    "//components/keyed_service/core",
     "//components/page_content_annotations/content:page_embeddings",
   ]
   deps = [
     ":extraction_service",
     "//chrome/browser/passage_embeddings",
     "//chrome/common:chrome_features",
-    "//components/keyed_service/core",
     "//components/passage_embeddings/core",
   ]
 }
@@ -311,7 +319,10 @@ if (is_android) {
 
 source_set("unit_tests") {
   testonly = true
-  sources = [ "page_content_annotations_web_contents_observer_unittest.cc" ]
+  sources = [
+    "page_content_annotations_web_contents_observer_unittest.cc",
+    "page_embeddings_dark_experiment_service_factory_unittest.cc",
+  ]
   deps = [
     ":extraction_service",
     ":page_content_annotations",
@@ -384,4 +395,28 @@ source_set("test_support") {
     "//testing/gtest",
     "//url",
   ]
+}
+
+if (!is_android) {
+  source_set("interactive_ui_tests") {
+    testonly = true
+    defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
+    sources = [ "page_content_edit_context_interactive_uitest.cc" ]
+    deps = [
+      "//base",
+      "//base/test:test_support",
+      "//chrome/test:test_support",
+      "//chrome/test/base:chrome_test_utils",
+      "//chrome/test/base:interactive_test_utils",
+      "//components/optimization_guide/content/browser",
+      "//components/optimization_guide/proto:optimization_guide_proto",
+      "//components/page_content_annotations/core:features",
+      "//content/public/browser",
+      "//content/test:test_support",
+      "//net:test_support",
+      "//testing/gtest",
+      "//third_party/blink/public/common",
+      "//url",
+    ]
+  }
 }

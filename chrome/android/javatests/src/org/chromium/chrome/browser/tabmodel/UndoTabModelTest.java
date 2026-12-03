@@ -11,10 +11,10 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
-import static org.chromium.chrome.browser.tasks.tab_management.TabUiTestHelper.enterTabSwitcher;
 import static org.chromium.chrome.test.util.ChromeTabUtils.getTabCountOnUiThread;
 
 import android.os.Build.VERSION_CODES;
+import android.util.SparseIntArray;
 
 import androidx.test.filters.MediumTest;
 import androidx.test.platform.app.InstrumentationRegistry;
@@ -48,9 +48,11 @@ import org.chromium.chrome.browser.multiwindow.MultiWindowTestHelper;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.chrome.browser.tab.TabSelectionType;
+import org.chromium.chrome.browser.tabmodel.undo.UndoClosureCallback;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
+import org.chromium.chrome.test.transit.hub.RegularTabSwitcherStation;
 import org.chromium.chrome.test.util.ChromeTabUtils;
 import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.ui.base.DeviceFormFactor;
@@ -60,6 +62,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Tests undo and restoring of tabs in a {@link TabModel}. These tests require native initialization
@@ -74,30 +77,13 @@ public class UndoTabModelTest {
 
     @Before
     public void setUp() throws InterruptedException {
-        mActivityTestRule.startOnBlankPage();
-        CriteriaHelper.pollUiThread(
-                () ->
-                        mActivityTestRule
-                                .getActivity()
-                                .getTabModelSelector()
-                                .isTabStateInitialized());
         // When closing the last tab we enter the tab switcher. Just start there to ensure
         // determinism.
-        enterTabSwitcher(mActivityTestRule.getActivity());
-
-        // Ensure the 0th tab in the regular tab model is selected.
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> {
-                    TabModelSelector selector =
-                            mActivityTestRule.getActivity().getTabModelSelector();
-                    selector.selectModel(false);
-                    selector.getModel(false).setIndex(0, TabSelectionType.FROM_USER);
-                    assertEquals(1, selector.getModel(false).getCount());
-                    assertTrue(selector.getModel(false).isActiveModel());
-                });
+        RegularTabSwitcherStation tabSwitcher =
+                mActivityTestRule.startOnBlankPage().openRegularTabSwitcher();
 
         // Disable snackbars from the {@link UndoBarController} which can break this test.
-        mActivityTestRule.getActivity().getSnackbarManager().disableForTesting();
+        tabSwitcher.getActivity().getSnackbarManager().disableForTesting();
     }
 
     @After
@@ -1881,7 +1867,7 @@ public class UndoTabModelTest {
     @Test
     @MediumTest
     @Restriction(DeviceFormFactor.PHONE) // Closing all tabs closes the window on tablets.
-    public void testUndoRunnable() throws TimeoutException {
+    public void testUndoCallback() throws TimeoutException {
         final boolean isIncognito = false;
         final TabModel model =
                 mActivityTestRule.getActivity().getTabModelSelector().getModel(isIncognito);
@@ -1889,8 +1875,13 @@ public class UndoTabModelTest {
         Tab tab0 = ThreadUtils.runOnUiThreadBlocking(() -> model.getTabAt(0));
         Tab tab1 = createTab(isIncognito);
 
-        final CallbackHelper undoRunnableHelper = new CallbackHelper();
-        Runnable undoRunnable = () -> undoRunnableHelper.notifyCalled();
+        final CallbackHelper undoCallbackHelper = new CallbackHelper();
+        final AtomicReference<SparseIntArray> capturedTabIds = new AtomicReference<>();
+        UndoClosureCallback undoCallback =
+                oldToNewTabIds -> {
+                    capturedTabIds.set(oldToNewTabIds);
+                    undoCallbackHelper.notifyCalled();
+                };
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
@@ -1898,12 +1889,16 @@ public class UndoTabModelTest {
                             .closeTabs(
                                     TabClosureParams.closeTab(tab0)
                                             .allowUndo(true)
-                                            .withUndoRunnable(undoRunnable)
+                                            .withUndoCallback(undoCallback)
                                             .build(),
                                     /* allowDialog= */ false);
                 });
         cancelTabClosure(model, tab0);
-        assertEquals(1, undoRunnableHelper.getCallCount());
+        assertEquals(1, undoCallbackHelper.getCallCount());
+        SparseIntArray singleTabIds = capturedTabIds.getAndSet(null);
+        assertNotNull(singleTabIds);
+        assertEquals(1, singleTabIds.size());
+        assertEquals(tab0.getId(), singleTabIds.get(tab0.getId(), Tab.INVALID_TAB_ID));
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
@@ -1912,15 +1907,20 @@ public class UndoTabModelTest {
                                     TabClosureParams.closeTabs(List.of(tab0, tab1))
                                             .allowUndo(true)
                                             .tabClosingSource(TabClosingSource.GRID_TAB_SWITCHER)
-                                            .withUndoRunnable(undoRunnable)
+                                            .withUndoCallback(undoCallback)
                                             .build(),
                                     /* allowDialog= */ false);
                 });
         cancelTabClosure(model, tab0);
         // Should not increment yet.
-        assertEquals(1, undoRunnableHelper.getCallCount());
+        assertEquals(1, undoCallbackHelper.getCallCount());
         cancelTabClosure(model, tab1);
-        assertEquals(2, undoRunnableHelper.getCallCount());
+        assertEquals(2, undoCallbackHelper.getCallCount());
+        SparseIntArray multiTabIds = capturedTabIds.getAndSet(null);
+        assertNotNull(multiTabIds);
+        assertEquals(2, multiTabIds.size());
+        assertEquals(tab0.getId(), multiTabIds.get(tab0.getId(), Tab.INVALID_TAB_ID));
+        assertEquals(tab1.getId(), multiTabIds.get(tab1.getId(), Tab.INVALID_TAB_ID));
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
@@ -1929,14 +1929,19 @@ public class UndoTabModelTest {
                                     TabClosureParams.closeAllTabs()
                                             .allowUndo(true)
                                             .tabClosingSource(TabClosingSource.GRID_TAB_SWITCHER)
-                                            .withUndoRunnable(undoRunnable)
+                                            .withUndoCallback(undoCallback)
                                             .build(),
                                     /* allowDialog= */ false);
                 });
         cancelTabClosure(model, tab0);
         // Should not increment yet.
-        assertEquals(2, undoRunnableHelper.getCallCount());
+        assertEquals(2, undoCallbackHelper.getCallCount());
         cancelTabClosure(model, tab1);
-        assertEquals(3, undoRunnableHelper.getCallCount());
+        assertEquals(3, undoCallbackHelper.getCallCount());
+        SparseIntArray closeAllTabIds = capturedTabIds.getAndSet(null);
+        assertNotNull(closeAllTabIds);
+        assertEquals(2, closeAllTabIds.size());
+        assertEquals(tab0.getId(), closeAllTabIds.get(tab0.getId(), Tab.INVALID_TAB_ID));
+        assertEquals(tab1.getId(), closeAllTabIds.get(tab1.getId(), Tab.INVALID_TAB_ID));
     }
 }

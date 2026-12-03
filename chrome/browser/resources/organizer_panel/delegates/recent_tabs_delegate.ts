@@ -81,7 +81,8 @@ export class RecentTabsDelegate implements
     </organizer-zero-state>`;
   }
 
-  onItemClick(item: OrganizerListSectionItem<RecentlyClosedItem>) {
+  onItemClick(item: OrganizerListSectionItem<RecentlyClosedItem>):
+      Promise<void> {
     const data = item.data;
     assert(data);
     if (isTabGroup(data)) {
@@ -96,7 +97,7 @@ export class RecentTabsDelegate implements
     }
     const id =
         isTabGroup(data) || isSplitView(data) ? data.sessionId : data.tabId;
-    this.browserProxy_.handler.openRecentlyClosedEntry(id);
+    return this.browserProxy_.handler.openRecentlyClosedEntry(id);
   }
 
   getItemClickAction(): Action {
@@ -176,6 +177,7 @@ export class RecentTabsDelegate implements
   private tabToSectionItem_(tab: RecentlyClosedTab):
       OrganizerListSectionItem<RecentlyClosedItem> {
     return {
+      id: tab.tabId.toString(),
       title: [tab.title],
       description: tab.lastActiveElapsedText ?
           [{text: tab.lastActiveElapsedText, matchable: false}] :
@@ -202,6 +204,7 @@ export class RecentTabsDelegate implements
         {text: splitView.tabTitles[0]!}, {text: splitView.tabTitles[1]!});
 
     return {
+      id: splitView.sessionId.toString(),
       title: [loadTimeData.getString('splitView')],
       ariaLabel: [
         loadTimeData.getString('splitView'),
@@ -230,6 +233,7 @@ export class RecentTabsDelegate implements
       ariaDescription.push(tabGroup.lastActiveElapsedText);
     }
     return {
+      id: tabGroup.sessionId.toString(),
       title: [title],
       ariaLabel: [loadTimeData.getString('tabGroup'), title],
       description: tabGroup.lastActiveElapsedText ?

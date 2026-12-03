@@ -5,6 +5,7 @@
 package org.chromium.chrome.browser.ntp_customization.theme;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -21,6 +22,7 @@ import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Matrix;
 import android.graphics.Point;
+import android.graphics.drawable.BitmapDrawable;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
@@ -143,21 +145,31 @@ public class NtpBackgroundImageCoordinatorUnitTest {
     }
 
     @Test
-    public void testCleanBackground() {
-        mCoordinator.clearBackground();
-
-        assertNull(mPropertyModel.get(NtpBackgroundImageProperties.BACKGROUND_IMAGE));
+    public void testClearBackground() {
+        testClearBackgroundImpl(mCoordinator::clearBackground);
     }
 
     @Test
     public void testDestroy() {
+        testClearBackgroundImpl(mCoordinator::destroy);
+    }
+
+    private void testClearBackgroundImpl(Runnable clearAction) {
         mCoordinator.setBackground(
                 mBitmap, mBackgroundImageInfo, NtpBackgroundType.THEME_COLLECTION);
+        ImageView imageView = mRootView.findViewById(R.id.image_view);
+        assertEquals(mBitmap, mPropertyModel.get(NtpBackgroundImageProperties.BACKGROUND_IMAGE));
+        assertNotNull(mCoordinator.getCachedBackgroundImageInfoForTesting());
+        assertEquals(mBitmap, ((BitmapDrawable) imageView.getDrawable()).getBitmap());
         verify(mUiConfig).addObserver(mDisplayStyleObserverArgumentCaptor.capture());
-        mCoordinator.destroy();
+
+        clearAction.run();
 
         // Verify that UiConfig.removeObserver() was called with the exact same observer instance.
         verify(mUiConfig).removeObserver(eq(mDisplayStyleObserverArgumentCaptor.getValue()));
+        assertNull(mPropertyModel.get(NtpBackgroundImageProperties.BACKGROUND_IMAGE));
+        assertNull(mCoordinator.getCachedBackgroundImageInfoForTesting());
+        assertNull(imageView.getDrawable());
     }
 
     @Test
@@ -167,6 +179,32 @@ public class NtpBackgroundImageCoordinatorUnitTest {
 
         // Verify that UiConfig.removeObserver() wasn't called since no observer was added before.
         verify(mUiConfig, never()).removeObserver(any(DisplayStyleObserver.class));
+    }
+
+    @Test
+    @Config(qualifiers = "port")
+    public void testSetBackground_afterClearBackground() {
+        mCoordinator.setBackground(
+                mBitmap, mBackgroundImageInfo, NtpBackgroundType.THEME_COLLECTION);
+        mCoordinator.clearBackground();
+        clearInvocations(mUiConfig);
+
+        Matrix newPortraitMatrix = new Matrix();
+        newPortraitMatrix.setScale(3.0f, 3.0f);
+        BackgroundImageInfo newBackgroundImageInfo =
+                new BackgroundImageInfo(
+                        newPortraitMatrix,
+                        mLandscapeMatrix,
+                        mBackgroundImageInfo.getPortraitWindowSize(),
+                        mBackgroundImageInfo.getLandscapeWindowSize());
+        mCoordinator.setBackground(mBitmap, newBackgroundImageInfo, IMAGE_FROM_DISK);
+
+        // Verifies the observer is added again and the matrix is applied with the new info.
+        verify(mUiConfig).addObserver(mDisplayStyleObserverArgumentCaptor.capture());
+        assertEquals(newBackgroundImageInfo, mCoordinator.getCachedBackgroundImageInfoForTesting());
+        mDisplayStyleObserverArgumentCaptor.getValue().onDisplayStyleChanged(null);
+        assertEquals(
+                newPortraitMatrix, mPropertyModel.get(NtpBackgroundImageProperties.IMAGE_MATRIX));
     }
 
     @Test

@@ -8,6 +8,7 @@
 #include <stdint.h>
 
 #include <array>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -29,6 +30,7 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/renderer_preferences_util.h"
 #include "chrome/browser/ui/prefs/pref_watcher.h"
+#include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_user_profile.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/common/pref_names_util.h"
@@ -55,7 +57,6 @@
 #include "components/browser_ui/accessibility/android/font_size_prefs_android.h"
 #include "ui/base/device_form_factor.h"
 #else  // !BUILDFLAG(IS_ANDROID)
-#include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_user_profile.h"
 #include "chrome/browser/ui/zoom/chrome_zoom_level_prefs.h"
 #endif
 
@@ -350,13 +351,9 @@ void RegisterLocalizedFontPref(user_prefs::PrefRegistrySyncable* registry,
 // Returns the profile whose prefs `contents` uses. For a WebContents in
 // TopChromeWebUIProfile, which has no user prefs, this is its user profile.
 Profile* GetProfileForPrefs(WebContents* contents) {
-#if BUILDFLAG(IS_ANDROID)
-  return Profile::FromBrowserContext(contents->GetBrowserContext());
-#else
   Profile* profile = webui::GetUserProfile(contents);
   CHECK(profile);
   return profile;
-#endif
 }
 
 }  // namespace
@@ -469,7 +466,11 @@ void PrefsTabHelper::RegisterProfilePrefs(
   const bool defer_script_font_resolution =
       base::FeatureList::IsEnabled(features::kDeferScriptFontPrefResolution);
 #endif
-  UScriptCode browser_script = GetScriptOfBrowserLocale(locale);
+  // Looking up the script of the UI locale loads ICU locale data, which takes
+  // milliseconds, so it is done only once a pref for a specific script needs
+  // it. GetScriptOfBrowserLocale() never returns USCRIPT_COMMON (it returns
+  // USCRIPT_INVALID_CODE on failure), so prefs for it are never suppressed.
+  std::optional<UScriptCode> browser_script;
   for (FontDefault pref : kFontDefaults) {
 #if BUILDFLAG(IS_WIN)
     if (pref.pref_name == prefs::kWebKitFixedFontFamily) {
@@ -481,6 +482,13 @@ void PrefsTabHelper::RegisterProfilePrefs(
 #endif
 
     UScriptCode pref_script = GetScriptOfFontPref(pref.pref_name);
+    bool is_browser_script = false;
+    if (pref_script != USCRIPT_COMMON) {
+      if (!browser_script) {
+        browser_script = GetScriptOfBrowserLocale(locale);
+      }
+      is_browser_script = pref_script == *browser_script;
+    }
 
     // Suppress this default font pref value if it is for the primary script of
     // the browser's UI locale.  For example, if the pref is for the sans-serif
@@ -494,7 +502,7 @@ void PrefsTabHelper::RegisterProfilePrefs(
     // can possibly be removed later if users can easily access per-script font
     // prefs (e.g., via the extensions workflow), or the problem turns out to
     // not be really critical after all.
-    if (browser_script != pref_script) {
+    if (!is_browser_script) {
       std::string value = l10n_util::GetStringUTF8(pref.resource_id);
 #if PREFS_FONT_LIST
       if (value.starts_with(',') &&

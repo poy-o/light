@@ -1053,6 +1053,112 @@ public class BottomSheetCoordinatorUnitTest {
     }
 
     @Test
+    public void testKeyboardOnPrepareDuringSettleAnimation_RestoresTargetState() {
+        setupBottomSheetForKeyboardTest();
+        InsetObserver.WindowInsetsAnimationListener listener =
+                mInsetsAnimationListenerCaptor.getValue();
+
+        mBottomSheet.setSheetState(SheetState.PEEK, false);
+        mBottomSheet.setSheetState(SheetState.HALF, /* animate= */ true);
+        assertEquals(SheetState.SCROLLING, mBottomSheet.getSheetState());
+        assertEquals(SheetState.HALF, mBottomSheet.getTargetSheetState());
+
+        WindowInsetsAnimationCompat imeAnimation =
+                new WindowInsetsAnimationCompat(WindowInsetsCompat.Type.ime(), null, 50);
+        listener.onPrepare(imeAnimation);
+
+        assertEquals(SheetState.HALF, mBottomSheet.getStateBeforeKeyboardShownForTesting());
+        assertTrue(mBottomSheet.hasKeyboardTokenForTesting());
+
+        mKeyboardInsetSupplier.set(150);
+        BottomSheetCoordinator.setSmallScreenForTesting(true);
+        mSheetContainer.layout(0, 0, SHEET_CONTAINER_WIDTH, 50);
+        mBottomSheet.endAnimations();
+        assertEquals(SheetState.FULL, mBottomSheet.getSheetState());
+
+        BottomSheetCoordinator.setSmallScreenForTesting(false);
+        mKeyboardInsetSupplier.set(0);
+        listener.onEnd(imeAnimation);
+        mSheetContainer.layout(0, 0, SHEET_CONTAINER_WIDTH, SHEET_CONTAINER_HEIGHT);
+
+        assertEquals(SheetState.HALF, mBottomSheet.getSheetState());
+        assertEquals(SheetState.NONE, mBottomSheet.getStateBeforeKeyboardShownForTesting());
+        assertFalse(mBottomSheet.hasKeyboardTokenForTesting());
+    }
+
+    @Test
+    public void testKeyboardOnPrepareDuringUserDrag_DoesNotCacheScrolling() {
+        setupBottomSheetForKeyboardTest();
+        InsetObserver.WindowInsetsAnimationListener listener =
+                mInsetsAnimationListenerCaptor.getValue();
+
+        mBottomSheet.setSheetOffset(100f, /* shouldAnimate= */ false);
+        assertEquals(SheetState.SCROLLING, mBottomSheet.getSheetState());
+        assertEquals(SheetState.NONE, mBottomSheet.getTargetSheetState());
+
+        WindowInsetsAnimationCompat imeAnimation =
+                new WindowInsetsAnimationCompat(WindowInsetsCompat.Type.ime(), null, 50);
+        listener.onPrepare(imeAnimation);
+
+        assertEquals(SheetState.NONE, mBottomSheet.getStateBeforeKeyboardShownForTesting());
+        assertFalse(mBottomSheet.hasKeyboardTokenForTesting());
+
+        mKeyboardInsetSupplier.set(150);
+        listener.onStart(imeAnimation, null);
+        mBottomSheet.setSheetState(SheetState.FULL, false);
+
+        mKeyboardInsetSupplier.set(0);
+        listener.onEnd(imeAnimation);
+        mSheetContainer.layout(0, 0, SHEET_CONTAINER_WIDTH, SHEET_CONTAINER_HEIGHT);
+
+        assertEquals(SheetState.FULL, mBottomSheet.getSheetState());
+        assertEquals(SheetState.NONE, mBottomSheet.getStateBeforeKeyboardShownForTesting());
+        assertFalse(mBottomSheet.hasKeyboardTokenForTesting());
+    }
+
+    @Test
+    public void testKeyboardOnPrepare_DragInterruptingSettleSkipsCaching() {
+        setupBottomSheetForKeyboardTest();
+        InsetObserver.WindowInsetsAnimationListener listener =
+                mInsetsAnimationListenerCaptor.getValue();
+
+        mBottomSheet.setSheetState(SheetState.PEEK, false);
+        mBottomSheet.setSheetState(SheetState.HALF, /* animate= */ true);
+        assertEquals(SheetState.SCROLLING, mBottomSheet.getSheetState());
+        assertEquals(SheetState.HALF, mBottomSheet.getTargetSheetState());
+
+        BottomSheetSwipeDetector swipeDetector = mock(BottomSheetSwipeDetector.class);
+        when(swipeDetector.isScrolling()).thenReturn(true);
+        mBottomSheet.getMediatorForTesting().setSwipeDetectorForTesting(swipeDetector);
+
+        // Interrupting the settle animation with a drag cancels the animator while leaving
+        // mTargetState as HALF.
+        mBottomSheet.setSheetOffset(100f, /* shouldAnimate= */ false);
+        assertEquals(SheetState.SCROLLING, mBottomSheet.getSheetState());
+        assertEquals(SheetState.HALF, mBottomSheet.getTargetSheetState());
+
+        WindowInsetsAnimationCompat imeAnimation =
+                new WindowInsetsAnimationCompat(WindowInsetsCompat.Type.ime(), null, 50);
+        listener.onPrepare(imeAnimation);
+
+        assertEquals(SheetState.NONE, mBottomSheet.getStateBeforeKeyboardShownForTesting());
+        assertFalse(mBottomSheet.hasKeyboardTokenForTesting());
+
+        mKeyboardInsetSupplier.set(150);
+        listener.onStart(imeAnimation, null);
+        when(swipeDetector.isScrolling()).thenReturn(false);
+        mBottomSheet.setSheetState(SheetState.FULL, false);
+
+        mKeyboardInsetSupplier.set(0);
+        listener.onEnd(imeAnimation);
+        mSheetContainer.layout(0, 0, SHEET_CONTAINER_WIDTH, SHEET_CONTAINER_HEIGHT);
+
+        assertEquals(SheetState.FULL, mBottomSheet.getSheetState());
+        assertEquals(SheetState.NONE, mBottomSheet.getStateBeforeKeyboardShownForTesting());
+        assertFalse(mBottomSheet.hasKeyboardTokenForTesting());
+    }
+
+    @Test
     public void testCancelRevertStateDueToHeightChange() {
         setupBottomSheetForKeyboardTest();
         InsetObserver.WindowInsetsAnimationListener listener =
@@ -3808,8 +3914,7 @@ public class BottomSheetCoordinatorUnitTest {
         assertEquals(935, mBottomSheet.getProjectedContentHeightForIme());
         when(content.getMaxResizeContentHeightRatio()).thenReturn(MAX_HEIGHT_RATIO);
 
-        // 3. handlebarHeight > 0 in RESIZE_CONTENT vs non-RESIZE_CONTENT
-        // For RESIZE_CONTENT, handlebar height is NOT subtracted.
+        // 3. No handlebar vs handlebar > 0 in non-RESIZE_CONTENT.
         assertEquals(1100, mBottomSheet.getProjectedContentHeightForIme());
 
         // For non-RESIZE_CONTENT, handlebar height IS subtracted.
@@ -3847,9 +3952,11 @@ public class BottomSheetCoordinatorUnitTest {
 
     @Test
     public void
-            testGetProjectedContentHeightForIme_ResizeContentWithHandlebar_DoesNotSubtractHandlebar() {
+            testGetProjectedContentHeightForIme_ResizeContentWithHandlebar_SubtractsHandlebar() {
         mActivity.getWindow().getDecorView().layout(0, 0, 1080, 2000);
         measureAndLayoutContainer(1080, 2000);
+        when(mInsetObserver.getLastRawWindowInsets())
+                .thenReturn(new WindowInsetsCompat.Builder().build());
 
         BottomSheetContent content =
                 buildContent(/* supportsLargeFormFactor= */ false, 0.5f, HeightMode.RESIZE_CONTENT);
@@ -3857,14 +3964,24 @@ public class BottomSheetCoordinatorUnitTest {
         mBottomSheet.showContent(content);
         mBottomSheet.setSheetState(SheetState.FULL, false);
 
+        ImageView handlebar = mBottomSheet.getView().getHandlebarForTesting();
+        int handlebarHeight = handlebar.getMeasuredHeight();
+        assertTrue(handlebarHeight > 0);
+
+        TouchRestrictingFrameLayout contentContainer =
+                mBottomSheet.getView().findViewById(R.id.bottom_sheet_content);
+        MarginLayoutParams contentParams = (MarginLayoutParams) contentContainer.getLayoutParams();
+        assertEquals(handlebarHeight, contentParams.topMargin);
+        assertEquals(2000 - handlebarHeight, contentParams.height);
+
         WindowInsetsCompat insets =
                 new WindowInsetsCompat.Builder()
                         .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, 800))
                         .build();
         when(mInsetObserver.getLastRawWindowInsets()).thenReturn(insets);
 
-        // In RESIZE_CONTENT mode, container height is not reduced by handlebar height.
-        assertEquals(1200, mBottomSheet.getProjectedContentHeightForIme());
+        // In RESIZE_CONTENT mode, handlebar height is subtracted to match CONTENT_TOP_MARGIN.
+        assertEquals(1200 - handlebarHeight, mBottomSheet.getProjectedContentHeightForIme());
     }
 
     @Test

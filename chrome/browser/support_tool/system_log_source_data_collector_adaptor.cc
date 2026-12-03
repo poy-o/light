@@ -7,25 +7,27 @@
 #include <algorithm>
 #include <memory>
 #include <optional>
-#include <set>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #include "base/check.h"
-#include "base/files/file_util.h"
+#include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/location.h"
+#include "base/logging.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_util.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
 #include "chrome/browser/support_tool/data_collector.h"
+#include "chrome/browser/support_tool/data_collector_utils.h"
 #include "components/feedback/feedback_common.h"
 #include "components/feedback/redaction_tool/pii_types.h"
 #include "components/feedback/redaction_tool/redaction_tool.h"
 #include "components/feedback/system_logs/system_logs_source.h"
-#include "data_collector_utils.h"
 
 namespace {
 
@@ -54,7 +56,7 @@ std::pair<std::unique_ptr<system_logs::SystemLogsResponse>, PIIMap> DetectPII(
 // redacted versions. Takes the ownership of `system_logs_response` and returns
 // it back.
 std::unique_ptr<system_logs::SystemLogsResponse> RedactAndKeepSelectedPII(
-    const std::set<redaction::PIIType>& pii_types_to_keep,
+    redaction::PIITypeSet pii_types_to_keep,
     std::unique_ptr<system_logs::SystemLogsResponse> system_logs_response,
     scoped_refptr<redaction::RedactionToolContainer> redaction_tool_container) {
   CHECK(system_logs_response, base::NotFatalUntil::M163);
@@ -64,6 +66,21 @@ std::unique_ptr<system_logs::SystemLogsResponse> RedactAndKeepSelectedPII(
         redaction_tool->RedactAndKeepSelected(entry.second, pii_types_to_keep);
   }
   return system_logs_response;
+}
+
+// Validates that `key` is a safe single-component ASCII filename (avoiding
+// `FilePath::FromASCII` DCHECKs, NUL truncation, and nested subdirectories;
+// platform-specific checks like ':' on Windows are enforced by
+// `WriteNewFileUnderDirectory`).
+bool IsSafeLogFileKey(std::string_view key) {
+  if (key.empty() || key == "." || key == ".." || !base::IsStringASCII(key) ||
+      key.find('\0') != std::string_view::npos) {
+    return false;
+  }
+  return !std::ranges::any_of(key, [](char c) {
+    return base::FilePath::IsSeparator(
+        static_cast<base::FilePath::CharType>(c));
+  });
 }
 
 // Opens files in `target_directory` and writes entries in
@@ -76,10 +93,17 @@ bool WriteOutputFiles(
   CHECK(system_logs_response, base::NotFatalUntil::M163);
   bool success = true;
   for (auto& entry : *system_logs_response) {
-    if (!base::WriteFile(target_directory.AppendASCII(entry.first)
-                             .AddExtension(FILE_PATH_LITERAL(".log")),
-                         entry.second))
+    if (!IsSafeLogFileKey(entry.first)) {
+      LOG(ERROR) << "Refusing unsafe system log key";
       success = false;
+      continue;
+    }
+    base::FilePath relative_path = base::FilePath::FromASCII(entry.first)
+                                       .AddExtension(FILE_PATH_LITERAL(".log"));
+    if (!support_tool::WriteNewFileUnderDirectory(
+            target_directory, relative_path, entry.second)) {
+      success = false;
+    }
   }
   return success;
 }
@@ -144,7 +168,7 @@ void SystemLogSourceDataCollectorAdaptor::OnPIIDetected(
 }
 
 void SystemLogSourceDataCollectorAdaptor::ExportCollectedDataWithPII(
-    std::set<redaction::PIIType> pii_types_to_keep,
+    redaction::PIITypeSet pii_types_to_keep,
     base::FilePath target_directory,
     scoped_refptr<base::SequencedTaskRunner> task_runner_for_redaction_tool,
     scoped_refptr<redaction::RedactionToolContainer> redaction_tool_container,

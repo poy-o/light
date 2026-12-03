@@ -15,6 +15,7 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/gmock_move_support.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/run_until.h"
 #include "base/test/scoped_command_line.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
@@ -22,6 +23,7 @@
 #include "build/branding_buildflags.h"
 #include "build/build_config.h"
 #include "components/component_updater/component_updater_service.h"
+#include "components/component_updater/pref_names.h"
 #include "components/download/public/background_service/test/mock_download_service.h"
 #include "components/optimization_guide/core/delivery/model_util.h"
 #include "components/optimization_guide/core/delivery/prediction_model_download_observer.h"
@@ -169,6 +171,10 @@ class PredictionModelDownloadManagerTest : public testing::Test {
   void SetDownloadFailed(const std::string& guid) {
     download_manager()->OnDownloadFailed(
         proto::OptimizationTarget::OPTIMIZATION_TARGET_PAINFUL_PAGE_LOAD, guid);
+  }
+
+  void SetComponentUpdatesEnabled(bool enabled) {
+    local_state_prefs_->SetBoolean(::prefs::kComponentUpdatesEnabled, enabled);
   }
 
   void RunUntilIdle() { task_environment_.RunUntilIdle(); }
@@ -448,6 +454,68 @@ TEST_F(PredictionModelDownloadManagerTest, StartDownloadFailedToSchedule) {
       0);
 }
 
+TEST_F(PredictionModelDownloadManagerTest, StartDownloadSkippedForInFlightUrl) {
+  TestPredictionModelDownloadObserver observer;
+  download_manager()->AddObserver(&observer);
+  TurnOffDownloadVerification();
+
+  download::DownloadParams download_params;
+  EXPECT_CALL(*download_service(), StartDownload_(_))
+      .WillOnce(MoveArg<0>(&download_params));
+  download_manager()->StartDownload(
+      GURL("someurl"), proto::OPTIMIZATION_TARGET_PAINFUL_PAGE_LOAD,
+      /*scheduling_params=*/std::nullopt);
+  // The first download is still in flight, so this should not start another.
+  download_manager()->StartDownload(
+      GURL("someurl"), proto::OPTIMIZATION_TARGET_PAINFUL_PAGE_LOAD,
+      /*scheduling_params=*/std::nullopt);
+  std::move(download_params.callback)
+      .Run(download_params.guid,
+           download::DownloadParams::StartResult::ACCEPTED);
+  SetDownloadSucceeded(
+      download_params.guid,
+      PredictionModelDownloadFileStatus::kVerifiedCrxWithGoodModelFiles);
+  testing::Mock::VerifyAndClearExpectations(download_service());
+
+  // The downloaded model is still being processed, so the same URL should not
+  // be downloaded again.
+  EXPECT_CALL(*download_service(), StartDownload_(_)).Times(0);
+  download_manager()->StartDownload(
+      GURL("someurl"), proto::OPTIMIZATION_TARGET_PAINFUL_PAGE_LOAD,
+      /*scheduling_params=*/std::nullopt);
+  testing::Mock::VerifyAndClearExpectations(download_service());
+
+  EXPECT_TRUE(base::test::RunUntil(
+      [&]() { return observer.last_ready_model().has_value(); }));
+
+  // Once processing finished, the URL can be downloaded again.
+  EXPECT_CALL(*download_service(), StartDownload_(_));
+  download_manager()->StartDownload(
+      GURL("someurl"), proto::OPTIMIZATION_TARGET_PAINFUL_PAGE_LOAD,
+      /*scheduling_params=*/std::nullopt);
+}
+
+TEST_F(PredictionModelDownloadManagerTest, StartDownloadAfterCancel) {
+  download::DownloadParams download_params;
+  EXPECT_CALL(*download_service(), StartDownload_(_))
+      .WillOnce(MoveArg<0>(&download_params));
+  download_manager()->StartDownload(
+      GURL("someurl"), proto::OPTIMIZATION_TARGET_PAINFUL_PAGE_LOAD,
+      /*scheduling_params=*/std::nullopt);
+  std::move(download_params.callback)
+      .Run(download_params.guid,
+           download::DownloadParams::StartResult::ACCEPTED);
+  EXPECT_CALL(*download_service(), CancelDownload(Eq(download_params.guid)));
+  download_manager()->CancelAllPendingDownloads();
+  testing::Mock::VerifyAndClearExpectations(download_service());
+
+  // The canceled download should not prevent a new download of the URL.
+  EXPECT_CALL(*download_service(), StartDownload_(_));
+  download_manager()->StartDownload(
+      GURL("someurl"), proto::OPTIMIZATION_TARGET_PAINFUL_PAGE_LOAD,
+      /*scheduling_params=*/std::nullopt);
+}
+
 TEST_F(PredictionModelDownloadManagerTest, IsAvailableForDownloads) {
   EXPECT_TRUE(download_manager()->IsAvailableForDownloads());
 
@@ -458,6 +526,10 @@ TEST_F(PredictionModelDownloadManagerTest, IsAvailableForDownloads) {
 
 TEST_F(PredictionModelDownloadManagerTest,
        ShouldFetchModelsRequiresGoogleChromeApiKey) {
+  // `ShouldFetchModels()` also requires component updates, which Chrome for
+  // Testing disables by default.
+  SetComponentUpdatesEnabled(true);
+
   base::test::ScopedCommandLine scoped_command_line;
   scoped_command_line.GetProcessCommandLine()->RemoveSwitch(
       kGoogleApiKeyConfigurationCheckOverrideSwitch);
@@ -495,6 +567,24 @@ TEST_F(PredictionModelDownloadManagerTest,
     EXPECT_TRUE(google_apis::IsGoogleChromeAPIKeyUsed());
     EXPECT_TRUE(download_manager()->ShouldFetchModels());
   }
+}
+
+TEST_F(PredictionModelDownloadManagerTest,
+       ShouldFetchModelsRequiresComponentUpdatesEnabled) {
+  google_apis::DefaultApiKeys default_keys =
+      GetDefaultApiKeysFromDefinedValues();
+  default_keys.allow_unset_values = true;
+  default_keys.google_api_key = "official_api_key";
+  default_keys.is_using_google_chrome_keys = true;
+  google_apis::ApiKeyCache api_key_cache(default_keys);
+  auto scoped_override =
+      google_apis::SetScopedApiKeyCacheForTesting(&api_key_cache);
+
+  SetComponentUpdatesEnabled(true);
+  EXPECT_TRUE(download_manager()->ShouldFetchModels());
+
+  SetComponentUpdatesEnabled(false);
+  EXPECT_FALSE(download_manager()->ShouldFetchModels());
 }
 
 TEST_F(PredictionModelDownloadManagerTest,

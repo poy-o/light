@@ -48,6 +48,7 @@
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/webui/sanitized_image/sanitized_image_source.h"
 #include "chrome/browser/ui/webui/webui_embedding_context.h"
+#include "chrome/common/channel_info.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/common/url_constants.h"
 #include "chrome/common/webui_url_constants.h"
@@ -69,6 +70,7 @@
 #include "components/signin/public/identity_manager/primary_account_change_event.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/tabs/public/tab_interface.h"
+#include "components/version_info/channel.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
@@ -122,6 +124,7 @@
 #include "chrome/grit/webui_toolbar_shared_resources_map.h"
 #include "components/contextual_tasks/public/prefs.h"
 #include "components/feature_engagement/public/feature_constants.h"
+#include "ui/base/pointer/touch_ui_controller.h"
 #endif
 
 #if !BUILDFLAG(ENABLE_EXTENSIONS_CORE)
@@ -544,6 +547,11 @@ ContextualTasksUIBase::ContextualTasksUIBase(content::WebUI* web_ui)
             &ContextualTasksUIBase::OnCanPinOrUnpinMaybeChanged,
             base::Unretained(this)));
   }
+  if (ui::TouchUiController* touch_controller = ui::TouchUiController::Get()) {
+    touch_ui_subscription_ =
+        touch_controller->RegisterCallback(base::BindRepeating(
+            &ContextualTasksUIBase::OnTouchUiChanged, base::Unretained(this)));
+  }
 #endif
 
   std::vector<ui::ElementIdentifier> tracked_element_ids = {
@@ -797,6 +805,11 @@ base::DictValue ContextualTasksUIBase::GetContextualTasksLoadTimeData(
 
   dict.Set("isSmallDeviceFormFactor",
            ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_PHONE);
+  // Suppress the default webpage right-click menu on the side panel toolbar
+  // for branded release channels while keeping it available on local
+  // developer builds (Channel::UNKNOWN) for DevTools inspection.
+  dict.Set("suppressContextMenu",
+           chrome::GetChannel() != version_info::Channel::UNKNOWN);
 #if BUILDFLAG(IS_ANDROID)
   dict.Set("isUserFeedbackAllowed",
            profile->GetPrefs()->GetBoolean(prefs::kUserFeedbackAllowed));
@@ -870,6 +883,12 @@ void ContextualTasksUIBase::CreatePageHandler(
       if (auto* toolbar_page = GetToolbarPageRemote()) {
         toolbar_page->OnSidePanelPinStateChanged(is_pinned);
       }
+    }
+  }
+  if (layout_constants_version_ > 0) {
+    if (contextual_tasks_toolbar::mojom::Page* toolbar_page =
+            GetToolbarPageRemote()) {
+      toolbar_page->OnLayoutConstantsVersionChanged(layout_constants_version_);
     }
   }
 #endif
@@ -1029,6 +1048,14 @@ void ContextualTasksUIBase::OnActionsChanged() {
   if (auto* toolbar_page = GetToolbarPageRemote()) {
     toolbar_page->OnSidePanelPinStateChanged(
         contextual_tasks::GetEffectivePinState(GetProfile()));
+  }
+}
+
+void ContextualTasksUIBase::OnTouchUiChanged() {
+  ++layout_constants_version_;
+  if (contextual_tasks_toolbar::mojom::Page* toolbar_page =
+          GetToolbarPageRemote()) {
+    toolbar_page->OnLayoutConstantsVersionChanged(layout_constants_version_);
   }
 }
 
@@ -1438,6 +1465,10 @@ void ContextualTasksUIBase::GetInitialState(GetInitialStateCallback callback) {
         mojo_base::mojom::Code::kFailedPrecondition,
         "ContextualTasksToolbarUIService: no active controller")));
     return;
+  }
+
+  if (toolbar_ui_observers_.empty()) {
+    controller->CompletePendingCollapseAnimations();
   }
 
   auto initial_state = contextual_tasks_toolbar::mojom::InitialState::New();

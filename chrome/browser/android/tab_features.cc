@@ -59,7 +59,6 @@
 #include "chrome/browser/history/top_sites_factory.h"
 #include "chrome/browser/history_clusters/history_clusters_tab_helper.h"
 #include "chrome/browser/loader/from_gws_navigation_and_keep_alive_request_observer.h"
-#include "chrome/browser/login_detection/login_detection_tab_helper.h"
 #include "chrome/browser/lookalikes/safety_tip_web_contents_observer.h"
 #include "chrome/browser/media/media_engagement_service.h"
 #include "chrome/browser/navigation_predictor/navigation_predictor_preconnect_client.h"
@@ -105,7 +104,6 @@
 #include "chrome/browser/supervised_user/supervised_user_navigation_observer.h"
 #include "chrome/browser/sync/sessions/sync_sessions_router_tab_helper.h"
 #include "chrome/browser/sync/sessions/sync_sessions_web_contents_router_factory.h"
-#include "chrome/browser/sync_tab_context/tab_context_decryption_token_tab_helper.h"
 #include "chrome/browser/tab_contents/navigation_metrics_recorder.h"
 #include "chrome/browser/task_manager/common/task_manager_features.h"
 #include "chrome/browser/task_manager/web_contents_tags.h"
@@ -153,6 +151,7 @@
 #include "components/history/core/browser/top_sites.h"
 #include "components/infobars/content/content_infobar_manager.h"
 #include "components/javascript_dialogs/tab_modal_dialog_manager.h"
+#include "components/login_detection/login_detection_tab_helper.h"
 #include "components/metrics/content/metrics_services_web_contents_observer.h"
 #include "components/metrics_services_manager/metrics_services_manager.h"
 #include "components/optimization_guide/core/optimization_guide_features.h"
@@ -447,9 +446,6 @@ TabFeatures::TabFeatures(content::WebContents* web_contents, Profile* profile) {
     web_payments_observer_ =
         std::make_unique<payments::WebPaymentsObserver>(web_contents);
   }
-
-  tab_context_decryption_token_tab_helper_ =
-      TabContextDecryptionTokenTabHelper::MaybeCreate(web_contents);
 
   v8_compile_hints_tab_helper_ =
       v8_compile_hints::V8CompileHintsTabHelper::MaybeCreate(web_contents);

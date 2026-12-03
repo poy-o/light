@@ -60,6 +60,35 @@ void PostLightSettingsChanged() {
                     object:nil];
 }
 
+bool UDGetBool(NSString* key, bool fallback);
+double UDGetDouble(NSString* key, double fallback);
+NSInteger UDGetInt(NSString* key, NSInteger fallback);
+
+double DefaultGlassClearancePct() {
+  return 0.0;
+}
+
+void SyncGlassClearanceDefaults() {
+  NSUserDefaults* ud = NSUserDefaults.standardUserDefaults;
+  NSString* bundleId = NSBundle.mainBundle.bundleIdentifier;
+  NSDictionary* appDomain =
+      bundleId ? [ud persistentDomainForName:bundleId] : nil;
+  BOOL changed = NO;
+  if (!appDomain || appDomain[@"NSGlassTintAmount"] != nil) {
+    [ud removeObjectForKey:@"NSGlassTintAmount"];
+    changed = YES;
+  }
+  if (!appDomain || appDomain[@"NSGlassDiffusionSetting"] != nil) {
+    [ud removeObjectForKey:@"NSGlassDiffusionSetting"];
+    changed = YES;
+  }
+  if (changed) {
+    [NSNotificationCenter.defaultCenter
+        postNotificationName:@"NSGlassEffectDiffusionDidChangeNotification"
+                      object:nil];
+  }
+}
+
 bool UDGetBool(NSString* key, bool fallback) {
   NSObject* obj = [NSUserDefaults.standardUserDefaults objectForKey:key];
   if ([obj isKindOfClass:[NSNumber class]]) {
@@ -395,6 +424,713 @@ void PrefSetString(PrefService* prefs,
 @end
 
 // -----------------------------------------------------------------------------
+// Native Liquid Glass Color & Opacity Picker Popover
+// Replaces macOS's preset-only NSColorWell popover with a full HSB spectrum,
+// hue bar, checkerboard opacity slider, and hex input hosted in Liquid Glass.
+// -----------------------------------------------------------------------------
+static void DrawFineCheckerboardInRect(NSRect rect, CGFloat cell) {
+  NSColor* lightSq = [NSColor colorWithWhite:0.86 alpha:0.65];
+  NSColor* darkSq = [NSColor colorWithWhite:0.56 alpha:0.55];
+  [lightSq setFill];
+  NSRectFill(rect);
+  [darkSq setFill];
+  int cols = static_cast<int>(std::ceil(rect.size.width / cell));
+  int rows = static_cast<int>(std::ceil(rect.size.height / cell));
+  for (int r = 0; r < rows; ++r) {
+    for (int c = 0; c < cols; ++c) {
+      if (((r + c) & 1) == 0) {
+        continue;
+      }
+      NSRect sq = NSMakeRect(rect.origin.x + c * cell,
+                             rect.origin.y + r * cell, cell, cell);
+      NSRectFill(NSIntersectionRect(sq, rect));
+    }
+  }
+}
+
+@interface LightColorSwatchPillView : NSView
+@property(nonatomic, strong) NSColor* color;
+@property(nonatomic, copy) void (^onClick)(LightColorSwatchPillView* sender);
+@end
+
+@implementation LightColorSwatchPillView
+@synthesize color = _color;
+@synthesize onClick = _onClick;
+
+- (BOOL)isFlipped {
+  return YES;
+}
+
+- (void)setColor:(NSColor*)color {
+  _color = color;
+  [self setNeedsDisplay:YES];
+}
+
+- (void)mouseDown:(NSEvent*)event {
+  if (_onClick) {
+    _onClick(self);
+  }
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+  NSRect b = NSInsetRect(self.bounds, 0.5, 0.5);
+  NSBezierPath* path =
+      [NSBezierPath bezierPathWithRoundedRect:b xRadius:7.0 yRadius:7.0];
+  [NSGraphicsContext saveGraphicsState];
+  [path addClip];
+  DrawFineCheckerboardInRect(b, 4.5);
+  if (_color) {
+    [_color setFill];
+    NSRectFillUsingOperation(b, NSCompositingOperationSourceOver);
+  }
+  [NSGraphicsContext restoreGraphicsState];
+  [[NSColor.labelColor colorWithAlphaComponent:0.26] setStroke];
+  path.lineWidth = 1.0;
+  [path stroke];
+}
+@end
+
+@interface LightColorSpectrumView : NSView
+@property(nonatomic, assign) CGFloat hue;
+@property(nonatomic, assign) CGFloat saturation;
+@property(nonatomic, assign) CGFloat brightness;
+@property(nonatomic, copy) void (^onPick)(CGFloat sat, CGFloat bri);
+@end
+
+@implementation LightColorSpectrumView
+@synthesize hue = _hue;
+@synthesize saturation = _saturation;
+@synthesize brightness = _brightness;
+@synthesize onPick = _onPick;
+
+- (BOOL)isFlipped {
+  return YES;
+}
+
+- (void)handleEvent:(NSEvent*)event {
+  NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+  CGFloat w = std::max<CGFloat>(1.0, self.bounds.size.width);
+  CGFloat h = std::max<CGFloat>(1.0, self.bounds.size.height);
+  _saturation = std::clamp<CGFloat>(p.x / w, 0.0, 1.0);
+  _brightness = std::clamp<CGFloat>(1.0 - (p.y / h), 0.0, 1.0);
+  [self setNeedsDisplay:YES];
+  if (_onPick) {
+    _onPick(_saturation, _brightness);
+  }
+}
+
+- (void)mouseDown:(NSEvent*)event {
+  [self handleEvent:event];
+}
+
+- (void)mouseDragged:(NSEvent*)event {
+  [self handleEvent:event];
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+  NSRect b = self.bounds;
+  NSBezierPath* clip =
+      [NSBezierPath bezierPathWithRoundedRect:b xRadius:10.0 yRadius:10.0];
+  [NSGraphicsContext saveGraphicsState];
+  [clip addClip];
+
+  NSColor* pureHue = [NSColor colorWithHue:_hue
+                                saturation:1.0
+                                brightness:1.0
+                                     alpha:1.0];
+  NSGradient* satGrad =
+      [[NSGradient alloc] initWithStartingColor:NSColor.whiteColor
+                                    endingColor:pureHue];
+  [satGrad drawFromPoint:NSMakePoint(b.origin.x, b.origin.y)
+                 toPoint:NSMakePoint(NSMaxX(b), b.origin.y)
+                 options:0];
+
+  NSGradient* briGrad = [[NSGradient alloc]
+      initWithStartingColor:[NSColor colorWithWhite:0.0 alpha:0.0]
+                endingColor:[NSColor colorWithWhite:0.0 alpha:1.0]];
+  // Top (y = 0 in flipped view) is bright (transparent black), bottom is black.
+  [briGrad drawFromPoint:NSMakePoint(b.origin.x, b.origin.y)
+                 toPoint:NSMakePoint(b.origin.x, NSMaxY(b))
+                 options:0];
+
+  CGFloat kx = std::clamp<CGFloat>(_saturation * b.size.width, 7.0,
+                                   b.size.width - 7.0);
+  CGFloat ky = std::clamp<CGFloat>((1.0 - _brightness) * b.size.height, 7.0,
+                                   b.size.height - 7.0);
+  NSRect knobRect = NSMakeRect(kx - 7.0, ky - 7.0, 14.0, 14.0);
+  NSBezierPath* outer = [NSBezierPath bezierPathWithOvalInRect:knobRect];
+  [[NSColor colorWithWhite:0.0 alpha:0.35] setStroke];
+  outer.lineWidth = 3.2;
+  [outer stroke];
+
+  NSColor* cur = [NSColor colorWithHue:_hue
+                            saturation:_saturation
+                            brightness:_brightness
+                                 alpha:1.0];
+  [cur setFill];
+  [outer fill];
+  [NSColor.whiteColor setStroke];
+  outer.lineWidth = 2.0;
+  [outer stroke];
+
+  [NSGraphicsContext restoreGraphicsState];
+
+  NSBezierPath* border =
+      [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b, 0.5, 0.5)
+                                      xRadius:9.5
+                                      yRadius:9.5];
+  [[NSColor.labelColor colorWithAlphaComponent:0.18] setStroke];
+  border.lineWidth = 1.0;
+  [border stroke];
+}
+@end
+
+@interface LightHueSliderBarView : NSView
+@property(nonatomic, assign) CGFloat hue;
+@property(nonatomic, copy) void (^onPick)(CGFloat hue);
+@end
+
+@implementation LightHueSliderBarView
+@synthesize hue = _hue;
+@synthesize onPick = _onPick;
+
+- (BOOL)isFlipped {
+  return YES;
+}
+
+- (void)handleEvent:(NSEvent*)event {
+  NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+  CGFloat pad = 7.0;
+  CGFloat span = std::max<CGFloat>(1.0, self.bounds.size.width - pad * 2.0);
+  _hue = std::clamp<CGFloat>((p.x - pad) / span, 0.0, 1.0);
+  [self setNeedsDisplay:YES];
+  if (_onPick) {
+    _onPick(_hue);
+  }
+}
+
+- (void)mouseDown:(NSEvent*)event {
+  [self handleEvent:event];
+}
+
+- (void)mouseDragged:(NSEvent*)event {
+  [self handleEvent:event];
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+  NSRect track = NSMakeRect(0.0, 1.0, self.bounds.size.width,
+                            std::max<CGFloat>(8.0, self.bounds.size.height - 2.0));
+  CGFloat r = track.size.height * 0.5;
+  NSBezierPath* pill =
+      [NSBezierPath bezierPathWithRoundedRect:track xRadius:r yRadius:r];
+  [NSGraphicsContext saveGraphicsState];
+  [pill addClip];
+  NSArray<NSColor*>* stops = @[
+    [NSColor colorWithHue:0.000 saturation:1.0 brightness:1.0 alpha:1.0],
+    [NSColor colorWithHue:0.167 saturation:1.0 brightness:1.0 alpha:1.0],
+    [NSColor colorWithHue:0.333 saturation:1.0 brightness:1.0 alpha:1.0],
+    [NSColor colorWithHue:0.500 saturation:1.0 brightness:1.0 alpha:1.0],
+    [NSColor colorWithHue:0.667 saturation:1.0 brightness:1.0 alpha:1.0],
+    [NSColor colorWithHue:0.833 saturation:1.0 brightness:1.0 alpha:1.0],
+    [NSColor colorWithHue:1.000 saturation:1.0 brightness:1.0 alpha:1.0],
+  ];
+  const CGFloat locs[7] = {0.0, 0.167, 0.333, 0.500, 0.667, 0.833, 1.0};
+  NSGradient* grad =
+      [[NSGradient alloc] initWithColors:stops
+                             atLocations:locs
+                              colorSpace:NSColorSpace.sRGBColorSpace];
+  [grad drawInRect:track angle:0.0];
+  [NSGraphicsContext restoreGraphicsState];
+
+  [[NSColor.labelColor colorWithAlphaComponent:0.18] setStroke];
+  pill.lineWidth = 0.75;
+  [pill stroke];
+
+  CGFloat pad = 7.0;
+  CGFloat span = std::max<CGFloat>(1.0, self.bounds.size.width - pad * 2.0);
+  CGFloat kx = pad + _hue * span;
+  CGFloat ky = self.bounds.size.height * 0.5;
+  NSBezierPath* knob =
+      [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(kx - 7.0, ky - 7.0, 14.0, 14.0)];
+  [[NSColor colorWithWhite:0.0 alpha:0.30] setStroke];
+  knob.lineWidth = 2.8;
+  [knob stroke];
+  [[NSColor colorWithHue:_hue saturation:1.0 brightness:1.0 alpha:1.0] setFill];
+  [knob fill];
+  [NSColor.whiteColor setStroke];
+  knob.lineWidth = 2.0;
+  [knob stroke];
+}
+@end
+
+@interface LightOpacitySliderBarView : NSView
+@property(nonatomic, strong) NSColor* baseColor;
+@property(nonatomic, assign) CGFloat opacityValue;
+@property(nonatomic, copy) void (^onPick)(CGFloat opacity);
+@end
+
+@implementation LightOpacitySliderBarView
+@synthesize baseColor = _baseColor;
+@synthesize opacityValue = _opacityValue;
+@synthesize onPick = _onPick;
+
+- (BOOL)isFlipped {
+  return YES;
+}
+
+- (void)handleEvent:(NSEvent*)event {
+  NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+  CGFloat pad = 7.0;
+  CGFloat span = std::max<CGFloat>(1.0, self.bounds.size.width - pad * 2.0);
+  _opacityValue = std::clamp<CGFloat>((p.x - pad) / span, 0.0, 1.0);
+  [self setNeedsDisplay:YES];
+  if (_onPick) {
+    _onPick(_opacityValue);
+  }
+}
+
+- (void)mouseDown:(NSEvent*)event {
+  [self handleEvent:event];
+}
+
+- (void)mouseDragged:(NSEvent*)event {
+  [self handleEvent:event];
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+  NSRect track = NSMakeRect(0.0, 1.0, self.bounds.size.width,
+                            std::max<CGFloat>(8.0, self.bounds.size.height - 2.0));
+  CGFloat r = track.size.height * 0.5;
+  NSBezierPath* pill =
+      [NSBezierPath bezierPathWithRoundedRect:track xRadius:r yRadius:r];
+  [NSGraphicsContext saveGraphicsState];
+  [pill addClip];
+  DrawFineCheckerboardInRect(track, 4.5);
+  NSColor* rgb =
+      [(_baseColor ?: NSColor.whiteColor)
+          colorUsingColorSpace:NSColorSpace.sRGBColorSpace]
+          ?: NSColor.whiteColor;
+  NSGradient* grad = [[NSGradient alloc]
+      initWithStartingColor:[rgb colorWithAlphaComponent:0.0]
+                endingColor:[rgb colorWithAlphaComponent:1.0]];
+  [grad drawInRect:track angle:0.0];
+  [NSGraphicsContext restoreGraphicsState];
+
+  [[NSColor.labelColor colorWithAlphaComponent:0.18] setStroke];
+  pill.lineWidth = 0.75;
+  [pill stroke];
+
+  CGFloat pad = 7.0;
+  CGFloat span = std::max<CGFloat>(1.0, self.bounds.size.width - pad * 2.0);
+  CGFloat kx = pad + _opacityValue * span;
+  CGFloat ky = self.bounds.size.height * 0.5;
+  NSBezierPath* knob =
+      [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(kx - 7.0, ky - 7.0, 14.0, 14.0)];
+  [[NSColor colorWithWhite:0.0 alpha:0.30] setStroke];
+  knob.lineWidth = 2.8;
+  [knob stroke];
+  [[rgb colorWithAlphaComponent:std::max<CGFloat>(0.25, _opacityValue)] setFill];
+  [knob fill];
+  [NSColor.whiteColor setStroke];
+  knob.lineWidth = 2.0;
+  [knob stroke];
+}
+@end
+
+@interface LightGlassColorPickerPanel : NSPanel
+@end
+
+@implementation LightGlassColorPickerPanel
+- (BOOL)canBecomeKeyWindow {
+  return YES;
+}
+@end
+
+@interface LightGlassColorPickerPopover : NSObject <NSTextFieldDelegate>
+@property(nonatomic, readonly) NSPanel* panel;
+@property(nonatomic, readonly) BOOL isVisible;
+@property(nonatomic, copy) void (^onColorChanged)(CGFloat r,
+                                                  CGFloat g,
+                                                  CGFloat b,
+                                                  CGFloat alpha);
+- (void)showRelativeToView:(NSView*)anchorView
+                         r:(CGFloat)r
+                         g:(CGFloat)g
+                         b:(CGFloat)b
+                     alpha:(CGFloat)alpha;
+- (void)updateColorR:(CGFloat)r g:(CGFloat)g b:(CGFloat)b alpha:(CGFloat)alpha;
+- (void)dismiss;
+@end
+
+@implementation LightGlassColorPickerPopover {
+  LightGlassColorPickerPanel* __strong _panel;
+  LightColorSpectrumView* __strong _spectrumView;
+  LightHueSliderBarView* __strong _hueBar;
+  LightOpacitySliderBarView* __strong _opacityBar;
+  NSTextField* __strong _opacityReadout;
+  LightColorSwatchPillView* __strong _previewPill;
+  NSTextField* __strong _hexField;
+  id __strong _localMonitor;
+  id __strong _globalMonitor;
+  CGFloat _hue;
+  CGFloat _sat;
+  CGFloat _bri;
+  CGFloat _alpha;
+}
+
+@synthesize panel = _panel;
+@synthesize onColorChanged = _onColorChanged;
+
+- (BOOL)isVisible {
+  return _panel && _panel.isVisible;
+}
+
+- (void)dealloc {
+  [self dismiss];
+}
+
+- (void)buildPanelIfNeeded {
+  if (_panel) {
+    return;
+  }
+  constexpr CGFloat kW = 252.0;
+  constexpr CGFloat kH = 262.0;
+  _panel = [[LightGlassColorPickerPanel alloc]
+      initWithContentRect:NSMakeRect(0, 0, kW, kH)
+                styleMask:(NSWindowStyleMaskBorderless |
+                           NSWindowStyleMaskNonactivatingPanel)
+                  backing:NSBackingStoreBuffered
+                    defer:NO];
+  _panel.opaque = NO;
+  _panel.backgroundColor = NSColor.clearColor;
+  _panel.hasShadow = YES;
+  _panel.level = NSFloatingWindowLevel;
+  _panel.hidesOnDeactivate = NO;
+  _panel.releasedWhenClosed = NO;
+
+  NSView* root = [[LightSettingsFlippedView alloc]
+      initWithFrame:NSMakeRect(0, 0, kW, kH)];
+  root.wantsLayer = YES;
+  _panel.contentView = root;
+
+  NSView* host = nil;
+  if (@available(macOS 26.0, *)) {
+    NSGlassEffectView* glass =
+        [[NSGlassEffectView alloc] initWithFrame:root.bounds];
+    glass.style = NSGlassEffectViewStyleRegular;
+    glass.cornerRadius = 16.0;
+    glass.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    LightSettingsFlippedView* inner =
+        [[LightSettingsFlippedView alloc] initWithFrame:glass.bounds];
+    inner.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    glass.contentView = inner;
+    [root addSubview:glass];
+    host = inner;
+  } else {
+    NSVisualEffectView* vfx =
+        [[NSVisualEffectView alloc] initWithFrame:root.bounds];
+    vfx.material = NSVisualEffectMaterialPopover;
+    vfx.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+    vfx.state = NSVisualEffectStateActive;
+    vfx.wantsLayer = YES;
+    vfx.layer.cornerRadius = 16.0;
+    vfx.layer.masksToBounds = YES;
+    vfx.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    LightSettingsFlippedView* inner =
+        [[LightSettingsFlippedView alloc] initWithFrame:vfx.bounds];
+    inner.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    [vfx addSubview:inner];
+    [root addSubview:vfx];
+    host = inner;
+  }
+
+  __weak __typeof(self) weakSelf = self;
+
+  _spectrumView =
+      [[LightColorSpectrumView alloc] initWithFrame:NSMakeRect(14, 14, 224, 136)];
+  _spectrumView.onPick = ^(CGFloat s, CGFloat b) {
+    __strong __typeof(weakSelf) st = weakSelf;
+    if (!st) return;
+    st->_sat = s;
+    st->_bri = b;
+    [st syncControlsAndEmit:YES];
+  };
+  [host addSubview:_spectrumView];
+
+  _hueBar =
+      [[LightHueSliderBarView alloc] initWithFrame:NSMakeRect(14, 160, 224, 16)];
+  _hueBar.onPick = ^(CGFloat h) {
+    __strong __typeof(weakSelf) st = weakSelf;
+    if (!st) return;
+    st->_hue = h;
+    [st syncControlsAndEmit:YES];
+  };
+  [host addSubview:_hueBar];
+
+  NSTextField* opTitle = [NSTextField labelWithString:@"Opacity"];
+  opTitle.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium];
+  opTitle.textColor = NSColor.secondaryLabelColor;
+  opTitle.frame = NSMakeRect(15, 184, 100, 15);
+  [host addSubview:opTitle];
+
+  _opacityReadout = [NSTextField labelWithString:@"4%"];
+  _opacityReadout.font = [NSFont monospacedDigitSystemFontOfSize:11.5
+                                                          weight:NSFontWeightMedium];
+  _opacityReadout.textColor = NSColor.secondaryLabelColor;
+  _opacityReadout.alignment = NSTextAlignmentRight;
+  _opacityReadout.frame = NSMakeRect(184, 184, 54, 15);
+  [host addSubview:_opacityReadout];
+
+  _opacityBar = [[LightOpacitySliderBarView alloc]
+      initWithFrame:NSMakeRect(14, 202, 224, 16)];
+  _opacityBar.onPick = ^(CGFloat a) {
+    __strong __typeof(weakSelf) st = weakSelf;
+    if (!st) return;
+    st->_alpha = a;
+    [st syncControlsAndEmit:YES];
+  };
+  [host addSubview:_opacityBar];
+
+  _previewPill =
+      [[LightColorSwatchPillView alloc] initWithFrame:NSMakeRect(14, 226, 36, 22)];
+  [host addSubview:_previewPill];
+
+  _hexField = [[NSTextField alloc] initWithFrame:NSMakeRect(58, 226, 94, 22)];
+  _hexField.font = [NSFont monospacedSystemFontOfSize:11.5
+                                               weight:NSFontWeightMedium];
+  _hexField.alignment = NSTextAlignmentCenter;
+  _hexField.bezeled = NO;
+  _hexField.bordered = NO;
+  _hexField.drawsBackground = YES;
+  _hexField.backgroundColor = [NSColor.labelColor colorWithAlphaComponent:0.08];
+  _hexField.textColor = NSColor.labelColor;
+  _hexField.focusRingType = NSFocusRingTypeNone;
+  _hexField.wantsLayer = YES;
+  _hexField.layer.cornerRadius = 6.0;
+  _hexField.delegate = self;
+  [host addSubview:_hexField];
+
+  NSButton* zeroBtn = [NSButton buttonWithTitle:@"None"
+                                         target:self
+                                         action:@selector(clearOpacityClicked:)];
+  zeroBtn.bezelStyle = NSBezelStyleRounded;
+  zeroBtn.controlSize = NSControlSizeSmall;
+  zeroBtn.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium];
+  zeroBtn.frame = NSMakeRect(160, 226, 78, 22);
+  [host addSubview:zeroBtn];
+}
+
+- (void)clearOpacityClicked:(id)sender {
+  _alpha = 0.0;
+  [self syncControlsAndEmit:YES];
+}
+
+- (void)syncControlsAndEmit:(BOOL)emit {
+  NSColor* rgb = [[NSColor colorWithHue:_hue
+                             saturation:_sat
+                             brightness:_bri
+                                  alpha:1.0]
+      colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+  CGFloat r = rgb ? rgb.redComponent : 1.0;
+  CGFloat g = rgb ? rgb.greenComponent : 1.0;
+  CGFloat b = rgb ? rgb.blueComponent : 1.0;
+  NSColor* fullColor =
+      [NSColor colorWithSRGBRed:r green:g blue:b alpha:_alpha];
+
+  _spectrumView.hue = _hue;
+  _spectrumView.saturation = _sat;
+  _spectrumView.brightness = _bri;
+  [_spectrumView setNeedsDisplay:YES];
+
+  _hueBar.hue = _hue;
+  [_hueBar setNeedsDisplay:YES];
+
+  _opacityBar.baseColor =
+      [NSColor colorWithSRGBRed:r green:g blue:b alpha:1.0];
+  _opacityBar.opacityValue = _alpha;
+  [_opacityBar setNeedsDisplay:YES];
+
+  _opacityReadout.stringValue =
+      [NSString stringWithFormat:@"%.0f%%", std::round(_alpha * 100.0)];
+  _previewPill.color = fullColor;
+  if (_panel.firstResponder != _hexField.currentEditor) {
+    _hexField.stringValue = [NSString
+        stringWithFormat:@"#%02X%02X%02X",
+                         static_cast<int>(std::round(r * 255.0)),
+                         static_cast<int>(std::round(g * 255.0)),
+                         static_cast<int>(std::round(b * 255.0))];
+  }
+
+  if (emit && _onColorChanged) {
+    _onColorChanged(r, g, b, _alpha);
+  }
+}
+
+- (void)updateColorR:(CGFloat)r g:(CGFloat)g b:(CGFloat)b alpha:(CGFloat)alpha {
+  NSColor* c = [NSColor colorWithSRGBRed:r green:g blue:b alpha:1.0];
+  CGFloat h = 0, s = 0, bri = 1, a = 1;
+  [c getHue:&h saturation:&s brightness:&bri alpha:&a];
+  if (s > 0.001) {
+    _hue = h;
+  }
+  _sat = s;
+  _bri = bri;
+  _alpha = std::clamp<CGFloat>(alpha, 0.0, 1.0);
+  if (_panel) {
+    [self syncControlsAndEmit:NO];
+  }
+}
+
+- (void)applyHexString:(NSString*)raw {
+  NSString* s = [[raw stringByTrimmingCharactersInSet:
+                          NSCharacterSet.whitespaceAndNewlineCharacterSet]
+      stringByReplacingOccurrencesOfString:@"#"
+                                withString:@""];
+  if (s.length != 6) {
+    [self syncControlsAndEmit:NO];
+    return;
+  }
+  unsigned int val = 0;
+  NSScanner* sc = [NSScanner scannerWithString:s];
+  if ([sc scanHexInt:&val]) {
+    CGFloat r = ((val >> 16) & 0xFF) / 255.0;
+    CGFloat g = ((val >> 8) & 0xFF) / 255.0;
+    CGFloat b = (val & 0xFF) / 255.0;
+    [self updateColorR:r g:g b:b alpha:_alpha];
+    [self syncControlsAndEmit:YES];
+  } else {
+    [self syncControlsAndEmit:NO];
+  }
+}
+
+- (BOOL)control:(NSControl*)control
+               textView:(NSTextView*)textView
+    doCommandBySelector:(SEL)commandSelector {
+  if (commandSelector == @selector(insertNewline:)) {
+    [self applyHexString:_hexField.stringValue];
+    [_panel makeFirstResponder:nil];
+    return YES;
+  }
+  if (commandSelector == @selector(cancelOperation:)) {
+    [self dismiss];
+    return YES;
+  }
+  return NO;
+}
+
+- (void)controlTextDidEndEditing:(NSNotification*)obj {
+  if (obj.object == _hexField) {
+    [self applyHexString:_hexField.stringValue];
+  }
+}
+
+- (void)showRelativeToView:(NSView*)anchorView
+                         r:(CGFloat)r
+                         g:(CGFloat)g
+                         b:(CGFloat)b
+                     alpha:(CGFloat)alpha {
+  if (!anchorView || !anchorView.window) {
+    return;
+  }
+  [self buildPanelIfNeeded];
+  [self updateColorR:r g:g b:b alpha:alpha];
+
+  NSRect inWin = [anchorView convertRect:anchorView.bounds toView:nil];
+  NSRect inScreen = [anchorView.window convertRectToScreen:inWin];
+  NSSize sz = _panel.frame.size;
+  CGFloat px = NSMaxX(inScreen) - sz.width;
+  CGFloat py = inScreen.origin.y - sz.height - 8.0;
+
+  NSScreen* scr = anchorView.window.screen ?: NSScreen.mainScreen;
+  if (scr) {
+    NSRect vf = scr.visibleFrame;
+    if (py < vf.origin.y + 8.0) {
+      py = NSMaxY(inScreen) + 8.0;
+    }
+    px = std::clamp<CGFloat>(px, vf.origin.x + 8.0,
+                             NSMaxX(vf) - sz.width - 8.0);
+  }
+  [_panel setFrameOrigin:NSMakePoint(std::round(px), std::round(py))];
+
+  if (!_panel.parentWindow) {
+    [anchorView.window addChildWindow:_panel ordered:NSWindowAbove];
+  }
+  _panel.alphaValue = 0.0;
+  [_panel orderFront:nil];
+  [NSAnimationContext runAnimationGroup:^(NSAnimationContext* ctx) {
+    ctx.duration = 0.14;
+    ctx.timingFunction =
+        [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+    _panel.animator.alphaValue = 1.0;
+  }
+                      completionHandler:nil];
+
+  [self removeMonitors];
+  __weak __typeof(self) weakSelf = self;
+  __weak NSView* weakAnchor = anchorView;
+  _localMonitor = [NSEvent
+      addLocalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDown |
+                                            NSEventMaskRightMouseDown |
+                                            NSEventMaskKeyDown)
+                                   handler:^NSEvent*(NSEvent* ev) {
+                                     __strong __typeof(weakSelf) st = weakSelf;
+                                     if (!st || !st.isVisible) {
+                                       return ev;
+                                     }
+                                     if (ev.type == NSEventTypeKeyDown) {
+                                       if (ev.keyCode == 53) {  // Esc
+                                         [st dismiss];
+                                         return nil;
+                                       }
+                                       return ev;
+                                     }
+                                     if (ev.window == st->_panel) {
+                                       return ev;
+                                     }
+                                     NSView* anchor = weakAnchor;
+                                     if (anchor && ev.window == anchor.window) {
+                                       NSPoint pt = [anchor
+                                           convertPoint:ev.locationInWindow
+                                               fromView:nil];
+                                       if (NSPointInRect(pt, anchor.bounds)) {
+                                         return ev;
+                                       }
+                                     }
+                                     [st dismiss];
+                                     return ev;
+                                   }];
+  _globalMonitor = [NSEvent
+      addGlobalMonitorForEventsMatchingMask:(NSEventMaskLeftMouseDown |
+                                             NSEventMaskRightMouseDown)
+                                    handler:^(NSEvent* ev) {
+                                      [weakSelf dismiss];
+                                    }];
+}
+
+- (void)removeMonitors {
+  if (_localMonitor) {
+    [NSEvent removeMonitor:_localMonitor];
+    _localMonitor = nil;
+  }
+  if (_globalMonitor) {
+    [NSEvent removeMonitor:_globalMonitor];
+    _globalMonitor = nil;
+  }
+}
+
+- (void)dismiss {
+  [self removeMonitors];
+  if (_panel) {
+    if (_panel.parentWindow) {
+      [_panel.parentWindow removeChildWindow:_panel];
+    }
+    [_panel orderOut:nil];
+  }
+}
+
+@end
+
+// -----------------------------------------------------------------------------
 // Main Native System Settings Window Controller
 // -----------------------------------------------------------------------------
 @interface LightNativeSettingsWindowController
@@ -433,6 +1169,7 @@ void PrefSetString(PrefService* prefs,
   NSTimer* __strong _sidebarPreviewWatchTimer;
   BOOL _sidebarPreviewHovering;
   NSMutableArray<LightControlBlockTarget*>* __strong _retainedTargets;
+  LightGlassColorPickerPopover* __strong _glassColorPicker;
   NSString* __strong _editingContainerId;
 }
 
@@ -519,6 +1256,7 @@ void PrefSetString(PrefService* prefs,
 }
 
 - (void)dealloc {
+  [_glassColorPicker dismiss];
   [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 
@@ -641,6 +1379,7 @@ void PrefSetString(PrefService* prefs,
 }
 
 - (void)windowWillClose:(NSNotification*)notification {
+  [_glassColorPicker dismiss];
   [self setSidebarPreviewHovering:NO];
 }
 
@@ -681,6 +1420,11 @@ void PrefSetString(PrefService* prefs,
     return;
   }
   NSPoint scrPt = [NSEvent mouseLocation];
+  if (_glassColorPicker && _glassColorPicker.isVisible &&
+      NSPointInRect(scrPt,
+                    NSInsetRect(_glassColorPicker.panel.frame, -16, -16))) {
+    return;
+  }
   if (NSColorPanel.sharedColorPanelExists &&
       NSColorPanel.sharedColorPanel.isVisible &&
       NSPointInRect(scrPt,
@@ -990,7 +1734,6 @@ void PrefSetString(PrefService* prefs,
 }
 
 - (NSView*)makeGlassTintColorRow:(CGFloat)width {
-  [NSColorPanel sharedColorPanel].showsAlpha = YES;
   NSView* wrap = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 250, 26)];
 
   double r = UDGetDouble(@"LightSidebarTintR", 1.0);
@@ -1008,39 +1751,55 @@ void PrefSetString(PrefService* prefs,
   opacityLbl.frame = NSMakeRect(212, 5, 38, 16);
   [wrap addSubview:opacityLbl];
 
-  NSColorWell* well =
-      [[NSColorWell alloc] initWithFrame:NSMakeRect(166, 1, 42, 24)];
-  if (@available(macOS 13.0, *)) {
-    well.colorWellStyle = NSColorWellStyleMinimal;
-  }
-  if (@available(macOS 14.0, *)) {
-    well.supportsAlpha = YES;
-  }
-  well.color =
+  LightColorSwatchPillView* swatchPill =
+      [[LightColorSwatchPillView alloc] initWithFrame:NSMakeRect(166, 1, 42, 24)];
+  swatchPill.color =
       [NSColor colorWithSRGBRed:r green:g blue:b alpha:(alphaPct / 100.0)];
+  swatchPill.toolTip = @"Open Liquid Glass Color & Opacity Picker";
 
-  LightControlBlockTarget* wellTgt =
-      [LightControlBlockTarget targetWithBlock:^(id sender) {
-        NSColorWell* w = (NSColorWell*)sender;
-        NSColor* c = [w.color colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
-        if (c) {
-          double pct = std::round(std::clamp<double>(c.alphaComponent, 0.0, 1.0) * 100.0);
-          [NSUserDefaults.standardUserDefaults setDouble:c.redComponent
+  __weak __typeof(self) weakSelf = self;
+  __weak LightColorSwatchPillView* weakPill = swatchPill;
+  __weak NSTextField* weakOpacityLbl = opacityLbl;
+  swatchPill.onClick = ^(LightColorSwatchPillView* sender) {
+    __strong __typeof(weakSelf) s = weakSelf;
+    if (!s) return;
+    if (!s->_glassColorPicker) {
+      s->_glassColorPicker = [[LightGlassColorPickerPopover alloc] init];
+    }
+    if (s->_glassColorPicker.isVisible) {
+      [s->_glassColorPicker dismiss];
+      return;
+    }
+    s->_glassColorPicker.onColorChanged =
+        ^(CGFloat cr, CGFloat cg, CGFloat cb, CGFloat ca) {
+          double pct = std::round(std::clamp<double>(ca, 0.0, 1.0) * 100.0);
+          [NSUserDefaults.standardUserDefaults setDouble:cr
                                                   forKey:@"LightSidebarTintR"];
-          [NSUserDefaults.standardUserDefaults setDouble:c.greenComponent
+          [NSUserDefaults.standardUserDefaults setDouble:cg
                                                   forKey:@"LightSidebarTintG"];
-          [NSUserDefaults.standardUserDefaults setDouble:c.blueComponent
+          [NSUserDefaults.standardUserDefaults setDouble:cb
                                                   forKey:@"LightSidebarTintB"];
           [NSUserDefaults.standardUserDefaults setDouble:pct
                                                   forKey:@"LightSidebarTintAlpha"];
-          opacityLbl.stringValue = [NSString stringWithFormat:@"%.0f%%", pct];
+          weakPill.color =
+              [NSColor colorWithSRGBRed:cr green:cg blue:cb alpha:(pct / 100.0)];
+          weakOpacityLbl.stringValue = [NSString stringWithFormat:@"%.0f%%", pct];
           PostLightSettingsChanged();
-        }
-      }];
-  [_retainedTargets addObject:wellTgt];
-  well.target = wellTgt;
-  well.action = @selector(invoke:);
-  [wrap addSubview:well];
+        };
+    double curR = UDGetDouble(@"LightSidebarTintR", 1.0);
+    double curG = UDGetDouble(@"LightSidebarTintG", 1.0);
+    double curB = UDGetDouble(@"LightSidebarTintB", 1.0);
+    double curA = std::clamp<double>(
+                      UDGetDouble(@"LightSidebarTintAlpha", 4.0), 0.0, 100.0) /
+                  100.0;
+    [s setSidebarPreviewHovering:YES];
+    [s->_glassColorPicker showRelativeToView:sender
+                                           r:curR
+                                           g:curG
+                                           b:curB
+                                       alpha:curA];
+  };
+  [wrap addSubview:swatchPill];
 
   struct SwatchSpec {
     CGFloat r, g, b;
@@ -1089,11 +1848,18 @@ void PrefSetString(PrefService* prefs,
             [NSUserDefaults.standardUserDefaults setDouble:curAlpha
                                                     forKey:@"LightSidebarTintAlpha"];
           }
-          well.color = [NSColor colorWithSRGBRed:sr
-                                           green:sg
-                                            blue:sb
-                                           alpha:(curAlpha / 100.0)];
-          opacityLbl.stringValue = [NSString stringWithFormat:@"%.0f%%", curAlpha];
+          weakPill.color = [NSColor colorWithSRGBRed:sr
+                                               green:sg
+                                                blue:sb
+                                               alpha:(curAlpha / 100.0)];
+          weakOpacityLbl.stringValue = [NSString stringWithFormat:@"%.0f%%", curAlpha];
+          __strong __typeof(weakSelf) s = weakSelf;
+          if (s && s->_glassColorPicker && s->_glassColorPicker.isVisible) {
+            [s->_glassColorPicker updateColorR:sr
+                                             g:sg
+                                             b:sb
+                                         alpha:(curAlpha / 100.0)];
+          }
           PostLightSettingsChanged();
         }];
     [_retainedTargets addObject:swTgt];
@@ -1103,7 +1869,7 @@ void PrefSetString(PrefService* prefs,
   }
 
   return [self makeRowWithTitle:@"Glass Tint & Opacity"
-                       subtitle:@"Use the color picker opacity slider to control tint strength"
+                       subtitle:@"Click the color swatch to pick any color and adjust opacity"
                         control:wrap
                           width:width];
 }
@@ -1276,15 +2042,45 @@ void PrefSetString(PrefService* prefs,
       NSInteger adaptiveMenuIdx =
           (adaptiveRaw == 1) ? 2 : ((adaptiveRaw == 0) ? 1 : 0);
 
-      NSArray* sidebarRows = @[
-        [self makePopupRow:@"Glass Material Style"
-                  subtitle:@"Switch between frosted Regular glass and crystal Clear glass"
-                     items:@[ @"Regular (Frosted)", @"Clear (Crystal)" ]
-             selectedIndex:UDGetInt(@"LightSidebarGlassStyle", 0)
-                     width:cardW
-                  onChange:^(NSInteger idx) {
-                    UDSetInt(@"LightSidebarGlassStyle", idx);
-                  }],
+      BOOL followSystemGlass =
+          UDGetBool(@"LightSidebarGlassFollowSystem", true);
+      NSMutableArray* sidebarRows = [NSMutableArray array];
+      [sidebarRows addObject:
+        [self makeSwitchRow:@"Follow System"
+                   subtitle:@"Use macOS system default glass clearance"
+                      value:followSystemGlass
+                      width:cardW
+                   onChange:^(BOOL v) {
+                     [NSUserDefaults.standardUserDefaults
+                         setBool:v
+                          forKey:@"LightSidebarGlassFollowSystem"];
+                     SyncGlassClearanceDefaults();
+                     PostLightSettingsChanged();
+                     [weakSelf rebuildDetailPage];
+                   }]];
+      if (!followSystemGlass) {
+        double clearanceVal = std::clamp(
+            UDGetDouble(@"LightSidebarGlassClearance",
+                        DefaultGlassClearancePct()),
+            0.0, 100.0);
+        [sidebarRows addObject:
+          [self makeSliderRow:@"Glass Material Style"
+                     subtitle:@"Blend from pure raw Clear glass (0%) to Blurred glass (100%)"
+                        value:clearanceVal
+                          min:0.0
+                          max:100.0
+                       suffix:@"%"
+                   isFloating:NO
+                        width:cardW
+                     onChange:^(double v) {
+                       [NSUserDefaults.standardUserDefaults
+                           setDouble:v
+                              forKey:@"LightSidebarGlassClearance"];
+                       SyncGlassClearanceDefaults();
+                       PostLightSettingsChanged();
+                     }]];
+      }
+      [sidebarRows addObjectsFromArray:@[
         [self makePopupRow:@"Adaptive Readability Scrim"
                   subtitle:@"Turn Off for raw un-dimmed refractive glass over bright/dark pages"
                      items:@[
@@ -1305,8 +2101,8 @@ void PrefSetString(PrefService* prefs,
                      UDSetBool(@"LightSidebarGlassInteractive", v);
                    }],
         [self makeGlassTintColorRow:cardW],
-        [self makeSwitchRow:@"Auto-Hide Sidebar When Not Hovering Left"
-                   subtitle:@"Automatically spring-hide sidebar when cursor leaves the left side"
+        [self makeSwitchRow:@"Compact Mode"
+                   subtitle:@"Auto-hide sidebar when not hovering the left edge"
                       value:UDGetBool(@"LightSidebarAutoHide", true)
                       width:cardW
                    onChange:^(BOOL v) {
@@ -1323,27 +2119,18 @@ void PrefSetString(PrefService* prefs,
                    onChange:^(double v) {
                      UDSetDouble(@"LightSidebarCornerRadius", v);
                    }],
-        [self makeSliderRow:@"Opening Spring Speed"
-                   subtitle:@"Multiplier on CASpringAnimation speed when revealing"
-                      value:UDGetDouble(@"LightSidebarOpenSpeed", 4.0)
+        [self makeSliderRow:@"Animation Speed"
+                   subtitle:@"Spring animation speed when revealing and hiding the sidebar"
+                      value:UDGetDouble(
+                                @"LightSidebarAnimSpeed",
+                                UDGetDouble(@"LightSidebarOpenSpeed", 4.0))
                         min:1.0
                         max:8.0
                      suffix:@"×"
                  isFloating:YES
                       width:cardW
                    onChange:^(double v) {
-                     UDSetDouble(@"LightSidebarOpenSpeed", v);
-                   }],
-        [self makeSliderRow:@"Closing Spring Speed"
-                   subtitle:@"Multiplier on CASpringAnimation speed when hiding"
-                      value:UDGetDouble(@"LightSidebarCloseSpeed", 2.0)
-                        min:1.0
-                        max:8.0
-                     suffix:@"×"
-                 isFloating:YES
-                      width:cardW
-                   onChange:^(double v) {
-                     UDSetDouble(@"LightSidebarCloseSpeed", v);
+                     UDSetDouble(@"LightSidebarAnimSpeed", v);
                    }],
         [self makeSliderRow:@"Motion Blur Radius"
                    subtitle:@"Gaussian blur applied to sidebar contents while springing"
@@ -1356,7 +2143,7 @@ void PrefSetString(PrefService* prefs,
                    onChange:^(double v) {
                      UDSetDouble(@"LightSidebarBlurRadius", v);
                    }],
-      ];
+      ]];
       y = [self appendSectionHeader:@"Liquid Glass Sidebar"
                                rows:sidebarRows
                              atYPos:y
@@ -1376,6 +2163,8 @@ void PrefSetString(PrefService* prefs,
                        @"LightAutoCornerTopRight",
                        @"LightAutoCornerBottomLeft",
                        @"LightAutoCornerBottomRight",
+                       @"LightSidebarGlassFollowSystem",
+                       @"LightSidebarGlassClearance",
                        @"LightSidebarGlassStyle",
                        @"LightSidebarGlassAdaptive",
                        @"LightSidebarGlassInteractive",
@@ -1387,14 +2176,18 @@ void PrefSetString(PrefService* prefs,
                        @"LightSidebarAutoHide",
                        @"LightSidebarWidth",
                        @"LightSidebarCornerRadius",
+                       @"LightSidebarAnimSpeed",
                        @"LightSidebarOpenSpeed",
                        @"LightSidebarCloseSpeed",
                        @"LightSidebarBlurRadius",
                        @"LightSidebarTriggerWidth",
+                       @"NSGlassTintAmount",
+                       @"NSGlassDiffusionSetting",
                      ];
                      for (NSString* k in keys) {
                        [NSUserDefaults.standardUserDefaults removeObjectForKey:k];
                      }
+                     SyncGlassClearanceDefaults();
                      PostLightSettingsChanged();
                      [weakSelf rebuildDetailPage];
                    }],

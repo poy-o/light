@@ -130,12 +130,12 @@ public class GroupedTabListDataProvider extends TabListDataProvider {
                     public void didMergeTabToGroup(Tab movedTab, boolean isDestinationTab) {
                         TabItem existingItem = syncTabItem(movedTab);
                         updateTabItem(existingItem, PayloadType.GROUP_MEMBERSHIP);
-                        syncGroupItem(movedTab.getTabGroupId());
+                        syncGroupItem(TabGroupId.toOptionalToken(movedTab.getTabGroupId()));
                     }
 
                     @Override
                     public void onTabGroupMoved(
-                            Token tabGroupId, int tabModelOldIndex, int tabModelNewIndex) {
+                            TabGroupId tabGroupId, int tabModelOldIndex, int tabModelNewIndex) {
                         if (tabModelNewIndex == tabModelOldIndex) return;
                         moveGroupItem(tabGroupId);
                     }
@@ -149,7 +149,7 @@ public class GroupedTabListDataProvider extends TabListDataProvider {
                     }
 
                     @Override
-                    public void didMoveTabOutOfGroup(Tab movedTab, Token oldTabGroupId) {
+                    public void didMoveTabOutOfGroup(Tab movedTab, TabGroupId oldTabGroupId) {
                         // Sync movedTab only when ungrouped to a standalone tab; group-to-group
                         // merges follow with didMergeTabToGroup.
                         if (movedTab.getTabGroupId() == null) {
@@ -160,14 +160,14 @@ public class GroupedTabListDataProvider extends TabListDataProvider {
                     }
 
                     @Override
-                    public void didChangeTabGroupTitle(Token tabGroupId, String newTitle) {
+                    public void didChangeTabGroupTitle(TabGroupId tabGroupId, String newTitle) {
                         updateGroupItem(tabGroupId, PayloadType.TITLE);
                     }
 
                     @Override
                     public void didChangeTabGroupColor(
                             Token tabGroupId, @TabGroupColorId int newColor) {
-                        updateGroupItem(tabGroupId, PayloadType.COLOR);
+                        updateGroupItem(TabGroupId.fromRawToken(tabGroupId), PayloadType.COLOR);
                     }
 
                     @Override
@@ -204,7 +204,7 @@ public class GroupedTabListDataProvider extends TabListDataProvider {
         Token lastGroupId = null;
         boolean isCurrentGroupCollapsed = true;
         for (Tab tab : model) {
-            Token tabGroupId = tab.getTabGroupId();
+            Token tabGroupId = TabGroupId.toOptionalToken(tab.getTabGroupId());
             if (tabGroupId != null) {
                 // Add a TabGroupItem for the first tab of each contiguous group and cache its
                 // collapse state for the remaining tabs in the group.
@@ -229,7 +229,7 @@ public class GroupedTabListDataProvider extends TabListDataProvider {
     protected boolean shouldShowTab(Tab tab) {
         TabModel model = getTabModelIfTabStateInitialized();
         if (model == null) return false;
-        Token tabGroupId = tab.getTabGroupId();
+        TabGroupId tabGroupId = tab.getTabGroupId();
         return tabGroupId == null || !isGroupCollapsed(model, tabGroupId);
     }
 
@@ -246,7 +246,7 @@ public class GroupedTabListDataProvider extends TabListDataProvider {
         // In collapsed-only surfaces (GTS), group tabs map to their parent TabGroupItem.
         if (!mSupportsGroupExpansion) {
             Tab tab = getTabById(tabId);
-            Token groupId = tab != null ? tab.getTabGroupId() : null;
+            Token groupId = tab != null ? TabGroupId.toOptionalToken(tab.getTabGroupId()) : null;
             return groupId != null ? indexOfTabGroupId(groupId) : TabList.INVALID_TAB_INDEX;
         }
         return TabList.INVALID_TAB_INDEX;
@@ -266,7 +266,7 @@ public class GroupedTabListDataProvider extends TabListDataProvider {
      * TabGroupItem} header.
      */
     private void syncTabOrGroup(Tab tab) {
-        syncGroupItem(tab.getTabGroupId());
+        syncGroupItem(TabGroupId.toOptionalToken(tab.getTabGroupId()));
         addTabItem(tab);
     }
 
@@ -309,24 +309,23 @@ public class GroupedTabListDataProvider extends TabListDataProvider {
      *
      * @param tabGroupId The ID of the tab group to move.
      */
-    private void moveGroupItem(Token tabGroupId) {
-        int index = indexOfTabGroupId(tabGroupId);
+    private void moveGroupItem(TabGroupId tabGroupId) {
+        Token token = tabGroupId.getToken();
+        int index = indexOfTabGroupId(token);
         if (index == TabList.INVALID_TAB_INDEX) return;
 
-        TabModel model = getTabModelIfGroupExists(tabGroupId);
+        TabModel model = getTabModelIfGroupExists(token);
         if (model == null) return;
 
         int count =
-                isGroupCollapsed(model, tabGroupId)
-                        ? 1
-                        : 1 + model.getTabCountForGroup(TabGroupId.fromRawToken(tabGroupId));
+                isGroupCollapsed(model, tabGroupId) ? 1 : 1 + model.getTabCountForGroup(tabGroupId);
         moveItemsAt(model, index, count);
     }
 
     /** Updates the existing {@link TabGroupItem} in {@link #mItems} and notifies observers. */
-    private void updateGroupItem(@Nullable Token tabGroupId, @PayloadType int payload) {
+    private void updateGroupItem(@Nullable TabGroupId tabGroupId, @PayloadType int payload) {
         if (tabGroupId == null) return;
-        int index = indexOfTabGroupId(tabGroupId);
+        int index = indexOfTabGroupId(tabGroupId.getToken());
         if (index == TabList.INVALID_TAB_INDEX) return;
         updateGroupItemAt(index, payload);
     }
@@ -369,9 +368,12 @@ public class GroupedTabListDataProvider extends TabListDataProvider {
         }
     }
 
+    private boolean isGroupCollapsed(TabModel model, TabGroupId tabGroupId) {
+        return !mSupportsGroupExpansion || model.getTabGroupCollapsed(tabGroupId);
+    }
+
     private boolean isGroupCollapsed(TabModel model, Token tabGroupId) {
-        return !mSupportsGroupExpansion
-                || model.getTabGroupCollapsed(TabGroupId.fromRawToken(tabGroupId));
+        return isGroupCollapsed(model, TabGroupId.fromRawToken(tabGroupId));
     }
 
     private boolean isGroupSelected(@Nullable Tab selectedTab, Token tabGroupId) {
@@ -379,7 +381,7 @@ public class GroupedTabListDataProvider extends TabListDataProvider {
         // surfaces, selection is shown on the child TabItem.
         return !mSupportsGroupExpansion
                 && selectedTab != null
-                && tabGroupId.equals(selectedTab.getTabGroupId());
+                && tabGroupId.equals(TabGroupId.toOptionalToken(selectedTab.getTabGroupId()));
     }
 
     /**

@@ -72,29 +72,22 @@ enum class PasskeyUserVerificationStatus {
   kCompleted,
 };
 
-// Helper types representing a key and a list of key respectively.
-// TODO(crbug.com/588274186): Remove once all callers migrate to
-// `trusted_vault::TrustedVaultKeyAndVersion`.
-using SharedKey = std::vector<uint8_t>;
-using SharedKeyList = std::vector<SharedKey>;
-
-// Callback to be called once trusted vault keys are fetched by
-// `PasskeyKeychainProvider`.
-// TODO(crbug.com/588274186): Remove once callers migrate to
-// `KeysWithVersionsFetchedCallback`.
-using KeysFetchedCallback = base::OnceCallback<void(SharedKeyList, NSError*)>;
+// Mediation mode of a WebAuthn passkey request.
+enum class PasskeyRequestMediation {
+  kModal,
+  kConditional,
+};
 
 // Callback to be called once trusted vault keys and their versions are fetched
 // by `PasskeyKeychainProvider`.
 using KeysWithVersionsFetchedCallback = base::OnceCallback<
     void(std::vector<trusted_vault::TrustedVaultKeyAndVersion>, NSError*)>;
 
-// Callback to be called once trusted vault keys are fetched, including user
-// verification completion status.
-// TODO(crbug.com/588274186): Migrate `SharedKeyList` to
-// `std::vector<trusted_vault::TrustedVaultKeyAndVersion>`.
-using FetchTrustedVaultKeysCallback =
-    base::OnceCallback<void(SharedKeyList, bool did_complete_uv)>;
+// Callback to be called once trusted vault keys and their versions are fetched,
+// including user verification completion status.
+using FetchTrustedVaultKeysCallback = base::OnceCallback<void(
+    std::vector<trusted_vault::TrustedVaultKeyAndVersion>,
+    bool did_complete_uv)>;
 
 }  // namespace webauthn
 

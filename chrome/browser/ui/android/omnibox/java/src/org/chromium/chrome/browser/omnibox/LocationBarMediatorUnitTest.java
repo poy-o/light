@@ -15,6 +15,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
@@ -94,6 +95,7 @@ import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.layouts.toolbar.ToolbarWidthConsumer;
 import org.chromium.chrome.browser.lens.LensController;
 import org.chromium.chrome.browser.omnibox.LocationBarDataProvider.AppInstallState;
+import org.chromium.chrome.browser.omnibox.OmniboxMetrics.ImeActionKeyDownResult;
 import org.chromium.chrome.browser.omnibox.OmniboxPrerender.NativeOmniboxPrerender;
 import org.chromium.chrome.browser.omnibox.OmniboxPrerender.Natives;
 import org.chromium.chrome.browser.omnibox.SearchEngineService.SearchEngineNameObserver;
@@ -160,6 +162,7 @@ import org.chromium.components.webapps.AddToHomescreenCoordinator;
 import org.chromium.components.webapps.AppBannerManager;
 import org.chromium.components.webapps.AppBannerManagerJni;
 import org.chromium.content_public.browser.WebContents;
+import org.chromium.omnibox.mojom.NavigationPredictor;
 import org.chromium.ui.accessibility.AccessibilityStateTestHelper;
 import org.chromium.ui.base.DeviceInput;
 import org.chromium.ui.base.PageTransition;
@@ -247,6 +250,7 @@ public class LocationBarMediatorUnitTest {
     @Mock private AppBannerManager.Natives mAppBannerManagerJni;
     @Mock private NewTabPageDelegate mNewTabPageDelegate;
     @Mock private FuseboxCoordinator mFuseboxCoordinator;
+    @Mock private FuseboxGuidedTourController mFuseboxGuidedTourController;
     @Mock private FuseboxAttachmentModelList mFuseboxAttachmentModelList;
     @Mock private AutocompleteController mAutocompleteController;
     @Mock private ComposeboxQueryControllerBridge mComposeboxBridge;
@@ -511,6 +515,7 @@ public class LocationBarMediatorUnitTest {
                         () -> mModalDialogManager,
                         mPageZoomIndicatorCoordinator,
                         mFuseboxCoordinator,
+                        mFuseboxGuidedTourController,
                         mLocationBarEmbedder,
                         /* omniboxChipManager= */ null,
                         mScrimHandler,
@@ -592,6 +597,7 @@ public class LocationBarMediatorUnitTest {
                         () -> mModalDialogManager,
                         mPageZoomIndicatorCoordinator,
                         mFuseboxCoordinator,
+                        mFuseboxGuidedTourController,
                         mLocationBarEmbedder,
                         /* omniboxChipManager= */ null,
                         mScrimHandler,
@@ -630,6 +636,24 @@ public class LocationBarMediatorUnitTest {
         mProfileSupplier.set(mProfile);
         lenient().doReturn(true).when(mAutocompleteCoordinator).hasAutocompleteController();
         lenient().doReturn(null).when(mAutocompleteCoordinator).getSuggestionsContainer();
+    }
+
+    /** Moves the keyboard selection from the UrlBar to the Delete button. */
+    private void selectDeleteButton() {
+        // Make only UrlBar and Delete button visible to simplify selection.
+        doReturn(View.GONE).when(mActivationChip).getVisibility();
+        mPlusButton.setVisibility(View.GONE);
+        mMicButton.setVisibility(View.GONE);
+        mNavigateButton.setVisibility(View.GONE);
+        doReturn(View.VISIBLE).when(mDeleteButton).getVisibility();
+
+        // Send TAB to move selection from UrlBar (index 0) to Delete button (index 1 in visible
+        // views).
+        doReturn(KeyEvent.ACTION_DOWN).when(mKeyEvent).getAction();
+        doReturn(KeyEvent.KEYCODE_TAB).when(mKeyEvent).getKeyCode();
+        doReturn(true).when(mKeyEvent).hasNoModifiers();
+
+        assertTrue(mMediator.onKey(mView, KeyEvent.KEYCODE_TAB, mKeyEvent));
     }
 
     private void setUpEnterKeyEvent(long eventTime) {
@@ -733,7 +757,7 @@ public class LocationBarMediatorUnitTest {
         beginInput(mediator, input);
         // We set the text after beginInput so that they aren't overwritten on activation.
         mSessionState.getAutocompleteInput().setUserText(userText).setInitialUserText(initialText);
-        assertEquals(textDiffers, mediator.userTextDiffersFromInitial());
+        assertEquals(textDiffers, mediator.userInputDiffersFromInitial());
         assertDisplayState(displayState);
     }
 
@@ -1824,7 +1848,8 @@ public class LocationBarMediatorUnitTest {
         assertTrue(mMediator.onKey(mView, KeyEvent.KEYCODE_ENTER, mKeyEvent));
 
         // Verify prefetch is triggered.
-        verify(mAutocompleteCoordinator).prefetchDefaultMatch(eq(9999L));
+        verify(mAutocompleteCoordinator)
+                .prefetchDefaultMatch(eq(9999L), eq(NavigationPredictor.ENTER_KEY_DOWN));
 
         // Verify navigation is triggered.
         verify(mAutocompleteCoordinator)
@@ -1840,7 +1865,7 @@ public class LocationBarMediatorUnitTest {
         assertTrue(mMediator.onKey(mView, KeyEvent.KEYCODE_ENTER, mKeyEvent));
 
         // Verify prefetch is NOT triggered.
-        verify(mAutocompleteCoordinator, never()).prefetchDefaultMatch(anyLong());
+        verify(mAutocompleteCoordinator, never()).prefetchDefaultMatch(anyLong(), anyInt());
 
         // Verify navigation is triggered.
         verify(mAutocompleteCoordinator)
@@ -1848,26 +1873,42 @@ public class LocationBarMediatorUnitTest {
     }
 
     @Test
+    public void testOnImeActionKeyDown_urlBarSelected() {
+        setUpMediatorAndCoordinator();
+        // The result is recorded by the AutocompleteMediator.
+        var histogramWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectNoRecords(OmniboxMetrics.HISTOGRAM_IME_ACTION_KEY_DOWN_RESULT)
+                        .build();
+
+        mMediator.onImeActionKeyDown(1234L);
+
+        verify(mAutocompleteCoordinator).onImeActionKeyDown(1234L);
+        histogramWatcher.assertExpected();
+    }
+
+    @Test
+    public void testOnImeActionKeyDown_deleteButtonSelected() {
+        setUpMediatorAndCoordinator();
+        selectDeleteButton();
+        var histogramWatcher =
+                HistogramWatcher.newSingleRecordWatcher(
+                        OmniboxMetrics.HISTOGRAM_IME_ACTION_KEY_DOWN_RESULT,
+                        ImeActionKeyDownResult.DROPPED_URL_BAR_NOT_SELECTED);
+
+        mMediator.onImeActionKeyDown(1234L);
+
+        verify(mAutocompleteCoordinator, never()).onImeActionKeyDown(nullable(Long.class));
+        histogramWatcher.assertExpected();
+    }
+
+    @Test
     @EnableFeatures(OmniboxFeatureList.OMNIBOX_SEARCH_PREFETCH_ON_ENTER_KEY_DOWN)
     public void testOnKey_enter_deleteButtonSelected() {
         setUpMediatorAndCoordinator();
+        selectDeleteButton();
 
-        // Make only UrlBar and Delete button visible to simplify selection.
-        doReturn(View.GONE).when(mActivationChip).getVisibility();
-        mPlusButton.setVisibility(View.GONE);
-        mMicButton.setVisibility(View.GONE);
-        mNavigateButton.setVisibility(View.GONE);
-        doReturn(View.VISIBLE).when(mDeleteButton).getVisibility();
-
-        // 1. Send TAB to move selection from UrlBar (index 0) to Delete button (index 1 in visible
-        // views).
-        doReturn(KeyEvent.ACTION_DOWN).when(mKeyEvent).getAction();
-        doReturn(KeyEvent.KEYCODE_TAB).when(mKeyEvent).getKeyCode();
-        doReturn(true).when(mKeyEvent).hasNoModifiers();
-
-        assertTrue(mMediator.onKey(mView, KeyEvent.KEYCODE_TAB, mKeyEvent));
-
-        // 2. Send ENTER KeyDown event to activate the selected Delete button.
+        // Send ENTER KeyDown event to activate the selected Delete button.
         setUpEnterKeyEvent(0L);
 
         assertTrue(mMediator.onKey(mView, KeyEvent.KEYCODE_ENTER, mKeyEvent));
@@ -1876,9 +1917,31 @@ public class LocationBarMediatorUnitTest {
         verify(mDeleteButton).performClick();
 
         // Verify prefetch was NOT triggered.
-        verify(mAutocompleteCoordinator, never()).prefetchDefaultMatch(anyLong());
+        verify(mAutocompleteCoordinator, never()).prefetchDefaultMatch(anyLong(), anyInt());
 
         // Verify UrlBar navigation was NOT triggered.
+        verify(mAutocompleteCoordinator, never()).loadTypedOmniboxText(anyLong(), anyInt());
+    }
+
+    @Test
+    @EnableFeatures(OmniboxFeatureList.OMNIBOX_SEARCH_PREFETCH_ON_ENTER_KEY_DOWN)
+    public void testOnKey_enter_suggestionSelected() {
+        setUpMediatorAndCoordinator();
+        doReturn(true).when(mAutocompleteCoordinator).isServingSuggestions();
+        doReturn(true).when(mAutocompleteCoordinator).handleKeyEvent(anyInt(), any());
+
+        // 1. Select a suggestion in the dropdown via DPAD_DOWN.
+        doReturn(KeyEvent.ACTION_DOWN).when(mKeyEvent).getAction();
+        doReturn(KeyEvent.KEYCODE_DPAD_DOWN).when(mKeyEvent).getKeyCode();
+        assertTrue(mMediator.onKey(mView, KeyEvent.KEYCODE_DPAD_DOWN, mKeyEvent));
+
+        // 2. Press ENTER while the dropdown suggestion is selected.
+        setUpEnterKeyEvent(9999L);
+        assertTrue(mMediator.onKey(mView, KeyEvent.KEYCODE_ENTER, mKeyEvent));
+
+        // Verify Enter is handled by the dropdown rather than prefetching the default match.
+        verify(mAutocompleteCoordinator).handleKeyEvent(KeyEvent.KEYCODE_ENTER, mKeyEvent);
+        verify(mAutocompleteCoordinator, never()).prefetchDefaultMatch(anyLong(), anyInt());
         verify(mAutocompleteCoordinator, never()).loadTypedOmniboxText(anyLong(), anyInt());
     }
 
@@ -2185,6 +2248,7 @@ public class LocationBarMediatorUnitTest {
                         () -> mModalDialogManager,
                         mPageZoomIndicatorCoordinator,
                         mFuseboxCoordinator,
+                        mFuseboxGuidedTourController,
                         mLocationBarEmbedder,
                         /* omniboxChipManager= */ null,
                         mScrimHandler,
@@ -4112,6 +4176,43 @@ public class LocationBarMediatorUnitTest {
         verify(mUrlCoordinator).finishReparenting(true);
     }
 
+    private void reparentToSuggestionsContainerInLayout() {
+        mMediator.onFinishNativeInitialization();
+        mProfileSupplier.set(mProfile);
+        mFuseboxLayoutModeSupplier.set(FuseboxLayoutMode.SUGGESTIONS_POPOVER);
+        setUpReparentingToSuggestionsContainer();
+
+        mSessionState.getAutocompleteInput().setDisplayState(DisplayState.SUGGESTIONS);
+        mMediator.handleUrlFocusAnimation(/* hasFocus= */ true);
+        assertTrue(mMediator.isParentedToSuggestionsContainer());
+        doReturn(true).when(mLocationBarLayout).isInLayout();
+    }
+
+    @Test
+    public void testReparentToToolbar_inLayout_delayedDropdownRemovalRunsAfterDestroy() {
+        reparentToSuggestionsContainerInLayout();
+
+        mMediator.endInput();
+        assertFalse(mMediator.isParentedToSuggestionsContainer());
+        verify(mLocationBarLayout, never()).removeView(mDropdown);
+
+        mMediator.destroy();
+        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+        verify(mLocationBarLayout).removeView(mDropdown);
+    }
+
+    @Test
+    public void testDestroy_whileReparentedInLayout_runsDelayedDropdownRemoval() {
+        reparentToSuggestionsContainerInLayout();
+
+        mMediator.destroy();
+        assertFalse(mMediator.isParentedToSuggestionsContainer());
+        verify(mLocationBarLayout, never()).removeView(mDropdown);
+
+        ShadowLooper.runUiThreadTasksIncludingDelayedTasks();
+        verify(mLocationBarLayout).removeView(mDropdown);
+    }
+
     private AutocompleteInput setupDesktopSuggestionsSession() {
         OmniboxCapabilities.setIsDesktopPlatformForTesting(true);
         mMediator.onFinishNativeInitialization();
@@ -5533,6 +5634,47 @@ public class LocationBarMediatorUnitTest {
     }
 
     @Test
+    public void testOnUrlFocusChange_losingFocus_withSiteSearchData_enterDraftingNoFocus() {
+        OmniboxCapabilities.setIsDesktopPlatformForTesting(true);
+        SiteSearchData siteSearchData = new SiteSearchData("youtube.com", "YouTube");
+        beginInput(
+                new AutocompleteInput()
+                        .setDisplayState(DisplayState.DRAFTING)
+                        .setUserText("")
+                        .setInitialUserText("")
+                        .setSiteSearchData(siteSearchData));
+
+        mMediator.onUrlFocusChange(/* hasFocus= */ false);
+
+        assertDraftingNoFocusProperties();
+        assertEquals(siteSearchData, mSessionState.getAutocompleteInput().getSiteSearchData());
+    }
+
+    @Test
+    public void testBeginInput_fromDraftingNoFocus_withCopiedSiteSearchInput_focusesAndPreserves() {
+        OmniboxCapabilities.setIsDesktopPlatformForTesting(true);
+        SiteSearchData siteSearchData = new SiteSearchData("youtube.com", "YouTube");
+        beginInput(
+                new AutocompleteInput()
+                        .setDisplayState(DisplayState.DRAFTING_NO_FOCUS)
+                        .setUserText("")
+                        .setSiteSearchData(siteSearchData));
+        clearInvocations(mUrlCoordinator);
+
+        AutocompleteInput restored =
+                new AutocompleteInput(OmniboxFocusReason.ACTIVITY_RECREATION_RESTORATION);
+        restored.copyFrom(mSessionState.getAutocompleteInput());
+        restored.setFocusReason(OmniboxFocusReason.ACTIVITY_RECREATION_RESTORATION);
+        restored.setDisplayState(DisplayState.DRAFTING);
+        mMediator.beginInput(restored);
+
+        assertTrue(mSessionState.isSessionActive());
+        assertDisplayState(DisplayState.DRAFTING);
+        assertEquals(siteSearchData, mSessionState.getAutocompleteInput().getSiteSearchData());
+        verify(mUrlCoordinator).requestFocus();
+    }
+
+    @Test
     public void testOnUrlFocusChange_gainingFocus_fromDraftingNoFocus_resumeSession() {
         OmniboxCapabilities.setIsDesktopPlatformForTesting(true);
         beginInput(
@@ -5883,6 +6025,31 @@ public class LocationBarMediatorUnitTest {
 
         verify(mLocationBarLayout, never())
                 .setAiModeButtonState(AiModeButtonState.VISIBLE_INACTIVE);
+    }
+
+    @Test
+    public void testUpdateActivationChip_pageClassificationEligibility() {
+        setUpMediatorAndCoordinator();
+        mFuseboxLayoutModeSupplier.set(FuseboxLayoutMode.SUGGESTIONS_POPOVER);
+        AutocompleteInput input = mSessionState.getAutocompleteInput();
+        input.setRequestType(AutocompleteRequestType.SEARCH);
+        input.setPreviewMatchUrl(null);
+        mMediator.beginInput(input);
+        clearInvocations(mLocationBarLayout);
+
+        input.setPageClassification(PageClassification.INVALID_SPEC);
+        mMediator.updateActivationChip();
+        verify(mLocationBarLayout).setAiModeButtonState(AiModeButtonState.HIDDEN);
+        clearInvocations(mLocationBarLayout);
+
+        input.setPageClassification(PageClassification.OTHER_ON_CCT);
+        mMediator.updateActivationChip();
+        verify(mLocationBarLayout).setAiModeButtonState(AiModeButtonState.HIDDEN);
+        clearInvocations(mLocationBarLayout);
+
+        input.setPageClassification(PageClassification.HOME_PAGE);
+        mMediator.updateActivationChip();
+        verify(mLocationBarLayout).setAiModeButtonState(AiModeButtonState.VISIBLE_INACTIVE);
     }
 
     @Test
@@ -6861,5 +7028,14 @@ public class LocationBarMediatorUnitTest {
                 IntentUtils.safeGetParcelableExtra(chooserCaptor.getValue(), Intent.EXTRA_INTENT);
         assertNotNull(sendIntent);
         return sendIntent;
+    }
+
+    @Test
+    public void testGuidedTourController_beginAndEndInputForwarded() {
+        mMediator.beginInput(new AutocompleteInput(OmniboxFocusReason.FUSEBOX_GUIDED_TOUR));
+        verify(mFuseboxGuidedTourController).beginInput(OmniboxFocusReason.FUSEBOX_GUIDED_TOUR);
+
+        mMediator.endInput();
+        verify(mFuseboxGuidedTourController).endInput();
     }
 }

@@ -27,6 +27,7 @@
 #include "ash/system/usb_peripheral/usb_peripheral_notification_controller.h"
 #include "ash/webui/camera_app_ui/document_scanner_installer.h"
 #include "ash/wm/coral/coral_controller.h"
+#include "base/byte_size.h"
 #include "base/check.h"
 #include "base/check_deref.h"
 #include "base/command_line.h"
@@ -34,7 +35,6 @@
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/i18n/language_tag.h"
-#include "base/i18n/legacy_language_tag_helpers.h"
 #include "base/lazy_instance.h"
 #include "base/linux_util.h"
 #include "base/logging.h"
@@ -145,6 +145,7 @@
 #include "chrome/browser/ash/net/network_pref_state_observer.h"
 #include "chrome/browser/ash/net/network_throttling_observer.h"
 #include "chrome/browser/ash/net/rollback_network_config/rollback_network_config_service.h"
+#include "chrome/browser/ash/net/system_client_cert_network_observer.h"
 #include "chrome/browser/ash/net/system_proxy_manager.h"
 #include "chrome/browser/ash/network_change_manager/network_change_manager_client.h"
 #include "chrome/browser/ash/note_taking/note_taking_helper.h"
@@ -262,6 +263,8 @@
 #include "chromeos/ash/experiences/arc/arc_platform_support_impl.h"
 #include "chromeos/ash/experiences/arc/arc_util.h"
 #include "chromeos/ash/experiences/policy/handlers/quirks/quirks_policy_controller.h"
+#include "chromeos/ash/experiences/policy/restriction_schedule/post_logout_notification_controller.h"
+#include "chromeos/ash/experiences/policy/restriction_schedule/upcoming_logout_notification_controller.h"
 #include "chromeos/ash/services/cros_healthd/private/cpp/data_collector.h"
 #include "chromeos/ash/services/cros_healthd/public/cpp/service_connection.h"
 #include "chromeos/components/sensors/ash/sensor_hal_dispatcher.h"
@@ -294,11 +297,13 @@
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/device_service.h"
+#include "content/public/browser/global_routing_id.h"
 #include "content/public/browser/media_capture_devices.h"
 #include "content/public/browser/media_session_service.h"
 #include "content/public/browser/network_service_instance.h"
 #include "content/public/common/content_switches.h"
 #include "content/public/common/main_function_params.h"
+#include "content/public/common/result_codes.h"
 #include "dbus/object_path.h"
 #include "device/bluetooth/bluetooth_adapter_factory.h"
 #include "extensions/common/switches.h"
@@ -320,6 +325,7 @@
 #include "ui/base/ui_base_features.h"
 #include "ui/events/ash/pref_names.h"
 #include "ui/events/event_utils.h"
+#include "ui/message_center/message_center.h"
 
 #if BUILDFLAG(PLATFORM_CFM)
 #include "chrome/browser/ash/chromebox_for_meetings/cfm_chrome_services.h"
@@ -815,6 +821,11 @@ void ChromeBrowserMainPartsAsh::PostCreateMainMessageLoop() {
 
 int ChromeBrowserMainPartsAsh::PreCreateThreads() {
   int result_code = ChromeBrowserMainPartsLinux::PreCreateThreads();
+  if (result_code == content::RESULT_CODE_NORMAL_EXIT &&
+      ash::features::IsLoginScreenProxyClientCertAuthEnabled()) {
+    g_browser_process->system_network_context_manager()
+        ->EnableDefaultURLLoaderNetworkObserver();
+  }
 
   arc_platform_support_ = std::make_unique<arc::ArcPlatformSupportImpl>();
   arc_platform_support_->CheckDlcRequirement();
@@ -903,6 +914,7 @@ int ChromeBrowserMainPartsAsh::PreMainMessageLoopRun() {
       g_browser_process->local_state(),
       g_browser_process->GetFeatures()->application_locale_storage(),
       g_browser_process->metrics_service(),
+      g_browser_process->shared_url_loader_factory(),
       g_browser_process->platform_part()->scheduler_configuration_manager());
 
   // This should be created after ArcServiceLauncher creation.
@@ -1000,6 +1012,35 @@ void ChromeBrowserMainPartsAsh::PreProfileInit() {
   bluetooth_log_controller_ = std::make_unique<ash::BluetoothLogController>(
       user_manager::UserManager::Get());
 
+  if (ash::features::IsLoginScreenProxyClientCertAuthEnabled()) {
+    system_client_cert_observer_ = std::make_unique<
+        SystemClientCertNetworkObserver>(
+        session_manager::SessionManager::Get(),
+        user_manager::UserManager::Get(), g_browser_process->local_state(),
+        g_browser_process->platform_part()
+            ->browser_policy_connector_ash()
+            ->GetDevicePolicyCertificateProvider(),
+        base::BindRepeating([]() {
+          if (SystemNetworkContextManager::HasInstance()) {
+            SystemNetworkContextManager::GetInstance()->FlushClientCertCache();
+          }
+        }),
+        base::BindRepeating([](int32_t /*network_traffic_annotation_id_hash*/,
+                               base::ByteSize recv_bytes,
+                               base::ByteSize sent_bytes) {
+          // Keep in sync with
+          // `ChromeContentBrowserClient::OnNetworkServiceDataUseUpdate()`.
+          task_manager::TaskManagerInterface::
+              UpdateAccumulatedStatsNetworkForRoute(
+                  content::GlobalRenderFrameHostId(), recv_bytes, sent_bytes);
+        }),
+        SystemClientCertNetworkObserver::CreateDefaultClientCertStoreFactory());
+    g_browser_process->system_network_context_manager()
+        ->SetDefaultURLLoaderNetworkObserverBinder(base::BindRepeating(
+            &SystemClientCertNetworkObserver::BindReceiver,
+            base::Unretained(system_client_cert_observer_.get())));
+  }
+
   // Registers `SmbServiceFactory` with `SessionManagerObserver` to instantiate
   // `SmbService` when the user session task is completed if
   // `kSmbServiceIsCreatedOnUserSessionStartUpTaskCompleted` is enabled.
@@ -1014,7 +1055,20 @@ void ChromeBrowserMainPartsAsh::PreProfileInit() {
   // Enable per-user metrics support as soon as user_manager is created.
   g_browser_process->metrics_service()->InitPerUserMetrics();
 
-  user_adding_screen_ = std::make_unique<UserAddingScreen>();
+  g_browser_process->platform_part()
+      ->InitializeDeviceRestrictionScheduleController();
+
+  user_adding_screen_ = std::make_unique<UserAddingScreen>(
+      g_browser_process->local_state(), g_browser_process->metrics_service(),
+      g_browser_process->GetFeatures()->application_locale_storage(),
+      g_browser_process->shared_url_loader_factory(),
+      g_browser_process->platform_part()->browser_policy_connector_ash(),
+      g_browser_process->platform_part()->component_manager_ash(),
+      g_browser_process->platform_part()
+          ->device_restriction_schedule_controller(),
+      g_browser_process->platform_part()
+          ->multi_user_sign_in_policy_controller(),
+      g_browser_process->platform_part()->GetSystemClock());
 
   screen_locker_controller_ = std::make_unique<ScreenLockerController>(
       g_browser_process->local_state(),
@@ -1157,6 +1211,34 @@ void ChromeBrowserMainPartsAsh::PreProfileInit() {
   // `Shell`.
   ChromeBrowserMainPartsLinux::PreProfileInit();
 
+  // Must be created after `ChromeBrowserMainPartsLinux::PreProfileInit()`
+  // (which initializes `Shell` and `MessageCenter`) and before
+  // `if (immediate_login)` (so it is not skipped by the early return for a
+  // removed device-local account and is constructed before
+  // `SessionManager::CreateSession()` on crash-restart to observe
+  // `OnSessionCreated()`).
+  restriction_schedule_upcoming_logout_notification_controller_ =
+      std::make_unique<
+          policy::restriction_schedule::UpcomingLogoutNotificationController>(
+          session_manager::SessionManager::Get(),
+          message_center::MessageCenter::Get(),
+          g_browser_process->platform_part()
+              ->device_restriction_schedule_controller());
+
+  // Must be created after `ChromeBrowserMainPartsLinux::PreProfileInit()`
+  // (which initializes `Shell` and `MessageCenter`), before
+  // `if (immediate_login)` (same reason as above), and before
+  // `DeviceDisablingManager` registers its observer in
+  // `ChromeBrowserMainExtraPartsAsh::PostProfileInit()` (so that
+  // `kDeviceRestrictionScheduleShowPostLogoutNotification` is set before
+  // `RestartToLoginScreen()` commits local state before exiting).
+  restriction_schedule_post_logout_notification_controller_ = std::make_unique<
+      policy::restriction_schedule::PostLogoutNotificationController>(
+      g_browser_process->local_state(), session_manager::SessionManager::Get(),
+      message_center::MessageCenter::Get(),
+      g_browser_process->platform_part()
+          ->device_restriction_schedule_controller());
+
   arc_service_launcher_->Initialize();
 
   // Needs to be initialized after `Shell`.
@@ -1174,8 +1256,10 @@ void ChromeBrowserMainPartsAsh::PreProfileInit() {
   // be initialized after it.
   if (features::IsCoralFeatureEnabled()) {
     Shell::Get()->coral_controller()->Initialize(
-        base::i18n::GetLanguageSubtagUsingLanguageTag(
-            g_browser_process->GetApplicationLocale()));
+        g_browser_process->GetFeatures()
+            ->application_locale_storage()
+            ->GetTag()
+            .WithLanguageSubtagOnly());
   }
 
   metrics::structured::ChromeStructuredMetricsDelegate::Get()->Initialize();
@@ -1396,11 +1480,6 @@ void ChromeBrowserMainPartsAsh::PostProfileInit(Profile* profile,
 
     misconfigured_user_cleaner_->ScheduleCleanup();
 
-    // `DeviceRestrictionScheduleController` has to outlive
-    // `DeviceDisablingManager` and `ChromeSessionManager`.
-    g_browser_process->platform_part()
-        ->InitializeDeviceRestrictionScheduleController();
-
     parent_access_service_ =
         std::make_unique<parent_access::ParentAccessService>(
             g_browser_process->local_state());
@@ -1419,6 +1498,7 @@ void ChromeBrowserMainPartsAsh::PostProfileInit(Profile* profile,
         g_browser_process->platform_part()
             ->multi_user_sign_in_policy_controller(),
         g_browser_process->platform_part()->GetSystemClock(),
+        g_browser_process->platform_part()->GetTimezoneResolverManager(),
         *base::CommandLine::ForCurrentProcess(), profile,
         is_integration_test());
 
@@ -1774,6 +1854,17 @@ void ChromeBrowserMainPartsAsh::PostMainMessageLoopRun() {
   // Let the DeviceDisablingManager unregister itself as an observer of the
   // CrosSettings singleton before it is destroyed.
   g_browser_process->platform_part()->ShutdownDeviceDisablingManager();
+
+  // `PostLogoutNotificationController` and
+  // `UpcomingLogoutNotificationController` must be destroyed before
+  // `ShutdownDeviceRestrictionScheduleController()`, before
+  // `ChromeBrowserMainPartsLinux::PostMainMessageLoopRun()` destroys `Shell`
+  // (`MessageCenter`), and before `ShutdownSessionManager()`.
+  // `ShutdownDeviceRestrictionScheduleController()` must run after
+  // `ShutdownDeviceDisablingManager()` and both notification controllers, which
+  // observe it.
+  restriction_schedule_post_logout_notification_controller_.reset();
+  restriction_schedule_upcoming_logout_notification_controller_.reset();
   g_browser_process->platform_part()
       ->ShutdownDeviceRestrictionScheduleController();
 
@@ -1844,6 +1935,18 @@ void ChromeBrowserMainPartsAsh::PostMainMessageLoopRun() {
   // ChromeBrowserMainPartsLinux::PostMainMessageLoopRun(). The singleton
   // holds a raw_ptr to PrefService that would otherwise dangle.
   memory::OOMKillsMonitor::GetInstance().Shutdown();
+
+  // Unregister and destroy `system_client_cert_observer_` before
+  // `ChromeBrowserMainPartsLinux::PostMainMessageLoopRun()` runs
+  // `BrowserProcessImpl::StartTearDown()`, which destroys
+  // `SystemNetworkContextManager` and `BrowserPolicyConnectorAsh`.
+  if (system_client_cert_observer_) {
+    if (SystemNetworkContextManager::HasInstance()) {
+      SystemNetworkContextManager::GetInstance()
+          ->SetDefaultURLLoaderNetworkObserverBinder(base::NullCallback());
+    }
+    system_client_cert_observer_.reset();
+  }
 
   // NOTE: Closes ash and destroys `Shell`.
   browser_shutdown::SetShutdownPhase(

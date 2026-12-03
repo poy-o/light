@@ -956,13 +956,15 @@ class BottomSheetMediator implements TouchHandler {
      *
      * @param fullHeightPx The sheet height in pixels for the FULL state.
      * @param currentOffsetPx The current sheet offset in pixels.
+     * @param handlebarHeight The measured handlebar height in pixels.
      * @return The calculated content container height in pixels.
      */
     @Px
-    int calculateContentContainerHeight(float fullHeightPx, float currentOffsetPx) {
+    int calculateContentContainerHeight(
+            float fullHeightPx, float currentOffsetPx, @Px int handlebarHeight) {
         float halfHeightPx = getHalfRatio() * getMaxSheetHeight();
         int newHeight = (int) MathUtils.clamp(currentOffsetPx, halfHeightPx, fullHeightPx);
-        return Math.min(mVisibleViewportRect.height(), newHeight);
+        return Math.max(0, Math.min(mVisibleViewportRect.height(), newHeight) - handlebarHeight);
     }
 
     /**
@@ -1011,13 +1013,17 @@ class BottomSheetMediator implements TouchHandler {
         return Math.max(0f, translationY);
     }
 
+    // Adaptive UI's half sheet pins its button bar from this sizing: on phones the container is
+    // MATCH_PARENT with the edge-to-edge inset as bottom padding, on large form factors it is
+    // sized to the state.
+    // LINT.IfChange(ContentContainerSizing)
     int calculateTargetContainerHeight(
             float fullHeightPx,
             float currentOffsetPx,
             @Px int stateHeightPx,
             @Px int handlebarHeight) {
         if (isFullHeightResizeContent()) {
-            return calculateContentContainerHeight(fullHeightPx, currentOffsetPx);
+            return calculateContentContainerHeight(fullHeightPx, currentOffsetPx, handlebarHeight);
         }
         if (!isLargeFormFactorUiEnabled()) {
             return ViewGroup.LayoutParams.MATCH_PARENT;
@@ -1034,6 +1040,8 @@ class BottomSheetMediator implements TouchHandler {
                 ? 0
                 : getEffectiveEdgeToEdgeBottomInset();
     }
+
+    // LINT.ThenChange(//components/browser_ui/adaptive_ui/android/java/src/org/chromium/components/browser_ui/adaptive_ui/AdaptiveUiSheetCoordinator.java:ContentContainerSizing)
 
     int calculateTargetBackgroundHeight(float fullHeightPx) {
         return isLargeFormFactorUiEnabled()
@@ -1541,13 +1549,18 @@ class BottomSheetMediator implements TouchHandler {
         // This captures the BottomSheet state prior to a layout pass, so isKeyboardShowing will
         // still return false.
         if (isKeyboardShowing) return;
+        if (isScrolling()) return;
+
+        @SheetState
+        int stateToCache = mCurrentState == SheetState.SCROLLING ? mTargetState : mCurrentState;
+        if (stateToCache == SheetState.NONE || stateToCache == SheetState.SCROLLING) return;
 
         assert mKeyboardToken == TokenHolder.INVALID_TOKEN;
         assert !mKeyboardTokenHolder.hasTokens();
 
         // The bottom sheet state will not have been updated yet at this point, so
         // store for later use.
-        mStateBeforeKeyboardShown = mCurrentState;
+        mStateBeforeKeyboardShown = stateToCache;
         mKeyboardToken = mKeyboardTokenHolder.acquireToken();
     }
 
@@ -1821,7 +1834,10 @@ class BottomSheetMediator implements TouchHandler {
             @Px
             int projectedViewportHeight =
                     getProjectedViewportHeight(insets, decorHeight, coversBottomControls);
-            return Math.max(0, Math.min(projectedViewportHeight, Math.round(targetOffsetPx)));
+            return Math.max(
+                    0,
+                    Math.min(projectedViewportHeight, Math.round(targetOffsetPx))
+                            - handlebarHeight);
         }
 
         // Non-RESIZE_CONTENT sheet fallback.

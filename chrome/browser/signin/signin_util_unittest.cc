@@ -12,7 +12,6 @@
 #include "chrome/browser/enterprise/util/managed_browser_utils.h"
 #include "chrome/browser/prefs/browser_prefs.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
-#include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
@@ -23,9 +22,6 @@
 #include "components/signin/public/base/signin_buildflags.h"
 #include "components/signin/public/base/signin_pref_names.h"
 #include "components/signin/public/identity_manager/identity_test_environment.h"
-#include "components/sync/base/user_selectable_type.h"
-#include "components/sync/service/sync_prefs.h"
-#include "components/sync/test/test_sync_service.h"
 #include "content/public/test/browser_task_environment.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -40,6 +36,7 @@
 #include "base/test/metrics/user_action_tester.h"
 #include "base/values.h"
 #include "chrome/browser/content_settings/cookie_settings_factory.h"
+#include "chrome/browser/metrics/profile_metrics_service_factory.h"
 #include "chrome/browser/profiles/gaia_info_update_service.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
@@ -69,12 +66,15 @@
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
 #include "chrome/browser/signin/accounts_policy_manager_factory.h"
+#include "chrome/browser/sync/sync_service_factory.h"
+#include "components/sync/base/user_selectable_type.h"
+#include "components/sync/service/sync_prefs.h"
+#include "components/sync/test/test_sync_service.h"
 #endif
 #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
 
 using signin_util::ProfileSeparationPolicyState;
 using signin_util::ProfileSeparationPolicyStateSet;
-using signin_util::SignedInState;
 
 namespace {
 
@@ -420,6 +420,8 @@ TEST_F(SigninUtilTest,
         << local_policy;
   }
 }
+
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
 class SigninUtilHistorySyncOptinTest : public SigninUtilTest {
  public:
   syncer::TestSyncService* test_sync_service() {
@@ -463,44 +465,6 @@ class SigninUtilHistorySyncOptinTest : public SigninUtilTest {
 
 };
 
-TEST_F(SigninUtilHistorySyncOptinTest, HistorySyncOptinDisallowedByPolicy) {
-  SignInAndSetUpSyncService();
-
-  syncer::UserSelectableTypeSet types({syncer::UserSelectableType::kTabs,
-                                       syncer::UserSelectableType::kHistory});
-
-  DisableAllSyncedDataTypes();
-  ASSERT_TRUE(signin_util::IsSyncingUserSelectableTypesAllowedByPolicy(
-      test_sync_service(), types));
-
-  test_sync_service()->SetAllowedByEnterprisePolicy(false);
-  EXPECT_FALSE(signin_util::IsSyncingUserSelectableTypesAllowedByPolicy(
-      test_sync_service(), types));
-}
-
-TEST_F(SigninUtilHistorySyncOptinTest,
-       HistorySyncOptinDisallowedByPolicyPerType) {
-  SignInAndSetUpSyncService();
-
-  syncer::UserSelectableTypeSet types({syncer::UserSelectableType::kTabs,
-                                       syncer::UserSelectableType::kHistory});
-
-  DisableAllSyncedDataTypes();
-  ASSERT_TRUE(signin_util::IsSyncingUserSelectableTypesAllowedByPolicy(
-      test_sync_service(), types));
-
-  test_sync_service()->GetUserSettings()->SetTypeIsManagedByPolicy(
-      syncer::UserSelectableType::kHistory, /*managed=*/true);
-
-  EXPECT_FALSE(signin_util::IsSyncingUserSelectableTypesAllowedByPolicy(
-      test_sync_service(), types));
-  EXPECT_FALSE(signin_util::IsSyncingUserSelectableTypesAllowedByPolicy(
-      test_sync_service(), {syncer::UserSelectableType::kHistory}));
-  EXPECT_TRUE(signin_util::IsSyncingUserSelectableTypesAllowedByPolicy(
-      test_sync_service(), {syncer::UserSelectableType::kTabs}));
-}
-
-#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
 TEST_F(SigninUtilHistorySyncOptinTest, HasExplicitlyDisabledHistorySync) {
   SignInAndSetUpSyncService();
   EXPECT_FALSE(signin_util::HasExplicitlyDisabledHistorySync(
@@ -681,54 +645,6 @@ INSTANTIATE_TEST_SUITE_P(All,
 #endif  // BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
 
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
-TEST(SignedInStatesTest, SignedInStates) {
-  base::test::SingleThreadTaskEnvironment task_environment;
-  signin::IdentityTestEnvironment identity_test_env;
-  signin::IdentityManager* identity_manager =
-      identity_test_env.identity_manager();
-
-  // No Account present.
-  EXPECT_EQ(SignedInState::kSignedOut,
-            signin_util::GetSignedInState(identity_manager));
-
-  // Web signed in.
-  identity_test_env.MakeAccountAvailable("test@email.com",
-                                         {.set_cookie = true});
-  EXPECT_EQ(SignedInState::kWebOnlySignedIn,
-            signin_util::GetSignedInState(identity_manager));
-
-  // Syncing.
-  AccountInfo info = identity_test_env.MakePrimaryAccountAvailable(
-      "test@email.com", signin::ConsentLevel::kSync);
-  EXPECT_EQ(SignedInState::kSyncing,
-            signin_util::GetSignedInState(identity_manager));
-
-  // Sync paused state.
-  identity_test_env.SetInvalidRefreshTokenForPrimaryAccount();
-  EXPECT_EQ(SignedInState::kSyncPaused,
-            signin_util::GetSignedInState(identity_manager));
-
-  // Remove account.
-  identity_test_env.ClearPrimaryAccount();
-  EXPECT_EQ(SignedInState::kSignedOut,
-            signin_util::GetSignedInState(identity_manager));
-
-  // In incognito mode, there would be no identity manager.
-  EXPECT_EQ(SignedInState::kSignedOut, signin_util::GetSignedInState(nullptr));
-
-  // Signed in.
-  info = identity_test_env.MakePrimaryAccountAvailable(
-      "test@email.com", signin::ConsentLevel::kSignin);
-  EXPECT_EQ(SignedInState::kSignedIn,
-            signin_util::GetSignedInState(identity_manager));
-
-  // When explicit browser signin is enabled, being signed in with an invalid
-  // refresh token is equivalent to the sign in pending state.
-  identity_test_env.SetInvalidRefreshTokenForPrimaryAccount();
-  EXPECT_EQ(SignedInState::kSignInPending,
-            signin_util::GetSignedInState(identity_manager));
-}
-
 using signin_util::SwitchPrimaryAccountWithinProfile;
 using signin_util::SwitchPrimaryAccountWithinProfileResult;
 
@@ -824,6 +740,20 @@ class SigninUtilSwitchPrimaryAccountTest : public testing::Test {
         base::UTF8ToUTF16(profile_name), 0, std::move(factories));
   }
 
+  SwitchPrimaryAccountWithinProfileResult SwitchPrimaryAccount(
+      Profile& target_profile,
+      const PrefService* local_state,
+      const CoreAccountId& target_account_id,
+      signin_metrics::AccessPoint access_point) {
+    return SwitchPrimaryAccountWithinProfile(
+        target_profile.GetPrefs(), local_state,
+        ChromeSigninClientFactory::GetForProfile(&target_profile),
+        IdentityManagerFactory::GetForProfile(&target_profile),
+        AccountReconcilorFactory::GetForProfile(&target_profile),
+        ProfileMetricsServiceFactory::GetForProfile(&target_profile),
+        target_account_id, access_point);
+  }
+
   AccountPair SetUpTwoAccounts(
       std::string_view primary_email = "account_a@gmail.com",
       std::string_view secondary_email = "account_b@gmail.com",
@@ -862,10 +792,9 @@ TEST_F(SigninUtilSwitchPrimaryAccountTest, SuccessAndToggleBack) {
 
   const signin_metrics::AccessPoint access_point =
       signin_metrics::AccessPoint::kMenu;
-  EXPECT_EQ(
-      SwitchPrimaryAccountWithinProfile(profile(), local_state(),
-                                        account_b.GetAccountId(), access_point),
-      SwitchPrimaryAccountWithinProfileResult::kSuccess);
+  EXPECT_EQ(SwitchPrimaryAccount(*profile(), local_state(),
+                                 account_b.GetAccountId(), access_point),
+            SwitchPrimaryAccountWithinProfileResult::kSuccess);
 
   // Primary account transitioned to B at ConsentLevel::kSignin.
   EXPECT_EQ(
@@ -919,10 +848,10 @@ TEST_F(SigninUtilSwitchPrimaryAccountTest, SuccessAndToggleBack) {
   EXPECT_EQ(user_action_tester.GetActionCount("Signin_Signin_FromMenu"), 1);
 
   // Switch back B -> A cleanly.
-  EXPECT_EQ(SwitchPrimaryAccountWithinProfile(
-                profile(), local_state(), account_a.GetAccountId(),
-                signin_metrics::AccessPoint::kSettings),
-            SwitchPrimaryAccountWithinProfileResult::kSuccess);
+  EXPECT_EQ(
+      SwitchPrimaryAccount(*profile(), local_state(), account_a.GetAccountId(),
+                           signin_metrics::AccessPoint::kSettings),
+      SwitchPrimaryAccountWithinProfileResult::kSuccess);
   EXPECT_EQ(
       identity_manager()->GetPrimaryAccountId(signin::ConsentLevel::kSignin),
       account_a.GetAccountId());
@@ -968,10 +897,10 @@ TEST_F(SigninUtilSwitchPrimaryAccountTest,
   signin_prefs.IncrementChromeSigninBubbleRepromptCount(account_b.GetGaiaId());
 
   base::HistogramTester histogram_tester;
-  EXPECT_EQ(SwitchPrimaryAccountWithinProfile(
-                profile(), local_state(), account_b.GetAccountId(),
-                signin_metrics::AccessPoint::kMenu),
-            SwitchPrimaryAccountWithinProfileResult::kSuccess);
+  EXPECT_EQ(
+      SwitchPrimaryAccount(*profile(), local_state(), account_b.GetAccountId(),
+                           signin_metrics::AccessPoint::kMenu),
+      SwitchPrimaryAccountWithinProfileResult::kSuccess);
 
   // SigninPrefs for previous primary account A are preserved (no account pref
   // removal occurred because A kept its refresh token and cookie).
@@ -1022,10 +951,10 @@ TEST_F(SigninUtilSwitchPrimaryAccountTest,
       identity_manager(), &test_url_loader_factory_,
       {{std::string(account_a.GetEmail()), account_a.GetGaiaId()}});
 
-  EXPECT_EQ(SwitchPrimaryAccountWithinProfile(
-                profile(), local_state(), account_b.GetAccountId(),
-                signin_metrics::AccessPoint::kMenu),
-            SwitchPrimaryAccountWithinProfileResult::kSuccess);
+  EXPECT_EQ(
+      SwitchPrimaryAccount(*profile(), local_state(), account_b.GetAccountId(),
+                           signin_metrics::AccessPoint::kMenu),
+      SwitchPrimaryAccountWithinProfileResult::kSuccess);
   EXPECT_EQ(
       identity_manager()->GetPrimaryAccountId(signin::ConsentLevel::kSignin),
       account_b.GetAccountId());
@@ -1035,36 +964,15 @@ TEST_F(SigninUtilSwitchPrimaryAccountTest,
       identity_manager()->HasAccountWithRefreshToken(account_b.GetAccountId()));
 }
 
-TEST_F(SigninUtilSwitchPrimaryAccountTest, FailsForInvalidProfile) {
-  const CoreAccountId dummy_id = CoreAccountId::FromGaiaId(GaiaId("gaia_id"));
-  EXPECT_EQ(
-      SwitchPrimaryAccountWithinProfile(nullptr, local_state(), dummy_id,
-                                        signin_metrics::AccessPoint::kMenu),
-      SwitchPrimaryAccountWithinProfileResult::kInvalidProfile);
-
-  Profile* otr_profile =
-      profile()->GetPrimaryOTRProfile(/*create_if_needed=*/true);
-  EXPECT_EQ(
-      SwitchPrimaryAccountWithinProfile(otr_profile, local_state(), dummy_id,
-                                        signin_metrics::AccessPoint::kMenu),
-      SwitchPrimaryAccountWithinProfileResult::kInvalidProfile);
-
-  TestingProfile* guest_profile = profile_manager()->CreateGuestProfile();
-  EXPECT_EQ(
-      SwitchPrimaryAccountWithinProfile(guest_profile, local_state(), dummy_id,
-                                        signin_metrics::AccessPoint::kMenu),
-      SwitchPrimaryAccountWithinProfileResult::kInvalidProfile);
-}
-
 TEST_F(SigninUtilSwitchPrimaryAccountTest, FailsWhenNoPrimaryAccount) {
   AccountInfo account_b =
       identity_test_env()->MakeAccountAvailable("account_b@gmail.com");
   base::HistogramTester histogram_tester;
 
-  EXPECT_EQ(SwitchPrimaryAccountWithinProfile(
-                profile(), local_state(), account_b.GetAccountId(),
-                signin_metrics::AccessPoint::kMenu),
-            SwitchPrimaryAccountWithinProfileResult::kNoPrimaryAccount);
+  EXPECT_EQ(
+      SwitchPrimaryAccount(*profile(), local_state(), account_b.GetAccountId(),
+                           signin_metrics::AccessPoint::kMenu),
+      SwitchPrimaryAccountWithinProfileResult::kNoPrimaryAccount);
   EXPECT_FALSE(
       identity_manager()->HasPrimaryAccount(signin::ConsentLevel::kSignin));
   histogram_tester.ExpectTotalCount("Signin.SignoutProfile", 0);
@@ -1076,10 +984,10 @@ TEST_F(SigninUtilSwitchPrimaryAccountTest, FailsWhenAlreadyPrimaryAccount) {
       "account_a@gmail.com", signin::ConsentLevel::kSignin);
   base::HistogramTester histogram_tester;
 
-  EXPECT_EQ(SwitchPrimaryAccountWithinProfile(
-                profile(), local_state(), account_a.GetAccountId(),
-                signin_metrics::AccessPoint::kMenu),
-            SwitchPrimaryAccountWithinProfileResult::kAlreadyPrimaryAccount);
+  EXPECT_EQ(
+      SwitchPrimaryAccount(*profile(), local_state(), account_a.GetAccountId(),
+                           signin_metrics::AccessPoint::kMenu),
+      SwitchPrimaryAccountWithinProfileResult::kAlreadyPrimaryAccount);
   EXPECT_EQ(
       identity_manager()->GetPrimaryAccountId(signin::ConsentLevel::kSignin),
       account_a.GetAccountId());
@@ -1091,10 +999,10 @@ TEST_F(SigninUtilSwitchPrimaryAccountTest, FailsWhenRefreshTokensNotLoaded) {
   auto [account_a, account_b] = SetUpTwoAccounts();
   identity_test_env()->ResetToAccountsNotYetLoadedFromDiskState();
 
-  EXPECT_EQ(SwitchPrimaryAccountWithinProfile(
-                profile(), local_state(), account_b.GetAccountId(),
-                signin_metrics::AccessPoint::kMenu),
-            SwitchPrimaryAccountWithinProfileResult::kRefreshTokensNotLoaded);
+  EXPECT_EQ(
+      SwitchPrimaryAccount(*profile(), local_state(), account_b.GetAccountId(),
+                           signin_metrics::AccessPoint::kMenu),
+      SwitchPrimaryAccountWithinProfileResult::kRefreshTokensNotLoaded);
   EXPECT_EQ(
       identity_manager()->GetPrimaryAccountId(signin::ConsentLevel::kSignin),
       account_a.GetAccountId());
@@ -1105,18 +1013,17 @@ TEST_F(SigninUtilSwitchPrimaryAccountTest, FailsForInvalidTargetAccount) {
   base::HistogramTester histogram_tester;
 
   // Empty target account ID.
-  EXPECT_EQ(SwitchPrimaryAccountWithinProfile(
-                profile(), local_state(), CoreAccountId(),
-                signin_metrics::AccessPoint::kMenu),
+  EXPECT_EQ(SwitchPrimaryAccount(*profile(), local_state(), CoreAccountId(),
+                                 signin_metrics::AccessPoint::kMenu),
             SwitchPrimaryAccountWithinProfileResult::kEmptyTargetAccountId);
 
   // Unknown target account (missing refresh token).
-  EXPECT_EQ(SwitchPrimaryAccountWithinProfile(
-                profile(), local_state(),
-                CoreAccountId::FromGaiaId(GaiaId("unknown_gaia")),
-                signin_metrics::AccessPoint::kMenu),
-            SwitchPrimaryAccountWithinProfileResult::
-                kTargetAccountMissingRefreshToken);
+  EXPECT_EQ(
+      SwitchPrimaryAccount(*profile(), local_state(),
+                           CoreAccountId::FromGaiaId(GaiaId("unknown_gaia")),
+                           signin_metrics::AccessPoint::kMenu),
+      SwitchPrimaryAccountWithinProfileResult::
+          kTargetAccountMissingRefreshToken);
 
   // Target account with persistent auth error.
   identity_test_env()->UpdatePersistentErrorOfRefreshTokenForAccount(
@@ -1124,19 +1031,19 @@ TEST_F(SigninUtilSwitchPrimaryAccountTest, FailsForInvalidTargetAccount) {
       GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
           GoogleServiceAuthError::InvalidGaiaCredentialsReason::
               CREDENTIALS_REJECTED_BY_SERVER));
-  EXPECT_EQ(SwitchPrimaryAccountWithinProfile(
-                profile(), local_state(), account_b.GetAccountId(),
-                signin_metrics::AccessPoint::kMenu),
-            SwitchPrimaryAccountWithinProfileResult::
-                kTargetAccountRefreshTokenInError);
+  EXPECT_EQ(
+      SwitchPrimaryAccount(*profile(), local_state(), account_b.GetAccountId(),
+                           signin_metrics::AccessPoint::kMenu),
+      SwitchPrimaryAccountWithinProfileResult::
+          kTargetAccountRefreshTokenInError);
 
   // Target account with refresh token removed completely.
   identity_test_env()->RemoveRefreshTokenForAccount(account_b.GetAccountId());
-  EXPECT_EQ(SwitchPrimaryAccountWithinProfile(
-                profile(), local_state(), account_b.GetAccountId(),
-                signin_metrics::AccessPoint::kMenu),
-            SwitchPrimaryAccountWithinProfileResult::
-                kTargetAccountMissingRefreshToken);
+  EXPECT_EQ(
+      SwitchPrimaryAccount(*profile(), local_state(), account_b.GetAccountId(),
+                           signin_metrics::AccessPoint::kMenu),
+      SwitchPrimaryAccountWithinProfileResult::
+          kTargetAccountMissingRefreshToken);
 
   EXPECT_EQ(
       identity_manager()->GetPrimaryAccountId(signin::ConsentLevel::kSignin),
@@ -1150,10 +1057,10 @@ TEST_F(SigninUtilSwitchPrimaryAccountTest, FailsWhenSigninNotAllowed) {
   // Blocked sign-in cookies disallow switching.
   CookieSettingsFactory::GetForProfile(profile())->SetDefaultCookieSetting(
       CONTENT_SETTING_BLOCK);
-  EXPECT_EQ(SwitchPrimaryAccountWithinProfile(
-                profile(), local_state(), account_b.GetAccountId(),
-                signin_metrics::AccessPoint::kMenu),
-            SwitchPrimaryAccountWithinProfileResult::kSigninCookiesDisallowed);
+  EXPECT_EQ(
+      SwitchPrimaryAccount(*profile(), local_state(), account_b.GetAccountId(),
+                           signin_metrics::AccessPoint::kMenu),
+      SwitchPrimaryAccountWithinProfileResult::kSigninCookiesDisallowed);
   EXPECT_EQ(
       identity_manager()->GetPrimaryAccountId(signin::ConsentLevel::kSignin),
       account_a.GetAccountId());
@@ -1172,12 +1079,16 @@ TEST_F(SigninUtilSwitchPrimaryAccountTest, FailsWhenSigninNotAllowed) {
   AccountInfo profile_b =
       adaptor.identity_test_env()->MakeAccountAvailable("account_b@gmail.com");
 
+  // Instantiate `AccountReconcilor` before toggling `prefs::kSigninAllowed` so
+  // lazy factory construction does not trip `AccountConsistencyModeManager`'s
+  // consistency-method stability CHECK.
+  ASSERT_NE(AccountReconcilorFactory::GetForProfile(test_profile), nullptr);
   test_profile->GetPrefs()->SetBoolean(prefs::kSigninAllowed, false);
   base::HistogramTester histogram_tester;
 
-  EXPECT_EQ(SwitchPrimaryAccountWithinProfile(
-                test_profile, local_state(), profile_b.GetAccountId(),
-                signin_metrics::AccessPoint::kMenu),
+  EXPECT_EQ(SwitchPrimaryAccount(*test_profile, local_state(),
+                                 profile_b.GetAccountId(),
+                                 signin_metrics::AccessPoint::kMenu),
             SwitchPrimaryAccountWithinProfileResult::kSigninNotAllowed);
   EXPECT_EQ(
       adaptor.identity_test_env()->identity_manager()->GetPrimaryAccountId(
@@ -1195,18 +1106,17 @@ TEST_F(SigninUtilSwitchPrimaryAccountTest,
                            R"(.*@gmail\.com)");
 
   EXPECT_EQ(
-      SwitchPrimaryAccountWithinProfile(profile(), local_state(),
-                                        account_b.GetAccountId(),
-                                        signin_metrics::AccessPoint::kMenu),
+      SwitchPrimaryAccount(*profile(), local_state(), account_b.GetAccountId(),
+                           signin_metrics::AccessPoint::kMenu),
       SwitchPrimaryAccountWithinProfileResult::kUsernameNotAllowedByPattern);
   EXPECT_EQ(
       identity_manager()->GetPrimaryAccountId(signin::ConsentLevel::kSignin),
       account_a.GetAccountId());
 
   // Passing a null `local_state` skips username pattern enforcement.
-  EXPECT_EQ(SwitchPrimaryAccountWithinProfile(
-                profile(), /*local_state=*/nullptr, account_b.GetAccountId(),
-                signin_metrics::AccessPoint::kMenu),
+  EXPECT_EQ(SwitchPrimaryAccount(*profile(), /*local_state=*/nullptr,
+                                 account_b.GetAccountId(),
+                                 signin_metrics::AccessPoint::kMenu),
             SwitchPrimaryAccountWithinProfileResult::kSuccess);
 }
 
@@ -1216,18 +1126,18 @@ TEST_F(SigninUtilSwitchPrimaryAccountTest, FailsWhenSignoutDisallowed) {
 
   // Managed profile where user accepted account management.
   enterprise_util::SetUserAcceptedAccountManagement(profile(), true);
-  EXPECT_EQ(SwitchPrimaryAccountWithinProfile(
-                profile(), local_state(), account_b.GetAccountId(),
-                signin_metrics::AccessPoint::kMenu),
-            SwitchPrimaryAccountWithinProfileResult::kSignoutDisallowed);
+  EXPECT_EQ(
+      SwitchPrimaryAccount(*profile(), local_state(), account_b.GetAccountId(),
+                           signin_metrics::AccessPoint::kMenu),
+      SwitchPrimaryAccountWithinProfileResult::kSignoutDisallowed);
   enterprise_util::SetUserAcceptedAccountManagement(profile(), false);
 
   // Force sign-in enabled.
   {
     signin_util::ScopedForceSigninSetterForTesting force_signin_setter(true);
-    EXPECT_EQ(SwitchPrimaryAccountWithinProfile(
-                  profile(), local_state(), account_b.GetAccountId(),
-                  signin_metrics::AccessPoint::kMenu),
+    EXPECT_EQ(SwitchPrimaryAccount(*profile(), local_state(),
+                                   account_b.GetAccountId(),
+                                   signin_metrics::AccessPoint::kMenu),
               SwitchPrimaryAccountWithinProfileResult::kForceSigninEnabled);
   }
 
@@ -1235,10 +1145,10 @@ TEST_F(SigninUtilSwitchPrimaryAccountTest, FailsWhenSignoutDisallowed) {
   ChromeSigninClientFactory::GetForProfile(profile())
       ->set_is_clear_primary_account_allowed_for_testing(
           SigninClient::SignoutDecision::CLEAR_PRIMARY_ACCOUNT_DISALLOWED);
-  EXPECT_EQ(SwitchPrimaryAccountWithinProfile(
-                profile(), local_state(), account_b.GetAccountId(),
-                signin_metrics::AccessPoint::kMenu),
-            SwitchPrimaryAccountWithinProfileResult::kSignoutDisallowed);
+  EXPECT_EQ(
+      SwitchPrimaryAccount(*profile(), local_state(), account_b.GetAccountId(),
+                           signin_metrics::AccessPoint::kMenu),
+      SwitchPrimaryAccountWithinProfileResult::kSignoutDisallowed);
 
   EXPECT_EQ(
       identity_manager()->GetPrimaryAccountId(signin::ConsentLevel::kSignin),
@@ -1254,9 +1164,8 @@ TEST_F(SigninUtilSwitchPrimaryAccountTest,
       identity_test_env()->MakeAccountAvailable("account_b@gmail.com");
 
   EXPECT_EQ(
-      SwitchPrimaryAccountWithinProfile(profile(), local_state(),
-                                        account_b.GetAccountId(),
-                                        signin_metrics::AccessPoint::kMenu),
+      SwitchPrimaryAccount(*profile(), local_state(), account_b.GetAccountId(),
+                           signin_metrics::AccessPoint::kMenu),
       SwitchPrimaryAccountWithinProfileResult::kPrimaryAccountHasSyncConsent);
   EXPECT_TRUE(
       identity_manager()->HasPrimaryAccount(signin::ConsentLevel::kSync));
@@ -1276,18 +1185,18 @@ TEST_F(SigninUtilSwitchPrimaryAccountTest,
   identity_test_env()->UpdateAccountInfoForAccount(managed_account);
 
   // Explicit managed hosted domain.
-  EXPECT_EQ(SwitchPrimaryAccountWithinProfile(
-                profile(), local_state(), managed_account.GetAccountId(),
-                signin_metrics::AccessPoint::kMenu),
+  EXPECT_EQ(SwitchPrimaryAccount(*profile(), local_state(),
+                                 managed_account.GetAccountId(),
+                                 signin_metrics::AccessPoint::kMenu),
             SwitchPrimaryAccountWithinProfileResult::kTargetAccountManaged);
 
   // Unknown management status on a potentially enterprise domain fails closed.
   ASSERT_EQ(account_b.IsManaged(), signin::Tribool::kUnknown);
-  EXPECT_EQ(SwitchPrimaryAccountWithinProfile(
-                profile(), local_state(), account_b.GetAccountId(),
-                signin_metrics::AccessPoint::kMenu),
-            SwitchPrimaryAccountWithinProfileResult::
-                kTargetAccountManagementStatusUnknown);
+  EXPECT_EQ(
+      SwitchPrimaryAccount(*profile(), local_state(), account_b.GetAccountId(),
+                           signin_metrics::AccessPoint::kMenu),
+      SwitchPrimaryAccountWithinProfileResult::
+          kTargetAccountManagementStatusUnknown);
 
   // Flex Org account: no hosted domain (`IsManaged() == kFalse`), but subject
   // to enterprise features (`IsMemberOfFlexOrg() == true`).
@@ -1304,10 +1213,10 @@ TEST_F(SigninUtilSwitchPrimaryAccountTest,
   ASSERT_TRUE(identity_manager()
                   ->FindExtendedAccountInfoByAccountId(account_b.GetAccountId())
                   .IsMemberOfFlexOrg());
-  EXPECT_EQ(SwitchPrimaryAccountWithinProfile(
-                profile(), local_state(), account_b.GetAccountId(),
-                signin_metrics::AccessPoint::kMenu),
-            SwitchPrimaryAccountWithinProfileResult::kTargetAccountManaged);
+  EXPECT_EQ(
+      SwitchPrimaryAccount(*profile(), local_state(), account_b.GetAccountId(),
+                           signin_metrics::AccessPoint::kMenu),
+      SwitchPrimaryAccountWithinProfileResult::kTargetAccountManaged);
   EXPECT_EQ(
       identity_manager()->GetPrimaryAccountId(signin::ConsentLevel::kSignin),
       account_a.GetAccountId());
@@ -1320,10 +1229,10 @@ TEST_F(SigninUtilSwitchPrimaryAccountTest,
       identity_manager()
           ->FindExtendedAccountInfoByAccountId(account_b.GetAccountId())
           .IsMemberOfFlexOrg());
-  EXPECT_EQ(SwitchPrimaryAccountWithinProfile(
-                profile(), local_state(), account_b.GetAccountId(),
-                signin_metrics::AccessPoint::kMenu),
-            SwitchPrimaryAccountWithinProfileResult::kSuccess);
+  EXPECT_EQ(
+      SwitchPrimaryAccount(*profile(), local_state(), account_b.GetAccountId(),
+                           signin_metrics::AccessPoint::kMenu),
+      SwitchPrimaryAccountWithinProfileResult::kSuccess);
   EXPECT_EQ(
       identity_manager()->GetPrimaryAccountId(signin::ConsentLevel::kSignin),
       account_b.GetAccountId());
@@ -1347,9 +1256,9 @@ TEST_F(SigninUtilSwitchPrimaryAccountTest, FailsWhenProfileSeparationRequired) {
   test_profile->GetPrefs()->SetList(
       prefs::kProfileSeparationDomainExceptionList, base::ListValue());
   EXPECT_EQ(
-      SwitchPrimaryAccountWithinProfile(test_profile, local_state(),
-                                        account_b.GetAccountId(),
-                                        signin_metrics::AccessPoint::kMenu),
+      SwitchPrimaryAccount(*test_profile, local_state(),
+                           account_b.GetAccountId(),
+                           signin_metrics::AccessPoint::kMenu),
       SwitchPrimaryAccountWithinProfileResult::kProfileSeparationRequired);
   EXPECT_EQ(
       adaptor.identity_test_env()->identity_manager()->GetPrimaryAccountId(
@@ -1361,9 +1270,9 @@ TEST_F(SigninUtilSwitchPrimaryAccountTest, FailsWhenProfileSeparationRequired) {
   exception_list.Append("gmail.com");
   test_profile->GetPrefs()->SetList(
       prefs::kProfileSeparationDomainExceptionList, std::move(exception_list));
-  EXPECT_EQ(SwitchPrimaryAccountWithinProfile(
-                test_profile, local_state(), account_b.GetAccountId(),
-                signin_metrics::AccessPoint::kMenu),
+  EXPECT_EQ(SwitchPrimaryAccount(*test_profile, local_state(),
+                                 account_b.GetAccountId(),
+                                 signin_metrics::AccessPoint::kMenu),
             SwitchPrimaryAccountWithinProfileResult::kSuccess);
   EXPECT_EQ(
       adaptor.identity_test_env()->identity_manager()->GetPrimaryAccountId(
@@ -1387,9 +1296,8 @@ TEST_F(SigninUtilSwitchPrimaryAccountTest,
                            /*is_consented_primary_account=*/false);
 
   EXPECT_EQ(
-      SwitchPrimaryAccountWithinProfile(profile(), local_state(),
-                                        account_b.GetAccountId(),
-                                        signin_metrics::AccessPoint::kMenu),
+      SwitchPrimaryAccount(*profile(), local_state(), account_b.GetAccountId(),
+                           signin_metrics::AccessPoint::kMenu),
       SwitchPrimaryAccountWithinProfileResult::kAccountSignedInOnOtherProfile);
   EXPECT_EQ(
       identity_manager()->GetPrimaryAccountId(signin::ConsentLevel::kSignin),

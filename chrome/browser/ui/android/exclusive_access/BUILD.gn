@@ -20,8 +20,12 @@ source_set("exclusive_access") {
     "//components/input",
     "//components/url_formatter",
     "//content/public/browser",
+    "//third_party/blink/public:blink_headers",
     "//third_party/jni_zero",
     "//ui/base",
+    "//ui/events",
+    "//ui/events:events_base",
+    "//ui/events/blink",
     "//ui/gfx",
     "//ui/strings",
   ]
@@ -29,11 +33,15 @@ source_set("exclusive_access") {
 
 source_set("unit_tests") {
   testonly = true
-  sources = [ "exclusive_access_bubble_android_unittest.cc" ]
+  sources = [
+    "exclusive_access_bubble_android_unittest.cc",
+    "exclusive_access_manager_android_unittest.cc",
+  ]
   deps = [
     ":exclusive_access",
     "//base",
     "//chrome/browser/ui:ui_features",
+    "//chrome/browser/ui/exclusive_access",
     "//chrome/test:test_support",
     "//chrome/test/base:chrome_render_view_host_test_harness",
     "//components/fullscreen_control",

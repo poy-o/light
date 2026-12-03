@@ -445,9 +445,7 @@ WRAPPED_INSTANTIATE_TEST_SUITE_P(
                       TestCase("keyboardDeleteFolderDrive"),
                       TestCase("keyboardCopyDownloads").InGuestMode(),
                       TestCase("keyboardCopyDownloads"),
-                      TestCase("keyboardCopyDownloads").EnableConflictDialog(),
                       TestCase("keyboardCopyDrive"),
-                      TestCase("keyboardCopyDrive").EnableConflictDialog(),
 // TODO(crbug.com/40783093): Remove flakiness and enable this test.
 #if !defined(ADDRESS_SANITIZER) && defined(NDEBUG)
                       TestCase("keyboardFocusOutlineVisible"),
@@ -676,12 +674,11 @@ WRAPPED_INSTANTIATE_TEST_SUITE_P(
         TestCase("directoryTreeExpandFolderOnDelayExpansionVolume"),
         TestCase("directoryTreeExpandAndSelectedOnDragMove"),
         TestCase("directoryTreeClickDriveRootWhenMyDriveIsActive"),
-#if !defined(ADDRESS_SANITIZER) && !defined(MEMORY_SANITIZER) && defined(NDEBUG)
         // TODO(crbug.com/339374326): Flaking on
-        // "Linux Chromium OS ASan LSan Tests (1)" and on several dbg bots.
+        // "Linux Chromium OS ASan LSan Tests (1)", on several dbg bots, and on
+        // linux-chromeos-rel (TIMEOUT / EXCESSIVE_OUTPUT in waitUntilSelected).
         // TODO(crbug.com/577912018): Failing on "Linux ChromiumOS MSan Tests".
-        TestCase("directoryTreeHideExpandIconWhenLastSubFolderIsRemoved"),
-#endif
+        // TestCase("directoryTreeHideExpandIconWhenLastSubFolderIsRemoved"),
         TestCase("directoryTreeKeepDriveOrderAfterReconnected")));
 
 WRAPPED_INSTANTIATE_TEST_SUITE_P(
@@ -776,7 +773,6 @@ WRAPPED_INSTANTIATE_TEST_SUITE_P(
         TestCase("driveAvailableOfflineActionBar"),
         TestCase("driveAvailableOfflineActionBar").EnableCrosComponents(),
         TestCase("driveLinkToDirectory"),
-        TestCase("driveLinkToDirectory").EnableDriveShortcuts(),
         TestCase("driveLinkOpenFileThroughLinkedDirectory"),
         TestCase("driveLinkOpenFileThroughTransitiveLink"),
         TestCase("driveWelcomeBanner"),

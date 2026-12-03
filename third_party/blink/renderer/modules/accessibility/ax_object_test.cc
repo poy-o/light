@@ -5,6 +5,7 @@
 #include "third_party/blink/renderer/modules/accessibility/ax_object.h"
 
 #include <memory>
+#include <optional>
 #include <ranges>
 #include <string>
 #include <string_view>
@@ -18,21 +19,29 @@
 #include "third_party/blink/renderer/core/css/css_value.h"
 #include "third_party/blink/renderer/core/css/properties/css_property.h"
 #include "third_party/blink/renderer/core/css/resolver/style_resolver.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_keyboard_event_init.h"
 #include "third_party/blink/renderer/core/display_lock/display_lock_utilities.h"
+#include "third_party/blink/renderer/core/dom/dom_node_ids.h"
+#include "third_party/blink/renderer/core/dom/node-inl.h"
 #include "third_party/blink/renderer/core/dom/pseudo_element.h"
+#include "third_party/blink/renderer/core/events/keyboard_event.h"
 #include "third_party/blink/renderer/core/fullscreen/fullscreen.h"
 #include "third_party/blink/renderer/core/html/custom/element_internals.h"
+#include "third_party/blink/renderer/core/html/forms/html_input_element.h"
+#include "third_party/blink/renderer/core/html/forms/html_option_element.h"
 #include "third_party/blink/renderer/core/html/forms/html_select_element.h"
 #include "third_party/blink/renderer/core/html/html_dialog_element.h"
 #include "third_party/blink/renderer/core/html/html_element.h"
 #include "third_party/blink/renderer/core/html/media/html_media_element.h"
 #include "third_party/blink/renderer/core/html_names.h"
 #include "third_party/blink/renderer/core/style/computed_style.h"
+#include "third_party/blink/renderer/core/keywords.h"
 #include "third_party/blink/renderer/modules/accessibility/ax_node_object.h"
 #include "third_party/blink/renderer/modules/accessibility/ax_object-inl.h"
 #include "third_party/blink/renderer/modules/accessibility/ax_object_cache_impl.h"
 #include "third_party/blink/renderer/modules/accessibility/testing/accessibility_selection_test.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
+#include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
 #include "third_party/blink/renderer/platform/weborigin/kurl.h"
 #include "ui/accessibility/ax_action_data.h"
 #include "ui/accessibility/ax_mode.h"
@@ -936,6 +945,111 @@ TEST_F(AccessibilityTest, AxNodeObjectContainsImageUrl) {
 
   EXPECT_FALSE(anchor->Url().IsEmpty());
   EXPECT_EQ(anchor->Url(), KURL("http://test.png"));
+}
+
+// An <img> whose alt contains only whitespace has no text alternative and is
+// ignored, like alt="".
+TEST_F(AccessibilityTest, ImageWithWhitespaceOnlyAltIsIgnored) {
+  ScopedAccessibilityWhitespaceOnlyAltIsEmptyForTest scoped_feature(true);
+  SetBodyInnerHTML(R"HTML(
+      <img id="empty" alt="">
+      <img id="space" alt=" ">
+      <img id="tab" alt="&#9;">
+      <img id="newline" alt="&#10;">
+      <img id="space_src" alt=" " src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==">
+      <img id="tab_src" alt="&#9;" src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==">
+      <img id="newline_src" alt="&#10;" src="data:image/gif;base64,R0lGODlhAQABAIAAAP///wAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==">
+      )HTML");
+  ASSERT_NE(nullptr, GetAXRootObject());
+
+  for (const char* id : {"empty", "space", "tab", "newline", "space_src",
+                         "tab_src", "newline_src"}) {
+    const AXObject* image = GetAXObjectByElementId(id);
+    ASSERT_NE(nullptr, image) << id;
+    EXPECT_TRUE(image->IsIgnored()) << id;
+    AXObject::IgnoredReasons reasons;
+    EXPECT_TRUE(image->ComputeIsIgnored(&reasons)) << id;
+    ASSERT_EQ(1u, reasons.size()) << id;
+    EXPECT_EQ(kAXEmptyAlt, reasons[0].reason) << id;
+  }
+}
+
+// Images that have a text alternative, an ARIA attribute or are focusable are
+// not affected by whitespace in the alt attribute. Only ASCII whitespace makes
+// an alt empty, so a non-breaking space still counts as a text alternative.
+TEST_F(AccessibilityTest, ImageWithWhitespaceOnlyAltIsNotIgnoredWhenNeeded) {
+  ScopedAccessibilityWhitespaceOnlyAltIsEmptyForTest scoped_feature(true);
+  SetBodyInnerHTML(R"HTML(
+      <img id="missing">
+      <img id="padded" alt=" a ">
+      <img id="nbsp" alt="&nbsp;">
+      <img id="aria_label" alt=" " aria-label="x">
+      <img id="focusable" alt=" " tabindex="0">
+      )HTML");
+  ASSERT_NE(nullptr, GetAXRootObject());
+
+  for (const char* id :
+       {"missing", "padded", "nbsp", "aria_label", "focusable"}) {
+    const AXObject* image = GetAXObjectByElementId(id);
+    ASSERT_NE(nullptr, image) << id;
+    EXPECT_FALSE(image->IsIgnored()) << id;
+    EXPECT_EQ(ax::mojom::blink::Role::kImage, image->RoleValue()) << id;
+  }
+  EXPECT_EQ(" a ", GetAXObjectByElementId("padded")->ComputedName());
+  EXPECT_EQ("x", GetAXObjectByElementId("aria_label")->ComputedName());
+}
+
+// Whitespace-only alt is treated as before (an unlabeled image that is
+// exposed) when the feature is disabled.
+TEST_F(AccessibilityTest, ImageWithWhitespaceOnlyAltIsNotIgnoredWhenDisabled) {
+  ScopedAccessibilityWhitespaceOnlyAltIsEmptyForTest scoped_feature(false);
+  SetBodyInnerHTML(R"HTML(
+      <img id="empty" alt="">
+      <img id="space" alt=" ">
+      )HTML");
+  ASSERT_NE(nullptr, GetAXRootObject());
+
+  EXPECT_TRUE(GetAXObjectByElementId("empty")->IsIgnored());
+  EXPECT_FALSE(GetAXObjectByElementId("space")->IsIgnored());
+}
+
+// A link containing a whitespace-only alt image gets the same name as a link
+// containing an alt="" image ("foobar"), since an ignored image inside a
+// visible link is excluded from the AX tree (ComputeIsIgnoredButIncludedInTree
+// is false) and therefore skipped during TextFromDescendants.
+TEST_F(AccessibilityTest, LinkNameWithWhitespaceOnlyAltImageMatchesEmptyAlt) {
+  ScopedAccessibilityWhitespaceOnlyAltIsEmptyForTest scoped_feature(true);
+  SetBodyInnerHTML(R"HTML(
+      <a id="link_empty" href="#">foo<img alt="">bar</a>
+      <a id="link_space" href="#">foo<img alt=" ">bar</a>
+      )HTML");
+  ASSERT_NE(nullptr, GetAXRootObject());
+  EXPECT_EQ("foobar", GetAXObjectByElementId("link_empty")->ComputedName());
+  EXPECT_EQ("foobar", GetAXObjectByElementId("link_space")->ComputedName());
+}
+
+// Changing alt between a real text alternative and whitespace flips the
+// ignored state.
+TEST_F(AccessibilityTest, ImageAltChangedToWhitespaceOnlyBecomesIgnored) {
+  ScopedAccessibilityWhitespaceOnlyAltIsEmptyForTest scoped_feature(true);
+  SetBodyInnerHTML(R"HTML(<img id="image" alt="x">)HTML");
+  ASSERT_NE(nullptr, GetAXRootObject());
+
+  AXObject* image = GetAXObjectByElementId("image");
+  ASSERT_NE(nullptr, image);
+  EXPECT_FALSE(image->IsIgnored());
+
+  image->GetElement()->setAttribute(html_names::kAltAttr, AtomicString(" "));
+  GetAXObjectCache().UpdateAXForAllDocuments();
+  image = GetAXObjectByElementId("image");
+  ASSERT_NE(nullptr, image);
+  EXPECT_TRUE(image->IsIgnored());
+
+  image->GetElement()->setAttribute(html_names::kAltAttr, AtomicString("x"));
+  GetAXObjectCache().UpdateAXForAllDocuments();
+  image = GetAXObjectByElementId("image");
+  ASSERT_NE(nullptr, image);
+  EXPECT_FALSE(image->IsIgnored());
 }
 
 TEST_F(AccessibilityTest, AxNodeObjectContainsInPageLinkTarget) {
@@ -2513,6 +2627,172 @@ TEST_F(AccessibilityTest, UpdateTreeUpdatesInheritedDisabledProperty) {
   ASSERT_NE(nullptr, mark);
   // Ensure that "ancestor is disabled" has propagated to a deep descendant.
   ASSERT_TRUE(mark->IsDescendantOfDisabledNode());
+}
+
+class RangeGroupAccessibilityTest : public AccessibilityTest {
+ protected:
+  void ExpectSerializedDisabledState(const char* id,
+                                     ax::mojom::Restriction restriction) {
+    SCOPED_TRACE(id);
+    GetAXObjectCache().UpdateAXForAllDocuments();
+    const AXObject* const object = GetAXObjectByElementId(id);
+    ASSERT_NE(nullptr, object);
+    ScopedFreezeAXCache freeze(GetAXObjectCache());
+    ui::AXNodeData data;
+    object->Serialize(&data, ui::kAXModeComplete);
+    EXPECT_EQ(restriction, data.GetRestriction());
+    if (data.role == ax::mojom::Role::kSlider) {
+      EXPECT_EQ(restriction == ax::mojom::Restriction::kNone,
+                data.HasAction(ax::mojom::Action::kIncrement));
+      EXPECT_EQ(restriction == ax::mojom::Restriction::kNone,
+                data.HasAction(ax::mojom::Action::kDecrement));
+    }
+  }
+
+ private:
+  ScopedRangeGroupForTest rangegroup_enabled_{true};
+};
+
+TEST_F(RangeGroupAccessibilityTest,
+       NativeDisablednessPreservesLegendException) {
+  SetBodyInnerHTML(R"HTML(
+    <rangegroup id="group" role="group" aria-label="Volume" disabled>
+      <legend>
+        <input id="legend-range" type="range">
+        <button id="legend-button">Legend</button>
+        <button id="own-disabled" disabled>Disabled</button>
+      </legend>
+      <div>
+        <input id="range" type="range">
+        <button id="button">Action</button>
+        <a id="link" href="#target">Link</a>
+        <div id="focusable" tabindex="0">Focusable</div>
+        <rangegroup role="group" aria-label="Nested">
+          <legend><button id="nested-legend">Nested legend</button></legend>
+          <input id="nested-range" type="range">
+        </rangegroup>
+      </div>
+    </rangegroup>
+  )HTML");
+
+  for (const char* id : {"group", "range", "button", "own-disabled",
+                         "nested-legend", "nested-range"}) {
+    ExpectSerializedDisabledState(id, ax::mojom::Restriction::kDisabled);
+  }
+  for (const char* id :
+       {"legend-range", "legend-button", "link", "focusable"}) {
+    ExpectSerializedDisabledState(id, ax::mojom::Restriction::kNone);
+  }
+
+  GetElementById("group")->removeAttribute(html_names::kDisabledAttr);
+  for (const char* id :
+       {"group", "range", "button", "nested-legend", "nested-range"}) {
+    ExpectSerializedDisabledState(id, ax::mojom::Restriction::kNone);
+  }
+  ExpectSerializedDisabledState("own-disabled",
+                                ax::mojom::Restriction::kDisabled);
+}
+
+TEST_F(RangeGroupAccessibilityTest, AggregateDisablednessDoesNotPropagate) {
+  SetBodyInnerHTML(R"HTML(
+    <rangegroup id="group" role="group" aria-label="Volume">
+      <input id="range" type="range" disabled>
+      <div>
+        <button id="button">Action</button>
+        <textarea id="textarea"></textarea>
+        <a id="link" href="#target">Link</a>
+        <rangegroup id="nested" role="group" aria-label="Nested">
+          <input id="nested-range" type="range">
+        </rangegroup>
+      </div>
+    </rangegroup>
+  )HTML");
+
+  ExpectSerializedDisabledState("group", ax::mojom::Restriction::kDisabled);
+  ExpectSerializedDisabledState("range", ax::mojom::Restriction::kDisabled);
+  for (const char* id :
+       {"button", "textarea", "link", "nested", "nested-range"}) {
+    ExpectSerializedDisabledState(id, ax::mojom::Restriction::kNone);
+  }
+
+  GetElementById("range")->removeAttribute(html_names::kDisabledAttr);
+  ExpectSerializedDisabledState("group", ax::mojom::Restriction::kNone);
+  ExpectSerializedDisabledState("range", ax::mojom::Restriction::kNone);
+  GetElementById("range")->setAttribute(html_names::kDisabledAttr,
+                                        g_empty_atom);
+  ExpectSerializedDisabledState("group", ax::mojom::Restriction::kDisabled);
+  ExpectSerializedDisabledState("button", ax::mojom::Restriction::kNone);
+  ExpectSerializedDisabledState("nested-range", ax::mojom::Restriction::kNone);
+}
+
+TEST_F(RangeGroupAccessibilityTest, AggregateDisablednessUpdatesFocusability) {
+  SetBodyInnerHTML(R"HTML(
+    <rangegroup id="group" role="group" aria-label="Volume" tabindex="0">
+      <input id="range" type="range">
+    </rangegroup>
+  )HTML");
+
+  const auto expect_group_state = [&](bool disabled) {
+    SCOPED_TRACE(disabled);
+    GetAXObjectCache().UpdateAXForAllDocuments();
+    const AXObject* const group = GetAXObjectByElementId("group");
+    ASSERT_NE(nullptr, group);
+    ScopedFreezeAXCache freeze(GetAXObjectCache());
+    ui::AXNodeData data;
+    group->Serialize(&data, ui::kAXModeComplete);
+    EXPECT_EQ(disabled ? ax::mojom::Restriction::kDisabled
+                       : ax::mojom::Restriction::kNone,
+              data.GetRestriction());
+    EXPECT_EQ(!disabled, data.HasState(ax::mojom::State::kFocusable));
+  };
+
+  expect_group_state(/*disabled=*/false);
+  GetElementById("range")->setAttribute(html_names::kDisabledAttr,
+                                        g_empty_atom);
+  expect_group_state(/*disabled=*/true);
+  GetElementById("range")->removeAttribute(html_names::kDisabledAttr);
+  expect_group_state(/*disabled=*/false);
+  GetElementById("range")->setAttribute(html_names::kDisabledAttr,
+                                        g_empty_atom);
+  expect_group_state(/*disabled=*/true);
+  GetElementById("range")->remove();
+  expect_group_state(/*disabled=*/false);
+}
+
+TEST_F(RangeGroupAccessibilityTest, AriaDisabledInheritanceIsPreserved) {
+  SetBodyInnerHTML(R"HTML(
+    <div id="ancestor" role="group" aria-label="Outer">
+      <rangegroup id="group" role="group" aria-label="Volume">
+        <legend><button id="legend-button">Legend</button></legend>
+        <input id="range" type="range">
+        <button id="button">Action</button>
+        <a id="link" href="#target">Link</a>
+      </rangegroup>
+    </div>
+  )HTML");
+
+  GetElementById("group")->setAttribute(html_names::kAriaDisabledAttr,
+                                        keywords::kTrue);
+  for (const char* id : {"legend-button", "range", "button", "link"}) {
+    ExpectSerializedDisabledState(id, ax::mojom::Restriction::kDisabled);
+  }
+  GetElementById("group")->removeAttribute(html_names::kAriaDisabledAttr);
+  GetElementById("ancestor")
+      ->setAttribute(html_names::kAriaDisabledAttr, keywords::kTrue);
+  for (const char* id : {"legend-button", "range", "button", "link"}) {
+    ExpectSerializedDisabledState(id, ax::mojom::Restriction::kDisabled);
+  }
+  GetElementById("group")->setAttribute(html_names::kAriaDisabledAttr,
+                                        keywords::kFalse);
+  for (const char* id : {"legend-button", "range", "button", "link"}) {
+    ExpectSerializedDisabledState(id, ax::mojom::Restriction::kNone);
+  }
+  GetElementById("group")->setAttribute(html_names::kDisabledAttr,
+                                        g_empty_atom);
+  ExpectSerializedDisabledState("range", ax::mojom::Restriction::kDisabled);
+  ExpectSerializedDisabledState("button", ax::mojom::Restriction::kDisabled);
+  ExpectSerializedDisabledState("legend-button", ax::mojom::Restriction::kNone);
+  ExpectSerializedDisabledState("link", ax::mojom::Restriction::kNone);
 }
 
 class AccessibilityReplaceRangesTest : public AccessibilitySelectionTest {
@@ -4451,6 +4731,281 @@ TEST_F(AccessibilityTest, AriaAttributeLookupsAndElementInternals) {
   AXObject* ax_with_before = GetAXObjectCache().Get(with_before);
   ASSERT_NE(nullptr, ax_with_before);
   EXPECT_TRUE(ax_with_before->IsIncludedInTree());
+}
+
+// The :active-option of a filterable select is exposed as the active
+// descendant of the filtering input. No option matches :active-option until
+// the user presses ArrowUp or ArrowDown.
+// See https://github.com/openui/open-ui/issues/1547
+TEST_F(AccessibilityTest, FilterableSelectActiveDescendant) {
+  ScopedFilterableSelectForTest filterable_select_enabled(true);
+  SetBodyInnerHTML(R"HTML(
+    <input id="input" filter="select">
+    <select id="select" size="4">
+      <option id="opt1">one</option>
+      <option id="opt2">two</option>
+    </select>
+  )HTML");
+
+  AXObjectCacheImpl& cache = GetAXObjectCache();
+  cache.UpdateAXForAllDocuments();
+
+  auto* input = To<HTMLInputElement>(GetElementById("input"));
+  auto* select = To<HTMLSelectElement>(GetElementById("select"));
+  auto* opt1 = To<HTMLOptionElement>(GetElementById("opt1"));
+  auto* opt2 = To<HTMLOptionElement>(GetElementById("opt2"));
+  AXObject* ax_input = GetAXObjectByElementId("input");
+  AXObject* ax_opt1 = GetAXObjectByElementId("opt1");
+  AXObject* ax_opt2 = GetAXObjectByElementId("opt2");
+  ASSERT_NE(nullptr, ax_input);
+  ASSERT_NE(nullptr, ax_opt1);
+  ASSERT_NE(nullptr, ax_opt2);
+
+  auto serialized_active_descendant_id = [&]() -> std::optional<int32_t> {
+    ScopedFreezeAXCache freeze(cache);
+    ui::AXNodeData node_data;
+    ax_input->Serialize(&node_data, ui::kAXModeComplete);
+    if (!node_data.HasIntAttribute(
+            ax::mojom::blink::IntAttribute::kActivedescendantId)) {
+      return std::nullopt;
+    }
+    return node_data.GetIntAttribute(
+        ax::mojom::blink::IntAttribute::kActivedescendantId);
+  };
+
+  // 1. Focusing the input doesn't make any option match :active-option or
+  // become the active descendant.
+  input->Focus();
+  cache.UpdateAXForAllDocuments();
+  EXPECT_EQ(nullptr, select->ActiveOption());
+  EXPECT_EQ(nullptr, ax_input->ActiveDescendant());
+  EXPECT_FALSE(serialized_active_descendant_id().has_value());
+
+  // 2. Pressing ArrowDown makes the first option active, without skipping it.
+  select->MoveActiveOptionForwards();
+  cache.UpdateAXForAllDocuments();
+  EXPECT_EQ(opt1, select->ActiveOption());
+  EXPECT_EQ(ax_opt1, ax_input->ActiveDescendant());
+  EXPECT_EQ(ax_opt1->AXObjectID(), serialized_active_descendant_id());
+
+  // 3. Pressing ArrowDown again moves to opt2.
+  select->MoveActiveOptionForwards();
+  cache.UpdateAXForAllDocuments();
+  EXPECT_EQ(opt2, select->ActiveOption());
+  EXPECT_EQ(ax_opt2, ax_input->ActiveDescendant());
+  EXPECT_EQ(ax_opt2->AXObjectID(), serialized_active_descendant_id());
+
+  // 4. Pressing ArrowUp moves back to opt1.
+  select->MoveActiveOptionBackwards();
+  cache.UpdateAXForAllDocuments();
+  EXPECT_EQ(opt1, select->ActiveOption());
+  EXPECT_EQ(ax_opt1, ax_input->ActiveDescendant());
+  EXPECT_EQ(ax_opt1->AXObjectID(), serialized_active_descendant_id());
+
+  // 5. Blurring the input clears :active-option and active descendant.
+  input->blur();
+  cache.UpdateAXForAllDocuments();
+  EXPECT_EQ(nullptr, select->ActiveOption());
+  EXPECT_EQ(nullptr, ax_input->ActiveDescendant());
+  EXPECT_FALSE(serialized_active_descendant_id().has_value());
+
+  // 6. Re-focusing and pressing ArrowUp makes the first option active.
+  input->Focus();
+  cache.UpdateAXForAllDocuments();
+  EXPECT_EQ(nullptr, select->ActiveOption());
+  EXPECT_EQ(nullptr, ax_input->ActiveDescendant());
+  select->MoveActiveOptionBackwards();
+  cache.UpdateAXForAllDocuments();
+  EXPECT_EQ(opt1, select->ActiveOption());
+  EXPECT_EQ(ax_opt1, ax_input->ActiveDescendant());
+
+  // 7. Removing the active option clears active descendant.
+  opt1->remove();
+  cache.UpdateAXForAllDocuments();
+  EXPECT_EQ(nullptr, select->ActiveOption());
+  EXPECT_EQ(nullptr, ax_input->ActiveDescendant());
+}
+
+// Interacting with the text of the filtering input, e.g. typing or moving the
+// caret, should clear :active-option and active descendant so that AT returns
+// to the text field. See https://github.com/openui/open-ui/issues/1547
+TEST_F(AccessibilityTest, FilterableSelectActiveOptionClearedByTextInput) {
+  ScopedFilterableSelectForTest filterable_select_enabled(true);
+  SetBodyInnerHTML(R"HTML(
+    <input id="input" filter="select">
+    <select id="select" size="4">
+      <option id="opt1">one</option>
+      <option id="opt2">two</option>
+      <option id="opt3">three</option>
+    </select>
+  )HTML");
+
+  AXObjectCacheImpl& cache = GetAXObjectCache();
+  cache.UpdateAXForAllDocuments();
+
+  auto* input = To<HTMLInputElement>(GetElementById("input"));
+  auto* select = To<HTMLSelectElement>(GetElementById("select"));
+  auto* opt1 = To<HTMLOptionElement>(GetElementById("opt1"));
+  auto* opt2 = To<HTMLOptionElement>(GetElementById("opt2"));
+  AXObject* ax_input = GetAXObjectByElementId("input");
+  AXObject* ax_opt1 = GetAXObjectByElementId("opt1");
+  AXObject* ax_opt2 = GetAXObjectByElementId("opt2");
+  ASSERT_NE(nullptr, ax_input);
+  ASSERT_NE(nullptr, ax_opt1);
+  ASSERT_NE(nullptr, ax_opt2);
+
+  auto press_key = [&](const AtomicString& key) {
+    KeyboardEventInit* init = KeyboardEventInit::Create();
+    init->setKey(key);
+    auto* event =
+        MakeGarbageCollected<KeyboardEvent>(event_type_names::kKeydown, init);
+    input->DispatchEvent(*event);
+    cache.UpdateAXForAllDocuments();
+  };
+  auto expect_cleared = [&]() {
+    EXPECT_EQ(nullptr, select->ActiveOption());
+    EXPECT_EQ(nullptr, ax_input->ActiveDescendant());
+  };
+
+  input->Focus();
+  cache.UpdateAXForAllDocuments();
+  expect_cleared();
+
+  // ArrowDown twice makes opt2 the active option and active descendant.
+  press_key(keywords::kArrowDown);
+  press_key(keywords::kArrowDown);
+  EXPECT_EQ(opt2, select->ActiveOption());
+  EXPECT_EQ(ax_opt2, ax_input->ActiveDescendant());
+
+  // Typing clears them. "o" matches both opt1 and opt2.
+  GetDocument().execCommand("insertText", false, "o", ASSERT_NO_EXCEPTION);
+  cache.UpdateAXForAllDocuments();
+  expect_cleared();
+
+  // ArrowUp after typing starts again from the first option.
+  press_key(keywords::kArrowUp);
+  EXPECT_EQ(opt1, select->ActiveOption());
+  EXPECT_EQ(ax_opt1, ax_input->ActiveDescendant());
+
+  // Caret movement keys clear them.
+  for (const AtomicString& key :
+       {keywords::kArrowLeft, keywords::kArrowRight, keywords::kHome,
+        keywords::kEnd}) {
+    SCOPED_TRACE(key);
+    press_key(keywords::kArrowDown);
+    EXPECT_NE(nullptr, ax_input->ActiveDescendant());
+    press_key(key);
+    expect_cleared();
+  }
+
+  // Deleting text clears them.
+  press_key(keywords::kArrowDown);
+  EXPECT_NE(nullptr, ax_input->ActiveDescendant());
+  GetDocument().execCommand("delete", false, "", ASSERT_NO_EXCEPTION);
+  cache.UpdateAXForAllDocuments();
+  expect_cleared();
+
+  // Backspace and Delete clear them even when the text field is empty and
+  // there is nothing to delete.
+  ASSERT_TRUE(input->Value().empty());
+  for (const AtomicString& key :
+       {AtomicString("Backspace"), AtomicString("Delete")}) {
+    SCOPED_TRACE(key);
+    press_key(keywords::kArrowDown);
+    EXPECT_NE(nullptr, ax_input->ActiveDescendant());
+    press_key(key);
+    expect_cleared();
+  }
+}
+
+TEST_F(AccessibilityTest, TextLocalBoundingBoxAndLineBreakingAndDOMNodeIds) {
+  SetBodyInnerHTML(R"HTML(
+    <div id="block">
+      <div id="spacer" style="display: inline-block; width: 20px; height: 10px;"></div><span id="inline">Hello</span>
+      <br id="br">
+      <pre id="pre">Line 1
+Line 2</pre>
+    </div>
+  )HTML");
+
+  // Verify `DOMNodeIds::ExistingIdForNode` fast-path on null and nodes without
+  // an assigned `DOMNodeId`.
+  EXPECT_EQ(kInvalidDOMNodeId,
+            DOMNodeIds::ExistingIdForNode(static_cast<Node*>(nullptr)));
+  Element* fresh_element = GetDocument().CreateRawElement(html_names::kDivTag);
+  EXPECT_EQ(kInvalidDOMNodeId, fresh_element->ExistingDomNodeId());
+  EXPECT_EQ(kInvalidDOMNodeId, DOMNodeIds::ExistingIdForNode(fresh_element));
+  const Node* const_fresh = fresh_element;
+  EXPECT_EQ(kInvalidDOMNodeId, const_fresh->ExistingDomNodeId());
+  EXPECT_EQ(kInvalidDOMNodeId, DOMNodeIds::ExistingIdForNode(const_fresh));
+  DOMNodeId assigned_id = DOMNodeIds::IdForNode(fresh_element);
+  EXPECT_NE(kInvalidDOMNodeId, assigned_id);
+  EXPECT_EQ(assigned_id, fresh_element->ExistingDomNodeId());
+  EXPECT_EQ(assigned_id, DOMNodeIds::ExistingIdForNode(fresh_element));
+  EXPECT_EQ(assigned_id, const_fresh->ExistingDomNodeId());
+  EXPECT_EQ(assigned_id, DOMNodeIds::ExistingIdForNode(const_fresh));
+
+  // Verify `IsLineBreakingObject` for block, inline, `<br>`, and `<pre>` text.
+  AXObject* ax_block = GetAXObjectByElementId("block");
+  AXObject* ax_inline = GetAXObjectByElementId("inline");
+  AXObject* ax_br = GetAXObjectByElementId("br");
+  AXObject* ax_pre = GetAXObjectByElementId("pre");
+  ASSERT_NE(nullptr, ax_block);
+  ASSERT_NE(nullptr, ax_inline);
+  ASSERT_NE(nullptr, ax_br);
+  ASSERT_NE(nullptr, ax_pre);
+  EXPECT_TRUE(ax_block->IsLineBreakingObject());
+  EXPECT_FALSE(ax_inline->IsLineBreakingObject());
+  EXPECT_TRUE(ax_br->IsLineBreakingObject());
+
+  AXObject* ax_inline_text = ax_inline->FirstChildIncludingIgnored();
+  ASSERT_NE(nullptr, ax_inline_text);
+  EXPECT_EQ(ax::mojom::blink::Role::kStaticText, ax_inline_text->RoleValue());
+  EXPECT_FALSE(ax_inline_text->IsLineBreakingObject());
+
+  AXObject* ax_pre_text = ax_pre->FirstChildIncludingIgnored();
+  ASSERT_NE(nullptr, ax_pre_text);
+  EXPECT_EQ(ax::mojom::blink::Role::kStaticText, ax_pre_text->RoleValue());
+  EXPECT_TRUE(ax_pre_text->IsLineBreakingObject());
+
+  // Verify `LocalBoundingBoxRectForAccessibility` caches text bounds and
+  // invalidates them when a sibling layout change shifts the text horizontally.
+  gfx::RectF initial_text_bounds =
+      ax_inline_text->LocalBoundingBoxRectForAccessibility();
+  PhysicalRect initial_frame_bounds =
+      ax_inline_text->GetBoundsInFrameCoordinates();
+
+  Element* spacer = GetElementById("spacer");
+  ASSERT_NE(nullptr, spacer);
+  spacer->setAttribute(
+      html_names::kStyleAttr,
+      AtomicString("display: inline-block; width: 120px; height: 10px;"));
+  GetDocument().View()->UpdateAllLifecyclePhasesForTest();
+  GetAXObjectCache().UpdateAXForAllDocuments();
+
+  gfx::RectF updated_text_bounds =
+      ax_inline_text->LocalBoundingBoxRectForAccessibility();
+  PhysicalRect updated_frame_bounds =
+      ax_inline_text->GetBoundsInFrameCoordinates();
+  EXPECT_NEAR(initial_text_bounds.x() + 100.0f, updated_text_bounds.x(), 1.0f);
+  EXPECT_NEAR(initial_frame_bounds.X().ToFloat() + 100.0f,
+              updated_frame_bounds.X().ToFloat(), 1.0f);
+
+  // Querying bounds on a dirty `LayoutText`/`LayoutBR` while tree updates are
+  // deferred (or while the cache is frozen) must read layout bounds directly
+  // without calling `UpdateCachedAttributeValuesIfNeeded()`.
+  PhysicalRect br_frame_bounds = ax_br->GetBoundsInFrameCoordinates();
+  GetElementById("br")->setAttribute(html_names::kTitleAttr,
+                                     AtomicString("dirty"));
+  ax_inline_text->InvalidateCachedValues(
+      TreeUpdateReason::kTextChangedOnLayoutObject);
+  GetDocument().View()->UpdateLifecycleToLayoutClean(
+      DocumentUpdateReason::kTest);
+  ASSERT_TRUE(ax_br->NeedsToUpdateCachedValues());
+  ASSERT_TRUE(ax_inline_text->NeedsToUpdateCachedValues());
+  EXPECT_EQ(updated_frame_bounds,
+            ax_inline_text->GetBoundsInFrameCoordinates());
+  EXPECT_EQ(br_frame_bounds, ax_br->GetBoundsInFrameCoordinates());
 }
 
 }  // namespace test

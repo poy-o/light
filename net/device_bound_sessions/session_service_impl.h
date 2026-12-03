@@ -5,6 +5,7 @@
 #ifndef NET_DEVICE_BOUND_SESSIONS_SESSION_SERVICE_IMPL_H_
 #define NET_DEVICE_BOUND_SESSIONS_SESSION_SERVICE_IMPL_H_
 
+#include <cstddef>
 #include <map>
 #include <memory>
 #include <optional>
@@ -33,6 +34,7 @@
 #include "net/device_bound_sessions/single_sign_on_key_manager.h"
 #include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
 #include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
+#include "url/origin.h"
 
 namespace net {
 class URLRequest;
@@ -72,7 +74,9 @@ class NET_EXPORT SessionServiceImpl : public SessionService {
     kPreviousFailedProactiveRefresh = 4,
     // kSigningQuota = 5,  // no longer used
     kBackoff = 6,
-    kMaxValue = kBackoff,
+    // Attempted, but the session's binding key has to be restored first.
+    kAttemptedWithKeyRestore = 7,
+    kMaxValue = kAttemptedWithKeyRestore,
   };
   // LINT.ThenChange(//tools/metrics/histograms/metadata/net/enums.xml:DeviceBoundSessionProactiveRefreshAttempt)
 
@@ -194,6 +198,14 @@ class NET_EXPORT SessionServiceImpl : public SessionService {
   struct ProactiveRefresh {
     std::vector<base::OnceCallback<void(PrewarmResult)>> completion_callbacks;
     base::ElapsedTimer timer;
+    // The fetcher performing the refresh, which `DeferRequestForRefresh()`
+    // raises to user-blocking priority when a deferred request joins while the
+    // fetch is in flight. Null until the fetcher is created (which may wait for
+    // the session key to be restored) and after it is destroyed.
+    base::WeakPtr<RegistrationFetcher> fetcher;
+    // Whether a deferred request joined this refresh instead of starting its
+    // own. Requests deferred later for the same session wait on it too.
+    bool joined_by_deferred_request = false;
   };
 
   // Parameters required to initiate a session refresh. Encapsulates trigger
@@ -371,13 +383,13 @@ class NET_EXPORT SessionServiceImpl : public SessionService {
       RegistrationFetcher* fetcher,
       RegistrationResult result);
 
-  // Helper for restoring the key for the session identified by
-  // `session_key`. Always runs `callback`: with the key if it was restored
-  // and the session still exists, or with `std::nullopt` otherwise. Before
-  // running `callback` with `std::nullopt`, deletes the session if the unwrap
-  // error is persistent, which unblocks the requests waiting on it. If the
-  // error is transient, unblocking them is up to `callback`. The key is
-  // unwrapped at `priority`, but never below `kUserVisible`.
+  // Restores the binding key for `session_key` at `priority` (never below
+  // `kUserVisible`). If the session under `session_key` still awaits its key,
+  // sets the restored key on it, or deletes it on a persistent unwrap error
+  // (notifying `on_access_callback` and unblocking waiting requests). Always
+  // invokes `callback` with the restored key if the session now holds it, or
+  // `std::nullopt` otherwise (leaving `callback` to unblock any remaining
+  // waiting requests).
   void RestoreSessionKey(
       const SessionKey& session_key,
       OnAccessCallback on_access_callback,
@@ -386,13 +398,9 @@ class NET_EXPORT SessionServiceImpl : public SessionService {
           void(std::optional<unexportable_keys::UnexportableSigningKeyId>)>
           callback);
 
-  // Callback after unwrapping a session key. `on_access_callback` is
-  // used to notify the browser that this request led to usage of a
-  // session. Always runs `callback`: with the key if it was restored and the
-  // session still exists, or with `std::nullopt` otherwise. Before running
-  // `callback` with `std::nullopt`, deletes the session if the unwrap error is
-  // persistent, which unblocks the requests waiting on it. If the error is
-  // transient, unblocking them is up to `callback`.
+  // Callback for `RestoreSessionKey()` after unwrapping a session binding key.
+  // Updates the session and invokes `callback` as documented on
+  // `RestoreSessionKey()`.
   void OnSessionKeyRestored(
       const SessionKey& session_key,
       OnAccessCallback on_access_callback,
@@ -419,6 +427,22 @@ class NET_EXPORT SessionServiceImpl : public SessionService {
       const SessionKey& session_key,
       base::WeakPtr<RegistrationFetcher> fetcher,
       std::optional<unexportable_keys::UnexportableSigningKeyId> key_id);
+
+  // Continues `HandleGenerateKeyHeader()` after the store restored the
+  // attestation key (AIK) of the IdP session `idp_session_key`. Writes the AIK
+  // back to the session (even if the in-flight request was already cancelled
+  // or cleared) and passes the AIK or an error to `deliver_aik`:
+  // 1. The session was deleted: `kSigningKeyGenerationError`.
+  // 2. The restore failed: `kFailedToUnwrapKey`. A restore that failed for
+  //    good also clears the AIK of a session that still waits for it, so that
+  //    later requests don't try again.
+  // 3. The session neither waits for the restored AIK nor holds it (for
+  //    example, a new registration replaced it): `kSigningKeyGenerationError`.
+  void OnAttestationKeyRestoredForGenerateKey(
+      const SessionKey& idp_session_key,
+      SingleSignOnKeyManager::AttestationKeyCallback deliver_aik,
+      unexportable_keys::ServiceErrorOr<
+          unexportable_keys::UnexportableAttestationKeyId> restored_aik);
 
   // Creates and starts the refresh fetcher. If `key_id` is std::nullopt, the
   // session binding key is still being restored and must be passed to the

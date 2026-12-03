@@ -28,12 +28,12 @@ import org.chromium.chrome.browser.omnibox.R;
 import org.chromium.chrome.browser.omnibox.status.StatusView.IconTransitionType;
 import org.chromium.chrome.browser.omnibox.styles.OmniboxResourceProvider;
 import org.chromium.components.browser_ui.styles.SemanticColorUtils;
+import org.chromium.components.search_engines.SearchEngineAssets.SearchEngineIcon;
 import org.chromium.ui.UiUtils;
 import org.chromium.ui.base.ViewUtils;
 import org.chromium.ui.modelutil.PropertyKey;
 import org.chromium.ui.modelutil.PropertyModel.ReadableObjectPropertyKey;
 import org.chromium.ui.modelutil.PropertyModel.WritableBooleanPropertyKey;
-import org.chromium.ui.modelutil.PropertyModel.WritableFloatPropertyKey;
 import org.chromium.ui.modelutil.PropertyModel.WritableIntPropertyKey;
 import org.chromium.ui.modelutil.PropertyModel.WritableObjectPropertyKey;
 
@@ -48,6 +48,7 @@ public class StatusProperties {
         private @Nullable String mIconIdentifier;
         private @Nullable Bitmap mBitmap;
         private @Nullable Drawable mDrawable;
+        private @Nullable SearchEngineIcon mSearchEngineIcon;
         private @IconTransitionType int mIconTransitionType = IconTransitionType.CROSSFADE;
         private @Nullable Runnable mCallback;
 
@@ -67,6 +68,12 @@ public class StatusProperties {
         /** Constructor for an Android resource. */
         public StatusIconResource(@DrawableRes int iconRes, @ColorRes int tint) {
             mIconRes = iconRes;
+            mTint = tint;
+        }
+
+        /** Constructor for a {@link SearchEngineIcon}. */
+        public StatusIconResource(SearchEngineIcon searchEngineIcon, @ColorRes int tint) {
+            mSearchEngineIcon = searchEngineIcon;
             mTint = tint;
         }
 
@@ -121,6 +128,21 @@ public class StatusProperties {
                     return AppCompatResources.getDrawable(context, mIconRes);
                 }
                 return UiUtils.getTintedDrawable(context, mIconRes, mTint);
+            } else if (mSearchEngineIcon != null) {
+                Drawable drawable =
+                        resourceProvider != null
+                                ? mSearchEngineIcon.toDrawable(
+                                        context, resourceProvider::getDrawable)
+                                : mSearchEngineIcon.toDrawable(context);
+                if (mTint != 0) {
+                    ColorStateList tint =
+                            resourceProvider != null
+                                    ? resourceProvider.getColorStateList(mTint)
+                                    : context.getColorStateList(mTint);
+                    drawable = drawable.mutate();
+                    drawable.setTintList(tint);
+                }
+                return drawable;
             } else if (mDrawable != null) {
                 return mDrawable;
             } else {
@@ -137,6 +159,9 @@ public class StatusProperties {
             if (!ObjectsCompat.equals(mIconRes, otherResource.mIconRes)) return false;
             if (mBitmap != otherResource.mBitmap) return false;
             if (mDrawable != otherResource.mDrawable) return false;
+            if (!ObjectsCompat.equals(mSearchEngineIcon, otherResource.mSearchEngineIcon)) {
+                return false;
+            }
 
             return true;
         }
@@ -245,9 +270,6 @@ public class StatusProperties {
         }
     }
 
-    /** Alpha of the entire StatusView container. */
-    static final WritableFloatPropertyKey ALPHA = new WritableFloatPropertyKey();
-
     /** Whether animations are turned on. */
     static final WritableBooleanPropertyKey ANIMATIONS_ENABLED = new WritableBooleanPropertyKey();
 
@@ -318,7 +340,6 @@ public class StatusProperties {
     public static final PropertyKey[] ALL_KEYS =
             new PropertyKey[] {
                 // go/keep-sorted start
-                ALPHA,
                 ANIMATIONS_ENABLED,
                 RESOURCE_PROVIDER,
                 SEPARATOR_COLOR,

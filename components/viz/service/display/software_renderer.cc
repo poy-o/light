@@ -378,7 +378,6 @@ void SoftwareRenderer::DoDrawQuad(const DrawQuad* quad,
     if (settings_->allow_antialiasing &&
         (settings_->force_antialiasing || all_four_edges_are_exterior))
       current_paint_.setAntiAlias(true);
-    current_sampling_ = SkSamplingOptions(SkFilterMode::kLinear);
   }
 
   const bool is_first_quad_in_transparent_pass =
@@ -620,8 +619,24 @@ void SoftwareRenderer::DrawRenderPassQuad(
   // Set to `nullptr` if there is no bitmap (e.g. if the backing has empty
   // size), in case this RPDQ contains a filter that does not require an input
   // image (e.g. a solid color fill).
-  const SkBitmap* source_bitmap =
-      it != render_pass_bitmaps_.end() ? &it->second.bitmap : nullptr;
+  const SkBitmap* source_bitmap = nullptr;
+  SkBitmap logical_bitmap;
+  if (base::FeatureList::IsEnabled(features::kRenderPassBackingLogicalBounds)) {
+    if (it != render_pass_bitmaps_.end()) {
+      const SkIRect logical_bounds =
+          gfx::RectFToSkRect(GetRenderPassLogicalBounds(quad->render_pass_id))
+              .roundOut();
+      // Keep source_bitmap null for an empty pass, even if it retains an old
+      // backing.
+      if (!logical_bounds.isEmpty()) {
+        CHECK(it->second.bitmap.extractSubset(&logical_bitmap, logical_bounds));
+        source_bitmap = &logical_bitmap;
+      }
+    }
+  } else {
+    source_bitmap =
+        it != render_pass_bitmaps_.end() ? &it->second.bitmap : nullptr;
+  }
 
   SkRect dest_rect = gfx::RectToSkRect(quad->rect);
   SkRect dest_visible_rect = gfx::RectToSkRect(quad->visible_rect);
@@ -660,6 +675,11 @@ void SoftwareRenderer::DrawRenderPassQuad(
 
   SkMatrix content_mat = SkMatrix::RectToRect(content_rect, dest_rect);
 
+  const SkSamplingOptions sampling(
+      settings_->force_antialiasing ||
+              !IsScaleAndIntegerTranslate(current_canvas_->getTotalMatrix())
+          ? SkFilterMode::kLinear
+          : SkFilterMode::kNearest);
   sk_sp<SkShader> shader;
   if (!filter_image) {
     if (!source_bitmap) {
@@ -667,9 +687,9 @@ void SoftwareRenderer::DrawRenderPassQuad(
       // draw pixels.
       return;
     }
-    shader = source_bitmap->makeShader(current_sampling_, content_mat);
+    shader = source_bitmap->makeShader(sampling, content_mat);
   } else {
-    shader = filter_image->makeShader(current_sampling_, content_mat);
+    shader = filter_image->makeShader(sampling, content_mat);
   }
 
   if (quad->mask_resource_id()) {
@@ -686,7 +706,7 @@ void SoftwareRenderer::DrawRenderPassQuad(
     SkMatrix mask_mat = SkMatrix::RectToRect(mask_rect, dest_rect);
 
     current_paint_.setMaskFilter(SkShaderMaskFilter::Make(
-        mask_lock.sk_image()->makeShader(current_sampling_, mask_mat)));
+        mask_lock.sk_image()->makeShader(sampling, mask_mat)));
   }
 
   // If we have a backdrop filter shader, render its results first.
@@ -782,7 +802,8 @@ void SoftwareRenderer::CopyDrawnRenderPass(
     const auto& blit_request = request->blit_request();
 
     auto representation = resource_provider()->GetSharedImageRepresentation(
-        blit_request.shared_image(), blit_request.sync_token());
+        blit_request.shared_image(), blit_request.sync_token(),
+        /*readonly=*/false);
 
     if (!representation) {
       DLOG(ERROR) << "BlitRequest: Couldn't create shared image representation";
@@ -873,7 +894,8 @@ bool SoftwareRenderer::ReadPixelsIntoBlitDestination(
   }
 
   auto representation = resource_provider()->GetSharedImageRepresentation(
-      blit_request.shared_image(), blit_request.sync_token());
+      blit_request.shared_image(), blit_request.sync_token(),
+      /*readonly=*/false);
   if (!representation) {
     return false;
   }
@@ -1209,9 +1231,6 @@ void SoftwareRenderer::AllocateRenderPassResourceIfNeeded(
     return;
   }
 
-  // The |requirements.mipmap| is only used for gpu-based rendering, so not used
-  // here.
-  //
   // ColorSpace correctness for software compositing is a performance nightmare,
   // so we don't do it. If we did, then the color space of the current frame's
   // |current_render_pass| should be stored somewhere, but we should not set it

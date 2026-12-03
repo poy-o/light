@@ -10,7 +10,9 @@
 #include <sys/types.h>
 
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -473,6 +475,7 @@ WizardController::WizardController(
     const user_manager::MultiUserSignInPolicyController*
         multi_user_sign_in_policy_controller,
     system::SystemClock* system_clock,
+    system::TimeZoneResolverManager* timezone_resolver_manager,
     WizardContext* wizard_context)
     : local_state_(CHECK_DEREF(local_state)),
       metrics_service_(metrics_service),
@@ -485,6 +488,7 @@ WizardController::WizardController(
       multi_user_sign_in_policy_controller_(
           CHECK_DEREF(multi_user_sign_in_policy_controller)),
       system_clock_(CHECK_DEREF(system_clock)),
+      timezone_resolver_manager_(CHECK_DEREF(timezone_resolver_manager)),
       quickstart_controller_(
           std::make_unique<quick_start::QuickStartController>(
               &local_state_.get())),
@@ -2513,7 +2517,8 @@ void WizardController::OnEnrollmentDone() {
         &application_locale_storage_.get(), shared_url_loader_factory_,
         &browser_policy_connector_ash_.get(), component_manager_ash_,
         device_restriction_schedule_controller_.get(),
-        &multi_user_sign_in_policy_controller_.get(), &system_clock_.get());
+        &multi_user_sign_in_policy_controller_.get(), &system_clock_.get(),
+        &timezone_resolver_manager_.get());
   } else {
     ShowLoginScreen();
   }
@@ -2570,7 +2575,8 @@ void WizardController::OnDemoSetupScreenExit(DemoSetupScreen::Result result) {
           &application_locale_storage_.get(), shared_url_loader_factory_,
           &browser_policy_connector_ash_.get(), component_manager_ash_,
           device_restriction_schedule_controller_.get(),
-          &multi_user_sign_in_policy_controller_.get(), &system_clock_.get());
+          &multi_user_sign_in_policy_controller_.get(), &system_clock_.get(),
+          &timezone_resolver_manager_.get());
       break;
     case DemoSetupScreen::Result::kCanceled:
       ShowWelcomeScreen();
@@ -3425,9 +3431,7 @@ void WizardController::StartNetworkTimezoneResolve() {
 // Resolving the timezone consists of first determining the location,
 // and then determining the timezone.
 void WizardController::StartTimezoneResolve() {
-  if (!g_browser_process->platform_part()
-           ->GetTimezoneResolverManager()
-           ->TimeZoneResolverShouldBeRunning()) {
+  if (!timezone_resolver_manager_->TimeZoneResolverShouldBeRunning()) {
     return;
   }
 
@@ -3589,14 +3593,13 @@ void WizardController::UpdateOobeConfiguration() {
   wizard_context_->configuration = configuration::FilterConfiguration(
       OobeConfiguration::Get()->configuration(),
       configuration::ConfigurationHandlerSide::HANDLER_CPP);
-  auto* requisition_value = wizard_context_->configuration.FindString(
-      configuration::kDeviceRequisition);
-
-  if (requisition_value) {
+  if (std::optional<std::string_view> requisition_value =
+          wizard_context_->configuration.FindStr(
+              configuration::kDeviceRequisition)) {
     VLOG(1) << "Using Device Requisition from configuration"
             << *requisition_value;
     policy::EnrollmentRequisitionManager::SetDeviceRequisition(
-        local_state_.get(), *requisition_value);
+        local_state_.get(), std::string(*requisition_value));
   } else if (policy::EnrollmentRequisitionManager::IsCuttlefishDevice()) {
     VLOG(1) << "Using default Device Requisition value for Cuttlefish build "
                "configuration"
@@ -3621,15 +3624,15 @@ void WizardController::UpdateOobeConfiguration() {
         policy::EnrollmentRequisitionManager::kRemoraRequisition);
   }
 
-  auto* network_config =
-      wizard_context_->configuration.FindString(configuration::kNetworkConfig);
-  if (network_config) {
+  if (std::optional<std::string_view> network_config =
+          wizard_context_->configuration.FindStr(
+              configuration::kNetworkConfig)) {
     auto rollback_network_config = std::make_unique<
         mojo::Remote<rollback_network_config::mojom::RollbackNetworkConfig>>();
     rollback_network_config::BindToInProcessInstance(
         rollback_network_config->BindNewPipeAndPassReceiver());
-    rollback_network_config->get()->RollbackConfigImport(*network_config,
-                                                         base::DoNothing());
+    rollback_network_config->get()->RollbackConfigImport(
+        std::string(*network_config), base::DoNothing());
   }
 }
 
@@ -4002,9 +4005,7 @@ void WizardController::OnLocationResolved(const Geoposition& position,
     return;
   }
 
-  if (!g_browser_process->platform_part()
-           ->GetTimezoneResolverManager()
-           ->TimeZoneResolverShouldBeRunning()) {
+  if (!timezone_resolver_manager_->TimeZoneResolverShouldBeRunning()) {
     return;
   }
 

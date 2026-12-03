@@ -15,7 +15,6 @@
 #include "chrome/browser/ui/tabs/tab_group_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_style.h"
-#include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/tab_strip_region_view.h"
 #include "chrome/browser/ui/views/tabs/common/root_tab_collection_node.h"
@@ -321,7 +320,7 @@ bool TabDragHandler::ContinueDrag(views::View& event_source_view,
 
   // Dragging may start a blocking loop, which may allow this to be destroyed.
   auto ref = weak_factory_.GetWeakPtr();
-  auto liveness = drag_controller_->Drag(screen_location);
+  auto liveness = drag_controller_->Drag(screen_location, event.time_stamp());
   if (!ref) {
     return false;
   }
@@ -782,8 +781,7 @@ void TabDragHandler::DestroyDragController() {
 
 void TabDragHandler::StartedDragging(const std::vector<views::View*>& views) {
   const auto& drag_data = drag_controller_->GetSessionData();
-  if (base::FeatureList::IsEnabled(features::kCollapseTabGroupDuringDrag) &&
-      drag_data.group_header_drag_data_.has_value()) {
+  if (drag_data.group_header_drag_data_.has_value()) {
     tab_groups::TabGroupId group_id = drag_data.group_header_drag_data_->group;
     const TabGroup* group =
         tab_strip_model_->group_model()->GetTabGroup(group_id);

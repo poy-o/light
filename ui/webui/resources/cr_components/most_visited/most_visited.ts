@@ -410,7 +410,8 @@ export class MostVisitedElement extends MostVisitedElementBase {
     }
   }
 
-  override firstUpdated() {
+  override firstUpdated(changedProperties: PropertyValues<this>) {
+    super.firstUpdated(changedProperties);
     this.boundOnDocumentKeyDown_ = e => this.onDocumentKeyDown_(e);
     this.ownerDocument.addEventListener(
         'keydown', this.boundOnDocumentKeyDown_);
@@ -435,6 +436,12 @@ export class MostVisitedElement extends MostVisitedElementBase {
       if (this.tiles_.length > 0) {
         this.onTilesRendered_();
       }
+    }
+
+    if (changedPrivateProperties.has('columnCount_') ||
+        changedPrivateProperties.has('rowCount_') ||
+        changedProperties.has('containerWidth')) {
+      this.updateReorderTooltipPosition_();
     }
   }
 
@@ -1459,6 +1466,13 @@ export class MostVisitedElement extends MostVisitedElementBase {
     if (targetTile && tooltip) {
       tooltip.target = targetTile;
       tooltip.show();
+    }
+  }
+
+  private updateReorderTooltipPosition_() {
+    if (this.inReorderMode_ && this.reorderTooltip_ &&
+        !this.reorderTooltip_.$.tooltip.hidden) {
+      this.reorderTooltip_.updatePosition();
     }
   }
 

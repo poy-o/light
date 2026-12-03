@@ -279,9 +279,9 @@
 #endif
 
 #if BUILDFLAG(ENABLE_VRP_FLAGS)
-#include "components/vrp_flags/vrp_flags.h"                    // nogncheck
-#include "components/vrp_flags/vrp_flags_impl.h"               // nogncheck
-#include "content/browser/vrp_flags/vrp_flags_factory_impl.h"  // nogncheck
+#include "components/vrp_flags/vrp_flags.h"
+#include "components/vrp_flags/vrp_flags_impl.h"
+#include "content/browser/vrp_flags/vrp_flags_factory_impl.h"
 #endif
 
 namespace blink {
@@ -1782,8 +1782,12 @@ void PopulateBinderMap(DedicatedWorkerHost* host, mojo::BinderMap* map) {
 }
 
 // Shared workers
-url::Origin GetContextForHost(SharedWorkerHost* host) {
-  return url::Origin::Create(host->instance().url());
+const url::Origin& GetContextForHost(SharedWorkerHost* host) {
+  // Use `GetWorkerRendererOrigin()` rather than
+  // `GetWorkerStorageKey().origin()` because when `kDataUrlWorkerOpaqueOrigin`
+  // is disabled, a data: URL shared worker's `worker_storage_key_.origin()`
+  // remains non-opaque while its renderer-side origin is opaque.
+  return host->GetWorkerRendererOrigin();
 }
 
 void PopulateSharedWorkerBinders(SharedWorkerHost* host, mojo::BinderMap* map) {
@@ -2010,8 +2014,6 @@ void PopulateServiceWorkerBinders(ServiceWorkerHost* host,
       &RenderProcessHostImpl::BindVideoDecodePerfHistory, host));
   map->Add<media::mojom::WebrtcVideoPerfHistory>(BindServiceWorkerReceiver(
       &RenderProcessHostImpl::BindWebrtcVideoPerfHistory, host));
-  map->Add<blink::mojom::PushMessaging>(BindServiceWorkerReceiver(
-      &RenderProcessHostImpl::BindPushMessaging, host));
 }
 
 void PopulateBinderMapWithContext(
@@ -2043,6 +2045,8 @@ void PopulateBinderMapWithContext(
   map->Add<blink::mojom::PeriodicBackgroundSyncService>(
       BindServiceWorkerReceiverForStorageKey(
           &RenderProcessHostImpl::CreatePeriodicSyncService, host));
+  map->Add<blink::mojom::PushMessaging>(BindServiceWorkerReceiverForStorageKey(
+      &RenderProcessHostImpl::BindPushMessaging, host));
   map->Add<blink::mojom::IDBFactory>(
       BindServiceWorkerReceiverForStorageKeyAndBucketContext(
           &RenderProcessHostImpl::BindIndexedDB, host));

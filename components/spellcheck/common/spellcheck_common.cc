@@ -20,14 +20,18 @@ namespace spellcheck {
 
 namespace {
 
+// Fixed-size char arrays keep the table in .rodata without pointer
+// relocations in .data.rel.ro.
 struct LanguageRegion {
-  const char* language;         // The language.
-  const char* language_region;  // language & region, used by dictionaries.
+  char language[15];         // The language (longest: "en-GB-oxendict").
+  char language_region[15];  // language & region, used by dictionaries.
 };
 
+// Fixed-size char arrays keep the table in .rodata without pointer
+// relocations in .data.rel.ro.
 struct LanguageVersion {
-  const char* language;  // The language input.
-  const char* version;   // The corresponding version.
+  char language[15];  // The language input.
+  char version[6];    // The corresponding version, e.g. "-10-2".
 };
 
 static constexpr LanguageRegion kSupportedSpellCheckerLanguages[] = {
@@ -119,7 +123,8 @@ base::FilePath GetVersionedFileName(std::string_view input_language,
   // version number if you're updating only dic_delta files.
   static constexpr LanguageVersion kSpecialVersionString[] = {
       // Jan 9, 2013: Add "FLAG num" to aff to avoid heapcheck crash.
-      {"tr-TR", "-4-0"},
+      // Dec 2026: Update Turkish dictionary to Zemberek-based tr-TR-5-0.
+      {"tr-TR", "-5-0"},
 
       // Mar 4, 2014: Add Tajik dictionary.
       {"tg-TG", "-5-0"},

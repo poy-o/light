@@ -233,7 +233,9 @@ void ExtensionSidePanelCoordinator::OnViewDestroyed() {
 
 void ExtensionSidePanelCoordinator::OnExtensionHostDestroyed(
     ExtensionHost* host) {
-  CHECK_EQ(host_.get(), host, base::NotFatalUntil::M162);
+  // TODO(crbug.com/591903575): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK_EQ(host_.get(), host);
   scoped_host_observation_.Reset();
 }
 
@@ -285,7 +287,9 @@ void ExtensionSidePanelCoordinator::CreateAndRegisterEntry() {
 
 SidePanelNativeView ExtensionSidePanelCoordinator::CreateView(
     SidePanelEntryScope& scope) {
-  CHECK(!host_, base::NotFatalUntil::M162);
+  // TODO(crbug.com/590318457): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK(!host_);
   if (delegate_) {
     host_ = delegate_->CreateHost(side_panel_url_);
   }

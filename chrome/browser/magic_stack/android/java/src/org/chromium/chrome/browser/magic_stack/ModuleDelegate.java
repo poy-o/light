@@ -8,6 +8,7 @@ import androidx.annotation.IntDef;
 
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.url.GURL;
@@ -47,6 +48,7 @@ public interface ModuleDelegate {
         ModuleType.SETUP_LIST_CELEBRATORY_PROMO,
         ModuleType.NTP_THEME_PROMO,
         ModuleType.TIPS_NOTIFICATIONS_PROMO,
+        ModuleType.FUSEBOX_PROMO,
         ModuleType.NUM_ENTRIES
     })
     @Retention(RetentionPolicy.SOURCE)
@@ -72,7 +74,8 @@ public interface ModuleDelegate {
         int SETUP_LIST_CELEBRATORY_PROMO = 18;
         int NTP_THEME_PROMO = 19;
         int TIPS_NOTIFICATIONS_PROMO = 20;
-        int NUM_ENTRIES = 21;
+        int FUSEBOX_PROMO = 21;
+        int NUM_ENTRIES = 22;
     }
 
     // LINT.ThenChange(//chrome/browser/ntp_customization/java/src/org/chromium/chrome/browser/ntp_customization/ntp_cards/NtpCardsMediator.java:HomeModuleTypes, //tools/metrics/histograms/metadata/magic_stack/enums.xml:ModuleType, //tools/metrics/histograms/metadata/magic_stack/histograms.xml:ModuleType)
@@ -123,6 +126,9 @@ public interface ModuleDelegate {
 
     /** Gets the local Tab that is showing on the magic stack. */
     @Nullable Tab getTrackingTab();
+
+    /** Returns the profile of the magic stack, which is a regular (non-off-the-record) profile. */
+    Profile getProfile();
 
     /** Re-evaluates eligibility and re-renders the magic stack. */
     void refreshModules();

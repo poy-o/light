@@ -6,11 +6,13 @@ import '//resources/cr_components/composebox/composebox_dropdown.js';
 import '//resources/cr_components/composebox/composebox_file_inputs.js';
 import '//resources/cr_components/composebox/composebox_input.js';
 import '//resources/cr_components/composebox/composebox_tool_chip.js';
+import '//resources/cr_components/composebox/contextual_entrypoint_and_menu.js';
 import '//resources/cr_components/composebox/contextual_entrypoint_button.js';
 import '//resources/cr_components/composebox/composebox_submit.js';
 import '//resources/cr_components/composebox/error_scrim.js';
 import '//resources/cr_components/composebox/file_carousel.js';
 import '//resources/cr_components/search/animated_glow.js';
+import '//resources/cr_elements/cr_action_menu/cr_action_menu.js';
 
 import type {ComposeboxFile} from '//resources/cr_components/composebox/common.js';
 import {getLoadTimeBoolean, SubmitButtonIconType} from '//resources/cr_components/composebox/common.js';
@@ -20,14 +22,17 @@ import type {ComposeboxFileInputsElement} from '//resources/cr_components/compos
 import type {ComposeboxInputElement} from '//resources/cr_components/composebox/composebox_input.js';
 import {ComposeboxEmbedderMixin} from '//resources/cr_components/composebox/composebox_mixin.js';
 import {ComposeboxProxyImpl} from '//resources/cr_components/composebox/composebox_proxy.js';
+import type {ContextualEntrypointAndMenuElement} from '//resources/cr_components/composebox/contextual_entrypoint_and_menu.js';
 import type {ContextualEntrypointButtonElement} from '//resources/cr_components/composebox/contextual_entrypoint_button.js';
 import {HelpBubbleMixinLit} from '//resources/cr_components/help_bubble/help_bubble_mixin_lit.js';
 import {GlowAnimationState} from '//resources/cr_components/search/constants.js';
+import {AnchorAlignment} from '//resources/cr_elements/cr_action_menu/cr_action_menu.js';
+import type {CrActionMenuElement} from '//resources/cr_elements/cr_action_menu/cr_action_menu.js';
 import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
 import type {PropertyValues} from '//resources/lit/v3_0/lit.rollup.js';
 import type {AutocompleteResult, PageCallbackRouter as SearchboxPageCallbackRouter, PageHandlerRemote as SearchboxPageHandlerRemote, SelectedFileInfo} from '//resources/mojo/components/omnibox/browser/searchbox.mojom-webui.js';
 import type {ContextUploadErrorType} from '//resources/mojo/components/omnibox/composebox/composebox_query.mojom-webui.js';
-import {ContextUploadStatus, ToolMode} from '//resources/mojo/components/omnibox/composebox/composebox_query.mojom-webui.js';
+import {ContextUploadStatus, InputType, ToolMode} from '//resources/mojo/components/omnibox/composebox/composebox_query.mojom-webui.js';
 import type {UnguessableToken} from '//resources/mojo/mojo/public/mojom/base/unguessable_token.mojom-webui.js';
 
 import {getCss} from './composebox.css.js';
@@ -88,12 +93,15 @@ export class OmniboxEverywhereComposeboxElement extends
         attribute: 'is-active',
       },
       isLensHelpBubbleShowing: {type: Boolean},
+      omniboxEverywhereUnboundedEnabled: {type: Boolean},
     };
   }
 
   accessor isActive: boolean = true;
   accessor isPendingContextUpload: boolean = false;
   accessor isLensHelpBubbleShowing: boolean = false;
+  accessor omniboxEverywhereUnboundedEnabled: boolean =
+      getLoadTimeBoolean('omniboxEverywhereUnboundedEnabled', false);
 
   /**
    * Entrypoint name used by SearchAnimatedGlowElement and
@@ -125,31 +133,81 @@ export class OmniboxEverywhereComposeboxElement extends
   }
 
   private wasScreenshotMenuOpenOnPointerDown_: boolean = false;
+  private screenshotPointerupAbortController_: AbortController|null = null;
+  private screenshotPointerupTimeoutId_: number|null = null;
+
+  private clearScreenshotPointerupListener_() {
+    this.screenshotPointerupAbortController_?.abort();
+    this.screenshotPointerupAbortController_ = null;
+    if (this.screenshotPointerupTimeoutId_ !== null) {
+      clearTimeout(this.screenshotPointerupTimeoutId_);
+      this.screenshotPointerupTimeoutId_ = null;
+    }
+  }
 
   protected onLensSearchPointerdown_(e: PointerEvent) {
     if (e.button !== 0) {
       return;
     }
+    this.clearScreenshotPointerupListener_();
     this.wasScreenshotMenuOpenOnPointerDown_ = this.isScreenshotMenuOpen;
+    if (this.wasScreenshotMenuOpenOnPointerDown_) {
+      this.screenshotPointerupAbortController_ = new AbortController();
+      window.addEventListener('pointerup', () => {
+        this.screenshotPointerupTimeoutId_ = setTimeout(() => {
+          this.screenshotPointerupTimeoutId_ = null;
+          this.wasScreenshotMenuOpenOnPointerDown_ = false;
+        }, 0);
+      }, {once: true, signal: this.screenshotPointerupAbortController_.signal});
+    }
   }
 
   protected onLensSearchPointercancel_() {
+    this.clearScreenshotPointerupListener_();
     this.wasScreenshotMenuOpenOnPointerDown_ = false;
   }
 
-  protected onLensSearchClick_(e: Event) {
+  protected async onLensSearchClick_(e: Event) {
+    this.clearScreenshotPointerupListener_();
     const wasOpen =
         this.wasScreenshotMenuOpenOnPointerDown_ || this.isScreenshotMenuOpen;
     this.wasScreenshotMenuOpenOnPointerDown_ = false;
     if (wasOpen) {
+      if (this.omniboxEverywhereUnboundedEnabled) {
+        this.getScreenshotMenu_()?.close();
+      }
       this.isScreenshotMenuOpen = false;
+      this.showDropdown = this.computeShowDropdown();
       return;
     }
     this.notifyHelpBubbleAnchorActivated(
         'kOmniboxEverywhereLensButtonElementId');
     this.hideHelpBubble('kOmniboxEverywhereLensButtonElementId');
-    this.isScreenshotMenuOpen = true;
     const anchor = e.currentTarget as HTMLElement;
+    if (this.omniboxEverywhereUnboundedEnabled) {
+      const menu = this.getScreenshotMenu_();
+      if (!menu) {
+        return;
+      }
+      this.isScreenshotMenuOpen = true;
+      this.showDropdown = this.computeShowDropdown();
+      const isUnbounded = await menu.setUnbounded();
+      await this.updateComplete;
+      if (!this.isConnected || !anchor.isConnected ||
+          !this.omniboxEverywhereUnboundedEnabled ||
+          !this.isScreenshotMenuOpen || menu.open) {
+        return;
+      }
+      if (isUnbounded) {
+        menu.showAt(anchor, {
+          anchorAlignmentX: AnchorAlignment.AFTER_START,
+          anchorAlignmentY: AnchorAlignment.AFTER_END,
+          noOffset: true,
+        });
+        return;
+      }
+    }
+    this.isScreenshotMenuOpen = true;
     const rect = anchor.getBoundingClientRect();
     this.searchboxHandler_.showScreenshotMenu({
       x: Math.round(rect.left),
@@ -162,7 +220,15 @@ export class OmniboxEverywhereComposeboxElement extends
   protected onContextMenuEntrypointClick_(e?: CustomEvent<{
     anchorRect?: {x: number, y: number, width: number, height: number},
   }>) {
+    // Update host state (`isContextMenuOpen` and `showDropdown`) synchronously
+    // on click before `ContextualEntrypointAndMenuElement` promotes the inner
+    // `<dialog unbounded>` into a live `UnboundedElement`, avoiding descendant
+    // style invalidations on the active unbounded subtree.
     this.isContextMenuOpen = true;
+    this.showDropdown = this.computeShowDropdown();
+    if (this.omniboxEverywhereUnboundedEnabled) {
+      return;
+    }
     const rect = e?.detail?.anchorRect ||
         this.getContextEntrypointElement()?.getBoundingClientRect();
     if (rect) {
@@ -174,6 +240,61 @@ export class OmniboxEverywhereComposeboxElement extends
       });
     }
   }
+
+  private prepareForContextUpload_() {
+    this.closeContextMenu_();
+    this.closeScreenshotMenu_();
+    this.isPendingContextUpload = true;
+    this.showDropdown = false;
+  }
+
+  protected onScreenshotMenuClose_() {
+    this.isScreenshotMenuOpen = false;
+    this.showDropdown = this.computeShowDropdown();
+  }
+
+  protected onScreenshotEntireScreenClick_() {
+    if (this.omniboxEverywhereUnboundedEnabled) {
+      this.prepareForContextUpload_();
+    } else {
+      this.getScreenshotMenu_()?.close();
+    }
+    this.searchboxHandler_.startScreenshare(/*preferEntireScreen=*/ true);
+  }
+
+  protected onScreenshotWindowClick_() {
+    if (this.omniboxEverywhereUnboundedEnabled) {
+      this.prepareForContextUpload_();
+    } else {
+      this.getScreenshotMenu_()?.close();
+    }
+    this.searchboxHandler_.startScreenshare(/*preferEntireScreen=*/ false);
+  }
+
+  protected onScreenshotRegionClick_() {
+    if (this.omniboxEverywhereUnboundedEnabled) {
+      this.prepareForContextUpload_();
+    } else {
+      this.getScreenshotMenu_()?.close();
+    }
+    this.searchboxHandler_.captureRegionScreenshot();
+  }
+
+  protected isScreenshotCommandEnabled_(): boolean {
+    if (this.inputState?.disabledInputTypes.includes(InputType.kLensImage)) {
+      return false;
+    }
+    if (this.inputState && this.inputState.maxTotalInputs > 0) {
+      return this.attachedContext.size < this.inputState.maxTotalInputs;
+    }
+    return this.attachedContext.size < this.maxFileCount;
+  }
+
+  private getScreenshotMenu_(): CrActionMenuElement|null {
+    return this.shadowRoot?.querySelector<CrActionMenuElement>(
+               '#screenshotMenu') ||
+        null;
+  }
   private webuiOmniboxSimplificationEnabled_: boolean =
       getLoadTimeBoolean('webuiOmniboxSimplificationEnabled', false);
   private pageHandler_: PageHandlerRemote;
@@ -181,6 +302,52 @@ export class OmniboxEverywhereComposeboxElement extends
   private searchboxHandler_: SearchboxPageHandlerRemote;
   private glowAnimationRafId_: number|null = null;
   private glowAnimationTimeoutId_: number|null = null;
+  private closeContextMenu_() {
+    (this.getContextEntrypointElement() as ContextualEntrypointAndMenuElement |
+     null)
+        ?.closeMenu?.();
+    this.isContextMenuOpen = false;
+  }
+
+  private closeScreenshotMenu_() {
+    this.getScreenshotMenu_()?.close(!this.isConnected);
+    this.isScreenshotMenuOpen = false;
+  }
+
+  protected onOpenImageUpload_(e: Event) {
+    this.onOpenImageUpload();
+    if (this.omniboxEverywhereUnboundedEnabled) {
+      e.stopPropagation();
+      this.prepareForContextUpload_();
+      browserProxyFactory.getInstance().handler.openFileUploadDialog(
+          /*isImage=*/ true);
+    }
+  }
+
+  protected onOpenFileUpload_(e: Event) {
+    this.onOpenFileUpload();
+    if (this.omniboxEverywhereUnboundedEnabled) {
+      e.stopPropagation();
+      this.prepareForContextUpload_();
+      browserProxyFactory.getInstance().handler.openFileUploadDialog(
+          /*isImage=*/ false);
+    }
+  }
+
+  protected onOpenDriveUpload_() {
+    if (this.omniboxEverywhereUnboundedEnabled) {
+      this.closeContextMenu_();
+    }
+    this.onOpenDriveUpload();
+  }
+
+  private onVisibilityChange_ = () => {
+    if (document.hidden && this.omniboxEverywhereUnboundedEnabled) {
+      this.closeContextMenu_();
+      this.closeScreenshotMenu_();
+      this.showDropdown = this.computeShowDropdown();
+    }
+  };
 
   constructor() {
     super();
@@ -192,9 +359,7 @@ export class OmniboxEverywhereComposeboxElement extends
 
   override connectedCallback() {
     super.connectedCallback();
-    this.toggleAttribute(
-        'draggable-empty-input',
-        getLoadTimeBoolean('draggableEmptyInput', false));
+    document.addEventListener('visibilitychange', this.onVisibilityChange_);
     if (!this.isPendingContextUpload) {
       this.playGlowAnimation();
       this.refreshTabSuggestions(/*forceRefresh=*/ true);
@@ -213,18 +378,28 @@ export class OmniboxEverywhereComposeboxElement extends
 
   override disconnectedCallback() {
     super.disconnectedCallback();
-    if (this.glowAnimationRafId_ !== null) {
-      cancelAnimationFrame(this.glowAnimationRafId_);
-      this.glowAnimationRafId_ = null;
+    this.clearScreenshotPointerupListener_();
+    document.removeEventListener('visibilitychange', this.onVisibilityChange_);
+    if (this.omniboxEverywhereUnboundedEnabled) {
+      this.closeContextMenu_();
+      this.closeScreenshotMenu_();
+    } else {
+      this.isContextMenuOpen = false;
+      this.isScreenshotMenuOpen = false;
     }
-    if (this.glowAnimationTimeoutId_ !== null) {
-      clearTimeout(this.glowAnimationTimeoutId_);
-      this.glowAnimationTimeoutId_ = null;
-    }
+    this.cancelGlowAnimation_();
   }
 
   override willUpdate(changedProperties: PropertyValues<this>) {
     super.willUpdate(changedProperties);
+
+    // `playGlowAnimation()` flushes its own state transitions synchronously
+    // before scheduling `glowAnimationRafId_` / `glowAnimationTimeoutId_`, so
+    // any `animationState` change observed here (including a synchronous
+    // same-turn toggle back to the prior state) is an external transition.
+    if (this.hasUpdated && changedProperties.has('animationState')) {
+      this.cancelGlowAnimation_();
+    }
 
     if (changedProperties.has('inputState')) {
       const inToolMode = this.inputState?.activeTool !== ToolMode.kUnspecified;
@@ -284,9 +459,10 @@ export class OmniboxEverywhereComposeboxElement extends
     return this.searchboxHandler_;
   }
 
-  override getContextEntrypointElement(): ContextualEntrypointButtonElement
-      |null {
-    return this.shadowRoot?.querySelector<ContextualEntrypointButtonElement>(
+  override getContextEntrypointElement(): ContextualEntrypointAndMenuElement
+      |ContextualEntrypointButtonElement|null {
+    return this.shadowRoot?.querySelector<ContextualEntrypointAndMenuElement|
+                                          ContextualEntrypointButtonElement>(
                '#contextEntrypoint') ||
         null;
   }
@@ -306,7 +482,8 @@ export class OmniboxEverywhereComposeboxElement extends
     if (this.isPendingContextUpload) {
       return false;
     }
-    return this.isContextMenuOpen || super.computeShowDropdown();
+    return this.isContextMenuOpen || this.isScreenshotMenuOpen ||
+        super.computeShowDropdown();
   }
 
   override onAutocompleteResultChanged(result: AutocompleteResult) {
@@ -346,6 +523,7 @@ export class OmniboxEverywhereComposeboxElement extends
   }
 
   override onContextMenuOpened() {
+    this.isContextMenuOpen = true;
     super.onContextMenuOpened();
     this.showDropdown = this.computeShowDropdown();
   }
@@ -363,11 +541,19 @@ export class OmniboxEverywhereComposeboxElement extends
   }
 
   override async keepMenuOpenForMultiSelection(): Promise<void> {
-    // Omnibox Everywhere uses a native Views context menu rather than an
-    // embedded WebUI menu on the entrypoint button.
+    if (this.omniboxEverywhereUnboundedEnabled) {
+      await super.keepMenuOpenForMultiSelection();
+      return;
+    }
+    // When `omniboxEverywhereUnboundedEnabled` is disabled, Omnibox Everywhere
+    // uses a native Views context menu rather than an embedded WebUI menu on
+    // the entrypoint button.
   }
 
   override shouldShowDivider(): boolean {
+    if (!super.computeShowDropdown()) {
+      return false;
+    }
     if (this.searchboxLayoutMode === 'TallBottomContext' &&
         !this.showFileCarousel) {
       return false;
@@ -463,25 +649,46 @@ export class OmniboxEverywhereComposeboxElement extends
   // --gradient-burst-duration (1000ms), and a 50ms buffer so the burst fades
   // out before resetting animationState to NONE.
   playGlowAnimation(timeoutMs: number = 1200) {
+    this.cancelGlowAnimation_();
+    this.animationState = GlowAnimationState.NONE;
+    if (this.hasUpdated && this.isUpdatePending) {
+      this.performUpdate();
+    }
+    this.glowAnimationRafId_ = requestAnimationFrame(() => {
+      this.glowAnimationRafId_ = null;
+      if (this.animationState !== GlowAnimationState.NONE) {
+        return;
+      }
+      this.animationState = GlowAnimationState.EXPANDING;
+      if (this.hasUpdated && this.isUpdatePending) {
+        this.performUpdate();
+      }
+      this.glowAnimationTimeoutId_ = setTimeout(() => {
+        this.glowAnimationTimeoutId_ = null;
+        if (this.animationState === GlowAnimationState.EXPANDING) {
+          this.animationState = GlowAnimationState.NONE;
+        }
+      }, timeoutMs);
+    });
+  }
+
+  private cancelGlowAnimation_() {
+    this.cancelGlowAnimationRaf_();
+    this.cancelGlowAnimationTimeout_();
+  }
+
+  private cancelGlowAnimationRaf_() {
     if (this.glowAnimationRafId_ !== null) {
       cancelAnimationFrame(this.glowAnimationRafId_);
       this.glowAnimationRafId_ = null;
     }
+  }
+
+  private cancelGlowAnimationTimeout_() {
     if (this.glowAnimationTimeoutId_ !== null) {
       clearTimeout(this.glowAnimationTimeoutId_);
       this.glowAnimationTimeoutId_ = null;
     }
-    this.animationState = GlowAnimationState.NONE;
-    this.glowAnimationRafId_ = requestAnimationFrame(() => {
-      this.glowAnimationRafId_ = null;
-      this.animationState = GlowAnimationState.EXPANDING;
-      this.glowAnimationTimeoutId_ = setTimeout(() => {
-        if (this.animationState === GlowAnimationState.EXPANDING) {
-          this.animationState = GlowAnimationState.NONE;
-        }
-        this.glowAnimationTimeoutId_ = null;
-      }, timeoutMs);
-    });
   }
 
   override handleEscapeKeyLogic() {

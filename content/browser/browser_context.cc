@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "base/base64.h"
+#include "base/byte_size.h"
 #include "base/check_op.h"
 #include "base/command_line.h"
 #include "base/containers/span.h"
@@ -41,6 +42,7 @@
 #include "content/browser/preloading/prefetch/prefetch_type.h"
 #include "content/browser/push_messaging/push_messaging_router.h"
 #include "content/browser/site_info.h"
+#include "content/browser/storage_partition_impl.h"
 #include "content/browser/storage_partition_impl_map.h"
 #include "content/browser/webid/in_memory_federated_permission_context.h"
 #include "content/public/browser/blob_handle.h"
@@ -64,6 +66,7 @@
 #include "media/mojo/services/webrtc_video_perf_history.h"
 #include "net/http/http_request_headers.h"
 #include "storage/browser/blob/blob_storage_context.h"
+#include "storage/browser/blob/scoped_file.h"
 #include "storage/browser/file_system/external_mount_points.h"
 #include "third_party/blink/public/mojom/loader/referrer.mojom.h"
 #include "third_party/blink/public/mojom/push_messaging/push_messaging.mojom.h"
@@ -132,15 +135,29 @@ PermissionController* BrowserContext::GetPermissionController() {
 StoragePartition* BrowserContext::GetStoragePartition(
     SiteInstance* site_instance,
     bool can_create) {
-  if (site_instance)
+  if (site_instance) {
     CHECK_EQ(this, site_instance->GetBrowserContext(),
              base::NotFatalUntil::M159);
+  }
 
   auto partition_config =
       site_instance
           ? site_instance->GetSecurityPrincipal().GetStoragePartitionConfig()
           : StoragePartitionConfig::CreateDefault(this);
-  return GetStoragePartition(partition_config, can_create);
+  StoragePartition* partition =
+      GetStoragePartition(partition_config, can_create);
+  if (partition && site_instance &&
+      site_instance->GetSecurityPrincipal().IsGuest()) {
+    // If we've made a `StoragePartition` for guests (e.g., for the `<webview>`
+    // tag), make the `StoragePartition` aware of that. This will be consulted
+    // when we start a service worker inside this `StoragePartition`, so that we
+    // can create the appropriate `SiteInstance` (e.g., we will try to start a
+    // worker from "https://example.com/sw.js" but need to use the guest's
+    // `StoragePartitionConfig` to get a process in the guest's
+    // `StoragePartition`.)
+    static_cast<StoragePartitionImpl*>(partition)->set_is_guest();
+  }
+  return partition;
 }
 
 StoragePartition* BrowserContext::GetStoragePartition(
@@ -285,9 +302,10 @@ bool BrowserContext::IsPrefetchDuplicate(
     const std::optional<net::HttpNoVarySearchData>& no_vary_search_hint) {
   PrefetchService* prefetch_service =
       BrowserContextImpl::From(this)->GetPrefetchService();
-  // `CHECK` is used here because this method should not be called unless there
-  // is a `prefetch_service` created for `this` browser context.
-  CHECK(prefetch_service);
+  // TODO(crbug.com/582909503): Intentionally non-fatal. Make this a `CHECK()`.
+  if (!prefetch_service) {
+    return false;
+  }
   return prefetch_service->IsPrefetchDuplicate(url, no_vary_search_hint);
 }
 
@@ -302,6 +320,23 @@ void BrowserContext::CreateMemoryBackedBlob(base::span<const uint8_t> data,
       FROM_HERE,
       base::BindOnce(&ChromeBlobStorageContext::CreateMemoryBackedBlob,
                      base::WrapRefCounted(blob_context), data, content_type),
+      std::move(callback));
+}
+
+void BrowserContext::CreateTempFileBackedBlob(storage::ScopedFile file,
+                                              base::ByteSize size,
+                                              const std::string& content_type,
+                                              BlobCallback callback) {
+  CHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK(!file.path().empty());
+  CHECK(size.is_positive());
+  ChromeBlobStorageContext* blob_context =
+      ChromeBlobStorageContext::GetFor(this);
+  GetIOThreadTaskRunner({})->PostTaskAndReplyWithResult(
+      FROM_HERE,
+      base::BindOnce(&ChromeBlobStorageContext::CreateTempFileBackedBlob,
+                     base::WrapRefCounted(blob_context), std::move(file), size,
+                     content_type),
       std::move(callback));
 }
 

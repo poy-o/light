@@ -1040,8 +1040,11 @@ class CONTENT_EXPORT NavigationRequest
 
   // The DocumentToken that should be used for the document created as a result
   // of committing this navigation.
-  // - must only be called for cross-document navigations
-  // - must not be called before the navigation is ready to commit
+  // - must only be called for cross-document navigations.
+  // - must not be called for page activations.
+  // - must not be called for synchronous renderer commits.
+  // - must not be called before the navigation is ready to commit, but may be
+  //   called from WebContentsObserver::ReadyToCommitNavigation.
   const blink::DocumentToken& GetDocumentToken() const;
 
   const std::optional<blink::DocumentToken>& GetInitiatorDocumentToken() const;
@@ -1127,7 +1130,16 @@ class CONTENT_EXPORT NavigationRequest
   TakeDeviceBoundSessionAccessObservers();
 
   // Returns the coop status information relevant to the current navigation.
-  CrossOriginOpenerPolicyStatus& coop_status() { return coop_status_; }
+  CrossOriginOpenerPolicyStatus& coop_status() { return *coop_status_; }
+
+  // Returns whether this is a new renderer-initiated navigation whose initial
+  // URL was supplied by a live document same-origin with `origin` (excluding
+  // history, restore, reload, and browser-initiated navigations, which obtain
+  // their URL from session history or the browser). Best-effort: may return
+  // false for some same-origin navigations (e.g. if the initiator document is
+  // gone), which is safe for reporting. Used by COEP and COOP reporting to
+  // avoid disclosing cross-origin URLs a document did not supply.
+  bool IsNewRendererInitiatedNavigationFromOrigin(const url::Origin& origin);
 
   // Returns true if this is a NavigationRequest represents a WebView
   // loadDataWithBaseUrl navigation.
@@ -1999,10 +2011,11 @@ class CONTENT_EXPORT NavigationRequest
     return initiator_state_token_to_commit_;
   }
 
-  // Returns true if this navigation is for a subframe inside an ancestor ad
-  // frame tree that has site-keyed OAC status by default, and this navigation's
-  // origin is same-site to that ancestor ad frame.
-  bool HasSameSiteAdAncestor();
+  // Returns the frozen decision from FreezeExcludeAdFromOriginKeyedProcess().
+  // True when the navigation decided to bypass origin-keyed process isolation
+  // while SiteIsolationPolicy::AreAdsExcludedFromOriginKeyedProcesses() was
+  // true. Returns false before the browser receives the final response.
+  bool ShouldExcludeAdFromOriginKeyedProcess() const;
 
   // Allows tests to regenerate the download policy, which normally is computed
   // in the constructor.
@@ -2132,6 +2145,10 @@ class CONTENT_EXPORT NavigationRequest
   bool CalculateExcludeAdFromOriginKeyedProcess(
       BrowserContext* browser_context);
 
+  // Returns true when an ancestor document skipped origin-keyed process
+  // isolation as an ad, and this navigation targets a same-site origin.
+  bool HasSameSiteAdAncestor();
+
   // Records Navigation.OriginAgentCluster.AdExclusionResult. This function
   // compares `exclude_ad_from_origin_keyed_process_` with the committed
   // SiteInstance and with the current ad inputs. This must be called at
@@ -2188,6 +2205,7 @@ class CONTENT_EXPORT NavigationRequest
   CreateNavigationEarlyHintsManagerParams(
       const network::mojom::EarlyHints& early_hints) override;
   bool ShouldClearParsedHeadersOnTestReceiveRedirect() override;
+  bool ShouldClearParsedHeadersOnTestReceiveResponse() override;
 
   // Selecting a `RenderFrameHost` to commit a navigation may occasionally fail.
   // When this happens, the navigation will bind a closure to continue the
@@ -3095,10 +3113,10 @@ class CONTENT_EXPORT NavigationRequest
   SubresourceLoaderParams subresource_loader_params_;
 
   // DocumentToken to use for the newly-committed document in a cross-document
-  // navigation. Currently set immediately before sending CommitNavigation to
-  // the renderer. In the future, this may be populated earlier to allow lookup
-  // of a navigation request by the document that it may create, similar to how
-  // `NavigationOrDocumentHandle` behaves.
+  // navigation. Populated during ReadyToCommitNavigation() before notifying
+  // WebContentsObservers. In the future, this may be populated earlier to allow
+  // lookup of a navigation request by the document that it may create, similar
+  // to how `NavigationOrDocumentHandle` behaves.
   std::optional<blink::DocumentToken> document_token_;
 
   // See comment on accessor.
@@ -3453,8 +3471,10 @@ class CONTENT_EXPORT NavigationRequest
   std::unique_ptr<viz::PeakGpuMemoryTracker> loading_mem_tracker_;
 
   // Structure tracking the effects of the CrossOriginOpenerPolicy on this
-  // navigation.
-  CrossOriginOpenerPolicyStatus coop_status_{this};
+  // navigation. Constructed in the NavigationRequest constructor body once
+  // `initiator_document_token_` and `commit_params_->is_browser_initiated`
+  // have been finalized.
+  std::optional<CrossOriginOpenerPolicyStatus> coop_status_;
 
 #if !BUILDFLAG(IS_ANDROID)
   bool is_safe_to_delete_ = true;

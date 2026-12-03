@@ -24,9 +24,11 @@
 #include "components/prefs/pref_service.h"
 #include "components/sessions/core/session_types.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
+#include "components/signin/public/identity_manager/identity_utils.h"
 #include "components/sync/base/features.h"
 #include "components/sync/base/user_selectable_type.h"
 #include "components/sync/service/sync_service.h"
+#include "components/sync/service/sync_service_utils.h"
 #include "components/sync_sessions/open_tabs_ui_delegate.h"
 #include "ui/base/models/image_model.h"
 #include "ui/base/models/menu_model.h"
@@ -70,7 +72,7 @@ bool ShouldShowTabsFromOtherDevices(Profile* profile) {
     return false;
   }
 
-  if (!signin_util::IsSyncingUserSelectableTypesAllowedByPolicy(
+  if (!syncer::IsSyncingUserSelectableTypesAllowedByPolicy(
           sync_service, {syncer::UserSelectableType::kTabs})) {
     // Tabs from other devices should not be offered if syncing tabs is
     // disabled by policy.
@@ -79,9 +81,9 @@ bool ShouldShowTabsFromOtherDevices(Profile* profile) {
 
   signin::IdentityManager* identity_manager =
       IdentityManagerFactory::GetForProfile(profile);
-  switch (signin_util::GetSignedInState(identity_manager)) {
-    case signin_util::SignedInState::kSignedIn:
-    case signin_util::SignedInState::kSignInPending:
+  switch (signin::GetSignedInState(identity_manager)) {
+    case signin::SignedInState::kSignedIn:
+    case signin::SignedInState::kSignInPending:
       if (signin_util::HasExplicitlyDisabledHistorySync(sync_service,
                                                         identity_manager)) {
         // Tabs from other devices should not be offered if syncing tabs is
@@ -89,10 +91,10 @@ bool ShouldShowTabsFromOtherDevices(Profile* profile) {
         return false;
       }
       break;
-    case signin_util::SignedInState::kSignedOut:
-    case signin_util::SignedInState::kWebOnlySignedIn:
-    case signin_util::SignedInState::kSyncing:
-    case signin_util::SignedInState::kSyncPaused:
+    case signin::SignedInState::kSignedOut:
+    case signin::SignedInState::kWebOnlySignedIn:
+    case signin::SignedInState::kSyncing:
+    case signin::SignedInState::kSyncPaused:
       break;
   }
 #endif  // !BUILDFLAG(IS_CHROMEOS)
@@ -111,22 +113,22 @@ bool ShouldShowOtherDeviceTabsMenuItem(Profile* profile) {
     return false;
   }
 
-  switch (signin_util::GetSignedInState(
+  switch (signin::GetSignedInState(
       IdentityManagerFactory::GetForProfile(profile))) {
-    case signin_util::SignedInState::kSignedOut:
-    case signin_util::SignedInState::kWebOnlySignedIn:
-    case signin_util::SignedInState::kSignInPending:
-    case signin_util::SignedInState::kSyncPaused:
+    case signin::SignedInState::kSignedOut:
+    case signin::SignedInState::kWebOnlySignedIn:
+    case signin::SignedInState::kSignInPending:
+    case signin::SignedInState::kSyncPaused:
       // Hide when no primary account is signed in to Chrome, sign-in is
       // pending, or sync is paused.
       return false;
-    case signin_util::SignedInState::kSignedIn:
-    case signin_util::SignedInState::kSyncing:
+    case signin::SignedInState::kSignedIn:
+    case signin::SignedInState::kSyncing:
       break;
   }
 
   // Respect enterprise policies disabling sync or tabs/history sync.
-  if (!signin_util::IsSyncingUserSelectableTypesAllowedByPolicy(
+  if (!syncer::IsSyncingUserSelectableTypesAllowedByPolicy(
           SyncServiceFactory::GetForProfile(profile),
           {syncer::UserSelectableType::kTabs,
            syncer::UserSelectableType::kHistory})) {

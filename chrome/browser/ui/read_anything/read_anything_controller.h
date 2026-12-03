@@ -244,6 +244,12 @@ class ReadAnythingController : public tabs::ContentsObservingTabFeature {
   // omnibox entry point.
   void SetDwellTimeForTesting(base::TimeTicks test_time);
 
+  // Returns the omnibox controller owned by this controller, or null if the
+  // omnibox entry point is not enabled for this tab.
+  ReadAnythingOmniboxController* omnibox_controller_for_testing() {
+    return omnibox_controller_.get();
+  }
+
   void OnSoftNavigation();
 
   // Called when the Reading Mode side panel entry is about to be hidden.
@@ -375,7 +381,9 @@ class ReadAnythingController : public tabs::ContentsObservingTabFeature {
   void ReleaseMainContentsCapture();
 
   // Whether Reading Mode's content is empty, as last reported by
-  // OnEmptyStateChanged().
+  // OnEmptyStateChanged(). Reset when the primary page changes or a new WebUI
+  // is created in GetOrCreateWebUIWrapper(). Ignored when
+  // should_recreate_web_ui_ is true, since the WebUI will be replaced.
   bool is_showing_empty_state_ = false;
 
   // The handle returned by web_contents_->IncrementCapturerCount. This is

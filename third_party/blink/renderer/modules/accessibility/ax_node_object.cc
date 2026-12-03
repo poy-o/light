@@ -124,6 +124,7 @@
 #include "third_party/blink/renderer/core/html/html_menu_item_element_base.h"
 #include "third_party/blink/renderer/core/html/html_menu_item_radio_element.h"
 #include "third_party/blink/renderer/core/html/html_menu_list_element.h"
+#include "third_party/blink/renderer/core/html/html_menu_owner_element.h"
 #include "third_party/blink/renderer/core/html/html_meter_element.h"
 #include "third_party/blink/renderer/core/html/html_olist_element.h"
 #include "third_party/blink/renderer/core/html/html_paragraph_element.h"
@@ -850,6 +851,18 @@ AXObject* AXNodeObject::ActiveDescendant() const {
     }
   }
 
+  if (RuntimeEnabledFeatures::FilterableSelectEnabled()) {
+    if (const auto* input = DynamicTo<HTMLInputElement>(element);
+        input && input->IsFocused()) {
+      if (HTMLSelectElement* select = input->FilterTarget()) {
+        if (HTMLOptionElement* active_option = select->ActiveOption()) {
+          AXObject* ax_option = AXObjectCache().Get(active_option);
+          return ax_option && ax_option->IsVisible() ? ax_option : nullptr;
+        }
+      }
+    }
+  }
+
   const Element* descendant = ElementFromAttributeOrInternals(
       element, html_names::kAriaActivedescendantAttr);
   if (!descendant) {
@@ -1233,12 +1246,23 @@ AXObjectInclusion AXNodeObject::ShouldIncludeBasedOnSemantics(
   }
 
   if (IsImage() && !IsA<SVGElement>(node)) {
-    String alt = GetElement()->FastGetAttribute(kAltAttr);
+    const AtomicString& alt = GetElement()->FastGetAttribute(kAltAttr);
     // A null alt attribute means the attribute is not present. We assume this
     // is a mistake, and expose the image so that it can be repaired.
     // In contrast, alt="" is treated as intentional markup to ignore the image.
-    if (!alt.empty() || alt.IsNull())
+    // An alt that contains only whitespace is treated like alt="" for tree
+    // inclusion so the image is ignored as decorative (matching WebKit and the
+    // HTML-AAM WPT per w3c/aria#2706).
+    if (alt.IsNull()) {
       return kIncludeObject;
+    }
+    const bool alt_is_empty =
+        RuntimeEnabledFeatures::AccessibilityWhitespaceOnlyAltIsEmptyEnabled()
+            ? alt.GetString().ContainsOnlyWhitespaceOrEmpty()
+            : alt.empty();
+    if (!alt_is_empty) {
+      return kIncludeObject;
+    }
     if (ignored_reasons)
       ignored_reasons->push_back(IgnoredReason(kAXEmptyAlt));
     return kIgnoreObject;
@@ -2610,15 +2634,17 @@ ax::mojom::blink::Role AXNodeObject::NativeRoleIgnoringAria() const {
 
   if (auto* menu_item = DynamicTo<HTMLMenuItemElementBase>(*GetNode())) {
     // When the content model is violated, the whole menu tree drops its menu
-    // semantics. Checkable items become plain checkboxes and radios rather
-    // than list items, because a list item cannot carry a checked state and
-    // the item's checkability would otherwise be lost entirely.
+    // semantics. <menuitem> becomes a button, and <menuitemcheckbox> and
+    // <menuitemradio> become a checkbox and a radio.
     const HTMLMenuOwnerElement* owner = menu_item->OwningMenuElement();
     const bool is_in_violation_mode = owner && owner->IsInViolationMode();
 
     if (IsA<HTMLMenuItemRadioElement>(*menu_item)) {
-      return is_in_violation_mode ? ax::mojom::blink::Role::kRadioButton
-                                  : ax::mojom::blink::Role::kMenuItemRadio;
+      if (!is_in_violation_mode) {
+        return ax::mojom::blink::Role::kMenuItemRadio;
+      }
+      AXObjectCache().SetHasMenuRadioInViolationMode();
+      return ax::mojom::blink::Role::kRadioButton;
     }
 
     if (IsA<HTMLMenuItemCheckboxElement>(*menu_item)) {
@@ -2627,7 +2653,9 @@ ax::mojom::blink::Role AXNodeObject::NativeRoleIgnoringAria() const {
     }
 
     if (IsA<HTMLMenuItemElement>(*menu_item)) {
-      return is_in_violation_mode ? ax::mojom::blink::Role::kListItem
+      // A submenu invoker has haspopup=menu, so it is exposed the same way as
+      // <button aria-haspopup=menu>.
+      return is_in_violation_mode ? ButtonRoleType()
                                   : ax::mojom::blink::Role::kMenuItem;
     }
     NOTREACHED();
@@ -2635,14 +2663,14 @@ ax::mojom::blink::Role AXNodeObject::NativeRoleIgnoringAria() const {
 
   if (auto* menu_bar = DynamicTo<HTMLMenuBarElement>(GetNode())) {
     if (menu_bar->IsInViolationMode()) {
-      return ax::mojom::blink::Role::kList;
+      return ax::mojom::blink::Role::kGroup;
     }
     return ax::mojom::blink::Role::kMenuBar;
   }
 
   if (auto* menu_list = DynamicTo<HTMLMenuListElement>(GetNode())) {
     if (menu_list->IsInViolationMode()) {
-      return ax::mojom::blink::Role::kList;
+      return ax::mojom::blink::Role::kGroup;
     }
     return ax::mojom::blink::Role::kMenu;
   }
@@ -3086,26 +3114,31 @@ bool AXNodeObject::IsLineBreakingObject() const {
   // According to Blink Editing, objects without an associated DOM node such as
   // pseudo-elements and list bullets, are never considered as paragraph
   // boundaries.
-  if (IsDetached() || !GetNode())
+  const Node* node = GetNode();
+  if (!node) {
     return false;
+  }
 
   // Presentational objects should not contribute any of their semantic meaning
   // to the accessibility tree, including to its text representation.
   if (IsPresentational())
     return false;
 
-  // `IsEnclosingBlock` includes all elements with display block, inline block,
-  // table related, flex, grid, list item, flow-root, webkit-box, and display
-  // contents. This is the same function used by Blink > Editing for determining
-  // paragraph boundaries, i.e. line breaking objects.
-  if (IsEnclosingBlock(GetNode()))
+  // Mirrors `IsEnclosingBlock()` that core/editing uses for paragraph-boundary
+  // testing, inlined here for speed. Keep in sync. False for inline-level
+  // objects, including inline-block and other atomic inlines, and for
+  // `display: contents`.
+  if (const LayoutObject* node_layout_object = node->GetLayoutObject();
+      node_layout_object && !node_layout_object->IsInline()) {
     return true;
+  }
 
   // Not all <br> elements have an associated layout object. They might be
   // "visibility: hidden" or within a display locked region. We need to check
   // their DOM node first.
-  if (IsA<HTMLBRElement>(GetNode()))
+  if (IsA<HTMLBRElement>(node)) {
     return true;
+  }
 
   const LayoutObject* layout_object = GetLayoutObject();
   if (!layout_object)
@@ -3125,10 +3158,8 @@ bool AXNodeObject::IsLineBreakingObject() const {
   // Line 2</pre>
   if (const LayoutText* layout_text = DynamicTo<LayoutText>(layout_object)) {
     const ComputedStyle& style = layout_object->Style();
-    if (layout_text->HasNonCollapsedText() && style.ShouldPreserveBreaks() &&
-        layout_text->PlainText().contains('\n')) {
-      return true;
-    }
+    return style.ShouldPreserveBreaks() && layout_text->HasNonCollapsedText() &&
+           layout_text->PlainText().contains('\n');
   }
 
   // Rely on the ARIA role to figure out if this object is line breaking.
@@ -3809,9 +3840,8 @@ String AXNodeObject::AutoComplete() const {
   return String();
 }
 
-// TODO(nektar): Consider removing this method in favor of
-// AXInlineTextBox::GetDocumentMarkers, or add document markers to the tree data
-// instead of nodes objects.
+// TODO(nektar): Consider adding document markers to the tree data instead of
+// node objects.
 void AXNodeObject::SerializeMarkerAttributes(ui::AXNodeData* node_data) const {
   if (!GetNode() || !GetDocument() || !GetDocument()->View())
     return;
@@ -4127,6 +4157,21 @@ AXObject::AXObjectVector AXNodeObject::RadioButtonsInGroup() const {
     return radio_buttons;
   }
 
+  // A <menuitemradio> is exposed as a radio button when its menu violates its
+  // content model. Group it with the radios that it is mutually exclusive
+  // with, i.e. those with the same radio group ancestor. Otherwise, e.g. for
+  // <menuitemradio role=radio> in a valid menu, use the ARIA path below.
+  if (auto* menu_radio = DynamicTo<HTMLMenuItemRadioElement>(node_.Get())) {
+    Element* group = menu_radio->RadioGroupAncestor();
+    if (group && IsMenuRadioGroupInViolationMode(*group)) {
+      // Serializing a group's N radios is O(N^2 * depth) because each radio
+      // collects the whole group. A per-group cache could avoid that, but it
+      // probably isn't worth the added complexity: this only runs for menus
+      // that violate their content model.
+      return CollectMenuRadioButtonsInGroup(AXObjectCache(), *group);
+    }
+  }
+
   // For ARIA radio buttons, find the containing radiogroup and collect all
   // radio buttons within it, but not in nested radiogroups.
   AXObject* radiogroup = NearestAriaRadioGroupAncestor(this);
@@ -4186,6 +4231,60 @@ HeapVector<Member<AXObject>> AXNodeObject::CollectAriaRadioButtonsInGroup(
     }
   }
   return radio_buttons;
+}
+
+// static
+HeapVector<Member<AXObject>> AXNodeObject::CollectMenuRadioButtonsInGroup(
+    AXObjectCacheImpl& cache,
+    Element& group) {
+  HeapVector<Member<AXObject>> radio_buttons;
+  for (HTMLMenuItemRadioElement& radio :
+       Traversal<HTMLMenuItemRadioElement>::DescendantsOf(group)) {
+    if (radio.RadioGroupAncestor() != &group) {
+      continue;
+    }
+    AXObject* ax_radio = cache.Get(&radio);
+    if (ax_radio && !ax_radio->IsIgnored() &&
+        ax_radio->RoleValue() == ax::mojom::blink::Role::kRadioButton) {
+      radio_buttons.push_back(ax_radio);
+    }
+  }
+  return radio_buttons;
+}
+
+// static
+Element* AXNodeObject::MenuRadioGroupForChildrenChanged(const AXObject& obj) {
+  // Skip the DOM walks below on pages that have never had a <menuitemradio>
+  // exposed as a radio button.
+  if (!obj.AXObjectCache().HasMenuRadioInViolationMode()) {
+    return nullptr;
+  }
+  // The radio group of a <menuitemradio> is its nearest <fieldset>,
+  // <menulist>, or <menubar> ancestor. See
+  // HTMLMenuItemRadioElement::RadioGroupAncestor().
+  Element* group = nullptr;
+  for (Node* node = obj.GetNode(); node; node = node->parentNode()) {
+    if (IsA<HTMLFieldSetElement>(*node) || IsA<HTMLMenuListElement>(*node) ||
+        IsA<HTMLMenuBarElement>(*node)) {
+      group = To<Element>(node);
+      break;
+    }
+  }
+  if (!group) {
+    return nullptr;
+  }
+  return IsMenuRadioGroupInViolationMode(*group) ? group : nullptr;
+}
+
+// static
+bool AXNodeObject::IsMenuRadioGroupInViolationMode(const Element& group) {
+  // Only radios in a menu in violation mode are exposed as radio buttons.
+  for (const Node* node = &group; node; node = node->parentNode()) {
+    if (auto* owner = DynamicTo<HTMLMenuOwnerElement>(*node)) {
+      return owner->IsInViolationMode();
+    }
+  }
+  return false;
 }
 
 // static
@@ -6904,10 +7003,6 @@ Document* AXNodeObject::GetDocument() const {
   return nullptr;
 }
 
-LayoutObject* AXNodeObject::GetLayoutObject() const {
-  return layout_object_;
-}
-
 bool AXNodeObject::OnNativeBlurAction() {
   Document* document = GetDocument();
   Node* node = GetNode();
@@ -8992,15 +9087,6 @@ AXObject* AXNodeObject::PreviousOnLine() const {
   }
 
   return SetPreviousOnLine(nullptr);
-}
-
-void AXNodeObject::HandleAutofillSuggestionAvailabilityChanged(
-    WebAXAutofillSuggestionAvailability suggestion_availability) {
-  if (GetLayoutObject()) {
-    // Autofill suggestion availability is stored in AXObjectCache.
-    AXObjectCache().SetAutofillSuggestionAvailability(AXObjectID(),
-                                                      suggestion_availability);
-  }
 }
 
 void AXNodeObject::GetWordBoundaries(Vector<int>& word_starts,

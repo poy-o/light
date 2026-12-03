@@ -628,13 +628,6 @@ BASE_FEATURE(kAutofillDisallowMoreHyphenLikeLabels,
              base::FEATURE_DISABLED_BY_DEFAULT);
 // LINT.ThenChange(//components/autofill/ios/form_util/resources/autofill_form_features.ts:autofill_disallow_more_hyphen_like_labels)
 
-// When enabled, Email Verification Protocol (EVP) verification is triggered
-// when the user manually types an email address and the field loses focus.
-// TODO(crbug.com/585632611): Clean up or enable once triggering EVP via typing
-// is ready to launch.
-BASE_FEATURE(kAutofillEmailVerificationOnTyping,
-             base::FEATURE_DISABLED_BY_DEFAULT);
-
 // Controls an ablation study in which autofill for addresses and payment data
 // can be suppressed.
 BASE_FEATURE(kAutofillEnableAblationStudy, base::FEATURE_DISABLED_BY_DEFAULT);
@@ -944,12 +937,14 @@ BASE_FEATURE(kAutofillMoveSmallFormLogicToClient,
 BASE_FEATURE(kAutofillNewSuggestionGeneration,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
+#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
 // When enabled, `SuggestionType::kAddressEntryOnTyping` suggestions are offered
 // even if `FormFieldData::should_autocomplete()` is false
 // (`autocomplete="off"`), matching regular address suggestions.
 // TODO(crbug.com/585485879): Remove when launched.
 BASE_FEATURE(kAutofillOnTypingIgnoresAutocompleteOff,
              base::FEATURE_DISABLED_BY_DEFAULT);
+#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
 
 // When enabled, only single-field forms can be considered search forms (in
 // addition to matching `kUrlSearchActionRe` on the form's action URL).
@@ -990,12 +985,14 @@ BASE_FEATURE(kAutofillParseMonthFromStringByWordBoundary,
 // TODO(crbug.com/354175563): Remove when launched.
 BASE_FEATURE(kAutofillPaymentsFieldSwapping, base::FEATURE_DISABLED_BY_DEFAULT);
 
+// When enabled, Autofill offers to fill supported interactive PDF forms viewed
+// in the built-in PDF Viewer.
+BASE_FEATURE(kAutofillPdf, base::FEATURE_DISABLED_BY_DEFAULT);
+
 // If enabled, the user may be prompted a HaTS survey about the personalization
 // experience and the perceived trust they have in the features.
 // TODO(crbug.com/543741063): Transform to killswitch after some time.
 BASE_FEATURE(kAutofillPersonalizationAndTrustAddressSurvey,
-             base::FEATURE_DISABLED_BY_DEFAULT);
-BASE_FEATURE(kAutofillPersonalizationAndTrustAtMemorySurvey,
              base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kAutofillPersonalizationAndTrustAutofillAiSurvey,
              base::FEATURE_DISABLED_BY_DEFAULT);
@@ -1029,6 +1026,14 @@ BASE_FEATURE(kAutofillPolicyControlledFeatureAutofill,
 // `kAutofillCrossOriginAutofill`.
 // TODO(crbug.com/40178859): Enable this feature.
 BASE_FEATURE(kAutofillPolicyControlledFeatureManualText,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+// If enabled, Autofill popups will not open while a renderer-owned HTML form
+// popup (e.g., date/color picker or Aura <select> menu) is showing anywhere in
+// the same outermost `WebContents` tree, and already-open Autofill popups will
+// hide if an HTML form popup opens (on Aura platforms).
+// TODO(crbug.com/575312381): Remove when launched.
+BASE_FEATURE(kAutofillPopupDisallowSimultaneousHtmlFormPopup,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 // If the feature is enabled, before triggering suggestion acceptance, the row
@@ -1199,6 +1204,16 @@ BASE_FEATURE_PARAM(std::string,
 BASE_FEATURE(kAutofillUploadPerIframeStructuralSignatures,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
+// Enables using a custom address model for Colombia, overriding the legacy one.
+BASE_FEATURE(kAutofillUseCOAddressModel, base::FEATURE_DISABLED_BY_DEFAULT);
+
+// Kill switch: When enabled, `PasswordGenerationAgent::GenerationItemInfo`
+// stores `FieldRendererId`s instead of `blink::WebInputElement`s and looks
+// elements up in the current document.
+// TODO(crbug.com/587743352): Remove once rolled out.
+BASE_FEATURE(kAutofillUseFieldRendererIdsInPasswordGeneration,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
 // Enables using a custom address model for India, overriding the legacy one.
 BASE_FEATURE(kAutofillUseINAddressModel, base::FEATURE_DISABLED_BY_DEFAULT);
 
@@ -1302,11 +1317,6 @@ BASE_FEATURE(kManageYourSavedInfoPerceptionSurvey,
 // pointer when the dialog is dismissed.
 BASE_FEATURE(kResetNativePointerInCreditCardAuthDialog,
              base::FEATURE_ENABLED_BY_DEFAULT);
-
-// If enabled, an entry point to AtMemory will be shown at the bottom of the
-// Autocomplete dialogs.
-BASE_FEATURE(kShowAutocompleteAtMemoryButton,
-             base::FEATURE_DISABLED_BY_DEFAULT);
 
 // When enabled, "Manage information" menu item for enhanced autofill will
 // redirect user either to "/travel" or "/identityDocs" pages instead of

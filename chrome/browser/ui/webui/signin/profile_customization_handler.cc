@@ -150,7 +150,9 @@ void ProfileCustomizationHandler::HandleDone(const base::ListValue& args) {
   std::u16string profile_name = base::UTF8ToUTF16(args[0].GetString());
 
   base::TrimWhitespace(profile_name, base::TRIM_ALL, &profile_name);
-  CHECK(!profile_name.empty(), base::NotFatalUntil::M162);
+  // TODO(crbug.com/588916414): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK(!profile_name.empty());
 
   const GURL& url = web_ui()->GetWebContents()->GetVisibleURL();
   switch (GetProfileCustomizationStyle(url)) {
@@ -190,7 +192,9 @@ void ProfileCustomizationHandler::HandleDeleteProfile(
     const base::ListValue& args) {
   CHECK_EQ(0u, args.size());
 
-  CHECK(GetProfileEntry()->IsEphemeral(), base::NotFatalUntil::M162);
+  // TODO(crbug.com/590694428): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK(GetProfileEntry()->IsEphemeral());
   ProfilePicker::Show(ProfilePicker::Params::FromEntryPoint(
       ProfilePicker::EntryPoint::kOpenNewWindowAfterProfileDeletion));
   // Since the profile is ephemeral, closing all browser windows triggers the

@@ -182,6 +182,7 @@ if (_is_default_toolchain) {
       "//chrome/browser/ui/android/appmenu:java_resources",
       "//chrome/browser/ui/android/device_lock:java_resources",
       "//chrome/browser/ui/android/favicon:java_resources",
+      "//chrome/browser/ui/android/floating_pill:java_resources",
       "//chrome/browser/ui/android/google_bottom_bar:java_resources",
       "//chrome/browser/ui/android/logo:java_resources",
       "//chrome/browser/ui/android/management:java_resources",
@@ -439,6 +440,7 @@ if (_is_default_toolchain) {
       "//chrome/browser/hub:factory_java",
       "//chrome/browser/hub:java",
       "//chrome/browser/hub:pane_base_java",
+      "//chrome/browser/hub:provider_java",
       "//chrome/browser/image_descriptions:java",
       "//chrome/browser/incognito:java",
       "//chrome/browser/incognito_window:java",
@@ -502,6 +504,7 @@ if (_is_default_toolchain) {
       "//chrome/browser/settings:settings_in_tab_java",
       "//chrome/browser/share:java",
       "//chrome/browser/share/android:java_resources",
+      "//chrome/browser/share/android:long_screenshots_bitmap_generation_java",
       "//chrome/browser/signin/services/android:java",
       "//chrome/browser/single_tab/android:java",
       "//chrome/browser/ssl/android:java",
@@ -566,6 +569,7 @@ if (_is_default_toolchain) {
       "//chrome/browser/ui/android/extensions/windowing:factory_java",
       "//chrome/browser/ui/android/extensions/windowing:java",
       "//chrome/browser/ui/android/favicon:java",
+      "//chrome/browser/ui/android/floating_pill:java",
       "//chrome/browser/ui/android/google_bottom_bar:java",
       "//chrome/browser/ui/android/google_bottom_bar:proto_java",
       "//chrome/browser/ui/android/hats:factory_java",
@@ -861,7 +865,6 @@ if (_is_default_toolchain) {
       "//ui/android:ui_no_recycler_view_java",
       "//ui/base/ime/mojom:mojom_java",
       "//ui/base/mojom:mojom_java",
-      "//ui/color:ui_color_android_java",
       "//ui/edge_to_edge:java",
       "//ui/gfx/geometry/mojom:mojom_java",
       "//ui/native_theme:os_settings_provider_android_bridge_java",
@@ -929,14 +932,11 @@ if (_is_default_toolchain) {
 
     if (enable_printing) {
       sources += [
-        "java/src/org/chromium/chrome/browser/printing/ChromeThinWebViewPrintingController.java",
         "java/src/org/chromium/chrome/browser/printing/PrintHelper.java",
         "java/src/org/chromium/chrome/browser/printing/PrintingDelegateImpl.java",
-        "java/src/org/chromium/chrome/browser/printing/TabPrinter.java",
-        "java/src/org/chromium/chrome/browser/printing/WebContentsPrinter.java",
       ]
       deps += [
-        "//components/thin_webview/internal:internal_java",
+        "//chrome/browser/printing/android:impl_java",
         "//printing:printing_java",
       ]
     }
@@ -1025,6 +1025,7 @@ if (_is_default_toolchain) {
       "//chrome/browser/ui/android/autofill/internal:java",
       "//chrome/browser/ui/android/edge_to_edge/internal:java",
       "//chrome/browser/ui/android/hats/internal:java",
+      "//chrome/browser/ui/android/split_view/internal:java",
       "//chrome/browser/ui/android/webid/internal:java",
       "//chrome/browser/ui/browser_window/internal:java",
       "//chrome/browser/ui/side_panel/internal/android:dev_java",
@@ -1087,7 +1088,6 @@ if (_is_default_toolchain) {
       "//chrome/browser/android/tab_storage_packager_android.h",
       "//chrome/browser/android/webapk/webapk_installer.h",
       "//chrome/browser/first_run/android/first_run_prefs.h",
-      "//chrome/browser/long_screenshots/long_screenshots_tab_service.h",
       "//chrome/browser/metrics/metrics_reporting_state.h",
       "//chrome/browser/notifications/notification_handler.h",
       "//chrome/browser/notifications/notification_platform_bridge_android.cc",
@@ -1256,10 +1256,12 @@ if (_is_default_toolchain) {
       "//chrome/browser/safety_promo:junit",
       "//chrome/browser/search_engines/android:junit",
       "//chrome/browser/serial/android:junit",
+      "//chrome/browser/share/android:junit",
       "//chrome/browser/signin/services/android:junit",
       "//chrome/browser/single_tab/android:junit",
       "//chrome/browser/supervised_user:junit",
       "//chrome/browser/sync/android:junit",
+      "//chrome/browser/sync/synced_set_up/android:junit",
       "//chrome/browser/tab:junit",
       "//chrome/browser/tab_group_suggestion:junit",
       "//chrome/browser/tab_group_sync:junit",
@@ -1289,6 +1291,7 @@ if (_is_default_toolchain) {
       "//chrome/browser/ui/android/device_lock:junit",
       "//chrome/browser/ui/android/edge_to_edge/internal:junit",
       "//chrome/browser/ui/android/enterprise_signals_disclaimer:junit",
+      "//chrome/browser/ui/android/floating_pill:junit",
       "//chrome/browser/ui/android/google_bottom_bar:junit",
       "//chrome/browser/ui/android/hats:junit",
       "//chrome/browser/ui/android/hats/internal:junit",
@@ -1303,6 +1306,7 @@ if (_is_default_toolchain) {
       "//chrome/browser/ui/android/searchactivityutils:junit",
       "//chrome/browser/ui/android/settings_promo_card:junit",
       "//chrome/browser/ui/android/signin:junit",
+      "//chrome/browser/ui/android/split_view/internal:junit",
       "//chrome/browser/ui/android/tabstrip:junit",
       "//chrome/browser/ui/android/theme:junit",
       "//chrome/browser/ui/android/toolbar:junit",
@@ -1348,7 +1352,10 @@ if (_is_default_toolchain) {
     }
 
     if (enable_printing) {
-      deps += [ "//printing:printing_junit_tests" ]
+      deps += [
+        "//chrome/browser/printing/android:junit",
+        "//printing:printing_junit_tests",
+      ]
     }
   }
 
@@ -1574,6 +1581,7 @@ if (_is_default_toolchain) {
       "//chrome/browser/commerce/price_tracking/android:javatests",
       "//chrome/browser/data_sharing:javatests",
       "//chrome/browser/feed/android:javatests",
+      "//chrome/browser/history:javatests",
       "//chrome/browser/image_descriptions:javatests",
       "//chrome/browser/incognito:incognito_java_tests",
       "//chrome/browser/language/android:javatests",
@@ -2174,6 +2182,9 @@ if (_is_default_toolchain) {
   # code is in a DFM.
   android_library("base_module_java") {
     sources = [
+      # Must stay in the same module (ClassLoader) as
+      # //third_party/androidx:androidx_browser_browser_java below.
+      "java/src/androidx/browser/customtabs/CustomTabsSessionTokenUtils.java",
       "java/src/org/chromium/chrome/browser/DeferredStartupHandler.java",
       "java/src/org/chromium/chrome/browser/GracefulShutdownService.java",
       "java/src/org/chromium/chrome/browser/actor/ActorForegroundService.java",
@@ -2269,7 +2280,9 @@ if (_is_default_toolchain) {
 
       # Deps to pull services into base module.
       # TODO(crbug.com/40148088): Consider moving these to the chrome module to
-      # reduce base dex size.
+      # reduce base dex size. If moving androidx_browser_browser_java, move
+      # CustomTabsSessionTokenUtils.java above with it so they share a
+      # ClassLoader under isolated splits.
       "//base:service_loader_java",
       "//chrome/android/modules/on_demand:provider_java",
       "//components/background_task_scheduler:background_task_scheduler_java",
@@ -2358,8 +2371,10 @@ if (_is_default_toolchain) {
     ]
 
     if (enable_chrome_android_internal) {
-      data_deps +=
-          [ "//clank/build/bot/filters:chrome_public_unit_test_apk_filters" ]
+      data_deps += [
+        "//clank/build/bot/filters:chrome_public_unit_test_apk_filters",
+        "//internal/testing/filters:chrome_public_unit_test_apk_filters",
+      ]
     }
 
     # Required by //build/config/android/test/resource_overlay:javatests
@@ -2398,6 +2413,7 @@ if (_is_default_toolchain) {
       "//chrome/browser/touch_to_fill/password_manager/android:test_java",
       "//chrome/browser/touch_to_fill/password_manager/no_passkeys/internal/android:javatests",
       "//chrome/browser/touch_to_fill/password_manager/password_generation/android/internal:javatests",
+      "//chrome/browser/ui/android/split_view/internal:javatests",
       "//chrome/browser/ui/android/webid/internal:javatests",
       "//chrome/browser/ui/side_panel/internal/android:javatests",
       "//components/embedder_support/android:virtual_structure_javatests",
@@ -2435,8 +2451,10 @@ if (_is_default_toolchain) {
     ]
 
     if (enable_chrome_android_internal) {
-      data_deps +=
-          [ "//clank/build/bot/filters:chrome_public_test_apk_filters" ]
+      data_deps += [
+        "//clank/build/bot/filters:chrome_public_test_apk_filters",
+        "//internal/testing/filters:chrome_public_test_apk_filters",
+      ]
     }
 
     additional_apks = [
@@ -2758,8 +2776,6 @@ if (_is_default_toolchain) {
     sources = [
       "../browser/share/android/java/src/org/chromium/chrome/browser/share/BitmapDownloadRequest.java",
       "../browser/share/android/java/src/org/chromium/chrome/browser/share/link_to_text/LinkToTextBridge.java",
-      "../browser/share/android/java/src/org/chromium/chrome/browser/share/long_screenshots/bitmap_generation/LongScreenshotsTabService.java",
-      "../browser/share/android/java/src/org/chromium/chrome/browser/share/long_screenshots/bitmap_generation/LongScreenshotsTabServiceFactory.java",
       "../browser/share/android/java/src/org/chromium/chrome/browser/share/qrcode/QRCodeGenerator.java",
       "../browser/share/android/java/src/org/chromium/chrome/browser/share/screenshot/EditorScreenshotTask.java",
       "../browser/share/android/java/src/org/chromium/chrome/browser/share/send_tab_to_self/NotificationManager.java",
@@ -2778,6 +2794,7 @@ if (_is_default_toolchain) {
       "java/src/org/chromium/chrome/browser/about_settings/AboutSettingsBridge.java",
       "java/src/org/chromium/chrome/browser/accessibility/settings/AccessibilitySettingsBridge.java",
       "java/src/org/chromium/chrome/browser/announcement/AnnouncementNotificationManager.java",
+      "java/src/org/chromium/chrome/browser/app/ChromeWindowColorProviderDelegate.java",
       "java/src/org/chromium/chrome/browser/app/feed/NavigationRecorder.java",
       "java/src/org/chromium/chrome/browser/app/flags/ChromeCachedFlags.java",
       "java/src/org/chromium/chrome/browser/app/send_tab_to_self/SendTabToSelfNotificationReceiver.java",
@@ -2859,6 +2876,7 @@ if (_is_default_toolchain) {
       "java/src/org/chromium/chrome/browser/feedback/ScreenshotTask.java",
       "java/src/org/chromium/chrome/browser/flags/BadFlagsSnackbarManager.java",
       "java/src/org/chromium/chrome/browser/gesturenav/OverscrollSceneLayer.java",
+      "java/src/org/chromium/chrome/browser/handoff/HandoffBridge.java",
       "java/src/org/chromium/chrome/browser/init/NativeStartupBridge.java",
       "java/src/org/chromium/chrome/browser/init/ProcessInitializationHandler.java",
       "java/src/org/chromium/chrome/browser/lens/LensPolicyUtils.java",
@@ -2962,13 +2980,6 @@ if (_is_default_toolchain) {
       "java/src/org/chromium/chrome/browser/webapps/WebappRegistry.java",
       "java/src/org/chromium/chrome/browser/xr/scenecore/XrModuleBridge.java",
     ]
-
-    if (enable_printing) {
-      sources += [
-        "java/src/org/chromium/chrome/browser/printing/TabPrinter.java",
-        "java/src/org/chromium/chrome/browser/printing/WebContentsPrinter.java",
-      ]
-    }
 
     if (enable_screen_capture) {
       sources += [

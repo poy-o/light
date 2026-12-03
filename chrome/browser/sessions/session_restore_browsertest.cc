@@ -787,7 +787,11 @@ IN_PROC_BROWSER_TEST_F(SessionRestoreTest,
       TabRestoreServiceFactory::GetForProfile(browser()->GetProfile());
   service->ClearEntries();
 
-  browser()->GetWindow()->Close();
+  ScopedKeepAlive keep_alive(KeepAliveOrigin::SESSION_RESTORE,
+                             KeepAliveRestartOption::DISABLED);
+  ScopedProfileKeepAlive profile_keep_alive(
+      browser()->GetProfile(), ProfileKeepAliveOrigin::kBrowserWindow);
+  CloseBrowserAsynchronously(browser());
 
   // Expect a window with three tabs.
   ASSERT_EQ(1U, service->entries().size());
@@ -1164,6 +1168,26 @@ bool IsSetWindowBoundsCommand(const sessions::SessionCommand& command,
   return false;
 }
 
+// Returns the pending SetWindowBounds commands. Other commands can be
+// scheduled at any time, e.g. SetWindowWorkspace when the restorable state of
+// a window changes on Mac or when a window gains focus on Windows.
+std::vector<const sessions::SessionCommand*> GetPendingSetWindowBoundsCommands(
+    SessionServiceTestHelper& helper) {
+  const sessions::SessionCommand::id_type set_window_bounds_id =
+      sessions::CreateSetWindowBoundsCommand(
+          SessionID::InvalidValue(), gfx::Rect(),
+          ui::mojom::WindowShowState::kNormal)
+          ->id();
+  std::vector<const sessions::SessionCommand*> commands;
+  for (const auto& command :
+       helper.command_storage_manager()->pending_commands()) {
+    if (command->id() == set_window_bounds_id) {
+      commands.push_back(command.get());
+    }
+  }
+  return commands;
+}
+
 }  // namespace
 
 // SessionEnding() (e.g. on SIGTERM at logout) terminates the process without
@@ -1180,7 +1204,7 @@ IN_PROC_BROWSER_TEST_F(SessionRestoreTest, SessionEndingSavesMovedWindow) {
   Profile* profile = browser()->GetProfile();
   SessionServiceTestHelper helper(profile);
 
-  chrome::SaveAllWindowPlacementsForTesting();
+  chrome::SaveAllWindowPlacements();
   const std::optional<gfx::Rect> first_initial_bounds =
       GetSavedWindowPlacementPrefBounds(profile);
   ASSERT_TRUE(first_initial_bounds.has_value());
@@ -1195,11 +1219,11 @@ IN_PROC_BROWSER_TEST_F(SessionRestoreTest, SessionEndingSavesMovedWindow) {
   ASSERT_TRUE(second_initial_bounds.has_value());
 
   // Activate before moving: deactivating a window saves its placement, which
-  // would flush the moved bounds before SaveAllWindowPlacementsForTesting().
+  // would flush the moved bounds before SaveAllWindowPlacements().
   browser()->GetWindow()->Activate();
   views::DisableActivationChangeHandlingForTests();
 
-  chrome::SaveAllWindowPlacementsForTesting();
+  chrome::SaveAllWindowPlacements();
   const std::optional<gfx::Rect> initial_saved_bounds =
       GetSavedWindowPlacementPrefBounds(profile);
   ASSERT_TRUE(initial_saved_bounds.has_value());
@@ -1222,7 +1246,7 @@ IN_PROC_BROWSER_TEST_F(SessionRestoreTest, SessionEndingSavesMovedWindow) {
            second_browser->GetWindow()->GetBounds().origin() ==
                second_bounds.origin();
   }));
-  ASSERT_TRUE(helper.command_storage_manager()->pending_commands().empty());
+  ASSERT_TRUE(GetPendingSetWindowBoundsCommands(helper).empty());
   EXPECT_EQ(initial_saved_bounds, GetSavedWindowPlacementPrefBounds(profile));
 
   const gfx::Rect first_expected = *first_initial_bounds + first_offset;
@@ -1239,12 +1263,13 @@ IN_PROC_BROWSER_TEST_F(SessionRestoreTest, SessionEndingSavesMovedWindow) {
   const SessionID inactive_id =
       (first_is_active ? second_browser : browser())->GetSessionID();
 
-  chrome::SaveAllWindowPlacementsForTesting();
+  chrome::SaveAllWindowPlacements();
   EXPECT_EQ(active_expected, GetSavedWindowPlacementPrefBounds(profile));
 
   // SessionService receives SetWindowBounds commands from least to most
   // recently active.
-  const auto& pending = helper.command_storage_manager()->pending_commands();
+  const std::vector<const sessions::SessionCommand*> pending =
+      GetPendingSetWindowBoundsCommands(helper);
   ASSERT_EQ(2u, pending.size());
   EXPECT_TRUE(
       IsSetWindowBoundsCommand(*pending[0], inactive_id, inactive_expected));

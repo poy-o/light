@@ -13,6 +13,7 @@
 
 #include "base/base64.h"
 #include "base/command_line.h"
+#include "base/containers/enum_set.h"
 #include "base/containers/flat_set.h"
 #include "base/functional/callback_helpers.h"
 #include "base/i18n/tag_converters.h"
@@ -92,6 +93,19 @@ mojom::GlicExperimentalTriggeringState ConvertGlicExperimentalTriggeringState(
   }
 }
 
+// Returns the features that `spec` supports. For consumer Gemini, this checks
+// each feature's flag, which activates its field trial.
+std::vector<mojom::GlicFeature> GetSupportedFeatures(
+    const GlicProviderSpec& spec) {
+  std::vector<mojom::GlicFeature> features;
+  for (GlicFeature feature : base::EnumSet<GlicFeature>::All()) {
+    if (spec.SupportsFeature(feature)) {
+      features.push_back(feature);
+    }
+  }
+  return features;
+}
+
 mojom::ProfileEnablementPtr BuildProfileEnablement(
     content::BrowserContext* browser_context,
     const GlicActorPolicyChecker* actor_policy_checker) {
@@ -151,6 +165,10 @@ mojom::ProfileEnablementPtr BuildProfileEnablement(
           result->actuation_eligibility =
               mojom::ActuationEligibility::kEnterpriseWithoutManagement;
           break;
+        case CannotActReason::kProviderUnsupported:
+          result->actuation_eligibility =
+              mojom::ActuationEligibility::kProviderUnsupported;
+          break;
         case CannotActReason::kNone:
           NOTREACHED();
       }
@@ -177,10 +195,21 @@ mojom::ProfileEnablementPtr BuildProfileEnablement(
           result->glic_api_actuation_eligibility =
               mojom::ActuationEligibility::kEnterpriseWithoutManagement;
           break;
+        case CannotActReason::kProviderUnsupported:
+          result->glic_api_actuation_eligibility =
+              mojom::ActuationEligibility::kProviderUnsupported;
+          break;
         case CannotActReason::kNone:
           NOTREACHED();
       }
     }
+  } else if (!GetGlicProviderSpec(profile).IsActuationSupported()) {
+    // Without a policy checker (e.g. Glic isn't enabled for the profile), the
+    // provider can still rule out actuation.
+    result->actuation_eligibility =
+        mojom::ActuationEligibility::kProviderUnsupported;
+    result->glic_api_actuation_eligibility =
+        mojom::ActuationEligibility::kProviderUnsupported;
   } else {
     // If there is no GlicKeyedService (e.g., due to country filter),
     // default to missing capability or disabled by policy.
@@ -636,9 +665,8 @@ void GlicInternalsPageHandler::GetInternalsDataPayload(
   payload->show_error_allowed =
       profile->GetPrefs()->GetBoolean(prefs::kGlicShowErrorAllowed);
 
-  payload->experimental_triggering_enabled =
-      GetGlicProviderSpec(profile).SupportsFeature(
-          GlicFeature::kExperimentalTriggering);
+  payload->supported_features =
+      GetSupportedFeatures(GetGlicProviderSpec(profile));
 
   if (g_browser_process->local_state()) {
     payload->hotkey_global_scope_migrated_v2 =

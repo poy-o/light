@@ -81,7 +81,7 @@ void IndigoImageReplacementManager::RegisterImageReplacement(
         image_replacement,
     bool is_primary) {
   if (is_primary) {
-    if (primary_receiver_id_.has_value()) {
+    if (state_ != State::kIdle) {
       // Registering a new primary replacement (when one was previously
       // registered) triggers a reset of all existing replacements.
       // Note: We don't want to reset the content script here as we're reacting
@@ -89,7 +89,8 @@ void IndigoImageReplacementManager::RegisterImageReplacement(
       Reset(ResetType::kResetReplacementsOnly);
     }
     active_invocation_id_ = g_invocation_id_generator.GenerateNextId();
-  } else if (!primary_receiver_id_.has_value()) {
+    state_ = State::kWaitingForPrimary;
+  } else if (state_ == State::kIdle) {
     // We ignore all non primary replacements until a primary replacement is
     // registered.
     return;
@@ -178,10 +179,15 @@ void IndigoImageReplacementManager::OnPhotoChanged() {
 
 void IndigoImageReplacementManager::ResetAllReplacements(
     base::PassKey<IndigoPageActionController>) {
+  ResetState();
+}
+
+void IndigoImageReplacementManager::ResetState() {
   receivers_.Clear();
   primary_receiver_id_ = std::nullopt;
   primary_original_image_webp_bytes_.clear();
   active_invocation_id_ = std::nullopt;
+  state_ = State::kIdle;
   CancelActiveRequest();
 
   if (HasCachedImage()) {
@@ -198,7 +204,8 @@ void IndigoImageReplacementManager::ResetAllReplacements(
 
 bool IndigoImageReplacementManager::RegenerateImage() {
   if (!primary_receiver_id_.has_value() ||
-      !receivers_.HasReceiver(*primary_receiver_id_)) {
+      !receivers_.HasReceiver(*primary_receiver_id_) ||
+      (state_ != State::kGenerating && state_ != State::kImageReady)) {
     return false;
   }
 
@@ -314,7 +321,7 @@ void IndigoImageReplacementManager::ReplacementFrameAttached(
   params.should_replace_current_entry = true;
   web_contents->GetController().LoadURLWithParams(std::move(params));
 
-  if (replacement_data->tracked_element_id) {
+  if (replacement_data->tracked_element_id && page().IsPrimary()) {
     if (auto* controller = GetIndigoPageActionController()) {
       controller->RefreshTrackedBounds();
     }
@@ -326,7 +333,8 @@ void IndigoImageReplacementManager::ReplacementFrameAttached(
     return;
   }
 
-  if (auto* controller = GetIndigoPageActionController()) {
+  if (auto* controller = GetIndigoPageActionController();
+      controller && page().IsPrimary()) {
     if (auto* browser_view = BrowserView::GetBrowserViewForBrowser(
             controller->tab().GetBrowserWindowInterface())) {
       browser_view->GetViewAccessibility().AnnouncePolitely(
@@ -375,6 +383,7 @@ void IndigoImageReplacementManager::GenerateReplacementImage() {
   CancelActiveRequest();
   photo_changed_since_last_generate_ = false;
   generate_start_time_ = base::TimeTicks::Now();
+  state_ = State::kGenerating;
 
   content::WebContents* web_contents =
       content::WebContents::FromRenderFrameHost(&page().GetMainDocument());
@@ -396,6 +405,7 @@ void IndigoImageReplacementManager::OnReplacementImageGenerated(
     base::expected<GeneratedImage, GenerateImageError> result) {
   CHECK(primary_receiver_id_.has_value());
   CHECK(receivers_.HasReceiver(*primary_receiver_id_));
+  CHECK_EQ(state_, State::kGenerating);
 
   cancel_active_request_.Reset();
 
@@ -423,12 +433,18 @@ void IndigoImageReplacementManager::OnReplacementImageGenerated(
 void IndigoImageReplacementManager::NotifyReplacementsReady(bool is_cache_hit) {
   base::UmaHistogramBoolean("Indigo.Transformation.IsCacheHit", is_cache_hit);
   RecordTransformationResult(IndigoTransformationResult::kSuccess);
+  state_ = State::kImageReady;
 
   for (auto& [_, image_replacement] : receivers_.GetAllContexts()) {
     image_replacement->ReplacementImageURLReady();
   }
 
   RecordImageDisplayed();
+
+  // The toolbar and announcement would show over another page.
+  if (!page().IsPrimary()) {
+    return;
+  }
 
   if (auto* controller = GetIndigoPageActionController()) {
     controller->ShowToolbar();
@@ -450,10 +466,14 @@ void IndigoImageReplacementManager::CancelActiveRequest() {
 }
 
 void IndigoImageReplacementManager::OnReceiverDisconnected() {
+  if (receivers_.current_receiver() == primary_receiver_id_) {
+    primary_receiver_id_ = std::nullopt;
+  }
   IndigoImageReplacement& replacement = receivers_.current_context();
   // If the primary replacement is disconnected prior to receiving the generated
   // image, we reset all replacements.
-  if (replacement.is_primary() && generated_image_url_.is_empty()) {
+  if (replacement.is_primary() &&
+      (state_ == State::kWaitingForPrimary || state_ == State::kGenerating)) {
     DVLOG(1) << "Primary image replacement disconnected before receiving "
                 "generated image";
     Reset(ResetType::kResetReplacementsAndContentScript);
@@ -463,6 +483,11 @@ void IndigoImageReplacementManager::OnReceiverDisconnected() {
 
 void IndigoImageReplacementManager::Reset(ResetType reset_type) {
   generate_start_time_ = base::TimeTicks();
+  // The controller only resets the primary page, so reset this one here.
+  if (!page().IsPrimary()) {
+    ResetState();
+    return;
+  }
   if (auto* controller = GetIndigoPageActionController()) {
     controller->Reset(reset_type);
   }
@@ -470,6 +495,11 @@ void IndigoImageReplacementManager::Reset(ResetType reset_type) {
 
 void IndigoImageReplacementManager::ShowErrorToast(
     IndigoTransformationResult result) {
+  // The toast would show over another page, so only record the result.
+  if (!page().IsPrimary()) {
+    RecordTransformationResult(result);
+    return;
+  }
   if (auto* controller = GetIndigoPageActionController()) {
     controller->ShowInvocationErrorToast(result);
   }

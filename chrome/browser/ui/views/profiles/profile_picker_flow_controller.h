@@ -101,7 +101,7 @@ class ProfilePickerFlowController : public ProfileManagementFlowControllerImpl {
 
   // Callback after loading the profile and opening the browser.
   void OnSwitchToProfileComplete(
-      bool open_settings,
+      bool open_edit_profile,
       bool exit_flow_after_profile_picked,
       base::OnceCallback<void(bool)> pick_profile_complete_callback,
       BrowserWindowInterface* browser);
@@ -112,6 +112,10 @@ class ProfilePickerFlowController : public ProfileManagementFlowControllerImpl {
       base::OnceCallback<void(BrowserWindowInterface*)>
           pick_profile_complete_callback,
       signin::DeviceSignalsDisclaimerResult result);
+
+  void ExitDeviceSignalsDisclaimerStep(
+      base::OnceCallback<void(BrowserWindowInterface*)>
+          pick_profile_complete_callback);
 
   const ProfilePicker::EntryPoint entry_point_;
   const GURL selected_profile_target_url_;

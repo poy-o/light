@@ -23,7 +23,6 @@
 #include "chrome/browser/profiles/profiles_state.h"
 #include "chrome/browser/signin/account_reconcilor_factory.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
-#include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/common/url_constants.h"
 #include "components/google/core/common/google_util.h"
@@ -33,24 +32,25 @@
 #include "components/signin/public/base/signin_pref_names.h"
 #include "components/signin/public/identity_manager/account_managed_status_finder.h"
 #include "components/signin/public/identity_manager/accounts_mutator.h"
-#include "components/sync/base/user_selectable_type.h"
-#include "components/sync/service/sync_service.h"
-#include "components/sync/service/sync_user_settings.h"
 #include "google_apis/gaia/gaia_auth_util.h"
 #include "google_apis/gaia/gaia_constants.h"
 #include "google_apis/gaia/gaia_id.h"
 #include "ui/base/l10n/l10n_util.h"
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+#include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/browser/ui/dialogs/browser_dialogs.h"
 #include "components/strings/grit/components_strings.h"
+#include "components/sync/base/user_selectable_type.h"
+#include "components/sync/service/sync_service.h"
+#include "components/sync/service/sync_service_utils.h"
+#include "components/sync/service/sync_user_settings.h"
 #include "ui/base/interaction/element_identifier.h"
 #include "ui/base/models/dialog_model.h"
 #endif  // BUILDFLAG(IS_LINUX) ||  BUILDFLAG(IS_MAC) ||  BUILDFLAG(IS_WIN)
 
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
-#include "chrome/browser/metrics/profile_metrics_service_factory.h"
-#include "chrome/browser/signin/chrome_signin_client_factory.h"
+#include "components/metrics/profile_metrics_service.h"
 #include "components/signin/public/base/consent_level.h"
 #include "components/signin/public/base/signin_client.h"
 #include "components/signin/public/identity_manager/account_info.h"
@@ -191,18 +191,29 @@ bool ProfileSeparationAllowsKeepingUnmanagedBrowsingDataInManagedProfile(
   return allowed_by_existing_profile && allowed_by_intercepted_account;
 }
 
-bool IsAccountExemptedFromEnterpriseProfileSeparation(Profile* profile,
-                                                      std::string_view email) {
-  if (profile->GetPrefs()
+namespace {
+
+bool IsAccountExemptedFromEnterpriseProfileSeparationForPrefs(
+    const PrefService* profile_prefs,
+    std::string_view email) {
+  if (profile_prefs
           ->FindPreference(prefs::kProfileSeparationDomainExceptionList)
           ->IsDefaultValue()) {
     return true;
   }
 
   const std::string domain = gaia::ExtractDomainName(email);
-  const auto& allowed_domains = profile->GetPrefs()->GetList(
-      prefs::kProfileSeparationDomainExceptionList);
+  const auto& allowed_domains =
+      profile_prefs->GetList(prefs::kProfileSeparationDomainExceptionList);
   return allowed_domains.contains(domain);
+}
+
+}  // namespace
+
+bool IsAccountExemptedFromEnterpriseProfileSeparation(Profile* profile,
+                                                      std::string_view email) {
+  return IsAccountExemptedFromEnterpriseProfileSeparationForPrefs(
+      profile->GetPrefs(), email);
 }
 #endif  // !BUILDFLAG(IS_CHROMEOS)
 
@@ -264,92 +275,20 @@ bool IsSigninPending(signin::IdentityManager* identity_manager) {
                  signin::ConsentLevel::kSignin));
 }
 
-SignedInState GetSignedInState(
-    const signin::IdentityManager* identity_manager) {
-  if (!identity_manager) {
-    return SignedInState::kSignedOut;
-  }
-
-  if (identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSync)) {
-    if (identity_manager->HasAccountWithRefreshTokenInPersistentErrorState(
-            identity_manager->GetPrimaryAccountId(
-                signin::ConsentLevel::kSync))) {
-      return SignedInState::kSyncPaused;
-    }
-    return SignedInState::kSyncing;
-  }
-
-  if (identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin)) {
-    return identity_manager->HasAccountWithRefreshTokenInPersistentErrorState(
-               identity_manager->GetPrimaryAccountId(
-                   signin::ConsentLevel::kSignin))
-               ? SignedInState::kSignInPending
-               : SignedInState::kSignedIn;
-  }
-
-  // Not signed, but at least one account is signed in on the web.
-  if (!identity_manager->GetAccountsWithRefreshTokens().empty()) {
-    return SignedInState::kWebOnlySignedIn;
-  }
-
-  return SignedInState::kSignedOut;
-}
-
-std::string SignedInStateToString(SignedInState state) {
-  switch (state) {
-    case SignedInState::kSignedOut:
-      return "Signed Out";
-    case SignedInState::kSignedIn:
-      return "Signed In";
-    case SignedInState::kSyncing:
-      return "Syncing";
-    case SignedInState::kSignInPending:
-      return "Sign-in Pending";
-    case SignedInState::kWebOnlySignedIn:
-      return "Web Only Signed In";
-    case SignedInState::kSyncPaused:
-      return "Sync Paused";
-    default:
-      NOTREACHED();
-  }
-}
-
-bool IsSyncingUserSelectableTypesAllowedByPolicy(
-    const syncer::SyncService* sync_service,
-    const syncer::UserSelectableTypeSet& types) {
-  if (!sync_service) {
-    return false;
-  }
-
-  if (sync_service->HasDisableReason(
-          syncer::SyncService::DISABLE_REASON_ENTERPRISE_POLICY)) {
-    return false;
-  }
-
-  for (auto type : types) {
-    if (sync_service->GetUserSettings()->IsTypeManagedByPolicy(type) ||
-        sync_service->GetUserSettings()->IsTypeManagedByCustodian(type)) {
-      return false;
-    }
-  }
-
-  return true;
-}
-
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
 bool HasExplicitlyDisabledHistorySync(
     const syncer::SyncService* sync_service,
     const signin::IdentityManager* identity_manager) {
-  switch (GetSignedInState(identity_manager)) {
-    case SignedInState::kSignedOut:
-    case SignedInState::kWebOnlySignedIn:
+  switch (signin::GetSignedInState(identity_manager)) {
+    case signin::SignedInState::kSignedOut:
+    case signin::SignedInState::kWebOnlySignedIn:
       // If the user is signed out, we cannot know if the toggles were
       // interacted with or not.
       NOTREACHED();
-    case SignedInState::kSignedIn:
-    case SignedInState::kSyncing:
-    case SignedInState::kSignInPending:
-    case SignedInState::kSyncPaused:
+    case signin::SignedInState::kSignedIn:
+    case signin::SignedInState::kSyncing:
+    case signin::SignedInState::kSignInPending:
+    case signin::SignedInState::kSyncPaused:
       break;
   }
 
@@ -371,8 +310,8 @@ bool HasExplicitlyDisabledHistorySync(
 
 ShouldShowHistorySyncOptinResult ShouldShowHistorySyncOptinScreen(
     Profile& profile) {
-  if (GetSignedInState(IdentityManagerFactory::GetForProfile(&profile)) !=
-      signin_util::SignedInState::kSignedIn) {
+  if (signin::GetSignedInState(IdentityManagerFactory::GetForProfile(
+          &profile)) != signin::SignedInState::kSignedIn) {
     return ShouldShowHistorySyncOptinResult::kSkipUserNotSignedIn;
   }
 
@@ -381,8 +320,8 @@ ShouldShowHistorySyncOptinResult ShouldShowHistorySyncOptinScreen(
        syncer::UserSelectableType::kTabs});
   syncer::SyncService* sync_service =
       SyncServiceFactory::GetForProfile(&profile);
-  if (!IsSyncingUserSelectableTypesAllowedByPolicy(sync_service,
-                                                   required_types)) {
+  if (!syncer::IsSyncingUserSelectableTypesAllowedByPolicy(sync_service,
+                                                           required_types)) {
     return ShouldShowHistorySyncOptinResult::kSkipSyncForbidden;
   }
 
@@ -545,28 +484,27 @@ std::vector<net::SchemefulSite> GetDeviceBoundSessionRestrictedSites() {
 
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
 SwitchPrimaryAccountWithinProfileResult SwitchPrimaryAccountWithinProfile(
-    Profile* profile,
+    const PrefService* profile_prefs,
     const PrefService* local_state,
+    SigninClient* signin_client,
+    signin::IdentityManager* identity_manager,
+    AccountReconcilor* account_reconcilor,
+    metrics::ProfileMetricsService* profile_metrics_service,
     const CoreAccountId& target_account_id,
     signin_metrics::AccessPoint access_point) {
   // TODO(crbug.com/587799673): Extract and reuse a shared non-UI sign-in
   // eligibility helper (shared with `CanOfferSignin()`) for the generic profile
   // and account eligibility checks below.
-  if (!profile || !profile->IsRegularProfile()) {
-    return SwitchPrimaryAccountWithinProfileResult::kInvalidProfile;
-  }
-
-  signin::IdentityManager* identity_manager =
-      IdentityManagerFactory::GetForProfile(profile);
+  CHECK(profile_prefs);
+  CHECK(signin_client);
+  CHECK(identity_manager);
+  CHECK(account_reconcilor);
+  CHECK(profile_metrics_service);
   signin::PrimaryAccountMutator* primary_account_mutator =
-      identity_manager ? identity_manager->GetPrimaryAccountMutator() : nullptr;
-  SigninClient* signin_client =
-      ChromeSigninClientFactory::GetForProfile(profile);
-  if (!identity_manager || !primary_account_mutator || !signin_client) {
-    return SwitchPrimaryAccountWithinProfileResult::kSigninServicesUnavailable;
-  }
+      identity_manager->GetPrimaryAccountMutator();
+  CHECK(primary_account_mutator);
 
-  if (!profile->GetPrefs()->GetBoolean(prefs::kSigninAllowed)) {
+  if (!profile_prefs->GetBoolean(prefs::kSigninAllowed)) {
     return SwitchPrimaryAccountWithinProfileResult::kSigninNotAllowed;
   }
 
@@ -649,8 +587,8 @@ SwitchPrimaryAccountWithinProfileResult SwitchPrimaryAccountWithinProfile(
         kTargetAccountManagementStatusUnknown;
   }
 
-  if (!IsAccountExemptedFromEnterpriseProfileSeparation(
-          profile, target_account_info.GetEmail())) {
+  if (!IsAccountExemptedFromEnterpriseProfileSeparationForPrefs(
+          profile_prefs, target_account_info.GetEmail())) {
     return SwitchPrimaryAccountWithinProfileResult::kProfileSeparationRequired;
   }
 
@@ -665,11 +603,7 @@ SwitchPrimaryAccountWithinProfileResult SwitchPrimaryAccountWithinProfile(
   // state between clearing the old primary account and setting the new one
   // (which could otherwise revoke refresh tokens for accounts not currently
   // valid in cookies).
-  std::optional<AccountReconcilor::Lock> reconcilor_lock;
-  if (AccountReconcilor* account_reconcilor =
-          AccountReconcilorFactory::GetForProfile(profile)) {
-    reconcilor_lock.emplace(account_reconcilor);
-  }
+  AccountReconcilor::Lock reconcilor_lock(account_reconcilor);
 
   if (!primary_account_mutator->RemovePrimaryAccountButKeepTokens(
           signin_metrics::ProfileSignout::kSignoutForAccountSwitching) ||
@@ -678,8 +612,7 @@ SwitchPrimaryAccountWithinProfileResult SwitchPrimaryAccountWithinProfile(
   }
 
   signin_metrics::RecordSigninUserActionForAccessPoint(access_point);
-  signin_metrics::LogSignInStarted(
-      access_point, *ProfileMetricsServiceFactory::GetForProfile(profile));
+  signin_metrics::LogSignInStarted(access_point, *profile_metrics_service);
 
   if (primary_account_mutator->SetPrimaryAccount(
           target_account_id, signin::ConsentLevel::kSignin, access_point) !=

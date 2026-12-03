@@ -19,17 +19,17 @@
 #import "ios/chrome/browser/push_notification/model/push_notification_service.h"
 #import "ios/chrome/browser/push_notification/model/push_notification_settings_util.h"
 #import "ios/chrome/browser/settings/password/public/password_manager_ui_features.h"
+#import "ios/chrome/browser/settings/password/reauthentication/coordinator/local_reauthentication_coordinator.h"
 #import "ios/chrome/browser/settings/ui_bundled/notifications/notifications_settings_observer.h"
 #import "ios/chrome/browser/settings/ui_bundled/password/password_checkup/password_checkup_commands.h"
 #import "ios/chrome/browser/settings/ui_bundled/password/password_checkup/password_checkup_mediator.h"
 #import "ios/chrome/browser/settings/ui_bundled/password/password_checkup/password_checkup_mediator_delegate.h"
 #import "ios/chrome/browser/settings/ui_bundled/password/password_checkup/password_checkup_view_controller.h"
 #import "ios/chrome/browser/settings/ui_bundled/password/password_issues/password_issues_coordinator.h"
-#import "ios/chrome/browser/settings/ui_bundled/password/reauthentication/local_reauthentication_coordinator.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
-#import "ios/chrome/browser/shared/public/commands/browser_coordinator_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
+#import "ios/chrome/browser/shared/public/commands/notifications_opt_in_commands.h"
 #import "ios/chrome/browser/shared/public/commands/open_new_tab_command.h"
 #import "ios/chrome/browser/shared/public/commands/scene_commands.h"
 #import "ios/chrome/browser/shared/public/commands/settings_commands.h"
@@ -248,7 +248,7 @@ using password_manager::PasswordCheckReferrer;
   }
 
   [HandlerForProtocol(self.browser->GetCommandDispatcher(),
-                      BrowserCoordinatorCommands)
+                      NotificationsOptInCommands)
       showNotificationsOptInFromAccessPoint:NotificationOptInAccessPoint::
                                                 kSafetyCheck
                          baseViewController:_baseNavigationController];

@@ -19,6 +19,7 @@ include_rules = [
     "+base/cpu.h",
     "+base/files",
     "+base/i18n/icu_util.h",
+    "+base/i18n/unicode_string_util.h",
     "+base/json",
     "+base/lazy_instance.h",
     "+base/mac/mac_util.h",
@@ -82,7 +83,7 @@ include_rules = [
     "+third_party/angle/include",
     #TODO(nverne): remove this
     "+third_party/blink/public/web/blink.h",
-    "+third_party/ced/src/compact_enc_det/compact_enc_det.h",
+    "+third_party/ced/compact_enc_det/compact_enc_det.h",
     "+third_party/skia",
     "+ui/base/cursor/cursor.h",
     "+ui/base/prediction",

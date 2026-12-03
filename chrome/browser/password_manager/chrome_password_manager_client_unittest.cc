@@ -29,14 +29,13 @@
 #include "base/test/task_environment.h"
 #include "build/build_config.h"
 #include "chrome/browser/autofill/mock_manual_filling_view.h"
+#include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/keyboard_accessory/test_utils/android/mock_address_accessory_controller.h"
 #include "chrome/browser/password_manager/factories/password_manager_settings_service_factory.h"
 #include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "chrome/browser/password_manager/mock_chrome_password_change_service.h"
 #include "chrome/browser/password_manager/password_change_delegate_mock.h"
 #include "chrome/browser/password_manager/password_change_service_factory.h"
-#include "chrome/browser/safe_browsing/interstitials/user_interaction_observer.h"
-#include "chrome/browser/safe_browsing/test_safe_browsing_service.h"
 #include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/browser/ui/autofill/chrome_autofill_client.h"
 #include "chrome/browser/ui/passwords/password_cross_domain_confirmation_popup_controller_impl.h"
@@ -58,6 +57,11 @@
 #include "components/autofill/core/common/form_data.h"
 #include "components/autofill/core/common/signatures.h"
 #include "components/autofill/core/common/unique_ids.h"
+#include "components/content_settings/core/browser/host_content_settings_map.h"
+#include "components/content_settings/core/common/content_settings.h"
+#include "components/content_settings/core/common/content_settings_pattern.h"
+#include "components/content_settings/core/common/content_settings_types.h"
+#include "components/content_settings/core/common/pref_names.h"
 #include "components/device_reauth/device_authenticator.h"
 #include "components/device_reauth/mock_device_auth_availability_checker.h"
 #include "components/device_reauth/mock_device_authenticator.h"
@@ -78,7 +82,6 @@
 #include "components/password_manager/core/common/password_manager_pref_names.h"
 #include "components/prefs/pref_service.h"
 #include "components/safe_browsing/buildflags.h"
-#include "components/safe_browsing/core/common/features.h"
 #include "components/sessions/content/content_record_password_state.h"
 #include "components/signin/public/base/signin_buildflags.h"
 #include "components/signin/public/base/signin_metrics.h"
@@ -87,6 +90,8 @@
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/ssl_host_state_delegate.h"
+#include "content/public/browser/ssl_status.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_delegate.h"
 #include "content/public/browser/web_contents_observer.h"
@@ -442,9 +447,7 @@ class ChromePasswordManagerClientTest : public ChromeRenderViewHostTestHarness {
  public:
   ChromePasswordManagerClientTest()
       : ChromeRenderViewHostTestHarness(
-            base::test::TaskEnvironment::TimeSource::MOCK_TIME) {
-    scoped_feature_list_.InitAndEnableFeature(safe_browsing::kDelayedWarnings);
-  }
+            base::test::TaskEnvironment::TimeSource::MOCK_TIME) {}
   ~ChromePasswordManagerClientTest() override = default;
 
   void SetUp() override;
@@ -501,7 +504,6 @@ class ChromePasswordManagerClientTest : public ChromeRenderViewHostTestHarness {
  private:
   autofill::test::AutofillUnitTestEnvironment autofill_environment_{
       {.disable_server_communication = true}};
-  base::test::ScopedFeatureList scoped_feature_list_;
 #if BUILDFLAG(IS_ANDROID)
   std::unique_ptr<ui::WindowAndroid::ScopedWindowAndroidForTesting>
       window_android_ = ui::WindowAndroid::CreateForTesting();
@@ -1244,6 +1246,92 @@ TEST_F(ChromePasswordManagerClientTest, OpaqueOriginFillingFeatureGated) {
                                     GetClient()->GetLastCommittedURL()));
 }
 
+// Tests that filling and saving are blocked on HTTPS pages (and same-origin
+// blob: documents) after running content with certificate errors.
+TEST_F(ChromePasswordManagerClientTest,
+       FillingBlockedAfterContentWithCertErrors) {
+  ON_CALL(settings_service(),
+          IsSettingEnabled(PasswordManagerSetting::kOfferToSavePasswords))
+      .WillByDefault(Return(true));
+  const GURL kUrl("https://example.com");
+  const url::Origin kOrigin = url::Origin::Create(kUrl);
+  NavigateAndCommit(kUrl);
+
+  EXPECT_TRUE(GetClient()->IsFillingEnabled(kOrigin));
+  EXPECT_TRUE(GetClient()->IsSavingAndFillingEnabled(kOrigin));
+
+  controller().GetLastCommittedEntry()->GetSSL().content_status |=
+      content::SSLStatus::RAN_CONTENT_WITH_CERT_ERRORS;
+  EXPECT_FALSE(GetClient()->IsFillingEnabled(kOrigin));
+  EXPECT_FALSE(GetClient()->IsSavingAndFillingEnabled(kOrigin));
+
+  profile()->GetSSLHostStateDelegate()->HostRanInsecureContent(
+      "example.com", content::SSLHostStateDelegate::CERT_ERRORS_CONTENT);
+  NavigateAndCommit(GURL("blob:https://example.com/123"));
+  ASSERT_EQ(0, controller().GetLastCommittedEntry()->GetSSL().content_status);
+  EXPECT_FALSE(GetClient()->IsFillingEnabled(kOrigin));
+}
+
+// Tests that filling remains enabled after running content with certificate
+// errors when `kPasswordBlockInsecureContent` is disabled.
+TEST_F(ChromePasswordManagerClientTest,
+       FillingAllowedAfterCertErrorsWhenBlockInsecureContentDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      password_manager::features::kPasswordBlockInsecureContent);
+
+  const GURL kUrl("https://example.com");
+  NavigateAndCommit(kUrl);
+  controller().GetLastCommittedEntry()->GetSSL().content_status |=
+      content::SSLStatus::RAN_CONTENT_WITH_CERT_ERRORS;
+  EXPECT_TRUE(GetClient()->IsFillingEnabled(url::Origin::Create(kUrl)));
+}
+
+// Tests that mixed content blocks filling on HTTPS origins only when allowed by
+// a user site setting (not plain-HTTP pages, policy, or unset mixed content).
+TEST_F(ChromePasswordManagerClientTest,
+       FillingBlockedAfterUserAllowedMixedContent) {
+  const GURL kUrl("https://example.com");
+  const url::Origin kOrigin = url::Origin::Create(kUrl);
+  NavigateAndCommit(kUrl);
+
+  // Mixed content without a site setting (e.g. local-network WebSockets) keeps
+  // filling enabled.
+  controller().GetLastCommittedEntry()->GetSSL().content_status |=
+      content::SSLStatus::RAN_INSECURE_CONTENT;
+  EXPECT_TRUE(GetClient()->IsFillingEnabled(kOrigin));
+
+  // User site setting allowing insecure content blocks filling on HTTPS.
+  HostContentSettingsMapFactory::GetForProfile(profile())
+      ->SetContentSettingCustomScope(
+          ContentSettingsPattern::FromString("[*.]example.com"),
+          ContentSettingsPattern::Wildcard(), ContentSettingsType::MIXEDSCRIPT,
+          CONTENT_SETTING_ALLOW);
+  EXPECT_FALSE(GetClient()->IsFillingEnabled(kOrigin));
+
+  // `SSLManager` also sets `RAN_INSECURE_CONTENT` on plain-HTTP pages for a
+  // host that previously ran mixed content; plain-HTTP pages remain unaffected.
+  const GURL kHttpUrl("http://example.com");
+  NavigateAndCommit(kHttpUrl);
+  controller().GetLastCommittedEntry()->GetSSL().content_status |=
+      content::SSLStatus::RAN_INSECURE_CONTENT;
+  EXPECT_TRUE(GetClient()->IsFillingEnabled(url::Origin::Create(kHttpUrl)));
+
+  // Enterprise policy overrides the user site setting and keeps filling on.
+  NavigateAndCommit(kUrl);
+  int& content_status =
+      controller().GetLastCommittedEntry()->GetSSL().content_status;
+  content_status |= content::SSLStatus::RAN_INSECURE_CONTENT;
+  profile()->GetTestingPrefService()->SetManagedPref(
+      prefs::kManagedInsecureContentAllowedForUrls,
+      base::ListValue().Append(kUrl.spec()));
+  EXPECT_TRUE(GetClient()->IsFillingEnabled(kOrigin));
+
+  // Content with certificate errors is still blocked even under policy.
+  content_status |= content::SSLStatus::RAN_CONTENT_WITH_CERT_ERRORS;
+  EXPECT_FALSE(GetClient()->IsFillingEnabled(kOrigin));
+}
+
 TEST_F(ChromePasswordManagerClientTest, NoFillingOnInvalidUrls) {
   GURL kEmpty;
   ASSERT_FALSE(kEmpty.is_valid());
@@ -1801,35 +1889,6 @@ TEST_F(ChromePasswordManagerClientTest,
   PasswordManagerClient* mojom_client = client;
   mojom_client->CheckSafeBrowsingReputation(GURL("http://foo.com/submit"),
                                             GURL("http://foo.com/iframe.html"));
-}
-
-// SafeBrowsing Delayed Warnings experiment can delay certain SafeBrowsing
-// warnings until user interaction. This test checks that when a SafeBrowsing
-// warning is delayed, password saving and filling is disabled on the page.
-TEST_F(ChromePasswordManagerClientTest,
-       SavingAndFillingDisabledConditionsDelayedWarnings) {
-  std::unique_ptr<WebContents> test_web_contents(
-      content::WebContentsTester::CreateTestWebContents(
-          web_contents()->GetBrowserContext(), nullptr));
-
-  // Warnings are delayed until the user interacts with the page. This is
-  // achieved by attaching an observer (SafeBrowsingUserInteractionObserver) to
-  // the current WebContents. Create an observer and attach it to simulate a
-  // delayed warning.
-  auto ui_manager =
-      base::MakeRefCounted<safe_browsing::TestSafeBrowsingUIManager>();
-  security_interstitials::UnsafeResource resource;
-  safe_browsing::SafeBrowsingUserInteractionObserver::CreateForWebContents(
-      test_web_contents.get(), resource, ui_manager);
-  autofill::ChromeAutofillClient::CreateForWebContents(test_web_contents.get());
-  MockChromePasswordManagerClient* client =
-      MockChromePasswordManagerClient::CreateForWebContentsAndGet(
-          test_web_contents.get());
-  ON_CALL(*client, GetMainFrameCertStatus()).WillByDefault(Return(0));
-  // Saving is disabled when the page has a delayed SafeBrowsing warning.
-  const GURL kUrlOn("https://accounts.google.com");
-  EXPECT_FALSE(client->IsSavingAndFillingEnabled(url::Origin::Create(kUrlOn)));
-  EXPECT_FALSE(client->IsFillingEnabled(url::Origin::Create(kUrlOn)));
 }
 #endif
 

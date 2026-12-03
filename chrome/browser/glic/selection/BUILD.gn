@@ -30,6 +30,8 @@ source_set("selection") {
     "selection_suggestion.h",
     "selection_suggestion_tool.cc",
     "selection_suggestion_tool.h",
+    "selection_toolbar_controller.cc",
+    "selection_toolbar_controller.h",
     "shake_trigger.cc",
   ]
 
@@ -40,18 +42,21 @@ source_set("selection") {
     "//chrome/browser/glic:selection_context",
     "//chrome/browser/selection",
     "//chrome/browser/ui/lens",
+    "//ui/base/unowned_user_data",
   ]
 
   deps = [
     ":wiggle_detector",
     ":wiggle_detector_factory",
     "//base",
+    "//build:branding_buildflags",
     "//chrome/browser:browser_process",
     "//chrome/browser/actor",
     "//chrome/browser/content_settings:content_settings_factory",
     "//chrome/browser/download",
     "//chrome/browser/glic:mojo_bindings",
     "//chrome/browser/glic:public_types",
+    "//chrome/browser/glic/common",
     "//chrome/browser/glic/public:features",
     "//chrome/browser/glic/resources:browser_resources",
     "//chrome/browser/glic/suggestions",
@@ -90,6 +95,7 @@ source_set("selection") {
     "//ui/base/mojom:ui_base_types",
     "//ui/gfx/geometry",
     "//ui/views",
+    "//ui/webui/resources:resources_grit",
   ]
 }
 
@@ -149,6 +155,7 @@ source_set("interactive_ui_tests") {
     "//chrome/browser/glic/browser_ui",
     "//chrome/browser/glic/public:provider_features",
     "//chrome/browser/glic/test_support",
+    "//chrome/browser/lens:google_search_prompt_endpoint",
     "//chrome/browser/optimization_guide",
     "//chrome/browser/ui:browser_actions",
     "//chrome/browser/ui:browser_element_identifiers",
@@ -183,6 +190,8 @@ source_set("browser_tests") {
   deps = [
     ":selection",
     "//base",
+    "//chrome/browser/actor",
+    "//chrome/browser/actor:test_support",
     "//chrome/browser/contextual_tasks",
     "//chrome/browser/contextual_tasks:ui",
     "//chrome/browser/download",
@@ -226,6 +235,12 @@ source_set("browser_tests") {
     "//ui/gfx/geometry",
     "//ui/views",
   ]
+  if (is_chromeos) {
+    deps += [
+      "//ash",
+      "//chrome/browser/ui:browser_command_controller",
+    ]
+  }
 }
 
 source_set("unit_tests") {

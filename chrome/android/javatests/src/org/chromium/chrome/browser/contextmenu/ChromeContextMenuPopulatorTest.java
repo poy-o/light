@@ -4451,7 +4451,6 @@ public class ChromeContextMenuPopulatorTest {
     @UiThreadTest
     @EnableFeatures({
         ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU + ":show_on_image_mobile/true",
-        ChromeFeatureList.GLIC_SHARE_IMAGE,
         ChromeFeatureList.TAB_BOTTOM_SHEET
     })
     public void testAskGeminiForImageEligibleWhenFlagAndParamEnabled() {
@@ -4470,9 +4469,9 @@ public class ChromeContextMenuPopulatorTest {
         ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU + ":show_on_image_mobile/true",
         ChromeFeatureList.TAB_BOTTOM_SHEET
     })
-    @DisableFeatures(ChromeFeatureList.GLIC_SHARE_IMAGE)
     public void testAskGeminiForImageIneligibleWhenShareImageDisabled() {
         GlicEnabling.setEnabledForTesting(true);
+        GlicEnabling.setShareImageEnabledForTesting(false);
         ContextMenuParams params = getImageParams();
         initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.NORMAL, params);
         assertFalse(mPopulator.shouldShowAskGeminiForImage());
@@ -4483,7 +4482,6 @@ public class ChromeContextMenuPopulatorTest {
     @UiThreadTest
     @EnableFeatures({
         ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU,
-        ChromeFeatureList.GLIC_SHARE_IMAGE,
         ChromeFeatureList.TAB_BOTTOM_SHEET
     })
     public void testAskGeminiForImageIneligibleWhenParamDisabled() {
@@ -4499,7 +4497,6 @@ public class ChromeContextMenuPopulatorTest {
     @UiThreadTest
     @EnableFeatures({
         ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU + ":show_on_image_mobile/true",
-        ChromeFeatureList.GLIC_SHARE_IMAGE,
         ChromeFeatureList.TAB_BOTTOM_SHEET
     })
     public void testAskGeminiForImageIneligibleWhenIncognito() {
@@ -4516,7 +4513,6 @@ public class ChromeContextMenuPopulatorTest {
     @UiThreadTest
     @EnableFeatures({
         ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU + ":show_on_image_mobile/true",
-        ChromeFeatureList.GLIC_SHARE_IMAGE,
         ChromeFeatureList.TAB_BOTTOM_SHEET
     })
     public void testAskGeminiForImageIneligibleOnAutomotive() {
@@ -4532,7 +4528,6 @@ public class ChromeContextMenuPopulatorTest {
     @UiThreadTest
     @EnableFeatures({
         ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU + ":show_on_image_mobile/true",
-        ChromeFeatureList.GLIC_SHARE_IMAGE,
         ChromeFeatureList.TAB_BOTTOM_SHEET
     })
     public void testBuildContextMenu_askGeminiImageIncludedWhenEnabled() {
@@ -4553,10 +4548,10 @@ public class ChromeContextMenuPopulatorTest {
         ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU + ":show_on_image_mobile/true",
         ChromeFeatureList.TAB_BOTTOM_SHEET
     })
-    @DisableFeatures(ChromeFeatureList.GLIC_SHARE_IMAGE)
     public void testBuildContextMenu_askGeminiImageOmittedWhenDisabled() {
         setAllMandatoryFlowsComplete();
         GlicEnabling.setEnabledForTesting(true);
+        GlicEnabling.setShareImageEnabledForTesting(false);
         ContextMenuParams params = getImageParams();
         initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.NORMAL, params);
         List<ModelList> menuState = mPopulator.buildContextMenu();
@@ -4568,7 +4563,6 @@ public class ChromeContextMenuPopulatorTest {
     @UiThreadTest
     @EnableFeatures({
         ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU + ":show_on_image_mobile/true",
-        ChromeFeatureList.GLIC_SHARE_IMAGE,
         ChromeFeatureList.TAB_BOTTOM_SHEET
     })
     public void testOnItemSelected_askGemini_image() {
@@ -4703,7 +4697,6 @@ public class ChromeContextMenuPopulatorTest {
     @UiThreadTest
     @EnableFeatures({
         ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU + ":show_on_image_mobile/true",
-        ChromeFeatureList.GLIC_SHARE_IMAGE,
         ChromeFeatureList.TAB_BOTTOM_SHEET
     })
     public void testOnMenuClosed_imageLinkImageClicked_recordsLinkIgnoredAndImageExecuted() {
@@ -5007,5 +5000,29 @@ public class ChromeContextMenuPopulatorTest {
         mPopulator.onItemSelected(R.id.contextmenu_save_image);
         verify(mItemDelegate).startDownload(eq(GURL.emptyGURL()), eq(false));
         verify(mNativeDelegate).startDownload(eq(GURL.emptyGURL()), eq(true));
+    }
+
+    @Test
+    @SmallTest
+    @UiThreadTest
+    public void testMailtoWithoutRecipientOmitsCopy() {
+        setAllMandatoryFlowsComplete();
+        when(mItemDelegate.supportsSendEmailMessage()).thenReturn(true);
+        when(mItemDelegate.supportsAddToContacts()).thenReturn(true);
+        when(mItemDelegate.getWebContents()).thenReturn(mWebContents);
+        when(mWebContents.getMainFrame()).thenReturn(mRenderFrameHost);
+
+        ContextMenuParams emptyMailtoParams = getLinkParams("mailto:?subject=Hello");
+        initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.NORMAL, emptyMailtoParams);
+        doNothing().when(mPopulator).recordContextMenuSelection(anyInt());
+        List<ModelList> mailtoMenu = mPopulator.buildContextMenu();
+        assertNotNull(findItemWithId(mailtoMenu, R.id.contextmenu_send_message));
+        assertNull(findItemWithId(mailtoMenu, R.id.contextmenu_add_to_contacts));
+        assertNull(findItemWithId(mailtoMenu, R.id.contextmenu_copy));
+
+        mPopulator.onItemSelected(R.id.contextmenu_copy);
+        verify(mDataProtectionBridgeMock, never())
+                .verifyCopyTextIsAllowedByPolicy(any(), any(), any());
+        verify(mItemDelegate, never()).onSaveToClipboard(any(), anyInt());
     }
 }

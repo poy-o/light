@@ -18,6 +18,7 @@
 #include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "chromeos/ash/components/signin/identity_manager_provider.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
+#include "components/user_manager/user_manager.h"
 #include "content/public/browser/browser_context.h"
 #include "google_apis/common/auth_service.h"
 #include "google_apis/common/request_sender.h"
@@ -78,8 +79,10 @@ class RequestSignerImpl : public ash::RequestSigner {
   explicit RequestSignerImpl(const AccountId& account_id,
                              const std::string& device_id)
       : account_id_(account_id), device_id_(device_id) {
-    certificate_manager_ =
-        CertificateManager::Create(account_id, kCertificateBuffer);
+    // TODO(crbug.com/403152904): Avoid using g_browser_process.
+    certificate_manager_ = CertificateManager::Create(
+        g_browser_process->shared_url_loader_factory(), account_id,
+        kCertificateBuffer);
     signature_builder_ =
         std::make_unique<SignatureBuilder>(certificate_manager_.get());
   }

@@ -12,6 +12,7 @@ if (is_android) {
 source_set("page_load_metrics") {
   public = [
     "chrome_navigation_initiator.h",
+    "observers/agent_context_page_load_metrics_observer.h",
     "observers/bookmark_bar_page_load_metrics_observer.h",
     "observers/captcha_metrics_observer.h",
     "observers/captcha_provider_manager.h",
@@ -91,6 +92,7 @@ source_set("page_load_metrics") {
 source_set("impl") {
   sources = [
     "chrome_navigation_initiator.cc",
+    "observers/agent_context_page_load_metrics_observer.cc",
     "observers/bookmark_bar_page_load_metrics_observer.cc",
     "observers/captcha_metrics_observer.cc",
     "observers/captcha_provider_manager.cc",
@@ -180,6 +182,7 @@ source_set("impl") {
     deps += [
       "//chrome/browser/performance_manager/public/user_tuning",
       "//chrome/browser/ui/read_anything",
+      "//chrome/browser/ui/tabs:tab_strip",
       "//chrome/browser/ui/waap",
       "//chrome/browser/ui/waap:waap_utils",
       "//chrome/browser/ui/waap:window_metrics_manager",
@@ -193,7 +196,10 @@ source_set("impl") {
 
   if (is_chromeos) {
     sources += [ "observers/ash_session_restore_page_load_metrics_observer.cc" ]
-    deps += [ "//ash" ]
+    deps += [
+      "//ash",
+      "//chrome/browser/sessions",
+    ]
   }
 
   if (enable_extensions_core) {
@@ -224,6 +230,7 @@ source_set("unit_tests") {
 
   sources = [
     "metrics_web_contents_observer_unittest.cc",
+    "observers/agent_context_page_load_metrics_observer_unittest.cc",
     "observers/captcha_metrics_observer_unittest.cc",
     "observers/captcha_provider_manager_unittest.cc",
     "observers/core/amp_page_load_metrics_observer_unittest.cc",

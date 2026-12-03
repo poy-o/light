@@ -41,9 +41,6 @@ export interface VisualBrowserProxy {
   getAllFonts(): string[];
   getValidatedFontName(font: string): string;
 
-  getStandardLineSpacing(): number;
-  getLooseLineSpacing(): number;
-  getVeryLooseLineSpacing(): number;
   getLineSpacing(): number;
   getLineSpacingValue(lineSpacing: number): number;
   getMinFontSize(): number;
@@ -51,20 +48,9 @@ export interface VisualBrowserProxy {
   getDefaultFontSize(): number;
   getFontSize(): number;
 
-  getStandardLetterSpacing(): number;
-  getWideLetterSpacing(): number;
-  getVeryWideLetterSpacing(): number;
   getLetterSpacing(): number;
   getLetterSpacingValue(letterSpacing: number): number;
 
-  getDefaultTheme(): number;
-  getLightTheme(): number;
-  getDarkTheme(): number;
-  getYellowTheme(): number;
-  getBlueTheme(): number;
-  getHighContrastTheme(): number;
-  getLowContrastLightTheme(): number;
-  getLowContrastDarkTheme(): number;
   getColorTheme(): number;
 
   getOriginalPageMetrics(): OriginalPageMetrics;
@@ -74,15 +60,6 @@ export interface VisualBrowserProxy {
 
   isLineFocusOn(): boolean;
   getLastNonDisabledLineFocus(): number;
-  getLineFocusOff(): number;
-  getLineFocusSmallStaticWindow(): number;
-  getLineFocusMediumStaticWindow(): number;
-  getLineFocusLargeStaticWindow(): number;
-  getLineFocusSmallCursorWindow(): number;
-  getLineFocusMediumCursorWindow(): number;
-  getLineFocusLargeCursorWindow(): number;
-  getLineFocusStaticLine(): number;
-  getLineFocusCursorLine(): number;
 
   onFontChange(font: string): void;
   onLineSpacingChange(value: number): void;
@@ -175,18 +152,6 @@ export class VisualBrowserProxyImpl implements VisualBrowserProxy {
     return chrome.readingMode.getValidatedFontName(font);
   }
 
-  getStandardLineSpacing(): number {
-    return chrome.readingMode.standardLineSpacing;
-  }
-
-  getLooseLineSpacing(): number {
-    return chrome.readingMode.looseLineSpacing;
-  }
-
-  getVeryLooseLineSpacing(): number {
-    return chrome.readingMode.veryLooseLineSpacing;
-  }
-
   getLineSpacing(): number {
     return chrome.readingMode.lineSpacing;
   }
@@ -213,56 +178,12 @@ export class VisualBrowserProxyImpl implements VisualBrowserProxy {
     return chrome.readingMode.fontSize;
   }
 
-  getStandardLetterSpacing(): number {
-    return chrome.readingMode.standardLetterSpacing;
-  }
-
-  getWideLetterSpacing(): number {
-    return chrome.readingMode.wideLetterSpacing;
-  }
-
-  getVeryWideLetterSpacing(): number {
-    return chrome.readingMode.veryWideLetterSpacing;
-  }
-
   getLetterSpacing(): number {
     return chrome.readingMode.letterSpacing;
   }
 
   getLetterSpacingValue(letterSpacing: number): number {
     return chrome.readingMode.getLetterSpacingValue(letterSpacing);
-  }
-
-  getDefaultTheme(): number {
-    return chrome.readingMode.defaultTheme;
-  }
-
-  getLightTheme(): number {
-    return chrome.readingMode.lightTheme;
-  }
-
-  getDarkTheme(): number {
-    return chrome.readingMode.darkTheme;
-  }
-
-  getYellowTheme(): number {
-    return chrome.readingMode.yellowTheme;
-  }
-
-  getBlueTheme(): number {
-    return chrome.readingMode.blueTheme;
-  }
-
-  getHighContrastTheme(): number {
-    return chrome.readingMode.highContrastTheme;
-  }
-
-  getLowContrastLightTheme(): number {
-    return chrome.readingMode.lowContrastLightTheme;
-  }
-
-  getLowContrastDarkTheme(): number {
-    return chrome.readingMode.lowContrastDarkTheme;
   }
 
   getColorTheme(): number {
@@ -279,42 +200,6 @@ export class VisualBrowserProxyImpl implements VisualBrowserProxy {
 
   requestImageData(nodeId: number): void {
     chrome.readingMode.requestImageData(nodeId);
-  }
-
-  getLineFocusOff(): number {
-    return chrome.readingMode.lineFocusOff;
-  }
-
-  getLineFocusSmallStaticWindow(): number {
-    return chrome.readingMode.lineFocusSmallStaticWindow;
-  }
-
-  getLineFocusMediumStaticWindow(): number {
-    return chrome.readingMode.lineFocusMediumStaticWindow;
-  }
-
-  getLineFocusLargeStaticWindow(): number {
-    return chrome.readingMode.lineFocusLargeStaticWindow;
-  }
-
-  getLineFocusSmallCursorWindow(): number {
-    return chrome.readingMode.lineFocusSmallCursorWindow;
-  }
-
-  getLineFocusMediumCursorWindow(): number {
-    return chrome.readingMode.lineFocusMediumCursorWindow;
-  }
-
-  getLineFocusLargeCursorWindow(): number {
-    return chrome.readingMode.lineFocusLargeCursorWindow;
-  }
-
-  getLineFocusStaticLine(): number {
-    return chrome.readingMode.lineFocusStaticLine;
-  }
-
-  getLineFocusCursorLine(): number {
-    return chrome.readingMode.lineFocusCursorLine;
   }
 
   onFontChange(font: string): void {

@@ -1236,6 +1236,7 @@ ci.builder(
             # Allows the bot to measure low-end arm32 and high-end arm64 using
             # a single build.
             "android_low_end_secondary_toolchain",
+            "no_v8_builtins_optimization",
         ],
     ),
     builderless = False,
@@ -3212,6 +3213,10 @@ ci.builder(
         android_config = builder_config.android_config(
             config = "base_config",
         ),
+        # Also enables the check on android-arm64-rel, which mirrors this
+        # builder. "ci/Android Release (Pixel 2)" sets the same value for
+        # mirroring.
+        gn_check_generated = True,
     ),
     gn_args = gn_args.config(
         configs = [
@@ -4167,6 +4172,7 @@ ci.builder(
             "minimal_symbols",
             "x64",
             "android_fastbuild",
+            "translate_kit_mock_library",
             "webview_debug_package_name",
             "webview_shell",
         ],
@@ -4177,6 +4183,7 @@ ci.builder(
             "android_rel_isolated_scripts",
             "content_shell_freeze_test",
             "gtests_once",
+            "zucchini_dex_integration_test",
         ],
         mixins = [
             "16-x64-emulator",
@@ -4304,6 +4311,19 @@ ci.builder(
                     shards = 12,
                 ),
             ),
+            "zucchini_dex_integration_test": targets.per_test_modification(
+                mixins = [
+                    "chromium_tests_pool",
+                    "x86-64",
+                    targets.mixin(
+                        ci_only = True,
+                    ),
+                ],
+                remove_mixins = [
+                    "16-x64-emulator",
+                    "emulator-8-cores",
+                ],
+            ),
         },
     ),
     targets_settings = targets.settings(
@@ -4348,7 +4368,6 @@ ci.builder(
             "remoteexec",
             "minimal_symbols",
             "x64",
-            "strip_debug_info",
             "android_fastbuild",
             "webview_debug_package_name",
             "webview_shell",

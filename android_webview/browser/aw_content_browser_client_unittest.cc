@@ -187,6 +187,20 @@ TEST_F(AwContentBrowserClientTest, GetInitialInsecureDnsModeEnabledDefault) {
 
   if (net::features::IsDnsPlatformSupported()) {
     EXPECT_EQ(client_.GetInitialInsecureDnsMode(),
+              net::InsecureDnsMode::kEnabledPlatformNoSystem);
+  } else {
+    EXPECT_EQ(client_.GetInitialInsecureDnsMode(),
+              net::InsecureDnsMode::kDisabled);
+  }
+}
+
+TEST_F(AwContentBrowserClientTest, GetInitialInsecureDnsModeEnabledWithSystem) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      features::kWebViewEnableDnsPlatform, {{"no_system", "false"}});
+
+  if (net::features::IsDnsPlatformSupported()) {
+    EXPECT_EQ(client_.GetInitialInsecureDnsMode(),
               net::InsecureDnsMode::kEnabledPlatform);
   } else {
     EXPECT_EQ(client_.GetInitialInsecureDnsMode(),
@@ -220,6 +234,10 @@ TEST_F(AwContentBrowserClientTest,
       features::kWebViewLimitCrossOriginNonActivatedPaintHolding);
 
   EXPECT_TRUE(client_.AllowNonActivatedCrossOriginPaintHolding());
+}
+
+TEST_F(AwContentBrowserClientTest, IsClipboardPasteAllowedNullHost) {
+  EXPECT_FALSE(client_.IsClipboardPasteAllowed(nullptr));
 }
 
 }  // namespace

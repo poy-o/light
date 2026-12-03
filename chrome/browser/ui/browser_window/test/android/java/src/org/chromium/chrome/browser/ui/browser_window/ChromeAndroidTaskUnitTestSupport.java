@@ -55,7 +55,6 @@ import org.chromium.chrome.browser.tabmodel.IncognitoTabModel;
 import org.chromium.chrome.browser.tabmodel.SupportedProfileType;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
-import org.chromium.chrome.browser.ui.browser_window.ChromeAndroidTask.NativeBrowserWindowInterface;
 import org.chromium.chrome.browser.ui.desktop_windowing.AppHeaderUtils;
 import org.chromium.chrome.browser.util.AndroidTaskUtils;
 import org.chromium.components.browser_ui.desktop_windowing.DesktopWindowStateManager;
@@ -638,8 +637,7 @@ public final class ChromeAndroidTaskUnitTestSupport {
     public static MultiInstanceOrchestrator mockMultiInstanceOrchestrator() {
         if (sMultiInstanceOrchestrator != null) return sMultiInstanceOrchestrator;
         sMultiInstanceOrchestrator = mock(MultiInstanceOrchestrator.class);
-        when(sMultiInstanceOrchestrator.createNewWindow(
-                        any(), anyBoolean(), any(), any(), anyInt()))
+        when(sMultiInstanceOrchestrator.createNewWindow(any(), any(), any(), any(), anyInt()))
                 .thenReturn(true);
         when(sMultiInstanceOrchestrator.createNewWindowFromWebContents(
                         any(), any(), any(), any(), any(), anyInt()))

@@ -753,10 +753,6 @@ class MODULES_EXPORT AXObject : public GarbageCollected<AXObject> {
                                        Vector<int>& word_ends,
                                        const String& text);
 
-  // For all inline text boxes and atomic text fields: Returns the length of the
-  // inline's text or the field's value respectively.
-  virtual int TextLength() const;
-
   // Supported on layout inline, layout text, layout replaced, and layout block
   // flow, provided that they are at inline-level, i.e. "display=inline" or
   // "display=inline-block". Also supported on atomic text fields. For all other
@@ -780,23 +776,6 @@ class MODULES_EXPORT AXObject : public GarbageCollected<AXObject> {
   // its internal implementation to assistive software, appearing as a single
   // leaf node in the accessibility tree. It includes <input> and <textarea>.
   virtual int TextOffsetInFormattingContext(int offset) const;
-
-  // For all inline text boxes and atomic text fields. For all other object
-  // types, returns |offset|.
-  //
-  // For inline text boxes: Translates the given character offset to the
-  // equivalent offset in the object's static text or line break parent. If this
-  // object is somehow not a descendant of a block flow in the layout tree,
-  // returns the given offset.
-  //
-  // For example, if the given offset is 0, this would return the number of
-  // characters, excluding any collapsed white space found in the DOM, from the
-  // start of the inline text box's static text parent.
-  //
-  // For atomic text fields: Simply returns |offset|, because atomic text fields
-  // have no collapsed white space and so no translation from a DOM to an
-  // accessible text offset is necessary.
-  virtual int TextOffsetInContainer(int offset) const;
 
   // Properties of interactive elements.
   ax::mojom::blink::DefaultActionVerb Action() const;
@@ -1107,7 +1086,10 @@ class MODULES_EXPORT AXObject : public GarbageCollected<AXObject> {
                                  gfx::Transform& out_container_transform,
                                  bool* clips_children = nullptr) const;
 
-  gfx::RectF LocalBoundingBoxRectForAccessibility();
+  gfx::RectF LocalBoundingBoxRectForAccessibility() const;
+  void InvalidateCachedBoundingBox() {
+    is_cached_local_bounding_box_valid_ = false;
+  }
 
   bool IsInCanvasSubtreeWithoutCanvasTransform() const;
   // Returns the parent node in the flat tree, crossing frame boundaries
@@ -1567,8 +1549,6 @@ class MODULES_EXPORT AXObject : public GarbageCollected<AXObject> {
   // TODO(accessibility): Remove virtual -- the only override is in a unit test.
   virtual void ChildrenChangedWithCleanLayout();
   virtual void HandleActiveDescendantChanged() {}
-  virtual void HandleAutofillSuggestionAvailabilityChanged(
-      WebAXAutofillSuggestionAvailability) {}
   virtual void HandleAriaExpandedChanged() {}
 
   // Static helper functions.
@@ -1791,10 +1771,11 @@ class MODULES_EXPORT AXObject : public GarbageCollected<AXObject> {
   // ::scroll-marker in tabs mode (non-::column case).
   bool cached_is_ignored_as_inside_inactive_scroll_marker_tab_ : 1 = false;
   bool always_load_inline_text_boxes_ : 1 = false;  // Used for Android only.
+  mutable bool is_cached_local_bounding_box_valid_ : 1 = false;
   std::optional<bool> cached_is_on_screen_;
 
   Member<AXObject> cached_live_region_root_;
-  gfx::RectF cached_local_bounding_box_;
+  mutable gfx::RectF cached_local_bounding_box_;
 
   Member<AXObjectCacheImpl> ax_object_cache_;
 

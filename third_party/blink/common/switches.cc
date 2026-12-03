@@ -161,6 +161,15 @@ const char kShowLayoutShiftRegions[] = "show-layout-shift-regions";
 // and study painting behavior.
 const char kShowPaintRects[] = "show-paint-rects";
 
+#if BUILDFLAG(IS_WIN)
+// Suppresses in-process stack trace collection and symbolization when handling
+// intentional renderer crash debug URLs (e.g., chrome://crash). Browser tests
+// set this on Windows to avoid timing out while symbolizing large PDBs via
+// DbgHelp/DIA inside sandboxed renderers. Pass "=0" to keep stack traces
+// enabled.
+const char kSuppressDebugUrlStackTraces[] = "suppress-debug-url-stack-traces";
+#endif
+
 // Controls how text selection granularity changes when touch text selection
 // handles are dragged. Should be "character" or "direction". If not specified,
 // the platform default is used.
@@ -168,18 +177,8 @@ const char kTouchTextSelectionStrategy[] = "touch-selection-strategy";
 const char kTouchTextSelectionStrategy_Character[] = "character";
 const char kTouchTextSelectionStrategy_Direction[] = "direction";
 
-// Override mechanism for preserving the old non-standard behavior of CSS zoom.
-const char kDisableStandardizedBrowserZoom[] =
-    "disable-standardized-browser-zoom";
-
 // Specifies the flags passed to JS engine.
 const char kJavaScriptFlags[] = "js-flags";
-
-// Used to communicate managed policy for WebAudioBypassOutputBuffering.  This
-// feature is typically controlled by a RuntimeEnabledFeature, but requires an
-// enterprise policy override.
-const char kWebAudioBypassOutputBufferingOptOut[] =
-    "web-audio-bypass-output-buffering-opt-out";
 
 const char kDisableBackForwardCacheForWebSockets[] =
     "disable-back-forward-cache-for-web-sockets";

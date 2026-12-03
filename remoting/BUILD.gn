@@ -44,7 +44,7 @@ group("remoting_all") {
       ]
     }
 
-    if (is_win) {
+    if (is_linux || is_win) {
       deps += [ "//remoting/host/crash:remoting_crashpad_tester" ]
     }
 
@@ -113,11 +113,16 @@ test("remoting_unittests") {
     deps += [
       "//remoting/host:unit_tests",
       "//remoting/host/base:unit_tests",
+      "//remoting/test:unit_tests",
       "//ui/gfx",
     ]
     if (is_posix) {
       deps += [ "//remoting/base:security_key_socket_name" ]
     }
+  }
+
+  if (is_linux || is_win) {
+    data_deps += [ "//remoting/host/crash:remoting_crashpad_handler" ]
   }
 
   deps += [ "//third_party/webrtc_overrides:webrtc_component" ]
@@ -130,7 +135,6 @@ test("remoting_unittests") {
 
   if (is_win) {
     defines += [ "_ALT_NO_EXCEPTIONS" ]
-    data_deps += [ "//remoting/host/crash:remoting_crashpad_handler" ]
 
     libs += [
       "comctl32.lib",

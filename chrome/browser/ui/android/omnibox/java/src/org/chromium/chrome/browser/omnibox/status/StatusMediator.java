@@ -150,7 +150,6 @@ public class StatusMediator
     private boolean mVerboseStatusSpaceAvailable;
     private boolean mPageIsPaintPreview;
     private boolean mPageIsOffline;
-    private boolean mIsSecurityViewShown;
     private int mUrlMinWidth;
     private int mSeparatorMinWidth;
     private int mVerboseStatusTextMinWidth;
@@ -526,12 +525,6 @@ public class StatusMediator
         return 0;
     }
 
-    /** Reports whether security icon is shown. */
-    @VisibleForTesting
-    boolean isSecurityViewShown() {
-        return mIsSecurityViewShown;
-    }
-
     /** Compute verbose status text for the current page. */
     private boolean shouldShowVerboseStatusText() {
         return mPageIsOffline || mPageIsPaintPreview;
@@ -592,15 +585,12 @@ public class StatusMediator
     /** Update selection of icon presented on the location bar. */
     @Override
     public void updateLocationBarIcon(@IconTransitionType int transitionType) {
-        mIsSecurityViewShown = false;
-
         @DrawableRes int iconRes = Resources.ID_NULL;
         @ColorRes int tintRes = Resources.ID_NULL;
         @StringRes int toastRes = Resources.ID_NULL;
         @StringRes int descRes = Resources.ID_NULL;
         @StringRes int doubleTapDescriptionRes = R.string.accessibility_toolbar_view_site_info;
         OnClickListener clickListener = null;
-        Bitmap bitmap = null;
         Drawable customDrawable = null;
 
         boolean isHubOrTabSearch = isHubOrTabSearch();
@@ -669,12 +659,10 @@ public class StatusMediator
                 }
                 if (mPageSecurityLevel == ConnectionSecurityLevel.SECURE
                         && (isPageInfoMovedToAppMenu() || !mShowStatusIconForSecureOrigins)) {
-                    mIsSecurityViewShown = false;
                     if (mOnStatusViewHiddenForPageInfoRemoval != null) {
                         mOnStatusViewHiddenForPageInfoRemoval.run();
                     }
                 } else {
-                    mIsSecurityViewShown = true;
                     iconRes = mSecurityIconRes;
                     tintRes = mSecurityIconTintRes;
                     if (isPageInfoMovedToAppMenu()) {
@@ -695,8 +683,6 @@ public class StatusMediator
         StatusIconResource statusIcon = null;
         if (customDrawable != null) {
             statusIcon = new StatusIconResource(customDrawable);
-        } else if (bitmap != null) {
-            statusIcon = new StatusIconResource(/* iconIdentifier= */ null, bitmap, tintRes);
         } else if (iconRes != Resources.ID_NULL) {
             statusIcon = new StatusIconResource(iconRes, tintRes);
         }
@@ -1161,7 +1147,6 @@ public class StatusMediator
                 isInInputSession()
                         || isHubOrTabSearch
                         || mShowStatusIconForSecureOrigins
-                        || mIsSecurityViewShown
                         || hasStatusIconResource()
                         || shouldShowVerboseStatusText());
     }

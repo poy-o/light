@@ -8,6 +8,7 @@
 #import <vector>
 
 #import "base/apple/foundation_util.h"
+#import "base/i18n/language_tag.h"
 #import "base/memory/ptr_util.h"
 #import "base/strings/utf_string_conversions.h"
 #import "base/task/thread_pool/thread_pool_instance.h"
@@ -313,6 +314,10 @@ class AutofillControllerTest : public PlatformTest {
       size_t expected_number_of_forms,
       size_t expected_number_of_calls = 1);
 
+  // Returns saved Autocomplete entries for `name`.
+  std::vector<AutocompleteEntry> GetAutocompleteEntries(
+      const std::u16string& name);
+
   void LoadHtmlAndInitRendererIds(NSString* html);
 
   // Fails if the specified metric was not registered the given number of times.
@@ -478,6 +483,24 @@ bool AutofillControllerTest::LoadHtmlAndWaitForFormFetched(
   return autofill_manager->waiter().Wait(expected_number_of_calls) &&
          test_api(*autofill_manager).form_structures().size() ==
              expected_number_of_forms;
+}
+
+std::vector<AutocompleteEntry> AutofillControllerTest::GetAutocompleteEntries(
+    const std::u16string& name) {
+  scoped_refptr<AutofillWebDataService> web_data_service =
+      ios::WebDataServiceFactory::GetAutofillWebDataForProfile(
+          profile_.get(), ServiceAccessType::EXPLICIT_ACCESS);
+  base::test::TestFuture<WebDataServiceBase::Handle,
+                         std::unique_ptr<WDTypedResult>>
+      future;
+  web_data_service->GetFormValuesForElementName(name, std::u16string(),
+                                                /*limit=*/1,
+                                                future.GetCallback());
+  base::ThreadPoolInstance::Get()->FlushForTesting();
+  web::test::WaitForBackgroundTasks();
+  return static_cast<WDResult<std::vector<AutocompleteEntry>>&>(
+             *future.Get<1>())
+      .GetValue();
 }
 
 void AutofillControllerTest::ExpectMetric(const std::string& histogram_name,
@@ -915,11 +938,20 @@ TEST_F(AutofillControllerTest, ProfileImport) {
     FAIL() << "Not exactly one profile found after attempted import";
   }
   const AutofillProfile& profile = *profiles[0];
-  EXPECT_EQ(u"Homer Simpson", profile.GetInfo(NAME_FULL, "en-US"));
-  EXPECT_EQ(u"123 Main Street", profile.GetInfo(ADDRESS_HOME_LINE1, "en-US"));
-  EXPECT_EQ(u"Springfield", profile.GetInfo(ADDRESS_HOME_CITY, "en-US"));
-  EXPECT_EQ(u"IL", profile.GetInfo(ADDRESS_HOME_STATE, "en-US"));
-  EXPECT_EQ(u"55123", profile.GetInfo(ADDRESS_HOME_ZIP, "en-US"));
+  EXPECT_EQ(
+      u"Homer Simpson",
+      profile.GetInfo(NAME_FULL, base::i18n::GetKnownLanguageTag("en-US")));
+  EXPECT_EQ(u"123 Main Street",
+            profile.GetInfo(ADDRESS_HOME_LINE1,
+                            base::i18n::GetKnownLanguageTag("en-US")));
+  EXPECT_EQ(u"Springfield",
+            profile.GetInfo(ADDRESS_HOME_CITY,
+                            base::i18n::GetKnownLanguageTag("en-US")));
+  EXPECT_EQ(u"IL", profile.GetInfo(ADDRESS_HOME_STATE,
+                                   base::i18n::GetKnownLanguageTag("en-US")));
+  EXPECT_EQ(u"55123",
+            profile.GetInfo(ADDRESS_HOME_ZIP,
+                            base::i18n::GetKnownLanguageTag("en-US")));
 }
 
 void AutofillControllerTest::SetUpForSuggestions(
@@ -1078,6 +1110,77 @@ TEST_F(AutofillControllerTest, KeyValueImport) {
   }
 }
 
+// Tests that a password field toggled to type='text' before submission is not
+// saved to Autocomplete.
+TEST_F(AutofillControllerTest, RevealedPasswordNotSavedToAutocomplete) {
+  NSString* const kLoginFormHtml =
+      @"<form action='/login' method='post'>"
+       "<input id='user' type='text' name='user'>"
+       "<input id='pass' type='password' name='pass'>"
+       "<input id='submit' type='submit' value='Log in'>"
+       "</form>";
+  ASSERT_TRUE(LoadHtmlAndWaitForFormFetched(kLoginFormHtml, 1));
+
+  // Enter credentials and reveal the password via type='text'.
+  web::test::ExecuteJavaScript(
+      @"document.getElementById('user').value = 'alice';"
+       "document.getElementById('pass').value = 'secret_password';"
+       "document.getElementById('pass').type = 'text';",
+      web_state());
+
+  // Rescan after revealing to ensure JS still reports the field as a password
+  // rather than relying on the pre-reveal cache.
+  BrowserAutofillManager* autofill_manager = autofill_manager_for_main_frame();
+  TestAutofillManagerWaiter waiter(*autofill_manager,
+                                   {AutofillManagerEvent::kFormsSeen});
+  static_cast<AutofillDriverIOS&>(autofill_manager->driver())
+      .ScanForms(/*immediately=*/true);
+  ASSERT_TRUE(waiter.Wait(1));
+
+  TestAutofillManagerWaiter submit_waiter(
+      *autofill_manager, {AutofillManagerEvent::kFormSubmitted});
+  web::test::ExecuteJavaScript(@"document.getElementById('submit').click();",
+                               web_state());
+  ASSERT_TRUE(submit_waiter.Wait(1));
+
+  EXPECT_THAT(
+      GetAutocompleteEntries(u"user"),
+      ElementsAre(Property(&AutocompleteEntry::key,
+                           Property(&AutocompleteKey::value, u"alice"))));
+  EXPECT_THAT(GetAutocompleteEntries(u"pass"), IsEmpty());
+}
+
+// Tests that a revealed password submitted via programmatic `form.submit()`
+// is not saved to Autocomplete.
+TEST_F(AutofillControllerTest,
+       RevealedPasswordNotSavedToAutocomplete_ProgrammaticSubmit) {
+  NSString* const kLoginFormHtml =
+      @"<form action='/login' method='post'>"
+       "<input id='user' type='text' name='user'>"
+       "<input id='pass' type='password' name='pass'>"
+       "</form>";
+  ASSERT_TRUE(LoadHtmlAndWaitForFormFetched(kLoginFormHtml, 1));
+
+  // Enter credentials, reveal the password via type='text', and submit via
+  // `form.submit()`.
+  TestAutofillManagerWaiter submit_waiter(
+      *autofill_manager_for_main_frame(),
+      {AutofillManagerEvent::kFormSubmitted});
+  web::test::ExecuteJavaScript(
+      @"document.getElementById('user').value = 'alice';"
+       "document.getElementById('pass').value = 'secret_password';"
+       "document.getElementById('pass').type = 'text';"
+       "document.forms[0].submit();",
+      web_state());
+  ASSERT_TRUE(submit_waiter.Wait(1));
+
+  EXPECT_THAT(
+      GetAutocompleteEntries(u"user"),
+      ElementsAre(Property(&AutocompleteEntry::key,
+                           Property(&AutocompleteKey::value, u"alice"))));
+  EXPECT_THAT(GetAutocompleteEntries(u"pass"), IsEmpty());
+}
+
 void AutofillControllerTest::SetUpKeyValueData() {
   scoped_refptr<AutofillWebDataService> web_data_service =
       ios::WebDataServiceFactory::GetAutofillWebDataForProfile(
@@ -1205,12 +1308,18 @@ TEST_F(AutofillControllerTest, CreditCardImport) {
       personal_data_manager->payments_data_manager().GetCreditCards();
   ASSERT_EQ(1U, credit_cards.size());
   const CreditCard& credit_card = *credit_cards[0];
-  EXPECT_EQ(u"Superman", credit_card.GetInfo(CREDIT_CARD_NAME_FULL, "en-US"));
+  EXPECT_EQ(u"Superman",
+            credit_card.GetInfo(CREDIT_CARD_NAME_FULL,
+                                base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_EQ(u"4000444444444444",
-            credit_card.GetInfo(CREDIT_CARD_NUMBER, "en-US"));
-  EXPECT_EQ(u"11", credit_card.GetInfo(CREDIT_CARD_EXP_MONTH, "en-US"));
+            credit_card.GetInfo(CREDIT_CARD_NUMBER,
+                                base::i18n::GetKnownLanguageTag("en-US")));
+  EXPECT_EQ(u"11",
+            credit_card.GetInfo(CREDIT_CARD_EXP_MONTH,
+                                base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_EQ(u"2999",
-            credit_card.GetInfo(CREDIT_CARD_EXP_4_DIGIT_YEAR, "en-US"));
+            credit_card.GetInfo(CREDIT_CARD_EXP_4_DIGIT_YEAR,
+                                base::i18n::GetKnownLanguageTag("en-US")));
 
   histogram_tester_->ExpectUniqueSample(
       /*name=*/kAutofillSubmissionDetectionSourceHistogram,
@@ -1264,12 +1373,18 @@ TEST_F(AutofillControllerTest, CreditCardImportAfterFormRemoval) {
       personal_data_manager->payments_data_manager().GetCreditCards();
   ASSERT_EQ(1U, credit_cards.size());
   const CreditCard& credit_card = *credit_cards[0];
-  EXPECT_EQ(u"Superman", credit_card.GetInfo(CREDIT_CARD_NAME_FULL, "en-US"));
+  EXPECT_EQ(u"Superman",
+            credit_card.GetInfo(CREDIT_CARD_NAME_FULL,
+                                base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_EQ(u"4000444444444444",
-            credit_card.GetInfo(CREDIT_CARD_NUMBER, "en-US"));
-  EXPECT_EQ(u"11", credit_card.GetInfo(CREDIT_CARD_EXP_MONTH, "en-US"));
+            credit_card.GetInfo(CREDIT_CARD_NUMBER,
+                                base::i18n::GetKnownLanguageTag("en-US")));
+  EXPECT_EQ(u"11",
+            credit_card.GetInfo(CREDIT_CARD_EXP_MONTH,
+                                base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_EQ(u"2999",
-            credit_card.GetInfo(CREDIT_CARD_EXP_4_DIGIT_YEAR, "en-US"));
+            credit_card.GetInfo(CREDIT_CARD_EXP_4_DIGIT_YEAR,
+                                base::i18n::GetKnownLanguageTag("en-US")));
 
   histogram_tester_->ExpectUniqueSample(
       /*name=*/kAutofillSubmissionDetectionSourceHistogram,
@@ -1350,12 +1465,18 @@ TEST_F(AutofillControllerTest,
   ASSERT_EQ(1U, credit_cards.size());
   const CreditCard& credit_card = *credit_cards[0];
 
-  EXPECT_EQ(u"Chuck", credit_card.GetInfo(CREDIT_CARD_NAME_FULL, "en-US"));
+  EXPECT_EQ(u"Chuck",
+            credit_card.GetInfo(CREDIT_CARD_NAME_FULL,
+                                base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_EQ(u"5425233430109903",
-            credit_card.GetInfo(CREDIT_CARD_NUMBER, "en-US"));
-  EXPECT_EQ(u"12", credit_card.GetInfo(CREDIT_CARD_EXP_MONTH, "en-US"));
+            credit_card.GetInfo(CREDIT_CARD_NUMBER,
+                                base::i18n::GetKnownLanguageTag("en-US")));
+  EXPECT_EQ(u"12",
+            credit_card.GetInfo(CREDIT_CARD_EXP_MONTH,
+                                base::i18n::GetKnownLanguageTag("en-US")));
   EXPECT_EQ(u"2998",
-            credit_card.GetInfo(CREDIT_CARD_EXP_4_DIGIT_YEAR, "en-US"));
+            credit_card.GetInfo(CREDIT_CARD_EXP_4_DIGIT_YEAR,
+                                base::i18n::GetKnownLanguageTag("en-US")));
 }
 
 // Checks that an HTML page containing a profile-type formless form which is
@@ -1397,11 +1518,20 @@ TEST_F(AutofillControllerTest, ProfileImportAfterFormlessFormRemoval) {
     FAIL() << "Not exactly one profile found after attempted import";
   }
   const AutofillProfile& profile = *profiles[0];
-  EXPECT_EQ(u"Homer Simpson", profile.GetInfo(NAME_FULL, "en-US"));
-  EXPECT_EQ(u"123 Main Street", profile.GetInfo(ADDRESS_HOME_LINE1, "en-US"));
-  EXPECT_EQ(u"Springfield", profile.GetInfo(ADDRESS_HOME_CITY, "en-US"));
-  EXPECT_EQ(u"IL", profile.GetInfo(ADDRESS_HOME_STATE, "en-US"));
-  EXPECT_EQ(u"55123", profile.GetInfo(ADDRESS_HOME_ZIP, "en-US"));
+  EXPECT_EQ(
+      u"Homer Simpson",
+      profile.GetInfo(NAME_FULL, base::i18n::GetKnownLanguageTag("en-US")));
+  EXPECT_EQ(u"123 Main Street",
+            profile.GetInfo(ADDRESS_HOME_LINE1,
+                            base::i18n::GetKnownLanguageTag("en-US")));
+  EXPECT_EQ(u"Springfield",
+            profile.GetInfo(ADDRESS_HOME_CITY,
+                            base::i18n::GetKnownLanguageTag("en-US")));
+  EXPECT_EQ(u"IL", profile.GetInfo(ADDRESS_HOME_STATE,
+                                   base::i18n::GetKnownLanguageTag("en-US")));
+  EXPECT_EQ(u"55123",
+            profile.GetInfo(ADDRESS_HOME_ZIP,
+                            base::i18n::GetKnownLanguageTag("en-US")));
 
   histogram_tester_->ExpectUniqueSample(
       /*name=*/kAutofillSubmissionDetectionSourceHistogram,

@@ -165,7 +165,6 @@ suite('OmniboxPopupSearchboxTest', function() {
       composeboxShowContextMenuDescription: false,
       addContext: 'Add tabs and more',
       contextButtonShapeIsOblong: false,
-      contextualMenuUsePecApi: true,
       omniboxSearchOrTypeUrlPlaceholder: 'Search $1 or type a URL',
       omniboxAskOrTypeUrlPlaceholder: 'Ask $1 or type a URL',
     });
@@ -786,43 +785,102 @@ suite('OmniboxPopupSearchboxTest', function() {
     assertFalse(searchbox.dropdownIsVisible);
   });
 
-  // TODO(crbug.com/529516876): Fix and re-enable
-  test.skip('SuppressesSelectionChangedDuringComposition', async () => {
-    // Focus the input so it's the active element.
-    const input = searchbox.$.input.inputElement;
-    input.focus();
+  // Shows "exa[mple.com]", i.e. the results for "exa", whose default match
+  // inline autocompletes "mple.com".
+  async function showInlineAutocompletion() {
+    searchbox.lastQueriedInput = 'exa';
+    searchbox.activeQueryId = 0;
+    testProxy.page.autocompleteResultChanged(createAutocompleteResult({
+      input: 'exa',
+      matches: [
+        createSearchMatch({
+          allowedToBeDefaultMatch: true,
+          fillIntoEdit: 'example.com',
+          inlineAutocompletion: 'mple.com',
+        }),
+      ],
+    }));
+    await microtasksFinished();
+    assertTrue(searchbox.dropdownIsVisible);
+    assertEquals('example.com', searchbox.$.input.inputElement.value);
+    const lastInput = searchbox.$.input.lastInput();
+    assertTrue(!!lastInput);
+    assertEquals('mple.com', lastInput.inline);
+  }
+
+  test('ResultsWithoutMatchesKeepInlineAutocompletion', async () => {
+    await showInlineAutocompletion();
+
+    // Results without matches arrive, e.g. when moving the window stops
+    // autocomplete.
+    testProxy.page.autocompleteResultChanged(
+        createAutocompleteResult({input: 'exa', matches: []}));
     await microtasksFinished();
 
+    // The dropdown closes, but the inline autocompletion is kept.
+    assertFalse(searchbox.dropdownIsVisible);
+    assertEquals('example.com', searchbox.$.input.inputElement.value);
+    const lastInput = searchbox.$.input.lastInput();
+    assertTrue(!!lastInput);
+    assertEquals('exa', lastInput.text);
+    assertEquals('mple.com', lastInput.inline);
+  });
+
+  test(
+      'ResultsWithoutMatchesRemoveInlineAutocompletionFromOlderResults',
+      async () => {
+        await showInlineAutocompletion();
+
+        // The user types the next character of the inline autocompletion,
+        // which keeps the rest of it until the results for "exam" arrive.
+        searchbox.$.input.setInput({text: 'exam', inline: 'ple.com'});
+        searchbox.lastQueriedInput = 'exam';
+        await microtasksFinished();
+
+        // Results without matches arrive for "exam". The inline
+        // autocompletion came from the results for "exa", so it's removed.
+        testProxy.page.autocompleteResultChanged(
+            createAutocompleteResult({input: 'exam', matches: []}));
+        await microtasksFinished();
+
+        assertFalse(searchbox.dropdownIsVisible);
+        assertEquals('exam', searchbox.$.input.inputElement.value);
+        const lastInput = searchbox.$.input.lastInput();
+        assertTrue(!!lastInput);
+        assertEquals('', lastInput.inline);
+      });
+
+  test('SuppressesSelectionChangedDuringComposition', async () => {
     callbackRouter.setInputState(createDefaultOmniboxInputState({
       text: 'CJK text',
       userInputInProgress: true,
       isFocused: true,
     }));
     await microtasksFinished();
+    const input = searchbox.$.input.inputElement;
+    assertEquals(searchbox.$.input, searchbox.shadowRoot.activeElement);
+    // Let the 'selectionchange' events for showing the text be delivered.
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    await microtasksFinished();
+
+    // Start an IME composition.
+    searchbox.$.input.dispatchEvent(new CustomEvent('compositionstart'));
     handler.reset();
 
-    // Send `focusin` event to clear `pendingFocusSelection_`.
-    searchbox.$.input.dispatchEvent(new Event('focusin', {bubbles: true}));
-    await microtasksFinished();
-
-    // Start IME composition.
-    searchbox.$.input.dispatchEvent(new CustomEvent('compositionstart'));
-    await microtasksFinished();
-
-    // Change selection while composing.
+    // The browser isn't told about a selection change while composing. Wait for
+    // Blink's own 'selectionchange' event, rather than dispatching one, so that
+    // it can't arrive after the composition ends.
+    const selectionChanged = eventToPromise('selectionchange', document);
     input.setSelectionRange(1, 4);
-    document.dispatchEvent(new Event('selectionchange'));
-    await microtasksFinished();
-
-    // Verify onSelectionChanged was suppressed.
+    await selectionChanged;
     assertEquals(0, handler.getCallCount('onSelectionChanged'));
 
-    // End IME composition.
+    // It's told about the selection once the composition ends.
     searchbox.$.input.dispatchEvent(new CustomEvent('compositionend'));
-    await microtasksFinished();
-
-    // Verify onSelectionChanged is sent once composition ends.
     assertEquals(1, handler.getCallCount('onSelectionChanged'));
+    const [selection] = handler.getArgs('onSelectionChanged')[0];
+    assertEquals(1, selection.start);
+    assertEquals(4, selection.end);
   });
 
   // Shows tab 1's draft in the focused input. Returns a list that collects the
@@ -5500,7 +5558,6 @@ suite('OmniboxPopupSearchboxTest', function() {
        loadTimeData.overrideValues({
          omniboxAimPopupEnabled: true,
          hideClassicContextButton: false,
-         contextualMenuUsePecApi: true,
          searchboxLayoutMode: 'TallBottomContext',
          composeboxShowChip: true,
        });
@@ -5535,7 +5592,6 @@ suite('OmniboxPopupSearchboxTest', function() {
        loadTimeData.overrideValues({
          omniboxAimPopupEnabled: true,
          hideClassicContextButton: false,
-         contextualMenuUsePecApi: true,
          composeboxShowContextMenuDescription: true,
          searchboxLayoutMode: 'TallBottomContext',
        });
@@ -5571,7 +5627,6 @@ suite('OmniboxPopupSearchboxTest', function() {
        document.body.innerHTML = window.trustedTypes!.emptyHTML;
        loadTimeData.overrideValues({
          hideClassicContextButton: true,
-         contextualMenuUsePecApi: true,
        });
        localSearchbox = document.createElement('omnibox-popup-searchbox');
        localSearchbox.dropdownIsVisible = true;
@@ -5660,7 +5715,6 @@ suite('OmniboxPopupSearchboxTest', function() {
        document.body.innerHTML = window.trustedTypes!.emptyHTML;
        loadTimeData.overrideValues({
          hideClassicContextButton: false,
-         contextualMenuUsePecApi: true,
          searchboxLayoutMode: 'TallBottomContext',
        });
        localSearchbox = document.createElement('omnibox-popup-searchbox');
@@ -5694,7 +5748,6 @@ suite('OmniboxPopupSearchboxTest', function() {
        document.body.innerHTML = window.trustedTypes!.emptyHTML;
        loadTimeData.overrideValues({
          hideClassicContextButton: false,
-         contextualMenuUsePecApi: true,
          searchboxLayoutMode: 'TallBottomContext',
        });
        localSearchbox = document.createElement('omnibox-popup-searchbox');
@@ -6704,7 +6757,6 @@ suite('OmniboxPopupSearchboxTest', function() {
    document.body.innerHTML = window.trustedTypes!.emptyHTML;
    loadTimeData.overrideValues({
      hideClassicContextButton: false,
-     contextualMenuUsePecApi: true,
      searchboxLayoutMode: 'TallBottomContext',
      composeboxShowChip: false,
      composeboxShowLensIcon: true,
@@ -6739,7 +6791,6 @@ suite('OmniboxPopupSearchboxTest', function() {
    document.body.innerHTML = window.trustedTypes!.emptyHTML;
    loadTimeData.overrideValues({
      hideClassicContextButton: false,
-     contextualMenuUsePecApi: true,
      searchboxLayoutMode: 'TallBottomContext',
      composeboxShowChip: true,
      composeboxShowLensIcon: false,
@@ -6774,7 +6825,6 @@ suite('OmniboxPopupSearchboxTest', function() {
    document.body.innerHTML = window.trustedTypes!.emptyHTML;
    loadTimeData.overrideValues({
      hideClassicContextButton: false,
-     contextualMenuUsePecApi: true,
      searchboxLayoutMode: 'TallBottomContext',
      composeboxShowChip: true,
      composeboxShowCurrentTabChip: true,
@@ -6855,7 +6905,6 @@ suite('OmniboxPopupSearchboxTest', function() {
        document.body.innerHTML = window.trustedTypes!.emptyHTML;
        loadTimeData.overrideValues({
          hideClassicContextButton: false,
-         contextualMenuUsePecApi: true,
          searchboxLayoutMode: 'TallBottomContext',
        });
        const localSearchbox = document.createElement('omnibox-popup-searchbox');
@@ -6996,7 +7045,6 @@ suite('OmniboxPopupSearchboxTest', function() {
    document.body.innerHTML = window.trustedTypes!.emptyHTML;
    loadTimeData.overrideValues({
      hideClassicContextButton: false,
-     contextualMenuUsePecApi: true,
      searchboxLayoutMode: 'TallBottomContext',
      composeboxShowChip: false,
      composeboxShowLensIcon: true,
@@ -7077,7 +7125,6 @@ suite('OmniboxPopupSearchboxTest', function() {
    document.body.innerHTML = window.trustedTypes!.emptyHTML;
    loadTimeData.overrideValues({
      hideClassicContextButton: false,
-     contextualMenuUsePecApi: true,
      searchboxLayoutMode: 'TallBottomContext',
      composeboxShowChip: true,
      composeboxShowLensIcon: false,
@@ -7161,7 +7208,6 @@ suite('OmniboxPopupSearchboxTest', function() {
        document.body.innerHTML = window.trustedTypes!.emptyHTML;
        loadTimeData.overrideValues({
          hideClassicContextButton: false,
-         contextualMenuUsePecApi: true,
          searchboxLayoutMode: 'TallBottomContext',
          composeboxShowChip: true,
          composeboxShowCurrentTabChip: true,

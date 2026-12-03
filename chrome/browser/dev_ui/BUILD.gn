@@ -3,6 +3,7 @@
 # found in the LICENSE file.
 
 import("//chrome/android/features/dev_ui/dev_ui_module.gni")
+import("//chrome/browser/ttc/core/buildflags.gni")
 
 if (is_android && dfmify_dev_ui) {
   source_set("dev_ui") {
@@ -27,9 +28,11 @@ if (is_android && dfmify_dev_ui) {
       "//chrome/android/modules/dev_ui/provider:native",
       "//chrome/browser:resources",
       "//chrome/browser/browser_actuator/internals",
+      "//chrome/browser/ttc/core:buildflags",
       "//chrome/common",
       "//components/commerce/core:commerce_constants",
       "//components/history_clusters/history_clusters_internals/webui:constants",
+      "//components/on_device_translation/buildflags",
       "//components/optimization_guide/optimization_guide_internals/webui:url_constants",
       "//components/private_ai/private_ai_internals/webui:url_constants",
       "//components/strings:components_strings_grit",
@@ -41,6 +44,10 @@ if (is_android && dfmify_dev_ui) {
       "//ui/strings:ui_strings_grit",
       "//url",
     ]
+
+    if (enable_ttc_debug_tools) {
+      deps += [ "//chrome/browser/ttc/debug:webui" ]
+    }
   }
 
   source_set("unit_tests") {
@@ -52,6 +59,7 @@ if (is_android && dfmify_dev_ui) {
       "//chrome/android/modules/dev_ui/provider:native",
       "//chrome/test:test_support",
       "//chrome/test/base:chrome_render_view_host_test_harness",
+      "//components/on_device_translation/buildflags",
       "//content/public/common",
       "//content/test:test_support",
       "//net",

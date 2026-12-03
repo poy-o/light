@@ -95,11 +95,11 @@ HistogramBase* SparseHistogram::FactoryGet(std::string_view name,
 // static
 std::unique_ptr<HistogramBase> SparseHistogram::PersistentCreate(
     PersistentHistogramAllocator* allocator,
-    DurableStringView durable_name,
+    HistogramBase::NameStorage name,
     uint64_t name_hash,
     HistogramSamples::Metadata* meta,
     HistogramSamples::Metadata* logged_meta) {
-  return WrapUnique(new SparseHistogram(allocator, durable_name, name_hash,
+  return WrapUnique(new SparseHistogram(allocator, std::move(name), name_hash,
                                         meta, logged_meta));
 }
 
@@ -216,18 +216,18 @@ void SparseHistogram::SerializeInfoImpl(Pickle* pickle) const {
 
 SparseHistogram::SparseHistogram(DurableStringView durable_name,
                                  uint64_t name_hash)
-    : HistogramBase(durable_name),
+    : HistogramBase(NameStorage(durable_name)),
       unlogged_samples_(new SampleMap(name_hash)),
       logged_samples_(new SampleMap(unlogged_samples_->id())) {
   DCHECK_EQ(name_hash, HashMetricName(*durable_name)) << "Name hash mismatch";
 }
 
 SparseHistogram::SparseHistogram(PersistentHistogramAllocator* allocator,
-                                 DurableStringView durable_name,
+                                 HistogramBase::NameStorage name,
                                  uint64_t name_hash,
                                  HistogramSamples::Metadata* meta,
                                  HistogramSamples::Metadata* logged_meta)
-    : HistogramBase(durable_name),
+    : HistogramBase(std::move(name)),
       // While other histogram types maintain a static vector of values with
       // sufficient space for both "active" and "logged" samples, with each
       // SampleVector being given the appropriate half, sparse histograms
@@ -242,7 +242,8 @@ SparseHistogram::SparseHistogram(PersistentHistogramAllocator* allocator,
       logged_samples_(new PersistentSampleMap(unlogged_samples_->id() + 1,
                                               allocator,
                                               logged_meta)) {
-  DCHECK_EQ(name_hash, HashMetricName(*durable_name)) << "Name hash mismatch";
+  DCHECK_EQ(name_hash, HashMetricName(histogram_name()))
+      << "Name hash mismatch";
 }
 
 HistogramBase* SparseHistogram::DeserializeInfoImpl(PickleIterator* iter,
@@ -256,12 +257,10 @@ HistogramBase* SparseHistogram::DeserializeInfoImpl(PickleIterator* iter,
 
   flags &= ~HistogramBase::kIPCSerializationSourceFlag;
 
-  std::string_view name_to_use = histogram_name;
-  if (mapper) {
-    name_to_use = mapper.Run(histogram_name);
-    if (name_to_use.empty()) {
-      return DummyHistogram::GetInstance();
-    }
+  std::string_view name_to_use =
+      MapHistogramName(histogram_name, &flags, mapper);
+  if (name_to_use.empty()) {
+    return nullptr;
   }
 
   return SparseHistogram::FactoryGet(name_to_use, flags);

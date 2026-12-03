@@ -4,6 +4,7 @@
 
 #include "third_party/blink/renderer/core/fetch/form_data_bytes_consumer.h"
 
+#include "base/containers/span.h"
 #include "base/debug/dump_without_crashing.h"
 #include "third_party/blink/public/platform/platform.h"
 #include "third_party/blink/public/platform/task_type.h"
@@ -23,6 +24,13 @@
 #include "third_party/blink/renderer/platform/wtf/text/text_encoding.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 #include "third_party/blink/renderer/platform/wtf/vector.h"
+
+#if defined(THREAD_SANITIZER)
+#include "base/numerics/safe_conversions.h"
+#include "third_party/blink/renderer/core/typed_arrays/dom_array_buffer_util.h"
+#else
+#include <atomic>
+#endif
 
 namespace blink {
 
@@ -504,6 +512,23 @@ class UniversalBytesConsumer final : public BytesConsumer {
   Member<BytesConsumer> bytes_consumer_;
 };
 
+#if defined(THREAD_SANITIZER)
+scoped_refptr<EncodedFormData> CreateEncodedFormData(DOMArrayBufferView* view) {
+  if (!view->IsShared()) {
+    return EncodedFormData::Create(view->ByteSpan());
+  }
+  base::span<const uint8_t> shared_bytes = view->ByteSpanMaybeShared();
+  Vector<char> copied_bytes(
+      base::checked_cast<wtf_size_t>(shared_bytes.size()));
+  MemcpyFromUntrustedSharedMemory(base::as_writable_byte_span(copied_bytes),
+                                  shared_bytes);
+  scoped_refptr<EncodedFormData> form_data = EncodedFormData::Create();
+  form_data->MutableElements().push_back(
+      FormDataElement(std::move(copied_bytes)));
+  return form_data;
+}
+#endif
+
 }  // namespace
 
 FormDataBytesConsumer::FormDataBytesConsumer(const String& string)
@@ -513,8 +538,21 @@ FormDataBytesConsumer::FormDataBytesConsumer(const String& string)
 FormDataBytesConsumer::FormDataBytesConsumer(DOMArrayBuffer* buffer)
     : FormDataBytesConsumer(buffer->ByteSpan()) {}
 
+#if defined(THREAD_SANITIZER)
 FormDataBytesConsumer::FormDataBytesConsumer(DOMArrayBufferView* view)
-    : FormDataBytesConsumer(view->ByteSpan()) {}
+    : impl_(MakeGarbageCollected<DataOnlyBytesConsumer>(
+          CreateEncodedFormData(view))) {}
+#else
+FormDataBytesConsumer::FormDataBytesConsumer(DOMArrayBufferView* view)
+    : FormDataBytesConsumer(view->ByteSpanMaybeShared()) {
+  if (view->IsShared()) {
+    // The constructor call above copied the contents of the
+    // SharedArrayBuffer. This compiler memory barrier ensures that the compiler
+    // will not substitute a read from the copy with a read from the original.
+    std::atomic_signal_fence(std::memory_order_acq_rel);
+  }
+}
+#endif
 
 FormDataBytesConsumer::FormDataBytesConsumer(SegmentedBuffer&& buffer)
     : impl_(MakeGarbageCollected<DataOnlyBytesConsumer>(

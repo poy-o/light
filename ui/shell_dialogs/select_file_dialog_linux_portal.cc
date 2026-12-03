@@ -7,6 +7,7 @@
 #include <string_view>
 
 #include "base/check.h"
+#include "base/environment.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
@@ -61,6 +62,8 @@ constexpr char kFileChooserOptionModal[] = "modal";
 constexpr uint32_t kFileChooserFilterKindGlob = 0;
 
 constexpr char kFileUriPrefix[] = "file://";
+
+constexpr char kNoPortalFileDialogEnvVar[] = "NO_CHROME_XDG_PORTAL_FILE_DIALOG";
 
 std::vector<uint8_t> PathToByteArray(const base::FilePath& path) {
   std::vector<uint8_t> bytes(path.value().begin(), path.value().end());
@@ -154,6 +157,16 @@ void SelectFileDialogLinuxPortal::SelectFileImpl(
   std::optional<GURL> caller_copy;
   if (caller) {
     caller_copy = *caller;
+  }
+
+  // Lets users of desktops with a broken portal use the in-process dialog.
+  if (base::Environment::Create()->HasVar(kNoPortalFileDialogEnvVar)) {
+    title_ = title;
+    default_path_ = default_path;
+    default_extension_ = default_extension;
+    caller_ = std::move(caller_copy);
+    ShowFallbackDialog();
+    return;
   }
 
   // Defer the dialog until Enter and Space are released so that a held key
@@ -254,15 +267,12 @@ SelectFileDialogLinuxPortal::BuildFilterSet() {
       continue;
     }
 
-    // If there is no matching description, use a default description based on
-    // the filter.
+    // Name the filter after its description, if any, and its patterns.
+    std::u16string_view description;
     if (i < file_types().extension_description_overrides.size()) {
-      filter.name =
-          base::UTF16ToUTF8(file_types().extension_description_overrides[i]);
+      description = file_types().extension_description_overrides[i];
     }
-    if (filter.name.empty()) {
-      filter.name = base::JoinString(original_patterns, ",");
-    }
+    filter.name = GetFilterName(description, original_patterns);
 
     // The -1 is required to match against the right filter because
     // |file_type_index_| is 1-indexed.

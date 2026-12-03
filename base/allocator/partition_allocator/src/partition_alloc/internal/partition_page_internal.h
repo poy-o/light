@@ -5,6 +5,7 @@
 #ifndef PARTITION_ALLOC_INTERNAL_PARTITION_PAGE_INTERNAL_H_
 #define PARTITION_ALLOC_INTERNAL_PARTITION_PAGE_INTERNAL_H_
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 
@@ -35,23 +36,7 @@
 namespace partition_alloc::internal {
 
 PA_ALWAYS_INLINE bool SlotSpanMetadata::CanStoreRawSize() const {
-#if defined(THREAD_SANITIZER)
-  // `can_store_raw_size_` is a cache of the value in the bucket, stored there
-  // to avoid touching `bucket`. It causes issues with TSAN, since it is part
-  // of a bitfield along with non-constant values.
-  //
-  // The warning is correct, though it is extremely unlikely to cause issues
-  // in practice, as the element in the bitfield is constant, so the only case
-  // where it would cause issue is when a non-atomic read to a variable can
-  // give garbage results, where the bits are neither from the old nor the new
-  // value.
-  //
-  // TODO(crbug.com/437026570): Fix that properly, rather than relying on
-  // effectively a suppression.
-  return bucket->CanStoreRawSize();
-#else
   return can_store_raw_size_;
-#endif
 }
 // Returns the total size of the slots that are currently provisioned.
 PA_ALWAYS_INLINE size_t SlotSpanMetadata::GetProvisionedSize() const {
@@ -87,7 +72,13 @@ PA_ALWAYS_INLINE size_t SlotSpanMetadata::GetUtilizedSlotSize() const {
   if (!CanStoreRawSize()) [[likely]] {
     return bucket->slot_size;
   }
-  return GetRawSize();
+  // Called on a known-live allocation (e.g. `GetSlotUsableSize()`, `Free()`, or
+  // BRP bounds checks), where the caller owns or inspects the live slot without
+  // holding `PartitionRootLock()`. Background heap walkers that do not own the
+  // slot (such as `PartitionPurgeSlotSpan()` and
+  // `PartitionDumpSlotSpanStats()`) must call `GetRawSize(root)` under
+  // `PartitionRootLock(root)` instead.
+  return GetRawSizeUnsynchronized();
 }
 
 // This includes padding due to rounding done at allocation; we don't know the
@@ -102,7 +93,10 @@ PA_ALWAYS_INLINE bool SlotSpanMetadata::freelist_is_sorted() const {
   return freelist_is_sorted_;
 }
 
-PA_ALWAYS_INLINE void SlotSpanMetadata::set_freelist_sorted() {
+PA_ALWAYS_INLINE void SlotSpanMetadata::set_freelist_sorted(PartitionRoot* root)
+    PA_EXCLUSIVE_LOCKS_REQUIRED(PartitionRootLock(root)) {
+  DCheckRootLockIsAcquired(root);
+  PA_DCHECK(ToSuperPageExtent()->root == root);
   freelist_is_sorted_ = true;
 }
 
@@ -110,7 +104,6 @@ inline constexpr SlotSpanMetadata::SlotSpanMetadata() noexcept
     : num_allocated_slots(0u),
       num_unprovisioned_slots(0u),
       marked_full(0u),
-      can_store_raw_size_(0u),
       freelist_is_sorted_(1u),
       in_empty_cache_(0u),
       empty_cache_index_(0u) {}
@@ -121,8 +114,10 @@ PA_ALWAYS_INLINE PartitionPageMetadata* PartitionSuperPageToMetadataArea(
     [[maybe_unused]] std::ptrdiff_t offset) {
   // This can't be just any super page, but it has to be the first super page of
   // the reservation, as we assume here that the metadata is near its beginning.
-  PA_DCHECK(
-      ReservationOffsetTable::Get(super_page).IsReservationStart(super_page));
+  const auto super_page_addr =
+      tagging::UntaggedAddr::FromUntaggedValue(super_page);
+  PA_DCHECK(ReservationOffsetTable::Get(super_page_addr)
+                .IsReservationStart(super_page_addr));
   PA_DCHECK(!(super_page & kSuperPageOffsetMask));
   uintptr_t address = PartitionSuperPageToMetadataPage(super_page, offset);
 #if !PA_CONFIG(MOVE_METADATA_OUT_OF_GIGACAGE)
@@ -220,22 +215,22 @@ PA_ALWAYS_INLINE bool IsWithinSuperPagePayload(uintptr_t address) {
 // care has to be taken with direct maps that span multiple super pages. This
 // function's behavior is undefined if |ptr| lies in a subsequent super page.
 PA_ALWAYS_INLINE PartitionPageMetadata* PartitionPageMetadata::FromAddr(
-    uintptr_t address,
+    tagging::UntaggedAddr address,
     [[maybe_unused]] const PartitionRoot* root) {
   return PartitionPageMetadata::FromAddr(address, GetMetadataOffset(root));
 }
 
 PA_ALWAYS_INLINE PartitionPageMetadata* PartitionPageMetadata::FromAddr(
-    uintptr_t address,
+    tagging::UntaggedAddr address,
     [[maybe_unused]] std::ptrdiff_t metadata_offset) {
-  uintptr_t super_page = address & kSuperPageBaseMask;
+  uintptr_t super_page = address.value() & kSuperPageBaseMask;
 
 #if PA_BUILDFLAG(EXPENSIVE_DCHECKS_ARE_ON)
-  PA_DCHECK(IsWithinSuperPagePayload(address));
+  PA_DCHECK(IsWithinSuperPagePayload(address.value()));
 #endif
 
   uintptr_t partition_page_index =
-      (address & kSuperPageOffsetMask) >> PartitionPageShift();
+      (address.value() & kSuperPageOffsetMask) >> PartitionPageShift();
   // Index 0 is invalid because it is the super page extent metadata and the
   // last index is invalid because the whole PartitionPage is set as guard
   // pages. This repeats part of the payload PA_DCHECK above, which also checks
@@ -302,13 +297,13 @@ SlotSpanMetadata::ToSlotSpanStart(const SlotSpanMetadata* slot_span,
 // CAUTION! For direct-mapped allocation, |address| has to be within the first
 // partition page.
 PA_ALWAYS_INLINE SlotSpanMetadata* SlotSpanMetadata::FromAddr(
-    uintptr_t address) {
+    tagging::UntaggedAddr address) {
   const std::ptrdiff_t metadata_offset = GetMetadataOffsetFromAddr(address);
   return FromAddr(address, metadata_offset);
 }
 
 PA_ALWAYS_INLINE SlotSpanMetadata* SlotSpanMetadata::FromAddr(
-    uintptr_t address,
+    tagging::UntaggedAddr address,
     [[maybe_unused]] const PartitionRoot* root) {
   auto* page_metadata = PartitionPageMetadata::FromAddr(address, root);
   PA_DCHECK(page_metadata->is_valid);
@@ -330,7 +325,7 @@ PA_ALWAYS_INLINE SlotSpanMetadata* SlotSpanMetadata::FromAddr(
 }
 
 PA_ALWAYS_INLINE SlotSpanMetadata* SlotSpanMetadata::FromAddr(
-    uintptr_t address,
+    tagging::UntaggedAddr address,
     [[maybe_unused]] std::ptrdiff_t offset) {
   auto* page_metadata = PartitionPageMetadata::FromAddr(address, offset);
   PA_DCHECK(page_metadata->is_valid);
@@ -358,7 +353,7 @@ PA_ALWAYS_INLINE SlotSpanMetadata* SlotSpanMetadata::FromAddr(
 PA_ALWAYS_INLINE SlotSpanMetadata* SlotSpanMetadata::FromSlotStart(
     UntaggedSlotStart slot_start) {
   const std::ptrdiff_t metadata_offset =
-      GetMetadataOffsetFromAddr(slot_start.value());
+      GetMetadataOffsetFromAddr(slot_start.AsUntaggedAddr());
   return FromSlotStart(slot_start, metadata_offset);
 }
 
@@ -371,7 +366,7 @@ PA_ALWAYS_INLINE SlotSpanMetadata* SlotSpanMetadata::FromSlotStart(
 PA_ALWAYS_INLINE SlotSpanMetadata* SlotSpanMetadata::FromSlotStart(
     UntaggedSlotStart slot_start,
     [[maybe_unused]] std::ptrdiff_t offset) {
-  auto* slot_span = FromAddr(slot_start.value(), offset);
+  auto* slot_span = FromAddr(slot_start.AsUntaggedAddr(), offset);
 
 #if PA_BUILDFLAG(EXPENSIVE_DCHECKS_ARE_ON)
   // Checks that the pointer is a multiple of slot size.
@@ -395,13 +390,13 @@ PA_ALWAYS_INLINE SlotSpanMetadata* SlotSpanMetadata::FromSlotStart(
 // CAUTION! For direct-mapped allocation, |address| has to be within the first
 // partition page.
 PA_ALWAYS_INLINE SlotSpanMetadata* SlotSpanMetadata::FromObjectInnerAddr(
-    uintptr_t address,
+    tagging::UntaggedAddr address,
     [[maybe_unused]] const PartitionRoot* root) {
   return FromObjectInnerAddr(address, GetMetadataOffset(root));
 }
 
 PA_ALWAYS_INLINE SlotSpanMetadata* SlotSpanMetadata::FromObjectInnerAddr(
-    uintptr_t address,
+    tagging::UntaggedAddr address,
     [[maybe_unused]] std::ptrdiff_t offset) {
   auto* slot_span = FromAddr(address, offset);
 #if PA_BUILDFLAG(EXPENSIVE_DCHECKS_ARE_ON)
@@ -427,31 +422,48 @@ PA_ALWAYS_INLINE SlotSpanMetadata* SlotSpanMetadata::FromObjectInnerPtr(
   return FromObjectInnerAddr(ObjectInnerPtr2Addr(ptr), offset);
 }
 
-PA_ALWAYS_INLINE void SlotSpanMetadata::SetRawSize(size_t raw_size) {
+PA_ALWAYS_INLINE void SlotSpanMetadata::SetRawSize(size_t raw_size,
+                                                   PartitionRoot* root)
+    PA_EXCLUSIVE_LOCKS_REQUIRED(PartitionRootLock(root)) {
   PA_DCHECK(CanStoreRawSize());
+  DCheckRootLockIsAcquired(root);
+  PA_DCHECK(ToSuperPageExtent()->root == root);
   auto* subsequent_page_metadata =
       GetSubsequentPageMetadata(reinterpret_cast<PartitionPageMetadata*>(this));
-  subsequent_page_metadata->raw_size = raw_size;
+  subsequent_page_metadata->raw_size.store(raw_size, std::memory_order_relaxed);
 }
 
-PA_ALWAYS_INLINE size_t SlotSpanMetadata::GetRawSize() const {
+PA_ALWAYS_INLINE size_t SlotSpanMetadata::GetRawSize(PartitionRoot* root) const
+    PA_EXCLUSIVE_LOCKS_REQUIRED(PartitionRootLock(root)) {
+  PA_DCHECK(CanStoreRawSize());
+  DCheckRootLockIsAcquired(root);
+  PA_DCHECK(ToSuperPageExtent()->root == root);
+  const auto* subsequent_page_metadata = GetSubsequentPageMetadata(
+      reinterpret_cast<const PartitionPageMetadata*>(this));
+  return subsequent_page_metadata->raw_size.load(std::memory_order_relaxed);
+}
+
+PA_ALWAYS_INLINE size_t SlotSpanMetadata::GetRawSizeUnsynchronized() const {
   PA_DCHECK(CanStoreRawSize());
   const auto* subsequent_page_metadata = GetSubsequentPageMetadata(
       reinterpret_cast<const PartitionPageMetadata*>(this));
-  return subsequent_page_metadata->raw_size;
+  return subsequent_page_metadata->raw_size.load(std::memory_order_relaxed);
 }
 
-PA_ALWAYS_INLINE void SlotSpanMetadata::SetFreelistHead(
-    FreelistEntry* new_head) {
+PA_ALWAYS_INLINE void SlotSpanMetadata::SetFreelistHead(FreelistEntry* new_head,
+                                                        PartitionRoot* root)
+    PA_EXCLUSIVE_LOCKS_REQUIRED(PartitionRootLock(root)) {
 #if PA_BUILDFLAG(DCHECKS_ARE_ON)
+  DCheckRootLockIsAcquired(root);
+  PA_DCHECK(ToSuperPageExtent()->root == root);
   // |this| is in the metadata region, hence isn't MTE-tagged. Untag |new_head|
   // as well.
-  uintptr_t new_head_untagged = UntagPtr(new_head);
-  const PartitionRoot* root = ToSuperPageExtent()->root;
+  const tagging::UntaggedAddr new_head_untagged = tagging::StripTag(new_head);
   PA_DCHECK(!new_head ||
             (PartitionMetadataPageToSuperPage(reinterpret_cast<uintptr_t>(this),
                                               GetMetadataOffset(root)) &
-             kSuperPageBaseMask) == (new_head_untagged & kSuperPageBaseMask));
+             kSuperPageBaseMask) ==
+                (new_head_untagged.value() & kSuperPageBaseMask));
 #endif  // PA_BUILDFLAG(DCHECKS_ARE_ON)
   freelist_head = new_head;
   // Inserted something new in the freelist, assume that it is not sorted
@@ -459,7 +471,11 @@ PA_ALWAYS_INLINE void SlotSpanMetadata::SetFreelistHead(
   freelist_is_sorted_ = false;
 }
 
-PA_ALWAYS_INLINE FreelistEntry* SlotSpanMetadata::PopForAlloc(size_t size) {
+PA_ALWAYS_INLINE FreelistEntry* SlotSpanMetadata::PopForAlloc(
+    size_t size,
+    PartitionRoot* root) PA_EXCLUSIVE_LOCKS_REQUIRED(PartitionRootLock(root)) {
+  DCheckRootLockIsAcquired(root);
+  PA_DCHECK(ToSuperPageExtent()->root == root);
   // Not using bucket->slot_size directly as the compiler doesn't know that
   // |bucket->slot_size| is the same as |size|.
   PA_DCHECK(size == bucket->slot_size);
@@ -472,14 +488,13 @@ PA_ALWAYS_INLINE FreelistEntry* SlotSpanMetadata::PopForAlloc(size_t size) {
   return result;
 }
 
-PA_ALWAYS_INLINE void SlotSpanMetadata::Free(uintptr_t slot_start,
+PA_ALWAYS_INLINE void SlotSpanMetadata::Free(SlotStart slot_start,
                                              PartitionRoot* root)
     // PartitionRootLock() is not defined inside partition_page.h, but
     // static analysis doesn't require the implementation.
     PA_EXCLUSIVE_LOCKS_REQUIRED(PartitionRootLock(root)) {
   DCheckRootLockIsAcquired(root);
-  auto* entry =
-      UntaggedSlotStart::Unchecked(slot_start).Tag().ToObject<FreelistEntry>();
+  auto* entry = slot_start.ToObject<FreelistEntry>();
   // Catches an immediate double free.
   PA_CHECK(entry != freelist_head);
 
@@ -487,14 +502,14 @@ PA_ALWAYS_INLINE void SlotSpanMetadata::Free(uintptr_t slot_start,
   PA_DCHECK(!freelist_head ||
             entry != freelist_head->GetNext(bucket->slot_size));
   entry->SetNext(freelist_head);
-  SetFreelistHead(entry);
+  SetFreelistHead(entry, root);
   // A best effort double-free check. Works only on empty slot spans.
   PA_CHECK(num_allocated_slots);
   --num_allocated_slots;
   // If the span is marked full, or became empty, take the slow path to update
   // internal state.
   if (marked_full || num_allocated_slots == 0) [[unlikely]] {
-    FreeSlowPath(1);
+    FreeSlowPath(1, root);
   } else {
     // All single-slot allocations must go through the slow path to
     // correctly update the raw size.
@@ -519,24 +534,25 @@ PA_ALWAYS_INLINE void SlotSpanMetadata::AppendFreeList(FreelistEntry* head,
     size_t number_of_entries = 0;
     for (auto* entry = head; entry;
          entry = entry->GetNext(bucket->slot_size), ++number_of_entries) {
-      uintptr_t untagged_entry = UntagPtr(entry);
+      const tagging::UntaggedAddr untagged_entry = tagging::StripTag(entry);
+      const SlotSpanStart span_start = ToSlotSpanStart(this, root);
       // Check that all entries belong to this slot span.
-      PA_DCHECK(ToSlotSpanStart(this, root).value() <= untagged_entry);
-      PA_DCHECK(untagged_entry < ToSlotSpanStart(this, root).value() +
-                                     bucket->get_bytes_per_span());
+      PA_DCHECK(span_start.AsUntaggedAddr() <= untagged_entry);
+      PA_DCHECK(untagged_entry <
+                span_start.AsUntaggedAddr() + bucket->get_bytes_per_span());
     }
     PA_DCHECK(number_of_entries == number_of_freed);
   }
 #endif  // PA_BUILDFLAG(DCHECKS_ARE_ON)
 
   tail->SetNext(freelist_head);
-  SetFreelistHead(head);
+  SetFreelistHead(head, root);
   PA_DCHECK(num_allocated_slots >= number_of_freed);
   num_allocated_slots -= number_of_freed;
   // If the span is marked full, or became empty, take the slow path to update
   // internal state.
   if (marked_full || num_allocated_slots == 0) [[unlikely]] {
-    FreeSlowPath(number_of_freed);
+    FreeSlowPath(number_of_freed, root);
   } else {
     // All single-slot allocations must go through the slow path to
     // correctly update the raw size.
@@ -586,7 +602,10 @@ PA_ALWAYS_INLINE bool SlotSpanMetadata::is_decommitted() const {
   return ret;
 }
 
-PA_ALWAYS_INLINE void SlotSpanMetadata::Reset() {
+PA_ALWAYS_INLINE void SlotSpanMetadata::Reset(PartitionRoot* root)
+    PA_EXCLUSIVE_LOCKS_REQUIRED(PartitionRootLock(root)) {
+  DCheckRootLockIsAcquired(root);
+  PA_DCHECK(ToSuperPageExtent()->root == root);
   PA_DCHECK(is_decommitted());
 
   size_t num_slots_per_span = bucket->get_slots_per_span();
@@ -612,9 +631,13 @@ void IterateSlotSpans(uintptr_t super_page,
 #endif  // PA_BUILDFLAG(DCHECKS_ARE_ON)
 
   auto* const first_page_metadata =
-      PartitionPageMetadata::FromAddr(SuperPagePayloadBegin(super_page), root);
+      PartitionPageMetadata::FromAddr(tagging::UntaggedAddr::FromUntaggedValue(
+                                          SuperPagePayloadBegin(super_page)),
+                                      root);
   auto* const last_page_metadata = PartitionPageMetadata::FromAddr(
-      SuperPagePayloadEnd(super_page) - PartitionPageSize(), root);
+      tagging::UntaggedAddr::FromUntaggedValue(SuperPagePayloadEnd(super_page) -
+                                               PartitionPageSize()),
+      root);
   PartitionPageMetadata* page_metadata = nullptr;
   SlotSpanMetadata* slot_span = nullptr;
   for (page_metadata = first_page_metadata;

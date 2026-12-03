@@ -34,8 +34,11 @@
 #include "chrome/browser/glic/public/glic_enabling.h"
 #include "chrome/browser/glic/public/glic_keyed_service.h"
 #include "chrome/browser/glic/public/glic_keyed_service_factory.h"
+#include "chrome/browser/glic/selection/selection_toolbar_controller.h"
 #include "chrome/browser/lens/region_search/lens_region_search_controller.h"
 #include "chrome/browser/media/router/media_router_feature.h"
+#include "chrome/browser/metrics/critical_user_journeys/critical_user_journey_service_factory.h"
+#include "chrome/browser/metrics/critical_user_journeys/features.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search_engines/ai_mode_button_service_factory.h"
 #include "chrome/browser/sessions/session_service_factory.h"
@@ -101,6 +104,7 @@
 #include "chrome/browser/ui/tabs/saved_tab_groups/session_service_tab_group_sync_observer.h"
 #include "chrome/browser/ui/tabs/saved_tab_groups/shared_tab_group_feedback_controller.h"
 #include "chrome/browser/ui/tabs/split_tab_highlight_controller.h"
+#include "chrome/browser/ui/tabs/split_view_cuj_controller.h"
 #include "chrome/browser/ui/tabs/split_view_iph_controller.h"
 #include "chrome/browser/ui/tabs/tab_drag_api/desktop_tab_drag_impl/tab_drag_window_adapter_impl.h"
 #include "chrome/browser/ui/tabs/tab_drag_api/tab_drag_service_feature.h"
@@ -148,6 +152,7 @@
 #include "chrome/browser/ui/views/location_bar/zoom_bubble_manager_views.h"
 #include "chrome/browser/ui/views/media_router/cast_browser_controller.h"
 #include "chrome/browser/ui/views/new_tab_footer/footer_controller.h"
+#include "chrome/browser/ui/views/omnibox/omnibox_latency_tracker.h"
 #include "chrome/browser/ui/views/omnibox/omnibox_popup_closer.h"
 #include "chrome/browser/ui/views/profiles/profile_customization_bubble_sync_controller.h"
 #include "chrome/browser/ui/views/profiles/profile_menu_coordinator.h"
@@ -206,7 +211,6 @@
 #include "components/sessions/core/session_id.h"
 #include "content/public/common/content_constants.h"
 #include "extensions/buildflags/buildflags.h"
-#include "extensions/common/extension_features.h"
 #include "ui/views/interaction/element_highlighter_views.h"
 
 #if BUILDFLAG(ENABLE_EXTENSIONS)
@@ -215,7 +219,6 @@
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
 #include "chrome/browser/ui/extensions/search_override_stack.h"
 #include "chrome/browser/ui/extensions/settings_overridden_params_providers.h"
-#include "chrome/browser/ui/search_engines/default_search_extension_controlled_controller.h"
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
 
 #endif  // BUILDFLAG(ENABLE_EXTENSIONS)
@@ -593,6 +596,13 @@ void BrowserWindowFeatures::Init(BrowserWindowInterface* browser) {
         glic_iph_controller_ =
             GetUserDataFactory().CreateInstance<glic::GlicIphController>(
                 *browser, browser, *glic_service);
+        if (glic::SelectionToolbarController::IsToolbarActionRegistered(
+                *browser)) {
+          glic_selection_toolbar_controller_ =
+              GetUserDataFactory()
+                  .CreateInstance<glic::SelectionToolbarController>(
+                      *browser, *browser, *glic_service);
+        }
         glic_split_button_controller_ =
             std::make_unique<glic::GlicSplitButtonController>(browser,
                                                               glic_service);
@@ -620,6 +630,12 @@ void BrowserWindowFeatures::Init(BrowserWindowInterface* browser) {
       session_service_tab_group_sync_observer_ =
           std::make_unique<tab_groups::SessionServiceTabGroupSyncObserver>(
               profile, browser->GetTabStripModel(), browser->GetSessionID());
+    }
+
+    if (metrics::CriticalUserJourneyServiceFactory::GetForProfile(profile) &&
+        base::FeatureList::IsEnabled(metrics::kSplitViewJourney)) {
+      split_view_cuj_controller_ =
+          std::make_unique<SplitViewCujController>(browser);
     }
 
     std::optional<bool> restored_state_collapsed =
@@ -759,23 +775,13 @@ void BrowserWindowFeatures::InitPostWindowConstruction(
   }
 
 #if BUILDFLAG(ENABLE_EXTENSIONS) && (BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC))
-  if (browser_view) {
-    if (!browser_->GetProfile()->IsOffTheRecord()) {
-      base::UmaHistogramBoolean(
-          "Extensions.SettingsOverridden."
-          "UnacknowledgedMatchingDseExtensionPresent",
-          settings_overridden_params::HasUnacknowledgedMatchingDseExtension(
-              browser_->GetProfile()));
-      extensions::RecordDseExtensionStackStateOnce(*browser_->GetProfile());
-    }
-
-    if (base::FeatureList::IsEnabled(
-            extensions_features::kSearchEngineExplicitChoiceDialog)) {
-      default_search_extension_controlled_controller_ =
-          GetUserDataFactory()
-              .CreateInstance<DefaultSearchExtensionControlledController>(
-                  *browser_, *browser_, *browser_->GetProfile());
-    }
+  if (browser_view && !browser_->GetProfile()->IsOffTheRecord()) {
+    base::UmaHistogramBoolean(
+        "Extensions.SettingsOverridden."
+        "UnacknowledgedMatchingDseExtensionPresent",
+        settings_overridden_params::HasUnacknowledgedMatchingDseExtension(
+            browser_->GetProfile()));
+    extensions::RecordDseExtensionStackStateOnce(*browser_->GetProfile());
   }
 #endif
 
@@ -903,18 +909,15 @@ void BrowserWindowFeatures::InitPostWindowConstruction(
         std::make_unique<ScrimViewController>(browser_view);
   }
 
-  // TODO(crbug.com/346148093): Move SidePanelCoordinator construction to Init.
   // TODO(crbug.com/346148554): Do not create a SidePanelCoordinator for most
   // browser.h types. Conceptually, SidePanelCoordinator handles the "model"
   // whereas BrowserView::side_panel_ handles the "ui". When we stop making
   // this for most browser.h types, we should also stop making the side_panel_.
   if (browser_view) {
-    side_panel_coordinator_ =
-        GetUserDataFactory().CreateInstance<SidePanelCoordinator>(*browser_,
-                                                                  browser);
+    side_panel_ui_ = GetUserDataFactory().CreateInstance<SidePanelCoordinator>(
+        *browser_, browser);
   } else if (webui_browser_window) {
-    webui_browser_side_panel_ui_ =
-        std::make_unique<WebUIBrowserSidePanelUI>(browser);
+    side_panel_ui_ = std::make_unique<WebUIBrowserSidePanelUI>(browser);
   }
 
   bookmarks_side_panel_coordinator_ =
@@ -1098,6 +1101,13 @@ void BrowserWindowFeatures::InitPostWindowConstruction(
               *browser_, browser_);
     }
 
+    // Only a `LocationBarView` can end the omnibox latency journeys.
+    if (browser_view && browser_view->GetLocationBarView()) {
+      omnibox_latency_tracker_ =
+          GetUserDataFactory().CreateInstance<OmniboxLatencyTracker>(*browser,
+                                                                     *browser);
+    }
+
     if (browser->GetTabStripModel()->SupportsTabGroups() &&
         tab_groups::SavedTabGroupUtils::SupportsSharedTabGroups() &&
         tab_groups::TabGroupSyncServiceFactory::GetForProfile(profile)) {
@@ -1214,6 +1224,7 @@ void BrowserWindowFeatures::TearDownPreBrowserWindowDestruction() {
   if (shared_tab_group_feedback_controller_) {
     shared_tab_group_feedback_controller_->TearDown();
   }
+  omnibox_latency_tracker_.reset();
   memory_saver_opt_in_iph_controller_.reset();
   ios_promo_controller_.reset();
   if (chrome_labs_coordinator_) {
@@ -1254,10 +1265,8 @@ void BrowserWindowFeatures::TearDownPreBrowserWindowDestruction() {
   history_clusters_side_panel_coordinator_.reset();
   comments_side_panel_coordinator_.reset();
   bookmarks_side_panel_coordinator_.reset();
-  // TODO(crbug.com/346148093): This logic should not be gated behind a
-  // conditional.
-  if (side_panel_coordinator_) {
-    side_panel_coordinator_->TearDownPreBrowserWindowDestruction();
+  if (side_panel_ui_) {
+    side_panel_ui_->TearDownPreBrowserWindowDestruction();
   }
   scrim_view_controller_.reset();
   profile_menu_coordinator_.reset();
@@ -1288,9 +1297,6 @@ void BrowserWindowFeatures::TearDownPreBrowserWindowDestruction() {
     devtools_ui_controller_->TearDown();
   }
   desktop_browser_window_capabilities_.reset();
-#if BUILDFLAG(ENABLE_EXTENSIONS) && (BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC))
-  default_search_extension_controlled_controller_.reset();
-#endif
   data_protection_ui_controller_.reset();
   contents_border_controller_.reset();
   color_provider_browser_helper_.reset();
@@ -1303,8 +1309,10 @@ void BrowserWindowFeatures::TearDownPreBrowserWindowDestruction() {
   // Init (reverse).
 
   // TYPE_NORMAL members.
-  glic_iph_controller_.reset();
+  split_view_cuj_controller_.reset();
   glic_split_button_controller_.reset();
+  glic_selection_toolbar_controller_.reset();
+  glic_iph_controller_.reset();
   initial_web_ui_manager_.reset();
   ai_overlay_dialog_controller_.reset();
 

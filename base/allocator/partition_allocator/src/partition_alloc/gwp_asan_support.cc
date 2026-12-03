@@ -105,14 +105,14 @@ void* GwpAsanSupport::MapRegion(size_t slot_count,
         auto* slot_span_metadata =
             &PA_UNSAFE_TODO(page_metadata[partition_page_idx])
                  .slot_span_metadata;
-        bucket->InitializeSlotSpanForGwpAsan(slot_span_metadata);
+        bucket->InitializeSlotSpanForGwpAsan(slot_span_metadata, root);
         auto slot_span_start = internal::SlotSpanMetadata::ToSlotSpanStart(
             slot_span_metadata, root);
 
         for (uintptr_t slot_idx = 0; slot_idx < kSlotsPerSlotSpan; ++slot_idx) {
           auto slot_start =
               slot_span_start.GetNthSlotStart(slot_idx, kSlotSize);
-          internal::InSlotMetadata::From({slot_start, kSlotSize})
+          internal::InSlotMetadataPointerLoadingTag(slot_start, kSlotSize)
               ->InitializeForGwpAsan();
           size_t global_slot_idx = (slot_start.value() - super_page_span_start -
                                     kSuperPageGwpAsanSlotAreaBeginOffset) /
@@ -137,8 +137,8 @@ void* GwpAsanSupport::MapRegion(size_t slot_count,
 // static
 bool GwpAsanSupport::CanReuse(uintptr_t slot_start) {
   const size_t kSlotSize = 2 * internal::SystemPageSize();
-  return internal::InSlotMetadata::From(
-             {UntaggedSlotStart::Unchecked(slot_start), kSlotSize})
+  return internal::InSlotMetadataPointerLoadingTag(
+             UntaggedSlotStart::Unchecked(slot_start), kSlotSize)
       ->CanBeReusedByGwpAsan();
 }
 

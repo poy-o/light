@@ -59,6 +59,7 @@
 #include "content/browser/renderer_host/render_frame_host_impl.h"
 #include "content/browser/security/cpsp/child_process_security_policy_impl.h"
 #include "content/browser/service_worker/service_worker_client.h"
+#include "content/browser/service_worker/service_worker_container_host.h"
 #include "content/browser/service_worker/service_worker_context_core.h"
 #include "content/browser/service_worker/service_worker_context_core_observer.h"
 #include "content/browser/service_worker/service_worker_context_wrapper.h"
@@ -115,8 +116,10 @@
 #include "content/shell/browser/shell_browser_context.h"
 #include "content/shell/common/shell_switches.h"
 #include "content/test/content_browser_test_utils_internal.h"
+#include "content/test/mock_commit_deferring_condition.h"
 #include "media/media_buildflags.h"
 #include "net/base/features.h"
+#include "net/base/host_port_pair.h"
 #include "net/base/test_completion_callback.h"
 #include "net/base/url_util.h"
 #include "net/cert/cert_status_flags.h"
@@ -132,6 +135,7 @@
 #include "net/test/embedded_test_server/http_response.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
 #include "services/network/public/cpp/features.h"
+#include "services/network/public/cpp/network_switches.h"
 #include "services/network/public/cpp/parsed_headers.h"
 #include "services/network/public/mojom/fetch_api.mojom.h"
 #include "services/network/public/mojom/service_worker_router_info.mojom-shared.h"
@@ -4510,7 +4514,8 @@ IN_PROC_BROWSER_TEST_F(
         factory->CreateWorkerHostAndStartScriptLoad(
             blink::DedicatedWorkerToken(), script_url,
             network::mojom::CredentialsMode::kSameOrigin, std::move(settings),
-            mojo::NullRemote(), client.BindNewPipeAndPassRemote());
+            mojo::NullRemote(), client.BindNewPipeAndPassRemote(),
+            /*allow_parameter=*/{});
         client.WaitUntilFinished();
       };
 
@@ -5633,6 +5638,113 @@ IN_PROC_BROWSER_TEST_F(
   web_contents()->GetController().GoBack();
   EXPECT_TRUE(WaitForLoadStop(web_contents()));
   EXPECT_EQ(rfh_1, current_frame_host());
+}
+
+// Regression test for https://crbug.com/590071818: verifies that if
+// EvictBackForwardCachedControllee() synchronously cancels an in-flight
+// back/forward cache restore whose teardown re-entrantly calls
+// EvictBackForwardCachedControllees() on the same ServiceWorkerVersion and
+// drops all external references to it, `this` stays alive until
+// EvictBackForwardCachedControllee() returns and the controllee is not removed
+// from `bfcached_controllee_map_` twice.
+IN_PROC_BROWSER_TEST_F(
+    ServiceWorkerBackForwardCacheAndKeepActiveFreezingBrowserTest,
+    EvictBackForwardCachedControlleeReentrancy) {
+  StartServerAndNavigateToSetup();
+
+  GURL url_1(embedded_test_server()->GetURL(
+      "/service_worker/create_service_worker.html"));
+  GURL url_2(std::string(kChromeUIScheme) + "://" +
+             std::string(kChromeUIGpuHost));
+
+  EXPECT_TRUE(NavigateToURL(shell(), url_1));
+  int64_t version_id = blink::mojom::kInvalidServiceWorkerVersionId;
+  {
+    WorkerRunningStatusObserver observer(public_context());
+    EXPECT_EQ("DONE", EvalJs(current_frame_host(), "register('hello.js');"));
+    observer.WaitUntilRunning();
+    version_id = observer.version_id();
+  }
+
+  // Keep `pending_update_hint_count_` positive so the reload's post-load
+  // `HintToUpdateServiceWorker()` does not call `ScheduleUpdate()` (which would
+  // hold an extra reference in
+  // `ServiceWorkerContextCore::protected_versions_`).
+  RenderFrameHostImplWrapper rfh_0(current_frame_host());
+  wrapper()->GetLiveVersion(version_id)->IncrementPendingUpdateHintCount();
+
+  ReloadBlockUntilNavigationsComplete(shell(), 1);
+  if (rfh_0.get() != current_frame_host()) {
+    ASSERT_TRUE(rfh_0.WaitUntilRenderFrameDeleted());
+  }
+  RenderFrameHostImplWrapper rfh_1(current_frame_host());
+
+  scoped_refptr<ServiceWorkerVersion> version =
+      wrapper()->GetLiveVersion(version_id);
+  ASSERT_TRUE(version);
+  scoped_refptr<ServiceWorkerRegistration> registration =
+      wrapper()->GetLiveRegistration(version->registration_id());
+  ASSERT_TRUE(registration);
+  ASSERT_EQ(1u, version->controllee_map().size());
+  base::WeakPtr<ServiceWorkerClient> controllee =
+      version->controllee_map().begin()->second;
+  ASSERT_TRUE(controllee);
+  const std::string client_uuid = controllee->client_uuid();
+
+  // Navigate cross-site so `rfh_1` enters the back/forward cache, and stop the
+  // worker so `worker_host_` does not hold an extra reference to `version`.
+  EXPECT_TRUE(NavigateToURL(shell(), url_2));
+  ASSERT_TRUE(rfh_1->IsInBackForwardCache());
+  ASSERT_TRUE(version->BFCacheContainsControllee(client_uuid));
+  StopServiceWorker(version.get());
+  controllee->HintToUpdateServiceWorker();
+
+  // Start restoring `rfh_1` from the back/forward cache and defer commit.
+  auto installer = std::make_unique<MockCommitDeferringConditionInstaller>(
+      url_1, CommitDeferringCondition::Result::kDefer);
+  web_contents()->GetController().GoBack();
+  installer->WaitUntilInstalled();
+  installer->condition().WaitUntilInvoked();
+
+  // When cancelling the in-flight restore runs `DidFinishNavigation`
+  // synchronously inside `EvictBackForwardCachedControllee()`, re-entrantly
+  // invoke `EvictBackForwardCachedControllees()` (as `ActivateWaitingVersion()`
+  // does) and drop all external references to `version` so only the stack
+  // `protect` in `EvictBackForwardCachedControllee()` keeps it alive.
+  ServiceWorkerVersion* raw_version = version.get();
+  bool did_reenter = false;
+  DidFinishNavigationObserver navigation_observer(
+      web_contents(),
+      base::BindLambdaForTesting([&](NavigationHandle* navigation_handle) {
+        if (did_reenter) {
+          return;
+        }
+        did_reenter = true;
+        EXPECT_FALSE(navigation_handle->HasCommitted());
+        installer.reset();
+        version->EvictBackForwardCachedControllees(
+            BackForwardCacheMetrics::NotRestoredReason::
+                kServiceWorkerVersionActivation);
+        registration->UnsetVersion(version.get());
+        controllee->SetControllerRegistration(
+            nullptr, /*notify_controllerchange=*/false);
+        controllee->container_host()->version_object_manager().RemoveHost(
+            version_id);
+        EXPECT_FALSE(version->HasOneRef());
+        version.reset();
+        EXPECT_TRUE(raw_version->HasOneRef());
+      }));
+  raw_version->EvictBackForwardCachedControllee(
+      controllee.get(),
+      BackForwardCacheMetrics::NotRestoredReason::kServiceWorkerPostMessage);
+
+  EXPECT_TRUE(did_reenter);
+  EXPECT_FALSE(wrapper()->GetLiveVersion(version_id));
+  EXPECT_TRUE(base::test::RunUntil([&]() {
+    return web_contents()->GetLastCommittedURL() == url_1 &&
+           !web_contents()->IsLoading();
+  }));
+  EXPECT_TRUE(rfh_1.WaitUntilRenderFrameDeleted());
 }
 
 // Tests with BackForwardCache enabled.
@@ -8579,7 +8691,12 @@ class ServiceWorkerStaticRouterBrowserTest : public ServiceWorkerBrowserTest {
     kRaceNetworkAndFetch,
   };
 
-  ServiceWorkerStaticRouterBrowserTest() = default;
+  ServiceWorkerStaticRouterBrowserTest() {
+    // Explicitly enable automatic worker startup because tests in this fixture
+    // assert that behavior even when field trial configs disable the feature.
+    feature_list_.InitAndEnableFeature(
+        features::kServiceWorkerStaticRouterStartServiceWorker);
+  }
   ~ServiceWorkerStaticRouterBrowserTest() override = default;
 
   void SetUpOnMainThread() override {
@@ -8767,6 +8884,7 @@ class ServiceWorkerStaticRouterBrowserTest : public ServiceWorkerBrowserTest {
     request_log_[request.relative_url].push_back(request);
   }
 
+  base::test::ScopedFeatureList feature_list_;
   std::map<std::string, std::vector<net::test_server::HttpRequest>>
       request_log_;
   scoped_refptr<ServiceWorkerVersion> active_version_;
@@ -10425,6 +10543,173 @@ IN_PROC_BROWSER_TEST_P(ServiceWorkerSyntheticResponseBrowserTest,
       static_cast<int>(ServiceWorkerMetrics::SyntheticResponseEligibility::
                            kNotEligibleByIntercepted), 1);
 }
+
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_FUCHSIA)
+// `PRE_` browser tests are not supported on Android or Fuchsia
+// (crbug.com/40200835).
+//
+// End-to-end test that a synthetic response header persisted in one browser
+// session (`PRE_` test) produces a synthetic response on the first navigation
+// of the next session (main test), without a header-mismatch fallback reload.
+// It runs in the `network_service` processing mode, in which the persisted
+// header is compared against a real HTTPS response in the network service; the
+// browser-side comparison of the other modes is covered by
+// `ServiceWorkerSyntheticResponseManagerTest`.
+class ServiceWorkerSyntheticResponsePersistenceBrowserTest
+    : public ServiceWorkerBrowserTest {
+ public:
+  static constexpr std::string_view kAllowedScope =
+      "https://synthetic-response.test/service_worker/"
+      "synthetic_response?query=";
+  static constexpr std::string_view kInitialUrl =
+      "https://synthetic-response.test/service_worker/"
+      "synthetic_response?query=foo";
+  static constexpr std::string_view kPostRestartUrl =
+      "https://synthetic-response.test/service_worker/"
+      "synthetic_response?query=foo&after_restart";
+
+  ServiceWorkerSyntheticResponsePersistenceBrowserTest() {
+    feature_list_.InitWithFeaturesAndParameters(
+        {{blink::features::kServiceWorkerSyntheticResponse,
+          {{blink::features::kServiceWorkerSyntheticResponseAllowedUrl.name,
+            std::string(kAllowedScope)},
+           {blink::features::kServiceWorkerSyntheticResponseOffMainThread.name,
+            "network_service"},
+           {blink::features::
+                kServiceWorkerSyntheticResponsePersistHeadersAcrossSessions
+                    .name,
+            "true"}}},
+         {network::features::kURLLoaderUseProvidedResponseBodyStream, {}},
+         // `kNetworkService` mode compares cached headers (whose `Set-Cookie`
+         // was stripped on the browser-bound Mojo IPC) against raw pre-IPC
+         // `HttpResponseHeaders`. Include `set-cookie` in `ignored_headers` to
+         // match field trial configurations.
+         {network::features::kServiceWorkerSyntheticResponseHeaderCheck,
+          {{network::features::kServiceWorkerSyntheticResponseIgnoredHeaders
+                .name,
+            "date,alt-svc,p3p,strict-transport-security,set-cookie"}}}},
+        {});
+  }
+
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    ServiceWorkerBrowserTest::SetUpCommandLine(command_line);
+    mock_cert_verifier_.SetUpCommandLine(command_line);
+    https_server_ = std::make_unique<net::EmbeddedTestServer>(
+        net::EmbeddedTestServer::TYPE_HTTPS);
+    ASSERT_TRUE(https_server_->InitializeAndListen());
+    // Map the canonical port-free origin `synthetic-response.test` to this
+    // process's ephemeral `EmbeddedTestServer` port so `PRE_` and main runs
+    // share identical scope URLs without port collisions.
+    command_line->AppendSwitchASCII(
+        network::switches::kHostResolverRules,
+        base::StrCat(
+            {"MAP synthetic-response.test ",
+             net::HostPortPair::FromURL(https_server_->base_url()).ToString(),
+             ",EXCLUDE localhost"}));
+  }
+
+  void SetUpInProcessBrowserTestFixture() override {
+    ServiceWorkerBrowserTest::SetUpInProcessBrowserTestFixture();
+    mock_cert_verifier_.SetUpInProcessBrowserTestFixture();
+  }
+
+  void TearDownInProcessBrowserTestFixture() override {
+    ServiceWorkerBrowserTest::TearDownInProcessBrowserTestFixture();
+    mock_cert_verifier_.TearDownInProcessBrowserTestFixture();
+    ASSERT_TRUE(https_server_->ShutdownAndWaitUntilComplete());
+  }
+
+  void SetUpOnMainThread() override {
+    mock_cert_verifier_.mock_cert_verifier()->set_default_result(net::OK);
+    https_server_->RegisterRequestHandler(base::BindRepeating(
+        [](const net::test_server::HttpRequest& request)
+            -> std::unique_ptr<net::test_server::HttpResponse> {
+          if (!request.GetURL().GetPath().contains(
+                  "/service_worker/synthetic_response")) {
+            return nullptr;
+          }
+          const bool after_restart =
+              request.GetURL().GetQuery().contains("after_restart");
+          // Rotate `Date` and `Set-Cookie` across restarts while keeping
+          // end-to-end `Cache-Control` and `Content-Security-Policy` headers
+          // consistent across `NetworkService` and `HttpResponseInfo` pickles.
+          std::string headers = base::StrCat({
+              "HTTP/1.1 200 OK\r\n"
+              "Connection: close\r\n"
+              "Content-Type: text/html\r\n"
+              "Cache-Control: private, max-age=0\r\n"
+              "Service-Worker-Synthetic-Response: ?1\r\n"
+              "Content-Security-Policy: script-src 'unsafe-inline'\r\n",
+              after_restart ? "Date: Sat, 28 Jun 2025 10:50:00 JST\r\n"
+                              "Set-Cookie: sid=session2; Secure; HttpOnly\r\n"
+                            : "Date: Fri, 27 Jun 2025 10:50:00 JST\r\n"
+                              "Set-Cookie: sid=session1; Secure; HttpOnly\r\n",
+          });
+          return std::make_unique<net::test_server::RawHttpResponse>(
+              headers, after_restart
+                           ? "[SyntheticResponse] persisted across restart"
+                           : "[SyntheticResponse] initial capture");
+        }));
+    https_server_->StartAcceptingConnections();
+    ServiceWorkerBrowserTest::SetUpOnMainThread();
+    mock_content_browser_client_ = std::make_unique<MockContentBrowserClient>();
+    mock_content_browser_client_->set_synthetic_response_enabled(true);
+  }
+
+  void TearDownOnMainThread() override {
+    mock_content_browser_client_.reset();
+    ServiceWorkerBrowserTest::TearDownOnMainThread();
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+  ContentMockCertVerifier mock_cert_verifier_;
+  std::unique_ptr<net::EmbeddedTestServer> https_server_;
+  std::unique_ptr<MockContentBrowserClient> mock_content_browser_client_;
+};
+
+IN_PROC_BROWSER_TEST_F(ServiceWorkerSyntheticResponsePersistenceBrowserTest,
+                       PRE_PersistHeadersAcrossSessions) {
+  base::HistogramTester histogram_tester;
+  ASSERT_TRUE(NavigateToURL(shell(), GURL(kInitialUrl)));
+  EXPECT_EQ("[SyntheticResponse] initial capture",
+            EvalJs(shell()->web_contents()->GetPrimaryMainFrame(),
+                   "document.body.innerText;"));
+  histogram_tester.ExpectUniqueSample(
+      "ServiceWorker.SyntheticResponse.Eligibility",
+      static_cast<int>(ServiceWorkerMetrics::SyntheticResponseEligibility::
+                           kNotEligibleByNoHeaderStored),
+      1);
+  // Ensure the asynchronous LevelDB write commits before browser shutdown.
+  wrapper()->context()->registry().GetRemoteStorageControl().FlushForTesting();
+}
+
+IN_PROC_BROWSER_TEST_F(ServiceWorkerSyntheticResponsePersistenceBrowserTest,
+                       PersistHeadersAcrossSessions) {
+  base::HistogramTester histogram_tester;
+  ASSERT_TRUE(NavigateToURL(shell(), GURL(kPostRestartUrl)));
+  FetchHistogramsFromChildProcesses();
+
+  // Synthetic response fires on the first cold navigation after restart with
+  // consistent headers and zero `<meta refresh>` fallback reloads.
+  histogram_tester.ExpectUniqueSample(
+      "ServiceWorker.SyntheticResponse.Eligibility",
+      static_cast<int>(
+          ServiceWorkerMetrics::SyntheticResponseEligibility::kEligible),
+      1);
+  histogram_tester.ExpectUniqueSample(
+      "Network.SyntheticResponse.IsHeaderConsistent", true, 1);
+  histogram_tester.ExpectTotalCount(
+      "ServiceWorker.SyntheticResponse.ReloadReason", 0);
+  histogram_tester.ExpectTotalCount(
+      "ServiceWorker.SyntheticResponse.WriteFallbackBodyResult", 0);
+  EXPECT_EQ(true, EvalJs(shell()->web_contents()->GetPrimaryMainFrame(),
+                         "!!navigator.serviceWorker.controller"));
+  EXPECT_EQ("[SyntheticResponse] persisted across restart",
+            EvalJs(shell()->web_contents()->GetPrimaryMainFrame(),
+                   "document.body.innerText;"));
+}
+#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_FUCHSIA)
 
 IN_PROC_BROWSER_TEST_F(ServiceWorkerBrowserTest,
                        StoppedServiceWorkerWakesUpOnSubresource) {

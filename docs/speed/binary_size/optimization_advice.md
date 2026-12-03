@@ -182,6 +182,8 @@ Practical advice:
 #### Optimizing Native Code
  * If there's a notable increase in `.data.rel.ro`:
    * Ensure there are not [excessive relocations][relocations].
+   * See the [relocations playbook](relocations_playbook.md) for concrete
+     techniques to move static data into `.rodata`.
  * If there's a notable increase in `.rodata`:
    * See if it would make sense to compress large symbols here by moving them to
      .pak files.
@@ -209,6 +211,16 @@ Practical advice:
        * E.g. For frequently called functions, it can make sense to provide
          separate `const char *` and `const std::string&` overloads rather than
          a single `std::string_view`.
+
+#### Optimizing Protobufs
+* Even with `LITE_RUNTIME`, C++ protobufs cost several KiB per message, and
+  submessages referenced by a linked parent cannot be dead-stripped. See
+  [protobufs.md](protobufs.md) for details:
+    * Break up cross-platform or test-only aggregator messages that force unused
+      submessages to be linked.
+    * Avoid calling generated `Enum_Name()` helpers in production code.
+    * Prune unused fields and submessages from `.proto` files **only** when
+      safety is easy to verify (such as strictly write-only messages).
 
 #### Optimizing Java Code
  * If you're adding a new feature, see if it makes sense for it to be packaged

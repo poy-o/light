@@ -8,6 +8,7 @@
 #import "ios/chrome/browser/intelligence/actor/coordinator/actor_task_data_source.h"
 #import "ios/chrome/browser/intelligence/actor/coordinator/actuation_suggestions_consumer.h"
 #import "ios/chrome/browser/intelligence/actor/tools/model/actor_form_suggestion.h"
+#import "ios/chrome/browser/intelligence/actor/ui/actuation_intervention_consumer.h"
 #import "ios/chrome/browser/intelligence/actor/ui/actuation_worklog_consumer.h"
 #import "ios/chrome/browser/intelligence/actor/ui/actuation_worklog_view_data.h"
 #import "testing/gtest/include/gtest/gtest.h"
@@ -41,9 +42,11 @@ ActuationInterventionData* CreateIntervention() {
 
 }  // namespace
 
-// Records what the worklog and its suggestions display.
+// Records what the worklog, its intervention and its suggestions display.
 @interface FakeActuationWorklogConsumer
-    : NSObject <ActuationSuggestionsConsumer, ActuationWorklogConsumer>
+    : NSObject <ActuationInterventionConsumer,
+                ActuationSuggestionsConsumer,
+                ActuationWorklogConsumer>
 @property(nonatomic, assign) BOOL actuationActive;
 @property(nonatomic, strong)
     ActuationHeaderContentVariants* headerContentVariants;
@@ -89,7 +92,6 @@ ActuationInterventionData* CreateIntervention() {
   [_animated removeAllObjects];
   _chip = nil;
   _headerContentVariants = nil;
-  _intervention = nil;
 }
 
 - (void)setSuggestions:(NSArray<ActorFormSuggestion*>*)suggestions
@@ -110,6 +112,11 @@ ActuationInterventionData* CreateIntervention() {
 @property(nonatomic, weak, readonly) id<ActorTaskDataSourceObserver> observer;
 @property(nonatomic, strong, readonly)
     ActuationInterventionAction* resolvedAction;
+// Latest answer to an input intervention, if any.
+@property(nonatomic, copy, readonly) NSString* answer;
+// Intervention `answer` was typed for, if any.
+@property(nonatomic, strong, readonly)
+    ActuationInterventionData* answeredIntervention;
 @property(nonatomic, assign, readonly) NSInteger selectedSuggestionIndex;
 @property(nonatomic, assign, readonly) BOOL taskStopped;
 @property(nonatomic, assign, readonly) BOOL taskPaused;
@@ -144,6 +151,12 @@ ActuationInterventionData* CreateIntervention() {
   _resolvedAction = action;
 }
 
+- (void)resolveIntervention:(ActuationInterventionData*)intervention
+                  withReply:(NSString*)reply {
+  _answeredIntervention = intervention;
+  _answer = [reply copy];
+}
+
 - (void)selectSuggestionAtIndex:(NSInteger)index {
   _selectedSuggestionIndex = index;
 }
@@ -172,6 +185,7 @@ class ActuationWorklogMediatorTest : public PlatformTest {
                   compactContent:content
                  expandedContent:content];
     mediator_.consumer = consumer_;
+    mediator_.interventionConsumer = consumer_;
     mediator_.suggestionsConsumer = consumer_;
   }
 
@@ -375,9 +389,9 @@ TEST_F(ActuationWorklogMediatorTest, TestHeaderContentVariantsAreUpdated) {
 }
 
 // Tests that stopping observation detaches from the data source and resets the
-// consumer.
+// consumers.
 TEST_F(ActuationWorklogMediatorTest, TestStopObservingResetsConsumer) {
-  Publish(@[ Entry(@"A") ]);
+  Publish(@[ Entry(@"A") ], CreateIntervention());
   StartObserving();
 
   [mediator_ stopObservingDataSource];
@@ -386,6 +400,7 @@ TEST_F(ActuationWorklogMediatorTest, TestStopObservingResetsConsumer) {
   EXPECT_FALSE(consumer_.actuationActive);
   EXPECT_EQ(consumer_.headerContentVariants, nil);
   EXPECT_EQ(consumer_.items.count, 0u);
+  EXPECT_EQ(consumer_.intervention, nil);
 }
 
 // Tests that observing the observed data source again is a no-op.
@@ -422,13 +437,18 @@ TEST_F(ActuationWorklogMediatorTest, TestUserActionsAreForwarded) {
   StartObserving();
   ActuationInterventionAction* action =
       CreateIntervention().actions.firstObject;
+  ActuationInterventionData* input_intervention =
+      [ActuationInterventionData inputItem];
 
   [mediator_ didTriggerInterventionAction:action];
+  [mediator_ didSubmitText:@"Medium" forIntervention:input_intervention];
   [mediator_ suggestionsCoordinator:nil didSelectSuggestionAtIndex:2];
   [mediator_ pauseActuation];
   [mediator_ stopActuation];
 
   EXPECT_EQ(data_source_.resolvedAction, action);
+  EXPECT_NSEQ(data_source_.answer, @"Medium");
+  EXPECT_EQ(data_source_.answeredIntervention, input_intervention);
   EXPECT_EQ(data_source_.selectedSuggestionIndex, 2);
   EXPECT_TRUE(data_source_.taskPaused);
   EXPECT_TRUE(data_source_.taskStopped);

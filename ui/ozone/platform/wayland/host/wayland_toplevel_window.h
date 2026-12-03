@@ -34,6 +34,7 @@ enum class TooltipTrigger;
 
 namespace ui {
 
+class GtkSurface1;
 class OrgKdeKwinAppmenu;
 class XdgToplevel;
 
@@ -91,6 +92,7 @@ class WaylandToplevelWindow : public WaylandWindow,
                     PlatformWindowDelegate::State* state) override;
   bool IsActive() const override;
   bool IsSuspended() const override;
+  void OnFrameCallbackOcclusionChanged() override;
   void SetWindowGeometry(const PlatformWindowDelegate::State& state) override;
   base::WeakPtr<WaylandWindow> AsWeakPtr() override;
 
@@ -130,10 +132,14 @@ class WaylandToplevelWindow : public WaylandWindow,
   bool ShouldUseNativeFrame() const override;
   bool ShouldUpdateWindowShape() const override;
   bool CanSetDecorationInsets() const override;
+  void OnDecorationInsetsChanged() override;
   void SetOpaqueRegion(
       std::optional<std::vector<gfx::Rect>> region_px) override;
   void SetInputRegion(std::optional<std::vector<gfx::Rect>> region_px) override;
   bool IsClientControlledWindowMovementSupported() const override;
+  void SetGtkApplicationDBusProperties(
+      const std::string& unique_bus_name,
+      const std::string& application_object_path) override;
 
   // WmMoveLoopHandler:
   bool RunMoveLoop(const gfx::Vector2d& drag_offset) override;
@@ -292,6 +298,16 @@ class WaylandToplevelWindow : public WaylandWindow,
   // Try to announce the appmenu associated with this toplevel, if there's any.
   void TryAnnounceAppmenu();
 
+  void MaybeUpdateOcclusionState();
+
+  // Sends the GTK application D-Bus properties, if there are any.
+  void TryAnnounceGtkApplicationDBusProperties();
+
+  // Declared before `xdg_toplevel_` so that the toplevel role is destroyed
+  // first, which lets compositors (e.g. KWin) save the toplevel's state in the
+  // session.
+  std::unique_ptr<XdgToplevelSession> toplevel_session_;
+
   std::unique_ptr<XdgToplevel> xdg_toplevel_;
 
   // True if it's maximized before requesting the window state change from the
@@ -334,6 +350,8 @@ class WaylandToplevelWindow : public WaylandWindow,
   bool is_active_ = false;
   bool is_xdg_active_ = false;
   bool is_suspended_ = false;
+  PlatformWindowOcclusionState occlusion_state_ =
+      PlatformWindowOcclusionState::kUnknown;
 
   // Authoritative active subsurface bubble in this toplevel's window tree.
   // Cleared when the toplevel loses OS activation.
@@ -381,6 +399,9 @@ class WaylandToplevelWindow : public WaylandWindow,
   // and may already be tearing down.
   bool hide_deferred_ = false;
 
+  // Set while HideNow() hides children; rejects bubble activation meanwhile.
+  bool hiding_ = false;
+
   raw_ptr<WorkspaceExtensionDelegate> workspace_extension_delegate_ = nullptr;
 
   gfx::ImageSkia initial_icon_;
@@ -389,12 +410,18 @@ class WaylandToplevelWindow : public WaylandWindow,
   raw_ptr<XdgSession> session_;
   base::ScopedObservation<XdgSession, XdgSession::Observer> session_observer_{
       this};
-  std::unique_ptr<XdgToplevelSession> toplevel_session_;
 
   // Global application menu integration.
   std::unique_ptr<OrgKdeKwinAppmenu> appmenu_;
   std::string appmenu_service_name_;
   std::string appmenu_object_path_;
+
+  // GNOME Shell integration. `gtk_surface1_` lives as long as the root
+  // surface: gtk_shell1 allows only one gtk_surface1 per wl_surface, and
+  // compositors with gtk_shell1 older than version 4 cannot release it.
+  std::unique_ptr<GtkSurface1> gtk_surface1_;
+  std::string gtk_unique_bus_name_;
+  std::string gtk_application_object_path_;
 
   base::WeakPtrFactory<WaylandToplevelWindow> weak_ptr_factory_{this};
 };

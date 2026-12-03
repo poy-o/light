@@ -150,11 +150,8 @@ class SkiaGaneshImageRepresentationImpl : public SkiaGaneshImageRepresentation {
     }
 
     for (int plane = 0; plane < format().NumberOfPlanes(); ++plane) {
-      SkColorType sk_color_type = viz::ToClosestSkColorType(format(), plane);
-      // Gray is not a renderable single channel format, but alpha is.
-      if (sk_color_type == kGray_8_SkColorType) {
-        sk_color_type = kAlpha_8_SkColorType;
-      }
+      const SkColorType sk_color_type =
+          viz::ToClosestSkColorType(format(), plane);
       auto surface = SkSurfaces::WrapBackendTexture(
           context_state_->gr_context(),
           promise_textures_[plane]->backendTexture(), surface_origin(),
@@ -480,7 +477,8 @@ void GLTextureImageBacking::InitializeGLTexture(
     const std::vector<GLCommonImageBackingFactory::FormatInfo>& format_info,
     base::span<const uint8_t> pixel_data,
     gl::ProgressReporter* progress_reporter,
-    bool framebuffer_attachment_angle) {
+    bool framebuffer_attachment_angle,
+    bool check_graphics_reset_status_after_readback) {
   // Drain any pre-existing GL errors so the post-allocation check below is
   // attributable to the storage call. Silently squelching these errors is
   // unfortunate, but is done in order to mirror other allocation checks done in
@@ -494,7 +492,8 @@ void GLTextureImageBacking::InitializeGLTexture(
   textures_.reserve(num_planes);
   for (int plane = 0; plane < num_planes; ++plane) {
     textures_.push_back(base::MakeRefCounted<GLTextureHolder>(
-        format(), plane, size(), is_passthrough_, progress_reporter));
+        format(), plane, size(), is_passthrough_, progress_reporter,
+        check_graphics_reset_status_after_readback));
     textures_[plane]->Initialize(format_info[plane],
                                  framebuffer_attachment_angle, pixel_data,
                                  debug_label);

@@ -168,6 +168,10 @@ class MockReadAnythingUntrustedPageHandler
               (override));
   MOCK_METHOD(void, OnReadAloudAudioStateChange, (bool playing), (override));
   MOCK_METHOD(void, OnAiPlaybackStateChanged, (bool enabled), (override));
+  MOCK_METHOD(void,
+              OnAiPlaybackFeedback,
+              (read_anything::mojom::AiPlaybackFeedbackPtr feedback),
+              (override));
   MOCK_METHOD(void, LogExtensionState, (), (override));
   MOCK_METHOD(void,
               OnDistillationStatus,
@@ -1544,6 +1548,55 @@ TEST_F(ReadAnythingAppControllerTest, GetHtmlTag_PDF) {
   EXPECT_EQ("span", controller().GetHtmlTag(1));
   EXPECT_EQ("h1", controller().GetHtmlTag(2));
   EXPECT_EQ("h2", controller().GetHtmlTag(3));
+}
+
+TEST_F(ReadAnythingAppControllerTest, GetHtmlTag_PDFImage_HeuristicsEnabled) {
+  base::test::ScopedFeatureList feature_list(
+      features::kPdfAccessibilityHeuristicEnhancements);
+  controller().OnActiveAXTreeIDChanged(tree_id_, ukm::kInvalidSourceId,
+                                       /*is_pdf=*/true);
+
+  ui::AXTreeUpdate update;
+  test::SetUpdateTreeID(&update, tree_id_);
+  ui::AXNodeData image_node;
+  image_node.id = 2;
+  image_node.role = ax::mojom::Role::kImage;
+
+  ui::AXNodeData root;
+  root.id = 1;
+  root.child_ids = {image_node.id};
+  root.role = ax::mojom::Role::kPdfRoot;
+  update.root_id = root.id;
+  update.nodes = {std::move(root), std::move(image_node)};
+  AccessibilityEventReceived({std::move(update)});
+
+  OnAXTreeDistilled(tree_id_, {});
+  EXPECT_EQ("img", controller().GetHtmlTag(2));
+}
+
+TEST_F(ReadAnythingAppControllerTest, GetHtmlTag_PDFImage_HeuristicsDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      features::kPdfAccessibilityHeuristicEnhancements);
+  controller().OnActiveAXTreeIDChanged(tree_id_, ukm::kInvalidSourceId,
+                                       /*is_pdf=*/true);
+
+  ui::AXTreeUpdate update;
+  test::SetUpdateTreeID(&update, tree_id_);
+  ui::AXNodeData image_node;
+  image_node.id = 2;
+  image_node.role = ax::mojom::Role::kImage;
+
+  ui::AXNodeData root;
+  root.id = 1;
+  root.child_ids = {image_node.id};
+  root.role = ax::mojom::Role::kPdfRoot;
+  update.root_id = root.id;
+  update.nodes = {std::move(root), std::move(image_node)};
+  AccessibilityEventReceived({std::move(update)});
+
+  OnAXTreeDistilled(tree_id_, {});
+  EXPECT_EQ("span", controller().GetHtmlTag(2));
 }
 
 TEST_F(ReadAnythingAppControllerTest, GetHtmlTag_IncorrectlyFormattedPDF) {
@@ -3475,6 +3528,20 @@ TEST_F(ReadAnythingAppControllerTest, TurnedHighlightOff_SavesHighlightState) {
   EXPECT_FALSE(controller().IsHighlightOn());
 }
 
+TEST_F(ReadAnythingAppControllerTest,
+       OnHighlightGranularityChanged_InvalidValue_Ignored) {
+  EXPECT_CALL(page_handler_, OnHighlightGranularityChanged).Times(0);
+
+  controller().OnHighlightGranularityChanged(-1);
+  const int out_of_range =
+      std::to_underlying(
+          read_anything::mojom::HighlightGranularity::kMaxValue) +
+      1;
+  controller().OnHighlightGranularityChanged(out_of_range);
+
+  EXPECT_TRUE(controller().IsHighlightOn());
+}
+
 TEST_F(ReadAnythingAppControllerTest, OnLineFocusChanged_SetsLineFocus) {
   auto line_focus = read_anything::mojom::LineFocus::kLineCursor;
   EXPECT_CALL(page_handler_, OnLineFocusChanged(line_focus, line_focus))
@@ -3498,6 +3565,20 @@ TEST_F(ReadAnythingAppControllerTest,
 
   ASSERT_EQ(line_focus, model().last_non_disabled_line_focus());
   ASSERT_FALSE(controller().IsLineFocusOn());
+}
+
+TEST_F(ReadAnythingAppControllerTest, OnLineFocusChanged_InvalidValue_Ignored) {
+  EXPECT_CALL(page_handler_, OnLineFocusChanged).Times(0);
+
+  // Removed gap values (1..3) and out-of-range values should be rejected.
+  const int valid =
+      std::to_underlying(read_anything::mojom::LineFocus::kLineCursor);
+  controller().OnLineFocusChanged(1, valid);
+  controller().OnLineFocusChanged(valid, 2);
+  controller().OnLineFocusChanged(
+      -1, std::to_underlying(read_anything::mojom::LineFocus::kMaxValue) + 1);
+
+  EXPECT_FALSE(controller().IsLineFocusOn());
 }
 
 TEST_F(ReadAnythingAppControllerTest, SetLanguageCode_UpdatesModelLanguage) {
@@ -6597,7 +6678,7 @@ TEST_F(ReadAnythingAppControllerTest, LogPageDuration_PdfInSidePanel) {
   base::HistogramTester histograms;
 
   model().SetIsPdf(true);
-  model().set_active_presentation_state(
+  model().set_web_ui_owner(
       read_anything::mojom::ReadAnythingPresentationState::kInSidePanel);
   model().set_page_start_time(base::TimeTicks::Now() - base::Seconds(15));
 
@@ -6632,7 +6713,7 @@ TEST_F(ReadAnythingAppControllerTest,
       "Accessibility.ReadAnything.PageDuration.WebPageInFullPage", 1);
   histograms.ExpectTotalCount(
       "Accessibility.ReadAnything.PageDuration.WebPageInSidePanel", 0);
-  EXPECT_EQ(model().active_presentation_state(),
+  EXPECT_EQ(model().web_ui_owner(),
             read_anything::mojom::ReadAnythingPresentationState::kInactive);
 }
 
@@ -6640,7 +6721,7 @@ TEST_F(ReadAnythingAppControllerTest, LogPageDuration_WebPageInFullPage) {
   base::HistogramTester histograms;
 
   model().SetIsPdf(false);
-  model().set_active_presentation_state(
+  model().set_web_ui_owner(
       read_anything::mojom::ReadAnythingPresentationState::kInImmersiveOverlay);
   model().set_page_start_time(base::TimeTicks::Now() - base::Seconds(30));
 
@@ -6649,7 +6730,7 @@ TEST_F(ReadAnythingAppControllerTest, LogPageDuration_WebPageInFullPage) {
   histograms.ExpectTotalCount(
       "Accessibility.ReadAnything.PageDuration.WebPageInFullPage", 1);
   EXPECT_FALSE(model().page_start_time().has_value());
-  EXPECT_EQ(model().active_presentation_state(),
+  EXPECT_EQ(model().web_ui_owner(),
             read_anything::mojom::ReadAnythingPresentationState::kInactive);
 }
 
@@ -7128,7 +7209,7 @@ TEST_F(ReadAnythingAppControllerTest,
   controller().OnReadingModeHidden(
       /*tab_active=*/true,
       read_anything::mojom::ReadAnythingPresentationState::kInactive);
-  model().set_active_presentation_state(
+  model().set_web_ui_owner(
       read_anything::mojom::ReadAnythingPresentationState::kUndefined);
 
   // Content drawn while a cold host loads isn't recorded until Reading Mode is

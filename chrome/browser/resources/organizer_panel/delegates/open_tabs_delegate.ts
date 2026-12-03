@@ -9,6 +9,7 @@ import {assert} from '//resources/js/assert.js';
 import {loadTimeData} from '//resources/js/load_time_data.js';
 import {html} from '//resources/lit/v3_0/lit.rollup.js';
 
+import {isNtpUrl} from '../organizer_favicon.js';
 import type {OrganizerListSectionClient, OrganizerListSectionDelegate} from '../organizer_list_section_delegate.js';
 import type {OrganizerListSectionItem, OrganizerListSectionItemIcon} from '../organizer_list_section_item.js';
 import type {OrganizerListSectionItemDescriptionPart} from '../organizer_list_section_item_description.js';
@@ -116,12 +117,12 @@ export class OpenTabsDelegate implements
     return this.getOpenTabsItems_().map(item => this.toSectionItem_(item));
   }
 
-  onItemClick(item: OrganizerListSectionItem<OpenTabsItem>) {
+  onItemClick(item: OrganizerListSectionItem<OpenTabsItem>): Promise<void> {
     chrome.metricsPrivate.recordUserAction('OrganizerPanel.SwitchToTab');
     const data = item.data;
     assert(data);
     const tabId = isSplitTab(data) ? data.tabs[0].tabId : data.tab.tabId;
-    this.browserProxy_.handler.switchToTab({tabId});
+    return this.browserProxy_.handler.switchToTab({tabId});
   }
 
   getItemClickAction(): Action {
@@ -289,6 +290,7 @@ export class OpenTabsDelegate implements
 
   private toSectionItem_(item: OpenTabsItem):
       OrganizerListSectionItem<OpenTabsItem> {
+    let id: string;
     let title: string[];
     let ariaLabel: string[]|undefined;
     let closeAriaLabel: string;
@@ -296,6 +298,7 @@ export class OpenTabsDelegate implements
     let prefixIcon: OrganizerListSectionItemIcon|undefined;
 
     if (isSplitTab(item)) {
+      id = `${item.tabs[0].tabId}#${item.tabs[1].tabId}`;
       title = [loadTimeData.getString('splitView')];
       ariaLabel = [
         loadTimeData.getString('splitView'),
@@ -306,12 +309,17 @@ export class OpenTabsDelegate implements
           'closeSplitView', item.tabs[0].title, item.tabs[1].title);
       extraSearchTerms = item.tabs.map(tab => getHostnameOrUrl(tab.url));
       prefixIcon = getSplitViewPrefixIcon(
-          [item.tabs[0].url, item.tabs[1].url], item.tabs[0].splitLayout);
+          [
+            this.getFaviconUrl_(item.tabs[0]),
+            this.getFaviconUrl_(item.tabs[1]),
+          ],
+          item.tabs[0].splitLayout);
     } else {
+      id = item.tab.tabId.toString();
       title = [item.tab.title];
       closeAriaLabel = loadTimeData.getStringF('closeTab', item.tab.title);
       extraSearchTerms = [getHostnameOrUrl(item.tab.url)];
-      prefixIcon = getTabPrefixIcon(item.tab.url);
+      prefixIcon = getTabPrefixIcon(this.getFaviconUrl_(item.tab));
     }
 
     const description: OrganizerListSectionItemDescriptionPart[] = [];
@@ -342,6 +350,7 @@ export class OpenTabsDelegate implements
 
     const hasAudio = hasAudioAlert(item);
     return {
+      id,
       title,
       ariaLabel,
       description,
@@ -353,8 +362,26 @@ export class OpenTabsDelegate implements
       hoveredActionButton: {
         icon: 'cr:close',
         ariaLabel: closeAriaLabel,
+        tooltip: loadTimeData.getString('closeTabTooltip'),
       },
       data: item,
     };
+  }
+
+  // Returns the encoded tab favicon in Incognito (where chrome://favicon2
+  // cannot read Incognito tab favicons) and for hidden-URL tabs like
+  // uncommitted NTPs that fall back to about:blank with a non-default favicon.
+  // Committed NTPs and other tabs return the tab URL so NTPs show the product
+  // logo.
+  private getFaviconUrl_(tab: Tab): string {
+    if (!tab.url || isNtpUrl(tab.url)) {
+      return tab.url;
+    }
+    if (tab.faviconUrl &&
+        (loadTimeData.getBoolean('isIncognitoMode') ||
+         (tab.url === 'about:blank' && !tab.isDefaultFavicon))) {
+      return tab.faviconUrl;
+    }
+    return tab.url;
   }
 }

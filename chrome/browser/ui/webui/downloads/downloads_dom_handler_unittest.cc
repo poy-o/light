@@ -4,28 +4,38 @@
 
 #include "chrome/browser/ui/webui/downloads/downloads_dom_handler.h"
 
+#include <optional>
 #include <utility>
 #include <vector>
 
 #include "base/files/file_path.h"
 #include "base/memory/raw_ptr.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/scoped_feature_list.h"
 #include "chrome/browser/download/download_item_model.h"
+#include "chrome/browser/download/download_warning_desktop_hats_utils.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/safe_browsing/download_protection/download_protection_service.h"
 #include "chrome/browser/safe_browsing/test_safe_browsing_service.h"
+#include "chrome/browser/ui/hats/hats_service_factory.h"
+#include "chrome/browser/ui/hats/mock_hats_service.h"
 #include "chrome/browser/ui/hats/mock_trust_safety_sentiment_service.h"
+#include "chrome/browser/ui/hats/survey_config.h"
 #include "chrome/browser/ui/hats/trust_safety_sentiment_service_factory.h"
 #include "chrome/browser/ui/webui/downloads/downloads.mojom.h"
 #include "chrome/browser/ui/webui/downloads/mock_downloads_page.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
 #include "components/download/public/common/download_danger_type.h"
+#include "components/download/public/common/download_source.h"
+#include "components/download/public/common/download_url_parameters.h"
 #include "components/download/public/common/mock_download_item.h"
 #include "components/prefs/pref_service.h"
 #include "components/safe_browsing/core/common/features.h"
 #include "components/safe_browsing/core/common/proto/csd.pb.h"
 #include "content/public/browser/download_item_utils.h"
+#include "content/public/browser/download_manager.h"
 #include "content/public/test/browser_task_environment.h"
 #include "content/public/test/mock_download_manager.h"
 #include "content/public/test/test_renderer_host.h"
@@ -33,8 +43,12 @@
 #include "content/public/test/web_contents_tester.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
+#include "net/base/isolation_info.h"
+#include "net/cookies/site_for_cookies.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "url/gurl.h"
+#include "url/origin.h"
 
 namespace {
 
@@ -86,12 +100,18 @@ class DownloadsDOMHandlerTest : public testing::Test {
   content::TestWebUI* web_ui() { return &web_ui_; }
 
  protected:
+  explicit DownloadsDOMHandlerTest(base::test::ScopedFeatureList feature_list)
+      : feature_list_(std::move(feature_list)) {}
+
+  // NOTE: The initialization order of these members matters. `feature_list_`
+  // must be initialized before `task_environment_` and `profile_` (and
+  // destroyed after them).
+  base::test::ScopedFeatureList feature_list_;
   testing::StrictMock<MockPage> page_;
   content::BrowserTaskEnvironment task_environment_{
       base::test::TaskEnvironment::TimeSource::MOCK_TIME};
 
  private:
-  // NOTE: The initialization order of these members matters.
   TestingProfile profile_;
   content::RenderViewHostTestEnabler rvh_test_enabler_;
   std::unique_ptr<content::WebContents> web_contents_;
@@ -206,8 +226,8 @@ class DownloadsDOMHandlerWithFakeSafeBrowsingTest
     : public DownloadsDOMHandlerTest {
  public:
   DownloadsDOMHandlerWithFakeSafeBrowsingTest()
-      : test_safe_browsing_factory_(
-            new safe_browsing::TestSafeBrowsingServiceFactory()) {}
+      : DownloadsDOMHandlerWithFakeSafeBrowsingTest(
+            base::test::ScopedFeatureList()) {}
 
   void SetUp() override {
     browser_process_ = TestingBrowserProcess::GetGlobal();
@@ -231,6 +251,12 @@ class DownloadsDOMHandlerWithFakeSafeBrowsingTest
   }
 
  protected:
+  explicit DownloadsDOMHandlerWithFakeSafeBrowsingTest(
+      base::test::ScopedFeatureList feature_list)
+      : DownloadsDOMHandlerTest(std::move(feature_list)),
+        test_safe_browsing_factory_(
+            new safe_browsing::TestSafeBrowsingServiceFactory()) {}
+
   void SetUpDangerousDownload() {
     EXPECT_CALL(dangerous_download_, IsDangerous())
         .WillRepeatedly(Return(true));
@@ -499,4 +525,175 @@ TEST_F(DownloadsDOMHandlerWithFakeSafeBrowsingTestTrustSafetySentimentService,
 
   EXPECT_CALL(dangerous_download_, ValidateDangerousDownload());
   handler.SaveDangerousFromDialogRequiringGesture("1");
+}
+
+class DownloadsDOMHandlerWithFakeSafeBrowsingTestHats
+    : public DownloadsDOMHandlerWithFakeSafeBrowsingTest {
+ public:
+  void SetUp() override {
+    DownloadsDOMHandlerWithFakeSafeBrowsingTest::SetUp();
+    mock_hats_service_ = static_cast<MockHatsService*>(
+        HatsServiceFactory::GetInstance()->SetTestingFactoryAndUse(
+            profile(), base::BindRepeating(&BuildMockHatsService)));
+  }
+
+  void TearDown() override {
+    mock_hats_service_ = nullptr;
+    DownloadsDOMHandlerWithFakeSafeBrowsingTest::TearDown();
+  }
+
+ protected:
+  explicit DownloadsDOMHandlerWithFakeSafeBrowsingTestHats(
+      DownloadWarningHatsType survey_type)
+      : DownloadsDOMHandlerWithFakeSafeBrowsingTest(
+            CreateFeatureList(survey_type)) {}
+
+  raw_ptr<MockHatsService> mock_hats_service_ = nullptr;
+
+ private:
+  static base::test::ScopedFeatureList CreateFeatureList(
+      DownloadWarningHatsType survey_type) {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitAndEnableFeatureWithParameters(
+        safe_browsing::kDownloadWarningSurvey,
+        {{safe_browsing::kDownloadWarningSurveyType.name,
+          base::NumberToString(static_cast<int>(survey_type))}});
+    return feature_list;
+  }
+};
+
+class DownloadsDOMHandlerWithFakeSafeBrowsingTestHeedHats
+    : public DownloadsDOMHandlerWithFakeSafeBrowsingTestHats {
+ public:
+  DownloadsDOMHandlerWithFakeSafeBrowsingTestHeedHats()
+      : DownloadsDOMHandlerWithFakeSafeBrowsingTestHats(
+            DownloadWarningHatsType::kDownloadsPageHeed) {}
+};
+
+class DownloadsDOMHandlerWithFakeSafeBrowsingTestIgnoreHats
+    : public DownloadsDOMHandlerWithFakeSafeBrowsingTestHats {
+ public:
+  DownloadsDOMHandlerWithFakeSafeBrowsingTestIgnoreHats()
+      : DownloadsDOMHandlerWithFakeSafeBrowsingTestHats(
+            DownloadWarningHatsType::kDownloadsPageIgnore) {}
+};
+
+TEST_F(DownloadsDOMHandlerWithFakeSafeBrowsingTestHeedHats,
+       DiscardDangerous_LaunchesHeedHatsSurvey) {
+  SetUpDangerousDownload();
+
+  TestDownloadsDOMHandler handler(page_.BindAndGetRemote(), manager(),
+                                  web_ui());
+
+  EXPECT_CALL(
+      *mock_hats_service_,
+      LaunchSurvey(kHatsSurveyTriggerDownloadWarningPageHeed, testing::_,
+                   testing::_, testing::_, testing::_, testing::_, testing::_));
+  EXPECT_CALL(dangerous_download_, Remove());
+  handler.DiscardDangerous("1");
+}
+
+TEST_F(DownloadsDOMHandlerWithFakeSafeBrowsingTestIgnoreHats,
+       DestroyHandler_LaunchesIgnoreHatsSurvey) {
+  SetUpDangerousDownload();
+  ON_CALL(dangerous_download_, GetState())
+      .WillByDefault(Return(download::DownloadItem::IN_PROGRESS));
+  ON_CALL(dangerous_download_, GetFileNameToReportUser())
+      .WillByDefault(Return(base::FilePath(FILE_PATH_LITERAL("foo.pdf"))));
+  ON_CALL(dangerous_download_, GetRequestInitiator())
+      .WillByDefault(ReturnRefOfCopy(std::optional<url::Origin>()));
+  ON_CALL(*manager(), GetAllDownloads(testing::_))
+      .WillByDefault([this](content::DownloadManager::DownloadVector* vec) {
+        vec->push_back(&dangerous_download_);
+      });
+
+  EXPECT_CALL(page_, InsertItems(0, testing::_));
+  EXPECT_CALL(
+      *mock_hats_service_,
+      LaunchSurvey(kHatsSurveyTriggerDownloadWarningPageIgnore, testing::_,
+                   testing::_, testing::_, testing::_, testing::_, testing::_));
+  {
+    TestDownloadsDOMHandler handler(page_.BindAndGetRemote(), manager(),
+                                    web_ui());
+    handler.GetDownloads({});
+  }
+}
+
+TEST_F(DownloadsDOMHandlerTest,
+       RetryDownloadPreservesInitiatorAndIsolationInfo) {
+  auto profile_manager =
+      std::make_unique<testing::NiceMock<content::MockDownloadManager>>();
+  content::MockDownloadManager* raw_profile_manager = profile_manager.get();
+  profile()->SetDownloadManagerForTesting(std::move(profile_manager));
+
+  const GURL kDownloadUrl("https://victim.example/file.txt");
+  const url::Origin kInitiator =
+      url::Origin::Create(GURL("https://attacker.example"));
+  const std::optional<url::Origin> kOptionalInitiator = kInitiator;
+  const std::optional<net::IsolationInfo> kIsolationInfo =
+      net::IsolationInfo::Create(net::IsolationInfo::RequestType::kMainFrame,
+                                 kInitiator, kInitiator,
+                                 net::SiteForCookies::FromOrigin(kInitiator));
+
+  testing::NiceMock<download::MockDownloadItem> item;
+  ON_CALL(item, GetURL()).WillByDefault(ReturnRef(kDownloadUrl));
+  ON_CALL(item, GetRequestInitiator())
+      .WillByDefault(ReturnRef(kOptionalInitiator));
+  ON_CALL(item, GetIsolationInfo()).WillByDefault(ReturnRef(kIsolationInfo));
+  EXPECT_CALL(*manager(), GetDownload(1)).WillOnce(Return(&item));
+
+  std::optional<url::Origin> captured_initiator;
+  std::optional<net::IsolationInfo> captured_isolation_info;
+  download::DownloadSource captured_source = download::DownloadSource::UNKNOWN;
+  EXPECT_CALL(*raw_profile_manager, DownloadUrlMock(testing::_))
+      .WillOnce([&](download::DownloadUrlParameters* params) {
+        captured_initiator = params->initiator();
+        captured_isolation_info = params->isolation_info();
+        captured_source = params->download_source();
+      });
+
+  TestDownloadsDOMHandler handler(page_.BindAndGetRemote(), manager(),
+                                  web_ui());
+  handler.RetryDownload("1");
+
+  EXPECT_EQ(captured_initiator, kOptionalInitiator);
+  ASSERT_TRUE(captured_isolation_info.has_value());
+  EXPECT_TRUE(captured_isolation_info->IsEqualForTesting(*kIsolationInfo));
+  EXPECT_EQ(captured_source, download::DownloadSource::RETRY);
+}
+
+TEST_F(DownloadsDOMHandlerTest,
+       RetryDownloadKeepsNulloptInitiatorForBrowserInitiatedDownload) {
+  auto profile_manager =
+      std::make_unique<testing::NiceMock<content::MockDownloadManager>>();
+  content::MockDownloadManager* raw_profile_manager = profile_manager.get();
+  profile()->SetDownloadManagerForTesting(std::move(profile_manager));
+
+  const GURL kDownloadUrl("https://example.test/file.txt");
+  const std::optional<url::Origin> kNoInitiator = std::nullopt;
+  const std::optional<net::IsolationInfo> kNoIsolationInfo = std::nullopt;
+
+  testing::NiceMock<download::MockDownloadItem> item;
+  ON_CALL(item, GetURL()).WillByDefault(ReturnRef(kDownloadUrl));
+  ON_CALL(item, GetRequestInitiator()).WillByDefault(ReturnRef(kNoInitiator));
+  ON_CALL(item, GetIsolationInfo()).WillByDefault(ReturnRef(kNoIsolationInfo));
+  EXPECT_CALL(*manager(), GetDownload(1)).WillOnce(Return(&item));
+
+  std::optional<url::Origin> captured_initiator =
+      url::Origin::Create(GURL("https://placeholder.test"));
+  std::optional<net::IsolationInfo> captured_isolation_info =
+      net::IsolationInfo::CreateForInternalRequest(
+          url::Origin::Create(GURL("https://placeholder.test")));
+  EXPECT_CALL(*raw_profile_manager, DownloadUrlMock(testing::_))
+      .WillOnce([&](download::DownloadUrlParameters* params) {
+        captured_initiator = params->initiator();
+        captured_isolation_info = params->isolation_info();
+      });
+
+  TestDownloadsDOMHandler handler(page_.BindAndGetRemote(), manager(),
+                                  web_ui());
+  handler.RetryDownload("1");
+
+  EXPECT_FALSE(captured_initiator.has_value());
+  EXPECT_FALSE(captured_isolation_info.has_value());
 }

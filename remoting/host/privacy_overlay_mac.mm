@@ -37,6 +37,7 @@
 #include "remoting/host/client_session_control.h"
 #include "remoting/host/host_window.h"
 #include "remoting/host/input_monitor/local_input_monitor.h"
+#include "remoting/protocol/errors.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/l10n/l10n_util_mac.h"
 
@@ -1126,7 +1127,8 @@ void PrivacyOverlayMac::Start(
 
   if (!BeginOverlay()) {
     EndOverlay();
-    DisconnectSession("Failed to initialize Privacy Overlay.");
+    DisconnectSession(protocol::ErrorCode::HOST_CONFIGURATION_ERROR,
+                      "Failed to initialize Privacy Overlay.");
     return;
   }
 
@@ -1488,7 +1490,9 @@ void PrivacyOverlayMac::ActivateDisconnectButtonWithFrames(
     const std::vector<NSRect>& screen_frames,
     NSPoint cocoa_screen_point) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (!button_window_) {
+  // Local input or monitor errors already queued when a disconnect was
+  // requested must not reveal the button again.
+  if (!button_window_ || is_awaiting_session_teardown()) {
     return;
   }
 
@@ -1535,6 +1539,8 @@ void PrivacyOverlayMac::DeactivateDisconnectButton() {
 
 void PrivacyOverlayMac::StopAutoHideBehavior() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  LOG(WARNING) << "Local input monitoring is unavailable; keeping the "
+                  "Privacy Overlay Disconnect button visible.";
   auto_hide_enabled_ = false;
   auto_hide_timer_.Stop();
   if (local_input_monitor_) {
@@ -1571,7 +1577,8 @@ void PrivacyOverlayMac::OnScreenParametersChanged() {
   ResetRepositionAttempts();
   if (!UpdateBackdrops()) {
     EndOverlay();
-    DisconnectSession("Failed to update Privacy Overlay backdrops.");
+    DisconnectSession(protocol::ErrorCode::HOST_CONFIGURATION_ERROR,
+                      "Failed to update Privacy Overlay backdrops.");
     return;
   }
   const std::vector<NSRect> screen_frames = GetScreenFrames();
@@ -1639,8 +1646,22 @@ void PrivacyOverlayMac::OnAccessibilityDisplayOptionsChanged() {
 
 void PrivacyOverlayMac::OnDisconnectButtonClicked() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  EndOverlay();
-  DisconnectSession();
+  if (is_ending_ || is_awaiting_session_teardown()) {
+    return;
+  }
+
+  // Hide the button and stop revealing it. The backdrops stay up until session
+  // teardown destroys `this`, so the local display does not show the session
+  // while capture and input injection are still running. If teardown does not
+  // complete in time, the timeout ends the overlay.
+  auto_hide_timer_.Stop();
+  local_input_monitor_.reset();
+  DeactivateDisconnectButton();
+
+  // May destroy `this` synchronously.
+  DisconnectSessionAndAwaitTeardown(
+      kDisconnectClickedReason, base::BindOnce(&PrivacyOverlayMac::EndOverlay,
+                                               weak_factory_.GetWeakPtr()));
 }
 
 // static

@@ -4,9 +4,9 @@
 
 #include "components/autofill/content/browser/integrators/email_verifier/email_verifier_delegate.h"
 
-#include <algorithm>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "base/check.h"
 #include "base/check_deref.h"
@@ -31,14 +31,12 @@
 #include "components/autofill/content/browser/renderer_forms_from_browser_form.h"
 #include "components/autofill/core/browser/autofill_field.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
-#include "components/autofill/core/browser/data_quality/validation.h"
 #include "components/autofill/core/browser/form_structure.h"
 #include "components/autofill/core/browser/foundations/autofill_client.h"
 #include "components/autofill/core/browser/foundations/browser_autofill_manager.h"
 #include "components/autofill/core/browser/logging/log_manager.h"
 #include "components/autofill/core/browser/strike_databases/evp/email_verification_not_signed_in_strike_database.h"
 #include "components/autofill/core/browser/strike_databases/evp/email_verification_strike_database.h"
-#include "components/autofill/core/common/autofill_features.h"
 #include "components/autofill/core/common/autofill_internals/logging_scope.h"
 #include "components/autofill/core/common/autofill_prefs.h"
 #include "components/autofill/core/common/autofill_switches.h"
@@ -61,10 +59,65 @@
 #include "ui/gfx/image/image.h"
 #include "url/gurl.h"
 #include "url/origin.h"
+#include "url/url_constants.h"
 
 namespace autofill {
 
 namespace {
+
+constexpr size_t kMaxIssuerLogoUrlLength = 2048;
+
+// Validates and normalizes an issuer's logo URL before persisting it to prefs:
+// requires HTTPS without userinfo, strips any `#fragment`, and caps length so
+// untrusted `.well-known` data cannot bloat the pref.
+std::optional<std::string> SanitizeIssuerLogoUrl(const GURL& url) {
+  if (!url.is_valid() || !url.SchemeIs(url::kHttpsScheme) ||
+      url.has_username() || url.has_password()) {
+    return std::nullopt;
+  }
+  GURL sanitized = url.GetWithoutRef();
+  if (sanitized.spec().size() > kMaxIssuerLogoUrlLength) {
+    return std::nullopt;
+  }
+  return sanitized.spec();
+}
+
+// Backfills or refreshes the stored issuer logo URL for an already-allowed
+// email when the issuer matches the stored `issuer_site` and advertises a valid
+// logo URL that differs from what is stored. Leaves the existing entry
+// untouched when no valid logo URL is present so transient logo download
+// failures do not clear it.
+void MaybeUpdateStoredIssuerLogoUrl(PrefService* prefs,
+                                    const std::string& normalized_email,
+                                    const url::Origin& issuer_origin,
+                                    const GURL& brand_icon_url) {
+  if (!prefs) {
+    return;
+  }
+  std::optional<std::string> logo_url = SanitizeIssuerLogoUrl(brand_icon_url);
+  if (!logo_url) {
+    return;
+  }
+  const base::DictValue* existing =
+      prefs->GetDict(prefs::kAutofillEmailVerificationState)
+          .FindDict(normalized_email);
+  if (!existing) {
+    return;
+  }
+  const std::string* issuer_site = existing->FindString("issuer_site");
+  if (!issuer_site ||
+      *issuer_site != net::SchemefulSite(issuer_origin).Serialize()) {
+    return;
+  }
+  const std::string* stored_logo_url = existing->FindString("issuer_logo_url");
+  if (stored_logo_url && *stored_logo_url == *logo_url) {
+    return;
+  }
+  ScopedDictPrefUpdate update(prefs, prefs::kAutofillEmailVerificationState);
+  if (base::DictValue* email_dict = update->FindDict(normalized_email)) {
+    email_dict->Set("issuer_logo_url", std::move(*logo_url));
+  }
+}
 
 std::optional<url::Origin> GetOriginFromEmail(std::string_view email) {
   auto parts = base::RSplitStringOnce(email, "@");
@@ -326,6 +379,14 @@ void EmailVerifierDelegate::OnEmailVerificationDecision(
         email_dict.Set("allowed", true);
         email_dict.Set("issuer_site",
                        net::SchemefulSite(result.issuer_origin).Serialize());
+        // Remember the issuer's logo so that settings can show it next to the
+        // email. Drop any logo stored for a previous issuer.
+        if (std::optional<std::string> logo_url =
+                SanitizeIssuerLogoUrl(result.brand_icon_url)) {
+          email_dict.Set("issuer_logo_url", std::move(*logo_url));
+        } else {
+          email_dict.Remove("issuer_logo_url");
+        }
         email_dict.Set("timestamp", base::TimeToValue(base::Time::Now()));
         update->Set(normalized_email, std::move(email_dict));
       }
@@ -426,6 +487,9 @@ void EmailVerifierDelegate::OnIsVerifiable(
   if (IsEmailVerificationAllowedForIssuer(manager->client().GetPrefs(),
                                           normalized_email,
                                           result->issuer_origin)) {
+    MaybeUpdateStoredIssuerLogoUrl(manager->client().GetPrefs(),
+                                   normalized_email, result->issuer_origin,
+                                   result->brand_icon_url);
     if (EmailVerificationNotSignedInStrikeDatabase* not_signed_in_strike_db =
             GetEmailVerificationNotSignedInStrikeDatabase()) {
       // Clear past not-signed-in strikes since the email is already permitted
@@ -599,8 +663,6 @@ void EmailVerifierDelegate::DidFinishNavigation(
     // if the state is cleared on pushState() or #anchor navigations.
     // We clear the issuers_ map on these navigations too.
     issuers_.clear();
-    last_focused_field_ = std::nullopt;
-    last_verified_values_.clear();
   }
 }
 
@@ -691,88 +753,6 @@ void EmailVerifierDelegate::OnBeforeFormWithEmailVerificationTokenSubmitted(
 void EmailVerifierDelegate::OnBeforeFormSubmitted(AutofillManager& manager,
                                                   const FormData& form) {
   CancelPendingRequests();
-}
-
-void EmailVerifierDelegate::OnAfterFocusOnFormField(AutofillManager& manager,
-                                                    FormGlobalId form_id,
-                                                    FieldGlobalId field_id) {
-  if (last_focused_field_ && *last_focused_field_ != field_id) {
-    OnFieldLostFocus(manager, *last_focused_field_);
-  }
-  last_focused_field_ = field_id;
-}
-
-void EmailVerifierDelegate::OnAfterFocusOnNonFormField(
-    AutofillManager& manager) {
-  if (last_focused_field_) {
-    OnFieldLostFocus(manager, *last_focused_field_);
-    last_focused_field_ = std::nullopt;
-  }
-}
-
-void EmailVerifierDelegate::OnFieldLostFocus(AutofillManager& manager,
-                                             const FieldGlobalId& field_id) {
-  if (!base::FeatureList::IsEnabled(::features::kEmailVerificationProtocol)) {
-    return;
-  }
-  const FormStructure* form = manager.FindCachedFormById(field_id);
-  if (!form) {
-    return;
-  }
-  const AutofillField* email_field = form->GetFieldById(field_id);
-  if (!email_field) {
-    return;
-  }
-
-  // Check 1: Type is EMAIL_ADDRESS
-  if (email_field->Type().GetAddressType() != EMAIL_ADDRESS) {
-    return;
-  }
-
-  // Check 2: User Edit (last_modifier is kUser)
-  if (email_field->last_modifier() != FieldModifier::kUser) {
-    return;
-  }
-
-  // Check 3: Value validation
-  const std::u16string& value = email_field->value();
-  if (!IsValidEmailAddress(value)) {
-    return;
-  }
-
-  // Only the typing/blur trigger is gated behind
-  // kAutofillEmailVerificationOnTyping; OnFillOrPreviewForm and
-  // OnFillOrPreviewField stay active for Autofill/Autocomplete. Checked after
-  // validation so Finch trial activation only happens on user-typed valid
-  // email blurs.
-  if (!base::FeatureList::IsEnabled(
-          features::kAutofillEmailVerificationOnTyping)) {
-    return;
-  }
-
-  std::string lowercase_value = base::ToLowerASCII(base::UTF16ToUTF8(value));
-
-  // Check 4: Deduplication (LRU Cache)
-  auto it = std::ranges::find(last_verified_values_, field_id,
-                              &std::pair<FieldGlobalId, std::string>::first);
-  if (it != last_verified_values_.end() && it->second == lowercase_value) {
-    // Value is same, deduplicate. Move to back to update LRU status.
-    auto pair = *it;
-    last_verified_values_.erase(it);
-    last_verified_values_.push_back(pair);
-    return;
-  }
-
-  // Value is different or new. Update cache and trigger.
-  if (it != last_verified_values_.end()) {
-    last_verified_values_.erase(it);
-  }
-  last_verified_values_.push_back({field_id, lowercase_value});
-  if (last_verified_values_.size() > 5) {
-    last_verified_values_.erase(last_verified_values_.begin());
-  }
-
-  QueryNonce(manager, *email_field, value);
 }
 
 void EmailVerifierDelegate::QueryNonce(AutofillManager& manager,

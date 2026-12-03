@@ -13,6 +13,7 @@ import "components/content_settings/core/common/content_settings_types.mojom";
 import "mojo/public/mojom/base/absl_status.mojom";
 import "mojo/public/mojom/base/big_buffer.mojom";
 import "mojo/public/mojom/base/byte_string.mojom";
+import "mojo/public/mojom/base/empty.mojom";
 import "mojo/public/mojom/base/proto_wrapper.mojom";
 import "mojo/public/mojom/base/string16.mojom";
 import "mojo/public/mojom/base/time.mojom";
@@ -354,6 +355,8 @@ struct WebClientInitialState {
   map<string, string> client_storage;
   // Whether features::kGlicActionFirstSuggestions is enabled.
   bool enable_action_first_suggestions;
+  // Current actuation locality for this instance's registered conversation.
+  ActuationLocalityState actuation_locality;
 };
 
 // @generate glic_api
@@ -1210,6 +1213,43 @@ struct SendTabToSelfDevice {
 };
 
 // @generate glic_api
+// Request parameters for `GlicBrowserHost#sendTabToSelf`.
+// Exactly one of `url` or `tab_id` must be specified.
+struct SendTabToSelfRequest {
+  // The `deviceGuid` of the target device to send the tab or URL to.
+  string target_device_guid;
+  // Custom URL to send. Mutually exclusive with `tab_id`. Exactly one of `url`
+  // or `tab_id` must be specified.
+  url.mojom.Url? url;
+  // Optional title for the shared entry when sending a custom `url` (e.g. a
+  // link or citation title from the web client). Ignored when sending a tab
+  // (which uses the tab's title), and defaults to an empty string when `url`
+  // is provided without a `title`.
+  string? title;
+  // ID of the tab to send. Mutually exclusive with `url`. Exactly one of `url`
+  // or `tab_id` must be specified.
+  int32? tab_id;
+};
+
+// @generate glic_api
+// Reason for failure when sending a tab or URL via Send Tab to Self.
+enum SendTabToSelfErrorReason {
+  kUnknown = 0,
+  // The Send Tab to Self sync model is not available or not ready.
+  kModelNotReady = 1,
+  // No target device matching `target_device_guid` was found.
+  kTargetDeviceNotFound = 2,
+  // The requested `tab_id` was not found or belongs to a different profile.
+  kTabNotFound = 3,
+  // The resolved URL is missing or not valid for Send Tab to Self (e.g.
+  // non-HTTP/HTTPS).
+  kInvalidUrl = 4,
+  // The request parameters are invalid (e.g. both `url` and `tab_id` were
+  // specified, or neither was specified).
+  kInvalidRequest = 5,
+};
+
+// @generate glic_api
 // Types of multi-tab sharing tooltip impressions.
 // LINT.IfChange(TooltipImpressionType)
 [Stable, Extensible]
@@ -1617,6 +1657,14 @@ interface WebClientHandler {
   // Returns the list of target devices available for Send Tab to Self.
   [RuntimeFeature=glic.mojom.features.kGlicSendTabToSelf]
   GetSendTabToSelfDevices() => (array<SendTabToSelfDevice> devices);
+
+  // Sends a tab or custom URL to a specific target device.
+  // Returns null once the entry is queued in the local Send Tab to Self sync
+  // model (note: delivery to the target device may still fail if offline), or
+  // an error reason on failure.
+  [RuntimeFeature=glic.mojom.features.kGlicSendTabToSelf]
+  SendTabToSelf(SendTabToSelfRequest request)
+      => (SendTabToSelfErrorReason? error_reason);
 
   // Reports when a multi-tab sharing tooltip is shown to the user in the web
   // client. Records the impression timestamp to track whether the user closes
@@ -2270,6 +2318,12 @@ interface WebClient {
   // Informs the client that the capability to act on web pages has changed.
   NotifyActOnWebCapabilityChanged(bool can_act_on_web);
 
+  // Informs the client when the actuation locality for this instance's
+  // registered conversation changes. Pushed from the browser process to the
+  // renderer whenever the matching local actuation task, target tab, or panel
+  // adjacency changes.
+  NotifyActuationLocalityChanged(ActuationLocalityState state);
+
   // The onboarding completed state has changed.
   NotifyOnboardingCompletedChanged(bool completed);
 
@@ -2828,4 +2882,24 @@ struct SwitchAssistantOptions {
 struct SwitchAssistantResponse {
   // The result of attempting to switch the active assistant provider.
   SwitchAssistantResult result;
+};
+
+// Details about an active local browser actuation tab for this instance's
+// registered conversation.
+struct LocalActuationTab {
+  // True when this Glic side panel instance is actively docked adjacent to
+  // `tab_id`.
+  bool is_adjacent;
+  // Browser-side TabHandle raw ID within the same profile.
+  int32 tab_id;
+};
+
+// Current locality state for this instance's registered conversation's
+// actuation task.
+union ActuationLocalityState {
+  // No active non-completed actuation task with a live tab exists for this
+  // instance's registered conversation in this profile.
+  mojo_base.mojom.Empty not_local;
+  // An active local actuation task is running on a live tab in this profile.
+  LocalActuationTab local_tab;
 };

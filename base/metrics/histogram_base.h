@@ -10,6 +10,7 @@
 #include <stdint.h>
 
 #include <atomic>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -18,6 +19,8 @@
 
 #include "base/atomicops.h"
 #include "base/base_export.h"
+#include "base/compiler_specific.h"
+#include "base/containers/heap_array.h"
 #include "base/functional/callback_forward.h"
 #include "base/strings/durable_string_view.h"
 #include "base/time/time.h"
@@ -74,9 +77,54 @@ class BASE_EXPORT HistogramBase {
   using Sample32 = int32_t;              // Used for samples.
   using AtomicCount = subtle::Atomic32;  // Used to count samples.
   using Count32 = int32_t;  // Used to manipulate counts in temporaries.
-  // Used to rename or drop a histogram name when empty is returned.
+  // Used to rename or drop a histogram name when empty is returned. Receives
+  // the histogram name and its deserialized flags.
   using NameMapper =
-      base::RepeatingCallback<std::string_view(std::string_view)>;
+      base::RepeatingCallback<std::string_view(std::string_view name,
+                                               int32_t flags)>;
+
+  // Maximum length of a histogram name in bytes (excluding NUL terminator).
+  // Bounded by `histogram_name_length_` (uint16_t) while reserving one value
+  // so `name.size() < UINT16_MAX`.
+  static constexpr size_t kMaxNameLength =
+      std::numeric_limits<uint16_t>::max() - 1;
+
+  // Move-only carrier for a histogram name passed into HistogramBase
+  // construction. Either borrows durable external storage or owns a private
+  // NUL-terminated copy whose ownership is transferred to HistogramBase.
+  class BASE_EXPORT NameStorage {
+   public:
+    explicit NameStorage(DurableStringView name);
+    static NameStorage CopyFrom(std::string_view name);
+
+    NameStorage(const NameStorage&) = delete;
+    NameStorage& operator=(const NameStorage&) = delete;
+    NameStorage(NameStorage&& other);
+    NameStorage& operator=(NameStorage&&) = delete;
+    ~NameStorage();
+
+   private:
+    friend class HistogramBase;
+
+    explicit NameStorage(base::HeapArray<char> owned);
+
+    // Transfers ownership of `owned_` to the caller (which must free the
+    // backing pointer via `base::HeapArray<char>::DeleteLeakedData()`).
+    // Returns true if ownership was transferred, false if borrowing.
+    bool ReleaseOwnership();
+
+    // Holds a private NUL-terminated copy of the name when created via
+    // `CopyFrom()`. Empty when borrowing durable external storage, after
+    // `ReleaseOwnership()` transfers ownership to `HistogramBase`, or after
+    // being moved from.
+    base::HeapArray<char> owned_;
+
+    // View of the name excluding any NUL terminator. Points into `owned_` when
+    // created via `CopyFrom()` (remaining valid across `ReleaseOwnership()`
+    // while `HistogramBase` finishes construction), or into durable external
+    // storage when borrowing. Empty after being moved from.
+    std::string_view view_;
+  };
 
   static const Sample32 kSampleType_MAX;  // INT_MAX
 
@@ -125,6 +173,17 @@ class BASE_EXPORT HistogramBase {
     // defining or creating a histogram.
     kIsPersistent = 0x40,
 
+    // 0x80 was `kPumaRcTargetedHistogramFlag`. It stays unused so that flags
+    // persisted by older versions are not misread.
+
+    // Indicates that embedder name-mapping policies must keep this histogram
+    // under its original name instead of dropping it when no mapping rule
+    // matches it. A matching rule still applies. Cleared during
+    // `DeserializeInfo()` after `NameMapper` runs. Pass at creation:
+    // `SetFlags()` after creation does not reach persistent memory, and
+    // `FactoryGet()` returns an existing histogram unchanged.
+    kExemptFromNameMappingFlag = 0x100,
+
     // Mask of flags indicating that the histogram should be persisted in PMA
     // files. Currently, only UMA-targeted histograms (including stability
     // histograms, which include `kUmaTargetedHistogramFlag`) are persisted.
@@ -139,7 +198,8 @@ class BASE_EXPORT HistogramBase {
 
     // A combination of all flags used in tests.
     kAllFlags = kUmaTargetedHistogramFlag | kUmaStabilityHistogramFlag |
-                kIPCSerializationSourceFlag | kCallbackExists | kIsPersistent,
+                kIPCSerializationSourceFlag | kCallbackExists | kIsPersistent |
+                kExemptFromNameMappingFlag,
   };
 
   // Histogram data inconsistency types.
@@ -154,25 +214,30 @@ class BASE_EXPORT HistogramBase {
   };
 
   // Create or find existing histogram that matches the pickled info.
-  // The `mapper` callback is invoked with the original histogram name. It can
-  // return a new name to rename the histogram, the original name to keep it,
-  // or an empty string to drop the histogram entirely. This allows renaming
+  // The `mapper` callback is invoked with the original histogram name and its
+  // deserialized flags (with `kIPCSerializationSourceFlag` cleared). It can
+  // return a new name to rename the histogram, the original name to keep it, or
+  // an empty string to drop the histogram entirely. This allows renaming
   // metrics during deserialization, e.g., adding prefixes based on process
-  // type.
+  // type. `kExemptFromNameMappingFlag` is cleared after `mapper` runs so it is
+  // not persisted on the deserialized histogram.
   // Returns nullptr if the pickled data has problems.
   static HistogramBase* DeserializeInfo(base::PickleIterator* iter,
                                         HistogramBase::NameMapper mapper);
 
-  // Construct the base histogram. The name is not copied; it's up to the
-  // caller to ensure that it lives at least as long as this object.
-  explicit HistogramBase(DurableStringView name);
+  // Construct the base histogram from either durable external storage or a
+  // private copy transferred into storage owned by this object.
+  explicit HistogramBase(NameStorage name);
 
   HistogramBase(const HistogramBase&) = delete;
   HistogramBase& operator=(const HistogramBase&) = delete;
 
   virtual ~HistogramBase();
 
-  std::string_view histogram_name() const {
+  // Returns the histogram's name. The returned view is only guaranteed to
+  // remain valid while `*this` is alive, as histograms recovered from shared
+  // memory own a private copy of the name freed on destruction.
+  std::string_view histogram_name() const LIFETIME_BOUND {
     return {histogram_name_, histogram_name_length_};
   }
 
@@ -345,13 +410,20 @@ class BASE_EXPORT HistogramBase {
   // memory.
   static DurableStringView GetPermanentName(std::string_view name);
 
+  // Maps `histogram_name` via `mapper` if set and clears
+  // `kExemptFromNameMappingFlag` from `*flags`.
+  static std::string_view MapHistogramName(std::string_view histogram_name,
+                                           int* flags,
+                                           const NameMapper& mapper);
+
  private:
   friend class HistogramBaseTest;
   friend class HistogramThreadsafeTest;
 
-  // A pointer to permanent storage where the histogram name is held. This can
-  // be code space or the output of GetPermanentName() or any other storage
-  // that is expected to never be deallocated or modified.
+  // A pointer to storage where the histogram name is held. This can be code
+  // space, the output of GetPermanentName(), a private NUL-terminated copy
+  // owned by this object (when `owns_histogram_name_` is true), or any other
+  // immutable storage that lives at least as long as `*this`.
   const char* const histogram_name_;
 
   // The length of the string pointed to by `histogram_name_`. This is stored
@@ -362,6 +434,11 @@ class BASE_EXPORT HistogramBase {
 
   // Additional information about the histogram.
   std::atomic<uint16_t> flags_{0};
+
+  // True when `histogram_name_` points to a private NUL-terminated buffer
+  // allocated by `NameStorage::CopyFrom()` and owned by `*this`. Fits in the
+  // existing tail padding after `flags_` on 64-bit platforms.
+  const bool owns_histogram_name_;
 };
 
 }  // namespace base

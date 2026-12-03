@@ -52,33 +52,49 @@ def NormalizePath(path):
   return os.path.normcase(path).replace(os.path.sep, posixpath.sep)
 
 
-def _GitSourceDirectories(base_directory):
-  """Returns set of normalized paths to subdirectories containing sources
-  managed by git."""
-  base_dir_norm = NormalizePath(base_directory)
-  git_source_directories = set([base_dir_norm])
+def _GitSourceDirectories(base_directory, source_extensions):
+  """Returns the directories containing sources managed by git.
 
+  The result maps the normalized path of each directory to a (local path,
+  number of source files directly inside it) tuple. A source file is one whose
+  name ends with one of |source_extensions|.
+  """
   git_cmd = 'git.bat' if os.name == 'nt' else 'git'
-  git_ls_files_cmd = [git_cmd, 'ls-files']
-  # FIXME: Use a context manager in Python 3.2+
-  popen = subprocess.Popen(
-    git_ls_files_cmd, stdout=subprocess.PIPE, cwd=base_directory
+  stdout = subprocess.check_output(
+    [git_cmd, 'ls-files', '-z'], cwd=base_directory
   )
-  try:
-    try:
-      for line in popen.stdout.read().decode('utf-8').splitlines():
-        dir_path = os.path.join(base_directory, os.path.dirname(line))
-        dir_path_norm = NormalizePath(dir_path)
-        # Add the directory as well as all the parent directories,
-        # stopping once we reach an already-listed directory.
-        while dir_path_norm not in git_source_directories:
-          git_source_directories.add(dir_path_norm)
-          dir_path_norm = posixpath.dirname(dir_path_norm)
-    finally:
-      popen.stdout.close()
-  finally:
-    popen.wait()
 
+  # Count per relative directory first (~46k dirs vs ~550k files) before
+  # building any path. '' stands for base_directory itself. -z outputs raw
+  # UTF-8 paths terminated by NUL without C-quoting non-ASCII names.
+  rel_dir_counts = {'': 0}
+  for line in stdout.decode('utf-8').split('\0'):
+    if not line:
+      continue
+    rel_dir = line.rpartition('/')[0]
+    is_source = line.endswith(source_extensions)  # Adds up as 0 or 1.
+    rel_dir_counts[rel_dir] = rel_dir_counts.get(rel_dir, 0) + is_source
+
+  # Add all the parent directories, stopping once we reach an already-listed
+  # directory.
+  for rel_dir in list(rel_dir_counts):
+    rel_dir = posixpath.dirname(rel_dir)
+    while rel_dir not in rel_dir_counts:
+      rel_dir_counts[rel_dir] = 0
+      rel_dir = posixpath.dirname(rel_dir)
+
+  git_source_directories = {}
+  for rel_dir, count in rel_dir_counts.items():
+    # git separates path components with '/' on every platform.
+    if rel_dir:
+      dir_path = os.path.join(base_directory, *rel_dir.split('/'))
+    else:
+      dir_path = base_directory
+    dir_path_norm = NormalizePath(dir_path)
+    # Where NormalizePath() folds case, names differing only in case are one
+    # directory: add up their counts.
+    _, listed_count = git_source_directories.get(dir_path_norm, (None, 0))
+    git_source_directories[dir_path_norm] = (dir_path, count + listed_count)
   return git_source_directories
 
 
@@ -122,7 +138,7 @@ def _ParseDepsMemoize(dir_path, under_test, verbose):
     under_test and os.path.basename(dir_path) == 'checkdeps'
   ):
     try:
-      with open(deps_file_path) as file:
+      with open(deps_file_path, encoding='utf-8') as file:
         try:
           # An invalid escape sequence such as "\." in a non-raw string
           # is *not* a SyntaxError: Python still compiles the file and
@@ -153,9 +169,13 @@ def _ParseDepsMemoize(dir_path, under_test, verbose):
             '%s:%s: %s' % (deps_file_path, getattr(e, 'lineno', '?'), msg)
           ) from e
       exec(code, global_scope, local_scope)
-    except Exception as e:
-      print(' Error reading %s: %s' % (deps_file_path, str(e)))
+    except DepsBuilderError:
       raise
+    except Exception as e:
+      # Carry the file name in the exception rather than printing it here:
+      # this may run in a worker process, whose output would interleave with
+      # the parent's. checkdeps.main() reports the error once.
+      raise DepsBuilderError('%s: %s' % (deps_file_path, e)) from e
   elif verbose:
     print('  No deps file found in', dir_path)
 
@@ -164,6 +184,10 @@ def _ParseDepsMemoize(dir_path, under_test, verbose):
 
 class DepsBuilder(object):
   """Parses include_rules from DEPS files."""
+
+  # Suffixes of the files counted per directory by _GitSourceDirectories().
+  # DepsChecker sets them to the suffixes its checkers handle.
+  _SOURCE_EXTENSIONS = ()
 
   def __init__(
     self,
@@ -346,6 +370,49 @@ class DepsBuilder(object):
       subdir_path_norm = posixpath.join(dir_path_norm, subdir)
       self.directory_rules[subdir_path_norm] = None
 
+  def _ScanDir(self, current_dir):
+    """Returns the sorted paths of the files and of the subdirectories of
+    |current_dir|, as a (files, subdirectories) tuple.
+
+    os.scandir() already reports whether an entry is a directory, which avoids
+    a stat() call per entry.
+    """
+    file_names = []
+    sub_dirs = []
+    with os.scandir(current_dir) as it:
+      for entry in it:
+        if entry.is_dir():
+          sub_dirs.append(entry.path)
+        else:
+          file_names.append(entry.path)
+    file_names.sort()
+    sub_dirs.sort()
+    return file_names, sub_dirs
+
+  def _EnsureGitSourceDirectories(self):
+    """Lists the git-tracked directories of the checkout on first use."""
+    if self.is_git and self._git_source_directories is None:
+      self._git_source_directories = _GitSourceDirectories(
+        self.base_directory, self._SOURCE_EXTENSIONS
+      )
+      base_prefix = NormalizePath(self.base_directory).rstrip('/') + '/'
+      for repo in self.extra_repos:
+        repo_path = os.path.normpath(os.path.join(self.base_directory, repo))
+        self._git_source_directories.update(
+          _GitSourceDirectories(repo_path, self._SOURCE_EXTENSIONS)
+        )
+        # Also list the directories between base_directory and the repo, so
+        # that a walk from base_directory reaches it.
+        parent_local = os.path.dirname(repo_path)
+        parent_norm = NormalizePath(parent_local)
+        while (
+          parent_norm.startswith(base_prefix)
+          and parent_norm not in self._git_source_directories
+        ):
+          self._git_source_directories[parent_norm] = (parent_local, 0)
+          parent_local = os.path.dirname(parent_local)
+          parent_norm = NormalizePath(parent_local)
+
   def GetAllRulesAndFiles(self, dir_name=None):
     """Yields (rules, filenames) for each repository directory with DEPS rules.
 
@@ -358,16 +425,14 @@ class DepsBuilder(object):
       for a directory, and |filenames| is a list of the absolute local paths
       of all files in that directory.
     """
-    if self.is_git and self._git_source_directories is None:
-      self._git_source_directories = _GitSourceDirectories(self.base_directory)
-      for repo in self.extra_repos:
-        repo_path = os.path.join(self.base_directory, repo)
-        self._git_source_directories.update(_GitSourceDirectories(repo_path))
+    self._EnsureGitSourceDirectories()
 
     # Collect a list of all files and directories to check.
     if dir_name and not os.path.isabs(dir_name):
       dir_name = os.path.join(self.base_directory, dir_name)
-    dirs_to_check = [dir_name or self.base_directory]
+    # normpath() drops a trailing separator, which would keep the directory
+    # from being found among the git directories.
+    dirs_to_check = [os.path.normpath(dir_name or self.base_directory)]
     while dirs_to_check:
       current_dir = dirs_to_check.pop()
 
@@ -387,15 +452,7 @@ class DepsBuilder(object):
       if not current_dir_rules:
         continue  # Handle the 'skip_child_includes' case.
 
-      current_dir_contents = sorted(os.listdir(current_dir))
-      file_names = []
-      sub_dirs = []
-      for file_name in current_dir_contents:
-        full_name = os.path.join(current_dir, file_name)
-        if os.path.isdir(full_name):
-          sub_dirs.append(full_name)
-        else:
-          file_names.append(full_name)
+      file_names, sub_dirs = self._ScanDir(current_dir)
       dirs_to_check.extend(reversed(sub_dirs))
 
       yield (current_dir_rules, file_names)

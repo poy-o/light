@@ -710,7 +710,7 @@ public class TabGroupContextMenuCoordinatorUnitTest {
         // A remote sync update arrives while the menu is showing.
         mTabGroupContextMenuCoordinator
                 .getTabGroupObserverForTesting()
-                .didChangeTabGroupTitle(TAB_GROUP_ID, "Remote Sync Title");
+                .didChangeTabGroupTitle(TabGroupId.fromRawToken(TAB_GROUP_ID), "Remote Sync Title");
         assertEquals("Remote Sync Title", groupTitleEditText.getText().toString());
 
         // Dismiss menu without further user edits; verify local edit does not overwrite remote
@@ -943,7 +943,7 @@ public class TabGroupContextMenuCoordinatorUnitTest {
 
     private List<Tab> setUpTabsInGroup() {
         MockTab tab = mTabModel.addTab(TAB_ID);
-        tab.setTabGroupId(TAB_GROUP_ID);
+        tab.setTabGroupId(TabGroupId.fromRawToken(TAB_GROUP_ID));
         tab.setUrl(EXAMPLE_URL);
         when(mTabModel.getTabUngrouper()).thenReturn(mTabUngrouper);
         when(mTabModel.isTabInTabGroup(tab)).thenReturn(true);

@@ -4,6 +4,8 @@
 
 #import <string_view>
 
+#import "base/i18n/language_tag.h"
+#import "base/i18n/tag_converters.h"
 #import "base/notreached.h"
 #import "base/strings/sys_string_conversions.h"
 #import "components/autofill/core/browser/test_utils/autofill_test_util.h"
@@ -180,13 +182,15 @@ void LoadForm(EmbeddedTestServer* test_server, ManualFillDataType data_type) {
       form_url = kAddressFormURL;
       form_text = "Profile form";
       break;
-    case ManualFillDataType::kAtMemory:
-      // TODO(crbug.com/522326512): Support kAtMemory.
-      NOTREACHED();
     case ManualFillDataType::kOther:
       form_url = kMultiFieldFormURL;
       form_text = "hello!";
       break;
+    case ManualFillDataType::kIdentityDocs:
+    case ManualFillDataType::kTravel:
+    case ManualFillDataType::kShopping:
+      // TODO(crbug.com/583942083): Support Autofill AI categories.
+      NOTREACHED();
   }
 
   [ChromeEarlGrey loadURL:test_server->GetURL(form_url)];
@@ -228,7 +232,9 @@ void MakeSurePaymentMethodSuggestionsAreVisible() {
   // bottom sheet.
   autofill::CreditCard card = autofill::test::GetCreditCard();
   NSString* cc_text = base::SysUTF16ToNSString(card.GetInfo(
-      autofill::CREDIT_CARD_NAME_FULL, l10n_util::GetLocaleOverride()));
+      autofill::CREDIT_CARD_NAME_FULL,
+      base::i18n::GetLanguageTagFromString(l10n_util::GetLocaleOverride())
+          .value_or(base::i18n::GetKnownLanguageTag("und"))));
   if ([ChromeEarlGrey isIPadIdiom]) {
     // On iPad, the suggestion text is an attributed string containing the
     // obfuscated credit card on the 2nd line.

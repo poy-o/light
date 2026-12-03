@@ -88,7 +88,6 @@ class PwaInstallPageActionController;
 class QwacWebContentsObserver;
 class ReadAnythingController;
 class RecentlyAudibleHelper;
-class RecordReplayPageActionController;
 class RevokedPermissionsTabHelper;
 class SadTabHelper;
 class SearchEngineChoiceTabHelper;
@@ -102,7 +101,6 @@ class SoundContentSettingObserver;
 class StorageAccessAPITabHelper;
 class SupervisedUserNavigationObserver;
 class TabCaptureContentsBorderHelper;
-class TabContextDecryptionTokenTabHelper;
 class TabDialogs;
 class TabResourceUsageTabHelper;
 class TabUIHelper;
@@ -329,6 +327,7 @@ class RecordReplayClient;
 #endif
 
 namespace lens {
+class GoogleSearchSuggestionTool;
 class LensSuggestionTool;
 class TabContextualizationController;
 }  // namespace lens
@@ -556,10 +555,6 @@ class TabFeatures {
   // Responsible for managing the "Zoom" page action and bubble.
   std::unique_ptr<zoom::ZoomViewController> zoom_view_controller_;
 
-  // Responsible for managing the "Record/Replay" page action.
-  std::unique_ptr<RecordReplayPageActionController>
-      record_replay_page_action_controller_;
-
   // Responsible for managing the "JS Optimizations" page action.
   std::unique_ptr<JsOptimizationsPageActionController>
       js_optimizations_page_action_controller_;
@@ -605,6 +600,8 @@ class TabFeatures {
   std::unique_ptr<lens::LensSuggestionTool> lens_suggestion_tool_;
   std::unique_ptr<glic::SelectionOverlayController>
       glic_selection_overlay_controller_;
+  std::unique_ptr<lens::GoogleSearchSuggestionTool>
+      google_search_suggestion_tool_;
 
   std::unique_ptr<glic::GlicPageFeaturesManager> glic_page_features_manager_;
   std::unique_ptr<glic::GlicMarketingPageTabHelper>
@@ -862,9 +859,6 @@ class TabFeatures {
 
   std::unique_ptr<TabCaptureContentsBorderHelper>
       tab_capture_contents_border_helper_;
-
-  std::unique_ptr<TabContextDecryptionTokenTabHelper>
-      tab_context_decryption_token_tab_helper_;
 
   std::unique_ptr<v8_compile_hints::V8CompileHintsTabHelper>
       v8_compile_hints_tab_helper_;

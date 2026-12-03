@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 
+#include "base/functional/callback.h"
 #include "base/memory/raw_ptr_exclusion.h"
 #include "base/memory/raw_ref.h"
 #include "base/time/time.h"
@@ -18,13 +19,13 @@
 
 class Profile;
 
-namespace extensions {
-class Extension;
-}  // namespace extensions
-
 namespace gfx {
 struct VectorIcon;
 }  // namespace gfx
+
+namespace image_fetcher {
+class ImageFetcher;
+}  // namespace image_fetcher
 
 namespace user_prefs {
 class PrefRegistrySyncable;
@@ -85,10 +86,6 @@ class ExtensionSettingsOverriddenDialog
 
   static void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry);
 
-  // Returns true if the extension with the given `id` has already had settings
-  // overridden dialog shown for.
-  static bool HasShownFor(Profile& profile, const extensions::ExtensionId& id);
-
   // Returns true if the extension with the given `id` has already been
   // acknowledged.
   static bool HasAcknowledgedExtension(
@@ -96,20 +93,15 @@ class ExtensionSettingsOverriddenDialog
       const extensions::ExtensionId& id,
       const std::string& extension_acknowledged_preference_name);
 
-  // Returns true if a simple overridden extension should get a dialog shown.
-  static bool ShouldShowForSimpleOverrideExtension(
-      Profile& profile,
-      const extensions::Extension& extension);
-
   // SettingsOverriddenDialogController:
   bool ShouldShow() override;
   ShowParams GetShowParams() override;
+  image_fetcher::ImageFetcher* GetImageFetcher() override;
   void OnDialogWillBeShown() override;
   void HandleDialogResult(DialogResult result) override;
 
   // Sets a callback to be invoked when the dialog result is handled.
-  using DialogResultCallback =
-      base::OnceCallback<void(std::optional<DialogResult> result)>;
+  using DialogResultCallback = base::OnceCallback<void(DialogResult result)>;
   void SetDialogResultCallback(DialogResultCallback callback);
 
   // Potentially triggers a HaTS survey, for the trigger value supplied in

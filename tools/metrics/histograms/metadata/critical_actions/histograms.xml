@@ -48,7 +48,9 @@ chromium-metrics-reviews@google.com.
   <variant name="CriticalActionRow"
       summary="the per-action 'Open chat' button on a critical action row"/>
   <variant name="EntryMenu"
-      summary="the 'Go to Gemini chat' item in a history entry's menu"/>
+      summary="the visit-level 'Go to Gemini chat' linkout (the history entry
+               menu item on Desktop, the 'Gemini actions' header button on
+               Android)"/>
 </variants>
 
 <!-- LINT.ThenChange(
@@ -154,6 +156,11 @@ chromium-metrics-reviews@google.com.
     saved once it has been associated with a history visit; actions that are
     dropped before that are not recorded (see
     CriticalActions.VisitIdResolutionOutcome.{ActionSource}).
+
+    Since M160, form fills are recorded once per form fill group
+    (FormFillContactInfo or FormFillPayments) instead of FormFill. For Actor, a
+    multi-group tool call is now recorded once per group instead of once total.
+    Autofill already fires one event per group.
   </summary>
   <token key="ActionSource" variants="ActionSource"/>
 </histogram>

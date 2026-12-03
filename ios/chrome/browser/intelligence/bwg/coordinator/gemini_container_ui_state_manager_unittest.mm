@@ -133,6 +133,16 @@ TEST_F(GeminiContainerUIStateManagerTest, TestWorklogDisplayMode) {
   EXPECT_FALSE(state.WorklogDisplayMode().has_value());
 }
 
+// Tests that `InputPlateVisible()` is false only while actuating.
+TEST_F(GeminiContainerUIStateManagerTest, TestInputPlateVisible) {
+  EXPECT_TRUE(GeminiContainerUIState().InputPlateVisible());
+  EXPECT_TRUE(GeminiContainerUIState::ZeroState().InputPlateVisible());
+  EXPECT_TRUE(GeminiContainerUIState::ExpandedResponse().InputPlateVisible());
+  EXPECT_TRUE(GeminiContainerUIState::Minimized(/*has_grabber=*/YES)
+                  .InputPlateVisible());
+  EXPECT_FALSE(GeminiContainerUIState::Actuating().InputPlateVisible());
+}
+
 // Tests that initial state properties are correctly set upon initialization.
 TEST_F(GeminiContainerUIStateManagerTest, TestInitialProperties) {
   EXPECT_EQ(ios::provider::GeminiViewMode::kUnknown, state_manager_.viewMode);
@@ -567,6 +577,17 @@ TEST_F(GeminiContainerUIStateManagerTest, TestReset) {
   EXPECT_FALSE(state_manager_.zeroStateSuggestionChipsSuppressed);
 }
 
+// Tests that `reset` ends actuation, so that the input plate is visible again.
+TEST_F(GeminiContainerUIStateManagerTest, TestResetEndsActuation) {
+  [state_manager_ setupInitialUIStateWithConversation:NO];
+  [state_manager_ handleActuationStateChanged:YES];
+  ASSERT_FALSE(state_manager_.currentUIState.InputPlateVisible());
+
+  [state_manager_ reset];
+  EXPECT_FALSE(state_manager_.currentUIState.actuating);
+  EXPECT_TRUE(state_manager_.currentUIState.InputPlateVisible());
+}
+
 // Tests that shouldBeDismissed returns YES only when Floaty is minimized in
 // zero state with Chrome Next IA enabled.
 TEST_F(GeminiContainerUIStateManagerTest, TestShouldBeDismissed) {
@@ -648,6 +669,20 @@ TEST_F(GeminiContainerUIStateManagerTest, TestActuationDefersExpansion) {
   EXPECT_FALSE(state_manager_.currentUIState.actuating);
   EXPECT_EQ(AssistantContainerDetent::kMedium, delegate_.lastUIState.detent);
   EXPECT_FALSE(delegate_.lastUIState.actuating);
+}
+
+// Tests that actuation is ignored without the bottom sheet migration, as the
+// actuation UI doesn't exist without it.
+TEST_F(GeminiContainerUIStateManagerTest,
+       TestActuationIgnoredWithoutBottomSheetMigration) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures({kAssistantContainer},
+                                       {kIOSGeminiBottomSheetMigration});
+  [delegate_ reset];
+
+  [state_manager_ handleActuationStateChanged:YES];
+  EXPECT_EQ(0, delegate_.changeCount);
+  EXPECT_FALSE(state_manager_.currentUIState.actuating);
 }
 
 // Tests that shouldBeDismissed returns NO while actuating at minimized detent.
@@ -828,4 +863,76 @@ TEST_F(GeminiContainerUIStateManagerTest,
 
   [state_manager_ handleNewChat];
   EXPECT_TRUE([state_manager_ shouldBeDismissed]);
+}
+
+// Tests that entry-point and personalization-notice suggestion chip suppression
+// are independent and cleared by `handleNewChat` and `reset`.
+TEST_F(GeminiContainerUIStateManagerTest,
+       TestZeroStateSuggestionChipsSuppressionClearedByNewChatAndReset) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      {kAppSwitcherAISummarization, kPageActionMenu}, {});
+
+  ASSERT_FALSE(state_manager_.zeroStateSuggestionChipsSuppressed);
+
+  // Non-suppressing entry points do not suppress chips.
+  [state_manager_ updateSuggestionChipsSuppressionForEntryPoint:
+                      gemini::EntryPoint::OverflowMenu];
+  EXPECT_FALSE(state_manager_.zeroStateSuggestionChipsSuppressed);
+
+  // Entry-point suppression is cleared by `handleNewChat`.
+  [state_manager_ updateSuggestionChipsSuppressionForEntryPoint:
+                      gemini::EntryPoint::AppSwitcherAISummarization];
+  EXPECT_TRUE(state_manager_.zeroStateSuggestionChipsSuppressed);
+  [state_manager_ handleNewChat];
+  EXPECT_FALSE(state_manager_.zeroStateSuggestionChipsSuppressed);
+
+  // `AtMemorySearch` also suppresses chips until `handleNewChat` or a
+  // non-suppressing entry point update.
+  [state_manager_ updateSuggestionChipsSuppressionForEntryPoint:
+                      gemini::EntryPoint::AtMemorySearch];
+  EXPECT_TRUE(state_manager_.zeroStateSuggestionChipsSuppressed);
+  [state_manager_ updateSuggestionChipsSuppressionForEntryPoint:
+                      gemini::EntryPoint::OverflowMenu];
+  EXPECT_FALSE(state_manager_.zeroStateSuggestionChipsSuppressed);
+
+  // Dismissing the personalization notice does not clear entry-point
+  // suppression.
+  [state_manager_ updateSuggestionChipsSuppressionForEntryPoint:
+                      gemini::EntryPoint::AppSwitcherAISummarization];
+  [state_manager_ handlePersonalizationNoticeVisibilityChanged:YES];
+  EXPECT_TRUE(state_manager_.zeroStateSuggestionChipsSuppressed);
+  [state_manager_ handlePersonalizationNoticeVisibilityChanged:NO];
+  EXPECT_TRUE(state_manager_.zeroStateSuggestionChipsSuppressed);
+  [state_manager_ handleNewChat];
+  EXPECT_FALSE(state_manager_.zeroStateSuggestionChipsSuppressed);
+
+  // Starting a new chat does not clear personalization-notice suppression.
+  [state_manager_ updateSuggestionChipsSuppressionForEntryPoint:
+                      gemini::EntryPoint::AppSwitcherAISummarization];
+  [state_manager_ handlePersonalizationNoticeVisibilityChanged:YES];
+  [state_manager_ handleNewChat];
+  EXPECT_TRUE(state_manager_.zeroStateSuggestionChipsSuppressed);
+  [state_manager_ handlePersonalizationNoticeVisibilityChanged:NO];
+  EXPECT_FALSE(state_manager_.zeroStateSuggestionChipsSuppressed);
+
+  // `reset` clears entry-point suppression as well.
+  [state_manager_ updateSuggestionChipsSuppressionForEntryPoint:
+                      gemini::EntryPoint::AppSwitcherAISummarization];
+  EXPECT_TRUE(state_manager_.zeroStateSuggestionChipsSuppressed);
+  [state_manager_ reset];
+  EXPECT_FALSE(state_manager_.zeroStateSuggestionChipsSuppressed);
+}
+
+// Tests that `AppSwitcherAISummarization` does not suppress zero-state
+// suggestion chips when `kAppSwitcherAISummarization` is disabled.
+TEST_F(GeminiContainerUIStateManagerTest,
+       TestAppSwitcherDoesNotSuppressSuggestionChipsWhenDisabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures({kPageActionMenu},
+                                       {kAppSwitcherAISummarization});
+
+  [state_manager_ updateSuggestionChipsSuppressionForEntryPoint:
+                      gemini::EntryPoint::AppSwitcherAISummarization];
+  EXPECT_FALSE(state_manager_.zeroStateSuggestionChipsSuppressed);
 }

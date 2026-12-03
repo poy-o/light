@@ -4,12 +4,18 @@
 
 #include "ui/views/controls/tree/tree_view.h"
 
+#include <stddef.h>
+
 #include <algorithm>
 #include <ranges>
 #include <utility>
+#include <vector>
 
+#include "base/check.h"
+#include "base/check_op.h"
 #include "base/i18n/rtl.h"
 #include "base/memory/ptr_util.h"
+#include "base/strings/utf_string_conversions.h"
 #include "build/build_config.h"
 #include "components/vector_icons/vector_icons.h"
 #include "ui/accessibility/ax_action_data.h"
@@ -104,8 +110,79 @@ int GetSpaceThicknessForFocusRing() {
 
 }  // namespace
 
+class TreeView::InternalNode {
+ public:
+  using Children = std::vector<std::unique_ptr<InternalNode>>;
+
+  InternalNode();
+
+  InternalNode(const InternalNode&) = delete;
+  InternalNode& operator=(const InternalNode&) = delete;
+
+  ~InternalNode();
+
+  void Reset(ui::TreeModelNode* node);
+
+  InternalNode* Add(std::unique_ptr<InternalNode> node, size_t index);
+  InternalNode* Add(std::unique_ptr<InternalNode> node);
+
+  void Remove(size_t index);
+
+  void RemoveAllChildren();
+
+  const InternalNode* parent() const { return parent_; }
+  InternalNode* parent() { return parent_; }
+
+  const Children& children() const { return children_; }
+
+  std::optional<size_t> GetIndexOf(const InternalNode* node) const;
+
+  bool HasAncestor(const InternalNode* ancestor) const;
+
+  ui::TreeModelNode* model_node() { return model_node_; }
+
+  void set_accessibility_view(AXVirtualView* accessibility_view) {
+    accessibility_view_ = accessibility_view;
+  }
+  AXVirtualView* accessibility_view() const { return accessibility_view_; }
+
+  void set_is_expanded(bool expanded);
+  bool is_expanded() const { return is_expanded_; }
+  void SetAccessibleIsExpanded(bool expanded);
+
+  void set_loaded_children(bool value) { loaded_children_ = value; }
+  bool loaded_children() const { return loaded_children_; }
+
+  void set_text_width(int width) { text_width_ = width; }
+  int text_width() const { return text_width_; }
+
+  size_t NumExpandedNodes() const;
+
+  void UpdateAccessibleName();
+
+  int GetMaxWidth(TreeView* tree, int indent, int depth);
+
+  std::string AsString() const;
+
+ private:
+  raw_ptr<InternalNode> parent_ = nullptr;
+
+  Children children_;
+
+  raw_ptr<ui::TreeModelNode> model_node_ = nullptr;
+
+  raw_ptr<AXVirtualView> accessibility_view_ = nullptr;
+
+  bool loaded_children_ = false;
+
+  bool is_expanded_ = false;
+
+  int text_width_ = 0;
+};
+
 TreeView::TreeView()
-    : row_height_(font_list_.GetHeight() + kTextVerticalPadding * 2),
+    : root_(std::make_unique<InternalNode>()),
+      row_height_(font_list_.GetHeight() + kTextVerticalPadding * 2),
       drawing_provider_(std::make_unique<TreeViewDrawingProvider>()) {
   // Always focusable, even on Mac (consistent with NSOutlineView).
   SetFocusBehavior(FocusBehavior::ALWAYS);
@@ -150,25 +227,25 @@ void TreeView::SetModel(TreeModel* model) {
   model_ = model;
   selected_node_ = nullptr;
   active_node_ = nullptr;
-  root_.Reset(nullptr);
-  root_.DeleteAll();
+  root_->Reset(nullptr);
+  root_->RemoveAllChildren();
   GetViewAccessibility().RemoveAllVirtualChildViews();
 
   if (model_) {
     tree_model_observation_.Observe(model_);
 
-    ConfigureInternalNode(model_->GetRoot(), &root_);
+    ConfigureInternalNode(model_->GetRoot(), root_.get());
     std::unique_ptr<AXVirtualView> ax_root_view =
-        CreateAndSetAccessibilityView(&root_);
+        CreateAndSetAccessibilityView(root_.get());
     GetViewAccessibility().AddVirtualChildView(std::move(ax_root_view));
-    LoadChildren(&root_);
-    root_.set_is_expanded(true);
-    UpdateAccessiblePositionalPropertiesForNodeAndChildren(&root_);
+    LoadChildren(root_.get());
+    root_->set_is_expanded(true);
+    UpdateAccessiblePositionalPropertiesForNodeAndChildren(root_.get());
 
     if (root_shown_) {
-      SetSelectedNode(root_.model_node());
-    } else if (!root_.children().empty()) {
-      SetSelectedNode(root_.children().front().get()->model_node());
+      SetSelectedNode(root_->model_node());
+    } else if (!root_->children().empty()) {
+      SetSelectedNode(root_->children().front().get()->model_node());
     }
   }
 
@@ -188,8 +265,8 @@ void TreeView::StartEditing(TreeModelNode* node) {
   // Cancel the current edit.
   CancelEdit();
   // Make sure all ancestors are expanded.
-  if (model_->GetParent(node)) {
-    Expand(model_->GetParent(node));
+  if (node->parent()) {
+    Expand(node->parent());
   }
   // Select the node, else if the user commits the edit the selection reverts.
   SetSelectedNode(node);
@@ -285,7 +362,7 @@ const TreeModelNode* TreeView::GetActiveNode() const {
 void TreeView::Collapse(ui::TreeModelNode* model_node) {
   // Don't collapse the root if the root isn't shown, otherwise nothing is
   // displayed.
-  if (model_node == root_.model_node() && !root_shown_) {
+  if (model_node == root_->model_node() && !root_shown_) {
     return;
   }
   InternalNode* node = GetInternalNodeForModelNode(
@@ -335,9 +412,8 @@ void TreeView::ExpandAll(TreeModelNode* node) {
   // Expand the node.
   bool expanded_at_least_one = ExpandImpl(node);
   // And recursively expand all the children.
-  const auto& children = model_->GetChildren(node);
-  for (TreeModelNode* child : std::views::reverse(children)) {
-    if (ExpandImpl(child)) {
+  for (const auto& child : std::views::reverse(node->children())) {
+    if (ExpandImpl(child.get())) {
       expanded_at_least_one = true;
     }
   }
@@ -381,17 +457,19 @@ void TreeView::SetRootShown(bool root_shown) {
     return;
   }
   root_shown_ = root_shown;
-  if (!root_shown_ && (selected_node_ == &root_ || active_node_ == &root_)) {
-    const auto& children = model_->GetChildren(root_.model_node());
-    TreeModelNode* first_child = children.empty() ? nullptr : children.front();
-    if (selected_node_ == &root_) {
+  if (!root_shown_ &&
+      (selected_node_ == root_.get() || active_node_ == root_.get())) {
+    const auto& children = root_->model_node()->children();
+    TreeModelNode* first_child =
+        children.empty() ? nullptr : children.front().get();
+    if (selected_node_ == root_.get()) {
       UpdateSelection(first_child, SelectionType::kActiveAndSelected);
-    } else if (active_node_ == &root_) {
+    } else if (active_node_ == root_.get()) {
       UpdateSelection(first_child, SelectionType::kActive);
     }
   }
 
-  UpdateAccessiblePositionalPropertiesForNodeAndChildren(&root_);
+  UpdateAccessiblePositionalPropertiesForNodeAndChildren(root_.get());
   DrawnNodesChanged();
 }
 
@@ -561,9 +639,8 @@ void TreeView::TreeNodeAdded(TreeModel* model,
     return;
   }
 
-  const auto& children = model_->GetChildren(parent);
   auto child = std::make_unique<InternalNode>();
-  ConfigureInternalNode(children[index], child.get());
+  ConfigureInternalNode(parent->children()[index].get(), child.get());
   std::unique_ptr<AXVirtualView> ax_view =
       CreateAndSetAccessibilityView(child.get());
   UpdateAccessiblePositionalProperties(child.get());
@@ -625,11 +702,11 @@ void TreeView::TreeNodeRemoved(TreeModel* model,
 
   if (reset_selected_node || reset_active_node) {
     // Replace invalidated states with the nearest valid node.
-    const auto& children = model_->GetChildren(parent);
+    const auto& children = parent->children();
     TreeModelNode* nearest_node = nullptr;
     if (!children.empty()) {
-      nearest_node = children[std::min(index, children.size() - 1)];
-    } else if (parent != root_.model_node() || root_shown_) {
+      nearest_node = children[std::min(index, children.size() - 1)].get();
+    } else if (parent != root_->model_node() || root_shown_) {
       nearest_node = parent;
     }
     if (reset_selected_node) {
@@ -655,8 +732,8 @@ void TreeView::TreeNodeChanged(TreeModel* model, TreeModelNode* model_node) {
   int old_width = node->text_width();
   UpdateNodeTextWidth(node);
   if (old_width != node->text_width() &&
-      ((node == &root_ && root_shown_) ||
-       (node != &root_ && IsExpanded(node->parent()->model_node())))) {
+      ((node == root_.get() && root_shown_) ||
+       (node != root_.get() && IsExpanded(node->parent()->model_node())))) {
     node->accessibility_view()->NotifyEvent(ax::mojom::Event::kLocationChanged,
                                             true);
     DrawnNodesChanged();
@@ -696,7 +773,7 @@ void TreeView::OnDidChangeFocus(View* focused_before, View* focused_now) {
 }
 
 size_t TreeView::GetRowCount() {
-  size_t row_count = root_.NumExpandedNodes();
+  size_t row_count = root_->NumExpandedNodes();
   if (!root_shown_) {
     row_count--;
   }
@@ -820,7 +897,7 @@ void TreeView::OnPaint(gfx::Canvas* canvas) {
     max_row++;
   }
   int current_row = root_row();
-  PaintRows(canvas, min_row, max_row, &root_, root_depth(), &current_row);
+  PaintRows(canvas, min_row, max_row, root_.get(), root_depth(), &current_row);
 }
 
 void TreeView::OnFocus() {
@@ -852,10 +929,10 @@ void TreeView::OnBlur() {
 void TreeView::UpdateSelection(TreeModelNode* model_node,
                                SelectionType selection_type) {
   CancelEdit();
-  if (model_node && model_->GetParent(model_node)) {
-    Expand(model_->GetParent(model_node));
+  if (model_node && model_node->parent()) {
+    Expand(model_node->parent());
   }
-  if (model_node && model_node == root_.model_node() && !root_shown_) {
+  if (model_node && model_node == root_->model_node() && !root_shown_) {
     return;  // Ignore requests for the root when not shown.
   }
   InternalNode* node = model_node
@@ -948,9 +1025,9 @@ void TreeView::LoadChildren(InternalNode* node) {
   CHECK(node->children().empty(), base::NotFatalUntil::M163);
   CHECK(!node->loaded_children(), base::NotFatalUntil::M163);
   node->set_loaded_children(true);
-  for (auto* model_child : model_->GetChildren(node->model_node())) {
+  for (const auto& model_child : node->model_node()->children()) {
     std::unique_ptr<InternalNode> child = std::make_unique<InternalNode>();
-    ConfigureInternalNode(model_child, child.get());
+    ConfigureInternalNode(model_child.get(), child.get());
     std::unique_ptr<AXVirtualView> ax_view =
         CreateAndSetAccessibilityView(child.get());
     auto* added_node = node->Add(std::move(child));
@@ -992,8 +1069,7 @@ void TreeView::UpdateAccessiblePositionalProperties(InternalNode* node) {
     // Per the ARIA Spec, aria-posinset and aria-setsize are 1-based
     // not 0-based.
     size_t pos_in_parent = node->parent()->GetIndexOf(node).value() + 1;
-    size_t sibling_size =
-        model_->GetChildren(node->parent()->model_node()).size();
+    size_t sibling_size = node->parent()->model_node()->children().size();
     accessibility_view->SetPosInSet(static_cast<int32_t>(pos_in_parent));
     accessibility_view->SetSetSize(static_cast<int32_t>(sibling_size));
   }
@@ -1009,7 +1085,7 @@ void TreeView::UpdateAccessiblePositionalProperties(InternalNode* node) {
     gfx::Rect node_bounds = GetBackgroundBoundsForNode(node);
     accessibility_view->SetBounds(gfx::RectF(node_bounds));
   } else {
-    if (node != &root_ || root_shown_) {
+    if (node != root_.get() || root_shown_) {
       accessibility_view->SetIsInvisible(true);
     } else {
       accessibility_view->SetIsIgnored(true);
@@ -1032,7 +1108,7 @@ void TreeView::ConfigureInternalNode(TreeModelNode* model_node,
 }
 
 bool TreeView::IsRoot(const InternalNode* node) const {
-  return node == &root_;
+  return node == root_.get();
 }
 
 void TreeView::UpdateNodeTextWidth(InternalNode* node) {
@@ -1083,7 +1159,7 @@ void TreeView::UpdatePreferredSize() {
   }
 
   preferred_size_.SetSize(
-      root_.GetMaxWidth(this, text_offset_, root_shown_ ? 1 : 0) +
+      root_->GetMaxWidth(this, text_offset_, root_shown_ ? 1 : 0) +
           kTextHorizontalPadding * 2,
       row_height_ * base::checked_cast<int>(GetRowCount()));
 
@@ -1187,7 +1263,7 @@ void TreeView::PaintRow(gfx::Canvas* canvas,
     }
   }
 
-  if (!model_->GetChildren(node->model_node()).empty()) {
+  if (!node->model_node()->children().empty()) {
     PaintExpandControl(canvas, bounds, node->is_expanded());
   }
 
@@ -1280,11 +1356,12 @@ void TreeView::PaintNodeIcon(gfx::Canvas* canvas,
 TreeView::InternalNode* TreeView::GetInternalNodeForModelNode(
     ui::TreeModelNode* model_node,
     CreateType create_type) {
-  if (model_node == root_.model_node()) {
-    return &root_;
+  if (model_node == root_->model_node()) {
+    return root_.get();
   }
+  CHECK(model_node);
   InternalNode* parent_internal_node =
-      GetInternalNodeForModelNode(model_->GetParent(model_node), create_type);
+      GetInternalNodeForModelNode(model_node->parent(), create_type);
   if (!parent_internal_node) {
     return nullptr;
   }
@@ -1295,15 +1372,14 @@ TreeView::InternalNode* TreeView::GetInternalNodeForModelNode(
     LoadChildren(parent_internal_node);
   }
   size_t index =
-      model_->GetIndexOf(parent_internal_node->model_node(), model_node)
-          .value();
+      parent_internal_node->model_node()->GetIndexOf(model_node).value();
   return parent_internal_node->children()[index].get();
 }
 
 TreeView::InternalNode* TreeView::GetInternalNodeForVirtualView(
     AXVirtualView* ax_view) {
-  if (ax_view == root_.accessibility_view()) {
-    return &root_;
+  if (ax_view == root_->accessibility_view()) {
+    return root_.get();
   }
   CHECK(ax_view, base::NotFatalUntil::M163);
   InternalNode* parent_internal_node =
@@ -1423,7 +1499,7 @@ TreeView::InternalNode* TreeView::GetNodeAtPoint(const gfx::Point& point) {
 TreeView::InternalNode* TreeView::GetNodeByRow(int row, int* depth) {
   int current_row = root_row();
   *depth = 0;
-  return GetNodeByRowImpl(&root_, row, root_depth(), &current_row, depth);
+  return GetNodeByRowImpl(root_.get(), row, root_depth(), &current_row, depth);
 }
 
 TreeView::InternalNode* TreeView::GetNodeByRowImpl(InternalNode* node,
@@ -1456,7 +1532,7 @@ void TreeView::IncrementSelection(IncrementType type) {
 
   if (!active_node_) {
     // If nothing is selected select the first or last node.
-    if (root_.children().empty()) {
+    if (root_->children().empty()) {
       return;
     }
     if (type == IncrementType::kPrevious) {
@@ -1467,9 +1543,9 @@ void TreeView::IncrementSelection(IncrementType type) {
           GetNodeByRow(static_cast<int>(row_count - 1), &depth);
       SetSelectedNode(node->model_node());
     } else if (root_shown_) {
-      SetSelectedNode(root_.model_node());
+      SetSelectedNode(root_->model_node());
     } else {
-      SetSelectedNode(root_.children().front()->model_node());
+      SetSelectedNode(root_->children().front()->model_node());
     }
     return;
   }
@@ -1506,13 +1582,14 @@ void TreeView::ExpandOrSelectChild() {
 }
 
 bool TreeView::ExpandImpl(TreeModelNode* model_node) {
-  TreeModelNode* parent = model_->GetParent(model_node);
+  CHECK(model_node);
+  TreeModelNode* parent = model_node->parent();
   if (!parent) {
     // Node should be the root.
-    CHECK_EQ(root_.model_node(), model_node, base::NotFatalUntil::M163);
-    bool was_expanded = root_.is_expanded();
-    root_.set_is_expanded(true);
-    UpdateAccessiblePositionalPropertiesForNodeAndChildren(&root_);
+    CHECK_EQ(root_->model_node(), model_node, base::NotFatalUntil::M163);
+    bool was_expanded = root_->is_expanded();
+    root_->set_is_expanded(true);
+    UpdateAccessiblePositionalPropertiesForNodeAndChildren(root_.get());
     return !was_expanded;
   }
 
@@ -1541,7 +1618,7 @@ PrefixSelector* TreeView::GetPrefixSelector() {
 
 bool TreeView::IsPointInExpandControl(InternalNode* node,
                                       const gfx::Point& point) {
-  if (model_->GetChildren(node->model_node()).empty()) {
+  if (node->model_node()->children().empty()) {
     return false;
   }
 
@@ -1567,6 +1644,10 @@ void TreeView::SetHasFocusIndicator(bool shows) {
   }
 }
 
+std::string TreeView::GetContentsAsStringForTesting() const {
+  return root_->AsString();
+}
+
 // InternalNode ----------------------------------------------------------------
 
 TreeView::InternalNode::InternalNode() {
@@ -1581,6 +1662,53 @@ void TreeView::InternalNode::Reset(ui::TreeModelNode* node) {
   is_expanded_ = false;
   text_width_ = 0;
   accessibility_view_ = nullptr;
+}
+
+TreeView::InternalNode* TreeView::InternalNode::Add(
+    std::unique_ptr<InternalNode> node,
+    size_t index) {
+  CHECK(node);
+  CHECK_LE(index, children_.size());
+  CHECK(!node->parent_);
+  node->parent_ = this;
+  InternalNode* node_ptr = node.get();
+  children_.insert(children_.begin() + static_cast<ptrdiff_t>(index),
+                   std::move(node));
+  return node_ptr;
+}
+
+TreeView::InternalNode* TreeView::InternalNode::Add(
+    std::unique_ptr<InternalNode> node) {
+  return Add(std::move(node), children_.size());
+}
+
+void TreeView::InternalNode::Remove(size_t index) {
+  CHECK_LT(index, children_.size());
+  children_.erase(children_.begin() + static_cast<ptrdiff_t>(index));
+}
+
+void TreeView::InternalNode::RemoveAllChildren() {
+  children_.clear();
+}
+
+std::optional<size_t> TreeView::InternalNode::GetIndexOf(
+    const InternalNode* node) const {
+  CHECK(node);
+  const auto it =
+      std::ranges::find(children_, node, &std::unique_ptr<InternalNode>::get);
+  return it != children_.end()
+             ? std::make_optional(static_cast<size_t>(it - children_.begin()))
+             : std::nullopt;
+}
+
+bool TreeView::InternalNode::HasAncestor(const InternalNode* ancestor) const {
+  CHECK(ancestor);
+  for (const InternalNode* node = this; node; node = node->parent_) {
+    if (node == ancestor) {
+      return true;
+    }
+  }
+  return false;
 }
 
 void TreeView::InternalNode::set_is_expanded(bool expanded) {
@@ -1637,6 +1765,21 @@ int TreeView::InternalNode::GetMaxWidth(TreeView* tree, int indent, int depth) {
         std::max(max_width, child->GetMaxWidth(tree, indent, depth + 1));
   }
   return max_width;
+}
+
+std::string TreeView::InternalNode::AsString() const {
+  std::string result = base::UTF16ToASCII(model_node_->GetTitle());
+  if (is_expanded_ && !children_.empty()) {
+    result += " [";
+    for (size_t i = 0; i < children_.size(); ++i) {
+      if (i > 0) {
+        result += " ";
+      }
+      result += children_[i]->AsString();
+    }
+    result += "]";
+  }
+  return result;
 }
 
 BEGIN_METADATA(TreeView)

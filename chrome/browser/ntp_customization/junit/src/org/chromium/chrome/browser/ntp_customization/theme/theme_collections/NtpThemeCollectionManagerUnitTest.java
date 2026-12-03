@@ -9,6 +9,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
@@ -71,7 +72,7 @@ public class NtpThemeCollectionManagerUnitTest {
     @Before
     public void setUp() {
         mContext = ApplicationProvider.getApplicationContext();
-        NtpCustomizationUtils.setImageFetcherForTesting(mImageFetcher);
+        NtpCustomizationUtils.setNetworkImageFetcherForTesting(mImageFetcher);
         NtpThemeCollectionBridgeJni.setInstanceForTesting(mNatives);
         mNativeNtpThemeCollectionBridge = JniUniquePtr.createForTesting(1L);
         when(mNatives.init(any(), any())).thenReturn(mNativeNtpThemeCollectionBridge);
@@ -106,6 +107,11 @@ public class NtpThemeCollectionManagerUnitTest {
 
         mNtpThemeCollectionManager.destroy();
         mNativeNtpThemeCollectionBridge = null;
+        verify(mImageFetcher).destroy();
+
+        clearInvocations(mImageFetcher);
+        mNtpThemeCollectionManager.destroy();
+        verify(mImageFetcher, never()).destroy();
 
         mBitmapCallbackCaptor
                 .getValue()
@@ -216,7 +222,7 @@ public class NtpThemeCollectionManagerUnitTest {
         mNtpThemeCollectionManager =
                 new NtpThemeCollectionManager(mContext, mProfile, mOnThemeImageSelectedCallback);
 
-        // 1. User enables daily refresh. This sets the runnable.
+        // 1. User enables daily refresh.
         mNtpThemeCollectionManager.setThemeCollectionDailyRefreshed(COLLECTION_ID);
         verify(mNatives)
                 .setThemeCollectionDailyRefreshed(
@@ -248,9 +254,6 @@ public class NtpThemeCollectionManagerUnitTest {
         assertEquals(info, captor.getValue().getCustomBackgroundInfo());
         assertNotNull(captor.getValue().getBackgroundImageInfo());
         assertTrue(NtpCustomizationUtils.createBackgroundImageFile().exists());
-
-        // 4. Verify the runnable was executed to fetch the next image for tomorrow.
-        verify(mNatives).fetchNextThemeCollectionImage(eq(mNativeNtpThemeCollectionBridge));
     }
 
     @Test
@@ -332,7 +335,6 @@ public class NtpThemeCollectionManagerUnitTest {
         mNtpThemeCollectionManager.onCustomBackgroundImageUpdated(newerInfo);
 
         verifyOnlySecondDownloadApplied(newerInfo);
-        verify(mNatives).fetchNextThemeCollectionImage(eq(mNativeNtpThemeCollectionBridge));
     }
 
     @Test
@@ -349,7 +351,6 @@ public class NtpThemeCollectionManagerUnitTest {
         mNtpThemeCollectionManager.onCustomBackgroundImageUpdated(newerInfo);
 
         verifyOnlySecondDownloadApplied(newerInfo);
-        verify(mNatives).fetchNextThemeCollectionImage(eq(mNativeNtpThemeCollectionBridge));
     }
 
     /**
@@ -365,7 +366,6 @@ public class NtpThemeCollectionManagerUnitTest {
         completeDownload(firstCallback);
         verify(mOnThemeImageSelectedCallback, never()).onResult(any());
         verify(mNtpCustomizationConfigManager, never()).onBackgroundDataChanged(any(), any());
-        verify(mNatives, never()).fetchNextThemeCollectionImage(any());
 
         completeDownload(secondCallback);
         ArgumentCaptor<NtpBackgroundDataThemeCollection> dataCaptor =

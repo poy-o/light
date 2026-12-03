@@ -11,9 +11,11 @@
 #include "chrome/android/modules/dev_ui/provider/dev_ui_module_provider.h"
 #include "chrome/browser/browser_actuator/internals/browser_actuator_internals_ui.h"
 #include "chrome/browser/dev_ui/android/dev_ui_loader_error_page.h"
+#include "chrome/browser/ttc/core/buildflags.h"
 #include "chrome/common/webui_url_constants.h"
 #include "components/commerce/core/commerce_constants.h"
 #include "components/history_clusters/history_clusters_internals/webui/url_constants.h"
+#include "components/on_device_translation/buildflags/buildflags.h"
 #include "components/optimization_guide/optimization_guide_internals/webui/url_constants.h"
 #include "components/private_ai/private_ai_internals/webui/url_constants.h"
 #include "components/webui/regional_capabilities_internals/constants.h"
@@ -24,6 +26,10 @@
 #include "device/vr/buildflags/buildflags.h"
 #include "net/base/net_errors.h"
 #include "url/gurl.h"
+
+#if BUILDFLAG(ENABLE_TTC_DEBUG_TOOLS)
+#include "chrome/browser/ttc/debug/ttc_internals_ui.h"
+#endif
 
 namespace {
 
@@ -58,6 +64,9 @@ bool IsWebUiHostInDevUiDfm(const std::string& host) {
          host == chrome::kChromeUINetExportHost ||
          host == chrome::kChromeUINetInternalsHost ||
          host == chrome::kChromeUIOmniboxInternalsHost ||
+#if BUILDFLAG(ENABLE_ON_DEVICE_TRANSLATION)
+         host == chrome::kChromeUIOnDeviceTranslationInternalsHost ||
+#endif
          host == chrome::kChromeUIPasswordManagerInternalsHost ||
          host == chrome::kChromeUIPolicyHost ||
          host == chrome::kChromeUIPredictorsHost ||
@@ -70,6 +79,9 @@ bool IsWebUiHostInDevUiDfm(const std::string& host) {
          host == chrome::kChromeUISuggestInternalsHost ||
          host == chrome::kChromeUISyncInternalsHost ||
          host == chrome::kChromeUITranslateInternalsHost ||
+#if BUILDFLAG(ENABLE_TTC_DEBUG_TOOLS)
+         host == ttc::kTtcInternalsHost ||
+#endif
          host == chrome::kChromeUIUsbInternalsHost ||
          host == chrome::kChromeUIWebApksHost ||
          host == chrome::kChromeUIWebRtcLogsHost ||

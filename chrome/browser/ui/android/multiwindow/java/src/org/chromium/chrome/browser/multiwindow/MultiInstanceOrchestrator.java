@@ -45,7 +45,9 @@ public interface MultiInstanceOrchestrator {
      * Creates a new ChromeTabbedActivity instance.
      *
      * @param sourceActivity The activity used to launch the intent.
-     * @param isIncognito Whether the new window should be in incognito mode.
+     * @param profile The {@link Profile} to bind the new window to, or {@code null} to use the
+     *     default regular profile. Opens an incognito window when {@code profile} is
+     *     off-the-record.
      * @param additionalIntentExtras An optional bundle specifying extras to add to the intent used
      *     to create the new window.
      * @param startActivityOptions An optional bundle that will be used to start the activity.
@@ -54,7 +56,7 @@ public interface MultiInstanceOrchestrator {
      */
     boolean createNewWindow(
             Activity sourceActivity,
-            boolean isIncognito,
+            @Nullable Profile profile,
             @Nullable Bundle additionalIntentExtras,
             @Nullable Bundle startActivityOptions,
             @NewWindowAppSource int source);
@@ -193,7 +195,8 @@ public interface MultiInstanceOrchestrator {
      * @param parentTabId The ID of the parent tab, or {@link Tab#INVALID_TAB_ID}.
      * @param preferNew Whether we should prioritize launching the tab in a new window.
      * @param isIncognito Whether the target window should be an incognito window when supported.
-     * @param openInTabGroup Whether additional URLs should be opened in a tab group with the primary URL.
+     * @param openInTabGroup Whether additional URLs should be opened in a tab group with the
+     *     primary URL.
      * @return {@code true} if the url launch request was successful, {@code false} otherwise.
      */
     boolean openUrlsInOtherWindow(

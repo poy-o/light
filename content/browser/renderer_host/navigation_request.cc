@@ -86,6 +86,7 @@
 #include "content/browser/renderer_host/concurrent_navigations_commit_deferring_condition.h"
 #include "content/browser/renderer_host/cookie_utils.h"
 #include "content/browser/renderer_host/debug_urls.h"
+#include "content/browser/renderer_host/document_associated_data.h"
 #include "content/browser/renderer_host/frame_navigation_entry.h"
 #include "content/browser/renderer_host/frame_tree.h"
 #include "content/browser/renderer_host/frame_tree_node.h"
@@ -598,8 +599,8 @@ void RecordReadyToCommitMetrics(
         origin_agent_cluster_end_result,
     bool did_receive_early_hints_before_cross_origin_redirect) {
   bool is_main_frame = !new_rfh->GetParent();
-  bool is_same_process = old_rfh->GetProcess()->GetDeprecatedID() ==
-                         new_rfh->GetProcess()->GetDeprecatedID();
+  bool is_same_process =
+      old_rfh->GetProcess()->GetID() == new_rfh->GetProcess()->GetID();
 
   // Navigation.IsSameSiteInstance
   {
@@ -1474,8 +1475,8 @@ std::unique_ptr<NavigationRequest> NavigationRequest::CreateRendererInitiated(
           /*internal_scroll_to_text_fragment=*/std::nullopt,
           /*is_secure_context_root=*/false,
           blink::mojom::ScriptInjectionPolicy::kNone,
-          /*can_use_device_bound_session_js_api=*/false);
-  CHECK(!GetContentClient()->browser()->IsInitialWebUIURL(common_params->url));
+          /*can_use_device_bound_session_js_api=*/false,
+          /*generated_document_owner_origin=*/std::nullopt);
 
   // CreateRendererInitiated() should only be triggered when the navigation is
   // initiated by a frame in the same process.
@@ -1646,7 +1647,8 @@ NavigationRequest::CreateForSynchronousRendererCommit(
           /*internal_scroll_to_text_fragment=*/std::nullopt,
           /*is_secure_context_root=*/false,
           blink::mojom::ScriptInjectionPolicy::kNone,
-          /*can_use_device_bound_session_js_api=*/false);
+          /*can_use_device_bound_session_js_api=*/false,
+          /*generated_document_owner_origin=*/std::nullopt);
   blink::mojom::BeginNavigationParamsPtr begin_params =
       blink::mojom::BeginNavigationParams::New();
   std::unique_ptr<NavigationRequest> navigation_request(new NavigationRequest(
@@ -1853,11 +1855,27 @@ NavigationRequest::NavigationRequest(
   CheckSoftNavigationHeuristicsInvariants();
   ScopedCrashKeys crash_keys(*this);
 
+  // Whether this is an initial WebUI navigation is only decided below, so the
+  // code that created `commit_params_` must have left it unset.
+  CHECK(!commit_params_->is_initial_webui);
+  // A navigation is an initial WebUI navigation only if it targets an initial
+  // WebUI URL in a WebContents that the embedder created for the initial WebUI
+  // (see `WebContents::CreateParams::is_for_initial_webui`). In any other
+  // WebContents, e.g. a tab navigated to the same URL, it is a regular
+  // navigation. This is decided once here and stored in `commit_params_`, which
+  // is what `IsInitialWebUINavigation()` returns.
+  const bool web_contents_is_for_initial_webui =
+      GetDelegate()->IsForInitialWebUI();
+  commit_params_->is_initial_webui =
+      web_contents_is_for_initial_webui &&
+      GetContentClient()->browser()->IsInitialWebUIURL(common_params_->url);
+
   // It should not be possible to navigate away from the initial WebUI page,
   // except when recovering from a crash. We allow navigating away to
   // about:blank if `kDebugTopChromeWebUI` is enabled so that DevTools can
   // reload.
   bool current_rfh_is_initial_webui =
+      web_contents_is_for_initial_webui &&
       GetContentClient()->browser()->IsInitialWebUIURL(
           frame_tree_node_->current_frame_host()
               ->GetSiteInstance()
@@ -1907,28 +1925,6 @@ NavigationRequest::NavigationRequest(
       is_opener_navigation_ =
           (initiator_rfh->frame_tree_node()->opener() == frame_tree_node_);
     }
-  }
-
-  // Disclose the full URL in COEP reports only if it was requested by a
-  // document same-origin with the parent, which therefore already knows it.
-  // Only a new renderer-initiated navigation gets its URL from the initiator.
-  // Others (history, reload, restore...) get it from session history.
-  //
-  // Best effort: this may miss some navigations whose URL did come from a
-  // same-origin initiator. That's fine, they only get a less detailed report.
-  // What must not happen is disclosing a URL the parent didn't know.
-  RenderFrameHostImpl* parent = GetParentFrameOrOuterDocument();
-  RenderFrameHostImpl* initiator = GetInitiatorDocumentRenderFrameHost();
-  if (!browser_initiated &&
-      common_params_->navigation_type ==
-          blink::mojom::NavigationType::DIFFERENT_DOCUMENT &&
-      !common_params_->is_history_navigation_in_new_child_frame && parent &&
-      initiator &&
-      initiator->GetLastCommittedOrigin().IsSameOriginWith(
-          parent->GetLastCommittedOrigin())) {
-    coep_report_url_ = original_url_;
-  } else {
-    coep_report_url_ = original_url_.DeprecatedGetOriginAsURL();
   }
 
   ComputeDownloadPolicy();
@@ -2114,6 +2110,21 @@ NavigationRequest::NavigationRequest(
     browser_initiated = !is_renderer_initiated;
   }
   commit_params_->is_browser_initiated = browser_initiated;
+
+  // Disclose the full URL in COEP reports only if it was requested by a
+  // document same-origin with the parent, which therefore already knows it.
+  RenderFrameHostImpl* parent = GetParentFrameOrOuterDocument();
+  if (parent && IsNewRendererInitiatedNavigationFromOrigin(
+                    parent->GetLastCommittedOrigin())) {
+    coep_report_url_ = original_url_;
+  } else {
+    coep_report_url_ = original_url_.DeprecatedGetOriginAsURL();
+  }
+
+  // Initialize COOP status after `initiator_document_token_` and
+  // `commit_params_->is_browser_initiated` are finalized so COOP shares the
+  // same navigation-source check as COEP.
+  coop_status_.emplace(this);
 
   // Calculate load flags based on the navigation type. For renderer-initiated
   // navigations, `begin_params_->load_flags` come from the renderer, so can't
@@ -2389,7 +2400,7 @@ NavigationRequest::~NavigationRequest() {
       net_error_ == net::ERR_ABORTED && CanRecordEarlyNavigationFailure()) {
     if (!response()) {
       DeclarativePerformanceObserver::RecordEarlyNavigationFailure(
-          this, GetStoragePartitionWithCurrentSiteInfo(), net::ERR_ABORTED);
+          this, GetStoragePartitionWithCurrentSiteInfo());
     } else if (declarative_performance_observer_origin_ &&
                // Only flush navigations directly aborted while waiting to
                // process the response or commit; navigations cancelled or
@@ -2501,6 +2512,29 @@ NavigationRequest::~NavigationRequest() {
   RecordEarlyRenderFrameHostSwapMetrics();
 
   if (IsNavigationStarted()) {
+    if (!HasCommitted() && IsServedFromBackForwardCache() &&
+        navigation_discard_reason_ ==
+            NavigationDiscardReason::kFailedSecurityCheck) {
+      // When a back/forward cache restore fails `ValidateDidCommitParams()` in
+      // `CommitPageActivation()`, `ReceivedBadMessage()` terminates the
+      // renderer process asynchronously. Evict the cached entry with
+      // `kRendererProcessKilled` before running `DidFinishNavigation()` so
+      // observers retrying history navigation do not attempt to restore the
+      // dying entry again, and metrics record `kRendererProcessKilled` instead
+      // of `kNavigationCancelledWhileRestoring`.
+      //
+      // This is done here rather than in `CommitPageActivation()` because the
+      // FrameTreeNode no longer points to this NavigationRequest at this
+      // point: evicting while it still did would synchronously restart the
+      // navigation and delete `this`. Evicted frames are destroyed
+      // asynchronously, so `bfcached_rfh` stays valid here.
+      RenderFrameHostImpl* bfcached_rfh =
+          GetRenderFrameHostRestoredFromBackForwardCache();
+      if (bfcached_rfh && bfcached_rfh->IsInBackForwardCache()) {
+        bfcached_rfh->EvictFromBackForwardCacheWithReason(
+            BackForwardCacheMetrics::NotRestoredReason::kRendererProcessKilled);
+      }
+    }
     GetDelegate()->DidFinishNavigation(this);
     if (subresource_loader_proxy_task_runner_) {
       subresource_loader_proxy_task_runner_->Start();
@@ -2826,9 +2860,16 @@ void NavigationRequest::OnPrerenderingActivationChecksComplete(
   // CommitDeferringConditions, ReserveHostToActivate() returns an invalid
   // PrerenderHostId, and then NavigationRequest continues as regular
   // navigation.
-  reserved_prerender_host_info_ =
+  base::WeakPtr<NavigationRequest> this_ptr(weak_factory_.GetWeakPtr());
+  std::optional<ReservedPrerenderHostInfo> reserved_prerender_host_info =
       GetPrerenderHostRegistry().ReserveHostToActivate(
           *this, candidate_prerender_host_id.value());
+  if (!this_ptr) {
+    // DO NOT ADD CODE after this. The previous call to
+    // ReserveHostToActivate() has destroyed the NavigationRequest.
+    return;
+  }
+  reserved_prerender_host_info_ = std::move(reserved_prerender_host_info);
 
   activating_prerender_host_id_ =
       reserved_prerender_host_info_.has_value()
@@ -3263,7 +3304,7 @@ void NavigationRequest::BeginNavigationImpl() {
       const url::Origin origin = GetOriginForURLLoaderFactoryUnchecked();
       net::SchemefulSite site = net::SchemefulSite(origin);
 
-      coop_status_.EnforceCOOP(
+      coop_status_->EnforceCOOP(
           policy_container_builder_->FinalPolicies().cross_origin_opener_policy,
           origin,
           net::NetworkAnonymizationKey::CreateSameSite(std::move(site)));
@@ -3785,7 +3826,10 @@ NavigationRequest::GetInitiatorPolicyContainerPoliciesForInheritance() const {
 
 const blink::DocumentToken& NavigationRequest::GetDocumentToken() const {
   CHECK(!IsSameDocument());
-  CHECK_GE(state_, READY_TO_COMMIT);
+  CHECK(!IsPageActivation());
+  CHECK(!is_synchronous_renderer_commit_);
+  CHECK(state_ == READY_TO_COMMIT || state_ == DID_COMMIT ||
+        state_ == DID_COMMIT_ERROR_PAGE);
 
   return *document_token_;
 }
@@ -3898,6 +3942,12 @@ ukm::SourceId NavigationRequest::GetPreviousPageUkmSourceId() {
 }
 
 bool NavigationRequest::ShouldClearParsedHeadersOnTestReceiveRedirect() {
+  // This method is only for testing and thus must do nothing and return `false`
+  // here.
+  return false;
+}
+
+bool NavigationRequest::ShouldClearParsedHeadersOnTestReceiveResponse() {
   // This method is only for testing and thus must do nothing and return `false`
   // here.
   return false;
@@ -4045,7 +4095,7 @@ void NavigationRequest::OnRequestRedirected(
           GetSourceSiteInstance()
               ->GetOrCreateProcess(ProcessAllocationContext{
                   ProcessAllocationSource::kCanRequestURL})
-              ->GetDeprecatedID(),
+              ->GetID(),
           redirect_info.new_url)) {
     DVLOG(1) << "Denied unauthorized redirect for "
              << redirect_info.new_url.possibly_invalid_spec();
@@ -4066,7 +4116,7 @@ void NavigationRequest::OnRequestRedirected(
 
   const std::optional<network::mojom::BlockedByResponseReason>
       coop_requires_blocking =
-          coop_status_.SanitizeResponse(response_head_.get());
+          coop_status_->SanitizeResponse(response_head_.get());
   if (coop_requires_blocking) {
     OnRequestFailedInternal(
         network::URLLoaderCompletionStatus(*coop_requires_blocking),
@@ -4077,7 +4127,7 @@ void NavigationRequest::OnRequestRedirected(
     return;
   }
   const url::Origin origin = GetOriginForURLLoaderFactoryUnchecked();
-  coop_status_.EnforceCOOP(
+  coop_status_->EnforceCOOP(
       response()->parsed_headers->cross_origin_opener_policy, origin,
       network_anonymization_key);
 
@@ -4288,33 +4338,28 @@ bool NavigationRequest::IsAdTaggedByHostFilter() const {
 }
 
 bool NavigationRequest::HasSameSiteAdAncestor() {
+  CHECK_GE(state_, WILL_PROCESS_RESPONSE);
+
   // A main frame has no ad ancestor. Return before GetOriginToCommit(), which
   // CHECKs for a RenderFrameHost that a page activation does not have yet.
   if (!frame_tree_node_->parent()) {
     return false;
   }
 
-  std::optional<url::Origin> target_origin =
-      state_ < WILL_PROCESS_RESPONSE ? GetTentativeOriginAtRequestTime()
-                                     : GetOriginToCommit();
+  std::optional<url::Origin> target_origin = GetOriginToCommit();
   if (!target_origin.has_value()) {
     return false;
   }
 
   for (RenderFrameHostImpl* ancestor_rfh = frame_tree_node_->parent();
        ancestor_rfh; ancestor_rfh = ancestor_rfh->GetParent()) {
-    if (!ancestor_rfh->IsAdFrame()) {
-      continue;
-    }
-
-    // Check if the ancestor was forced site-keyed by default. Under
-    // OriginKeyedProcessesByDefault, kSiteKeyedByDefault is assigned to an ad
-    // frame only when its URL matched the ad host filter list (which excludes
-    // script-tagged ads).
-    const SiteInfo& ancestor_site_info =
-        ancestor_rfh->GetSiteInstance()->GetSiteInfo();
-    if (ancestor_site_info.agent_cluster_key().oac_status() !=
-        AgentClusterKey::OACStatus::kSiteKeyedByDefault) {
+    // Check the per-document ad exclusion bit on `DocumentAssociatedData`. We
+    // explicitly don't want to use `RenderFrameHostImpl::IsAdFrame()` or the
+    // `SiteInstance` `oac_status` for this check, because those values persist
+    // across navigations, so a non-ad document can inherit their values and be
+    // erroneously excluded from origin isolation. See: crbug.com/586169668
+    if (!ancestor_rfh->document_associated_data()
+             .is_ad_excluded_from_origin_keyed_process()) {
       continue;
     }
 
@@ -4326,6 +4371,10 @@ bool NavigationRequest::HasSameSiteAdAncestor() {
   }
 
   return false;
+}
+
+bool NavigationRequest::ShouldExcludeAdFromOriginKeyedProcess() const {
+  return exclude_ad_from_origin_keyed_process_.value_or(false);
 }
 
 void NavigationRequest::ComputeDownloadPolicyForTesting() {
@@ -4482,7 +4531,7 @@ void NavigationRequest::AddOriginAgentClusterStateIfNecessary(
   }
 
   if (!oac_isolation_state.has_value() &&
-      exclude_ad_from_origin_keyed_process_.value_or(false)) {
+      ShouldExcludeAdFromOriginKeyedProcess()) {
     // If it's an ad frame, OAC is on by default, and we know that there isn't
     // an OAC response header, force the eventual process to be site-keyed for
     // process isolation for this BrowsingInstance, bypassing the default
@@ -4791,7 +4840,10 @@ void NavigationRequest::ProcessOriginAgentClusterEndResult() {
 
 void NavigationRequest::PopulateDocumentTokenForCrossDocumentNavigation() {
   CHECK(!IsSameDocument());
-  CHECK_GE(state_, READY_TO_COMMIT);
+  CHECK(!IsPageActivation());
+  CHECK_EQ(state_, READY_TO_COMMIT);
+  // Ensure we never overwrite an already-set token.
+  CHECK(!document_token_.has_value());
   const auto* token_to_reuse =
       GetRenderFrameHost()->GetDocumentTokenForCrossDocumentNavigationReuse(
           /* passkey */ {});
@@ -4848,7 +4900,7 @@ bool NavigationRequest::ShouldRequestSiteIsolationForCOOP() {
   // Check the COOP header value. All same-origin values are considered to be
   // an implicit hint for site isolation.
   bool should_header_value_trigger_isolation = false;
-  switch (coop_status_.current_coop().value) {
+  switch (coop_status_->current_coop().value) {
     case network::mojom::CrossOriginOpenerPolicyValue::kSameOrigin:
     case network::mojom::CrossOriginOpenerPolicyValue::kSameOriginPlusCoep:
     case network::mojom::CrossOriginOpenerPolicyValue::kSameOriginAllowPopups:
@@ -4923,20 +4975,13 @@ UrlInfo NavigationRequest::GetUrlInfo() {
   // After the final response, use the decision from
   // FreezeExcludeAdFromOriginKeyedProcess(). This makes the process selection
   // and the commit validation use the same decision as the global walk.
-  // Before the final response, use the current inputs, because that result
-  // affects only the speculative RenderFrameHost.
-  bool is_ad_tagged_for_site_keying = false;
-  if (exclude_ad_from_origin_keyed_process_.has_value()) {
-    is_ad_tagged_for_site_keying =
-        exclude_ad_from_origin_keyed_process_.value();
-  } else if (SiteIsolationPolicy::AreAdsExcludedFromOriginKeyedProcesses(
-                 frame_tree_node_->navigator()
-                     .controller()
-                     .GetBrowserContext())) {
-    is_ad_tagged_for_site_keying =
-        (response() && IsAdTaggedByHostFilter()) || HasSameSiteAdAncestor();
-  }
-  url_info_init.WithIsAdTaggedForSiteKeying(is_ad_tagged_for_site_keying);
+  // Before the final response, the navigation is not excluded. The final
+  // origin is not known yet, and the BrowsingInstance has no OAC state for
+  // it, so security checks cannot validate a site-keyed process. A
+  // speculative RenderFrameHost selected here is origin-keyed, and the
+  // navigation can swap to a site-keyed RenderFrameHost at response time.
+  url_info_init.WithIsAdTaggedForSiteKeying(
+      ShouldExcludeAdFromOriginKeyedProcess());
 
   // Compute the CrossOriginIsolationKey for the navigation.
   std::optional<AgentClusterKey::CrossOriginIsolationKey>
@@ -5429,7 +5474,7 @@ void NavigationRequest::OnResponseStarted(
   {
     const std::optional<network::mojom::BlockedByResponseReason>
         coop_requires_blocking =
-            coop_status_.SanitizeResponse(response_head_.get());
+            coop_status_->SanitizeResponse(response_head_.get());
     if (coop_requires_blocking) {
       // TODO(crbug.com/40166503): Investigate what must be done in case
       // of a download.
@@ -5452,7 +5497,7 @@ void NavigationRequest::OnResponseStarted(
   {
     const url::Origin origin = GetOriginForURLLoaderFactoryBeforeResponse(
         policy_container_builder_->FinalPolicies().sandbox_flags);
-    coop_status_.EnforceCOOP(
+    coop_status_->EnforceCOOP(
         policy_container_builder_->FinalPolicies().cross_origin_opener_policy,
         origin, network_anonymization_key);
 
@@ -6113,7 +6158,7 @@ void NavigationRequest::OnRequestFailedInternal(
   if (!response() && IsInPrimaryMainFrame() && status.error_code != net::OK &&
       CanRecordEarlyNavigationFailure()) {
     DeclarativePerformanceObserver::RecordEarlyNavigationFailure(
-        this, GetStoragePartitionWithCurrentSiteInfo(), status.error_code);
+        this, GetStoragePartitionWithCurrentSiteInfo());
     early_navigation_failure_recorded_ = true;
   }
 
@@ -6179,6 +6224,9 @@ void NavigationRequest::OnRequestFailedInternal(
   // already computed for the document that failed to commit.
   commit_params_->is_secure_context_root = false;
 
+  // Reset the owner origin, since an error page must not have one.
+  commit_params_->generated_document_owner_origin = std::nullopt;
+
   net_error_ = static_cast<net::Error>(status.error_code);
   extended_error_code_ = status.extended_error_code;
   resolve_error_info_ = status.resolve_error_info;
@@ -6207,7 +6255,7 @@ void NavigationRequest::OnRequestFailedInternal(
   const auto origin = url::Origin();
   // Set the COOP origin in the policy container builder before FinalPolicies()
   // is called.
-  coop_status_.EnforceCOOP(
+  coop_status_->EnforceCOOP(
       policy_container_builder_->FinalPolicies().cross_origin_opener_policy,
       origin, net::NetworkAnonymizationKey::CreateTransient());
 
@@ -7410,7 +7458,6 @@ void NavigationRequest::CommitErrorPage(
     CHECK_NE(ComputeErrorPageProcess(), ErrorPageProcess::kCurrentProcess);
   }
 
-  PopulateDocumentTokenForCrossDocumentNavigation();
   // Use a separate cache shard, and no cookies, for error pages.
   isolation_info_for_subresources_ =
       net::IsolationInfo::CreateTransient(/*nonce=*/std::nullopt);
@@ -7580,7 +7627,7 @@ void NavigationRequest::CommitNavigation() {
   ReuseRequestNavigationClientForCommitIfNeeded();
 
   CreateCoepReporter(GetRenderFrameHost()->GetProcess()->GetStoragePartition());
-  coop_status_.UpdateReporterStoragePartition(
+  coop_status_->UpdateReporterStoragePartition(
       GetRenderFrameHost()->GetProcess()->GetStoragePartition());
   CreateDipReporter(GetRenderFrameHost()->GetProcess()->GetStoragePartition());
 
@@ -7714,7 +7761,6 @@ void NavigationRequest::CommitNavigation() {
     commit_params_->navigation_api_history_entry_arrays =
         GetNavigationController()->GetNavigationApiHistoryEntryVectors(
             frame_tree_node_, this);
-    PopulateDocumentTokenForCrossDocumentNavigation();
 
     // Ensure the renderer does not reuse the document sequence number for
     // cross-origin navigations (which can lead to later bugs with same-document
@@ -7934,8 +7980,39 @@ void NavigationRequest::CommitPageActivation() {
   CHECK_NE(IsServedFromBackForwardCache(), IsPrerenderedPageActivation());
 
   NavigationControllerImpl* controller = GetNavigationController();
+  mojom::DidCommitProvisionalLoadParamsPtr params;
 
   if (IsServedFromBackForwardCache()) {
+    // `commit_params_->origin_to_commit` is normally populated in
+    // `ReadyToCommitNavigation()`, which runs below. Populate it early here so
+    // `ValidateDidCommitParams()` can verify `params->origin` against it.
+    // Calling `GetOriginToCommit()` here is safe because `state_` is already
+    // `WILL_PROCESS_RESPONSE`, and for page activations it simply returns
+    // `GetRenderFrameHost()->GetLastCommittedOrigin()`.
+    commit_params_->origin_to_commit = GetOriginToCommit().value();
+
+    // Validate a copy of the commit params before `RestoreEntry()` and
+    // `RestorePage()` remove the entry from the back/forward cache and move its
+    // main RenderFrameHost into `speculative_render_frame_host_`. Validating a
+    // clone avoids applying any in-place mutations (such as `FilterURL()`)
+    // twice when `DidCommitPageActivation()` -> `DidCommitNavigationInternal()`
+    // validates `params` again at commit time. If validation fails (which
+    // asynchronously terminates the renderer process), abort the navigation
+    // cleanly while the page is still in the back/forward cache so it is never
+    // left stranded in `speculative_render_frame_host_`.
+    // TODO(crbug.com/591015477): Remove this pre-validation once page
+    // activations stop using `speculative_render_frame_host_`.
+    params = MakeDidCommitProvisionalLoadParamsForBFCacheRestore();
+    mojom::DidCommitProvisionalLoadParamsPtr params_for_validation =
+        params->Clone();
+    if (!GetRenderFrameHost()->ValidateDidCommitParams(
+            this, params_for_validation.get(),
+            /*is_same_document_navigation=*/false)) {
+      frame_tree_node_->ResetNavigationRequest(
+          NavigationDiscardReason::kFailedSecurityCheck);
+      return;
+    }
+
     std::unique_ptr<BackForwardCacheImpl::Entry> activated_entry;
     // Navigations served from the back-forward cache must be a history
     // navigation, and thus should have a valid |pending_history_list_index|
@@ -8107,10 +8184,13 @@ void NavigationRequest::CommitPageActivation() {
   // Commit the page activation. This includes committing the RenderFrameHost
   // and restoring extra state, such as proxies, etc.
   // Note that this will delete the NavigationRequest.
+  // For back/forward cache restores, reuse the `params` built (and
+  // pre-validated) above: they can't be built again because
+  // `TakeLastCommitParams()` hands over the page's saved params.
   GetRenderFrameHost()->DidCommitPageActivation(
       this, IsPrerenderedPageActivation()
                 ? MakeDidCommitProvisionalLoadParamsForPrerenderActivation()
-                : MakeDidCommitProvisionalLoadParamsForBFCacheRestore());
+                : std::move(params));
 
   // DO NOT ADD CODE AFTER THIS, as the NavigationRequest might have been
   // deleted by the previous call.
@@ -8818,6 +8898,17 @@ NavigationRequest::CheckCSPEmbeddedEnforcement() {
 
   if (!required_csp_) {
     return CSPEmbeddedEnforcementResult::ALLOW_RESPONSE;
+  }
+
+  if (base::FeatureList::IsEnabled(
+          network::features::kCSPEmbeddedEnforcementTrustedTypes) &&
+      (required_csp_->trusted_types ||
+       required_csp_->require_trusted_types_for ==
+           network::mojom::CSPRequireTrustedTypesFor::Script)) {
+    // Attribute usage to the embedder, even if the frame is later blocked.
+    GetContentClient()->browser()->LogWebFeatureForCurrentPage(
+        GetParentFrame(),
+        blink::mojom::WebFeature::kCSPEmbeddedEnforcementTrustedTypes);
   }
 
   // The |response()| can be null for navigations that do not require a
@@ -10376,6 +10467,7 @@ void NavigationRequest::ReadyToCommitNavigation(bool is_error) {
 
   if (!IsSameDocument() && !IsPageActivation()) {
     UpdateLocalNetworkAccessRequestPolicy();
+    PopulateDocumentTokenForCrossDocumentNavigation();
   }
 
   RenderFrameHostImpl* previous_render_frame_host =
@@ -10384,9 +10476,8 @@ void NavigationRequest::ReadyToCommitNavigation(bool is_error) {
   // Record metrics for the time it takes to get to this state from the
   // beginning of the navigation.
   if (!IsSameDocument() && !is_error) {
-    is_same_process_ =
-        GetRenderFrameHost()->GetProcess()->GetDeprecatedID() ==
-        previous_render_frame_host->GetProcess()->GetDeprecatedID();
+    is_same_process_ = GetRenderFrameHost()->GetProcess()->GetID() ==
+                       previous_render_frame_host->GetProcess()->GetID();
 
     RecordReadyToCommitMetrics(
         previous_render_frame_host, GetRenderFrameHost(), *common_params_.get(),
@@ -12190,6 +12281,24 @@ NavigationRequest::TakeDeviceBoundSessionAccessObservers() {
   return device_bound_session_observers_.TakeReceivers();
 }
 
+bool NavigationRequest::IsNewRendererInitiatedNavigationFromOrigin(
+    const url::Origin& origin) {
+  // Only a new renderer-initiated navigation gets its URL from the initiator.
+  // Others (history, reload, restore, browser-initiated...) get it from
+  // session history or the browser.
+  //
+  // Best effort: this may miss some navigations whose URL did come from a
+  // same-origin initiator. That's fine, they only get a less detailed report.
+  // What must not happen is disclosing a URL the document didn't know.
+  RenderFrameHostImpl* initiator = GetInitiatorDocumentRenderFrameHost();
+  return IsRendererInitiated() &&
+         common_params_->navigation_type ==
+             blink::mojom::NavigationType::DIFFERENT_DOCUMENT &&
+         !common_params_->is_history_navigation_in_new_child_frame &&
+         initiator &&
+         initiator->GetLastCommittedOrigin().IsSameOriginWith(origin);
+}
+
 RenderFrameHostImpl* NavigationRequest::GetInitiatorDocumentRenderFrameHost() {
   return initiator_document_token_
              ? RenderFrameHostImpl::FromDocumentToken(
@@ -12326,6 +12435,13 @@ void NavigationRequest::ComputePoliciesToCommit() {
   commit_params_->is_secure_context_root =
       GetContentClient()->browser()->IsSecureContextRoot(
           GetParentFrame(), GetFrameTreeNodeId(), url);
+
+  // A same-document navigation keeps the current document and its owner.
+  if (!IsSameDocument()) {
+    commit_params_->generated_document_owner_origin =
+        GetContentClient()->browser()->GetOwnerOriginForGeneratedDocument(
+            *this);
+  }
 
   policy_container_builder_->ComputePolicies(
       this, GetInitiatorPolicyContainerPoliciesForInheritance(),
@@ -14110,7 +14226,7 @@ bool NavigationRequest::IsWaitingForAsyncBeforeUnload() const {
 }
 
 bool NavigationRequest::IsInitialWebUINavigation() {
-  return GetContentClient()->browser()->IsInitialWebUIURL(GetURL());
+  return commit_params_->is_initial_webui;
 }
 
 perfetto::NamedTrack NavigationRequest::GetNavigationTracingTrack() const {

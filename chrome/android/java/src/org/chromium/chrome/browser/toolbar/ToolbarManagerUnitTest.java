@@ -51,6 +51,8 @@ import org.robolectric.annotation.Config;
 
 import org.chromium.base.Callback;
 import org.chromium.base.DeviceInfo;
+import org.chromium.base.JavaExceptionReporter;
+import org.chromium.base.JavaExceptionReporterJni;
 import org.chromium.base.ResettersForTesting;
 import org.chromium.base.UnownedUserDataHost;
 import org.chromium.base.UserDataHost;
@@ -87,9 +89,11 @@ import org.chromium.chrome.browser.compositor.CompositorViewHolder;
 import org.chromium.chrome.browser.compositor.layouts.LayoutManagerImpl;
 import org.chromium.chrome.browser.compositor.overlay_panel.OverlayPanelManager;
 import org.chromium.chrome.browser.data_sharing.DataSharingTabManager;
+import org.chromium.chrome.browser.download.items.OfflineContentAggregatorFactory;
 import org.chromium.chrome.browser.ephemeraltab.EphemeralTabCoordinator;
 import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
 import org.chromium.chrome.browser.findinpage.FindToolbarManager;
+import org.chromium.chrome.browser.flags.ActivityType;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.fullscreen.FullscreenManager;
 import org.chromium.chrome.browser.glic.GlicEnabling;
@@ -108,6 +112,7 @@ import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
 import org.chromium.chrome.browser.media.PictureInPictureWindowManagerBridge;
 import org.chromium.chrome.browser.media.PictureInPictureWindowManagerBridgeJni;
 import org.chromium.chrome.browser.merchant_viewer.MerchantTrustSignalsCoordinator;
+import org.chromium.chrome.browser.metrics.UmaActivityObserver;
 import org.chromium.chrome.browser.multiwindow.MultiInstanceOrchestrator;
 import org.chromium.chrome.browser.multiwindow.MultiInstanceOrchestratorFactory;
 import org.chromium.chrome.browser.multiwindow.MultiWindowModeStateDispatcher;
@@ -188,12 +193,15 @@ import org.chromium.components.browser_ui.desktop_windowing.DesktopWindowStateMa
 import org.chromium.components.browser_ui.device_lock.DeviceLockActivityLauncher;
 import org.chromium.components.browser_ui.styles.IncognitoColors;
 import org.chromium.components.browser_ui.util.BrowserControlsVisibilityDelegate;
+import org.chromium.components.browser_ui.widget.gesture.BackPressHandler;
+import org.chromium.components.browser_ui.widget.gesture.BackPressHandler.BackPressResult;
 import org.chromium.components.browser_ui.widget.scrim.ScrimManager;
 import org.chromium.components.favicon.LargeIconBridge;
 import org.chromium.components.favicon.LargeIconBridgeJni;
 import org.chromium.components.feature_engagement.EventConstants;
 import org.chromium.components.feature_engagement.FeatureConstants;
 import org.chromium.components.feature_engagement.Tracker;
+import org.chromium.components.offline_items_collection.OfflineContentProvider;
 import org.chromium.components.omnibox.AutocompleteInput;
 import org.chromium.components.omnibox.OmniboxFeatureList;
 import org.chromium.components.omnibox.OmniboxFocusReason;
@@ -205,6 +213,7 @@ import org.chromium.components.signin.SigninFeatures;
 import org.chromium.components.sync.SyncService;
 import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.content_public.browser.NavigationHandle;
+import org.chromium.content_public.browser.WebContents;
 import org.chromium.net.NetError;
 import org.chromium.ui.KeyboardVisibilityDelegate;
 import org.chromium.ui.base.ActivityResultTracker;
@@ -322,8 +331,13 @@ public class ToolbarManagerUnitTest {
     @Mock private ButtonDataProvider mAdaptiveButtonProvider;
     @Mock private HubManager mHubManager;
     @Mock private TabCreator mTabCreator;
+    @Mock private TabBrowserControlsConstraintsHelper mConstraintsHelper;
+    @Mock private WebContents mWebContents;
+    @Mock private JavaExceptionReporter.Natives mJavaExceptionReporterJni;
 
     @Captor private ArgumentCaptor<ButtonDataObserver> mAdaptiveButtonObserverCaptor;
+    @Captor private ArgumentCaptor<BackPressHandler> mBackPressHandlerCaptor;
+    @Captor private ArgumentCaptor<Throwable> mThrowableCaptor;
 
     private List<ButtonDataProvider> mButtonDataProviders;
     private ActivityController<TestActivity> mActivityController;
@@ -463,6 +477,14 @@ public class ToolbarManagerUnitTest {
 
     private ToolbarManager createToolbarManager(
             LazyOneshotSupplier<FindToolbarManager> findToolbarManagerSupplier) {
+        ToolbarManager toolbarManager =
+                createToolbarManagerWithoutNative(findToolbarManagerSupplier);
+        initializeToolbarManagerWithNative(toolbarManager);
+        return toolbarManager;
+    }
+
+    private ToolbarManager createToolbarManagerWithoutNative(
+            LazyOneshotSupplier<FindToolbarManager> findToolbarManagerSupplier) {
         if (mActivityController != null) {
             mActivityController.close();
         }
@@ -588,6 +610,10 @@ public class ToolbarManagerUnitTest {
                         /* suppressTabStripAtStart= */ false,
                         mHubManagerSupplier);
 
+        return toolbarManager;
+    }
+
+    private void initializeToolbarManagerWithNative(ToolbarManager toolbarManager) {
         NonNullObservableSupplier<TabModelDotInfo> dotSupplier =
                 ObservableSuppliers.createNonNull(mTabModelDotInfo);
         toolbarManager.initializeWithNative(
@@ -601,8 +627,6 @@ public class ToolbarManagerUnitTest {
                 /* undoBarThrottle= */ null,
                 /* contextMenuPopulatorFactory= */ null,
                 /* selectionDropdownMenuDelegate= */ null);
-
-        return toolbarManager;
     }
 
     private Tab mockTab(boolean isNtp) {
@@ -873,6 +897,31 @@ public class ToolbarManagerUnitTest {
         // Exiting XR space mode should finally restore hairline to VISIBLE.
         mToolbarManager.onXrSpaceModeChanged(false);
         assertEquals(View.VISIBLE, hairline.getVisibility());
+    }
+
+    private void focusOmniboxAndEnterFullscreen() {
+        ArgumentCaptor<FullscreenManager.Observer> captor =
+                ArgumentCaptor.forClass(FullscreenManager.Observer.class);
+        verify(mFullscreenManager).addObserver(captor.capture());
+
+        mToolbarManager.beginFuseboxInput(new AutocompleteInput(OmniboxFocusReason.OMNIBOX_TAP));
+        assertTrue(mToolbarManager.isUrlBarFocused());
+
+        captor.getValue().onEnterFullscreen(/* tab= */ null, /* options= */ null);
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ANDROID_ZOOM_IMMERSIVE)
+    public void testEnterFullscreen_endsOmniboxInput() {
+        focusOmniboxAndEnterFullscreen();
+        assertFalse(mToolbarManager.isUrlBarFocused());
+    }
+
+    @Test
+    @DisableFeatures(ChromeFeatureList.ANDROID_ZOOM_IMMERSIVE)
+    public void testEnterFullscreen_featureDisabled_keepsOmniboxFocused() {
+        focusOmniboxAndEnterFullscreen();
+        assertTrue(mToolbarManager.isUrlBarFocused());
     }
 
     @Test
@@ -1739,6 +1788,39 @@ public class ToolbarManagerUnitTest {
         verifyControlContainerTopMarginOnlyUpdatesOnOffsetChanged();
     }
 
+    @Test
+    @Config(qualifiers = "sw600dp")
+    @EnableFeatures({
+        ChromeFeatureList.DOWNLOAD_TOOLBAR_BUTTON_FOR_DESKTOP,
+        ChromeFeatureList.ANDROID_TOOLBAR_CAPTURE_ON_DESKTOP
+    })
+    public void testDownloadToolbarButtonSetup_tabletToolbar() {
+        OfflineContentProvider provider = mock(OfflineContentProvider.class);
+        OfflineContentAggregatorFactory.setOfflineContentProviderForTests(provider);
+
+        mToolbarManager.destroy();
+        DeviceInfo.setIsDesktopForTesting(true);
+        mToolbarManager = createToolbarManager(LazyOneshotSupplier.fromValue(mFindToolbarManager));
+
+        verify(provider).addObserver(any());
+    }
+
+    @Test
+    @EnableFeatures({
+        ChromeFeatureList.DOWNLOAD_TOOLBAR_BUTTON_FOR_DESKTOP,
+        ChromeFeatureList.ANDROID_TOOLBAR_CAPTURE_ON_DESKTOP
+    })
+    public void testDownloadToolbarButtonSetup_nonTabletToolbarSkipped() {
+        OfflineContentProvider provider = mock(OfflineContentProvider.class);
+        OfflineContentAggregatorFactory.setOfflineContentProviderForTests(provider);
+
+        mToolbarManager.destroy();
+        DeviceInfo.setIsDesktopForTesting(true);
+        mToolbarManager = createToolbarManager(LazyOneshotSupplier.fromValue(mFindToolbarManager));
+
+        verify(provider, never()).addObserver(any());
+    }
+
     private void verifyControlContainerTopMarginOnlyUpdatesOnOffsetChanged() {
         int statusBarHeight = 60;
         int toolbarHeight = 56;
@@ -1769,5 +1851,89 @@ public class ToolbarManagerUnitTest {
                 /* requestNewFrame= */ false,
                 /* isVisibilityForced= */ false);
         assertEquals(statusBarHeight, layoutParams.topMargin);
+    }
+
+    @Test
+    public void testHandleBackPress_showsBrowserControls() {
+        TabBrowserControlsConstraintsHelper.setForTesting(mTab, mConstraintsHelper);
+        when(mTab.canGoBack()).thenReturn(true);
+        when(mTab.getWebContents()).thenReturn(mWebContents);
+
+        assertEquals(BackPressResult.SUCCESS, mToolbarManager.handleBackPress());
+        when(mTab.getWebContents()).thenReturn(null);
+
+        verify(mConstraintsHelper).update(BrowserControlsState.SHOWN, /* animate= */ true);
+        verify(mTab).goBack();
+    }
+
+    @Test
+    public void testHandleBackPress_doesNotShowBrowserControlsWhenNotHandled() {
+        TabBrowserControlsConstraintsHelper.setForTesting(mTab, mConstraintsHelper);
+        when(mTab.canGoBack()).thenReturn(false);
+        when(mTab.getWebContents()).thenReturn(mWebContents);
+
+        assertEquals(BackPressResult.FAILURE, mToolbarManager.handleBackPress());
+        when(mTab.getWebContents()).thenReturn(null);
+
+        verify(mConstraintsHelper, never()).update(anyInt(), anyBoolean());
+    }
+
+    @Test
+    public void testHandleBackPress_doesNotShowBrowserControlsWithoutWebContents() {
+        TabBrowserControlsConstraintsHelper.setForTesting(mTab, mConstraintsHelper);
+        when(mTab.canGoBack()).thenReturn(true);
+
+        assertEquals(BackPressResult.SUCCESS, mToolbarManager.handleBackPress());
+
+        verify(mConstraintsHelper, never()).update(anyInt(), anyBoolean());
+        verify(mTab).goBack();
+    }
+
+    @Test
+    public void testTabHistoryBackPressHandler_showsBrowserControls() {
+        verify(mBackPressManager)
+                .addHandler(
+                        mBackPressHandlerCaptor.capture(), eq(BackPressHandler.Type.TAB_HISTORY));
+
+        TabBrowserControlsConstraintsHelper.setForTesting(mTab, mConstraintsHelper);
+        when(mTab.canGoBack()).thenReturn(true);
+        when(mTab.getWebContents()).thenReturn(mWebContents);
+
+        assertEquals(BackPressResult.SUCCESS, mBackPressHandlerCaptor.getValue().handleBackPress());
+        when(mTab.getWebContents()).thenReturn(null);
+
+        verify(mConstraintsHelper).update(BrowserControlsState.SHOWN, /* animate= */ true);
+        verify(mTab).goBack();
+    }
+
+    @Test
+    public void testOnUrlFocusChange_cctActivityType_gatedOnNativeInit() {
+        mToolbarManager.destroy();
+
+        JavaExceptionReporterJni.setInstanceForTesting(mJavaExceptionReporterJni);
+        UmaActivityObserver.setCurrentActivityTypeForTesting(ActivityType.CUSTOM_TAB);
+
+        mToolbarManager =
+                createToolbarManagerWithoutNative(
+                        LazyOneshotSupplier.fromValue(mFindToolbarManager));
+
+        // Before `initializeWithNative()`, focus churn must not report a stale CUSTOM_TAB
+        // ActivityType.
+        mToolbarManager.onUrlFocusChange(false);
+        mToolbarManager.onUrlFocusChange(true);
+        verify(mJavaExceptionReporterJni, never()).reportJavaException(anyBoolean(), any());
+
+        // Once initialized with native, a lingering CUSTOM_TAB ActivityType is reported.
+        initializeToolbarManagerWithNative(mToolbarManager);
+        RobolectricUtil.runAllBackgroundAndUi();
+        // Clear any first-draw UrlBar focus report triggered when draining UI tasks above.
+        clearInvocations(mJavaExceptionReporterJni);
+        mToolbarManager.onUrlFocusChange(false);
+
+        verify(mJavaExceptionReporterJni)
+                .reportJavaException(eq(false), mThrowableCaptor.capture());
+        assertEquals(
+                "NOT A CRASH: Unexpected ActivityType reported by UmaActivityObserver",
+                mThrowableCaptor.getValue().getMessage());
     }
 }
