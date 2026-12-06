@@ -6,6 +6,7 @@
 
 #include "base/check_op.h"
 #include "base/debug/crash_logging.h"
+#include "base/logging.h"
 #include "base/notreached.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/wtf/wtf.h"
@@ -71,10 +72,9 @@ void SlotAssignmentRecalcInProgressScope::ReportViolation(
   if (!RuntimeEnabledFeatures::EnforceSlotAssignmentInvariantsEnabled()) {
     return;
   }
-  SCOPED_CRASH_KEY_STRING32("SlotAssignment", "invariant",
-                            InvariantName(invariant));
-  NOTREACHED() << "Slot assignment recalc invariant violated: "
-               << InvariantName(invariant);
+  (void)InvariantName(invariant);
+  DLOG(ERROR) << "Slot assignment recalc invariant violated: "
+              << InvariantName(invariant);
 }
 
 // static

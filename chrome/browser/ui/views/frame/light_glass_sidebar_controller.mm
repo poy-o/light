@@ -8238,6 +8238,72 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
     return nil;
   }
 
+  static int SanitizeUngroupedMoveDest(TabStripModel* model,
+                                       int cur,
+                                       int dest) {
+    int pos = 0;
+    int i = 0;
+    while (i < model->count()) {
+      if (i == cur) {
+        i++;
+        continue;
+      }
+      auto g = model->GetTabGroupForTab(i);
+      if (!g.has_value()) {
+        pos++;
+        i++;
+        continue;
+      }
+      int g_start = pos;
+      int g_count = 0;
+      while (i < model->count()) {
+        if (i == cur) {
+          i++;
+          continue;
+        }
+        if (model->GetTabGroupForTab(i) != g) {
+          break;
+        }
+        g_count++;
+        pos++;
+        i++;
+      }
+      if (dest > g_start && dest < g_start + g_count) {
+        dest = (dest - g_start < (g_start + g_count) - dest)
+                   ? g_start
+                   : (g_start + g_count);
+      }
+    }
+    int min_idx = model->IndexOfFirstNonPinnedTab();
+    int max_idx = std::max(min_idx, model->count() - 1);
+    return std::clamp(dest, min_idx, max_idx);
+  }
+
+  static int SanitizeGroupedMoveDest(TabStripModel* model,
+                                     int cur,
+                                     int dest,
+                                     tab_groups::TabGroupId target_group) {
+    int group_start = -1;
+    int group_count = 0;
+    int pos = 0;
+    for (int i = 0; i < model->count(); ++i) {
+      if (i == cur) {
+        continue;
+      }
+      if (model->GetTabGroupForTab(i) == target_group) {
+        if (group_start < 0) {
+          group_start = pos;
+        }
+        group_count++;
+      }
+      pos++;
+    }
+    if (group_count > 0) {
+      return std::clamp(dest, group_start, group_start + group_count);
+    }
+    return SanitizeUngroupedMoveDest(model, cur, dest);
+  }
+
   void DropTabAt(int from_index,
                  bool target_pinned,
                  int target_index,
@@ -8307,9 +8373,8 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
                                    /*select_after_move=*/false, target_group);
         }
       } else {
-        int min_idx = pinned_count;
-        int max_idx = std::max(pinned_count, model->count() - 1);
-        int clamped = std::clamp(target_index, min_idx, max_idx);
+        int clamped = SanitizeUngroupedMoveDest(model, current_index,
+                                                target_index);
         const bool was_grouped =
             model->GetTabGroupForTab(current_index).has_value();
         if (clamped != current_index || was_grouped) {
@@ -8458,6 +8523,11 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
           model->MoveWebContentsAt(cur, dest, /*select_after_move=*/false);
         }
       } else {
+        if (target_group.has_value()) {
+          dest = SanitizeGroupedMoveDest(model, cur, dest, *target_group);
+        } else {
+          dest = SanitizeUngroupedMoveDest(model, cur, dest);
+        }
         const bool group_diff = (model->GetTabGroupForTab(cur) != target_group);
         if (dest != cur || group_diff) {
           model->MoveWebContentsAt(cur, dest, /*select_after_move=*/false,
@@ -9846,8 +9916,8 @@ class API_AVAILABLE(macos(26.0)) LightGlassSidebarBridgeImpl
     }
   }
 
-  void OnTabChangedAt(tabs::TabInterface* tab,
-                      TabChangeType change_type) override {
+  void OnTabChanged(tabs::TabHandle tab,
+                    TabChangeType change_type) override {
     if (@available(macOS 26.0, *)) {
       [controller_ reloadTabsAndNavigation];
     }
