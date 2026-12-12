@@ -540,7 +540,8 @@ chromium-metrics-reviews@google.com.
   <summary>
     Records the SnackbarIdentifier of a tab-closure-related undo snackbar when
     it is dismissed without the user performing the Undo action (e.g. timeout,
-    swipe, dismissed by caller, etc.).
+    swipe, dismissed by caller, etc.). As of M161, this also includes undo
+    snackbars shown by TabGridDialog.
   </summary>
 </histogram>
 
@@ -551,7 +552,8 @@ chromium-metrics-reviews@google.com.
   <owner>clank-tab-dev@chromium.org</owner>
   <summary>
     Records the SnackbarIdentifier of a tab-closure-related undo snackbar when
-    the user actively clicks the Undo action.
+    the user actively clicks the Undo action. As of M161, this also includes
+    undo snackbars shown by TabGridDialog.
   </summary>
 </histogram>
 
@@ -565,7 +567,8 @@ chromium-metrics-reviews@google.com.
     its tabs were undone or committed outside of the snackbar (e.g. from the tab
     group row or Recent Tabs) and at least one of them was undone. The value is
     the snackbar's UMA type (Snackbar.UMA_*). Complements
-    Tab.CloseUndoBar.Undone and Tab.CloseUndoBar.Dismissed.
+    Tab.CloseUndoBar.Undone and Tab.CloseUndoBar.Dismissed. As of M161, this
+    also includes undo snackbars shown by TabGridDialog.
   </summary>
 </histogram>
 
@@ -823,7 +826,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Tab.PullDownGesture" enum="PullDownGestureAction"
-    expires_after="2027-04-01">
+    expires_after="2027-06-06">
   <owner>huitingyu@google.com</owner>
   <owner>bling-pandamonium@google.com</owner>
   <summary>
@@ -954,6 +957,20 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="TabGroups.BottomStrip.ShownTabCount" units="tabs"
+    expires_after="2027-12-09">
+  <owner>ckitagawa@chromium.org</owner>
+  <owner>clank-tab-dev@google.com</owner>
+  <summary>
+    Android-only. Records the number of tabs in the active tab group when the
+    bottom tab group strip transitions from hidden to visible. This includes
+    startup/restore, selecting a grouped tab when the strip was hidden, merging
+    or undoing closure into a group, and re-showing after Hub closes, toolbar
+    swipe ends, or omnibox focus clears. Not recorded when switching tabs or
+    groups while the strip is already visible.
+  </summary>
+</histogram>
+
 <histogram name="TabGroups.CloseAllArchivedTabGroups.TabGroupCount"
     units="groups" expires_after="2027-09-21">
   <owner>wylieb@google.com</owner>
@@ -1069,7 +1086,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="TabGroups.CountAtStartup" units="groups"
-    expires_after="2027-04-01">
+    expires_after="2027-06-06">
   <owner>huitingyu@google.com</owner>
   <owner>bling-pandamonium@google.com</owner>
   <summary>[iOS] The number of tab groups opened at cold launch.</summary>
@@ -1221,6 +1238,18 @@ chromium-metrics-reviews@google.com.
   </summary>
   <token key="TabStripMode" variants="TabStripMode"/>
   <token key="TabGroupFocusAnimation" variants="TabGroupFocusAnimation"/>
+</histogram>
+
+<histogram name="TabGroups.ManualCreationUndoBar.Undone" enum="Boolean"
+    expires_after="2027-12-10">
+  <owner>ckitagawa@chromium.org</owner>
+  <owner>clank-tab-dev@google.com</owner>
+  <summary>
+    Records true when the user clicks Undo on the manual tab group creation undo
+    snackbar, and false when the snackbar is dismissed without clicking Undo
+    (e.g., timeout, eviction, teardown, or programmatic dismissal when tab state
+    changes). Android only.
+  </summary>
 </histogram>
 
 <histogram name="TabGroups.OnSignin.{GroupsOrTabs}" units="count"
@@ -1900,7 +1929,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="TabGroups.Sync.TabGroup.TabAdded.GroupCreateOrigin"
-    enum="DeviceType" expires_after="2027-02-14">
+    enum="DeviceType" expires_after="2027-06-06">
   <owner>shaktisahu@chromium.org</owner>
   <owner>chrome-multiplayer-eng@google.com</owner>
   <summary>
@@ -2292,6 +2321,17 @@ chromium-metrics-reviews@google.com.
   <summary>
     [iOS] Records the number of tabs that are considered active as per the
     current tab inactivity threshold. This is recorded at cold launch.
+  </summary>
+</histogram>
+
+<histogram name="Tabs.ArchivedTabCleanupGate" enum="ArchivedTabCleanupGate"
+    expires_after="2027-06-11">
+  <owner>ckitagawa@chromium.org</owner>
+  <owner>clank-tab-dev@google.com</owner>
+  <summary>
+    [Android] Records which archived-tab authority gate evaluated a tab state or
+    thumbnail deletion check in TabWindowManagerImpl. Recorded on every call to
+    canTabStateBeDeleted and canTabThumbnailBeDeleted.
   </summary>
 </histogram>
 
@@ -2877,7 +2917,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Tabs.PageLoad.TimeSinceActive2" units="ms"
-    expires_after="2027-01-17">
+    expires_after="2027-05-23">
   <owner>emshack@chromium.org</owner>
   <owner>top-chrome-desktop-ui@google.com</owner>
   <summary>
@@ -2887,7 +2927,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Tabs.PageLoad.TimeSinceCreated2" units="ms"
-    expires_after="2027-01-17">
+    expires_after="2027-05-23">
   <owner>emshack@chromium.org</owner>
   <owner>top-chrome-desktop-ui@google.com</owner>
   <summary>
@@ -3264,7 +3304,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="Tabs.TabCount.{TabStripMode}" units="tabs"
-    expires_after="2027-04-04">
+    expires_after="2027-06-06">
   <owner>agale@chromium.org</owner>
   <owner>top-chrome-desktop-ui@google.com</owner>
   <summary>
@@ -4000,14 +4040,19 @@ chromium-metrics-reviews@google.com.
   </token>
 </histogram>
 
-<histogram name="Tabs.TabStateCleanupAbortedByArchive" enum="Boolean"
+<histogram name="Tabs.TabStateCleanupAbortedByArchive2" enum="Boolean"
     expires_after="2027-06-11">
   <owner>wylieb@google.com</owner>
   <owner>clank-tab-dev@google.com</owner>
   <summary>
-    Records when a tab is marked as not ready for cleanup because it could
-    possibly be an archived tab. This enum tracks the case specifically for tab
-    state cleanup.
+    Records whether a non-incognito tab state file is marked as not ready for
+    cleanup because archived tab state is unknown. Emitted on every
+    non-incognito canTabStateBeDeleted check; records true when archived tab
+    state is unknown (neither an initialized live archived selector nor an
+    in-memory teardown snapshot is available), and false when either an
+    initialized live archived selector or an in-memory teardown snapshot is
+    available. Incognito tab state files are exempt and not recorded here. This
+    enum tracks the case specifically for tab state cleanup.
   </summary>
 </histogram>
 
@@ -4237,13 +4282,20 @@ chromium-metrics-reviews@google.com.
   <token key="TabModelOrchestratorType" variants="TabModelOrchestratorType"/>
 </histogram>
 
-<histogram name="Tabs.TabThumbnailCleanupAbortedByArchive" enum="Boolean"
+<histogram name="Tabs.TabThumbnailCleanupAbortedByArchive2" enum="Boolean"
     expires_after="2027-06-11">
   <owner>wylieb@google.com</owner>
   <owner>clank-tab-dev@google.com</owner>
   <summary>
-    Records when a tab is marked as not ready for cleanup because it could
-    possibly be an archived tab. This enum tracks the case specifically for tab
+    Records whether a tab thumbnail is marked as not ready for cleanup because
+    archived tab state is unknown. Emitted on every canTabThumbnailBeDeleted
+    check; records true when archived tab state is unknown (neither an
+    initialized live archived selector nor an in-memory teardown snapshot is
+    available), and false when either an initialized live archived selector or
+    an in-memory teardown snapshot is available. Replaces the prior un-versioned
+    histogram because TabbedModeTabPersistencePolicy now checks
+    canTabThumbnailBeDeleted directly rather than gating behind
+    canTabStateBeDeleted. This enum tracks the case specifically for tab
     thumbnail cleanup.
   </summary>
 </histogram>
@@ -4426,7 +4478,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="TabStrip.SplitView.Created" enum="SplitTabCreatedSource"
-    expires_after="2027-04-04">
+    expires_after="2027-06-06">
   <owner>agale@chromium.org</owner>
   <owner>top-chrome-desktop-ui@google.com</owner>
   <summary>
@@ -4498,7 +4550,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="TabStrip.Tab.{Framework}.ActivationAction"
-    enum="TabActivationTypes" expires_after="2027-02-07">
+    enum="TabActivationTypes" expires_after="2027-06-06">
   <owner>yuhengh@chromium.org</owner>
   <owner>tluk@chromium.org</owner>
   <owner>romanarora@chromium.org</owner>
@@ -4604,7 +4656,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="TabStrip.{TabStripMode}.TabDragDestination"
-    enum="TabDragDestination" expires_after="2027-04-04">
+    enum="TabDragDestination" expires_after="2027-06-06">
   <owner>kunaldaftari@google.com</owner>
   <owner>top-chrome-desktop-ui@google.com</owner>
   <summary>
@@ -4622,7 +4674,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="TabStrip.{TabStripMode}.TabDragDuration" units="ms"
-    expires_after="2027-04-04">
+    expires_after="2027-06-06">
   <owner>kunaldaftari@google.com</owner>
   <owner>top-chrome-desktop-ui@google.com</owner>
   <summary>

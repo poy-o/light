@@ -41,6 +41,7 @@ import org.chromium.chrome.R;
 import org.chromium.chrome.browser.IntentHandler;
 import org.chromium.chrome.browser.LaunchIntentDispatcher;
 import org.chromium.chrome.browser.app.metrics.LaunchCauseMetrics;
+import org.chromium.chrome.browser.app.tabmodel.CustomTabAppTabModelOrchestrator;
 import org.chromium.chrome.browser.app.tabwindow.TabWindowManagerSingleton;
 import org.chromium.chrome.browser.auxiliary_search.AuxiliarySearchController;
 import org.chromium.chrome.browser.auxiliary_search.AuxiliarySearchControllerFactory;
@@ -49,6 +50,8 @@ import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntent
 import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider.CustomTabsUiType;
 import org.chromium.chrome.browser.browserservices.intents.SessionHolder;
 import org.chromium.chrome.browser.compositor.CompositorViewHolder;
+import org.chromium.chrome.browser.customtabs.apptabs.AppTabsPlaceholder;
+import org.chromium.chrome.browser.customtabs.apptabs.ui.CustomTabAppTabsActivity;
 import org.chromium.chrome.browser.customtabs.content.CustomTabActivityNavigationController.FinishReason;
 import org.chromium.chrome.browser.customtabs.content.CustomTabActivityTabProvider;
 import org.chromium.chrome.browser.customtabs.features.desktop_popup_header.PopupBoundsAdjuster;
@@ -60,12 +63,14 @@ import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.history.HistoryFeatures;
 import org.chromium.chrome.browser.history.HistoryManagerUtils;
 import org.chromium.chrome.browser.history.HistoryTabHelper;
+import org.chromium.chrome.browser.intents.BrowserIntentUtils;
 import org.chromium.chrome.browser.merchant_viewer.PageInfoStoreInfoController.StoreInfoActionHandler;
 import org.chromium.chrome.browser.night_mode.NightModeStateProvider;
 import org.chromium.chrome.browser.page_info.ChromePageInfo;
 import org.chromium.chrome.browser.page_info.ChromePageInfoHighlight;
 import org.chromium.chrome.browser.page_load_metrics.PageLoadMetrics;
 import org.chromium.chrome.browser.tab.Tab;
+import org.chromium.chrome.browser.tab.TabId;
 import org.chromium.chrome.browser.tab.TrustedCdn;
 import org.chromium.chrome.browser.toolbar.extensions.ExtensionsToolbarCoordinator;
 import org.chromium.chrome.browser.ui.google_bottom_bar.GoogleBottomBarCoordinator;
@@ -89,6 +94,7 @@ import org.chromium.ui.util.ColorUtils;
 public class CustomTabActivity extends BaseCustomTabActivity {
     private static final String TAG = "CustomTab";
     private @Nullable SessionHolder mSession;
+    private boolean mIsTabSwitcherOpen;
 
     private final CustomTabsConnection mConnection = CustomTabsConnection.getInstance();
 
@@ -575,8 +581,67 @@ public class CustomTabActivity extends BaseCustomTabActivity {
                 historyIph.notifyUserEngaged();
             }
             return true;
+        } else if (id == R.id.custom_tabs_tab_switcher_menu_id) {
+            Tab tab = getCustomTabActivityTabProvider().getTab();
+            if (tab != null) {
+                RecordUserAction.record("CustomTabsMenuTabSwitcher");
+                openTabSwitcher();
+            }
+            return true;
         }
         return super.onMenuOrKeyboardAction(id, fromMenu, menuItemData, triggeringMotion);
+    }
+
+    @Override
+    protected void openTabSwitcher() {
+        // The orchestrator only exists when Tabbed Custom Tabs is enabled.
+        CustomTabAppTabModelOrchestrator orchestrator = getAppTabModelOrchestrator();
+        WindowAndroid windowAndroid = getWindowAndroid();
+        if (mIsTabSwitcherOpen
+                || isFinishing()
+                || isDestroyed()
+                || windowAndroid == null
+                || orchestrator == null
+                || !areTabModelsInitialized()
+                || !getTabModelSelector().isTabStateInitialized()) {
+            return;
+        }
+        Tab currentTab = getActivityTab();
+        @TabId int currentTabId = Tab.INVALID_TAB_ID;
+        if (currentTab != null
+                && !currentTab.isClosing()
+                && !currentTab.isDestroyed()
+                && !AppTabsPlaceholder.is(currentTab)) {
+            currentTabId = currentTab.getId();
+            // Refresh the current tab's thumbnail so its card in the switcher is up to date.
+            // TODO(crbug.com/590128796): The switcher's own TabContentManager doesn't wait for
+            // this capture, so the card can be blank or stale on the first open.
+            getTabContentManager().cacheTabThumbnail(currentTab, /* deferUntilNextFrame= */ false);
+        }
+        Intent intent =
+                CustomTabAppTabsActivity.createIntent(
+                        this,
+                        assertNonNull(getTabModelSelector().getModel(false).getProfile()),
+                        orchestrator.getClientPackageName(),
+                        orchestrator.getAccountId(),
+                        currentTabId,
+                        // TODO(crbug.com/586467407): Use the client app's theme once it passes one.
+                        getNightModeStateProvider().isInNightMode());
+        // TODO(crbug.com/586467407): The result callback is kept in memory only, so a pick is
+        // dropped if this activity is recreated while the switcher is open.
+        mIsTabSwitcherOpen =
+                windowAndroid.showIntent(intent, this::onTabSwitcherResult, /* errorId= */ null);
+    }
+
+    private void onTabSwitcherResult(int resultCode, @Nullable Intent data) {
+        mIsTabSwitcherOpen = false;
+        CustomTabAppTabModelOrchestrator orchestrator = getAppTabModelOrchestrator();
+        if (orchestrator == null) return;
+        @TabId int tabId = CustomTabAppTabsActivity.getSelectedTabId(resultCode, data);
+        if (!orchestrator.switchToTab(this, tabId)) {
+            // Free the closed-tab state loaded for the switcher.
+            orchestrator.clearPersistedTabsCache();
+        }
     }
 
     public boolean canDeliverTouchInput() {
@@ -614,6 +679,27 @@ public class CustomTabActivity extends BaseCustomTabActivity {
      * @param url The url of the web page.
      */
     public static void showInfoPage(Context context, String url) {
+        context.startActivity(createInfoPageIntent(context, url));
+    }
+
+    /**
+     * Like {@link #showInfoPage(Context, String)}, but loads the page with {@code pageTransition}
+     * instead of the transition Custom Tabs use by default, which marks the load {@link
+     * PageTransition#FROM_API}, as if another app chose the URL.
+     *
+     * @param context The current activity context.
+     * @param url The url of the web page.
+     * @param pageTransition The transition to load the page with.
+     */
+    public static void showInfoPage(
+            Context context, String url, @PageTransition int pageTransition) {
+        Intent intent = createInfoPageIntent(context, url);
+        intent.putExtra(BrowserIntentUtils.EXTRA_PAGE_TRANSITION_TYPE, pageTransition);
+        context.startActivity(intent);
+    }
+
+    /** Creates the Intent that {@link #showInfoPage(Context, String)} starts. */
+    private static Intent createInfoPageIntent(Context context, String url) {
         // TODO(xingliu): The title text will be the html document title, figure out if we want to
         // use Chrome strings here as EmbedContentViewActivity does.
         CustomTabsIntent customTabIntent =
@@ -635,7 +721,7 @@ public class CustomTabActivity extends BaseCustomTabActivity {
         if (!(context instanceof Activity)) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         IntentUtils.addTrustedIntentExtras(intent);
 
-        context.startActivity(intent);
+        return intent;
     }
 
     @Override

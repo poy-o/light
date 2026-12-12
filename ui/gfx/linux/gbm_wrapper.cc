@@ -9,16 +9,20 @@
 #include <sys/mman.h>
 
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
 #include "base/check_op.h"
 #include "base/compiler_specific.h"
+#include "base/containers/span.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/posix/eintr_wrapper.h"
+#include "base/synchronization/lock.h"
+#include "base/thread_annotations.h"
 #include "components/viz/common/resources/shared_image_format.h"
 #include "skia/ext/legacy_display_globals.h"
 #include "third_party/skia/include/core/SkSurface.h"
@@ -26,6 +30,7 @@
 #include "ui/gfx/linux/drm_util_linux.h"
 #include "ui/gfx/linux/gbm_buffer.h"
 #include "ui/gfx/linux/gbm_device.h"
+#include "ui/gfx/linux/gbm_util.h"
 #include "ui/gfx/linux/scoped_gbm_device.h"
 
 #if !defined(MINIGBM)
@@ -310,9 +315,13 @@ std::unique_ptr<Buffer> CreateBufferForBO(struct gbm_bo* bo,
                                   std::move(handle));
 }
 
+// Device may be used concurrently from several threads (e.g. the GPU main and
+// IO threads), so its entry points and `modifier_blocklist_` are serialized
+// with `lock_`. Per-buffer libgbm calls made by `Buffer` (destroy, map and
+// unmap) do not take `lock_` and rely on libgbm's own thread safety.
 class Device final : public ui::GbmDevice {
  public:
-  Device(gbm_device* device) : device_(device) {}
+  explicit Device(gbm_device* device) : device_(device) {}
 
   Device(const Device&) = delete;
   Device& operator=(const Device&) = delete;
@@ -321,29 +330,8 @@ class Device final : public ui::GbmDevice {
   std::unique_ptr<ui::GbmBuffer> CreateBuffer(uint32_t format,
                                               const gfx::Size& size,
                                               uint32_t flags) override {
-    if (format == DRM_FORMAT_R8 && size.height() == 1) {
-      CHECK_LE(size.width(), kMaxGbm1DBufferDimension);
-    } else {
-      CHECK_LE(size.width(), kMaxGbmBufferDimension);
-      CHECK_LE(size.height(), kMaxGbmBufferDimension);
-    }
-    struct gbm_bo* bo = gbm_bo_create(device_.get(), size.width(),
-                                      size.height(), format, flags);
-    if (!bo) {
-#if DCHECK_IS_ON()
-      const char fourcc_as_string[5] = {
-          static_cast<char>(format), static_cast<char>(format >> 8),
-          static_cast<char>(format >> 16), static_cast<char>(format >> 24), 0};
-
-      DVLOG(2) << "Failed to create GBM BO, " << fourcc_as_string << ", "
-               << size.ToString() << ", flags: 0x" << std::hex << flags
-               << "; gbm_device_is_format_supported() = "
-               << gbm_device_is_format_supported(device_.get(), format, flags);
-#endif
-      return nullptr;
-    }
-
-    return CreateBufferForBO(bo, format, size, flags);
+    base::AutoLock lock(lock_);
+    return CreateBufferLocked(format, size, flags);
   }
 
   std::unique_ptr<ui::GbmBuffer> CreateBufferWithModifiers(
@@ -351,8 +339,9 @@ class Device final : public ui::GbmDevice {
       const gfx::Size& requested_size,
       uint32_t flags,
       const std::vector<uint64_t>& modifiers) override {
+    base::AutoLock lock(lock_);
     if (modifiers.empty()) {
-      return CreateBuffer(format, requested_size, flags);
+      return CreateBufferLocked(format, requested_size, flags);
     }
     if (format == DRM_FORMAT_R8 && requested_size.height() == 1) {
       CHECK_LE(requested_size.width(), kMaxGbm1DBufferDimension);
@@ -372,54 +361,59 @@ class Device final : public ui::GbmDevice {
 #else
         requested_size;
 #endif
-    auto filtered_modifiers = GetFilteredModifiers(format, flags, modifiers);
     struct gbm_bo* created_bo = nullptr;
-    bool valid_modifiers = false;
+    const std::vector<uint64_t> filtered_modifiers = SelectGbmModifiers(
+        GetFilteredModifiers(format, flags, modifiers),
+        [&](const std::vector<uint64_t>& candidates)
+            -> std::optional<GbmModifierProbeResult> {
+          lock_.AssertAcquired();
+          struct gbm_bo* bo = gbm_bo_create_with_modifiers(
+              device_.get(), size_for_verification.width(),
+              size_for_verification.height(), format, candidates.data(),
+              candidates.size());
+          if (!bo) {
+            return std::nullopt;
+          }
 
-    while (!valid_modifiers && !filtered_modifiers.empty()) {
-      created_bo = gbm_bo_create_with_modifiers(
-          device_.get(), size_for_verification.width(),
-          size_for_verification.height(), format, filtered_modifiers.data(),
-          filtered_modifiers.size());
-      if (!created_bo) {
-        return nullptr;
-      }
+          const int planes_count = gbm_bo_get_plane_count(bo);
+          struct gbm_import_fd_modifier_data fd_data = {
+              .width =
+                  base::checked_cast<uint32_t>(size_for_verification.width()),
+              .height =
+                  base::checked_cast<uint32_t>(size_for_verification.height()),
+              .format = format,
+              .num_fds = base::checked_cast<uint32_t>(planes_count),
+              .modifier = gbm_bo_get_modifier(bo)};
+          // Store fds in a base::ScopedFDs vector. Will be released
+          // automatically.
+          std::vector<base::ScopedFD> fds;
+          for (size_t i = 0; i < static_cast<size_t>(fd_data.num_fds); ++i) {
+            fds.emplace_back(GetPlaneFdForBo(bo, i));
+            base::span(fd_data.fds)[i] = fds.back().get();
+            base::span(fd_data.strides)[i] = gbm_bo_get_stride_for_plane(bo, i);
+            base::span(fd_data.offsets)[i] = gbm_bo_get_offset(bo, i);
+          }
 
-      const int planes_count = gbm_bo_get_plane_count(created_bo);
-      struct gbm_import_fd_modifier_data fd_data = {
-          .width = base::checked_cast<uint32_t>(size_for_verification.width()),
-          .height =
-              base::checked_cast<uint32_t>(size_for_verification.height()),
-          .format = format,
-          .num_fds = base::checked_cast<uint32_t>(planes_count),
-          .modifier = gbm_bo_get_modifier(created_bo)};
-      // Store fds in a base::ScopedFDs vector. Will be released automatically.
-      std::vector<base::ScopedFD> fds;
-      for (size_t i = 0; i < static_cast<size_t>(fd_data.num_fds); ++i) {
-        fds.emplace_back(GetPlaneFdForBo(created_bo, i));
-        UNSAFE_TODO(fd_data.fds[i]) = fds.back().get();
-        UNSAFE_TODO(fd_data.strides[i]) =
-            gbm_bo_get_stride_for_plane(created_bo, i);
-        UNSAFE_TODO(fd_data.offsets[i]) = gbm_bo_get_offset(created_bo, i);
-      }
+          struct gbm_bo* imported_bo = gbm_bo_import(
+              device_.get(), GBM_BO_IMPORT_FD_MODIFIER, &fd_data, flags);
+          const bool imported = !!imported_bo;
+          if (imported) {
+            gbm_bo_destroy(imported_bo);
+          }
 
-      struct gbm_bo* imported_bo = gbm_bo_import(
-          device_.get(), GBM_BO_IMPORT_FD_MODIFIER, &fd_data, flags);
-
-      if (imported_bo) {
-        valid_modifiers = true;
-        gbm_bo_destroy(imported_bo);
-      } else {
-        AddModifierToBlocklist(format, flags, fd_data.modifier);
-        filtered_modifiers =
-            GetFilteredModifiers(format, flags, filtered_modifiers);
-      }
-
-      if (!valid_modifiers || size_for_verification != requested_size) {
-        gbm_bo_destroy(created_bo);
-        created_bo = nullptr;
-      }
-    }
+          if (imported && size_for_verification == requested_size) {
+            created_bo = bo;
+          } else {
+            gbm_bo_destroy(bo);
+          }
+          return GbmModifierProbeResult{.modifier = fd_data.modifier,
+                                        .imported = imported};
+        },
+        [&](uint64_t modifier) {
+          lock_.AssertAcquired();
+          AddModifierToBlocklist(format, flags, modifier);
+        });
+    const bool valid_modifiers = !filtered_modifiers.empty();
 
     // If modifiers were successfully verified though `created_bo` is null here,
     // it it means that the buffer created for verification could not be reused,
@@ -441,6 +435,7 @@ class Device final : public ui::GbmDevice {
       uint32_t format,
       const gfx::Size& size,
       gfx::NativePixmapHandle handle) override {
+    base::AutoLock lock(lock_);
     if (handle.planes.empty()) {
       LOG(ERROR) << "Importing handle with no planes";
       return nullptr;
@@ -492,11 +487,42 @@ class Device final : public ui::GbmDevice {
   }
 
   bool CanCreateBufferForFormat(uint32_t format) override {
+    base::AutoLock lock(lock_);
     return GetSupportedGbmFlags(format) != 0;
   }
 
+ private:
+  std::unique_ptr<ui::GbmBuffer> CreateBufferLocked(uint32_t format,
+                                                    const gfx::Size& size,
+                                                    uint32_t flags)
+      EXCLUSIVE_LOCKS_REQUIRED(lock_) {
+    if (format == DRM_FORMAT_R8 && size.height() == 1) {
+      CHECK_LE(size.width(), kMaxGbm1DBufferDimension);
+    } else {
+      CHECK_LE(size.width(), kMaxGbmBufferDimension);
+      CHECK_LE(size.height(), kMaxGbmBufferDimension);
+    }
+    struct gbm_bo* bo = gbm_bo_create(device_.get(), size.width(),
+                                      size.height(), format, flags);
+    if (!bo) {
+#if DCHECK_IS_ON()
+      const char fourcc_as_string[5] = {
+          static_cast<char>(format), static_cast<char>(format >> 8),
+          static_cast<char>(format >> 16), static_cast<char>(format >> 24), 0};
+
+      DVLOG(2) << "Failed to create GBM BO, " << fourcc_as_string << ", "
+               << size.ToString() << ", flags: 0x" << std::hex << flags
+               << "; gbm_device_is_format_supported() = "
+               << gbm_device_is_format_supported(device_.get(), format, flags);
+#endif
+      return nullptr;
+    }
+
+    return CreateBufferForBO(bo, format, size, flags);
+  }
+
 #if defined(MINIGBM)
-  int GetSupportedGbmFlags(uint32_t format) {
+  int GetSupportedGbmFlags(uint32_t format) EXCLUSIVE_LOCKS_REQUIRED(lock_) {
     int gbm_flags = GBM_BO_USE_SCANOUT | GBM_BO_USE_TEXTURING;
     if (gbm_device_is_format_supported(device_.get(), format, gbm_flags)) {
       return gbm_flags;
@@ -508,7 +534,7 @@ class Device final : public ui::GbmDevice {
     return 0;
   }
 #else
-  int GetSupportedGbmFlags(uint32_t format) {
+  int GetSupportedGbmFlags(uint32_t format) EXCLUSIVE_LOCKS_REQUIRED(lock_) {
     if (gbm_device_is_format_supported(device_.get(), format,
                                        GBM_BO_USE_SCANOUT)) {
       return GBM_BO_USE_SCANOUT;
@@ -517,11 +543,10 @@ class Device final : public ui::GbmDevice {
   }
 #endif
 
- private:
   std::vector<uint64_t> GetFilteredModifiers(
       uint32_t format,
       uint32_t flags,
-      const std::vector<uint64_t>& modifiers) {
+      const std::vector<uint64_t>& modifiers) EXCLUSIVE_LOCKS_REQUIRED(lock_) {
     std::vector<uint64_t> filtered_modifiers = modifiers;
 
     for (const auto& [entry_format, entry_flags, entry_modifier] :
@@ -536,12 +561,15 @@ class Device final : public ui::GbmDevice {
 
   void AddModifierToBlocklist(uint32_t format,
                               uint32_t flags,
-                              uint64_t modifier) {
+                              uint64_t modifier)
+      EXCLUSIVE_LOCKS_REQUIRED(lock_) {
     modifier_blocklist_.push_back({format, flags, modifier});
   }
 
-  const ScopedGbmDevice device_;
-  std::vector<std::tuple<uint32_t, uint32_t, uint64_t>> modifier_blocklist_;
+  base::Lock lock_;
+  const ScopedGbmDevice device_ GUARDED_BY(lock_);
+  std::vector<std::tuple<uint32_t, uint32_t, uint64_t>> modifier_blocklist_
+      GUARDED_BY(lock_);
 };
 
 }  // namespace gbm_wrapper

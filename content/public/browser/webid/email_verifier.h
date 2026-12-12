@@ -5,6 +5,8 @@
 #ifndef CONTENT_PUBLIC_BROWSER_WEBID_EMAIL_VERIFIER_H_
 #define CONTENT_PUBLIC_BROWSER_WEBID_EMAIL_VERIFIER_H_
 
+#include <string>
+
 #include "base/functional/callback.h"
 #include "base/supports_user_data.h"
 #include "base/time/time.h"
@@ -38,8 +40,10 @@ class EmailVerifier : public base::SupportsUserData::Data {
     // The JWKS URI to fetch public keys.
     GURL jwks_uri;
 
-    // The signing algorithms supported by the issuer.
-    std::vector<std::string> signing_alg_values_supported;
+    // The fully-specified signing algorithm (RFC 9864, e.g. "ML-DSA-44",
+    // "RS256", "ES256", "Ed25519") negotiated by `CheckIfVerifiable()` from
+    // the intersection of browser, issuer, and relying party support.
+    std::string signing_alg;
 
     // The issuer's logo, if any.
     gfx::Image brand_icon;
@@ -99,7 +103,7 @@ class EmailVerifier : public base::SupportsUserData::Data {
                       OnEmailVerifiedCallback callback) = 0;
 
   // Returns the EmailVerifier associated with the given RenderFrameHost, or
-  // creates one if none exists yet.
+  // creates one if none exists yet. Returns nullptr in Off-The-Record contexts.
   // The RenderFrameHost must outlive it.
   CONTENT_EXPORT static EmailVerifier* GetOrCreateForFrame(
       content::RenderFrameHost* render_frame_host);

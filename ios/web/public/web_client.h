@@ -33,11 +33,14 @@ class GURL;
 @class NSData;
 @protocol UIMenuBuilder;
 @class UIView;
-@class WKFrameInfo;
 @class WKOpenPanelParameters;
 
 namespace net {
 class SSLInfo;
+}
+
+namespace url {
+class Origin;
 }
 
 namespace web {
@@ -234,12 +237,13 @@ class WebClient {
       API_AVAILABLE(ios(18.4));
   // Displays a file upload panel and calls `completion` with file URLs selected
   // by the user. `parameters` describe the file upload control which initiated
-  // the call from `frame`. This is not called if `CanRunOpenPanel()` returns
-  // false for `web_state`.
+  // the call from the frame identified by `frame_origin` and `is_main_frame`.
+  // This is not called if `CanRunOpenPanel()` returns false for `web_state`.
   virtual void RunOpenPanel(
       web::WebState* web_state,
       WKOpenPanelParameters* parameters,
-      WKFrameInfo* frame,
+      const url::Origin& frame_origin,
+      bool is_main_frame,
       base::OnceCallback<void(NSArray<NSURL*>*)> completion) const
       API_AVAILABLE(ios(18.4));
 
@@ -262,8 +266,8 @@ class WebClient {
   virtual UniversalOptOutState GetUniversalOptOutState(
       BrowserState* browser_state) const;
 
-  // Returns true if the `url`'s universal should be blocked.
-  virtual bool ShouldBlockUniversalLinksForURL(BrowserState* browser_state,
+  // Returns true if Universal Links should be blocked for `url` in `web_state`.
+  virtual bool ShouldBlockUniversalLinksForURL(WebState* web_state,
                                                const GURL& url) const;
 };
 

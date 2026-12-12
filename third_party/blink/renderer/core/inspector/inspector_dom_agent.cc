@@ -150,9 +150,15 @@ void ForEachSupportedPseudo(const Element* element, Functor& func) {
   ViewTransitionUtils::ForEachTransitionPseudo(
       *element, func, ViewTransitionUtils::Filter::kDirectChildren);
   if (const ColumnPseudoElementsVector* column_pseudo_elements =
-      element->GetColumnPseudoElements()) {
-    for (const auto& column_pseudo_element : *column_pseudo_elements) {
-      func(column_pseudo_element.Get());
+          element->GetColumnPseudoElements();
+      column_pseudo_elements && !column_pseudo_elements->empty()) {
+    // Snapshot the vector before iterating in case `func` (e.g., Unbind with a
+    // DOM breakpoint) mutates the DOM and clears or modifies the column
+    // pseudo-elements vector.
+    HeapVector<Member<ColumnPseudoElement>> columns_snapshot(
+        *column_pseudo_elements);
+    for (ColumnPseudoElement* column_pseudo_element : columns_snapshot) {
+      func(column_pseudo_element);
     }
   }
 }
@@ -465,7 +471,15 @@ PseudoId InspectorDOMAgent::ProtocolPseudoTypeToPseudoId(
   if (type == protocol::DOM::PseudoTypeEnum::InterestButton) {
     return kPseudoIdInterestButton;
   }
-  NOTREACHED();
+  if (type == protocol::DOM::PseudoTypeEnum::OverscrollAreaParent) {
+    return kPseudoIdOverscrollAreaParent;
+  }
+  if (type == protocol::DOM::PseudoTypeEnum::Skeleton) {
+    return kPseudoIdSkeleton;
+  }
+  // The protocol layer does not validate enum strings, so `type` can be any
+  // string sent by the client.
+  return kPseudoIdInvalid;
 }
 
 InspectorDOMAgent::InspectorDOMAgent(v8::Isolate* isolate,
@@ -622,6 +636,16 @@ void InspectorDOMAgent::Unbind(Node* node) {
     }
   }
   cached_child_count_.erase(id);
+}
+
+protocol::Response InspectorDOMAgent::AssertEnabledWithDocument() const {
+  if (!enabled_.Get()) {
+    return protocol::Response::ServerError("DOM agent hasn't been enabled");
+  }
+  if (!document_) {
+    return protocol::Response::ServerError("Document is not available");
+  }
+  return protocol::Response::Success();
 }
 
 protocol::Response InspectorDOMAgent::AssertNode(int node_id, Node*& node) {
@@ -819,14 +843,13 @@ protocol::Response InspectorDOMAgent::getNodesForSubtreeByStyle(
         computed_styles,
     std::optional<bool> pierce,
     std::unique_ptr<protocol::Array<int>>* node_ids) {
-  if (!enabled_.Get())
-    return protocol::Response::ServerError("DOM agent hasn't been enabled");
-
-  if (!document_)
-    return protocol::Response::ServerError("Document is not available");
+  protocol::Response response = AssertEnabledWithDocument();
+  if (!response.IsSuccess()) {
+    return response;
+  }
 
   Node* root_node = nullptr;
-  protocol::Response response = AssertNode(node_id, root_node);
+  response = AssertNode(node_id, root_node);
   if (!response.IsSuccess())
     return response;
 
@@ -865,11 +888,10 @@ protocol::Response InspectorDOMAgent::getFlattenedDocument(
     std::optional<int> depth,
     std::optional<bool> pierce,
     std::unique_ptr<protocol::Array<protocol::DOM::Node>>* nodes) {
-  if (!enabled_.Get())
-    return protocol::Response::ServerError("DOM agent hasn't been enabled");
-
-  if (!document_)
-    return protocol::Response::ServerError("Document is not available");
+  protocol::Response response = AssertEnabledWithDocument();
+  if (!response.IsSuccess()) {
+    return response;
+  }
 
   DiscardFrontendBindings();
 
@@ -1048,12 +1070,16 @@ protocol::Response InspectorDOMAgent::getTopLayerElements(
 
   *result = std::make_unique<protocol::Array<int>>();
   const HeapVector<Member<Document>> documents = Documents();
-  // Pushing a node to the frontend can serialize <slot> elements, which
-  // recalculates the slot assignment. That can remove elements from the top
-  // layer, e.g. the ::backdrop of a dialog that is no longer slotted. So push
-  // from a copy of each list, and do it for all documents before collecting
-  // any ids, since pushing a node in a subframe also serializes its ancestors
-  // in the parent document.
+  // Flush style and pending slot assignment side effects up front so top-layer
+  // pseudo-elements (e.g. ::backdrop of a dialog that is no longer slotted)
+  // are up-to-date before pushing nodes to the frontend.
+  for (const auto& document : documents) {
+    document->UpdateStyleAndLayoutTree();
+  }
+  // Pushing a node to the frontend can serialize <slot> elements; push from a
+  // copy of each list and do it for all documents before collecting any ids,
+  // since pushing a node in a subframe also serializes its ancestors in the
+  // parent document.
   for (const auto& document : documents) {
     const HeapVector<Member<Element>> elements = document->TopLayerElements();
     for (const auto& element : elements) {
@@ -1355,7 +1381,12 @@ protocol::Response InspectorDOMAgent::getOuterHTML(
 protocol::Response InspectorDOMAgent::setOuterHTML(int node_id,
                                                    const String& outer_html) {
   if (!node_id) {
-    DCHECK(document_);
+    // A zero node id refers to the whole document, which requires the agent
+    // to be enabled (for |dom_editor_|) and to have a document.
+    protocol::Response response = AssertEnabledWithDocument();
+    if (!response.IsSuccess()) {
+      return response;
+    }
     DOMPatchSupport dom_patch_support(dom_editor_.Get(), *document_.Get());
     dom_patch_support.PatchDocument(outer_html);
     return protocol::Response::Success();
@@ -3440,8 +3471,13 @@ protocol::Response InspectorDOMAgent::getRelayoutBoundary(
   while (layout_object && !layout_object->IsDocumentElement() &&
          !layout_object->IsRelayoutBoundary())
     layout_object = layout_object->Container();
-  Node* result_node =
-      layout_object ? layout_object->GeneratingNode() : node->ownerDocument();
+  Node* result_node = layout_object ? layout_object->GeneratingNode() : nullptr;
+  if (!result_node) {
+    // There is no relayout boundary below the LayoutView (e.g. for the
+    // document node itself), or the boundary is anonymous. Report the
+    // document in that case. Note that ownerDocument() is null for documents.
+    result_node = &node->GetDocument();
+  }
   *relayout_boundary_node_id = PushNodePathToFrontend(result_node);
   return protocol::Response::Success();
 }

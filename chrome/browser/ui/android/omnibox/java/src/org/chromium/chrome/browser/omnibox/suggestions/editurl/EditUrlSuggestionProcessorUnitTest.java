@@ -248,6 +248,14 @@ public final class EditUrlSuggestionProcessorUnitTest {
     }
 
     @Test
+    public void populateModel_setsDomainEndIndexForUrl() {
+        mProcessor.populateModel(mInput, mMatch, mModel, 0);
+        assertEquals(
+                "https://www.google.com".length(),
+                mModel.get(SuggestionViewProperties.TEXT_LINE_2_URL_DOMAIN_END_INDEX));
+    }
+
+    @Test
     public void doesProcessSuggestion_rejectMatchForSadTab() {
         doReturn(true).when(mSadTab).isShowing();
         mTabUserData.setUserData(SadTab.class, mSadTab);
@@ -440,5 +448,23 @@ public final class EditUrlSuggestionProcessorUnitTest {
     @Test
     public void getViewTypeId_forFullTestCoverage() {
         assertEquals(OmniboxSuggestionUiType.EDIT_URL_SUGGESTION, mProcessor.getViewTypeId());
+    }
+
+    @Test
+    public void populateModel_setsTextLine2ContentDisplayType() {
+        mProcessor.populateModel(mInput, mMatch, mModel, 0);
+        assertEquals(
+                SuggestionViewProperties.TextLine2ContentDisplayType.URL,
+                mModel.get(SuggestionViewProperties.TEXT_LINE_2_CONTENT_DISPLAY_TYPE));
+
+        var searchMatch =
+                AutocompleteMatchBuilder.searchWithType(OmniboxSuggestionType.SEARCH_WHAT_YOU_TYPED)
+                        .setDisplayText("query")
+                        .setUrl(SEARCH_URL_1)
+                        .build();
+        mProcessor.populateModel(mInput, searchMatch, mModel, 0);
+        assertEquals(
+                SuggestionViewProperties.TextLine2ContentDisplayType.DESCRIPTION,
+                mModel.get(SuggestionViewProperties.TEXT_LINE_2_CONTENT_DISPLAY_TYPE));
     }
 }

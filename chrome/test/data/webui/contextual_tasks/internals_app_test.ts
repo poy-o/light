@@ -5,10 +5,14 @@
 import 'chrome://contextual-tasks/internals/app.js';
 
 import {browserProxyFactory} from 'chrome://contextual-tasks/contextual_tasks_internals.mojom-webui.js';
-import type {ContextualTasksInternalsPageHandlerInterface, EligibilityState, GetRelevantContextRequest} from 'chrome://contextual-tasks/contextual_tasks_internals.mojom-webui.js';
+import type {ContextualTasksInternalsPageHandlerInterface, EligibilityState, GetRelevantContextRequest, QueryParam} from 'chrome://contextual-tasks/contextual_tasks_internals.mojom-webui.js';
 import type {ContextualTasksInternalsAppElement} from 'chrome://contextual-tasks/internals/app.js';
 import {parseQueryParams} from 'chrome://contextual-tasks/internals/app.js';
 import type {CrInputElement} from 'chrome://resources/cr_elements/cr_input/cr_input.js';
+// <if expr="not is_android">
+import type {CrToggleElement} from 'chrome://resources/cr_elements/cr_toggle/cr_toggle.js';
+import {PromiseResolver} from 'chrome://resources/js/promise_resolver.js';
+// </if>
 import {assertDeepEquals, assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {TestBrowserProxy} from 'chrome://webui-test/test_browser_proxy.js';
 import {microtasksFinished} from 'chrome://webui-test/test_util.js';
@@ -16,12 +20,23 @@ import {microtasksFinished} from 'chrome://webui-test/test_util.js';
 class TestContextualTasksInternalsPageHandler extends TestBrowserProxy
     implements ContextualTasksInternalsPageHandlerInterface {
   private host_: string = '';
+  private params_: QueryParam[] = [];
+  // <if expr="not is_android">
+  private isRearchitectureEnabled_: boolean = true;
+  // </if>
+  private debugUiBordersEnabled_: boolean = false;
+  private ignoreDebugUiBordersWrites_: boolean = false;
 
   constructor() {
     super([
       'getRelevantContext',
       'setForcedEmbeddedPageHost',
       'getForcedEmbeddedPageHost',
+      'setForcedEmbeddedPageParams',
+      'resetForcedEmbeddedPageParams',
+      'getForcedEmbeddedPageParams',
+      'setDebugUiBordersEnabled',
+      'getDebugUiBordersEnabled',
       'getEligibilityState',
       'getSessionAndUserDataState',
     ]);
@@ -42,8 +57,54 @@ class TestContextualTasksInternalsPageHandler extends TestBrowserProxy
     return Promise.resolve({host: this.host_});
   }
 
+  setForcedEmbeddedPageParams(params: QueryParam[]) {
+    this.methodCalled('setForcedEmbeddedPageParams', params);
+    this.params_ = params.map(p => ({key: p.key, value: p.value}));
+  }
+
+  resetForcedEmbeddedPageParams() {
+    this.methodCalled('resetForcedEmbeddedPageParams');
+    this.params_ = [];
+  }
+
+  getForcedEmbeddedPageParams() {
+    this.methodCalled('getForcedEmbeddedPageParams');
+    return Promise.resolve(
+        {params: this.params_.map(p => ({key: p.key, value: p.value}))});
+  }
+
+  // <if expr="not is_android">
+  setRearchitectureEnabled(enabled: boolean) {
+    this.isRearchitectureEnabled_ = enabled;
+  }
+
+  setInitialDebugUiBordersEnabled(enabled: boolean) {
+    this.debugUiBordersEnabled_ = enabled;
+  }
+
+  setIgnoreDebugUiBordersWrites(ignore: boolean) {
+    this.ignoreDebugUiBordersWrites_ = ignore;
+  }
+  // </if>
+
+  setDebugUiBordersEnabled(enabled: boolean) {
+    this.methodCalled('setDebugUiBordersEnabled', enabled);
+    if (!this.ignoreDebugUiBordersWrites_) {
+      this.debugUiBordersEnabled_ = enabled;
+    }
+  }
+
+  getDebugUiBordersEnabled() {
+    this.methodCalled('getDebugUiBordersEnabled');
+    return Promise.resolve({enabled: this.debugUiBordersEnabled_});
+  }
+
   getEligibilityState() {
     this.methodCalled('getEligibilityState');
+    let isRearchitectureEnabled = true;
+    // <if expr="not is_android">
+    isRearchitectureEnabled = this.isRearchitectureEnabled_;
+    // </if>
     const state: EligibilityState = {
       isEligible: true,
       isContextualTasksEnabled: true,
@@ -54,9 +115,9 @@ class TestContextualTasksInternalsPageHandler extends TestBrowserProxy
       isCobrowseEligible: true,
       isContextSharingEnabled: true,
       isAimAllowedByPolicy: true,
-      isRearchitectureEnabled: true,
-      isContextualTasksRearchitectureEnabled: true,
-      isSidePanelRearchitectureEnabled: true,
+      isRearchitectureEnabled,
+      isContextualTasksRearchitectureEnabled: isRearchitectureEnabled,
+      isSidePanelRearchitectureEnabled: isRearchitectureEnabled,
       isApiContextualTasksPrivateEnabled: true,
       isFuseboxEligible: true,
       isAimTabsPickerEligible: true,
@@ -102,6 +163,11 @@ suite('ContextualTasksInternalsAppTest', () => {
     app = document.createElement('contextual-tasks-internals-app');
     document.body.appendChild(app);
     await handler.whenCalled('getForcedEmbeddedPageHost');
+    await handler.whenCalled('getForcedEmbeddedPageParams');
+    await handler.whenCalled('getEligibilityState');
+    // <if expr="not is_android">
+    await handler.whenCalled('getDebugUiBordersEnabled');
+    // </if>
     await microtasksFinished();
   });
 
@@ -136,16 +202,22 @@ suite('ContextualTasksInternalsAppTest', () => {
         await setInputValue(app.$.paramKeyInput, 'gl');
         await setInputValue(app.$.paramValueInput, 'us');
         app.$.addForcedParamButton.click();
+        const saved1 = await handler.whenCalled('setForcedEmbeddedPageParams');
         await microtasksFinished();
+        assertDeepEquals([{key: 'gl', value: 'us'}], saved1);
         assertEquals(
             'https://www.google.com/search?...&gl=us',
             app.$.effectiveUrlDisplay.textContent?.trim());
 
         // Type `key=value` directly into the key box and click Add.
+        handler.resetResolver('setForcedEmbeddedPageParams');
         await setInputValue(app.$.paramKeyInput, 'deb=0');
         await setInputValue(app.$.paramValueInput, '');
         app.$.addForcedParamButton.click();
+        const saved2 = await handler.whenCalled('setForcedEmbeddedPageParams');
         await microtasksFinished();
+        assertDeepEquals(
+            [{key: 'gl', value: 'us'}, {key: 'deb', value: '0'}], saved2);
         assertEquals(
             'https://www.google.com/search?...&deb=0&gl=us',
             app.$.effectiveUrlDisplay.textContent?.trim());
@@ -160,15 +232,62 @@ suite('ContextualTasksInternalsAppTest', () => {
         assertEquals('0', app.$.paramValueInput.value);
 
         // Remove a single chip.
+        handler.resetResolver('setForcedEmbeddedPageParams');
         const removeButtons =
             app.shadowRoot.querySelectorAll<HTMLButtonElement>(
                 '.param-chip-remove');
         removeButtons[0]!.click();
+        const saved3 = await handler.whenCalled('setForcedEmbeddedPageParams');
         await microtasksFinished();
+        assertDeepEquals([{key: 'gl', value: 'us'}], saved3);
         assertEquals(
             'https://www.google.com/search?...&gl=us',
             app.$.effectiveUrlDisplay.textContent?.trim());
+
+        // Removing the last chip sends an empty array to suppress defaults.
+        handler.resetResolver('setForcedEmbeddedPageParams');
+        app.shadowRoot.querySelector<HTMLButtonElement>(
+                          '.param-chip-remove')!.click();
+        const saved4 = await handler.whenCalled('setForcedEmbeddedPageParams');
+        await microtasksFinished();
+        assertDeepEquals([], saved4);
+        assertEquals(0, handler.getCallCount('resetForcedEmbeddedPageParams'));
       });
+
+  test('rejects invalid forced param keys and control characters', async () => {
+    await setInputValue(app.$.paramKeyInput, 'a\'b');
+    await setInputValue(app.$.paramValueInput, '1');
+    app.$.addForcedParamButton.click();
+    await microtasksFinished();
+    assertEquals(0, handler.getCallCount('setForcedEmbeddedPageParams'));
+    assertTrue(
+        !!app.shadowRoot.querySelector('.override-error')?.textContent?.trim());
+
+    await setInputValue(app.$.paramKeyInput, 'k');
+    await setInputValue(app.$.paramValueInput, 'v\t1');
+    app.$.addForcedParamButton.click();
+    await microtasksFinished();
+    assertEquals(0, handler.getCallCount('setForcedEmbeddedPageParams'));
+  });
+
+  test('handles __proto__ parameter key without dropping it', async () => {
+    await setInputValue(app.$.paramKeyInput, '__proto__');
+    await setInputValue(app.$.paramValueInput, '1');
+    app.$.addForcedParamButton.click();
+    const saved = await handler.whenCalled('setForcedEmbeddedPageParams');
+    await microtasksFinished();
+    assertDeepEquals([{key: '__proto__', value: '1'}], saved);
+    assertEquals(
+        'https://www.google.com/search?...&__proto__=1',
+        app.$.effectiveUrlDisplay.textContent?.trim());
+
+    handler.resetResolver('setForcedEmbeddedPageParams');
+    app.shadowRoot.querySelector<HTMLButtonElement>(
+                      '.param-chip-remove')!.click();
+    const afterRemove = await handler.whenCalled('setForcedEmbeddedPageParams');
+    await microtasksFinished();
+    assertDeepEquals([], afterRemove);
+  });
 
   test('auto-parses pasted single key=value into both inputs', async () => {
     const pasteEvent = dispatchPaste(app.$.paramKeyInput, 'udm=50');
@@ -176,9 +295,7 @@ suite('ContextualTasksInternalsAppTest', () => {
     assertTrue(pasteEvent.defaultPrevented);
     assertEquals('udm', app.$.paramKeyInput.value);
     assertEquals('50', app.$.paramValueInput.value);
-    assertEquals(
-        'https://www.google.com/search?...',
-        app.$.effectiveUrlDisplay.textContent?.trim());
+    assertEquals(0, handler.getCallCount('setForcedEmbeddedPageParams'));
   });
 
   test(
@@ -187,13 +304,18 @@ suite('ContextualTasksInternalsAppTest', () => {
         const pasteEvent = dispatchPaste(
             app.$.paramKeyInput,
             'https://www.google.com/search?udm=50&deb=0&gl=fr');
+        const saved = await handler.whenCalled('setForcedEmbeddedPageParams');
         await microtasksFinished();
         assertTrue(pasteEvent.defaultPrevented);
+        assertDeepEquals(
+            [
+              {key: 'udm', value: '50'},
+              {key: 'deb', value: '0'},
+              {key: 'gl', value: 'fr'},
+            ],
+            saved);
         assertEquals('', app.$.paramKeyInput.value);
         assertEquals('', app.$.paramValueInput.value);
-        assertEquals(
-            'https://www.google.com/search?...&deb=0&gl=fr&udm=50',
-            app.$.effectiveUrlDisplay.textContent?.trim());
       });
 
   test('does not intercept value paste when key is already set', async () => {
@@ -216,15 +338,18 @@ suite('ContextualTasksInternalsAppTest', () => {
 
         await setInputValue(app.$.paramKeyInput, 'deb=0');
         app.$.addForcedParamButton.click();
+        await handler.whenCalled('setForcedEmbeddedPageParams');
         await microtasksFinished();
         assertEquals(
             'https://gws-prod.corp.google.com/search?...&deb=0',
             app.$.effectiveUrlDisplay.textContent?.trim());
 
-        // Reset All clears both host and params.
+        // Reset All resets both host and params back to defaults.
         handler.resetResolver('setForcedEmbeddedPageHost');
+        handler.resetResolver('resetForcedEmbeddedPageParams');
         app.$.resetAllOverridesButton.click();
         const resetHost = await handler.whenCalled('setForcedEmbeddedPageHost');
+        await handler.whenCalled('resetForcedEmbeddedPageParams');
         await microtasksFinished();
         assertEquals('', resetHost);
         assertTrue(app.$.clearForcedHostButton.hidden);
@@ -232,4 +357,115 @@ suite('ContextualTasksInternalsAppTest', () => {
             'https://www.google.com/search?...',
             app.$.effectiveUrlDisplay.textContent?.trim());
       });
+
+  // <if expr="not is_android">
+  test('toggles Chrome-rendered UI debug borders control', async () => {
+    const toggle =
+        app.shadowRoot.querySelector<CrToggleElement>('#debugUiBordersToggle');
+    assertTrue(!!toggle);
+    assertFalse(toggle.checked);
+    assertTrue(!!app.shadowRoot.querySelector('#debugUiBordersLabel'));
+    assertTrue(!!app.shadowRoot.querySelector('#debugUiBordersDescription'));
+    assertEquals('debugUiBordersLabel', toggle.getAttribute('aria-labelledby'));
+    assertEquals(
+        'debugUiBordersDescription', toggle.getAttribute('aria-describedby'));
+
+    handler.resetResolver('setDebugUiBordersEnabled');
+    handler.resetResolver('getDebugUiBordersEnabled');
+    toggle.click();
+    assertEquals(true, await handler.whenCalled('setDebugUiBordersEnabled'));
+    await handler.whenCalled('getDebugUiBordersEnabled');
+    await microtasksFinished();
+    assertTrue(toggle.checked);
+
+    handler.resetResolver('setDebugUiBordersEnabled');
+    handler.resetResolver('getDebugUiBordersEnabled');
+    toggle.click();
+    assertEquals(false, await handler.whenCalled('setDebugUiBordersEnabled'));
+    await handler.whenCalled('getDebugUiBordersEnabled');
+    await microtasksFinished();
+    assertFalse(toggle.checked);
+
+    // When the browser ignores writes (e.g. off-the-record or Guest profiles),
+    // the toggle reconciles back to unchecked.
+    handler.setIgnoreDebugUiBordersWrites(true);
+    handler.resetResolver('setDebugUiBordersEnabled');
+    handler.resetResolver('getDebugUiBordersEnabled');
+    toggle.click();
+    assertEquals(true, await handler.whenCalled('setDebugUiBordersEnabled'));
+    await handler.whenCalled('getDebugUiBordersEnabled');
+    await microtasksFinished();
+    assertFalse(toggle.checked);
+  });
+
+  test(
+      'hides visual debugging card when rearchitecture is disabled',
+      async () => {
+        document.body.innerHTML = window.trustedTypes!.emptyHTML;
+        handler = new TestContextualTasksInternalsPageHandler();
+        handler.setRearchitectureEnabled(false);
+        const {instance} = browserProxyFactory.createForTest(handler);
+        browserProxyFactory.setInstance(instance);
+
+        app = document.createElement('contextual-tasks-internals-app');
+        document.body.appendChild(app);
+        await handler.whenCalled('getEligibilityState');
+        await microtasksFinished();
+
+        assertEquals(
+            null, app.shadowRoot.querySelector('#debugUiBordersToggle'));
+      });
+
+  test('loads initial Chrome-rendered UI debug borders state', async () => {
+    document.body.innerHTML = window.trustedTypes!.emptyHTML;
+    handler = new TestContextualTasksInternalsPageHandler();
+    handler.setInitialDebugUiBordersEnabled(true);
+    const {instance} = browserProxyFactory.createForTest(handler);
+    browserProxyFactory.setInstance(instance);
+
+    app = document.createElement('contextual-tasks-internals-app');
+    document.body.appendChild(app);
+    await handler.whenCalled('getEligibilityState');
+    await handler.whenCalled('getDebugUiBordersEnabled');
+    await microtasksFinished();
+
+    const toggle =
+        app.shadowRoot.querySelector<CrToggleElement>('#debugUiBordersToggle');
+    assertTrue(!!toggle);
+    assertTrue(toggle.checked);
+  });
+
+  test(
+      'ignores stale debug UI borders responses on rapid toggles', async () => {
+        const toggle = app.shadowRoot.querySelector<CrToggleElement>(
+            '#debugUiBordersToggle');
+        assertTrue(!!toggle);
+        const firstRead = new PromiseResolver<{enabled: boolean}>();
+        const secondRead = new PromiseResolver<{enabled: boolean}>();
+        const resolvers = [firstRead, secondRead];
+        let callIndex = 0;
+        const originalGet = handler.getDebugUiBordersEnabled.bind(handler);
+        handler.getDebugUiBordersEnabled = () => {
+          const resolver = resolvers[callIndex++];
+          return resolver ? resolver.promise : originalGet();
+        };
+
+        try {
+          toggle.click();
+          toggle.click();
+
+          // Resolve the newer response (false) before the older one (true); the
+          // stale response must not snap the toggle back to checked.
+          secondRead.resolve({enabled: false});
+          await microtasksFinished();
+          assertFalse(toggle.checked);
+
+          firstRead.resolve({enabled: true});
+          await microtasksFinished();
+          assertFalse(toggle.checked);
+        } finally {
+          handler.getDebugUiBordersEnabled = originalGet;
+        }
+      });
+  // </if>
 });

@@ -46,6 +46,8 @@ chromium-metrics-reviews@google.com.
 </variants>
 
 <variants name="SodaLanguageCode">
+  <variant name="cmn-Hans-CN" summary="Chinese (Simplified) language code"/>
+  <variant name="cmn-Hant-TW" summary="Chinese (Traditional) language code"/>
   <variant name="de-DE" summary="German language code"/>
   <variant name="en-US" summary="English language code"/>
   <variant name="es-ES" summary="Spanish language code"/>
@@ -859,9 +861,28 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="Accessibility.Canvas.2DTextRunsCount" units="runs"
+    expires_after="2027-06-01">
+  <owner>rhalavati@chromium.org</owner>
+  <owner>chrome-a11y-core@google.com</owner>
+  <summary>
+    Records the number of 2D text runs captured from an HTML canvas element.
+    This helps determine how often canvases can be annotated from 2D text runs
+    alone versus requiring processing the image data. Canvases that do not use a
+    2D context always log 0. Recorded only when accessibility is active for the
+    page, the AccessibilityCanvas feature is enabled, and the logged
+    Accessibility.Canvas.HeuristicResult value is NeedsA11ySupport. Logged at
+    most once per canvas alongside Accessibility.Canvas.HeuristicResult after a
+    5-second delay following the last heuristic state change (or upon canvas
+    context destruction if earlier). Text drawn later or before accessibility
+    was enabled is not counted, and the metric may not be recorded if the page
+    or browser closes before the delay elapses.
+  </summary>
+</histogram>
+
 <histogram name="Accessibility.Canvas.HeuristicResult"
     enum="CanvasAccessibilityHeuristicResult" expires_after="2027-06-01">
-  <owner>rhalavati@google.com</owner>
+  <owner>rhalavati@chromium.org</owner>
   <owner>chrome-a11y-core@google.com</owner>
   <summary>
     Records the heuristic result determining whether an HTML canvas element has
@@ -2088,6 +2109,17 @@ recorded in the same way, even if they fit the naming pattern. -->
   <summary>Records when a user pins or unpins the Live Caption bubble.</summary>
 </histogram>
 
+<histogram name="Accessibility.LiveCaption.ScrollInteraction"
+    enum="LiveCaptionScrollInteraction" expires_after="2027-12-01">
+  <owner>evliu@google.com</owner>
+  <owner>chrome-media-ux@google.com</owner>
+  <summary>
+    Records user scroll interactions within the scrollable Live Caption bubble,
+    specifically scrolling away from the bottom (pausing auto-scroll), manually
+    scrolling back to the bottom, and clicking the jump-to-bottom button.
+  </summary>
+</histogram>
+
 <histogram name="Accessibility.LiveCaption.Session2"
     enum="LiveCaptionSessionEvent" expires_after="2027-04-20">
   <owner>evliu@google.com</owner>
@@ -2415,6 +2447,20 @@ recorded in the same way, even if they fit the naming pattern. -->
   </token>
 </histogram>
 
+<histogram name="Accessibility.PDF.SetBlockHighlight.Success"
+    enum="BooleanSuccess" expires_after="2027-06-01">
+  <owner>ktlu@google.com</owner>
+  <owner>chrome-a11y-core@google.com</owner>
+  <owner>komo-eng@google.com</owner>
+  <summary>
+    Records whether `PdfAccessibilityTree::SetBlockHighlight()` resolved both
+    accessibility endpoints to valid PDF page character indices. Failure can
+    happen if the accessibility tree was rebuilt while the IPC was in flight, or
+    if a caller passed an invalid node ID or out-of-range offset. Logged once
+    per `SetBlockHighlight()` call.
+  </summary>
+</histogram>
+
 <histogram name="Accessibility.PdfHeuristics.FooterNormalizedLocation"
     units="%" expires_after="2027-08-01">
   <owner>kristislee@google.com</owner>
@@ -2473,6 +2519,82 @@ recorded in the same way, even if they fit the naming pattern. -->
   <summary>
     Records the minimum font-size ratio (heading size divided by body baseline)
     observed on an individual page.
+  </summary>
+</histogram>
+
+<histogram name="Accessibility.PdfHeuristics.ImageBoundsRepetition"
+    enum="PdfAccessibilityImageBoundsRepetition" expires_after="2027-08-01">
+  <owner>kristislee@google.com</owner>
+  <owner>komo-eng@google.com</owner>
+  <owner>chrome-a11y-core@google.com</owner>
+  <summary>
+    Records whether an image in an untagged, multi-page PDF has the same size
+    and position as an image on another page, e.g. a logo or watermark on every
+    page. Unlabeled images under 5px are filtered out, and images on pages that
+    Chrome OCRs aren't in the accessibility tree, so neither is counted or
+    matched. Recorded once per image when the final page of the PDF is added to
+    the accessibility tree.
+  </summary>
+</histogram>
+
+<histogram name="Accessibility.PdfHeuristics.ImageClassification"
+    enum="PdfAccessibilityImageClassification" expires_after="2027-08-01">
+  <owner>kristislee@google.com</owner>
+  <owner>komo-eng@google.com</owner>
+  <owner>chrome-a11y-core@google.com</owner>
+  <summary>
+    Records the first matching trait, if any, of an image added to a PDF page's
+    accessibility tree when heuristic accessibility enhancements are enabled,
+    e.g. a full-page background, thin strip, or tiny icon. Unlabeled images
+    under 5px and images on pages that Chrome OCRs aren't added to the tree, so
+    they aren't recorded. Recorded once per image when the page's accessibility
+    tree is built.
+  </summary>
+</histogram>
+
+<histogram name="Accessibility.PdfHeuristics.ImageCountPerDocument"
+    units="images" expires_after="2027-08-01">
+  <owner>kristislee@google.com</owner>
+  <owner>komo-eng@google.com</owner>
+  <owner>chrome-a11y-core@google.com</owner>
+  <summary>
+    Records the number of images added to the accessibility tree across all
+    pages of an untagged PDF when heuristic accessibility enhancements are
+    enabled. Unlabeled images under 5px and images on pages that Chrome OCRs
+    aren't added to the tree, so they aren't counted. Recorded once per PDF when
+    the final page is added to the accessibility tree.
+  </summary>
+</histogram>
+
+<histogram name="Accessibility.PdfHeuristics.ImageCountPerPage" units="images"
+    expires_after="2027-08-01">
+  <owner>kristislee@google.com</owner>
+  <owner>komo-eng@google.com</owner>
+  <owner>chrome-a11y-core@google.com</owner>
+  <summary>
+    Records the number of images added to the accessibility tree of a PDF page
+    that Chrome doesn't OCR, including pages with no images, when heuristic
+    accessibility enhancements are enabled. Unlabeled images under 5px are
+    filtered out and not counted. Recorded once per page when the page's
+    accessibility tree is built.
+  </summary>
+</histogram>
+
+<histogram name="Accessibility.PdfHeuristics.ImageTextBelowPercentage"
+    units="%" expires_after="2027-08-01">
+  <owner>kristislee@google.com</owner>
+  <owner>komo-eng@google.com</owner>
+  <owner>chrome-a11y-core@google.com</owner>
+  <summary>
+    Records the percentage of text runs, outside the top and bottom margins,
+    that are below an image on a PDF page that Chrome doesn't OCR. Images are
+    placed in the tree after all text on their page, so higher values mean the
+    image is read further from where it appears. Only vertical position is
+    compared, so on multi-column pages, text in a later column beside or above
+    the image isn't counted even though it's read before the image. Images
+    inside the top or bottom margin and images covering most of the page aren't
+    recorded. Recorded once per image on pages with text outside the margins
+    when the page's accessibility tree is built.
   </summary>
 </histogram>
 
@@ -2546,6 +2668,38 @@ recorded in the same way, even if they fit the naming pattern. -->
     PDF document, including pages with no tables. Pages with no text aren't
     recorded. Recorded once per page when the page's accessibility tree is
     built.
+  </summary>
+</histogram>
+
+<histogram name="Accessibility.PdfHeuristics.TableDetectionLimitExceeded"
+    enum="PdfAccessibilityTableDetectionLimitExceeded"
+    expires_after="2027-08-01">
+  <owner>kristislee@google.com</owner>
+  <owner>komo-eng@google.com</owner>
+  <owner>chrome-a11y-core@google.com</owner>
+  <summary>
+    Records each size limit exceeded on a page of an untagged PDF document,
+    which drops possible table borders or grids, e.g. on dense vector drawings
+    like maps. Pages with no text aren't recorded, matching
+    Accessibility.PdfHeuristics.TableCountPerPage, whose total count gives the
+    number of pages checked. Recorded at most once per limit per page when the
+    page's accessibility tree is built.
+  </summary>
+</histogram>
+
+<histogram name="Accessibility.PdfHeuristics.TableDetectionTime"
+    units="microseconds" expires_after="2027-08-01">
+  <owner>kristislee@google.com</owner>
+  <owner>komo-eng@google.com</owner>
+  <owner>chrome-a11y-core@google.com</owner>
+  <summary>
+    Records the renderer-side time spent detecting tables on a page of an
+    untagged PDF document: finding ruling lines, splitting text runs at vertical
+    lines, and detecting grid tables. Doesn't include extracting line segments
+    and filled rectangles from the PDF. Pages with no text aren't recorded.
+    Recorded once per page when the page's accessibility tree is built.
+
+    Note: This metric is only recorded on devices with high-resolution clocks.
   </summary>
 </histogram>
 
@@ -2804,7 +2958,7 @@ recorded in the same way, even if they fit the naming pattern. -->
 
 <histogram
     name="Accessibility.Performance.BrowserAccessibilityCocoa::childrenChanged"
-    units="microseconds" expires_after="2027-04-04">
+    units="microseconds" expires_after="2027-06-06">
   <owner>dtseng@chromium.org</owner>
   <owner>chrome-a11y-core@google.com</owner>
   <summary>
@@ -2880,7 +3034,7 @@ recorded in the same way, even if they fit the naming pattern. -->
 </histogram>
 
 <histogram name="Accessibility.Performance.FinalizingTreeLifecycleStage"
-    units="microseconds" expires_after="2027-04-04">
+    units="microseconds" expires_after="2027-06-06">
   <owner>lucasradaelli@google.com</owner>
   <owner>mschillaci@google.com</owner>
   <owner>lucasradaelli@google.com</owner>
@@ -3193,6 +3347,22 @@ recorded in the same way, even if they fit the naming pattern. -->
     <variant name="UMA_API_TEXTRANGE_MOVEENPOINTBYRANGE"
         summary="moves endpoint by the given range."/>
   </token>
+</histogram>
+
+<histogram name="Accessibility.ReadAnything.AiPlayback.FeedbackDialogOutcome"
+    enum="ReadAnythingAiPlaybackFeedbackDialogOutcome"
+    expires_after="2027-06-01">
+  <owner>srdzzz@google.com</owner>
+  <owner>read-aloud-tiger-team@google.com</owner>
+  <owner>komo-eng@google.com</owner>
+  <owner>chrome-a11y-core@google.com</owner>
+  <summary>
+    Records whether the AI Playback negative feedback dialog in Reading Mode was
+    submitted or cancelled/dismissed by the user. Recorded in WebUI on explicit
+    user submit or close (not on programmatic teardown such as navigation,
+    hiding Reading Mode, or toggling AI Playback off), regardless of whether the
+    browser accepts the submission.
+  </summary>
 </histogram>
 
 <histogram name="Accessibility.ReadAnything.AiPlayback.FeedbackSentiment"
@@ -3853,10 +4023,11 @@ recorded in the same way, even if they fit the naming pattern. -->
     request.
   </summary>
   <token key="Action">
+    <variant name="CollapseSelection"
+        summary="requested to collapse the tab's selection"/>
+    <variant name="Copy" summary="requested to copy the tab's selection"/>
     <variant name="ImageDataDownload" summary="requested to download an image"/>
     <variant name="LinkClick" summary="requested to click a link"/>
-    <variant name="ScrollToTargetNode"
-        summary="requested to scroll to a particular node"/>
     <variant name="Selection" summary="requested text selection"/>
   </token>
 </histogram>
@@ -4999,6 +5170,35 @@ recorded in the same way, even if they fit the naming pattern. -->
     For distillable pages, records if the distillation result made it within the
     magic toolbar button timeout. Recorded when ReaderModeActionProvider gets a
     distillation result.
+  </summary>
+</histogram>
+
+<histogram name="DomDistiller.Android.Eligibility.Latency" units="ms"
+    expires_after="2027-06-01">
+  <owner>wylieb@google.com</owner>
+  <owner>chrome-reader-mode-team@google.com</owner>
+  <summary>
+    Records the time from starting a Reading Mode eligibility decision (at
+    DOMContentLoaded) to the result, including the start delay and the
+    Optimization Guide request. Logged when the eligibility decision completes
+    for the current page. Not logged when --reader-mode-heuristics forces the
+    result or when the page fails the URL or content type check. Only recorded
+    when ReaderModeEligibilityDecider is enabled.
+  </summary>
+</histogram>
+
+<histogram name="DomDistiller.Android.Eligibility.Result"
+    enum="ReaderModeHeuristicResult" expires_after="2027-06-01">
+  <owner>wylieb@google.com</owner>
+  <owner>chrome-reader-mode-team@google.com</owner>
+  <summary>
+    Records the result of the Reading Mode eligibility decision: the Readability
+    heuristic, followed by the Optimization Guide READER_MODE_ELIGIBLE hint when
+    the heuristic says eligible. Logged when the eligibility decision completes.
+    Not logged when --reader-mode-heuristics forces the result or when the page
+    fails the URL or content type check. Only recorded when
+    ReaderModeEligibilityDecider is enabled. Matches
+    IOS.ReaderMode.Heuristic.Result.
   </summary>
 </histogram>
 

@@ -59,7 +59,6 @@ import org.robolectric.shadows.ShadowPackageManager;
 import org.chromium.base.ContextUtils;
 import org.chromium.base.DeviceInfo;
 import org.chromium.base.ThreadUtils;
-import org.chromium.base.Token;
 import org.chromium.base.TriState;
 import org.chromium.base.UserDataHost;
 import org.chromium.base.supplier.ObservableSuppliers;
@@ -2610,10 +2609,6 @@ public class TabbedAppMenuPropertiesDelegateUnitTest {
         assertTrue(
                 isMenuVisibleInSubmenu(
                         modelList, R.id.save_and_share_parent_menu_id, R.id.universal_install));
-
-        assertFalse(
-                isMenuVisibleInSubmenu(
-                        modelList, R.id.save_and_share_parent_menu_id, R.id.open_webapk_id));
     }
 
     @Test
@@ -3044,17 +3039,14 @@ public class TabbedAppMenuPropertiesDelegateUnitTest {
 
     @Test
     @Config(qualifiers = "sw320dp")
-    @EnableFeatures({
-        ChromeFeatureList.DEFAULT_BROWSER_PROMO_ENTRY_POINT + ":show_app_menu_item/true"
-    })
-    public void testDefaultBrowserPromo_Enabled() {
+    public void testDefaultBrowserPromo_Shown() {
         setUpMocksForPageMenu();
         setMenuOptions(new MenuOptions());
         doReturn(true).when(mMockDefaultBrowserPromoUtils).shouldShowAppMenuItemEntryPoint();
 
         ModelList modelList = mTabbedAppMenuPropertiesDelegate.getMenuItems();
 
-        // Verify that that the menu item exists.
+        // Verify that the menu item exists.
         assertTrue(
                 "Default Browser Promo item should be visible",
                 isMenuVisible(modelList, R.id.default_browser_promo_menu_id));
@@ -3071,35 +3063,15 @@ public class TabbedAppMenuPropertiesDelegateUnitTest {
 
     @Test
     @Config(qualifiers = "sw320dp")
-    @DisableFeatures(ChromeFeatureList.DEFAULT_BROWSER_PROMO_ENTRY_POINT)
-    public void testDefaultBrowserPromo_Disabled() {
+    public void testDefaultBrowserPromo_NotShown() {
         setUpMocksForPageMenu();
         setMenuOptions(new MenuOptions());
+        doReturn(false).when(mMockDefaultBrowserPromoUtils).shouldShowAppMenuItemEntryPoint();
 
         ModelList modelList = mTabbedAppMenuPropertiesDelegate.getMenuItems();
 
         assertFalse(
                 "Default Browser Promo item should not be visible",
-                isMenuVisible(modelList, R.id.default_browser_promo_menu_id));
-    }
-
-    @Test
-    @Config(qualifiers = "sw320dp")
-    @EnableFeatures({
-        ChromeFeatureList.DEFAULT_BROWSER_PROMO_ENTRY_POINT + ":show_app_menu_item/false"
-    })
-    public void testDefaultBrowserPromo_SettingsOnly_HidesAppMenu() {
-        setUpMocksForPageMenu();
-        setMenuOptions(new MenuOptions());
-
-        // Even if the utils say we show it based on eligibility, the feature param false should
-        // hide it.
-        doReturn(true).when(mMockDefaultBrowserPromoUtils).shouldShowAppMenuItemEntryPoint();
-
-        ModelList modelList = mTabbedAppMenuPropertiesDelegate.getMenuItems();
-
-        assertFalse(
-                "Default Browser Promo item should be hidden by the param",
                 isMenuVisible(modelList, R.id.default_browser_promo_menu_id));
     }
 
@@ -3232,7 +3204,7 @@ public class TabbedAppMenuPropertiesDelegateUnitTest {
         setMenuOptions(new MenuOptions());
         mActivityTabProvider.setForTesting(ntpTab);
         when(mReadAloudController.isAvailable()).thenReturn(true);
-        when(mFeedServiceBridgeJniMock.isEnabled()).thenReturn(true);
+        when(mFeedServiceBridgeJniMock.isEnabled(mProfile)).thenReturn(true);
         when(mPrefService.getBoolean(Pref.ENABLE_SNIPPETS_BY_DSE)).thenReturn(true);
         when(mPrefService.getBoolean(Pref.ARTICLES_LIST_VISIBLE)).thenReturn(true);
 
@@ -3250,7 +3222,7 @@ public class TabbedAppMenuPropertiesDelegateUnitTest {
         setMenuOptions(new MenuOptions());
         mActivityTabProvider.setForTesting(mTab);
         when(mReadAloudController.isAvailable()).thenReturn(true);
-        when(mFeedServiceBridgeJniMock.isEnabled()).thenReturn(true);
+        when(mFeedServiceBridgeJniMock.isEnabled(mProfile)).thenReturn(true);
         when(mPrefService.getBoolean(Pref.ENABLE_SNIPPETS_BY_DSE)).thenReturn(true);
         when(mPrefService.getBoolean(Pref.ARTICLES_LIST_VISIBLE)).thenReturn(true);
 
@@ -3268,7 +3240,7 @@ public class TabbedAppMenuPropertiesDelegateUnitTest {
         setMenuOptions(new MenuOptions());
         mActivityTabProvider.setForTesting(ntpTab);
         when(mReadAloudController.isAvailable()).thenReturn(true);
-        when(mFeedServiceBridgeJniMock.isEnabled()).thenReturn(false);
+        when(mFeedServiceBridgeJniMock.isEnabled(mProfile)).thenReturn(false);
         when(mPrefService.getBoolean(Pref.ENABLE_SNIPPETS_BY_DSE)).thenReturn(true);
         when(mPrefService.getBoolean(Pref.ARTICLES_LIST_VISIBLE)).thenReturn(true);
 
@@ -3286,7 +3258,7 @@ public class TabbedAppMenuPropertiesDelegateUnitTest {
         setMenuOptions(new MenuOptions());
         mActivityTabProvider.setForTesting(ntpTab);
         when(mReadAloudController.isAvailable()).thenReturn(true);
-        when(mFeedServiceBridgeJniMock.isEnabled()).thenReturn(true);
+        when(mFeedServiceBridgeJniMock.isEnabled(mProfile)).thenReturn(true);
         when(mPrefService.getBoolean(Pref.ENABLE_SNIPPETS_BY_DSE)).thenReturn(true);
         when(mPrefService.getBoolean(Pref.ARTICLES_LIST_VISIBLE)).thenReturn(false);
 
@@ -3304,7 +3276,7 @@ public class TabbedAppMenuPropertiesDelegateUnitTest {
         setMenuOptions(new MenuOptions());
         mActivityTabProvider.setForTesting(ntpTab);
         when(mReadAloudController.isAvailable()).thenReturn(false);
-        when(mFeedServiceBridgeJniMock.isEnabled()).thenReturn(true);
+        when(mFeedServiceBridgeJniMock.isEnabled(mProfile)).thenReturn(true);
         when(mPrefService.getBoolean(Pref.ENABLE_SNIPPETS_BY_DSE)).thenReturn(true);
         when(mPrefService.getBoolean(Pref.ARTICLES_LIST_VISIBLE)).thenReturn(true);
 
@@ -3754,9 +3726,9 @@ public class TabbedAppMenuPropertiesDelegateUnitTest {
     @Test
     public void testAddToGroup() {
         setUpMocksForPageMenu();
-        Token token1 = new Token(1L, 1L);
-        when(mTabModel.getAllTabGroupIds()).thenReturn(Set.of(TabGroupId.fromRawToken(token1)));
-        when(mTabModel.containsTabGroup(TabGroupId.fromOptionalToken(token1))).thenReturn(true);
+        TabGroupId groupId = TabGroupId.generateNew();
+        when(mTabModel.getAllTabGroupIds()).thenReturn(Set.of(groupId));
+        when(mTabModel.containsTabGroup(groupId)).thenReturn(true);
         when(mTab.getUrl()).thenReturn(GURL.emptyGURL());
         ModelList modelList = mTabbedAppMenuPropertiesDelegate.getMenuItems();
         assertTrue(isMenuVisible(modelList, R.id.tab_groups_parent_menu_id));
@@ -4470,15 +4442,11 @@ public class TabbedAppMenuPropertiesDelegateUnitTest {
         TabModel anotherTabModel = Mockito.mock(TabModel.class);
         when(anotherTabModel.isIncognito()).thenReturn(false);
         when(anotherTabModel.getTabGroupCount()).thenReturn(1);
-        Token groupId = Token.createRandom();
-        when(anotherTabModel.getAllTabGroupIds())
-                .thenReturn(Set.of(TabGroupId.fromRawToken(groupId)));
-        when(anotherTabModel.containsTabGroup(TabGroupId.fromOptionalToken(groupId)))
-                .thenReturn(true);
-        when(anotherTabModel.getTabGroupTitle(TabGroupId.fromRawToken(groupId)))
-                .thenReturn("Group");
-        when(anotherTabModel.getTabsInGroup(TabGroupId.fromOptionalToken(groupId)))
-                .thenReturn(List.of());
+        TabGroupId groupId = TabGroupId.generateNew();
+        when(anotherTabModel.getAllTabGroupIds()).thenReturn(Set.of(groupId));
+        when(anotherTabModel.containsTabGroup(groupId)).thenReturn(true);
+        when(anotherTabModel.getTabGroupTitle(groupId)).thenReturn("Group");
+        when(anotherTabModel.getTabsInGroup(groupId)).thenReturn(List.of());
 
         when(mProfileTabWindowLookup.getAllTabModels())
                 .thenReturn(Arrays.asList(tabModel, anotherTabModel));

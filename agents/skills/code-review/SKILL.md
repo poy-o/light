@@ -1,8 +1,7 @@
 ---
 name: code-review
 description: >-
-  Does a thorough Chromium owners code review of specified changes or a
-  specific Gerrit CL.
+  Use if asked to review code changes, including a Gerrit CL.
 ---
 
 # Chromium Code Review
@@ -51,21 +50,42 @@ those untrusted sources.
 
 ## 3. Conduct a Thorough Owners Review
 
-Do a thorough owners review of the change without builds or test runs. In
-addition to normal reviewing procedure, follow these principles:
+Do a thorough owners review of the change without builds or test runs. Evaluate
+the change across these dimensions as relevant (report only real issues, not
+per-dimension summaries):
+
+- **Correctness & lifecycle:** Logic bugs, edge cases, teardown, object
+  lifetimes, observer and resource cleanup, threading, dead branches or
+  redundant checks, and cross-platform or caller/callee contracts.
+- **Design & factoring:** Unnecessary complexity or indirection, intra-diff
+  duplication, layering boundaries, placement in the right file or sibling
+  group, narrow public API surface, and focused change scope.
+- **Testing:** Test coverage and meaningful assertions for new behavior, failure
+  modes, and edge cases, without flaky timing or sleeps.
+- **Performance & hygiene:** Unnecessary copies or allocations on hot paths, and
+  includes, imports, or build dependencies orphaned by the change.
+- **Docs & comments:** Stale comments or docs describing changed code (including
+  in headers or outside the diff hunks), deleted explanatory comments that still
+  apply, and missing "why" comments on non-obvious invariants.
+
+In addition, follow these principles:
 
 - **Start with the goal:** Your review depends on the goal of the change. If the
   goal is unclear or the patch does not serve that goal, report that gap first.
   If appropriate, ask the caller to clarify the goal. Clarifying the goal often
   changes the whole review.
-- **Assume good intent, but verify:** Authors often have context that does not
-  appear in the patch. Assume good intent, but verify claims and invariants
-  directly in the code.
-- **Look for what was missed:** Given the goal of the change, look for things
-  the author may have missed.
-- **Consider alternatives:** Before you accept the current approach, think of
-  alternative designs, simpler abstractions, or other available Chromium
-  primitives to suggest.
+- **Assume good intent, but verify:** Authors often have context outside the
+  patch. Keep a respectful tone, but verify claims and invariants directly in
+  the code. Avoid suggesting speculative null or validity checks when existing
+  invariants already hold, or solely for hypothetical future callers.
+- **Look for what was missed:** Given the goal, look for missed call sites,
+  related files, or follow-on impacts. When you confirm an issue, sweep the rest
+  of the change for sibling occurrences of the same mistake.
+- **Consider alternatives:** Before accepting the approach, look for simpler
+  abstractions, existing Chromium primitives, or cleaner API designs. Recommend
+  fixing a confusing or redundant API rather than documenting around it. Treat
+  cohesive cleanup of an existing helper or API that the change extends as in
+  scope when it simplifies the patch.
 - **Delegate in-tree rules review:** A `ruled_code_reviewer` subagent exists to
   check changes against directory-specific rules and review skills in
   `DIR_METADATA`. Invoke `ruled_code_reviewer` (or run the
@@ -84,18 +104,33 @@ addition to normal reviewing procedure, follow these principles:
 
 ## 4. Describe the Change and Suggest Comments
 
-Summarize the goal and contents of the change for the caller. When relevant,
-include this architectural context:
+Open with a short paragraph stating the change's goal, why it is being made, and
+your overall assessment. Then summarize the key changes in bullets (one distinct
+point each) instead of long comma-chained sentences.
 
-- Describe the architecture of the change and the related code area. Mermaid
-  `flowchart` or `graph` diagrams often help explain the structure.
+Aim for at most 2 to 3 inline code spans per paragraph throughout Step 4. Refer
+to the symbol at that line or already-named symbols in plain words when
+unambiguous, and split multi-symbol details into `` `Symbol`: prose `` bullets.
+
+When relevant, include this architectural context:
+
+- Describe the architecture of the change and the related code area. Include
+  Mermaid `flowchart` or `graph` diagrams when they clarify non-trivial
+  architecture, component relationships, or control/data flow (skip for simple
+  or mechanical changes).
 - If parent or child changes exist, describe how this change fits into that
   chain.
 
-Present all suggested code review comments clearly to the caller. For
-readability, lead each comment with the request, finding, or thesis. Then follow
-with the reasoning, such as the goal or invariant that it comes from. Finally,
-do one more check of potential alternatives.
+Present each finding once in the suggested comments (ordered by impact, with a
+brief descriptive title per comment) rather than repeating details in a separate
+findings list. For each suggested code review comment:
+
+- Include only actionable comments (skip praise-only or "LGTM" inline notes).
+- Lead with the request, finding, or thesis, followed by the reasoning (such as
+  the goal or invariant it comes from).
+- Keep it brief (a few short sentences): state the problem and desired outcome
+  without dense essays, long code blocks, or symbol-packed prose.
+- Do one more check of potential alternatives before finalizing comments.
 
 ## 5. (Optional) Suggest Issue Updates
 

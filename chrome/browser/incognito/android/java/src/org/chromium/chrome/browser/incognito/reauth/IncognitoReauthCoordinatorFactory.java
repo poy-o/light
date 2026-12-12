@@ -24,9 +24,12 @@ import org.chromium.chrome.browser.incognito.IncognitoUtils;
 import org.chromium.chrome.browser.incognito.reauth.IncognitoReauthManager.IncognitoReauthCallback;
 import org.chromium.chrome.browser.layouts.LayoutManager;
 import org.chromium.chrome.browser.layouts.LayoutType;
+import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab_ui.TabSwitcherCustomViewManager;
 import org.chromium.chrome.browser.tab_ui.TabSwitcherUtils;
+import org.chromium.chrome.browser.tab_ui.TabSwitcherUtils.HubShowReason;
 import org.chromium.chrome.browser.tabmodel.IncognitoTabHostUtils;
+import org.chromium.chrome.browser.tabmodel.TabClosureParams;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 
@@ -166,7 +169,8 @@ public class IncognitoReauthCoordinatorFactory {
                     return;
                 }
                 if (!TabSwitcherUtils.isGridTabSwitcherDisabled()) {
-                    mLayoutManager.showLayout(LayoutType.HUB, /* animate= */ false);
+                    TabSwitcherUtils.showHubLayout(
+                            mLayoutManager, /* animate= */ false, HubShowReason.INCOGNITO_REAUTH);
                 }
             };
         } else {
@@ -179,7 +183,20 @@ public class IncognitoReauthCoordinatorFactory {
      */
     @VisibleForTesting
     Runnable getCloseAllIncognitoTabsRunnable() {
-        return IncognitoTabHostUtils::closeAllIncognitoTabs;
+        return () -> {
+            Profile otrProfile = mTabModelSelector.getProfile(/* offTheRecord= */ true);
+            if (otrProfile == null) return;
+            IncognitoTabHostUtils.closeAllIncognitoTabsForProfile(otrProfile);
+            // Non-popup Incognito CCTs use a unique non-primary OTR profile and are not registered
+            // in IncognitoTabHostRegistry, so close their incognito TabModel directly.
+            if (!mIsTabbedActivity && !otrProfile.isPrimaryOtrProfile()) {
+                mTabModelSelector
+                        .getModel(/* incognito= */ true)
+                        .getTabRemover()
+                        .closeTabs(
+                                TabClosureParams.closeAllTabs().build(), /* allowDialog= */ false);
+            }
+        };
     }
 
     /**

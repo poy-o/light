@@ -161,6 +161,14 @@ void DumpAccessibilityTreeTest::ChooseFeatures(
   // NewClassNamesDumpAccessibilityTreeTest runs with the new className
   // mappings enabled.
   disabled_features->emplace_back(features::kAccessibilityMapToNewClassNames);
+  disabled_features->emplace_back(
+      features::kAccessibilityMapToNewLandmarkClassNames);
+  disabled_features->emplace_back(
+      features::kAccessibilityDeprecateLandmarkRoleDescriptions);
+  disabled_features->emplace_back(
+      features::kAccessibilityMapToNewEditorialAnnotationsClassNames);
+  disabled_features->emplace_back(
+      features::kAccessibilityDeprecateEditorialAnnotationsRoleDescriptions);
 #endif  // BUILDFLAG(IS_ANDROID)
   DumpAccessibilityTestBase::ChooseFeatures(enabled_features,
                                             disabled_features);
@@ -232,12 +240,32 @@ class OnScreenModeDumpAccessibilityTreeTest : public DumpAccessibilityTreeTest {
 };
 
 #if BUILDFLAG(IS_ANDROID)
-// Runs dump tests with kAccessibilityMapToNewClassNames enabled. Tests compare
-// against expectations files with the following name scheme:
+// Runs dump tests with new Android className mapping features enabled (and
+// roleDescription deprecation features disabled). Tests compare against
+// expectations files with the following name scheme:
 // "<test>-new-class-feature-expected-android.txt".
 class NewClassNamesDumpAccessibilityTreeTest
     : public DumpAccessibilityTreeTest {
  protected:
+  // Convenience class for simultaneously mutating `enabled_features` and
+  // `disabled_features`.
+  class FeatureEnabler {
+   public:
+    FeatureEnabler(std::vector<base::test::FeatureRef>* enabled_features,
+                   std::vector<base::test::FeatureRef>* disabled_features)
+        : enabled_features_(enabled_features),
+          disabled_features_(disabled_features) {}
+
+    void Enable(const base::test::FeatureRef& to_enable) {
+      std::erase(*disabled_features_, to_enable);
+      enabled_features_->push_back(to_enable);
+    }
+
+   private:
+    raw_ptr<std::vector<base::test::FeatureRef>> enabled_features_;
+    raw_ptr<std::vector<base::test::FeatureRef>> disabled_features_;
+  };
+
   template <const char* type>
   void RunNewClassTest(const base::FilePath::CharType* file_path) {
     RunTypedTest<type>(file_path,
@@ -254,6 +282,11 @@ class NewClassNamesDumpAccessibilityTreeTest
         *disabled_features,
         base::test::FeatureRef(features::kAccessibilityMapToNewClassNames));
     enabled_features->emplace_back(features::kAccessibilityMapToNewClassNames);
+
+    FeatureEnabler feature_enabler(enabled_features, disabled_features);
+    feature_enabler.Enable(features::kAccessibilityMapToNewLandmarkClassNames);
+    feature_enabler.Enable(
+        features::kAccessibilityMapToNewEditorialAnnotationsClassNames);
   }
 };
 #endif  // BUILDFLAG(IS_ANDROID)
@@ -918,6 +951,10 @@ IN_PROC_BROWSER_TEST_P(
 
 IN_PROC_BROWSER_TEST_P(DumpAccessibilityTreeTest, AccessibilityAriaAlert) {
   RunAriaTest(FILE_PATH_LITERAL("aria-alert.html"));
+}
+
+IN_PROC_BROWSER_TEST_P(DumpAccessibilityTreeTest, AccessibilityAriaAlertEmpty) {
+  RunAriaTest(FILE_PATH_LITERAL("aria-alert-empty.html"));
 }
 
 IN_PROC_BROWSER_TEST_P(DumpAccessibilityTreeTest, AccessibilityAriaAccordion) {
@@ -1912,6 +1949,11 @@ IN_PROC_BROWSER_TEST_P(DumpAccessibilityTreeTest, AccessibilityAriaNone) {
 
 IN_PROC_BROWSER_TEST_P(DumpAccessibilityTreeTest, AccessibilityAriaOption) {
   RunAriaTest(FILE_PATH_LITERAL("aria-option.html"));
+}
+
+IN_PROC_BROWSER_TEST_P(DumpAccessibilityTreeTest,
+                       AccessibilityAriaOptionWithAriaChecked) {
+  RunAriaTest(FILE_PATH_LITERAL("aria-option-with-aria-checked.html"));
 }
 
 IN_PROC_BROWSER_TEST_P(DumpAccessibilityTreeTest,

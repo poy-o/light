@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <string_view>
+#include <utility>
 
 #include "base/auto_reset.h"
 #include "base/byte_size.h"
@@ -13,6 +14,8 @@
 #include "base/check_op.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
+#include "base/location.h"
+#include "base/memory/weak_ptr.h"
 #include "base/memory_coordinator/memory_coordinator_features.h"
 #include "base/memory_coordinator/utils.h"
 #include "base/metrics/field_trial_params.h"
@@ -25,6 +28,7 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
+#include "content/browser/back_forward_cache/back_forward_cache_impl.h"
 #include "content/browser/devtools/devtools_instrumentation.h"
 #include "content/browser/devtools/render_frame_devtools_agent_host.h"
 #include "content/browser/preloading/preloading_data_impl.h"
@@ -61,6 +65,18 @@ namespace {
 // is restarted as cross-document. This feature is enabled by default as
 // a crash fix. The feature flag is kept as a kill switch.
 BASE_FEATURE(kPrerenderCancelOnCrossDocumentRestart,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// If enabled, defers destruction of an unstarted PrerenderNewTabHandle on
+// failure in CreateAndStartHostForNewTab() to a non-nestable posted task while
+// keeping its lifetime bounded by `~PrerenderHostRegistry()`. Kept as a kill
+// switch.
+BASE_FEATURE(kPrerenderDeferFailedNewTabHandleDeletion,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+// If enabled, checks BackForwardCache restoration eligibility without evicting
+// ineligible entries during back-navigation predictions.
+BASE_FEATURE(kPrerenderBackNavigationNonEvictingBfcacheCheck,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
 constexpr base::MemoryConsumerTraits kPrerenderHostRegistryTraits(
@@ -537,8 +553,12 @@ PrerenderHostRegistry::~PrerenderHostRegistry() {
   // Here we have to delete the prerender hosts synchronously, to ensure the
   // FrameTrees would not access the WebContents.
   CancelAllHosts(final_status);
-  DestructPrerenderHosts(to_be_deleted_hosts_);
-  DestructPrerenderHosts(pending_deletion_hosts_);
+  while (!to_be_deleted_hosts_.empty() || !pending_deletion_hosts_.empty() ||
+         !to_be_deleted_new_tab_handles_.empty()) {
+    DestructPrerenderHosts(to_be_deleted_hosts_);
+    DestructPrerenderHosts(pending_deletion_hosts_);
+    DeleteAbandonedNewTabHandles();
+  }
 
   Observe(nullptr);
   for (Observer& obs : observers_) {
@@ -584,6 +604,10 @@ PrerenderHostId PrerenderHostRegistry::CreateAndStartHost(
             : RenderFrameHostImpl::FromFrameToken(
                   attributes.initiator_process_id,
                   attributes.initiator_frame_token.value());
+    if (!attributes.IsBrowserInitiated()) {
+      CHECK(initiator_rfh);
+      CHECK(initiator_rfh->IsInPrimaryMainFrame());
+    }
 
     // Ensure observers are notified that a trigger occurred.
     absl::Cleanup notify_trigger = [this, &attributes] {
@@ -918,11 +942,17 @@ PrerenderHostId PrerenderHostRegistry::CreateAndStartHostForNewTab(
               "PrerenderHostRegistry::CreateAndStartHostForNewTab",
               "attributes", attributes, "initiator_origin", recorded_url);
 
+  base::WeakPtr<PrerenderHostRegistry> weak_this = weak_factory_.GetWeakPtr();
   auto handle = std::make_unique<PrerenderNewTabHandle>(
       attributes, *web_contents()->GetBrowserContext());
   PrerenderHostId prerender_host_id = handle->StartPrerendering(
       creating_predictor, enacting_predictor, confidence);
   if (!prerender_host_id) {
+    if (weak_this && !web_contents()->IsBeingDestroyed() &&
+        base::FeatureList::IsEnabled(
+            kPrerenderDeferFailedNewTabHandleDeletion)) {
+      ScheduleToDeleteAbandonedNewTabHandle(std::move(handle));
+    }
     return PrerenderHostId();
   }
   prerender_new_tab_handle_by_id_[prerender_host_id] = std::move(handle);
@@ -1066,11 +1096,18 @@ std::set<PrerenderHostId> PrerenderHostRegistry::CancelHosts(
   CHECK(!reserved_prerender_host_);
 
   std::set<PrerenderHostId> cancelled_ids;
+  // TODO(crbug.com/591378379): `weak_this` guards the outer loop and
+  // activation callers only. Also guard `PrerenderHostRegistry`
+  // self-destruction inside `CancelHostInternal()` and `StartPrerendering()`.
+  base::WeakPtr<PrerenderHostRegistry> weak_this = weak_factory_.GetWeakPtr();
 
   for (PrerenderHostId host_id : prerender_host_ids) {
     if (CancelHostInternal(host_id, reason) ||
         CancelNewTabHostInternal(host_id, reason)) {
       cancelled_ids.insert(host_id);
+    }
+    if (!weak_this) {
+      return cancelled_ids;
     }
   }
 
@@ -1260,16 +1297,21 @@ PrerenderHostId PrerenderHostRegistry::FindPotentialHostToActivate(
   if (!host) {
     return PrerenderHostId();
   }
+  const PrerenderHostId host_id = host->prerender_host_id();
   // Cannot activate if prerendering navigation has not started yet.
   if (!host->GetInitialNavigationId().has_value()) {
-    CancelHost(host->prerender_host_id(),
-               PrerenderFinalStatus::kActivatedBeforeStarted);
+    CancelHost(host_id, PrerenderFinalStatus::kActivatedBeforeStarted);
     return PrerenderHostId();
   }
 
-  return CanNavigationActivateHost(navigation_request, *host)
-             ? host->prerender_host_id()
-             : PrerenderHostId();
+  base::WeakPtr<PrerenderHostRegistry> weak_this = weak_factory_.GetWeakPtr();
+  base::WeakPtr<NavigationRequest> weak_navigation_request =
+      navigation_request.GetWeakPtr();
+  if (!CanNavigationActivateHost(navigation_request, *host) || !weak_this ||
+      !weak_navigation_request || !prerender_host_by_id_.contains(host_id)) {
+    return PrerenderHostId();
+  }
+  return host_id;
 }
 
 std::optional<ReservedPrerenderHostInfo>
@@ -1307,14 +1349,26 @@ PrerenderHostRegistry::ReserveHostToActivate(
     return std::nullopt;
   }
 
-  if (!CanNavigationActivateHost(navigation_request, host_ref)) {
+  base::WeakPtr<PrerenderHostRegistry> weak_this = weak_factory_.GetWeakPtr();
+  base::WeakPtr<NavigationRequest> weak_navigation_request =
+      navigation_request.GetWeakPtr();
+  if (!CanNavigationActivateHost(navigation_request, host_ref) || !weak_this ||
+      !weak_navigation_request) {
+    return std::nullopt;
+  }
+
+  // Re-lookup `expected_host_id`, as observer callbacks inside
+  // `CanNavigationActivateHost()` may have cancelled it without destroying
+  // `navigation_request`.
+  it = prerender_host_by_id_.find(expected_host_id);
+  if (it == prerender_host_by_id_.end()) {
     return std::nullopt;
   }
 
   // Disallow activation when ongoing navigations exist. It can happen when the
   // main frame navigation starts after PrerenderCommitDeferringCondition posts
   // a task to resume activation and before the activation is completed.
-  auto& prerender_frame_tree = host_ref.GetPrerenderFrameTree();
+  auto& prerender_frame_tree = it->second->GetPrerenderFrameTree();
   if (prerender_frame_tree.root()->HasNavigation()) {
     CancelHost(expected_host_id,
                PrerenderFinalStatus::kActivatedDuringMainFrameNavigation);
@@ -1322,9 +1376,8 @@ PrerenderHostRegistry::ReserveHostToActivate(
   }
 
   // Remove the host from the map of non-reserved hosts.
-  std::unique_ptr<PrerenderHost> host =
-      std::move(prerender_host_by_id_[expected_host_id]);
-  prerender_host_by_id_.erase(expected_host_id);
+  std::unique_ptr<PrerenderHost> host = std::move(it->second);
+  prerender_host_by_id_.erase(it);
   RemoveFromArrivalOrderQueues(expected_host_id);
   CHECK(host->IsUrlMatch(navigation_request.GetURL()));
 
@@ -1520,9 +1573,14 @@ void PrerenderHostRegistry::BackNavigationLikely(
   CHECK(back_entry);
   const GURL& back_url = back_entry->GetURL();
 
-  if (controller.GetBackForwardCache()
-          .GetOrEvictEntry(back_entry->GetUniqueID())
-          .has_value()) {
+  BackForwardCacheImpl& bfcache = controller.GetBackForwardCache();
+  const bool has_bfcache_entry =
+      !bfcache.GetEntries().empty() &&
+      (base::FeatureList::IsEnabled(
+           kPrerenderBackNavigationNonEvictingBfcacheCheck)
+           ? bfcache.CanRestoreEntry(back_entry->GetUniqueID())
+           : bfcache.GetOrEvictEntry(back_entry->GetUniqueID()).has_value());
+  if (has_bfcache_entry) {
     RecordPrerenderBackNavigationEligibility(
         predictor, PrerenderBackNavigationEligibility::kBfcacheEntryExists,
         nullptr);
@@ -1898,10 +1956,19 @@ bool PrerenderHostRegistry::CanNavigationActivateHost(
   for (const auto& [host_id, handle] : prerender_new_tab_handle_by_id_) {
     cancelled_prerenders.push_back(handle->prerender_host_id());
   }
+  base::WeakPtr<PrerenderHostRegistry> weak_this = weak_factory_.GetWeakPtr();
+  // Clear `pending_prerenders_` before `CancelHosts()` so `this` is not
+  // touched if `CancelHosts()` destroys the registry and any new pending
+  // prerenders queued by an observer are not discarded while still in
+  // `prerender_host_by_id_`. All other existing hosts are already listed in
+  // `cancelled_prerenders`.
+  pending_prerenders_.clear();
   CancelHosts(cancelled_prerenders,
               PrerenderCancellationReason(
                   PrerenderFinalStatus::kOtherPrerenderedPageActivated));
-  pending_prerenders_.clear();
+  if (!weak_this) {
+    return false;
+  }
 
   return true;
 }
@@ -1965,6 +2032,33 @@ void PrerenderHostRegistry::ScheduleToDeleteAbandonedHost(
 
 void PrerenderHostRegistry::DeleteAbandonedHosts() {
   DestructPrerenderHosts(to_be_deleted_hosts_);
+}
+
+void PrerenderHostRegistry::ScheduleToDeleteAbandonedNewTabHandle(
+    std::unique_ptr<PrerenderNewTabHandle> handle) {
+  to_be_deleted_new_tab_handles_.push_back(std::move(handle));
+  // A task has already been scheduled to delete the abandoned handles, or
+  // `DeleteAbandonedNewTabHandles()` is running and will delete this one too.
+  if (to_be_deleted_new_tab_handles_.size() > 1) {
+    return;
+  }
+  base::SequencedTaskRunner::GetCurrentDefault()->PostNonNestableTask(
+      FROM_HERE,
+      base::BindOnce(&PrerenderHostRegistry::DeleteAbandonedNewTabHandles,
+                     weak_factory_.GetWeakPtr()));
+}
+
+void PrerenderHostRegistry::DeleteAbandonedNewTabHandles() {
+  // Drain one handle at a time while keeping remaining handles owned by `this`
+  // so `~PrerenderHostRegistry()` can tear them down before BrowserContext
+  // teardown.
+  base::WeakPtr<PrerenderHostRegistry> weak_this = weak_factory_.GetWeakPtr();
+  while (weak_this && !to_be_deleted_new_tab_handles_.empty()) {
+    std::unique_ptr<PrerenderNewTabHandle> handle =
+        std::move(to_be_deleted_new_tab_handles_.back());
+    to_be_deleted_new_tab_handles_.pop_back();
+    handle.reset();
+  }
 }
 
 void PrerenderHostRegistry::NotifyTrigger(const GURL& url) {
@@ -2269,21 +2363,32 @@ void PrerenderHostRegistry::RecordPotentialPrerenderProcessReuse(
 std::unique_ptr<PrerenderHost>
 PrerenderHostRegistry::FindAndTakePrerenderHostToReuse(
     const PrerenderAttributes& attributes) {
-  const GURL prerender_url = attributes.prerendering_url;
-  auto iter =
-      std::find_if(prerender_host_by_id_.begin(), prerender_host_by_id_.end(),
-                   [&prerender_url](const auto& pair) {
-                     return pair.second->IsUrlSameSite(prerender_url) &&
-                            pair.second->IsReusable();
-                   });
-  if (iter != prerender_host_by_id_.end()) {
-    PrerenderHostId reuse_host_id = iter->first;
-    std::unique_ptr<PrerenderHost> reuse_host = std::move(iter->second);
-    prerender_host_by_id_.erase(iter);
-    RemoveFromArrivalOrderQueues(reuse_host_id);
-    return reuse_host;
+  // Reusable hosts are created by the embedder (e.g. DSE prewarm), so only
+  // same-origin embedder triggers may take them over. Page-controlled
+  // speculation rules must not.
+  const bool scoped_host_reuse =
+      base::FeatureList::IsEnabled(features::kPrerender2ScopedHostReuse);
+  if (scoped_host_reuse &&
+      attributes.trigger_type != PreloadingTriggerType::kEmbedder) {
+    return nullptr;
   }
-  return nullptr;
+  const GURL prerender_url = attributes.prerendering_url;
+  auto iter = std::find_if(
+      prerender_host_by_id_.begin(), prerender_host_by_id_.end(),
+      [&prerender_url, scoped_host_reuse](const auto& pair) {
+        const bool url_matches =
+            scoped_host_reuse ? pair.second->IsUrlSameOrigin(prerender_url)
+                              : pair.second->IsUrlSameSite(prerender_url);
+        return url_matches && pair.second->IsReusable();
+      });
+  if (iter == prerender_host_by_id_.end()) {
+    return nullptr;
+  }
+  PrerenderHostId reuse_host_id = iter->first;
+  std::unique_ptr<PrerenderHost> reuse_host = std::move(iter->second);
+  prerender_host_by_id_.erase(iter);
+  RemoveFromArrivalOrderQueues(reuse_host_id);
+  return reuse_host;
 }
 
 int PrerenderHostRegistry::GetProcessReuseCount() const {

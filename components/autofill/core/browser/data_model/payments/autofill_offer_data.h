@@ -11,6 +11,10 @@
 #include "base/time/time.h"
 #include "url/gurl.h"
 
+namespace url {
+class Origin;
+}  // namespace url
+
 namespace autofill {
 
 // Server-driven strings for certain Offer UI elements.
@@ -65,25 +69,24 @@ class AutofillOfferData {
   // Returns true if the offer is not expired.
   bool IsActive() const;
 
-  // Returns true if the given `origin` has the same eTLD+1 as one of the
-  // `merchant_origins`, e.g. a merchant origin of https://store.example.com/
-  // matches https://example.com/ and https://www.example.com/, but not
-  // https://notexample.com/. This is the same matching as for loyalty cards.
-  bool IsEligibleForOrigin(const GURL& origin) const;
+  // Returns true if `origin` is non-opaque and has the same eTLD+1 as one of
+  // the `merchant_origins`, e.g. a merchant origin of
+  // https://store.example.com/ matches https://example.com/ and
+  // https://www.example.com/, but not https://notexample.com/. This is the same
+  // matching as for loyalty cards.
+  bool IsEligibleForOrigin(const url::Origin& origin) const;
 
-  // TODO(crbug.com/546252995): Rename the other inline accessors to
-  // snake_case.
-  OfferType GetOfferType() const { return offer_type_; }
-  const std::string& GetOfferId() const { return offer_id_; }
-  base::Time GetExpiry() const { return expiry_; }
-  base::Time GetIssueTime() const { return issue_time_; }
-  const std::vector<GURL>& GetMerchantOrigins() const {
+  OfferType offer_type() const { return offer_type_; }
+  const std::string& offer_id() const { return offer_id_; }
+  base::Time expiry() const { return expiry_; }
+  base::Time issue_time() const { return issue_time_; }
+  const std::vector<GURL>& merchant_origins() const {
     return merchant_origins_;
   }
-  const GURL& GetOfferDetailsUrl() const { return offer_details_url_; }
-  const DisplayStrings& GetDisplayStrings() const { return display_strings_; }
-  const std::string& GetOfferShortTitle() const { return offer_short_title_; }
-  const std::string& GetPromoCode() const { return promo_code_; }
+  const GURL& offer_details_url() const { return offer_details_url_; }
+  const DisplayStrings& display_strings() const { return display_strings_; }
+  const std::string& offer_short_title() const { return offer_short_title_; }
+  const std::string& promo_code() const { return promo_code_; }
   const std::string& issuer_name() const { return issuer_name_; }
 
 #ifdef UNIT_TEST

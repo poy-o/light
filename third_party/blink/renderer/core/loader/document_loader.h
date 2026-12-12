@@ -299,11 +299,16 @@ class CORE_EXPORT DocumentLoader : public GarbageCollected<DocumentLoader>,
 
   void InheritXsltUseCountersFrom(DocumentLoader* other);
 
-  // CommitNavigation() does the work of creating a Document and
-  // DocumentParser, as well as creating a new LocalDOMWindow if needed. It also
-  // initializes a bunch of state on the Document (e.g., the state based on
-  // response headers).
+  // CommitNavigation() does the work of creating a Document, as well as
+  // creating a new LocalDOMWindow if needed. It initializes state on the
+  // Document (e.g., the state based on response headers) and notifies the
+  // client/browser of the commit.
   void CommitNavigation();
+
+  // Creates the DocumentParser and starts loading the committed response body.
+  // Called by FrameLoader after CommitDocumentLoader() finishes and frame
+  // navigations are re-enabled.
+  void StartLoadingResponse();
 
   // Called when the browser process has asked this renderer process to commit a
   // same document navigation in that frame. Returns false if the navigation
@@ -359,13 +364,12 @@ class CORE_EXPORT DocumentLoader : public GarbageCollected<DocumentLoader>,
   // |devtools_navigation_token_| is used to tag the navigation. This navigation
   // token is then sent into the renderer and lands on the DocumentLoader. That
   // way subsequent Blink-level frame lifecycle events can be associated with
-  // the concrete navigation.
+  // the concrete navigation (or initial document creation).
   // - The value should not be sent back to the browser.
-  // - The value on DocumentLoader may be generated in the renderer in some
-  // cases, and thus shouldn't be trusted.
+  // - Values echoed back from a renderer must never be trusted.
   // TODO(crbug.com/783506): Replace devtools navigation token with the generic
   // navigation token that can be passed from renderer to the browser.
-  const base::UnguessableToken& GetDevToolsNavigationToken() {
+  const base::UnguessableToken& GetDevToolsNavigationToken() const {
     return devtools_navigation_token_;
   }
 
@@ -604,7 +608,6 @@ class CORE_EXPORT DocumentLoader : public GarbageCollected<DocumentLoader>,
   DocumentPolicy::ParsedDocumentPolicy CreateDocumentPolicy();
 
   void StartLoadingInternal();
-  void StartLoadingResponse();
   void FinishedLoading(base::TimeTicks finish_time);
 
   // Process a redirect to update the redirect chain, current URL, referrer,

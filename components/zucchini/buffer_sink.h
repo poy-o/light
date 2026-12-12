@@ -30,7 +30,7 @@ class BufferSink : public MutableBufferView {
   BufferSink() = default;
   explicit BufferSink(MutableBufferView buffer);
   BufferSink(const BufferSink&) = default;
-  BufferSink& operator=(BufferSink&&) = default;
+  BufferSink& operator=(const BufferSink&) = default;
 
   // If sufficient space is available, writes the binary representation of
   // |value| starting at the cursor, while advancing the cursor beyond the
@@ -38,8 +38,9 @@ class BufferSink : public MutableBufferView {
   template <class T>
   bool PutValue(const T& value) {
     DCHECK_NE(begin(), nullptr);
-    if (Remaining() < sizeof(T))
+    if (Remaining() < sizeof(T)) {
       return false;
+    }
     UNSAFE_TODO(::memcpy(begin(), &value, sizeof(T)));
     remove_prefix(sizeof(T));
     return true;
@@ -55,8 +56,9 @@ class BufferSink : public MutableBufferView {
                   "value_type should fit in uint8_t");
     DCHECK_NE(begin(), nullptr);
     DCHECK(last >= first);
-    if (Remaining() < size_type(last - first))
+    if (Remaining() < size_type(last - first)) {
       return false;
+    }
     std::copy(first, last, begin());
     remove_prefix(last - first);
     return true;

@@ -392,12 +392,23 @@ void InputStateModel::SetIdentityState(
   NotifySubscribers();
 }
 
+void InputStateModel::SetDrivePickerAvailable(bool available) {
+  if (is_drive_picker_available_ == available) {
+    return;
+  }
+  is_drive_picker_available_ = available;
+
+  UpdateDisabledState();
+  NotifySubscribers();
+}
+
 bool InputStateModel::UpdateConfig(const SearchboxConfig& config) {
-  if (!IsConfigPopulated(&config)) {
+  const bool is_populated = IsConfigPopulated(&config);
+  if (!is_populated && !has_valid_config_) {
     return false;
   }
   std::string serialized = config.SerializeAsString();
-  if (has_valid_config_ && serialized == serialized_config_) {
+  if (is_populated && has_valid_config_ && serialized == serialized_config_) {
     return false;
   }
 
@@ -435,6 +446,7 @@ InputStateModel::InputStateModel(
   serialized_config_ = new_input_state_model.serialized_config_;
   configured_input_types_ = new_input_state_model.configured_input_types_;
   has_valid_config_ = new_input_state_model.has_valid_config_;
+  is_drive_picker_available_ = new_input_state_model.is_drive_picker_available_;
   is_smart_tab_sharing_active_ =
       new_input_state_model.is_smart_tab_sharing_active_;
   permanently_disabled_tools_ =
@@ -449,7 +461,7 @@ InputStateModel::InputStateModel(
   lens_crop_ = new_input_state_model.lens_crop_;
   lens_crop_sequence_ = new_input_state_model.lens_crop_sequence_;
   // The copy goes to the next surface (e.g. AI Mode follow-ups) and doesn't
-  // keep the opt-in, so reset `will_fulfill_in_aim`.
+  // keep dynamic AIM fulfillment enabled, so reset `will_fulfill_in_aim`.
   RecomputeRouting();
 }
 
@@ -741,7 +753,7 @@ bool InputStateModel::IsDriveSupported() const {
   // TODO(545561312): When restricted, the option should still be visible but
   // greyed out (disabled).
 
-  if (incognito || !feature_enabled) {
+  if (incognito || !feature_enabled || !is_drive_picker_available_) {
     return false;
   }
 

@@ -4,6 +4,8 @@
 
 #import "ios/chrome/browser/popup_menu/overflow_menu/coordinator/overflow_menu_mediator.h"
 
+#import <optional>
+
 #import "base/apple/foundation_util.h"
 #import "base/callback_list.h"
 #import "base/check_op.h"
@@ -21,14 +23,12 @@
 #import "components/feature_engagement/public/event_constants.h"
 #import "components/feature_engagement/public/feature_constants.h"
 #import "components/feature_engagement/public/tracker.h"
-#import "components/image_fetcher/core/image_fetcher.h"
 #import "components/language/ios/browser/ios_language_detection_tab_helper.h"
 #import "components/language/ios/browser/ios_language_detection_tab_helper_observer_bridge.h"
 #import "components/password_manager/core/browser/manage_passwords_referrer.h"
 #import "components/prefs/ios/pref_observer_bridge.h"
 #import "components/prefs/pref_change_registrar.h"
 #import "components/prefs/pref_service.h"
-#import "components/profile_metrics/browser_profile_type.h"
 #import "components/reading_list/core/reading_list_model.h"
 #import "components/reading_list/ios/reading_list_model_bridge_observer.h"
 #import "components/search_engines/template_url_service.h"
@@ -53,8 +53,6 @@
 #import "ios/chrome/browser/default_browser/model/features.h"
 #import "ios/chrome/browser/default_browser/model/utils.h"
 #import "ios/chrome/browser/find_in_page/model/find_tab_helper.h"
-#import "ios/chrome/browser/home_customization/model/home_background_customization_service.h"
-#import "ios/chrome/browser/home_customization/model/user_uploaded_image_manager.h"
 #import "ios/chrome/browser/intelligence/actor/model/actor_tab_helper.h"
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_service.h"
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_service_factory.h"
@@ -68,9 +66,6 @@
 #import "ios/chrome/browser/lens_overlay/public/lens_overlay_availability_utils.h"
 #import "ios/chrome/browser/lens_overlay/public/lens_overlay_entrypoint.h"
 #import "ios/chrome/browser/ntp/shared/metrics/feed_metrics_recorder.h"
-#import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_color_palette.h"
-#import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_color_palette_util.h"
-#import "ios/chrome/browser/ntp/ui_bundled/theme_utils.h"
 #import "ios/chrome/browser/overlays/model/public/overlay_presenter.h"
 #import "ios/chrome/browser/overlays/model/public/overlay_presenter_observer_bridge.h"
 #import "ios/chrome/browser/overlays/model/public/overlay_request.h"
@@ -95,6 +90,7 @@
 #import "ios/chrome/browser/shared/coordinator/scene/scene_state_observer.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 #import "ios/chrome/browser/shared/model/url/chrome_url_constants.h"
+#import "ios/chrome/browser/shared/model/url/url_util.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list_observer_bridge.h"
 #import "ios/chrome/browser/shared/public/commands/activity_service_commands.h"
@@ -108,7 +104,6 @@
 #import "ios/chrome/browser/shared/public/commands/help_commands.h"
 #import "ios/chrome/browser/shared/public/commands/lens_overlay_commands.h"
 #import "ios/chrome/browser/shared/public/commands/level_up_commands.h"
-#import "ios/chrome/browser/shared/public/commands/new_tab_page_commands.h"
 #import "ios/chrome/browser/shared/public/commands/open_new_tab_command.h"
 #import "ios/chrome/browser/shared/public/commands/overflow_menu_customization_commands.h"
 #import "ios/chrome/browser/shared/public/commands/page_action_menu_commands.h"
@@ -144,7 +139,6 @@
 #import "ios/chrome/browser/web/model/web_navigation_browser_agent.h"
 #import "ios/chrome/browser/whats_new/coordinator/whats_new_util.h"
 #import "ios/chrome/browser/window_activities/model/window_activity_helpers.h"
-#import "ios/chrome/common/ui/colors/semantic_color_names.h"
 #import "ios/chrome/grit/ios_branded_strings.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ios/public/provider/chrome/browser/cobalt/cobalt_api.h"
@@ -157,10 +151,8 @@
 #import "ios/web/public/web_client.h"
 #import "ios/web/public/web_state.h"
 #import "ios/web/public/web_state_observer_bridge.h"
-#import "skia/ext/skia_utils_ios.h"
 #import "ui/base/l10n/l10n_util.h"
 #import "ui/base/l10n/l10n_util_mac.h"
-#import "ui/gfx/image/image.h"
 
 using base::RecordAction;
 using base::UmaHistogramEnumeration;
@@ -192,7 +184,6 @@ NSString* const kAddBookmarkActionSymbol = @"star";
 NSString* const kBellBadgeSymbol = @"bell.badge";
 NSString* const kBookmarksSymbol = @"star";
 NSString* const kCheckmarkSealSymbol = @"checkmark.seal";
-NSString* const kChevronForwardSymbol = @"chevron.forward";
 NSString* const kDesktopSymbol = @"desktopcomputer";
 NSString* const kDownloadSymbol = @"arrow.down.circle";
 NSString* const kEditActionSymbol = @"pencil";
@@ -217,9 +208,6 @@ NSString* const kZoomTextActionSymbol = @"plus.magnifyingglass";
 
 // Approximate number of visible page actions by default.
 const unsigned int kDefaultVisiblePageActionCount = 3u;
-
-// The size of the color palette preview image.
-constexpr CGFloat kPreviewImageSize = 24.0;
 
 // Struct used to count and store the number of active WhatsNew badges,
 // as the FET does not support showing multiple badges for the same FET feature
@@ -247,60 +235,6 @@ OverflowMenuFooter* CreateOverflowMenuManagedFooter(
                                             image:[UIImage imageNamed:imageName]
                           accessibilityIdentifier:accessibilityIdentifier
                                           handler:handler];
-}
-
-// Retrieves a user-uploaded NTP background image using the
-// `user_uploaded_image_manager`.
-void GetUserUploadedNTPBackgroundPreview(
-    const HomeUserUploadedBackground* user_uploaded_background,
-    UserUploadedImageManager* user_uploaded_image_manager,
-    base::OnceCallback<void(UIImage*)> custom_background_fetcher_callback) {
-  CHECK(IsOverflowMenuHomeCustomizationEntrypointEnabled());
-  CHECK(user_uploaded_background);
-  CHECK(user_uploaded_image_manager);
-
-  base::FilePath image_path(user_uploaded_background->image_path);
-  CGSize target_size = CGSizeMake(kPreviewImageSize, kPreviewImageSize);
-
-  user_uploaded_image_manager->LoadUserUploadedImage(
-      image_path, target_size,
-      base::BindOnce(
-          [](base::OnceCallback<void(UIImage*)> callback,
-             UIImage* fetched_image, CGSize, UserUploadedImageError) {
-            std::move(callback).Run(fetched_image);
-          },
-          std::move(custom_background_fetcher_callback)));
-}
-
-// Retrieves a preset NTP background image using the `image_fetcher`.
-void GetPresetNTPBackgroundPreview(
-    const sync_pb::NtpCustomBackground* preset_image_background,
-    image_fetcher::ImageFetcher* image_fetcher,
-    base::OnceCallback<void(UIImage*)> custom_background_fetcher_callback) {
-  CHECK(IsOverflowMenuHomeCustomizationEntrypointEnabled());
-  CHECK(preset_image_background);
-  CHECK(custom_background_fetcher_callback);
-
-  const GURL image_url = GURL(preset_image_background->url());
-  GURL thumbnail_url =
-      AddOptionsToImageURL(RemoveOptionsFromImageURL(image_url.spec()).spec(),
-                           GetThumbnailImageOptions());
-  const char kImageFetcherUmaClient[] = "OverflowMenuNtpCustomization";
-
-  image_fetcher::ImageFetcherParams params(NO_TRAFFIC_ANNOTATION_YET,
-                                           kImageFetcherUmaClient);
-  params.set_transcode_format(
-      image_fetcher::ImageFetcherParams::TranscodeFormat::kJpeg);
-
-  image_fetcher->FetchImage(
-      thumbnail_url,
-      base::BindOnce(
-          [](base::OnceCallback<void(UIImage*)> callback,
-             const gfx::Image& image, const image_fetcher::RequestMetadata&) {
-            std::move(callback).Run(image.IsEmpty() ? nil : image.ToUIImage());
-          },
-          std::move(custom_background_fetcher_callback)),
-      params);
 }
 
 }  // namespace
@@ -365,16 +299,14 @@ void GetPresetNTPBackgroundPreview(
   // Whether an action (tap) was taken on the default browser promo shortcut.
   BOOL _defaultBrowserShortcutActionTaken;
 
-  // Whether the default browser promo is shown in this menu.
-  BOOL _defaultBrowserPromoShown;
+  // The default browser promo type shown in this menu, if any. At most one
+  // promo type is shown per menu.
+  std::optional<DefaultBrowserPromoOverflowMenuType>
+      _shownDefaultBrowserPromoType;
 
   // Whether an action (tap or hide) was taken on the default browser promo
   // destination.
   BOOL _defaultBrowserDestinationActionTaken;
-
-  // Registration for user interface style trait changes on
-  // `_baseViewController`.
-  id<UITraitChangeRegistration> _traitChangeRegistration;
 }
 
 // The current web state.
@@ -409,7 +341,6 @@ void GetPresetNTPBackgroundPreview(
 @property(nonatomic, strong) OverflowMenuDestination* defaultBrowserDestination;
 
 @property(nonatomic, strong) OverflowMenuActionGroup* identityActionsGroup;
-@property(nonatomic, strong) OverflowMenuActionGroup* customizationActionsGroup;
 @property(nonatomic, strong) OverflowMenuActionGroup* appActionsGroup;
 @property(nonatomic, strong) OverflowMenuActionGroup* pageActionsGroup;
 @property(nonatomic, strong) OverflowMenuActionGroup* helpActionsGroup;
@@ -448,8 +379,6 @@ void GetPresetNTPBackgroundPreview(
 
 @property(nonatomic, strong) OverflowMenuAction* askBWGAction;
 
-@property(nonatomic, strong) OverflowMenuAction* customizeHomepageAction;
-
 @end
 
 @implementation OverflowMenuMediator
@@ -469,11 +398,6 @@ void GetPresetNTPBackgroundPreview(
 
 - (void)disconnect {
   self.menuHasBeenDismissed = YES;
-
-  if (_traitChangeRegistration) {
-    [_baseViewController unregisterForTraitChanges:_traitChangeRegistration];
-    _traitChangeRegistration = nil;
-  }
 
   if (!_defaultBrowserShortcutActionTaken &&
       [self.helpActionsGroup.actions
@@ -523,9 +447,9 @@ void GetPresetNTPBackgroundPreview(
       }
     }
 
-    if (_defaultBrowserPromoShown) {
+    if (_shownDefaultBrowserPromoType) {
       DismissDefaultBrowserPromoOverflowMenu(self.engagementTracker);
-      _defaultBrowserPromoShown = NO;
+      _shownDefaultBrowserPromoType.reset();
     }
 
     self.engagementTracker = nullptr;
@@ -558,66 +482,10 @@ void GetPresetNTPBackgroundPreview(
   self.readingListBrowserAgent = nullptr;
   self.tabBasedIPHBrowserAgent = nullptr;
   self.templateURLService = nullptr;
-  self.backgroundCustomizationService = nullptr;
-  self.userUploadedImageManager = nullptr;
-  self.imageFetcher = nullptr;
   self.identityAvatarProvider = nullptr;
 }
 
 #pragma mark - Property getters/setters
-
-- (void)setBaseViewController:(UIViewController*)baseViewController {
-  if (_baseViewController == baseViewController) {
-    return;
-  }
-  if (_traitChangeRegistration) {
-    [_baseViewController unregisterForTraitChanges:_traitChangeRegistration];
-    _traitChangeRegistration = nil;
-  }
-  _baseViewController = baseViewController;
-
-  if (IsOverflowMenuHomeCustomizationEntrypointEnabled() && !self.incognito) {
-    // Ensures the colors in the background preview are updated when
-    // transitioning to light/dark mode.
-    _traitChangeRegistration = [_baseViewController
-        registerForTraitChanges:@[ UITraitUserInterfaceStyle.class ]
-                     withTarget:self
-                         action:
-                             @selector(
-                                 configureThemePreviewForCustomizeHomepageAction)];
-  }
-}
-
-- (OverflowMenuAction*)customizeHomepageAction {
-  CHECK(IsOverflowMenuHomeCustomizationEntrypointEnabled());
-  if (self.incognito || ![self isCurrentWebPageNTP]) {
-    // Only the non-incognito NTP supports the home customization action.
-    return nil;
-  }
-
-  __weak __typeof(self) weakSelf = self;
-  if (!_customizeHomepageAction) {
-    _customizeHomepageAction =
-        [self createOverflowMenuActionWithNameID:
-                  IDS_IOS_TOOLS_MENU_CUSTOMIZE_HOME_PAGE
-                                      actionType:overflow_menu::ActionType::
-                                                     CustomizeHomePage
-                                      symbolName:kChevronForwardSymbol
-                                    systemSymbol:YES
-                                monochromeSymbol:YES
-                                 accessibilityID:kToolsMenuCustomizeHomePageId
-                                    hideItemText:nil
-                                         handler:^{
-                                           [weakSelf openHomeCustomization];
-                                         }];
-    _customizeHomepageAction.symbolTintColor =
-        [UIColor colorNamed:kTextQuaternaryColor];
-    _customizeHomepageAction.fallbackPreviewImage =
-        SymbolWithConfiguration(SymbolPencil, nil);
-  }
-  [self configureThemePreviewForCustomizeHomepageAction];
-  return _customizeHomepageAction;
-}
 
 - (OverflowMenuAction*)editActionsAction {
   if (IsOverflowMenuNTPRefactorEnabled() && [self isCurrentWebPageNTP]) {
@@ -1124,15 +992,6 @@ void GetPresetNTPBackgroundPreview(
         [[OverflowMenuActionGroup alloc] initWithGroupName:kIdentityGroupName
                                                    actions:@[]
                                                     footer:nil];
-  }
-
-  if (IsOverflowMenuHomeCustomizationEntrypointEnabled()) {
-    self.customizationActionsGroup = [[OverflowMenuActionGroup alloc]
-        initWithGroupName:@"customization_actions"
-                  actions:self.customizeHomepageAction
-                              ? @[ self.customizeHomepageAction ]
-                              : @[]
-                   footer:nil];
   }
 
   self.model.actionGroups = @[
@@ -1833,6 +1692,24 @@ void GetPresetNTPBackgroundPreview(
 
 #pragma mark - Private
 
+// Returns whether the default browser promo of `type` should be shown in this
+// menu. The first promo type that passes
+// `ShouldShowDefaultBrowserPromoOverflowMenu()` is latched for the menu's
+// lifetime, so the promo stays stable across model updates, other promo types
+// are not shown alongside it, and the shared promo refcount is only incremented
+// once per menu.
+- (BOOL)shouldShowDefaultBrowserPromoOfType:
+    (DefaultBrowserPromoOverflowMenuType)type {
+  if (!_shownDefaultBrowserPromoType) {
+    if (!ShouldShowDefaultBrowserPromoOverflowMenu(type,
+                                                   self.engagementTracker)) {
+      return NO;
+    }
+    _shownDefaultBrowserPromoType = type;
+  }
+  return *_shownDefaultBrowserPromoType == type;
+}
+
 // Creates an OverflowMenuDestination for the Spotlight debugger.
 - (OverflowMenuDestination*)destinationForSpotlightDebugger:(Handler)handler {
   OverflowMenuDestination* result =
@@ -1867,11 +1744,8 @@ void GetPresetNTPBackgroundPreview(
     destinations.push_back(overflow_menu::Destination::LevelUp);
   }
 
-  if (_defaultBrowserPromoShown ||
-      ShouldShowDefaultBrowserPromoOverflowMenu(
-          DefaultBrowserPromoOverflowMenuType::kDestination,
-          self.engagementTracker)) {
-    _defaultBrowserPromoShown = YES;
+  if ([self shouldShowDefaultBrowserPromoOfType:
+                DefaultBrowserPromoOverflowMenuType::kDestination]) {
     destinations.push_back(overflow_menu::Destination::DefaultBrowser);
   }
 
@@ -1940,8 +1814,9 @@ void GetPresetNTPBackgroundPreview(
     case overflow_menu::ActionType::Identity:
       return self.identityAction;
     case overflow_menu::ActionType::CustomizeHomePage:
-      CHECK(IsOverflowMenuHomeCustomizationEntrypointEnabled());
-      return self.customizeHomepageAction;
+      // The overflow menu doesn't offer Home customization. The action type is
+      // kept because it is persisted and recorded in metrics.
+      return nil;
   }
 }
 
@@ -2106,11 +1981,8 @@ void GetPresetNTPBackgroundPreview(
   [helpActions addObject:self.helpAction];
   [helpActions addObject:self.shareChromeAction];
 
-  if (_defaultBrowserPromoShown ||
-      ShouldShowDefaultBrowserPromoOverflowMenu(
-          DefaultBrowserPromoOverflowMenuType::kShortcuts,
-          self.engagementTracker)) {
-    _defaultBrowserPromoShown = YES;
+  if ([self shouldShowDefaultBrowserPromoOfType:
+                DefaultBrowserPromoOverflowMenuType::kShortcuts]) {
     [helpActions addObject:self.defaultBrowserAction];
   }
 
@@ -2134,83 +2006,12 @@ void GetPresetNTPBackgroundPreview(
     }
   }
 
-  if (IsOverflowMenuHomeCustomizationEntrypointEnabled()) {
-    [actionGroups addObject:self.customizationActionsGroup];
-  }
-
   [actionGroups addObjectsFromArray:@[
     self.appActionsGroup, self.pageActionsGroup, self.editActionsGroup,
     self.helpActionsGroup
   ]];
 
   self.model.actionGroups = actionGroups;
-}
-
-// Sets the colors or thumbnail image for a preview of the current NTP
-// background to be shown in the action to show the home customization menu.
-- (void)configureThemePreviewForCustomizeHomepageAction {
-  CHECK(IsOverflowMenuHomeCustomizationEntrypointEnabled());
-  CHECK(!self.incognito);
-  if (!self.backgroundCustomizationService) {
-    // Do not show a preview for the current background.
-    _customizeHomepageAction.previewImage = nil;
-    return;
-  }
-
-  std::optional<HomeCustomBackground> customBackground =
-      self.backgroundCustomizationService->GetCurrentCustomBackground();
-
-  if (customBackground.has_value()) {
-    // Custom background image.
-    const HomeUserUploadedBackground* userUploadedBackground =
-        std::get_if<HomeUserUploadedBackground>(&customBackground.value());
-    const sync_pb::NtpCustomBackground* presetImageBackground =
-        std::get_if<sync_pb::NtpCustomBackground>(&customBackground.value());
-
-    __weak OverflowMenuAction* customizeHomepageAction =
-        _customizeHomepageAction;
-
-    if (userUploadedBackground && self.userUploadedImageManager) {
-      // User-uploaded background active.
-      GetUserUploadedNTPBackgroundPreview(
-          userUploadedBackground, self.userUploadedImageManager,
-          base::BindOnce(^(UIImage* image) {
-            customizeHomepageAction.previewImage = image;
-          }));
-    } else if (presetImageBackground && self.imageFetcher) {
-      // Preset background active.
-      GetPresetNTPBackgroundPreview(presetImageBackground, self.imageFetcher,
-                                    base::BindOnce(^(UIImage* image) {
-                                      customizeHomepageAction.previewImage =
-                                          image;
-                                    }));
-    } else {
-      _customizeHomepageAction.previewImage = nil;
-    }
-    return;
-  }
-
-  // Preview image for a color palette.
-  std::optional<sync_pb::UserColorTheme> colorTheme =
-      self.backgroundCustomizationService->GetCurrentColorTheme();
-  UITraitCollection* traitCollection = self.baseViewController.traitCollection;
-
-  /// TODO(crbug.com/534705391): Investigate getting color palette previews from
-  /// home customization instead of drawing them in this mediator.
-  if (colorTheme.has_value()) {
-    // Custom color theme.
-    UIColor* seedColor = skia::UIColorFromSkColor(colorTheme->color());
-    ui::ColorProviderKey::SchemeVariant schemeVariant =
-        ProtoEnumToSchemeVariant(colorTheme->browser_color_variant());
-    NewTabPageColorPalette* customColorPalette =
-        CreateColorPaletteFromSeedColor(seedColor, schemeVariant);
-    _customizeHomepageAction.previewImage = CreatePreviewImageForColorPalette(
-        customColorPalette, kPreviewImageSize, traitCollection);
-  } else {
-    // Default (un-themed).
-    _customizeHomepageAction.previewImage = CreatePreviewImageForColorPalette(
-        DefaultNTPColorPalette(), kPreviewImageSize, traitCollection);
-  }
 }
 
 #pragma mark - AuthenticationServiceObserving
@@ -2405,18 +2206,20 @@ void GetPresetNTPBackgroundPreview(
          URL.spec() == kChromeUINewTabURL;
 }
 
-// Whether the current web page has available site info.
+// Whether the current web page has available site info. Page Info describes
+// the committed page, so it is not offered before the first commit.
 - (BOOL)currentWebPageSupportsSiteInfo {
   if (!self.webState) {
     return NO;
   }
   web::NavigationItem* navItem =
-      self.webState->GetNavigationManager()->GetVisibleItem();
+      self.webState->GetNavigationManager()->GetLastCommittedItem();
   if (!navItem) {
     return NO;
   }
-  // Do not show site info for NTP.
-  if ([self isCurrentWebPageNTP]) {
+  // Do not show site info for NTP. Check the committed item, as the visible
+  // item may be a pending navigation away from the NTP.
+  if (IsUrlNtp(navItem->GetURL())) {
     return NO;
   }
 
@@ -2759,11 +2562,8 @@ void GetPresetNTPBackgroundPreview(
     case overflow_menu::Destination::LevelUp:
       return self.levelUpDestination;
     case overflow_menu::Destination::DefaultBrowser:
-      if (_defaultBrowserPromoShown ||
-          ShouldShowDefaultBrowserPromoOverflowMenu(
-              DefaultBrowserPromoOverflowMenuType::kDestination,
-              self.engagementTracker)) {
-        _defaultBrowserPromoShown = YES;
+      if ([self shouldShowDefaultBrowserPromoOfType:
+                    DefaultBrowserPromoOverflowMenuType::kDestination]) {
         return self.defaultBrowserDestination;
       }
       return nil;
@@ -3344,10 +3144,6 @@ void GetPresetNTPBackgroundPreview(
   }
 
   [self dismissMenu];
-  profile_metrics::BrowserProfileType type =
-      self.incognito ? profile_metrics::BrowserProfileType::kIncognito
-                     : profile_metrics::BrowserProfileType::kRegular;
-  UmaHistogramEnumeration("Settings.OpenSettingsFromMenu.PerProfileType", type);
   [self.sceneHandler
        showSettingsFromViewController:self.baseViewController
              hasDefaultBrowserBlueDot:(self.settingsDestination.badge ==
@@ -3374,13 +3170,6 @@ void GetPresetNTPBackgroundPreview(
                                       /*ui_application_to_use=*/nil,
                                       weakPipHandler);
   }];
-}
-
-// Presents the home customization menu.
-- (void)openHomeCustomization {
-  CHECK(IsOverflowMenuHomeCustomizationEntrypointEnabled());
-  [self dismissMenu];
-  [self.NTPCommandHandler customizationMenuWasTapped];
 }
 
 - (void)enterpriseLearnMore {

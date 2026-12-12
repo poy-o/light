@@ -159,6 +159,18 @@ class PrefProxyConfigTrackerImplTest : public testing::Test {
         // BUILDFLAG(IS_ANDROID)
     ON_CALL(mock_policy_service_, GetPolicies(_))
         .WillByDefault(testing::ReturnRef(policy_map_));
+    ON_CALL(mock_policy_service_, AddProviderUpdateObserver(_))
+        .WillByDefault(
+            [this](policy::PolicyService::ProviderUpdateObserver* observer) {
+              provider_update_observer_ = observer;
+            });
+    ON_CALL(mock_policy_service_, RemoveProviderUpdateObserver(_))
+        .WillByDefault(
+            [this](policy::PolicyService::ProviderUpdateObserver* observer) {
+              if (provider_update_observer_ == observer) {
+                provider_update_observer_ = nullptr;
+              }
+            });
   }
 
   // Initializes the proxy config service. The delegate config service has the
@@ -255,6 +267,11 @@ class PrefProxyConfigTrackerImplTest : public testing::Test {
     test_overlay_provider_.SetDynamicRoutingConfig(config);
   }
 
+  void NotifyProviderUpdatePropagated() {
+    ASSERT_TRUE(provider_update_observer_);
+    provider_update_observer_->OnProviderUpdatePropagated(nullptr);
+  }
+
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || \
     BUILDFLAG(IS_ANDROID)
   std::unique_ptr<policy::ScopedManagementServiceOverrideForTesting>
@@ -264,6 +281,8 @@ class PrefProxyConfigTrackerImplTest : public testing::Test {
   policy::PolicyMap policy_map_;
   testing::NiceMock<policy::MockPolicyService> mock_policy_service_;
   raw_ptr<policy::PolicyService> policy_service_ = &mock_policy_service_;
+  raw_ptr<policy::PolicyService::ProviderUpdateObserver>
+      provider_update_observer_ = nullptr;
 };
 
 TEST_F(PrefProxyConfigTrackerImplTest, BaseConfiguration) {
@@ -516,14 +535,15 @@ TEST_F(PrefProxyConfigTrackerImplTest,
   EXPECT_FALSE(effective.has_pac_url());
   EXPECT_TRUE(effective.proxy_rules().empty());
 
-  // 2) `CONFIG_FALLBACK` with `ignore_fallback_config=true` preserves legacy
-  //    behavior (retaining both the fallback PAC base and overlays).
+  // 2) `CONFIG_FALLBACK` with `ignore_fallback_config=true` discards the
+  //    ignored fallback PAC base while attaching overlays onto `DIRECT`.
   effective = EvaluateEffectiveProxyConfig(
       ProxyPrefs::CONFIG_FALLBACK, fallback_pref_config,
       net::ProxyConfigService::CONFIG_UNSET, unset_system_config,
       /*ignore_fallback_config=*/true, net::ProxyConfigService::CONFIG_VALID,
       ProxyPrefs::CONFIG_FALLBACK, /*expect_overlays=*/true);
-  EXPECT_EQ(effective.pac_url(), GURL(kFixedPacUrl));
+  EXPECT_FALSE(effective.has_pac_url());
+  EXPECT_TRUE(effective.proxy_rules().empty());
 
   // With `kProxyOverrideRulesFixUnsetSystemProxy` disabled:
   base::test::ScopedFeatureList disabled_feature;
@@ -565,6 +585,76 @@ TEST_F(PrefProxyConfigTrackerImplTest,
       /*ignore_fallback_config=*/false, net::ProxyConfigService::CONFIG_VALID,
       ProxyPrefs::CONFIG_SYSTEM, /*expect_overlays=*/true);
   EXPECT_TRUE(effective.auto_detect());
+}
+
+// Verifies that when `ignore_fallback_config` is true and `system_availability`
+// is `CONFIG_UNSET` (e.g. ChromeOS when no default network is connected),
+// `GetEffectiveProxyConfig()` discards the ignored fallback base proxy
+// (selecting `DIRECT` as the base) while preserving active `ProxyOverrideRules`
+// and `DynamicRoutingConfig` overlays when
+// `kProxyOverlaysStripIgnoredFallbackBase` is enabled, and restores legacy
+// fallback-base retention when the kill switch is disabled.
+TEST_F(PrefProxyConfigTrackerImplTest,
+       IgnoreFallbackConfigPreservesOverlaysOnDirect) {
+  const auto pref_config = MakeConfigWithTestOverlays(
+      net::ProxyConfig::CreateFromCustomPacURL(GURL(kFixedPacUrl)));
+  const auto unset_system_config =
+      net::ProxyConfigWithAnnotation::CreateDirect();
+
+  // With `kProxyOverlaysStripIgnoredFallbackBase` enabled (default):
+  // `ignore_fallback_config=true` discards the fallback PAC URL (selecting
+  // `DIRECT` as base) while Phase 2 still preserves overlays.
+  net::ProxyConfig effective = EvaluateEffectiveProxyConfig(
+      ProxyPrefs::CONFIG_FALLBACK, pref_config,
+      net::ProxyConfigService::CONFIG_UNSET, unset_system_config,
+      /*ignore_fallback_config=*/true, net::ProxyConfigService::CONFIG_VALID,
+      ProxyPrefs::CONFIG_FALLBACK, /*expect_overlays=*/true);
+  EXPECT_FALSE(effective.has_pac_url());
+  EXPECT_TRUE(effective.proxy_rules().empty());
+
+  // When `ignore_fallback_config=false`, both the fallback PAC base proxy and
+  // the overlays are preserved.
+  effective = EvaluateEffectiveProxyConfig(
+      ProxyPrefs::CONFIG_FALLBACK, pref_config,
+      net::ProxyConfigService::CONFIG_UNSET, unset_system_config,
+      /*ignore_fallback_config=*/false, net::ProxyConfigService::CONFIG_VALID,
+      ProxyPrefs::CONFIG_FALLBACK, /*expect_overlays=*/true);
+  EXPECT_EQ(effective.pac_url(), GURL(kFixedPacUrl));
+
+  // With `kProxyOverlaysStripIgnoredFallbackBase` disabled, the legacy
+  // fallback PAC base is retained alongside the overlays.
+  base::test::ScopedFeatureList disabled_kill_switch;
+  disabled_kill_switch.InitAndDisableFeature(
+      kProxyOverlaysStripIgnoredFallbackBase);
+  effective = EvaluateEffectiveProxyConfig(
+      ProxyPrefs::CONFIG_FALLBACK, pref_config,
+      net::ProxyConfigService::CONFIG_UNSET, unset_system_config,
+      /*ignore_fallback_config=*/true, net::ProxyConfigService::CONFIG_VALID,
+      ProxyPrefs::CONFIG_FALLBACK, /*expect_overlays=*/true);
+  EXPECT_EQ(effective.pac_url(), GURL(kFixedPacUrl));
+
+  // Even with the kill switch disabled, `CONFIG_FALLBACK` without overlays
+  // (`ignore_fallback_config=true`) still resolves to pure `DIRECT`.
+  const net::ProxyConfigWithAnnotation fallback_without_overlays(
+      net::ProxyConfig::CreateFromCustomPacURL(GURL(kFixedPacUrl)),
+      TRAFFIC_ANNOTATION_FOR_TESTS);
+  effective = EvaluateEffectiveProxyConfig(
+      ProxyPrefs::CONFIG_FALLBACK, fallback_without_overlays,
+      net::ProxyConfigService::CONFIG_UNSET, unset_system_config,
+      /*ignore_fallback_config=*/true, net::ProxyConfigService::CONFIG_VALID,
+      ProxyPrefs::CONFIG_FALLBACK, /*expect_overlays=*/false);
+  EXPECT_FALSE(effective.has_pac_url());
+  EXPECT_TRUE(effective.proxy_rules().empty());
+
+  // And `CONFIG_UNSET` with stale overlays in `pref_config` still resolves to
+  // pure `DIRECT`.
+  effective = EvaluateEffectiveProxyConfig(
+      ProxyPrefs::CONFIG_UNSET, pref_config,
+      net::ProxyConfigService::CONFIG_UNSET, unset_system_config,
+      /*ignore_fallback_config=*/true, net::ProxyConfigService::CONFIG_VALID,
+      ProxyPrefs::CONFIG_UNSET, /*expect_overlays=*/false);
+  EXPECT_FALSE(effective.has_pac_url());
+  EXPECT_TRUE(effective.proxy_rules().empty());
 }
 
 // Verifies that `GetEffectiveProxyConfig()` ignores stale overlay rules inside
@@ -1135,7 +1225,7 @@ TEST_F(PrefProxyConfigOverrideRulesTest,
     policy_map.Set(policy::key::kEnableProxyOverrideRulesForAllUsers,
                    policy::POLICY_LEVEL_MANDATORY, policy::POLICY_SCOPE_USER,
                    policy::POLICY_SOURCE_CLOUD, base::Value(1), nullptr);
-    proxy_config_tracker_->OnProviderUpdatePropagated(nullptr);
+    NotifyProviderUpdatePropagated();
   });
   EXPECT_EQ(net::ProxyConfigService::CONFIG_VALID,
             proxy_config_service_->GetLatestProxyConfig(&actual_config));
@@ -1147,7 +1237,7 @@ TEST_F(PrefProxyConfigOverrideRulesTest,
     policy_map.Set(policy::key::kEnableProxyOverrideRulesForAllUsers,
                    policy::POLICY_LEVEL_MANDATORY, policy::POLICY_SCOPE_MACHINE,
                    policy::POLICY_SOURCE_CLOUD, base::Value(1), nullptr);
-    proxy_config_tracker_->OnProviderUpdatePropagated(nullptr);
+    NotifyProviderUpdatePropagated();
   });
   EXPECT_EQ(net::ProxyConfigService::CONFIG_VALID,
             proxy_config_service_->GetLatestProxyConfig(&actual_config));
@@ -1159,7 +1249,7 @@ TEST_F(PrefProxyConfigOverrideRulesTest,
                    policy::POLICY_SOURCE_CLOUD, base::Value(0), nullptr);
     pref_service_->SetInteger(
         proxy_config::prefs::kEnableProxyOverrideRulesForAllUsers, 0);
-    proxy_config_tracker_->OnProviderUpdatePropagated(nullptr);
+    NotifyProviderUpdatePropagated();
   });
   EXPECT_EQ(net::ProxyConfigService::CONFIG_VALID,
             proxy_config_service_->GetLatestProxyConfig(&actual_config));
@@ -1169,7 +1259,7 @@ TEST_F(PrefProxyConfigOverrideRulesTest,
   // the override rules even while kEnableProxyOverrideRulesForAllUsers is 0.
   RunAndWaitForProxyConfigChange([&] {
     policy_map.SetUserAffiliationIds({"device_id"});
-    proxy_config_tracker_->OnProviderUpdatePropagated(nullptr);
+    NotifyProviderUpdatePropagated();
   });
   EXPECT_EQ(net::ProxyConfigService::CONFIG_VALID,
             proxy_config_service_->GetLatestProxyConfig(&actual_config));
@@ -1178,7 +1268,7 @@ TEST_F(PrefProxyConfigOverrideRulesTest,
   // Dynamically becoming unaffiliated again should remove the override rules.
   RunAndWaitForProxyConfigChange([&] {
     policy_map.SetUserAffiliationIds({"other_id"});
-    proxy_config_tracker_->OnProviderUpdatePropagated(nullptr);
+    NotifyProviderUpdatePropagated();
   });
   EXPECT_EQ(net::ProxyConfigService::CONFIG_VALID,
             proxy_config_service_->GetLatestProxyConfig(&actual_config));
@@ -1286,7 +1376,7 @@ class PrefProxyConfigOverrideRulesAffiliationMetricsTest
     } else {
       policy_map_.SetDeviceAffiliationIds({});
     }
-    proxy_config_tracker_->OnProviderUpdatePropagated(nullptr);
+    NotifyProviderUpdatePropagated();
   }
 
   void ExpectBuckets(const base::HistogramTester& tester,
@@ -1322,21 +1412,23 @@ TEST_F(PrefProxyConfigOverrideRulesAffiliationMetricsTest,
   // Detaching before `PolicyService` initializes removes the init observer
   // cleanly without emitting; `OnPolicyServiceInitialized()` also ignores
   // non-`POLICY_DOMAIN_CHROME` domains.
+  policy::PolicyService::Observer* init_observer = nullptr;
   EXPECT_CALL(mock_policy_service_,
               AddObserver(policy::POLICY_DOMAIN_CHROME, _))
-      .Times(1);
+      .WillOnce(testing::SaveArg<1>(&init_observer));
   InitMetricsTracker(/*record_affiliation_metrics=*/true,
                      /*policy_service_initialized=*/false);
+  ASSERT_TRUE(init_observer);
   SetManagedOverrideRules(policy::POLICY_SCOPE_USER);
   policy_service_initialized_ = true;
-  proxy_config_tracker_->OnPolicyServiceInitialized(
-      policy::POLICY_DOMAIN_EXTENSIONS);
+  init_observer->OnPolicyServiceInitialized(policy::POLICY_DOMAIN_EXTENSIONS);
   ExpectBuckets(histogram_tester_, kPolicyHistogram, 0, 0, 0);
 
   policy_service_initialized_ = false;
-  EXPECT_CALL(mock_policy_service_, RemoveObserver(policy::POLICY_DOMAIN_CHROME,
-                                                   proxy_config_tracker_.get()))
+  EXPECT_CALL(mock_policy_service_,
+              RemoveObserver(policy::POLICY_DOMAIN_CHROME, init_observer))
       .Times(1);
+  init_observer = nullptr;
   proxy_config_tracker_->DetachFromPrefService();
   proxy_config_tracker_.reset();
   proxy_config_service_.reset();
@@ -1346,18 +1438,18 @@ TEST_F(PrefProxyConfigOverrideRulesAffiliationMetricsTest,
   // completes, then remove the init observer and emit.
   EXPECT_CALL(mock_policy_service_,
               AddObserver(policy::POLICY_DOMAIN_CHROME, _))
-      .Times(1);
+      .WillOnce(testing::SaveArg<1>(&init_observer));
   InitMetricsTracker(/*record_affiliation_metrics=*/true,
                      /*policy_service_initialized=*/false);
+  ASSERT_TRUE(init_observer);
   SetManagedOverrideRules(policy::POLICY_SCOPE_USER);
   ExpectBuckets(histogram_tester_, kPolicyHistogram, 0, 0, 0);
 
-  EXPECT_CALL(mock_policy_service_, RemoveObserver(policy::POLICY_DOMAIN_CHROME,
-                                                   proxy_config_tracker_.get()))
+  EXPECT_CALL(mock_policy_service_,
+              RemoveObserver(policy::POLICY_DOMAIN_CHROME, init_observer))
       .Times(1);
   policy_service_initialized_ = true;
-  proxy_config_tracker_->OnPolicyServiceInitialized(
-      policy::POLICY_DOMAIN_CHROME);
+  init_observer->OnPolicyServiceInitialized(policy::POLICY_DOMAIN_CHROME);
   ExpectBuckets(histogram_tester_, kPolicyHistogram, 0, 0, 1);
   ExpectBuckets(histogram_tester_, kExtensionHistogram, 0, 0, 0);
 

@@ -4,6 +4,7 @@
 
 #import "ios/chrome/browser/personal_context/model/ios_personal_context_eligibility_service_factory.h"
 
+#import <memory>
 #import <string>
 #import <utility>
 
@@ -12,9 +13,9 @@
 #import "components/application_locale_storage/application_locale_storage.h"
 #import "components/personal_context/core/country_type.h"
 #import "components/personal_context/core/personal_context_eligibility_service_impl.h"
-#import "components/personal_context/core/personal_context_features.h"
 #import "components/variations/service/variations_service.h"
 #import "ios/chrome/browser/account_settings/model/ios_account_setting_service_factory.h"
+#import "ios/chrome/browser/personal_context/model/ios_gemini_consent_provider.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 #import "ios/chrome/browser/signin/model/identity_manager_factory.h"
@@ -45,11 +46,6 @@ IOSPersonalContextEligibilityServiceFactory::
 std::unique_ptr<KeyedService>
 IOSPersonalContextEligibilityServiceFactory::BuildServiceInstanceFor(
     ProfileIOS& profile) const {
-  if (!base::FeatureList::IsEnabled(
-          personal_context::features::kPersonalContext)) {
-    return nullptr;
-  }
-
   account_settings::AccountSettingService* account_settings_service =
       IOSAccountSettingServiceFactory::GetForProfile(profile);
   signin::IdentityManager* identity_manager =
@@ -64,5 +60,6 @@ IOSPersonalContextEligibilityServiceFactory::BuildServiceInstanceFor(
   return std::make_unique<
       personal_context::PersonalContextEligibilityServiceImpl>(
       account_settings_service, identity_manager, profile.GetPrefs(),
-      GetCountryCodeFromVariations(), std::move(locale));
+      GetCountryCodeFromVariations(), std::move(locale),
+      std::make_unique<IOSGeminiConsentProvider>(profile.GetPrefs()));
 }

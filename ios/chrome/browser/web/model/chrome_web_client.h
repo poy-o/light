@@ -77,7 +77,8 @@ class ChromeWebClient : public web::WebClient {
       API_AVAILABLE(ios(18.4));
   void RunOpenPanel(web::WebState* web_state,
                     WKOpenPanelParameters* parameters,
-                    WKFrameInfo* frame,
+                    const url::Origin& frame_origin,
+                    bool is_main_frame,
                     base::OnceCallback<void(NSArray<NSURL*>*)> completion)
       const override API_AVAILABLE(ios(18.4));
   web::JSErrorReportLoggingLevel GetJSErrorReportLoggingLevel(
@@ -89,7 +90,7 @@ class ChromeWebClient : public web::WebClient {
       web::BrowserState* browser_state) const override;
   web::ExtensionController* GetExtensionController(
       web::BrowserState* browser_state) const override API_AVAILABLE(ios(18.4));
-  bool ShouldBlockUniversalLinksForURL(web::BrowserState* browser_state,
+  bool ShouldBlockUniversalLinksForURL(web::WebState* web_state,
                                        const GURL& url) const override;
 
  private:

@@ -302,14 +302,16 @@ void PaintLayer::UpdateTransform() {
     transform_->MakeIdentity();
   }
   const auto& box_model = To<LayoutBoxModelObject>(GetLayoutObject());
-  if (const auto* element = DynamicTo<Element>(box_model.GetNode())) {
-    if (const auto* canvas_transform = element->GetUsedCanvasTransform()) {
-      gfx::Transform transform = *canvas_transform;
-      float zoom = GetLayoutObject().Style().EffectiveZoom();
-      if (zoom != 1.f) {
-        transform.Zoom(zoom);
+  if (box_model.Style().IsInCanvasSubtree()) {
+    if (const auto* element = DynamicTo<Element>(box_model.GetNode())) {
+      if (const auto* canvas_transform = element->GetUsedCanvasTransform()) {
+        gfx::Transform transform = *canvas_transform;
+        float zoom = GetLayoutObject().Style().EffectiveZoom();
+        if (zoom != 1.f) {
+          transform.Zoom(zoom);
+        }
+        transform_->PreConcat(transform);
       }
-      transform_->PreConcat(transform);
     }
   }
   if (const auto* box = DynamicTo<LayoutBox>(&box_model)) {
@@ -2379,8 +2381,13 @@ void PaintLayer::UpdateFilters(StyleDifference diff,
     return;
 
   const bool had_resource_info = ResourceInfo();
-  if (new_style.HasFilterInducingProperty())
+  if (had_resource_info &&
+      (!new_style.HasFilterInducingProperty() || diff.filter_changed)) {
+    ResourceInfo()->ClearReferenceFilters();
+  }
+  if (new_style.HasFilterInducingProperty()) {
     new_style.Filter().AddClient(EnsureResourceInfo());
+  }
   if (had_resource_info && old_style)
     old_style->Filter().RemoveClient(*ResourceInfo());
 }
@@ -2389,8 +2396,12 @@ void PaintLayer::UpdateBackdropFilters(const ComputedStyle* old_style,
                                        const ComputedStyle& new_style) {
   if (!backdrop_filter_on_effect_node_dirty_) {
     backdrop_filter_on_effect_node_dirty_ =
-        old_style ? old_style->BackdropFilter() != new_style.BackdropFilter()
-                  : new_style.HasBackdropFilter();
+        old_style
+            ? (old_style->BackdropFilter() != new_style.BackdropFilter() ||
+               (new_style.HasBackdropFilter() &&
+                old_style->IsInCanvasSubtree() !=
+                    new_style.IsInCanvasSubtree()))
+            : new_style.HasBackdropFilter();
   }
 
   if (!new_style.HasBackdropFilter() &&
@@ -2574,17 +2585,10 @@ FilterOperations PaintLayer::FilterOperationsIncludingReflection() const {
   if (GetLayoutObject().HasReflection() && GetLayoutObject().IsBox()) {
     BoxReflection reflection = BoxReflectionForPaintLayer(*this, style);
 
-    if (GetLayoutObject().IsInCanvasSubtree()) {
-      if (const auto* reflect_style = style.BoxReflect()) {
-        if (auto* style_image = reflect_style->Mask().GetImage()) {
-          // Strip the mask image if it is being rendered into a canvas and it
-          // is cross-origin.
-          if (!style_image->IsCorsSameOrigin()) {
-            reflection =
-                BoxReflection(reflection.Direction(), reflection.Offset());
-          }
-        }
-      }
+    if (GetLayoutObject().IsInCanvasSubtree() && reflection.OriginTainted()) {
+      // Strip the mask image if it is being rendered into a canvas and it
+      // is origin-tainted.
+      reflection = BoxReflection(reflection.Direction(), reflection.Offset());
     }
 
     filter_operations.Operations().push_back(
@@ -2609,12 +2613,17 @@ void PaintLayer::UpdateCompositorFilterOperationsForFilter(
       reference_box == operations.ReferenceBox())
     return;
 
+  HeapVector<Member<Filter>> reference_filters;
   operations =
       FilterEffectBuilder(reference_box, FilterViewport(), zoom,
                           style.VisitedDependentColor(GetCSSPropertyColor()),
                           style.UsedColorScheme(),
                           GetLayoutObject().IsInCanvasSubtree())
-          .BuildFilterOperations(filter);
+          .BuildFilterOperations(filter, /*contains_backdrop=*/false,
+                                 &reference_filters);
+  if (auto* resource_info = ResourceInfo()) {
+    resource_info->SetReferenceFilters(std::move(reference_filters));
+  }
 }
 
 void PaintLayer::UpdateCompositorFilterOperationsForBackdropFilter(
@@ -2680,7 +2689,10 @@ void PaintLayer::SetNeedsReorderOverlayOverflowControls(bool b) {
 gfx::RectF PaintLayer::MapRectForFilter(const gfx::RectF& rect) const {
   if (!HasFilterThatMovesPixels())
     return rect;
-  return FilterOperationsIncludingReflection().MapRect(rect);
+  // Reference filters are mapped through the filters built for this layer.
+  const PaintLayerResourceInfo* resource_info = ResourceInfo();
+  return FilterOperationsIncludingReflection().MapRect(
+      rect, resource_info ? &resource_info->ReferenceFilters() : nullptr);
 }
 
 PhysicalRect PaintLayer::MapRectForFilter(const PhysicalRect& rect) const {

@@ -191,6 +191,10 @@ struct StructTraits<launchpad::mojom::LaunchpadTaskDataView,
       const launchpad::LaunchpadTask& task) {
     return task.actions;
   }
+  static const std::string& deadline_label(
+      const launchpad::LaunchpadTask& task) {
+    return task.deadline_label;
+  }
 
   static bool Read(launchpad::mojom::LaunchpadTaskDataView data,
                    launchpad::LaunchpadTask* out);
@@ -215,6 +219,21 @@ struct StructTraits<launchpad::mojom::TasksGenerationMetadataDataView,
 
   static bool Read(launchpad::mojom::TasksGenerationMetadataDataView data,
                    launchpad::TasksGenerationMetadata* out);
+};
+
+template <>
+struct StructTraits<launchpad::mojom::TaskFeedbackDataView,
+                    launchpad::TaskFeedback> {
+  static const std::string& task_id(const launchpad::TaskFeedback& feedback) {
+    return feedback.task_id;
+  }
+
+  static bool liked(const launchpad::TaskFeedback& feedback) {
+    return feedback.liked;
+  }
+
+  static bool Read(launchpad::mojom::TaskFeedbackDataView data,
+                   launchpad::TaskFeedback* out);
 };
 
 }  // namespace mojo

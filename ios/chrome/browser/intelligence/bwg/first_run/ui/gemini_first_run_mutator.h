@@ -7,35 +7,15 @@
 
 #import "url/gurl.h"
 
-// Mutator protocol for the Gemini Promo step to communicate with the mediator.
-@protocol GeminiPromoMutator <NSObject>
-
-// Did close Gemini Promo UI.
-- (void)didCloseGeminiPromo;
-
-// Returns whether to show the Image Remix row in the promo.
-- (BOOL)shouldShowImageRemixRow;
-
-// Promo was shown.
-- (void)didShowGeminiPromo;
-
-@end
-
-// Mutator protocol for the Gemini Consent step to communicate with the
+// Mutator protocol for the Gemini First Run screens to communicate with the
 // mediator.
-@protocol GeminiConsentMutator <NSObject>
+@protocol GeminiFirstRunMutator <NSObject>
 
-// Did consent to Gemini.
-- (void)didConsentGemini;
+// Called when the user accepts consent for the current First Run flow.
+- (void)didAcceptConsent;
 
-// Did consent to Live Gemini.
-- (void)didConsentToLiveGemini;
-
-// Did refuse Gemini consent. Triggered by cancel.
-- (void)didRefuseGeminiConsent;
-
-// Did refuse Live onboarding.
-- (void)didRefuseLiveOnboarding;
+// Called when the user declines consent for the current First Run flow.
+- (void)didDeclineConsent;
 
 // Handles tap on a consent link action.
 - (void)didTapConsentLinkWithAction:(NSString*)actionString;
@@ -43,9 +23,6 @@
 // Handles opening a new tab given a URL.
 - (void)openNewTabWithURL:(const GURL&)URL;
 
-@end
-
-@protocol GeminiFirstRunMutator <GeminiPromoMutator, GeminiConsentMutator>
 @end
 
 #endif  // IOS_CHROME_BROWSER_INTELLIGENCE_BWG_FIRST_RUN_UI_GEMINI_FIRST_RUN_MUTATOR_H_

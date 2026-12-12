@@ -303,9 +303,6 @@ chromium_strings.grd. -->
           Welcome to Chrome; new browser window opened
         </message>
       </if>
-      <message name="IDS_APP_MENU_YOUR_CHROME_HEADER" desc="Header title for the Your Chrome section in the main App Menu">
-        Your Chrome
-      </message>
       <if expr="is_macosx or is_linux">
         <message name="IDS_FIRST_RUN_DIALOG_WINDOW_TITLE" desc="Window title of First Run dialog on Mac and Linux, displayed in title bar">
           Welcome to Google Chrome
@@ -1356,7 +1353,7 @@ Google Chrome is unable to recover your settings.
         <message name="IDS_ACCOUNT_SWITCHING_BUBBLE_INTRO_DESC" desc="Introductory body paragraph of the Smart Account Switching startup prompt bubble explaining the benefit of using the same account across devices.">
           When you use the same account in Chrome on all your devices, you can get more of your data and pick up where you left off.
         </message>
-        <message name="IDS_ACCOUNT_SWITCHING_IN_PROFILE_CONFIRMATION_BUBBLE_BODY" desc="Secondary body paragraph of the Smart Account Switching confirmation bubble shown after an in-profile account switch.">
+        <message name="IDS_ACCOUNT_SWITCHING_IN_PROFILE_CONFIRMATION_BUBBLE_BODY" desc="Primary body paragraph of the Smart Account Switching confirmation bubble shown after an in-profile account switch.">
           You can always manage your account in Chrome from this menu.
         </message>
         <!-- Account Preview Settings Signin Promo Subtitles -->
@@ -1416,9 +1413,6 @@ Google Chrome is unable to recover your settings.
             =1 {Chrome needs to verify it’s you before some data can be saved in your Google Account and used on all your devices. If you sign out now, this data (1 item) will be deleted.}
             other {Chrome needs to verify it’s you before some data can be saved in your Google Account and used on all your devices. If you sign out now, this data ({count} items) will be deleted.}}
         </message>
-        <message name="IDS_CHROME_SIGNOUT_CONFIRMATION_PROMPT_UNSYNCED_BODY"  desc="This is the subtitle of an error message dialog that appears when the user opens the Chrome Profile Menu and chooses 'Sign out of Chrome'. The error message appears when the user tries to sign out immediately after having saved saved some data (like a password or payment method) to Chrome and Chrome hasn't had time to save that data to the user's Google Account yet. This subtitle is after the 'Some data isn't saved yet' string. The tone should be cautionary, because we want to explain to the user that their data is not saved to their Google Account. This string asks the user to wait a few minutes before trying to sign out again.">
-          Some of your Chrome data hasn't been saved in your Google Account yet. Try waiting a few minutes before signing out. If you sign out now, this data will be deleted.
-        </message>
         <message name="IDS_CHROME_SIGNOUT_CONFIRMATION_PROMPT_UNSYNCED_BODY_WITH_COUNT"  desc="This is the subtitle of an error message dialog that appears when the user opens the Chrome Profile Menu and chooses 'Sign out of Chrome'. The error message appears when the user tries to sign out immediately after having saved saved some data (like a password or payment method) to Chrome and Chrome hasn't had time to save that data to the user's Google Account yet. This subtitle is after the 'Some data isn't saved yet' string. The tone should be cautionary, because we want to explain to the user that their data is not saved to their Google Account. This string asks the user to wait a few minutes before trying to sign out again.">
           {count, plural,
             =1 {Some of your Chrome data hasn't been saved in your Google Account yet. Try waiting a few minutes before signing out. If you sign out now, this data (1 item) will be deleted.}
@@ -1473,7 +1467,7 @@ Google Chrome is unable to recover your settings.
         <message name="IDS_PROFILE_MENU_SIGN_OUT_WHEN_SIGNIN_PENDING" desc="The text label of the Sign out of Chrome button in the Profile Menu when the user is in sign in pending state.">
           Remove account from Chrome
         </message>
-        <message name="IDS_PROFILE_MENU_PROFILES_LIST_TITLE" desc="Title in the profile menu for the list of 'other Chrome profiles'.">
+        <message name="IDS_PROFILE_MENU_PROFILES_LIST_TITLE" desc="Title in the profile menu for the list of 'other Chrome profiles'." formatter_data="android_java">
           Other Chrome profiles
         </message>
         <message name="IDS_PROFILE_MENU_MANAGE_PROFILES" desc="The text label of the Manage Chrome Profiles item in the Profile Menu.">
@@ -2073,6 +2067,11 @@ Google Chrome is unable to recover your settings.
           is_accessibility_with_no_ui="true">
           Close feedback dialog
         </message>
+        <message name="IDS_LENS_OVERLAY_CLOSE_BUTTON_ACCESSIBILITY_LABEL"
+          desc="Accessibility label for the button that closes the Lens Overlay."
+          is_accessibility_with_no_ui="true">
+          Close Google Lens
+        </message>
         <message name="IDS_LENS_OVERLAY_MORE_OPTIONS_BUTTON_LABEL"
           desc="Text that is shown in the tooltip of the more options button in the Lens Overlay.">
           More options
@@ -2212,6 +2211,11 @@ Google Chrome is unable to recover your settings.
         <message name="IDS_LENS_OVERLAY_SEARCH_SCREENSHOT_ACCESSIBILITY_LABEL"
           desc="Spoken by screen readers when the screenshot gets focus, but not visually rendered. Informs the user that the screenshot will be searched when activated.">
           Search this screenshot
+        </message>
+        <message name="IDS_LENS_OVERLAY_ASK_ABOUT_THIS_PAGE_BUTTON_LABEL"
+          meaning="Button label"
+          desc="Label for a button in the Lens Overlay that, when clicked, lets the user ask a question about the current page.">
+          Ask about this page
         </message>
 
 
@@ -3195,6 +3199,9 @@ Google Chrome is unable to recover your settings.
       <message name="IDS_OMNIBOX_EVERYWHERE_CONTEXT_MENU_SHOW_SHORTCUTS" desc="In Title Case: Label for the toggle option in the Loomnibox (Omnibox Everywhere) 3-dot settings menu to show Chrome site shortcuts.">
         Show Chrome Site Shortcuts
       </message>
+      <message name="IDS_OMNIBOX_EVERYWHERE_OTHER_CHROME_PROFILES" desc="Section header in the Omnibox Everywhere profile menu above the list of other available Chrome profiles.">
+        Other Chrome profiles
+      </message>
       <message name="IDS_SETTINGS_OMNIBOX_EVERYWHERE_SHOW_SHORTCUTS_SUBLABEL" desc="Description for the toggle to show shortcuts in Omnibox Everywhere.">
         Easy access to websites below the address bar
       </message>
@@ -3560,6 +3567,14 @@ If this page isn’t working as expected, try allowing optimization.
       <message name="IDS_ON_DEVICE_AI_UPDATED_BUBBLE_BODY" desc="Body text of the bubble shown when Chrome updates an on-device AI model.">
         A new, more compact version of on-device AI is ready to use for tasks like summaries, proofreading, and more
       </message>
+
+      <!-- Agent install dialog strings -->
+      <!-- TODO(crbug.com/593046030): Make this string translatable once final copy is ready. -->
+      <if expr="not is_android">
+        <message name="IDS_AGENTS_INSTALL_DIALOG_TITLE" desc="Placeholder title of the custom install dialog shown when installing an agent extension." translateable="false">
+          Add <ph name="AGENT_NAME">$1<ex>Example Agent</ex></ph> to Chrome
+        </message>
+      </if>
     </messages>
   </release>
 </grit>

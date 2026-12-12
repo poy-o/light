@@ -17,7 +17,6 @@
 
 #include <limits>
 #include <memory>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <tuple>
@@ -28,10 +27,7 @@
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
-#include "base/memory/ref_counted.h"
-#include "base/memory/scoped_refptr.h"
 #include "base/no_destructor.h"
-#include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/stringprintf.h"
 #include "base/test/metrics/histogram_tester.h"
@@ -56,7 +52,6 @@
 #include "components/on_device_translation/installer.h"
 #include "components/on_device_translation/public/language_pack.h"
 #include "components/on_device_translation/service/test/test_util.h"
-#include "components/on_device_translation/service_controller.h"
 #include "components/on_device_translation/service_controller_manager.h"
 #include "components/policy/core/browser/browser_policy_connector.h"
 #include "components/policy/core/common/mock_configuration_policy_provider.h"
@@ -88,8 +83,10 @@ namespace on_device_translation {
 
 namespace {
 
+using ::content::EvalJsResult;
 using ::content::JsReplace;
 using ::testing::ElementsAre;
+using ::testing::HasSubstr;
 using ::testing::IsEmpty;
 
 using LanguagePackBehavior = BrowserTestInstaller::LanguagePackBehavior;
@@ -249,25 +246,6 @@ void OnDeviceTranslationPlatformBrowserTest::SetOnline(bool online) {
              : net::NetworkChangeNotifier::CONNECTION_NONE);
 }
 
-std::string OnDeviceTranslationPlatformBrowserTest::EvalJsCatchingError(
-    const content::ToRenderFrameHost& target,
-    std::string_view script,
-    int options) {
-  return content::EvalJs(target,
-                         base::StrCat({R"(
-      (async () => {
-        try {
-          )",
-                                       script, R"(
-        } catch (e) {
-          return e.toString();
-        }
-      })();
-    )"}),
-                         options)
-      .ExtractString();
-}
-
 content::EvalJsResult OnDeviceTranslationPlatformBrowserTest::GetAvailability(
     std::string_view source_language,
     std::string_view target_language,
@@ -286,19 +264,23 @@ content::EvalJsResult OnDeviceTranslationPlatformBrowserTest::GetAvailability(
   return GetAvailability(source_language, target_language, GetWebContents());
 }
 
-std::string OnDeviceTranslationPlatformBrowserTest::CreateAndTranslate(
+content::EvalJsResult
+OnDeviceTranslationPlatformBrowserTest::CreateAndTranslate(
     std::string_view source_language,
     std::string_view target_language,
     std::string_view input,
     const content::ToRenderFrameHost& target) {
-  return EvalJsCatchingError(
-      target, JsReplace("window._translator = await Translator.create({"
-                        "  sourceLanguage: $1, targetLanguage: $2});"
-                        "return await window._translator.translate($3);",
+  return content::EvalJs(
+      target, JsReplace("(async () => {"
+                        "  window._translator = await Translator.create({"
+                        "    sourceLanguage: $1, targetLanguage: $2});"
+                        "  return await window._translator.translate($3);"
+                        "})();",
                         source_language, target_language, input));
 }
 
-std::string OnDeviceTranslationPlatformBrowserTest::CreateAndTranslate(
+content::EvalJsResult
+OnDeviceTranslationPlatformBrowserTest::CreateAndTranslate(
     std::string_view source_language,
     std::string_view target_language,
     std::string_view input) {
@@ -306,16 +288,18 @@ std::string OnDeviceTranslationPlatformBrowserTest::CreateAndTranslate(
                             GetWebContents());
 }
 
-std::string
+content::EvalJsResult
 OnDeviceTranslationPlatformBrowserTest::CreateAndTranslateWithoutUserGesture(
     std::string_view source_language,
     std::string_view target_language,
     std::string_view input) {
-  return EvalJsCatchingError(
+  return content::EvalJs(
       GetWebContents(),
-      JsReplace("window._translator = await Translator.create({"
-                "  sourceLanguage: $1, targetLanguage: $2});"
-                "return await window._translator.translate($3);",
+      JsReplace("(async () => {"
+                "  window._translator = await Translator.create({"
+                "    sourceLanguage: $1, targetLanguage: $2});"
+                "  return await window._translator.translate($3);"
+                "})();",
                 source_language, target_language, input),
       content::EXECUTE_SCRIPT_NO_USER_GESTURE);
 }
@@ -347,12 +331,12 @@ bool OnDeviceTranslationPlatformBrowserTest::IsCreateSettled() {
       .ExtractBool();
 }
 
-std::string OnDeviceTranslationPlatformBrowserTest::TranslateWithStartedCreate(
+content::EvalJsResult
+OnDeviceTranslationPlatformBrowserTest::TranslateWithStartedCreate(
     std::string_view input) {
-  return EvalJsCatchingError(
+  return content::EvalJs(
       GetWebContents(),
-      JsReplace("return await (await window._createPromise).translate($1);",
-                input));
+      JsReplace("window._createPromise.then(t => t.translate($1))", input));
 }
 
 std::unique_ptr<content::WebContentsConsoleObserver>
@@ -366,32 +350,28 @@ OnDeviceTranslationPlatformBrowserTest::ObserveConsole(
 
 content::RenderFrameHost* OnDeviceTranslationPlatformBrowserTest::AddIframe(
     size_t index) {
-  EXPECT_EQ(
-      EvalJsCatchingError(GetWebContents(), JsReplace(R"(
-        window._frames = window._frames || {};
-        const frame = document.createElement('iframe');
-        window._frames[$1] = frame;
-        frame.setAttribute('allow', 'translator');
-        const loaded = new Promise(resolve => {
-          frame.addEventListener('load', () => resolve('loaded'));
+  EXPECT_TRUE(
+      content::ExecJs(GetWebContents(), JsReplace(R"(
+        new Promise(resolve => {
+          window._frames = window._frames || {};
+          const frame = document.createElement('iframe');
+          window._frames[$1] = frame;
+          frame.setAttribute('allow', 'translator');
+          frame.addEventListener('load', () => resolve());
+          frame.src = $1;
+          document.body.appendChild(frame);
         });
-        frame.src = $1;
-        document.body.appendChild(frame);
-        return await loaded;
       )",
-                                                      GetIframeUrl(index))),
-      "loaded");
+                                                  GetIframeUrl(index))));
   return content::ChildFrameAt(GetWebContents(), index);
 }
 
 void OnDeviceTranslationPlatformBrowserTest::RemoveIframe(size_t index) {
-  EXPECT_EQ(
-      EvalJsCatchingError(GetWebContents(), JsReplace(R"(
-        document.body.removeChild(window._frames[$1]);
-        return 'removed';
-      )",
-                                                      GetIframeUrl(index))),
-      "removed");
+  EXPECT_TRUE(
+      content::ExecJs(GetWebContents(),
+                      JsReplace("document.body.removeChild(window._frames[$1]);"
+                                "delete window._frames[$1];",
+                                GetIframeUrl(index))));
 }
 
 // static
@@ -442,9 +422,8 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslationPlatformBrowserTest,
   EXPECT_EQ(GetAvailability("en", "es"), "available");
 
   // The same translator translates again.
-  EXPECT_EQ(EvalJsCatchingError(
-                GetWebContents(),
-                "return await window._translator.translate('world');"),
+  EXPECT_EQ(content::EvalJs(GetWebContents(),
+                            "window._translator.translate('world')"),
             "en to es: world");
 }
 
@@ -476,9 +455,8 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslationPlatformBrowserTest,
   EXPECT_EQ(TranslateWithStartedCreate("hello"), "en to ja: hello");
 
   // The first translator still works.
-  EXPECT_EQ(EvalJsCatchingError(
-                GetWebContents(),
-                "return await window._translator.translate('again');"),
+  EXPECT_EQ(content::EvalJs(GetWebContents(),
+                            "window._translator.translate('again')"),
             "en to es: again");
 }
 
@@ -486,17 +464,19 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslationPlatformBrowserTest,
 // sentences at ".", and the translator streams one chunk per sentence.
 IN_PROC_BROWSER_TEST_F(OnDeviceTranslationPlatformBrowserTest,
                        TranslateStreaming) {
-  EXPECT_EQ(EvalJsCatchingError(GetWebContents(), R"(
-      const translator = await Translator.create({
-        sourceLanguage: 'en',
-        targetLanguage: 'es',
-      });
-      const chunks = [];
-      for await (const chunk of
-                 translator.translateStreaming('Sentence one. Sentence two.')) {
-        chunks.push(chunk);
-      }
-      return chunks.join('|');
+  EXPECT_EQ(content::EvalJs(GetWebContents(), R"(
+      (async () => {
+        const translator = await Translator.create({
+          sourceLanguage: 'en',
+          targetLanguage: 'es',
+        });
+        const chunks = [];
+        for await (const chunk of translator.translateStreaming(
+                       'Sentence one. Sentence two.')) {
+          chunks.push(chunk);
+        }
+        return chunks.join('|');
+      })();
   )"),
             "en to es: Sentence one| en to es: Sentence two");
 }
@@ -504,23 +484,25 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslationPlatformBrowserTest,
 // Tests parallel `translateStreaming()` calls on one translator.
 IN_PROC_BROWSER_TEST_F(OnDeviceTranslationPlatformBrowserTest,
                        ParallelStreamingCalls) {
-  EXPECT_EQ(EvalJsCatchingError(GetWebContents(), R"(
-      const translator = await Translator.create({
-        sourceLanguage: 'en',
-        targetLanguage: 'es',
-      });
-      async function collect(input) {
-        let result = '';
-        for await (const chunk of translator.translateStreaming(input)) {
-          result += chunk;
+  EXPECT_EQ(content::EvalJs(GetWebContents(), R"(
+      (async () => {
+        const translator = await Translator.create({
+          sourceLanguage: 'en',
+          targetLanguage: 'es',
+        });
+        async function collect(input) {
+          let result = '';
+          for await (const chunk of translator.translateStreaming(input)) {
+            result += chunk;
+          }
+          return result;
         }
-        return result;
-      }
-      const results = await Promise.all([
-        collect('First call. Sentence one.'),
-        collect('Second call. Sentence two.'),
-      ]);
-      return results.join('|');
+        const results = await Promise.all([
+          collect('First call. Sentence one.'),
+          collect('Second call. Sentence two.'),
+        ]);
+        return results.join('|');
+      })();
   )"),
             "en to es: First call en to es: Sentence one|"
             "en to es: Second call en to es: Sentence two");
@@ -530,25 +512,26 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslationPlatformBrowserTest,
 IN_PROC_BROWSER_TEST_F(OnDeviceTranslationPlatformBrowserTest,
                        TranslationFailure) {
   // "SIMULATE_ERROR" makes the mock library fail the translation.
-  EXPECT_EQ(CreateAndTranslate("en", "es", "SIMULATE_ERROR"),
-            "UnknownError: Other generic failures occurred.");
+  EXPECT_THAT(CreateAndTranslate("en", "es", "SIMULATE_ERROR"),
+              EvalJsResult::ErrorIs(
+                  HasSubstr("UnknownError: Other generic failures occurred.")));
   // The translator still works.
-  EXPECT_EQ(EvalJsCatchingError(
-                GetWebContents(),
-                "return await window._translator.translate('hello');"),
+  EXPECT_EQ(content::EvalJs(GetWebContents(),
+                            "window._translator.translate('hello')"),
             "en to es: hello");
 }
 
-// Tests that a new translator works after the translation service crashes.
+// Tests that an existing translator transparently restarts the service after
+// the translation service crashes.
 IN_PROC_BROWSER_TEST_F(OnDeviceTranslationPlatformBrowserTest,
                        ServiceCrashWhileTranslating) {
   // "CAUSE_CRASH" makes the mock library crash the service process.
-  EXPECT_EQ(CreateAndTranslate("en", "es", "CAUSE_CRASH"),
-            "UnknownError: Other generic failures occurred.");
-  EXPECT_EQ(EvalJsCatchingError(
-                GetWebContents(),
-                "return await window._translator.translate('hello');"),
-            "UnknownError: Other generic failures occurred.");
+  EXPECT_THAT(CreateAndTranslate("en", "es", "CAUSE_CRASH"),
+              EvalJsResult::ErrorIs(
+                  HasSubstr("UnknownError: Other generic failures occurred.")));
+  EXPECT_EQ(content::EvalJs(GetWebContents(),
+                            "window._translator.translate('hello')"),
+            "en to es: hello");
 
   EXPECT_EQ(CreateAndTranslate("en", "es", "hello"), "en to es: hello");
 }
@@ -559,7 +542,8 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslationPlatformBrowserTest,
   installer().set_language_pack_behavior(LanguagePackBehavior::kFail);
   std::unique_ptr<content::WebContentsConsoleObserver> console_observer =
       ObserveConsole("Failed to download the language pack.");
-  EXPECT_EQ(CreateAndTranslate("en", "es", "hello"), kCreateError);
+  EXPECT_THAT(CreateAndTranslate("en", "es", "hello"),
+              EvalJsResult::ErrorIs(HasSubstr(kCreateError)));
   EXPECT_TRUE(console_observer->Wait());
   EXPECT_EQ(GetAvailability("en", "es"), "downloadable");
 
@@ -578,7 +562,8 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslationPlatformBrowserTest,
       ObserveConsole(
           "The translation model must be downloaded, but the device is "
           "offline.");
-  EXPECT_EQ(CreateAndTranslate("en", "es", "hello"), kCreateError);
+  EXPECT_THAT(CreateAndTranslate("en", "es", "hello"),
+              EvalJsResult::ErrorIs(HasSubstr(kCreateError)));
   EXPECT_TRUE(console_observer->Wait());
   EXPECT_THAT(installer().requested_language_packs(), IsEmpty());
 }
@@ -597,9 +582,13 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslationPlatformBrowserTest,
 IN_PROC_BROWSER_TEST_F(OnDeviceTranslationPlatformBrowserTest,
                        DataSaverBlocksMissingLanguagePackDownload) {
   base::HistogramTester histogram_tester;
-  // Install `en-fr` before turning on Data Saver. French is outside
-  // Accept-Language ("en,es,ja"), so this origin has not initialized `en-fr`.
+  // Install `en-fr` and initialize it on `frame0` before turning on Data Saver.
+  // French is outside Accept-Language ("en,es,ja"), so the main frame has not
+  // initialized `en-fr` while `frame0` has.
   installer().InstallLanguagePackNow(LanguagePackKey::kEn_Fr);
+  content::RenderFrameHost* frame0 = AddIframe(0);
+  EXPECT_EQ(CreateAndTranslate("en", "fr", "hello", frame0), "en to fr: hello");
+
   data_saver::OverrideIsDataSaverEnabledForTesting(true);
   base::ScopedClosureRunner reset_data_saver(
       base::BindOnce(&data_saver::ResetIsDataSaverEnabledForTesting));
@@ -610,33 +599,49 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslationPlatformBrowserTest,
 
   // Without a user gesture, `create()` rejects both pairs in Blink without
   // probing browser install state.
-  EXPECT_EQ(CreateAndTranslateWithoutUserGesture("en", "es", "hello"),
-            kCreateError);
-  EXPECT_EQ(CreateAndTranslateWithoutUserGesture("en", "fr", "hello"),
-            kCreateError);
+  EXPECT_THAT(CreateAndTranslateWithoutUserGesture("en", "es", "hello"),
+              EvalJsResult::ErrorIs(HasSubstr(kCreateError)));
+  EXPECT_THAT(CreateAndTranslateWithoutUserGesture("en", "fr", "hello"),
+              EvalJsResult::ErrorIs(HasSubstr(kCreateError)));
   histogram_tester.ExpectTotalCount(
       "Translate.TranslatorApi.CreateTranslatorError", 0);
 
-  // With a user gesture, missing packs fail in the browser and installed packs
-  // open from disk.
-  std::unique_ptr<content::WebContentsConsoleObserver> console_observer =
-      ObserveConsole(
-          "The translation model must be downloaded, but Data Saver is "
-          "enabled.");
-  EXPECT_EQ(CreateAndTranslate("en", "es", "hello"), kCreateError);
-  EXPECT_TRUE(console_observer->Wait());
+  // With a user gesture, `create()` also rejects both missing pairs and
+  // uninitialized installed pairs identically in the browser so sites cannot
+  // probe installed packs while downloads are blocked, while still recording
+  // `CreateTranslatorError`.
+  constexpr char kDataSaverWarning[] =
+      "The translation model must be downloaded, but Data Saver is enabled.";
+  {
+    std::unique_ptr<content::WebContentsConsoleObserver> console_observer =
+        ObserveConsole(kDataSaverWarning);
+    EXPECT_THAT(CreateAndTranslate("en", "es", "hello"),
+                EvalJsResult::ErrorIs(HasSubstr(kCreateError)));
+    EXPECT_TRUE(console_observer->Wait());
+  }
+  {
+    std::unique_ptr<content::WebContentsConsoleObserver> console_observer =
+        ObserveConsole(kDataSaverWarning);
+    EXPECT_THAT(CreateAndTranslate("en", "fr", "hello"),
+                EvalJsResult::ErrorIs(HasSubstr(kCreateError)));
+    EXPECT_TRUE(console_observer->Wait());
+  }
   EXPECT_THAT(installer().requested_language_packs(), IsEmpty());
+  EXPECT_EQ(GetAvailability("en", "fr"), "unavailable");
   histogram_tester.ExpectUniqueSample(
       "Translate.TranslatorApi.CreateTranslatorError",
-      blink::mojom::CreateTranslatorError::kDataSaverEnabled, 1);
+      blink::mojom::CreateTranslatorError::kDataSaverEnabled, 2);
 
-  EXPECT_EQ(CreateAndTranslate("en", "fr", "hello"), "en to fr: hello");
+  // Already-initialized origins still open installed packs from disk.
+  EXPECT_EQ(GetAvailability("en", "fr", frame0), "available");
+  EXPECT_EQ(CreateAndTranslate("en", "fr", "hello", frame0), "en to fr: hello");
   EXPECT_THAT(installer().requested_language_packs(), IsEmpty());
-  EXPECT_EQ(GetAvailability("en", "fr"), "available");
 
-  // Installed Accept-Language pairs need no download and report "available".
+  // Installed Accept-Language pairs need no download and stay usable.
   installer().InstallLanguagePackNow(LanguagePackKey::kEn_Es);
   EXPECT_EQ(GetAvailability("en", "es"), "available");
+  EXPECT_EQ(CreateAndTranslate("en", "es", "hello"), "en to es: hello");
+  EXPECT_THAT(installer().requested_language_packs(), IsEmpty());
 }
 
 // Tests that metered connections allow language pack downloads by default when
@@ -695,9 +700,8 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslationPlatformBrowserTest,
 
   installer().InstallLanguagePackNow(LanguagePackKey::kEn_Es);
   EXPECT_EQ(TranslateWithStartedCreate("hello"), "en to es: hello");
-  EXPECT_EQ(EvalJsCatchingError(frame,
-                                "return await (await window._createPromise)"
-                                ".translate('world');"),
+  EXPECT_EQ(content::EvalJs(
+                frame, "window._createPromise.then(t => t.translate('world'))"),
             "en to es: world");
   EXPECT_THAT(installer().requested_language_packs(),
               ElementsAre(LanguagePackKey::kEn_Es));
@@ -745,7 +749,8 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslationPolicyBrowserTest,
 
   std::unique_ptr<content::WebContentsConsoleObserver> console_observer =
       ObserveConsole("The translation is disallowed by policy.");
-  EXPECT_EQ(CreateAndTranslate("en", "es", "hello"), kCreateError);
+  EXPECT_THAT(CreateAndTranslate("en", "es", "hello"),
+              EvalJsResult::ErrorIs(HasSubstr(kCreateError)));
   EXPECT_TRUE(console_observer->Wait());
   EXPECT_FALSE(
       GetServiceControllerManager()->IsServiceRunning(GetTestOrigin()));
@@ -771,7 +776,8 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslationLowMemoryDeviceBrowserTest,
 
   std::unique_ptr<content::WebContentsConsoleObserver> console_observer =
       ObserveConsole("Translation is not supported on this device.");
-  EXPECT_EQ(CreateAndTranslate("en", "es", "hello"), kCreateError);
+  EXPECT_THAT(CreateAndTranslate("en", "es", "hello"),
+              EvalJsResult::ErrorIs(HasSubstr(kCreateError)));
   EXPECT_TRUE(console_observer->Wait());
   // No language pack is downloaded for a device that can't use it.
   EXPECT_THAT(installer().requested_language_packs(), IsEmpty());
@@ -800,34 +806,48 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslationLowDiskSpaceBrowserTest,
       "Translate.OnDeviceTranslation.FreeDiskSpaceAtInstall", 0);
 
   // Without a user gesture, `create()` rejects both pairs in Blink.
-  EXPECT_EQ(CreateAndTranslateWithoutUserGesture("en", "es", "hello"),
-            kCreateError);
-  EXPECT_EQ(CreateAndTranslateWithoutUserGesture("en", "fr", "hello"),
-            kCreateError);
+  EXPECT_THAT(CreateAndTranslateWithoutUserGesture("en", "es", "hello"),
+              EvalJsResult::ErrorIs(HasSubstr(kCreateError)));
+  EXPECT_THAT(CreateAndTranslateWithoutUserGesture("en", "fr", "hello"),
+              EvalJsResult::ErrorIs(HasSubstr(kCreateError)));
   histogram_tester.ExpectTotalCount(
       "Translate.TranslatorApi.CreateTranslatorError", 0);
   histogram_tester.ExpectTotalCount(
       "Translate.OnDeviceTranslation.FreeDiskSpaceAtInstall", 0);
 
-  // With a user gesture, a missing pack records the install-time free-disk
-  // histogram and fails with `kNotEnoughDiskSpace`, while an installed pack
-  // opens from disk.
-  std::unique_ptr<content::WebContentsConsoleObserver> console_observer =
-      ObserveConsole(
-          "There is not enough free disk space to download the translation "
-          "model.");
-  EXPECT_EQ(CreateAndTranslate("en", "es", "hello"), kCreateError);
-  EXPECT_TRUE(console_observer->Wait());
+  // With a user gesture, `create()` rejects both missing pairs and
+  // uninitialized installed pairs identically in the browser, recording
+  // `CreateTranslatorError` for both and `FreeDiskSpaceAtInstall` for the
+  // missing pack.
+  constexpr char kLowDiskWarning[] =
+      "There is not enough free disk space to download the translation model.";
+  {
+    std::unique_ptr<content::WebContentsConsoleObserver> console_observer =
+        ObserveConsole(kLowDiskWarning);
+    EXPECT_THAT(CreateAndTranslate("en", "es", "hello"),
+                EvalJsResult::ErrorIs(HasSubstr(kCreateError)));
+    EXPECT_TRUE(console_observer->Wait());
+  }
+  {
+    std::unique_ptr<content::WebContentsConsoleObserver> console_observer =
+        ObserveConsole(kLowDiskWarning);
+    EXPECT_THAT(CreateAndTranslate("en", "fr", "hello"),
+                EvalJsResult::ErrorIs(HasSubstr(kCreateError)));
+    EXPECT_TRUE(console_observer->Wait());
+  }
   EXPECT_THAT(installer().requested_language_packs(), IsEmpty());
+  EXPECT_EQ(GetAvailability("en", "fr"), "unavailable");
   histogram_tester.ExpectUniqueSample(
       "Translate.TranslatorApi.CreateTranslatorError",
-      blink::mojom::CreateTranslatorError::kNotEnoughDiskSpace, 1);
+      blink::mojom::CreateTranslatorError::kNotEnoughDiskSpace, 2);
   histogram_tester.ExpectTotalCount(
       "Translate.OnDeviceTranslation.FreeDiskSpaceAtInstall", 1);
 
-  EXPECT_EQ(CreateAndTranslate("en", "fr", "hello"), "en to fr: hello");
+  // Installed Accept-Language pairs need no download and stay usable.
+  installer().InstallLanguagePackNow(LanguagePackKey::kEn_Es);
+  EXPECT_EQ(GetAvailability("en", "es"), "available");
+  EXPECT_EQ(CreateAndTranslate("en", "es", "hello"), "en to es: hello");
   EXPECT_THAT(installer().requested_language_packs(), IsEmpty());
-  EXPECT_EQ(GetAvailability("en", "fr"), "available");
   histogram_tester.ExpectTotalCount(
       "Translate.OnDeviceTranslation.FreeDiskSpaceAtInstall", 1);
 }
@@ -853,7 +873,8 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslationLanguagePackLimitBrowserTest,
       ObserveConsole(
           "The number of installed translation language packs exceeded the "
           "limitation.");
-  EXPECT_EQ(CreateAndTranslate("es", "ja", "hello"), kCreateError);
+  EXPECT_THAT(CreateAndTranslate("es", "ja", "hello"),
+              EvalJsResult::ErrorIs(HasSubstr(kCreateError)));
   EXPECT_TRUE(pivot_console->Wait());
   EXPECT_THAT(installer().requested_language_packs(), IsEmpty());
   histogram_tester.ExpectUniqueSample(
@@ -878,7 +899,8 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslationLanguagePackLimitBrowserTest,
       ObserveConsole(
           "The number of installed translation language packs exceeded the "
           "limitation.");
-  EXPECT_EQ(CreateAndTranslate("en", "ja", "hello"), kCreateError);
+  EXPECT_THAT(CreateAndTranslate("en", "ja", "hello"),
+              EvalJsResult::ErrorIs(HasSubstr(kCreateError)));
   EXPECT_TRUE(fourth_console->Wait());
   EXPECT_THAT(installer().requested_language_packs(),
               ElementsAre(LanguagePackKey::kEn_Es));
@@ -916,6 +938,16 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslationMeteredKillswitchBrowserTest,
 
   net::test::ScopedMockNetworkChangeNotifier mock_network_change_notifier;
   mock_network_change_notifier.mock_network_change_notifier()
+      ->SetConnectionType(net::NetworkChangeNotifier::CONNECTION_WIFI);
+  mock_network_change_notifier.mock_network_change_notifier()
+      ->SetConnectionCost(
+          net::NetworkChangeNotifier::CONNECTION_COST_UNMETERED);
+
+  // Initialize `en-fr` on `frame0` before switching to a metered connection.
+  content::RenderFrameHost* frame0 = AddIframe(0);
+  EXPECT_EQ(CreateAndTranslate("en", "fr", "hello", frame0), "en to fr: hello");
+
+  mock_network_change_notifier.mock_network_change_notifier()
       ->SetConnectionType(net::NetworkChangeNotifier::CONNECTION_4G);
   mock_network_change_notifier.mock_network_change_notifier()
       ->SetConnectionCost(net::NetworkChangeNotifier::CONNECTION_COST_METERED);
@@ -923,29 +955,42 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslationMeteredKillswitchBrowserTest,
   EXPECT_EQ(GetAvailability("en", "es"), "unavailable");
   EXPECT_EQ(GetAvailability("en", "fr"), "unavailable");
 
-  EXPECT_EQ(CreateAndTranslateWithoutUserGesture("en", "es", "hello"),
-            kCreateError);
-  EXPECT_EQ(CreateAndTranslateWithoutUserGesture("en", "fr", "hello"),
-            kCreateError);
+  EXPECT_THAT(CreateAndTranslateWithoutUserGesture("en", "es", "hello"),
+              EvalJsResult::ErrorIs(HasSubstr(kCreateError)));
+  EXPECT_THAT(CreateAndTranslateWithoutUserGesture("en", "fr", "hello"),
+              EvalJsResult::ErrorIs(HasSubstr(kCreateError)));
   histogram_tester.ExpectTotalCount(
       "Translate.TranslatorApi.CreateTranslatorError", 0);
 
-  std::unique_ptr<content::WebContentsConsoleObserver> console_observer =
-      ObserveConsole(
-          "The translation model must be downloaded, but downloads on metered "
-          "connections are disabled.");
-  EXPECT_EQ(CreateAndTranslate("en", "es", "hello"), kCreateError);
-  EXPECT_TRUE(console_observer->Wait());
+  constexpr char kMeteredWarning[] =
+      "The translation model must be downloaded, but downloads on metered "
+      "connections are disabled.";
+  {
+    std::unique_ptr<content::WebContentsConsoleObserver> console_observer =
+        ObserveConsole(kMeteredWarning);
+    EXPECT_THAT(CreateAndTranslate("en", "es", "hello"),
+                EvalJsResult::ErrorIs(HasSubstr(kCreateError)));
+    EXPECT_TRUE(console_observer->Wait());
+  }
+  {
+    std::unique_ptr<content::WebContentsConsoleObserver> console_observer =
+        ObserveConsole(kMeteredWarning);
+    EXPECT_THAT(CreateAndTranslate("en", "fr", "hello"),
+                EvalJsResult::ErrorIs(HasSubstr(kCreateError)));
+    EXPECT_TRUE(console_observer->Wait());
+  }
   EXPECT_THAT(installer().requested_language_packs(), IsEmpty());
+  EXPECT_EQ(GetAvailability("en", "fr"), "unavailable");
   histogram_tester.ExpectUniqueSample(
       "Translate.TranslatorApi.CreateTranslatorError",
-      blink::mojom::CreateTranslatorError::kMeteredConnectionBlocked, 1);
+      blink::mojom::CreateTranslatorError::kMeteredConnectionBlocked, 2);
 
-  EXPECT_EQ(CreateAndTranslate("en", "fr", "hello"), "en to fr: hello");
+  // Already-initialized origins still open installed packs from disk.
+  EXPECT_EQ(GetAvailability("en", "fr", frame0), "available");
+  EXPECT_EQ(CreateAndTranslate("en", "fr", "hello", frame0), "en to fr: hello");
   EXPECT_THAT(installer().requested_language_packs(), IsEmpty());
-  EXPECT_EQ(GetAvailability("en", "fr"), "available");
 
-  // Switching to an unmetered connection unblocks downloads.
+  // Switching to an unmetered connection unblocks downloads and masked pairs.
   mock_network_change_notifier.mock_network_change_notifier()
       ->SetConnectionType(net::NetworkChangeNotifier::CONNECTION_WIFI);
   mock_network_change_notifier.mock_network_change_notifier()
@@ -953,6 +998,10 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslationMeteredKillswitchBrowserTest,
           net::NetworkChangeNotifier::CONNECTION_COST_UNMETERED);
   EXPECT_EQ(GetAvailability("en", "es"), "downloadable");
   EXPECT_EQ(CreateAndTranslate("en", "es", "hello"), "en to es: hello");
+  EXPECT_THAT(installer().requested_language_packs(),
+              ElementsAre(LanguagePackKey::kEn_Es));
+  EXPECT_EQ(GetAvailability("en", "fr"), "downloadable");
+  EXPECT_EQ(CreateAndTranslate("en", "fr", "hello"), "en to fr: hello");
   EXPECT_THAT(installer().requested_language_packs(),
               ElementsAre(LanguagePackKey::kEn_Es));
 }
@@ -976,48 +1025,50 @@ class OnDeviceTranslationInputLimitBrowserTest
 IN_PROC_BROWSER_TEST_F(OnDeviceTranslationInputLimitBrowserTest,
                        LargeInputFails) {
   installer().InstallLanguagePackNow(LanguagePackKey::kEn_Es);
-  EXPECT_EQ(EvalJsCatchingError(GetWebContents(), R"(
-      const translator = await Translator.create({
-        sourceLanguage: 'en',
-        targetLanguage: 'es',
-      });
-      const limit = 256 * 1024;
-      if (translator.inputQuota !== limit) {
-        return 'Unexpected inputQuota: ' + translator.inputQuota;
-      }
-      const emptyUsage = await translator.measureInputUsage('');
-      if (emptyUsage !== 0) {
-        return 'Unexpected empty usage: ' + emptyUsage;
-      }
-      const multibyteUsage =
-          await translator.measureInputUsage('\u00e9'.repeat(10));
-      if (multibyteUsage !== 20) {
-        return 'Unexpected multibyte usage: ' + multibyteUsage;
-      }
-      const result = await translator.translate('a'.repeat(limit));
-      if (result.length !== 'en to es: '.length + limit) {
-        return `Unexpected length: ${result.length}`;
-      }
-      const errors = [];
-      try {
-        await translator.translate('a'.repeat(limit + 1));
-      } catch (e) {
-        if (e.quota !== translator.inputQuota) {
-          return 'translate quota mismatch: ' + e.quota;
+  EXPECT_EQ(content::EvalJs(GetWebContents(), R"(
+      (async () => {
+        const translator = await Translator.create({
+          sourceLanguage: 'en',
+          targetLanguage: 'es',
+        });
+        const limit = 256 * 1024;
+        if (translator.inputQuota !== limit) {
+          return 'Unexpected inputQuota: ' + translator.inputQuota;
         }
-        errors.push(`${e.name} ${e.requested} ${e.quota}`);
-      }
-      try {
-        for await (const chunk of
-                   translator.translateStreaming('a'.repeat(limit + 1))) {
+        const emptyUsage = await translator.measureInputUsage('');
+        if (emptyUsage !== 0) {
+          return 'Unexpected empty usage: ' + emptyUsage;
         }
-      } catch (e) {
-        if (e.quota !== translator.inputQuota) {
-          return 'stream quota mismatch: ' + e.quota;
+        const multibyteUsage =
+            await translator.measureInputUsage('\u00e9'.repeat(10));
+        if (multibyteUsage !== 20) {
+          return 'Unexpected multibyte usage: ' + multibyteUsage;
         }
-        errors.push(`${e.name} ${e.requested} ${e.quota}`);
-      }
-      return errors.join('|');
+        const result = await translator.translate('a'.repeat(limit));
+        if (result.length !== 'en to es: '.length + limit) {
+          return `Unexpected length: ${result.length}`;
+        }
+        const errors = [];
+        try {
+          await translator.translate('a'.repeat(limit + 1));
+        } catch (e) {
+          if (e.quota !== translator.inputQuota) {
+            return 'translate quota mismatch: ' + e.quota;
+          }
+          errors.push(`${e.name} ${e.requested} ${e.quota}`);
+        }
+        try {
+          for await (const chunk of
+                     translator.translateStreaming('a'.repeat(limit + 1))) {
+          }
+        } catch (e) {
+          if (e.quota !== translator.inputQuota) {
+            return 'stream quota mismatch: ' + e.quota;
+          }
+          errors.push(`${e.name} ${e.requested} ${e.quota}`);
+        }
+        return errors.join('|');
+      })();
   )"),
             "QuotaExceededError 262145 262144|QuotaExceededError 262145 "
             "262144");
@@ -1038,49 +1089,60 @@ class OnDeviceTranslationServiceLimitBrowserTest
 IN_PROC_BROWSER_TEST_F(OnDeviceTranslationServiceLimitBrowserTest,
                        ExceedServiceCountLimit) {
   ASSERT_EQ(GetTranslationAPIMaxServiceCount(), 2u);
-  installer().InstallLanguagePackNow(LanguagePackKey::kEn_Es);
+  installer().set_language_pack_behavior(LanguagePackBehavior::kWait);
 
+  // Start pending downloads sequentially so each iframe consumes its own
+  // transient user activation before the next iframe grants one. Wait for the
+  // frame-tree activation consume IPC as well as the install request so a
+  // late consume IPC cannot clear the next iframe's activation.
   content::RenderFrameHost* frame0 = AddIframe(0);
-  content::RenderFrameHost* frame1 = AddIframe(1);
-  EXPECT_EQ(CreateAndTranslate("en", "es", "hello", frame0), "en to es: hello");
-  EXPECT_EQ(CreateAndTranslate("en", "es", "hello", frame1), "en to es: hello");
+  StartCreate("en", "es", frame0);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return installer().requested_language_packs().size() == 1u &&
+           !frame0->HasTransientUserActivation();
+  }));
 
-  // A third origin can't get a service while the others have translators.
+  content::RenderFrameHost* frame1 = AddIframe(1);
+  StartCreate("en", "ja", frame1);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return installer().requested_language_packs().size() == 2u &&
+           !frame1->HasTransientUserActivation();
+  }));
+
+  // While both service slots are busy waiting on downloads, a third origin
+  // cannot get a service.
   content::RenderFrameHost* frame2 = AddIframe(2);
   std::unique_ptr<content::WebContentsConsoleObserver> console_observer =
       ObserveConsole("The translation service count exceeded the limitation.");
   EXPECT_EQ(GetAvailability("en", "es", frame2), "unavailable");
-  EXPECT_EQ(CreateAndTranslate("en", "es", "hello", frame2), kCreateError);
+  EXPECT_THAT(CreateAndTranslate("en", "es", "hello", frame2),
+              EvalJsResult::ErrorIs(HasSubstr(kCreateError)));
   EXPECT_TRUE(console_observer->Wait());
 
-  // Once frame 0's translator disconnects, origin 0's controller enters its
-  // idle window while the service process keeps running. Wait for that
-  // disconnect to reach the browser so `HasRoomFor()` allows frame 2 to
-  // reclaim origin 0's warm idle service.
-  RemoveIframe(0);
-  ASSERT_TRUE(base::test::RunUntil([&] {
-    auto can_result = base::MakeRefCounted<base::RefCountedData<
-        std::optional<OnDeviceTranslationController::CanTranslateResult>>>();
-    GetServiceControllerManager()->CanTranslate(
-        GetIframeOrigin(2), "en", "es",
-        base::BindOnce(
-            [](scoped_refptr<base::RefCountedData<std::optional<
-                   OnDeviceTranslationController::CanTranslateResult>>> out,
-               OnDeviceTranslationController::CanTranslateResult result) {
-              out->data = result;
-            },
-            can_result));
-    // `FixedPathLibrarySource::Load()` and `CanTranslateImpl()` run
-    // synchronously once `kEn_Es` is installed.
-    CHECK(can_result->data.has_value());
-    return can_result->data ==
-           OnDeviceTranslationController::CanTranslateResult::kReadily;
-  }));
+  // Finish the pending downloads and translate in both iframes so both
+  // services start running and then become idle.
+  installer().InstallLanguagePackNow(LanguagePackKey::kEn_Es);
+  installer().InstallLanguagePackNow(LanguagePackKey::kEn_Ja);
+  EXPECT_EQ(content::EvalJs(frame0,
+                            "window._createPromise.then(t => {"
+                            "  window._translator = t;"
+                            "  return t.translate('hello');"
+                            "})"),
+            "en to es: hello");
+  EXPECT_EQ(content::EvalJs(frame1,
+                            "window._createPromise.then(t => {"
+                            "  window._translator = t;"
+                            "  return t.translate('hello');"
+                            "})"),
+            "en to ja: hello");
 
-  // `availability()` reports available while keeping origin 0's warm idle
-  // service running; `create()` then evicts origin 0's controller on demand.
+  // Both services are warm and idle (10m timeout). `availability()` reports
+  // available while keeping origin 0's service running; `create()` then evicts
+  // the least-recently-used idle service (origin 0) on demand.
   EXPECT_TRUE(
       GetServiceControllerManager()->IsServiceRunning(GetIframeOrigin(0)));
+  EXPECT_TRUE(
+      GetServiceControllerManager()->IsServiceRunning(GetIframeOrigin(1)));
   EXPECT_EQ(GetAvailability("en", "es", frame2), "available");
   EXPECT_TRUE(
       GetServiceControllerManager()->IsServiceRunning(GetIframeOrigin(0)));
@@ -1091,9 +1153,19 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslationServiceLimitBrowserTest,
       GetServiceControllerManager()->IsServiceRunning(GetIframeOrigin(1)));
   EXPECT_TRUE(
       GetServiceControllerManager()->IsServiceRunning(GetIframeOrigin(2)));
+
+  // Origin 0's existing JS translator restarts its service transparently,
+  // evicting the now-LRU idle service (origin 1).
+  EXPECT_EQ(content::EvalJs(frame0, "window._translator.translate('again')"),
+            "en to es: again");
+  EXPECT_TRUE(
+      GetServiceControllerManager()->IsServiceRunning(GetIframeOrigin(0)));
+  EXPECT_FALSE(
+      GetServiceControllerManager()->IsServiceRunning(GetIframeOrigin(1)));
 }
 
-// Tests that a service stops after its idle timeout once it has no translator.
+// Tests that a service stops after its idle timeout even while a JS translator
+// remains alive, and transparently restarts on the next translation.
 class OnDeviceTranslationServiceIdleTimeoutBrowserTest
     : public OnDeviceTranslationPlatformBrowserTest {
  public:
@@ -1104,19 +1176,22 @@ class OnDeviceTranslationServiceIdleTimeoutBrowserTest
 };
 
 IN_PROC_BROWSER_TEST_F(OnDeviceTranslationServiceIdleTimeoutBrowserTest,
-                       ServiceEndsWithoutTranslator) {
+                       ServiceEndsWhenIdle) {
   EXPECT_EQ(CreateAndTranslate("en", "es", "hello"), "en to es: hello");
-  ASSERT_TRUE(GetServiceControllerManager()->IsServiceRunning(GetTestOrigin()));
 
-  ASSERT_TRUE(
-      content::ExecJs(GetWebContents(), "window._translator.destroy();"));
+  // The service shuts down once idle even though `window._translator` is still
+  // alive.
   ASSERT_TRUE(base::test::RunUntil([&] {
     return !GetServiceControllerManager()->IsServiceRunning(GetTestOrigin());
   }));
 
-  // The next translator starts a new service.
-  EXPECT_EQ(CreateAndTranslate("en", "es", "hello"), "en to es: hello");
-  EXPECT_TRUE(GetServiceControllerManager()->IsServiceRunning(GetTestOrigin()));
+  // Calling `translate()` on the existing translator restarts the service.
+  EXPECT_EQ(content::EvalJs(GetWebContents(),
+                            "window._translator.translate('world')"),
+            "en to es: world");
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return !GetServiceControllerManager()->IsServiceRunning(GetTestOrigin());
+  }));
 }
 
 // Tests that the service unloads the model of an idle translator, and loads it
@@ -1148,10 +1223,9 @@ class OnDeviceTranslationModelIdleUnloadBrowserTest
     }));
   }
 
-  std::string TranslateAgain(std::string_view input) {
-    return EvalJsCatchingError(
-        GetWebContents(),
-        JsReplace("return await window._translator.translate($1);", input));
+  content::EvalJsResult TranslateAgain(std::string_view input) {
+    return content::EvalJs(
+        GetWebContents(), JsReplace("window._translator.translate($1)", input));
   }
 };
 
@@ -1182,7 +1256,7 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslationModelIdleUnloadBrowserTest,
   EXPECT_TRUE(GetServiceControllerManager()->IsServiceRunning(GetTestOrigin()));
 }
 
-#if defined(TRANSLATE_KIT_ANDROID_USE_MOCK_LIBRARY)
+#if defined(TRANSLATE_KIT_ANDROID_BUNDLED_MOCK_LIBRARY)
 // Tests `BundledLibrarySource` resolving the bundled `libtranslatekit.so` from
 // the APK and running end-to-end translation in the sandboxed service.
 class OnDeviceTranslationBundledLibraryBrowserTest
@@ -1199,7 +1273,7 @@ IN_PROC_BROWSER_TEST_F(OnDeviceTranslationBundledLibraryBrowserTest,
   EXPECT_EQ(CreateAndTranslate("en", "es", "hello"), "en to es: hello");
   EXPECT_EQ(GetAvailability("en", "es"), "available");
 }
-#endif  // defined(TRANSLATE_KIT_ANDROID_USE_MOCK_LIBRARY)
+#endif  // defined(TRANSLATE_KIT_ANDROID_BUNDLED_MOCK_LIBRARY)
 
 }  // namespace
 

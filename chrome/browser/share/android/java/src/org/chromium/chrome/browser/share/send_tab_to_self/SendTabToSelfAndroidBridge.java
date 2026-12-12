@@ -31,13 +31,13 @@ import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.app.ChromeActivity;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.layouts.LayoutType;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabSelectionType;
 import org.chromium.chrome.browser.tab.state.SendTabToSelfTabCardLabelData;
 import org.chromium.chrome.browser.tab_ui.TabSwitcherUtils;
+import org.chromium.chrome.browser.tab_ui.TabSwitcherUtils.HubShowReason;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.ui.messages.snackbar.Snackbar;
@@ -627,9 +627,10 @@ public class SendTabToSelfAndroidBridge {
         if (selector == null) {
             // Fall back to opening the tab switcher directly if the tab model selector is
             // unavailable (e.g. during activity startup, recreation, or mock test execution).
-            if (tabbedActivity.getLayoutManager() != null
-                    && !TabSwitcherUtils.isGridTabSwitcherDisabled()) {
-                tabbedActivity.getLayoutManager().showLayout(LayoutType.HUB, true);
+            var layoutManager = tabbedActivity.getLayoutManager();
+            if (layoutManager != null && !TabSwitcherUtils.isGridTabSwitcherDisabled()) {
+                TabSwitcherUtils.showHubLayout(
+                        layoutManager, /* animate= */ true, HubShowReason.SEND_TAB_TO_SELF);
             }
             return PrimaryActionClickBehavior.DISMISS_IMMEDIATELY;
         }
@@ -654,7 +655,9 @@ public class SendTabToSelfAndroidBridge {
             }
 
             long timestamp = data.getAdditionTimestampMs();
-            if (timestamp > maxTimestamp) {
+            // Multiple tabs opened in one batch can share the same millisecond timestamp; prefer
+            // the later tab index so the most recently opened tab wins ties.
+            if (timestamp >= maxTimestamp) {
                 maxTimestamp = timestamp;
                 newestNewTabIndex = i;
                 newestLabelData = data;

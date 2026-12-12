@@ -19,6 +19,7 @@
             "builder_spec": {
               "builder_group": "chromium.android",
               "execution_mode": "COMPILE_AND_TEST",
+              "gn_check_generated": true,
               "legacy_android_config": {
                 "config": "base_config"
               },
@@ -43,12 +44,13 @@
           {
             "builder_id": {
               "bucket": "ci",
-              "builder": "android-16-x64-rel",
+              "builder": "android-17-x64-rel",
               "project": "chromium"
             },
             "builder_spec": {
               "builder_group": "chromium.android",
               "execution_mode": "COMPILE_AND_TEST",
+              "gn_check_generated": true,
               "legacy_android_config": {
                 "config": "base_config"
               },
@@ -79,6 +81,7 @@
             "builder_spec": {
               "builder_group": "chromium.android",
               "execution_mode": "COMPILE_AND_TEST",
+              "gn_check_generated": true,
               "legacy_android_config": {
                 "config": "base_config"
               },
@@ -110,7 +113,7 @@
         },
         {
           "bucket": "ci",
-          "builder": "android-16-x64-rel",
+          "builder": "android-17-x64-rel",
           "project": "chromium"
         },
         {
@@ -140,7 +143,9 @@
     ],
     "enable_cloud_monitoring": true,
     "enable_cloud_trace": true,
-    "experiments": [],
+    "experiments": [
+      "auto-restat-content"
+    ],
     "keep_going": 3,
     "output_local_strategy": "greedy",
     "profile_mode": "cloud",

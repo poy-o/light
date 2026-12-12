@@ -4,6 +4,7 @@
 
 #include "chrome/browser/glic/service/glic_invoke_task.h"
 
+#include <optional>
 #include <string_view>
 #include <utility>
 
@@ -21,7 +22,6 @@
 #include "chrome/browser/glic/glic_enums.h"
 #include "chrome/browser/glic/public/glic_enabling.h"
 #include "chrome/browser/glic/public/glic_keyed_service.h"
-#include "chrome/browser/glic/public/glic_provider_change.h"
 #include "chrome/browser/glic/selection/selection_context.h"
 #include "chrome/browser/glic/service/glic_instance_impl.h"
 #include "chrome/browser/profiles/profile.h"
@@ -79,14 +79,9 @@ void ExtractThumbnailData(const GlicInvokeOptions& options,
 void ExtractTextData(const GlicInvokeOptions& options,
                      std::u16string& text_data) {
   if (options.additional_context && options.additional_context->context) {
-    for (const auto& part : options.additional_context->context->parts) {
-      if (part->is_data() &&
-          part->get_data()->mime_type == kMimeTypeGlicSelection) {
-        const auto& buffer = part->get_data()->data;
-        std::string utf8_text(buffer.begin(), buffer.end());
-        text_data = base::UTF8ToUTF16(utf8_text);
-        break;
-      }
+    if (std::optional<std::u16string> text =
+            ExtractSelectedText(*options.additional_context->context)) {
+      text_data = *std::move(text);
     }
   }
 }
@@ -101,7 +96,8 @@ content::BrowserContext* GetBrowserContext(
 
 bool IsUserActionPanel(ClientLoadErrorReason reason) {
   return reason == ClientLoadErrorReason::kSignIn ||
-         reason == ClientLoadErrorReason::kProviderSwitchNotice;
+         reason == ClientLoadErrorReason::kProviderSwitchNotice ||
+         reason == ClientLoadErrorReason::kAssistantChoicePrompt;
 }
 
 SequentialTaskGroup::SequentialTaskGroup() = default;
@@ -308,57 +304,36 @@ void WaitForClientConnectedTask::WebClientConnected() {
 
 WaitForClientReadyTask::WaitForClientReadyTask(
     Host& host,
-    SignInBehavior sign_in_behavior,
+    ClientReadyRequirement client_ready_requirement,
     base::OnceCallback<void(GlicInvokeError)> error_callback)
     : host_(host),
-      sign_in_behavior_(sign_in_behavior),
+      client_ready_requirement_(client_ready_requirement),
       error_callback_(std::move(error_callback)) {}
 
 WaitForClientReadyTask::~WaitForClientReadyTask() = default;
 
 void WaitForClientReadyTask::Start(base::OnceClosure done_callback) {
   done_callback_ = std::move(done_callback);
-  if (host_->client_load_state() == ClientLoadState::kReady &&
-      !WaitsBehindProviderSwitchNotice()) {
-    CheckState(ClientLoadState::kReady);
-    return;
-  }
-  observation_.Observe(&*host_);
   // TODO(b/573171097): Have Invoke send an explicit load request to the
   // instance/host that is guaranteed to resolve, rather than triggering load
   // and waiting for load separately.
-  host_->WaitForLoad(
-      base::BindOnce(&WaitForClientReadyTask::OnWaitForLoadComplete,
-                     weak_ptr_factory_.GetWeakPtr()));
-}
-
-void WaitForClientReadyTask::OnWaitForLoadComplete(bool failed) {
-  wait_for_load_complete_ = true;
-  if (failed) {
+  if (!host_->IsAwake()) {
     CheckState(ClientLoadState::kError);
     return;
   }
+  observation_.Observe(&*host_);
+  CheckState(host_->client_load_state());
+}
+
+void WaitForClientReadyTask::ClientLoadErrorOccurred(
+    const ClientLoadError& error) {
+  // E.g. the user's assistant choice needs a relaunch: the error reason becomes
+  // `kPendingProviderChange` but the client load state stays `kError`.
   CheckState(host_->client_load_state());
 }
 
 void WaitForClientReadyTask::ClientLoadStateChanged(ClientLoadState state) {
-  // Before `WaitForLoad()` resolves, `ClientLoadState::kError` may reflect a
-  // stale error from before `IntentToShow()` triggered a reload. Readiness is
-  // authoritative in the browser process and can resolve immediately.
-  if (state == ClientLoadState::kError && !wait_for_load_complete_) {
-    return;
-  }
   CheckState(state);
-}
-
-bool WaitForClientReadyTask::WaitsBehindProviderSwitchNotice() const {
-  // A client that loaded behind a visible provider switch notice is reloaded
-  // when the user continues from it, so an invocation that needs the client
-  // waits for that reload rather than sending to a client about to go away.
-  // A show-only invocation is done either way.
-  return sign_in_behavior_ == SignInBehavior::kWaits &&
-         host_->provider_switch_notice() != GlicProviderChange::kNone &&
-         host_->instance().IsShowing();
 }
 
 void WaitForClientReadyTask::CheckState(ClientLoadState state) {
@@ -368,25 +343,36 @@ void WaitForClientReadyTask::CheckState(ClientLoadState state) {
 
   switch (state) {
     case ClientLoadState::kReady:
-      if (WaitsBehindProviderSwitchNotice()) {
-        break;
-      }
       observation_.Reset();
       std::move(done_callback_).Run();
       break;
 
     case ClientLoadState::kError:
-      if (host_->client_load_error_reason().has_value() &&
-          IsUserActionPanel(*host_->client_load_error_reason()) &&
-          host_->instance().IsShowing()) {
-        // The client is waiting for the user on a visible sign-in panel or
-        // provider switch notice, not broken. See SignInBehavior.
-        if (sign_in_behavior_ == SignInBehavior::kWaits) {
+      if (host_->instance().IsShowing()) {
+        const std::optional<ClientLoadErrorReason> reason =
+            host_->client_load_error_reason();
+        if (reason.has_value() && IsUserActionPanel(*reason)) {
+          // The client is waiting for the user on a visible sign-in panel,
+          // provider switch notice, or assistant choice prompt, not broken.
+          // See ClientReadyRequirement.
+          if (client_ready_requirement_ ==
+              ClientReadyRequirement::kClientRequired) {
+            break;
+          }
+          observation_.Reset();
+          std::move(done_callback_).Run();
           break;
         }
-        observation_.Reset();
-        std::move(done_callback_).Run();
-        break;
+        if (reason == ClientLoadErrorReason::kPendingProviderChange &&
+            client_ready_requirement_ == ClientReadyRequirement::kShowOnly) {
+          // The panel is showing the relaunch-required notice for a pending
+          // provider change, which is what a show-only invocation should show.
+          // Invocations that need the client (`kClientRequired`) fall through
+          // and fail fast since the change requires a relaunch.
+          observation_.Reset();
+          std::move(done_callback_).Run();
+          break;
+        }
       }
       observation_.Reset();
       if (error_callback_) {

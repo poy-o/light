@@ -142,6 +142,11 @@ class FakeWebState : public WebState {
   void SetCurrentURL(const GURL& url);
   void SetNavigationItemCount(int count);
   void SetVisibleURL(const GURL& url);
+  // Sets `GetLastCommittedURL()` and `GetLastCommittedURLIfTrusted()`
+  // independently from `GetVisibleURL()`. Until called, they fall back to the
+  // URL set via `SetCurrentURL()` or `SetVisibleURL()`. Calling
+  // `SetCurrentURL()` resets this override.
+  void SetLastCommittedURL(GURL url);
   void SetNavigationManager(
       std::unique_ptr<NavigationManager> navigation_manager);
   void SetWebFramesManager(
@@ -156,6 +161,7 @@ class FakeWebState : public WebState {
   void SetCanTakeSnapshot(bool can_take_snapshot);
   void SetFindInteraction(id<CRWFindInteraction> find_interaction)
       API_AVAILABLE(ios(16));
+  void SetActivityItem(id activity_item) API_AVAILABLE(ios(16.4));
   void SetWebViewDownload(id<CRWWebViewDownload> web_view_download);
 
   // Getters for test data.
@@ -219,6 +225,10 @@ class FakeWebState : public WebState {
   int navigation_item_count_ = 0;
   FaviconStatus favicon_status_;
   GURL url_;
+  // Optional committed-URL override: when set (including to an empty `GURL()`),
+  // overrides `GetLastCommittedURL()`; when `std::nullopt`, falls back to
+  // `url_`. Reset by `SetCurrentURL()`.
+  std::optional<GURL> last_committed_url_;
   std::u16string title_;
   bool content_is_html_ = true;
   std::string mime_type_;
@@ -231,6 +241,7 @@ class FakeWebState : public WebState {
   PermissionState camera_permission_state_ = PermissionStateNotAccessible;
   PermissionState microphone_permission_state_ = PermissionStateNotAccessible;
   id<CRWFindInteraction> find_interaction_ API_AVAILABLE(ios(16));
+  id activity_item_ = nil;
   id<CRWWebViewDownload> web_view_download_;
   id<CRWWebViewDownloadDelegate> download_delegate_;
   std::optional<std::string> user_agent_override_;
@@ -241,6 +252,9 @@ class FakeWebState : public WebState {
   // All the WebStatePolicyDeciders asked for navigation decision. Weak
   // references.
   base::ObserverList<WebStatePolicyDecider, true> policy_deciders_;
+
+  // The delegate set by `SetDelegate()`, attached like for `WebStateImpl`.
+  raw_ptr<WebStateDelegate> delegate_ = nullptr;
 
   base::WeakPtrFactory<FakeWebState> weak_factory_{this};
 };

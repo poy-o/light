@@ -62,19 +62,13 @@ export function getHtml(this: AiTaskboxElement) {
 
       <div class="todo-list">
         ${this.todos && this.todos.length > 0 ? html`
-          <!-- TODO(b/586299803): Enable state management once Launchpad task
-               status updates are wired. -->
           ${repeat(this.todos, item => item.id, item => html`
-            <todo-item .id="${item.id}" .heading="${item.title}"
-                .description="${item.description}" .status="${item.status}"
-                .actions="${item.actions}"
-                .sourceReferences="${item.sourceReferences}"
-                .score="${item.score}"
+            <todo-item .model="${item}"
                 .liked="${this.feedbacks_.get(item.id) ?? null}"
                 .feedbackMode="${this.feedbackModeEnabled_}"
-                .disable_state_mgmt="${true}"
+                .disable_state_mgmt="${this.isGeneratingGmailTodos_}"
                 .disableRunTask="${this.isGeneratingGmailTodos_}"
-                .disable_feedback="${true}">
+                .disable_feedback="${this.isFeedbackDisabled_()}">
             </todo-item>
           `)}
         ` : html`
@@ -85,7 +79,7 @@ export function getHtml(this: AiTaskboxElement) {
               </p>
             </div>
           ` : html`
-            ${this.hasGeneratedGmail_ ? html`
+            ${this.lastGmailGenerationTime_ !== null ? html`
               <div class="placeholder-card">
                 <p class="placeholder-text">You're all caught up!</p>
               </div>
@@ -115,19 +109,13 @@ export function getHtml(this: AiTaskboxElement) {
                 (this.completedTodos?.length || 0) > 0}">
           <div class="todo-list completed-todo-list">
             ${this.completedTodos && this.completedTodos.length > 0 ? html`
-              <!-- TODO(b/586299803): Enable state management once Launchpad
-                   task status updates are wired. -->
               ${repeat(this.completedTodos, item => item.id, item => html`
-                <todo-item .id="${item.id}" .heading="${item.title}"
-                    .description="${item.description}" .status="${item.status}"
-                    .actions="${item.actions}"
-                    .sourceReferences="${item.sourceReferences}"
-                    .score="${item.score}"
+                <todo-item .model="${item}"
                     .liked="${this.feedbacks_.get(item.id) ?? null}"
                     .feedbackMode="${this.feedbackModeEnabled_}"
-                    .disable_state_mgmt="${true}"
+                    .disable_state_mgmt="${this.isGeneratingGmailTodos_}"
                     .disableRunTask="${this.isGeneratingGmailTodos_}"
-                    .disable_feedback="${true}">
+                    .disable_feedback="${this.isFeedbackDisabled_()}">
                 </todo-item>
               `)}
             ` : ''}
@@ -152,19 +140,13 @@ export function getHtml(this: AiTaskboxElement) {
                 (this.dismissedTodos?.length || 0) > 0}">
           <div class="todo-list dismissed-todo-list">
             ${this.dismissedTodos && this.dismissedTodos.length > 0 ? html`
-              <!-- TODO(b/586299803): Enable state management once Launchpad
-                   task status updates are wired. -->
               ${repeat(this.dismissedTodos, item => item.id, item => html`
-                <todo-item .id="${item.id}" .heading="${item.title}"
-                    .description="${item.description}" .status="${item.status}"
-                    .actions="${item.actions}"
-                    .sourceReferences="${item.sourceReferences}"
-                    .score="${item.score}"
+                <todo-item .model="${item}"
                     .liked="${this.feedbacks_.get(item.id) ?? null}"
                     .feedbackMode="${this.feedbackModeEnabled_}"
-                    .disable_state_mgmt="${true}"
+                    .disable_state_mgmt="${this.isGeneratingGmailTodos_}"
                     .disableRunTask="${this.isGeneratingGmailTodos_}"
-                    .disable_feedback="${true}">
+                    .disable_feedback="${this.isFeedbackDisabled_()}">
                 </todo-item>
               `)}
             ` : ''}

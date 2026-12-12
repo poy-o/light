@@ -10,6 +10,7 @@ import androidx.annotation.Nullable;
 
 import org.chromium.base.ThreadUtils;
 import org.chromium.chrome.browser.incognito.IncognitoUtils;
+import org.chromium.chrome.browser.settings.MainSettings;
 import org.chromium.chrome.browser.tabbed_mode.TabbedAppMenuPropertiesDelegate;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.test.transit.AppMenuSubmenuFacility;
@@ -24,7 +25,7 @@ import org.chromium.chrome.test.transit.ntp.IncognitoNewTabPageAppMenuFacility;
 import org.chromium.chrome.test.transit.ntp.IncognitoNewTabPageStation;
 import org.chromium.chrome.test.transit.ntp.RegularNewTabPageAppMenuFacility;
 import org.chromium.chrome.test.transit.ntp.RegularNewTabPageStation;
-import org.chromium.chrome.test.transit.settings.SettingsStation;
+import org.chromium.chrome.test.transit.settings.SettingsFacility;
 import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.base.DeviceFormFactor;
 
@@ -48,6 +49,7 @@ import java.util.Set;
  */
 public class PageAppMenuFacility<HostPageStationT extends CtaPageStation>
         extends CtaAppMenuFacility<HostPageStationT> {
+    private static final long DISTILLATION_TIMEOUT_MS = 10000L;
 
     protected @Nullable Item mNewTab;
     protected @Nullable Item mNewIncognitoTab;
@@ -87,7 +89,8 @@ public class PageAppMenuFacility<HostPageStationT extends CtaPageStation>
     /** Select "New tab" from the app menu. If this doesn't exist, select "New window". */
     public RegularNewTabPageStation openNewTab() {
         if (mNewTab != null) {
-            return mNewTab.scrollToAndSelectTo().arriveAt(createNewTabPageStation());
+            return mNewTab.scrollToAndSelectTo()
+                    .reach(RegularNewTabPageStation.newBuilder().inNewTab());
         } else {
             assert mNewWindow != null : "App menu does not have 'New tab' or 'New window'";
             return openNewWindow();
@@ -102,7 +105,7 @@ public class PageAppMenuFacility<HostPageStationT extends CtaPageStation>
         if (mNewIncognitoTab != null) {
             return mNewIncognitoTab
                     .scrollToAndSelectTo()
-                    .arriveAt(createNewIncognitoTabPageStation());
+                    .reach(IncognitoNewTabPageStation.newBuilder().inNewTab());
         } else {
             assert mNewIncognitoWindow != null
                     : "App menu does not have 'New Incognito tab' or 'New Incognito window'";
@@ -194,11 +197,11 @@ public class PageAppMenuFacility<HostPageStationT extends CtaPageStation>
             return submenu.getBookmarksItem()
                     .scrollToAndSelectTo()
                     .exitFacilityAnd(this)
-                    .arriveAt(BookmarksTabletStation.newBuilder().initOpeningNewTab().build());
+                    .reach(BookmarksTabletStation.newBuilder().inNewTab());
         }
         return mBookmarks
                 .scrollToAndSelectTo()
-                .arriveAt(BookmarksTabletStation.newBuilder().initOpeningNewTab().build());
+                .reach(BookmarksTabletStation.newBuilder().inNewTab());
     }
 
     /** Select "Bookmarks" from the app menu in phones. */
@@ -212,17 +215,18 @@ public class PageAppMenuFacility<HostPageStationT extends CtaPageStation>
     }
 
     /** Select "Settings" from the app menu. */
-    public SettingsStation openSettings() {
-        return mSettings.scrollToAndSelectTo().arriveAt(createSettingsStation());
+    public SettingsFacility<MainSettings> openSettings() {
+        return mSettings.scrollToAndSelectTo().reach(SettingsFacility.showing(MainSettings.class));
     }
 
-    /** Select "Show Reading Mode" from the app menu. */
-    public WebPageStation enterReaderMode() {
+    /** Select "Show Reading Mode" from the app menu and wait for the distilled title. */
+    public WebPageStation enterReaderMode(String expectedTitle) {
         return mReaderMode
                 .scrollToAndSelectTo()
-                .arriveAt(
-                        WebPageStation.newBuilder()
-                                .initForLoadingUrlOnSameTab("chrome-distiller://", mHostStation)
-                                .build());
+                .withTimeout(DISTILLATION_TIMEOUT_MS)
+                .reach(
+                        WebPageStation.at("chrome-distiller://")
+                                .withExpectedTitle(expectedTitle)
+                                .inSameTab(mHostStation));
     }
 }

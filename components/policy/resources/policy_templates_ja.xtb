@@ -92,6 +92,22 @@
       このポリシーを設定した場合、ユーザーはパスワードを変更したりオーバーライドしたりすることはできません。</translation>
 <translation id="1053981429146436598">プライベート ネットワーク リクエストの設定に関連する一連のポリシーです。https://wicg.github.io/private-network-access/ をご覧ください。</translation>
 <translation id="1055159224864957792">ローカル パスワード</translation>
+<translation id="1055940369648449713">リモートホストのブラウジング セッションから送信された WebAuthn API リクエストを実行できるリモート デスクトップ クライアント アプリのオリジンのリストです。
+
+このポリシーで指定したオリジンは、通常は要求できないリライング パーティ ID（RP ID）の WebAuthn リクエストを送信できます。
+
+有効な HTTPS オリジンのみが許可されます。ワイルドカードはサポートされていません。
+無効なエントリは無視されます。
+
+このポリシーを未設定のままにするか空のリストに設定した場合は、どのオリジンにもこれらのリクエストの送信は許可されません。
+
+<ph name="MS_WIN_NAME" />、<ph name="MAC_OS_NAME" />、<ph name="LINUX_OS_NAME" />、<ph name="ANDROID_NAME" /> では、関連付けられていない管理対象アカウントで設定されている場合、このポリシーは無視されます。
+
+<ph name="PRODUCT_OS_NAME" /> では、このポリシーは関連付けられたユーザーおよびキオスク セッションにのみ適用されます。
+
+<ph name="MS_WIN_NAME" /> では、<ph name="MS_AD_NAME" /> ドメインに追加されたインスタンス、<ph name="MS_AAD_NAME" /> に追加されたインスタンス、または <ph name="CHROME_ENTERPRISE_CORE_NAME" /> に登録されているインスタンスでのみこのポリシーを使用できます。
+
+<ph name="MAC_OS_NAME" /> では、MDM を介して管理されるインスタンス、MCX を介してドメインに追加されたインスタンス、または <ph name="CHROME_ENTERPRISE_CORE_NAME" /> に登録されているインスタンスでのみこのポリシーを使用できます。</translation>
 <translation id="1059069692400941670">初回実行時のデフォルトの検索エンジンのインポートを無効にする</translation>
 <translation id="1060020040574767394">カスタムの透かし設定を行う</translation>
 <translation id="1062011392452772310">デバイスのリモート認証を有効にする</translation>
@@ -335,6 +351,9 @@ DLP に関連するエンタープライズ ポリシーと自動インストー
       <ph name="IMAGE_SEARCH_SOURCE" />、
       <ph name="IMAGE_THUMBNAIL" />、
       <ph name="IMAGE_THUMBNAIL_BASE64" />。</translation>
+<translation id="1233881218673732153">このポリシーを True に設定するか未設定のままにした場合、適切な権限を持つユーザー、アプリ、拡張機能は、ウェブ コンテンツだけが表示される全画面モードに移行できます。このポリシーを False に設定した場合、ユーザー、アプリ、拡張機能は全画面モードに移行できません。
+
+      Android の場合、このポリシーはウェブ コンテンツの全画面表示（Fullscreen API や全画面表示での動画再生など）を制御します。インストール済みのウェブアプリ（全画面表示モードを使用する WebAPK / PWA）や Trusted Web Activity（TWA）の没入モードには影響しません。</translation>
 <translation id="1238071290662886238">すべてのブラウザ ウィンドウが閉じているときのバックグラウンドでの自動再起動を制御する</translation>
 <translation id="1238150413700645698">保護されたコンテンツ</translation>
 <translation id="1238868319430505522"><ph name="GOOGLE_DRIVE_NAME" />と <ph name="GOOGLE_WORKSPACE_NAME" /> の<ph name="CLOUD_UPLOAD_NAME" /> フローを設定する</translation>
@@ -392,15 +411,6 @@ DLP に関連するエンタープライズ ポリシーと自動インストー
 <translation id="1272798957154751008">Chromad デバイスのクラウド管理への移行を有効にします</translation>
 <translation id="1274997165432133392">Cookie と他のサイトデータ</translation>
 <translation id="1277411517984768103">ユーザーに <ph name="BOREALIS_NAME" /> の実行を許可する</translation>
-<translation id="1281420319219324116">このポリシーでは、<ph name="PROVISION_MANAGED_CLIENT_CERTIFICATE_FOR_BROWSER_POLICY_NAME" /> が有効になっている場合にプロビジョニングされる管理対象クライアント証明書を設定できます。
-
-<ph name="COMMON_NAME_SOURCE_FIELD" /> フィールドでは、証明書のサブジェクトの共通名（CN）のソースを指定します。
-
-- 未設定の場合、または <ph name="DEVICE_ID_VALUE" /> に設定されている場合、証明書のサブジェクトの共通名は管理対象のブラウザの仮想デバイス ID に設定されます。
-
-- <ph name="COMPUTER_NAME_VALUE" /> に設定すると、証明書のサブジェクトの共通名はそのマシンのホスト名に設定されます。
-
-<ph name="PROVISION_MANAGED_CLIENT_CERTIFICATE_FOR_BROWSER_POLICY_NAME" /> が無効または未設定の場合、このポリシーは無視されます。</translation>
 <translation id="1285819498003746288">Event.path API を使用不可にする。</translation>
 <translation id="1290722184971934486">このポリシーを <ph name="BLOCK_WINDOW_MANAGEMENT_POLICY_NAME" />（値 2）に設定した場合、サイトからウィンドウの管理に関する権限が要求されたときに、デフォルトで自動的に拒否します。デバイスの画面に関する情報の取得や、その情報を使用したウィンドウの表示と配置、特定の画面での全画面表示のリクエストといったサイトの機能が制限されます。
 
@@ -489,10 +499,6 @@ DLP に関連するエンタープライズ ポリシーと自動インストー
 PromptInTab に設定した場合は、ユーザーの認証が期限切れになるとすぐに新しいタブで Google ログインページが開かれます。これは、<ph name="CHROME_SYNC_NAME" />を使用している場合にのみ発生します。</translation>
 <translation id="1384040387986918863">透かしテキストの塗りつぶしの不透明度、0（透明）～100（不透明）。</translation>
 <translation id="1384459581748403878">参考: <ph name="REFERENCE_URL" /></translation>
-<translation id="1384594066274112751">このポリシーでは、ブラウザで破棄しないようにする URL のパターンを <ph name="URL_BLOCKLIST_POLICY_NAME" /> フィルタ形式で指定できます。
-      この例外は、メモリ負荷の発生時や高効率モード時のページ破棄に適用されます。
-      破棄されたページはアンロードされ、リソースは完全に再利用されます。関連付けられたタブはタブストリップに残り、表示すると完全に再読み込みされます。
-      </translation>
 <translation id="1386369130542976774">ChromeOS デバイスを使用できない週単位の期間を指定する</translation>
 <translation id="138847842893090358">OS の更新ステータスをレポートします</translation>
 <translation id="1389138080311956934">最大限にメモリを節約する。</translation>
@@ -513,6 +519,13 @@ PromptInTab に設定した場合は、ユーザーの認証が期限切れに�
 <translation id="1392703142209771447">プリンタ ID の照合に使用する正規表現です。</translation>
 <translation id="1393485621820363363">有効な企業デバイス プリンタ</translation>
 <translation id="1395505489889158859">ネイティブ プリンタへのユーザー名とファイル名の送信を有効にする</translation>
+<translation id="1395535539622745621">ヘッダーの値。ブラウザが動的に展開するプレースホルダを含めることができます。
+
+* 「${profile_id}」: デバイス上の特定のブラウザ プロファイルを指す、安定した一意の識別子に展開されます（ブラウザのプロファイル ID サービスによって生成されます）。
+
+* 「${accept_language}」: ブラウザの現在の優先言語に展開されます。
+
+* '${is_isolated_mode}': リクエストがアイソレート モードの企業プロファイルから送信された場合は「true」に、それ以外の場合は「false」に展開されます。バージョン 161 以降で利用できます。</translation>
 <translation id="1395988776118675626">Kerberos の「パスワードを保存する」機能を有効にする</translation>
 <translation id="1396119629372155901">ThrottleDisplayNoneAndVisibilityHiddenCrossOriginiFrames 機能を無効にする</translation>
 <translation id="1397855852561539316">デフォルト検索プロバイダ サジェスト URL</translation>
@@ -665,11 +678,6 @@ PromptInTab に設定した場合は、ユーザーの認証が期限切れに�
 <translation id="1479427764273213107">このポリシーでは、ユーザーがカーネル ドライバから分離してウェブアプリ内で直接 chrome.usb API を通じて使用できる USB デバイスのリストを定義できます。USB ベンダー ID と商品 ID をペアで入力し、個々のハードウェアを特定できるようにします。
 
       このポリシーを設定しない場合、分離可能な USB デバイスのリストは空になります。</translation>
-<translation id="1481508277421549404">このポリシーを True に設定した場合、エンタープライズ ポリシーによってインストールされた拡張機能に対して Enterprise Hardware Platform API の使用が許可されます。
-
-      このポリシーを False に設定するか未設定のままにした場合、拡張機能に対して API の使用は禁止されます。
-
-      注: このポリシーは、ハングアウト サービス拡張機能のようなコンポーネント型拡張機能にも適用されます。</translation>
 <translation id="148194404518916594">ユーザーは「タップして検索」を使用できる</translation>
 <translation id="1484190167468437592">モノラル音声を無効にする</translation>
 <translation id="1484391060024155139">このポリシーでは、<ph name="PRODUCT_NAME" /> で優先する TLS 1.3 の暗号の順序を指定し、特定のコンプライアンス体制で承認されたアルゴリズムの優先順序を反映するように設定します。
@@ -753,6 +761,13 @@ PromptInTab に設定した場合は、ユーザーの認証が期限切れに�
       有効な <ph name="URL_LABEL" /> パターンについて詳しくは、https://chromeenterprise.google/policies/url-patterns をご覧ください。ワイルドカード（<ph name="WILDCARD_VALUE" />）を使用できます。</translation>
 <translation id="1539343118617844331">学校</translation>
 <translation id="154021430160122148"><ph name="GEMINI_ENTERPRISE_PRODUCT_NAME" /> ウェブ アプリケーションの URL を設定する（ベータ版）</translation>
+<translation id="1541482833074577368">このポリシーは M156 でサポートが終了しています。代わりに <ph name="AUTOFILL_SETTINGS_POLICY_NAME" /> を使用してください。
+
+<ph name="AUTOFILL_CREDIT_CARD_ENABLED_POLICY_NAME" /> を無効にする現在の動作を維持するには、<ph name="AUTOFILL_SETTINGS_POLICY_NAME" /> を構成し、「url_pattern」を「*」に、「blocked_types」を ["payments", "deals_and_rewards"] に設定します。「deals_and_rewards」は Chrome 161 以降でサポートされています。Chrome 157～160 では無視されますが、Chrome 154～156 ではこの値が存在するとポリシー全体が拒否されるため、これらのバージョンでは ["payments"] を使用してください。
+
+このポリシーを True に設定するか未設定のままにした場合、ユーザーは UI でクレジット カードの自動入力候補を制御できます。
+
+このポリシーを False に設定した場合、クレジット カード情報が候補として表示されたり、自動入力されたりすることはありません。また、ユーザーがウェブの利用中にクレジット カード情報を送信した場合もその情報が追加で保存されることはありません。</translation>
 <translation id="1542491165152947087">ユーザーがデバイスで <ph name="PRIVACY_SANDBOX_NAME" /> の広告トピック設定を有効または無効にできるようにする。</translation>
 <translation id="1542958897137600427">クライアント証明書のプロビジョニングを有効にする</translation>
 <translation id="1550295162561011575">このポリシーを設定すると、管理者は <ph name="PRODUCT_NAME" /> デバイスでアプリ起動の自動化を設定できます。アプリは、ユーザーのログイン時に起動することや、ユーザーがランチャーからまとめて起動することができます。</translation>
@@ -1336,15 +1351,6 @@ Manifest V2 を使用した拡張機能はサポートの終了が予定され�
 これらのポリシーによって上限が定義されるのではなく、それらの値の 2 倍が上限として適用されます（ただし、実際には 1.2 倍程度になることが想定されます）。
 
 この機能はデフォルトですべてのプールで有効になっていますが、このポリシーを使用すると、プロキシプールに限定してこの機能を無効にできます。</translation>
-<translation id="1862891578460546154">このポリシーでは、<ph name="PROVISION_MANAGED_CLIENT_CERTIFICATE_FOR_USER_POLICY_NAME" /> が有効になっている場合にプロビジョニングされる管理対象クライアント証明書を設定できます。
-
-<ph name="COMMON_NAME_SOURCE_FIELD" /> フィールドでは、証明書のサブジェクトの共通名（CN）のソースを指定します。
-
-- 未設定の場合、または <ph name="PROFILE_ID_VALUE" /> に設定されている場合、証明書のサブジェクトの共通名はブラウザのプロファイル ID に設定されます。
-
-- <ph name="COMPUTER_NAME_VALUE" /> に設定すると、ユーザーがデバイス シグナルの共有に同意しているか管理対象ブラウザに関連付けられている場合、証明書のサブジェクトの共通名はそのマシンのホスト名に設定されます。それ以外の場合は、ブラウザのプロファイル ID（<ph name="PROFILE_ID_VALUE" />）にフォールバックされます。注: このプロパティを <ph name="COMPUTER_NAME_VALUE" /> に設定すると、プロファイル スコープの証明書でデバイスレベルのプロパティが使用されます。この場合、マシンのホスト名が証明書に含まれることになるため、管理対象外のデバイスや共有デバイスでプライバシー上の懸念が生じます。
-
-<ph name="PROVISION_MANAGED_CLIENT_CERTIFICATE_FOR_USER_POLICY_NAME" /> が無効または未設定の場合、このポリシーは無視されます。</translation>
 <translation id="1865417998205858223">キーの権限</translation>
 <translation id="1865867000796030567">このポリシーを有効に設定した場合、遅延なしで自動開始されるキオスクアプリの <ph name="REQUIRED_PLATFORM_VERSION" /> マニフェスト キーの値が、自動更新対象バージョンの接頭辞として使用されます。
 
@@ -1823,11 +1829,6 @@ AI 履歴検索は、ページのタイトルや URL だけでなく、ページ
 このポリシーを無効にした場合、これらのドキュメントは代わりに <ph name="BASIC_EDITOR_NAME" /> で自動的に開きます。
 
 このポリシーを未設定のままにした場合、通常のユーザーに対しては、有効にした場合と同じように機能します（ファイルがダウンロードされるなど）。企業ユーザーに対しては、無効にした場合と同じように機能します（ファイルが <ph name="BASIC_EDITOR_NAME" /> で開くなど）。</translation>
-<translation id="2160336427036785721">メモリを節約するため、タブの破棄（タブで使用されているメモリが解放され、次回表示したときに再読み込みする必要があります）を開始するまでに 1 つの <ph name="PRODUCT_NAME" /> インスタンスで使用できるメモリの量を設定します。
-
-      このポリシーを設定した場合、ブラウザのメモリ使用量が制限を超えると、メモリを節約するためタブの破棄が開始されます。ただし、ブラウザが常にこの制限を超えずに動作する保証はありません。1,024 より小さい値は 1,024 に切り上げられます。
-
-      このポリシーを設定しない場合、ブラウザでパソコンの物理メモリが少なくなったことが検出されたときにのみ、メモリの節約が試行されます。</translation>
 <translation id="2161348910646846717">ユーザーによるリリース チャンネルの変更を許可する</translation>
 <translation id="2162703823039992020"><ph name="PRODUCT_OS_NAME" /> での Google サービスのコンテキスト統合</translation>
 <translation id="2166155400701622446"><ph name="PRODUCT_NAME" /> には制限ポートのリストが組み込まれており、これらのポートに接続することはできません。この設定を使用すると、このリストを回避することができます。値には、発信接続を許可する 0 個以上のポートのカンマ区切りのリストを指定します。
@@ -2817,6 +2818,17 @@ WebSocket 以外のリクエストの上限を変更するには、<ph name="MAX
       このポリシーを設定しない場合や true に設定した場合は、PDF ビューアで PDF に注釈を追加できます。
 
       このポリシーを false に設定した場合は、PDF ビューアで PDF に注釈を追加できません。</translation>
+<translation id="2768760584140302840">このポリシーでは、ユーザーが管理対象アカウントでコンテンツ エリアにログインした後に作成した管理対象プロファイルに既存の閲覧データを取り込むことを許可するかどうかを制御します。
+
+このポリシーを未設定のままにするか <ph name="USER_OPTIN_DATA_ENUM_NAME" />（値 1）に設定した場合、ユーザーは管理対象プロファイルに既存の閲覧データを取り込むかどうかを選択できます。プロファイル作成ダイアログのチェックボックスは、デフォルトでオフの状態で表示されます。
+
+このポリシーを <ph name="USER_OPTOUT_DATA_ENUM_NAME" />（値 2）に設定した場合、ユーザーは管理対象プロファイルに既存の閲覧データを取り込むかどうかを選択できます。プロファイル作成ダイアログのチェックボックスは、デフォルトでオンの状態で表示されます。このオプションは管理対象デバイスでのみ許可され、マシンレベルで設定されている場合にのみ有効になります。ログインするアカウントのユーザーレベルでこのオプションを設定しても、効果はありません。
+
+このポリシーを <ph name="USER_ALWAYS_SEPARATE_DATA_ENUM_NAME" />（値 3）に設定した場合、ユーザーは管理対象プロファイルに既存の閲覧データを取り込めません。プロファイル作成ダイアログのチェックボックスは表示されません。
+
+管理対象プロファイルに既存の閲覧データを取り込むと、現在のプロファイルが管理対象となり、新しいプロファイルは作成されません。
+
+管理対象プロファイルに既存の閲覧データを取り込まない場合、新しいクリーンなプロファイルが作成されます。既存の閲覧データは管理対象外のプロファイルに残り、プロファイル選択ツールで引き続きアクセスできます。</translation>
 <translation id="2769952903507981510">リモート アクセス ホストの必須のドメイン名を設定する</translation>
 <translation id="2770376586681635746">ユーザーが Kerberos アカウントを追加できるかどうかを制御します。
 
@@ -3149,9 +3161,6 @@ false に設定した場合、教師はこの機能にアクセスできませ�
 <translation id="2971096666394658693">コンテキスト メニューに、<ph name="GOOGLE_PHOTOS_PRODUCT_NAME" /> と画像を共有するためのメニュー項目を表示する。</translation>
 <translation id="2973972555495515337">このポリシーを有効に設定した場合、サードパーティのウェブ アプリケーションが <ph name="DESK_API_NAME" /> を使用して <ph name="PRODUCT_OS_NAME" /> のデスクを保存、共有できるようになります。このポリシーを無効に設定した場合、ユーザーは <ph name="DESK_API_NAME" /> を使用してデスクデータを保存、共有できなくなります。このポリシーを未設定のままにした場合は、無効の場合と同じ動作になります。このポリシーは登録済みのデバイスでのみ有効になります。</translation>
 <translation id="2974326457745806202">SharedWorker コンストラクタで「extendedLifetime」オプションを true に設定すると、SharedWorker の有効期間を延長できます。このポリシーを有効に設定するか未設定のままにした場合、SharedWorker の有効期間を延長できます。このポリシーを無効に設定した場合、SharedWorker は、オプションが true に設定されていても、有効期間を延長できません。このポリシーは一時的なもので、将来的には削除されます。</translation>
-<translation id="2974937054630672445">ブラウザのログイン動作を制御するポリシーです。このポリシーによって、ユーザーが自分のアカウントで <ph name="PRODUCT_NAME" /> にログインして <ph name="PRODUCT_NAME" /> 同期などのアカウント関連のサービスを使用できるかどうかを指定できます。このポリシーを「ブラウザのログインを無効にする」に設定した場合、ユーザーはブラウザにログインして、アカウントに基づくサービスを使用することができません。この場合、<ph name="PRODUCT_NAME" /> 同期などのブラウザレベルの機能は使用不可となります。<ph name="IOS_NAME" /> では、ユーザーがログインしている状態でこのポリシーが「無効」に設定されると、そのユーザーは直ちにログアウト状態になります。その他のプラットフォームでは、ユーザーは次回の <ph name="PRODUCT_NAME" /> の実行時にログアウト状態になります。すべてのプラットフォームで、ブックマークやパスワードなどのローカルのプロファイル データは保持され、引き続き使用できます。ユーザーは引き続きログインして、Gmail などの Google ウェブサービスを使用できます。このポリシーを「ブラウザのログインを有効にする」に設定した場合、ユーザーはブラウザにログインできます。<ph name="IOS_NAME" /> を除くすべてのプラットフォームでは、ユーザーは Gmail などの Google ウェブサービスにログインするとブラウザに自動的にログインした状態になります。ブラウザにログインしているときには、ユーザーのアカウント情報がブラウザで保持されます。ただし、<ph name="PRODUCT_NAME" /> 同期はデフォルトではオンになりません。この機能を使用するには、ユーザーが別途オンにする必要があります。このポリシーを有効にした場合、ユーザーは「ブラウザのログインを許可する」設定をオフにできません。<ph name="PRODUCT_NAME" /> 同期を利用できるかどうかを制御するには、<ph name="SYNC_POLICY_NAME" /> ポリシーを使用します。このポリシーが「ブラウザのログインを必須とする」に設定されている場合、ユーザーにはアカウント選択のダイアログが表示されます。ブラウザを使用するには、いずれかのアカウントを選択してログインする必要があります。管理対象アカウントの場合、この設定を使用することで、アカウントに関連付けられているポリシーの適用を徹底できます。<ph name="MS_WIN_NAME" />、<ph name="MAC_OS_NAME" />、<ph name="LINUX_OS_NAME" /> では、<ph name="GUEST_MODE_POLICY_NAME" /> のデフォルト値は無効に設定されます。このポリシーを有効にした後、ログインしていない既存のプロファイルはロックされ、アクセスできなくなります。詳しくは、ヘルプセンターの記事（https://support.google.com/chrome/?p=force_browser_signin）をご覧ください。<ph name="ANDROID_NAME" /> では、このオプションはバージョン 153 以降でサポートされています。それより前のバージョンでは、「ブラウザのログインを有効にする」の設定にフォールバックします。
-
-      このポリシーが未設定の場合、ユーザーは <ph name="PRODUCT_NAME" /> の設定でブラウザのログインを有効にするかどうかを自身で判断し、状況に応じて使い分けできます。</translation>
 <translation id="2976033779241323433">デフォルトのシステム ヒューリスティックに基づいてタップ仮想キーボードを有効にする</translation>
 <translation id="2976429807269247880">Cookie に関する以前の <ph name="ATTRIBUTE_SAMESITE_NAME" /> 動作の設定</translation>
 <translation id="2979696534869541158">古い実装を強制的に使用する</translation>
@@ -3168,6 +3177,13 @@ false に設定した場合、教師はこの機能にアクセスできませ�
 
 このポリシーは将来的には削除されます。</translation>
 <translation id="2989404644164421834">ページを再読み込みする</translation>
+<translation id="2990959334161447095">このポリシーを有効にした場合、ローカル ネットワーク上の他のデバイスによって開始された <ph name="PRODUCT_NAME" /> セッションのメディア再生コントロール UI を使用できます。
+
+      このポリシーを無効にした場合、ローカル ネットワーク上の他のデバイスによって開始された <ph name="PRODUCT_NAME" /> セッションのメディア再生コントロール UI を使用できません。
+
+      このポリシーの設定を行わない場合、ローカル ネットワーク上の他のデバイスによって開始された <ph name="PRODUCT_NAME" /> セッションのメディア再生コントロール UI はデフォルトで使用できます。ただし、<ph name="PRODUCT_OS_NAME" /> の企業ユーザーの場合はデフォルトで無効になります。
+
+      ポリシー <ph name="ENABLE_MEDIA_ROUTER_POLICY_NAME" /> を無効にしている場合は、<ph name="PRODUCT_NAME" /> 機能全体が無効になるため、このポリシーの値は無視されます。</translation>
 <translation id="299127280603727143">ローカル ネットワーク アクセスの設定に関連する一連のポリシーです。https://developer.chrome.com/blog/local-network-access をご覧ください。</translation>
 <translation id="2994453006332740426">このポリシーでは、ユーザーがブラウザからウェブアプリをインストールできるかどうかを制御します。
 このポリシーを有効に設定するか未設定のままにした場合、ユーザーはブラウザからウェブアプリをインストールできます。
@@ -3441,6 +3457,22 @@ false に設定した場合、教師はこの機能にアクセスできませ�
 このポリシーを 1 に設定した場合、関連付けられていないユーザーであっても、<ph name="PROXY_OVERRIDE_RULES_POLICY_NAME" /> ポリシーと <ph name="PROXY_PROVISIONING_DOMAINS_POLICY_NAME" /> ポリシーが該当のユーザー スコープで適用されます。</translation>
 <translation id="3152135410085709340">PDF ビューアで file:// URL へのローカル ファイル アクセスを許可するサイトを指定する</translation>
 <translation id="3152425128389603870">統合デスクトップを使用可能にし、デフォルトで有効にする</translation>
+<translation id="3153127294947769660">このポリシーでは、デバイス管理サービスにユーザー ポリシー情報を照会する間隔（ミリ秒単位）を指定できます。有効な値の範囲は 1,800,000（30 分）～86,400,000（1 日）です。この範囲外の値を指定すると、最も近い範囲内の値に修正されます。ただし、Android と iOS では、この範囲を超える値は 604,800,000（1 週間）に修正されます。
+
+      このポリシーを未設定のままにした場合、デフォルト値の 3 時間（Android と iOS では 1 日）が使用されます。
+
+      注: ポリシーが変更された場合はポリシー通知により更新が強制的に行われるので、頻繁な更新は不要になります。したがって、プラットフォームがこの通知に対応している場合は、更新の間隔は 24 時間となります（デフォルト値とこのポリシーの値は無視されます）。
+
+      このポリシーは、マシンとユーザーに対して設定できます。ユーザーに設定した場合、そのユーザー プロファイルのポリシー更新速度を制御します。ブラウザ全体のマシンポリシーの更新には影響しません。マシンポリシーの更新は、マシンレベルの値（または ChromeOS デバイス ポリシーの場合は <ph name="DEVICE_POLICY_REFRESH_RATE_POLICY_NAME" />）によって制御されます。このポリシーをマシンレベルとユーザーレベルの両方で設定した場合、<ph name="CLOUD_USER_POLICY_OVERRIDES_CLOUD_MACHINE_POLICY_POLICY_NAME" /> ポリシーによって優先順位が変更されていない限り、マシンレベルの値が適用されます。</translation>
+<translation id="3159066598097162633">このポリシーでは、<ph name="PROVISION_MANAGED_CLIENT_CERTIFICATE_FOR_BROWSER_POLICY_NAME" /> が有効になっている場合にプロビジョニングされる管理対象クライアント証明書を設定できます。
+
+<ph name="COMMON_NAME_SOURCE_FIELD" /> フィールドでは、証明書のサブジェクトの共通名（CN）のソースを指定します。
+
+- 未設定の場合、または <ph name="DEVICE_ID_VALUE" /> に設定されている場合、証明書のサブジェクトの共通名は管理対象のブラウザの仮想デバイス ID に設定されます。
+
+- <ph name="COMPUTER_NAME_VALUE" /> に設定すると、証明書のサブジェクトの共通名はそのマシンのホスト名に設定されます。<ph name="ANDROID_NAME" /> では、<ph name="COMPUTER_NAME_VALUE" /> はデバイス名を使用します（未設定の場合はハードウェア モデル、利用できない場合は <ph name="DEVICE_ID_VALUE" /> にフォールバックされます）。<ph name="IOS_NAME" /> では、<ph name="COMPUTER_NAME_VALUE" /> は MDM 管理対象アプリ構成の <ph name="DEVICE_NAME_KEY" /> キーを使用します（未設定または空の場合は <ph name="DEVICE_ID_VALUE" /> にフォールバックされます）。
+
+<ph name="PROVISION_MANAGED_CLIENT_CERTIFICATE_FOR_BROWSER_POLICY_NAME" /> が無効または未設定の場合、このポリシーは無視されます。</translation>
 <translation id="3159375329008977062">ユーザーは UI から Crostini コンテナを書き出しおよび読み込みできます</translation>
 <translation id="3163880369487075383">このポリシーでは、ClearCrossSiteCrossBrowsingContextGroupWindowName バリエーションが有効な場合に、トップレベルのクロスサイト ナビゲーションで window.name を消去して新しいブラウジング コンテキスト グループが作成されるようにするかどうかを制御します。
 
@@ -3701,23 +3733,6 @@ Microsoft Outlook カードには、追加の管理者設定が必要です。Ch
       このポリシーが設定されていない場合、システム プロキシ サービスは利用できません。</translation>
 <translation id="3341649870321644698">フォーカス モード時にフォーカス モード用のサウンドのみ有効にする。</translation>
 <translation id="334231891933432876">アカウントの認証が無効になったら直ちにユーザーをログアウトする</translation>
-<translation id="3344546660724331957">信頼度の低い環境で、デフォルトの検索エンジンまたは新しいタブページの設定をオーバーライドする、ポリシーでインストールされた拡張機能（自動インストールまたは推奨）の許可を制御します。
-
-このポリシーは、信頼度の低い環境（ドメインやクラウド管理下にない、ポリシーがローカルに設定されたデバイスなど）にのみ適用されます。信頼度の高い環境は影響を受けません。
-
-<ph name="MS_WIN_NAME" /> の場合、<ph name="MS_AD_NAME" /> ドメインに参加しているインスタンス、<ph name="MS_AAD_NAME" /> に参加しているインスタンス、または <ph name="CHROME_BROWSER_CLOUD_MANAGEMENT_NAME" /> に登録されているインスタンスには、このポリシーは適用されません。
-
-<ph name="MAC_OS_NAME" /> の場合、MDM によって管理されているインスタンス、MCX によってドメインに参加しているインスタンス、または<ph name="CHROME_BROWSER_CLOUD_MANAGEMENT_NAME" /> に登録されているインスタンスには、このポリシーは適用されません。
-
-これらの信頼度の高いインスタンスでは、デフォルトの検索エンジンまたは新しいタブページの設定をオーバーライドする、ポリシーでインストールされた拡張機能は引き続き有効になります。
-
-有効に設定した場合、<ph name="PRODUCT_NAME" /> では、信頼度の低い環境でも、デフォルトの検索エンジンまたは新しいタブページの設定をオーバーライドする、ポリシーでインストールされた拡張機能のインストールと有効化の継続を許可します。
-
-無効に設定するか未設定の場合、<ph name="PRODUCT_NAME" /> は、信頼度の低い環境では、デフォルトの検索エンジンまたは新しいタブページの設定をオーバーライドする、ポリシーでインストールされた拡張機能が、インストールされないようにします。すでにインストールされている場合は削除します。
-
-影響を受ける拡張機能が更新され、これらの設定をオーバーライドしなくなった場合、<ph name="PRODUCT_NAME" /> は 7 日以内にその拡張機能を自動的にインストールします。
-
-これは一時的なポリシーであり、今後のリリースで削除されます。</translation>
 <translation id="3345323903592385588">インストーラで VM 構成が表示される順序。複数の VM 構成が指定されている場合は、display_order 値が小さいものから表示されます。デフォルトは 0 です。</translation>
 <translation id="3349823333182687926">このポリシーでは、ウィンドウとタブのキャプチャの使用を許可する URL パターンのリストを設定できます。
 
@@ -4049,6 +4064,15 @@ Microsoft Outlook カードには、追加の管理者設定が必要です。Ch
 
 これは、サポート終了となった <ph name="WINDOW_PLACEMENT_ALLOWED_FOR_URLS_POLICY_NAME" /> ポリシーに代わるものです。</translation>
 <translation id="3568762199045490351">タイムアウトを 0 ミリ秒に設定した JavaScript setTimeout() に 1 ミリ秒のタイムアウトを含める。</translation>
+<translation id="3571041729497998928">このポリシーでは、<ph name="PROVISION_MANAGED_CLIENT_CERTIFICATE_FOR_USER_POLICY_NAME" /> が有効になっている場合にプロビジョニングされる管理対象クライアント証明書を設定できます。
+
+<ph name="COMMON_NAME_SOURCE_FIELD" /> フィールドでは、証明書のサブジェクトの共通名（CN）のソースを指定します。
+
+- 未設定の場合、または <ph name="PROFILE_ID_VALUE" /> に設定されている場合、証明書のサブジェクトの共通名はブラウザのプロファイル ID に設定されます。
+
+- <ph name="COMPUTER_NAME_VALUE" /> に設定すると、ユーザーがデバイス シグナルの共有に同意しているか管理対象ブラウザに関連付けられている場合、証明書のサブジェクトの共通名はそのマシンのホスト名に設定されます。それ以外の場合は、ブラウザのプロファイル ID（<ph name="PROFILE_ID_VALUE" />）にフォールバックされます。<ph name="ANDROID_NAME" /> では、許可されている場合、<ph name="COMPUTER_NAME_VALUE" /> はデバイス名を使用します（未設定の場合はハードウェア モデルにフォールバックされ、利用できない場合は <ph name="PROFILE_ID_VALUE" /> にフォールバックされます）。<ph name="IOS_NAME" /> では、<ph name="COMPUTER_NAME_VALUE" /> は MDM 管理対象アプリ構成の <ph name="DEVICE_NAME_KEY" /> キーを使用します（未設定または空の場合は <ph name="PROFILE_ID_VALUE" /> にフォールバックされます）。注: このプロパティを <ph name="COMPUTER_NAME_VALUE" /> に設定すると、プロファイル スコープの証明書でデバイスレベルのプロパティが使用されます。この場合、マシンのホスト名（または <ph name="ANDROID_NAME" /> のデバイス名、または <ph name="IOS_NAME" /> の MDM デバイス名）が証明書に含まれることになるため、管理対象外のデバイスや共有デバイスでプライバシー上の懸念が生じます。
+
+<ph name="PROVISION_MANAGED_CLIENT_CERTIFICATE_FOR_USER_POLICY_NAME" /> が無効または未設定の場合、このポリシーは無視されます。</translation>
 <translation id="3574450691573438824">デバイスのシステムログのアップロードを無効にする</translation>
 <translation id="357461884473178606">すべての HTTP 認証スキームを許可するプロキシ サーバーのリスト</translation>
 <translation id="3575011234198230041">HTTP 認証</translation>
@@ -4255,21 +4279,6 @@ HTTPS 用の RSA 証明書に両方を含める必要があります。</transla
 <translation id="370314752761795411"><ph name="MS_WIN_NAME" /> へのログイン時に <ph name="PRODUCT_NAME" /> を起動する</translation>
 <translation id="3711895659073496551">停止する</translation>
 <translation id="3712861436661566358">プロファイル分離を強制適用する</translation>
-<translation id="3715589988915487768"><ph name="PRODUCT_NAME" /> がプロキシ構成を動的に取得するために使用するプロビジョニング ドメイン（PvD）のリストを設定します。
-
-このポリシーでは、RFC 8801（「プロビジョニング ドメイン名とデータの検出」）で定義されているプロビジョニング ドメインを表すドメイン名またはリソース URI のリストを指定できます。ブラウザは、各 PvD について、既知のエンドポイント パス「https://[<ph name="PROXY_PROVISIONING_DOMAINS_PVD_ID" />]/.well-known/pvd」に HTTPS リクエストを送信して、対応する JSON 構成を解決します。
-
-リストの各エントリでは、以下を指定します。
-
-* <ph name="PROXY_PROVISIONING_DOMAINS_PVD_ID" />: プロビジョニング ドメインの識別子（ドメイン名）。
-
-* <ph name="PROXY_PROVISIONING_DOMAINS_AUTH_CONFIG" />: オプションの認証構成。未構成または「なし」に設定した場合、認証は行われません。「profile_bearer_token」に設定した場合、ブラウザはログインしているメイン アカウントの指定されたスコープで OAuth2 アクセス トークンを取得し、「Authorization」ヘッダーに「Bearer」トークンとして付加します。
-
-* <ph name="PROXY_PROVISIONING_DOMAINS_EXTRA_HEADERS" />: PvD エンドポイントをクエリする際に含めるカスタム HTTP ヘッダーのオプションのリスト。「profile_id」（デバイス上のブラウザ プロファイルの安定した一意の ID を表し、プロファイルごとの構成のターゲティングを可能にする）や「accept_language」（ブラウザの優先言語を表す）などの動的な値を挿入できます。
-
-取得した構成は、RFC 8801 スキーマに従って解析されます。PvD の JSON ペイロードのプロキシ構成関連のルーティング ルールとプロキシのみが適用されます。このポリシーを未設定のままにした場合、プロビジョニング ドメインはクエリされず、プロキシ構成の取得にも使用されません。
-
-このポリシーをユーザーレベルで設定できるのは、ユーザーがブラウザに関連付けられている場合、ブラウザが管理対象外の場合、または <ph name="ENABLE_PROXY_OVERRIDE_RULES_FOR_ALL_USERS_POLICY_NAME" /> ポリシーが 1 に設定されている場合のみです。</translation>
 <translation id="3719826155360621982">ホームページ</translation>
 <translation id="3724039569609354541">ウェブサイトがネットワーク エンドポイントにリクエストできるかどうかを指定する場合にデフォルトの動作を使用する</translation>
 <translation id="3726715125055227414">このポリシーでは、<ph name="PRODUCT_OS_NAME" /> で優先する TLS 1.3 の鍵交換アルゴリズム（サポートされているグループ）の順序を指定し、ログイン画面からネットワーク リクエストを行う際に、特定のコンプライアンス体制で承認されたアルゴリズムの優先順序を反映するように設定します。
@@ -4347,6 +4356,11 @@ Protected Audience API のサポート終了により、このポリシーは <p
 <translation id="3762520180381586267">このポリシーを有効に設定した場合、<ph name="PRODUCT_OS_NAME" /> ではユーザーがデバイスを終了したときに再起動します。<ph name="PRODUCT_OS_NAME" /> では、UI 内の終了ボタンがすべて再起動ボタンに置き換えられます。ユーザーが電源ボタンを使ってデバイスを終了した場合は、このポリシーを有効に設定していても自動的に再起動されることはありません。
 
       このポリシーを無効に設定するか未設定のままにした場合、<ph name="PRODUCT_OS_NAME" /> ではユーザーがそのままデバイスを終了できます。</translation>
+<translation id="3762607777646064718">このポリシーを True に設定した場合、エンタープライズ ポリシーによってインストールされた拡張機能に対して Enterprise Hardware Platform API の使用が許可されます。
+
+      このポリシーを False に設定するか未設定のままにした場合、拡張機能に対して API の使用は禁止されます。
+
+      注: このポリシーはコンポーネントの拡張機能にも適用されます。</translation>
 <translation id="376375951585423504">永続的な割り当てを無効にする。</translation>
 <translation id="3765260570442823273">アイドル時のログアウト警告メッセージの表示期間</translation>
 <translation id="3766695867369523703">サードパーティのストレージ パーティションをデフォルトで許可する。</translation>
@@ -5046,6 +5060,9 @@ URL パターンは、<ph name="DIRECT_SOCKETS_ALLOWED_FOR_URLS_POLICY_NAME" /> 
 ドメインは、完全修飾ドメイン名（FQDN）の形式か、特別なワイルドカード接頭辞「*」を使用したドメイン サフィックスの形式で指定します。
 
 ドメインの形式が正しくない場合は無視されます。</translation>
+<translation id="4238444187386513363">このポリシーを All（0）に設定するか未設定のままにした場合、ユーザーは Certificate Manager を使用して、ユーザーが取り込んだ CA 証明書の信頼設定と制約の読み込み、削除、編集を行うことができます。組み込みの（Chrome Root Store の）証明書の信頼設定をユーザーが変更することはできません。このポリシーを None（2）に設定した場合、ユーザーは CA 証明書を表示できます（管理はできません）。
+
+UserOnly（1）オプションは非推奨となり、All（0）と同じように動作します。</translation>
 <translation id="4238777612788632629">バージョンが古い場合に再起動を促す</translation>
 <translation id="4239692047060622956">このポリシーは、<ph name="PRODUCT_OS_NAME" /> のクリップボードの履歴機能の有効化を制御します。
 
@@ -5072,6 +5089,9 @@ URL パターンは、<ph name="DIRECT_SOCKETS_ALLOWED_FOR_URLS_POLICY_NAME" /> 
 
 このポリシーを未設定のままにした場合、すべてのサイトでグローバル デフォルト値が使用されます。デフォルト値は、<ph name="DEFAULT_IDLE_DETECTION_SETTING_POLICY_NAME" />（アイドル状態の検出のデフォルト設定）ポリシーで設定されていればその値、設定されていなければユーザーの個人設定の値になります。</translation>
 <translation id="4248277954659222481">メディアの自動再生を許可する URL パターンのリストを指定する</translation>
+<translation id="4248722430554973477">このポリシーを True に設定すると、<ph name="PRODUCT_NAME" /> で起動時にデフォルトのブラウザであるかが常に確認され、可能であれば自動的に登録されます。このポリシーを False に設定した場合、<ph name="PRODUCT_NAME" /> でデフォルトであるかどうかが確認されなくなり、このオプションに対するユーザー制御がオフになります。このポリシーを未設定のままにした場合は、<ph name="PRODUCT_NAME" /> でデフォルトに指定するかどうかをユーザーが制御でき、またデフォルトにしない場合はユーザー通知が表示されるかどうかを制御できます。注: <ph name="MS_WIN_NAME" /> 管理者の場合は、Windows 7 が稼働するマシンについてのみ、この設定をオンにできます。それ以後のバージョンについては、<ph name="PRODUCT_NAME" /> を <ph name="HTTPS_PROTOCOL" /> プロトコルと <ph name="HTTP_PROTOCOL" /> プロトコル（必要に応じて <ph name="FTP_PROTOCOL" /> プロトコルとその他のファイル形式）のハンドラにする、「デフォルトのアプリケーション関連付け」ファイルをデプロイする必要があります。詳しくは、Chrome ヘルプ（https://support.google.com/chrome?p=make_chrome_default_win）をご覧ください。
+
+      <ph name="ANDROID_NAME" /> では、<ph name="PRODUCT_NAME" /> をデフォルトのブラウザとして自動的に登録することはできません。このポリシーを True に設定した場合、<ph name="PRODUCT_NAME" /> で初回起動後に、デフォルトのブラウザに設定するよう求めるメッセージは自動的に表示されません。このポリシーを False に設定した場合、初回起動時を含め、<ph name="PRODUCT_NAME" /> をデフォルトのブラウザに設定するよう求めるメッセージは表示されず、設定とアプリのメニューで、このオプションのユーザー コントロールが非表示になります。管理対象デバイスでデフォルトのブラウザを設定するには、<ph name="ANDROID_NAME" /> 管理ソリューションのデフォルトのアプリポリシーを使用します。</translation>
 <translation id="4250680216510889253">いいえ</translation>
 <translation id="4251370222792468420">iOS で特定の種類の混合コンテンツ（HTTPS サイトの HTTP）サブリソースのアップグレードを試行します。
 詳しくは https://chromium.googlesource.com/chromium/src/+/main/docs/security/autoupgrade-mixed.md をご覧ください。
@@ -5343,6 +5363,23 @@ WebSQL は M112 で削除されました。</translation>
 <translation id="4447668084338250480">イントラネット リダイレクトの処理</translation>
 <translation id="4449469846627734399">電力ピークシフトの曜日の設定を指定する</translation>
 <translation id="4449545651113180484">画面を時計回りに 270 度回転</translation>
+<translation id="4451614606665615389"><ph name="PRODUCT_NAME" /> がプロキシ構成を動的に取得するために使用するプロビジョニング ドメイン（PvD）のリストを設定します。
+
+このポリシーでは、RFC 8801（「プロビジョニング ドメイン名とデータの検出」）で定義されているプロビジョニング ドメインを表すドメイン名（任意でポートを追加可能、例: 「api.prod.securegateway.goog:443」）のリストを指定できます。ブラウザは、各 PvD について、既知のエンドポイント パス「https://<ph name="PROXY_PROVISIONING_DOMAINS_PVD_ID" />/.well-known/pvd」に HTTPS リクエストを送信して、対応する JSON 構成を解決します。
+
+リストの各エントリでは、以下を指定します。
+
+* <ph name="PROXY_PROVISIONING_DOMAINS_PVD_ID" />: プロビジョニング ドメインの識別子。URL スキーム（「https://」など）やパスは含めず、ドメイン名（任意で末尾に「:port」を追加可能）で指定します。
+
+* <ph name="PROXY_PROVISIONING_DOMAINS_AUTH_CONFIG" />: オプションの認証構成。未構成または「なし」に設定した場合、認証は行われません。「profile_bearer_token」に設定した場合、ブラウザはログインしているメイン アカウントの指定されたスコープで OAuth2 アクセス トークンを取得し、「Authorization」ヘッダーに「Bearer」トークンとして付加します。
+
+* <ph name="PROXY_PROVISIONING_DOMAINS_EXTRA_HEADERS" />: PvD エンドポイントをクエリする際に含めるカスタム HTTP ヘッダーのオプションのリスト。「profile_id」（デバイス上のブラウザ プロファイルの安定した一意の ID を表し、プロファイルごとの構成のターゲティングを可能にする）、「accept_language」（ブラウザの優先言語を表す）、「is_isolated_mode」（バージョン 161 以降で使用可能、リクエストがアイソレート モードの企業プロファイルから送信されたかどうかに応じて「true」または「false」に展開される）などの動的な値を挿入できます。
+
+取得した構成は、RFC 8801 スキーマに従って解析されます。PvD の JSON ペイロードのプロキシ構成関連のルーティング ルールとプロキシのみが適用されます。このポリシーを未設定のままにした場合、プロビジョニング ドメインはクエリされず、プロキシ構成の取得にも使用されません。
+
+このポリシーをユーザーレベルで設定できるのは、ユーザーがブラウザに関連付けられている場合、ブラウザが管理対象外の場合、または <ph name="ENABLE_PROXY_OVERRIDE_RULES_FOR_ALL_USERS_POLICY_NAME" /> ポリシーがマシンレベルで 1 に設定されている場合のみです。プラットフォーム管理の Android（EMM で管理される仕事用プロファイルまたは完全管理対象デバイス）および iOS（MDM で管理される）デバイスで、ユーザー スコープの <ph name="PROXY_PROVISIONING_DOMAINS_POLICY_NAME" /> を適用するには、Chrome ブラウザ クラウド管理のユーザーが関連付けられているか、マシンレベルで <ph name="ENABLE_PROXY_OVERRIDE_RULES_FOR_ALL_USERS_POLICY_NAME" /> を 1 に設定する必要があります。
+
+このポリシーは、通常のプロファイルとアイソレート モードの企業プロファイルに適用されます。「profile_bearer_token」認証を使用した構成を含め、シークレット モード、ゲスト プロファイル、Android の一時的なカスタムタブには適用されません。設定済みのプロビジョニング ドメインをユーザーが回避できないようにするには、<ph name="INCOGNITO_MODE_AVAILABILITY_POLICY_NAME" /> を設定してシークレット モードを無効にし（Android の一時的なカスタムタブはブロックされないことに注意してください）、<ph name="BROWSER_GUEST_MODE_ENABLED_POLICY_NAME" /> を設定してゲスト プロファイルを無効にします。</translation>
 <translation id="4452653762766030431">ChromeOS でネットワーク ファイル共有を使用できるかどうかを管理する</translation>
 <translation id="445270821089253489">レポートを送信するユーザーとデバイスの情報の種類を制御します。</translation>
 <translation id="4453913621209182880">背景のグラフィックありの印刷のみを許可する</translation>
@@ -5396,6 +5433,28 @@ WebSQL は M112 で削除されました。</translation>
 このポリシーを True（デフォルト）に設定した場合、新しい動作が有効になります。
 
 このポリシーを False に設定した場合、従来の動作が有効になります。</translation>
+<translation id="4489261656264197196">このポリシーを設定すると、特定の URL パターンでブロックする自動入力データのタイプを指定できます。
+
+ポリシーは、辞書のリストとして構成されます。各辞書には次の要素を含める必要があります。
+* 「url_pattern」: メインフレームのコンテンツ設定の URL パターン（例: 「https://[*.]example.com」）。
+* 「blocked_types」: ブロックする自動入力データのカテゴリを表す文字列のリスト。
+
+「blocked_types」に使用できる値は次のとおりです。
+* 「contact_info」: 連絡先情報の入力と保存をブロックします。
+* 「payments」: クレジット カードと支払い方法の入力と保存をブロックします。
+* 「identity_docs」: 身分証明書（パスポート、運転免許証、マイナンバー カードなど）の入力と保存をブロックします。
+* 「travel」: 旅行情報（フライトの予約、車両登録など）の入力と保存をブロックします。
+* 「shopping」: ショッピング情報（オンライン注文、配送など）の入力と保存をブロックします。
+* 「deals_and_rewards」: Google ウォレットの特典（プロモーション コードなど）とポイントカードの入力をブロックします（Windows、macOS、Linux、ChromeOS の Chrome 161 以降でサポート、Android と iOS では未サポート）。
+* 「all」: すべてのタイプの自動入力データの入力と保存をブロックします。
+
+サイトに対しデータタイプをブロックすると、そのサイトでは候補の生成と、そのタイプの新しいデータの保存またはインポートを促すメッセージが無効になります。
+
+URL がリスト内の複数のパターンに一致する場合は、一致するパターンのブロック対象となっているタイプがすべて統合されます（和集合としてマージ）。リスト内の無効な URL パターンは無視されます。
+
+このポリシーを未設定のままにした場合は、自動入力データのどのタイプもドメインによってブロックされません。
+
+有効な URL パターンについて詳しくは、https://chromeenterprise.google/policies/url-patterns をご覧ください。ワイルドカード（*）を使用できます。このパターンは、スキーム、ポート、パスを問わず、あらゆる URL に一致します。</translation>
 <translation id="4491607814095953976"><ph name="PRIVACY_SANDBOX_NAME" /> の広告測定設定を無効にできるかどうかを指定します</translation>
 <translation id="4492287494009043413">スクリーンショットの使用を無効にする</translation>
 <translation id="4494132853995232608">Wilco DTC</translation>
@@ -5613,15 +5672,6 @@ URL パターンは、<ph name="CONTROLLED_FRAME_BLOCKED_FOR_URLS_POLICY_NAME" /
 <translation id="4593391169954484940">ファイルの SHA-256 ハッシュです。</translation>
 <translation id="4594027034164195984">サードパーティの画像による認証プロンプトの表示を許可する</translation>
 <translation id="4594087525776615883">Chrome で荷物の追跡を許可する</translation>
-<translation id="4594467366027975448"><ph name="PRODUCT_NAME" /> でプロフィールのローミング コピーを保存する場合に使用するディレクトリを設定します。
-
-      このポリシーを設定し、<ph name="ROAMING_PROFILE_SUPPORT_ENABLED_POLICY_NAME" /> ポリシーが有効な場合、<ph name="PRODUCT_NAME" /> では、指定のディレクトリにプロフィールのローミング コピーが保存されます。<ph name="ROAMING_PROFILE_SUPPORT_ENABLED_POLICY_NAME" /> ポリシーが無効または未設定の場合、このポリシーで保存した値は使用されません。
-
-      使用できる変数のリストについては、https://www.chromium.org/administrators/policy-list-3/user-data-directory-variables をご覧ください。
-
-      Windows 以外のプラットフォームの場合、このポリシーを作業用のローミング プロフィールに設定する必要があります。
-
-      Windows の場合、このポリシーを未設定のままにすると、デフォルトのローミング プロフィール パスが使用されます。</translation>
 <translation id="4596517047440640833">PIN のロック解除</translation>
 <translation id="4596742680861734343">デバイスでデバッグのネットワーク パケット キャプチャを許可します。
 
@@ -5749,17 +5799,6 @@ URL パターンは、<ph name="CONTROLLED_FRAME_BLOCKED_FOR_URLS_POLICY_NAME" /
       このポリシーを設定しない場合、フィルタは省略され、すべてのプリント サーバーが対象になります。
 
       このポリシーはサポートが終了しています。代わりに <ph name="EXTERNAL_PRINT_SERVERS_ALLOWLIST" /> を使用してください。</translation>
-<translation id="4667462525936265103">このポリシーでは、ユーザーが管理対象アカウントでコンテンツ エリアにログインした後に作成した管理対象プロファイルに既存の閲覧データを取り込むことを許可するかどうかを制御します。
-
-このポリシーを未設定のままにするか <ph name="USER_OPTIN_DATA_ENUM_NAME" />（値 1）に設定した場合、ユーザーは管理対象プロファイルに既存の閲覧データを取り込むかどうかを選択できます。プロファイル作成ダイアログのチェックボックスは、デフォルトでオフの状態で表示されます。
-
-このポリシーを <ph name="USER_OPTOUT_DATA_ENUM_NAME" />（値 2）に設定した場合、ユーザーは管理対象プロファイルに既存の閲覧データを取り込むかどうかを選択できます。プロファイル作成ダイアログのチェックボックスは、デフォルトでオンの状態で表示されます。このオプションは管理対象デバイスでのみ許可されます。
-
-このポリシーを <ph name="USER_ALWAYS_SEPARATE_DATA_ENUM_NAME" />（値 3）に設定した場合、ユーザーは管理対象プロファイルに既存の閲覧データを取り込めません。プロファイル作成ダイアログのチェックボックスは表示されません。
-
-管理対象プロファイルに既存の閲覧データを取り込むと、現在のプロファイルが管理対象となり、新しいプロファイルは作成されません。
-
-管理対象プロファイルに既存の閲覧データを取り込まない場合、新しいクリーンなプロファイルが作成されます。既存の閲覧データは管理対象外のプロファイルに残り、プロファイル選択ツールで引き続きアクセスできます。</translation>
 <translation id="4668325077104657568">デフォルト画像設定</translation>
 <translation id="4669292863736266737"><ph name="GLS_ENABLED" /> に設定した場合、Google 位置情報サービスは初期設定中オンになります（<ph name="DEFAULT_GEOLOCATION_SETTING_POLICY_NAME" /> ポリシーが <ph name="BLOCK_GEOLOCATION_SETTING" />に設定されている場合を除く）。このポリシーを <ph name="GLS_DISABLED" /> に設定するか未設定のままにした場合、位置情報サービスは設定中オフになります。
 
@@ -6495,6 +6534,13 @@ Attribution Reporting API のサポート終了により、このポリシーは
 
 このポリシーを無効にした場合、QR コード生成ツール機能は無効になります。</translation>
 <translation id="5170018694841697392">Google 検索でセーフサーチを強制的に適用しない</translation>
+<translation id="5171392554778260359">このポリシーにより、管理者は <ph name="PRODUCT_NAME" /> のテーマの色を設定できます。入力する文字列は「#RRGGBB」の形式に沿った有効な 16 進数色コードである必要があります。
+
+      このポリシーで有効な 16 進数色コードを指定した場合、その色に基づいたテーマが自動的に生成され、ブラウザに適用されます。ユーザーは、ポリシーで設定されたテーマを変更できません。
+
+      このポリシーを未設定のままにした場合、ユーザーはブラウザのテーマを自由に変更できます。
+
+      注: Android の場合、このポリシーはブラウザを再起動した後に適用されます。</translation>
 <translation id="5172109919208094208">このポリシーでは、ユーザーがアドレスバーでショートカットを使用してすばやく検索できるサイトのリストを指定します。ユーザーはアドレスバーにショートカットまたは @ショートカット（「@仕事」など）を入力し、Space キーまたは Tab キーを押して検索を開始できます。
 
 サイトごとに、<ph name="NAME_SITE_SEARCH_SETTINGS_FIELD" />、<ph name="SHORTCUT_SITE_SEARCH_SETTINGS_FIELD" />、<ph name="URL_SITE_SEARCH_SETTINGS_FIELD" /> のフィールドを指定する必要があります。
@@ -6983,6 +7029,7 @@ false に設定した場合、教師はこの機能にアクセスできませ�
       <ph name="DEVICE_MINIMUM_VERSION_POLICY_NAME" /> ポリシーで指定された警告期間内の場合は、ユーザーがログインした後、Chrome の管理ページにこのメッセージが表示されます。
       このポリシーを設定しないか、空白にした場合、上記の両方で自動更新の有効期限に関するデフォルトのメッセージが表示されます。
       自動更新の有効期限に関するメッセージは、書式設定なしのプレーン テキストにする必要があります。マークアップ形式は使用できません。</translation>
+<translation id="5446194691429257819">ユーザー証明書の管理をユーザーに許可する（非推奨）</translation>
 <translation id="544654037134815017">このポリシーでは、新しいタブページにカードを表示するかどうかを制御できます。カードには、各ユーザーの閲覧行動に基づいて、一般的なユーザーフローを開始するためのエントリ ポイントが示されます。
 
       このポリシーを有効に設定した場合、コンテンツが利用可能であれば新しいタブページにカードが表示されます。
@@ -7153,27 +7200,6 @@ https://wiki.samba.org/index.php/Samba_4.6_Features_added/changed#Kerberos_clien
 
       これは非推奨です。代わりに <ph name="PROMOTIONS_ENABLED_POLICY_NAME" /> を使用してください。</translation>
 <translation id="5556607617517096419">Borealis</translation>
-<translation id="5556933299171172140">このポリシーを設定すると、特定の URL パターンでブロックする自動入力データのタイプを指定できます。
-
-ポリシーは、辞書のリストとして構成されます。各辞書には次の要素を含める必要があります。
-* 「url_pattern」: メインフレームのコンテンツ設定の URL パターン（例: 「https://[*.]example.com」）。
-* 「blocked_types」: ブロックする自動入力データのカテゴリを表す文字列のリスト。
-
-「blocked_types」に使用できる値は次のとおりです。
-* 「contact_info」: 連絡先情報の入力と保存をブロックします。
-* 「payments」: クレジット カードと支払い方法の入力と保存をブロックします。
-* 「identity_docs」: 身分証明書（パスポート、運転免許証、マイナンバー カードなど）の入力と保存をブロックします。
-* 「travel」: 旅行情報（フライトの予約、車両登録など）の入力と保存をブロックします。
-* 「shopping」: ショッピング情報（オンライン注文、配送など）の入力と保存をブロックします。
-* 「all」: すべてのタイプの自動入力データの入力と保存をブロックします。
-
-サイトに対しデータタイプをブロックすると、そのサイトでは候補の生成と、そのタイプの新しいデータの保存またはインポートを促すメッセージが無効になります。
-
-URL がリスト内の複数のパターンに一致する場合は、一致するパターンのブロック対象となっているタイプがすべて統合されます（和集合としてマージ）。リスト内の無効な URL パターンは無視されます。
-
-このポリシーを未設定のままにした場合は、自動入力データのどのタイプもドメインによってブロックされません。
-
-有効な URL パターンについて詳しくは、https://chromeenterprise.google/policies/url-patterns をご覧ください。ワイルドカード（*）を使用できます。このパターンは、スキーム、ポート、パスを問わず、あらゆる URL に一致します。</translation>
 <translation id="5557753512027261467"><ph name="GOOGLE_DRIVE_NAME" /> オプションを表示する。</translation>
 <translation id="5558394213067608844">Wilco の診断とテレメトリー用コントローラを有効にする</translation>
 <translation id="5559079916187891399">このポリシーは Android アプリには適用されません。</translation>
@@ -7638,11 +7664,6 @@ URL がリスト内の複数のパターンに一致する場合は、一致す�
 <translation id="5882345429632338713">代替ブラウザ起動までの待機時間（ミリ秒）</translation>
 <translation id="5883015257301027298">デフォルトの Cookie 設定</translation>
 <translation id="5883631290631802010">リアルタイム翻訳を有効にする</translation>
-<translation id="5883955715467031292">ヘッダーの値。ブラウザが動的に展開するプレースホルダを含めることができます。
-
-* 「${profile_id}」: デバイス上の特定のブラウザ プロファイルを指す、安定した一意の識別子に展開されます（ブラウザのプロファイル ID サービスによって生成されます）。
-
-* 「${accept_language}」: ブラウザの現在の優先言語に展開されます。</translation>
 <translation id="5886280631293123880">このポリシーでは、ミューテーション イベントと呼ばれる、非推奨の削除されたプラットフォーム イベントのセットを一時的に再度オプトインします。
 このポリシーを有効に設定すると、通常のウェブユーザーに対してデフォルトで無効になっていても、ミューテーション イベントは引き続き発生します。このポリシーを無効に設定するか未設定のままにした場合、このイベントは発生しません。
 このポリシーは一時的な回避策で、M137 では機能しなくなります。</translation>
@@ -7908,6 +7929,7 @@ false に設定した場合、教師はこの機能にアクセスできませ�
 <translation id="6075316301208933536"><ph name="DEVICE_BATTERY_CHARGE_MODE_POLICY_NAME" /> が <ph name="DEVICE_BATTERY_CHARGE_CUSTOM_MODE_NAME" /> に設定されている場合、バッテリーの充電率（%）に基づいて充電を停止するタイミングを <ph name="DEVICE_BATTERY_CHARGE_CUSTOM_STOP_CHARGING_POLICY_NAME" /> の設定によってカスタマイズできます。<ph name="DEVICE_BATTERY_CHARGE_CUSTOM_START_CHARGING_POLICY_NAME" /> には <ph name="DEVICE_BATTERY_CHARGE_CUSTOM_STOP_CHARGING_POLICY_NAME" /> より 5% 以上低い値を指定してください。
 
       このポリシーを未設定のままにした場合、<ph name="DEVICE_BATTERY_CHARGE_STANDARD_MODE_NAME" /> のバッテリー充電モードが適用されます。</translation>
+<translation id="6075775203983932320">プロビジョニング ドメインの PvD ID。URL スキームやパスは含めず、ドメイン名（任意で「:port」を追加可能）で指定します。PvD の完全な URL は https://<ph name="PROXY_PROVISIONING_DOMAINS_PVD_ID" />/.well-known/pvd になります。</translation>
 <translation id="6077759101739558312">このポリシーを有効に設定した場合、セーフ ブラウジングでは指定ドメインが信頼され、危険なリソース（フィッシング、不正なソフトウェア、迷惑ソフトウェアなど）の確認は行われません。セーフ ブラウジングのダウンロード保護サービス（iOS ではサポートされていません）では、指定ドメインでホストされるダウンロードの確認は行われず、パスワード保護サービスでもパスワード再利用の確認は行われません。
 
 このポリシーを未設定のままにした場合、デフォルトのセーフ ブラウジング保護がすべてのリソースに適用されます。
@@ -8189,6 +8211,13 @@ Origin-Agent-Cluster HTTP ヘッダーは、オリジンキー エージェン�
 <translation id="626942726350419209">複数ファイルの自動ダウンロードをサイトに許可する</translation>
 <translation id="6270615143812355589">オーディオ入力を有効にする</translation>
 <translation id="6270791075656665237">QUIC を許可しない</translation>
+<translation id="627113547395002135">メモリを節約するため、タブの破棄（タブで使用されているメモリが解放され、次回表示したときに再読み込みする必要があります）を開始するまでに 1 つの <ph name="PRODUCT_NAME" /> インスタンスで使用できるメモリの量を設定します。
+
+      このポリシーを設定した場合、ブラウザのメモリ使用量が制限を超えると、メモリを節約するためタブの破棄が開始されます。ただし、ブラウザが常にこの制限を超えずに動作する保証はありません。1,024 より小さい値は 1,024 に切り上げられます。
+
+      このポリシーを設定しない場合、ブラウザでパソコンの物理メモリが少なくなったことが検出されたときにのみ、メモリの節約が試行されます。
+
+      <ph name="LINUX_OS_NAME" /> では、メモリ使用量はプロセス全体のプライベート メモリ使用量の合計として測定されます（<ph name="PRODUCT_NAME" /> のタスク マネージャーでの表示に対応）。<ph name="MS_WIN_NAME" /> と <ph name="MAC_OS_NAME" /> では、プロセスごとの常駐セットサイズの合計として測定されます。</translation>
 <translation id="6273015149273504999">
       ユーザーに操作を求めずにログイン画面でサイレント インストールするアプリと拡張機能のリストを指定します。ここで指定されたアプリや拡張機能をユーザーがアンインストールまたは無効化することはできません。
 
@@ -8414,25 +8443,6 @@ Origin-Agent-Cluster HTTP ヘッダーは、オリジンキー エージェン�
 <translation id="6383774771168138899"><ph name="MICROSOFT_ONE_DRIVE_NAME" /> と <ph name="MICROSOFT_365_NAME" /> の<ph name="CLOUD_UPLOAD_NAME" /> フローを設定する</translation>
 <translation id="6384542789059421431">ブラウザのサイドパネルにおけるデフォルトの検索エンジンの検索結果ページの表示を有効にします。</translation>
 <translation id="6389240462871677239">独立したウェブアプリのオリジンに Controlled Frame の使用を許可する</translation>
-<translation id="6393598243777822017">このポリシーでは、<ph name="PRODUCT_NAME" /> のサイドパネルやタブでの <ph name="GOOGLE_AI_MODE_PRODUCT_NAME" /> のスマートタブ共有機能を制御します。
-
-なお、このポリシーはウェブ上の <ph name="GOOGLE_AI_MODE_PRODUCT_NAME" /> には影響しません。このポリシーは、ユーザーが <ph name="PRODUCT_NAME" /> の使用時に情報を共有するかどうかのみを制御します。
-
-0 = ユーザーはページやファイルのコンテンツを <ph name="GOOGLE_AI_MODE_PRODUCT_NAME" /> と共有できます。
-
-1 = ユーザーはページやファイルのコンテンツを <ph name="GOOGLE_AI_MODE_PRODUCT_NAME" /> と共有できません。コンテキストを共有するためのエントリ ポイントとサイドパネルは無効になるか、非表示になります。
-
-<ph name="GOOGLE_SEARCH_PRODUCT_NAME" /> がユーザーのデフォルトの検索エンジンでない場合、この機能は無効になっているため、このポリシーは無視されます。
-
-このポリシーは、<ph name="AI_MODE_SETTINGS_POLICY_NAME" /> ポリシーとは関係なく動作します。<ph name="AI_MODE_SETTINGS_POLICY_NAME" /> ポリシーはアドレスバーまたは新しいタブページの検索ボックスのエントリ ポイントのみを制御し、このポリシーはサイドパネルやタブでのコンテキストの共有を制御します。
-
-また、このポリシーは、<ph name="GEMINI_SETTINGS_POLICY_NAME" /> を使用して無効にできる組み込みの <ph name="GOOGLE_GEMINI_PRODUCT_NAME" /> にも影響しません。
-
-<ph name="SEARCH_CONTENT_SHARING_SETTINGS_POLICY_NAME" /> が無効になっている場合、このポリシーは無視されます。
-
-このポリシーを未設定のままにした場合、動作は <ph name="GEN_AI_DEFAULT_SETTINGS_POLICY_NAME" /> ポリシーによって決まります。
-
-生成 AI 機能のデータ処理について詳しくは、https://support.google.com/chrome/a?p=generative_ai_settings をご覧ください。</translation>
 <translation id="6394350458541421998">このポリシーは <ph name="PRODUCT_OS_NAME" /> バージョン 29 で廃止されました。PresentationScreenDimDelayScale ポリシーを代わりに使用してください。</translation>
 <translation id="6397588391180665797">登録済みデバイスのユーザーのネットワーク設定を報告します。
 
@@ -9343,7 +9353,6 @@ SkyVault ユーザーのみ、つまり LocalUserFilesAllowed が false の場�
 このポリシーを「<ph name="AUTOMATED_NAME" />」に設定すると、<ph name="MICROSOFT_ONE_DRIVE_NAME" /> と <ph name="MICROSOFT_365_NAME" /> の<ph name="CLOUD_UPLOAD_NAME" /> フローが自動的に設定されます。該当する形式のファイルはデフォルトで <ph name="MICROSOFT_ONE_DRIVE_NAME" /> に移動され、ユーザーが開こうとすると <ph name="MICROSOFT_365_NAME" /> アプリで処理されます。
 
 このポリシーを未設定のままにした場合、通常のユーザーについては「<ph name="ALLOWED_NAME" />」に設定したのと同じように機能し、企業ユーザーについてはデフォルトで「<ph name="DISALLOWED_NAME" />」に設定されます。</translation>
-<translation id="6995141039241855398">プロビジョニング ドメインの PvD ID。PvD の完全な URL は https://[PvD-ID]/.well-known/pvd になります。</translation>
 <translation id="6999948519306285655">このポリシーはサポートが終了しています。代わりに <ph name="PROXY_SETTINGS_POLICY_NAME" /> を使用してください。
 
        このポリシーでは、プロキシ .pac ファイルへの URL を指定できます。このポリシーは、<ph name="PROXY_SETTINGS_POLICY_NAME" /> ポリシーを指定せずに、<ph name="PROXY_MODE_POLICY_NAME" /> で <ph name="PROXY_MODE_ENUM_PAC_SCRIPT" /> を選択した場合のみ適用されます。
@@ -9752,7 +9761,6 @@ EphemeralNetworkPolicies 機能がデフォルトで有効になると、この�
  * <ph name="TIMEZONE_AUTOMATIC_DETECTION_SEND_ALL_LOCATION_INFO" />: タイムゾーンの自動検出をオンの状態に維持します。Wi-Fi アクセス ポイント、近くの携帯電話基地局といった位置情報を継続的にサーバーに送信して、最も精度の高いタイムゾーン検出を行います。
 
 このポリシーを設定しないか、「Let users decide（ユーザーの指定による）」または「None（なし）」に設定した場合、ユーザーは <ph name="OS_SETTINGS_URL" /> にある通常の設定項目を使ってタイムゾーンの自動検出を制御できます。注: このポリシーを使用してタイムゾーンを自動解決する場合は、必ず <ph name="CROS_GLS_POLICY_NAME" /> ポリシーを <ph name="GLS_ALLOWED" /> または <ph name="GLS_ONLY_ALLOWED_FOR_SYSTEM" /> に設定してください。</translation>
-<translation id="7179187054027029272">このポリシーを True に設定するか未設定のままにした場合、適切な権限を持つユーザー、アプリ、拡張機能は、ウェブ コンテンツだけが表示される全画面モードに移行できます。このポリシーを False に設定した場合、ユーザー、アプリ、拡張機能は全画面モードに移行できません。</translation>
 <translation id="7180529638251181928"><ph name="YOUTUBE_PRODUCT_NAME" /> で制限モードを強制的に適用しない</translation>
 <translation id="718126088895133062">このポリシーでは、このデバイスの <ph name="PLUGIN_VM_NAME" /> のライセンス ユーザー ID を指定します。</translation>
 <translation id="7182622189057326705">このポリシーは非推奨となり、Chrome から共有クリップボード機能が削除されたため、無視されます。
@@ -10603,6 +10611,11 @@ Internet Explorer の <ph name="IEEM_SITELIST_POLICY" /> ポリシーについ�
       注: <ph name="FLASH_PLUGIN_NAME" /> を実行できるウェブサイトを管理するには、<ph name="DEFAULT_PLUGINS_SETTING_POLICY_NAME" />、<ph name="PLUGINS_ALLOWED_FOR_URLS_POLICY_NAME" />、<ph name="PLUGINS_BLOCKED_FOR_URLS_POLICY_NAME" /> のポリシーをご覧ください。</translation>
 <translation id="7801163363326128751">メモリセーバー モードの節約設定を変更する</translation>
 <translation id="7802903687499576891">WebSocket に対するバックフォワード キャッシュを許可する（キャッシュ保存時に切断する）。</translation>
+<translation id="7803746915083973120">このポリシーでは、ブラウザで破棄しないようにする URL のパターンを <ph name="URL_BLOCKLIST_POLICY_NAME" /> フィルタ形式で指定できます。
+      この例外は、メモリ負荷の発生時や高効率モード時のページ破棄に適用されます。
+      破棄されたページはアンロードされ、リソースは完全に再利用されます。関連付けられたタブはタブストリップに残り、表示すると完全に再読み込みされます。
+      Android では、デバイスのメモリ不足時に、一致するページのプロセスがオペレーティング システムによって終了されることがあります。このポリシーは、一致するページがブラウザで破棄されるのを防ぎ、それらのバックグラウンド プロセスの優先度を引き上げます。このポリシーへの変更は、ブラウザが主導する破棄処理にはすぐに適用されますが、すでに開いているタブのバックグラウンド プロセスの優先度は、タブが表示、移動、再読み込みされるか、ブラウザが再起動されるまで変更されません。
+      </translation>
 <translation id="7804859754080118507">登録済みデバイスのネットワーク接続と電波強度のイベントを報告します。
 
       このポリシーを false に設定するか未設定のままにした場合、この情報は報告されません。
@@ -10899,11 +10912,6 @@ Topics API のサポート終了により、このポリシーは <ph name="PROD
           このポリシーの値はミリ秒単位とし、アイドル待ちの時間と同じかそれより短い時間を指定できます。</translation>
 <translation id="7992613144342460685">ウィンドウの配置に関する権限を許可するサイトを指定する</translation>
 <translation id="7995610550667275367">スキャン（バージョン 87 以降でサポート）</translation>
-<translation id="7997288303774758253">このポリシーでは、デバイス管理サービスにユーザー ポリシー情報を照会する間隔（ミリ秒単位）を指定できます。有効な値の範囲は 1,800,000（30 分）～86,400,000（1 日）です。この範囲外の値を指定すると、最も近い範囲内の値に修正されます。ただし、Android と iOS では、この範囲を超える値は 604,800,000（1 週間）に修正されます。
-
-      このポリシーを未設定のままにした場合、デフォルト値の 3 時間（Android と iOS では 1 日）が使用されます。
-
-      注: ポリシーが変更された場合はポリシー通知により更新が強制的に行われるので、頻繁な更新は不要になります。したがって、プラットフォームがこの通知に対応している場合は、更新の間隔は 24 時間となります（デフォルト値とこのポリシーの値は無視されます）。</translation>
 <translation id="7999023147219236247">アプリへの権限付与のリクエストに関するポリシーです。PERMISSION_POLICY_UNSPECIFIED: ポリシーを指定しません。権限に関するポリシーがどのレベルでも指定されていなければ、デフォルトで「PROMPT」の動作が適用されます。PROMPT: 権限を付与するよう促すメッセージをユーザーに表示します。GRANT: 自動的に権限を付与します。DENY: 自動的に権限の付与を拒否します。</translation>
 <translation id="7999336306414770162">デバイスの VPD 情報レポートを無効にする</translation>
 <translation id="7999818120028621358">データ漏洩防止イベントのレポートを有効にする</translation>
@@ -10955,6 +10963,25 @@ Topics API のサポート終了により、このポリシーは <ph name="PROD
 <translation id="8028814157747157754">デフォルトの検索プロバイダを有効にし、ユーザーに検索プロバイダ リストの変更を許可</translation>
 <translation id="8029201909194194377">リモート アクセス接続で許可する最長セッション継続時間</translation>
 <translation id="8030228699677851043">SharedWorker blob URL の動作を仕様に準拠させる</translation>
+<translation id="8031430905328161822">このポリシーでは、<ph name="PRODUCT_NAME" /> のサイドパネルやタブでの <ph name="GOOGLE_AI_MODE_PRODUCT_NAME" /> のスマートタブ共有機能を制御します。
+
+なお、このポリシーはウェブ上の <ph name="GOOGLE_AI_MODE_PRODUCT_NAME" /> には影響しません。このポリシーは、ユーザーが <ph name="PRODUCT_NAME" /> の使用時に情報を共有するかどうかのみを制御します。
+
+0 = ユーザーはページやファイルのコンテンツを <ph name="GOOGLE_AI_MODE_PRODUCT_NAME" /> と共有できます。
+
+1 = ユーザーはページやファイルのコンテンツを <ph name="GOOGLE_AI_MODE_PRODUCT_NAME" /> と共有できません。コンテキストを共有するためのエントリ ポイントとサイドパネルは無効になるか、非表示になります。
+
+<ph name="GOOGLE_SEARCH_PRODUCT_NAME" /> がユーザーのデフォルトの検索エンジンでない場合、この機能は無効になっているため、このポリシーは無視されます。
+
+このポリシーは、<ph name="AI_MODE_SETTINGS_POLICY_NAME" /> ポリシーとは関係なく動作します。<ph name="AI_MODE_SETTINGS_POLICY_NAME" /> ポリシーはアドレスバーまたは新しいタブページの検索ボックスのエントリ ポイントのみを制御し、このポリシーはサイドパネルやタブでのコンテキストの共有を制御します。
+
+また、このポリシーは、<ph name="GEMINI_SETTINGS_POLICY_NAME" /> を使用して無効にできる組み込みの <ph name="GOOGLE_GEMINI_PRODUCT_NAME" /> にも影響しません。
+
+<ph name="SEARCH_CONTENT_SHARING_SETTINGS_POLICY_NAME" /> が無効になっている場合、このポリシーは無視されます。
+
+このポリシーを未設定のままにした場合、この機能は有効になります（<ph name="SEARCH_CONTENT_SHARING_SETTINGS_POLICY_NAME" /> が適用されます）。
+
+生成 AI 機能のデータ処理について詳しくは、https://support.google.com/chrome/a?p=generative_ai_settings をご覧ください。</translation>
 <translation id="8031651557770840616">生成 AI 壁紙を許可しない</translation>
 <translation id="8035570672225663428">アダプティブ充電モデルを有効にして、バッテリー寿命を延ばすため充電プロセスを保留する</translation>
 <translation id="8038007682032315784">すべてのウェブページで <ph name="SEARCH_SIDE_PANEL_FEATURE_NAME" /> を無効にする</translation>
@@ -11448,9 +11475,6 @@ M159 までは、この機能により、アプリやウェブページなどの
 <translation id="8399825694820904218">このポリシーに数字を設定した場合、<ph name="PRODUCT_NAME" /> はその数字で指定した間隔（ミリ秒単位）だけメッセージを表示してから、代替ブラウザを開きます。
 
 このポリシーを設定しないか、0 に設定した場合、指定された URL にアクセスすると、すぐに代替ブラウザが開きます。</translation>
-<translation id="8400225642589806131">このポリシーを <ph name="PROVISION_MANAGED_CLIENT_CERTIFICATE_FOR_BROWSER_ENABLED" />（値 1）に設定した場合、<ph name="PRODUCT_NAME" /> は管理対象ブラウザ セッションのクライアント証明書をデバイス管理サーバーにリクエストします。この証明書は、mTLS 接続などで使用できるようになります。
-
-このポリシーを <ph name="PROVISION_MANAGED_CLIENT_CERTIFICATE_FOR_BROWSER_DISABLED" />（値 0）に設定するか未設定のままにした場合、<ph name="PRODUCT_NAME" /> はクライアント証明書をリクエストできません。このポリシーが以前に有効になっていて、ブラウザの管理対象クライアント証明書がすでにプロビジョニングされている場合、証明書が削除されることはありませんが、mTLS 接続では使用できず、期限切れになると更新されません。</translation>
 <translation id="8401567123761348600">このポリシーでは、モーション センサーや光センサーなどのセンサーへのアクセスを許可するサイトの URL パターンリストを指定できます。
 
       このポリシーを未設定のままにした場合、<ph name="DEFAULT_SENSORS_SETTING_POLICY_NAME" /> が設定されていればその設定がすべてのサイトで使用され、設定されていなければユーザーの個人設定が適用されます。
@@ -11484,9 +11508,6 @@ M159 までは、この機能により、アプリやウェブページなどの
 
       このポリシーは、Chrome 115 以降で削除されます。</translation>
 <translation id="841395160262233331">ランチャーまたは検索キーでファンクション キーの動作を変更することはできない。ユーザーがこの設定を変更することはできない。</translation>
-<translation id="8415953438346821074">この設定を有効にした場合は、<ph name="PRODUCT_NAME" /> プロフィールに保存されている設定（ブックマーク、自動入力データ、パスワードなど）が、「ローミング」ユーザー プロフィール フォルダまたは管理者が <ph name="ROAMING_PROFILE_LOCATION_POLICY_NAME" /> ポリシーで指定した場所に保存されるファイルにも書き込まれます。このポリシーを有効にすると、クラウド同期は無効になります。
-
-      このポリシーを無効にするか未設定のままにした場合は、通常のローカル プロフィールのみが使用されます。</translation>
 <translation id="841729187602695836">ユーザーに確認せずに Idle Detection API の使用を許可するサイトの URL パターンのリストを指定できます。ブロックリストのエントリの優先度は許可リストのエントリより高く、許可リストのエントリの優先度は設定されたデフォルト値より高くなります。
 
 有効なサイトの URL パターンについて詳しくは、https://chromeenterprise.google/policies/url-patterns をご覧ください。ワイルドカード（<ph name="WILDCARD_VALUE" />）を使用できます。このポリシーでは、オリジンのみが照合されるため、URL パターンのパスは無視されます。
@@ -11519,7 +11540,6 @@ URL が許可リストとブロックリストの両方に一致する場合は�
 <translation id="8433186206711564395">ネットワーク設定</translation>
 <translation id="8433769814000220721">おすすめのコンテンツを有効にする</translation>
 <translation id="8435304381855818385">デフォルトの動的コードの設定</translation>
-<translation id="843609873781525167">このポリシーを True に設定すると、<ph name="PRODUCT_NAME" /> で起動時にデフォルトのブラウザであるかが常に確認され、可能であれば自動的に登録されます。このポリシーを False に設定した場合、<ph name="PRODUCT_NAME" /> でデフォルトであるかどうかが確認されなくなり、このオプションに対するユーザー制御がオフになります。このポリシーを未設定のままにした場合は、<ph name="PRODUCT_NAME" /> でデフォルトに指定するかどうかをユーザーが制御でき、またデフォルトにしない場合はユーザー通知が表示されるかどうかを制御できます。注: <ph name="MS_WIN_NAME" /> 管理者の場合は、Windows 7 が稼働するマシンについてのみ、この設定をオンにできます。それ以後のバージョンについては、<ph name="PRODUCT_NAME" /> を <ph name="HTTPS_PROTOCOL" /> プロトコルと <ph name="HTTP_PROTOCOL" /> プロトコル（必要に応じて <ph name="FTP_PROTOCOL" /> プロトコルとその他のファイル形式）のハンドラにする、「デフォルトのアプリケーション関連付け」ファイルをデプロイする必要があります。Chrome ヘルプ（https://support.google.com/chrome?p=make_chrome_default_win）をご覧ください。</translation>
 <translation id="8437147918598002525">HTTPS 優先モードを厳格モードで有効にする</translation>
 <translation id="8441105784056442638">完全復元機能を有効にする</translation>
 <translation id="844322176712318428">Translator API を許可する</translation>
@@ -11855,6 +11875,23 @@ URL が許可リストとブロックリストの両方に一致する場合は�
 <translation id="8637566476051166626">明示的に許可するネットワーク ポートを指定する</translation>
 <translation id="8643838501942693770">サードパーティ Cookie を許可し、ユーザーはこの設定を変更できる</translation>
 <translation id="864611373241249369"><ph name="LACROS_NAME" /> が無効になった後、すべてのデータの移行を試みる。</translation>
+<translation id="864871124205426504">信頼度の低い環境で、デフォルトの検索エンジンまたは新しいタブページの設定をオーバーライドする、ポリシーでインストールされた拡張機能（自動インストールまたは推奨）の許可を制御します。
+
+このポリシーは、信頼度の低い環境（ドメインやクラウド管理下にない、ポリシーがローカルに設定されたデバイスなど）にのみ適用されます。信頼度の高い環境は影響を受けません。
+
+<ph name="MS_WIN_NAME" /> の場合、<ph name="MS_AD_NAME" /> ドメインに参加しているインスタンス、<ph name="MS_AAD_NAME" /> に参加しているインスタンス、または <ph name="CHROME_BROWSER_CLOUD_MANAGEMENT_NAME" /> に登録されているインスタンスには、このポリシーは適用されません。
+
+<ph name="MAC_OS_NAME" /> の場合、MDM によって管理されているインスタンス、MCX によってドメインに参加しているインスタンス、または<ph name="CHROME_BROWSER_CLOUD_MANAGEMENT_NAME" /> に登録されているインスタンスには、このポリシーは適用されません。
+
+これらの信頼度の高いインスタンスでは、デフォルトの検索エンジンまたは新しいタブページの設定をオーバーライドする、ポリシーでインストールされた拡張機能は引き続き有効になります。
+
+有効に設定した場合、<ph name="PRODUCT_NAME" /> では、信頼度の低い環境でも、デフォルトの検索エンジンまたは新しいタブページの設定をオーバーライドする、ポリシーでインストールされた拡張機能のインストールと有効化の継続を許可します。
+
+無効に設定するか未設定の場合、<ph name="PRODUCT_NAME" /> は、信頼度の低い環境では、デフォルトの検索エンジンまたは新しいタブページの設定をオーバーライドする、ポリシーでインストールされた拡張機能が、インストールされないようにします。すでにインストールされている場合は削除します。
+
+影響を受ける拡張機能が更新され、これらの設定をオーバーライドしなくなった場合、<ph name="PRODUCT_NAME" /> は 7 日以内にその拡張機能を自動的にインストールします。
+
+このポリシーは M161 で削除されました。このバージョン以降、デフォルトの検索エンジンまたは新しいタブページの設定をオーバーライドする、ポリシーでインストールされた拡張機能は、信頼度の低い環境ではブロックされ、削除されます。</translation>
 <translation id="8648844602494595665">このポリシーでは、アドレスバーでの鍵アイコンの表示を管理します。
        Chrome M93 より、安全な接続を示すアドレスバーのアイコンが新しくなりました。
        このポリシーを有効にした場合、安全な接続に既存の鍵アイコンが使用されます。
@@ -12023,14 +12060,6 @@ JavaScript の最適化を無効にした場合（このポリシーの値を 2 
 このポリシーを有効に設定するか未設定のままにした場合、ツールバー、コンテキスト メニュー、拡張機能管理ページ（chrome://extensions）に、対象となる拡張機能のレビューと評価を行うためのネイティブ エントリ ポイントが表示されることがあります。
 
 このポリシーを無効に設定した場合、ネイティブ レビュー プロンプトと評価リンクはすべて表示が抑制され、利用不可となります。</translation>
-<translation id="8762128467207353085">リモートホストのブラウジング セッションから送信された WebAuthn API リクエストを実行できるリモート デスクトップ クライアント アプリのオリジンのリストです。
-
-このポリシーで指定したオリジンは、通常は要求できないリライング パーティ ID（RP ID）の WebAuthn リクエストを送信できます。
-
-有効な HTTPS オリジンのみが許可されます。ワイルドカードはサポートされていません。
-無効なエントリは無視されます。
-
-このポリシーは関連付けられたユーザーにのみ適用されます。</translation>
 <translation id="8765401957266318536"><ph name="PRODUCT_OS_NAME" /> でレンズとギャラリー アプリの統合を有効にする</translation>
 <translation id="8766308369516978190">このポリシーを有効に設定した場合、ユーザーはウェブで <ph name="ASSISTANT_PRODUCT_NAME" /> を使用できます（購入手続きやパスワード変更を迅速に行うためなど）。<ph name="ASSISTANT_PRODUCT_NAME" /> を使用するには、加えてユーザーによる同意が必要です。このポリシーが有効に設定されている場合でも、<ph name="ASSISTANT_PRODUCT_NAME" /> が実行されるのはユーザーが同意した場合のみです。
 
@@ -12738,13 +12767,6 @@ HTTPS 優先モードは、初期設定では厳格モードまたはバラン�
       このポリシーを false に設定した場合、<ph name="DEVICE_USER_ALLOWLIST_POLICY_NAME" />　に登録されているユーザーのみログインできます。
 
       このポリシーを true に設定するか、未設定のままにした場合、すべてのユーザーがログインできます。</translation>
-<translation id="963342674988073839">このポリシーは M156 でサポートが終了しています。代わりに <ph name="AUTOFILL_SETTINGS_POLICY_NAME" /> を使用してください。
-
-<ph name="AUTOFILL_CREDIT_CARD_ENABLED_POLICY_NAME" /> を無効にする現在の動作を維持するには、<ph name="AUTOFILL_SETTINGS_POLICY_NAME" /> を構成し、"url_pattern" を "*" に、"blocked_types" を ["payments"] に設定します。
-
-このポリシーを True に設定するか未設定のままにした場合、ユーザーは UI でクレジット カードの自動入力候補を制御できます。
-
-このポリシーを False に設定した場合、クレジット カード情報が候補として表示されたり、自動入力されたりすることはありません。また、ユーザーがウェブの利用中にクレジット カード情報を送信した場合もその情報が追加で保存されることはありません。</translation>
 <translation id="963375545567956229">このポリシーは非推奨になっており、M145 以降では無視されます。セーフ ブラウジングの詳細レポートは <ph name="PRODUCT_NAME" /> から削除されたため、このポリシーの設定に関係なく、<ph name="PRODUCT_NAME" /> から送信されなくなり、対応する設定もユーザーに表示されなくなります。
 
       <ph name="PRODUCT_NAME" /> から追加情報が送信されるようにしてセーフ ブラウジングの改善に役立てるには、代わりに <ph name="SAFE_BROWSING_PROTECTION_LEVEL_POLICY_NAME" /> ポリシーで保護強化機能を有効にしてください。

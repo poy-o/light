@@ -208,6 +208,10 @@ class MockToolbarUIDelegate
               (toolbar_ui_api::mojom::LhsChipIdentifier),
               (override));
   MOCK_METHOD(void,
+              OnLhsChipFocusChanged,
+              (toolbar_ui_api::mojom::LhsChipIdentifier, bool),
+              (override));
+  MOCK_METHOD(void,
               OnLhsChipExpandAnimationEnded,
               (toolbar_ui_api::mojom::LhsChipIdentifier),
               (override));
@@ -247,6 +251,11 @@ class MockToolbarUIDelegate
               ShowExtensionContextMenu,
               (extensions_bar::mojom::ExtensionActionIdPtr id,
                ui::mojom::MenuSourceType source),
+              (override));
+  MOCK_METHOD(void,
+              UpdateExtensionHoverCard,
+              (const std::optional<std::string>& extension_id,
+               toolbar_ui_api::mojom::ExtensionHoverCardUpdateType update_type),
               (override));
   MOCK_METHOD(
       (base::expected<toolbar_ui_api::mojom::AdjustOmniboxTextForCopyResultPtr,

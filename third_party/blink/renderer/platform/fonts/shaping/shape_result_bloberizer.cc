@@ -84,8 +84,8 @@ void ShapeResultBloberizer::SetText(
     DVLOG(4) << "   SetText text: "
              << StringView(text, from, to - from).ToString();
     cluster_ends_.resize(to - from);
-    for (size_t i = 0; i < cluster_starts.size() - 1; ++i) {
-      cluster_ends_[cluster_starts[i] - from] = cluster_starts[i + 1];
+    for (auto [curr, next] : std::views::pairwise(cluster_starts)) {
+      cluster_ends_[curr - from] = next;
     }
   } else {
     cluster_ends_.Shrink(0);
@@ -447,6 +447,10 @@ class ClusterStarts {
 
   void Finish(wtf_size_t from, wtf_size_t to) {
     std::sort(cluster_starts_.begin(), cluster_starts_.end());
+    // HarfBuzz reordering (e.g. RTL, GSUB) can emit clusters non-monotonically,
+    // so the last-seen check in Accumulate() may have stored duplicates.
+    auto dup = std::ranges::unique(cluster_starts_);
+    cluster_starts_.erase(dup.begin(), dup.end());
     DCHECK_EQ(std::ranges::adjacent_find(cluster_starts_),
               cluster_starts_.end());
     DVLOG(4) << "  Cluster starts: "

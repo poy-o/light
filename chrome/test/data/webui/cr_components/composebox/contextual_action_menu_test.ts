@@ -169,8 +169,7 @@ suite('ContextualActionMenu', () => {
         await microtasksFinished();
       });
 
-  // TODO(crbug.com/537768276): Test is flaky.
-  test.skip(
+  test(
       'Flyout scroll position retained when collapsing flyout, but reset when entire menu closes',
       async () => {
         actionMenu.remove();
@@ -200,6 +199,9 @@ suite('ContextualActionMenu', () => {
         assertTrue(!!trigger);
         trigger.dispatchEvent(new PointerEvent('pointerenter'));
         await microtasksFinished();
+        // Wait for the requestAnimationFrame scroll-to-top scheduled by
+        // updateFlyoutPosition_() so it does not overwrite scrollTop later.
+        await new Promise(resolve => requestAnimationFrame(resolve));
 
         const flyout = $$(actionMenu, '.share-tabs-flyout') as HTMLElement;
         assertTrue(!!flyout);
@@ -209,20 +211,28 @@ suite('ContextualActionMenu', () => {
         assertEquals(120, flyout.scrollTop);
 
         // Collapse flyout while main menu remains open.
-        trigger.dispatchEvent(new PointerEvent('pointerleave'));
-        asInternal(actionMenu).scheduleCloseTimer_();
+        triggerKeyDown(flyout, 'ArrowLeft');
         await microtasksFinished();
+        assertTrue(flyout.hidden);
+        // Force style and layout while hidden to verify scrollTop survives a
+        // display: none layout pass.
+        assertEquals('none', window.getComputedStyle(flyout).display);
+        assertEquals(0, flyout.offsetHeight);
 
         // Reopen flyout and verify scroll position is retained.
         trigger.dispatchEvent(new PointerEvent('pointerenter'));
         await microtasksFinished();
+        await new Promise(resolve => requestAnimationFrame(resolve));
         assertFalse(flyout.hidden);
         assertEquals(120, flyout.scrollTop);
 
         // Close entire menu.
+        const closePromise = eventToPromise('close', actionMenu);
         actionMenu.$.menu.close();
+        await closePromise;
         await microtasksFinished();
         assertFalse(actionMenu.$.menu.open);
+        assertTrue(flyout.hidden);
 
         // Reopen entire menu and verify flyout scroll position is reset to 0.
         actionMenu.showAt(actionMenu);
@@ -231,10 +241,13 @@ suite('ContextualActionMenu', () => {
 
         trigger.dispatchEvent(new PointerEvent('pointerenter'));
         await microtasksFinished();
+        await new Promise(resolve => requestAnimationFrame(resolve));
         assertFalse(flyout.hidden);
         assertEquals(0, flyout.scrollTop);
 
+        const finalClosePromise = eventToPromise('close', actionMenu);
         actionMenu.$.menu.close();
+        await finalClosePromise;
         await microtasksFinished();
       });
 
@@ -907,7 +920,12 @@ suite('ContextualActionMenu', () => {
                   intId} and composebox:${stringName}`);
         }
 
-        const newToolIconIds = [108];
+        const newToolIconIds = [
+          108,
+          // <if expr="_google_chrome">
+          109,
+          // </if>
+        ];
         for (const intId of newToolIconIds) {
           const intIcon = searchboxConfigIconset.createIcon(`${intId}`);
           assertTrue(
@@ -1163,6 +1181,23 @@ suite('ContextualActionMenu', () => {
         !!$$(actionMenu, `[data-model="${ModelMode.kGeminiProAutoroute}"]`));
     assertFalse(
         !!$$(actionMenu, `[data-model="${ModelMode.kGeminiRegular}"]`));
+  });
+
+  test('Renders tools and models outside the Mojom enums', async () => {
+    loadTimeData.overrideValues({useSearchboxConfigIconIds: false});
+    const unknownTool: number = 999;
+    const unknownModel: number = 999;
+    actionMenu.inputState = new MockInputState({
+      allowedTools: [unknownTool],
+      toolConfigs: [],
+      allowedModels: [unknownModel],
+      modelConfigs: [],
+    });
+    actionMenu.showAt(actionMenu);
+    await microtasksFinished();
+
+    assertTrue(!!$$(actionMenu, `[data-mode="${unknownTool}"]`));
+    assertTrue(!!$$(actionMenu, `[data-model="${unknownModel}"]`));
   });
 
   test('Browser tab suggestions respect allowedInputTypes', async () => {
@@ -4549,6 +4584,9 @@ suite('ContextualActionMenu', () => {
             actionMenu.showAt(actionMenu);
             await microtasksFinished();
             assertTrue(actionMenu.$.menu.open);
+            assertEquals(
+                'default',
+                getComputedStyle(actionMenu.$.menu.getDialog()).cursor);
             assertTrue(!!actionMenu.$.menu.style.getPropertyValue(
                 '--contextual-menu-max-height'));
           } finally {
@@ -5229,6 +5267,28 @@ suite('ContextualActionMenu', () => {
               '.share-tabs-flyout');
           assertTrue(!!flyout);
           assertEquals('left', flyout.getAttribute('data-position'));
+
+          // When neither right nor left fits on the secondary monitor, the
+          // flyout falls back to 'bottom' and clamps within secondary bounds.
+          Object.defineProperty(window, 'screen', {
+            configurable: true,
+            value: {
+              availLeft: 1920,
+              availTop: 100,
+              availWidth: 100,
+              availHeight: 720,
+            },
+          });
+          Object.defineProperty(window, 'screenX', {
+            configurable: true,
+            value: 1800,
+          });
+          asInternal(actionMenu).updateFlyoutPosition_();
+          await microtasksFinished();
+          assertEquals('bottom', flyout.getAttribute('data-position'));
+          assertEquals(
+              '0px',
+              flyout.style.getPropertyValue('--share-tabs-flyout-indent'));
         } finally {
           actionMenu.close();
           anchor.remove();

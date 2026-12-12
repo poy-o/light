@@ -15,7 +15,6 @@
 #include "base/check_op.h"
 #include "base/containers/flat_map.h"
 #include "base/containers/flat_set.h"
-#include "base/features.h"
 #include "base/memory/ptr_util.h"
 #include "base/metrics/field_trial_param_associator.h"
 #include "base/metrics/runtime_field_trial_overrides.h"
@@ -635,19 +634,8 @@ void ScopedFeatureList::InitWithFeaturesImpl(
       merged_features.enabled_feature_list.emplace_back(feature->name);
     }
   }
-  // If there is any parameter override, we need to disable parameter cache so
-  // that the FeatureParam doesn't pick up a cached value.
-  bool need_to_disable_parameter_cache = create_associated_field_trials;
   for (const auto& feature : disabled_features) {
     merged_features.disabled_feature_list.emplace_back(feature->name);
-    if (feature->name == features::kFeatureParamWithCache.name) {
-      // Reset the flag as the cache is already ordered to be disabled.
-      need_to_disable_parameter_cache = false;
-    }
-  }
-  if (need_to_disable_parameter_cache) {
-    merged_features.disabled_feature_list.emplace_back(
-        features::kFeatureParamWithCache.name);
   }
 
   InitWithMergedFeatures(std::move(merged_features),
@@ -674,10 +662,13 @@ void ScopedFeatureList::InitWithMergedFeatures(
 
   std::string current_enabled_features;
   std::string current_disabled_features;
+  std::string current_variation_country;
   const FeatureList* feature_list = FeatureList::GetInstance();
   if (feature_list && keep_existing_states) {
     feature_list->GetFeatureOverrides(&current_enabled_features,
                                       &current_disabled_features);
+    current_variation_country =
+        std::string(feature_list->GetVariationCountry(PassKey()));
   }
 
   std::vector<FieldTrial::State> all_states =
@@ -762,6 +753,9 @@ void ScopedFeatureList::InitWithMergedFeatures(
       merged_features.disabled_feature_list, /*enable_features=*/false);
 
   auto new_feature_list = std::make_unique<FeatureList>();
+  if (!current_variation_country.empty()) {
+    new_feature_list->SetVariationCountry(current_variation_country);
+  }
   new_feature_list->InitFromCommandLine(enabled, disabled);
   InitWithFeatureList(std::move(new_feature_list));
 }

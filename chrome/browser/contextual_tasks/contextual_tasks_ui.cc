@@ -40,6 +40,7 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/search_engines/ui_thread_search_terms_data.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/tab_list/tab_list_interface.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
@@ -102,6 +103,7 @@
 #include "ui/webui/buildflags.h"
 #include "ui/webui/tracked_element/tracked_element_handler_document_singleton.h"
 #include "ui/webui/webui_util.h"
+#include "url/origin.h"
 
 #if BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/flags/android/chrome_feature_list.h"
@@ -238,8 +240,6 @@ std::string EntryPointToString(omnibox::ChromeAimEntryPoint entry_point) {
       return "omnibox_contextual_suggestion";
     case omnibox::DESKTOP_CHROME_COBROWSE_OMNIBOX_POPUP_BUTTON:
       return "omnibox_popup_button";
-    case omnibox::DESKTOP_CHROME_CONTEXTUAL_CUE:
-      return "contextual_cue";
     case omnibox::DESKTOP_CHROME_PAGE_CONTEXT_MENU_ASK_GOOGLE:
       return "page_context_menu";
     case omnibox::DESKTOP_CHROME_APP_MENU_ASK_GOOGLE:
@@ -696,6 +696,10 @@ base::DictValue ContextualTasksUI::GetContextualTasksLoadTimeData(
 
   dict.Set("userAgentSuffix",
            contextual_tasks::GetContextualTasksUserAgentSuffix());
+  const url::Origin google_base_origin =
+      url::Origin::Create(GURL(UIThreadSearchTermsData().GoogleBaseURLValue()));
+  dict.Set("googleBaseOrigin",
+           google_base_origin.opaque() ? "" : google_base_origin.Serialize());
   dict.Set("handshakeMessage", GetEncodedHandshakeMessage());
 
   dict.Set("isSmallDeviceFormFactor",
@@ -1420,8 +1424,8 @@ void ContextualTasksUI::OnContextRetrievedForActiveTab(
     if (current_suggestion && composebox_handler_ &&
         std::ranges::contains(composebox_handler_->GetSelectedTabIds(),
                               current_suggestion->tab_id)) {
-      tabs::TabInterface* suggested_tab =
-          tabs::TabHandle(current_suggestion->tab_id).Get();
+      tabs::TabInterface* suggested_tab = contextual_tasks::GetTabForProfile(
+          current_suggestion->tab_id, GetProfile());
       if (suggested_tab && suggested_tab->GetContents() &&
           suggested_tab->GetContents()->GetLastCommittedURL() ==
               current_suggestion->url) {

@@ -51,6 +51,7 @@ import org.chromium.chrome.browser.actor.ActorMetrics;
 import org.chromium.chrome.browser.actor.ActorMetrics.ActorFetchTabIdStatus;
 import org.chromium.chrome.browser.actor.ActorTask;
 import org.chromium.chrome.browser.actor.ActorTaskState;
+import org.chromium.chrome.browser.actor.foreground_service.ActorForegroundServiceController;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.glic.GlicKeyedService;
 import org.chromium.chrome.browser.glic.GlicKeyedServiceFactory;
@@ -89,6 +90,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 /** Unit tests for {@link ActorTabStateHelper}. */
@@ -96,6 +98,7 @@ import java.util.concurrent.TimeUnit;
 @Config(shadows = {ShadowSystemClock.class})
 public class ActorTabStateHelperTest {
     private static final int TAB_ID = 100;
+    private static final int OTHER_TAB_ID = 102;
     private static final boolean IS_PINNED = false;
 
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
@@ -154,16 +157,34 @@ public class ActorTabStateHelperTest {
         when(mActorKeyedService.getActiveTasksCount()).thenReturn(1);
         when(mTabModel.iterator()).thenReturn(Collections.singletonList(mTab).iterator());
 
-        ActorTask mockTask = mock(ActorTask.class);
-        when(mockTask.getId()).thenReturn(500);
-        when(mockTask.isUnderActorControl()).thenReturn(true);
-        when(mockTask.getTabs()).thenReturn(Collections.singleton(TAB_ID));
-        when(mActorKeyedService.getActiveTasks()).thenReturn(Collections.singletonList(mockTask));
+        ActorTask activeTask = mockTask(500, Collections.singleton(TAB_ID));
+        when(activeTask.isUnderActorControl()).thenReturn(true);
+        when(mActorKeyedService.getActiveTasks()).thenReturn(Collections.singletonList(activeTask));
         when(mTabModel.getTabById(TAB_ID)).thenReturn(mTab);
 
         when(mPlaceholderTab.getId()).thenReturn(101);
         when(mTabModel.getTabRemover()).thenReturn(mTabRemover);
         setupPlaceholderCreationMocks(IS_PINNED);
+        TabStateExtractor.setTabStateForTesting(TAB_ID, new TabState());
+    }
+
+    private Tab addSecondTabToModel(int tabId) {
+        Tab secondTab = mock(Tab.class);
+        when(secondTab.getId()).thenReturn(tabId);
+        when(mTabModel.iterator()).thenReturn(Arrays.asList(mTab, secondTab).iterator());
+        when(mTabModel.indexOf(secondTab)).thenReturn(1);
+        when(mTabCreator.createFrozenTab(any(), anyInt(), eq(2), eq(TabLaunchType.FROM_RESTORE)))
+                .thenReturn(mPlaceholderTab);
+        TabStateExtractor.setTabStateForTesting(tabId, new TabState());
+        return secondTab;
+    }
+
+    private static ActorTask mockTask(int taskId, Set<Integer> tabIds) {
+        ActorTask task = mock(ActorTask.class);
+        when(task.getId()).thenReturn(taskId);
+        when(task.getState()).thenReturn(ActorTaskState.ACTING);
+        when(task.getTabs()).thenReturn(tabIds);
+        return task;
     }
 
     @Test
@@ -396,6 +417,163 @@ public class ActorTabStateHelperTest {
     }
 
     @Test
+    public void testDetachActiveBackgroundSessions_TaskWithoutTabs_DetachesGlicPinnedTab() {
+        setupDetachmentMocks();
+        ActorTask taskWithoutTabs = mockTask(500, Collections.emptySet());
+        when(taskWithoutTabs.getGlicPinnedTabs()).thenReturn(Collections.singleton(TAB_ID));
+        when(mActorKeyedService.getActiveTasks())
+                .thenReturn(Collections.singletonList(taskWithoutTabs));
+
+        List<BackgroundSession> sessions =
+                ActorTabStateHelper.detachActiveBackgroundSessions(
+                        mTabModelSelector, 42, mOnTabDetaching);
+
+        assertEquals(1, sessions.size());
+        assertEquals(Integer.valueOf(500), sessions.get(0).getTaskId());
+        assertEquals(mTab, sessions.get(0).getLastActiveTab());
+        assertEquals(
+                Integer.valueOf(101),
+                sessions.get(0).getTabDataList().get(0).getPlaceholderTabId());
+        assertEquals(42, sessions.get(0).getTabDataList().get(0).getTabWindowId());
+        verify(mTabRemover).removeTab(mTab, false);
+    }
+
+    @Test
+    public void testDetachActiveBackgroundSessions_NonContextualTaskWithoutTabs_NoTransition() {
+        setupDetachmentMocks();
+        ActorTask taskWithoutTabs = mockTask(500, Collections.emptySet());
+        when(taskWithoutTabs.getGlicPinnedTabs()).thenReturn(Collections.emptySet());
+        when(mActorKeyedService.getActiveTasks())
+                .thenReturn(Collections.singletonList(taskWithoutTabs));
+
+        List<BackgroundSession> sessions =
+                ActorTabStateHelper.detachActiveBackgroundSessions(
+                        mTabModelSelector, 42, mOnTabDetaching);
+
+        assertTrue(sessions.isEmpty());
+        verify(taskWithoutTabs).getGlicPinnedTabs();
+        verify(mOnTabDetaching, never()).onResult(any());
+        verify(mTabRemover, never()).removeTab(any(), anyBoolean());
+    }
+
+    @Test
+    public void testDetachActiveBackgroundSessions_TaskOwnsOtherTab_GlicPinnedTabNotDetached() {
+        setupDetachmentMocks();
+        Tab otherTab = addSecondTabToModel(OTHER_TAB_ID);
+        ActorTask owningTask = mockTask(600, Collections.singleton(OTHER_TAB_ID));
+        when(owningTask.getGlicPinnedTabs()).thenReturn(Collections.singleton(TAB_ID));
+        when(mActorKeyedService.getActiveTasks()).thenReturn(Collections.singletonList(owningTask));
+
+        List<BackgroundSession> sessions =
+                ActorTabStateHelper.detachActiveBackgroundSessions(
+                        mTabModelSelector, 42, mOnTabDetaching);
+
+        assertEquals(1, sessions.size());
+        assertEquals(Integer.valueOf(600), sessions.get(0).getTaskId());
+        assertEquals(Collections.singletonList(otherTab), sessions.get(0).getTabs());
+        assertEquals(1, sessions.get(0).getTabDataList().get(0).getOriginalTabIndex());
+        verify(mTabRemover).removeTab(otherTab, false);
+        verify(mTabRemover, never()).removeTab(mTab, false);
+    }
+
+    @Test
+    public void
+            testDetachActiveBackgroundSessions_TaskWithoutTabs_MultipleGlicPinnedTabs_DetachesOnlySelected() {
+        setupDetachmentMocks();
+        Tab otherTab = addSecondTabToModel(OTHER_TAB_ID);
+        when(mTabModel.index()).thenReturn(0);
+        when(mTabModel.getTabAt(0)).thenReturn(mTab);
+        ActorTask taskWithoutTabs = mockTask(500, Collections.emptySet());
+        when(taskWithoutTabs.getGlicPinnedTabs()).thenReturn(Set.of(TAB_ID, OTHER_TAB_ID));
+        when(mActorKeyedService.getActiveTasks())
+                .thenReturn(Collections.singletonList(taskWithoutTabs));
+
+        List<BackgroundSession> sessions =
+                ActorTabStateHelper.detachActiveBackgroundSessions(
+                        mTabModelSelector, 42, mOnTabDetaching);
+
+        assertEquals(1, sessions.size());
+        assertEquals(Integer.valueOf(500), sessions.get(0).getTaskId());
+        assertEquals(Collections.singletonList(mTab), sessions.get(0).getTabs());
+        verify(mTabRemover).removeTab(mTab, false);
+        verify(mTabRemover, never()).removeTab(otherTab, false);
+    }
+
+    @Test
+    public void
+            testDetachActiveBackgroundSessions_TaskWithoutTabs_MultipleNonSelectedGlicPinnedTabs_NoTransition() {
+        setupDetachmentMocks();
+        addSecondTabToModel(OTHER_TAB_ID);
+        when(mTabModel.index()).thenReturn(0);
+        when(mTabModel.getTabAt(0)).thenReturn(mTab);
+        ActorTask taskWithoutTabs = mockTask(500, Collections.emptySet());
+        when(taskWithoutTabs.getGlicPinnedTabs()).thenReturn(Set.of(OTHER_TAB_ID, 103));
+        when(mActorKeyedService.getActiveTasks())
+                .thenReturn(Collections.singletonList(taskWithoutTabs));
+
+        List<BackgroundSession> sessions =
+                ActorTabStateHelper.detachActiveBackgroundSessions(
+                        mTabModelSelector, 42, mOnTabDetaching);
+
+        assertTrue(sessions.isEmpty());
+        verify(mOnTabDetaching, never()).onResult(any());
+        verify(mTabRemover, never()).removeTab(any(), anyBoolean());
+    }
+
+    @Test
+    public void testDetachActiveBackgroundSessions_GlicPinnedTabOwnedByAnotherTask_KeepsOwner() {
+        setupDetachmentMocks();
+        ActorTask taskWithoutTabs = mockTask(500, Collections.emptySet());
+        when(taskWithoutTabs.getGlicPinnedTabs()).thenReturn(Collections.singleton(TAB_ID));
+        ActorTask owningTask = mockTask(600, Collections.singleton(TAB_ID));
+        when(mActorKeyedService.getActiveTasks())
+                .thenReturn(Arrays.asList(taskWithoutTabs, owningTask));
+
+        List<BackgroundSession> sessions =
+                ActorTabStateHelper.detachActiveBackgroundSessions(
+                        mTabModelSelector, 42, mOnTabDetaching);
+
+        assertEquals(1, sessions.size());
+        assertEquals(Integer.valueOf(600), sessions.get(0).getTaskId());
+        verify(mTabRemover, times(1)).removeTab(mTab, false);
+    }
+
+    @Test
+    public void testDetachActiveBackgroundSessions_ExperimentalTaskWithoutTabs_NoTransition() {
+        setupDetachmentMocks();
+        ActorTask experimentalTask = mockTask(500, Collections.emptySet());
+        when(experimentalTask.isExperimentalTriggering()).thenReturn(true);
+        when(experimentalTask.getGlicPinnedTabs()).thenReturn(Collections.singleton(TAB_ID));
+        when(mActorKeyedService.getActiveTasks())
+                .thenReturn(Collections.singletonList(experimentalTask));
+
+        List<BackgroundSession> sessions =
+                ActorTabStateHelper.detachActiveBackgroundSessions(
+                        mTabModelSelector, 42, mOnTabDetaching);
+
+        assertTrue(sessions.isEmpty());
+        verify(mOnTabDetaching, never()).onResult(any());
+        verify(mTabRemover, never()).removeTab(any(), anyBoolean());
+    }
+
+    @Test
+    public void testDetachActiveBackgroundSessions_PausedTaskWithoutTabs_NoTransition() {
+        setupDetachmentMocks();
+        ActorTask pausedTask = mockTask(500, Collections.emptySet());
+        when(pausedTask.getState()).thenReturn(ActorTaskState.PAUSED_BY_USER);
+        when(pausedTask.getGlicPinnedTabs()).thenReturn(Collections.singleton(TAB_ID));
+        when(mActorKeyedService.getActiveTasks()).thenReturn(Collections.singletonList(pausedTask));
+
+        List<BackgroundSession> sessions =
+                ActorTabStateHelper.detachActiveBackgroundSessions(
+                        mTabModelSelector, 42, mOnTabDetaching);
+
+        assertTrue(sessions.isEmpty());
+        verify(mOnTabDetaching, never()).onResult(any());
+        verify(mTabRemover, never()).removeTab(any(), anyBoolean());
+    }
+
+    @Test
     public void testCreateAndInsertPlaceholder_CreatesDormantPlaceholder() {
         setupPlaceholderCreationMocks(false);
 
@@ -585,7 +763,13 @@ public class ActorTabStateHelperTest {
 
     @Test
     public void testListenAndSelectTabOnAdded_nullSelector() {
-        ActorTabStateHelper.listenAndSelectTabOnAdded(null, mLayoutManager, TAB_ID);
+        ActorTabStateHelper.listenAndSelectTabOnAdded(
+                null,
+                mLayoutManager,
+                TAB_ID,
+                /* onTabSelected= */ null,
+                /* routingSource= */ ActorForegroundServiceController.ActorRoutingSource
+                        .NOTIFICATION);
         verify(mTabModel, never()).addObserver(any());
     }
 
@@ -595,7 +779,13 @@ public class ActorTabStateHelperTest {
         when(mTabModelSelector.isTabStateInitialized()).thenReturn(true);
         when(mTabModelSelector.getTabById(TAB_ID)).thenReturn(null);
 
-        ActorTabStateHelper.listenAndSelectTabOnAdded(mTabModelSelector, mLayoutManager, TAB_ID);
+        ActorTabStateHelper.listenAndSelectTabOnAdded(
+                mTabModelSelector,
+                mLayoutManager,
+                TAB_ID,
+                /* onTabSelected= */ null,
+                /* routingSource= */ ActorForegroundServiceController.ActorRoutingSource
+                        .NOTIFICATION);
 
         verify(mTabModel).addObserver(mTabModelObserverCaptor.capture());
         TabModelObserver tabModelObserver = mTabModelObserverCaptor.getValue();
@@ -614,7 +804,13 @@ public class ActorTabStateHelperTest {
         when(mTabModelSelector.getTabById(TAB_ID)).thenReturn(mTab);
         when(mTabModel.indexOf(mTab)).thenReturn(0);
 
-        ActorTabStateHelper.listenAndSelectTabOnAdded(mTabModelSelector, mLayoutManager, TAB_ID);
+        ActorTabStateHelper.listenAndSelectTabOnAdded(
+                mTabModelSelector,
+                mLayoutManager,
+                TAB_ID,
+                /* onTabSelected= */ null,
+                /* routingSource= */ ActorForegroundServiceController.ActorRoutingSource
+                        .NOTIFICATION);
 
         verify(mTabModelSelector).selectModel(false);
         verify(mTabModel).setIndex(0, TabSelectionType.FROM_USER);
@@ -635,7 +831,13 @@ public class ActorTabStateHelperTest {
                                 ActorMetrics.ACTOR_BACKGROUND_ACTUATION_ON_TAB_ADDED_LATENCY)
                         .build();
 
-        ActorTabStateHelper.listenAndSelectTabOnAdded(mTabModelSelector, mLayoutManager, TAB_ID);
+        ActorTabStateHelper.listenAndSelectTabOnAdded(
+                mTabModelSelector,
+                mLayoutManager,
+                TAB_ID,
+                /* onTabSelected= */ null,
+                /* routingSource= */ ActorForegroundServiceController.ActorRoutingSource
+                        .NOTIFICATION);
 
         watcher.assertExpected();
         verify(mTabModelSelector).selectModel(false);
@@ -651,7 +853,13 @@ public class ActorTabStateHelperTest {
         when(mTabModelSelector.getTabById(TAB_ID)).thenReturn(null).thenReturn(mTab);
         when(mTabModel.indexOf(mTab)).thenReturn(0);
 
-        ActorTabStateHelper.listenAndSelectTabOnAdded(mTabModelSelector, mLayoutManager, TAB_ID);
+        ActorTabStateHelper.listenAndSelectTabOnAdded(
+                mTabModelSelector,
+                mLayoutManager,
+                TAB_ID,
+                /* onTabSelected= */ null,
+                /* routingSource= */ ActorForegroundServiceController.ActorRoutingSource
+                        .NOTIFICATION);
 
         verify(mTabModel).addObserver(mTabModelObserverCaptor.capture());
         TabModelObserver observer = mTabModelObserverCaptor.getValue();
@@ -688,7 +896,13 @@ public class ActorTabStateHelperTest {
         when(mTabModelSelector.getTabById(TAB_ID)).thenReturn(null);
         when(mTabModel.indexOf(mTab)).thenReturn(0);
 
-        ActorTabStateHelper.listenAndSelectTabOnAdded(mTabModelSelector, mLayoutManager, TAB_ID);
+        ActorTabStateHelper.listenAndSelectTabOnAdded(
+                mTabModelSelector,
+                mLayoutManager,
+                TAB_ID,
+                /* onTabSelected= */ null,
+                /* routingSource= */ ActorForegroundServiceController.ActorRoutingSource
+                        .NOTIFICATION);
 
         verify(mTabModel).addObserver(mTabModelObserverCaptor.capture());
         TabModelObserver observer = mTabModelObserverCaptor.getValue();
@@ -733,7 +947,13 @@ public class ActorTabStateHelperTest {
                                 ActorMetrics.ACTOR_BACKGROUND_ACTUATION_ON_TAB_ADDED_LATENCY_WARM)
                         .build();
 
-        ActorTabStateHelper.listenAndSelectTabOnAdded(mTabModelSelector, mLayoutManager, TAB_ID);
+        ActorTabStateHelper.listenAndSelectTabOnAdded(
+                mTabModelSelector,
+                mLayoutManager,
+                TAB_ID,
+                /* onTabSelected= */ null,
+                /* routingSource= */ ActorForegroundServiceController.ActorRoutingSource
+                        .NOTIFICATION);
 
         verify(mTabModel).addObserver(mTabModelObserverCaptor.capture());
         TabModelObserver observer = mTabModelObserverCaptor.getValue();
@@ -765,7 +985,13 @@ public class ActorTabStateHelperTest {
                                 ActorMetrics.ACTOR_BACKGROUND_ACTUATION_ON_TAB_ADDED_LATENCY_WARM)
                         .build();
 
-        ActorTabStateHelper.listenAndSelectTabOnAdded(mTabModelSelector, mLayoutManager, TAB_ID);
+        ActorTabStateHelper.listenAndSelectTabOnAdded(
+                mTabModelSelector,
+                mLayoutManager,
+                TAB_ID,
+                /* onTabSelected= */ null,
+                /* routingSource= */ ActorForegroundServiceController.ActorRoutingSource
+                        .NOTIFICATION);
 
         verify(mTabModel).addObserver(mTabModelObserverCaptor.capture());
         TabModelObserver tabModelObserver = mTabModelObserverCaptor.getValue();
@@ -784,7 +1010,11 @@ public class ActorTabStateHelperTest {
     @Test
     public void testListenAndSelectTabOnAdded_invalidTabId_returnsNullImmediately() {
         ActorTabStateHelper.listenAndSelectTabOnAdded(
-                mTabModelSelector, mLayoutManager, Tab.INVALID_TAB_ID, mOnTabSelected);
+                mTabModelSelector,
+                mLayoutManager,
+                Tab.INVALID_TAB_ID,
+                mOnTabSelected,
+                ActorForegroundServiceController.ActorRoutingSource.NOTIFICATION);
 
         verify(mOnTabSelected).onResult(null);
         verify(mTabModelSelector, never()).getModel(anyBoolean());
@@ -799,7 +1029,11 @@ public class ActorTabStateHelperTest {
         when(mTabModel.indexOf(mTab)).thenReturn(0);
 
         ActorTabStateHelper.listenAndSelectTabOnAdded(
-                mTabModelSelector, mLayoutManager, TAB_ID, mOnTabSelected);
+                mTabModelSelector,
+                mLayoutManager,
+                TAB_ID,
+                mOnTabSelected,
+                ActorForegroundServiceController.ActorRoutingSource.NOTIFICATION);
 
         verify(mOnTabSelected).onResult(mTab);
         verify(mTabModelSelector).selectModel(false);
@@ -817,7 +1051,11 @@ public class ActorTabStateHelperTest {
                 ArgumentCaptor.forClass(TabModelSelectorObserver.class);
 
         ActorTabStateHelper.listenAndSelectTabOnAdded(
-                mTabModelSelector, mLayoutManager, TAB_ID, mOnTabSelected);
+                mTabModelSelector,
+                mLayoutManager,
+                TAB_ID,
+                mOnTabSelected,
+                ActorForegroundServiceController.ActorRoutingSource.NOTIFICATION);
 
         verify(mTabModel).addObserver(mTabModelObserverCaptor.capture());
         TabModelObserver observer = mTabModelObserverCaptor.getValue();
@@ -865,7 +1103,11 @@ public class ActorTabStateHelperTest {
                 ArgumentCaptor.forClass(TabModelSelectorObserver.class);
 
         ActorTabStateHelper.listenAndSelectTabOnAdded(
-                mTabModelSelector, mLayoutManager, TAB_ID, mOnTabSelected);
+                mTabModelSelector,
+                mLayoutManager,
+                TAB_ID,
+                mOnTabSelected,
+                ActorForegroundServiceController.ActorRoutingSource.NOTIFICATION);
 
         verify(mTabModelSelector).addObserver(selectorObserverCaptor.capture());
         TabModelSelectorObserver selectorObserver = selectorObserverCaptor.getValue();
@@ -893,7 +1135,12 @@ public class ActorTabStateHelperTest {
 
     @Test
     public void testListenAndSelectTabOnAdded_withCallback_nullSelector_invokesWithNull() {
-        ActorTabStateHelper.listenAndSelectTabOnAdded(null, mLayoutManager, TAB_ID, mOnTabSelected);
+        ActorTabStateHelper.listenAndSelectTabOnAdded(
+                null,
+                mLayoutManager,
+                TAB_ID,
+                mOnTabSelected,
+                ActorForegroundServiceController.ActorRoutingSource.NOTIFICATION);
 
         verify(mOnTabSelected).onResult(null);
     }
@@ -904,7 +1151,11 @@ public class ActorTabStateHelperTest {
         when(mTabModelSelector.getTabById(TAB_ID)).thenReturn(null);
 
         ActorTabStateHelper.listenAndSelectTabOnAdded(
-                mTabModelSelector, mLayoutManager, TAB_ID, mOnTabSelected);
+                mTabModelSelector,
+                mLayoutManager,
+                TAB_ID,
+                mOnTabSelected,
+                ActorForegroundServiceController.ActorRoutingSource.NOTIFICATION);
 
         Shadows.shadowOf(Looper.getMainLooper()).idle();
 
@@ -1141,7 +1392,11 @@ public class ActorTabStateHelperTest {
                         ActorFetchTabIdStatus.INVALID_ID);
 
         ActorTabStateHelper.listenAndSelectTabOnAdded(
-                mTabModelSelector, mLayoutManager, Tab.INVALID_TAB_ID, mOnTabSelected);
+                mTabModelSelector,
+                mLayoutManager,
+                Tab.INVALID_TAB_ID,
+                mOnTabSelected,
+                ActorForegroundServiceController.ActorRoutingSource.NOTIFICATION);
 
         watcher.assertExpected();
         verify(mOnTabSelected).onResult(null);
@@ -1154,7 +1409,12 @@ public class ActorTabStateHelperTest {
                         ActorMetrics.ACTOR_NOTIFICATION_FETCH_TAB_ID_STATUS,
                         ActorFetchTabIdStatus.TAB_NOT_FOUND);
 
-        ActorTabStateHelper.listenAndSelectTabOnAdded(null, mLayoutManager, TAB_ID, mOnTabSelected);
+        ActorTabStateHelper.listenAndSelectTabOnAdded(
+                null,
+                mLayoutManager,
+                TAB_ID,
+                mOnTabSelected,
+                ActorForegroundServiceController.ActorRoutingSource.NOTIFICATION);
 
         watcher.assertExpected();
         verify(mOnTabSelected).onResult(null);
@@ -1171,7 +1431,11 @@ public class ActorTabStateHelperTest {
                         ActorFetchTabIdStatus.TAB_NOT_FOUND);
 
         ActorTabStateHelper.listenAndSelectTabOnAdded(
-                mTabModelSelector, mLayoutManager, TAB_ID, mOnTabSelected);
+                mTabModelSelector,
+                mLayoutManager,
+                TAB_ID,
+                mOnTabSelected,
+                ActorForegroundServiceController.ActorRoutingSource.NOTIFICATION);
         Shadows.shadowOf(Looper.getMainLooper()).idle();
 
         watcher.assertExpected();
@@ -1190,7 +1454,11 @@ public class ActorTabStateHelperTest {
                         ActorFetchTabIdStatus.TAB_CLOSED);
 
         ActorTabStateHelper.listenAndSelectTabOnAdded(
-                mTabModelSelector, mLayoutManager, TAB_ID, mOnTabSelected);
+                mTabModelSelector,
+                mLayoutManager,
+                TAB_ID,
+                mOnTabSelected,
+                ActorForegroundServiceController.ActorRoutingSource.NOTIFICATION);
 
         watcher.assertExpected();
         verify(mOnTabSelected).onResult(null);
@@ -1209,7 +1477,11 @@ public class ActorTabStateHelperTest {
                         ActorFetchTabIdStatus.TAB_CLOSED);
 
         ActorTabStateHelper.listenAndSelectTabOnAdded(
-                mTabModelSelector, mLayoutManager, TAB_ID, mOnTabSelected);
+                mTabModelSelector,
+                mLayoutManager,
+                TAB_ID,
+                mOnTabSelected,
+                ActorForegroundServiceController.ActorRoutingSource.NOTIFICATION);
 
         verify(mTabModel).addObserver(mTabModelObserverCaptor.capture());
         TabModelObserver observer = mTabModelObserverCaptor.getValue();
@@ -1238,7 +1510,11 @@ public class ActorTabStateHelperTest {
                         ActorFetchTabIdStatus.SUCCESS);
 
         ActorTabStateHelper.listenAndSelectTabOnAdded(
-                mTabModelSelector, mLayoutManager, TAB_ID, mOnTabSelected);
+                mTabModelSelector,
+                mLayoutManager,
+                TAB_ID,
+                mOnTabSelected,
+                ActorForegroundServiceController.ActorRoutingSource.NOTIFICATION);
 
         verify(mTabModel).addObserver(mTabModelObserverCaptor.capture());
         TabModelObserver observer = mTabModelObserverCaptor.getValue();
@@ -1267,7 +1543,11 @@ public class ActorTabStateHelperTest {
                         ActorFetchTabIdStatus.TIMEOUT);
 
         ActorTabStateHelper.listenAndSelectTabOnAdded(
-                mTabModelSelector, mLayoutManager, TAB_ID, mOnTabSelected);
+                mTabModelSelector,
+                mLayoutManager,
+                TAB_ID,
+                mOnTabSelected,
+                ActorForegroundServiceController.ActorRoutingSource.NOTIFICATION);
 
         verify(mTabModelSelector).addObserver(selectorObserverCaptor.capture());
         TabModelSelectorObserver selectorObserver = selectorObserverCaptor.getValue();
@@ -1277,5 +1557,76 @@ public class ActorTabStateHelperTest {
 
         watcher.assertExpected();
         verify(mOnTabSelected).onResult(null);
+    }
+
+    @Test
+    public void testListenAndSelectTabOnAdded_externalTrigger_skipsNotificationFetchStatus() {
+        when(mTabModelSelector.getTabById(TAB_ID)).thenReturn(mTab);
+        when(mTabModelSelector.getModelForTabId(TAB_ID)).thenReturn(mTabModel);
+        when(mTabModel.indexOf(mTab)).thenReturn(0);
+
+        var watcher =
+                HistogramWatcher.newBuilder()
+                        .expectNoRecords(ActorMetrics.ACTOR_NOTIFICATION_FETCH_TAB_ID_STATUS)
+                        .build();
+
+        ActorTabStateHelper.listenAndSelectTabOnAdded(
+                mTabModelSelector,
+                mLayoutManager,
+                TAB_ID,
+                mOnTabSelected,
+                ActorForegroundServiceController.ActorRoutingSource.EXTERNAL_TRIGGER);
+
+        watcher.assertExpected();
+        verify(mOnTabSelected).onResult(mTab);
+    }
+
+    @Test
+    public void testListenAndSelectTabOnAdded_externalTrigger_invalidTabId_skipsFetchStatus() {
+        var watcher =
+                HistogramWatcher.newBuilder()
+                        .expectNoRecords(ActorMetrics.ACTOR_NOTIFICATION_FETCH_TAB_ID_STATUS)
+                        .build();
+
+        ActorTabStateHelper.listenAndSelectTabOnAdded(
+                mTabModelSelector,
+                mLayoutManager,
+                Tab.INVALID_TAB_ID,
+                mOnTabSelected,
+                ActorForegroundServiceController.ActorRoutingSource.EXTERNAL_TRIGGER);
+
+        watcher.assertExpected();
+        verify(mOnTabSelected).onResult(null);
+    }
+
+    @Test
+    public void testListenAndSelectTabOnAdded_externalTrigger_didAddTab_skipsFetchStatus() {
+        when(mTab.getId()).thenReturn(TAB_ID);
+        when(mTab.isIncognito()).thenReturn(false);
+        when(mTabModelSelector.getTabById(TAB_ID)).thenReturn(null).thenReturn(mTab);
+        when(mTabModel.indexOf(mTab)).thenReturn(0);
+
+        var watcher =
+                HistogramWatcher.newBuilder()
+                        .expectNoRecords(ActorMetrics.ACTOR_NOTIFICATION_FETCH_TAB_ID_STATUS)
+                        .build();
+
+        ActorTabStateHelper.listenAndSelectTabOnAdded(
+                mTabModelSelector,
+                mLayoutManager,
+                TAB_ID,
+                mOnTabSelected,
+                ActorForegroundServiceController.ActorRoutingSource.EXTERNAL_TRIGGER);
+
+        verify(mTabModel).addObserver(mTabModelObserverCaptor.capture());
+        TabModelObserver observer = mTabModelObserverCaptor.getValue();
+        observer.didAddTab(
+                mTab,
+                TabLaunchType.FROM_RESTORE,
+                TabCreationState.LIVE_IN_BACKGROUND,
+                /* markedForSelection= */ false);
+
+        watcher.assertExpected();
+        verify(mOnTabSelected).onResult(mTab);
     }
 }

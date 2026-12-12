@@ -49,7 +49,6 @@ import org.chromium.chrome.browser.autofill.PersonalDataManager.CreditCard;
 import org.chromium.chrome.browser.autofill.PersonalDataManagerFactory;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.night_mode.ChromeNightModeTestUtils;
-import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.browser.touch_to_fill.R;
 import org.chromium.chrome.browser.touch_to_fill.common.BottomSheetFocusHelper;
 import org.chromium.chrome.test.ChromeJUnit4RunnerDelegate;
@@ -101,8 +100,8 @@ public class TouchToFillPaymentMethodRenderTest {
     @Rule
     public final ChromeRenderTestRule mRenderTestRule =
             ChromeRenderTestRule.Builder.withPublicCorpus()
-                    .setRevision(19)
-                    .setDescription("Vectorize expand_more and expand_less icons")
+                    .setRevision(20)
+                    .setDescription("Convert fre_product_logo PNGs to VectorDrawable")
                     .setBugComponent(Component.UI_BROWSER_AUTOFILL)
                     .build();
 
@@ -484,7 +483,7 @@ public class TouchToFillPaymentMethodRenderTest {
                     mCoordinator =
                             new TouchToFillPaymentMethodCoordinator(
                                     mActivityTestRule.getActivity(),
-                                    ProfileManager.getLastUsedRegularProfile(),
+                                    mActivityTestRule.getProfile(/* incognito= */ false),
                                     AutofillTestHelper.getAutofillImageFetcherForLastUsedProfile(),
                                     mBottomSheetController,
                                     mDelegateMock,

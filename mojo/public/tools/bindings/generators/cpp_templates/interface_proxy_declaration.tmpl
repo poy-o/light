@@ -4,7 +4,7 @@
 
 {{ kythe_annotation(interface_prefix) }}
 class {{export_attribute}} {{interface.name}}Proxy
-    : public {{interface.name}} {
+    : public {{interface.name}}{{'InterfaceCommon' if interface.has_unverified_parameters else ''}} {
  public:
   using InterfaceType = {{interface.name}};
 
@@ -12,11 +12,11 @@ class {{export_attribute}} {{interface.name}}Proxy
 
 {%- for method in interface.methods %}
 {%-   if method.sync %}
-  {{ kythe_annotation("%s.%s"|format(interface_prefix, method.name)) }}
-  bool {{method.name}}({{interface_macros.declare_sync_method_params("", method)}}) final;
+  {{- kythe_annotation("%s.%s"|format(interface_prefix, method.name)) }}
+  bool {{method.name}}({{interface_macros.declare_sync_method_params("", method)}}){{' final' if not interface.has_unverified_parameters else ''}};
 {%-   endif %}
-  {{ kythe_annotation("%s.%s"|format(interface_prefix, method.name)) }}
-  void {{method.name}}({{interface_macros.declare_request_params("", method)}}) final;
+  {{- kythe_annotation("%s.%s"|format(interface_prefix, method.name)) }}
+  void {{method.name}}({{interface_macros.declare_request_params("", method)}}){{' final' if not interface.has_unverified_parameters else ''}};
 {%- endfor %}
 
  private:

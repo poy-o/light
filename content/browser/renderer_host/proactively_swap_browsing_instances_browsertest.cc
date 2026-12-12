@@ -1171,8 +1171,9 @@ IN_PROC_BROWSER_TEST_P(ProactivelySwapBrowsingInstancesTest,
   ASSERT_TRUE(controller.NeedsReload());
 
   // Set the controller as active, triggering the requested reload.
+  TestNavigationObserver lazy_reload_observer(web_contents);
   controller.SetActive(true);
-  EXPECT_TRUE(WaitForLoadStop(web_contents));
+  lazy_reload_observer.Wait();
   ASSERT_FALSE(controller.NeedsReload());
   scoped_refptr<SiteInstanceImpl> site_instance_2 =
       static_cast<SiteInstanceImpl*>(
@@ -1264,30 +1265,15 @@ IN_PROC_BROWSER_TEST_P(ProactivelySwapBrowsingInstancesTest,
   ASSERT_TRUE(controller.NeedsReload());
 
   // Set the controller as active, triggering the requested reload.
+  TestNavigationObserver lazy_reload_observer(shell()->web_contents());
   controller.SetActive(true);
-  EXPECT_TRUE(WaitForLoadStop(shell()->web_contents()));
+  lazy_reload_observer.Wait();
   // The reload should not crash.
   ASSERT_FALSE(controller.NeedsReload());
 }
 
-class ProactivelySwapBrowsingInstancesTestWithoutSpeculativeRFHDelay
-    : public ProactivelySwapBrowsingInstancesTest {
- public:
-  ProactivelySwapBrowsingInstancesTestWithoutSpeculativeRFHDelay() {
-    feature_list_for_defer_speculative_rfh_.InitAndEnableFeatureWithParameters(
-        features::kDeferSpeculativeRFHCreation,
-        {{"create_speculative_rfh_delay_ms", "0"}});
-  }
-
- private:
-  base::test::ScopedFeatureList feature_list_for_defer_speculative_rfh_;
-};
-
-// The test disables delaying the speculative RFH creation when navigation
-// starts since it checks the behavior of speculative RFH during redirection.
-IN_PROC_BROWSER_TEST_P(
-    ProactivelySwapBrowsingInstancesTestWithoutSpeculativeRFHDelay,
-    SwapOnNavigationToPageThatRedirects) {
+IN_PROC_BROWSER_TEST_P(ProactivelySwapBrowsingInstancesTest,
+                       SwapOnNavigationToPageThatRedirects) {
   ASSERT_TRUE(embedded_test_server()->Start());
   GURL url_1(embedded_test_server()->GetURL("/title1.html"));
   GURL url_2(embedded_test_server()->GetURL("/title2.html"));
@@ -2385,9 +2371,5 @@ INSTANTIATE_TEST_SUITE_P(All,
 INSTANTIATE_TEST_SUITE_P(
     All,
     ProactivelySwapBrowsingInstancesSameSiteClearWindowNameTest,
-    testing::ValuesIn(RenderDocumentFeatureLevelValues()));
-INSTANTIATE_TEST_SUITE_P(
-    All,
-    ProactivelySwapBrowsingInstancesTestWithoutSpeculativeRFHDelay,
     testing::ValuesIn(RenderDocumentFeatureLevelValues()));
 }  // namespace content

@@ -231,7 +231,8 @@ void HandleStringData(
                 base::FeatureList::IsEnabled(
                     enterprise_connectors::kDlpScanPastedImages)) {
               image_blocked = (!clipboard_paste_data.png.empty() ||
-                               !clipboard_paste_data.bitmap.empty()) &&
+                               !clipboard_paste_data.bitmap.empty() ||
+                               !clipboard_paste_data.svg.empty()) &&
                               !result.image_result;
             }
 
@@ -288,17 +289,13 @@ void OnIsClipboardOwnerByContentAnalysis(
 
   Profile* profile = Profile::FromBrowserContext(destination.browser_context());
 
-  // Block pastes if the clipboard data was replaced and
-  // the copy was either permanently blocked or is still actively undergoing an
-  // asynchronous cloud scan.
-  if (metadata.seqno == data_controls::GetLastReplacedClipboardData().seqno) {
-    auto level =
-        data_controls::GetLastReplacedClipboardData().restriction_level;
-    if (level == data_controls::CopyRestrictionLevel::kBlocked ||
-        level == data_controls::CopyRestrictionLevel::kOngoingScan) {
-      std::move(callback).Run(std::nullopt);
-      return;
-    }
+  // Block pastes if the clipboard data was replaced and the copy is still
+  // actively undergoing an asynchronous cloud scan.
+  if (metadata.seqno == data_controls::GetLastReplacedClipboardData().seqno &&
+      data_controls::GetLastReplacedClipboardData().restriction_level ==
+          data_controls::CopyRestrictionLevel::kOngoingScan) {
+    std::move(callback).Run(std::nullopt);
+    return;
   }
 
   if (!profile) {
@@ -362,7 +359,8 @@ void OnCopyDeepScanComplete(
     enterprise_connectors::ContentAnalysisDelegate::Result& result) {
   bool text_blocked = !result.text_results.empty() && !result.text_results[0];
   bool image_blocked = (!clipboard_paste_data.png.empty() ||
-                        !clipboard_paste_data.bitmap.empty()) &&
+                        !clipboard_paste_data.bitmap.empty() ||
+                        !clipboard_paste_data.svg.empty()) &&
                        !result.image_result;
 
   if (text_blocked || image_blocked) {
@@ -725,7 +723,17 @@ bool ReplaceClipboardDataIfRequired(
   // profile being closed.
   const data_controls::LastReplacedClipboardData& replaced_data =
       data_controls::GetLastReplacedClipboardData();
-  if (!source.browser_context || metadata.seqno != replaced_data.seqno) {
+  if (metadata.seqno != replaced_data.seqno) {
+    return true;
+  }
+  // A blocked copy's placeholder should always be pasted as-is without
+  // restoring the original data or running paste content analysis, even if
+  // the source tab has since been closed.
+  if (replaced_data.restriction_level ==
+      data_controls::CopyRestrictionLevel::kBlocked) {
+    return false;
+  }
+  if (!source.browser_context) {
     return true;
   }
   if (!CanRestoreReplacedClipboardData(replaced_data,

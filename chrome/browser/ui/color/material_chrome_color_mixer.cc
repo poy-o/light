@@ -73,7 +73,7 @@ void ApplyAlwaysAppliedMaterialChromeColors(ui::ColorMixer& mixer) {
 
   // Bookmark Manager page colors.
   mixer[kColorBookmarkManagerItemBackgroundSelected] = {
-      ui::kColorSysBaseContainer};
+      ui::kColorSysStateHoverOnSubtle};
   mixer[kColorBookmarkManagerItemOutline] = {ui::kColorSysPrimary};
   mixer[kColorBookmarkManagerItemText] = {ui::kColorSysOnSurfaceSubtle};
   mixer[kColorBookmarkManagerItemTitle] = {ui::kColorSysOnSurface};
@@ -156,6 +156,14 @@ void ApplyAlwaysAppliedMaterialChromeColors(ui::ColorMixer& mixer) {
   mixer[kColorSettingsNavMenuItemIcon] = {ui::kColorSysOnSurfaceSubtle};
   mixer[kColorToolbarSearchFieldTextColor] = {ui::kColorSysOnSurfaceSubtle};
   mixer[kColorSettingsColumnedSectionBackground] = {ui::kColorSysBaseContainer};
+
+  // Related Settings button colors.
+  mixer[kColorSettingsRelatedButtonBackground] = {ui::kColorSysTonalContainer};
+  mixer[kColorSettingsRelatedButtonBackgroundHovered] = {
+      ui::GetResultingPaintColor(ui::kColorSysStateHoverOnSubtle,
+                                 kColorSettingsRelatedButtonBackground)};
+  mixer[kColorSettingsRelatedButtonForeground] = {
+      ui::kColorSysOnTonalContainer};
 
   // Lens overlay colors.
   mixer[kColorLensOverlayToastBackground] = {ui::kColorSysInverseSurface};
@@ -402,6 +410,8 @@ void ApplyMaterialChromeColorOverrides(ui::ColorMixer& mixer,
   mixer[kColorActorUiScrimMiddle] = {ui::kColorSysActorUiGradientMiddle};
   mixer[kColorActorUiScrimEnd] = {ui::kColorSysActorUiGradientEnd};
   mixer[kColorActorUiMagicCursor] = {ui::kColorSysActorUiBorder};
+  mixer[kColorActorUiChipBackground] = {ui::kColorSysPrimary};
+  mixer[kColorActorUiChipForeground] = {ui::kColorSysOnPrimary};
   mixer[kColorAppMenuHighlightDefault] = {ui::kColorSysTonalContainer};
   mixer[kColorAppMenuHighlightSeverityLow] = {kColorAppMenuHighlightDefault};
   mixer[kColorAppMenuHighlightSeverityMedium] = {kColorAppMenuHighlightDefault};

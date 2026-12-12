@@ -8,12 +8,12 @@
 #include <memory>
 #include <optional>
 #include <set>
-#include <string>
 #include <vector>
 
 #include "base/callback_list.h"
 #include "base/containers/span.h"
 #include "base/functional/callback.h"
+#include "base/functional/function_ref.h"
 #include "base/i18n/rtl.h"
 #include "base/memory/weak_ptr.h"
 #include "base/types/pass_key.h"
@@ -96,7 +96,6 @@ class InterfaceRegistry;
 class PageState;
 class WebAssociatedURLLoader;
 class WebAutofillClient;
-class WebRecordReplayClient;
 class WebContentCaptureClient;
 class WebContentSettingsClient;
 class WebLocalFrameClient;
@@ -146,6 +145,13 @@ class BLINK_EXPORT WebLocalFrame : public WebFrame {
   // Creates a main local frame for the WebView. Can only be invoked when no
   // main frame exists yet. Call Close() to release the returned frame.
   // WebLocalFrameClient may not be null.
+  //
+  // `devtools_navigation_token` must be non-empty and identifies the initial
+  // empty document for DevTools (`loaderId`), separate from `document_token`.
+  // Browser-backed frames pass the browser-generated token; standalone
+  // renderer-only WebViews and tests without a RenderFrameHost may pass a
+  // freshly generated token.
+  //
   // TODO(dcheng): The argument order should be more consistent with
   // CreateLocalChild() and CreateRemoteChild() in WebRemoteFrame... but it's so
   // painful...
@@ -156,6 +162,7 @@ class BLINK_EXPORT WebLocalFrame : public WebFrame {
       CrossVariantMojoRemote<mojom::BrowserInterfaceBrokerInterfaceBase>,
       const LocalFrameToken& frame_token,
       const DocumentToken& document_token,
+      const base::UnguessableToken& devtools_navigation_token,
       const InitiatorStateToken& initiator_state_token,
       std::unique_ptr<blink::WebPolicyContainer> policy_container,
       WebFrame* opener = nullptr,
@@ -183,6 +190,10 @@ class BLINK_EXPORT WebLocalFrame : public WebFrame {
   // be an empty string (e.g. if the browsing context name needs to be cleared
   // due to Cross-Origin Opener Policy).
   //
+  // `devtools_navigation_token` must be non-empty and provides the initial
+  // document's DevTools loaderId if this provisional frame is swapped in before
+  // a navigation commits (e.g., early swap after a crash).
+  //
   // Otherwise, if the load should not commit, call Detach() to discard the
   // frame.
   static WebLocalFrame* CreateProvisional(
@@ -193,7 +204,8 @@ class BLINK_EXPORT WebLocalFrame : public WebFrame {
       WebFrame* previous_web_frame,
       const FramePolicy&,
       const WebString& name,
-      WebView* web_view);
+      WebView* web_view,
+      const base::UnguessableToken& devtools_navigation_token);
 
   // Creates a new local child of this frame. Similar to the other methods that
   // create frames, the returned frame should be freed by calling Close() when
@@ -228,9 +240,6 @@ class BLINK_EXPORT WebLocalFrame : public WebFrame {
 
   virtual void SetAutofillClient(WebAutofillClient*) = 0;
   virtual WebAutofillClient* AutofillClient() = 0;
-
-  virtual void SetRecordReplayClient(WebRecordReplayClient*) = 0;
-  virtual WebRecordReplayClient* RecordReplayClient() = 0;
 
   virtual void SetContentCaptureClient(WebContentCaptureClient*) = 0;
   virtual WebContentCaptureClient* ContentCaptureClient() const = 0;
@@ -508,14 +517,6 @@ class BLINK_EXPORT WebLocalFrame : public WebFrame {
     AddInspectorIssueImpl(code);
   }
 
-  // Adds a user re-identification issue to DevTools, which is a specific type
-  // of `InspectorIssue` with required details.
-  void AddUserReidentificationIssue(
-      std::optional<std::string> devtools_request_id,
-      const WebURL& affected_request_url) {
-    AddUserReidentificationIssueImpl(devtools_request_id, affected_request_url);
-  }
-
   void AddGenericIssue(mojom::GenericIssueErrorType error_type,
                        int violating_node_id,
                        const WebString& violating_node_attribute) {
@@ -666,8 +667,16 @@ class BLINK_EXPORT WebLocalFrame : public WebFrame {
   virtual WebSpellCheckPanelHostClient* SpellCheckPanelHostClient() const = 0;
   virtual void ReplaceMisspelledRange(const WebString&) = 0;
   virtual void RemoveSpellingMarkers() = 0;
+  // Deprecated: use RemoveSpellingMarkersIf() instead.
+  // TODO(crbug.com/428005649): Move the remaining callers to
+  // RemoveSpellingMarkersIf() and remove this.
   virtual void RemoveSpellingMarkersUnderWords(
       const std::vector<WebString>& words) = 0;
+  // Removes the spelling markers whose text `matches` returns true for, e.g.
+  // the markers under any spelling of a word that normalizes to one of a set of
+  // words.
+  virtual void RemoveSpellingMarkersIf(
+      base::FunctionRef<bool(const WebString& marker_text)> matches) = 0;
 
   // Content Settings -------------------------------------------------------
 
@@ -1001,7 +1010,8 @@ class BLINK_EXPORT WebLocalFrame : public WebFrame {
   // This should only be used for extensions and the webview tag.
   virtual void SetAllowsCrossBrowsingInstanceFrameLookup() = 0;
 
-  virtual void SetTargetToCurrentHistoryItem(const WebString& target) = 0;
+  // Updates the current history item to the current document loader's item and
+  // sets its target name to this frame's `UniqueName()`.
   virtual void UpdateCurrentHistoryItem() = 0;
   virtual PageState CurrentHistoryItemToPageState() = 0;
   virtual WebHistoryItem GetCurrentHistoryItem() const = 0;
@@ -1058,9 +1068,6 @@ class BLINK_EXPORT WebLocalFrame : public WebFrame {
   virtual void AddMessageToConsoleImpl(const WebConsoleMessage&,
                                        bool discard_duplicates) = 0;
   virtual void AddInspectorIssueImpl(blink::mojom::InspectorIssueCode code) = 0;
-  virtual void AddUserReidentificationIssueImpl(
-      std::optional<std::string> devtools_request_id,
-      const WebURL& affected_request_url) = 0;
   virtual void AddGenericIssueImpl(
       blink::mojom::GenericIssueErrorType error_type,
       int violating_node_id) = 0;

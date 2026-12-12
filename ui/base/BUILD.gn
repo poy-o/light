@@ -137,6 +137,8 @@ component("base") {
     "dragdrop/os_exchange_data.h",
     "dragdrop/os_exchange_data_provider_factory.cc",
     "dragdrop/os_exchange_data_provider_factory.h",
+    "l10n/app_locale.cc",
+    "l10n/app_locale.h",
     "l10n/chromium_language_matcher.cc",
     "l10n/chromium_language_matcher.h",
     "l10n/formatter.cc",
@@ -494,6 +496,7 @@ component("base") {
     "//base",
     "//base:base_static",
     "//base:i18n",
+    "//base/i18n:language_tag",
     "//build:android_buildflags",
     "//build:blink_buildflags",
     "//build:branding_buildflags",
@@ -606,6 +609,7 @@ component("base") {
       "AudioUnit.framework",
       "AVFAudio.framework",
       "Carbon.framework",
+      "CoreGraphics.framework",
       "CoreVideo.framework",
       "Foundation.framework",
       "IOKit.framework",
@@ -1017,6 +1021,7 @@ test("ui_base_unittests") {
   sources = [
     "class_property_unittest.cc",
     "clipboard/file_info_unittest.cc",
+    "l10n/app_locale_unittest.cc",
     "l10n/l10n_util_unittest.cc",
     "l10n/localized_strings_unittest.cc",
     "l10n/time_format_unittest.cc",
@@ -1116,6 +1121,7 @@ test("ui_base_unittests") {
       "cocoa/command_dispatcher_unittest.mm",
       "cocoa/constrained_window/constrained_window_animation_unittest.mm",
       "cocoa/defaults_utils_unittest.mm",
+      "cocoa/drag_coordinator_unittest.mm",
       "cocoa/menu_utils_unittest.mm",
       "cocoa/nsmenu_additions_unittest.mm",
       "cocoa/nsmenuitem_additions_unittest.mm",
@@ -1125,6 +1131,7 @@ test("ui_base_unittests") {
       "test/view_tree_validator_unittest.mm",
     ]
     frameworks = [
+      "AppKit.framework",
       "Foundation.framework",
       "UniformTypeIdentifiers.framework",
     ]

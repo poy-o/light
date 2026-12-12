@@ -13,6 +13,7 @@ import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.content.Intent;
@@ -36,6 +37,7 @@ import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
+import org.mockito.quality.Strictness;
 import org.robolectric.annotation.Config;
 
 import org.chromium.base.ContextUtils;
@@ -52,9 +54,11 @@ import org.chromium.chrome.browser.init.ChromeBrowserInitializer;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.browser.profiles.ProfileManagerUtils;
+import org.chromium.chrome.browser.settings.search.SettingsIndexDataHolder;
 import org.chromium.components.browser_ui.settings.CustomDividerFragment;
 import org.chromium.components.browser_ui.settings.PaddedItemDecorationWithDivider;
-import org.chromium.components.browser_ui.settings.search.SettingsIndexData;
+import org.chromium.components.prefs.PrefService;
+import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.ui.display.DisplayUtil;
 
 import java.util.concurrent.TimeoutException;
@@ -62,7 +66,8 @@ import java.util.concurrent.TimeoutException;
 /** Unit tests for {@link SettingsActivity}. */
 @RunWith(BaseRobolectricTestRunner.class)
 public class SettingsActivityUnitTest {
-    @Rule public MockitoRule mockitoRule = MockitoJUnit.rule();
+    @Rule
+    public final MockitoRule mMockitoRule = MockitoJUnit.rule().strictness(Strictness.STRICT_STUBS);
 
     private ActivityScenario<SettingsActivity> mActivityScenario;
     private SettingsActivity mSettingsActivity;
@@ -76,8 +81,10 @@ public class SettingsActivityUnitTest {
         ProfileManagerUtils.setFlushPersistentDataCallbackForTesting(() -> {});
         ChromeBrowserInitializer.setForTesting(mInitializer);
         ProfileManager.setLastUsedProfileForTesting(mProfile);
+        UserPrefs.setPrefServiceForTesting(mProfile, PrefService.createForTesting());
+        when(mProfile.getOriginalProfile()).thenReturn(mProfile);
         ActorKeyedServiceFactory.setForTesting(mActorKeyedService);
-        SettingsIndexData.createInstance().resetNeedsIndexing();
+        SettingsIndexDataHolder.getForProfile(mProfile).resetNeedsIndexing();
         MainSettings.setSkipPreferencesForTesting(true);
         // On wide screens, settings would otherwise open in a tab instead of SettingsActivity.
         SettingsInTab.setShouldOpenSettingsInTabForTesting(false);
@@ -89,7 +96,7 @@ public class SettingsActivityUnitTest {
             mActivityScenario.close();
             mActivityScenario = null;
         }
-        SettingsIndexData.reset();
+        SettingsIndexDataHolder.resetForTesting();
     }
 
     @Test

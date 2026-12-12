@@ -33,6 +33,7 @@
 #include "base/debug/alias.h"
 #include "base/memory/values_equivalent.h"
 #include "base/no_destructor.h"
+#include "base/notreached.h"
 #include "base/numerics/clamped_math.h"
 #include "build/build_config.h"
 #include "cc/input/overscroll_behavior.h"
@@ -95,6 +96,7 @@
 #include "third_party/blink/renderer/core/svg/svg_geometry_element.h"
 #include "third_party/blink/renderer/core/svg/svg_length_functions.h"
 #include "third_party/blink/renderer/platform/fonts/font.h"
+#include "third_party/blink/renderer/platform/fonts/font_data_lookup.h"
 #include "third_party/blink/renderer/platform/fonts/font_selector.h"
 #include "third_party/blink/renderer/platform/geometry/contoured_rect.h"
 #include "third_party/blink/renderer/platform/geometry/length_functions.h"
@@ -714,15 +716,6 @@ bool ComputedStyle::InheritedEqualIncludingInheritedVariables(
          // custom_compare, so not part of the above.
          IndependentInheritedAnimatedSources() ==
              other.IndependentInheritedAnimatedSources();
-}
-
-ComputedStyle::InheritedPropertyHash
-ComputedStyle::FirstDifferingInheritedProperty(
-    const ComputedStyle& other) const {
-  // We use a by-value check that is a bit more expensive than
-  // pointer comparison, but yields many more MPC hits,
-  // so it generally makes up for it.
-  return ComputedStyleBase::FirstDifferingInheritedProperty(other);
 }
 
 StyleDifference ComputedStyle::VisualInvalidationDiff(
@@ -1747,7 +1740,7 @@ void ComputedStyle::ApplyMotionPathTransform(float origin_x,
     // a display-locked subtree incorrectly use an empty (i.e., blocked by
     // display locking) offset-path. Supporting layout queries requires adding
     // a layout usage mode and plumbing the client LayoutObject/Node (including
-    // for SVG children, where TransformHelper passes a null box) to ensure
+    // for SVG children, where transform_helper passes a null box) to ensure
     // forced-layout updates on a locked subtree (e.g., lockedPath.getBBox())
     // don't let unlocked elements resolve a paint-locked offset-path during
     // layout and paint with it.
@@ -1895,7 +1888,7 @@ String ApplyLegacyGeorgianUppercaseWorkaround(const String& text) {
       result.Append(character);
     }
   }
-  return result.ToString();
+  return result.ReleaseString();
 }
 
 String ApplyFullwidthTransform(const String& text,
@@ -2570,15 +2563,23 @@ float ComputedStyle::ComputedLineHeight() const {
   return ComputedLineHeight(LineHeight(), *GetFont());
 }
 
-LayoutUnit ComputedStyle::ComputedLineHeightAsFixed(const Font& font) const {
+std::optional<LayoutUnit> ComputedStyle::ComputedLineHeightAsFixedInternal(
+    const Font& font,
+    FontDataLookup lookup) const {
   const Length& lh = LineHeight();
 
   // For "normal" line-height use the font's built-in spacing if available.
   if (lh.IsAuto()) {
-    if (font.PrimaryFont()) {
-      return font.PrimaryFont()->GetFontMetrics().FixedLineSpacing();
+    if (const SimpleFontData* primary_font = font.PrimaryFont(lookup)) {
+      return primary_font->GetFontMetrics().FixedLineSpacing();
     }
-    return LayoutUnit();
+    switch (lookup) {
+      case FontDataLookup::kCachedOnly:
+        return std::nullopt;
+      case FontDataLookup::kLoadIfNeeded:
+        return LayoutUnit();
+    }
+    NOTREACHED();
   }
 
   if (lh.HasPercent()) {
@@ -2589,8 +2590,19 @@ LayoutUnit ComputedStyle::ComputedLineHeightAsFixed(const Font& font) const {
   return LayoutUnit::FromFloatRound(lh.Pixels());
 }
 
+LayoutUnit ComputedStyle::ComputedLineHeightAsFixed(const Font& font) const {
+  return *ComputedLineHeightAsFixedInternal(font,
+                                            FontDataLookup::kLoadIfNeeded);
+}
+
 LayoutUnit ComputedStyle::ComputedLineHeightAsFixed() const {
   return ComputedLineHeightAsFixed(*GetFont());
+}
+
+std::optional<LayoutUnit> ComputedStyle::ComputedLineHeightAsFixedIfFontCached()
+    const {
+  return ComputedLineHeightAsFixedInternal(*GetFont(),
+                                           FontDataLookup::kCachedOnly);
 }
 
 StyleColor ComputedStyle::DecorationColorIncludingFallback(

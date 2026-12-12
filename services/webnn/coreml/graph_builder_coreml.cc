@@ -57,6 +57,7 @@
 #include "services/webnn/public/mojom/webnn_graph.mojom.h"
 #include "services/webnn/webnn_constant_operand.h"
 #include "services/webnn/webnn_utils.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
 #include "third_party/abseil-cpp/absl/functional/overload.h"
 #include "third_party/coremltools/mlmodel/format/FeatureTypes.pb.h"
 #include "third_party/coremltools/mlmodel/format/MIL.pb.h"
@@ -845,6 +846,40 @@ CoreML::Specification::MILSpec::Value CreateConstantImmediateValue(
   }
 }
 
+int32_t ReadSingleQuantizedElement(OperandDataType data_type,
+                                   base::span<const uint8_t> bytes) {
+  CHECK_EQ(bytes.size(), 1u);
+  // WebNN packs 4-bit integers two elements per byte in little-endian nibble
+  // order (element 0 in the low 4 bits, element 1 in the high 4 bits), so a
+  // single-element tensor occupies the low nibble (`0x0F`) and ignores the
+  // upper 4 padding bits.
+  constexpr uint8_t kLowNibbleMask = 0x0F;
+  switch (data_type) {
+    case OperandDataType::kUint8:
+      return static_cast<int32_t>(bytes[0]);
+    case OperandDataType::kInt8:
+      return static_cast<int32_t>(static_cast<int8_t>(bytes[0]));
+    case OperandDataType::kUint4:
+      return static_cast<int32_t>(bytes[0] & kLowNibbleMask);
+    case OperandDataType::kInt4: {
+      // `int4` uses 4-bit two's complement (`[-8, 7]`). Bit 3 (`0x08`) is the
+      // sign bit; when set (`[8, 15]`), subtract 2^4 (16) to sign-extend to
+      // `[-8, -1]`.
+      constexpr uint8_t kInt4SignBit = 0x08;
+      const uint8_t nibble = bytes[0] & kLowNibbleMask;
+      return (nibble & kInt4SignBit) ? static_cast<int32_t>(nibble) - 16
+                                     : static_cast<int32_t>(nibble);
+    }
+    case OperandDataType::kFloat32:
+    case OperandDataType::kFloat16:
+    case OperandDataType::kInt32:
+    case OperandDataType::kUint32:
+    case OperandDataType::kInt64:
+    case OperandDataType::kUint64:
+      NOTREACHED();
+  }
+}
+
 CoreML::Specification::MILSpec::Value CreateConstantFileValue(
     CoreML::Specification::MILSpec::DataType mil_data_type,
     base::span<const uint32_t> dimensions,
@@ -1421,8 +1456,8 @@ ContextProperties GraphBuilderCoreml::GetContextProperties() {
        /*where_value=*/{kFloatsAndInt32, kMaxRank}});
 
   if (__builtin_available(macOS 15, *)) {
-    properties.data_type_limits.dequantize_linear_input.data_types =
-        DataTypeConstraint::kInts4Ints8Ints32;
+    properties.data_type_limits.dequantize_linear_input.data_types.PutAll(
+        {OperandDataType::kInt4, OperandDataType::kUint4});
   }
   return properties;
 }
@@ -2236,6 +2271,78 @@ GraphBuilderCoreml::AddOperationForConcat(
             GetOperandInfo(input_operand_id).mil_data_type));
   }));
 
+  // TODO(crbug.com/593686037): CoreML's libBNNS constant folding uses the size
+  // of dimension 0 as the loop bound for every outer dimension before `axis`.
+  // For `axis == 0` there are no preceding dimensions, and for `axis == 1` the
+  // only preceding dimension is dimension 0 itself, so the bound is exact. For
+  // `axis >= 2`, outer dimensions 1..axis-1 get the wrong bound, writing out of
+  // bounds when dimension 0 is larger and skipping slices (exposing
+  // uninitialized heap memory) when dimension 0 is smaller. Flatten the outer
+  // dimensions 0..axis-1 into a single dimension so `concat` executes on axis 1
+  // (or axis 0 when the outer product is 1), then reshape back.
+  if (axis >= 2) {
+    const OperandInfo& output_operand_info = GetOperandInfo(output_operand_id);
+    const base::span<const uint32_t> output_dimensions =
+        output_operand_info.dimensions;
+    CHECK_LT(axis, output_dimensions.size());
+
+    base::CheckedNumeric<uint32_t> checked_outer_size = 1;
+    for (uint32_t dim : output_dimensions.first(axis)) {
+      checked_outer_size *= dim;
+    }
+    const uint32_t outer_size = checked_outer_size.ValueOrDie();
+    CHECK_GE(outer_size, 1u);
+    const base::span<const uint32_t> inner_dimensions =
+        output_dimensions.subspan(axis + 1);
+
+    auto make_flattened_shape = [&](uint32_t concat_dim) {
+      std::vector<uint32_t> shape;
+      shape.reserve((outer_size > 1 ? 2u : 1u) + inner_dimensions.size());
+      if (outer_size > 1) {
+        shape.push_back(outer_size);
+      }
+      shape.push_back(concat_dim);
+      shape.insert(shape.end(), inner_dimensions.begin(),
+                   inner_dimensions.end());
+      return shape;
+    };
+
+    absl::flat_hash_map<OperandId, OperandId> reshaped_inputs;
+    std::vector<OperandId> flattened_input_ids;
+    flattened_input_ids.reserve(input_operand_ids.size());
+    for (OperandId input_operand_id : input_operand_ids) {
+      if (auto it = reshaped_inputs.find(input_operand_id);
+          it != reshaped_inputs.end()) {
+        flattened_input_ids.push_back(it->second);
+        continue;
+      }
+      const OperandInfo& input_operand_info = GetOperandInfo(input_operand_id);
+      CHECK_EQ(input_operand_info.dimensions.size(), output_dimensions.size());
+      std::vector<uint32_t> flattened_input_shape =
+          make_flattened_shape(input_operand_info.dimensions[axis]);
+      ASSIGN_OR_RETURN(
+          OperandId reshaped_input_id,
+          GenerateInternalOperandInfo(input_operand_info.mil_data_type,
+                                      flattened_input_shape));
+      RETURN_IF_ERROR(
+          AddOperationForReshape(input_operand_id, reshaped_input_id, block));
+      reshaped_inputs.emplace(input_operand_id, reshaped_input_id);
+      flattened_input_ids.push_back(reshaped_input_id);
+    }
+
+    std::vector<uint32_t> flattened_output_shape =
+        make_flattened_shape(output_dimensions[axis]);
+    ASSIGN_OR_RETURN(
+        OperandId flattened_output_id,
+        GenerateInternalOperandInfo(output_operand_info.mil_data_type,
+                                    flattened_output_shape));
+    RETURN_IF_ERROR(
+        AddOperationForConcat(flattened_input_ids, flattened_output_id,
+                              /*axis=*/outer_size > 1 ? 1u : 0u, block));
+    return AddOperationForReshape(flattened_output_id, output_operand_id,
+                                  block);
+  }
+
   static constexpr char kParamValues[] = "values";
   static constexpr char kParamInterleave[] = "interleave";
 
@@ -2476,34 +2583,52 @@ GraphBuilderCoreml::AddOperationForDequantizeLinear(
             .Has(scale_operand_data_type));
   CHECK(context_properties_.data_type_limits.dequantize_linear_input.data_types
             .Has(zero_point_operand_data_type));
-
-  if (input_operand_data_type == OperandDataType::kInt32) {
-    return AddOperationForDequantizeLinearEmulate(operation, block);
-  }
-
-  if (!constant_operands_->contains(operation.zero_point_operand_id) ||
-      !constant_operands_->contains(operation.scale_operand_id)) {
-    return AddOperationForDequantizeLinearEmulate(operation, block);
-  }
-
   CHECK_EQ(input_operand_info.mil_data_type,
            zero_point_operand_info.mil_data_type);
   CHECK_EQ(scale_operand_info.mil_data_type,
            GetOperandInfo(operation.output_operand_id).mil_data_type);
 
+  const bool is_constant_input =
+      constant_operands_->contains(operation.input_operand_id);
+  const bool is_constant_scale =
+      constant_operands_->contains(operation.scale_operand_id);
+  const bool is_constant_zero_point =
+      constant_operands_->contains(operation.zero_point_operand_id);
+
+  if (input_operand_data_type == OperandDataType::kInt4 ||
+      input_operand_data_type == OperandDataType::kUint4) {
+    if (!support_blockwise_dequantize_ || !is_constant_input ||
+        !is_constant_scale || !is_constant_zero_point) {
+      return NewNotSupportedError(
+          "Unsupported input to dequantizeLinear. 'input', 'scale', and "
+          "'zeroPoint' must be constant for int4/uint4 types.");
+    }
+  }
+
+  if (input_operand_data_type == OperandDataType::kInt32) {
+    return AddOperationForDequantizeLinearEmulate(operation, block);
+  }
+
+  if (!is_constant_zero_point || !is_constant_scale) {
+    return AddOperationForDequantizeLinearEmulate(operation, block);
+  }
+
+  // TODO(crbug.com/591861951): CoreML's libBNNS strips trailing size-1
+  // dimensions of `constexpr_blockwise_shift_scale` down to rank 0 for
+  // single-element constants (e.g. shapes `[]`, `[1]`, `[1, 1]`) and reads
+  // `dims[-1]` during model load, causing a stack overwrite or hang. Fold
+  // single-element constant `dequantizeLinear` directly into a `const` op
+  // instead.
+  if (is_constant_input && constant_operands_->at(operation.input_operand_id)
+                                   ->descriptor()
+                                   .NumberOfElements() == 1u) {
+    return AddOperationForDequantizeLinearSingleElementConst(operation, block);
+  }
+
   // TODO(crbug.com/338529226): Emulate unsupported paths when input is not
   // constant.
-  bool is_constant_input =
-      constant_operands_->contains(operation.input_operand_id);
-  if (support_blockwise_dequantize_) {
-    if (is_constant_input) {
-      return AddOperationForDequantizeLinearConstBlockwise(operation, block);
-    } else if (input_operand_data_type == OperandDataType::kInt4 ||
-               input_operand_data_type == OperandDataType::kUint4) {
-      return NewNotSupportedError(
-          "Unsupported input to dequantizeLinear. 'input' must be constant "
-          "for int4/uint4 types.");
-    }
+  if (support_blockwise_dequantize_ && is_constant_input) {
+    return AddOperationForDequantizeLinearConstBlockwise(operation, block);
   }
 
   // CoreML `dequantize` and `constexpr_affine_dequantize` only support scalar
@@ -2660,20 +2785,19 @@ GraphBuilderCoreml::AddOperationForDequantizeLinearConstBlockwise(
   CHECK(constant_operands_->contains(operation.input_operand_id));
   CHECK(constant_operands_->contains(operation.zero_point_operand_id));
   CHECK(constant_operands_->contains(operation.scale_operand_id));
+  CHECK_GT(constant_operands_->at(operation.input_operand_id)
+               ->descriptor()
+               .NumberOfElements(),
+           1u);
+  CHECK(!input_operand_info.dimensions.empty());
 
   CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(kOpDequantizeLinearConstBlockwiseTypeName);
 
-  bool input_needs_reshape = input_operand_info.dimensions.empty();
-  std::vector<uint32_t> input_shape = input_operand_info.dimensions;
-  std::vector<uint32_t> scale_shape = scale_operand_info.dimensions;
+  base::span<const uint32_t> input_shape = input_operand_info.dimensions;
+  base::span<const uint32_t> scale_shape = scale_operand_info.dimensions;
   CHECK_EQ(input_shape.size(), scale_shape.size());
   CHECK(std::ranges::equal(scale_shape, zero_point_operand_info.dimensions));
-
-  if (input_needs_reshape) {
-    input_shape = {1};
-    scale_shape = {1};
-  }
 
   static constexpr char kParamOffset[] = "offset";
   RETURN_IF_ERROR(
@@ -2685,20 +2809,91 @@ GraphBuilderCoreml::AddOperationForDequantizeLinearConstBlockwise(
   RETURN_IF_ERROR(
       SetInputFromConstantOperand(*op->mutable_inputs(), kOpParamScale,
                                   operation.scale_operand_id, scale_shape));
-  if (input_needs_reshape) {
-    ASSIGN_OR_RETURN(
-        OperandId output_operand_id,
-        GenerateInternalOperandInfo(
-            GetOperandInfo(operation.output_operand_id).mil_data_type,
-            std::array<uint32_t, 1>{1}));
-    PopulateNamedValueType(output_operand_id, *op->add_outputs());
-    RETURN_IF_ERROR(AddOperationForReshape(output_operand_id,
-                                           operation.output_operand_id, block));
+  PopulateNamedValueType(operation.output_operand_id, *op->add_outputs());
 
-  } else {
-    PopulateNamedValueType(operation.output_operand_id, *op->add_outputs());
+  return base::ok();
+}
+
+[[nodiscard]] base::expected<void, mojom::ErrorPtr>
+GraphBuilderCoreml::AddOperationForDequantizeLinearSingleElementConst(
+    const mojom::DequantizeLinear& operation,
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
+  const WebNNConstantOperand& input_constant =
+      *constant_operands_->at(operation.input_operand_id);
+  const WebNNConstantOperand& zero_point_constant =
+      *constant_operands_->at(operation.zero_point_operand_id);
+  const WebNNConstantOperand& scale_constant =
+      *constant_operands_->at(operation.scale_operand_id);
+
+  CHECK_EQ(input_constant.descriptor().NumberOfElements(), 1u);
+  CHECK_EQ(zero_point_constant.descriptor().NumberOfElements(), 1u);
+  CHECK_EQ(scale_constant.descriptor().NumberOfElements(), 1u);
+
+  const int32_t input_value = ReadSingleQuantizedElement(
+      input_constant.descriptor().data_type(), input_constant.ByteSpan());
+  const int32_t zero_point_value =
+      ReadSingleQuantizedElement(zero_point_constant.descriptor().data_type(),
+                                 zero_point_constant.ByteSpan());
+  const int32_t diff = input_value - zero_point_value;
+
+  const OperandInfo& output_operand_info =
+      GetOperandInfo(operation.output_operand_id);
+  CoreML::Specification::MILSpec::Value value;
+  switch (scale_constant.descriptor().data_type()) {
+    case OperandDataType::kFloat32: {
+      CHECK_EQ(scale_constant.ByteSpan().size(), sizeof(float));
+      const float scale =
+          base::FloatFromNativeEndian(scale_constant.ByteSpan().first<4u>());
+      const float result = static_cast<float>(diff) * scale;
+      value = CreateTensorImmediateValue<float>(output_operand_info.dimensions,
+                                                base::span_from_ref(result));
+      break;
+    }
+    case OperandDataType::kFloat16: {
+      CHECK_EQ(scale_constant.ByteSpan().size(), sizeof(Float16));
+      const float scale = fp16_ieee_to_fp32_value(
+          base::U16FromNativeEndian(scale_constant.ByteSpan().first<2u>()));
+      // `|diff| <= 255` (<= 8 mantissa bits) and `scale` is float16 (<= 11
+      // mantissa bits), so `diff * scale` is exact in float32 (24 mantissa
+      // bits) with a single rounding step back to float16.
+      const Float16 result = static_cast<Float16>(
+          fp16_ieee_from_fp32_value(static_cast<float>(diff) * scale));
+      value = CreateTensorImmediateValue<Float16>(
+          output_operand_info.dimensions, base::span_from_ref(result));
+      break;
+    }
+    case OperandDataType::kInt32:
+    case OperandDataType::kUint32:
+    case OperandDataType::kInt64:
+    case OperandDataType::kUint64:
+    case OperandDataType::kInt8:
+    case OperandDataType::kUint8:
+    case OperandDataType::kInt4:
+    case OperandDataType::kUint4:
+      NOTREACHED();
   }
 
+  // If the output is directly a graph output, emit the `const` as an internal
+  // operand and wrap it in `identity` so CoreML does not need to convert a
+  // constant tensor directly into an output buffer.
+  OperandId const_operand_id = operation.output_operand_id;
+  if (GetOperand(operation.output_operand_id).name.has_value()) {
+    ASSIGN_OR_RETURN(const_operand_id, GenerateInternalOperandInfo(
+                                           output_operand_info.mil_data_type,
+                                           output_operand_info.dimensions));
+  }
+
+  CoreML::Specification::MILSpec::Operation* op = main_block_->add_operations();
+  op->set_type(kOpConstTypeName);
+  (*op->mutable_attributes())["name"] =
+      CreateStringImmediateValue(GetOperandInfo(const_operand_id).coreml_name);
+  (*op->mutable_attributes())["val"] = std::move(value);
+  PopulateNamedValueType(const_operand_id, *op->add_outputs());
+
+  if (const_operand_id != operation.output_operand_id) {
+    return AddUnaryOperation(kOpIdentityTypeName, const_operand_id,
+                             operation.output_operand_id, block);
+  }
   return base::ok();
 }
 
@@ -3284,6 +3479,14 @@ base::expected<void, mojom::ErrorPtr> GraphBuilderCoreml::AddOperationForExpand(
 
   CHECK(context_properties_.data_type_limits.expand_input.data_types.Has(
       MILDataTypeToOperandType(input_operand_info.mil_data_type)));
+
+  // CoreML's tile operator requires input rank >= 1. Emit an identity when the
+  // input and output shapes already match, which handles 0D-to-0D expansion
+  // and avoids a redundant tile op.
+  if (output_operand_info.dimensions == input_operand_info.dimensions) {
+    return AddUnaryOperation(kOpIdentityTypeName, operation.input_operand_id,
+                             operation.output_operand_id, block);
+  }
 
   OperandId reshaped_input = operation.input_operand_id;
   size_t input_rank = input_operand_info.dimensions.size();
@@ -5656,6 +5859,13 @@ GraphBuilderCoreml::AddOperationForTile(
   const OperandInfo& input_operand_info = GetOperandInfo(input_operand_id);
   CHECK(context_properties_.data_type_limits.tile_input.data_types.Has(
       MILDataTypeToOperandType(input_operand_info.mil_data_type)));
+
+  // CoreML's tile operator requires input rank >= 1. For 0D scalar inputs,
+  // repetitions is empty and the operation is an identity.
+  if (repetitions.empty()) {
+    return AddUnaryOperation(kOpIdentityTypeName, input_operand_id,
+                             output_operand_id, block);
+  }
 
   CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(kOpTileTypeName);

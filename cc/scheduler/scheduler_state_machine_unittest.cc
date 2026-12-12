@@ -240,9 +240,7 @@ class StateMachine : public SchedulerStateMachine {
   }
 
   void DidReceiveCompositorFrameAck() {
-    if (!base::FeatureList::IsEnabled(features::kNoCompositorFrameAcks)) {
-      SchedulerStateMachine::DidReceiveCompositorFrameAck();
-    }
+    SchedulerStateMachine::DidReceiveCompositorFrameAck();
   }
 
   bool CanDraw() const { return can_draw_; }
@@ -1578,29 +1576,7 @@ TEST(SchedulerStateMachineTest, AbortedMainFrameDoesNotResetPendingTree) {
 // continue work on the next frame ahead of the subsequent `OnBeginFrame`. This
 // test allows us to verify the standard behaviour of going idle after frame
 // submission, with that which allows `SendBeginMainFrame` to be sent.
-class BeginMainFrameSchedulerStateMachineTest
-    : public testing::Test,
-      public testing::WithParamInterface<bool> {
- public:
-  BeginMainFrameSchedulerStateMachineTest();
-  ~BeginMainFrameSchedulerStateMachineTest() override = default;
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
-};
-
-BeginMainFrameSchedulerStateMachineTest::
-    BeginMainFrameSchedulerStateMachineTest() {
-  if (GetParam()) {
-    scoped_feature_list_.InitAndEnableFeature(features::kNoCompositorFrameAcks);
-  } else {
-    scoped_feature_list_.InitAndDisableFeature(
-        features::kNoCompositorFrameAcks);
-  }
-}
-
-TEST_P(BeginMainFrameSchedulerStateMachineTest,
-       TestFullCycleWithCommitToActive) {
+TEST(SchedulerStateMachineTest, TestFullCycleWithCommitToActive) {
   SchedulerSettings scheduler_settings;
   scheduler_settings.commit_to_active_tree = true;
   StateMachine state(scheduler_settings);
@@ -1649,19 +1625,15 @@ TEST_P(BeginMainFrameSchedulerStateMachineTest,
   EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::DRAW_IF_POSSIBLE);
   // Submit throttled from this point.
   state.DidSubmitCompositorFrame();
-  if (!base::FeatureList::IsEnabled(features::kNoCompositorFrameAcks)) {
-    EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
-  }
+  EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
 
   // Can't BeginMainFrame yet since we're submit-frame throttled.
   sequence_number++;
   state.IssueBeginImplFrame(sequence_number);
 
-  if (!base::FeatureList::IsEnabled(features::kNoCompositorFrameAcks)) {
-    EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
-    // CompositorFrameAck unblocks BeginMainFrame.
-    state.DidReceiveCompositorFrameAck();
-  }
+  EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
+  // CompositorFrameAck unblocks BeginMainFrame.
+  state.DidReceiveCompositorFrameAck();
   EXPECT_ACTION_UPDATE_STATE(
       SchedulerStateMachine::Action::SEND_BEGIN_MAIN_FRAME);
   state.NotifyReadyToCommit();
@@ -1684,14 +1656,6 @@ TEST_P(BeginMainFrameSchedulerStateMachineTest,
   EXPECT_NE(SchedulerStateMachine::BeginImplFrameDeadlineMode::BLOCKED,
             state.CurrentBeginImplFrameDeadlineMode());
 }
-
-INSTANTIATE_TEST_SUITE_P(,
-                         BeginMainFrameSchedulerStateMachineTest,
-                         testing::Bool(),
-                         [](auto& info) {
-                           return info.param ? "NoCompositorFrameAck"
-                                             : "CompositorFrameAck";
-                         });
 
 TEST(SchedulerStateMachineTest, TestFullCycleWithCommitRequestInbetween) {
   SchedulerSettings default_scheduler_settings;
@@ -2530,6 +2494,25 @@ TEST(SchedulerStateMachineTest,
   state.DidSubmitCompositorFrame();
   EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
   state.DidReceiveCompositorFrameAck();
+}
+
+TEST(SchedulerStateMachineTest, UnpausingBeginFrameSourcePreservesNeedsRedraw) {
+  SchedulerSettings default_scheduler_settings;
+  StateMachine state(default_scheduler_settings);
+  SET_UP_STATE(state);
+  state.SetNeedsBeginMainFrame(false);
+  state.SetNeedsRedraw(false);
+
+  state.SetBeginFrameSourcePaused(true);
+  state.SetNeedsRedraw(true);
+  EXPECT_TRUE(state.needs_redraw());
+
+  // Unpausing must preserve a redraw requested while paused, even when no draw
+  // was aborted during the pause.
+  state.SetBeginFrameSourcePaused(false);
+  EXPECT_TRUE(state.needs_redraw());
+  state.OnBeginImplFrameDeadline();
+  EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::DRAW_IF_POSSIBLE);
 }
 
 TEST(SchedulerStateMachineTest, TestInitialActionsWhenContextLost) {
@@ -3458,30 +3441,17 @@ TEST(SchedulerStateMachineTest,
 // or not i.e. whether the disable_frame_rate_limit flag is set.
 class DisableFrameRateLimitSchedulerStateMachineTests
     : public testing::Test,
-      public testing::WithParamInterface<std::tuple<bool, bool>> {
+      public testing::WithParamInterface<bool> {
  public:
-  DisableFrameRateLimitSchedulerStateMachineTests();
+  DisableFrameRateLimitSchedulerStateMachineTests() = default;
   ~DisableFrameRateLimitSchedulerStateMachineTests() override = default;
 
   SchedulerSettings GetSchedulerSettings() {
     SchedulerSettings settings;
-    settings.disable_frame_rate_limit = std::get<0>(GetParam());
+    settings.disable_frame_rate_limit = GetParam();
     return settings;
   }
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
 };
-
-DisableFrameRateLimitSchedulerStateMachineTests::
-    DisableFrameRateLimitSchedulerStateMachineTests() {
-  if (std::get<1>(GetParam())) {
-    scoped_feature_list_.InitAndEnableFeature(features::kNoCompositorFrameAcks);
-  } else {
-    scoped_feature_list_.InitAndDisableFeature(
-        features::kNoCompositorFrameAcks);
-  }
-}
 TEST_P(DisableFrameRateLimitSchedulerStateMachineTests,
        TestImplLatencyTakesPriority) {
   SchedulerSettings default_scheduler_settings = GetSchedulerSettings();
@@ -3508,9 +3478,7 @@ TEST_P(DisableFrameRateLimitSchedulerStateMachineTests,
   EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::DRAW_IF_POSSIBLE);
   state.DidSubmitCompositorFrame();
   EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
-  if (!base::FeatureList::IsEnabled(features::kNoCompositorFrameAcks)) {
-    state.DidReceiveCompositorFrameAck();
-  }
+  state.DidReceiveCompositorFrameAck();
 
   // Request a new commit and finish the previous one.
   state.SetNeedsBeginMainFrame(false);
@@ -3518,10 +3486,8 @@ TEST_P(DisableFrameRateLimitSchedulerStateMachineTests,
   EXPECT_ACTION_UPDATE_STATE(
       SchedulerStateMachine::Action::SEND_BEGIN_MAIN_FRAME);
   EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
-  if (!base::FeatureList::IsEnabled(features::kNoCompositorFrameAcks)) {
-    state.DidReceiveCompositorFrameAck();
-    EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
-  }
+  state.DidReceiveCompositorFrameAck();
+  EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
 
   // Finish the previous commit and draw it.
   FinishPreviousCommitAndDrawWithoutExitingDeadline(&state);
@@ -3534,12 +3500,7 @@ TEST_P(DisableFrameRateLimitSchedulerStateMachineTests,
   state.IssueNextBeginImplFrame();
   // If disable_frame_rate_limit is enabled, then draws aren't throttled in
   // the SchedulerStateMachine. We need to update the expectations accordingly.
-  // If `NoCompositorFrameAcks` is enabled, then draws aren't throttled either.
-  // Instead the actual frame submission will occur in response to
-  // `OnBeginFrame` while `BeginMainFrame` will be sent to continue to have
-  // content ready.
-  if (default_scheduler_settings.disable_frame_rate_limit ||
-      base::FeatureList::IsEnabled(features::kNoCompositorFrameAcks)) {
+  if (default_scheduler_settings.disable_frame_rate_limit) {
     EXPECT_ACTION_UPDATE_STATE(
         SchedulerStateMachine::Action::SEND_BEGIN_MAIN_FRAME);
   } else {
@@ -3552,14 +3513,10 @@ TEST_P(DisableFrameRateLimitSchedulerStateMachineTests,
 
 INSTANTIATE_TEST_SUITE_P(DisableFrameRateLimitSchedulerStateMachineTests,
                          DisableFrameRateLimitSchedulerStateMachineTests,
-                         testing::Combine(testing::Bool(), testing::Bool()),
+                         testing::Bool(),
                          [](auto& info) {
-                           return base::StringPrintf(
-                               "%s_%s",
-                               std::get<0>(info.param) ? "DisableFrameRateLimit"
-                                                       : "FrameRateLimit",
-                               std::get<1>(info.param) ? "NoCompositorFrameAck"
-                                                       : "CompositorFrameAck");
+                           return info.param ? "DisableFrameRateLimit"
+                                             : "FrameRateLimit";
                          });
 
 // Text fixture class for the ScrollingSchedulerStateMachineTest tests.
@@ -3653,8 +3610,7 @@ TEST_P(ScrollingSchedulerStateMachineTest, ScrollModeBlockedByNoImmediateMode) {
   // The disable_frame_rate_limit switch is not enabled by default. It is
   // likely that some of the assumptions made in the SchedulerStateMachine
   // class are not true and we need further testing.
-  if (scheduler_settings_.disable_frame_rate_limit ||
-      base::FeatureList::IsEnabled(features::kNoCompositorFrameAcks)) {
+  if (scheduler_settings_.disable_frame_rate_limit) {
     EXPECT_TRUE(state.ShouldTriggerBeginImplFrameDeadlineImmediately());
   } else {
     EXPECT_FALSE(state.ShouldTriggerBeginImplFrameDeadlineImmediately());
@@ -3663,8 +3619,7 @@ TEST_P(ScrollingSchedulerStateMachineTest, ScrollModeBlockedByNoImmediateMode) {
   // If disable_frame_rate_limit is set, then draws are not throttled. The
   // ShouldTriggerBeginImplFrameDeadlineImmediately() function returns true
   // in this case. Adjust the expectations accordingly.
-  if (scheduler_settings_.disable_frame_rate_limit ||
-      base::FeatureList::IsEnabled(features::kNoCompositorFrameAcks)) {
+  if (scheduler_settings_.disable_frame_rate_limit) {
     EXPECT_EQ(
         SchedulerStateMachine::BeginImplFrameDeadlineMode::WAIT_FOR_SCROLL,
         state.CurrentBeginImplFrameDeadlineMode());
@@ -3674,11 +3629,9 @@ TEST_P(ScrollingSchedulerStateMachineTest, ScrollModeBlockedByNoImmediateMode) {
         state.CurrentBeginImplFrameDeadlineMode());
   }
 
-  if (!base::FeatureList::IsEnabled(features::kNoCompositorFrameAcks)) {
-    // When we receive the Ack then we should be able select scroll deadline
-    // again.
-    state.DidReceiveCompositorFrameAck();
-  }
+  // When we receive the Ack then we should be able select scroll deadline
+  // again.
+  state.DidReceiveCompositorFrameAck();
   EXPECT_TRUE(state.ShouldTriggerBeginImplFrameDeadlineImmediately());
   EXPECT_TRUE(state.ShouldWaitForScrollEvent());
   EXPECT_EQ(SchedulerStateMachine::BeginImplFrameDeadlineMode::WAIT_FOR_SCROLL,
@@ -3687,14 +3640,10 @@ TEST_P(ScrollingSchedulerStateMachineTest, ScrollModeBlockedByNoImmediateMode) {
 
 INSTANTIATE_TEST_SUITE_P(ScrollingSchedulerStateMachineTest,
                          ScrollingSchedulerStateMachineTest,
-                         testing::Combine(testing::Bool(), testing::Bool()),
+                         testing::Bool(),
                          [](auto& info) {
-                           return base::StringPrintf(
-                               "%s_%s",
-                               std::get<0>(info.param) ? "DisableFrameRateLimit"
-                                                       : "FrameRateLimit",
-                               std::get<1>(info.param) ? "NoCompositorFrameAck"
-                                                       : "CompositorFrameAck");
+                           return info.param ? "DisableFrameRateLimit"
+                                             : "FrameRateLimit";
                          });
 
 // Tests that `SetShouldWarmUp()` will start initial `LayerTreeFrameSink`
@@ -4121,6 +4070,93 @@ TEST(SchedulerStateMachineTest,
   EXPECT_FALSE(state.ShouldThrottleSendBeginMainFrame());
   EXPECT_ACTION_UPDATE_STATE(
       SchedulerStateMachine::Action::SEND_BEGIN_MAIN_FRAME);
+}
+
+// Verifies NewActiveTreeLikely() returns false while consecutive no-damage
+// throttling suppresses a pending BeginMainFrame, and true once unthrottled.
+TEST(SchedulerStateMachineTest,
+     NewActiveTreeNotLikelyWhileThrottledForConsecutiveNoDamageFrames) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      features::kThrottleRepeatedNoDamageFrames);
+
+  SchedulerSettings default_scheduler_settings;
+  StateMachine state(default_scheduler_settings);
+  SET_UP_STATE(state);
+
+  state.FrameIntervalUpdated(base::Hertz(60));
+
+  for (int i = 0; i < 360; i++) {
+    state.IssueNextBeginImplFrame();
+    state.SetNeedsBeginMainFrame(false);
+    EXPECT_ACTION_UPDATE_STATE(
+        SchedulerStateMachine::Action::SEND_BEGIN_MAIN_FRAME);
+    state.BeginMainFrameAborted(CommitEarlyOutReason::kFinishedNoUpdates);
+  }
+
+  // The main thread still requests a frame, but the BeginMainFrame is
+  // throttled for this impl frame, so no new active tree is expected.
+  state.IssueNextBeginImplFrame();
+  state.SetNeedsBeginMainFrame(false);
+  EXPECT_TRUE(state.ShouldThrottleSendBeginMainFrame());
+  EXPECT_TRUE(state.IsBeginMainFrameThrottledForNoDamage());
+  EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
+  EXPECT_EQ(SchedulerStateMachine::BeginImplFrameDeadlineMode::LATE,
+            state.CurrentBeginImplFrameDeadlineMode());
+  EXPECT_FALSE(state.NewActiveTreeLikely());
+
+  // Unthrottling sends the BeginMainFrame, so a new active tree is likely.
+  state.SetNeedsBeginMainFrame(/*now=*/false, /*unthrottled=*/true);
+  EXPECT_FALSE(state.IsBeginMainFrameThrottledForNoDamage());
+  EXPECT_TRUE(state.NewActiveTreeLikely());
+  EXPECT_ACTION_UPDATE_STATE(
+      SchedulerStateMachine::Action::SEND_BEGIN_MAIN_FRAME);
+  EXPECT_TRUE(state.NewActiveTreeLikely());
+}
+
+// Verifies impl-side invalidations are not deferred when a pending
+// BeginMainFrame is suppressed by consecutive no-damage throttling.
+TEST(
+    SchedulerStateMachineTest,
+    ImplSideInvalidationNotDeferredWhileThrottledForConsecutiveNoDamageFrames) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      features::kThrottleRepeatedNoDamageFrames);
+
+  SchedulerSettings default_scheduler_settings;
+  StateMachine state(default_scheduler_settings);
+  SET_UP_STATE(state);
+
+  state.FrameIntervalUpdated(base::Hertz(60));
+
+  for (int i = 0; i < 360; i++) {
+    state.IssueNextBeginImplFrame();
+    state.SetNeedsBeginMainFrame(false);
+    EXPECT_ACTION_UPDATE_STATE(
+        SchedulerStateMachine::Action::SEND_BEGIN_MAIN_FRAME);
+    state.BeginMainFrameAborted(CommitEarlyOutReason::kFinishedNoUpdates);
+  }
+
+  // First throttled frame: no BeginMainFrame is sent or aborted, so the next
+  // frame has no aborted commit that would skip the deferral.
+  state.IssueNextBeginImplFrame();
+  state.SetNeedsBeginMainFrame(false);
+  EXPECT_TRUE(state.ShouldThrottleSendBeginMainFrame());
+  EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
+  state.OnBeginImplFrameDeadline();
+  EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
+
+  // Second throttled frame with a pending main frame request and a fast main
+  // thread: the invalidation must run now instead of waiting for a
+  // BeginMainFrame that won't be sent in this impl frame.
+  state.AdvanceTimeBy(base::Milliseconds(16));
+  state.set_should_defer_invalidation_for_fast_main_frame(true);
+  state.SetNeedsImplSideInvalidation(/*needs_first_draw_on_activation=*/true);
+  state.IssueNextBeginImplFrame();
+  EXPECT_TRUE(state.ShouldThrottleSendBeginMainFrame());
+  EXPECT_ACTION_UPDATE_STATE(
+      SchedulerStateMachine::Action::PERFORM_IMPL_SIDE_INVALIDATION);
+  EXPECT_ACTION_UPDATE_STATE(SchedulerStateMachine::Action::NONE);
 }
 
 }  // namespace

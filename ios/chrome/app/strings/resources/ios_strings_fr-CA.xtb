@@ -22,7 +22,6 @@
 <translation id="1049743911850919806">Navigation privée</translation>
 <translation id="1053651653201045802">Déconnecté. Reconnectez-vous pour utiliser les favoris, les mots de passe et plus dans votre compte.</translation>
 <translation id="1054745118061919935">En continuant, vous acceptez les <ph name="BEGIN_LINK" />conditions d'utilisation<ph name="END_LINK" />.</translation>
-<translation id="1056818261333183659">Lequel devrais-je acheter?</translation>
 <translation id="10614374240317010">Jamais enregistrés</translation>
 <translation id="1062138828266376352">Votre NIP n'a pas été modifié. Vérifiez votre connexion Internet et réessayez</translation>
 <translation id="1063070031224282617">Choisissez l'endroit où enregistrer « <ph name="BEGIN_BOLD" /><ph name="FILENAME" /><ph name="END_BOLD" /> » (<ph name="FILE_SIZE" />)</translation>
@@ -58,7 +57,6 @@
 <translation id="1147031633655575115">Connecté en tant que <ph name="USER" /></translation>
 <translation id="1149401351239820326">Mois d'expiration</translation>
 <translation id="1150989369772528668">Agenda</translation>
-<translation id="1158134713295836892">Gemini dans Chrome</translation>
 <translation id="1159484622358475170">{count,plural, =1{Vous avez vérifié 1 mot de passe}one{Vous avez vérifié # mot de passe}other{Vous avez vérifié # mots de passe}}</translation>
 <translation id="1161444134753003495">Se connecter</translation>
 <translation id="1161663161838091892">Synchroniser les onglets et l'historique pour continuer</translation>
@@ -79,7 +77,6 @@
 <translation id="1217294226280635614">Affichage partagé</translation>
 <translation id="1218730690561976633">Activer/Désactiver la vérification de l'utilisateur pour le remplissage automatique améliorée</translation>
 <translation id="1219674500290482172">Échec de connexion à Internet.</translation>
-<translation id="1223498995510244364">Résumer</translation>
 <translation id="1227113644794103810">Onglets inactifs</translation>
 <translation id="1231733316453485619">Activer la synchronisation?</translation>
 <translation id="1238794841176717085">Partager cette page</translation>
@@ -111,7 +108,6 @@
 <translation id="1312168552565502328">Témoins, données de sites</translation>
 <translation id="1312721752506309252">La protection renforcée est activée</translation>
 <translation id="1321993286294231467">Une erreur s'est produite lors de l'enregistrement de l'image.</translation>
-<translation id="1322683976135389755">Requête : Résume cet article, 1 sur 3</translation>
 <translation id="1322735045095424339">Votre organisation vous demande d'utiliser le mode de navigation privée</translation>
 <translation id="1323735185997015385">Supprimer</translation>
 <translation id="132683371494960526">Touchez deux fois pour modifier le dossier parent.</translation>
@@ -186,7 +182,6 @@
 <translation id="1513858653616922153">Supprimer le mot de passe</translation>
 <translation id="1517166097004694782">Masquez « Continuer avec cet onglet »</translation>
 <translation id="1520027731907768768">Recevez des alertes de réduction de prix pour les produits que vous suivez.</translation>
-<translation id="1521366073263497277">Accédez à votre grille d'onglets</translation>
 <translation id="1523567067736644845">Déverrouiller pour afficher le mot de passe</translation>
 <translation id="1524563461097350801">Non, merci</translation>
 <translation id="1531038290222364269">Afficher les onglets</translation>
@@ -205,6 +200,7 @@
 <translation id="1558391695376153246">Fermer onglets navig. privée</translation>
 <translation id="1560153516220021659">Bouton de la barre d'outils secondaire réduit</translation>
 <translation id="1562601408588733317">Gérez la recherche et le remplissage d'informations avec Gemini</translation>
+<translation id="156345786953026804">Le contenu de page et les URL que Gemini utilise lors des tâches seront partagés avec Google.</translation>
 <translation id="1565371473877914088">Nouvel onglet de navigation privée</translation>
 <translation id="1567960978791353852">Afficher le mode Lecture</translation>
 <translation id="1571780780926010134">Onglets de navigation privée</translation>
@@ -386,7 +382,6 @@
 <translation id="2096716221239095980">Supprimer toutes les données</translation>
 <translation id="2097502812000646256">Les autorisations de <ph name="SITE_DOMAIN" /> seront désactivées lorsque vous quitterez ce site</translation>
 <translation id="2102396546234652240">Ne pas autoriser les sites à utiliser votre micro</translation>
-<translation id="2104436223719117661">Recherches tendance</translation>
 <translation id="21133533946938348">Épingler l'onglet</translation>
 <translation id="2113761902638026426">Laisser Gemini accéder à <ph name="SITE_DOMAIN" />?</translation>
 <translation id="2117650889962717098">Gardez votre navigation privée en passant en mode Navigation privée</translation>
@@ -423,7 +418,6 @@
 <translation id="222798989929574238">Vous avez utilisé plus de 20 photos pour effectuer une recherche</translation>
 <translation id="2230173723195178503">Page Web chargée</translation>
 <translation id="2236949375853147973">Mon activité</translation>
-<translation id="2237869114829007407">Obtenez un aperçu et des informations clés pour n'importe quelle page ou n'importe quel sujet</translation>
 <translation id="2240256190924001613">Profil de configuration proposé</translation>
 <translation id="2245007488813216650">Traduction en cours…</translation>
 <translation id="2246445006133863463">Cela vous permet de discuter avec Gemini en utilisant votre voix</translation>
@@ -444,7 +438,6 @@
 <translation id="2273327106802955778">Menu Plus</translation>
 <translation id="2274179746480077483">Remplissez automatiquement des informations à partir d'applis telles que Gmail et Photos. Propulsé par l'Intelligence personnalisée.</translation>
 <translation id="2287614783861766820">{count,plural, =1{Cette adresse sera supprimée de cet appareil.}one{Ces adresses seront supprimées de cet appareil.}other{Ces adresses seront supprimées de cet appareil.}}</translation>
-<translation id="2295236662082735391">Maintenez le doigt sur une image sur le Web pour la modifier avec Gemini</translation>
 <translation id="2297989278479054870">Après la déconnexion, les favoris, les mots de passe et plus encore de votre compte Google seront retirés de cet appareil.</translation>
 <translation id="2299218006564889602">Vos mots de passe sont chiffrés sur votre appareil avant d'être enregistrés dans le gestionnaire de mots de passe Google.</translation>
 <translation id="2306265833370324042">Afficher les détails de <ph name="SEARCH_ENGINE_NAME" /></translation>
@@ -653,6 +646,7 @@
 <translation id="2965594942405840553">Cette action est irréversible</translation>
 <translation id="2969979262385602596">Échec de connexion. Veuillez réessayer plus tard.</translation>
 <translation id="2975761176769946178">Veuillez entrer une URL</translation>
+<translation id="2976021065742004496">Magasinez, planifiez et posez des questions sur n'importe quel élément de votre page</translation>
 <translation id="297667759942911166">Collaborer dans des groupes d'onglets</translation>
 <translation id="2986080119218811913">Retour à <ph name="ACTOR_NAME" /></translation>
 <translation id="298696743524648170">Pour utiliser Gemini dans Chrome, connectez-vous à Chrome avec votre compte Google</translation>
@@ -775,7 +769,6 @@
 <translation id="3378214228000661758">Créer une clé d'accès pour</translation>
 <translation id="3380352560400387991">Ce site essaie d'ouvrir une application. Vous serez redirigé en dehors du mode Navigation privée.</translation>
 <translation id="3391765987934722383">Ne manquez pas une baisse de prix</translation>
-<translation id="3392923070107623576">Restez organisé en créant des groupes d'onglets</translation>
 <translation id="3404232721752787413">Enregistrer dans Google Photos</translation>
 <translation id="3406506285180498376">Partager la page…</translation>
 <translation id="340669334496430859">Dernière modification</translation>
@@ -790,7 +783,6 @@
 <translation id="3441673211568148613">Gardez votre navigation privée</translation>
 <translation id="3445288400492335833"><ph name="MINUTES" /> min</translation>
 <translation id="344589138074534176">En savoir plus sur Lentille Google</translation>
-<translation id="3449029510150690417">Créez votre nouveau groupe d'onglets en lui attribuant un nom et une couleur</translation>
 <translation id="345348365500626747">Adresse trouvée</translation>
 <translation id="3453878468834191501">L'onglet actuel est partagé avec Gemini lorsque vous démarrez un nouveau clavardage. <ph name="BEGIN_LINK" />En savoir plus sur l'IA et la confidentialité<ph name="END_LINK" /></translation>
 <translation id="3459644598174926977">Accédez à la fonctionnalité Live avec Gemini pour poser des questions sur une page, faire du remue-méninges à haute voix et discuter.</translation>
@@ -850,6 +842,7 @@
 <translation id="3610866916973186448">Oui, supprimer</translation>
 <translation id="3616161326314492065">Prenez des photos et partagez-les avec Gemini pour créer et remixer des images.</translation>
 <translation id="3622175633937495219">Historique de recherche (<ph name="COUNT" /> éléments trouvés)</translation>
+<translation id="3622367523017909177">Gemini a besoin de votre aide pour cette étape</translation>
 <translation id="3625008969091706597">Vous pouvez balayer l'écran à partir du bord pour reculer.</translation>
 <translation id="362709345066740529">Personnalisez vos cartes, votre flux et bien plus ici</translation>
 <translation id="3630104167004786843">Ne recevoir aucune mise à jour</translation>
@@ -953,7 +946,6 @@
 <translation id="395377504920307820">Utiliser sans compte</translation>
 <translation id="3955740319737378355">Terminé</translation>
 <translation id="3955822496205734389">Vous avez des mots de passe faibles.</translation>
-<translation id="3957016963627617921">Faites-en plus avec Gemini dans Chrome</translation>
 <translation id="3957737662589242353"><ph name="NAME" />, <ph name="EMAIL" />, avec abonnement à Google.</translation>
 <translation id="3958312024468322930">Faites-la glisser jusqu'au Dock situé dans la partie inférieure de votre écran d'accueil</translation>
 <translation id="3962326069546168954">Enregistrer</translation>
@@ -1008,7 +1000,6 @@
 <translation id="4154753961803534698">Rechercher avec l'appareil photo</translation>
 <translation id="4158491215857439601">Gestionnaire de mots de passe</translation>
 <translation id="4159430626587776301">Consultez les avis sur les produits que vous avez récemment consultés</translation>
-<translation id="4161488339191275792">Créez des groupes d'onglets pour organiser vos onglets ouverts</translation>
 <translation id="4163699139741158298">{count,plural, =1{Favori enregistré dans « {title} ». Il est enregistré uniquement sur cet appareil.}one{{count} favori enregistré dans « {title} ». Il est enregistré uniquement sur cet appareil.}other{{count} favoris enregistrés dans « {title} ». Ils sont enregistrés uniquement sur cet appareil.}}</translation>
 <translation id="4164514562270305824">Suppression automatique des téléchargements</translation>
 <translation id="4165986682804962316">Paramètres des sites</translation>
@@ -1019,6 +1010,7 @@
 <translation id="417273154673973994">{count,plural, =1{1 groupe d'onglets fermé et enregistré}one{{count} groupe d'onglets fermé et enregistré}other{{count} groupes d'onglets fermés et enregistrés}}</translation>
 <translation id="4180726336228139707">Uniquement sur cet appareil</translation>
 <translation id="4181841719683918333">Langues</translation>
+<translation id="4182186201916145900">Si vous fermez cet onglet, votre tâche prendra fin. Pour continuer cette tâche pendant que vous visitez d'autres sites, ouvrez un nouvel onglet.</translation>
 <translation id="4183350924949589798">Plus de sécurité?</translation>
 <translation id="4184063163998877398">{count,plural, =1{{count} mot de passe faible}one{{count} mot de passe faible}other{{count} mots de passe faibles}}</translation>
 <translation id="4196758674971560031">Les groupes d'onglets que vous avez créés sont enregistrés dans la section des groupes d'onglets et mis à jour sur vos appareils.</translation>
@@ -1030,6 +1022,7 @@
 <translation id="422477017457571619">Une protection propulsée par l'IA en temps réel contre les sites, les extensions et les téléchargements dangereux, basée sur vos données de navigation envoyées à Google</translation>
 <translation id="4231395118547300571">Les notifications de Vérification de sécurité sont activées</translation>
 <translation id="4232817129213135694">Configurer des clés d'accès pour cet appareil</translation>
+<translation id="4235373062340853035">Posez des questions sur n'importe quel élément de votre page</translation>
 <translation id="4237377247299956313">Touchez <ph name="BEGIN_BOLD" />Navigateur par défaut<ph name="END_BOLD" /></translation>
 <translation id="424063167283213501">Enregistrez le numéro de voyageur connu</translation>
 <translation id="4241893428331130998">Aucun mot de passe ni clé d'accès enregistré</translation>
@@ -1100,7 +1093,6 @@
 <translation id="4431928532022419942">Retirer de Chrome?</translation>
 <translation id="4432122368769493392">Paramètres…</translation>
 <translation id="443295142249850475">Les titres de pages et les URL de vos onglets ouverts sont utilisés pour vous donner des suggestions pertinentes.</translation>
-<translation id="4439968635693513370">Planifier votre fin de semaine avec</translation>
 <translation id="4442550905108052454">Ouvrez <ph name="BEGIN_BOLD" />Paramètres<ph name="END_BOLD" /></translation>
 <translation id="4445840280797509738">Plus d'options pour <ph name="CELL_ACCESSIBILITY_LABEL" /></translation>
 <translation id="4455710003856931944">Vous pouvez balayer l'écran à partir du bord pour revenir en arrière ou en avant.</translation>
@@ -1128,7 +1120,6 @@
 <translation id="452750746583162491">Examiner vos données synchronisées</translation>
 <translation id="4532845899244822526">Sélectionner un dossier</translation>
 <translation id="454217142158335225">Vous pouvez rouvrir les éléments fermés à partir des sections Onglets récents ou Groupes d'onglets. Vos onglets épinglés ne seront pas fermés.</translation>
-<translation id="4547181496285029457">Revenir au dernier onglet</translation>
 <translation id="4552042254369397518">Copie en cours…</translation>
 <translation id="4552089082226364758">Flash</translation>
 <translation id="4553044860350038560">Plus de clés d'accès</translation>
@@ -1173,7 +1164,6 @@
 <translation id="4668929960204016307">,</translation>
 <translation id="4669618761237477717">Votre organisation vous demande de naviguer en mode Privé. Les groupes d'onglets ne sont pas synchronisés en mode Navigation privée.
 <ph name="BEGIN_LINK" />En savoir plus<ph name="END_LINK" /></translation>
-<translation id="4670422040696550256">Faire vos achats en toute confiance avec</translation>
 <translation id="467189612236587057">Communiquez avec une entreprise en passant un appel téléphonique</translation>
 <translation id="4673565891421389203">La connexion avec votre compte géré vous permet de séparer la navigation liée à votre organisation (y compris les onglets, l'historique et les mots de passe) de vos autres navigations.
 
@@ -1231,7 +1221,6 @@
 <translation id="4840495572919996524">Vos favoris, votre historique, vos mots de passe et d'autres paramètres ne seront plus synchronisés avec votre compte Google.</translation>
 <translation id="484280513275854557">Vous avez été déconnecté, et les données de navigation ont été supprimées</translation>
 <translation id="484462545196658690">Auto</translation>
-<translation id="4846662396507502151">Naviguez plus rapidement avec la nouvelle barre d'outils</translation>
 <translation id="4850669014075537160">Défilement</translation>
 <translation id="4850886885716139402">Affichage</translation>
 <translation id="4854068532375923088">Autoriser « Gemini » à utiliser votre appareil photo</translation>
@@ -1284,7 +1273,6 @@
 <translation id="4985921635659180565">Une fois que la suppression d'un fichier est programmée, elle ne peut plus être annulée.</translation>
 <translation id="4985969760619279130">{COUNT,plural, =1{1 onglet partagé}one{{COUNT} onglet partagé}other{{COUNT} onglets partagés}}</translation>
 <translation id="498624032394115435">Toute personne disposant du lien peut modifier tous les onglets.</translation>
-<translation id="4986428648020277392">Requête : Lequel devrais-je acheter? 2 sur 3</translation>
 <translation id="498768198683310172">Commencer à utiliser Gemini</translation>
 <translation id="4989163558385430922">Tout afficher</translation>
 <translation id="499122600724363620"><ph name="NAME" />, <ph name="EMAIL" />, géré par votre organisation.</translation>
@@ -1357,7 +1345,6 @@
 <translation id="518997337573684769">Envoi du rapport de plantage en cours…</translation>
 <translation id="519528950056409240">Autorisez Portefeuille à partager des données</translation>
 <translation id="519530786644929958">Le téléchargement a échoué et ne peut pas être réessayé.</translation>
-<translation id="519620255540220054">Personnaliser la page d'accueil</translation>
 <translation id="5197255632782567636">Internet</translation>
 <translation id="519726997675893421">Organisez vos onglets en groupes</translation>
 <translation id="5200894869889836319">Options pour définir les autorisations</translation>
@@ -1448,7 +1435,6 @@
 <translation id="5501346139932663133">Applis Google</translation>
 <translation id="5506763544823940561">Enregistrer l'image dans…</translation>
 <translation id="5511959326926949696">Protection extrême facultative pour votre navigateur. Elle ne doit être utilisée que si vous soupçonnez être la cible d'une cyberattaque très sophistiquée.</translation>
-<translation id="5513681519188741830">il y a <ph name="TIME" /> h</translation>
 <translation id="5520668942302483373">Quitter le groupe</translation>
 <translation id="5524590039848017563">Bouton de la barre d'outils principale réduit</translation>
 <translation id="553151287733286479">{COUNT,plural, =1{{COUNT} mot de passe faible}one{{COUNT} mot de passe faible}other{{COUNT} mots de passe faibles}}</translation>
@@ -1483,6 +1469,7 @@ La fonction de transfert doit également être activée dans la section Généra
 <translation id="5613297089029360427">Trier par Plus récents</translation>
 <translation id="561349411957324076">Terminé</translation>
 <translation id="5614553682702429503">Enregistrer le mot de passe?</translation>
+<translation id="5614666236296939157">Recherche automatique</translation>
 <translation id="5617769621178348890">Ouvrir dans l'appli Fichiers</translation>
 <translation id="5619871095170816857">Cette carte affiche le dernier onglet ouvert utilisé sur tous vos appareils synchronisés au cours des dernières 24 heures.</translation>
 <translation id="5624120631404540903">Gérer les mots de passe</translation>
@@ -1557,7 +1544,6 @@ La fonction de transfert doit également être activée dans la section Généra
 <translation id="583281660410589416">Inconnu</translation>
 <translation id="5838430324585198889">Débloquez plus de fonctionnalités pour votre iPad avec les applis Google</translation>
 <translation id="583923961930319521">Utiliser des mots de passe sur tous vos appareils</translation>
-<translation id="5841763734702350465">Requête : Ajoute ceci à mon agenda, 3 sur 3</translation>
 <translation id="5843013299019689749">Couleur d'arrière-plan noire</translation>
 <translation id="5844284118433003733">Lorsque vous êtes connecté, ces données sont associées à votre compte Google pour vous protéger dans l'ensemble des services Google. Elles permettent, par exemple, de renforcer la protection dans Gmail à la suite d'un incident de sécurité.</translation>
 <translation id="5854790677617711513">Datant de plus de 30 jours</translation>
@@ -1565,7 +1551,6 @@ La fonction de transfert doit également être activée dans la section Généra
 <translation id="5859715514067755465">Avancer</translation>
 <translation id="5860491529813859533">Activer</translation>
 <translation id="5868644772996939262">Remplissage automatique des mots de passe et des clés d'accès</translation>
-<translation id="5873179562631407582">Maintenez le doigt sur n'importe quel onglet ouvert</translation>
 <translation id="5887400589839399685">Carte enregistrée</translation>
 <translation id="5888889603768021126">Connecté avec</translation>
 <translation id="5889333064153755823">Supprimer les données de navigation</translation>
@@ -1574,7 +1559,6 @@ La fonction de transfert doit également être activée dans la section Généra
 <translation id="5898848375214731122">Masse</translation>
 <translation id="5899314093904173337">Pour partager du contenu avec des personnes à proximité, faites-leur numériser ce code QR avec leur appareil photo ou une application de numérisation de code QR</translation>
 <translation id="5902752768726620872">{count,plural, =1{{count} nouvel onglet}one{{count} nouvel onglet}other{{count} nouveaux onglets}}</translation>
-<translation id="5906163261248594192">Anniversaire de Dan</translation>
 <translation id="5911030830365207728">Google Traduction</translation>
 <translation id="5912796581727968237">Ouvrez Google Portefeuille</translation>
 <translation id="5922999516621365983">Faites glisser l'onglet ici pour l'épingler.</translation>
@@ -1622,7 +1606,6 @@ La fonction de transfert doit également être activée dans la section Généra
 <translation id="6052269326659653305">Changer de profil</translation>
 <translation id="605721222689873409">AA</translation>
 <translation id="6059830886158432458">Gérez vos histoires et votre activité ici</translation>
-<translation id="6063802271331271857">Remixez une image</translation>
 <translation id="6066301408025741299">Appuyez pour annuler.</translation>
 <translation id="6074656473835429958">Recevoir des notifications</translation>
 <translation id="607620096698446287">Impossible de téléverser <ph name="FILENAME" /> (<ph name="FILESIZE" />)</translation>
@@ -1638,7 +1621,6 @@ La fonction de transfert doit également être activée dans la section Généra
 <translation id="6099466082815574659">Cet iPad est configuré pour un enfant</translation>
 <translation id="6100617279104942061">Connecté en tant que <ph name="USER_EMAIL" />. Ouvre les paramètres.</translation>
 <translation id="6100676328067737810">Vos données seront enregistrées dans votre compte Google, <ph name="USER_EMAIL" /></translation>
-<translation id="610083648014322104">Obtenez des réponses pertinentes en fonction du contenu de la page sur laquelle vous vous trouvez</translation>
 <translation id="6103540626693881831">Chiffrement sur l'appareil</translation>
 <translation id="611361228753138223">Sites que vous avez visités récemment sur cet appareil</translation>
 <translation id="611705554202268369">Maintenir le doigt sur l'onglet pour l'ajouter à un groupe d'onglets</translation>
@@ -1668,7 +1650,6 @@ La fonction de transfert doit également être activée dans la section Généra
 <translation id="6187302354554850004">Dernière synchro : <ph name="LAST_USED_TIME" /></translation>
 <translation id="6188737759358894319">Créé le <ph name="DATE" /></translation>
 <translation id="6189413832092199491">Non lu</translation>
-<translation id="6192388920090306326">Voyage à Tokyo</translation>
 <translation id="6193448654517602979">Sélectionnez des onglets</translation>
 <translation id="6196207969502475924">Recherche vocale</translation>
 <translation id="6198252989419008588">Modifier le NIP</translation>
@@ -1856,13 +1837,11 @@ La fonction de transfert doit également être activée dans la section Généra
 <translation id="667999046851023355">Document</translation>
 <translation id="6681791404926413601">{count,plural, =1{{count} option de mode de paiement accessible au-dessus de votre clavier.}one{{count} option de mode de paiement accessible au-dessus de votre clavier.}other{{count} options de mode de paiement accessibles au-dessus de votre clavier.}}</translation>
 <translation id="6682680306647339111">Rappel retiré</translation>
-<translation id="6683022854667115063">Écouteurs</translation>
 <translation id="6684262542644248484">Connectez-vous à un site Web</translation>
 <translation id="668475086425500258">paramètres de sites</translation>
 <translation id="6685259053455152195">Des raccourcis pour modifier rapidement les paramètres et pour utiliser les fonctionnalités de la barre d'adresse.</translation>
 <translation id="6689342293888598653">Couleur d'arrière-plan blanche</translation>
 <translation id="6689685206615181381">Seul le mode Navigation privée est proposé</translation>
-<translation id="6705491067826837934">Vos commandes, là où vous en avez besoin</translation>
 <translation id="6708501134077648845">Options de mot de passe</translation>
 <translation id="6709964700841491574">Mode Verrouillage</translation>
 <translation id="6710079714193676716">Géré par votre organisation. Certaines fonctionnalités peuvent ne pas être accessibles. <ph name="BEGIN_LINK" />En savoir plus<ph name="END_LINK" /></translation>
@@ -1890,7 +1869,6 @@ La fonction de transfert doit également être activée dans la section Généra
 <translation id="6782311720357312958">Demander à Google</translation>
 <translation id="6782531425936234573">Exporter les données</translation>
 <translation id="6789665473250283877">Retirer <ph name="TOOL_NAME" /></translation>
-<translation id="6791425686608802741">Cliquez sur « Ajouter un onglet au nouveau groupe »</translation>
 <translation id="6794476726485507147">Choisissez une date et une heure pour recevoir une notification de rappel pour revisiter cette page</translation>
 <translation id="6797543908718012274">Activer le mode Lecture</translation>
 <translation id="6806550742467879742">Outils de page</translation>
@@ -1932,7 +1910,6 @@ Pour continuer à partir de votre ordinateur, passez à <ph name="OTHER_EMAIL" /
 <translation id="6903282483217634857">Déplacer le curseur vers la droite</translation>
 <translation id="6903907808598579934">Activer la synchronisation</translation>
 <translation id="6906448540340261898">S'assurer de toujours pouvoir utiliser les mots de passe dans votre compte Google</translation>
-<translation id="6906978870282539723">Obtenez de l'aide pour vos onglets et vos tâches</translation>
 <translation id="6908734251759299256">Mettre à jour votre navigateur</translation>
 <translation id="6913136913033237761"><ph name="FOLDER_NAME" />. Uniquement sur cet appareil.</translation>
 <translation id="6914583639806229067">Rechercher l'image que vous avez copiée</translation>
@@ -1958,7 +1935,6 @@ Pour continuer à partir de votre ordinateur, passez à <ph name="OTHER_EMAIL" /
 <translation id="6979737339423435258">Toutes les périodes</translation>
 <translation id="6980507581230208647">Thème rose</translation>
 <translation id="6983306615164277634">Vous pouvez également maintenir votre doigt sur la barre d'adresse pour modifier la position.</translation>
-<translation id="6989636517316575338">Posez une question à propos de n'importe quelle page</translation>
 <translation id="6990519590575500580">FaceTime</translation>
 <translation id="6998236305642926573">Toutes les tâches</translation>
 <translation id="7004032350256606903">Votre organisation vous demande de naviguer en mode privé.
@@ -2004,6 +1980,7 @@ Pour continuer à partir de votre ordinateur, passez à <ph name="OTHER_EMAIL" /
 <translation id="7154417656353909837">Retirer les adresses</translation>
 <translation id="715826717368497238">Better Together</translation>
 <translation id="7161230316646448869">Synchroniser vos favoris, votre historique et plus encore sur tous vos appareils</translation>
+<translation id="7164359352230417740">Comparez et résumez le contenu de plusieurs onglets</translation>
 <translation id="7165323152084385463">NIV</translation>
 <translation id="7171738306460065883"><ph name="SITE_DOMAIN" /> est autorisé à utiliser votre appareil photo chaque fois que vous visitez ce site</translation>
 <translation id="7173114856073700355">Ouvrir les paramètres</translation>
@@ -2077,6 +2054,7 @@ Vous pouvez le redémarrer à tout moment.</translation>
 <translation id="741204030948306876">Oui, j'accepte</translation>
 <translation id="7419565702166471774">Toujours utiliser des connexions sécurisées</translation>
 <translation id="7423098979219808738">Demander d'abord</translation>
+<translation id="7424722281312397605">Terminer cette tâche</translation>
 <translation id="7425053386765766120">Ajouter un mode de paiement…</translation>
 <translation id="7425346204213733349">Les modifications apportées à vos favoris, à votre historique, à vos mots de passe et aux autres paramètres ne seront plus synchronisées avec votre compte Google. Cependant, vos données actuelles resteront stockées dans votre compte Google.</translation>
 <translation id="742664698522525515">Conserver le groupe?</translation>
@@ -2129,7 +2107,6 @@ Vous pouvez le redémarrer à tout moment.</translation>
 <translation id="754655535278952384">Vérifié à <ph name="TIME" /></translation>
 <translation id="7554645225856321710">Tout fermer</translation>
 <translation id="7557508262441527045">Déconnecté</translation>
-<translation id="7561196759112975576">Toujours</translation>
 <translation id="7561982940498449837">Fermer le menu</translation>
 <translation id="7562347727679121642">Ajouter une image à votre recherche</translation>
 <translation id="7566349809380613217">Ouvrir le groupe partagé <ph name="GROUP_TITLE" /> comprenant <ph name="NUMBER_OF_TABS" /> onglets, <ph name="CREATION_TEXT" /></translation>
@@ -2216,7 +2193,6 @@ Vous pouvez le redémarrer à tout moment.</translation>
 <translation id="7812377703891978671">Vous pouvez accéder à tout votre historique de navigation en sélectionnant <ph name="HISTORY_BUTTON_ACCESSIBILITY_LABEL" />.</translation>
 <translation id="78146569776629510">Téléchargements</translation>
 <translation id="7815852444315004084">Masquer pour le moment</translation>
-<translation id="7825973332242257878">Groupes d'onglets</translation>
 <translation id="7828344837949522075">Afficher la suggestion</translation>
 <translation id="7839994177130598711">Les membres de votre famille peuvent désormais utiliser votre nom d'utilisateur et votre mot de passe lorsqu'ils utilisent le gestionnaire de mots de passe Google pour se connecter à <ph name="BEGIN_BOLD" /><ph name="WEBSITE" /><ph name="END_BOLD" />.</translation>
 <translation id="7841180087127694526">Rechercher le texte copié</translation>
@@ -2360,8 +2336,8 @@ Vous pouvez le redémarrer à tout moment.</translation>
 <translation id="8232956427053453090">Garder les données</translation>
 <translation id="8233237502828137700">Fermer la bannière promotionnelle</translation>
 <translation id="823339794112333264">Activer le microphone</translation>
-<translation id="8240217649914883113">Ajouter ceci à mon agenda</translation>
 <translation id="8244387390464017490">Personn. page Nouvel onglet</translation>
+<translation id="824542549449245880">Fermer Gemini</translation>
 <translation id="8250920743982581267">Documents</translation>
 <translation id="8258734532103758067">J'ai exporté mes données</translation>
 <translation id="8258999165172757081">Ajouté</translation>
@@ -2630,7 +2606,6 @@ Vous pouvez le redémarrer à tout moment.</translation>
 <translation id="9029650858822697271">Vous avez été déconnecté</translation>
 <translation id="9030785788945687215">Gmail</translation>
 <translation id="9032405509996909363">Confirmer la suppression des données de navigation</translation>
-<translation id="9038526468059454274">Résumer avec</translation>
 <translation id="9039373489628511875">Bande passante</translation>
 <translation id="9042363670218758847">Passez à une mise en page conçue pour des recherches rapides</translation>
 <translation id="9042893549633094279">Confidentialité et sécurité</translation>
@@ -2652,12 +2627,10 @@ Vous pouvez le redémarrer à tout moment.</translation>
 <translation id="9090979472668095374">Énoncer les réponses</translation>
 <translation id="9094033019050270033">Mettre à jour le mot de passe</translation>
 <translation id="9098541895599151034">Supprimer <ph name="NUMBER_OF_ACCOUNTS" /> mots de passe?</translation>
-<translation id="909874878420399003">Envoi automatique</translation>
 <translation id="9099233023029360602">Demander chaque fois quel compte utiliser</translation>
 <translation id="9099821309562615674">Assurez-vous que le texte que vous traduisez est clair et bien cadré.</translation>
 <translation id="9100610230175265781">Une phrase de passe est requise</translation>
 <translation id="91023216973987714">Modes de paiement</translation>
-<translation id="9106655997975673326">De « <ph name="SOURCE_DEVICE" /> »</translation>
 <translation id="9107664647686727385">Pour vérifier la présence de mots de passe compromis</translation>
 <translation id="9115035712231910133">Image jointe : {title}</translation>
 <translation id="9119764377203471454">Impossible d'ajouter des pièces jointes</translation>
@@ -2671,7 +2644,6 @@ Vous pouvez le redémarrer à tout moment.</translation>
 <translation id="9144230693397287797">Recevez des mises à jour pour les rappels que vous définissez ainsi que des onglets d'autres appareils</translation>
 <translation id="914781932147356857">Tout marquer…</translation>
 <translation id="9148126808321036104">Connectez-vous de nouveau</translation>
-<translation id="914964947703922647">Examiner la tâche</translation>
 <translation id="9149866541089851383">Modifier...</translation>
 <translation id="9152637745605628097">Choisissez parmi des thèmes ou des couleurs, ou téléversez une image</translation>
 <translation id="9153159728062222866">Évitez le copier-coller</translation>
@@ -2683,7 +2655,6 @@ Vous pouvez le redémarrer à tout moment.</translation>
 <translation id="9183733013282108610">Rechercher en mode Navigation privée</translation>
 <translation id="9186762474139509529">Commencer la journalisation</translation>
 <translation id="9191031968346938109">Ajouter à…</translation>
-<translation id="9200875785104711666">il y a <ph name="TIME" /> j</translation>
 <translation id="9203093465376646297">Tâche reprise</translation>
 <translation id="9203116392574189331">Transférer</translation>
 <translation id="9203951165704618409">Changez la position de votre barre d'adresse du haut de l'écran au bas de l'écran pour une expérience de navigation personnalisée.</translation>
@@ -2722,6 +2693,7 @@ Vous pouvez le redémarrer à tout moment.</translation>
 <translation id="973788791897303708">Ce groupe d'onglets est complet</translation>
 <translation id="981498610235328462">Votre organisation vous autorise à vous connecter à certains comptes seulement. Les comptes qui ne sont pas autorisés seront masqués.</translation>
 <translation id="984275831282074731">Modes de paiement</translation>
+<translation id="98469283110283864">Fermer l'onglet et terminer la tâche?</translation>
 <translation id="985379595344853742">Fermer tous les onglets de navigation privée</translation>
 <translation id="988141524645182168">Autr appar</translation>
 <translation id="994184244350700431">Dans le portefeuille Google de <ph name="USER_EMAIL" /></translation>

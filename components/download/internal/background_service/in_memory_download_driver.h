@@ -9,7 +9,6 @@
 #include <memory>
 
 #include "base/memory/raw_ptr.h"
-#include "base/task/single_thread_task_runner.h"
 #include "components/download/internal/background_service/download_driver.h"
 #include "components/download/internal/background_service/in_memory_download.h"
 #include "components/download/public/background_service/url_loader_factory_getter.h"
@@ -21,8 +20,7 @@ class InMemoryDownload;
 // Factory to create in memory download object.
 class InMemoryDownloadFactory : public InMemoryDownload::Factory {
  public:
-  InMemoryDownloadFactory(
-      scoped_refptr<base::SingleThreadTaskRunner> io_task_runner);
+  InMemoryDownloadFactory();
 
   InMemoryDownloadFactory(const InMemoryDownloadFactory&) = delete;
   InMemoryDownloadFactory& operator=(const InMemoryDownloadFactory&) = delete;
@@ -37,8 +35,6 @@ class InMemoryDownloadFactory : public InMemoryDownload::Factory {
       scoped_refptr<network::ResourceRequestBody> request_body,
       const net::NetworkTrafficAnnotationTag& traffic_annotation,
       InMemoryDownload::Delegate* delegate) override;
-
-  scoped_refptr<base::SingleThreadTaskRunner> io_task_runner_;
 };
 
 // Download backend that owns the list of in memory downloads and propagate
@@ -48,7 +44,6 @@ class InMemoryDownloadDriver : public DownloadDriver,
  public:
   InMemoryDownloadDriver(
       std::unique_ptr<InMemoryDownload::Factory> download_factory,
-      BlobContextGetterFactoryPtr blob_context_getter_factory,
       URLLoaderFactoryGetterPtr url_loader_factory_getter);
 
   InMemoryDownloadDriver(const InMemoryDownloadDriver&) = delete;
@@ -73,7 +68,8 @@ class InMemoryDownloadDriver : public DownloadDriver,
       const std::string& guid,
       scoped_refptr<network::SharedURLLoaderFactory> factory,
       const std::optional<url::Origin>& request_initiator,
-      const std::optional<net::IsolationInfo>& isolation_info) override;
+      const std::optional<net::IsolationInfo>& isolation_info,
+      std::optional<::network::mojom::RequestMode> fetch_request_mode) override;
   std::optional<DriverEntry> Find(const std::string& guid) override;
   std::set<std::string> GetActiveDownloads() override;
   size_t EstimateMemoryUsage() const override;
@@ -83,7 +79,6 @@ class InMemoryDownloadDriver : public DownloadDriver,
   void OnDownloadProgress(InMemoryDownload* download) override;
   void OnDownloadComplete(InMemoryDownload* download) override;
   void OnUploadProgress(InMemoryDownload* download) override;
-  void RetrieveBlobContextGetter(BlobContextGetterCallback callback) override;
   void RetrievedURLLoaderFactory(
       URLLoaderFactoryGetterCallback callback) override;
 
@@ -92,9 +87,6 @@ class InMemoryDownloadDriver : public DownloadDriver,
 
   // The factory used to create in memory download objects.
   std::unique_ptr<InMemoryDownload::Factory> download_factory_;
-
-  // Used to retrieve BlobStorageContextGetter.
-  BlobContextGetterFactoryPtr blob_context_getter_factory_;
 
   // Used to retrieve browser context specific URLLoaderFactory
   URLLoaderFactoryGetterPtr url_loader_factory_getter_;

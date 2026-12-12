@@ -409,8 +409,9 @@ class PermissionRequestManager
   bool HasActiveSourceFrameOrDisallowActivationOtherwise(
       const PermissionRequest& request) const;
 
-  // Cancels a request and removes it from |request_sources_map_| and
-  // |validated_requests_|.
+  // Cancels a request and its duplicates (if no other live request matches it),
+  // and removes them from |request_sources_map_|, |validated_requests_|, and
+  // |duplicate_requests_|.
   void FinalizeAndCancelRequest(PermissionRequest& request);
 
   // Adds `request` into `pending_permission_requests_`, and request's
@@ -457,6 +458,10 @@ class PermissionRequestManager
   // matching request, or |nullptr| if no match. Note that the matching request
   // may or may not be the same object as |request|.
   PermissionRequest* GetExistingRequest(PermissionRequest* request) const;
+
+  // Returns true if any request in |requests_| or any priority bucket of
+  // |pending_permission_requests_| matches |request| via |IsDuplicateOf|.
+  bool HasMatchingLiveRequest(const PermissionRequest& request) const;
 
   // Returns an iterator into |duplicate_requests_|, points the matching list,
   // or duplicate_requests_.end() if no match. The matching list contains all
@@ -719,6 +724,16 @@ class PermissionRequestManager
   // those callbacks requesting a permission that would preempt the current one
   // and thus invalidate the iterator being used to issue the callback.
   bool can_preempt_current_request_ = true;
+
+  // True while `Accept()`, `AcceptThisTime()`, `Deny()`, `Dismiss()` or
+  // `Ignore()` runs. They run the requests' callbacks and notify observers
+  // synchronously, and that can lead to another decision on the same requests
+  // (e.g. the location bar refreshes and resets its permission chip, which
+  // calls `Ignore()`). That nested decision would finalize and free the
+  // requests that the outer one is still using, so it is ignored instead.
+  // `RecreateView()` clears this around its own `Ignore()`, which can
+  // legitimately run once the outer decision has finished its callbacks.
+  bool is_deciding_current_requests_ = false;
 
   std::optional<base::TimeDelta> time_to_decision_for_test_;
 

@@ -7,6 +7,7 @@
 
 #include "base/memory/weak_ptr.h"
 #include "base/timer/timer.h"
+#include "components/viz/common/surfaces/local_surface_id.h"
 #include "content/browser/renderer_host/unbounded_surface_window.h"
 #include "content/common/content_export.h"
 #include "content/public/browser/document_user_data.h"
@@ -53,6 +54,7 @@ class CONTENT_EXPORT UnboundedSurfaceHostImpl
   void OnDismissRequested() override;
   void OnWindowDestroyed() override;
   void OnTargetViewMoved() override;
+  void OnLocalSurfaceIdChanged() override;
 
  private:
   // `root_view` hosts the native window. `frame_view` is the view of the
@@ -74,7 +76,7 @@ class CONTENT_EXPORT UnboundedSurfaceHostImpl
   gfx::Rect ConstrainBounds(const gfx::Rect& bounds_in_dips);
 
   // Moves/resizes `window_` to `bounds_in_screen`, notifying the renderer if a
-  // new LocalSurfaceId was allocated (e.g. on resize or DSF change).
+  // new LocalSurfaceId was allocated (e.g. on a DSF change).
   void ApplyWindowBounds(const gfx::Rect& bounds_in_screen);
 
   void NotifySurfaceAllocated();
@@ -95,6 +97,7 @@ class CONTENT_EXPORT UnboundedSurfaceHostImpl
   mojo::AssociatedReceiver<blink::mojom::UnboundedSurfaceHost> receiver_{this};
   mojo::AssociatedRemote<blink::mojom::UnboundedSurfaceClient> client_;
 
+  viz::LocalSurfaceId last_notified_local_surface_id_;
   bool dismiss_pending_ = false;
   base::OneShotTimer dismiss_fallback_timer_;
 

@@ -591,8 +591,8 @@ enum class IOSDefaultBrowserSettingsPassivePromoAction {
     return;
   }
 
-  [self maybeShowSigninIPH];
   [self maybeShowLevelUpWalkthroughIPH];
+  [self maybeShowSigninIPH];
 }
 
 #pragma mark SettingsRootTableViewController
@@ -2152,7 +2152,10 @@ enum class IOSDefaultBrowserSettingsPassivePromoAction {
 }
 
 - (void)maybeShowSigninIPH {
-  if (_settingsAreDismissed) {
+  if (_settingsAreDismissed || _bubblePresenter) {
+    // Settings can be dismissed before the posted `-maybeShowSigninIPH` task
+    // runs, or a bubble can already be active across repeated `-viewDidAppear:`
+    // calls.
     return;
   }
   if (!_authService->HasPrimaryIdentity()) {
@@ -2177,14 +2180,15 @@ enum class IOSDefaultBrowserSettingsPassivePromoAction {
       ^(IPHDismissalReasonType dismissReason) {
         [weakSelf signinIPHDismissed];
       };
-  _bubblePresenter = [[BubbleViewControllerPresenter alloc]
-           initWithText:l10n_util::GetNSString(IDS_IOS_SETTING_IPH_SIGNIN)
-                  title:nil
-         arrowDirection:BubbleArrowDirectionUp
-              alignment:BubbleAlignmentCenter
-             bubbleType:BubbleViewTypeDefault
-        pageControlPage:BubblePageControlPageNone
-      dismissalCallback:dismissalCallback];
+  BubbleViewControllerPresenter* presenter =
+      [[BubbleViewControllerPresenter alloc]
+               initWithText:l10n_util::GetNSString(IDS_IOS_SETTING_IPH_SIGNIN)
+                      title:nil
+             arrowDirection:BubbleArrowDirectionUp
+                  alignment:BubbleAlignmentCenter
+                 bubbleType:BubbleViewTypeDefault
+            pageControlPage:BubblePageControlPageNone
+          dismissalCallback:dismissalCallback];
   CGPoint anchorPointInCell = CGPointMake(CGRectGetMidX(accountCell.bounds),
                                           CGRectGetMaxY(accountCell.bounds));
   CGPoint anchorPointInWindow = [self.view.window convertPoint:anchorPointInCell
@@ -2193,15 +2197,13 @@ enum class IOSDefaultBrowserSettingsPassivePromoAction {
   // The IPH must be presented if
   // `_featureEngagementTracker->ShouldTriggerHelpUI()` returns true.
   BOOL canShowSigninIPH =
-      [_bubblePresenter canPresentInView:self.view
-                             anchorPoint:anchorPointInWindow] &&
+      [presenter canPresentInView:self.view anchorPoint:anchorPointInWindow] &&
       _featureEngagementTracker->ShouldTriggerHelpUI(
           feature_engagement::kIPHiOSReplaceSyncPromosWithSignInPromos);
   if (canShowSigninIPH) {
+    _bubblePresenter = presenter;
     [_bubblePresenter presentInViewController:self
                                   anchorPoint:anchorPointInWindow];
-  } else {
-    _bubblePresenter = nil;
   }
 }
 
@@ -2215,7 +2217,10 @@ enum class IOSDefaultBrowserSettingsPassivePromoAction {
 // Presents the Level Up Payment Methods walkthrough IPH if needed.
 - (void)maybeShowLevelUpWalkthroughIPH {
   if (!self.shouldShowLevelUpPaymentMethodsWalkthroughIPH ||
-      _settingsAreDismissed) {
+      _settingsAreDismissed || _bubblePresenter) {
+    // Return early if the walkthrough is not requested, settings are already
+    // dismissed, or a bubble is already active across repeated
+    // `-viewDidAppear:` calls.
     return;
   }
 
@@ -2388,7 +2393,7 @@ enum class IOSDefaultBrowserSettingsPassivePromoAction {
 }
 
 // Updates the privacy detail item badge if the extension service has a load
-// error and silent mode is not enabled.
+// error.
 - (void)updatePrivacyDetailItem {
   if (!_privacyDetailItem || !_profile) {
     return;

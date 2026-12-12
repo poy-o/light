@@ -4,7 +4,9 @@
 
 #import "ios/chrome/browser/omnibox/coordinator/popup/omnibox_popup_coordinator.h"
 
+#import "base/check_op.h"
 #import "base/feature_list.h"
+#import "base/memory/raw_ptr.h"
 #import "components/favicon/core/large_icon_service.h"
 #import "components/feature_engagement/public/tracker.h"
 #import "components/history/core/browser/top_sites.h"
@@ -46,6 +48,7 @@
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/public/features/system_flags.h"
 #import "ios/chrome/browser/sharing/ui_bundled/sharing_coordinator.h"
+#import "ios/chrome/browser/sharing/ui_bundled/sharing_coordinator_delegate.h"
 #import "ios/chrome/browser/sharing/ui_bundled/sharing_params.h"
 #import "services/network/public/cpp/shared_url_loader_factory.h"
 #import "ui/base/device_form_factor.h"
@@ -57,7 +60,8 @@ const int64_t kMaxFaviconDownloadBytes = 1024 * 1024 * 5;
 }  // namespace
 
 @interface OmniboxPopupCoordinator () <OmniboxPopupMediatorProtocolProvider,
-                                       OmniboxPopupMediatorSharingDelegate>
+                                       OmniboxPopupMediatorSharingDelegate,
+                                       SharingCoordinatorDelegate>
 
 @property(nonatomic, strong) OmniboxPopupViewController* popupViewController;
 @property(nonatomic, strong) OmniboxPopupMediator* mediator;
@@ -77,6 +81,8 @@ const int64_t kMaxFaviconDownloadBytes = 1024 * 1024 * 5;
   OmniboxImageFetcher* _omniboxImageFetcher;
   /// The context in which the omnibox is presented.
   OmniboxPresentationContext _presentationContext;
+  /// Owned by OmniboxAutocompleteController.
+  raw_ptr<AutocompleteController> _autocompleteController;
 }
 
 #pragma mark - Public
@@ -177,11 +183,11 @@ const int64_t kMaxFaviconDownloadBytes = 1024 * 1024 * 5;
   [_omniboxDebuggerMediator disconnect];
   _omniboxDebuggerMediator = nil;
 
-  [self.sharingCoordinator stop];
-  self.sharingCoordinator = nil;
+  [self stopSharingCoordinator];
 
   [self.popupViewController disconnect];
   self.popupViewController = nil;
+  [self.mediator disconnect];
   self.mediator = nil;
   self.autocompleteController = nullptr;
   _omniboxImageFetcher = nil;
@@ -201,6 +207,15 @@ const int64_t kMaxFaviconDownloadBytes = 1024 * 1024 * 5;
 }
 
 #pragma mark - Property accessor
+
+- (AutocompleteController*)autocompleteController {
+  return _autocompleteController.get();
+}
+
+- (void)setAutocompleteController:
+    (AutocompleteController*)autocompleteController {
+  _autocompleteController = autocompleteController;
+}
 
 - (BOOL)hasResults {
   return _omniboxAutocompleteController.hasSuggestions;
@@ -229,16 +244,33 @@ const int64_t kMaxFaviconDownloadBytes = 1024 * 1024 * 5;
       initWithURL:URL
             title:title
          scenario:SharingScenario::OmniboxMostVisitedEntry];
-  [self.sharingCoordinator stop];
-  self.sharingCoordinator = [[SharingCoordinator alloc]
+  [self stopSharingCoordinator];
+  SharingCoordinator* coordinator = [[SharingCoordinator alloc]
       initWithBaseViewController:self.popupViewController
                          browser:self.browser
                           params:params
                       sourceItem:originView];
-  [self.sharingCoordinator start];
+  coordinator.delegate = self;
+  self.sharingCoordinator = coordinator;
+  [coordinator start];
+}
+
+#pragma mark - SharingCoordinatorDelegate
+
+- (void)sharingCoordinatorShouldStop:(SharingCoordinator*)coordinator {
+  CHECK_EQ(self.sharingCoordinator, coordinator);
+  [self stopSharingCoordinator];
 }
 
 #pragma mark - private
+
+// Stops and releases `self.sharingCoordinator`.
+- (void)stopSharingCoordinator {
+  SharingCoordinator* coordinator = self.sharingCoordinator;
+  coordinator.delegate = nil;
+  [coordinator stop];
+  self.sharingCoordinator = nil;
+}
 
 - (void)setupDebug {
   DCHECK(experimental_flags::IsOmniboxDebuggingEnabled());
@@ -247,7 +279,7 @@ const int64_t kMaxFaviconDownloadBytes = 1024 * 1024 * 5;
       RemoteSuggestionsServiceFactory::GetForProfile(self.profile);
 
   _omniboxDebuggerMediator = [[OmniboxDebuggerMediator alloc]
-      initWithAutocompleteController:_autocompleteController
+      initWithAutocompleteController:_autocompleteController.get()
             remoteSuggestionsService:remoteSuggestionsService];
 
   PopupDebugInfoViewController* viewController =

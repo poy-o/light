@@ -132,7 +132,6 @@ export class ComposeboxFile {
   isDeletable: boolean;
   iconName: string|null;
   supportsUnimodal: boolean;
-  thumbnailUrl?: string|null;
   iconUrl?: Url|null;
   origin?: TabAttachmentSource;
   delayUpload?: boolean;
@@ -153,7 +152,6 @@ export class ComposeboxFile {
     this.isDeletable = options?.isDeletable ?? true;
     this.iconName = options?.iconName ?? null;
     this.supportsUnimodal = options?.supportsUnimodal ?? false;
-    this.thumbnailUrl = options?.thumbnailUrl ?? null;
     this.iconUrl = options?.iconUrl ?? null;
     this.origin = options?.origin;
     this.delayUpload = options?.delayUpload ?? false;
@@ -219,7 +217,6 @@ export interface DriveUpload {
   token: UnguessableToken;
   mimeType: string;
   fileName: string;
-  thumbnailUrl: string|null;
   iconUrl: Url|null;
 }
 
@@ -297,16 +294,18 @@ export class ComposeboxInputModel {
   getSharedTabs(): TabInfo[] {
     return Array.from(this.attachedContext.values())
         .filter(file => !!file.url)
-        .map(file => ({
-               tabId: file.tabId!,
-               title: file.name,
-               url: file.url!,
-               // A tab coin is "loading" while its context upload is still in
-               // flight. This mirrors `pendingUploads`, which gates the submit
-               // button, so the skeleton and the disabled submit button agree.
-               isLoading: !isContextUploadStatusTerminal(file.status),
-               recentTab: false,
-             } as TabInfo));
+        .map(file => {
+          return {
+            tabId: file.tabId!,
+            title: file.name,
+            url: file.url!,
+            // A tab coin is "loading" while its context upload is still in
+            // flight. This mirrors `pendingUploads`, which gates the submit
+            // button, so the skeleton and the disabled submit button agree.
+            isLoading: !isContextUploadStatusTerminal(file.status),
+            recentTab: false,
+          } as TabInfo;
+        });
   }
 
   hasFiles(): boolean {
@@ -554,8 +553,10 @@ export function recordContextualElementShownMetric(
   recordEnumerationValue(metricName, contextType, ContextType.MAX_VALUE + 1);
 }
 
+// Tools and models are server-defined keys, so these helpers accept values
+// outside the Mojom enums.
 export function recordToolModeSelection(
-    mode: ToolMode, composeboxSource: string, popupType: string) {
+    mode: number, composeboxSource: string, popupType: string) {
   let contextType = ContextType.UNKNOWN;
   switch (mode) {
     case ToolMode.kImageGen:
@@ -567,26 +568,15 @@ export function recordToolModeSelection(
     case ToolMode.kCanvas:
       contextType = ContextType.CANVAS;
       break;
-    case ToolMode.kUnspecified:
-    case ToolMode.kGeminiPro:
-    case ToolMode.kDeepBrowse:
-    case ToolMode.kImageGenSelfie:
-    case ToolMode.kImageGenUpload:
-    case ToolMode.kDisableSuggest:
-    case ToolMode.kAim:
-    case ToolMode.kAimGenPrompt:
-    case ToolMode.kAgentTask:
-    case ToolMode.kSearchMore:
-      break;
     default:
-      assertNotReachedCase(mode);
+      break;
   }
   recordContextualElementClickedMetric(
       composeboxSource, popupType, contextType);
 }
 
 export function recordToolModeShown(
-    mode: ToolMode, composeboxSource: string, popupType: string) {
+    mode: number, composeboxSource: string, popupType: string) {
   let contextType = ContextType.UNKNOWN;
   switch (mode) {
     case ToolMode.kImageGen:
@@ -598,25 +588,14 @@ export function recordToolModeShown(
     case ToolMode.kCanvas:
       contextType = ContextType.CANVAS;
       break;
-    case ToolMode.kUnspecified:
-    case ToolMode.kGeminiPro:
-    case ToolMode.kDeepBrowse:
-    case ToolMode.kImageGenSelfie:
-    case ToolMode.kImageGenUpload:
-    case ToolMode.kDisableSuggest:
-    case ToolMode.kAim:
-    case ToolMode.kAimGenPrompt:
-    case ToolMode.kAgentTask:
-    case ToolMode.kSearchMore:
-      break;
     default:
-      assertNotReachedCase(mode);
+      break;
   }
   recordContextualElementShownMetric(composeboxSource, popupType, contextType);
 }
 
 export function recordModelModeSelection(
-    model: ModelMode, composeboxSource: string, popupType: string) {
+    model: number, composeboxSource: string, popupType: string) {
   let contextType = ContextType.UNKNOWN;
   switch (model) {
     case ModelMode.kGeminiRegular:
@@ -631,30 +610,15 @@ export function recordModelModeSelection(
     case ModelMode.kGeminiProNoGenUi:
       contextType = ContextType.PRO_NO_GEN_UI_MODEL;
       break;
-    case ModelMode.kUnspecified:
-    case ModelMode.kGeminiFlashLatest:
-    case ModelMode.kGeminiProLatest:
-    case ModelMode.kGeminiPreview:
-    case ModelMode.kAimModelAlfa:
-    case ModelMode.kAimModelBravo:
-    case ModelMode.kAimModelCharlie:
-    case ModelMode.kAimModelDelta:
-    case ModelMode.kAimModelEcho:
-    case ModelMode.kAimModelFoxtrot:
-    case ModelMode.kAimModelGolf:
-    case ModelMode.kAimModelHotel:
-    case ModelMode.kAimModelIndia:
-    case ModelMode.kAimModelJuliett:
-      break;
     default:
-      assertNotReachedCase(model);
+      break;
   }
   recordContextualElementClickedMetric(
       composeboxSource, popupType, contextType);
 }
 
 export function recordModelModeShown(
-    model: ModelMode, composeboxSource: string, popupType: string) {
+    model: number, composeboxSource: string, popupType: string) {
   let contextType = ContextType.UNKNOWN;
   switch (model) {
     case ModelMode.kGeminiRegular:
@@ -669,23 +633,8 @@ export function recordModelModeShown(
     case ModelMode.kGeminiProNoGenUi:
       contextType = ContextType.PRO_NO_GEN_UI_MODEL;
       break;
-    case ModelMode.kUnspecified:
-    case ModelMode.kGeminiFlashLatest:
-    case ModelMode.kGeminiProLatest:
-    case ModelMode.kGeminiPreview:
-    case ModelMode.kAimModelAlfa:
-    case ModelMode.kAimModelBravo:
-    case ModelMode.kAimModelCharlie:
-    case ModelMode.kAimModelDelta:
-    case ModelMode.kAimModelEcho:
-    case ModelMode.kAimModelFoxtrot:
-    case ModelMode.kAimModelGolf:
-    case ModelMode.kAimModelHotel:
-    case ModelMode.kAimModelIndia:
-    case ModelMode.kAimModelJuliett:
-      break;
     default:
-      assertNotReachedCase(model);
+      break;
   }
   recordContextualElementShownMetric(composeboxSource, popupType, contextType);
 }

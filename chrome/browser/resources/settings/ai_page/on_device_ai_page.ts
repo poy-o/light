@@ -7,7 +7,6 @@ import 'chrome://resources/cr_elements/cr_expand_button/cr_expand_button.js';
 import 'chrome://resources/cr_elements/cr_icon/cr_icon.js';
 import 'chrome://resources/cr_elements/cr_toast/cr_toast.js';
 import '../controls/settings_toggle_button.js';
-import '../focus_list_container.js';
 import '../icons.html.js';
 import '../settings_page/settings_subpage.js';
 import '../simple_confirmation_dialog.js';
@@ -169,33 +168,51 @@ export class SettingsOnDeviceAiPageElement extends
     this.onDeviceAiBrowserProxy_.setOnDeviceAiEnabled(toggle.checked);
   }
 
-  protected onEntryDeleteClick_(e: CustomEvent<number>) {
+  protected async onEntryDeleteClick_(e: CustomEvent<number>) {
     e.stopPropagation();
     // Look up the model now, since it is no longer in `capabilities_` once the
     // browser has deleted it.
-    const capability = this.capabilities_.find(item => item.id === e.detail);
+    const deletedIndex =
+        this.matchingCapabilities_.findIndex(item => item.id === e.detail);
+    const capability = this.matchingCapabilities_[deletedIndex];
     assert(capability);
-    this.onDeviceAiBrowserProxy_.deleteOnDeviceAiCapability(e.detail).then(
-        capabilities => {
-          this.updateCapabilities_(capabilities);
-          this.toastLabel_ = this.i18n(
-              'onDeviceAiModelRemovedToastLabel', capability.categoryTitle);
-          this.$.toast.show();
-        });
+    const deletedEntry = e.currentTarget as HTMLElement;
+    const capabilities =
+        await this.onDeviceAiBrowserProxy_.deleteOnDeviceAiCapability(e.detail);
+    const shouldRestoreFocus = this.shadowRoot.activeElement === deletedEntry;
+    this.updateCapabilities_(capabilities);
+    this.toastLabel_ =
+        this.i18n('onDeviceAiModelRemovedToastLabel', capability.categoryTitle);
+    this.$.toast.show();
+
+    if (shouldRestoreFocus) {
+      await this.updateComplete;
+      if (!deletedEntry.isConnected) {
+        const entries = this.shadowRoot.querySelectorAll<HTMLElement>(
+            'settings-on-device-ai-page-entry');
+        const nextEntry = entries.length > 0 ?
+            entries[Math.min(deletedIndex, entries.length - 1)] :
+            this.$.onDeviceAiToggle;
+        assert(nextEntry);
+        focusWithoutInk(nextEntry);
+      }
+    }
   }
 
   private updateCapabilities_(capabilities: OnDeviceAiCapability[]) {
-    this.capabilities_ = capabilities.filter(
-        item => item.status === OnDeviceModelStatus.READY ||
-            item.status === OnDeviceModelStatus.DOWNLOADING ||
-            item.status === OnDeviceModelStatus.UPDATING);
+    this.capabilities_ = capabilities.filter(item => {
+      return item.status === OnDeviceModelStatus.READY ||
+          item.status === OnDeviceModelStatus.DOWNLOADING ||
+          item.status === OnDeviceModelStatus.UPDATING;
+    });
   }
 
   private computeMatchingCapabilities_(): OnDeviceAiCapability[] {
     const searchTerm = this.searchTerm_.trim().toLowerCase();
-    return this.capabilities_.filter(
-        item => [item.categoryTitle, item.description, item.modelName].some(
-            text => text.toLowerCase().includes(searchTerm)));
+    return this.capabilities_.filter(item => {
+      return [item.categoryTitle, item.description, item.modelName].some(
+          text => text.toLowerCase().includes(searchTerm));
+    });
   }
 
   private setOnDeviceAiPref_(onDeviceAiEnabled: OnDeviceAiEnabled) {

@@ -14,6 +14,7 @@ features:
   dynamic_refresh: true
   per_profile: true
 future_on:
+- android
 - fuchsia
 items:
 - caption: Open New Tab Page
@@ -47,4 +48,3 @@ supported_on:
 - chrome.*:8-
 - chrome_os:11-
 tags: []
-type: int-enum

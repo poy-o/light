@@ -55,11 +55,7 @@ class POLICY_EXPORT BrowserPolicyConnector : public BrowserPolicyConnectorBase {
   // services are already constructed.
   void ScheduleServiceInitialization(int64_t delay_milliseconds);
 
-  DeviceManagementService* device_management_service() {
-    return device_management_service_.get();
-  }
-
-  DeviceManagementService* GetTestDeviceManagementService();
+  DeviceManagementService* device_management_service();
 
   // Allows setting a mock DeviceManagementService for tests. Does not take
   // ownership, and should be reset to nullptr at the end of the test.
@@ -79,8 +75,11 @@ class POLICY_EXPORT BrowserPolicyConnector : public BrowserPolicyConnectorBase {
   // Returns the URL for the File Storage Server endpoint for uploads.
   std::string GetFileStorageServerUploadUrl() const;
 
-  // Registers refresh rate prefs.
+  // Registers refresh rate prefs in local state.
   static void RegisterPrefs(PrefRegistrySimple* registry);
+
+  // Registers per-profile refresh rate prefs.
+  static void RegisterProfilePrefs(PrefRegistrySimple* registry);
 
   // Returns true if the command line switch of policy can be used.
   virtual bool IsCommandLineSwitchSupported() const = 0;

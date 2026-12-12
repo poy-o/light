@@ -11,8 +11,13 @@
 #include <string_view>
 #include <utility>
 
+#include "base/callback_list.h"
+#include "base/functional/callback_helpers.h"
+#include "base/location.h"
+#include "base/memory/weak_ptr.h"
 #include "base/memory_coordinator/memory_coordinator_features.h"
 #include "base/memory_coordinator/utils.h"
+#include "base/run_loop.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
@@ -20,6 +25,7 @@
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
+#include "base/time/time.h"
 #include "base/timer/elapsed_timer.h"
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
@@ -55,10 +61,12 @@
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/tab_list/tab_list_interface.h"
+#include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
 #include "chrome/browser/ui/browser_window/test/mock_browser_window_interface.h"
+#include "chrome/browser/ui/interaction/browser_elements.h"
 #include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/common/chrome_features.h"
@@ -85,6 +93,7 @@
 #include "testing/gmock/include/gmock/gmock.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "ui/base/base_window.h"
+#include "ui/base/interaction/element_tracker.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/base/unowned_user_data/unowned_user_data_host.h"
@@ -128,7 +137,7 @@ namespace {
     return base::unexpected("GlicInstance is null");
   }
   bool success = base::test::RunUntil([&]() {
-    auto* wc = instance->host().webui_contents();
+    auto* wc = instance->host().active_web_contents();
     return wc && wc->GetRenderWidgetHostView() &&
            !instance->GetPanelSize().IsEmpty() &&
            wc->GetRenderWidgetHostView()->GetVisibleViewportSize() ==
@@ -136,7 +145,7 @@ namespace {
   });
   if (!success) {
     std::stringstream ss;
-    auto* wc = instance->host().webui_contents();
+    auto* wc = instance->host().active_web_contents();
     auto* rwhv = wc ? wc->GetRenderWidgetHostView() : nullptr;
     ss << "Timed out waiting for WebContents size to match panel size. "
        << "Panel size: " << instance->GetPanelSize().ToString()
@@ -228,7 +237,7 @@ IN_PROC_BROWSER_TEST_F(GlicInstanceCoordinatorBrowserTest,
   EXPECT_OK(result);
   auto* instance = result.value();
   EXPECT_OK(
-      WaitForWebUiContentsVisibility(instance, content::Visibility::VISIBLE));
+      WaitForActiveContentsVisibility(instance, content::Visibility::VISIBLE));
 }
 
 IN_PROC_BROWSER_TEST_F(GlicInstanceCoordinatorBrowserTest,
@@ -635,6 +644,272 @@ IN_PROC_BROWSER_TEST_F(
     EXPECT_OK(WaitForActiveEmbedderToMatchTab(instance, tab));
     EXPECT_EQ(GetTabListInterface()->GetActiveTab(), tab);
   }
+}
+
+class GlicInstanceCoordinatorDaisyChainingSuppressionBaseBrowserTest
+    : public GlicInstanceCoordinatorBrowserTest {
+ public:
+  void SetUpOnMainThread() override {
+    // TODO(crbug.com/498990943): Failing/flaky on non-desktop Android
+    // (SimulateLinkClick and tab-switching/bottom-sheet dismissal).
+    SKIP_TEST_FOR_NON_DESKTOP_ANDROID();
+    GlicInstanceCoordinatorBrowserTest::SetUpOnMainThread();
+  }
+
+ protected:
+  [[nodiscard]] TestResult<GlicInstanceImpl*> InvokePromotionPageForTab(
+      tabs::TabInterface* tab) {
+    GlicInvokeOptions options(mojom::InvocationSource::kPromotionPage);
+    options.target = Target(*tab, NewConversation());
+    options.fre_override = mojom::FreOverride::kTrustFirstInline;
+    options.feature_mode = mojom::FeatureMode::kPromotionPage;
+    GlicKeyedService::Get(GetProfile())->Invoke(std::move(options));
+    ASSIGN_OR_RETURN(GlicInstanceImpl * instance, WaitForGlicOpen(tab));
+    RETURN_IF_ERROR(WaitForGlicClient(instance));
+    return instance;
+  }
+
+  tabs::TabInterface* OpenLinkTabFrom(tabs::TabInterface* tab) {
+    GetTabListInterface()->ActivateTab(tab->GetHandle());
+    GlicTestTabAddedWaiter waiter(GetProfile());
+    SimulateLinkClick(tab, /*ctrl_key=*/true, /*shift_key=*/false);
+    return waiter.Wait();
+  }
+};
+
+class GlicInstanceCoordinatorDaisyChainingSuppressionBrowserTest
+    : public GlicInstanceCoordinatorDaisyChainingSuppressionBaseBrowserTest {
+ public:
+  GlicInstanceCoordinatorDaisyChainingSuppressionBrowserTest() {
+    promo_feature_list_.InitAndEnableFeature(
+        features::kGlicDisableDaisyChainingFromPromotionPage);
+  }
+
+ private:
+  base::test::ScopedFeatureList promo_feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(
+    GlicInstanceCoordinatorDaisyChainingSuppressionBrowserTest,
+    SuppressedUntilPromptSubmitted) {
+  tabs::TabInterface* tab1 = GetTabListInterface()->GetActiveTab();
+  ASSERT_OK_AND_ASSIGN(GlicInstanceImpl * instance,
+                       InvokePromotionPageForTab(tab1));
+
+  // New-tab, link-click, and bookmark daisy chaining are suppressed while
+  // unprompted.
+  tabs::TabInterface* unprompted_new_tab =
+      CreateUserInitiatedTab(GURL("about:blank"));
+  EXPECT_EQ(nullptr, GetInstanceForTab(unprompted_new_tab));
+
+  EXPECT_EQ(nullptr, GetInstanceForTab(OpenLinkTabFrom(tab1)));
+
+  GetTabListInterface()->ActivateTab(tab1->GetHandle());
+  EXPECT_EQ(nullptr, GetInstanceForTab(OpenBookmarkTab()));
+
+  // Submitting a prompt re-enables all carry-over daisy chaining paths.
+  GetTabListInterface()->ActivateTab(tab1->GetHandle());
+  SimulateUserInputSubmitted(instance);
+
+  tabs::TabInterface* prompted_new_tab =
+      CreateUserInitiatedTab(GURL("about:blank"));
+  EXPECT_NE(nullptr, GetInstanceForTab(prompted_new_tab));
+  EXPECT_OK(WaitForSidePanelState(prompted_new_tab,
+                                  GlicSidePanelCoordinator::State::kShown));
+
+  EXPECT_EQ(instance, GetInstanceForTab(OpenLinkTabFrom(tab1)));
+
+  GetTabListInterface()->ActivateTab(tab1->GetHandle());
+  EXPECT_EQ(instance, GetInstanceForTab(OpenBookmarkTab()));
+}
+
+IN_PROC_BROWSER_TEST_F(
+    GlicInstanceCoordinatorDaisyChainingSuppressionBrowserTest,
+    SuppressedUntilGuestUserInteraction) {
+  tabs::TabInterface* tab1 = GetTabListInterface()->GetActiveTab();
+  ASSERT_OK_AND_ASSIGN(GlicInstanceImpl * instance,
+                       InvokePromotionPageForTab(tab1));
+
+  // Programmatic focus does not count as direct user interaction.
+  content::WebContents* guest = instance->host().web_client_contents();
+  ASSERT_NE(nullptr, guest);
+  guest->Focus();
+  EXPECT_TRUE(instance->ShouldSuppressDaisyChaining());
+
+  tabs::TabInterface* unprompted_new_tab =
+      CreateUserInitiatedTab(GURL("about:blank"));
+  EXPECT_EQ(nullptr, GetInstanceForTab(unprompted_new_tab));
+
+  EXPECT_EQ(nullptr, GetInstanceForTab(OpenLinkTabFrom(tab1)));
+
+  // Direct user interaction inside the guest panel clears suppression without
+  // submitting a prompt.
+  GetTabListInterface()->ActivateTab(tab1->GetHandle());
+  SimulateGuestUserInteraction(instance);
+  EXPECT_FALSE(instance->ShouldSuppressDaisyChaining());
+
+  // Re-showing with kPromotionPage after direct panel interaction must not
+  // re-enable suppression even when no prompt has been submitted.
+  coordinator().Toggle(tab1->GetBrowserWindowInterface(),
+                       /*prevent_close=*/true,
+                       mojom::InvocationSource::kPromotionPage);
+  EXPECT_FALSE(instance->ShouldSuppressDaisyChaining());
+
+  tabs::TabInterface* interacted_new_tab =
+      CreateUserInitiatedTab(GURL("about:blank"));
+  EXPECT_NE(nullptr, GetInstanceForTab(interacted_new_tab));
+  EXPECT_OK(WaitForSidePanelState(interacted_new_tab,
+                                  GlicSidePanelCoordinator::State::kShown));
+
+  EXPECT_EQ(instance, GetInstanceForTab(OpenLinkTabFrom(tab1)));
+
+  GetTabListInterface()->ActivateTab(tab1->GetHandle());
+  EXPECT_EQ(instance, GetInstanceForTab(OpenBookmarkTab()));
+}
+
+IN_PROC_BROWSER_TEST_F(
+    GlicInstanceCoordinatorDaisyChainingSuppressionBrowserTest,
+    ImplicitReshowPreservesSuppressionAndExplicitInvocationClearsIt) {
+  tabs::TabInterface* tab1 = GetTabListInterface()->GetActiveTab();
+  ASSERT_OK_AND_ASSIGN(GlicInstanceImpl * instance,
+                       InvokePromotionPageForTab(tab1));
+
+  // Register a conversation without submitting user input so closing the panel
+  // does not delete the instance, while keeping suppression intact.
+  RegisterConversation(instance, "promo_conversation");
+  EXPECT_TRUE(instance->ShouldSuppressDaisyChaining());
+
+  // Closing and reshowing via an implicit source preserves suppression.
+  instance->CloseAllEmbedders({});
+  ASSERT_OK(WaitForGlicClose(instance));
+  coordinator().Toggle(tab1->GetBrowserWindowInterface(),
+                       /*prevent_close=*/true,
+                       mojom::InvocationSource::kTabRestore);
+  ASSERT_OK(WaitForGlicOpen(tab1));
+  EXPECT_TRUE(instance->ShouldSuppressDaisyChaining());
+
+  tabs::TabInterface* implicit_new_tab =
+      CreateUserInitiatedTab(GURL("about:blank"));
+  EXPECT_EQ(nullptr, GetInstanceForTab(implicit_new_tab));
+
+  // Returning to `tab1` triggers an implicit `kReshowInactive` Show(), which
+  // also preserves suppression.
+  GetTabListInterface()->ActivateTab(tab1->GetHandle());
+  ASSERT_OK(WaitForActiveEmbedderToMatchTab(instance, tab1));
+  EXPECT_TRUE(instance->ShouldSuppressDaisyChaining());
+  EXPECT_EQ(nullptr, GetInstanceForTab(OpenLinkTabFrom(tab1)));
+
+  // Closing and explicitly reopening via toolbar button clears suppression.
+  GetTabListInterface()->ActivateTab(tab1->GetHandle());
+  instance->CloseAllEmbedders({});
+  ASSERT_OK(WaitForGlicClose(instance));
+  coordinator().Toggle(tab1->GetBrowserWindowInterface(),
+                       /*prevent_close=*/true,
+                       mojom::InvocationSource::kTopChromeButton);
+  ASSERT_OK(WaitForGlicOpen(tab1));
+  EXPECT_FALSE(instance->ShouldSuppressDaisyChaining());
+
+  // A subsequent `kPromotionPage` show must not re-enable suppression once
+  // unlocked by an explicit invocation.
+  coordinator().Toggle(tab1->GetBrowserWindowInterface(),
+                       /*prevent_close=*/true,
+                       mojom::InvocationSource::kPromotionPage);
+  EXPECT_FALSE(instance->ShouldSuppressDaisyChaining());
+
+  tabs::TabInterface* explicit_new_tab =
+      CreateUserInitiatedTab(GURL("about:blank"));
+  EXPECT_NE(nullptr, GetInstanceForTab(explicit_new_tab));
+  EXPECT_OK(WaitForSidePanelState(explicit_new_tab,
+                                  GlicSidePanelCoordinator::State::kShown));
+
+  EXPECT_EQ(instance, GetInstanceForTab(OpenLinkTabFrom(tab1)));
+}
+
+IN_PROC_BROWSER_TEST_F(
+    GlicInstanceCoordinatorDaisyChainingSuppressionBrowserTest,
+    NonSuppressedSourceWithoutPromptStillDaisyChains) {
+  tabs::TabInterface* tab1 = GetTabListInterface()->GetActiveTab();
+  ASSERT_OK_AND_ASSIGN(GlicInstanceImpl * instance, OpenGlicForActiveTab());
+
+  tabs::TabInterface* new_tab = CreateUserInitiatedTab(GURL("about:blank"));
+  EXPECT_NE(nullptr, GetInstanceForTab(new_tab));
+  EXPECT_OK(
+      WaitForSidePanelState(new_tab, GlicSidePanelCoordinator::State::kShown));
+
+  EXPECT_EQ(instance, GetInstanceForTab(OpenLinkTabFrom(tab1)));
+}
+
+IN_PROC_BROWSER_TEST_F(
+    GlicInstanceCoordinatorDaisyChainingSuppressionBrowserTest,
+    ExplicitShowWhileAlreadyOpenClearsSuppression) {
+  tabs::TabInterface* tab1 = GetTabListInterface()->GetActiveTab();
+  ASSERT_OK_AND_ASSIGN(GlicInstanceImpl * instance,
+                       InvokePromotionPageForTab(tab1));
+  EXPECT_TRUE(instance->ShouldSuppressDaisyChaining());
+
+  // Explicitly invoking Glic while the promotion-page panel is already active
+  // hits the early-return path in Coordinator::Show() and clears suppression.
+  coordinator().Toggle(tab1->GetBrowserWindowInterface(),
+                       /*prevent_close=*/true,
+                       mojom::InvocationSource::kThreeDotsMenu);
+  EXPECT_FALSE(instance->ShouldSuppressDaisyChaining());
+
+  tabs::TabInterface* new_tab = CreateUserInitiatedTab(GURL("about:blank"));
+  EXPECT_NE(nullptr, GetInstanceForTab(new_tab));
+  EXPECT_OK(
+      WaitForSidePanelState(new_tab, GlicSidePanelCoordinator::State::kShown));
+}
+
+IN_PROC_BROWSER_TEST_F(
+    GlicInstanceCoordinatorDaisyChainingSuppressionBrowserTest,
+    AcceptNativeFreClearsSuppression) {
+  tabs::TabInterface* tab1 = GetTabListInterface()->GetActiveTab();
+  ASSERT_OK_AND_ASSIGN(GlicInstanceImpl * instance,
+                       InvokePromotionPageForTab(tab1));
+  EXPECT_TRUE(instance->ShouldSuppressDaisyChaining());
+
+  // Accepting the native FRE counts as direct panel interaction and unlocks
+  // daisy chaining permanently for this instance.
+  instance->AcceptNativeFre();
+  EXPECT_FALSE(instance->ShouldSuppressDaisyChaining());
+
+  // Subsequent kPromotionPage shows must not re-enable suppression.
+  coordinator().Toggle(tab1->GetBrowserWindowInterface(),
+                       /*prevent_close=*/true,
+                       mojom::InvocationSource::kPromotionPage);
+  EXPECT_FALSE(instance->ShouldSuppressDaisyChaining());
+
+  tabs::TabInterface* new_tab = CreateUserInitiatedTab(GURL("about:blank"));
+  EXPECT_NE(nullptr, GetInstanceForTab(new_tab));
+  EXPECT_OK(
+      WaitForSidePanelState(new_tab, GlicSidePanelCoordinator::State::kShown));
+}
+
+class GlicInstanceCoordinatorDaisyChainingSuppressionDisabledBrowserTest
+    : public GlicInstanceCoordinatorDaisyChainingSuppressionBaseBrowserTest {
+ public:
+  GlicInstanceCoordinatorDaisyChainingSuppressionDisabledBrowserTest() {
+    promo_feature_list_.InitAndDisableFeature(
+        features::kGlicDisableDaisyChainingFromPromotionPage);
+  }
+
+ private:
+  base::test::ScopedFeatureList promo_feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(
+    GlicInstanceCoordinatorDaisyChainingSuppressionDisabledBrowserTest,
+    FlagDisabledAllowsUnpromptedDaisyChaining) {
+  tabs::TabInterface* tab1 = GetTabListInterface()->GetActiveTab();
+  ASSERT_OK_AND_ASSIGN(GlicInstanceImpl * instance,
+                       InvokePromotionPageForTab(tab1));
+
+  tabs::TabInterface* new_tab = CreateUserInitiatedTab(GURL("about:blank"));
+  EXPECT_NE(nullptr, GetInstanceForTab(new_tab));
+  EXPECT_OK(
+      WaitForSidePanelState(new_tab, GlicSidePanelCoordinator::State::kShown));
+
+  EXPECT_EQ(instance, GetInstanceForTab(OpenLinkTabFrom(tab1)));
 }
 
 // Glic floaty is not supported on Android.
@@ -1061,13 +1336,13 @@ IN_PROC_BROWSER_TEST_F(GlicInstanceCoordinatorPrintingTest,
   // Trigger a reload.
   auto* glic_service = GlicKeyedService::Get(GetProfile());
   glic_service->Reload(
-      instance->host().webui_contents()->GetPrimaryMainFrame());
+      instance->host().active_web_contents()->GetPrimaryMainFrame());
 
   // Wait for the reload to complete.
   ASSERT_OK(WaitForGlicClient(instance));
-  ASSERT_TRUE(content::WaitForLoadStop(instance->host().webui_contents()));
+  ASSERT_TRUE(content::WaitForLoadStop(instance->host().active_web_contents()));
 
-  content::WebContents* glic_contents = instance->host().webui_contents();
+  content::WebContents* glic_contents = instance->host().active_web_contents();
   ASSERT_TRUE(glic_contents);
   auto* print_view_manager =
       printing::PrintViewManager::FromWebContents(glic_contents);
@@ -1255,6 +1530,82 @@ IN_PROC_BROWSER_TEST_F(GlicInstanceCoordinatorBrowserTest,
   // Fire memory pressure again to verify instance2 is not hibernated.
   scoped_memory_limit_override.NotifyReleaseMemory();
   EXPECT_FALSE(instance2->IsHibernated());
+}
+
+IN_PROC_BROWSER_TEST_F(
+    GlicInstanceCoordinatorBrowserTest,
+    InputSubmittedWithoutConversationIdIsNotHibernatedOnMemoryPressure) {
+  GetProfile()->GetPrefs()->SetBoolean(
+      glic::prefs::kGlicKeepSidepanelOpenOnNewTabsEnabled, false);
+
+  ASSERT_OK_AND_ASSIGN(auto* instance1, OpenGlicForActiveTab());
+  instance1->OnUserInputSubmitted(mojom::WebClientMode::kText,
+                                  mojom::PromptType::kUnspecified);
+
+  CreateAndActivateTab(GURL("about:blank"));
+  ASSERT_OK(WaitForGlicClose(instance1));
+  ASSERT_OK_AND_ASSIGN(auto* instance2, OpenGlicForActiveTab());
+
+  content::test::ScopedMemoryLimitOverride scoped_memory_limit_override(
+      GlicInstanceCoordinatorImpl::kMemoryConsumerName);
+  scoped_memory_limit_override.SetLimit(base::kCriticalMemoryPressureThreshold);
+  scoped_memory_limit_override.NotifyReleaseMemory();
+
+  // `instance1` has submitted input without a registered conversation ID yet,
+  // so it must not be hibernated under memory pressure.
+  EXPECT_FALSE(instance1->IsHibernated());
+  EXPECT_FALSE(instance2->IsHibernated());
+
+  // Once a conversation ID is registered, `instance1` becomes eligible for
+  // hibernation on subsequent memory pressure.
+  RegisterConversation(instance1, "conv-1");
+
+  scoped_memory_limit_override.NotifyReleaseMemory();
+  EXPECT_TRUE(instance1->IsHibernated());
+  EXPECT_FALSE(instance2->IsHibernated());
+}
+
+IN_PROC_BROWSER_TEST_F(
+    GlicInstanceCoordinatorHibernationTest,
+    InputSubmittedWithoutConversationIdSkippedForAwakeLimit) {
+  GetProfile()->GetPrefs()->SetBoolean(
+      glic::prefs::kGlicKeepSidepanelOpenOnNewTabsEnabled, false);
+
+  ASSERT_OK_AND_ASSIGN(auto* instance1, OpenGlicForActiveTab());
+  instance1->OnUserInputSubmitted(mojom::WebClientMode::kText,
+                                  mojom::PromptType::kUnspecified);
+
+  CreateAndActivateTab(GURL("about:blank"));
+  ASSERT_OK(WaitForGlicClose(instance1));
+  // Wait for `instance1` to finish deactivating so its `GetTimeSinceLastActive`
+  // is strictly older than `instance3`'s once `instance1` becomes eligible.
+  ASSERT_OK(
+      RunUntilEqual<bool>([&]() { return instance1->IsActive(); }, false));
+  ASSERT_OK_AND_ASSIGN(auto* instance2, OpenGlicForActiveTab());
+
+  // Opening a 3rd instance exceeds the awake limit of 2. `instance1` is oldest
+  // but ineligible until it gets a conversation ID, so `instance2` is
+  // hibernated instead.
+  CreateAndActivateTab(GURL("about:blank"));
+  ASSERT_OK(WaitForGlicClose(instance2));
+  ASSERT_OK_AND_ASSIGN(auto* instance3, OpenGlicForActiveTab());
+
+  EXPECT_FALSE(instance1->IsHibernated());
+  EXPECT_TRUE(instance2->IsHibernated());
+  EXPECT_FALSE(instance3->IsHibernated());
+
+  // Once `instance1` registers a conversation ID, opening a 4th instance
+  // hibernates `instance1` as the oldest eligible awake instance.
+  RegisterConversation(instance1, "conv-1");
+
+  CreateAndActivateTab(GURL("about:blank"));
+  ASSERT_OK(WaitForGlicClose(instance3));
+  ASSERT_OK_AND_ASSIGN(auto* instance4, OpenGlicForActiveTab());
+
+  EXPECT_TRUE(instance1->IsHibernated());
+  EXPECT_TRUE(instance2->IsHibernated());
+  EXPECT_FALSE(instance3->IsHibernated());
+  EXPECT_FALSE(instance4->IsHibernated());
 }
 
 class GlicInstanceStatefulMemoryPressureTest
@@ -2023,6 +2374,56 @@ IN_PROC_BROWSER_TEST_F(GlicInstanceCoordinatorRemoveBlankInstancesTest,
   ASSERT_OK(WaitForInstanceDeletion(weak_instance));
 }
 
+IN_PROC_BROWSER_TEST_F(GlicInstanceCoordinatorRemoveBlankInstancesTest,
+                       KeepInstanceWithClientDataAliveOnCloseAndReopen) {
+  tabs::TabInterface* tab = GetTabListInterface()->GetActiveTab();
+  ASSERT_TRUE(tab);
+  ASSERT_OK_AND_ASSIGN(GlicInstanceImpl * instance, OpenGlicForActiveTab());
+  base::WeakPtr<GlicInstanceImpl> weak_instance = instance->GetWeakPtr();
+
+  auto conversation_info = mojom::ConversationInfo::New();
+  conversation_info->client_data = "canned_turn_1";
+  instance->RegisterConversation(std::move(conversation_info),
+                                 base::DoNothing());
+  ASSERT_FALSE(instance->IsBlankAndUncommitted());
+
+  // Close the single-tab side panel and wait past the 100ms blank-instance
+  // removal delay.
+  instance->CloseAllEmbedders({});
+  ASSERT_OK(WaitForGlicClose());
+
+  base::RunLoop wait_past_blank_timer;
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE, wait_past_blank_timer.QuitClosure(), base::Milliseconds(250));
+  wait_past_blank_timer.Run();
+
+  // The instance and its client_data must remain alive and bound on reopen.
+  ASSERT_TRUE(weak_instance);
+  EXPECT_NE(instance->GetEmbedderForTab(tab), nullptr);
+  ASSERT_OK_AND_ASSIGN(GlicInstanceImpl * reopened_instance,
+                       OpenGlicForActiveTab());
+  EXPECT_EQ(reopened_instance, instance);
+  EXPECT_EQ(reopened_instance->GetConversationInfo()->client_data,
+            "canned_turn_1");
+}
+
+IN_PROC_BROWSER_TEST_F(GlicInstanceCoordinatorRemoveBlankInstancesTest,
+                       RemoveInstanceWithEmptyClientDataOnClose) {
+  ASSERT_OK_AND_ASSIGN(GlicInstanceImpl * instance, OpenGlicForActiveTab());
+  base::WeakPtr<GlicInstanceImpl> weak_instance = instance->GetWeakPtr();
+
+  auto conversation_info = mojom::ConversationInfo::New();
+  conversation_info->client_data = "";
+  instance->RegisterConversation(std::move(conversation_info),
+                                 base::DoNothing());
+  ASSERT_TRUE(instance->IsBlankAndUncommitted());
+
+  instance->CloseAllEmbedders({});
+  ASSERT_OK(WaitForGlicClose());
+
+  ASSERT_OK(WaitForInstanceDeletion(weak_instance));
+}
+
 IN_PROC_BROWSER_TEST_F(
     GlicInstanceCoordinatorRemoveBlankInstancesTest,
     KeepBlankInstanceAliveDuringActiveExperimentalTriggeringSession) {
@@ -2779,6 +3180,17 @@ IN_PROC_BROWSER_TEST_F(GlicInstanceCoordinatorBrowserTest,
 #if !BUILDFLAG(IS_ANDROID)
 class GlicInstanceCoordinatorWayfindingBrowserTest
     : public GlicInstanceCoordinatorBrowserTest {
+ protected:
+  // Sets `cued` when the Ask Gemini button in `window` plays the cue.
+  base::CallbackListSubscription WatchForCue(BrowserWindowInterface* window,
+                                             bool& cued) {
+    return ui::ElementTracker::GetElementTracker()->AddCustomEventCallback(
+        kGlicWayfindingCuePlayedEventId,
+        BrowserElements::From(window)->GetContext(),
+        base::BindLambdaForTesting(
+            [&cued](ui::TrackedElement*) { cued = true; }));
+  }
+
  private:
   base::test::ScopedFeatureList feature_list_{
       features::kGlicAskGeminiWayfinding};
@@ -2789,6 +3201,9 @@ IN_PROC_BROWSER_TEST_F(GlicInstanceCoordinatorWayfindingBrowserTest,
                        UserCloseIsReported) {
   base::HistogramTester histograms;
   tabs::TabInterface* tab = GetTabListInterface()->GetActiveTab();
+  bool cued = false;
+  base::CallbackListSubscription subscription =
+      WatchForCue(tab->GetBrowserWindowInterface(), cued);
   coordinator().Show(tab->GetBrowserWindowInterface(),
                      mojom::InvocationSource::kWebContentsContextMenuPage);
   ASSERT_OK_AND_ASSIGN(auto* instance, WaitForGlicOpen(tab));
@@ -2800,10 +3215,11 @@ IN_PROC_BROWSER_TEST_F(GlicInstanceCoordinatorWayfindingBrowserTest,
 
   histograms.ExpectUniqueSample("Glic.Wayfinding.CueResult",
                                 WayfindingCueResult::kWouldCue, 1);
+  EXPECT_TRUE(cued);
 }
 
 IN_PROC_BROWSER_TEST_F(GlicInstanceCoordinatorWayfindingBrowserTest,
-                       ButtonToggleCloseIsNotReported) {
+                       ButtonToggleCloseEndsEligibility) {
   base::HistogramTester histograms;
   tabs::TabInterface* tab = GetTabListInterface()->GetActiveTab();
   coordinator().Show(tab->GetBrowserWindowInterface(),
@@ -2817,6 +3233,48 @@ IN_PROC_BROWSER_TEST_F(GlicInstanceCoordinatorWayfindingBrowserTest,
   base::RunLoop().RunUntilIdle();
 
   histograms.ExpectTotalCount("Glic.Wayfinding.CueResult", 0);
+
+  // Having used the button to toggle Glic off ends eligibility for later
+  // closes.
+  coordinator().Show(tab->GetBrowserWindowInterface(),
+                     mojom::InvocationSource::kWebContentsContextMenuPage);
+  ASSERT_OK_AND_ASSIGN(instance, WaitForGlicOpen(tab));
+  PreventDeletionOnClose(instance);
+  instance->host().ClosePanel();
+  ASSERT_OK(WaitForGlicClose(instance));
+  base::RunLoop().RunUntilIdle();
+
+  histograms.ExpectUniqueSample("Glic.Wayfinding.CueResult",
+                                WayfindingCueResult::kNotEligible, 1);
+}
+
+IN_PROC_BROWSER_TEST_F(GlicInstanceCoordinatorWayfindingBrowserTest,
+                       HotkeyToggleCloseEndsEligibility) {
+  base::HistogramTester histograms;
+  tabs::TabInterface* tab = GetTabListInterface()->GetActiveTab();
+  BrowserWindowInterface* window = tab->GetBrowserWindowInterface();
+  coordinator().Show(window,
+                     mojom::InvocationSource::kWebContentsContextMenuPage);
+  ASSERT_OK_AND_ASSIGN(auto* instance, WaitForGlicOpen(tab));
+  PreventDeletionOnClose(instance);
+
+  coordinator().Toggle(window, /*prevent_close=*/false,
+                       mojom::InvocationSource::kOsHotkey);
+  ASSERT_OK(WaitForGlicClose(instance));
+  base::RunLoop().RunUntilIdle();
+
+  histograms.ExpectTotalCount("Glic.Wayfinding.CueResult", 0);
+
+  coordinator().Show(window,
+                     mojom::InvocationSource::kWebContentsContextMenuPage);
+  ASSERT_OK_AND_ASSIGN(instance, WaitForGlicOpen(tab));
+  PreventDeletionOnClose(instance);
+  instance->host().ClosePanel();
+  ASSERT_OK(WaitForGlicClose(instance));
+  base::RunLoop().RunUntilIdle();
+
+  histograms.ExpectUniqueSample("Glic.Wayfinding.CueResult",
+                                WayfindingCueResult::kNotEligible, 1);
 }
 
 IN_PROC_BROWSER_TEST_F(GlicInstanceCoordinatorWayfindingBrowserTest,
@@ -3052,6 +3510,42 @@ IN_PROC_BROWSER_TEST_F(GlicInstanceCoordinatorWayfindingPromoBrowserTest,
 
   histograms.ExpectUniqueSample("Glic.Wayfinding.CueResult",
                                 WayfindingCueResult::kPromoShowing, 1);
+}
+
+class GlicInstanceCoordinatorWayfindingNoUiBrowserTest
+    : public GlicInstanceCoordinatorWayfindingBrowserTest {
+ public:
+  GlicInstanceCoordinatorWayfindingNoUiBrowserTest() {
+    feature_list_.InitAndEnableFeatureWithParameters(
+        features::kGlicAskGeminiWayfinding, {{"show_ui", "false"}});
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+// The cue is still decided and counted, but not shown.
+IN_PROC_BROWSER_TEST_F(GlicInstanceCoordinatorWayfindingNoUiBrowserTest,
+                       ShowUiOffDoesNotCueButton) {
+  base::HistogramTester histograms;
+  tabs::TabInterface* tab = GetTabListInterface()->GetActiveTab();
+  bool cued = false;
+  base::CallbackListSubscription subscription =
+      WatchForCue(tab->GetBrowserWindowInterface(), cued);
+  coordinator().Show(tab->GetBrowserWindowInterface(),
+                     mojom::InvocationSource::kWebContentsContextMenuPage);
+  ASSERT_OK_AND_ASSIGN(auto* instance, WaitForGlicOpen(tab));
+  PreventDeletionOnClose(instance);
+
+  instance->host().ClosePanel();
+  ASSERT_OK(WaitForGlicClose(instance));
+  base::RunLoop().RunUntilIdle();
+
+  histograms.ExpectUniqueSample("Glic.Wayfinding.CueResult",
+                                WayfindingCueResult::kWouldCue, 1);
+  EXPECT_FALSE(cued);
+  EXPECT_TRUE(GetProfile()->GetPrefs()->GetBoolean(
+      prefs::kGlicWayfindingCuesCountedWithoutUi));
 }
 
 class GlicInstanceCoordinatorWayfindingDisabledBrowserTest

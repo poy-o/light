@@ -33,6 +33,8 @@
 #include <algorithm>
 #include <limits>
 #include <memory>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -65,6 +67,7 @@
 #include "third_party/blink/public/common/loader/lcp_critical_path_predictor_util.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "third_party/blink/public/common/thread_safe_browser_interface_broker_proxy.h"
+#include "third_party/blink/public/common/unique_name/unique_name_helper.h"
 #include "third_party/blink/public/mojom/back_forward_cache_not_restored_reasons.mojom-blink.h"
 #include "third_party/blink/public/mojom/blob/blob_url_store.mojom-blink.h"
 #include "third_party/blink/public/mojom/favicon/favicon_url.mojom-blink.h"
@@ -227,6 +230,7 @@
 #include "third_party/blink/renderer/core/script/classic_script.h"
 #include "third_party/blink/renderer/core/svg/svg_document_extensions.h"
 #include "third_party/blink/renderer/core/timing/dom_window_performance.h"
+#include "third_party/blink/renderer/core/timing/performance.h"
 #include "third_party/blink/renderer/platform/back_forward_cache_utils.h"
 #include "third_party/blink/renderer/platform/bindings/script_forbidden_scope.h"
 #include "third_party/blink/renderer/platform/bindings/source_location.h"
@@ -414,6 +418,109 @@ const char* DocumentReadyStateToString(
 
 }  // namespace
 
+class LocalFrame::UniqueNameFrameAdapter final
+    : public GarbageCollected<UniqueNameFrameAdapter>,
+      public UniqueNameHelper::FrameAdapter {
+ public:
+  explicit UniqueNameFrameAdapter(LocalFrame& frame)
+      : frame_(frame), helper_(this) {}
+  ~UniqueNameFrameAdapter() override = default;
+
+  static std::string GetUniqueNameOfFrame(const Frame& frame) {
+    if (const auto* local_frame = DynamicTo<LocalFrame>(frame)) {
+      return local_frame->unique_name_frame_adapter_->helper().value();
+    }
+    return frame.UniqueName().Utf8(Utf8ConversionMode::kStrictReplacingErrors);
+  }
+
+  void Trace(Visitor* visitor) const { visitor->Trace(frame_); }
+
+  UniqueNameHelper& helper() { return helper_; }
+  const UniqueNameHelper& helper() const { return helper_; }
+
+  // UniqueNameHelper::FrameAdapter overrides:
+  bool IsMainFrame() const override { return frame_->IsMainFrame(); }
+
+  bool IsCandidateUnique(std::string_view name) const override {
+    // This method is currently O(N), where N = number of frames in the tree.
+    DCHECK(!name.empty());
+
+    for (const Frame* frame = &frame_->Tree().Top(); frame;
+         frame = frame->Tree().TraverseNext()) {
+      if (GetUniqueNameOfFrame(*frame) == name) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  int GetSiblingCount() const override {
+    DCHECK(frame_->Parent());
+    int sibling_count = 0;
+    for (const Frame* frame = frame_->Parent()->FirstChild(); frame;
+         frame = frame->NextSibling()) {
+      if (frame == frame_.Get()) {
+        continue;
+      }
+      ++sibling_count;
+    }
+    return sibling_count;
+  }
+
+  int GetChildCount() const override {
+    int child_count = 0;
+    for (const Frame* frame = frame_->FirstChild(); frame;
+         frame = frame->NextSibling()) {
+      ++child_count;
+    }
+    return child_count;
+  }
+
+  std::vector<std::string> CollectAncestorNames(
+      BeginPoint begin_point,
+      bool (*should_stop)(std::string_view)) const override {
+    std::vector<std::string> result;
+    for (const Frame* frame = begin_point == BeginPoint::kParentFrame
+                                  ? frame_->Parent()
+                                  : frame_.Get();
+         frame; frame = frame->Parent()) {
+      result.push_back(GetUniqueNameOfFrame(*frame));
+      if (should_stop(result.back())) {
+        break;
+      }
+    }
+    return result;
+  }
+
+  std::vector<int> GetFramePosition(BeginPoint begin_point) const override {
+    std::vector<int> result;
+    const Frame* parent = begin_point == BeginPoint::kParentFrame
+                              ? frame_->Parent()
+                              : frame_.Get();
+    const Frame* child =
+        begin_point == BeginPoint::kParentFrame ? frame_.Get() : nullptr;
+    while (parent) {
+      int position_in_parent = 0;
+      const Frame* sibling = parent->FirstChild();
+      while (sibling != child) {
+        CHECK(sibling);
+        sibling = sibling->NextSibling();
+        ++position_in_parent;
+      }
+      result.push_back(position_in_parent);
+
+      child = parent;
+      parent = parent->Parent();
+    }
+    return result;
+  }
+
+ private:
+  const Member<LocalFrame> frame_;
+  UniqueNameHelper helper_;
+};
+
 template class CORE_TEMPLATE_EXPORT Supplement<LocalFrame>;
 
 // static
@@ -426,12 +533,14 @@ LocalFrame* LocalFrame::FromFrameToken(const LocalFrameToken& frame_token) {
 void LocalFrame::Init(
     Frame* opener,
     const DocumentToken& document_token,
+    const base::UnguessableToken& devtools_navigation_token,
     const InitiatorStateToken& initiator_state_token,
     std::unique_ptr<PolicyContainer> policy_container,
     const StorageKey& storage_key,
     ukm::SourceId document_ukm_source_id,
     const KURL& creator_base_url,
     std::unique_ptr<base::UnguessableToken> sandbox_origin_token) {
+  CHECK(!devtools_navigation_token.is_empty());
   if (!policy_container) {
     policy_container = PolicyContainer::CreateEmpty();
   }
@@ -446,7 +555,8 @@ void LocalFrame::Init(
   SetOpenerDoNotNotify(opener);
   loader_.Init(document_token, initiator_state_token,
                std::move(policy_container), storage_key, document_ukm_source_id,
-               creator_base_url, std::move(sandbox_origin_token));
+               creator_base_url, std::move(sandbox_origin_token),
+               devtools_navigation_token);
 
   // If this frame is created inside a same-process parent that is already
   // hidden for media playback (e.g. a subframe inserted into a display:none
@@ -504,14 +614,17 @@ void LocalFrame::CreateView(const gfx::Size& viewport_size,
   }
 
   bool subtree_throttled = false;
+  bool parent_display_lock_throttled = false;
   if (Frame* parent = Tree().Parent()) {
     if (FrameView* parent_view = parent->View()) {
       subtree_throttled = parent_view->CanThrottleRenderingForPropagation();
+      parent_display_lock_throttled = parent_view->IsDisplayLockThrottled();
     }
   }
   frame_view->UpdateRenderThrottlingStatus(
       /*hidden_for_throttling=*/false, subtree_throttled,
-      /*display_locked=*/Owner() && Owner()->IsDisplayLocked(),
+      /*display_locked=*/parent_display_lock_throttled ||
+          (Owner() && Owner()->IsDisplayLocked()),
       /*recurse=*/false);
 
   AttachViewToOwner();
@@ -592,6 +705,7 @@ void LocalFrame::Trace(Visitor* visitor) const {
   visitor->Trace(browser_interface_broker_proxy_);
   visitor->Trace(frame_visibility_observers_);
   visitor->Trace(window_controls_overlay_changed_delegate_);
+  visitor->Trace(unique_name_frame_adapter_);
   Frame::Trace(visitor);
   Supplementable<LocalFrame>::Trace(visitor);
 }
@@ -1837,6 +1951,26 @@ void LocalFrame::SetZoomFactors(float layout_zoom_factor,
   }
 }
 
+void LocalFrame::SetIsInCanvasSubtree(bool is_in_canvas_subtree) {
+  if (is_in_canvas_subtree_ == is_in_canvas_subtree) {
+    return;
+  }
+  is_in_canvas_subtree_ = is_in_canvas_subtree;
+
+  Document* document = GetDocument();
+  if (!document) {
+    return;
+  }
+  if (auto* layout_view = document->GetLayoutView()) {
+    layout_view->SetNeedsPaintPropertyUpdate();
+    layout_view->SetSubtreeShouldDoFullPaintInvalidation();
+  }
+  document->GetStyleEngine().MarkViewportStyleDirty();
+  document->GetStyleEngine().MarkAllElementsForStyleRecalc(
+      StyleChangeReasonForTracing::Create(
+          style_change_reason::kInheritedStyleChangeFromParentFrame));
+}
+
 void LocalFrame::MediaQueryAffectingValueChangedForLocalSubtree(
     MediaValueChange value) {
   GetDocument()->MediaQueryAffectingValueChanged(value);
@@ -2007,6 +2141,11 @@ void LocalFrame::RemoveSpellingMarkersUnderWords(const Vector<String>& words) {
   GetSpellChecker().RemoveSpellingMarkersUnderWords(words);
 }
 
+void LocalFrame::RemoveSpellingMarkersIf(
+    base::FunctionRef<bool(const String&)> matches) {
+  GetSpellChecker().RemoveSpellingMarkersIf(matches);
+}
+
 String LocalFrame::GetLayerTreeAsTextForTesting(unsigned flags) const {
   if (!ContentLayoutObject()) {
     return String();
@@ -2074,7 +2213,9 @@ LocalFrame::LocalFrame(
           MakeGarbageCollected<v8_compile_hints::V8LocalCompileHintsProducer>(
               this)),
       // TODO(https://crbug.com/352165586): Give non-null context to the proxy.
-      browser_interface_broker_proxy_(nullptr /* No LocalDOMWindow yet... */) {
+      browser_interface_broker_proxy_(nullptr /* No LocalDOMWindow yet... */),
+      unique_name_frame_adapter_(
+          MakeGarbageCollected<UniqueNameFrameAdapter>(*this)) {
   TRACE_EVENT("navigation", "LocalFrame");
   auto frame_tracking_result =
       GetLocalFramesMap().insert(FrameToken::Hasher()(GetFrameToken()), this);
@@ -2528,9 +2669,10 @@ void LocalFrame::UpdateExtensionScriptTracking() {
   }
   bool should_track =
       Loader().GetDocumentLoader() &&
-      Loader().GetDocumentLoader()->GetScriptInjectionPolicy() !=
-          mojom::blink::ScriptInjectionPolicy::kNone &&
-      RuntimeEnabledFeatures::ExtensionScriptTaggingEnabled();
+      RuntimeEnabledFeatures::ExtensionScriptTaggingEnabled() &&
+      (Loader().GetDocumentLoader()->GetScriptInjectionPolicy() !=
+           mojom::blink::ScriptInjectionPolicy::kNone ||
+       RuntimeEnabledFeatures::ExtensionDynamicScriptMonitoringEnabled());
   if (should_track) {
     if (!extension_script_tracker_) {
       extension_script_tracker_ = MakeGarbageCollected<ExtensionScriptTracker>(
@@ -3675,13 +3817,6 @@ void LocalFrame::EvictFromBackForwardCache(
       std::move(reason), std::move(source));
 }
 
-void LocalFrame::DidBufferLoadWhileInBackForwardCache(
-    bool update_process_wide_count,
-    size_t num_bytes) {
-  DomWindow()->DidBufferLoadWhileInBackForwardCache(update_process_wide_count,
-                                                    num_bytes);
-}
-
 void LocalFrame::SetScaleFactor(float scale_factor) {
   DCHECK(!GetDocument() || !GetDocument()->Printing());
   DCHECK(IsMainFrame());
@@ -3868,9 +4003,9 @@ void LocalFrame::SetVirtualKeyboardOverlayGeometry(const gfx::Rect& rect) {
           document->View() ? document->View()->Size() : gfx::Size();
       const float layout_zoom = LayoutZoomFactor();
       const int viewport_width =
-          AdjustForAbsoluteZoom::AdjustInt(viewport_size.width(), layout_zoom);
+          absolute_zoom::AdjustInt(viewport_size.width(), layout_zoom);
       const int viewport_height =
-          AdjustForAbsoluteZoom::AdjustInt(viewport_size.height(), layout_zoom);
+          absolute_zoom::AdjustInt(viewport_size.height(), layout_zoom);
       right = std::max(0, viewport_width - visible_rect.right());
       bottom = std::max(0, viewport_height - visible_rect.bottom());
     }
@@ -4419,6 +4554,8 @@ void LocalFrame::SetNavigationConfidence(
   DCHECK(IsOutermostMainFrame());
   loader_.GetDocumentLoader()->GetTiming().SetRandomizedConfidence(
       std::make_pair(randomized_trigger_rate, confidence));
+  Performance::NotifyDeclarativeNavigationTimingChanged(
+      this, /*flush_immediately=*/false);
 }
 
 void LocalFrame::AddPostLayoutSnapshotClient(PostLayoutSnapshotClient& client) {
@@ -4632,6 +4769,50 @@ void LocalFrame::PerformFullContentSpellCheck() {
 void LocalFrame::SetWantErrorMessageStackTrace() {
   want_error_message_stack_trace_ = true;
   ToIsolate(this)->SetCaptureStackTraceForUncaughtExceptions(true);
+}
+
+String LocalFrame::UniqueName() const {
+  return String::FromUtf8(unique_name_frame_adapter_->helper().value());
+}
+
+void LocalFrame::InitializeUniqueName(base::PassKey<WebLocalFrameImpl>,
+                                      const String& unique_name,
+                                      bool freeze) {
+  if (!unique_name.empty()) {
+    unique_name_frame_adapter_->helper().set_propagated_name(
+        unique_name.Utf8(Utf8ConversionMode::kStrictReplacingErrors));
+  }
+  if (freeze) {
+    unique_name_frame_adapter_->helper().Freeze();
+  }
+}
+
+void LocalFrame::CopyUniqueNameFrom(base::PassKey<Frame>, const Frame& other) {
+  unique_name_frame_adapter_->helper().set_propagated_name(
+      UniqueNameFrameAdapter::GetUniqueNameOfFrame(other));
+}
+
+String LocalFrame::GenerateNewChildFrameUniqueName(
+    base::PassKey<WebLocalFrameImpl>,
+    const String& requested_name,
+    bool is_created_by_script) const {
+  return String::FromUtf8(
+      unique_name_frame_adapter_->helper().GenerateNameForNewChildFrame(
+          requested_name.Utf8(Utf8ConversionMode::kStrictReplacingErrors),
+          is_created_by_script));
+}
+
+void LocalFrame::DidChangeName(base::PassKey<FrameTree>,
+                               const AtomicString& name) {
+  String non_null_name = name.IsNull() ? g_empty_string : String(name);
+  auto* web_frame = WebLocalFrameImpl::FromFrame(this);
+  if (!web_frame || !web_frame->HasCurrentHistoryItem()) {
+    // Once a navigation has committed, the unique name must no longer change to
+    // avoid breaking back/forward navigations: https://crbug.com/607205.
+    unique_name_frame_adapter_->helper().UpdateName(
+        name.Utf8(Utf8ConversionMode::kStrictReplacingErrors));
+  }
+  GetLocalFrameHostRemote().DidChangeName(non_null_name, UniqueName());
 }
 
 }  // namespace blink

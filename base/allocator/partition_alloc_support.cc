@@ -17,6 +17,7 @@
 #include "base/allocator/partition_alloc_features.h"
 #include "base/allocator/scheduler_loop_quarantine_config.h"
 #include "base/at_exit.h"
+#include "base/base_switches.h"
 #include "base/check.h"
 #include "base/command_line.h"
 #include "base/compiler_specific.h"
@@ -44,6 +45,7 @@
 #include "base/strings/stringprintf.h"
 #include "base/synchronization/lock_impl.h"
 #include "base/synchronization/lock_metrics_recorder.h"
+#include "base/synchronization/lock_metrics_recorder_tags.h"
 #include "base/system/sys_info.h"
 #include "base/task/common/task_annotator.h"
 #include "base/task/single_thread_task_runner.h"
@@ -141,6 +143,8 @@ BootloaderOverride GetBootloaderOverride() {
 // first attempt. This is based on the insight that processes often don't live
 // paste this minute.
 constexpr base::TimeDelta kFirstPAPurgeOrReclaimDelay = base::Minutes(1);
+
+DEFINE_LOCK_METRIC_TAG(kPartitionAllocLockMetricTag, "PartitionAllocLock");
 
 #if PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
 // Only tolerate up to |total_size_of_committed_pages >>
@@ -315,7 +319,7 @@ void MemoryReclaimerSupport::MaybeScheduleTask(TimeDelta delay) {
 }
 
 const LockMetricTagList& GetPartitionAllocLockMetricTagList() {
-  static constexpr LockMetricTagList tags{LockMetricTag("PartitionAllocLock")};
+  static constexpr LockMetricTagList tags{kPartitionAllocLockMetricTag};
   return tags;
 }
 
@@ -913,12 +917,50 @@ void InstallUnretainedDanglingRawPtrChecks() {
   }
 }
 
+namespace {
+
+#if PA_BUILDFLAG(ENABLE_BACKUP_REF_PTR_SUPPORT)
+void HighBrpRefCountDetectedDumpWithoutCrashing() {
+  PA_NO_CODE_FOLDING();
+  // TODO(crbug.com/572999423): Remove once high BRP refcounts are investigated.
+  SCOPED_CRASH_KEY_BOOL("PartitionAlloc", "high_brp_ref_count", true);
+  debug::DumpWithoutCrashing();
+}
+#endif  // PA_BUILDFLAG(ENABLE_BACKUP_REF_PTR_SUPPORT)
+
+void ConfigureHighBrpRefCountDump([[maybe_unused]] bool enable_brp) {
+#if PA_BUILDFLAG(ENABLE_BACKUP_REF_PTR_SUPPORT)
+  const bool enable =
+      enable_brp &&
+      FeatureList::IsEnabled(features::kPartitionAllocDumpOnHighBrpRefCount);
+  partition_alloc::SetHighBrpRefCountDetectedFn(
+      enable ? &HighBrpRefCountDetectedDumpWithoutCrashing : nullptr);
+#endif  // PA_BUILDFLAG(ENABLE_BACKUP_REF_PTR_SUPPORT)
+}
+
+}  // namespace
+
+void ConfigureHighBrpRefCountDumpForTesting(bool enable_brp) {
+  ConfigureHighBrpRefCountDump(enable_brp);
+}
+
+#if PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
+namespace {
+bool IsSchedulerLoopQuarantineConfigured() {
+  return (base::CommandLine::InitializedForCurrentProcess() &&
+          base::CommandLine::ForCurrentProcess()->HasSwitch(
+              ::switches::kPartitionAllocSchedulerLoopQuarantine)) ||
+         base::FeatureList::IsEnabled(
+             base::features::kPartitionAllocSchedulerLoopQuarantine);
+}
+}  // namespace
+#endif  // PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
+
 bool IsSchedulerLoopQuarantineEnabled(std::string_view process_type) {
 #if PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
   return base::allocator::PartitionAllocSupport::
              ShouldEnablePartitionAllocWithAdvancedChecks(process_type) &&
-         base::FeatureList::IsEnabled(
-             base::features::kPartitionAllocSchedulerLoopQuarantine);
+         IsSchedulerLoopQuarantineConfigured();
 #else
   return false;
 #endif  // PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
@@ -957,8 +999,7 @@ void MakeFreeNoOp() {
 void ReconfigureSchedulerLoopQuarantineBranch(
     SchedulerLoopQuarantineBranchType branch_type) {
 #if PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
-  if (!base::FeatureList::IsEnabled(
-          base::features::kPartitionAllocSchedulerLoopQuarantine)) {
+  if (!IsSchedulerLoopQuarantineConfigured()) {
     return;
   }
   std::string process_type_identifier = GetProcessTypeIdentifier();
@@ -971,6 +1012,10 @@ void ReconfigureSchedulerLoopQuarantineBranch(
         ->ReconfigureSchedulerLoopQuarantineForCurrentThread(config);
   }
 #endif  // PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
+}
+
+void ActivateMiracleObject() {
+  PartitionAllocSupport::Get()->ActivateMiracleObjectInternal();
 }
 
 PartitionAllocSupport* PartitionAllocSupport::Get() {
@@ -1211,6 +1256,7 @@ void PartitionAllocSupport::ReconfigureAfterFeatureListInit(
     partition_alloc::internal::SuppressCorruptionDetectedCrash();
   }
 #endif  // PA_BUILDFLAG(IS_IOS) && PA_BUILDFLAG(ENABLE_BACKUP_REF_PTR_SUPPORT)
+  ConfigureHighBrpRefCountDump(brp_config.enable_brp);
 
   // Configure ASAN hooks to report the `MiraclePtr status`. This is enabled
   // only if BackupRefPtr is normally enabled in the current process for the
@@ -1380,11 +1426,6 @@ void PartitionAllocSupport::ReconfigureAfterFeatureListInit(
     }
 #endif  // BUILDFLAG(IS_APPLE)
   }
-#if BUILDFLAG(IS_APPLE)
-  else {
-    partition_alloc::internal::DisableMemoryTaggingForApple();
-  }
-#endif  // BUILDFLAG(IS_APPLE)
 #endif  // PA_BUILDFLAG(HAS_MEMORY_TAGGING)
 
   allocator_shim::ConfigurePartitions(
@@ -1452,23 +1493,14 @@ void PartitionAllocSupport::ReconfigureAfterFeatureListInit(
         features::kPartitionAllocMinProvisioningSizeInBytes.Get());
   }
 
-  // `ReconfigureAfterTaskRunnerInit()` is called on the Main thread, however
-  // if there is no concern about UaF during the browser process start up
-  // (because no web content is being loaded) it is safe to delay the feature to
-  // avoid impacting process start up metrics.
-  //
-  // See SchedulerLoopQuarantineWebContentsObserver for more details.
-  const bool is_browser = process_type.empty();
-  if (!is_browser) {
-    ReconfigureSchedulerLoopQuarantineBranch(
-        SchedulerLoopQuarantineBranchType::kMain);
-  }
-
-  bool enable_pa_with_advanced_checks =
-      ShouldEnablePartitionAllocWithAdvancedChecks(process_type);
-  if (enable_pa_with_advanced_checks) {
-    allocator_shim::InstallPartitionAllocWithAdvancedChecks();
-  }
+  // Configure the main thread's SchedulerLoopQuarantine branch and
+  // MiracleObject activation state. If `kMain` has `"activate-lazily": true`
+  // (the default for `browser/main`), `Configure()` keeps the branch disabled
+  // on creation until `ActivateMiracleObject()` is called on the main thread,
+  // and `InstallPartitionAllocWithAdvancedChecks()` is also deferred when all
+  // enabled MiracleObject branches (excluding `SANITIZED_OBJECT()` / "amsc")
+  // are lazy.
+  ConfigureMiracleObject(process_type, process_type_identifier);
 #endif  // PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
 
 #if BUILDFLAG(IS_WIN)
@@ -1647,6 +1679,62 @@ void PartitionAllocSupport::OnBackgrounded() {
       allocator_shim::internal::PartitionAllocMalloc::Allocator(partition_index)
           ->AdjustSlotSpanRing(size,
                                kBackgroundMaxEmptySlotSpansDirtyBytesShift);
+    }
+  }
+#endif  // PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
+}
+
+void PartitionAllocSupport::ReconfigureMiracleObjectForTesting(
+    std::string_view process_type) {
+#if PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
+  ConfigureMiracleObject(process_type, GetProcessTypeIdentifier());
+#endif  // PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
+}
+
+void PartitionAllocSupport::ConfigureMiracleObject(
+    std::string_view process_type,
+    std::string_view process_type_identifier) {
+#if PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
+  ReconfigureSchedulerLoopQuarantineBranch(
+      SchedulerLoopQuarantineBranchType::kMain);
+
+  const bool enable_pa_with_advanced_checks =
+      ShouldEnablePartitionAllocWithAdvancedChecks(process_type);
+  const MiracleObjectActivationConfig miracle_object_config =
+      GetMiracleObjectActivationConfig(process_type_identifier);
+  const bool has_lazy_miracle_object =
+      enable_pa_with_advanced_checks && miracle_object_config.has_lazy_branch;
+  const bool defer_advanced_checks =
+      has_lazy_miracle_object && !miracle_object_config.has_eager_branch;
+
+  deferred_advanced_checks_.store(defer_advanced_checks,
+                                  std::memory_order_release);
+  has_lazy_miracle_object_.store(has_lazy_miracle_object,
+                                 std::memory_order_release);
+
+  if (enable_pa_with_advanced_checks && !defer_advanced_checks) {
+    allocator_shim::InstallPartitionAllocWithAdvancedChecks();
+  }
+#endif  // PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
+}
+
+void PartitionAllocSupport::ActivateMiracleObjectInternal() {
+#if PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)
+  if (!has_lazy_miracle_object_.load(std::memory_order_acquire)) {
+    return;
+  }
+
+  for (size_t partition_index = 0;
+       partition_index < allocator_shim::kNumPartitions; ++partition_index) {
+    allocator_shim::internal::PartitionAllocMalloc::Allocator(partition_index)
+        ->ActivateSchedulerLoopQuarantineForCurrentThread();
+  }
+
+  if (deferred_advanced_checks_.load(std::memory_order_acquire)) {
+    base::AutoLock scoped_lock(lock_);
+    if (deferred_advanced_checks_.load(std::memory_order_relaxed)) {
+      allocator_shim::InstallPartitionAllocWithAdvancedChecks();
+      deferred_advanced_checks_.store(false, std::memory_order_release);
     }
   }
 #endif  // PA_BUILDFLAG(USE_PARTITION_ALLOC_AS_MALLOC)

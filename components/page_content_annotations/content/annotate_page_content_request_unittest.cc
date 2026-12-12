@@ -12,17 +12,23 @@
 #include <utility>
 #include <vector>
 
+#include "base/callback_list.h"
 #include "base/check.h"
 #include "base/check_op.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback.h"
+#include "base/location.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/raw_ref.h"
 #include "base/memory/ref_counted.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/metrics/statistics_recorder.h"
 #include "base/run_loop.h"
 #include "base/scoped_observation.h"
 #include "base/strings/strcat.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool/thread_pool_instance.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
@@ -31,9 +37,12 @@
 #include "base/time/time.h"
 #include "base/types/expected.h"
 #include "components/feature_engagement/test/mock_tracker.h"
+#include "components/optimization_guide/proto/features/common_quality_data.pb.h"
 #include "components/os_crypt/async/browser/test_utils.h"
 #include "components/page_content_annotations/content/annotate_page_content_request_metrics.h"
+#include "components/page_content_annotations/content/logical_page_handle.h"
 #include "components/page_content_annotations/content/page_content_extraction_service.h"
+#include "components/page_content_annotations/content/page_context.h"
 #include "components/page_content_annotations/content/page_context_fetcher_metrics.h"
 #include "components/page_content_annotations/core/page_content_annotations_features.h"
 #include "components/page_content_annotations/core/page_content_extraction_types.h"
@@ -45,6 +54,8 @@
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/page.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_observer.h"
+#include "content/public/test/back_forward_cache_util.h"
 #include "content/public/test/mock_navigation_handle.h"
 #include "content/public/test/navigation_simulator.h"
 #include "content/public/test/test_renderer_host.h"
@@ -54,6 +65,7 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/mojom/content_extraction/ai_page_content.mojom.h"
 #include "ui/base/page_transition_types.h"
+#include "ui/gfx/geometry/size.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 
@@ -77,9 +89,13 @@ class TestPageContentExtractionService : public PageContentExtractionService {
   void OnPageContentExtracted(content::Page& page,
                               PageContent page_content,
                               const std::vector<uint8_t>& screenshot_data,
-                              std::optional<int64_t> tab_id) override {
+                              std::optional<int64_t> tab_id,
+                              base::Time extraction_time) override {
+    // Copy before notifying observers, which may destroy `request_` (and thus
+    // the `cached_content_` backing `screenshot_data`).
+    std::vector<uint8_t> screenshot_copy = screenshot_data;
     PageContentExtractionService::OnPageContentExtracted(
-        page, page_content, screenshot_data, tab_id);
+        page, page_content, screenshot_copy, tab_id, extraction_time);
     extraction_count_++;
     if (RefCountedPDFTextPtr pdf_text_ptr =
             GetPDFTextPtrFromPageContent(page_content)) {
@@ -87,7 +103,7 @@ class TestPageContentExtractionService : public PageContentExtractionService {
     } else {
       last_extracted_content_ = ExtractedPageContentResult(
           GetAnnotatedPageContentPtrFromPageContent(std::move(page_content)),
-          base::Time::Now(), false, screenshot_data);
+          extraction_time, false, std::move(screenshot_copy));
     }
 
     if (quit_closure_) {
@@ -309,6 +325,18 @@ class AnnotatePageContentRequestTest
               if (options.annotated_page_content_options) {
                 auto page_content =
                     std::make_unique<optimization_guide::AIPageContentResult>();
+                if (test->page_title_.has_value()) {
+                  page_content->proto.mutable_main_frame_data()->set_title(
+                      *test->page_title_);
+                }
+                if (test->customize_page_content_) {
+                  test->customize_page_content_.Run(page_content->proto);
+                }
+                if (!test->screenshot_data_.empty()) {
+                  ScreenshotResult screenshot(gfx::Size(1, 1));
+                  screenshot.screenshot_data = test->screenshot_data_;
+                  result->screenshot_result = std::move(screenshot);
+                }
                 result->annotated_page_content_result =
                     PageContentResultWithEndTime(std::move(*page_content));
                 std::move(callback).Run(std::move(result));
@@ -401,6 +429,48 @@ class AnnotatePageContentRequestTest
 
   void TriggerDidStopLoading() { request_->DidStopLoading(); }
 
+  // Corrupts the gzip header in-place while preserving the real `ISIZE`
+  // trailer so `compression::GzipUncompress()` does not attempt a multi-GB
+  // pre-allocation from bogus trailer bytes on 32-bit platforms.
+  void CorruptCompressedCachedContent() {
+    ASSERT_TRUE(request_->cached_content_.has_value());
+    ASSERT_FALSE(request_->cached_content_->result.page_content);
+    ASSERT_TRUE(request_->cached_content_->compressed_page_content.has_value());
+    ASSERT_FALSE(request_->cached_content_->compressed_page_content->empty());
+    (*request_->cached_content_->compressed_page_content)[0] ^= 0xff;
+  }
+
+  void SetCachedServerUploadEligibility(bool is_eligible) {
+    ASSERT_TRUE(request_->cached_content_.has_value());
+    request_->cached_content_->result.is_eligible_for_server_upload =
+        is_eligible;
+  }
+
+  std::optional<bool> IsCachedScreenshotEmpty() const {
+    if (!request_->cached_content_.has_value()) {
+      return std::nullopt;
+    }
+    return request_->cached_content_->result.screenshot_data.empty();
+  }
+
+  void DeliverCompressionResult(
+      scoped_refptr<const RefCountedAnnotatedPageContent> page_content,
+      std::optional<std::string> compressed) {
+    request_->OnPageContentCompressed(std::move(page_content),
+                                      std::move(compressed));
+  }
+
+  // Runs all currently posted thread-pool tasks (e.g. background cache
+  // compression and metrics recording) and drains any replies they posted back
+  // to the UI thread.
+  void FlushThreadPoolAndReplies() {
+    base::ThreadPoolInstance::Get()->FlushForTesting();
+    base::RunLoop run_loop;
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, run_loop.QuitClosure());
+    run_loop.Run();
+  }
+
   TestPageContentExtractionService& extraction_service() {
     return extraction_service_.value();
   }
@@ -417,6 +487,11 @@ class AnnotatePageContentRequestTest
   tabs::MockTabInterface tab_;
   std::unique_ptr<AnnotatedPageContentRequest> request_;
   blink::mojom::AIPageContentOptionsPtr previous_options_;
+  std::optional<std::string> page_title_ = "Sample Page Title";
+  std::vector<uint8_t> screenshot_data_;
+  base::RepeatingCallback<void(
+      optimization_guide::proto::AnnotatedPageContent&)>
+      customize_page_content_;
 };
 
 TEST_P(AnnotatePageContentRequestTest, OnLoadTrigger) {
@@ -2137,8 +2212,779 @@ TEST_P(AnnotatePageContentRequestTest,
   }
 }
 
+namespace {
+
+// Registers an invalidation callback on `handle` that records whether
+// `service` still holds cached extraction content for `web_contents`'s primary
+// page when invalidation runs.
+base::CallbackListSubscription RegisterCacheCheckOnInvalidation(
+    LogicalPageHandle& handle,
+    PageContentExtractionService& service,
+    content::WebContents& web_contents,
+    std::optional<bool>& out_has_cache) {
+  return handle.RegisterWillInvalidateCallback(base::BindOnce(
+      [](PageContentExtractionService* service, content::WebContents* contents,
+         std::optional<bool>* out_has_cache) {
+        *out_has_cache = service
+                             ->GetExtractedPageContentAndEligibilityForPage(
+                                 contents->GetPrimaryPage())
+                             .has_value();
+      },
+      &service, &web_contents, &out_has_cache));
+}
+
+}  // namespace
+
+TEST_P(AnnotatePageContentRequestTest,
+       LogicalPageHandlePreservedOnNonHistorySameDocumentNavigation) {
+  SimulateNavigation(GURL("https://example.com/page1"));
+
+  base::WeakPtr<LogicalPageHandle> handle =
+      PageContext::GetOrCreateLogicalPageHandle(
+          web_contents()->GetPrimaryPage())
+          .GetWeakPtr();
+  ASSERT_TRUE(handle);
+
+  // Renderer-initiated same-document navigation to the same URL without a user
+  // gesture does not update history and preserves the logical page handle.
+  auto nav = content::NavigationSimulator::CreateRendererInitiated(
+      GURL("https://example.com/page1"), main_rfh());
+  nav->SetHasUserGesture(false);
+  nav->CommitSameDocument();
+
+  EXPECT_TRUE(handle);
+}
+
+TEST_P(AnnotatePageContentRequestTest,
+       LogicalPageHandleInvalidatedOnHistorySameDocumentNavigation) {
+  SimulateNavigation(GURL("https://example.com/page1"));
+
+  base::WeakPtr<LogicalPageHandle> handle1 =
+      PageContext::GetOrCreateLogicalPageHandle(
+          web_contents()->GetPrimaryPage())
+          .GetWeakPtr();
+  ASSERT_TRUE(handle1);
+
+  auto same_doc_nav = content::NavigationSimulator::CreateRendererInitiated(
+      GURL("https://example.com/page1#section2"), main_rfh());
+  same_doc_nav->CommitSameDocument();
+
+  EXPECT_FALSE(handle1);
+  base::WeakPtr<LogicalPageHandle> handle2 =
+      PageContext::GetOrCreateLogicalPageHandle(
+          web_contents()->GetPrimaryPage())
+          .GetWeakPtr();
+  ASSERT_TRUE(handle2);
+}
+
+TEST_P(
+    AnnotatePageContentRequestTest,
+    LogicalPageHandleInvalidatedBeforePrimaryPageChangedAndPreservesNewHandle) {
+  class PrimaryPageChangedHandleObserver : public content::WebContentsObserver {
+   public:
+    PrimaryPageChangedHandleObserver(
+        content::WebContents* web_contents,
+        const bool* outgoing_invalidated_flag,
+        bool* observed_outgoing_invalidated,
+        base::WeakPtr<LogicalPageHandle>* new_page_handle)
+        : content::WebContentsObserver(web_contents),
+          outgoing_invalidated_flag_(outgoing_invalidated_flag),
+          observed_outgoing_invalidated_(observed_outgoing_invalidated),
+          new_page_handle_(new_page_handle) {}
+
+    void PrimaryPageChanged(content::Page& page) override {
+      *observed_outgoing_invalidated_ = *outgoing_invalidated_flag_;
+      *new_page_handle_ =
+          PageContext::GetOrCreateLogicalPageHandle(page).GetWeakPtr();
+    }
+
+   private:
+    raw_ptr<const bool> outgoing_invalidated_flag_;
+    raw_ptr<bool> observed_outgoing_invalidated_;
+    raw_ptr<base::WeakPtr<LogicalPageHandle>> new_page_handle_;
+  };
+
+  SimulateNavigation(GURL("https://example.com/page1"));
+
+  // Register `pre_observer` before `RecreateRequest()` and `post_observer`
+  // after so handles created on the incoming page on either side of
+  // `AnnotatedPageContentRequest::PrimaryPageChanged()` are preserved, and
+  // both observe the outgoing handle already invalidated in
+  // `PrimaryPageWillBeDeactivated()`.
+  bool outgoing_invalidated = false;
+  bool pre_observed_outgoing_invalidated = false;
+  bool post_observed_outgoing_invalidated = false;
+  base::WeakPtr<LogicalPageHandle> pre_request_handle;
+  base::WeakPtr<LogicalPageHandle> post_request_handle;
+
+  PrimaryPageChangedHandleObserver pre_observer(
+      web_contents(), &outgoing_invalidated, &pre_observed_outgoing_invalidated,
+      &pre_request_handle);
+  RecreateRequest();
+
+  base::WeakPtr<LogicalPageHandle> outgoing_handle =
+      PageContext::GetOrCreateLogicalPageHandle(
+          web_contents()->GetPrimaryPage())
+          .GetWeakPtr();
+  ASSERT_TRUE(outgoing_handle);
+  base::CallbackListSubscription outgoing_sub =
+      outgoing_handle->RegisterWillInvalidateCallback(base::BindOnce(
+          [](bool* flag) { *flag = true; }, &outgoing_invalidated));
+
+  PrimaryPageChangedHandleObserver post_observer(
+      web_contents(), &outgoing_invalidated,
+      &post_observed_outgoing_invalidated, &post_request_handle);
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(
+      web_contents(), GURL("https://other.com/page2"));
+
+  EXPECT_TRUE(pre_observed_outgoing_invalidated);
+  EXPECT_TRUE(post_observed_outgoing_invalidated);
+  EXPECT_FALSE(outgoing_handle);
+  ASSERT_TRUE(pre_request_handle);
+  ASSERT_TRUE(post_request_handle);
+  EXPECT_EQ(pre_request_handle.get(), post_request_handle.get());
+}
+
+class AnnotatePageContentRequestBackForwardCacheTest
+    : public AnnotatePageContentRequestTest {
+ public:
+  AnnotatePageContentRequestBackForwardCacheTest() {
+    bfcache_feature_list_.InitWithFeaturesAndParameters(
+        content::GetDefaultEnabledBackForwardCacheFeaturesForTesting(),
+        content::GetDefaultDisabledBackForwardCacheFeaturesForTesting());
+  }
+
+ private:
+  base::test::ScopedFeatureList bfcache_feature_list_;
+};
+
+TEST_P(AnnotatePageContentRequestBackForwardCacheTest,
+       LogicalPageHandleInvalidatedOnBackNavigationAndRecreatedOnRestore) {
+  SimulateNavigation(GURL("https://example.com/page1"));
+  base::WeakPtr<content::Page> page1_weak =
+      web_contents()->GetPrimaryPage().GetWeakPtr();
+  base::WeakPtr<LogicalPageHandle> page1_handle =
+      PageContext::GetOrCreateLogicalPageHandle(
+          web_contents()->GetPrimaryPage())
+          .GetWeakPtr();
+  ASSERT_TRUE(page1_handle);
+
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(
+      web_contents(), GURL("https://other.com/page2"));
+  ASSERT_TRUE(page1_weak);
+  ASSERT_FALSE(page1_weak->IsPrimary());
+  EXPECT_FALSE(page1_handle);
+  base::WeakPtr<LogicalPageHandle> page2_handle =
+      PageContext::GetOrCreateLogicalPageHandle(
+          web_contents()->GetPrimaryPage())
+          .GetWeakPtr();
+  ASSERT_TRUE(page2_handle);
+
+  content::NavigationSimulator::GoBack(web_contents());
+  EXPECT_FALSE(page2_handle);
+  EXPECT_FALSE(page1_handle);
+  base::WeakPtr<LogicalPageHandle> restored_handle =
+      PageContext::GetOrCreateLogicalPageHandle(
+          web_contents()->GetPrimaryPage())
+          .GetWeakPtr();
+  ASSERT_TRUE(restored_handle);
+  ASSERT_TRUE(page1_weak);
+  EXPECT_EQ(page1_weak.get(), &restored_handle->page());
+}
+
+TEST_P(AnnotatePageContentRequestTest,
+       LogicalPageHandleInvalidatedOnRequestDestruction) {
+  SimulateNavigation(GURL("https://example.com/page1"));
+  base::WeakPtr<LogicalPageHandle> handle =
+      PageContext::GetOrCreateLogicalPageHandle(
+          web_contents()->GetPrimaryPage())
+          .GetWeakPtr();
+  ASSERT_TRUE(handle);
+
+  request_.reset();
+  EXPECT_FALSE(handle);
+}
+
+TEST_P(AnnotatePageContentRequestTest,
+       LogicalPageHandleInvalidatedOnWebContentsDestruction) {
+  SimulateNavigation(GURL("https://example.com/page1"));
+  request_.reset();
+  base::WeakPtr<LogicalPageHandle> handle =
+      PageContext::GetOrCreateLogicalPageHandle(
+          web_contents()->GetPrimaryPage())
+          .GetWeakPtr();
+  ASSERT_TRUE(handle);
+
+  DeleteContents();
+  EXPECT_FALSE(handle);
+}
+
+TEST_P(AnnotatePageContentRequestTest,
+       InvalidationCallbackObservesClearedExtractionCacheOnSameDocumentNav) {
+  SetTriggeringMode("on_load");
+  SimulatePageLoad(GURL("https://example.com/page1"));
+  TriggerDidStopLoading();
+  WaitForExtraction();
+  ASSERT_TRUE(extraction_service()
+                  .GetExtractedPageContentAndEligibilityForPage(
+                      web_contents()->GetPrimaryPage())
+                  .has_value());
+
+  LogicalPageHandle& handle = PageContext::GetOrCreateLogicalPageHandle(
+      web_contents()->GetPrimaryPage());
+  std::optional<bool> cache_populated_during_invalidation;
+  base::CallbackListSubscription sub = RegisterCacheCheckOnInvalidation(
+      handle, extraction_service(), *web_contents(),
+      cache_populated_during_invalidation);
+
+  auto same_doc_nav = content::NavigationSimulator::CreateRendererInitiated(
+      GURL("https://example.com/page1#section2"), main_rfh());
+  same_doc_nav->CommitSameDocument();
+
+  EXPECT_EQ(false, cache_populated_during_invalidation);
+}
+
+TEST_P(AnnotatePageContentRequestTest,
+       InvalidationCallbackObservesClearedExtractionCacheOnCrossDocumentNav) {
+  SetTriggeringMode("on_load");
+  SimulatePageLoad(GURL("https://example.com/page1"));
+  TriggerDidStopLoading();
+  WaitForExtraction();
+  ASSERT_TRUE(extraction_service()
+                  .GetExtractedPageContentAndEligibilityForPage(
+                      web_contents()->GetPrimaryPage())
+                  .has_value());
+
+  LogicalPageHandle& handle = PageContext::GetOrCreateLogicalPageHandle(
+      web_contents()->GetPrimaryPage());
+  std::optional<bool> cache_populated_during_invalidation;
+  base::CallbackListSubscription sub = RegisterCacheCheckOnInvalidation(
+      handle, extraction_service(), *web_contents(),
+      cache_populated_during_invalidation);
+
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(
+      web_contents(), GURL("https://other.com/page2"));
+
+  EXPECT_EQ(false, cache_populated_during_invalidation);
+}
+
+TEST_P(AnnotatePageContentRequestTest,
+       InvalidationCallbackObservesClearedExtractionCacheOnReload) {
+  SetTriggeringMode("on_load");
+  SimulatePageLoad(GURL("https://example.com/page1"));
+  TriggerDidStopLoading();
+  WaitForExtraction();
+  ASSERT_TRUE(extraction_service()
+                  .GetExtractedPageContentAndEligibilityForPage(
+                      web_contents()->GetPrimaryPage())
+                  .has_value());
+
+  LogicalPageHandle& handle = PageContext::GetOrCreateLogicalPageHandle(
+      web_contents()->GetPrimaryPage());
+  std::optional<bool> cache_populated_during_invalidation;
+  base::CallbackListSubscription sub = RegisterCacheCheckOnInvalidation(
+      handle, extraction_service(), *web_contents(),
+      cache_populated_during_invalidation);
+
+  // Under default RenderDocument, a cross-document reload swaps frames and
+  // synchronously destroys the outgoing `content::Page` at commit before
+  // `PrimaryPageChanged()` runs; `PrimaryPageWillBeDeactivated()` must clear
+  // cached state before invalidation callbacks execute.
+  content::NavigationSimulator::Reload(web_contents());
+
+  EXPECT_EQ(false, cache_populated_during_invalidation);
+}
+
+// The cached content survives the serialize-and-compress round trip: what a
+// reader gets back after the thread-pool task ran equals what observers saw.
+TEST_P(AnnotatePageContentRequestTest, CachedContentRoundTrip) {
+  base::HistogramTester histogram_tester;
+  SetTriggeringMode("on_load");
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      features::kPageContentExtractionCompressCache);
+  screenshot_data_ = {0x89, 0x50, 0x4e, 0x47};
+
+  SimulatePageLoad();
+  WaitForExtraction();
+
+  // Right after extraction the parsed proto is still cached.
+  std::optional<ExtractedPageContentResult> before =
+      request_->GetCachedContentAndEligibility(/*log_metrics=*/false);
+  ASSERT_TRUE(before.has_value());
+  EXPECT_EQ(before->page_content->data.main_frame_data().title(),
+            "Sample Page Title");
+  EXPECT_EQ(before->screenshot_data, screenshot_data_);
+
+  // Let the thread pool serialize and compress it, then read it back.
+  FlushThreadPoolAndReplies();
+  histogram_tester.ExpectUniqueSample(
+      "OptimizationGuide.PageContentExtraction.CachedContent."
+      "CompressionResult",
+      AnnotatedPageContentRequest::CachedContentCompressionResult::kSuccess, 1);
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.PageContentExtraction.CachedContent.CompressedSize",
+      1);
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.PageContentExtraction.CachedContent."
+      "CompressionLatency",
+      1);
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.PageContentExtraction.CachedContent.CompressionRatio",
+      1);
+
+  // Reading the extraction timestamp or server upload eligibility must not
+  // inflate the compressed cache.
+  EXPECT_FALSE(request_->GetCachedExtractionTimestamp().is_null());
+  EXPECT_EQ(request_->GetCachedExtractionTimestamp(),
+            before->extraction_timestamp);
+  EXPECT_EQ(request_->GetServerUploadEligibility(),
+            before->is_eligible_for_server_upload);
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.PageContentExtraction.CachedContent."
+      "DecompressionResult",
+      0);
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.PageContentExtraction.CachedContent."
+      "DecompressionLatency",
+      0);
+
+  std::optional<ExtractedPageContentResult> after =
+      request_->GetCachedContentAndEligibility(/*log_metrics=*/true);
+  ASSERT_TRUE(after.has_value());
+  EXPECT_NE(before->page_content.get(), after->page_content.get());
+  EXPECT_EQ(before->page_content->data.SerializeAsString(),
+            after->page_content->data.SerializeAsString());
+  EXPECT_EQ(before->extraction_timestamp, after->extraction_timestamp);
+  EXPECT_EQ(before->is_eligible_for_server_upload,
+            after->is_eligible_for_server_upload);
+  EXPECT_EQ(before->screenshot_data, after->screenshot_data);
+
+  // Repeated reads continue inflating fresh objects from the compressed cache.
+  std::optional<ExtractedPageContentResult> second_read =
+      request_->GetCachedContentAndEligibility(/*log_metrics=*/true);
+  ASSERT_TRUE(second_read.has_value());
+  EXPECT_NE(after->page_content.get(), second_read->page_content.get());
+  EXPECT_EQ(before->page_content->data.SerializeAsString(),
+            second_read->page_content->data.SerializeAsString());
+
+  histogram_tester.ExpectUniqueSample(
+      "OptimizationGuide.PageContentExtraction.CachedContent."
+      "DecompressionResult",
+      AnnotatedPageContentRequest::CachedContentDecompressionResult::kSuccess,
+      2);
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.PageContentExtraction.CachedContent."
+      "DecompressionLatency",
+      2);
+  histogram_tester.ExpectUniqueSample(
+      "OptimizationGuide.PageContentExtraction.IsCacheHit", true, 2);
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.PageContentExtraction.AnnotatedPageContent.ProtoSize",
+      1);
+}
+
+// A truly empty serialized proto ("") round-trips cleanly through gzip.
+TEST_P(AnnotatePageContentRequestTest, CachedContentEmptyProtoRoundTrip) {
+  base::HistogramTester histogram_tester;
+  SetTriggeringMode("on_load");
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      features::kPageContentExtractionCompressCache);
+  page_title_ = std::nullopt;
+
+  SimulatePageLoad();
+  WaitForExtraction();
+
+  std::optional<ExtractedPageContentResult> before =
+      request_->GetCachedContentAndEligibility(/*log_metrics=*/false);
+  ASSERT_TRUE(before.has_value());
+  EXPECT_TRUE(before->page_content->data.SerializeAsString().empty());
+
+  FlushThreadPoolAndReplies();
+  histogram_tester.ExpectUniqueSample(
+      "OptimizationGuide.PageContentExtraction.CachedContent."
+      "CompressionResult",
+      AnnotatedPageContentRequest::CachedContentCompressionResult::kSuccess, 1);
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.PageContentExtraction.CachedContent.CompressionRatio",
+      0);
+
+  std::optional<ExtractedPageContentResult> after =
+      request_->GetCachedContentAndEligibility(/*log_metrics=*/false);
+  ASSERT_TRUE(after.has_value());
+  EXPECT_NE(before->page_content.get(), after->page_content.get());
+  EXPECT_TRUE(after->page_content->data.SerializeAsString().empty());
+  histogram_tester.ExpectUniqueSample(
+      "OptimizationGuide.PageContentExtraction.CachedContent."
+      "DecompressionResult",
+      AnnotatedPageContentRequest::CachedContentDecompressionResult::kSuccess,
+      1);
+}
+
+// Protos that serialize cleanly but fail strict parsing on inflate (e.g. lone
+// UTF-16 surrogates from Blink or trees deeper than protobuf's recursion limit)
+// return nullopt instead of crashing and log a cache miss.
+TEST_P(AnnotatePageContentRequestTest,
+       CachedContentUnparseableInvalidUtf8ReturnsNullopt) {
+  base::HistogramTester histogram_tester;
+  SetTriggeringMode("on_load");
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      features::kPageContentExtractionCompressCache);
+  // UTF-8 encoding of unpaired UTF-16 high surrogate U+D800.
+  page_title_ = std::string("\xED\xA0\x80", 3);
+  screenshot_data_ = {0x89, 0x50, 0x4e, 0x47};
+
+  SimulatePageLoad();
+  WaitForExtraction();
+  FlushThreadPoolAndReplies();
+  SetCachedServerUploadEligibility(false);
+  EXPECT_FALSE(request_->GetCachedExtractionTimestamp().is_null());
+
+  std::optional<ExtractedPageContentResult> after =
+      request_->GetCachedContentAndEligibility(/*log_metrics=*/true);
+  EXPECT_FALSE(after.has_value());
+  // Failure evicts the unusable content, screenshot, and timestamp while
+  // preserving server upload eligibility (so callers using `.value_or(true)`
+  // do not treat a denylisted page as eligible).
+  EXPECT_TRUE(request_->GetCachedExtractionTimestamp().is_null());
+  EXPECT_EQ(request_->GetServerUploadEligibility(), false);
+  EXPECT_EQ(IsCachedScreenshotEmpty(), true);
+
+  // Repeated reads short-circuit to nullopt without re-decompressing or
+  // double-counting `DecompressionResult`.
+  EXPECT_FALSE(request_->GetCachedContentAndEligibility(/*log_metrics=*/true)
+                   .has_value());
+  histogram_tester.ExpectUniqueSample(
+      "OptimizationGuide.PageContentExtraction.CachedContent."
+      "CompressionResult",
+      AnnotatedPageContentRequest::CachedContentCompressionResult::kSuccess, 1);
+  histogram_tester.ExpectUniqueSample(
+      "OptimizationGuide.PageContentExtraction.CachedContent."
+      "DecompressionResult",
+      AnnotatedPageContentRequest::CachedContentDecompressionResult::
+          kParseFailed,
+      1);
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.PageContentExtraction.CachedContent."
+      "DecompressionLatency",
+      0);
+  histogram_tester.ExpectUniqueSample(
+      "OptimizationGuide.PageContentExtraction.IsCacheHit", false, 2);
+}
+
+TEST_P(AnnotatePageContentRequestTest,
+       CachedContentUnparseableDeepTreeReturnsNullopt) {
+  base::HistogramTester histogram_tester;
+  SetTriggeringMode("on_load");
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      features::kPageContentExtractionCompressCache);
+  customize_page_content_ = base::BindRepeating(
+      [](optimization_guide::proto::AnnotatedPageContent& proto) {
+        auto* node = proto.mutable_root_node();
+        for (int i = 0; i < 105; ++i) {
+          node = node->add_children_nodes();
+        }
+      });
+
+  SimulatePageLoad();
+  WaitForExtraction();
+  FlushThreadPoolAndReplies();
+
+  std::optional<ExtractedPageContentResult> after =
+      request_->GetCachedContentAndEligibility(/*log_metrics=*/true);
+  EXPECT_FALSE(after.has_value());
+  histogram_tester.ExpectUniqueSample(
+      "OptimizationGuide.PageContentExtraction.CachedContent."
+      "CompressionResult",
+      AnnotatedPageContentRequest::CachedContentCompressionResult::kSuccess, 1);
+  histogram_tester.ExpectUniqueSample(
+      "OptimizationGuide.PageContentExtraction.CachedContent."
+      "DecompressionResult",
+      AnnotatedPageContentRequest::CachedContentDecompressionResult::
+          kParseFailed,
+      1);
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.PageContentExtraction.CachedContent."
+      "DecompressionLatency",
+      0);
+  histogram_tester.ExpectUniqueSample(
+      "OptimizationGuide.PageContentExtraction.IsCacheHit", false, 1);
+}
+
+TEST_P(AnnotatePageContentRequestTest,
+       CachedContentCorruptCompressedBytesReturnsNullopt) {
+  base::HistogramTester histogram_tester;
+  SetTriggeringMode("on_load");
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      features::kPageContentExtractionCompressCache);
+
+  screenshot_data_ = {0x89, 0x50, 0x4e, 0x47};
+
+  SimulatePageLoad();
+  WaitForExtraction();
+  FlushThreadPoolAndReplies();
+
+  histogram_tester.ExpectUniqueSample(
+      "OptimizationGuide.PageContentExtraction.CachedContent."
+      "CompressionResult",
+      AnnotatedPageContentRequest::CachedContentCompressionResult::kSuccess, 1);
+
+  SetCachedServerUploadEligibility(false);
+  CorruptCompressedCachedContent();
+  EXPECT_FALSE(request_->GetCachedExtractionTimestamp().is_null());
+
+  std::optional<ExtractedPageContentResult> after =
+      request_->GetCachedContentAndEligibility(/*log_metrics=*/true);
+  EXPECT_FALSE(after.has_value());
+  EXPECT_TRUE(request_->GetCachedExtractionTimestamp().is_null());
+  EXPECT_EQ(request_->GetServerUploadEligibility(), false);
+  EXPECT_EQ(IsCachedScreenshotEmpty(), true);
+
+  // Repeated reads short-circuit to nullopt without re-decompressing or
+  // double-counting `DecompressionResult`.
+  EXPECT_FALSE(request_->GetCachedContentAndEligibility(/*log_metrics=*/true)
+                   .has_value());
+  histogram_tester.ExpectUniqueSample(
+      "OptimizationGuide.PageContentExtraction.CachedContent."
+      "DecompressionResult",
+      AnnotatedPageContentRequest::CachedContentDecompressionResult::
+          kDecompressionFailed,
+      1);
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.PageContentExtraction.CachedContent."
+      "DecompressionLatency",
+      0);
+  histogram_tester.ExpectUniqueSample(
+      "OptimizationGuide.PageContentExtraction.IsCacheHit", false, 2);
+}
+
+TEST_P(AnnotatePageContentRequestTest,
+       CachedContentNotCompressedWhenCompressCacheDisabled) {
+  base::HistogramTester histogram_tester;
+  SetTriggeringMode("on_load");
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      features::kPageContentExtractionCompressCache);
+
+  SimulatePageLoad();
+  WaitForExtraction();
+
+  std::optional<ExtractedPageContentResult> before =
+      request_->GetCachedContentAndEligibility(/*log_metrics=*/false);
+  ASSERT_TRUE(before.has_value());
+
+  FlushThreadPoolAndReplies();
+  std::optional<ExtractedPageContentResult> after =
+      request_->GetCachedContentAndEligibility(/*log_metrics=*/false);
+  ASSERT_TRUE(after.has_value());
+  EXPECT_EQ(before->page_content.get(), after->page_content.get());
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.PageContentExtraction.AnnotatedPageContent.ProtoSize",
+      1);
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.PageContentExtraction.CachedContent."
+      "CompressionResult",
+      0);
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.PageContentExtraction.CachedContent.CompressedSize",
+      0);
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.PageContentExtraction.CachedContent."
+      "CompressionLatency",
+      0);
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.PageContentExtraction.CachedContent.CompressionRatio",
+      0);
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.PageContentExtraction.CachedContent."
+      "DecompressionResult",
+      0);
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.PageContentExtraction.CachedContent."
+      "DecompressionLatency",
+      0);
+}
+
+// A compression result for content that was replaced by a newer extraction in
+// the meantime is dropped.
+TEST_P(AnnotatePageContentRequestTest, CachedContentOfSecondExtractionWins) {
+  SetTriggeringMode("on_load");
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      features::kPageContentExtractionCompressCache);
+
+  SimulatePageLoad();
+  WaitForExtraction();
+  std::optional<ExtractedPageContentResult> first =
+      request_->GetCachedContentAndEligibility(/*log_metrics=*/false);
+  ASSERT_TRUE(first.has_value());
+  EXPECT_EQ(first->page_content->data.main_frame_data().title(),
+            "Sample Page Title");
+
+  // Trigger a second extraction on the same page (without navigating or
+  // invalidating `weak_factory_`) before the first compression task's reply has
+  // been delivered on the UI thread.
+  task_environment()->AdvanceClock(base::Seconds(1));
+  page_title_ = "Updated Page Title";
+  base::test::TestFuture<std::optional<ExtractedPageContentResult>>
+      refresh_future;
+  request_->RefreshExtractedPageContentAndEligibilityForPage(
+      refresh_future.GetCallback());
+  ASSERT_TRUE(refresh_future.IsReady());
+  std::optional<ExtractedPageContentResult> second =
+      request_->GetCachedContentAndEligibility(/*log_metrics=*/false);
+  ASSERT_TRUE(second.has_value());
+  ASSERT_NE(first->extraction_timestamp, second->extraction_timestamp);
+  EXPECT_EQ(second->page_content->data.main_frame_data().title(),
+            "Updated Page Title");
+
+  FlushThreadPoolAndReplies();
+  std::optional<ExtractedPageContentResult> after =
+      request_->GetCachedContentAndEligibility(/*log_metrics=*/false);
+  ASSERT_TRUE(after.has_value());
+  EXPECT_NE(second->page_content.get(), after->page_content.get());
+  EXPECT_EQ(after->page_content->data.main_frame_data().title(),
+            "Updated Page Title");
+  EXPECT_EQ(second->extraction_timestamp, after->extraction_timestamp);
+}
+
+// Navigating away before the thread-pool compression task finishes drops the
+// stale compression reply and keeps the cache empty.
+TEST_P(AnnotatePageContentRequestTest,
+       CachedContentNavigationCancelsPendingCompression) {
+  SetTriggeringMode("on_load");
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      features::kPageContentExtractionCompressCache);
+
+  SimulatePageLoad();
+  WaitForExtraction();
+  ASSERT_TRUE(request_->GetCachedContentAndEligibility(/*log_metrics=*/false)
+                  .has_value());
+
+  SimulateNavigation(GURL("about:blank"));
+  FlushThreadPoolAndReplies();
+
+  EXPECT_FALSE(request_->GetCachedContentAndEligibility(/*log_metrics=*/false)
+                   .has_value());
+}
+
+// Destroying `request_` synchronously inside a completion callback must not
+// cause a use-after-free before posting the compression task.
+TEST_P(AnnotatePageContentRequestTest, CachedContentCallbackDestroysRequest) {
+  SetTriggeringMode("on_load");
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      features::kPageContentExtractionCompressCache);
+
+  SimulatePageLoad();
+  WaitForExtraction();
+  bool callback_ran = false;
+  request_->RefreshExtractedPageContentAndEligibilityForPage(base::BindOnce(
+      [](std::unique_ptr<AnnotatedPageContentRequest>* request,
+         bool* callback_ran, std::optional<ExtractedPageContentResult> result) {
+        *callback_ran = true;
+        EXPECT_TRUE(result.has_value());
+        request->reset();
+      },
+      base::Unretained(&request_), &callback_ran));
+
+  EXPECT_TRUE(callback_ran);
+  EXPECT_EQ(request_, nullptr);
+  FlushThreadPoolAndReplies();
+}
+
+// Destroying `request_` synchronously inside an `OnPageContentExtracted()`
+// observer must not cause a use-after-free before recording metrics, resolving
+// callbacks, or posting the compression task.
+TEST_P(AnnotatePageContentRequestTest, CachedContentObserverDestroysRequest) {
+  class DestroyingObserver : public PageContentExtractionService::Observer {
+   public:
+    DestroyingObserver(PageContentExtractionService& service,
+                       std::unique_ptr<AnnotatedPageContentRequest>& request)
+        : request_(request) {
+      observation_.Observe(&service);
+    }
+
+    void OnPageContentExtracted(content::Page&, PageContent) override {
+      called_ = true;
+      request_->reset();
+    }
+
+    bool called() const { return called_; }
+
+   private:
+    const raw_ref<std::unique_ptr<AnnotatedPageContentRequest>> request_;
+    bool called_ = false;
+    base::ScopedObservation<PageContentExtractionService,
+                            PageContentExtractionService::Observer>
+        observation_{this};
+  };
+
+  base::HistogramTester histogram_tester;
+  SetTriggeringMode("on_load");
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      features::kPageContentExtractionCompressCache);
+
+  DestroyingObserver observer(extraction_service(), request_);
+  SimulatePageLoad();
+  WaitForExtraction();
+
+  EXPECT_TRUE(observer.called());
+  EXPECT_EQ(request_, nullptr);
+  FlushThreadPoolAndReplies();
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.PageContentExtraction.CachedContent."
+      "CompressionResult",
+      0);
+}
+
+// A failed or empty background compression reply leaves the parsed proto intact
+// in the cache.
+TEST_P(AnnotatePageContentRequestTest,
+       CachedContentCompressionFailureKeepsParsedProto) {
+  base::HistogramTester histogram_tester;
+  SetTriggeringMode("on_load");
+  // Disable automatic compression so we can deliver a synthetic failure reply.
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      features::kPageContentExtractionCompressCache);
+
+  SimulatePageLoad();
+  WaitForExtraction();
+
+  std::optional<ExtractedPageContentResult> before =
+      request_->GetCachedContentAndEligibility(/*log_metrics=*/false);
+  ASSERT_TRUE(before.has_value());
+
+  DeliverCompressionResult(before->page_content, std::nullopt);
+  DeliverCompressionResult(before->page_content, std::string());
+
+  std::optional<ExtractedPageContentResult> after =
+      request_->GetCachedContentAndEligibility(/*log_metrics=*/true);
+  ASSERT_TRUE(after.has_value());
+  EXPECT_EQ(before->page_content.get(), after->page_content.get());
+  histogram_tester.ExpectTotalCount(
+      "OptimizationGuide.PageContentExtraction.CachedContent."
+      "DecompressionResult",
+      0);
+  histogram_tester.ExpectUniqueSample(
+      "OptimizationGuide.PageContentExtraction.IsCacheHit", true, 1);
+}
+
 INSTANTIATE_TEST_SUITE_P(All,
                          AnnotatePageContentRequestTest,
+                         ::testing::Combine(::testing::Bool(),
+                                            ::testing::Bool()),
+                         &AnnotatePageContentRequestTest::DescribeParams);
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         AnnotatePageContentRequestBackForwardCacheTest,
                          ::testing::Combine(::testing::Bool(),
                                             ::testing::Bool()),
                          &AnnotatePageContentRequestTest::DescribeParams);

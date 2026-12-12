@@ -6,8 +6,10 @@
 
 #include <inttypes.h>
 #include <stddef.h>
+
 #include <utility>
 
+#include "base/byte_size.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/discardable_shared_memory.h"
@@ -22,20 +24,20 @@ namespace {
 void NullTask() {}
 
 TEST(DiscardableSharedMemoryHeapTest, Basic) {
-  size_t block_size = base::GetPageSize();
+  const base::ByteSize block_size(base::GetPageSize());
   DiscardableSharedMemoryHeap heap;
 
   // Initial size should be 0.
-  EXPECT_EQ(0u, heap.GetSize());
+  EXPECT_EQ(base::ByteSize(), heap.GetSize());
 
   // Initial size of free lists should be 0.
-  EXPECT_EQ(0u, heap.GetFreelistSize());
+  EXPECT_EQ(base::ByteSize(), heap.GetFreelistSize());
 
   // Free lists are initially empty.
   EXPECT_FALSE(heap.SearchFreeLists(1, 0));
 
   const size_t kBlocks = 10;
-  size_t memory_size = block_size * kBlocks;
+  const base::ByteSize memory_size = block_size * kBlocks;
   int next_discardable_shared_memory_id = 0;
 
   std::unique_ptr<base::DiscardableSharedMemory> memory(
@@ -51,7 +53,7 @@ TEST(DiscardableSharedMemoryHeapTest, Basic) {
   EXPECT_EQ(memory_size, heap.GetSize());
 
   // Size of free lists should still be 0.
-  EXPECT_EQ(0u, heap.GetFreelistSize());
+  EXPECT_EQ(base::ByteSize(), heap.GetFreelistSize());
 
   // Free list should still be empty as |new_span| is currently in use.
   EXPECT_FALSE(heap.SearchFreeLists(1, 0));
@@ -78,11 +80,11 @@ TEST(DiscardableSharedMemoryHeapTest, Basic) {
 }
 
 TEST(DiscardableSharedMemoryHeapTest, SplitAndMerge) {
-  size_t block_size = base::GetPageSize();
+  const base::ByteSize block_size(base::GetPageSize());
   DiscardableSharedMemoryHeap heap;
 
   const size_t kBlocks = 6;
-  size_t memory_size = block_size * kBlocks;
+  const base::ByteSize memory_size = block_size * kBlocks;
   int next_discardable_shared_memory_id = 0;
 
   std::unique_ptr<base::DiscardableSharedMemory> memory(
@@ -135,11 +137,11 @@ TEST(DiscardableSharedMemoryHeapTest, SplitAndMerge) {
 }
 
 TEST(DiscardableSharedMemoryHeapTest, MergeSingleBlockSpan) {
-  size_t block_size = base::GetPageSize();
+  const base::ByteSize block_size(base::GetPageSize());
   DiscardableSharedMemoryHeap heap;
 
   const size_t kBlocks = 6;
-  size_t memory_size = block_size * kBlocks;
+  const base::ByteSize memory_size = block_size * kBlocks;
   int next_discardable_shared_memory_id = 0;
 
   std::unique_ptr<base::DiscardableSharedMemory> memory(
@@ -162,7 +164,7 @@ TEST(DiscardableSharedMemoryHeapTest, MergeSingleBlockSpan) {
 }
 
 TEST(DiscardableSharedMemoryHeapTest, Grow) {
-  size_t block_size = base::GetPageSize();
+  const base::ByteSize block_size(base::GetPageSize());
   DiscardableSharedMemoryHeap heap;
 
   int next_discardable_shared_memory_id = 0;
@@ -201,7 +203,7 @@ TEST(DiscardableSharedMemoryHeapTest, Grow) {
 }
 
 TEST(DiscardableSharedMemoryHeapTest, ReleaseFreeMemory) {
-  size_t block_size = base::GetPageSize();
+  const base::ByteSize block_size(base::GetPageSize());
   DiscardableSharedMemoryHeap heap;
 
   int next_discardable_shared_memory_id = 0;
@@ -214,7 +216,7 @@ TEST(DiscardableSharedMemoryHeapTest, ReleaseFreeMemory) {
                 next_discardable_shared_memory_id++, base::BindOnce(NullTask));
 
   // Free lists should be empty.
-  EXPECT_EQ(0u, heap.GetFreelistSize());
+  EXPECT_EQ(base::ByteSize(), heap.GetFreelistSize());
 
   heap.ReleaseFreeMemory();
 
@@ -225,12 +227,12 @@ TEST(DiscardableSharedMemoryHeapTest, ReleaseFreeMemory) {
   heap.ReleaseFreeMemory();
 
   // Memory should have been released.
-  EXPECT_EQ(0u, heap.GetSize());
-  EXPECT_EQ(0u, heap.GetFreelistSize());
+  EXPECT_EQ(base::ByteSize(), heap.GetSize());
+  EXPECT_EQ(base::ByteSize(), heap.GetFreelistSize());
 }
 
 TEST(DiscardableSharedMemoryHeapTest, ReleasePurgedMemory) {
-  size_t block_size = base::GetPageSize();
+  const base::ByteSize block_size(base::GetPageSize());
   DiscardableSharedMemoryHeap heap;
 
   int next_discardable_shared_memory_id = 0;
@@ -254,15 +256,15 @@ TEST(DiscardableSharedMemoryHeapTest, ReleasePurgedMemory) {
   EXPECT_FALSE(span->shared_memory());
 
   // Size should be 0.
-  EXPECT_EQ(0u, heap.GetSize());
+  EXPECT_EQ(base::ByteSize(), heap.GetSize());
 }
 
 TEST(DiscardableSharedMemoryHeapTest, Slack) {
-  size_t block_size = base::GetPageSize();
+  const base::ByteSize block_size(base::GetPageSize());
   DiscardableSharedMemoryHeap heap;
 
   const size_t kBlocks = 6;
-  size_t memory_size = block_size * kBlocks;
+  const base::ByteSize memory_size = block_size * kBlocks;
   int next_discardable_shared_memory_id = 0;
 
   std::unique_ptr<base::DiscardableSharedMemory> memory(
@@ -293,7 +295,7 @@ void OnDeleted(bool* deleted) {
 }
 
 TEST(DiscardableSharedMemoryHeapTest, DeletedCallback) {
-  size_t block_size = base::GetPageSize();
+  const base::ByteSize block_size(base::GetPageSize());
   DiscardableSharedMemoryHeap heap;
 
   int next_discardable_shared_memory_id = 0;
@@ -313,7 +315,7 @@ TEST(DiscardableSharedMemoryHeapTest, DeletedCallback) {
 }
 
 TEST(DiscardableSharedMemoryHeapTest, CreateMemoryAllocatorDumpTest) {
-  size_t block_size = base::GetPageSize();
+  const base::ByteSize block_size(base::GetPageSize());
   DiscardableSharedMemoryHeap heap;
 
   int next_discardable_shared_memory_id = 0;
@@ -344,7 +346,7 @@ TEST(DiscardableSharedMemoryHeapTest, CreateMemoryAllocatorDumpTest) {
 }
 
 TEST(DiscardableSharedMemoryHeapTest, OnMemoryDumpTest) {
-  size_t block_size = base::GetPageSize();
+  const base::ByteSize block_size(base::GetPageSize());
   using testing::ByRef;
   using testing::Contains;
   using testing::Eq;
@@ -385,7 +387,7 @@ TEST(DiscardableSharedMemoryHeapTest, OnMemoryDumpTest) {
     base::trace_event::MemoryAllocatorDump::Entry freelist_size("freelist_size",
                                                                 "bytes", 0);
     base::trace_event::MemoryAllocatorDump::Entry virtual_size(
-        "virtual_size", "bytes", block_size);
+        "virtual_size", "bytes", block_size.InBytes());
     EXPECT_THAT(dump->entries(), Contains(Eq(ByRef(freelist_size))));
     EXPECT_THAT(dump->entries(), Contains(Eq(ByRef(virtual_size))));
   }
@@ -399,10 +401,10 @@ TEST(DiscardableSharedMemoryHeapTest, OnMemoryDumpTest) {
         "discardable/child_0x%" PRIXPTR, reinterpret_cast<uintptr_t>(&heap)));
     ASSERT_NE(nullptr, dump);
 
-    base::trace_event::MemoryAllocatorDump::Entry freelist("freelist_size",
-                                                           "bytes", block_size);
+    base::trace_event::MemoryAllocatorDump::Entry freelist(
+        "freelist_size", "bytes", block_size.InBytes());
     base::trace_event::MemoryAllocatorDump::Entry virtual_size(
-        "virtual_size", "bytes", block_size);
+        "virtual_size", "bytes", block_size.InBytes());
     EXPECT_THAT(dump->entries(), Contains(Eq(ByRef(freelist))));
     EXPECT_THAT(dump->entries(), Contains(Eq(ByRef(virtual_size))));
   }
@@ -417,7 +419,7 @@ TEST(DiscardableSharedMemoryHeapTest, DetailedDumpsDontContainRedundantData) {
 
   base::trace_event::MemoryDumpArgs args = {
       base::trace_event::MemoryDumpLevelOfDetail::kDetailed};
-  size_t block_size = base::GetPageSize();
+  const base::ByteSize block_size(base::GetPageSize());
 
   auto memory = std::make_unique<base::DiscardableSharedMemory>();
   ASSERT_TRUE(memory->CreateAndMap(block_size));
@@ -435,7 +437,7 @@ TEST(DiscardableSharedMemoryHeapTest, DetailedDumpsDontContainRedundantData) {
 
   // Detailed dumps do not contain virtual size.
   base::trace_event::MemoryAllocatorDump::Entry virtual_size(
-      "virtual_size", "bytes", block_size);
+      "virtual_size", "bytes", block_size.InBytes());
   EXPECT_THAT(dump->entries(), Not(Contains(Eq(ByRef(virtual_size)))));
 
   heap.MergeIntoFreeLists(std::move(span));

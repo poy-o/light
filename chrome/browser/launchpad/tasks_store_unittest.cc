@@ -5,6 +5,7 @@
 #include "chrome/browser/launchpad/tasks_store.h"
 
 #include <cstddef>
+#include <optional>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -21,6 +22,9 @@
 
 namespace launchpad {
 namespace {
+
+using UpdateStatusFuture =
+    base::test::TestFuture<std::optional<LaunchpadTask::Status>>;
 
 class TasksStoreTest : public ::testing::Test {
  protected:
@@ -190,6 +194,109 @@ TEST_F(TasksStoreTest, ClearStore) {
   base::test::TestFuture<std::vector<LaunchpadTask>> get_future;
   store_.GetAllTasks(get_future.GetCallback());
   EXPECT_TRUE(get_future.Get().empty());
+}
+
+TEST_F(TasksStoreTest, UpdateTaskStatusUpdatesStatusAndPreservesOrder) {
+  LaunchpadTask task1;
+  task1.id = "task_1";
+  task1.title = "Task 1";
+  task1.status = LaunchpadTask::Status::kActive;
+
+  LaunchpadTask task2;
+  task2.id = "task_2";
+  task2.title = "Task 2";
+  task2.description = "Description 2";
+  task2.importance_score = 0.75f;
+  task2.status = LaunchpadTask::Status::kActive;
+  task2.actions = {LaunchpadAction{
+      .label = "Open",
+      .payload = HumanAction{.target_url = GURL("https://example.com/2")},
+  }};
+
+  const std::vector<LaunchpadTask> tasks_to_add = {task1, task2};
+  base::test::TestFuture<bool> add_future;
+  store_.AddAllTasks(tasks_to_add, add_future.GetCallback());
+  EXPECT_TRUE(add_future.Get());
+
+  // Updating task_2 should preserve its non-status fields and LRU order.
+  UpdateStatusFuture complete_future;
+  store_.UpdateTaskStatus("task_2", LaunchpadTask::Status::kCompleted,
+                          complete_future.GetCallback());
+  EXPECT_EQ(complete_future.Get(), LaunchpadTask::Status::kActive);
+
+  // Re-applying the same status returns the unchanged status without altering
+  // order.
+  UpdateStatusFuture noop_future;
+  store_.UpdateTaskStatus("task_2", LaunchpadTask::Status::kCompleted,
+                          noop_future.GetCallback());
+  EXPECT_EQ(noop_future.Get(), LaunchpadTask::Status::kCompleted);
+
+  base::test::TestFuture<std::vector<LaunchpadTask>> get_future;
+  store_.GetAllTasks(get_future.GetCallback());
+  auto tasks = get_future.Get();
+  ASSERT_EQ(tasks.size(), 2u);
+  EXPECT_EQ(tasks[0].id, "task_1");
+  EXPECT_EQ(tasks[0].status, LaunchpadTask::Status::kActive);
+  EXPECT_EQ(tasks[1].id, "task_2");
+  EXPECT_EQ(tasks[1].title, "Task 2");
+  EXPECT_EQ(tasks[1].description, "Description 2");
+  EXPECT_FLOAT_EQ(tasks[1].importance_score, 0.75f);
+  EXPECT_EQ(tasks[1].status, LaunchpadTask::Status::kCompleted);
+  EXPECT_EQ(tasks[1].actions.size(), 1u);
+
+  // Transition through dismissed and back to active.
+  UpdateStatusFuture dismiss_future;
+  store_.UpdateTaskStatus("task_2", LaunchpadTask::Status::kDismissed,
+                          dismiss_future.GetCallback());
+  EXPECT_EQ(dismiss_future.Get(), LaunchpadTask::Status::kCompleted);
+
+  base::test::TestFuture<std::vector<LaunchpadTask>> get_dismissed_future;
+  store_.GetAllTasks(get_dismissed_future.GetCallback());
+  ASSERT_EQ(get_dismissed_future.Get().size(), 2u);
+  EXPECT_EQ(get_dismissed_future.Get()[1].status,
+            LaunchpadTask::Status::kDismissed);
+
+  UpdateStatusFuture reactivate_future;
+  store_.UpdateTaskStatus("task_2", LaunchpadTask::Status::kActive,
+                          reactivate_future.GetCallback());
+  EXPECT_EQ(reactivate_future.Get(), LaunchpadTask::Status::kDismissed);
+
+  base::test::TestFuture<std::vector<LaunchpadTask>> get_active_future;
+  store_.GetAllTasks(get_active_future.GetCallback());
+  ASSERT_EQ(get_active_future.Get().size(), 2u);
+  EXPECT_EQ(get_active_future.Get()[0].id, "task_1");
+  EXPECT_EQ(get_active_future.Get()[1].id, "task_2");
+  EXPECT_EQ(get_active_future.Get()[1].status, LaunchpadTask::Status::kActive);
+}
+
+TEST_F(TasksStoreTest, UpdateTaskStatusReturnsNulloptForEmptyOrMissingId) {
+  UpdateStatusFuture empty_store_future;
+  store_.UpdateTaskStatus("task_1", LaunchpadTask::Status::kCompleted,
+                          empty_store_future.GetCallback());
+  EXPECT_EQ(empty_store_future.Get(), std::nullopt);
+
+  LaunchpadTask task1;
+  task1.id = "task_1";
+  task1.title = "Task 1";
+  const std::vector<LaunchpadTask> tasks_to_add = {task1};
+  base::test::TestFuture<bool> add_future;
+  store_.AddAllTasks(tasks_to_add, add_future.GetCallback());
+  EXPECT_TRUE(add_future.Get());
+
+  UpdateStatusFuture empty_id_future;
+  store_.UpdateTaskStatus("", LaunchpadTask::Status::kCompleted,
+                          empty_id_future.GetCallback());
+  EXPECT_EQ(empty_id_future.Get(), std::nullopt);
+
+  UpdateStatusFuture missing_id_future;
+  store_.UpdateTaskStatus("unknown_task", LaunchpadTask::Status::kDismissed,
+                          missing_id_future.GetCallback());
+  EXPECT_EQ(missing_id_future.Get(), std::nullopt);
+
+  base::test::TestFuture<std::vector<LaunchpadTask>> get_future;
+  store_.GetAllTasks(get_future.GetCallback());
+  ASSERT_EQ(get_future.Get().size(), 1u);
+  EXPECT_EQ(get_future.Get()[0].status, LaunchpadTask::Status::kActive);
 }
 
 }  // namespace

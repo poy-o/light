@@ -35,6 +35,7 @@
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/test/base/interactive_test_utils.h"
 #include "chrome/test/interaction/interactive_browser_test.h"
+#include "components/actor/core/actor_surface_handle.h"
 #include "components/actor/core/task_id.h"
 #include "components/omnibox/browser/autocomplete_controller.h"
 #include "components/omnibox/browser/autocomplete_input.h"
@@ -479,11 +480,10 @@ IN_PROC_BROWSER_TEST_P(UserNotActivePreconditionUiTest,
 
   RunTestSequence(
       WaitForShow(kBrowserViewElementId), Check([this]() {
-        // Use a keypress that is is not an accelerator but won't open the
-        // omnibox.
-        return ui_test_utils::SendKeyPressSync(browser(),
-                                               ui::KeyboardCode::VKEY_SPACE,
-                                               false, false, false, false);
+        // Use a keypress that is not an accelerator and won't open the omnibox
+        // (including when the WebUI location bar holds initial focus).
+        return ui_test_utils::SendKeyPressSync(
+            browser(), ui::KeyboardCode::VKEY_LEFT, false, false, false, false);
       }),
       CheckPrecondResult(expected_result), Advance(less_than_activity_time_),
       CheckPrecondResult(expected_result), Advance(more_than_activity_time_),
@@ -509,8 +509,10 @@ IN_PROC_BROWSER_TEST_F(ActorNotActuatingActiveTabPreconditionUiTest,
         actor::TaskId task_id = service->CreateTask(
             actor::TestTaskSourceInfo(), actor::NoEnterprisePolicyChecker());
         auto* task = service->GetTask(task_id);
-        task->AddTab(browser()->GetActiveTabInterface()->GetHandle(),
-                     /*stop_task_on_detach=*/true, base::DoNothing());
+        task->AddActorSurface(
+            actor::ActorSurfaceHandle::From(
+                browser()->GetActiveTabInterface()->GetHandle()),
+            /*stop_task_on_detach=*/true, base::DoNothing());
       }),
       // Precondition should block
       CheckResult(
@@ -537,8 +539,9 @@ IN_PROC_BROWSER_TEST_F(ActorNotActuatingActiveTabPreconditionUiTest,
         actor::TaskId task_id = service->CreateTask(
             actor::TestTaskSourceInfo(), actor::NoEnterprisePolicyChecker());
         auto* task = service->GetTask(task_id);
-        task->AddTab(
-            browser()->GetTabStripModel()->GetTabAtIndex(0)->GetHandle(),
+        task->AddActorSurface(
+            actor::ActorSurfaceHandle::From(
+                browser()->GetTabStripModel()->GetTabAtIndex(0)->GetHandle()),
             /*stop_task_on_detach=*/true, base::DoNothing());
       }),
       CheckResult(

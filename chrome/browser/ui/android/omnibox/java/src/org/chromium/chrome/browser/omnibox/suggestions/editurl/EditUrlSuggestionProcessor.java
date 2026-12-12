@@ -112,6 +112,11 @@ public class EditUrlSuggestionProcessor extends BaseSuggestionViewProcessor {
         OmniboxResourceProvider resourceProvider = mUiContext.resourceProvider;
         SuggestionSpannable textLine1 = new SuggestionSpannable(title);
         applyTextColor(textLine1, resourceProvider.getSuggestionPrimaryTextColor());
+        model.set(
+                SuggestionViewProperties.TEXT_LINE_2_CONTENT_DISPLAY_TYPE,
+                isSearch
+                        ? SuggestionViewProperties.TextLine2ContentDisplayType.DESCRIPTION
+                        : SuggestionViewProperties.TextLine2ContentDisplayType.URL);
         model.set(SuggestionViewProperties.TEXT_LINE_1_TEXT, textLine1);
 
         SuggestionSpannable textLine2 = null;
@@ -120,6 +125,9 @@ public class EditUrlSuggestionProcessor extends BaseSuggestionViewProcessor {
             applyTextColor(textLine2, resourceProvider.getSuggestionUrlTextColor());
         }
         model.set(SuggestionViewProperties.TEXT_LINE_2_TEXT, textLine2);
+        model.set(
+                SuggestionViewProperties.TEXT_LINE_2_URL_DOMAIN_END_INDEX,
+                !isSearch ? getSuggestionUrlDomainEndIndex(suggestion, textLine2) : 0);
 
         String pageTitle = isSearch ? suggestion.getDisplayText() : suggestion.getDescription();
         String pageDomain = suggestion.getUrl().getHost();

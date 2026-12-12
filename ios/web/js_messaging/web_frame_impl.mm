@@ -6,6 +6,9 @@
 
 #import <Foundation/Foundation.h>
 
+#import <memory>
+#import <utility>
+
 #import "base/check.h"
 #import "base/debug/crash_logging.h"
 #import "base/debug/dump_without_crashing.h"
@@ -25,6 +28,7 @@
 #import "ios/web/js_features/window_error/web_js_error_report_processor.h"
 #import "ios/web/js_messaging/java_script_content_world.h"
 #import "ios/web/js_messaging/java_script_feature_manager.h"
+#import "ios/web/js_messaging/web_frame_tree_details.h"
 #import "ios/web/js_messaging/web_view_js_utils.h"
 #import "ios/web/public/js_messaging/web_view_js_utils.h"
 #import "ios/web/public/thread/web_task_traits.h"
@@ -232,6 +236,11 @@ WebFrameImpl::WebFrameImpl(WKFrameInfo* frame_info,
   DCHECK(frame_info_);
   DCHECK(web_state_);
   web_state->AddObserver(this);
+
+  if (content_world_ == ContentWorld::kIsolatedWorld &&
+      base::FeatureList::IsEnabled(web::features::kWebFrameTree)) {
+    frame_tree_details_ = std::make_unique<WebFrameTreeDetails>(this);
+  }
 }
 
 WebFrameImpl::~WebFrameImpl() {
@@ -265,6 +274,19 @@ GURL WebFrameImpl::GetUrl() const {
 
 BrowserState* WebFrameImpl::GetBrowserState() {
   return GetWebState() ? GetWebState()->GetBrowserState() : nullptr;
+}
+
+WebFrame* WebFrameImpl::GetChildFrameWithToken(const std::string& token) {
+  if (!frame_tree_details_) {
+    return nullptr;
+  }
+  WebFrameTreeDetails* child_tree_details =
+      frame_tree_details_->GetChildFrameWithToken(token);
+  return child_tree_details ? child_tree_details->GetFrame() : nullptr;
+}
+
+WebFrameTreeDetails* WebFrameImpl::GetFrameTreeDetails() {
+  return frame_tree_details_.get();
 }
 
 bool WebFrameImpl::CallJavaScriptFunctionInContentWorld(
@@ -337,8 +359,9 @@ bool WebFrameImpl::CallJavaScriptFunctionInContentWorld(
 
   int message_id = next_message_id_;
 
-  auto timeout_callback = std::make_unique<TimeoutCallback>(base::BindOnce(
-      &WebFrameImpl::CancelRequest, base::Unretained(this), message_id));
+  auto timeout_callback = std::make_unique<TimeoutCallback>(
+      base::BindOnce(&WebFrameImpl::CancelRequest,
+                     weak_ptr_factory_.GetWeakPtr(), message_id));
   auto callbacks = std::make_unique<struct RequestCallbacks>(
       std::move(callback), std::move(timeout_callback));
   pending_requests_[message_id] = std::move(callbacks);
@@ -447,7 +470,7 @@ bool WebFrameImpl::ExecuteAsyncJavaScriptInContentWorld(
 
   NSString* ns_script = base::SysUTF16ToNSString(script);
 
-  id ns_dict = web::NSDictionaryFromValue(parameters);
+  NSDictionary<NSString*, id>* ns_dict = web::NSDictionaryFromValue(parameters);
 
   ScriptContext context(web_state_->GetWeakPtr(),
                         weak_ptr_factory_.GetWeakPtr(), security_origin_,
@@ -564,10 +587,15 @@ void WebFrameImpl::CompleteRequest(int message_id, const base::Value* result) {
   if (request == pending_requests_.end()) {
     return;
   }
-  CompleteRequest(std::move(request->second), result);
+  // Erase before invoking the callback, which may synchronously re-enter
+  // `pending_requests_` or destroy `this`.
+  std::unique_ptr<RequestCallbacks> request_callbacks =
+      std::move(request->second);
   pending_requests_.erase(request);
+  CompleteRequest(std::move(request_callbacks), result);
 }
 
+// static
 void WebFrameImpl::CompleteRequest(
     std::unique_ptr<RequestCallbacks> request_callbacks,
     const base::Value* result) {
@@ -580,10 +608,12 @@ void WebFrameImpl::CancelRequest(int message_id) {
 }
 
 void WebFrameImpl::CancelPendingRequests() {
-  for (auto& it : pending_requests_) {
-    CompleteRequest(std::move(it.second), /*result=*/nullptr);
+  // Detach before invoking callbacks, which may synchronously re-enter
+  // `CancelPendingRequests()` or destroy `this`.
+  auto pending_requests = std::exchange(pending_requests_, {});
+  for (auto& [message_id, request_callbacks] : pending_requests) {
+    CompleteRequest(std::move(request_callbacks), /*result=*/nullptr);
   }
-  pending_requests_.clear();
 }
 
 bool WebFrameImpl::IsWebStateDestroyed() const {
@@ -598,8 +628,12 @@ void WebFrameImpl::DetachFromWebState() {
 }
 
 void WebFrameImpl::WebStateDestroyed(web::WebState* web_state) {
+  base::WeakPtr<WebFrameImpl> weak_this = weak_ptr_factory_.GetWeakPtr();
   CancelPendingRequests();
-  DetachFromWebState();
+  // A canceled request callback may have synchronously destroyed `this`.
+  if (weak_this) {
+    DetachFromWebState();
+  }
 }
 
 void WebFrameImpl::OnJSResultReceivedForMessageWithId(int message_id,

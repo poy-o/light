@@ -37,6 +37,7 @@
 #include "extensions/common/extension_features.h"
 #include "extensions/common/mojom/guest_view.mojom.h"
 #include "mojo/public/cpp/bindings/associated_remote.h"
+#include "net/base/net_errors.h"
 #include "net/http/http_response_headers.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
@@ -234,6 +235,7 @@ void MimeHandlerStreamManager::AddStreamContainer(
     std::unique_ptr<StreamContainer> stream_container,
     std::unique_ptr<MimeHandlerStreamDelegate> delegate,
     int64_t navigation_id) {
+  CHECK(!internal_id.empty());
   CHECK(stream_container);
   CHECK(delegate);
 
@@ -299,6 +301,23 @@ MimeHandlerStreamManager::GetTopLevelHandlerExtensionId() const {
     return std::nullopt;
   }
   return info->stream()->extension_id();
+}
+
+bool MimeHandlerStreamManager::IsReloadingForUnloadedHandler(
+    const content::RenderFrameHost* render_frame_host) const {
+  // Walk up all ancestors because the handler extension can have nested
+  // subframes that also fire beforeunload when the embedder frame reloads.
+  for (const content::RenderFrameHost* frame = render_frame_host; frame;
+       frame = frame->GetParent()) {
+    auto fallback =
+        pending_native_fallback_frames_.find(frame->GetFrameTreeNodeId());
+    if (fallback != pending_native_fallback_frames_.end() &&
+        fallback->second.allowed_handlers == AllowedHandlers::kAny &&
+        fallback->second.navigation) {
+      return true;
+    }
+  }
+  return false;
 }
 
 bool MimeHandlerStreamManager::IsExtensionFrameTreeNodeId(
@@ -598,8 +617,12 @@ void MimeHandlerStreamManager::ReadyToCommitNavigation(
   if (auto* parent_host = navigation_handle->GetParentFrame()) {
     if (auto* stream_info = GetClaimedStreamInfo(parent_host);
         stream_info && stream_info->DidExtensionStartNavigation() &&
+        !stream_info->did_extension_finish_navigation() &&
         stream_info->extension_host_frame_tree_node_id() ==
-            navigation_handle->GetFrameTreeNodeId()) {
+            navigation_handle->GetFrameTreeNodeId() &&
+        navigation_handle->GetURL() == stream_info->stream()->handler_url() &&
+        navigation_handle->GetNetErrorCode() == net::OK &&
+        !navigation_handle->IsRendererInitiated()) {
       stream_info->delegate()->OnExtensionFrameReadyToCommit(navigation_handle,
                                                              stream_info);
       return;
@@ -621,7 +644,9 @@ void MimeHandlerStreamManager::ReadyToCommitNavigation(
     return;
   }
 
-  extensions::StreamInfo* claimed_stream_info = ClaimStreamInfo(embedder_host);
+  extensions::StreamInfo* claimed_stream_info = iter->second.get();
+  stream_infos_[GetEmbedderHostInfo(embedder_host)] = std::move(iter->second);
+  stream_infos_.erase(iter);
   claimed_stream_info->delegate()->OnStreamClaimed(embedder_host,
                                                    claimed_stream_info);
 }
@@ -719,10 +744,12 @@ void MimeHandlerStreamManager::DidFinishNavigation(
     // navigations in other children of the embedder host. Ignore all other
     // URLs, which was shown to be possible in crbug.com/432497344.
     const GURL pdf_extension_url = stream_info->stream()->handler_url();
-    if (url == pdf_extension_url &&
+    if (!stream_info->did_extension_finish_navigation() &&
+        url == pdf_extension_url &&
         stream_info->extension_host_frame_tree_node_id() ==
             frame_tree_node_id &&
-        !navigation_handle->IsErrorPage()) {
+        !navigation_handle->IsErrorPage() &&
+        !navigation_handle->IsRendererInitiated()) {
       stream_info->SetDidExtensionFinishNavigation();
       stream_info->delegate()->OnExtensionFrameFinished(navigation_handle,
                                                         stream_info);
@@ -744,6 +771,14 @@ void MimeHandlerStreamManager::DidFinishNavigation(
     return;
   }
 
+  // Verify that `about_blank_host` is the placeholder iframe created for this
+  // stream so unrelated child frames cannot preempt the extension host.
+  if (about_blank_host->GetFrameOwnerElementType() !=
+          blink::FrameOwnerElementType::kIframe ||
+      about_blank_host->GetFrameName() != stream_info->internal_id()) {
+    return;
+  }
+
   // `about_blank_host`'s FrameTreeNode will be reused for the extension
   // `content::RenderFrameHost`, so it is safe to set it in `stream_info` to
   // identify both hosts.
@@ -755,11 +790,6 @@ void MimeHandlerStreamManager::DidFinishNavigation(
   NavigateToExtensionUrl(extension_host_frame_tree_node_id, stream_info,
                          embedder_host->GetSiteInstance(),
                          about_blank_host->GetGlobalId());
-}
-
-void MimeHandlerStreamManager::ClaimStreamInfoForTesting(  // IN-TEST
-    content::RenderFrameHost* embedder_host) {
-  ClaimStreamInfo(embedder_host);
 }
 
 extensions::StreamInfo*
@@ -849,22 +879,6 @@ MimeHandlerStreamManager::ScopedDeferSelfDelete::~ScopedDeferSelfDelete() {
   }
 }
 
-extensions::StreamInfo* MimeHandlerStreamManager::ClaimStreamInfo(
-    content::RenderFrameHost* embedder_host) {
-  auto unclaimed_embedder_info =
-      GetUnclaimedEmbedderHostInfo(embedder_host->GetFrameTreeNodeId());
-  auto iter = stream_infos_.find(unclaimed_embedder_info);
-  CHECK(iter != stream_infos_.end());
-
-  extensions::StreamInfo* stream_info = iter->second.get();
-
-  auto claimed_embedder_info = GetEmbedderHostInfo(embedder_host);
-  stream_infos_[claimed_embedder_info] = std::move(iter->second);
-  stream_infos_.erase(iter);
-
-  return stream_info;
-}
-
 void MimeHandlerStreamManager::DeleteClaimedStreamInfo(
     content::RenderFrameHost* embedder_host) {
   auto iter = stream_infos_.find(GetEmbedderHostInfo(embedder_host));
@@ -877,13 +891,14 @@ void MimeHandlerStreamManager::DeleteClaimedStreamInfo(
 
 MimeHandlerStreamManager::StreamInfoMap::iterator
 MimeHandlerStreamManager::EraseStreamInfo(StreamInfoMap::iterator iter) {
-  // A native fallback that has not started waits for this stream's body, so it
-  // can no longer start once the stream goes.
+  // A native fallback without a live navigation can no longer start once the
+  // stream goes. It either waits for this stream's body, or the user canceled
+  // it at a beforeunload prompt.
   auto fallback =
       pending_native_fallback_frames_.find(iter->first.frame_tree_node_id);
   if (fallback != pending_native_fallback_frames_.end() &&
       fallback->second.allowed_handlers == AllowedHandlers::kNativeOnly &&
-      !fallback->second.navigation_id.has_value()) {
+      !fallback->second.navigation) {
     pending_native_fallback_frames_.erase(fallback);
   }
 
@@ -986,12 +1001,13 @@ void MimeHandlerStreamManager::StartFallbackNavigation(
   // so an already recorded ID belongs to the fallback navigation. The fallback
   // navigation may wait for beforeunload before it starts, and then its ID is
   // not recorded yet.
-  std::optional<int64_t>& navigation_id =
-      pending_native_fallback_frames_.at(embedder_ftn).navigation_id;
-  if (navigation_id) {
-    CHECK_EQ(*navigation_id, fallback_navigation->GetNavigationId());
+  PendingNativeFallback& fallback =
+      pending_native_fallback_frames_.at(embedder_ftn);
+  if (fallback.navigation_id) {
+    CHECK_EQ(*fallback.navigation_id, fallback_navigation->GetNavigationId());
   }
-  navigation_id = fallback_navigation->GetNavigationId();
+  fallback.navigation_id = fallback_navigation->GetNavigationId();
+  fallback.navigation = std::move(fallback_navigation);
 }
 
 bool MimeHandlerStreamManager::ShouldReloadEmbedderOnUnload(
@@ -1021,7 +1037,7 @@ bool MimeHandlerStreamManager::ShouldReloadEmbedderOnUnload(
   auto fallback =
       pending_native_fallback_frames_.find(embedder_host->GetFrameTreeNodeId());
   if (fallback != pending_native_fallback_frames_.end() &&
-      fallback->second.navigation_id.has_value()) {
+      fallback->second.navigation) {
     return false;
   }
   return true;

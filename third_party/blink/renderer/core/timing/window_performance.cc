@@ -365,8 +365,9 @@ MemoryInfo* WindowPerformance::memory(ScriptState* script_state) const {
   // and the relevant bug is https://crbug.com/807651.
   const bool is_locked_to_site = Platform::Current()->IsLockedToSite();
   auto* memory_info = MakeGarbageCollected<MemoryInfo>(
-      is_locked_to_site ? MemoryInfo::Precision::kPrecise
-                        : MemoryInfo::Precision::kBucketized);
+      script_state->GetIsolate(), is_locked_to_site
+                                      ? MemoryInfo::Precision::kPrecise
+                                      : MemoryInfo::Precision::kBucketized);
   // Record Web Memory UKM.
   const uint64_t kBytesInKB = 1024;
   auto* execution_context = ExecutionContext::From(script_state);
@@ -490,6 +491,7 @@ void WindowPerformance::CreateNavigationTimingInstance(
   navigation_timing_ = MakeGarbageCollected<PerformanceNavigationTiming>(
       *DomWindow(), std::move(info), time_origin_,
       NavigationId().web_exposed_id);
+  NotifyDeclarativeNavigationTimingChanged(/*flush_immediately=*/false);
 }
 
 void WindowPerformance::OnBodyLoadFinished(int64_t encoded_body_size,
@@ -497,6 +499,7 @@ void WindowPerformance::OnBodyLoadFinished(int64_t encoded_body_size,
   if (navigation_timing_) {
     navigation_timing_->OnBodyLoadFinished(encoded_body_size,
                                            decoded_body_size);
+    NotifyDeclarativeNavigationTimingChanged(/*flush_immediately=*/false);
   }
 }
 
@@ -1484,6 +1487,7 @@ AtomicString ScrollInputTypeToScrollSource(ui::ScrollInputType input_type) {
 }  // namespace
 
 void WindowPerformance::AddScrollTiming(base::TimeTicks start_time,
+                                        base::TimeTicks first_frame_time,
                                         base::TimeTicks end_time,
                                         ui::ScrollInputType input_type,
                                         Node* target) {
@@ -1493,13 +1497,18 @@ void WindowPerformance::AddScrollTiming(base::TimeTicks start_time,
     return;
   }
 
+  CHECK(!start_time.is_null());
+  CHECK(!first_frame_time.is_null());
+  CHECK(!end_time.is_null());
+  CHECK_LT(start_time, first_frame_time);
+  CHECK_LE(first_frame_time, end_time);
+
   const AtomicString scroll_source = ScrollInputTypeToScrollSource(input_type);
 
   const DOMHighResTimeStamp start_dom_time =
       MonotonicTimeToDOMHighResTimeStamp(start_time);
-  CHECK(!start_time.is_null());
-  CHECK(!end_time.is_null());
-  CHECK_GE(end_time, start_time);
+  const DOMHighResTimeStamp first_frame_dom_time =
+      MonotonicTimeToDOMHighResTimeStamp(first_frame_time);
   // Subtract clamped timestamps so duration inherits the Performance Timeline
   // time resolution.
   const DOMHighResTimeStamp duration =
@@ -1513,7 +1522,7 @@ void WindowPerformance::AddScrollTiming(base::TimeTicks start_time,
 
   PerformanceScrollTiming* entry =
       MakeGarbageCollected<PerformanceScrollTiming>(
-          start_dom_time, duration, /*first_frame_time=*/0.0,
+          start_dom_time, duration, first_frame_dom_time,
           /*delta_x=*/0, /*delta_y=*/0, scroll_source,
           /*frames_expected=*/0u, /*frames_produced=*/0u,
           /*checkerboard_time=*/0.0, exposable_target, DomWindow(),

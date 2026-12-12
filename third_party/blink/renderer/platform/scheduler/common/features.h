@@ -70,6 +70,24 @@ PLATFORM_EXPORT BASE_DECLARE_FEATURE(kBusyLoopLessWhenCompositorGesture);
 // MEMORY_PRESSURE_LEVEL_CRITICAL.
 PLATFORM_EXPORT BASE_DECLARE_FEATURE(kMemoryPurgeResetPressureOnForeground);
 
+// Kill-switch. When enabled, `PageSchedulerImpl::update_frozen_state_timer_`
+// runs on the observer-notifying default task queue instead of the control task
+// queue.
+PLATFORM_EXPORT BASE_DECLARE_FEATURE(kFreezePageOnDefaultTaskQueue);
+
+// Throttles throttleable task queues (JS timers) on cross-origin subframes
+// while a scroll is in progress.
+PLATFORM_EXPORT BASE_DECLARE_FEATURE(kThrottleCrossOriginFrameTasksOnScroll);
+PLATFORM_EXPORT BASE_DECLARE_FEATURE_PARAM(
+    int,
+    kCrossOriginFrameScrollThrottledWakeUpIntervalMillis);
+PLATFORM_EXPORT BASE_DECLARE_FEATURE_PARAM(
+    bool,
+    kThrottleCrossOriginFrameTasksOnScrollSkipUserActivated);
+PLATFORM_EXPORT BASE_DECLARE_FEATURE_PARAM(
+    bool,
+    kThrottleCrossOriginFrameTasksOnScrollSkipLargeFrames);
+
 }  // namespace scheduler
 }  // namespace blink
 

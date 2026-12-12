@@ -220,6 +220,8 @@ _BROWSER_AND_PLATFORM_SPECIFIC_FILTER['chrome-headless-shell']['mac'] = [
 _BROWSER_AND_PLATFORM_SPECIFIC_FILTER['chrome-headless-shell']['win'] = [
   # https://crbug.com/40176424
   'ChromeDriverTest.testWindowFullScreenHeadless',
+  # https://crbug.com/592805675
+  'ChromeDriverSiteIsolation.testNestedCrossSiteIframeTreesAfterConsent',
 ]
 
 _DESKTOP_NEGATIVE_FILTER = [
@@ -2961,6 +2963,36 @@ class ChromeDriverTest(ChromeDriverBaseTestWithWebServer):
         chromedriver.InvalidArgument, elem.SendKeys, "/blah/blah/blah"
       )
 
+  def testSendKeysToMultipleInputFileElementAppends(self):
+    """Files sent to a multi-file input are appended to previously sent files.
+
+    ChromeDriver only re-sends previously selected files that it uploaded
+    itself, matching the paths reported by the renderer against the paths it
+    sent (crbug.com/586651946). The first path uses forward slashes, which on
+    Windows checks that the path is reported back verbatim.
+    """
+    if _ANDROID_PACKAGE_KEY:
+      return
+    first_file = os.path.join(_TEST_DATA_DIR, 'anchor_download_test.png')
+    second_file = os.path.join(_TEST_DATA_DIR, 'empty.html')
+    if util.IsWindows():
+      first_file = first_file.replace('\\', '/')
+
+    self._driver.Load(
+      ChromeDriverTest.GetHttpUrlForFile('/chromedriver/file_input.html')
+    )
+    elem = self._driver.FindElement('css selector', '#id_file')
+    self._driver.ExecuteScript(
+      'document.getElementById("id_file").multiple = true;'
+    )
+    elem.SendKeys(first_file)
+    elem.SendKeys(second_file)
+    names = self._driver.ExecuteScript(
+      'return Array.from(document.getElementById("id_file").files)'
+      '.map(f => f.name);'
+    )
+    self.assertEqual(['anchor_download_test.png', 'empty.html'], names)
+
   def testSendKeysToNonTypeableInputElement(self):
     self._driver.Load("about:blank")
     self._driver.ExecuteScript(
@@ -4735,7 +4767,7 @@ class ChromeDriverTest(ChromeDriverBaseTestWithWebServer):
       'minPinLength',
       'credBlob',
       'prf',
-      'cmtgKey',
+      'cmtgKeys',
     ]:
       self.assertEqual(
         is_desktop, self._driver.capabilities['webauthn:extension:' + extension]
@@ -5999,7 +6031,7 @@ class ChromeDriverSecureContextTest(ChromeDriverBaseTestWithWebServer):
       hasResidentKey=True,
       hasUserVerification=True,
       isUserVerified=True,
-      extensions=['cmtgKey'],
+      extensions=['cmtgKeys'],
     )
 
     safe_credential_id = self.URLSafeBase64Encode("cred-safe")
@@ -6046,13 +6078,13 @@ class ChromeDriverSecureContextTest(ChromeDriverBaseTestWithWebServer):
         transports: ["usb"],
       }, {
         extensions: {
-          cmtgKey: true,
+          cmtgKeys: true,
         }
       }).then(done);
     """
     result = self._driver.ExecuteAsyncScript(assert_script)
     self.assertEqual("OK", result['status'])
-    self.assertIn('cmtgKey', result['extensions'])
+    self.assertIn('cmtgKeys', result['extensions'])
 
     # Verify the store now has 2 CMTG keys and active index is updated.
     credentials = self._driver.GetCredentials(authenticatorId)
@@ -6073,7 +6105,7 @@ class ChromeDriverSecureContextTest(ChromeDriverBaseTestWithWebServer):
       hasResidentKey=True,
       hasUserVerification=True,
       isUserVerified=True,
-      extensions=['cmtgKey'],
+      extensions=['cmtgKeys'],
     )
 
     # Try adding a credential with cmtgKeys not being a list.

@@ -3556,6 +3556,7 @@ TEST_P(QuicNetworkTransactionTest,
     // These versions currently do not support Alt-Svc.
     return;
   }
+  base::HistogramTester histogram_tester;
   context_.params()->idle_connection_timeout = base::Seconds(5);
 
   // The request will initially go out over QUIC.
@@ -3642,6 +3643,10 @@ TEST_P(QuicNetworkTransactionTest,
   ExpectBrokenAlternateProtocolMapping();
   ASSERT_TRUE(http_data.AllWriteDataConsumed());
   ASSERT_TRUE(http_data.AllReadDataConsumed());
+
+  // The attempt over QUIC was abandoned for the resend over TCP.
+  histogram_tester.ExpectTotalCount(
+      "Net.NetworkTransaction.TimeBeforeRetry.QuicProtocolError", 1);
 }
 
 // Same as above, but the server sends a 103 Early Hints response before the
@@ -5062,7 +5067,7 @@ TEST_P(QuicNetworkTransactionTest, AlternativeServiceDifferentPort) {
     return;
   }
   std::string alt_svc_header =
-      base::StrCat({"Alt-Svc: ", GenerateQuicAltSvcHeaderValue({version_}, 137),
+      base::StrCat({"Alt-Svc: ", GenerateQuicAltSvcHeaderValue({version_}, 138),
                     "\r\n\r\n"});
   MockRead http_reads[] = {
       MockRead("HTTP/1.1 200 OK\r\n"), MockRead(alt_svc_header),
@@ -5089,7 +5094,7 @@ TEST_P(QuicNetworkTransactionTest, AlternativeServiceDifferentPort) {
       alternative_service_info_vector[0].alternative_service();
   EXPECT_EQ(NextProto::kProtoQUIC, alternative_service.protocol);
   EXPECT_EQ(kDefaultServerHostName, alternative_service.host);
-  EXPECT_EQ(137, alternative_service.port);
+  EXPECT_EQ(138, alternative_service.port);
 }
 
 TEST_P(QuicNetworkTransactionTest, ConfirmAlternativeService) {

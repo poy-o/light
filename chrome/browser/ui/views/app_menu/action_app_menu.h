@@ -29,6 +29,7 @@
 #include "ui/views/controls/menu/menu_delegate.h"
 
 class ActionAppMenuManager;
+class AppMenuContextMenuDelegate;
 class AppMenuFocusController;
 class AppMenuSearchBarView;
 class BrowserWindowInterface;
@@ -79,8 +80,11 @@ class ActionAppMenu : public views::MenuDelegate,
   void ExecuteCommand(int id, int mouse_event_flags) override;
   bool ShouldExecuteCommandWithoutClosingMenu(int id,
                                               const ui::Event& e) override;
+  bool IsTriggerableEvent(views::MenuItemView* menu,
+                          const ui::Event& e) override;
   void OnMenuClosed(views::MenuItemView* menu) override;
   void WillShowMenu(views::MenuItemView* menu) override;
+  void WillHideMenu(views::MenuItemView* menu) override;
   bool IsItemChecked(int id) const override;
   const gfx::FontList* GetLabelFontList(int id) const override;
   const gfx::FontList* GetSecondaryLabelFontList(int id) const override;
@@ -99,6 +103,10 @@ class ActionAppMenu : public views::MenuDelegate,
       views::MenuItemView* menu,
       DropPosition position,
       const ui::DropTargetEvent& event) override;
+  bool ShowContextMenu(views::MenuItemView* source,
+                       int id,
+                       const gfx::Point& p,
+                       ui::mojom::MenuSourceType source_type) override;
   bool CanDrag(views::MenuItemView* menu) override;
   void WriteDragData(views::MenuItemView* sender,
                      ui::OSExchangeData* data) override;
@@ -135,6 +143,8 @@ class ActionAppMenu : public views::MenuDelegate,
                ui::mojom::MenuSourceType source_type);
   actions::BaseAction* GetActionForMenuItem(views::MenuItemView* menu) const;
   views::MenuItemView* GetMenuItemForAction(actions::BaseAction* action) const;
+  AppMenuContextMenuDelegate* GetContextMenuDelegate(
+      actions::BaseAction* action);
   AppMenuDragAndDropDelegate* GetDragAndDropDelegate(
       actions::BaseAction* action) const;
   void RemoveSubmenuActionsFromMap(views::MenuItemView* parent_menu_item);
@@ -240,6 +250,7 @@ class ActionAppMenu : public views::MenuDelegate,
   // The states associated with the populated app menu.
   bool has_notification_header_ = false;
   bool showing_search_results_ = false;
+  bool search_focused_on_close_ = false;
   size_t section_header_count_ = 0;
 
   struct ActionExecutionParams {

@@ -7,12 +7,12 @@
 #include "base/test/test_future.h"
 #include "build/build_config.h"
 #include "chrome/browser/actor/actor_keyed_service.h"
-#include "chrome/browser/actor/actor_surface.h"
-#include "chrome/browser/actor/actor_surface_handle.h"
 #include "chrome/browser/actor/actor_test_util.h"
 #include "chrome/browser/actor/tools/tool_request.h"
 #include "chrome/browser/actor/tools/tools_test_util.h"
 #include "chrome/browser/actor/tools/window_management_tool_request.h"
+#include "chrome/browser/prefs/incognito_mode_prefs.h"
+#include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/tab_list/tab_list_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_collection_observer.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
@@ -20,6 +20,9 @@
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
 #include "chrome/common/actor.mojom.h"
+#include "components/actor/core/actor_surface.h"
+#include "components/actor/core/actor_surface_handle.h"
+#include "components/policy/core/common/policy_pref_names.h"
 #include "components/sessions/core/session_id.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
@@ -204,6 +207,23 @@ IN_PROC_BROWSER_TEST_F(ActorWindowManagementToolBrowserTest, CreateWindow) {
   EXPECT_EQ(new_window, GetLastActiveBrowserWindowInterfaceWithAnyProfile());
 }
 
+IN_PROC_BROWSER_TEST_F(ActorWindowManagementToolBrowserTest,
+                       CreateWindowRejectedByPolicy) {
+  IncognitoModePrefs::SetAvailability(
+      GetProfile()->GetPrefs(), policy::IncognitoModeAvailability::kForced);
+  const size_t initial_browser_count = GetAllBrowserWindowInterfaces().size();
+  NewWindowObserver new_window_observer(GetProfile());
+
+  std::unique_ptr<ToolRequest> action = MakeCreateWindowRequest();
+  ActResultFuture result;
+  actor_task().Act(ToRequestList(action), result.GetCallback());
+
+  ExpectErrorResult(result, mojom::ActionResultCode::kNewTabCreationFailed);
+  EXPECT_FALSE(new_window_observer.created_browser());
+  EXPECT_EQ(initial_browser_count, GetAllBrowserWindowInterfaces().size());
+  EXPECT_TRUE(actor_task().GetActorSurfaces().empty());
+}
+
 // Ensure a created window includes a new tab and that tab is added to the
 // acting tab set.
 IN_PROC_BROWSER_TEST_F(ActorWindowManagementToolBrowserTest,
@@ -218,7 +238,7 @@ IN_PROC_BROWSER_TEST_F(ActorWindowManagementToolBrowserTest,
   EXPECT_EQ(TabListInterface::From(new_window_observer.created_browser())
                 ->GetTabCount(),
             1);
-  EXPECT_EQ(actor_task().GetTabs().size(), 1ul);
+  EXPECT_EQ(actor_task().GetActorSurfaces().size(), 1ul);
 }
 
 // Ensure a created window only adds the new window's tab to the acting set if
@@ -252,8 +272,9 @@ IN_PROC_BROWSER_TEST_F(ActorWindowManagementToolBrowserTest,
     ExpectOkResult(result);
   }
 
-  EXPECT_EQ(actor_task().GetTabs().size(), 1ul);
-  EXPECT_EQ(*actor_task().GetTabs().begin(), first_new_window_tab->GetHandle());
+  EXPECT_EQ(actor_task().GetActorSurfaces().size(), 1ul);
+  EXPECT_EQ(*actor_task().GetActorSurfaces().begin(),
+            ActorSurfaceHandle::From(first_new_window_tab->GetHandle()));
 }
 
 #if !BUILDFLAG(IS_ANDROID)
@@ -286,7 +307,6 @@ IN_PROC_BROWSER_TEST_F(ActorWindowManagementToolBrowserTest,
 
   EXPECT_THAT(actor_task().GetActorSurfaces(),
               testing::ElementsAre(headless_handle));
-  EXPECT_TRUE(actor_task().GetTabs().empty());
 }
 #endif  // !BUILDFLAG(IS_ANDROID)
 
@@ -322,7 +342,7 @@ IN_PROC_BROWSER_TEST_F(ActorWindowManagementToolBrowserTest,
   BrowserWindowInterface* new_window = OpenSecondWindow();
   ASSERT_TRUE(new_window);
 
-  ASSERT_EQ(actor_task().GetTabs().size(), 1ul);
+  ASSERT_EQ(actor_task().GetActorSurfaces().size(), 1ul);
 
   // Close the new window.
   {
@@ -333,7 +353,7 @@ IN_PROC_BROWSER_TEST_F(ActorWindowManagementToolBrowserTest,
     ExpectOkResult(close_result);
   }
 
-  EXPECT_TRUE(actor_task().GetTabs().empty());
+  EXPECT_TRUE(actor_task().GetActorSurfaces().empty());
 }
 
 // Ensure ActivateWindow activates the window with the given ID.

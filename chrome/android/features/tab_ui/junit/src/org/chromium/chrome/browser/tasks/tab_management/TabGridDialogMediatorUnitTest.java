@@ -22,8 +22,10 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.same;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
@@ -71,6 +73,7 @@ import org.mockito.junit.MockitoRule;
 import org.robolectric.Robolectric;
 import org.robolectric.shadows.ShadowLooper;
 
+import org.chromium.base.CallbackUtils;
 import org.chromium.base.ContextUtils;
 import org.chromium.base.FeatureOverrides;
 import org.chromium.base.Token;
@@ -84,6 +87,7 @@ import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.RobolectricUtil;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
+import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.base.test.util.UserActionTester;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.bookmarks.BookmarkModel;
@@ -130,6 +134,7 @@ import org.chromium.chrome.browser.tasks.tab_management.TabSwitcherMessageManage
 import org.chromium.chrome.browser.ui.messages.snackbar.Snackbar;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
+import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.ShowContentResult;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.StateChangeReason;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetObserver;
 import org.chromium.components.browser_ui.desktop_windowing.AppHeaderState;
@@ -221,6 +226,7 @@ public class TabGridDialogMediatorUnitTest {
     @Mock private Supplier<RecyclerViewPosition> mRecyclerViewPositionSupplier;
     @Mock private DataSharingTabManager mDataSharingTabManager;
     @Mock private Runnable mShowColorPickerPopupRunnable;
+    @Mock private Runnable mCleanupRunnable;
     @Mock private ModalDialogManager mModalDialogManager;
     @Mock private IdentityServicesProvider mIdentityServicesProvider;
     @Mock private IdentityManager mIdentityManager;
@@ -270,6 +276,7 @@ public class TabGridDialogMediatorUnitTest {
             ObservableSuppliers.createMonotonic();
     private final SettableNullableObservableSupplier<Tab> mCurrentTabSupplier =
             ObservableSuppliers.createNullable();
+    private final List<UndoClosureSnapshot> mDispatchedSnapshots = new ArrayList<>();
 
     private UserActionTester mActionTester;
     private UserDataHost mTabModelUserDataHost;
@@ -333,6 +340,7 @@ public class TabGridDialogMediatorUnitTest {
         when(mEditable.toString()).thenReturn(CUSTOMIZED_DIALOG_TITLE);
         when(mRecyclerViewPositionSupplier.get()).thenReturn(null);
         when(mTabModel.getTabGroupTitle(any(TabGroupId.class))).thenReturn(UNSET_TAB_GROUP_TITLE);
+        when(mSnackbarManager.canShowSnackbar()).thenReturn(true);
 
         mActivity = Robolectric.buildActivity(TestActivity.class).get();
         when(mWindowAndroid.getKeyboardDelegate()).thenReturn(mKeyboardVisibilityDelegate);
@@ -349,6 +357,9 @@ public class TabGridDialogMediatorUnitTest {
 
     @After
     public void tearDown() {
+        for (UndoClosureSnapshot snapshot : mDispatchedSnapshots) {
+            snapshot.cancelCleanup();
+        }
         mTabModelUserDataHost.destroy();
     }
 
@@ -383,6 +394,7 @@ public class TabGridDialogMediatorUnitTest {
                 categoryCaptor
                         .getValue()
                         .contains(TabGridDialogMediator.SHARE_FEEDBACK_CATEGORY_SUFFIX));
+        assertEquals(1, mActionTester.getActionCount("TabGridDialog.SendFeedback"));
     }
 
     @Test
@@ -937,12 +949,12 @@ public class TabGridDialogMediatorUnitTest {
         mModel.set(TabGridDialogProperties.IS_DIALOG_VISIBLE, true);
         mModel.set(TabGridDialogProperties.HEADER_TITLE, null);
         mMediator.setCurrentTabGroupIdForTesting(TAB_GROUP_ID);
+        TabGridDialogMediator.LegacyUndoEntry entry = showLegacyUndoSnackbar(mTab1);
 
         mTabModelObserverCaptor.getValue().tabClosureUndone(mTab1);
 
         assertThat(mModel.get(TabGridDialogProperties.HEADER_TITLE), equalTo(DIALOG_TITLE1));
-        RobolectricUtil.runAllBackgroundAndUi();
-        verify(mSnackbarManager).dismissSnackbars(eq(mMediator), eq(TAB1_ID));
+        verify(mSnackbarManager).dismissSnackbars(eq(mMediator), same(entry));
     }
 
     @Test
@@ -959,18 +971,19 @@ public class TabGridDialogMediatorUnitTest {
         // Mock that tab1 and tab2 are in the same group, and we are undoing tab2.
         List<Tab> tabGroup = new ArrayList<>(Arrays.asList(mTab1, mTab2));
         createTabGroup(tabGroup, TAB_GROUP_ID);
+        TabGridDialogMediator.LegacyUndoEntry entry = showLegacyUndoSnackbar(mTab2);
         mTabModelObserverCaptor.getValue().tabClosureUndone(mTab2);
 
         // If current group has a stored title, dialog title should be set to stored title when
         // undoing a closure.
         assertThat(
                 mModel.get(TabGridDialogProperties.HEADER_TITLE), equalTo(CUSTOMIZED_DIALOG_TITLE));
-        RobolectricUtil.runAllBackgroundAndUi();
-        verify(mSnackbarManager).dismissSnackbars(eq(mMediator), eq(TAB2_ID));
+        verify(mSnackbarManager).dismissSnackbars(eq(mMediator), same(entry));
     }
 
     @Test
     public void tabClosureUndone_WithDialogHidden() {
+        TabGridDialogMediator.LegacyUndoEntry entry = showLegacyUndoSnackbar(mTab1);
         // Mock that the dialog is hidden.
         mModel.set(TabGridDialogProperties.IS_DIALOG_VISIBLE, false);
         mModel.set(TabGridDialogProperties.HEADER_TITLE, null);
@@ -981,39 +994,45 @@ public class TabGridDialogMediatorUnitTest {
         assertThat(mModel.get(TabGridDialogProperties.HEADER_TITLE), equalTo(DIALOG_TITLE1));
         // Dialog should still be hidden.
         assertThat(mModel.get(TabGridDialogProperties.IS_DIALOG_VISIBLE), equalTo(false));
-        RobolectricUtil.runAllBackgroundAndUi();
-        verify(mSnackbarManager).dismissSnackbars(eq(mMediator), eq(TAB1_ID));
+        verify(mSnackbarManager).dismissSnackbars(eq(mMediator), same(entry));
     }
 
     @Test
     public void tabClosureCommitted() {
-        mTabModelObserverCaptor.getValue().tabClosureCommitted(mTab1);
+        TabGridDialogMediator.LegacyUndoEntry entry = showLegacyUndoSnackbar(mTab1);
+        try (HistogramWatcher ignored =
+                HistogramWatcher.newSingleRecordWatcher(
+                        "Tab.CloseUndoBar.Dismissed", Snackbar.UMA_TAB_CLOSE_UNDO)) {
+            mTabModelObserverCaptor.getValue().tabClosureCommitted(mTab1);
+        }
 
-        RobolectricUtil.runAllBackgroundAndUi();
-        verify(mSnackbarManager).dismissSnackbars(eq(mMediator), eq(TAB1_ID));
+        verify(mSnackbarManager).dismissSnackbars(eq(mMediator), same(entry));
     }
 
     @Test
     public void onFinishingMultipleTabClosure() {
         List<Tab> tabs = Arrays.asList(mTab1, mTab2);
-        mTabModelObserverCaptor
-                .getValue()
-                .onFinishingMultipleTabClosure(tabs, /* canRestore= */ true);
+        TabGridDialogMediator.LegacyUndoEntry entry = showLegacyUndoSnackbar(mTab1, mTab2);
+        try (HistogramWatcher ignored =
+                HistogramWatcher.newSingleRecordWatcher(
+                        "Tab.CloseUndoBar.Dismissed", Snackbar.UMA_TAB_CLOSE_MULTIPLE_UNDO)) {
+            mTabModelObserverCaptor
+                    .getValue()
+                    .onFinishingMultipleTabClosure(tabs, /* canRestore= */ true);
+        }
 
-        RobolectricUtil.runAllBackgroundAndUi();
-        verify(mSnackbarManager)
-                .dismissSnackbars(eq(mMediator), eq(Arrays.asList(TAB1_ID, TAB2_ID)));
+        verify(mSnackbarManager).dismissSnackbars(eq(mMediator), same(entry));
     }
 
     @Test
     public void onFinishingMultipleTabClosure_singleTab() {
         List<Tab> tabs = Arrays.asList(mTab1);
+        TabGridDialogMediator.LegacyUndoEntry entry = showLegacyUndoSnackbar(mTab1);
         mTabModelObserverCaptor
                 .getValue()
                 .onFinishingMultipleTabClosure(tabs, /* canRestore= */ true);
 
-        RobolectricUtil.runAllBackgroundAndUi();
-        verify(mSnackbarManager).dismissSnackbars(eq(mMediator), eq(TAB1_ID));
+        verify(mSnackbarManager).dismissSnackbars(eq(mMediator), same(entry));
     }
 
     @Test
@@ -1033,7 +1052,10 @@ public class TabGridDialogMediatorUnitTest {
                 .onTabClosePending(Arrays.asList(mTab1, mTab2), false, TabClosingSource.UNKNOWN);
 
         verify(mSnackbarManager).showSnackbar(mSnackbarCaptor.capture());
-        assertEquals(Arrays.asList(TAB1_ID, TAB2_ID), mSnackbarCaptor.getValue().getActionData());
+        TabGridDialogMediator.LegacyUndoEntry entry =
+                (TabGridDialogMediator.LegacyUndoEntry) mSnackbarCaptor.getValue().getActionData();
+        assertEquals(Arrays.asList(TAB1_ID, TAB2_ID), new ArrayList<>(entry.mRemainingTabIds));
+        assertEquals(Snackbar.UMA_TAB_CLOSE_MULTIPLE_UNDO, entry.mUmaType);
     }
 
     @Test
@@ -1045,7 +1067,10 @@ public class TabGridDialogMediatorUnitTest {
                 .onTabClosePending(Arrays.asList(mTab1), false, TabClosingSource.UNKNOWN);
 
         verify(mSnackbarManager).showSnackbar(mSnackbarCaptor.capture());
-        assertEquals(TAB1_ID, mSnackbarCaptor.getValue().getActionData());
+        TabGridDialogMediator.LegacyUndoEntry entry =
+                (TabGridDialogMediator.LegacyUndoEntry) mSnackbarCaptor.getValue().getActionData();
+        assertEquals(Collections.singletonList(TAB1_ID), new ArrayList<>(entry.mRemainingTabIds));
+        assertEquals(Snackbar.UMA_TAB_CLOSE_UNDO, entry.mUmaType);
     }
 
     @Test
@@ -1820,14 +1845,24 @@ public class TabGridDialogMediatorUnitTest {
 
     @Test
     public void testSnackbarController_onAction_singleTab() {
-        mMediator.onAction(TAB1_ID);
+        TabGridDialogMediator.LegacyUndoEntry entry = showLegacyUndoSnackbar(mTab1);
+        try (HistogramWatcher ignored =
+                HistogramWatcher.newSingleRecordWatcher(
+                        "Tab.CloseUndoBar.Undone", Snackbar.UMA_TAB_CLOSE_UNDO)) {
+            mMediator.onAction(entry);
+        }
 
         verify(mTabModel).cancelTabClosure(eq(TAB1_ID));
     }
 
     @Test
     public void testSnackbarController_onAction_multipleTabs() {
-        mMediator.onAction(Arrays.asList(TAB1_ID, TAB2_ID));
+        TabGridDialogMediator.LegacyUndoEntry entry = showLegacyUndoSnackbar(mTab1, mTab2);
+        try (HistogramWatcher ignored =
+                HistogramWatcher.newSingleRecordWatcher(
+                        "Tab.CloseUndoBar.Undone", Snackbar.UMA_TAB_CLOSE_MULTIPLE_UNDO)) {
+            mMediator.onAction(entry);
+        }
 
         verify(mTabModel).cancelTabClosure(eq(TAB1_ID));
         verify(mTabModel).cancelTabClosure(eq(TAB2_ID));
@@ -1835,17 +1870,177 @@ public class TabGridDialogMediatorUnitTest {
 
     @Test
     public void testSnackbarController_onDismissNoAction_singleTab() {
-        mMediator.onDismissNoAction(TAB1_ID);
+        TabGridDialogMediator.LegacyUndoEntry entry = showLegacyUndoSnackbar(mTab1);
+        try (HistogramWatcher ignored =
+                HistogramWatcher.newSingleRecordWatcher(
+                        "Tab.CloseUndoBar.Dismissed", Snackbar.UMA_TAB_CLOSE_UNDO)) {
+            mMediator.onDismissNoAction(entry);
+        }
 
         verify(mTabModel).commitTabClosure(eq(TAB1_ID));
     }
 
     @Test
     public void testSnackbarController_onDismissNoAction_multipleTabs() {
-        mMediator.onDismissNoAction(Arrays.asList(TAB1_ID, TAB2_ID));
+        TabGridDialogMediator.LegacyUndoEntry entry = showLegacyUndoSnackbar(mTab1, mTab2);
+        try (HistogramWatcher ignored =
+                HistogramWatcher.newSingleRecordWatcher(
+                        "Tab.CloseUndoBar.Dismissed", Snackbar.UMA_TAB_CLOSE_MULTIPLE_UNDO)) {
+            mMediator.onDismissNoAction(entry);
+        }
 
         verify(mTabModel).commitTabClosure(eq(TAB1_ID));
         verify(mTabModel).commitTabClosure(eq(TAB2_ID));
+    }
+
+    @Test
+    @DisableFeatures(ChromeFeatureList.UNDOABLE_TAB_CLOSURE_REWORK)
+    public void testOnTabClosePending_emptyList_doesNotShowSnackbar() {
+        mModel.set(TabGridDialogProperties.IS_DIALOG_VISIBLE, true);
+        try (HistogramWatcher ignored =
+                HistogramWatcher.newBuilder()
+                        .expectNoRecords("Tab.CloseUndoBar.Undone")
+                        .expectNoRecords("Tab.CloseUndoBar.Dismissed")
+                        .expectNoRecords("Tab.CloseUndoBar.UndoneExternally")
+                        .build()) {
+            mTabModelObserverCaptor
+                    .getValue()
+                    .onTabClosePending(Collections.emptyList(), false, TabClosingSource.UNKNOWN);
+        }
+        verify(mSnackbarManager, never()).showSnackbar(any(Snackbar.class));
+    }
+
+    @Test
+    @DisableFeatures(ChromeFeatureList.UNDOABLE_TAB_CLOSURE_REWORK)
+    public void testOnTabClosePending_cannotShowSnackbar_doesNotTrackOrShow() {
+        mModel.set(TabGridDialogProperties.IS_DIALOG_VISIBLE, true);
+        mMediator.setCurrentTabGroupIdForTesting(TAB_GROUP_ID);
+        when(mSnackbarManager.canShowSnackbar()).thenReturn(false);
+
+        TabModelObserver observer = mTabModelObserverCaptor.getValue();
+        observer.onTabClosePending(List.of(mTab1), false, TabClosingSource.UNKNOWN);
+        verify(mSnackbarManager, never()).showSnackbar(any(Snackbar.class));
+
+        try (HistogramWatcher ignored =
+                HistogramWatcher.newBuilder()
+                        .expectNoRecords("Tab.CloseUndoBar.UndoneExternally")
+                        .expectNoRecords("Tab.CloseUndoBar.Dismissed")
+                        .build()) {
+            observer.tabClosureUndone(mTab1);
+        }
+        verify(mSnackbarManager, never()).dismissSnackbars(any(), any());
+    }
+
+    @Test
+    @DisableFeatures(ChromeFeatureList.UNDOABLE_TAB_CLOSURE_REWORK)
+    public void testSnackbarController_onAction_synchronousTabClosureUndone_notTreatedAsExternal() {
+        mMediator.setCurrentTabGroupIdForTesting(TAB_GROUP_ID);
+        TabModelObserver observer = mTabModelObserverCaptor.getValue();
+        TabGridDialogMediator.LegacyUndoEntry entry = showLegacyUndoSnackbar(mTab1);
+        doAnswer(
+                        _ -> {
+                            observer.tabClosureUndone(mTab1);
+                            return null;
+                        })
+                .when(mTabModel)
+                .cancelTabClosure(TAB1_ID);
+
+        try (HistogramWatcher ignored =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecord("Tab.CloseUndoBar.Undone", Snackbar.UMA_TAB_CLOSE_UNDO)
+                        .expectNoRecords("Tab.CloseUndoBar.UndoneExternally")
+                        .expectNoRecords("Tab.CloseUndoBar.Dismissed")
+                        .build()) {
+            mMediator.onAction(entry);
+        }
+        verify(mSnackbarManager, never()).dismissSnackbars(any(), any());
+
+        try (HistogramWatcher ignored =
+                HistogramWatcher.newBuilder()
+                        .expectNoRecords("Tab.CloseUndoBar.Undone")
+                        .expectNoRecords("Tab.CloseUndoBar.UndoneExternally")
+                        .expectNoRecords("Tab.CloseUndoBar.Dismissed")
+                        .build()) {
+            mMediator.onDismissNoAction(entry);
+        }
+        verify(mTabModel, never()).commitTabClosure(anyInt());
+    }
+
+    @Test
+    @DisableFeatures(ChromeFeatureList.UNDOABLE_TAB_CLOSURE_REWORK)
+    public void testSnackbarController_undoneExternally_overlappingBarsAndPartialCommit() {
+        mMediator.setCurrentTabGroupIdForTesting(TAB_GROUP_ID);
+        TabModelObserver observer = mTabModelObserverCaptor.getValue();
+        doAnswer(
+                        inv -> {
+                            mMediator.onDismissNoAction(inv.getArgument(1));
+                            return null;
+                        })
+                .when(mSnackbarManager)
+                .dismissSnackbars(eq(mMediator), any());
+
+        // 1. Overlapping bars: partial undo of S1, re-close of mTab1 as S2, then undo of mTab2.
+        TabGridDialogMediator.LegacyUndoEntry s1 = showLegacyUndoSnackbar(mTab1, mTab2);
+        try (HistogramWatcher ignored =
+                HistogramWatcher.newBuilder()
+                        .expectNoRecords("Tab.CloseUndoBar.UndoneExternally")
+                        .expectNoRecords("Tab.CloseUndoBar.Dismissed")
+                        .build()) {
+            observer.tabClosureUndone(mTab1);
+        }
+        verify(mSnackbarManager, never()).dismissSnackbars(any(), any());
+
+        TabGridDialogMediator.LegacyUndoEntry s2 = showLegacyUndoSnackbar(mTab1);
+        try (HistogramWatcher ignored =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecord(
+                                "Tab.CloseUndoBar.UndoneExternally",
+                                Snackbar.UMA_TAB_CLOSE_MULTIPLE_UNDO)
+                        .expectNoRecords("Tab.CloseUndoBar.Dismissed")
+                        .expectNoRecords("Tab.CloseUndoBar.Undone")
+                        .build()) {
+            observer.tabClosureUndone(mTab2);
+        }
+        verify(mSnackbarManager).dismissSnackbars(eq(mMediator), same(s1));
+
+        // Stale callbacks for S1 must be ignored; S2 must still dismiss and commit only TAB1_ID.
+        try (HistogramWatcher ignored =
+                HistogramWatcher.newBuilder()
+                        .expectNoRecords("Tab.CloseUndoBar.Undone")
+                        .expectNoRecords("Tab.CloseUndoBar.UndoneExternally")
+                        .expectNoRecords("Tab.CloseUndoBar.Dismissed")
+                        .build()) {
+            mMediator.onDismissNoAction(s1);
+            mMediator.onAction(s1);
+        }
+        verify(mTabModel, never()).commitTabClosure(anyInt());
+        verify(mTabModel, never()).cancelTabClosure(anyInt());
+
+        try (HistogramWatcher ignored =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecord("Tab.CloseUndoBar.Dismissed", Snackbar.UMA_TAB_CLOSE_UNDO)
+                        .expectNoRecords("Tab.CloseUndoBar.UndoneExternally")
+                        .expectNoRecords("Tab.CloseUndoBar.Undone")
+                        .build()) {
+            mMediator.onDismissNoAction(s2);
+        }
+        verify(mTabModel).commitTabClosure(TAB1_ID);
+        verify(mTabModel, never()).commitTabClosure(TAB2_ID);
+
+        // 2. Partial external undo + external commit resolves S3 with UndoneExternally.
+        TabGridDialogMediator.LegacyUndoEntry s3 = showLegacyUndoSnackbar(mTab1, mTab2);
+        try (HistogramWatcher ignored =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecord(
+                                "Tab.CloseUndoBar.UndoneExternally",
+                                Snackbar.UMA_TAB_CLOSE_MULTIPLE_UNDO)
+                        .expectNoRecords("Tab.CloseUndoBar.Dismissed")
+                        .expectNoRecords("Tab.CloseUndoBar.Undone")
+                        .build()) {
+            observer.tabClosureUndone(mTab1);
+            observer.tabClosureCommitted(mTab2);
+        }
+        verify(mSnackbarManager).dismissSnackbars(eq(mMediator), same(s3));
     }
 
     @Test
@@ -1903,15 +2098,21 @@ public class TabGridDialogMediatorUnitTest {
     }
 
     @Test
-    public void testSnackbarController_onDismissNoAction_undoClosureSnapshot_isNoOp() {
+    public void testSnackbarController_onDismissNoAction_undoClosureSnapshot_runsCleanup() {
         UndoClosureSnapshot snapshot = createUndoClosureSnapshot();
+        snapshot.setCleanupRunnable(mCleanupRunnable);
         mMediator.setReselectableSnapshotForTesting(snapshot);
         when(mTabModel.restoreClosedTabsForUndo(
                         snapshot, /* reselect= */ false, /* tabGroupUiActionHandler= */ null))
                 .thenReturn(new int[] {TAB1_ID});
 
-        mMediator.onDismissNoAction(snapshot);
+        try (HistogramWatcher ignored =
+                HistogramWatcher.newSingleRecordWatcher(
+                        "Tab.CloseUndoBar.Dismissed", Snackbar.UMA_TAB_CLOSE_UNDO)) {
+            mMediator.onDismissNoAction(snapshot);
+        }
 
+        verify(mCleanupRunnable).run();
         verify(mTabModel, never()).commitTabClosure(anyInt());
         verify(mTabModel, never()).restoreClosedTabsForUndo(any(), anyBoolean(), any());
 
@@ -1936,7 +2137,7 @@ public class TabGridDialogMediatorUnitTest {
                                         TAB_GROUP_ID,
                                         /* wasSelected= */ true)));
 
-        dispatchUndoClosure(mTabModel, snapshot);
+        assertTrue(dispatchUndoClosure(mTabModel, snapshot, mCleanupRunnable));
 
         verifyUndoSnackbarShown(
                 TAB1_TITLE, Snackbar.UMA_TAB_CLOSE_UNDO, R.string.undo_bar_close_message, snapshot);
@@ -1945,6 +2146,7 @@ public class TabGridDialogMediatorUnitTest {
                         snapshot, /* reselect= */ true, /* tabGroupUiActionHandler= */ null))
                 .thenReturn(new int[] {TAB1_ID});
         mMediator.onAction(snapshot);
+        verify(mCleanupRunnable, never()).run();
         verify(mTabModel)
                 .restoreClosedTabsForUndo(
                         snapshot, /* reselect= */ true, /* tabGroupUiActionHandler= */ null);
@@ -1992,8 +2194,15 @@ public class TabGridDialogMediatorUnitTest {
 
         when(mTabModel.restoreClosedTabsForUndo(any(), eq(false), isNull()))
                 .thenReturn(new int[] {TAB1_ID});
-        mMediator.onAction(snapshot);
-        mMediator.onAction(priorSelectedSnapshot);
+        try (HistogramWatcher ignored =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecord(
+                                "Tab.CloseUndoBar.Undone", Snackbar.UMA_TAB_CLOSE_MULTIPLE_UNDO)
+                        .expectIntRecord("Tab.CloseUndoBar.Undone", Snackbar.UMA_TAB_CLOSE_UNDO)
+                        .build()) {
+            mMediator.onAction(snapshot);
+            mMediator.onAction(priorSelectedSnapshot);
+        }
         verify(mTabModel)
                 .restoreClosedTabsForUndo(
                         snapshot, /* reselect= */ false, /* tabGroupUiActionHandler= */ null);
@@ -2019,9 +2228,31 @@ public class TabGridDialogMediatorUnitTest {
                                         TAB_GROUP_ID,
                                         /* wasSelected= */ true)));
 
-        dispatchUndoClosure(mTabModel, snapshot);
+        assertFalse(dispatchUndoClosure(mTabModel, snapshot));
 
         verify(mSnackbarManager, never()).showSnackbar(any(Snackbar.class));
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.UNDOABLE_TAB_CLOSURE_REWORK)
+    public void testOnUndoableClosure_cannotShowSnackbar_declinesAndDoesNotRunCleanup() {
+        mModel.set(TabGridDialogProperties.IS_DIALOG_VISIBLE, true);
+        mMediator.setCurrentTabGroupIdForTesting(TAB_GROUP_ID);
+        when(mSnackbarManager.canShowSnackbar()).thenReturn(false);
+        UndoClosureSnapshot snapshot =
+                createGroupUndoClosureSnapshot(
+                        TAB_GROUP_ID,
+                        List.of(
+                                createClosedTab(
+                                        TAB1_ID,
+                                        TAB1_TITLE,
+                                        TAB_GROUP_ID,
+                                        /* wasSelected= */ true)));
+
+        assertFalse(dispatchUndoClosure(mTabModel, snapshot, mCleanupRunnable));
+
+        verify(mSnackbarManager, never()).showSnackbar(any(Snackbar.class));
+        verify(mCleanupRunnable, never()).run();
     }
 
     @Test
@@ -2053,7 +2284,7 @@ public class TabGridDialogMediatorUnitTest {
         mModel.set(TabGridDialogProperties.IS_DIALOG_VISIBLE, false);
         mMediator.setCurrentTabGroupIdForTesting(TAB_GROUP_ID);
         mMediator.setReselectableSnapshotForTesting(armedSnapshot);
-        dispatchUndoClosure(mTabModel, groupSnapshot);
+        assertFalse(dispatchUndoClosure(mTabModel, groupSnapshot));
         verify(mSnackbarManager, never()).showSnackbar(any(Snackbar.class));
         mMediator.onAction(armedSnapshot);
         verify(mTabModel)
@@ -2065,7 +2296,17 @@ public class TabGridDialogMediatorUnitTest {
         mModel.set(TabGridDialogProperties.IS_DIALOG_VISIBLE, true);
         mMediator.setCurrentTabGroupIdForTesting(null);
         mMediator.setReselectableSnapshotForTesting(armedSnapshot);
-        dispatchUndoClosure(mTabModel, groupSnapshot);
+        assertFalse(
+                dispatchUndoClosure(
+                        mTabModel,
+                        createGroupUndoClosureSnapshot(
+                                TAB_GROUP_ID,
+                                List.of(
+                                        createClosedTab(
+                                                TAB1_ID,
+                                                TAB1_TITLE,
+                                                TAB_GROUP_ID,
+                                                /* wasSelected= */ true)))));
         verify(mSnackbarManager, never()).showSnackbar(any(Snackbar.class));
         mMediator.onAction(armedSnapshot);
         verify(mTabModel)
@@ -2076,8 +2317,10 @@ public class TabGridDialogMediatorUnitTest {
         // (c) Empty tabs.
         mMediator.setCurrentTabGroupIdForTesting(TAB_GROUP_ID);
         mMediator.setReselectableSnapshotForTesting(armedSnapshot);
-        dispatchUndoClosure(
-                mTabModel, createGroupUndoClosureSnapshot(TAB_GROUP_ID, Collections.emptyList()));
+        assertFalse(
+                dispatchUndoClosure(
+                        mTabModel,
+                        createGroupUndoClosureSnapshot(TAB_GROUP_ID, Collections.emptyList())));
         verify(mSnackbarManager, never()).showSnackbar(any(Snackbar.class));
         mMediator.onAction(armedSnapshot);
         verify(mTabModel)
@@ -2087,7 +2330,7 @@ public class TabGridDialogMediatorUnitTest {
 
         // (d) Ungrouped closure.
         mMediator.setReselectableSnapshotForTesting(armedSnapshot);
-        dispatchUndoClosure(mTabModel, createUndoClosureSnapshot());
+        assertFalse(dispatchUndoClosure(mTabModel, createUndoClosureSnapshot()));
         verify(mSnackbarManager, never()).showSnackbar(any(Snackbar.class));
         mMediator.onAction(armedSnapshot);
         verify(mTabModel)
@@ -2098,16 +2341,17 @@ public class TabGridDialogMediatorUnitTest {
         // (e) Different group.
         Token otherGroupId = new Token(3L, 4L);
         mMediator.setReselectableSnapshotForTesting(armedSnapshot);
-        dispatchUndoClosure(
-                mTabModel,
-                createGroupUndoClosureSnapshot(
-                        otherGroupId,
-                        List.of(
-                                createClosedTab(
-                                        TAB3_ID,
-                                        TAB3_TITLE,
-                                        otherGroupId,
-                                        /* wasSelected= */ true))));
+        assertFalse(
+                dispatchUndoClosure(
+                        mTabModel,
+                        createGroupUndoClosureSnapshot(
+                                otherGroupId,
+                                List.of(
+                                        createClosedTab(
+                                                TAB3_ID,
+                                                TAB3_TITLE,
+                                                otherGroupId,
+                                                /* wasSelected= */ true)))));
         verify(mSnackbarManager, never()).showSnackbar(any(Snackbar.class));
         mMediator.onAction(armedSnapshot);
         verify(mTabModel)
@@ -2257,7 +2501,16 @@ public class TabGridDialogMediatorUnitTest {
 
             // Dispatches on the old model are ignored; dispatches on the new model show a snackbar
             // and restore onto the new model.
-            dispatchUndoClosure(mTabModel, oldSnapshot);
+            dispatchUndoClosure(
+                    mTabModel,
+                    createGroupUndoClosureSnapshot(
+                            TAB_GROUP_ID,
+                            List.of(
+                                    createClosedTab(
+                                            TAB1_ID,
+                                            TAB1_TITLE,
+                                            TAB_GROUP_ID,
+                                            /* wasSelected= */ true))));
             verify(mSnackbarManager, never()).showSnackbar(any(Snackbar.class));
 
             UndoClosureSnapshot newSnapshot =
@@ -2364,7 +2617,9 @@ public class TabGridDialogMediatorUnitTest {
 
         assertNotEquals(COLOR_3, mModel.get(TabGridDialogProperties.TAB_GROUP_COLOR_ID));
 
-        mTabGroupObserverCaptor.getValue().didChangeTabGroupColor(TAB_GROUP_ID, COLOR_3);
+        mTabGroupObserverCaptor
+                .getValue()
+                .didChangeTabGroupColor(LOCAL_TAB_GROUP_ID.tabGroupId, COLOR_3);
 
         assertThat(mModel.get(TabGridDialogProperties.TAB_GROUP_COLOR_ID), equalTo(COLOR_3));
     }
@@ -2613,6 +2868,9 @@ public class TabGridDialogMediatorUnitTest {
 
         resetForDataSharing(/* isShared= */ true, GROUP_MEMBER1, GROUP_MEMBER2);
         assertFalse(mModel.get(TabGridDialogProperties.SHOW_SEND_FEEDBACK));
+        mModel.get(TabGridDialogProperties.SEND_FEEDBACK_RUNNABLE).run();
+        verify(mHelpAndFeedbackLauncher, never()).showFeedback(any(), any(), any());
+        assertEquals(0, mActionTester.getActionCount("TabGridDialog.SendFeedback"));
     }
 
     @Test
@@ -2631,6 +2889,11 @@ public class TabGridDialogMediatorUnitTest {
 
         verify(mDialogController).removeMessageCardItem(MessageType.COLLABORATION_ACTIVITY);
         verifyClearDirtyMessagesForGroup();
+        assertEquals(
+                1,
+                mActionTester.getActionCount("TabGridDialog.CollaborationActivityCard.Dismissed"));
+        assertEquals(
+                0, mActionTester.getActionCount("TabGridDialog.CollaborationActivityCard.Clicked"));
     }
 
     @Test
@@ -2656,8 +2919,12 @@ public class TabGridDialogMediatorUnitTest {
 
     @Test
     public void testBottomSheetTriggered() {
+        when(mTracker.wouldTriggerHelpUi(FeatureConstants.TAB_GROUP_SHARE_NOTICE_FEATURE))
+                .thenReturn(true);
         when(mTracker.shouldTriggerHelpUi(FeatureConstants.TAB_GROUP_SHARE_NOTICE_FEATURE))
                 .thenReturn(true);
+        when(mBottomSheetController.requestShowContentWithResult(any(), eq(true)))
+                .thenReturn(ShowContentResult.SHOWN);
         resetForDataSharing(/* isShared= */ true, GROUP_MEMBER1);
         List<Tab> tabGroup = new ArrayList<>(Arrays.asList(mTab1, mTab2));
         createTabGroup(tabGroup, TAB_GROUP_ID);
@@ -2666,16 +2933,13 @@ public class TabGridDialogMediatorUnitTest {
         RobolectricUtil.runAllBackgroundAndUi();
 
         // We expect 2 invocations due to the #resetForDataSharing call.
-        verify(mBottomSheetController, times(2)).requestShowContent(any(), eq(true));
+        verify(mBottomSheetController, times(2)).requestShowContentWithResult(any(), eq(true));
         verify(mTracker, times(2))
                 .shouldTriggerHelpUi(FeatureConstants.TAB_GROUP_SHARE_NOTICE_FEATURE);
     }
 
     @Test
     public void testBottomSheetNotTriggered() {
-        when(mTracker.shouldTriggerHelpUi(FeatureConstants.TAB_GROUP_SHARE_NOTICE_FEATURE))
-                .thenReturn(false);
-
         resetForDataSharing(/* isShared= */ false, GROUP_MEMBER1);
         List<Tab> tabGroup = new ArrayList<>(Arrays.asList(mTab1, mTab2));
         createTabGroup(tabGroup, TAB_GROUP_ID);
@@ -2683,7 +2947,8 @@ public class TabGridDialogMediatorUnitTest {
         assertTrue(mMediator.onReset(tabGroup));
         RobolectricUtil.runAllBackgroundAndUi();
 
-        verify(mBottomSheetController, never()).requestShowContent(any(), anyBoolean());
+        verify(mBottomSheetController, never()).requestShowContentWithResult(any(), anyBoolean());
+        verify(mTracker, never()).wouldTriggerHelpUi(anyString());
         verify(mTracker, never()).shouldTriggerHelpUi(anyString());
     }
 
@@ -2703,6 +2968,11 @@ public class TabGridDialogMediatorUnitTest {
 
         verify(mDataSharingTabManager).showRecentActivity(mActivity, COLLABORATION_ID1);
         verifyClearDirtyMessagesForGroup();
+        assertEquals(
+                1, mActionTester.getActionCount("TabGridDialog.CollaborationActivityCard.Clicked"));
+        assertEquals(
+                0,
+                mActionTester.getActionCount("TabGridDialog.CollaborationActivityCard.Dismissed"));
     }
 
     @Test
@@ -2824,6 +3094,15 @@ public class TabGridDialogMediatorUnitTest {
         return tab;
     }
 
+    private TabGridDialogMediator.LegacyUndoEntry showLegacyUndoSnackbar(Tab... tabs) {
+        mModel.set(TabGridDialogProperties.IS_DIALOG_VISIBLE, true);
+        mTabModelObserverCaptor
+                .getValue()
+                .onTabClosePending(Arrays.asList(tabs), false, TabClosingSource.UNKNOWN);
+        verify(mSnackbarManager, atLeastOnce()).showSnackbar(mSnackbarCaptor.capture());
+        return (TabGridDialogMediator.LegacyUndoEntry) mSnackbarCaptor.getValue().getActionData();
+    }
+
     private void verifyUndoSnackbarShown(
             String expectedContent,
             int expectedUmaIdentifier,
@@ -2846,7 +3125,7 @@ public class TabGridDialogMediatorUnitTest {
         return new ClosedTab(
                 id,
                 title,
-                groupId,
+                TabGroupId.fromOptionalToken(groupId),
                 /* indexInGroup= */ TabList.INVALID_TAB_INDEX,
                 /* modelIndex= */ TabList.INVALID_TAB_INDEX,
                 /* pinned= */ false,
@@ -2878,7 +3157,7 @@ public class TabGridDialogMediatorUnitTest {
                         /* savedTabGroupSyncId= */ null);
         return UndoClosureSnapshot.forTabModel(
                 closedTabs,
-                Map.of(groupId, groupData),
+                Map.of(TabGroupId.fromRawToken(groupId), groupData),
                 /* isTabGroupSyncEnabled= */ false,
                 /* isAllTabs= */ false,
                 /* entryId= */ 1,
@@ -2886,9 +3165,15 @@ public class TabGridDialogMediatorUnitTest {
                 /* undoCallback= */ null);
     }
 
-    private static void dispatchUndoClosure(TabModel tabModel, UndoClosureSnapshot snapshot) {
+    private boolean dispatchUndoClosure(TabModel tabModel, UndoClosureSnapshot snapshot) {
+        return dispatchUndoClosure(tabModel, snapshot, CallbackUtils.emptyRunnable());
+    }
+
+    private boolean dispatchUndoClosure(
+            TabModel tabModel, UndoClosureSnapshot snapshot, Runnable cleanupRunnable) {
+        mDispatchedSnapshots.add(snapshot);
         UndoBarCallbackHost.setPendingClosure(tabModel, snapshot);
-        UndoBarCallbackHost.dispatchPendingClosure(tabModel);
+        return UndoBarCallbackHost.dispatchPendingClosure(tabModel, cleanupRunnable);
     }
 
     private void mockTabsInGroup(Token tabGroupId, List<Tab> tabs) {

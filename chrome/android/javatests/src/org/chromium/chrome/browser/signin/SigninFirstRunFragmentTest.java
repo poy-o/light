@@ -21,6 +21,7 @@ import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -370,6 +371,38 @@ public class SigninFirstRunFragmentTest {
         waitForView(withText(R.string.continue_button));
         onView(withId(R.id.signin_fre_dismiss_button)).check(matches(not(isDisplayed())));
         waitForView(withId(R.id.signin_fre_footer));
+    }
+
+    @Test
+    @MediumTest
+    @EnableFeatures(SigninFeatures.DISABLE_ADD_ACCOUNT_WHEN_RESTRICTED)
+    @Restriction({DeviceRestriction.RESTRICTION_TYPE_NON_AUTO})
+    public void testFragmentWhenNoAccountsAndAddingBlocked() {
+        mSigninTestRule.setAddingAccountsAllowed(false);
+
+        launchActivityWithFragment();
+
+        // The first run shows its welcome screen without sign-in, like when Google Play services
+        // can't be used.
+        waitForView(withText(R.string.fre_welcome));
+        waitForView(withText(R.string.continue_button));
+        onView(withId(R.id.signin_fre_selected_account)).check(matches(not(isDisplayed())));
+        onView(withId(R.id.signin_fre_dismiss_button)).check(matches(not(isDisplayed())));
+        waitForView(withId(R.id.signin_fre_footer));
+    }
+
+    @Test
+    @MediumTest
+    @EnableFeatures(SigninFeatures.DISABLE_ADD_ACCOUNT_WHEN_RESTRICTED)
+    @Restriction({DeviceRestriction.RESTRICTION_TYPE_NON_AUTO})
+    public void testFragmentWithDefaultAccountWhenAddingBlocked() {
+        mSigninTestRule.addAccount(TestAccounts.ACCOUNT1);
+        mSigninTestRule.setAddingAccountsAllowed(false);
+
+        launchActivityWithFragment();
+
+        // The device has an account to sign in with, so the screen doesn't change.
+        checkFragmentWithSelectedAccount(TestAccounts.ACCOUNT1);
     }
 
     @Test
@@ -1538,8 +1571,31 @@ public class SigninFirstRunFragmentTest {
         launchActivityWithFragment();
 
         callbackHelper.waitForOnly();
-        verify(mFirstRunPageDelegateMock).acceptTermsOfService(false);
+        verify(mFirstRunPageDelegateMock, never()).acceptTermsOfService(anyBoolean());
         verify(mFirstRunPageDelegateMock).exitFirstRun();
+    }
+
+    @Test
+    @MediumTest
+    @Restriction({DeviceRestriction.RESTRICTION_TYPE_NON_AUTO})
+    public void testFragmentWithTosDialogBehaviorPolicy_NotLaunchedFromCct() {
+        mSigninTestRule.addAccount(TestAccounts.ACCOUNT1);
+        when(mFirstRunPageDelegateMock.isLaunchedFromCct()).thenReturn(false);
+        mFakeEnterpriseInfo.initialize(
+                new OwnedState(/* isDeviceOwned= */ true, /* isProfileOwned= */ false));
+        doCallback((Callback<Boolean> callback) -> callback.onResult(true))
+                .when(mPolicyLoadListenerMock)
+                .onAvailable(any());
+        when(mPolicyLoadListenerMock.get()).thenReturn(true);
+        FirstRunUtils.setCctTosDialogEnabledForTesting(false);
+        launchActivityWithFragment();
+
+        checkFragmentWithSelectedAccount(
+                TestAccounts.ACCOUNT1,
+                /* shouldShowSubtitle= */ false,
+                FullscreenSigninLoadPoint.NATIVE_INITIALIZATION);
+        verify(mFirstRunPageDelegateMock, never()).acceptTermsOfService(anyBoolean());
+        verify(mFirstRunPageDelegateMock, never()).exitFirstRun();
     }
 
     @Test
@@ -1684,7 +1740,7 @@ public class SigninFirstRunFragmentTest {
 
         // Delayed task should run, but not call into the delegate.
         CriteriaHelper.pollUiThread(mFragment::getDelayedExitFirstRunCalledForTesting);
-        verify(mFirstRunPageDelegateMock, never()).acceptTermsOfService(false);
+        verify(mFirstRunPageDelegateMock, never()).acceptTermsOfService(anyBoolean());
         verify(mFirstRunPageDelegateMock, never()).exitFirstRun();
     }
 

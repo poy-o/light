@@ -4,12 +4,17 @@
 
 #include "content/browser/webid/delegation/evt_verifier.h"
 
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <string_view>
+#include <utility>
+
 #include "base/base64url.h"
 #include "base/json/json_reader.h"
 #include "base/types/expected.h"
 #include "content/browser/webid/delegation/jwt_signer.h"
-#include "crypto/sha2.h"
-#include "crypto/sign.h"
+#include "crypto/hash.h"
 #include "url/gurl.h"
 #include "url/url_constants.h"
 
@@ -26,7 +31,7 @@ base::expected<void, Result> VerifyEVT(const sdjwt::SdJwt& sd_jwt,
                                        const url::Origin& issuer,
                                        const std::string& email,
                                        const sdjwt::Jwk& holder_pub_key) {
-  if (header.typ != "evt+jwt") {
+  if (header.GetTyp() != "evt+jwt") {
     return base::unexpected(Result::kSdJwtInvalidTyp);
   }
 
@@ -34,8 +39,14 @@ base::expected<void, Result> VerifyEVT(const sdjwt::SdJwt& sd_jwt,
   // RFC 9864 deprecated it in favour of the fully-specified "Ed25519", which
   // the Email Verification Protocol requires; it is accepted here only so the
   // browser keeps working with issuers that have not migrated yet.
-  if (header.alg != "Ed25519" && header.alg != "EdDSA" &&
-      header.alg != "RS256" && header.alg != "ES256") {
+  //
+  // TODO(crbug.com/593520518, crbug.com/593520521): Deprecate and remove
+  // classical signing algorithms (Ed25519, RS256, ES256) once issuers have
+  // migrated to post-quantum algorithms.
+  if (header.GetAlg() != "Ed25519" && header.GetAlg() != "EdDSA" &&
+      header.GetAlg() != "RS256" && header.GetAlg() != "ES256" &&
+      header.GetAlg() != "ML-DSA-44" && header.GetAlg() != "ML-DSA-65" &&
+      header.GetAlg() != "ML-DSA-87") {
     return base::unexpected(Result::kSdJwtUnsupportedHeaderAlg);
   }
 
@@ -80,13 +91,14 @@ base::expected<void, Result> VerifyEVT(const sdjwt::SdJwt& sd_jwt,
 
     const std::string* key_id = key_dict->FindString("kid");
 
-    if (!header.kid.empty()) {
-      if (!key_id || *key_id != header.kid) {
+    if (std::optional<std::string_view> header_kid = header.GetKid();
+        header_kid && !header_kid->empty()) {
+      if (!key_id || *key_id != *header_kid) {
         continue;
       }
     }
 
-    auto jwk_parsed = sdjwt::Jwk::From(*key_dict);
+    auto jwk_parsed = sdjwt::Jwk::From(key_dict->Clone());
     if (jwk_parsed) {
       auto verifier = sdjwt::CreateJwtVerifier(*jwk_parsed, header);
       if (verifier && sd_jwt.jwt.Verify(std::move(verifier))) {
@@ -122,7 +134,7 @@ base::expected<void, Result> VerifyKB(const sdjwt::Jwt& kb_jwt,
                                       const std::string& evt_string,
                                       const url::Origin& audience,
                                       const std::string& nonce) {
-  if (kb_header.typ != "kb+jwt") {
+  if (kb_header.GetTyp() != "kb+jwt") {
     return base::unexpected(Result::kKbInvalidTyp);
   }
 
@@ -157,7 +169,8 @@ base::expected<void, Result> VerifyKB(const sdjwt::Jwt& kb_jwt,
   }
 
   // - Compute the SHA-256 hash of the EVT and verify it matches sd_hash
-  std::string computed_hash = crypto::SHA256HashString(evt_string);
+  std::array<uint8_t, crypto::hash::kSha256Size> computed_hash =
+      crypto::hash::Sha256(evt_string);
   std::string computed_hash_b64 = base::Base64UrlEncode(
       computed_hash, base::Base64UrlEncodePolicy::OMIT_PADDING);
 
@@ -206,9 +219,9 @@ EvtVerifier::Result EvtVerifier::Verify(const std::string& token,
     return Result::kInvalidSdJwtKb;
   }
 
-  auto header = sdjwt::Header::From(*header_dict);
+  auto header = sdjwt::Header::From(std::move(*header_dict));
   auto payload = sdjwt::Payload::From(*payload_dict);
-  auto kb_header = sdjwt::Header::From(*kb_header_dict);
+  auto kb_header = sdjwt::Header::From(std::move(*kb_header_dict));
   auto kb_payload = sdjwt::Payload::From(*kb_payload_dict);
 
   if (!header || !payload || !kb_header || !kb_payload) {

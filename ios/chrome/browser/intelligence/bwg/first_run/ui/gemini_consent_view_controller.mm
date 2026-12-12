@@ -7,10 +7,7 @@
 #import "ios/chrome/browser/intelligence/bwg/first_run/ui/gemini_consent_accordion_view.h"
 #import "ios/chrome/browser/intelligence/bwg/first_run/ui/gemini_consent_configuration.h"
 #import "ios/chrome/browser/intelligence/bwg/first_run/ui/gemini_first_run_mutator.h"
-#import "ios/chrome/browser/intelligence/bwg/metrics/gemini_metrics.h"
 #import "ios/chrome/browser/intelligence/bwg/ui/gemini_ui_utils.h"
-#import "ios/chrome/browser/intelligence/bwg/utils/gemini_constants.h"
-#import "ios/chrome/browser/intelligence/features/features.h"
 #import "ios/chrome/browser/shared/ui/symbols/symbols.h"
 #import "ios/chrome/browser/shared/ui/util/uikit_ui_util.h"
 #import "ios/chrome/common/ui/button_stack/button_stack_configuration.h"
@@ -60,35 +57,26 @@ const CGFloat kHeaderIconSizeMultiplier = 0.55;
   [self configureMainStackView];
 }
 
-#pragma mark - GeminiFirstRunViewControllerProtocol
-
-// Returns the expected content height of this view.
-- (CGFloat)contentHeight {
-  return [GeminiUIUtils contentHeightForView:_mainStackView
-                          withContainerWidth:self.view.bounds.size.width];
-}
-
 #pragma mark - GeminiFirstRunStep
 
 - (GeminiFirstRunStepIdentifier)stepIdentifier {
   return GeminiFirstRunStepIdentifier::kConsent;
 }
 
-+ (ButtonStackConfiguration*)buttonStackConfigurationForConfiguration:
-    (GeminiConsentConfiguration*)configuration {
-  ButtonStackConfiguration* buttonConfiguration =
-      [[ButtonStackConfiguration alloc] init];
-  buttonConfiguration.primaryActionString = l10n_util::GetNSString(
-      configuration.useStrict ? IDS_IOS_GEMINI_CONSENT_PRIMARY_BUTTON_STRICT
-                              : IDS_IOS_BWG_CONSENT_PRIMARY_BUTTON);
-  buttonConfiguration.secondaryActionString =
-      l10n_util::GetNSString(IDS_IOS_BWG_CONSENT_SECONDARY_BUTTON);
-  return buttonConfiguration;
+- (CGFloat)contentHeight {
+  return [GeminiUIUtils contentHeightForView:_mainStackView
+                          withContainerWidth:self.view.bounds.size.width];
 }
 
 - (ButtonStackConfiguration*)buttonStackConfiguration {
-  return [GeminiConsentViewController
-      buttonStackConfigurationForConfiguration:_configuration];
+  ButtonStackConfiguration* buttonConfiguration =
+      [[ButtonStackConfiguration alloc] init];
+  buttonConfiguration.primaryActionString = l10n_util::GetNSString(
+      _configuration.useStrict ? IDS_IOS_GEMINI_CONSENT_PRIMARY_BUTTON_STRICT
+                               : IDS_IOS_BWG_CONSENT_PRIMARY_BUTTON);
+  buttonConfiguration.secondaryActionString =
+      l10n_util::GetNSString(IDS_IOS_BWG_CONSENT_SECONDARY_BUTTON);
+  return buttonConfiguration;
 }
 
 - (void)stepDidBecomeActive {
@@ -105,21 +93,11 @@ const CGFloat kHeaderIconSizeMultiplier = 0.55;
 }
 
 - (void)didTapPrimaryButton {
-  if (self.firstRunType == GeminiFirstRunType::kLive) {
-    [self.mutator didConsentToLiveGemini];
-  } else {
-    RecordFirstRunConsentAction(IOSGeminiFirstRunAction::kAccept);
-    [self.mutator didConsentGemini];
-  }
+  [self.mutator didAcceptConsent];
 }
 
 - (void)didTapSecondaryButton {
-  if (self.firstRunType == GeminiFirstRunType::kLive) {
-    [self.mutator didRefuseLiveOnboarding];
-  } else {
-    RecordFirstRunConsentAction(IOSGeminiFirstRunAction::kDismiss);
-    [self.mutator didRefuseGeminiConsent];
-  }
+  [self.mutator didDeclineConsent];
 }
 
 #pragma mark - Private
@@ -251,13 +229,9 @@ const CGFloat kHeaderIconSizeMultiplier = 0.55;
 
 - (void)accordionView:(GeminiConsentAccordionView*)view
          didToggleRow:(GeminiConsentRow*)row {
-  if (IsGeminiFRERefactorEnabled()) {
-    // Notify the container to recalculate bottom sheet detents for the new
-    // content height.
-    [self.stepDelegate stepContentHeightDidChange:self];
-  } else {
-    [self.delegate consentViewControllerDidExpandAccordionItem:self];
-  }
+  // Notify the container to recalculate bottom sheet detents for the new
+  // content height.
+  [self.stepDelegate stepContentHeightDidChange:self];
 }
 
 @end

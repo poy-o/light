@@ -54,7 +54,6 @@ import org.robolectric.Robolectric;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowLooper;
 
-import org.chromium.base.Token;
 import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.SettableNonNullObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
@@ -105,6 +104,7 @@ import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.components.tab_groups.TabGroupsFeatureMap;
 import org.chromium.ui.KeyboardVisibilityDelegate;
 import org.chromium.ui.UiUtils;
+import org.chromium.ui.base.Clipboard;
 import org.chromium.ui.base.LocalizationUtils;
 import org.chromium.ui.base.TestActivity;
 import org.chromium.ui.base.WindowAndroid;
@@ -133,7 +133,7 @@ import java.util.function.BiConsumer;
 @DisableFeatures({TabGroupsFeatureMap.UPDATE_TAB_GROUP_COLORS})
 public class TabGroupContextMenuCoordinatorUnitTest {
     private static final int TAB_ID = 1;
-    private static final Token TAB_GROUP_ID = new Token(3L, 4L);
+    private static final TabGroupId TAB_GROUP_ID = TabGroupId.generateNew();
     private static final String COLLABORATION_ID = "CollaborationId";
 
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
@@ -143,7 +143,7 @@ public class TabGroupContextMenuCoordinatorUnitTest {
             new ActivityScenarioRule<>(TestActivity.class);
 
     private TabGroupContextMenuCoordinator mTabGroupContextMenuCoordinator;
-    private OnItemClickedCallback<Token> mOnItemClickedCallback;
+    private OnItemClickedCallback<TabGroupId> mOnItemClickedCallback;
     private MockTabModel mTabModel;
     private View mMenuView;
     private final SavedTabGroup mSavedTabGroup = new SavedTabGroup();
@@ -158,6 +158,7 @@ public class TabGroupContextMenuCoordinatorUnitTest {
     @Mock private CollaborationService mCollaborationService;
     @Mock private ServiceStatus mServiceStatus;
     @Mock private DataSharingTabManager mDataSharingTabManager;
+    @Mock private Clipboard mClipboard;
 
     // Window state
     private static final GURL EXAMPLE_URL = new GURL("https://example.com");
@@ -219,7 +220,7 @@ public class TabGroupContextMenuCoordinatorUnitTest {
     @Mock private WeakReference<Activity> mWeakReferenceActivity;
     @Mock private MultiInstanceManager mMultiInstanceManager;
     @Mock private MultiInstanceOrchestrator mMultiInstanceOrchestrator;
-    @Mock private BiConsumer<Token, Boolean> mReorderFunction;
+    @Mock private BiConsumer<TabGroupId, Boolean> mReorderFunction;
     private Activity mActivity;
     private List<Tab> mTabsInGroup;
     private SettableNonNullObservableSupplier<Integer> mTotalTabCountSupplier;
@@ -247,6 +248,7 @@ public class TabGroupContextMenuCoordinatorUnitTest {
         // Non-incognito by default.
         when(mTabModel.isIncognito()).thenReturn(false);
         when(mTabModel.isIncognitoBranded()).thenReturn(false);
+        when(mTabModel.isOffTheRecord()).thenReturn(false);
         mTabModel.setTabRemoverForTesting(mTabRemover);
         mTabModel.setTabCreatorForTesting(mTabCreator);
         mTotalTabCountSupplier = ObservableSuppliers.createNonNull(3);
@@ -493,10 +495,7 @@ public class TabGroupContextMenuCoordinatorUnitTest {
                 /* collaborationId= */ null,
                 /* listViewTouchTracker= */ null);
         verify(mTabUngrouper)
-                .ungroupTabGroup(
-                        TabGroupId.fromRawToken(TAB_GROUP_ID),
-                        /* trailing= */ false,
-                        /* allowDialog= */ true);
+                .ungroupTabGroup(TAB_GROUP_ID, /* trailing= */ false, /* allowDialog= */ true);
     }
 
     @Test
@@ -660,7 +659,7 @@ public class TabGroupContextMenuCoordinatorUnitTest {
         keyboardVisibilityListener.keyboardObscuringChanged(false);
 
         // Verify the group title is updated.
-        verify(mTabModel).setTabGroupTitle(eq(TabGroupId.fromRawToken(TAB_GROUP_ID)), eq(newTitle));
+        verify(mTabModel).setTabGroupTitle(eq(TAB_GROUP_ID), eq(newTitle));
 
         // Remove the custom title set by the user by clearing the edit box.
         newTitle = "";
@@ -668,7 +667,7 @@ public class TabGroupContextMenuCoordinatorUnitTest {
         keyboardVisibilityListener.keyboardObscuringChanged(false);
 
         // Verify the previous title is deleted and is default to "N tabs"
-        verify(mTabModel).deleteTabGroupTitle(TabGroupId.fromRawToken(TAB_GROUP_ID));
+        verify(mTabModel).deleteTabGroupTitle(TAB_GROUP_ID);
         assertEquals("1 tab", groupTitleEditText.getText().toString());
     }
 
@@ -687,12 +686,12 @@ public class TabGroupContextMenuCoordinatorUnitTest {
 
         // 2. Waiting for the 100ms debounce commits the final text.
         ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS);
-        verify(mTabModel).setTabGroupTitle(eq(TabGroupId.fromRawToken(TAB_GROUP_ID)), eq("Test"));
+        verify(mTabModel).setTabGroupTitle(eq(TAB_GROUP_ID), eq("Test"));
 
         // 3. Clearing the text deletes the title in TabModel without wiping the active EditText.
         groupTitleEditText.setText("");
         ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS);
-        verify(mTabModel).deleteTabGroupTitle(TabGroupId.fromRawToken(TAB_GROUP_ID));
+        verify(mTabModel).deleteTabGroupTitle(TAB_GROUP_ID);
         assertEquals("", groupTitleEditText.getText().toString());
     }
 
@@ -710,14 +709,13 @@ public class TabGroupContextMenuCoordinatorUnitTest {
         // A remote sync update arrives while the menu is showing.
         mTabGroupContextMenuCoordinator
                 .getTabGroupObserverForTesting()
-                .didChangeTabGroupTitle(TabGroupId.fromRawToken(TAB_GROUP_ID), "Remote Sync Title");
+                .didChangeTabGroupTitle(TAB_GROUP_ID, "Remote Sync Title");
         assertEquals("Remote Sync Title", groupTitleEditText.getText().toString());
 
         // Dismiss menu without further user edits; verify local edit does not overwrite remote
         // title.
         mTabGroupContextMenuCoordinator.updateTabGroupTitle();
-        verify(mTabModel, never())
-                .setTabGroupTitle(eq(TabGroupId.fromRawToken(TAB_GROUP_ID)), eq("local edit"));
+        verify(mTabModel, never()).setTabGroupTitle(eq(TAB_GROUP_ID), eq("local edit"));
     }
 
     @Test
@@ -941,28 +939,116 @@ public class TabGroupContextMenuCoordinatorUnitTest {
         }
     }
 
+    @Test
+    @Feature("Tab Strip Group Context Menu")
+    @EnableFeatures(ChromeFeatureList.TAB_COPY_LINKS)
+    public void testCopyLinks() {
+        Clipboard.setInstanceForTesting(mClipboard);
+        var modelList = new ModelList();
+        mTabGroupContextMenuCoordinator.configureMenuItemsForTesting(modelList, TAB_GROUP_ID);
+
+        ListItem copyLinksItem =
+                findItemByTitle(
+                        modelList,
+                        mActivity
+                                .getResources()
+                                .getQuantityString(R.plurals.tab_cxmenu_copy_links, 1));
+        assertNotNull(copyLinksItem);
+        assertEquals(
+                R.id.open_new_tab_in_group,
+                modelList.get(1).model.get(ListMenuItemProperties.MENU_ITEM_ID));
+        assertEquals(
+                R.id.copy_links_menu_id,
+                modelList.get(2).model.get(ListMenuItemProperties.MENU_ITEM_ID));
+        assertEquals(
+                R.id.ungroup_tab, modelList.get(3).model.get(ListMenuItemProperties.MENU_ITEM_ID));
+        assertTrue(copyLinksItem.model.get(ListMenuItemProperties.ENABLED));
+
+        mOnItemClickedCallback.onClick(R.id.copy_links_menu_id, TAB_GROUP_ID, null, null);
+        verify(mClipboard)
+                .copyUrlsToClipboard(List.of(EXAMPLE_URL), /* isSensitive= */ false, "Link copied");
+    }
+
+    @Test
+    @Feature("Tab Strip Group Context Menu")
+    @EnableFeatures(ChromeFeatureList.TAB_COPY_LINKS)
+    public void testCopyLinks_incognito_marksSensitive() {
+        Clipboard.setInstanceForTesting(mClipboard);
+        when(mTabModel.isOffTheRecord()).thenReturn(true);
+
+        mOnItemClickedCallback.onClick(R.id.copy_links_menu_id, TAB_GROUP_ID, null, null);
+        verify(mClipboard)
+                .copyUrlsToClipboard(List.of(EXAMPLE_URL), /* isSensitive= */ true, "Link copied");
+    }
+
+    @Test
+    @Feature("Tab Strip Group Context Menu")
+    @EnableFeatures(ChromeFeatureList.TAB_COPY_LINKS)
+    public void testCopyLinks_multipleTabs() {
+        Clipboard.setInstanceForTesting(mClipboard);
+        MockTab secondTab = mTabModel.addTab(TAB_ID + 1);
+        secondTab.setTabGroupId(TAB_GROUP_ID);
+        GURL secondUrl = new GURL("https://chromium.org");
+        secondTab.setUrl(secondUrl);
+        List<Tab> tabsInGroup = Arrays.asList(mTabsInGroup.get(0), secondTab);
+        when(mTabModel.getTabCountForGroup(eq(TAB_GROUP_ID))).thenReturn(tabsInGroup.size());
+        when(mTabModel.getTabsInGroup(eq(TAB_GROUP_ID))).thenReturn(tabsInGroup);
+
+        var modelList = new ModelList();
+        mTabGroupContextMenuCoordinator.configureMenuItemsForTesting(modelList, TAB_GROUP_ID);
+
+        ListItem copyLinksItem =
+                findItemByTitle(
+                        modelList,
+                        mActivity
+                                .getResources()
+                                .getQuantityString(R.plurals.tab_cxmenu_copy_links, 2));
+        assertNotNull(copyLinksItem);
+        assertTrue(copyLinksItem.model.get(ListMenuItemProperties.ENABLED));
+
+        mOnItemClickedCallback.onClick(R.id.copy_links_menu_id, TAB_GROUP_ID, null, null);
+        verify(mClipboard)
+                .copyUrlsToClipboard(
+                        List.of(EXAMPLE_URL, secondUrl), /* isSensitive= */ false, "Links copied");
+    }
+
+    @Test
+    @Feature("Tab Strip Group Context Menu")
+    @EnableFeatures(ChromeFeatureList.TAB_COPY_LINKS)
+    public void testCopyLinks_noWebUrls_disabled() {
+        ((MockTab) mTabsInGroup.get(0)).setUrl(new GURL("chrome://newtab/"));
+
+        var modelList = new ModelList();
+        mTabGroupContextMenuCoordinator.configureMenuItemsForTesting(modelList, TAB_GROUP_ID);
+
+        ListItem copyLinksItem =
+                findItemByTitle(
+                        modelList,
+                        mActivity
+                                .getResources()
+                                .getQuantityString(R.plurals.tab_cxmenu_copy_links, 1));
+        assertNotNull(copyLinksItem);
+        assertFalse(copyLinksItem.model.get(ListMenuItemProperties.ENABLED));
+    }
+
     private List<Tab> setUpTabsInGroup() {
         MockTab tab = mTabModel.addTab(TAB_ID);
-        tab.setTabGroupId(TabGroupId.fromRawToken(TAB_GROUP_ID));
+        tab.setTabGroupId(TAB_GROUP_ID);
         tab.setUrl(EXAMPLE_URL);
         when(mTabModel.getTabUngrouper()).thenReturn(mTabUngrouper);
         when(mTabModel.isTabInTabGroup(tab)).thenReturn(true);
-        when(mTabModel.containsTabGroup(TabGroupId.fromOptionalToken(TAB_GROUP_ID)))
-                .thenReturn(true);
-        when(mTabModel.getTabGroupTitle(TabGroupId.fromRawToken(TAB_GROUP_ID)))
-                .thenReturn(UNSET_TAB_GROUP_TITLE);
-        when(mTabModel.getTabCountForGroup(eq(TabGroupId.fromOptionalToken(TAB_GROUP_ID))))
-                .thenReturn(1);
+        when(mTabModel.containsTabGroup(TAB_GROUP_ID)).thenReturn(true);
+        when(mTabModel.getTabGroupTitle(TAB_GROUP_ID)).thenReturn(UNSET_TAB_GROUP_TITLE);
+        when(mTabModel.getTabCountForGroup(eq(TAB_GROUP_ID))).thenReturn(1);
         List<Tab> tabsInGroup = Arrays.asList(tab);
-        when(mTabModel.getTabsInGroup(eq(TabGroupId.fromOptionalToken(TAB_GROUP_ID))))
-                .thenReturn(tabsInGroup);
+        when(mTabModel.getTabsInGroup(eq(TAB_GROUP_ID))).thenReturn(tabsInGroup);
         return tabsInGroup;
     }
 
     private void verifyGroupReorderOption(
             ModelList modelList,
             String expectedTitle,
-            Token expectedGroupId,
+            TabGroupId expectedGroupId,
             boolean expectedToStart) {
         ListItem item = findItemByTitle(modelList, expectedTitle);
         assertNotNull("Expected reorder item '" + expectedTitle + "' to be present", item);
@@ -1413,8 +1499,7 @@ public class TabGroupContextMenuCoordinatorUnitTest {
     public void testMoveGroupLeft_pinnedTabExistsFurtherLeft() {
         mTabGroupContextMenuCoordinator.setIsGesturesEnabledForTesting(true);
         List<Tab> tabsInGroup = setUpReorderingMocks();
-        when(mTabModel.getTabsInGroup(eq(TabGroupId.fromOptionalToken(TAB_GROUP_ID))))
-                .thenReturn(tabsInGroup);
+        when(mTabModel.getTabsInGroup(eq(TAB_GROUP_ID))).thenReturn(tabsInGroup);
 
         when(mTabModel.indexOf(tabsInGroup.get(0))).thenReturn(2);
         when(mTabModel.findFirstNonPinnedTabIndex()).thenReturn(1);

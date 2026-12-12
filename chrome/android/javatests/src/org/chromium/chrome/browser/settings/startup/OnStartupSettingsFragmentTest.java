@@ -48,12 +48,12 @@ import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.base.test.util.UserActionTester;
 import org.chromium.chrome.R;
-import org.chromium.chrome.browser.IntentHandler;
 import org.chromium.chrome.browser.app.tabwindow.TabWindowManagerSingleton;
 import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.homepage.settings.HomepageSettings;
+import org.chromium.chrome.browser.intents.BrowserIntentUtils;
 import org.chromium.chrome.browser.multiwindow.SessionStartupPref;
 import org.chromium.chrome.browser.multiwindow.TabbedStartupCoordinator;
 import org.chromium.chrome.browser.preferences.Pref;
@@ -171,6 +171,7 @@ public class OnStartupSettingsFragmentTest {
         SettingsNavigationFactory.setInstanceForTesting(settingsNavigation);
         TextViewWithClickableSpans descriptionView =
                 pref.getNewTabPrefForTesting().findViewById(R.id.description);
+        assertNotNull(descriptionView);
 
         // Act: Collect keyboard-focusable views in forward TAB order, focus the description view,
         // and press Enter on the focused span.
@@ -178,23 +179,27 @@ public class OnStartupSettingsFragmentTest {
         boolean handled =
                 ThreadUtils.runOnUiThreadBlocking(
                         () -> {
+                            assertTrue(descriptionView.isFocusable());
                             pref.getNewTabPrefForTesting()
                                     .addFocusables(
                                             focusables, View.FOCUS_FORWARD, View.FOCUSABLES_ALL);
-                            descriptionView
-                                    .getOnFocusChangeListener()
-                                    .onFocusChange(descriptionView, /* hasFocus= */ true);
-                            descriptionView.dispatchKeyEvent(
-                                    new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER));
-                            return descriptionView.dispatchKeyEvent(
-                                    new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER));
+                            boolean wasFocusableInTouchMode =
+                                    descriptionView.isFocusableInTouchMode();
+                            descriptionView.setFocusableInTouchMode(true);
+                            try {
+                                assertTrue(descriptionView.requestFocus());
+                                descriptionView.dispatchKeyEvent(
+                                        new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER));
+                                return descriptionView.dispatchKeyEvent(
+                                        new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER));
+                            } finally {
+                                descriptionView.setFocusableInTouchMode(wasFocusableInTouchMode);
+                            }
                         });
 
         // Verify summary text, keyboard TAB focusability, clickable span, and navigation to
         // HomepageSettings.
-        assertNotNull(descriptionView);
         assertEquals(View.VISIBLE, descriptionView.getVisibility());
-        assertTrue(descriptionView.isFocusable());
         assertEquals(List.of(pref.getNewTabPrefForTesting(), descriptionView), focusables);
         assertEquals(
                 "You can customize your Homepage in settings. Defaults to the New Tab page if none"
@@ -863,7 +868,7 @@ public class OnStartupSettingsFragmentTest {
             sSettingsTestRule.finishActivity();
         }
         sSettingsTestRule.startSettingsActivity();
-        sSettingsTestRule.getActivity().getIntent().putExtra(IntentHandler.EXTRA_WINDOW_ID, 1);
+        sSettingsTestRule.getActivity().getIntent().putExtra(BrowserIntentUtils.EXTRA_WINDOW_ID, 1);
     }
 
     private void setRestoreOnStartupPref(@SessionStartupPref int startupType) {

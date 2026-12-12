@@ -4,15 +4,20 @@
 
 #include "components/infobars/core/infobar.h"
 
-#include <cmath>
 #include <memory>
 #include <utility>
 
 #include "base/check.h"
-#include "build/build_config.h"
+#include "base/memory/weak_ptr.h"
+#include "base/time/time.h"
 #include "components/infobars/core/infobar_container.h"
+#include "components/infobars/core/infobar_delegate.h"
 #include "components/infobars/core/infobar_manager.h"
+#include "ui/gfx/animation/animation.h"
+#include "ui/gfx/animation/animation_delegate.h"
+#include "ui/gfx/animation/animation_delegate_notifier.h"
 #include "ui/gfx/animation/slide_animation.h"
+#include "ui/gfx/animation/tween.h"
 
 namespace infobars {
 
@@ -104,8 +109,18 @@ void InfoBar::AnimationEnded(const gfx::Animation* animation) {
   // the heights haven't changed, lest it never get an "animation finished"
   // notification.  (If the browser doesn't get this notification, it will not
   // bother to re-layout the content area for the new infobar size.)
+  //
+  // Notifying the container can remove and delete this infobar, so it must be
+  // the last thing that happens here.
+  if (!owner_ && animation_.GetCurrentValue() == 0.0) {
+    InfoBarContainer* container = container_;
+    MaybeDelete();
+    if (container) {
+      container->OnInfoBarStateChanged(false);
+    }
+    return;
+  }
   RecalculateHeight(true);
-  MaybeDelete();
 }
 
 void InfoBar::RecalculateHeight(bool force_notify) {

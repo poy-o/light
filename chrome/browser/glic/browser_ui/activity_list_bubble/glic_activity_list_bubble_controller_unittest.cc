@@ -6,6 +6,7 @@
 
 #include <memory>
 #include <string>
+#include <variant>
 
 #include "base/functional/callback_helpers.h"
 #include "base/strings/string_number_conversions.h"
@@ -45,6 +46,8 @@
 #include "chrome/test/base/testing_profile.h"
 #include "chrome/test/base/testing_profile_manager.h"
 #include "chrome/test/views/chrome_views_test_base.h"
+#include "components/actor/core/actor_surface_handle.h"
+#include "components/actor/core/task_source_info.h"
 #include "components/signin/public/identity_manager/identity_test_environment.h"
 #include "components/tabs/public/mock_tab_interface.h"
 #include "components/tabs/public/tab_interface.h"
@@ -117,6 +120,15 @@ class TestGlicSplitButtonDelegate : public glic::GlicSplitButtonDelegate {
       if (bubble_->IsShowing()) {
         controller_->OnBubbleShown();
       }
+    }
+  }
+
+  void UpdateActivityListBubble() override {
+    if (!IsActivityListBubbleShowing()) {
+      return;
+    }
+    if (controller_) {
+      bubble_->UpdateRows(controller_->CreateRowViewModels());
     }
   }
 
@@ -770,14 +782,18 @@ TEST_F(GlicActivityListBubbleControllerActivityHubTest,
       1u, GetContentViewInActorTaskListBubble(first_widget)->children().size());
 
   // 4. When the bubble is already showing, a passive nudge (e.g., from a new
-  // conversation response) refreshes the open bubble with the updated rows.
-  views::test::WidgetDestroyedWaiter waiter(first_widget);
+  // conversation response) refreshes the open bubble in-place without closing
+  // and recreating the widget.
+  int destroyed_count = 0;
+  auto destroyed_sub = controller_->RegisterBubbleDestroyedCallback(
+      base::BindLambdaForTesting([&]() { destroyed_count++; }));
   activity_manager->OnConversationActivityStateChanged(
       "conv_2", {.state = GlicActivityState::kCompleted,
                  .title = "Chat 2",
                  .preview_snippet = "Response ready"});
-  waiter.Wait();
   ASSERT_TRUE(controller_->IsBubbleShowing());
+  EXPECT_EQ(0, destroyed_count);
+  EXPECT_EQ(first_widget, test_delegate_->bubble_widget());
   EXPECT_EQ(2u,
             GetContentViewInActorTaskListBubble(test_delegate_->bubble_widget())
                 ->children()
@@ -928,9 +944,9 @@ TEST_F(GlicActivityListBubbleControllerTest,
 
   task_id = fake_actor_service->CreateTaskForTesting();
   base::test::TestFuture<actor::mojom::ActionResultPtr> add_tab_future;
-  fake_actor_service->GetTask(task_id)->AddTab(other_tab.GetHandle(),
-                                               /*stop_task_on_detach=*/true,
-                                               add_tab_future.GetCallback());
+  fake_actor_service->GetTask(task_id)->AddActorSurface(
+      actor::ActorSurfaceHandle::From(other_tab.GetHandle()),
+      /*stop_task_on_detach=*/true, add_tab_future.GetCallback());
   ASSERT_TRUE(actor::IsOk(*add_tab_future.Get()));
 
   fake_actor_service->PauseTaskForTesting(task_id, /*from_actor=*/true);
@@ -990,9 +1006,9 @@ TEST_F(GlicActivityListBubbleControllerActivityHubTest,
 
   task_id = fake_actor_service->CreateTaskForTesting();
   base::test::TestFuture<actor::mojom::ActionResultPtr> add_tab_future;
-  fake_actor_service->GetTask(task_id)->AddTab(detached_tab.GetHandle(),
-                                               /*stop_task_on_detach=*/true,
-                                               add_tab_future.GetCallback());
+  fake_actor_service->GetTask(task_id)->AddActorSurface(
+      actor::ActorSurfaceHandle::From(detached_tab.GetHandle()),
+      /*stop_task_on_detach=*/true, add_tab_future.GetCallback());
   ASSERT_TRUE(actor::IsOk(*add_tab_future.Get()));
 
   fake_actor_service->PauseTaskForTesting(task_id, /*from_actor=*/true);
@@ -1095,6 +1111,42 @@ TEST_F(GlicActivityListBubbleControllerActivityHubTest,
   auto it = manager.activities().find(key);
   ASSERT_NE(it, manager.activities().end());
   EXPECT_TRUE(it->second.has_been_seen);
+}
+
+TEST_F(GlicActivityListBubbleControllerActivityHubTest,
+       OnTaskRowClicked_FallsBackToConversationWhenNoActuatedTab) {
+  auto* fake_actor_service = static_cast<actor::ActorKeyedServiceFake*>(
+      actor::ActorKeyedService::Get(profile_));
+  auto& manager = mock_glic_keyed_service_->activity_manager_impl();
+  ON_CALL(mock_glic_keyed_service_->mock_coordinator(),
+          IsConversationPresent("conv_elicit"))
+      .WillByDefault(testing::Return(true));
+
+  actor::TaskId task_id =
+      fake_actor_service->CreateTaskWithSourceInfoForTesting(
+          actor::TaskSourceInfo(actor::TaskSourceInfo::Client::kGlic,
+                                "conv_elicit"));
+  fake_actor_service->GetTask(task_id)->Interrupt(
+      /*retain_user_control=*/false,
+      actor::ActorTask::InterruptReason::kWaitingUserConfirmation);
+  manager.OnTabAddedToTask(task_id);
+
+  EXPECT_CALL(mock_glic_keyed_service_->mock_coordinator(),
+              ActivateTabWithConversation("conv_elicit"))
+      .WillOnce(testing::Return(
+          GlicInstanceCoordinator::ActivateTabResult::kSuccess));
+  EXPECT_CALL(*mock_glic_keyed_service_, Invoke(testing::_))
+      .WillOnce([](GlicInvokeOptions options) -> GlicInvocationHandle {
+        const auto* conversation =
+            std::get_if<ConversationId>(&options.target.conversation);
+        EXPECT_NE(conversation, nullptr);
+        if (conversation) {
+          EXPECT_EQ("conv_elicit", conversation->conversation_id);
+        }
+        return nullptr;
+      });
+
+  controller_->OnTaskRowClicked(task_id);
 }
 
 }  // namespace glic

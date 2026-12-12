@@ -37,7 +37,6 @@
 #include "components/signin/public/base/signin_metrics.h"
 #include "components/signin/public/base/signin_switches.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
-#include "components/tabs/public/tab_interface.h"
 #include "google_apis/gaia/core_account_id.h"
 #include "google_apis/gaia/gaia_auth_util.h"
 
@@ -177,6 +176,13 @@ class ForcedEnterpriseSigninInterceptionHandle
   }
 
   ~ForcedEnterpriseSigninInterceptionHandle() override {
+    if (callback_ && callback_.IsCancelled()) {
+      // The interceptor cancelled the callback during teardown (`Reset()` or
+      // profile destruction); close any open modal without logging a synthetic
+      // user decline.
+      weak_ptr_factory_.InvalidateWeakPtrs();
+      callback_.Reset();
+    }
     if (browser_) {
       SigninViewController::From(browser_.get())->CloseModalSignin();
     }
@@ -190,6 +196,10 @@ class ForcedEnterpriseSigninInterceptionHandle
 
  private:
   void OnEnterpriseInterceptionDialogClosed(signin::SigninChoice result) {
+    if (!callback_ || callback_.IsCancelled()) {
+      callback_.Reset();
+      return;
+    }
     SigninInterceptionResult interception_result =
         SigninInterceptionResult::kDeclined;
     switch (result) {
@@ -381,8 +391,10 @@ void DiceWebSigninInterceptorDelegate::ShowFirstRunExperienceInNewProfile(
   SigninViewController::From(browser)
       ->ShowModalInterceptFirstRunExperienceDialog(
           account_id,
-          interception_type ==
-              WebSigninInterceptor::SigninInterceptionType::kEnterpriseForced);
+          signin_metrics::AccessPoint::kSigninInterceptFirstRunExperience,
+          {.is_forced_intercept = interception_type ==
+                                  WebSigninInterceptor::SigninInterceptionType::
+                                      kEnterpriseForced});
 }
 
 void DiceWebSigninInterceptorDelegate::ShowSigninError(
@@ -393,8 +405,7 @@ void DiceWebSigninInterceptorDelegate::ShowSigninError(
   }
 
   BrowserWindowInterface* browser =
-      tabs::TabInterface::GetFromContents(web_contents)
-          ->GetBrowserWindowInterface();
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents);
   if (!browser) {
     return;
   }

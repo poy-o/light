@@ -19,7 +19,6 @@ import static org.chromium.chrome.test.util.ChromeTabUtils.getTabCountOnUiThread
 import android.os.Build;
 
 import androidx.test.filters.LargeTest;
-import androidx.test.platform.app.InstrumentationRegistry;
 
 import org.jni_zero.JniPtr;
 import org.junit.Before;
@@ -167,7 +166,7 @@ public class TabModelMultiWindowTest {
         createTabGroup(2, tabModel);
 
         // Create an invalid group ID.
-        Token invalidGroupId = Token.EMPTY;
+        TabGroupId invalidGroupId = TabGroupId.fromRawToken(Token.EMPTY);
 
         // Create a new window.
         ChromeTabbedActivity activity2 = createNewWindow();
@@ -181,9 +180,7 @@ public class TabModelMultiWindowTest {
                 () -> {
                     boolean moved =
                             mTabModelJni.moveTabGroupToWindowForTesting(
-                                    TabGroupId.fromRawToken(invalidGroupId),
-                                    nativeBrowserWindow2,
-                                    /* newIndex= */ 0);
+                                    invalidGroupId, nativeBrowserWindow2, /* newIndex= */ 0);
                     assertFalse(moved);
                 });
     }
@@ -200,11 +197,8 @@ public class TabModelMultiWindowTest {
     }
 
     private Tab createTab() {
-        return ChromeTabUtils.fullyLoadUrlInNewTab(
-                InstrumentationRegistry.getInstrumentation(),
-                mActivityTestRule.getActivity(),
-                UrlConstants.ABOUT_URL,
-                /* incognito= */ false);
+        mPage = mPage.openWebPageInNewTab(UrlConstants.ABOUT_URL);
+        return mPage.getTab();
     }
 
     private List<Tab> createTabGroup(int numberOfTabs, TabModel tabModel) {

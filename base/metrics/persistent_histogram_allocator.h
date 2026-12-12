@@ -5,6 +5,8 @@
 #ifndef BASE_METRICS_PERSISTENT_HISTOGRAM_ALLOCATOR_H_
 #define BASE_METRICS_PERSISTENT_HISTOGRAM_ALLOCATOR_H_
 
+#include <stdint.h>
+
 #include <atomic>
 #include <map>
 #include <memory>
@@ -36,6 +38,13 @@ class UnsafeSharedMemoryRegion;
 // to separately iterate over the entire memory segment.
 class BASE_EXPORT PersistentSparseHistogramDataManager {
  public:
+  // A persistent sample-record reference paired with the sample value
+  // snapshotted when the record was first discovered.
+  struct ReferenceAndSample {
+    PersistentMemoryAllocator::Reference reference;
+    HistogramBase::Sample32 value;
+  };
+
   // Constructs the data manager. The allocator must live longer than any
   // managers that reference it.
   explicit PersistentSparseHistogramDataManager(
@@ -64,16 +73,12 @@ class BASE_EXPORT PersistentSparseHistogramDataManager {
  private:
   friend class PersistentSampleMapRecords;
 
-  struct ReferenceAndSample {
-    PersistentMemoryAllocator::Reference reference;
-    HistogramBase::Sample32 value;
-  };
-
   // Gets the vector holding records for a given sample-map id.
   std::vector<ReferenceAndSample>* GetSampleMapRecordsWhileLocked(uint64_t id)
       EXCLUSIVE_LOCKS_REQUIRED(lock_);
 
-  // Returns sample-map records belonging to the specified `sample_map_records`.
+  // Returns sample-map records (each pairing a persistent reference with its
+  // snapshotted sample value) belonging to the specified `sample_map_records`.
   // Only records found that were not yet seen by `sample_map_records` will be
   // returned, determined by its `seen_` field. Records found for other
   // sample-maps are held for later use without having to iterate again. This
@@ -86,7 +91,7 @@ class BASE_EXPORT PersistentSparseHistogramDataManager {
   // for `sample_map_records`. If this is needed, then repeatedly call this
   // until an empty vector is returned, which definitely means that
   // `sample_map_records` has seen all its records.
-  std::vector<PersistentMemoryAllocator::Reference> LoadRecords(
+  std::vector<ReferenceAndSample> LoadRecords(
       PersistentSampleMapRecords* sample_map_records,
       std::optional<HistogramBase::Sample32> until_value);
 
@@ -126,16 +131,17 @@ class BASE_EXPORT PersistentSampleMapRecords {
 
   ~PersistentSampleMapRecords();
 
-  // Gets next references to persistent sample-map records. If `until_value` is
-  // passed, and said value is found, then it will be the last element in the
-  // returned vector. The type and layout of the data being referenced is
-  // defined entirely within the PersistentSampleMap class.
+  // Gets next persistent sample-map records (each pairing a reference with the
+  // sample value snapshotted when first loaded). If `until_value` is passed,
+  // and said value is found, then it will be the last element in the returned
+  // vector. The type and layout of the data being referenced is defined
+  // entirely within the PersistentSampleMap class.
   // Note: The returned vector is not guaranteed to contain all unseen records
   // for `this`. If this is needed, then repeatedly call this until an empty
   // vector is returned, which definitely means that `this` has seen all its
   // records.
-  std::vector<PersistentMemoryAllocator::Reference> GetNextRecords(
-      std::optional<HistogramBase::Sample32> until_value);
+  std::vector<PersistentSparseHistogramDataManager::ReferenceAndSample>
+  GetNextRecords(std::optional<HistogramBase::Sample32> until_value);
 
   // Creates a new persistent sample-map record for sample `value` and returns
   // a reference to it.
@@ -203,6 +209,15 @@ class BASE_EXPORT PersistentHistogramAllocator {
     // Gets the next histogram from persistent memory, ignoring one particular
     // reference in the process. Pass `ignore` of zero (0) to ignore nothing.
     std::unique_ptr<HistogramBase> GetNextWithIgnore(Reference ignore);
+
+    // Like `GetNext()`, but skips records whose unlogged sample metadata is
+    // empty without constructing a HistogramBase. Skipped records are not
+    // revisited, so callers must construct a fresh `Iterator` on the next pass.
+    // Intended for periodic merges: an in-flight multi-bucket/sparse
+    // `Accumulate()` (between updating the bucket/record and `redundant_count`)
+    // can be skipped until a subsequent pass. Final or one-shot merges (e.g.
+    // subprocess exit or read-only files) should use `GetNext()` instead.
+    std::unique_ptr<HistogramBase> GetNextWithUnloggedSamples();
 
    private:
     // Weak-pointer to histogram allocator being iterated over.
@@ -321,7 +336,7 @@ class BASE_EXPORT PersistentHistogramAllocator {
   // register BucketRanges. Takes ownership of the passed `ranges_manager`.
   //
   // WARNING: Since histograms may be created from `this` from multiple threads,
-  // for example through a direct call to CreateHistogram(), or while iterating
+  // for example through a direct call to GetHistogram(), or while iterating
   // through `this`, then the passed manager may also be accessed concurrently.
   // Hence, care must be taken to ensure that either:
   //   1) The passed manager is threadsafe (see ThreadSafeRangesManager), or
@@ -340,16 +355,25 @@ class BASE_EXPORT PersistentHistogramAllocator {
   }
 
  private:
-  // Create a histogram based on saved (persistent) information about it.
-  // `histogram_data_ptr` refers to a variable length structure, ending
-  // with the histogram name. `name` holds either a durable view into
+  // Creates a histogram backed by persistent memory from already-validated
+  // local inputs. `name` holds either a durable view into
   // `histogram_data_ptr->name` (when allocating locally) or a private copy
-  // (when reading from potentially untrusted shared memory), and `name_hash`
-  // must match `HashMetricName` of `name`.
+  // (when recovering from potentially untrusted shared memory), and `name_hash`
+  // must match `HashMetricName` of `name`. `ranges` must be null for
+  // `SPARSE_HISTOGRAM` and a valid canonical `BucketRanges` for numeric
+  // histogram types.
   std::unique_ptr<HistogramBase> CreateHistogram(
       PersistentHistogramData* histogram_data_ptr,
-      HistogramBase::NameStorage name,
-      uint64_t name_hash);
+      HistogramType histogram_type,
+      int32_t flags,
+      HistogramBase::NameStorage name LIFETIME_BOUND,
+      uint64_t name_hash,
+      const BucketRanges* ranges);
+
+  // Returns true if the persistent histogram at `ref` may have unlogged
+  // samples (or if `ref` cannot be resolved to a PersistentHistogramData, so
+  // `GetHistogram()` handles invalid references identically to `GetNext()`).
+  bool HasUnloggedSamples(Reference ref) const;
 
   // Gets or creates an object in the global StatisticsRecorder matching
   // the `histogram` passed. Null is returned if one was not found and
@@ -487,6 +511,11 @@ class BASE_EXPORT GlobalHistogramAllocator
   // Gets a pointer to the global histogram allocator. Returns null if none
   // exists.
   static GlobalHistogramAllocator* Get();
+
+  // Sets a GlobalHistogramAllocator backed by a custom `memory` allocator for
+  // testing.
+  static void CreateWithAllocatorForTesting(
+      std::unique_ptr<PersistentMemoryAllocator> memory);
 
   // This access to the persistent allocator is only for testing; it extracts
   // the current allocator completely. This allows easy creation of histograms

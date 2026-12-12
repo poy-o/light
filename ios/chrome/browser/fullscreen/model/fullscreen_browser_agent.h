@@ -10,6 +10,7 @@
 #import <optional>
 
 #import "base/containers/enum_set.h"
+#import "base/ios/block_types.h"
 #import "base/memory/weak_ptr.h"
 #import "base/observer_list.h"
 #import "base/time/time.h"
@@ -92,6 +93,14 @@ class FullscreenBrowserAgent : public BrowserUserData<FullscreenBrowserAgent> {
     return is_animating_ ? interpolated_progress_ : top_progress_;
   }
 
+  // The obscured insets for the frame currently being composed. While
+  // `is_animating()` this sweeps from the transition's starting insets to
+  // `insets()`, since the latter is committed to the transition target up
+  // front. Outside an animation the two are identical.
+  UIEdgeInsets interpolated_insets() const {
+    return is_animating_ ? interpolated_insets_ : insets_;
+  }
+
   // Returns whether an animated transition is currently in progress.
   bool is_animating() const { return is_animating_; }
 
@@ -106,12 +115,6 @@ class FullscreenBrowserAgent : public BrowserUserData<FullscreenBrowserAgent> {
   // returns zero.
   base::TimeDelta animation_duration() const { return animation_duration_; }
 
-  // Returns the normalized initial velocity of the current animation, if called
-  // inside an animation block. Otherwise returns zero.
-  CGFloat animation_initial_velocity() const {
-    return animation_initial_velocity_;
-  }
-
   // Incrementally changes the fullscreen progress based on a drag or scroll.
   // `velocity` is the current velocity of the scroll gesture (in pt/s).
   void IncrementalScroll(CGFloat amount, CGFloat velocity, PassKey);
@@ -121,10 +124,13 @@ class FullscreenBrowserAgent : public BrowserUserData<FullscreenBrowserAgent> {
                        FullscreenModeTransitionTrigger trigger,
                        bool animated);
 
-  // Exits fullscreen mode.
+  // Exits fullscreen mode. If `animate_alongside` is non-nil and a transition
+  // occurs, it is invoked synchronously after observers update state (inside
+  // the UIKit animation block when `animated` is true).
   void ExitFullscreen(PassKey,
                       FullscreenModeTransitionTrigger trigger,
-                      bool animated);
+                      bool animated,
+                      ProceduralBlock animate_alongside = nil);
 
   // Increments the disabled counter and exits fullscreen mode.
   void IncrementDisabledCounter(PassKey, bool animated);
@@ -138,7 +144,9 @@ class FullscreenBrowserAgent : public BrowserUserData<FullscreenBrowserAgent> {
   // Returns whether fullscreen is enabled.
   bool IsEnabled() const;
 
-  // Enables or disables forced fullscreen mode for `feature`.
+  // Enables or disables forced fullscreen mode for `feature`. Releasing the
+  // last forcing feature expands toolbars unless they were already collapsed
+  // before forcing began (and no explicit exit occurred in the meantime).
   void ForceFullscreen(PassKey, bool enable, ForceFullscreenFeature feature);
 
   // Clears all forced fullscreen features and exits fullscreen mode immediately
@@ -166,19 +174,40 @@ class FullscreenBrowserAgent : public BrowserUserData<FullscreenBrowserAgent> {
 
  private:
   friend class BrowserUserData<FullscreenBrowserAgent>;
+  friend class FullscreenBrowserAgentTest;
 
   explicit FullscreenBrowserAgent(Browser* browser);
 
   // Updates the progress and broadcasts the change to observers.
   void UpdateProgressAndBroadcast(FullscreenTransition transition,
                                   FullscreenModeTransitionTrigger trigger,
-                                  bool animated);
+                                  bool animated,
+                                  ProceduralBlock animate_alongside = nil);
+
+  // Settles a non-animated transition immediately, stopping any in-flight
+  // animation and invoking `animate_alongside` after state updates drain.
+  // `generation` is the `animation_generation_` token used to ignore superseded
+  // transitions.
+  void ApplyImmediateTransition(FullscreenTransition transition,
+                                int generation,
+                                ProceduralBlock animate_alongside);
+
+  // Starts an animated UIKit spring transition alongside per-frame
+  // interpolation from `start_progress` / `start_insets`. `generation` is the
+  // `animation_generation_` token used to ignore superseded completions.
+  void StartAnimatedTransition(FullscreenTransition transition,
+                               FullscreenModeTransitionTrigger trigger,
+                               CGFloat start_progress,
+                               UIEdgeInsets start_insets,
+                               int generation,
+                               ProceduralBlock animate_alongside);
 
   // Internal helper that records exit metrics/timing and broadcasts an exit
   // transition regardless of whether forced fullscreen is active (used by
   // disablers, which take precedence over forced fullscreen).
   void ExitFullscreenInternal(FullscreenModeTransitionTrigger trigger,
-                              bool animated);
+                              bool animated,
+                              ProceduralBlock animate_alongside = nil);
 
   // Queues a state update for all observers and drains the queue. Requests
   // made by observers while a broadcast is in flight are replayed once it
@@ -220,14 +249,23 @@ class FullscreenBrowserAgent : public BrowserUserData<FullscreenBrowserAgent> {
   void RecordExitFullscreenTiming();
 
   // Starts per-frame interpolation alongside the UIKit animation, so that
-  // observers whose UI is a non-linear function of progress can see the
-  // intermediate values that `top_progress_` skips.
-  void StartInterpolatedProgressAnimation(CGFloat start_progress,
-                                          CGFloat target_progress,
-                                          base::TimeDelta duration);
+  // observers whose UI is a non-linear function of progress or relies on
+  // non-animatable properties can see intermediate values. `initial_velocity`
+  // is normalized (fraction of remaining distance per second at t = 0).
+  void StartInterpolatedProgressAnimation(base::TimeDelta duration,
+                                          CGFloat initial_velocity);
 
-  // Publishes `progress` to the observers.
-  void NotifyObserversOfInterpolatedProgress(CGFloat progress);
+  // Queues an interpolated progress update for `eased_progress` (a normalized
+  // spring fraction in `[0, 1]` that may overshoot `1.0`, with exact `1.0`
+  // settling to target values) and drains the notification queue so reentrant
+  // observer calls cannot nest iteration.
+  void NotifyObserversOfInterpolatedProgress(double eased_progress);
+
+  // Updates `interpolated_progress_` and `interpolated_insets_` for
+  // `eased_progress` (normalized spring fraction; exact `1.0` settles to target
+  // values) and publishes them to observers. Only called by
+  // `FlushPendingNotifications()`.
+  void BroadcastInterpolatedProgress(double eased_progress);
 
   base::ObserverList<FullscreenBrowserAgentObserver, true> observers_;
 
@@ -240,6 +278,11 @@ class FullscreenBrowserAgent : public BrowserUserData<FullscreenBrowserAgent> {
                     ForceFullscreenFeature::kMaxValue>;
   // The set of features currently forcing fullscreen mode.
   ForceFullscreenFeatureSet forced_features_;
+
+  // True if toolbars were already collapsed when forced fullscreen started, so
+  // releasing the last forcing feature keeps them collapsed unless an explicit
+  // exit occurred in the meantime.
+  bool was_collapsed_before_force_ = false;
 
   // The insets.
   UIEdgeInsets insets_ = UIEdgeInsetsZero;
@@ -268,11 +311,15 @@ class FullscreenBrowserAgent : public BrowserUserData<FullscreenBrowserAgent> {
   struct PendingNotifications {
     // Set when a WillUpdateState()/DidUpdateState() broadcast is pending.
     std::optional<base::TimeDelta> state_update_duration;
+    // Set when a `DidUpdateInterpolatedProgress()` tick or final `1.0` settle
+    // (after completion or interruption) is pending.
+    std::optional<double> interpolated_progress;
     // Set when a FullscreenDidTransition() broadcast is pending.
     std::optional<FullscreenTransition> completed_transition;
 
     bool HasAny() const {
       return state_update_duration.has_value() ||
+             interpolated_progress.has_value() ||
              completed_transition.has_value();
     }
   };
@@ -308,15 +355,19 @@ class FullscreenBrowserAgent : public BrowserUserData<FullscreenBrowserAgent> {
   // The current velocity of the scroll gesture.
   CGFloat scroll_velocity_ = 0.0;
 
-  // The normalized initial velocity for the current transition.
-  CGFloat animation_initial_velocity_ = 0.0;
+  // Starting progress and obscured insets captured when an animated transition
+  // begins.
+  CGFloat start_progress_ = 1.0;
+  UIEdgeInsets start_insets_ = UIEdgeInsetsZero;
 
-  // The progress for the frame currently being composed. Only meaningful
-  // while `is_animating_`; see `interpolated_progress()`.
+  // The progress and obscured insets for the frame currently being composed.
+  // Only meaningful while `is_animating_`; see `interpolated_progress()` and
+  // `interpolated_insets()`.
   CGFloat interpolated_progress_ = 1.0;
+  UIEdgeInsets interpolated_insets_ = UIEdgeInsetsZero;
 
-  // Drives `interpolated_progress_`. Created lazily on the first animated
-  // transition and reused thereafter.
+  // Drives `interpolated_progress_` and `interpolated_insets_`. Created lazily
+  // on the first animated transition and reused thereafter.
   FullscreenProgressAnimator* progress_animator_ = nil;
 
   // The obscured inset for the keyboard when visible.

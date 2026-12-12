@@ -50,10 +50,10 @@ import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
-import org.chromium.chrome.browser.actor.background_tabs.OffscreenRenderingManager;
 import org.chromium.chrome.browser.chrome_item_picker.TabItemPickerCoordinator.ItemPickerNavigationProvider;
 import org.chromium.chrome.browser.chrome_item_picker.TabItemPickerCoordinator.ThumbnailCaptureResult;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.offscreen_rendering.OffscreenRenderingManager;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabObserver;
@@ -81,7 +81,6 @@ import java.util.Set;
 public class TabItemPickerCoordinatorNavigationUnitTest {
     private static final int WINDOW_ID = 5;
 
-    // cancel_load_on_deselection defaults to false, so tests that exercise cancellation opt in.
     private static final String OPTIMIZATION_CANCEL_ON_DESELECTION =
             ChromeFeatureList.ON_DEMAND_BACKGROUND_TAB_CONTEXT_CAPTURE_OPTIMIZATION
                     + ":cancel_load_on_deselection/true";
@@ -95,6 +94,7 @@ public class TabItemPickerCoordinatorNavigationUnitTest {
     @Mock private OffscreenRenderingManager mOffscreenRenderingManager;
     @Mock private WebContents mWebContents;
     @Mock private RenderWidgetHostView mRenderWidgetHostView;
+    @Mock private Runnable mNotifyIphNewTabsSelectedRunnable;
     @Captor private ArgumentCaptor<TabObserver> mTabObserverCaptor;
     @Captor private ArgumentCaptor<Callback<Bitmap>> mCallbackCaptor;
 
@@ -108,6 +108,7 @@ public class TabItemPickerCoordinatorNavigationUnitTest {
     @Before
     public void setUp() {
         TabLoadingService.getInstance().clearForTesting();
+        OffscreenRenderingManager.setInstanceForTesting(mOffscreenRenderingManager);
         OneshotSupplierImpl<Profile> profileSupplierImpl = new OneshotSupplierImpl<>();
         // The activity is only used for finishing with a result, so it is not created.
         mActivity = Robolectric.buildActivity(ChromeItemPickerActivity.class).get();
@@ -126,6 +127,7 @@ public class TabItemPickerCoordinatorNavigationUnitTest {
                         new ArrayList<Integer>(),
                         TabListEditorCoordinator.UNLIMITED_SELECTION,
                         /* includePdfTabs= */ false,
+                        /* includeNtpTabs= */ false,
                         /* shouldShowSelectTabsIph= */ false);
         mItemPickerCoordinator = Mockito.spy(realCoordinator);
         mCachedTabIds = new HashSet<>();
@@ -183,7 +185,8 @@ public class TabItemPickerCoordinatorNavigationUnitTest {
                         mTabContentManager,
                         mCachedTabIds,
                         mInitialSelectedTabIds,
-                        mItemPickerCoordinator::cancelPicker);
+                        mItemPickerCoordinator::cancelPicker,
+                        mNotifyIphNewTabsSelectedRunnable);
         mItemPickerCoordinator.setNavigationProviderForTesting(mNavigationProvider);
     }
 
@@ -904,6 +907,29 @@ public class TabItemPickerCoordinatorNavigationUnitTest {
         watcher.assertExpected();
     }
 
+    @Test
+    public void testFinishSelection_withNewTab_notifiesIphNewTabsSelected() {
+        TabListEditorItemSelectionId preselected = TabListEditorItemSelectionId.createTabId(1);
+        TabListEditorItemSelectionId newlyAdded = TabListEditorItemSelectionId.createTabId(2);
+        mInitialSelectedTabIds.add(preselected);
+        createNavigationProvider();
+
+        mNavigationProvider.finishSelection(List.of(preselected, newlyAdded));
+
+        verify(mNotifyIphNewTabsSelectedRunnable).run();
+    }
+
+    @Test
+    public void testFinishSelection_onlyPreselectedTabs_doesNotNotifyIphNewTabsSelected() {
+        TabListEditorItemSelectionId preselected = TabListEditorItemSelectionId.createTabId(1);
+        mInitialSelectedTabIds.add(preselected);
+        createNavigationProvider();
+
+        mNavigationProvider.finishSelection(List.of(preselected));
+
+        verify(mNotifyIphNewTabsSelectedRunnable, never()).run();
+    }
+
     /**
      * Simulates the state a tab is left in after its on-demand load is cancelled: the renderer is
      * still alive, but the content must be reloaded.
@@ -925,8 +951,6 @@ public class TabItemPickerCoordinatorNavigationUnitTest {
 
     /** Mocks a frozen, eligible tab and selects it so that a load is started. */
     private Tab selectLoadableTab(int tabId) {
-        OffscreenRenderingManager.setInstanceForTesting(mOffscreenRenderingManager);
-
         Tab tab = mockTabActiveState(tabId, false);
         when(tab.getUrl()).thenReturn(JUnitTestGURLs.URL_1);
         when(tab.loadIfNeeded(anyBoolean())).thenReturn(true);

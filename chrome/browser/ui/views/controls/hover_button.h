@@ -11,10 +11,12 @@
 #include "base/callback_list.h"
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
 #include "base/types/pass_key.h"
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
 #include "ui/base/metadata/metadata_header_macros.h"
+#include "ui/color/color_variant.h"
 #include "ui/menus/simple_menu_model.h"
 #include "ui/views/controls/button/button.h"
 #include "ui/views/controls/button/menu_button.h"
@@ -140,7 +142,7 @@ class HoverButton : public views::LabelButton {
   // changed to a color that is not readable on the specified background.
   // Sets the title's enabled color to |color_id|, if present.
   void SetTitleTextStyle(views::style::TextStyle text_style,
-                         SkColor background_color,
+                         ui::ColorVariant background_color,
                          std::optional<ui::ColorId> color_id);
 
   // Set the text context and style of the subtitle.
@@ -188,6 +190,7 @@ class HoverButton : public views::LabelButton {
   void UpdateTooltipAndAccessibleName();
 
   void OnPressed(const ui::Event& event);
+  void UpdateFocusForHoverState(bool request_focus);
 
   // Create the label for subtitle or footer.
   std::unique_ptr<views::Label> CreateSecondaryLabel(
@@ -209,12 +212,14 @@ class HoverButton : public views::LabelButton {
 
   base::ScopedObservation<views::View, views::ViewObserver> label_observation_{
       this};
+
+  base::WeakPtrFactory<HoverButton> weak_ptr_factory_{this};
 };
 
 BEGIN_VIEW_BUILDER(, HoverButton, views::LabelButton)
 VIEW_BUILDER_METHOD(SetTitleTextStyle,
                     views::style::TextStyle,
-                    SkColor,
+                    ui::ColorVariant,
                     std::optional<ui::ColorId>)
 END_VIEW_BUILDER
 

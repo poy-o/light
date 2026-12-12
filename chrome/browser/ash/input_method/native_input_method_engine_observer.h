@@ -22,6 +22,7 @@
 #include "chrome/browser/ui/ash/keyboard/chrome_keyboard_controller_client.h"
 #include "chromeos/ash/services/ime/public/cpp/assistive_suggestions.h"
 #include "chromeos/ash/services/ime/public/mojom/connection_factory.mojom.h"
+#include "chromeos/ash/services/ime/public/mojom/ime_service.mojom.h"
 #include "chromeos/ash/services/ime/public/mojom/input_engine.mojom.h"
 #include "chromeos/ash/services/ime/public/mojom/input_method.mojom.h"
 #include "chromeos/ash/services/ime/public/mojom/input_method_host.mojom.h"
@@ -177,7 +178,8 @@ class NativeInputMethodEngineObserver : public InputMethodEngineObserver,
   void OnConnectionFactoryBound(bool bound);
 
   void ConnectToImeService(const std::string& engine_id);
-  void DisconnectFromImeService();
+  void ResetEngineConnection();
+  void OnInputEngineManagerDisconnected();
 
   void HandleOnFocusAsyncForNativeMojoEngine(
       const std::string& engine_id,

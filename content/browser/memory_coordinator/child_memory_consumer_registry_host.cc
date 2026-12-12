@@ -12,10 +12,10 @@
 #include "base/hash/hash.h"
 #include "base/notreached.h"
 #include "base/scoped_observation.h"
-#include "content/common/buildflags.h"
 #include "content/common/memory_coordinator/constants.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/render_process_host_observer.h"
+#include "content/public/common/buildflags.h"
 #include "mojo/public/cpp/bindings/message.h"
 
 namespace content {
@@ -217,6 +217,12 @@ void ChildMemoryConsumerRegistryHost::ClearOverrideLimit(
     uint32_t consumer_id,
     base::MemoryLimit policy_limit) {
   coordinator_remote_->ClearOverrideLimit(consumer_id, policy_limit);
+}
+
+void ChildMemoryConsumerRegistryHost::ReclaimMemory(
+    base::MemoryConsumerTraits::MemoryType memory_type,
+    base::MemoryLimit memory_limit) {
+  coordinator_remote_->ReclaimMemory(memory_type, memory_limit);
 }
 
 #if BUILDFLAG(ENABLE_MEMORY_COORDINATOR_INTERNALS)

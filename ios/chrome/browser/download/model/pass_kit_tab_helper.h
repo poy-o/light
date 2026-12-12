@@ -8,18 +8,17 @@
 #import <Foundation/Foundation.h>
 
 #import <memory>
-#import <set>
 
-#import "base/containers/unique_ptr_adapters.h"
+#import "base/feature_list.h"
 #import "base/memory/raw_ptr.h"
 #import "base/memory/weak_ptr.h"
+#import "base/metrics/field_trial_params.h"
 #import "base/scoped_observation.h"
 #import "ios/chrome/browser/shared/model/utils/rust_unzipper.h"
 #import "ios/web/public/download/download_task_observer.h"
 #import "ios/web/public/web_state_observer.h"
 #import "ios/web/public/web_state_user_data.h"
 
-@class RustUnzipper;
 @protocol WebContentCommands;
 namespace web {
 class DownloadTask;
@@ -27,15 +26,42 @@ class NavigationContext;
 class WebState;
 }  // namespace web
 
-// Key of the UMA Download.IOSDownloadPassKitResult histogram.
-extern const char kUmaDownloadPassKitResult[];
-extern const char kUmaDownloadBundledPassKitResult[];
+// Keys of the UMA Download.IOSDownload*PassKitResult histograms.
+inline constexpr char kUmaDownloadPassKitResult[] =
+    "Download.IOSDownloadPassKitResult";
+inline constexpr char kUmaDownloadBundledPassKitResult[] =
+    "Download.IOSDownloadBundledPassKitResult";
+
+// Enables enforcing a maximum size limit on PassKit downloads and `.pkpasses`
+// bundle extraction.
+BASE_DECLARE_FEATURE(kIOSPassKitDownloadSizeLimit);
+
+// Default maximum allowed size in bytes for a downloaded PassKit file and its
+// total inflated `.pkpasses` contents (10 MiB). Apple documents up to 10 passes
+// or 150 MB per bundle
+// (https://developer.apple.com/documentation/walletpasses/distributing-and-updating-a-pass#Create-a-bundle-of-passes),
+// but individual `.pkpass` files are typically a few hundred KiB and Chrome
+// holds downloaded and extracted buffers simultaneously in memory (~2x peak)
+// before `PKPass` parsing. A conservative 10 MiB default accommodates large
+// high-resolution bundles while bounding in-process memory usage, and can be
+// tuned via Finch based on `IOS.Download.PassKit.ExceededSizeLimit`.
+inline constexpr int kMaxPassKitDownloadBytes = 10 * 1024 * 1024;
+
+// Feature parameter overriding the maximum allowed PassKit download and
+// inflated bundle size in bytes when `kIOSPassKitDownloadSizeLimit` is enabled.
+// Non-positive values fall back to `kMaxPassKitDownloadBytes`.
+extern const base::FeatureParam<int> kIOSPassKitDownloadSizeLimitBytes;
+
+// Histogram recording the size (in MiB) of PassKit downloads rejected for
+// exceeding the configured size limit.
+inline constexpr char kIOSPassKitDownloadExceededSizeLimitHistogram[] =
+    "IOS.Download.PassKit.ExceededSizeLimit";
 
 // Enum for the Download.IOSDownloadPassKitResult UMA histogram to report the
 // results of the PassKit download.
 // Note: This enum is used to back the DownloadPassKitResult UMA enum, and
 // should be treated as append-only.
-// LINT.IfChange
+// LINT.IfChange(DownloadPassKitResult)
 enum class DownloadPassKitResult {
   kSuccessful = 0,
   // PassKit download failed for a reason other than wrong MIME type or 401/403
@@ -51,9 +77,13 @@ enum class DownloadPassKitResult {
   // There was a failure when parsing some pass kit data, but the parsing
   // succeeded on some passes.
   kPartialFailure = 5,
-  kMaxValue = kPartialFailure,
+  // PassKit download exceeded the configured download size limit.
+  kDownloadSizeLimitExceeded = 6,
+  // `.pkpasses` archive extraction exceeded configured size or entry limits.
+  kUnzipLimitExceeded = 7,
+  kMaxValue = kUnzipLimitExceeded,
 };
-// LINT.ThenChange(/tools/metrics/histograms/enums.xml)
+// LINT.ThenChange(/tools/metrics/histograms/metadata/download/enums.xml:DownloadPassKitResult)
 
 // TabHelper which downloads pkpass file, constructs PKPass object and passes
 // that PKPass to the delegate.
@@ -67,8 +97,9 @@ class PassKitTabHelper : public web::WebStateUserData<PassKitTabHelper>,
   ~PassKitTabHelper() override;
 
   // Asynchronously downloads pkpass file using the given `task` when the
-  // WebState is visible; downloads triggered while hidden are dropped. Asks
-  // delegate to present "Add pkpass" dialog when the download is complete.
+  // WebState is visible; downloads triggered while hidden are dropped, and any
+  // prior in-progress download is cancelled. Asks delegate to present "Add
+  // pkpass" dialog when the download is complete.
   virtual void Download(std::unique_ptr<web::DownloadTask> task);
 
   // Set the web content handler, used to display the passkit UI.
@@ -91,8 +122,8 @@ class PassKitTabHelper : public web::WebStateUserData<PassKitTabHelper>,
   // web::DownloadTaskObserver overrides:
   void OnDownloadUpdated(web::DownloadTask* task) override;
 
-  // Cancels and clears all in-flight download tasks and invalidates pending
-  // asynchronous callbacks.
+  // Cancels the active download task and invalidates pending asynchronous
+  // callbacks.
   void CancelPendingDownloads();
 
   // Called when the downloaded data of bundled passkits is available.
@@ -113,12 +144,8 @@ class PassKitTabHelper : public web::WebStateUserData<PassKitTabHelper>,
 
   raw_ptr<web::WebState> web_state_;
   __weak id<WebContentCommands> handler_ = nil;
-  // Set of unfinished download tasks.
-  std::set<std::unique_ptr<web::DownloadTask>, base::UniquePtrComparator>
-      tasks_;
-
-  // Util used for unzipping through Rust.
-  RustUnzipper* unzipper_;
+  // Currently active download task, if any.
+  std::unique_ptr<web::DownloadTask> task_;
 
   base::ScopedObservation<web::WebState, web::WebStateObserver>
       web_state_observation_{this};

@@ -5,24 +5,32 @@
 assert(!is_android)
 
 source_set("launchpad") {
-  public = [ "launchpad_page_handler.h" ]
-  sources = [ "launchpad_page_handler.cc" ]
+  public = [
+    "launchpad_deadline_formatter.h",
+    "launchpad_page_handler.h",
+  ]
+  sources = [
+    "launchpad_deadline_formatter.cc",
+    "launchpad_page_handler.cc",
+  ]
 
   public_deps = [
     "//base",
+    "//chrome/browser/launchpad:types",
     "//chrome/browser/launchpad/mojom:mojo_bindings",
     "//mojo/public/cpp/bindings",
   ]
 
   deps = [
+    "//base:i18n",
     "//chrome/browser/launchpad",
-    "//chrome/browser/launchpad:types",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/tabs:tab_strip",
     "//chrome/browser/ui/webui:webui_util",
     "//components/tab_groups",
     "//content/public/browser",
+    "//third_party/abseil-cpp:absl",
     "//ui/base",
     "//ui/base/mojom",
     "//url",
@@ -31,7 +39,10 @@ source_set("launchpad") {
 
 source_set("unit_tests") {
   testonly = true
-  sources = [ "launchpad_page_handler_unittest.cc" ]
+  sources = [
+    "launchpad_deadline_formatter_unittest.cc",
+    "launchpad_page_handler_unittest.cc",
+  ]
 
   deps = [
     ":launchpad",
@@ -63,6 +74,7 @@ source_set("unit_tests") {
     "//content/public/browser",
     "//content/test:test_support",
     "//mojo/public/cpp/bindings",
+    "//mojo/public/cpp/test_support:test_utils",
     "//testing/gmock",
     "//testing/gtest",
     "//ui/base",

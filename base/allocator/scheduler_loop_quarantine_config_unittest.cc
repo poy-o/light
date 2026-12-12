@@ -364,68 +364,6 @@ TEST(SchedulerLoopQuarantineConfigTest, ZapMax) {
   EXPECT_EQ(partition_alloc::BucketIndexLookup::kMaxBucketSize, config.zap_max);
 }
 
-constexpr char kCapacityUnlimitedConfigJSON[] = R"({
-  "browser": {
-    "main": {
-      "enable-quarantine": true,
-      "capacity-unlimited": true
-    },
-    "io": {
-      "enable-quarantine": true,
-      "capacity-unlimited": false
-    },
-    "viz-compositor": {
-      "enable-quarantine": true,
-      "branch-capacity-in-bytes": 2147483647
-    },
-    "compositor-gpu": {
-      "enable-quarantine": true,
-      "capacity-unlimited": false,
-      "branch-capacity-in-bytes": 2147483647
-    },
-    "*": {
-      "enable-quarantine": true,
-      "branch-capacity-in-bytes": 1024
-    },
-  },
-})";
-
-TEST(SchedulerLoopQuarantineConfigTest, CapacityUnlimited) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeatureWithParameters(
-      base::features::kPartitionAllocSchedulerLoopQuarantine,
-      {{base::features::kPartitionAllocSchedulerLoopQuarantineConfig.name,
-        kCapacityUnlimitedConfigJSON}});
-
-  partition_alloc::internal::SchedulerLoopQuarantineConfig config;
-
-  config = GetSchedulerLoopQuarantineConfiguration(
-      "browser", SchedulerLoopQuarantineBranchType::kMain);
-  EXPECT_TRUE(config.capacity_unlimited);
-
-  config = GetSchedulerLoopQuarantineConfiguration(
-      "browser", SchedulerLoopQuarantineBranchType::kIO);
-  EXPECT_FALSE(config.capacity_unlimited);
-
-  // Fallback: branch-capacity-in-bytes == INT_MAX sets capacity_unlimited to
-  // true when "capacity-unlimited" is omitted.
-  config = GetSchedulerLoopQuarantineConfiguration(
-      "browser", SchedulerLoopQuarantineBranchType::kVizCompositor);
-  EXPECT_TRUE(config.capacity_unlimited);
-  EXPECT_EQ(2147483647u, config.branch_capacity_in_bytes);
-
-  // Explicit "capacity-unlimited" takes precedence over INT_MAX fallback.
-  config = GetSchedulerLoopQuarantineConfiguration(
-      "browser", SchedulerLoopQuarantineBranchType::kCompositorGpu);
-  EXPECT_FALSE(config.capacity_unlimited);
-  EXPECT_EQ(2147483647u, config.branch_capacity_in_bytes);
-
-  // Defaults to false.
-  config = GetSchedulerLoopQuarantineConfiguration(
-      "browser", SchedulerLoopQuarantineBranchType::kThreadLocalDefault);
-  EXPECT_FALSE(config.capacity_unlimited);
-}
-
 constexpr char kInvalidTestingConfigJSON[] = "nyan";
 
 TEST(SchedulerLoopQuarantineConfigTest, InvalidConfig) {
@@ -601,6 +539,270 @@ TEST(SchedulerLoopQuarantineConfigTest, HasSchedulerLoopQuarantineTaskControl) {
   EXPECT_TRUE(HasSchedulerLoopQuarantineTaskControl("network"));
   // Enables neither.
   EXPECT_FALSE(HasSchedulerLoopQuarantineTaskControl("renderer"));
+}
+
+TEST(SchedulerLoopQuarantineConfigTest, ActivateLazily) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      base::features::kPartitionAllocSchedulerLoopQuarantine,
+      {{base::features::kPartitionAllocSchedulerLoopQuarantineConfig.name, R"({
+          "*": {
+            "amsc": {
+              "enable-quarantine": true
+            },
+            "main": {
+              "enable-quarantine": true
+            }
+          },
+          "browser": {
+            "main": {
+              "enable-quarantine": true,
+              "activate-lazily": true
+            }
+          },
+          "renderer": {
+            "*": {
+              "enable-quarantine": true,
+              "activate-lazily": true
+            },
+            "main": {
+              "enable-quarantine": true,
+              "activate-lazily": true
+            }
+          },
+          "gpu-process": {
+            "*": {
+              "enable-quarantine": true
+            },
+            "main": {
+              "enable-quarantine": true,
+              "activate-lazily": true
+            }
+          },
+          "utility.disabled": {
+            "main": {
+              "enable-quarantine": false,
+              "activate-lazily": true
+            }
+          }
+        })"}});
+
+  // `browser/main` overrides wildcard `*/main` with `activate-lazily: true`.
+  partition_alloc::internal::SchedulerLoopQuarantineConfig config =
+      GetSchedulerLoopQuarantineConfiguration(
+          "browser", SchedulerLoopQuarantineBranchType::kMain);
+  EXPECT_TRUE(config.enable_quarantine);
+  EXPECT_TRUE(config.activate_lazily);
+
+  // `amsc` defaults `activate_lazily` to false.
+  config = GetSchedulerLoopQuarantineConfiguration(
+      "browser", SchedulerLoopQuarantineBranchType::kSanitizedObject);
+  EXPECT_TRUE(config.enable_quarantine);
+  EXPECT_FALSE(config.activate_lazily);
+
+  // `browser` has only a lazy MiracleObject branch (AMSC excluded, wildcard
+  // `*/main` shadowed by `browser/main`).
+  MiracleObjectActivationConfig activation =
+      GetMiracleObjectActivationConfig("browser");
+  EXPECT_FALSE(activation.has_eager_branch);
+  EXPECT_TRUE(activation.has_lazy_branch);
+
+  // `renderer` has lazy `*` and lazy `main`.
+  activation = GetMiracleObjectActivationConfig("renderer");
+  EXPECT_FALSE(activation.has_eager_branch);
+  EXPECT_TRUE(activation.has_lazy_branch);
+
+  // `gpu-process` has eager `*` and lazy `main`.
+  activation = GetMiracleObjectActivationConfig("gpu-process");
+  EXPECT_TRUE(activation.has_eager_branch);
+  EXPECT_TRUE(activation.has_lazy_branch);
+
+  // `utility.eager` inherits eager `*/main`.
+  config = GetSchedulerLoopQuarantineConfiguration(
+      "utility.eager", SchedulerLoopQuarantineBranchType::kMain);
+  EXPECT_TRUE(config.enable_quarantine);
+  EXPECT_FALSE(config.activate_lazily);
+  activation = GetMiracleObjectActivationConfig("utility.eager");
+  EXPECT_TRUE(activation.has_eager_branch);
+  EXPECT_FALSE(activation.has_lazy_branch);
+
+  // `utility.disabled` overrides `main` with `enable-quarantine: false`, so
+  // `activate-lazily: true` does not report an active lazy branch.
+  activation = GetMiracleObjectActivationConfig("utility.disabled");
+  EXPECT_FALSE(activation.has_eager_branch);
+  EXPECT_FALSE(activation.has_lazy_branch);
+}
+
+TEST(SchedulerLoopQuarantineConfigTest, ActivateLazilyUnsupportedBranches) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      base::features::kPartitionAllocSchedulerLoopQuarantine,
+      {{base::features::kPartitionAllocSchedulerLoopQuarantineConfig.name, R"({
+          "browser": {
+            "global": {
+              "enable-quarantine": true,
+              "activate-lazily": true
+            },
+            "amsc": {
+              "enable-quarantine": true,
+              "activate-lazily": true
+            }
+          },
+          "gpu-process": {
+            "viz-compositor": {
+              "enable-quarantine": true,
+              "activate-lazily": true
+            },
+            "compositor-gpu": {
+              "enable-quarantine": true,
+              "activate-lazily": true
+            }
+          },
+          "utility.amsc_only": {
+            "amsc": {
+              "enable-quarantine": true,
+              "activate-lazily": true
+            }
+          }
+        })"}});
+
+  // Non-thread-bound branches (`global` and `amsc`) parse `activate-lazily` as
+  // configured (silently ignored at branch configuration time).
+  partition_alloc::internal::SchedulerLoopQuarantineConfig config =
+      GetSchedulerLoopQuarantineConfiguration(
+          "browser", SchedulerLoopQuarantineBranchType::kGlobal);
+  EXPECT_TRUE(config.enable_quarantine);
+  EXPECT_TRUE(config.activate_lazily);
+
+  config = GetSchedulerLoopQuarantineConfiguration(
+      "browser", SchedulerLoopQuarantineBranchType::kSanitizedObject);
+  EXPECT_TRUE(config.enable_quarantine);
+  EXPECT_TRUE(config.activate_lazily);
+
+  // `global` ignores `activate-lazily`, so `GetMiracleObjectActivationConfig()`
+  // classifies it as eager.
+  MiracleObjectActivationConfig activation =
+      GetMiracleObjectActivationConfig("browser");
+  EXPECT_TRUE(activation.has_eager_branch);
+  EXPECT_FALSE(activation.has_lazy_branch);
+
+  // Thread-bound MiracleObject branches support `activate-lazily: true`.
+  config = GetSchedulerLoopQuarantineConfiguration(
+      "gpu-process", SchedulerLoopQuarantineBranchType::kVizCompositor);
+  EXPECT_TRUE(config.enable_quarantine);
+  EXPECT_TRUE(config.activate_lazily);
+
+  config = GetSchedulerLoopQuarantineConfiguration(
+      "gpu-process", SchedulerLoopQuarantineBranchType::kCompositorGpu);
+  EXPECT_TRUE(config.enable_quarantine);
+  EXPECT_TRUE(config.activate_lazily);
+
+  activation = GetMiracleObjectActivationConfig("gpu-process");
+  EXPECT_FALSE(activation.has_eager_branch);
+  EXPECT_TRUE(activation.has_lazy_branch);
+
+  // `amsc` is excluded from MiracleObject activation config even when enabled.
+  config = GetSchedulerLoopQuarantineConfiguration(
+      "utility.amsc_only", SchedulerLoopQuarantineBranchType::kSanitizedObject);
+  EXPECT_TRUE(config.enable_quarantine);
+  EXPECT_TRUE(config.activate_lazily);
+  activation = GetMiracleObjectActivationConfig("utility.amsc_only");
+  EXPECT_FALSE(activation.has_eager_branch);
+  EXPECT_FALSE(activation.has_lazy_branch);
+}
+
+TEST(SchedulerLoopQuarantineConfigTest, BrowserMainActivateLazilyDefault) {
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitAndEnableFeatureWithParameters(
+        base::features::kPartitionAllocSchedulerLoopQuarantine,
+        {{base::features::kPartitionAllocSchedulerLoopQuarantineConfig.name,
+          R"({
+            "browser": {
+              "main": {
+                "enable-quarantine": true
+              }
+            },
+            "gpu-process": {
+              "*": {
+                "enable-quarantine": true
+              }
+            },
+            "renderer": {
+              "main": {
+                "enable-quarantine": true
+              }
+            }
+          })"}});
+
+    // Omitting `activate-lazily` defaults to true on `browser/main` so live
+    // Finch configs preserve historic deferred browser startup.
+    partition_alloc::internal::SchedulerLoopQuarantineConfig config =
+        GetSchedulerLoopQuarantineConfiguration(
+            "browser", SchedulerLoopQuarantineBranchType::kMain);
+    EXPECT_TRUE(config.enable_quarantine);
+    EXPECT_TRUE(config.activate_lazily);
+
+    MiracleObjectActivationConfig activation =
+        GetMiracleObjectActivationConfig("browser");
+    EXPECT_FALSE(activation.has_eager_branch);
+    EXPECT_TRUE(activation.has_lazy_branch);
+
+    // Other processes still default `activate-lazily` to false (eager) so
+    // processes without an `ActivateMiracleObject()` call site (like
+    // `gpu-process`) stay active immediately.
+    config = GetSchedulerLoopQuarantineConfiguration(
+        "gpu-process", SchedulerLoopQuarantineBranchType::kThreadLocalDefault);
+    EXPECT_TRUE(config.enable_quarantine);
+    EXPECT_FALSE(config.activate_lazily);
+    activation = GetMiracleObjectActivationConfig("gpu-process");
+    EXPECT_TRUE(activation.has_eager_branch);
+    EXPECT_FALSE(activation.has_lazy_branch);
+
+    config = GetSchedulerLoopQuarantineConfiguration(
+        "renderer", SchedulerLoopQuarantineBranchType::kMain);
+    EXPECT_TRUE(config.enable_quarantine);
+    EXPECT_FALSE(config.activate_lazily);
+    activation = GetMiracleObjectActivationConfig("renderer");
+    EXPECT_TRUE(activation.has_eager_branch);
+    EXPECT_FALSE(activation.has_lazy_branch);
+  }
+
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitAndEnableFeatureWithParameters(
+        base::features::kPartitionAllocSchedulerLoopQuarantine,
+        {{base::features::kPartitionAllocSchedulerLoopQuarantineConfig.name,
+          R"({
+            "browser": {
+              "main": {
+                "enable-quarantine": true,
+                "activate-lazily": false
+              },
+              "io": {
+                "enable-quarantine": true
+              }
+            }
+          })"}});
+
+    // Explicit `"activate-lazily": false` overrides the `browser/main` default.
+    partition_alloc::internal::SchedulerLoopQuarantineConfig config =
+        GetSchedulerLoopQuarantineConfiguration(
+            "browser", SchedulerLoopQuarantineBranchType::kMain);
+    EXPECT_TRUE(config.enable_quarantine);
+    EXPECT_FALSE(config.activate_lazily);
+
+    // Non-main browser branches also default to false.
+    config = GetSchedulerLoopQuarantineConfiguration(
+        "browser", SchedulerLoopQuarantineBranchType::kIO);
+    EXPECT_TRUE(config.enable_quarantine);
+    EXPECT_FALSE(config.activate_lazily);
+
+    MiracleObjectActivationConfig activation =
+        GetMiracleObjectActivationConfig("browser");
+    EXPECT_TRUE(activation.has_eager_branch);
+    EXPECT_FALSE(activation.has_lazy_branch);
+  }
 }
 
 }  // namespace

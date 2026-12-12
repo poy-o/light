@@ -1,0 +1,160 @@
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+package org.chromium.chrome.browser.ui.signin.fullscreen_signin;
+
+import static org.chromium.build.NullUtil.assertNonNull;
+
+import androidx.annotation.IntDef;
+
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.browser.ui.signin.fullscreen_signin.FullscreenSigninEffect.NotifyInitialLoadCompleted;
+import org.chromium.chrome.browser.ui.signin.fullscreen_signin.FullscreenSigninEffect.RecordLoadCompleted;
+import org.chromium.chrome.browser.ui.signin.fullscreen_signin.FullscreenSigninEffect.RecordSigninFunnelEvent;
+import org.chromium.chrome.browser.ui.signin.fullscreen_signin.FullscreenSigninEffect.SubscribeToLoadInputs;
+import org.chromium.chrome.browser.ui.signin.fullscreen_signin.FullscreenSigninEvent.AccountsUpdated;
+import org.chromium.chrome.browser.ui.signin.fullscreen_signin.FullscreenSigninEvent.ChildAccountStatusLoaded;
+import org.chromium.chrome.browser.ui.signin.fullscreen_signin.FullscreenSigninEvent.MediatorCreated;
+import org.chromium.chrome.browser.ui.signin.fullscreen_signin.FullscreenSigninEvent.NativeReady;
+import org.chromium.chrome.browser.ui.signin.fullscreen_signin.FullscreenSigninEvent.PoliciesLoaded;
+import org.chromium.components.signin.metrics.SigninFunnelEvent;
+import org.chromium.google_apis.gaia.CoreAccountId;
+
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Owns the fullscreen sign-in screen's state and transitions ({@code handle(event) -> effects}).
+ */
+@NullMarked
+final class FullscreenSigninStateMachine {
+    @IntDef({Phase.LOADING, Phase.READY})
+    @Retention(RetentionPolicy.SOURCE)
+    @interface Phase {
+        /** Waiting for the load inputs. */
+        int LOADING = 0;
+
+        /** Loading has finished. */
+        int READY = 1;
+    }
+
+    /**
+     * Read-only view of external state. Implementations must have no side effects and must not
+     * dispatch events. Values that must stay fixed across an async flow (e.g. policies or the
+     * account selected on Continue) should be copied into fields when the flow starts.
+     */
+    interface ExternalState {
+        /** The account IDs, or null until native is initialized and the accounts have loaded. */
+        @Nullable List<CoreAccountId> getAccountIdsIfLoaded();
+
+        boolean arePoliciesLoaded();
+
+        boolean isChildAccountStatusLoaded();
+
+        /** Whether sign-in is supported. Needs native and policies loaded. */
+        boolean isSigninSupported();
+    }
+
+    private final ExternalState mExternalState;
+    private @Phase int mPhase = Phase.LOADING;
+    private @Nullable CoreAccountId mSelectedAccountId;
+
+    FullscreenSigninStateMachine(ExternalState externalState) {
+        mExternalState = externalState;
+    }
+
+    @Phase
+    int getPhase() {
+        return mPhase;
+    }
+
+    /** The selected account's ID, or null while loading or if there are no accounts. */
+    @Nullable CoreAccountId getSelectedAccountId() {
+        return mSelectedAccountId;
+    }
+
+    /** Updates the state for {@code event} and returns its effects in order. */
+    List<FullscreenSigninEffect> handle(FullscreenSigninEvent event) {
+        List<FullscreenSigninEffect> effects = new ArrayList<>();
+        switch (event) {
+            case MediatorCreated _ -> onMediatorCreated(effects);
+            case NativeReady _ ->
+                    maybeFinishLoading(effects, FullscreenSigninLoadPoint.NATIVE_INITIALIZATION);
+            case PoliciesLoaded _ ->
+                    maybeFinishLoading(effects, FullscreenSigninLoadPoint.POLICY_LOAD);
+            case ChildAccountStatusLoaded _ ->
+                    maybeFinishLoading(effects, FullscreenSigninLoadPoint.CHILD_STATUS_LOAD);
+            case AccountsUpdated _ -> {
+                if (mPhase == Phase.LOADING) {
+                    maybeFinishLoading(effects, FullscreenSigninLoadPoint.ACCOUNT_FETCHING);
+                } else {
+                    updateSelectedAccount(assertNonNull(mExternalState.getAccountIdsIfLoaded()));
+                }
+            }
+        }
+        return List.copyOf(effects);
+    }
+
+    private void onMediatorCreated(List<FullscreenSigninEffect> effects) {
+        assert mPhase == Phase.LOADING;
+        // A screen that's ready as soon as it's created waited for nothing, so there's no load to
+        // record and nothing to subscribe to.
+        // TODO(crbug.com/579875669): Consider, with the metrics owners, always recording the load
+        // histograms and recording the native-initialized histogram as soon as native is seen. That
+        // would remove the special cases for construction.
+        if (!maybeFinishLoading(effects, /* slowestLoadPoint= */ null)) {
+            effects.add(SubscribeToLoadInputs.INSTANCE);
+        }
+    }
+
+    private boolean maybeFinishLoading(
+            List<FullscreenSigninEffect> effects,
+            @FullscreenSigninLoadPoint @Nullable Integer slowestLoadPoint) {
+        if (mPhase != Phase.LOADING) return false;
+        // TODO(crbug.com/579875669): Track readiness per event once FullscreenSigninMediatorLegacy
+        // is removed (live checks match legacy, so changing this shifts
+        // MobileFre.SlowestLoadPoint).
+        // Non-null accountIds also guarantees native is initialized (required by
+        // isSigninSupported() below).
+        List<CoreAccountId> accountIds = mExternalState.getAccountIdsIfLoaded();
+        if (accountIds == null
+                || !mExternalState.isChildAccountStatusLoaded()
+                || !mExternalState.arePoliciesLoaded()) {
+            return false;
+        }
+        // Sign-in support is checked only now: policies can disallow sign-in, and they've only been
+        // applied once they've loaded.
+        setPhase(Phase.READY);
+        updateSelectedAccount(accountIds);
+        if (mExternalState.isSigninSupported()) {
+            effects.add(
+                    new RecordSigninFunnelEvent(
+                            mSelectedAccountId != null
+                                    ? SigninFunnelEvent.PROMO_SHOWN_WITH_ACCOUNT
+                                    : SigninFunnelEvent.PROMO_SHOWN_NO_ACCOUNT));
+        }
+        // Notify the delegate before recording the load histograms: they measure the time until
+        // this point, so they include showing the loaded screen.
+        effects.add(NotifyInitialLoadCompleted.INSTANCE);
+        if (slowestLoadPoint != null) {
+            effects.add(new RecordLoadCompleted(slowestLoadPoint));
+        }
+        return true;
+    }
+
+    private void setPhase(@Phase int phase) {
+        assert mPhase == Phase.LOADING && phase == Phase.READY;
+        mPhase = phase;
+    }
+
+    private void updateSelectedAccount(List<CoreAccountId> accountIds) {
+        // TODO(crbug.com/579875669): As in the legacy mediator, select the preselected (config)
+        // or preferred account when there is one, and keep the current selection when the
+        // accounts change.
+        mSelectedAccountId = accountIds.isEmpty() ? null : accountIds.get(0);
+    }
+}

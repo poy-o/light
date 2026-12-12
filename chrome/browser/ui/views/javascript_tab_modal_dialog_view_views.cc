@@ -51,9 +51,7 @@ views::View* JavaScriptTabModalDialogViewViews::GetInitiallyFocusedView() {
 }
 
 void JavaScriptTabModalDialogViewViews::AddedToWidget() {
-  auto* bubble_frame_view = static_cast<views::BubbleFrameView*>(
-      GetWidget()->non_client_view()->frame_view());
-  bubble_frame_view->SetTitleView(CreateTitleOriginLabel(GetWindowTitle()));
+  SetTitleView(CreateTitleOriginLabel(GetWindowTitle()));
   if (!message_text_.empty()) {
     GetWidget()->GetRootView()->GetViewAccessibility().SetDescription(
         message_text_);
@@ -143,8 +141,28 @@ JavaScriptTabModalDialogViewViews::JavaScriptTabModalDialogViewViews(
 
   SetLayoutManager(std::make_unique<views::FillLayout>());
   AddChildViewRaw(message_box_view_.get());
+}
 
-  constrained_window::ShowWebModalDialogViews(this, parent_web_contents);
+// static
+base::WeakPtr<JavaScriptTabModalDialogViewViews>
+JavaScriptTabModalDialogViewViews::Create(
+    content::WebContents* parent_web_contents,
+    content::WebContents* alerting_web_contents,
+    const std::u16string& title,
+    content::JavaScriptDialogType dialog_type,
+    const std::u16string& message_text,
+    const std::u16string& default_prompt_text,
+    content::JavaScriptDialogManager::DialogClosedCallback dialog_callback,
+    base::OnceClosure dialog_force_closed_callback) {
+  auto* dialog = new JavaScriptTabModalDialogViewViews(
+      parent_web_contents, alerting_web_contents, title, dialog_type,
+      message_text, default_prompt_text, std::move(dialog_callback),
+      std::move(dialog_force_closed_callback));
+  // Get the WeakPtr before the widget takes ownership.
+  base::WeakPtr<JavaScriptTabModalDialogViewViews> weak_dialog =
+      dialog->weak_factory_.GetWeakPtr();
+  constrained_window::ShowWebModalDialogViews(dialog, parent_web_contents);
+  return weak_dialog;
 }
 
 // static
@@ -153,11 +171,12 @@ JavaScriptTabModalDialogViewViews::CreateAlertDialogForTesting(
     BrowserWindowInterface* browser,
     std::u16string title,
     std::u16string message) {
-  return new JavaScriptTabModalDialogViewViews(
-      browser->GetTabStripModel()->GetActiveWebContents(),
-      browser->GetTabStripModel()->GetActiveWebContents(), title,
-      content::JAVASCRIPT_DIALOG_TYPE_ALERT, message, std::u16string(),
-      base::NullCallback(), base::NullCallback());
+  auto* web_contents = browser->GetTabStripModel()->GetActiveWebContents();
+  base::WeakPtr<JavaScriptTabModalDialogViewViews> dialog = Create(
+      web_contents, web_contents, title, content::JAVASCRIPT_DIALOG_TYPE_ALERT,
+      message, std::u16string(), base::NullCallback(), base::NullCallback());
+  CHECK(dialog);
+  return dialog.get();
 }
 
 BEGIN_METADATA(JavaScriptTabModalDialogViewViews)
@@ -175,9 +194,8 @@ JavaScriptTabModalDialogManagerDelegateDesktop::CreateNewDialog(
     const std::u16string& default_prompt_text,
     content::JavaScriptDialogManager::DialogClosedCallback dialog_callback,
     base::OnceClosure dialog_force_closed_callback) {
-  return (new JavaScriptTabModalDialogViewViews(
-              web_contents_, alerting_web_contents, title, dialog_type,
-              message_text, default_prompt_text, std::move(dialog_callback),
-              std::move(dialog_force_closed_callback)))
-      ->weak_factory_.GetWeakPtr();
+  return JavaScriptTabModalDialogViewViews::Create(
+      web_contents_, alerting_web_contents, title, dialog_type, message_text,
+      default_prompt_text, std::move(dialog_callback),
+      std::move(dialog_force_closed_callback));
 }

@@ -52,7 +52,7 @@ class MockToolbarUIObserver : public toolbar_ui_api::mojom::ToolbarUIObserver {
               (toolbar_ui_api::mojom::FocusRequestTarget target),
               (override));
 
-  MOCK_METHOD(void, ShowSplitTabsContextMenu, (), (override));
+  MOCK_METHOD(void, ShowSplitTabsActionMenu, (), (override));
 
  private:
   mojo::Receiver<toolbar_ui_api::mojom::ToolbarUIObserver> receiver_{this};
@@ -147,6 +147,10 @@ class MockToolbarUIServiceDelegate
               (toolbar_ui_api::mojom::LhsChipIdentifier),
               (override));
   MOCK_METHOD(void,
+              OnLhsChipFocusChanged,
+              (toolbar_ui_api::mojom::LhsChipIdentifier, bool),
+              (override));
+  MOCK_METHOD(void,
               OnLhsChipExpandAnimationEnded,
               (toolbar_ui_api::mojom::LhsChipIdentifier),
               (override));
@@ -183,6 +187,11 @@ class MockToolbarUIServiceDelegate
               ShowExtensionContextMenu,
               (extensions_bar::mojom::ExtensionActionIdPtr,
                ui::mojom::MenuSourceType),
+              (override));
+  MOCK_METHOD(void,
+              UpdateExtensionHoverCard,
+              (const std::optional<std::string>&,
+               toolbar_ui_api::mojom::ExtensionHoverCardUpdateType),
               (override));
   MOCK_METHOD(
       (base::expected<toolbar_ui_api::mojom::AdjustOmniboxTextForCopyResultPtr,

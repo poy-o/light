@@ -209,40 +209,32 @@ class AccountMenuMediatorTest : public PlatformTest {
 
 #pragma mark - Test for ChromeAccountManagerServiceObserver
 
-// Checks that adding a secondary identity lead to updating the
-// consumer.
+// Checks that adding a secondary identity leads to updating the consumer.
 TEST_F(AccountMenuMediatorTest, TestAddSecondaryIdentity) {
-  FakeSystemIdentity* thirdIdentity = [FakeSystemIdentity fakeIdentity3];
-  // Initially, the user's name isn't known.
-  thirdIdentity.userFullName = nil;
-  thirdIdentity.userGivenName = nil;
+  IgnoreAccountListUpdatesWithNoAdditionsOrRemovals();
 
-  NSArray<NSString*>* gaiaIDsToKeep = @[
-    kSecondaryIdentity.gaiaId.ToNSString(), thirdIdentity.gaiaId.ToNSString()
-  ];
-  // Adding an identity triggers notifications from both
-  // -[<IdentityManagerObserving> accountsOnDeviceDidChange] and
-  // -[<IdentityManagerObserving> extendedAccountInfoDidUpdate:] .
   OCMExpect([consumer_mock_
-      updateAccountListWithGaiaIDsToAdd:@[ thirdIdentity.gaiaId.ToNSString() ]
+      updateAccountListWithGaiaIDsToAdd:@[
+        kSecondaryIdentity2.gaiaId.ToNSString()
+      ]
                         gaiaIDsToRemove:@[]
                           gaiaIDsToKeep:@[
                             kSecondaryIdentity.gaiaId.ToNSString()
                           ]]);
-  OCMExpect([consumer_mock_ updateAccountListWithGaiaIDsToAdd:@[]
-                                              gaiaIDsToRemove:@[]
-                                                gaiaIDsToKeep:gaiaIDsToKeep]);
-  fake_system_identity_manager_->AddIdentity(thirdIdentity);
+  fake_system_identity_manager_->AddIdentity(kSecondaryIdentity2);
+}
 
-  // Simulate that the identity gets updated (e.g. the username became known).
-  // This should result in another notification, even though the list of
-  // identities is unchanged.
-  thirdIdentity.userFullName = @"First Last";
-  thirdIdentity.userGivenName = @"First";
-  OCMExpect([consumer_mock_ updateAccountListWithGaiaIDsToAdd:@[]
-                                              gaiaIDsToRemove:@[]
-                                                gaiaIDsToKeep:gaiaIDsToKeep]);
-  fake_system_identity_manager_->FireIdentityUpdatedNotification(thirdIdentity);
+// Checks that updating a secondary identity leads to updating the consumer,
+// even though the list of identities is unchanged.
+TEST_F(AccountMenuMediatorTest, TestUpdateSecondaryIdentity) {
+  OCMExpect([consumer_mock_
+      updateAccountListWithGaiaIDsToAdd:@[]
+                        gaiaIDsToRemove:@[]
+                          gaiaIDsToKeep:@[
+                            kSecondaryIdentity.gaiaId.ToNSString()
+                          ]]);
+  fake_system_identity_manager_->FireIdentityUpdatedNotification(
+      kSecondaryIdentity);
 }
 
 // Checks that removing a secondary identity lead to updating the
@@ -733,4 +725,26 @@ TEST_F(AccountMenuMediatorTest, TestSigninDisabled) {
   OCMExpect([consumer_mock_ setUserInteractionsEnabled:NO]);
   GetApplicationContext()->GetLocalState()->SetBoolean(
       prefs::kSigninAllowedOnDevice, false);
+}
+
+// Tests that disconnecting the mediator interrupts an in-flight authentication
+// flow and clears it so subsequent disconnects do not interrupt it again.
+TEST_F(AccountMenuMediatorTest, TestDisconnectInterruptsAuthenticationFlow) {
+  const CGRect target = CGRect();
+  OCMExpect([consumer_mock_ switchingStarted]);
+  OCMExpect([consumer_mock_ setUserInteractionsEnabled:NO]);
+  OCMExpect([delegate_mock_ authenticationFlow:kSecondaryIdentity
+                                    anchorRect:target])
+      .andReturn(authentication_flow_mock_);
+  OCMExpect([authentication_flow_mock_
+      setDelegate:(id<AuthenticationFlowDelegate>)mediator_]);
+  OCMExpect([authentication_flow_mock_ startSignIn]);
+  [mediator_ accountTappedWithGaiaID:kSecondaryIdentity.gaiaId
+                          targetRect:target];
+  VerifyMock();
+
+  OCMExpect([authentication_flow_mock_ setDelegate:nil]);
+  OCMExpect([authentication_flow_mock_ interrupt]);
+  [mediator_ disconnect];
+  VerifyMock();
 }

@@ -173,6 +173,7 @@ class TouchToFillAutofillDelegate;
 class ValuablesDataManager;
 class AutofillAiPersonalContextAccessManager;
 class PersonalContextEntityMetadataManager;
+class PersonalContextNoticeTracker;
 class VotesUploader;
 class PasswordManagerAutofillHelperDelegate;
 class WalletPassAccessManager;
@@ -295,6 +296,7 @@ class AutofillClient {
   // Decisions that can be returned by the in-context SPII verification UI.
   // These values are persisted to logs. Entries should not be renumbered and
   // numeric values should never be reused.
+  // GENERATED_JAVA_ENUM_PACKAGE: org.chromium.components.autofill
   // LINT.IfChange(AutofillAiVerificationDecision)
   enum class AutofillAiVerificationDecision {
     // The user asked to hide the entity; the fill is undone and the entity is
@@ -499,6 +501,10 @@ class AutofillClient {
   // client.
   virtual personal_context::PersonalContextFirstRunService*
   GetPersonalContextFirstRunService();
+
+  // Returns the `PersonalContextNoticeTracker` instance for the tab of this
+  // client, or `nullptr` if unavailable.
+  virtual PersonalContextNoticeTracker* GetPersonalContextNoticeTracker();
 
   // Gets the AutocompleteHistoryManager instance associated with the client.
   virtual AutocompleteHistoryManager* GetAutocompleteHistoryManager() = 0;

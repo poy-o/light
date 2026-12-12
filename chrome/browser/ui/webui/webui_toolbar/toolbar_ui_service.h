@@ -83,6 +83,9 @@ class ToolbarUIService : public toolbar_ui_api::mojom::ToolbarUIService {
         toolbar_ui_api::mojom::LhsChipIdentifier identifier) = 0;
     virtual void OnLhsChipPointerExited(
         toolbar_ui_api::mojom::LhsChipIdentifier identifier) = 0;
+    virtual void OnLhsChipFocusChanged(
+        toolbar_ui_api::mojom::LhsChipIdentifier identifier,
+        bool focused) = 0;
     virtual void OnLhsChipExpandAnimationEnded(
         toolbar_ui_api::mojom::LhsChipIdentifier identifier) = 0;
     virtual void OnLhsChipCollapseAnimationEnded(
@@ -108,6 +111,9 @@ class ToolbarUIService : public toolbar_ui_api::mojom::ToolbarUIService {
     virtual void ShowExtensionContextMenu(
         extensions_bar::mojom::ExtensionActionIdPtr id,
         ui::mojom::MenuSourceType source) = 0;
+    virtual void UpdateExtensionHoverCard(
+        const std::optional<std::string>& extension_id,
+        toolbar_ui_api::mojom::ExtensionHoverCardUpdateType update_type) = 0;
     virtual base::expected<
         toolbar_ui_api::mojom::AdjustOmniboxTextForCopyResultPtr,
         mojo_base::mojom::ErrorPtr>
@@ -136,7 +142,7 @@ class ToolbarUIService : public toolbar_ui_api::mojom::ToolbarUIService {
 
   void OnToolbarStateChanged(const mojom::ToolbarState& state);
   void OnFocusRequested(toolbar_ui_api::mojom::FocusRequestTarget target);
-  void ShowSplitTabsContextMenu();
+  void ShowSplitTabsActionMenu();
 
   // Blocks until every ToolbarUIObserver message sent so far has been
   // dispatched by the WebUI.
@@ -192,6 +198,9 @@ class ToolbarUIService : public toolbar_ui_api::mojom::ToolbarUIService {
       toolbar_ui_api::mojom::LhsChipIdentifier identifier) override;
   void OnLhsChipPointerExited(
       toolbar_ui_api::mojom::LhsChipIdentifier identifier) override;
+  void OnLhsChipFocusChanged(
+      toolbar_ui_api::mojom::LhsChipIdentifier identifier,
+      bool focused) override;
   void OnLhsChipExpandAnimationEnded(
       toolbar_ui_api::mojom::LhsChipIdentifier identifier) override;
   void OnLhsChipCollapseAnimationEnded(
@@ -217,6 +226,9 @@ class ToolbarUIService : public toolbar_ui_api::mojom::ToolbarUIService {
       extensions_bar::mojom::ExtensionActionIdPtr id) override;
   void ShowExtensionContextMenu(extensions_bar::mojom::ExtensionActionIdPtr id,
                                 ui::mojom::MenuSourceType source) override;
+  void UpdateExtensionHoverCard(
+      const std::optional<std::string>& extension_id,
+      toolbar_ui_api::mojom::ExtensionHoverCardUpdateType update_type) override;
   void AdjustOmniboxTextForCopy(
       const std::u16string& text,
       int32_t selection_start,

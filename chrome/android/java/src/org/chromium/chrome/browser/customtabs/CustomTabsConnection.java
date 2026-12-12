@@ -75,6 +75,7 @@ import org.chromium.chrome.browser.content.WebContentsFactory;
 import org.chromium.chrome.browser.customtabs.ClientManager.CalledWarmup;
 import org.chromium.chrome.browser.customtabs.HiddenTabHolder.HiddenTab;
 import org.chromium.chrome.browser.customtabs.HiddenTabHolder.SpeculationParams;
+import org.chromium.chrome.browser.customtabs.apptabs.TabbedCctServiceApi;
 import org.chromium.chrome.browser.customtabs.content.EngagementSignalsHandler;
 import org.chromium.chrome.browser.customtabs.features.branding.MismatchNotificationData;
 import org.chromium.chrome.browser.device.DeviceClassManager;
@@ -772,12 +773,15 @@ public class CustomTabsConnection {
         return origin != null && mClientManager.isFirstPartyOriginForSession(session, origin);
     }
 
-    private void enableExperimentIdsIfNecessary(@Nullable Bundle extras) {
+    @VisibleForTesting
+    void enableExperimentIdsIfNecessary(SessionHolder session, @Nullable Bundle extras) {
         ThreadUtils.assertOnUiThread();
         if (extras == null) return;
         int[] experimentIds =
                 IntentUtils.safeGetIntArray(extras, CustomTabIntentDataProvider.EXPERIMENT_IDS);
         if (experimentIds == null) return;
+        if (IntentHandler.hasAnyIncognitoExtra(extras)) return;
+        if (!isFirstParty(getClientPackageNameForSession(session))) return;
         // When ids are set through cct, they should not override existing ids.
         boolean override = false;
         UmaSessionStats.registerExternalExperiment(experimentIds, override);
@@ -794,7 +798,7 @@ public class CustomTabsConnection {
         // ran, so drop this speculative task if full browser initialization has not completed.
         if (!ChromeBrowserInitializer.getInstance().isFullBrowserInitialized()) return;
         try (TraceEvent e = TraceEvent.scoped("CustomTabsConnection.mayLaunchUrlOnUiThread")) {
-            enableExperimentIdsIfNecessary(extras);
+            enableExperimentIdsIfNecessary(session, extras);
 
             if (lowConfidence) {
                 lowConfidenceMayLaunchUrl(otherLikelyBundles);
@@ -817,7 +821,7 @@ public class CustomTabsConnection {
             bundle.putBoolean(AUTH_TAB_SUPPORTED_KEY, true);
             return bundle;
         }
-        return null;
+        return TabbedCctServiceApi.handleExtraCommand(commandName, args);
     }
 
     public boolean updateVisuals(
@@ -2095,6 +2099,16 @@ public class CustomTabsConnection {
     public void cancelSpeculation(@Nullable SessionHolder session) {
         ThreadUtils.assertOnUiThread();
         mHiddenTabHolder.destroyHiddenTab(session);
+    }
+
+    /**
+     * Cancels any preloaded hidden tab owned by {@code clientPackageName} whose account scope does
+     * not match {@code activeAccountId}.
+     */
+    public void cancelSpeculationIfAccountMismatch(
+            String clientPackageName, @Nullable String activeAccountId) {
+        ThreadUtils.assertOnUiThread();
+        mHiddenTabHolder.destroyHiddenTabIfAccountMismatch(clientPackageName, activeAccountId);
     }
 
     /*

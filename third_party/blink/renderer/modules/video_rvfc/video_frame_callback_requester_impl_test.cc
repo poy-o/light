@@ -7,9 +7,13 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <memory>
+#include <utility>
 
+#include "base/feature_list.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/raw_ref.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/time/time.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -23,8 +27,11 @@
 #include "third_party/blink/renderer/core/testing/page_test_base.h"
 #include "third_party/blink/renderer/core/timing/performance.h"
 #include "third_party/blink/renderer/core/timing/time_clamper.h"
+#include "third_party/blink/renderer/modules/mediastream/media_timestamp_clamper.h"
+#include "third_party/blink/renderer/platform/mediastream/media_stream_descriptor.h"
 #include "third_party/blink/renderer/platform/testing/empty_web_media_player.h"
 #include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
+#include "third_party/blink/renderer/platform/wtf/vector.h"
 
 using testing::_;
 using testing::ByMove;
@@ -40,6 +47,15 @@ namespace {
 // Not a multiple of the 100us or 5us clamping resolutions, so tests can
 // tell whether `mediaTime` was clamped.
 constexpr base::TimeDelta kMediaTime = base::Microseconds(3'141'593);
+
+constexpr int kNumBuckets = 64;
+
+// Returns a value in the middle of the `bucket`-th clamping bucket after 10 s.
+base::TimeDelta MidBucketOffset(int bucket) {
+  static constexpr base::TimeDelta kResolution =
+      base::Microseconds(TimeClamper::kCoarseResolutionMicroseconds);
+  return base::Seconds(10) + bucket * kResolution + kResolution / 2;
+}
 
 class MockWebMediaPlayer : public EmptyWebMediaPlayer {
  public:
@@ -133,8 +149,18 @@ class VfcRequesterParameterVerifierCallback
                         metadata->expectedDisplayTime(),
                         "expected_display_time");
 
-    VerifyTicksClamping(*expected.metadata.capture_begin_time,
-                        metadata->captureTime(), "capture_time");
+    if (base::FeatureList::IsEnabled(
+            kVideoFrameCallbackDedicatedMediaTimestampClamper)) {
+      EXPECT_EQ(MediaMonotonicTimeToRelativeTimeDelta(
+                    loader_->GetTiming().ReferenceMonotonicTime(),
+                    *expected.metadata.capture_begin_time,
+                    /*cross_origin_isolated_capability=*/false)
+                    .InMillisecondsF(),
+                metadata->captureTime());
+    } else {
+      VerifyTicksClamping(*expected.metadata.capture_begin_time,
+                          metadata->captureTime(), "capture_time");
+    }
 
     VerifyTicksClamping(*expected.metadata.receive_time,
                         metadata->receiveTime(), "receive_time");
@@ -184,6 +210,23 @@ class VfcRequesterParameterVerifierCallback
   const Member<DocumentLoader> loader_;
 };
 
+class MetadataCapturingCallback final
+    : public VideoFrameRequestCallbackCollection::VideoFrameCallback {
+ public:
+  void Invoke(double /*now*/,
+              const VideoFrameCallbackMetadata* metadata) override {
+    media_time_seconds_ = metadata->mediaTime();
+    capture_time_ms_ = metadata->captureTime();
+  }
+
+  double MediaTimeSeconds() const { return media_time_seconds_; }
+  double CaptureTimeMs() const { return capture_time_ms_; }
+
+ private:
+  double media_time_seconds_ = 0;
+  double capture_time_ms_ = 0;
+};
+
 }  // namespace
 
 class VideoFrameCallbackRequesterImplTest : public PageTestBase {
@@ -203,9 +246,13 @@ class VideoFrameCallbackRequesterImplTest : public PageTestBase {
     video_ = MakeGarbageCollected<HTMLVideoElement>(GetDocument());
     GetDocument().body()->appendChild(video_);
 
-    video()->SetSrc(AtomicString("http://example.com/foo.mp4"));
+    LoadVideoSource();
     test::RunPendingTasks();
     UpdateAllLifecyclePhasesForTest();
+  }
+
+  virtual void LoadVideoSource() {
+    video()->SetSrc(AtomicString("http://example.com/foo.mp4"));
   }
 
   static double GetClampedTimeInSeconds(base::TimeDelta time,
@@ -235,8 +282,16 @@ class VideoFrameCallbackRequesterImplTest : public PageTestBase {
         function->ToV8Function(script_state));
   }
 
+  // Creates minimal frame presentation metadata with `presented_frames`.
+  static std::unique_ptr<VideoFramePresentationMetadata>
+  MakePresentationMetadata(uint32_t presented_frames) {
+    auto metadata = std::make_unique<VideoFramePresentationMetadata>();
+    metadata->presented_frames = presented_frames;
+    return metadata;
+  }
+
   void RegisterCallbackDirectly(
-      VfcRequesterParameterVerifierCallback* callback) {
+      VideoFrameRequestCallbackCollection::VideoFrameCallback* callback) {
     vfc_requester().RegisterCallbackForTest(callback);
   }
 
@@ -257,6 +312,43 @@ class VideoFrameCallbackRequesterImplNullMediaPlayerTest
                              /* allow_empty_client */ true),
                          nullptr);
   }
+};
+
+class VideoFrameCallbackRequesterImplMediaStreamTest
+    : public VideoFrameCallbackRequesterImplTest {
+ public:
+  void LoadVideoSource() final {
+    MediaStreamComponentVector empty_components;
+    video()->SetSrcObjectVariant(MakeGarbageCollected<MediaStreamDescriptor>(
+        empty_components, empty_components));
+  }
+
+  // Runs the callbacks once for a new frame with `media_time` and
+  // `capture_begin_time`, and returns the `mediaTime` and `captureTime` they
+  // received.
+  MetadataCapturingCallback* RunCallbacks(base::TimeDelta media_time,
+                                          base::TimeTicks capture_begin_time) {
+    EXPECT_EQ(video()->GetLoadType(), WebMediaPlayer::kLoadTypeMediaStream);
+    MetadataHelper::ReinitializeFields(Timing().ReferenceMonotonicTime());
+    std::unique_ptr<VideoFramePresentationMetadata> metadata =
+        MetadataHelper::CopyDefaultMedatada();
+    // Frames with an already presented frame count are skipped.
+    metadata->presented_frames = ++presented_frames_;
+    metadata->media_time = media_time;
+    metadata->metadata.capture_begin_time = capture_begin_time;
+    auto* callback = MakeGarbageCollected<MetadataCapturingCallback>();
+    RegisterCallbackDirectly(callback);
+    EXPECT_CALL(*media_player(), GetVideoFramePresentationMetadata())
+        .WillOnce(Return(ByMove(std::move(metadata))));
+    vfc_requester().OnExecution(10.0);
+    testing::Mock::VerifyAndClear(media_player());
+    return callback;
+  }
+
+  DocumentLoadTiming& Timing() { return GetDocument().Loader()->GetTiming(); }
+
+ private:
+  uint32_t presented_frames_ = 0;
 };
 
 TEST_F(VideoFrameCallbackRequesterImplTest, VerifyRequestVideoFrameCallback) {
@@ -399,6 +491,60 @@ TEST_F(VideoFrameCallbackRequesterImplTest, ClampedTimeInSecondsResolution) {
                     TimeClamper::kFineResolutionMicroseconds);
 }
 
+TEST_F(VideoFrameCallbackRequesterImplMediaStreamTest,
+       MediaStreamTimestampsUseDedicatedMediaClamper) {
+  const base::TimeTicks reference_time = Timing().ReferenceMonotonicTime();
+
+  // Checks that the dedicated media clamper is used instead of Performance's.
+  // Each TimeClamper derives a pseudorandom rounding threshold per 100 us
+  // bucket from its own secret, so for a value in the middle of a bucket two
+  // clampers round in opposite directions with probability 1/2. With
+  // Performance's clamper, all 64 buckets below would match. With the
+  // dedicated clamper, they all match only with probability 2^-64.
+  int diff_count = 0;
+  for (int bucket = 0; bucket < kNumBuckets; ++bucket) {
+    const base::TimeDelta offset = MidBucketOffset(bucket);
+    const base::TimeTicks capture_begin_time = reference_time + offset;
+    MetadataCapturingCallback* callback =
+        RunCallbacks(offset, capture_begin_time);
+    EXPECT_EQ(callback->MediaTimeSeconds(),
+              ClampMediaTimeResolutionAsTimeDelta(
+                  offset, /*cross_origin_isolated_capability=*/false)
+                  .InSecondsF());
+    EXPECT_EQ(callback->CaptureTimeMs(),
+              MediaMonotonicTimeToRelativeTimeDelta(
+                  reference_time, capture_begin_time,
+                  /*cross_origin_isolated_capability=*/false)
+                  .InMillisecondsF());
+    if (callback->MediaTimeSeconds() !=
+        GetClampedTimeInSeconds(offset,
+                                /*cross_origin_isolated_capability=*/false)) {
+      ++diff_count;
+    }
+  }
+  EXPECT_GT(diff_count, 0);
+}
+
+TEST_F(VideoFrameCallbackRequesterImplMediaStreamTest,
+       MediaStreamTimestampsUsePerformanceClamperWhenFlagDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      kVideoFrameCallbackDedicatedMediaTimestampClamper);
+  const base::TimeTicks reference_time = Timing().ReferenceMonotonicTime();
+
+  for (int bucket = 0; bucket < kNumBuckets; ++bucket) {
+    const base::TimeDelta offset = MidBucketOffset(bucket);
+    MetadataCapturingCallback* callback =
+        RunCallbacks(offset, reference_time + offset);
+    EXPECT_EQ(callback->MediaTimeSeconds(),
+              GetClampedTimeInSeconds(
+                  offset, /*cross_origin_isolated_capability=*/false));
+    EXPECT_EQ(callback->CaptureTimeMs(),
+              Performance::ClampTimeResolution(
+                  offset, /*cross_origin_isolated_capability=*/false));
+  }
+}
+
 TEST_F(VideoFrameCallbackRequesterImplTest, OnXrFrameData) {
   V8TestingScope scope;
 
@@ -421,6 +567,126 @@ TEST_F(VideoFrameCallbackRequesterImplTest, OnXrFrameData) {
   vfc_requester().OnImmersiveFrame();
 
   testing::Mock::VerifyAndClear(media_player());
+}
+
+TEST_F(VideoFrameCallbackRequesterImplTest,
+       ReentrantOnExecutionDefersUntilNextFrame) {
+  V8TestingScope scope;
+  Vector<int> order;
+  const base::TimeTicks now = base::TimeTicks::Now();
+
+  auto* fn1 = MakeGarbageCollected<MockFunction>();
+  auto* fn2 = MakeGarbageCollected<MockFunction>();
+  auto* fn3 = MakeGarbageCollected<MockFunction>();
+
+  EXPECT_CALL(*media_player(), RequestVideoFrameCallback()).Times(3);
+  EXPECT_CALL(*media_player(), GetVideoFramePresentationMetadata())
+      .WillOnce(
+          Return(ByMove(MakePresentationMetadata(/*presented_frames=*/1))))
+      .WillOnce(
+          Return(ByMove(MakePresentationMetadata(/*presented_frames=*/2))));
+
+  EXPECT_CALL(*fn1, Call(_, _)).WillOnce(testing::WithoutArgs([&] {
+    order.push_back(1);
+    vfc_requester().requestVideoFrameCallback(
+        GetCallback(scope.GetScriptState(), fn3));
+    SimulateFramePresented();
+    SimulateVideoFrameCallback(now + base::Milliseconds(16));
+    return ScriptValue();
+  }));
+  EXPECT_CALL(*fn2, Call(_, _)).WillOnce(testing::WithoutArgs([&] {
+    order.push_back(2);
+    return ScriptValue();
+  }));
+  EXPECT_CALL(*fn3, Call(_, _)).WillOnce(testing::WithoutArgs([&] {
+    order.push_back(3);
+    return ScriptValue();
+  }));
+
+  vfc_requester().requestVideoFrameCallback(
+      GetCallback(scope.GetScriptState(), fn1));
+  vfc_requester().requestVideoFrameCallback(
+      GetCallback(scope.GetScriptState(), fn2));
+  SimulateFramePresented();
+
+  SimulateVideoFrameCallback(now);
+  EXPECT_THAT(order, testing::ElementsAre(1, 2));
+
+  // Rescheduling after the outer call finishes ensures `fn3` runs on the next
+  // frame without needing another `SimulateFramePresented()` notification.
+  SimulateVideoFrameCallback(now + base::Milliseconds(32));
+  EXPECT_THAT(order, testing::ElementsAre(1, 2, 3));
+}
+
+TEST_F(VideoFrameCallbackRequesterImplTest,
+       ReentrantOnExecutionClearedPlayerResetsDeferredExecution) {
+  V8TestingScope scope;
+  const base::TimeTicks now = base::TimeTicks::Now();
+
+  auto* fn1 = MakeGarbageCollected<MockFunction>();
+  auto* fn2 = MakeGarbageCollected<MockFunction>();
+
+  EXPECT_CALL(*media_player(), RequestVideoFrameCallback()).Times(2);
+  EXPECT_CALL(*media_player(), GetVideoFramePresentationMetadata())
+      .WillOnce(
+          Return(ByMove(MakePresentationMetadata(/*presented_frames=*/1))));
+
+  EXPECT_CALL(*fn1, Call(_, _)).WillOnce(testing::WithoutArgs([&] {
+    vfc_requester().requestVideoFrameCallback(
+        GetCallback(scope.GetScriptState(), fn2));
+    SimulateFramePresented();
+    SimulateVideoFrameCallback(now + base::Milliseconds(16));
+    vfc_requester().OnWebMediaPlayerCleared();
+    return ScriptValue();
+  }));
+  EXPECT_CALL(*fn2, Call(_, _)).Times(0);
+
+  vfc_requester().requestVideoFrameCallback(
+      GetCallback(scope.GetScriptState(), fn1));
+  SimulateFramePresented();
+
+  SimulateVideoFrameCallback(now);
+  // Clearing the player resets `deferred_execution_`, so outer `OnExecution()`
+  // must not reschedule `fn2` for the next animation frame.
+  SimulateVideoFrameCallback(now + base::Milliseconds(32));
+}
+
+TEST_F(VideoFrameCallbackRequesterImplTest,
+       ReentrantOnExecutionWithEmptyCollectionDoesNotDefer) {
+  V8TestingScope scope;
+  const base::TimeTicks now = base::TimeTicks::Now();
+
+  auto* fn1 = MakeGarbageCollected<MockFunction>();
+  auto* canceled_fn = MakeGarbageCollected<MockFunction>();
+  auto* later_fn = MakeGarbageCollected<MockFunction>();
+
+  EXPECT_CALL(*media_player(), RequestVideoFrameCallback()).Times(3);
+  EXPECT_CALL(*media_player(), GetVideoFramePresentationMetadata())
+      .WillOnce(
+          Return(ByMove(MakePresentationMetadata(/*presented_frames=*/1))));
+
+  EXPECT_CALL(*fn1, Call(_, _)).WillOnce(testing::WithoutArgs([&] {
+    int canceled_id = vfc_requester().requestVideoFrameCallback(
+        GetCallback(scope.GetScriptState(), canceled_fn));
+    SimulateFramePresented();
+    vfc_requester().cancelVideoFrameCallback(canceled_id);
+    // Re-enter `OnExecution()` while `callback_collection_->IsEmpty()` is true.
+    SimulateVideoFrameCallback(now + base::Milliseconds(16));
+    // Register a callback afterwards without presenting a new frame; it must
+    // not be auto-scheduled by the empty re-entrant call above.
+    vfc_requester().requestVideoFrameCallback(
+        GetCallback(scope.GetScriptState(), later_fn));
+    return ScriptValue();
+  }));
+  EXPECT_CALL(*canceled_fn, Call(_, _)).Times(0);
+  EXPECT_CALL(*later_fn, Call(_, _)).Times(0);
+
+  vfc_requester().requestVideoFrameCallback(
+      GetCallback(scope.GetScriptState(), fn1));
+  SimulateFramePresented();
+
+  SimulateVideoFrameCallback(now);
+  SimulateVideoFrameCallback(now + base::Milliseconds(32));
 }
 
 TEST_F(VideoFrameCallbackRequesterImplNullMediaPlayerTest, VerifyNoCrash) {

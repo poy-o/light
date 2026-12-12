@@ -120,6 +120,7 @@ import org.chromium.chrome.browser.bookmarks.TabBookmarker;
 import org.chromium.chrome.browser.bookmarks.bar.BookmarkBarUtils;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProviderSupplier;
+import org.chromium.chrome.browser.browser_controls.BrowserControlsVisibilityManagerSupplier;
 import org.chromium.chrome.browser.compositor.CompositorViewHolder;
 import org.chromium.chrome.browser.compositor.CompositorViewHolderSupplier;
 import org.chromium.chrome.browser.compositor.layouts.LayoutManagerImpl;
@@ -130,7 +131,6 @@ import org.chromium.chrome.browser.desktop_site.DesktopSiteUtils;
 import org.chromium.chrome.browser.device.DeviceClassManager;
 import org.chromium.chrome.browser.devtools.DevToolsWindowAndroid;
 import org.chromium.chrome.browser.download.DownloadManagerService;
-import org.chromium.chrome.browser.download.DownloadUtils;
 import org.chromium.chrome.browser.download.items.OfflineContentAggregatorNotificationBridgeUiFactory;
 import org.chromium.chrome.browser.ephemeraltab.EphemeralTabCoordinator;
 import org.chromium.chrome.browser.ephemeraltab.EphemeralTabCoordinatorSupplier;
@@ -147,6 +147,7 @@ import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.fullscreen.BrowserControlsManager;
 import org.chromium.chrome.browser.fullscreen.BrowserControlsManagerSupplier;
 import org.chromium.chrome.browser.fullscreen.FullscreenManager;
+import org.chromium.chrome.browser.fullscreen.FullscreenManagerSupplier;
 import org.chromium.chrome.browser.glic.GlicEnabling;
 import org.chromium.chrome.browser.history.HistoryManagerUtils;
 import org.chromium.chrome.browser.homepage.HomepageManager;
@@ -281,7 +282,6 @@ import org.chromium.components.policy.CombinedPolicyProvider;
 import org.chromium.components.policy.CombinedPolicyProvider.PolicyChangeListener;
 import org.chromium.components.policy.EnterpriseInfo;
 import org.chromium.components.prefs.PrefService;
-import org.chromium.components.profile_metrics.BrowserProfileType;
 import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.components.web_distiller.core.WebDistillerUrlUtils;
 import org.chromium.components.webxr.XrDelegateProvider;
@@ -380,6 +380,8 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
     // TODO(crbug.com/40182241): Move ownership to RootUiCoordinator.
     private final SettableMonotonicObservableSupplier<BrowserControlsManager>
             mBrowserControlsManagerSupplier = ObservableSuppliers.createMonotonic();
+    private final SettableMonotonicObservableSupplier<FullscreenManager>
+            mFullscreenManagerSupplier = ObservableSuppliers.createMonotonic();
 
     protected final TabModelSelectorProfileSupplier mTabModelProfileSupplier =
             new TabModelSelectorProfileSupplier(mTabModelSelectorSupplier);
@@ -738,12 +740,16 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
         ManualFillingComponentSupplier.attach(host, mManualFillingComponentSupplier);
         BrowserControlsManagerSupplier.attach(host, mBrowserControlsManagerSupplier);
         BrowserControlsStateProviderSupplier.attach(host, mBrowserControlsManagerSupplier);
+        BrowserControlsVisibilityManagerSupplier.attach(host, mBrowserControlsManagerSupplier);
+        FullscreenManagerSupplier.attach(host, mFullscreenManagerSupplier);
         // BrowserControlsManager is ready immediately.
-        mBrowserControlsManagerSupplier.set(
+        BrowserControlsManager browserControlsManager =
                 new BrowserControlsManager(
                         this,
                         BrowserControlsStateProvider.ControlsPosition.TOP,
-                        getMultiWindowModeStateDispatcher()));
+                        getMultiWindowModeStateDispatcher());
+        mBrowserControlsManagerSupplier.set(browserControlsManager);
+        mFullscreenManagerSupplier.set(browserControlsManager.getFullscreenManager());
     }
 
     /** Subclasses must create a {@link RootUiCoordinator}. */
@@ -1477,6 +1483,8 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
         getManualFillingComponent().onResume();
         checkForDeviceLockOnAutomotive();
 
+        updateActorPipState();
+
         // Log task state if the activity was launched or brought to front via an actor notification
         // click.
         ActorMetrics.maybeRecordMetricsFromIntent(getIntent(), mTabModelProfileSupplier.get());
@@ -1507,6 +1515,7 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
             // when another ChromeActivity becomes top-resumed.
             InputHintChecker.setView(getWindow().getDecorView());
             ProfileManager.onProfileActivated(getOriginalProfile());
+            updateActorPipState();
         }
     }
 
@@ -1563,6 +1572,7 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
                         getProfileProviderSupplier().get().getOriginalProfile())
                 || !ActorUtils.isActorPipSupported()
                 || ActorUtils.isBackgroundActuationEnabled()) {
+            updateActorPipState();
             return;
         }
 
@@ -1583,6 +1593,12 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
                             this::onActorPictureInPictureChanged);
         } catch (RuntimeException e) {
             Log.w(TAG, "Activity does not support Picture-in-Picture", e);
+        }
+    }
+
+    private void updateActorPipState() {
+        if (mActorPipController != null) {
+            mActorPipController.updatePipState();
         }
     }
 
@@ -2166,6 +2182,9 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
         }
         BrowserControlsManagerSupplier.destroy(mBrowserControlsManagerSupplier);
         BrowserControlsStateProviderSupplier.destroy(mBrowserControlsManagerSupplier);
+        BrowserControlsVisibilityManagerSupplier.destroy(mBrowserControlsManagerSupplier);
+        FullscreenManagerSupplier.destroy(mFullscreenManagerSupplier);
+        mFullscreenManagerSupplier.destroy();
 
         if (mStartupMetricsTracker != null) {
             mStartupMetricsTracker.destroy();
@@ -2173,9 +2192,9 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
         }
 
         @TabDestroyStatus int status = destroyTabModels();
-        // After destroyTabModels(): the models skip tabs that are still parked, and detaching a
-        // parked tab from a live model would leave its pending-closure state inconsistent.
-        destroyOrphanedReparentingTabs();
+        // After destroyTabModels(): the models skip tabs that are still parked, avoiding
+        // unnecessary per-tab detachment from models that are already being destroyed.
+        status = mergeTabDestroyStatus(status, destroyOrphanedReparentingTabs());
         if (status == TabDestroyStatus.SLOW_SHUTDOWN) {
             GracefulShutdownServiceImpl.maybeStartGracefulShutdown(
                     ContextUtils.getApplicationContext());
@@ -2256,25 +2275,51 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
      * Destroys the tabs parked for this activity's recreation that no activity adopted. Only runs
      * when this activity is finishing: on a relaunch, the next activity inherits the token and
      * adopts the tabs.
+     *
+     * @return How the destroyed tabs were shut down, so that a slow shutdown still starts the
+     *     graceful shutdown service.
      */
-    private void destroyOrphanedReparentingTabs() {
-        if (!isFinishing()) return;
+    private @TabDestroyStatus int destroyOrphanedReparentingTabs() {
+        if (!isFinishing()) return TabDestroyStatus.NO_SHUTDOWN;
         // An activity finished during onCreate() never runs performPreInflationStartup().
         maybeReadRecreationToken(getSavedInstanceState());
-        if (mRecreationToken == AsyncTabParams.NO_RECREATION_TOKEN) return;
-        if (!ChromeFeatureList.sDestroyOrphanedReparentingTabs.isEnabled()) return;
-        int destroyed =
+        if (mRecreationToken == AsyncTabParams.NO_RECREATION_TOKEN) {
+            return TabDestroyStatus.NO_SHUTDOWN;
+        }
+        if (!ChromeFeatureList.sDestroyOrphanedReparentingTabs.isEnabled()) {
+            return TabDestroyStatus.NO_SHUTDOWN;
+        }
+        List<AsyncTabParams> orphaned =
                 AsyncTabParamsManagerSingleton.getInstance()
-                        .destroyParamsForRecreation(mRecreationToken);
+                        .removeParamsForRecreation(mRecreationToken);
         // Record zero too, so that the share of recreations that orphan tabs can be computed.
         RecordHistogram.recordCount1000Histogram(
-                "Tab.Android.OrphanedReparentingTabCount", destroyed);
-        if (destroyed > 0) {
+                "Tab.Android.OrphanedReparentingTabCount", orphaned.size());
+        // Destroy only after all are removed, so that a destroy that reaches back into the manager
+        // cannot affect the removal.
+        @TabDestroyStatus int status = TabDestroyStatus.NO_SHUTDOWN;
+        for (AsyncTabParams params : orphaned) {
+            status = mergeTabDestroyStatus(status, params.destroy());
+        }
+        if (!orphaned.isEmpty()) {
             Log.i(
                     TAG,
                     "#onDestroy, destroyed %d tabs parked for an abandoned recreation",
-                    destroyed);
+                    orphaned.size());
         }
+        return status;
+    }
+
+    /** Returns the stronger of two statuses: slow shutdown, then fast shutdown, then none. */
+    private static @TabDestroyStatus int mergeTabDestroyStatus(
+            @TabDestroyStatus int a, @TabDestroyStatus int b) {
+        if (a == TabDestroyStatus.SLOW_SHUTDOWN || b == TabDestroyStatus.SLOW_SHUTDOWN) {
+            return TabDestroyStatus.SLOW_SHUTDOWN;
+        }
+        if (a == TabDestroyStatus.FAST_SHUTDOWN || b == TabDestroyStatus.FAST_SHUTDOWN) {
+            return TabDestroyStatus.FAST_SHUTDOWN;
+        }
+        return TabDestroyStatus.NO_SHUTDOWN;
     }
 
     /**
@@ -2326,8 +2371,15 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (UiAndroidFeatureList.sAndroidUnifiedKeyboardShortcuts.isEnabled()) {
-            if (mBrowserShortcutManager != null
-                    && !(getCurrentFocus() instanceof ContentView)
+            if (BrowserShortcutManager.shouldIgnoreKeyEvent(event)) {
+                return false;
+            }
+            int keyCode = event.getKeyCode();
+            boolean isSystemKey =
+                    keyCode == KeyEvent.KEYCODE_SEARCH || keyCode == KeyEvent.KEYCODE_MENU;
+            if (mBrowserShortcutManager == null) {
+                if (isSystemKey) return true;
+            } else if ((isSystemKey || !(getCurrentFocus() instanceof ContentView))
                     && mBrowserShortcutManager.preHandleKeyEvent(event)
                             == KeyEventPreHandleResult.HANDLED) {
                 return true;
@@ -2377,12 +2429,11 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
         // or extensions shortcuts) that may have bypassed dispatchKeyEvent because the soft
         // keyboard (IME) is active and intercepting hardware keys.
         if (UiAndroidFeatureList.sAndroidUnifiedKeyboardShortcuts.isEnabled()) {
-            @KeyEventPreHandleResult
-            int result = assumeNonNull(mBrowserShortcutManager).preHandleKeyEvent(event);
-            if (result != KeyEventPreHandleResult.NOT_HANDLED) {
-                return result;
-            }
-        } else if (assumeNonNull(mAcceleratorManager).processKeyEvent(event)) {
+            return mBrowserShortcutManager != null
+                    ? mBrowserShortcutManager.preHandleKeyEvent(event)
+                    : KeyEventPreHandleResult.NOT_HANDLED;
+        }
+        if (assumeNonNull(mAcceleratorManager).processKeyEvent(event)) {
             return KeyEventPreHandleResult.HANDLED;
         }
 
@@ -2410,15 +2461,17 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
         }
 
         // As a fallback, give dispatch-level shortcuts another chance.
-        Boolean dispatchResult =
-                KeyboardShortcuts.dispatchKeyEvent(
-                        event,
-                        didFinishNativeInitialization(),
-                        getFullscreenManager(),
-                        /* menuOrKeyboardActionController= */ this,
-                        /* context= */ this);
-        if (Boolean.TRUE.equals(dispatchResult)) {
-            return true;
+        if (!UiAndroidFeatureList.sAndroidUnifiedKeyboardShortcuts.isEnabled()) {
+            Boolean dispatchResult =
+                    KeyboardShortcuts.dispatchKeyEvent(
+                            event,
+                            didFinishNativeInitialization(),
+                            getFullscreenManager(),
+                            /* menuOrKeyboardActionController= */ this,
+                            /* context= */ this);
+            if (Boolean.TRUE.equals(dispatchResult)) {
+                return true;
+            }
         }
 
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
@@ -3288,8 +3341,6 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
         Profile currentProfile = getCurrentTabModel().getProfile();
         assert currentProfile != null;
 
-        @BrowserProfileType int type = Profile.getBrowserProfileTypeFromProfile(currentProfile);
-
         if (id == R.id.preferences_id) {
             if (shouldOpenSettingsInTab()) {
                 Tab settingsTab =
@@ -3311,10 +3362,6 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
                 SettingsNavigationFactory.createSettingsNavigation().startSettings(this);
             }
             RecordUserAction.record("MobileMenuSettings");
-            RecordHistogram.recordEnumeratedHistogram(
-                    "Settings.OpenSettingsFromMenu.PerProfileType",
-                    type,
-                    BrowserProfileType.MAX_VALUE + 1);
             return true;
         }
 
@@ -3572,8 +3619,8 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
 
         if (id == R.id.offline_page_id) {
             RecordUserAction.record("MobileMenuDownloadPage");
-            if (DownloadUtils.isAllowedToDownloadPage(currentTab)) {
-                DownloadUtils.downloadOfflinePage(this, currentTab, /* fromAppMenu= */ true);
+            if (OfflinePageUtils.isAllowedToDownloadPage(currentTab)) {
+                OfflinePageUtils.downloadOfflinePage(this, currentTab, /* fromAppMenu= */ true);
                 return true;
             }
             return false;
@@ -3581,8 +3628,8 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
 
         if (id == R.id.download_page_id) {
             RecordUserAction.record("MobileMenuItemDownloadPage");
-            if (DownloadUtils.isAllowedToDownloadPage(currentTab)) {
-                DownloadUtils.downloadOfflinePage(this, currentTab, /* fromAppMenu= */ true);
+            if (OfflinePageUtils.isAllowedToDownloadPage(currentTab)) {
+                OfflinePageUtils.downloadOfflinePage(this, currentTab, /* fromAppMenu= */ true);
                 return true;
             }
             return false;
@@ -3655,11 +3702,6 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
             assert modalDialogManager != null;
             return AppInstallMenuHandler.doUniversalInstall(
                     this, windowAndroid, modalDialogManager, currentTab);
-        }
-
-        if (id == R.id.open_webapk_id) {
-            RecordUserAction.record("MobileMenuOpenWebApk");
-            return AppInstallMenuHandler.doOpenWebApp(this, currentTab);
         }
 
         if (id == R.id.managed_by_menu_id) {
@@ -4068,6 +4110,12 @@ public abstract class ChromeActivity extends AsyncInitializationActivity
     /** Sets {@link #mShowContentRunnable} for testing. */
     public void setShowContentRunnableForTesting(Runnable runnable) {
         mShowContentRunnable = runnable;
+    }
+
+    /** Sets {@link #mBrowserShortcutManager} for testing. */
+    public void setBrowserShortcutManagerForTesting(
+            @Nullable BrowserShortcutManager browserShortcutManager) {
+        mBrowserShortcutManager = browserShortcutManager;
     }
 
     public @Nullable BookmarkModel getBookmarkModelForTesting() {

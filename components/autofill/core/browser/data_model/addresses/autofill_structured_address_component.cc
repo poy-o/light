@@ -357,9 +357,12 @@ std::u16string AddressComponent::GetFormatString() const {
 }
 
 std::vector<FieldType> AddressComponent::GetSubcomponentTypes() const {
-  return base::ToVector(subcomponents_, [](const AddressComponent* c) {
-    return c->GetStorageType();
-  });
+  return base::ToVector(subcomponents_, &AddressComponent::GetStorageType);
+}
+
+bool AddressComponent::CanSetValueForType(FieldType field_type) const {
+  const AddressComponent* node_for_type = GetNodeForType(field_type);
+  return node_for_type && !node_for_type->IsValueReadOnly();
 }
 
 bool AddressComponent::SetValueForType(
@@ -367,10 +370,10 @@ bool AddressComponent::SetValueForType(
     std::u16string_view value,
     const VerificationStatus& verification_status,
     bool invalidate_child_nodes) {
-  AddressComponent* node_for_type = GetNodeForType(field_type);
-  if (!node_for_type || node_for_type->IsValueReadOnly()) {
+  if (!CanSetValueForType(field_type)) {
     return false;
   }
+  AddressComponent* node_for_type = GetNodeForType(field_type);
   node_for_type->GetStorageType() == field_type
       ? node_for_type->SetValue(std::u16string(value), verification_status)
       : node_for_type->SetValueForOtherSupportedType(

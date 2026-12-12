@@ -21,6 +21,7 @@
 <translation id="1015318665228971643">Պանակի անվան փոփոխում</translation>
 <translation id="1016566241875885511">Լրացուցիչ տեղեկություններ (պարտադիր չէ)</translation>
 <translation id="1016876401615857435">Պահված մուտքի բանալիներն այս սարքում օգտագործելու համար հաստատեք ձեր ինքնությունը</translation>
+<translation id="1017274157068243337">Վերագործարկեք՝ ընթացիկ Gemini-ի օգտագործումը շարունակելու համար</translation>
 <translation id="1017280919048282932">&amp;User Agent</translation>
 <translation id="1018656279737460067">Չեղյալ են հայտարարվել</translation>
 <translation id="1020008977311763380">Արդյունավետության անվանական մակարդակը՝ <ph name="CPU_TIER" /></translation>
@@ -97,6 +98,7 @@
 <translation id="1094158807129647987">Հարց տալ «<ph name="SELECTION" />» թեմայով</translation>
 <translation id="1095879482467973146">Google գաղտնաբառերի կառավարչի վեբ տարբերակը</translation>
 <translation id="1097016918605049747">Չհաջողվեց թարգմանել այս էջը</translation>
+<translation id="1099464891222954946">{COUNT,plural, =0{Կիսվել}=1{Կիսվել (1)}one{Կիսվել (#)}other{Կիսվել (#)}}</translation>
 <translation id="1099962274138857708">Պատկերը պատճենվեց «<ph name="DEVICE_NAME" />» սարքից</translation>
 <translation id="1100040363679327583">Ստուգեք առաջադրանքը։ Հարցրեք Gemini-ին</translation>
 <translation id="1100504063505580045">Ընթացիկ պատկերակ</translation>
@@ -180,12 +182,14 @@
 <translation id="1176471985365269981">Չի թույլատրվում ձեր սարքում խմբագրել ֆայլեր և պանակներ</translation>
 <translation id="1177548198167638471">Այլևս չհարցնել</translation>
 <translation id="1177863135347784049">Անհատականացված</translation>
+<translation id="1177936198506050342">Չհաջողվեց միանալ (<ph name="ERROR_CODE" />)։</translation>
 <translation id="1178093605842850860">Թույլատրված է կարդալ և փոփոխել այս կայքը</translation>
 <translation id="1178581264944972037">Դադար</translation>
 <translation id="117916940443676133">Անվտանգության բանալին պաշտպանված չէ PIN-ով: Մուտքի տվյալները կառավարելու համար նախ ստեղծեք PIN կոդ:</translation>
 <translation id="1179400851034021914">IBAN-ն անվավեր է</translation>
 <translation id="118057123461613219">Շատ մեծ տնտեսում</translation>
 <translation id="1181037720776840403">Ջնջել</translation>
+<translation id="1182836053331840193">Թաքցված է։ Գտեք վիջեթներ «Chrome-ի անհատականացում» բաժնում</translation>
 <translation id="1184037892196730210">Չհաջողվեց հեռարձակել էկրանը</translation>
 <translation id="1187214683155615962">Արդյունավետության խնդրի մասին ծանուցում</translation>
 <translation id="1187722533808055681">Անցումներ ակտիվ ռեժիմ</translation>
@@ -212,6 +216,7 @@
 <translation id="1203247227716551969">Հաստատեք ձեր հաշիվը</translation>
 <translation id="1203942045716040624">Shared Worker՝ <ph name="SCRIPT_URL" /></translation>
 <translation id="1206832039833782423">Անվտանգության կոդը նշված է ձեր քարտի դարձերեսին</translation>
+<translation id="1207569719181453240">Օգտագործել առաջարկվողը</translation>
 <translation id="1208339823324516598">{GROUP_COUNT,plural, =1{Ջնջել խումբը}one{Ջնջել խումբը}other{Ջնջել խմբերը}}</translation>
 <translation id="1210376751550516429">Ընտրեք արտածման սարք</translation>
 <translation id="1211769675100312947">Ձեր ընտրած դյուրանցումները</translation>
@@ -247,6 +252,7 @@
 <translation id="1239841552505950173">Գործարկել հավելվածը</translation>
 <translation id="1241066500170667906">Ընտրեք «<ph name="EXPERIMENT_NAME" />» փորձարկման կարգավիճակը</translation>
 <translation id="1241968867980182121">Փակել վերևի դիտակերպը</translation>
+<translation id="1242021766834951264">Կիսվեք ներդիրներով Gemini-ի հետ</translation>
 <translation id="1242044645101871359">Նորից մուտք գործեք</translation>
 <translation id="1242633766021457174"><ph name="THIRD_PARTY_TOOL_NAME" />-ը ցանկանում է վերակայել ձեր կարգավորումները:</translation>
 <translation id="1243314992276662751">Վերբեռնել</translation>
@@ -369,15 +375,16 @@
 <translation id="1396139853388185343">Չհաջողվեց կարգավորել տպիչը</translation>
 <translation id="1398853756734560583">Առավելացնել</translation>
 <translation id="1402426911829176748">Միանում է ձեր սարքին</translation>
+<translation id="1404030265605479999">Gemini-ը կարող է տեսնել միայն ընտրված ներդիրները</translation>
 <translation id="1405779994569073824">Չհաջողվեց բեռնել:</translation>
 <translation id="1407135791313364759">Բացել բոլորը</translation>
 <translation id="1407970155431887387">Սեղմեք՝ <ph name="SEARCH_ENGINE_NAME" />-ի կարգավորումների փոփոխման պատուհանը բացելու համար</translation>
 <translation id="1410197035576869800">Հավելվածի պատկերակ</translation>
 <translation id="1410616244180625362">Շարունակել <ph name="HOST" />-ին թույլ տալ ձեր տեսախցիկի օգտագործումը</translation>
-<translation id="1410797069449661718">Ոլորել դեպի առաջին ներդիրը</translation>
 <translation id="1411400282355634827">Զրոյացնե՞լ Bluetooth սարքերի բոլոր թույլտվությունները։</translation>
 <translation id="1414315029670184034">Թույլ չտալ կայքերին օգտագործել ձեր սարքի տեսախցիկը</translation>
 <translation id="1415708812149920388">Սեղմատախտակի ընթերցումը մերժվեց</translation>
+<translation id="1417092723421264764">Ընթացիկ էջը</translation>
 <translation id="141720836055413739">Չհաջողվեց վերբեռնել։  Փորձեք ֆայլի այլ ձևաչափ։</translation>
 <translation id="1417428793154876133">{NUM_APPS,plural, =1{Հեռացնել հավելվածը}one{Հեռացնել հավելվածը}other{Հեռացնել հավելվածները}}</translation>
 <translation id="1419086691207546433">Ավելացրեք ընդլայնումներ՝ ամեն ինչ կազմակերպված պահելու, առաջադրանքների կատարումը հեշտացնելու, ինչպես նաև դիտարկիչում աշխատելն ավելի հարմար դարձնելու համար</translation>
@@ -403,7 +410,9 @@
 <translation id="144518587530125858">Չհաջողվեց բեռնել «<ph name="IMAGE_PATH" />»-ը թեմայի համար:</translation>
 <translation id="1447895950459090752">Ներդիրի վրա պահման ժամանակ նախադիտման քարտ</translation>
 <translation id="1450484535522155181">Բացել հյուրի պրոֆիլը</translation>
+<translation id="1450831951450934841">Իմանալ ավելին Gemini Enterprise-ի ավտոմատ դիտարկման մասին</translation>
 <translation id="1451375123200651445">Վեբէջ, մեկ ֆայլ</translation>
+<translation id="1451820830020478570">Chrome-ի դյուրանցումներ</translation>
 <translation id="1452651021404174820">Ընտրեք սարք</translation>
 <translation id="1453561711872398978">Ուղարկել <ph name="BEGIN_LINK" />վրիպազերծման մատյանները<ph name="END_LINK" /> (խորհուրդ է տրվում)</translation>
 <translation id="1454223536435069390">Ստեղ&amp;ծել սքրինշոթ</translation>
@@ -518,7 +527,7 @@
 <translation id="1570990174567554976">«<ph name="BOOKMARK_TITLE" />» էջանիշների պանակը ստեղծված է։</translation>
 <translation id="1571041387761170095">Թույլ կամ կրկնվող գաղտնաբառեր չեն հայտնաբերվել</translation>
 <translation id="1571304935088121812">Պատճենել օգտանունը</translation>
-<translation id="1571371559291327711">&amp;Որոնում, խմբագրում և այլ գործիքներ</translation>
+<translation id="1571371559291327711">&amp;Գտնել, խմբագրել և այլ գործիքներ</translation>
 <translation id="1571738973904005196">Դիտել ներդիրը՝ <ph name="TAB_ORIGIN" /></translation>
 <translation id="1572139610531470719"><ph name="WINDOW_TITLE" /> (հյուր)</translation>
 <translation id="1573127087832371028">Նկարագրեք խնդիրը</translation>
@@ -549,6 +558,7 @@
 <translation id="1601560923496285236">Կիրառել</translation>
 <translation id="1603116295689434284">Chrome-ի համակարգային տեղեկություններ</translation>
 <translation id="1603914832182249871">(Ինկոգնիտո)</translation>
+<translation id="1604656450599422676">Աուդիոն օգտակար չէր</translation>
 <translation id="1605744057217831567">Տեսնել կայքի բոլոր տվյալները և թույլտվությունները</translation>
 <translation id="1606379448341930963">Մուտք գործեք նույն հաշիվը երկու սարքերում, որպեսզի շարունակեք այնտեղից, որտեղ կանգ էիք առել</translation>
 <translation id="1606566847233779212">Հեռացնե՞լ ձեր ավելացրած որոշակի կայքերը</translation>
@@ -661,7 +671,6 @@
 <translation id="1722460139690167654">Ձեր <ph name="BEGIN_LINK" /><ph name="DEVICE_TYPE" /> սարքը կառավարվում է <ph name="END_LINK" /> <ph name="ENROLLMENT_DOMAIN" /> կայքի կողմից</translation>
 <translation id="1723824996674794290">&amp;Նոր պատուհան</translation>
 <translation id="1729533290416704613">Այն նաև վերահսկում է ցուցադրվող էջերը, երբ դուք որոնում եք կատարում Omnibox-ից:</translation>
-<translation id="1730989807608739928">Ոլորել դեպի վերջին ներդիրը</translation>
 <translation id="1731520826054843792">Microsoft-ի հավաստագրի ձևանմուշ</translation>
 <translation id="1731911755844941020">Հարցումն ուղարկվում է…</translation>
 <translation id="1732380773380808394">Դուք նաև կկարողանաք օգտագործել ձեր գաղտնաբառերը և այլ տվյալներ ձեր Google հաշվից։</translation>
@@ -723,6 +732,7 @@
 <translation id="1798726622311813209">Վարկային և դեբետային քարտեր</translation>
 <translation id="1802687198411089702">Էջը չի պատասխանում: Կարող եք սպասել կամ փակել այն:</translation>
 <translation id="1803287124763873748">Մուտք գործե՞լ հեռախոսում</translation>
+<translation id="1803357771926359311">Ձեր զրույցների պատմությունը կամ կարգավորումները հնարավոր է՝ փոխվեն։</translation>
 <translation id="1803531841600994172">Թարգմանության լեզուն</translation>
 <translation id="1803703903842028149">Վարկային և դեբետային քարտեր և IBAN համարներ</translation>
 <translation id="180441032496361123">Սեղմեք՝ <ph name="SEARCH_ENGINE_NAME" />-ն ակտիվացնելու համար</translation>
@@ -781,7 +791,9 @@
 <translation id="1850508293116537636">Պտտել &amp;ժամացույցի սլաքի ուղղությամբ</translation>
 <translation id="1851551847729706116">«<ph name="TAB_NAME" />» ներդիրի ցուցադրում այս ներդիրում</translation>
 <translation id="1854180393107901205">Կանգնեցնել հեռարձակումը</translation>
+<translation id="1854463785401910334">Որոնել բաց ներդիրներում</translation>
 <translation id="1857044401921988155">Երբ սեղմեք «Պահել», ներդիրների այս խումբը կդառնա էջանիշների պանակ և կհեռացվի ձեր խմբերից բոլոր սարքերում</translation>
+<translation id="1858652634014471688">Ներկայումս այս ընդլայնումը կարող է օգտագործել ձեր տվյալներն այս կայքում, միայն երբ սեղմում եք դրա պատկերակը</translation>
 <translation id="1859294693760125695">Այլևս չի հետաքրքրում</translation>
 <translation id="1859339856433307593">Այս հաշվի գաղտնաբառն արդեն պահված է ձեր <ph name="BRAND" />ում (<ph name="USER_EMAIL" />)</translation>
 <translation id="1861262398884155592">Այս պանակը դատարկ է</translation>
@@ -958,6 +970,7 @@
 <translation id="2051669996101374349">Ցանկացած հնարավորության դեպքում օգտագործեք HTTPS հաղորդակարգը և ստացեք նախազգուշացում այնպիսի կայքեր բեռնելուց առաջ, որոնք չեն կիրառում այն։ Դուք չեք կարող փոխել այս կարգավորումը, քանի որ միացված է Լրացուցիչ պաշտպանությունը։</translation>
 <translation id="2052353138844549871">Խորհուրդ չի տրվում օգտագործել Gemini Enterprise-ը չկառավարվող պրոֆիլով</translation>
 <translation id="2052723746739622752">Ապամրացնել Gemini-ը</translation>
+<translation id="2054657007637467767">Ծառայությունն անհասանելի է, փորձեք ավելի ուշ։</translation>
 <translation id="2061366302742593739">Ցուցադրելու ոչինչ չկա</translation>
 <translation id="2061589908388230480">Եթե Chromium-ը հայտնաբերի, որ ձեր գաղտնաբառերից մեկը բացահայտվել է տվյալների հանրային արտահոսքի արդյունքում, Google գաղտնաբառերի կառավարիչը կարող է առաջարկել փոխել այն, եթե դուք մուտք եք գործել հաշիվ։ <ph name="BEGIN_LINK" />Իմանալ ավելին գաղտնաբառի ավտոմատ փոփոխության մասին<ph name="END_LINK" /></translation>
 <translation id="206308717637808771">Բոլոր պատուհանները փակելիս ջնջել տվյալները։ Տվյալների նկատմամբ կիրառվում են նույն պարամետրերը, ինչ ընտրված է ձեր դիտած կայքի համար։</translation>
@@ -998,13 +1011,13 @@
 <translation id="2111670510994270194">Նոր ներդիր աջ կողմում</translation>
 <translation id="2111778868023567359">Դուք այլևս չեք տեսնի «Ներդիրների խմբեր» քարտն այս էջում</translation>
 <translation id="2112554630428445878">Բարի գալուստ, <ph name="USERNAME" /></translation>
-<translation id="211293389175579495"><ph name="NUM_MEGABYTES" /> ՄԲ</translation>
 <translation id="2113314491145966441">Դիտել macOS-ից ներմուծված հավաստագրերը</translation>
 <translation id="21133533946938348">Ամրացնել ներդիրը</translation>
 <translation id="2113479184312716848">Բացել &amp;ֆայլը…</translation>
 <translation id="2114326799768592691">Վերաբեռնել &amp;շրջանակը</translation>
 <translation id="2115808389282428160">Կայքերին հասանելի չդարձնել այս սարքի մյուս հավելվածները և ծառայությունները</translation>
 <translation id="2116619964159595185">Կայքերը սովորաբար միանում են Bluetooth սարքերին՝ առողջության հետագծիչ, էներգախնայող փարոս, խելացի լամպ կարգավորելու/համաժամացնելու և նման այլ գործառույթների համար</translation>
+<translation id="2117418736479959999">Սեղմեք ընդլայնումների պատկերակը՝ ձեր ընդլայնումները կառավարելու համար</translation>
 <translation id="2118594521750010466">Շտկել</translation>
 <translation id="2119602978828978573">Կենդանի ենթագրերի աջակցվող լեզուներ</translation>
 <translation id="2120639962942052471"><ph name="PERMISSION" />՝ արգելափակված է</translation>
@@ -1024,6 +1037,7 @@
 <translation id="2135420518376202233">Bluetooth սարքերի անվանումներ</translation>
 <translation id="21354425047973905">Թաքցնել PIN կոդերը</translation>
 <translation id="2135787500304447609">&amp;Շարունակել</translation>
+<translation id="2135817401849813046">Ստեղծե՞լ պրոֆիլ</translation>
 <translation id="2136476978468204130">Ձեր մուտքագրած անցաբառը սխալ է</translation>
 <translation id="2137871148058020508">Օգնություն պրոդուկտում․ PDF ֆայլերի թարգմանությունները հայտնվում են ընթերցման ռեժիմի կողային վահանակում</translation>
 <translation id="2142328300403846845">Բացել հղումը որպես</translation>
@@ -1132,6 +1146,7 @@
 <translation id="2241634353105152135">Միայն այս անգամ</translation>
 <translation id="2242687258748107519">Ֆայլի տվյալներ</translation>
 <translation id="2243452222143104807">Անգործուն ներդիր</translation>
+<translation id="2243830411213202683">Էջի բովանդակությունը և URL-ները, որոնք Gemini Enterprise-ն օգտագործում է առաջադրանքների կատարման ընթացքում, կուղարկվեն Google-ին և կարող են ստուգվել անվտանգության նկատառումներով։</translation>
 <translation id="2244790431750694258"><ph name="APP_NAME" /> – <ph name="APP_TITLE" /></translation>
 <translation id="2246104792527215550">Ավտոմատ փոխել գաղտնաբառերը</translation>
 <translation id="2246549592927364792">Ստանա՞լ պատկերների նկարագրությունները Google-ից</translation>
@@ -1158,6 +1173,7 @@
 <translation id="2271452184061378400">Ձեր ներդիրների խմբերը պահվում են այստեղ</translation>
 <translation id="2271986192355138465">Իմանալ, թե ինչպես վեբ հավելվածներ տեղադրել</translation>
 <translation id="2275352532065325930">Ներդիրների որոնման դիրքը</translation>
+<translation id="2276192166848926921">Փոխե՞լ հաշիվը</translation>
 <translation id="227763434929139750">Թույլ չտալ կայքերին օգտագործել շարժման և լուսավորության տվիչները</translation>
 <translation id="2278193750452754829">Ընդլայնումները թույլատրված են այս կայքում։ Սեղմեք՝ ընտրացանկը բացելու համար</translation>
 <translation id="2278562042389100163">Բացել դիտարկիչի պատուհանը</translation>
@@ -1178,7 +1194,6 @@
 <translation id="229524410604268773">Անջատել կարգավորումներում</translation>
 <translation id="2295864384543949385"><ph name="NUM_RESULTS" /> արդյունք</translation>
 <translation id="2296218178174497398">Սարքի հայտնաբերում</translation>
-<translation id="2297822946037605517">Կիսվել այս էջով</translation>
 <translation id="229871422646860597">Ապամրացնել գործիքագոտուց</translation>
 <translation id="2299734369537008228">Սահիչ՝ <ph name="MIN_LABEL" /> – <ph name="MAX_LABEL" /></translation>
 <translation id="2300332192655962933">Ֆայլը հասանելի չէ կայքում</translation>
@@ -1219,6 +1234,7 @@
 <translation id="2343160676229467122">Ընդլայնումների օգտագործումը թույլատրված չէ <ph name="SITE_NAME" /> կայքում</translation>
 <translation id="2343390523044483367">Ռոքի Մաունթին ազգային պարկ</translation>
 <translation id="234559068082989648">Chrome-ի հավելվածների հին տարբերակները 2022 թվականի դեկտեմբերից հետո հնարավոր չի լինի բացել։ Դիմեք ձեր ադմինիստրատորին՝ նոր տարբերակի անցնելու կամ այս հավելվածը հեռացնելու համար։</translation>
+<translation id="2346930159146218161">Այս համակարգչում</translation>
 <translation id="2348729153658512593"><ph name="WINDOW_TITLE" /> – Պահանջվում է թույլտվություն։ Արձագանքելու համար սեղմեք Ctrl + Forward։</translation>
 <translation id="2349610121459545414">Թույլատրել այս կայքին նախկինի պես օգտագործել ձեր տեղադրության մասին տվյալները</translation>
 <translation id="2350133097354918058">Կրկին բեռնվեց</translation>
@@ -1295,7 +1311,6 @@
 <translation id="2438853563451647815">Տպիչի հետ կապ չի հաստատվել</translation>
 <translation id="2439626940657133600"><ph name="WINDOW_TITLE" />-ի բեռնում</translation>
 <translation id="2440604414813129000">Դիտել ա&amp;ղբյուրը</translation>
-<translation id="244071666433939959">Հավելվածները բացվում են պատուհանում</translation>
 <translation id="2442916515643169563">Տեքստի ստվերը</translation>
 <translation id="2443487764245141020">Կայքերին նաև կարող է անհրաժեշտ լինել ձեր սարքը ճանաչել նույնացուցիչի միջոցով</translation>
 <translation id="2444282212665587861">թարմացում, թարմացումներ, նորացում, տարբերակ, կառուցում, տեղեկություններ, ստուգել թարմացումները</translation>
@@ -1353,6 +1368,7 @@
 <translation id="2491587035099903063">լսել ձայնը <ph name="LANGUAGE" /> լեզվով</translation>
 <translation id="2492461744635776704">Հավաստագրի ստորագրման հայտի նախապատրաստում</translation>
 <translation id="2496180316473517155">Դիտարկումների պատմություն</translation>
+<translation id="2496341582341465204">Դուք կարող եք շարունակել դիտարկել և աշխատել Gemini-ի հետ, սակայն այն կապված չի լինի ձեր կազմակերպության աղբյուրների հետ։ Պատասխանները չեն հիմնվի ձեր կազմակերպության ֆայլերի և ծառայությունների վրա, իսկ ձեր զրույցների պատմությունը չի փոխանցվի։</translation>
 <translation id="2496616243169085015">Լուսանկար</translation>
 <translation id="24977856422126200"><ph name="WINDOW_TITLE" /> – Դուք այս ներդիրը հասանելի եք դարձնում Gemini-ին այս զրույցի ընթացքում</translation>
 <translation id="2498539833203011245">Minimize</translation>
@@ -1384,7 +1400,6 @@
 <translation id="2523184218357549926">Ձեր այցելած էջերի URL-ներն ուղարկում է Google-ին</translation>
 <translation id="252513908494776481">Հարցրեք այս ներդիրի մասին</translation>
 <translation id="2525746158911982776">Թարմացումը ձախողվեց, քանի որ համակարգում բավարար տարածք չկա։</translation>
-<translation id="2525842906387880861">Այս էջում ձեզ այլևս առաջարկություններ չեն ցուցադրվի</translation>
 <translation id="2526346836766369775">Նոր մեկուսացված &amp;ներդիր</translation>
 <translation id="2526590354069164005">Աշխատասեղան</translation>
 <translation id="2526619973349913024">Ստուգել թարմացումները</translation>
@@ -1583,6 +1598,7 @@
 <translation id="2744221223678373668">Համօգտագործված</translation>
 <translation id="2744919074068076548">Բացել տրոհված դիտակերպը</translation>
 <translation id="2745080116229976798">Microsoft որակավորված ստորակարգություն</translation>
+<translation id="2747970947836470432">Կիսվեք ներդիրներով <ph name="ORIGIN" />-ի հետ</translation>
 <translation id="2749881179542288782">Check Grammar With Spelling</translation>
 <translation id="2750602041558385535">Չստուգված ներբեռնումն արգելափակվել է</translation>
 <translation id="2751320815618312249">ու ևս <ph name="NUM" /></translation>
@@ -1693,6 +1709,7 @@
 <translation id="2871029453856004998">Այս հավելվածը պոտենցիալ վտանգավոր է և արգելափակվել է Google-ի կողմից</translation>
 <translation id="2871733351037274014">Էջերի նախաբեռնում</translation>
 <translation id="2871813825302180988">Այս հաշիվն արդեն օգտագործվում է այս սարքի վրա:</translation>
+<translation id="2872736500963950098">Ձեր կազմակերպությունը թարմացրել է իր կանոնները Chrome-ում Gemini Enterprise-ի համար</translation>
 <translation id="2874939134665556319">Նախորդ</translation>
 <translation id="2875698561019555027">(Chrome սխալների էջեր)</translation>
 <translation id="2876369937070532032">Ձեր այցելած որոշ էջերի URL-ներն ուղարկվում են Google-ին, երբ ձեր հաշիվը կամ սարքը վտանգված է</translation>
@@ -1741,6 +1758,7 @@
 <translation id="2920346489891435227">Բացել հղումն աջ դիտակերպում</translation>
 <translation id="2920852127376356161">Չի թույլատրվում մշակել հաղորդակարգեր</translation>
 <translation id="292371311537977079">Chrome-ի կարգավորումներ</translation>
+<translation id="2924766244879918241">Պրոֆիլը ստեղծվեց</translation>
 <translation id="2926085873880284723">Վերականգնել կանխադրված դյուրանցումները</translation>
 <translation id="2926708162326352948">Թեման թարմացվեց վերբեռնված պատկերով</translation>
 <translation id="2928030851119977280">Կարգավորումները պահվեցին։ Դրանք կկիրառվեն, երբ մուտք գործեք Google-ի այլ ծառայություններ։</translation>
@@ -1871,6 +1889,7 @@
 <translation id="3048742847101793553">Ձեր կազմակերպությունն արգելափակել է այս ֆայլը, քանի որ սկանավորումը խափանվել է։</translation>
 <translation id="3048917188684939573">Հեռարձակման և սարքի մատյանները</translation>
 <translation id="3049356453907822148">Ավելացնել նոր հմտություն</translation>
+<translation id="3049518648433463756">Գոյություն ունեցող</translation>
 <translation id="3053273573829329829">Միացնել օգտատիրոջ PIN կոդը</translation>
 <translation id="3057938290530993634">Հպեք և պահեք՝ ձեր ամենաշատ այցելած կայքերն ամրացնելու համար, որպեսզի հաջորդ անգամ հեշտությամբ բացեք դրանք</translation>
 <translation id="3058498974290601450">Համաժամացումը կարող եք ցանկացած ժամանակ միացնել կարգավորումներում:</translation>
@@ -1916,6 +1935,7 @@
 <translation id="3109161228145689140">մասնավոր, անանուն, գաղտագողի, գաղտնի, անվտանգություն, հետագծումից պաշտպանություն, քուքիներ, մաքրել, քեշ, բացել ինկոգնիտո պատուհան</translation>
 <translation id="3109206895301430738">Պահված ներդիրների խմբեր</translation>
 <translation id="3109724472072898302">Կոծկված</translation>
+<translation id="3111160012329776038">Անհատականացրեք այս էջը</translation>
 <translation id="3112378005171663295">Կոծկել</translation>
 <translation id="3112532142993641404">Ձեր մյուս սարքերի ներդիրներն օգտագործելու համար մտեք հաշիվ և համաժամացրեք ձեր պատմությունը։ Էջանիշները և մյուս տվյալները նույնպես կհայտնվեն ձեր բոլոր սարքերում։ Ցանկացած ժամանակ կարգավորումներում կարող եք կանգնեցնել համաժամացումը։ Google-ը կարող է ձեր պատմության հիման վրա անհատականացնել Որոնումը և այլ ծառայություններ։</translation>
 <translation id="311347022006935575">Ավելացրել է այս ներդիրը</translation>
@@ -1965,6 +1985,7 @@
 <translation id="3159335509547415276">Իմանալ ավելին արգելափակված հաշիվների մասին</translation>
 <translation id="3159493096109238499">Բեժ</translation>
 <translation id="3163085718713826852">Մուտքագրեք հավաստագրի գաղտնաբառը</translation>
+<translation id="3163123168164085995">Gemini Enterprise-ը Chrome-ում այժմ հասանելի է</translation>
 <translation id="3163201441334626963">Անհայտ <ph name="PRODUCT_ID" /> արտադրանք <ph name="VENDOR_ID" /> վաճառողի կողմից</translation>
 <translation id="3164329792803560526"><ph name="APP_NAME" />-ին հասանելի է այս ներդիրը</translation>
 <translation id="3164924738522238507">Տան, աշխատավայրի և այլ հասցեներ</translation>
@@ -2017,6 +2038,7 @@
 <translation id="3209703592917353472">Կայքը, որը դուք այցելում եք, կարող է պահել տեղեկություններ ձեր գործողությունների մասին, որպեսզի կարողանա անհատականացնել իր աշխատանքը ձեզ համար։ Օրինակ՝ այն կարող է դուրս չգրել ձեզ կայքից կամ պահպանել գնումների զամբյուղում ավելացված ապրանքները։ Սովորաբար կայքերն այդ տեղեկությունները ժամանակավորապես պահում են ձեր սարքում։</translation>
 <translation id="3210736980143419785">Չհաջողվեց ավարտել ներբեռնումը</translation>
 <translation id="321084946921799184">Դեղին և սպիտակ</translation>
+<translation id="3212691651066766046">Մկնիկի նշորդը պահեք ներդիրի վրա կամ ընտրեք այն՝ նախադիտելու համար</translation>
 <translation id="321367297115597343">Ավելացնել էջանիշ այս պանակում</translation>
 <translation id="3213681682237645841"><ph name="LANGUAGE" /> լեզվով ձայները ներբեռնվում են…</translation>
 <translation id="3217843140356091325">Ստեղծե՞լ դյուրանցում</translation>
@@ -2113,6 +2135,7 @@
 <translation id="3305661444342691068">Բացել PDF-ը նախադիտման ռեժիմում</translation>
 <translation id="3307283429759317478">Դուք տեսնում եք այլ սարքերի ներդիրներ, որոնք կօգնեն ձեզ հեշտությամբ վերադառնալ ձեր վերջին գործողություններին։
         <ph name="BREAK" /><ph name="BREAK" />Ցանկացած ժամանակ կարող եք կառավարել այս քարտի կարգավորումները կամ դիտել լրացուցիչ ընտրանքները «Անհատականացնել Chrome-ը» բաժնում։</translation>
+<translation id="3307355280394823921">Բացել պատմությունը</translation>
 <translation id="3308604065765626613">{GROUP_COUNT,plural, =1{Այս սարքում ներդիրները կմնան բացված, սակայն խումբն ընդմիշտ կջնջվի։}one{Այս սարքում ներդիրները կմնան բացված, սակայն խումբն ընդմիշտ կջնջվի։}other{Այս սարքում ներդիրները կմնան բացված, սակայն խմբերն ընդմիշտ կջնջվեն։}}</translation>
 <translation id="3309124184713871355">Կառույցներ</translation>
 <translation id="3309330461362844500">Հավաստագրման պրոֆիլի ID-ն</translation>
@@ -2160,7 +2183,6 @@
 <translation id="3359465538772230055">Առաջադրանքներ չկան</translation>
 <translation id="3360297538363969800">Չհաջողվեց տպել: Ստուգեք ձեր տպիչը և կրկին փորձեք:</translation>
 <translation id="3360306038446926262">Պատուհաններ</translation>
-<translation id="3361954577771524115">Հավելվածից</translation>
 <translation id="3362915550009543917">Դեղներանգ մարգագետնի անվրդով տեսարանով յուղանկար, որն առաջացնում է մտքի հանգստություն և միապաղաղություն։</translation>
 <translation id="3363202073972776113">Այս նոր պրոֆիլը կկառավարվի ձեր կազմակերպության կողմից։ <ph name="BEGIN_LINK" />Իմանալ ավելին<ph name="END_LINK" /></translation>
 <translation id="3365598184818502391">Օգտագործեք Ctrl կամ Alt</translation>
@@ -2309,7 +2331,6 @@
 <translation id="3519014757432845220">Օգնեք բարելավել սպամից պաշտպանությունը՝ Google-ին փոխանցելով ծանուցումների բովանդակությունը և կայքի URL-ը։ Բովանդակությունը կարող է ստուգվել մեր մասնագետների կողմից։</translation>
 <translation id="3519382402703204668">Ընտրեք ներդիր</translation>
 <translation id="3519564332031442870">Տպման սերվերային ծառայություն</translation>
-<translation id="3519938335881974273">Պահել էջը որպես…</translation>
 <translation id="3521388823983121502">Չհաջողվեց շարունակել <ph name="IDENTITY_PROVIDER_ETLD_PLUS_ONE" />-ի օգնությամբ</translation>
 <translation id="3521405806571557477">Ջնջել <ph name="SITE_NAME" /> կայքի պահված տվյալները</translation>
 <translation id="3523447078673133727">Թույլ չտալ կայքերին հետագծել ձեր ձեռքերի շարժումները</translation>
@@ -2411,6 +2432,7 @@
 <translation id="3619115746895587757">Կապուչինո</translation>
 <translation id="3619294456800709762">Կայքերը կարող են ավտոմատ բացել «Նկար նկարի մեջ» պատուհանները</translation>
 <translation id="3620136223548713675">Աշխարհագրական դիրք</translation>
+<translation id="3620199734340040152">Առնչվող կարգավորումներ</translation>
 <translation id="3621841019087952625">Կարգավորել ավելի ուշ</translation>
 <translation id="3623318122257816196">Կայքերը, որոնք այցելել եք, կարող են այլ կայքերից զետեղել բովանդակություն, օրինակ՝ պատկերներ, գովազդ և տեքստ։ Այս մյուս կայքերը կարող են խնդրել թույլտվություն՝ օգտագործելու ձեր մասին իրենց պահած տեղեկությունները, երբ դուք դիտարկելիս լինեք կայքը։</translation>
 <translation id="362333465072914957">Սպասում ենք հավաստագրման կենտրոնի կողմից հավաստագրի տրամադրմանը</translation>
@@ -2452,6 +2474,7 @@
 <translation id="3666196264870170605">Intel WiFi NIC վրիպազերծման տվյալներ</translation>
 <translation id="3666971425390608309">Հետևյալ ֆայլի ներբեռնումը դադարեցված է՝ <ph name="FILE_NAME" />։</translation>
 <translation id="3667189852455120515">Օգտագործեք ձեր ներդիրների խմբերը <ph name="DEVICE_TYPE" /> սարքում</translation>
+<translation id="3668645023570871543">Ձեր հետազոտությունները, պլանները և նշումները միշտ ձեռքի տակ կլինեն։</translation>
 <translation id="3668703890943804691">Առաջադրանքը կանգնեցվել է</translation>
 <translation id="3670113805793654926">Սարքեր ցանկացած մատակարարից</translation>
 <translation id="3670159164851218963">ԱԲ ռեժիմի պատմություն</translation>
@@ -2515,6 +2538,7 @@
 <translation id="3721119614952978349">Դուք և Google-ը</translation>
 <translation id="3721178866505920080">Լրացուցիչ տեղեկություններ ընդլայնված նախաբեռնումը միացնելու մասին</translation>
 <translation id="3722624153992426516">Ստացվել է ուղեցույց՝ <ph name="IMPORT_CERTIFICATE__INSTRUCTION_NAME" /></translation>
+<translation id="3722965255780629153">Հաշիվը փոխվեց</translation>
 <translation id="3726334084188857295"><ph name="SITE_ETLD_PLUS_ONE" /> • <ph name="LAST_USED" /></translation>
 <translation id="3726965532284929944">QT</translation>
 <translation id="3727187387656390258">Հետազոտել ելնող պատուհանը</translation>
@@ -2711,6 +2735,7 @@
 <translation id="3899457911440165602">Չհաջողվեց ջնջել հավաստագիրը</translation>
 <translation id="3900966090527141178">Գաղտնաբառերի արտահանում</translation>
 <translation id="3904572359926093799">Տրոհված էկրանի չափափոխման նշիչ (կարելի է քաշել)</translation>
+<translation id="3908715699339898190">ԱԲ նվագարկում</translation>
 <translation id="3909456989251621103">Եթե ջնջեք սերվերի հավաստագիրը, Chrome-ը այլևս չի օգտագործի այն՝ սերվերները նույնականացնելու համար։</translation>
 <translation id="3909701002594999354">Ցուցադրել &amp;կառավարման բոլոր տարրերը</translation>
 <translation id="3909791450649380159">Կտ&amp;րել</translation>
@@ -2760,6 +2785,7 @@
 <translation id="3950479158728806902">Ավտոմատ կերպով ստեղծեք մուտքի բանալի՝ ավելի արագ մուտք գործելու համար</translation>
 <translation id="3950755269510650933">Կառավարեք տեղեկությունները, որոնք Gemini-ը կարող է օգտագործել ձեր աշխատանքն անհատականացնելու համար</translation>
 <translation id="3950820424414687140">Մուտք գործել</translation>
+<translation id="3953908535048190971">Gemini Enterprise-ը Chrome-ում հասանելի չէ ձեր կազմակերպության կանոնների պատճառով։ Դուք կարող եք շարունակել դիտարկել և աշխատել Gemini-ի հետ, սակայն այն կապված չի լինի ձեր կազմակերպության աղբյուրների հետ։ Պատասխանները չեն հիմնվի ձեր կազմակերպության ֆայլերի և ծառայությունների վրա։</translation>
 <translation id="3954953195017194676">Վերջերս ստեղծված WebRTC իրադարձությունների մատյաններ չկան:</translation>
 <translation id="3955321697524543127">Թույլ չտալ կայքերին միանալ USB սարքերին</translation>
 <translation id="3957663711862465084">USB-ի կարգավորումներ</translation>
@@ -2868,6 +2894,7 @@
 
 <ph name="EXTENSION_FILE" /></translation>
 <translation id="4089235344645910861">Կարգավորումները պահվեցին: Համաժամացումը սկսվեց:</translation>
+<translation id="4091346685368677743">Կիսվել համակարգի աուդիոյով։ Արձագանքը կանխելու համար այս սարքի ձայնը կանջատվի։</translation>
 <translation id="4092709865241032354">Ավելացրեք ձեր օգտանունն այս կայքի համար, որպեսզի Google գաղտնաբառերի կառավարիչը կարողանա պահել ձեր մուտքի տվյալները</translation>
 <translation id="4093955363990068916">Տեղային ֆայլ՝</translation>
 <translation id="4095425503313512126">Դիտարկիչի և որոնման աշխատանքն ավելի արագ է</translation>
@@ -2890,6 +2917,7 @@
 <translation id="4120817667028078560">Ուղին չափազանց երկար է</translation>
 <translation id="4124823734405044952">Անվտանգության բանալու կարգավորումները զրոյացվեցին։</translation>
 <translation id="4124935795427217608">Միաեղջյուր</translation>
+<translation id="4125194502694636697">Կայքը տեսնում է միայն ընտրված ներդիրները</translation>
 <translation id="412730574613779332">Գերհերոս</translation>
 <translation id="4130199216115862831">Սարքի մատյան</translation>
 <translation id="4130948219446157616">Փակել ներքևի դիտակերպը</translation>
@@ -3055,7 +3083,6 @@
 <translation id="4306810703452026910">Chrome-ը այս կայքի ծանուցումներն այլևս չի նշի որպես սպամ</translation>
 <translation id="4309035504231554969">Անհայտ պատճառով չհաջողվեց տեղադրել թարմացումը։</translation>
 <translation id="4309183709806093061">Նաև հասանելի դարձնել համակարգի աուդիո տվյալները։ Արձագանքը կանխելու համար այս սարքի ձայնը կանջատվի։</translation>
-<translation id="4309420042698375243"><ph name="NUM_KILOBYTES" /> ԿԲ (ակտիվ է <ph name="NUM_KILOBYTES_LIVE" /> ԿԲ)</translation>
 <translation id="4310496734563057511">Եթե դուք այս սարքն օգտագործում եք այլ օգտատերերի հետ համատեղ, միացրեք Windows Hello-ն, որպեսզի հաստատեք ձեր ինքնությունն ամեն անգամ, երբ պահված գաղտնաբառ եք օգտագործում։</translation>
 <translation id="431076611119798497">&amp;Մանրամասներ</translation>
 <translation id="431127643228811252">Տրոհված էկրանի շնորհիվ միաժամանակ կարող եք մի քանի առաջադրանք կատարել</translation>
@@ -3077,6 +3104,7 @@
 <translation id="4330963457501417204">Ծավալել ծալված ներդիրները՝ մկնիկի նշորդը դրանց վրա պահելով</translation>
 <translation id="4334768748331667190">Ձեզ այլևս չի ցուցադրվի <ph name="MODULE_NAME" /></translation>
 <translation id="4335835283689002019">Ապահով դիտարկումն անջատված է</translation>
+<translation id="4336342431188283719">Օգտագործել առաջարկվողը</translation>
 <translation id="4336967529148557673">Մուտք գործեք ձեր հաշիվ, որպեսզի Chromium-ը կարողանա ավարտել այս գործողությունը</translation>
 <translation id="433776600277609450">Ավելացնել զտիչ</translation>
 <translation id="4339203724549370495">Ապատեղադրել հավելվածը</translation>
@@ -3112,6 +3140,7 @@
 <translation id="4370759810292068807">Այս գործառույթներն օգտագործում են AI, մշակման վաղ փուլում են և երբեմն կարող են սխալներով աշխատել։</translation>
 <translation id="4373973310429385827">Փարոս</translation>
 <translation id="4375035964737468845">Բացել ներբեռնված ֆայլերը</translation>
+<translation id="4375713324844644827"><ph name="DEVICE" /></translation>
 <translation id="4376226992615520204">Տեղորոշումն անջատված է</translation>
 <translation id="4377363674125277448">Առկա է սերվերի վկայականի հետ կապված խնդիր:</translation>
 <translation id="4378154925671717803">Հեռախոս</translation>
@@ -3126,7 +3155,6 @@
 <translation id="4381997246130185847">Դուք կարող եք ցանկացած վայրից շարունակել ներդիրների խմբերի հետ աշխատանքն այնտեղից, որտեղ կանգ էիք առել, կամ ստեղծել նորերը</translation>
 <translation id="4384652540891215547">Ակտիվացնել ընդլայնումը</translation>
 <translation id="438503109373656455">Ձիարշավ</translation>
-<translation id="4385146930797718821">Սքրինշոթը պատճենվեց սեղմատախտակին</translation>
 <translation id="4385985255515673508">{NUM_EXTENSIONS,plural, =1{Այս ընդլայնումն անջատվել է, քանի որ այն այլևս չի աջակցվում}one{Այս ընդլայնումն անջատվել է, քանի որ այն այլևս չի աջակցվում}other{Այս ընդլայնումներն անջատվել են, քանի որ դրանք այլևս չեն աջակցվում}}</translation>
 <translation id="4386435410933281983">Չհաջողվեց պահել։ Նորից փորձեք</translation>
 <translation id="4387890294700445764">Բացահայտված գաղտնաբառեր</translation>
@@ -3246,6 +3274,7 @@
 <translation id="4522570452068850558">Մանրամասներ</translation>
 <translation id="4522600456902129422">Թույլատրել այս կայքին տեսնել սեղմատախտակը</translation>
 <translation id="4523876148417776526">Կայքերի ցուցակները (XML ձևաչափով) դեռ չեն բեռնվել։</translation>
+<translation id="4525145875333990752">Gemini Enterprise-ը Chrome-ում հասանելի չէ</translation>
 <translation id="4526051299161934899">Թաքցված պահված ներդիրների խմբեր</translation>
 <translation id="4528216716764031072">Ժամանակակից (թափանցիկ)</translation>
 <translation id="4529455689802245339">Chrome-ի Կենդանի ենթագրերը կարող են չաշխատել</translation>
@@ -3306,6 +3335,7 @@
 <translation id="4593021220803146968">&amp;Անցնել <ph name="URL" /></translation>
 <translation id="4593962599442730215">Փոխել կարգավորումները</translation>
 <translation id="4595560905247879544">Հավելվածներն ու ընդլայնումները միայն կառավարիչը (<ph name="CUSTODIAN_NAME" />) կարող է փոփոխել:</translation>
+<translation id="4595827772758283031">Ձեր զրույցների պատմությունը կամ կարգավորումները հնարավոր է՝ փոխվեն</translation>
 <translation id="4598345735110653698">Կառավարել մուտքի բանալիները</translation>
 <translation id="4600978165652322776">Ցանցի սխալ է առաջացել։ Ստուգեք ինտերնետ կապը և ցանցի կարգավորումները։</translation>
 <translation id="4601095002996233687">Կասկածելի ներբեռնումների մանրակրկիտ սկանավորում։</translation>
@@ -3324,6 +3354,7 @@
 <translation id="4610022258080608778">Փոփոխել ընտրության դյուրանցումը</translation>
 <translation id="4610493438923139095">Ոչ վստահելի</translation>
 <translation id="4610637590575890427">Արդյո՞ք ուզում էիք այցելել <ph name="SITE" /> կայքը:</translation>
+<translation id="4611391350618233018">Gemini Enterprise-ն օգտագործում է ավտոմատ դիտարկումը՝ ձեր ներդիրներում աշխատելու և ձեր հանձնարարած առաջադրանքները կատարելու համար։ <ph name="LINK_BEGIN" />Իմանալ ավելին<ph name="LINK_END" /></translation>
 <translation id="4616024182698834938">Քաշեք և թողեք ֆայլերն այստեղ</translation>
 <translation id="461613135510474570">Նախադասություն</translation>
 <translation id="4617001782309103936">Չափազանց կարճ է</translation>
@@ -3371,6 +3402,7 @@
 <translation id="4666483368282673356">Կառավարեք ձեր Gemini-ի պատմությունը</translation>
 <translation id="4667646546186544608">փոքրացնել, սեղմել, ավելի փոքր, նվազեցնել, իջեցնել, մասշտաբը փոքրացնել, էջի մասշտաբը</translation>
 <translation id="4668929960204016307">,</translation>
+<translation id="4670516938999126440">Վերագործարկեք Chrome-ը, որպեսզի շարունակեք դիտարկումը Gemini-ի միջոցով, որն ի սկզբանե կապված է ձեր Google հաշվի հետ</translation>
 <translation id="4670909875730475086">Շնորհավորում ենք․ «<ph name="APP_NAME" />» հավելվածը տեղադրվեց ձեր սարքում</translation>
 <translation id="4672759829555593783">Բացել <ph name="FILE_NAME" /> ֆայլը</translation>
 <translation id="4673785607287397025">Չի հաջողվում միանալ։ Համոզվեք, որ ձեր Chromecast-ն ու համակարգիչը նույն ցանցին են միացած, և նորից փորձեք։</translation>
@@ -3407,8 +3439,10 @@
 <translation id="4699172675775169585">Քեշավորված պատկերներ և ֆայլեր</translation>
 <translation id="4699357559218762027">(ինքնագործարկում)</translation>
 <translation id="4699473989647132421">Ծովափ</translation>
+<translation id="4700248816060146237">Բարի գալուստ Gemini Enterprise Chrome-ում</translation>
 <translation id="4700734033170984447">Ամփոփել այս էջը Gemini-ի օգնությամբ</translation>
 <translation id="4705082603944362042">{MIN_PIN_LENGTH,plural, =1{Մուտքագրեք ձեր նոր PIN կոդը։ PIN կոդը պետք է բաղկացած լինի առնվազն մեկ նիշից և կարող է պարունակել տառեր, թվեր և այլ նշաններ։}one{Մուտքագրեք ձեր նոր PIN կոդը։ PIN կոդը պետք է բաղկացած լինի առնվազն # նիշից և կարող է պարունակել տառեր, թվեր և այլ նշաններ։}other{Մուտքագրեք ձեր նոր PIN կոդը։ PIN կոդը պետք է բաղկացած լինի առնվազն # նիշից և կարող է պարունակել տառեր, թվեր և այլ նշաններ։}}</translation>
+<translation id="4705416609012354006">Օգտագործեք <ph name="USER_EMAIL_ADDRESS" /> հաշիվը պրոֆիլի նոր պատուհանում։ Ընթացիկ ներդիրները կմնան բաց։</translation>
 <translation id="4707337002099455863">Միշտ բոլոր կայքերում</translation>
 <translation id="4708849949179781599">Quit <ph name="PRODUCT_NAME" /></translation>
 <translation id="4708892882822652439">Հասանելի դարձնել ներդիրի աուդիո բովանդակությունը</translation>
@@ -3421,6 +3455,7 @@
 <translation id="4715631922189108923">Խմբագրել օգտանունը</translation>
 <translation id="47158868804223727">Խումբը ծավալելու կամ ծալելու համար սեղմեք դրա անվանման վրա</translation>
 <translation id="471759229191973607">Փոխել թեման</translation>
+<translation id="4721436080211542611">Ձեր կազմակերպությունը թարմացրել է իր կանոնները Chrome-ում Gemini Enterprise-ի համար և պահանջում է, որ նախքան շարունակելը վերագործարկեք դիտարկիչը։</translation>
 <translation id="4722332387043141878">Կայքերը սովորաբար օգտագործում են սարքի շարժման և լուսավորության տվիչները վիրտուալ իրականության, առողջության հետագծման և նման այլ գործառույթների համար</translation>
 <translation id="4722676601353983425">{GROUP_COUNT,plural, =1{Ջնջել խումբը}one{Ջնջել խումբը}other{Ջնջել խմբերը}}</translation>
 <translation id="4722735765955348426">Գաղտնաբառ <ph name="USERNAME" />-ի համար</translation>
@@ -3611,6 +3646,7 @@
 <translation id="490375751687810070">Ուղղաձիգ</translation>
 <translation id="4906679076183257864">Ըստ կանխադրման</translation>
 <translation id="4907129260985716018">Ընտրեք, թե երբ կարող է այս ընդլայնումը կարդալ և փոխել ձեր կայքի տվյալները</translation>
+<translation id="4908893273698037926">Սեղմեք «Միայն երբ սեղմում եք ընդլայնման վրա»՝ թույլտվությունների բոլոր տարբերակները տեսնելու համար</translation>
 <translation id="4912643508233590958">Անցումներ ակտիվ ռեժիմ</translation>
 <translation id="4913209098186576320">Այս ֆայլը կարող է վտանգավոր լինել<ph name="LINE_BREAK" />Ստուգումը սովորականից ավելի երկար է տևում...</translation>
 <translation id="4915961947098019832">Թույլատրվում է ցուցադրել պատկերներ</translation>
@@ -3685,6 +3721,7 @@
 <translation id="4994754230098574403">Կարգավորում</translation>
 <translation id="4995676741161760215">Ընդլայնումը միացված է</translation>
 <translation id="4997086284911172121">Կապ չկա</translation>
+<translation id="4999850761179946438">Հարցնել Gemini-ին այս պատկերի մասին</translation>
 <translation id="5001526427543320409">Երրորդ կողմի քուքիներ</translation>
 <translation id="5003993274120026347">Հաջորդ նախադասությունը</translation>
 <translation id="5005498671520578047">Պատճենել գաղտնաբառը</translation>
@@ -3701,6 +3738,7 @@
 <translation id="5020008942039547742">Ընտրել այլ պատուհան</translation>
 <translation id="5020146655450187658">Դուք անցանց ռեժիմում եք։ Ստուգեք ձեր ինտերնետ կապը, որպեսզի կառավարեք կայքերը, որտեղ Gemini-ը կարող է մուտք գործել ձեր հաշվով։</translation>
 <translation id="5021500396464456616">Կապվեք հղումն ուղարկած մարդու հետ</translation>
+<translation id="5022002733221273941">Էջի բովանդակություն</translation>
 <translation id="5024511550058813796">Ձեր գործողությունների պատմությունը հասանելի կլինի բոլոր համաժամացված սարքերում, և դուք կկարողանաք շարունակել այն, ինչ անում էիք։</translation>
 <translation id="5024992827689317672">Տվյալները ջնջվեցին</translation>
 <translation id="5026572062076949786">կառավարում, անհատականացում, լեզու, գաղտնիություն, կանխադրված, ընդլայնված</translation>
@@ -3742,6 +3780,7 @@
 <translation id="5068553687099139861">ցուցադրել գաղտնաբառերը</translation>
 <translation id="5068919226082848014">Պիցցա</translation>
 <translation id="5070630163913211970">Երբ նոր զրույց եք սկսում, ընթացիկ ներդիրը հասանելի է դարձվում Gemini-ին։ <ph name="LINK_BEGIN" />Իմանալ ավելին ԱԲ-ի և գաղտնիության մասին<ph name="LINK_END" /></translation>
+<translation id="5071044909215005741">Վերագործարկեք Chrome-ը՝ Gemini Enterprise-ով դիտարկումը սկսելու համար։</translation>
 <translation id="5071295820492622726">Վերադառնալ վերջին ներբեռնումներին</translation>
 <translation id="5071892329440114717">Ցույց տալ սովորական պաշտպանության մանրամասն նկարագրությունը</translation>
 <translation id="5072836811783999860">Ցուցադրել կառավարվող էջանիշները</translation>
@@ -4083,7 +4122,6 @@
 <translation id="5459864179070366255">Շարունակել տեղադրումը</translation>
 <translation id="5460861858595506978">Ոգեշնչում</translation>
 <translation id="5463275305984126951"><ph name="LOCATION" />-ի բովանդակություն</translation>
-<translation id="5463348003600590648">Անջատել առաջարկները</translation>
 <translation id="5463625433003343978">Սարքերի որոնում…</translation>
 <translation id="5463856536939868464">Թաքցված էջանիշներ պարունակող ցանկ</translation>
 <translation id="5465214111614807935">Նոր &amp;մեկուսացված պատուհան</translation>
@@ -4148,12 +4186,12 @@
 <translation id="5533001281916885985"><ph name="SITE_NAME" />․ անհրաժեշտ է հետևյալ թույլտվությունը՝</translation>
 <translation id="5533343601674003130">PDF ծառայություն</translation>
 <translation id="5535769176698670170">Տեղերով փոխել վերևի դիտակերպի հետ</translation>
-<translation id="5536642445914063887">Անցնել մյուս պրոֆիլ</translation>
 <translation id="5537725057119320332">Cast</translation>
 <translation id="553876896781261711">ջնջել, հեռացնել, անվտանգություն, գաղտնիություն, մաքրում, պահոց, զրոյացում, քեշ, քուքիներ, դանդաղ, արագություն, պատմություն</translation>
 <translation id="5541091577812545428">Գաղտնաբառը չի փոխվել</translation>
 <translation id="5542132724887566711">Պրոֆիլ</translation>
 <translation id="5543983818738093899">Կարգավիճակի ստուգում...</translation>
+<translation id="5544910982070988770">Ձեր օրը քարտերում</translation>
 <translation id="554517701842997186">Արտապատկերում</translation>
 <translation id="5545335608717746497">{NUM_TABS,plural, =1{Ավելացնել ներդիր խմբում}one{Ավելացնել ներդիրներ խմբում}other{Ավելացնել ներդիրներ խմբում}}</translation>
 <translation id="554535686826424776">Գտնել կուպոններ</translation>
@@ -4222,6 +4260,7 @@
 <translation id="5616571005307953937">Ամենահինը</translation>
 <translation id="561698261642843490">Փակեք Firefox-ը</translation>
 <translation id="5616991717083739666">Ամրացնել խումբը էջանիշների գոտում</translation>
+<translation id="5617102698820048861">Որոշ ընդլայնումների կարող է մշտական թույլտվություն պահանջվել՝ պատշաճ աշխատելու համար։ Ցանկացած ժամանակ կարող եք սա փոխել։</translation>
 <translation id="561748693926762192">Համաժամացրեք ձեր ներդիրների խմբերը</translation>
 <translation id="5620163320393916465">Պահված գաղտնաբառեր չկան</translation>
 <translation id="5620540760831960151">Այս ցուցակի նկատմամբ գործում են <ph name="BEGIN_LINK1" />{BrowserSwitcherUrlList}<ph name="END_LINK1" />, <ph name="BEGIN_LINK2" />{BrowserSwitcherExternalSitelistUrl}<ph name="END_LINK2" /> և <ph name="BEGIN_LINK3" />{BrowserSwitcherUseIeSitelist}<ph name="END_LINK3" /> կանոնները</translation>
@@ -4383,7 +4422,6 @@
 <translation id="5820751560028604030">Լոկալ ներբեռնումն արգելափակված է</translation>
 <translation id="5821565227679781414">Ստեղծել դյուրանցում</translation>
 <translation id="5826993284769733527">Կիսաթափանցիկ</translation>
-<translation id="5827056944126565928">Պրոմոկոդեր և մշտական հաճախորդի քարտեր</translation>
 <translation id="5827266244928330802">Safari</translation>
 <translation id="5827835011646404677">Հմտությունները պահվում են ձեր Google հաշվում</translation>
 <translation id="5828181959764767444">Մայրամուտ</translation>
@@ -4535,6 +4573,7 @@
 <translation id="5990386583461751448">Թարգմանված է</translation>
 <translation id="5991039386730545918">Էջի ձեր ընտրած գունային թեման օգտագործվում է միայն այն ժամանակ, երբ համակարգի բարձր կոնտրաստը միացված է</translation>
 <translation id="5992652489368666106">Առանց եզրագծերի</translation>
+<translation id="599463189994396731">Այստեղ ցուցադրվում են ֆայլերը, որոնք բացում եք, կամ որոնցով կիսվում են ձեզ հետ</translation>
 <translation id="5996490984199062729">Ձեր պրոֆիլը կարգավորված չէ</translation>
 <translation id="5997337190805127100">Մանրամասն կայքերի հասանելիության մասին</translation>
 <translation id="5997562608469198702">Ցույց տալ <ph name="MODEL_CATEGORY" />-ի մանրամասները</translation>
@@ -4568,6 +4607,7 @@
 <translation id="6027945736510816438">Արդյո՞ք նկատի ունեիք <ph name="WEBSITE" /></translation>
 <translation id="6028117231645531007">Ավելացնել մատնահետք</translation>
 <translation id="6032715498678347852">Սեղմեք ընդլայնման վրա՝ այս կայքը դրան հասանելի դարձնելու համար։</translation>
+<translation id="6034356080386006056">Այլ պատուհաններ</translation>
 <translation id="6037727536002947990">Զայոն ազգային պարկ</translation>
 <translation id="6038929619733116134">Արգելափակել, եթե կայքը հոգնեցնող կամ մոլորեցնող գովազդ է ցուցադրում</translation>
 <translation id="6040143037577758943">Փակել</translation>
@@ -4586,7 +4626,6 @@
 <translation id="6057312498756061228">Այս ֆայլը չափազանց մեծ է անվտանգության ստուգման համար։ Դուք կարող եք բացել մինչև 50 ՄԲ չափի ֆայլեր։</translation>
 <translation id="6057381398996433816">Այս կայքին արգելվել է օգտագործել շարժման և լուսավորության տվիչները:</translation>
 <translation id="6059652578941944813">Վկայագրերի աստիճանակարգություն</translation>
-<translation id="6063284707309177505">Ստեղծել QR կոդ</translation>
 <translation id="606449270532897041">Կառավարել կայքերի տվյալները</translation>
 <translation id="6065289257230303064">Վկայագրի սուբյեկտի գրացուցակի հատկանիշներ</translation>
 <translation id="6069799426896362048">Առանձնացնել դիտակերպերը</translation>
@@ -4636,6 +4675,7 @@
 <translation id="611080676871930948">Կարծիք հայտնել ընթերցման ռեժիմի մասին</translation>
 <translation id="611445235536308485">Անանուն առաջադրանք</translation>
 <translation id="6119008366402292080">Հասանելի տպիչներ չկան</translation>
+<translation id="6120683816534325867">Ներդիրները թերթել հետ</translation>
 <translation id="6121773125605585883">Դիտել <ph name="WEBSITE" /> կայքի համար <ph name="USERNAME" />-ի գաղտնաբառը</translation>
 <translation id="6122093587541546701">Էլփոստ պարտադիր չէ՝</translation>
 <translation id="6122095009389448667">Արգելափակել այս կայքի մուտքը սեղմատախտակ</translation>
@@ -4816,6 +4856,7 @@
 <translation id="6303023592034094909">Հավելվածի նոր տարբերակն արդեն հասանելի է</translation>
 <translation id="630308129961693966">Ընտրեք ձեր հասցեագոտու դիրքը</translation>
 <translation id="6304017513498618504">Կարող եք նաև խնդրել այլ բաներ, օրինակ՝ «ամփոփել»</translation>
+<translation id="6305257382500066042">Փորձել</translation>
 <translation id="6307884029666635765">Ստեղծել &amp;QR կոդ</translation>
 <translation id="6307990684951724544">Համակարգը զբաղված է</translation>
 <translation id="6308778163698400658">Ավելացնել գործիքագոտում</translation>
@@ -4837,6 +4878,7 @@
 <translation id="6334414747317381822">Ձեր հմտությունները կգտնեք այստեղ</translation>
 <translation id="6336496072159969591">Սեղմեք այս պատկերակը և պահեք ֆայլը համակարգչում</translation>
 <translation id="6337543438445391085">Որոշ անձնական տեղեկություններ կարող են նախկինի պես ներառված լինել տվյալներում։ Անպայման ստուգեք արտահանված ֆայլերը։</translation>
+<translation id="633872643108308775">Հաշիվը փոխվեց</translation>
 <translation id="6339668969738228384">Ստեղծել նոր պրոֆիլ <ph name="USER_EMAIL_ADDRESS" />-ի համար</translation>
 <translation id="6341850831632289108">Որոշել ձեր ֆիզիկական տեղադրությունը</translation>
 <translation id="6342069812937806050">Հենց նոր</translation>
@@ -4874,6 +4916,7 @@
 <translation id="6379228010899751161">Հաստատեք ձեր ինքնությունը, որպեսզի միշտ կարողանաք օգտագործել ձեր <ph name="ACCOUNT_EMAIL" /> հաշվում պահված գաղտնաբառերը</translation>
 <translation id="6379827283296619736">Ոչ, շարունակել աշխատել այս պրոֆիլում</translation>
 <translation id="6380618366311601172">Gemini-ը չի կարողանա կատարել առաջադրանքներ, որոնց համար անհրաժեշտ է մուտք գործել <ph name="DOMAIN" />։</translation>
+<translation id="6382325494528333354">Կառավարեք տվյալների հասանելիությունն այս ընդլայնման համար</translation>
 <translation id="6383382161803538830">Ընթերցման ռեժիմն այս էջում հասանելի չէ</translation>
 <translation id="638418309848716977">Աջակցվող հղումներ</translation>
 <translation id="6384275966486438344">Օգտագործել <ph name="SEARCH_HOST" /> որոնիչը</translation>
@@ -4888,6 +4931,7 @@
 <translation id="6393550101331051049">Թույլատրվում է ցուցադրել վտանգավոր բովանդակություն</translation>
 <translation id="6394634179843537518">Ավելացնել ֆայլ</translation>
 <translation id="6395423953133416962">Ուղարկել <ph name="BEGIN_LINK1" />համակարգի մասին տեղեկությունները<ph name="END_LINK1" /> և <ph name="BEGIN_LINK2" />ցուցանիշների արժեքները<ph name="END_LINK2" /></translation>
+<translation id="6397487714290370018">Վերագործարկեք՝ Chrome-ում Gemini Enterprise-ով դիտարկումը սկսելու համար</translation>
 <translation id="6398765197997659313">Ելնել լիաէկրան ռեժիմից</translation>
 <translation id="639880411171387127">Google Տեսապակու ընտրություն։ Սեղմեք Enter կամ Backspace՝ Google Տեսապակու ընտրությունը ջնջելու համար։</translation>
 <translation id="6400360390396538896">Միշտ <ph name="ORIGIN" /> կայքում</translation>
@@ -4917,6 +4961,7 @@
 <translation id="6430202563517028640">Ավելացնել հղում ընթերցանության ցանկում</translation>
 <translation id="6430814529589430811">Base64-գաղտնագրված ASCII, մեկ վկայագիր</translation>
 <translation id="6431347207794742960"><ph name="PRODUCT_NAME" />-ը կկարգավորի ավտոմատ թարմացումները՝ համակարգչի բոլոր օգտատերերի համար:</translation>
+<translation id="6431556523611594411">Կիսվել բաց ներդիրներով</translation>
 <translation id="6431970976661940755"><ph name="DEVICE" /> սարքի ներդիրներն օգտագործելու համար մտեք հաշիվ և համաժամացրեք պատմությունը։ Ձեր ընթերցանության ցանկը և այլ տվյալները նույնպես հասանելի կլինեն ձեր բոլոր սարքերում։ Ցանկացած ժամանակ կարգավորումներում կարող եք կանգնեցնել համաժամացումը։ Google-ը կարող է ձեր պատմության հիման վրա անհատականացնել Որոնումը և այլ ծառայություններ։</translation>
 <translation id="6434309073475700221">Հրաժարվել</translation>
 <translation id="6434755719322447931">Քաոսային</translation>
@@ -5015,8 +5060,10 @@
 <translation id="6540488083026747005">Դուք թույլատրել եք երրորդ կողմի քուքիներն այս կայքի համար</translation>
 <translation id="6541638731489116978">Այս կայքին արգելվել է օգտագործել շարժման տվիչները:</translation>
 <translation id="6542417422899025860">Ավտոմատ հեռացնել անձնական տեղեկությունների մեծ մասը</translation>
+<translation id="6543442716664192638">Ստեղծե՞լ պրոֆիլ</translation>
 <translation id="654871471440386944">Միացնե՞լ ստեղնային դիտարկումը</translation>
 <translation id="6549689063733911810">Վերջին</translation>
+<translation id="6550289909915742225">Հատուկ առաջարկներ և բոնուսներ</translation>
 <translation id="6550675742724504774">Ընտրանքներ</translation>
 <translation id="6550790536557204077">Ձեր <ph name="BEGIN_LINK" />պրոֆիլը կառավարվում է<ph name="END_LINK" /> <ph name="MANAGER" /> տիրույթի կողմից</translation>
 <translation id="6550891580932862748">Չի պաշտպանում վտանգավոր կայքերից, ներբեռնումներից և ընդլայնումներից։ Google-ի այլ պրոդուկտներում Ապահով դիտարկման կարգավորումները չեն փոխվի։</translation>
@@ -5086,6 +5133,7 @@
 <translation id="6602937173026466876">Հասանելիություն տպիչներին</translation>
 <translation id="6603185457265641428">Կարգավորեք պատմության համաժամացումը</translation>
 <translation id="6605847144724004692">Գնահատականներ չկան։</translation>
+<translation id="6607616419565585433">Մուտքի տվյալները անվավեր են (մերժվել են սերվերի կողմից)։</translation>
 <translation id="6607831829715835317">Լրացուցիչ գոր&amp;ծիքներ</translation>
 <translation id="6608725880745776452">Օգտագործեք ձեր գաղտնաբառերը և այլ տվյալներ <ph name="DEVICE" /> սարքից</translation>
 <translation id="6609478180749378879">Մուտքի տվյալները կպահվեն այս սարքում, երբ դուք դուրս գաք ինկոգնիտո ռեժիմից։ Ձեր սարքով դուք նորից կկարողանաք մտնել հաշիվ այս կայքում։</translation>
@@ -5136,6 +5184,7 @@
 <translation id="6659594942844771486">Ներդիր</translation>
 <translation id="6660099350750552197"><ph name="WINDOW_TITLE" /> – Տեսախցիկով տեսագրում</translation>
 <translation id="6660301751798595791">Ձայնի ընտրություն</translation>
+<translation id="6660618475263683726">Վերագործարկեք Chrome-ը՝ Gemini-ի միջոցով դիտարկումը շարունակելու համար։</translation>
 <translation id="666099631117081440">Տպման սերվերներ</translation>
 <translation id="6662339038589469159">Ընտրեք տեքստ՝ Gemini-ին հարց տալու համար</translation>
 <translation id="6662394424395160792">Google գաղտնաբառերի կառավարչի օգնությամբ ձեր բոլոր սարքերում կարող եք ավելի արագ մուտք գործել կայքերում</translation>
@@ -5150,6 +5199,7 @@
 <translation id="6670767097276846646">Որոշ ընդլայնումներ կարող են Chrome-ում որոնողական համակարգեր ավելացնել։</translation>
 <translation id="6672697278890207089">Մուտքագրեք ձեր անցաբառը</translation>
 <translation id="6673353404516008367">Ինկոգնիտո ռեժիմը թույլ է տալիս <ph name="BEGIN_LINK" />գաղտնի պահել ձեր դիտարկումները<ph name="END_LINK" /> այս սարքի մյուս օգտագործողներից</translation>
+<translation id="6675643386639799976">Փոխելու դեպքում զրույցների պատմությունը չի փոխանցվի, սակայն ցանկացած ժամանակ կարող եք վերադառնալ նախկին Gemini-ին կարգավորումներում։</translation>
 <translation id="6675717447295898330">Ստեղծել աշխատանքային պրոֆիլ՝ առանց իմ ընթացիկ տվյալների</translation>
 <translation id="6678604587151240716">Մեծ ալիքները ալեկոծում են ծովը, իսկ հեռվում երևում է ցամաքը։ Նարնջագույն լույսի ցոլքերը՝ հորիզոնի մռայլ երկնքի հետևում։</translation>
 <translation id="6678717876183468697">Հարցման URL-ը</translation>
@@ -5169,6 +5219,7 @@
 <translation id="6694634756612002311">Կառավարել հասանելիության պարամետրերը</translation>
 <translation id="6697172646384837537">Ընտրեք, թե ուր պետք է ներմուծվեն գաղտնաբառերը</translation>
 <translation id="6698810901424468597">Կարդալ և փոխել ձեր տվյալները <ph name="WEBSITE_1" /> և <ph name="WEBSITE_2" /> վեբկայքերում</translation>
+<translation id="6698843902793742388">Ցանկացած ժամանակ փոխեք պրոֆիլները</translation>
 <translation id="6700480081846086223">Հեռարձակել <ph name="HOST_NAME" /></translation>
 <translation id="670121579181704262">&amp;Համաժամացումը միացված է</translation>
 <translation id="6701535245008341853">Չհաջողվեց ստանալ պրոֆիլը:</translation>
@@ -5238,6 +5289,7 @@
 <translation id="6774766462964447244">Գաղտնաբառի փոփոխության առաջարկներ ժամանակին տրամադրելու համար ձեր այցելած էջերի բովանդակությունն ու URL-ները կարող են մշակվել ամպային սերվերների մասնավոր տարածքում։ <ph name="LINK" /></translation>
 <translation id="6776589734354015877">Ձեզ հասանելի կլինեն լրացուցիչ գործառույթներ</translation>
 <translation id="6777817260680419853">Վերահասցեավորումն արգելափակված է</translation>
+<translation id="677790449852070664">Շնորհակալություն։ Ձեր կարծիքն օգտակար է։</translation>
 <translation id="6779092717724412415">Այսպիսի ընդգծում ստեղծելու համար ընտրեք ցանկացած տեքստ և սեղմեք մկնիկի աջ կոճակը։</translation>
 <translation id="6779348349813025131">Google գաղտնաբառերի կառավարչին անհրաժեշտ է MacOS Keychain-ի հասանելիություն</translation>
 <translation id="677965093459947883">Շատ փոքր</translation>
@@ -5350,6 +5402,7 @@
 <translation id="6874986444867497677">Չհաջողվեց ավարտել տեղադրումը։ Նորից փորձեք կամ փակեք այս պատուհանը։</translation>
 <translation id="6876155724392614295">Հեծանիվ</translation>
 <translation id="6876469544038980967">Օգտակար չէր</translation>
+<translation id="6877400790008150835">Աուդիոն օգտակար էր</translation>
 <translation id="6878422606530379992">տվիչների օգտագործումը թույլատրված է</translation>
 <translation id="6878862640969460273">Հորիզոնական</translation>
 <translation id="6880587130513028875">Այս էջում պատկերներն արգելափակված են:</translation>
@@ -5437,6 +5490,7 @@
 <translation id="697312151395002334">Թույլատրվում է ցուցադրել ելնող պատուհաններ և օգտագործել վերահասցեավորումներ</translation>
 <translation id="69739764870135975">Եթե Google-ը նաև ձեր կանխադրված որոնողական համակարգն է, դուք կտեսնեք ավելի լավ և համապատասխան առաջարկներ։</translation>
 <translation id="6975703659587052829">Անվտանգության կարևոր թարմացում</translation>
+<translation id="6977072448896632778">Հարցումը չեղարկվել է։</translation>
 <translation id="6978121630131642226">Որոնման համակարգեր</translation>
 <translation id="6979041727349121225">Էներգիայի տնտեսում</translation>
 <translation id="6979044105893951891">Հյուրի կառավարվող աշխատաշրջանների գործարկում և դադարեցում</translation>
@@ -5487,6 +5541,7 @@
 <translation id="7015135594296285641">Թույլատրել ընդլայնումները</translation>
 <translation id="7017219178341817193">Ավելացնել նոր էջ</translation>
 <translation id="7017354871202642555">Հնարավոր չէ կարգավորել ռեժիմը՝ պատուհանը կարգավորելուց հետո:</translation>
+<translation id="7017401995560463366">Այս դիտարկիչի ադմինիստրատորը միացրել է Gemini Enterprise-ը Chrome-ում։ Դրա կարգավորումները կառավարվում են <ph name="DOMAIN" /> տիրույթի կողմից։ Gemin-ը կարող է գտնել տեղեկություններ և տալ պատասխաններ կազմակերպության ֆայլերի և ծառայությունների հիման վրա։</translation>
 <translation id="7020810150082302220">Ձեր կանխադրված դիտարկիչը փոխվել է</translation>
 <translation id="7020961208013161090">Ընդլայնումներ և հմտություններ</translation>
 <translation id="7022562585984256452">Ձեր գլխավոր էջը կարգավորված է:</translation>
@@ -5581,6 +5636,7 @@
 <translation id="7130680050151101667">Չցուցադրել այս քարտը</translation>
 <translation id="7131040479572660648">Կարդալ ձեր տվյալները <ph name="WEBSITE_1" />, <ph name="WEBSITE_2" /> և <ph name="WEBSITE_3" /> կայքերում</translation>
 <translation id="713122686776214250">Հավելել է&amp;ջ...</translation>
+<translation id="7133176876277573225">Gemini Enterprise-ը կարող է օգնել ձեզ նավիգացիա կատարել կայքերում, լրացնել ձևեր կամ կատարել այլ առաջադրանքներ, որոնք կհանձնարարեք։</translation>
 <translation id="7134227297966612037">Հարց տալ այս էջի մասին</translation>
 <translation id="7134951043985383439">Ներբեռնվել է վտանգավոր ֆայլ</translation>
 <translation id="7135729336746831607">Միացնե՞լ Bluetooth-ը</translation>
@@ -5605,6 +5661,7 @@
 <translation id="7165263843655074092">Այս սարքում միացված է անվտանգության ստանդարտ ռեժիմը</translation>
 <translation id="7166017546802325772">Այս խմբում թարմացումներ չկան</translation>
 <translation id="7167486101654761064">&amp;Միշտ բացել այս տեսակի ֆայլերը</translation>
+<translation id="7167492035723448423">Վերադառնալ <ph name="USER_EMAIL" /> հաշվին</translation>
 <translation id="7168109975831002660">Նվազագույն տառաչափը</translation>
 <translation id="7171000599584840888">Ավելացնել պրոֆիլ...</translation>
 <translation id="7172470549472604877">{NUM_TABS,plural, =1{Ավելացնել ներդիր նոր խմբում}one{Ավելացնել ներդիրներ նոր խմբում}other{Ավելացնել ներդիրներ նոր խմբում}}</translation>
@@ -5624,6 +5681,7 @@
 <translation id="718427252411067142">Որպեսզի թույլ չտաք որևէ մեկին օգտագործել ձեր գաղտնաբառը, բացեք հավելվածը և փոխեք գաղտնաբառը</translation>
 <translation id="718512729823942418">Հասանելի խոսափող չկա</translation>
 <translation id="7186303001964993981"><ph name="ORIGIN" /> կայքը չի կարող բացել այս պանակը, քանի որ այն պարունակում է համակարգի ֆայլեր</translation>
+<translation id="7186467208993616698">Ներդիրները թերթել առաջ</translation>
 <translation id="7186568385131859684">Կառավարեք, թե ինչպես այցելությունների պատմությունը ձեր մյուս տվյալների հետ օգտագործվի Google-ի ծառայություններում</translation>
 <translation id="7186903260115204164">Նոր նկարչական գործիքի օգնությամբ ավելացրեք ձեռքով նկարված նկարներ, ստորագրություններ և նշումներ</translation>
 <translation id="7186935534137027449">Հավելվածի հրաման</translation>
@@ -5635,6 +5693,7 @@
 <translation id="7191063546666816478">Որոշ աջակցվող հղումներ նախկինի պես կբացվեն <ph name="APP_NAME" />, <ph name="APP_NAME_2" />, <ph name="APP_NAME_3" /> ու ևս <ph name="NUMBER_OF_OTHER_APPS" /> հավելվածում։</translation>
 <translation id="7191631508323321927">Միջանցք</translation>
 <translation id="7191632649590906354">Այժմ ձեր ընտանեկան խմբի անդամները կարող են օգտագործել ձեր օգտանունն ու գաղտնաբառը Google գաղտնաբառերի կառավարիչում։ Ասեք նրանց անցնել <ph name="WEBSITE" /> և մուտք գործել։</translation>
+<translation id="7193316103691252734">Համընկնող ներդիրներ չկան</translation>
 <translation id="7193374945610105795"><ph name="ORIGIN" /> կայքի համար գաղտնաբառեր չեն պահվել</translation>
 <translation id="7193887851827841439">Պահեք տեսանյութի կադրի պատկերը Մեդիա բովանդակության կառավարման տարրերի միջոցով</translation>
 <translation id="7194343495483122559">Ծավալել ներդիրները</translation>
@@ -5675,6 +5734,7 @@
 <translation id="7227458944009118910">Ստորև նշված հավելվածները կարող են մշակել նաև հաղորդակարգի հղումներ։ Մյուս հավելվածները կխնդրեն թույլտվություն։</translation>
 <translation id="7232962679391151113">{BOOKMARK_COUNT,plural, =1{1 էջանիշ և այլ տարրեր պահվում են միայն այս սարքում։ Մյուս սարքերում օգտագործելու համար պահեք դրանք ձեր Google հաշվում։}one{{BOOKMARK_COUNT} էջանիշ և այլ տարրեր պահվում են միայն այս սարքում։ Մյուս սարքերում օգտագործելու համար պահեք դրանք ձեր Google հաշվում։}other{{BOOKMARK_COUNT} էջանիշ և այլ տարրեր պահվում են միայն այս սարքում։ Մյուս սարքերում օգտագործելու համար պահեք դրանք ձեր Google հաշվում։}}</translation>
 <translation id="723343421145275488">Որոնել պատկերներ՝ օգտագործելով <ph name="VISUAL_SEARCH_PROVIDER" /></translation>
+<translation id="7234562059184754703">Այս պատուհանում անցեք <ph name="USER_EMAIL_ADDRESS" /> հաշվին։ Ընթացիկ ներդիրները կմնան բաց։</translation>
 <translation id="7235716375204803342">Գործողությունների բեռնում...</translation>
 <translation id="7235737137505019098">Անվտանգության բանալու վրա բավարար տարածք չկա ևս մեկ հաշիվ ստեղծելու համար:</translation>
 <translation id="7235873936132740888">Կայքերը կարող են մշակել հատուկ առաջադրանքներ, երբ սեղմում եք որոշակի տեսակի հղումների վրա (օր․՝ փոստային ծրագրում նոր հաղորդագրություն ստեղծելու կամ առցանց օրացույցում նոր միջոցառումներ ավելացնելու համար)</translation>
@@ -5750,6 +5810,7 @@
 <translation id="7312040805247765153">Չհաջողվեց տեղադրել հավելվածը</translation>
 <translation id="731239254927333251">Alt + L</translation>
 <translation id="7314722166530073269">{NUM_EVENTS,plural, =1{Չհաջողվեց թվագրել 1 իրադարձություն, և այն չի ցուցադրվում}one{Չհաջողվեց թվագրել # իրադարձություն, և այն չի ցուցադրվում}other{Չհաջողվեց թվագրել # իրադարձություն, և դրանք չեն ցուցադրվում}}</translation>
+<translation id="7314814439604294185">Gemini Enterprise-ը ցույց է տալիս իր քայլերը և խնդրում հաստատել դրանք նախքան զգայուն տեղեկությունների հետ աշխատելը։ Դուք ցանկացած պահի կարող եք կանգնեցնել օգնականի աշխատանքը կամ ինքներդ ստանձնել առաջադրանքի կատարումը։</translation>
 <translation id="7314989823816739632">Ռոմանտիկ</translation>
 <translation id="7317342082064136423">Հաստատեք ձեր հաշիվը</translation>
 <translation id="731827437403763009">ԱԲ նորարարություններ</translation>
@@ -5799,7 +5860,6 @@
 <translation id="7362387053578559123">Կայքերը կարող են Bluetooth սարքերին միանալու թույլտվություն հայցել</translation>
 <translation id="7363349185727752629">Գաղտնիության կարգավորումների ուղեցույց</translation>
 <translation id="7364591875953874521">Մուտքի հարցում է արված</translation>
-<translation id="7364745943115323529">Հեռարձակել...</translation>
 <translation id="7364796246159120393">Ընտրել ֆայլ</translation>
 <translation id="7365995455115045224"><ph name="WINDOW_TITLE" /> – Ամրացված</translation>
 <translation id="7366415735885268578">Ավելացրեք կայք</translation>
@@ -5870,6 +5930,7 @@
 <translation id="7425037327577270384">Օգնիր ինձ գրել</translation>
 <translation id="7427348830195639090">Հետնաշերտի էջ՝ <ph name="BACKGROUND_PAGE_URL" /></translation>
 <translation id="7427729970025360383">Սա կառավարվող պրոֆիլ է</translation>
+<translation id="7428628421298269695">Օգտագործել ձայնային ներածումը</translation>
 <translation id="7429568074268678162"><ph name="FILENAME" /> ֆայլը կարող է վտանգավոր լինել։ Ավելացրեք գաղտնաբառ, եթե ուզում եք, որ Chrome-ը հաստատի ձեր ինքնությունը, կամ կարող եք ֆայլն ուղղակիորեն ներբեռնել։</translation>
 <translation id="7431719494109538750">HID սարքեր չեն գտնվել</translation>
 <translation id="7431991332293347422">Կառավարեք ձեր այցելությունների պատմության օգտագործումը՝ Որոնումը և այլ ծառայություններ անհատականացնելու համար</translation>
@@ -5929,6 +5990,7 @@
 <translation id="749028671485790643">Օգտատեր <ph name="VALUE" /></translation>
 <translation id="7490683549040131791">Ստուգել մնացած գաղտնաբառերը</translation>
 <translation id="7493355200491857618">Պաշտպանված բովանդակություն նվագարկելու համար նույնացուցիչների օգտագործման թույլտվությունը մերժվել է</translation>
+<translation id="7496914811650928195">Որոնում և դյուրանցումներ</translation>
 <translation id="7497981768003291373">Վերջերս ստեղծված WebRTC տեքստային մատյաններ չկան:</translation>
 <translation id="7502220299952823578">Ավելացնել «Միշտ ակտիվ պահել այս կայքերը» ցանկում</translation>
 <translation id="7502528909759062987">Դադարեցնել ներդիրի հեռարձակումը <ph name="DEVICE_NAME" /> սարքին</translation>
@@ -6012,11 +6074,13 @@
 <translation id="7605594153474022051">Համաժամացումը չի աշխատում</translation>
 <translation id="7606802863538485839">Նվագարկել էֆեկտները</translation>
 <translation id="7607002721634913082">Դադարեցված է</translation>
+<translation id="7611951270190687683">Զգուշությամբ օգտագործեք Gemini Enterprise-ը։ Այն կարող է սխալներ թույլ տալ և անսպասելի արդյունքներ ցույց տալ։</translation>
 <translation id="7612050744024016345">Բոլոր ընդլայնումները</translation>
 <translation id="7612497353238585898">Ակտիվ կայք</translation>
 <translation id="7612989789287281429">Մուտք…</translation>
 <translation id="76131528886466333">Տեղադրեք Google Որոնման ընդլայնումը Microsoft Edge-ի համար</translation>
 <translation id="7613308212159091597">Ընտրված է «<ph name="GROUP_LABEL" />» խումբը</translation>
+<translation id="7615983329033515783">Բաց ներդիրներ չկան</translation>
 <translation id="7616964248951412133">Կայքերն այս գործառույթի միջոցով ստանում և օգտագործում են ձեր մկնիկի կառավարման տվյալները, օրինակ, խաղերի և հեռակա աշխատասեղանների համար</translation>
 <translation id="7617648809369507487">Օգտագործել ավելի ցածրաձայն հաղորդագրումը</translation>
 <translation id="7620049858153799769">Gemini-ը բարելավելու նպատակով մեր մասնագետները հնարավոր է, որ վերլուծեն այն ներդիրների մասին զրույցները, որոնք հասանելի եք դարձրել</translation>
@@ -6220,6 +6284,7 @@
 <translation id="7843778027750163580">որոնում, դիտում, էջ, տեքստ, տող, փոխարինում, խմբագրիչ, տեղադրություն</translation>
 <translation id="7846161022626028328">Սխալ առաջացավ։ Նորից փորձեք։</translation>
 <translation id="7846296061357476882">Google-ի ծառայություններ</translation>
+<translation id="784652447248278262">Ընթացիկ պատուհան</translation>
 <translation id="7848244988854036372">Բացել բոլորը (<ph name="URL_COUNT" />) ներդիրների նոր խմբում</translation>
 <translation id="7848892492535275379"><ph name="USER_EMAIL" /> հաշվի <ph name="CREDENTIAL_TYPE" /></translation>
 <translation id="7849264908733290972">Բացել &amp;պատկերը նոր ներդիրով</translation>
@@ -6238,6 +6303,7 @@
 <translation id="7870005751202275328">Սեղմեք հասցեագոտու վրա</translation>
 <translation id="7876027585589532670">Չհաջողվեց փոփոխել դյուրանցումը</translation>
 <translation id="7876243839304621966">Հեռացնել բոլորը</translation>
+<translation id="7876303817029245204">Ձեր զրույցների պատմությունը չի փոխանցվի։</translation>
 <translation id="7877212753140190672">Հարցնել այս պատկերի մասին</translation>
 <translation id="7877451762676714207">Սերվերի անհայտ սխալ: Կրկին փորձեք կամ դիմեք սերվերի ադմինիստրատորին:</translation>
 <translation id="7879631849810108578">Դյուրանցումը կարգավորված է՝ <ph name="IDS_SHORT_SET_COMMAND" /></translation>
@@ -6304,6 +6370,7 @@
 <translation id="7946243258100028201"><ph name="ORIGIN" /> կայքը կարող է դիտել «<ph name="FOLDERNAME" />» պանակի ֆայլերը և պատճենել դրանք, մինչև չփակեք այս կայքի բոլոր ներդիրները</translation>
 <translation id="7946586320617670168">Սկզբնաղբյուրը պետք է անվտանգ լինի</translation>
 <translation id="794676567536738329">Թույլտվությունների հաստատում</translation>
+<translation id="7947179918742716848"><ph name="USER_EMAIL" />-ի համար պրոֆիլ է ստեղծվել։ Ձեր մյուս պրոֆիլին կարող եք վերադառնալ այս ընտրացանկում։</translation>
 <translation id="7947962633355574091">Պատճենել տեսանյութի հասցեն</translation>
 <translation id="7947964080535614577">Կայքերը սովորաբար գովազդ են ցուցադրում, որպեսզի կարողանան անվճար բովանդակություն և ծառայություններ տրամադրել։ Սակայն որոշ կայքեր ցուցադրում են հոգնեցնող կամ մոլորեցնող գովազդ։</translation>
 <translation id="7949038991703929816">Չհաջողվեց բեռնել պատմությունը։ Համոզվեք, որ ֆայլերը պարունակում են թարմացման ծրագրի վավեր մատյաններ։</translation>
@@ -6357,6 +6424,8 @@
 <translation id="8000020256436988724">Գործիքագոտի</translation>
 <translation id="800117767980299235">Ձայնային ընդգծում</translation>
 <translation id="8001561107130904792">Էջերի բովանդակության հասանելիություն</translation>
+<translation id="8001891211663742263">Բացեք ընդլայնումների ընտրացանկը</translation>
+<translation id="8001985815636144092">Ընտրեք, թե ինչպես այն կարող է օգտագործել ձեր տվյալները</translation>
 <translation id="8002597610026749658">Chrome-ը կարող է ստեղծել ենթագրեր այստեղ ցուցադրված լեզուներով</translation>
 <translation id="8004092996156083991">Եթե ձեր գաղտնաբառերը կոտրվեն, մենք ձեզ կտեղեկացնենք այդ մասին։</translation>
 <translation id="8004582292198964060">Դիտարկիչ</translation>
@@ -6422,7 +6491,9 @@
 <translation id="8053390638574070785">Reload This Page</translation>
 <translation id="8054517699425078995">Այս ֆայլը կարող է վնասել ձեր համակարգիչը: Ներբեռնե՞լ <ph name="FILE_NAME" />-ը:</translation>
 <translation id="8054883179223321715">Սարքը համատեղելի է միայն որոշակի կայքերի հետ</translation>
+<translation id="8056380829138945153">Ցույց տալ Google Տեսապակին և ԱԲ ռեժիմը</translation>
 <translation id="8058655154417507695">Ժամկետի սպառման տարեթիվը</translation>
+<translation id="8058859727260002063">Դուք անցաք <ph name="USER_EMAIL" /> հաշվին</translation>
 <translation id="8058986560951482265">Ցնցվող</translation>
 <translation id="8059417245945632445">&amp;Հետազոտել սարքերը</translation>
 <translation id="8061091456562007989">Հետ փոխել</translation>
@@ -6487,7 +6558,6 @@
 <translation id="8133297578569873332">Ընդունելի՝ FM</translation>
 <translation id="8133676275609324831">&amp;Ցույց տալ պանակում</translation>
 <translation id="8134188842648614148"><ph name="PROFILE_NAME" /> • <ph name="TIER_NAME" /></translation>
-<translation id="8135557862853121765"><ph name="NUM_KILOBYTES" /> Կ</translation>
 <translation id="8136269678443988272">Ձեր մուտքագրած PIN կոդերը չեն համընկնում</translation>
 <translation id="8137559199583651773">Կառավարել ընդլայնումները</translation>
 <translation id="8137711267692884979">{NUM_EXTENSIONS,plural, =1{Ստուգեք 1 ընդլայնում, որը կարող է վտանգավոր լինել}one{Ստուգեք {NUM_EXTENSIONS} ընդլայնում, որը կարող է վտանգավոր լինել}other{Ստուգեք {NUM_EXTENSIONS} ընդլայնում, որոնք կարող են վտանգավոր լինել}}</translation>
@@ -6515,11 +6585,13 @@
 <translation id="8163152278172770963">Չթույլատրել կայքերին ավտոմատ բացել «Նկար նկարի մեջ» պատուհանները</translation>
 <translation id="8163708146810922598">ամենահինը</translation>
 <translation id="8164842729077473463">Նախկինի պես արգելել այս կայքին օգտագործել նույնացուցիչներ՝ պաշտպանված բովանդակություն նվագարկելու համար</translation>
+<translation id="8168423969194642240">Այժմ դուք կարող եք օգտագործել Gemini-ը աշխատանքի համար։ Այն կարող է գտնել տեղեկություններ և տալ պատասխաններ՝ հիմնված ձեր կազմակերպության ֆայլերի և ծառայությունների հիման վրա։</translation>
 <translation id="8168435359814927499">Բովանդակություն</translation>
 <translation id="8169165065843881617">{NUM_TABS,plural, =1{Ավելացնել ներդիր ընթերցանության ցանկում}one{Ավելացնել ներդիրներ ընթերցանության ցանկում}other{Ավելացնել ներդիրներ ընթերցանության ցանկում}}</translation>
 <translation id="8174047975335711832">Սարքի մասին տեղեկություններ</translation>
 <translation id="8176332201990304395">Վարդագույն և սպիտակ</translation>
 <translation id="8177318697334260664">{NUM_TABS,plural, =1{Բացել ներդիրը նոր պատուհանում}one{Բացել ներդիրները նոր պատուհանում}other{Բացել ներդիրները նոր պատուհանում}}</translation>
+<translation id="8177438555390725227">Պրոֆիլը ստեղծվեց</translation>
 <translation id="8178657161962192959">Դուք բացել եք երեկ</translation>
 <translation id="8180785270975217276">Էներգիայի տնտեսումը միացված է</translation>
 <translation id="8181132988581553950">Gemini-ին հասանելի կլինեն նույն կայքերը, ինչ ձեզ, այդ թվում՝ կայքերը, որտեղ մուտք եք գործել։ Այն երրորդ կողմերին կփոխանցի անհրաժեշտ տեղեկությունները, որոնք կարող են ներառել անձնական տեղեկություններ, որոնք հնարավոր է, որ զգայուն համարեք։</translation>
@@ -6534,6 +6606,7 @@
 <translation id="8189257540098107776">Չի հաջողվում կապ հաստատել Google գաղտնաբառերի կառավարչի հետ</translation>
 <translation id="8191230140820435481">Կառավարել հավելվածները, ընդլայնումները և թեմաները</translation>
 <translation id="8192944472786724289"><ph name="APP_NAME" /> հավելվածն ուզում է կիսվել ձեր էկրանի բովանդակությամբ։</translation>
+<translation id="8192987867137903606">Կանգնեցնել ձայնային ներածումը</translation>
 <translation id="8193195501228940758">Հեռացնել <ph name="WEBSITE" /> կայքը</translation>
 <translation id="8197673340773315084">Ավելացրեք անվանում կամ պիտակ, օրինակ՝ «Աշխատանքային» կամ «Անձնական»</translation>
 <translation id="8198181050118789419">Թեմա՝ <ph name="THEME_NAME" /></translation>
@@ -6567,6 +6640,7 @@
 <translation id="8226222018808695353">Արգելված</translation>
 <translation id="8227119283605456246">Կցել ֆայլ</translation>
 <translation id="8227793900613581774">Տեղադրեք անվտանգության բանալին և հպեք դրան, որպեսզի այն կարգավորեք <ph name="APP_NAME" /> հավելվածի համար:</translation>
+<translation id="8228175756124063692">Թաքցնե՞լ առաջարկը</translation>
 <translation id="8228783756378591900">Ստուգվում է՝ արդյոք փաստաթուղթը համապատասխանում է ձեր կազմակերպության կանոններին…</translation>
 <translation id="8230134520748321204">Պահե՞լ <ph name="ORIGIN" /> կայքի գաղտնաբառը</translation>
 <translation id="8230326817897075865">Ջնջել <ph name="CREDENTIAL_TYPE" />ը</translation>
@@ -6624,6 +6698,7 @@
 <translation id="8284326494547611709">Ենթագրեր</translation>
 <translation id="8285625579699113397">Ձեր հաշիվը</translation>
 <translation id="8286036467436129157">Մուտք գործել</translation>
+<translation id="8287009018010202411">Արդյունավետ աշխատանք</translation>
 <translation id="8287902281644548111">Որոնեք ըստ URL-ի կամ API-ի հարցման</translation>
 <translation id="8288032458496410887">Ապատեղադրել <ph name="APP" /> հավելվածը…</translation>
 <translation id="8291415872436043161">Ներբեռնել Chrome-ը</translation>
@@ -6750,6 +6825,7 @@
 <translation id="8434837876193928924">Ներդիրների խմբի մասին</translation>
 <translation id="8435951291982398331">{NUM_TABS,plural, =1{Ուղղել այս ներդիրը}one{Ուղղել այս ներդիրները}other{Ուղղել այս ներդիրները}}</translation>
 <translation id="8436800506934625875">Ստեղծեք վերականգնման տառաթվային PIN կոդ Google գաղտնաբառերի կառավարչի համար</translation>
+<translation id="8437114898564982762">Դուք այս համակարգչում Google-ի այլ հավելվածներ եք մտել <ph name="USER_EMAIL" /> հաշվով</translation>
 <translation id="8438518537545182071">Ձեր ծնողների ընտրած կարգավորումներն այժմ պաշտպանում են ձեզ առցանց</translation>
 <translation id="8438566539970814960">Լավացնել որոնումն ու էջերի դիտումը</translation>
 <translation id="8439351243086395033">Ուղարկել և ստանալ հաղորդագրություններ Bluetooth սարքերից՝ օգտագործելով էներգախնայման ռեժիմը։</translation>
@@ -6876,6 +6952,7 @@
 <translation id="8564894539416715395">Նոր ներդիրի էջ</translation>
 <translation id="8565021320663436446">Հեռացնե՞լ <ph name="MEMBER_FULL_NAME" />-ին</translation>
 <translation id="8566916288687510520">Նոր գաղտնաբառ է ստացվել</translation>
+<translation id="8567071953506976243">Ընտրեք վիջեթներ</translation>
 <translation id="8569682776816196752">Վերջնակետեր չեն գտնվել</translation>
 <translation id="857026972772582291"><ph name="APP_NAME" />-ի կանոններ</translation>
 <translation id="8571213806525832805">Վերջին 4 շաբաթվա</translation>
@@ -6907,6 +6984,7 @@
 <translation id="8606857385325125054">Այս հավելվածը տեղադրվել է <ph name="PARENT_APP_NAME" />-ի կողմից։ <ph name="APP_NAME" />-ի ապատեղադրումը չի ազդի <ph name="PARENT_APP_NAME" />-ի կամ դրա կողմից տեղադրված այլ հավելվածների վրա։</translation>
 <translation id="8607661817136110841">Ձեր ներդիրների խմբերը</translation>
 <translation id="860907040896565281">Ստեղնային դյուրանցումը կարգավորվում է…</translation>
+<translation id="8609384931113445781">Ձեր զրույցների պատմությունը չի փոխանցվի, սակայն դուք կարող եք գտնել այն այստեղ՝ <ph name="GEMINI_URL" />։ Դուք նաև ցանկացած ժամանակ կարող եք կարգավորումներում վերադառնալ Gemini-ին, որն ի սկզբանե կապված է ձեր Google հաշվի հետ։</translation>
 <translation id="8609465669617005112">Տեղափոխել վեր</translation>
 <translation id="8611922158252451755">Ցանկացած մեկը, ով ունի այս հղումը, կարող է փոփոխել բոլոր ներդիրները, այնպես որ հղումով կիսվելուց առաջ միշտ ծանրութեթև արեք։ Հղումը կգործի 48 ժամ։</translation>
 <translation id="8612252270453580753">Որոնել տեսանյութի կադր <ph name="VISUAL_SEARCH_PROVIDER" />-ի միջոցով</translation>
@@ -7025,6 +7103,7 @@
 <translation id="8715480913140015283">Ֆոնային ներդիրն օգտագործում է ձեր տեսախցիկը</translation>
 <translation id="8716050156658570300">Կայքերը կարող են շարժման և լուսավորության սենսորներն օգտագործելու թույլտվություն հայցել</translation>
 <translation id="8717864919010420084">Պատճենել հղումը</translation>
+<translation id="871802252366489669">Վերադառնալ <ph name="USER_EMAIL" /> հաշվին</translation>
 <translation id="8719472795285728850">Ընդլայնման գործողությունների լսում…</translation>
 <translation id="8721093493695533465"><ph name="TOTAL_USAGE" /> ծավալով տվյալները, որոնք պահվել են ցուցադրված կայքերի և տեղադրված հավելվածների կողմից, կջնջվեն</translation>
 <translation id="8724859055372736596">&amp;Ցույց տալ պանակում</translation>
@@ -7143,6 +7222,7 @@
 <translation id="8845001906332463065">Օգնություն</translation>
 <translation id="8846132060409673887">Ցույց տալ համակարգչի արտադրողին և մոդելը</translation>
 <translation id="8847988622838149491">USB</translation>
+<translation id="8848795681217461838">Կառավարեք, թե երբ <ph name="EXTENSION_NAME" /> ընդլայնումը կարող է օգտագործել ձեր տվյալները</translation>
 <translation id="8849262417389398097"><ph name="CHECKED" />՝ <ph name="CHECKING" />-ից</translation>
 <translation id="885246833287407341">API-ի ֆունկցիայի փոփոխականներ</translation>
 <translation id="8853586775156634952">Այս քարտը կպահվի միայն այս սարքում</translation>
@@ -7156,6 +7236,7 @@
 <translation id="8863753581171631212">Բացել հղումը <ph name="APP" />-ի նոր պատուհանում</translation>
 <translation id="8864055848767439877"><ph name="TAB_NAME" /> ներդիրն ուղարկվում է <ph name="APP_NAME" /></translation>
 <translation id="8864104359314908853">Ձեր գաղտնաբառը պահված է</translation>
+<translation id="8864621997418130768">Վերագործարկեք՝ Gemini-ի միջոցով դիտարկումը շարունակելու համար</translation>
 <translation id="8866424952450451412">Կառավարեք ձեր հատուկ աշխատահոսքերը՝</translation>
 <translation id="8867102760244540173">Որոնել ներդիրներ…</translation>
 <translation id="8867568208303837180">Ուղարկում...</translation>
@@ -7356,6 +7437,7 @@
 <translation id="9084064520949870008">Բացել որպես պատուհան</translation>
 <translation id="9084383457260170045">Մեկուսացված վեբ հավելվածները կարող են խելացի քարտերի ընթերցման սարքերը կառավարելու թույլտվություն խնդրել</translation>
 <translation id="9085256200913095638">Կրկնօրինակել ընտրված ներդիրը</translation>
+<translation id="9087278630667466898">Ֆայլեր դեռ չկան</translation>
 <translation id="9088234649737575428"><ph name="PLUGIN_NAME" /> փլագինն արգելափակվել է ձեռնարկության քաղաքականության համաձայն</translation>
 <translation id="90885733430013283">Wi-Fi ցանցի SSID</translation>
 <translation id="9088578317174654338">Gemini-ի ներքևի էկրանը փակվեց։</translation>
@@ -7413,6 +7495,7 @@
 <translation id="9148126808321036104">Նորից մուտք գործել</translation>
 <translation id="9148963623915467028">Այս կայքը կարող է օգտագործել ձեր տեղադրության մասին տվյալները։</translation>
 <translation id="9149350223856106714">Հարցնել Google-ին այս էջի մասին</translation>
+<translation id="9149838591339335235">Փոխե՞լ հաշիվը</translation>
 <translation id="9149866541089851383">Փոխել…</translation>
 <translation id="9150045010208374699">Օգտագործել տեսախցիկը</translation>
 <translation id="9154194610265714752">Թարմացված է</translation>
@@ -7447,6 +7530,7 @@
 <translation id="9207434080086272167">Արևոտ</translation>
 <translation id="9207990187617864000">արհեստական, բանականություն, գրել, օգնություն, օգնական, որոնում, օգնական, զրույց, հարցում, Gemini, ԱԲ</translation>
 <translation id="9212565256020141627">Չհաջողվեց Gemini-ի հետ կիսվել պատկերով։ Նորից փորձեք կամ ընտրեք այլ պատկեր։</translation>
+<translation id="9213433120051936369">Անհատականացրեք արտաքին տեսքը</translation>
 <translation id="9215293857209265904">«<ph name="EXTENSION_NAME" />» ընդլայնումն ավելացվել է</translation>
 <translation id="9218430445555521422">Սահմանել որպես կանխադրված</translation>
 <translation id="9218842937876577955"><ph name="APP_NAME" /> (չաջակցվող հավելված)</translation>

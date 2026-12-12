@@ -45,7 +45,6 @@
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
 #import "ios/chrome/browser/shared/public/commands/credential_provider_promo_commands.h"
-#import "ios/chrome/browser/shared/public/commands/promos_manager_commands.h"
 #import "ios/chrome/browser/sync/model/sync_service_factory.h"
 #import "ios/chrome/browser/sync/model/test_sync_service_utils.h"
 #import "ios/chrome/browser/translate/model/chrome_ios_translate_client.h"
@@ -160,21 +159,22 @@ TEST_F(IOSChromePasswordManagerClientTest, PasswordManagerEnabledPolicyTest) {
 }
 
 // Tests that `NotifySuccessfulLoginWithExistingPassword` dispatches
-// `PromosManagerCommands`.
+// `CredentialProviderPromoCommands`.
 TEST_F(IOSChromePasswordManagerClientTest,
        NotifySuccessfulLoginWithExistingPasswordTest) {
   // Create a dispatcher for the client, register the command handler for
-  // `PromosManagerCommands`
-  id promos_manager_commands_handler_mock =
-      OCMStrictProtocolMock(@protocol(PromosManagerCommands));
+  // `CredentialProviderPromoCommands`
+  id mock_credential_provider_promo_handler =
+      OCMStrictProtocolMock(@protocol(CredentialProviderPromoCommands));
 
   id dispatcher = [[CommandDispatcher alloc] init];
-  [dispatcher startDispatchingToTarget:promos_manager_commands_handler_mock
-                           forProtocol:@protocol(PromosManagerCommands)];
+  [dispatcher
+      startDispatchingToTarget:mock_credential_provider_promo_handler
+                   forProtocol:@protocol(CredentialProviderPromoCommands)];
   passwordController_.dispatcher = dispatcher;
 
   // Expect the call with correct trigger type.
-  [[promos_manager_commands_handler_mock expect]
+  [[mock_credential_provider_promo_handler expect]
       showCredentialProviderPromoWithTrigger:
           CredentialProviderPromoTrigger::SuccessfulLoginUsingExistingPassword];
 
@@ -190,7 +190,7 @@ TEST_F(IOSChromePasswordManagerClientTest,
       ->NotifySuccessfulLoginWithExistingPassword(std::move(manager));
 
   // Verify.
-  [promos_manager_commands_handler_mock verify];
+  [mock_credential_provider_promo_handler verify];
 
   passwordController_.dispatcher = nil;
 }
@@ -582,6 +582,29 @@ TEST_F(IOSChromePasswordManagerClientTest, TestIsActorTaskActive) {
 
   actor_tab_helper->SetControlState(ActorControlState::kInactive);
   EXPECT_FALSE(client->IsActorTaskActive());
+}
+
+// Tests that `HasActorTaskOnTab` is true whenever an actor task is attached to
+// the tab (both actor-controlled and user-controlled/paused states).
+TEST_F(IOSChromePasswordManagerClientTest, TestHasActorTaskOnTab) {
+  PasswordManagerClient* client = passwordController_.passwordManagerClient;
+  EXPECT_FALSE(client->HasActorTaskOnTab());
+
+  ActorTabHelper::CreateForWebState(web_state());
+  ActorTabHelper* actor_tab_helper = ActorTabHelper::FromWebState(web_state());
+  ASSERT_TRUE(actor_tab_helper);
+
+  actor_tab_helper->SetControlState(ActorControlState::kInactive);
+  EXPECT_FALSE(client->HasActorTaskOnTab());
+
+  actor_tab_helper->SetControlState(ActorControlState::kActorControlled);
+  EXPECT_TRUE(client->HasActorTaskOnTab());
+
+  actor_tab_helper->SetControlState(ActorControlState::kUserControlled);
+  EXPECT_TRUE(client->HasActorTaskOnTab());
+
+  actor_tab_helper->SetControlState(ActorControlState::kInactive);
+  EXPECT_FALSE(client->HasActorTaskOnTab());
 }
 
 // Tests that `GetPageLanguage()` returns an empty language when no translate

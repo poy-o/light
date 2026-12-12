@@ -16,8 +16,6 @@
 
 namespace lens::features {
 
-BASE_FEATURE(kLensStandalone, base::FEATURE_ENABLED_BY_DEFAULT);
-
 BASE_FEATURE(kShowContextualTasksMenuIcon, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kLensOverlay,
@@ -29,8 +27,6 @@ BASE_FEATURE(kLensOverlay,
 );
 
 BASE_FEATURE(kLensOverlayAndroid, base::FEATURE_DISABLED_BY_DEFAULT);
-
-BASE_FEATURE(kLensOverlayTranslateButton, base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kLensOverlayTranslateLanguages, base::FEATURE_DISABLED_BY_DEFAULT);
 
@@ -61,6 +57,8 @@ BASE_FEATURE(kLensOverlayOmniboxEntryPoint, base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kLensOverlayUploadChunking, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kLensBypassCompressionForC2pa, base::FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE(kLensDesktopImageUploadParams, base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kLensOverlayRecontextualizeOnQuery,
              base::FEATURE_DISABLED_BY_DEFAULT);
@@ -136,18 +134,13 @@ BASE_FEATURE(kLensOnlySendAaiForModalityChips,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
 const base::FeatureParam<bool> kLensOnlySendAaiExcludeRawAndDriveFiles{
-    &kLensOnlySendAaiForModalityChips, "exclude_raw_and_drive_files", true};
+    &kLensOnlySendAaiForModalityChips, "exclude_raw_and_drive_files", false};
 
 BASE_FEATURE(kLensRestrictAnnotatedPageContentToSameSiteFramesForNextQueries,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kLensWakeHiddenTabForPageContentExtraction,
-#if BUILDFLAG(IS_ANDROID)
-             base::FEATURE_ENABLED_BY_DEFAULT
-#else
-             base::FEATURE_DISABLED_BY_DEFAULT
-#endif
-);
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kLensDeleteContextOnPageNavigation,
              base::FEATURE_ENABLED_BY_DEFAULT);
@@ -172,8 +165,16 @@ const base::FeatureParam<std::string> kResultsSearchUrl{
     &kLensOverlay, "results-search-url", "https://www.google.com/search"};
 const base::FeatureParam<int> kLensOverlayScreenshotRenderQuality{
     &kLensOverlay, "overlay-screenshot-render-quality", 90};
-const base::FeatureParam<int> kLensOverlayImageCompressionQuality{
-    &kLensOverlay, "image-compression-quality", 40};
+const base::FeatureParam<int> kLensDesktopImageUploadJpegQuality{
+    &kLensDesktopImageUploadParams, "jpeg-quality", 70};
+const base::FeatureParam<int> kLensDesktopNtpImageUploadMaxArea{
+    &kLensDesktopImageUploadParams, "ntp-upload-max-area", 1000000};
+const base::FeatureParam<int> kLensDesktopImageUploadMaxArea{
+    &kLensDesktopImageUploadParams, "max-area", 1500000};
+const base::FeatureParam<int> kLensDesktopImageUploadMaxHeight{
+    &kLensDesktopImageUploadParams, "max-height", 1600};
+const base::FeatureParam<int> kLensDesktopImageUploadMaxWidth{
+    &kLensDesktopImageUploadParams, "max-width", 1600};
 const base::FeatureParam<bool> kLensOverlayUseTieredDownscaling{
     &kLensOverlay, "enable-tiered-downscaling", false};
 const base::FeatureParam<bool> kLensOverlaySendLatencyGen204{
@@ -182,12 +183,6 @@ const base::FeatureParam<bool> kLensOverlaySendTaskCompletionGen204{
     &kLensOverlay, "enable-gen204-task-completion", true};
 const base::FeatureParam<bool> kLensOverlaySendSemanticEventGen204{
     &kLensOverlay, "enable-gen204-semantic-event", true};
-const base::FeatureParam<int> kLensOverlayImageMaxArea{
-    &kLensOverlay, "image-dimensions-max-area", 1500000};
-const base::FeatureParam<int> kLensOverlayImageMaxHeight{
-    &kLensOverlay, "image-dimensions-max-height", 1600};
-const base::FeatureParam<int> kLensOverlayImageMaxWidth{
-    &kLensOverlay, "image-dimensions-max-width", 1600};
 const base::FeatureParam<int> kLensOverlayImageMaxAreaTier1{
     &kLensOverlay, "image-dimensions-max-area-tier-1", 1000000};
 const base::FeatureParam<int> kLensOverlayImageMaxHeightTier1{
@@ -433,21 +428,6 @@ constexpr base::FeatureParam<base::TimeDelta> kSupportedLanguagesCacheTimeoutMs{
 constexpr base::FeatureParam<int> kRecentLanguagesAmount{
     &kLensOverlayTranslateLanguages, "recent-languages-amount", 5};
 
-constexpr base::FeatureParam<std::string> kHomepageURLForLens{
-    &kLensStandalone, "lens-homepage-url", "https://lens.google.com/v3/"};
-
-constexpr base::FeatureParam<bool> kEnableLensHtmlRedirectFix{
-    &kLensStandalone, "lens-html-redirect-fix", false};
-
-constexpr base::FeatureParam<bool> kShouldIssuePreconnectForLens{
-    &kLensStandalone, "lens-issue-preconnect", true};
-
-constexpr base::FeatureParam<std::string> kPreconnectKeyForLens{
-    &kLensStandalone, "lens-preconnect-key", "https://google.com"};
-
-constexpr base::FeatureParam<bool> kShouldIssueProcessPrewarmingForLens{
-    &kLensStandalone, "lens-issue-process-prewarming", true};
-
 constexpr base::FeatureParam<size_t> kLensOverlayChunkSizeBytes{
     &kLensOverlayUploadChunking, "chunk-size-bytes", 2 * 1024 * 1024};  // 2 MiB
 
@@ -556,26 +536,6 @@ int GetLensAimSuggestionsCount() {
   return kAimSuggestionsCount.Get();
 }
 
-std::string GetHomepageURLForLens() {
-  return kHomepageURLForLens.Get();
-}
-
-bool GetEnableLensHtmlRedirectFix() {
-  return kEnableLensHtmlRedirectFix.Get();
-}
-
-bool GetShouldIssuePreconnectForLens() {
-  return kShouldIssuePreconnectForLens.Get();
-}
-
-std::string GetPreconnectKeyForLens() {
-  return kPreconnectKeyForLens.Get();
-}
-
-bool GetShouldIssueProcessPrewarmingForLens() {
-  return kShouldIssueProcessPrewarmingForLens.Get();
-}
-
 bool IsLensOverlayEnabled() {
   return base::FeatureList::IsEnabled(kLensOverlay);
 }
@@ -596,8 +556,33 @@ std::string GetLensOverlayResultsSearchURL() {
   return kResultsSearchUrl.Get();
 }
 
-int GetLensOverlayImageCompressionQuality() {
-  return kLensOverlayImageCompressionQuality.Get();
+bool IsLensDesktopImageUploadParamsEnabled() {
+  return base::FeatureList::IsEnabled(kLensDesktopImageUploadParams);
+}
+
+int GetLensDesktopImageUploadJpegQuality() {
+  // The JPEG quality used for Desktop image uploads before
+  // `kLensDesktopImageUploadParams` was introduced.
+  constexpr int kLegacyJpegQuality = 40;
+  return IsLensDesktopImageUploadParamsEnabled()
+             ? kLensDesktopImageUploadJpegQuality.Get()
+             : kLegacyJpegQuality;
+}
+
+int GetLensDesktopNtpImageUploadMaxArea() {
+  return kLensDesktopNtpImageUploadMaxArea.Get();
+}
+
+int GetLensDesktopImageUploadMaxArea() {
+  return kLensDesktopImageUploadMaxArea.Get();
+}
+
+int GetLensDesktopImageUploadMaxHeight() {
+  return kLensDesktopImageUploadMaxHeight.Get();
+}
+
+int GetLensDesktopImageUploadMaxWidth() {
+  return kLensDesktopImageUploadMaxWidth.Get();
 }
 
 int GetLensOverlayScreenshotRenderQuality() {
@@ -626,18 +611,6 @@ bool GetLensOverlaySendTaskCompletionGen204() {
 
 bool GetLensOverlaySendSemanticEventGen204() {
   return kLensOverlaySendSemanticEventGen204.Get();
-}
-
-int GetLensOverlayImageMaxArea() {
-  return kLensOverlayImageMaxArea.Get();
-}
-
-int GetLensOverlayImageMaxHeight() {
-  return kLensOverlayImageMaxHeight.Get();
-}
-
-int GetLensOverlayImageMaxWidth() {
-  return kLensOverlayImageMaxWidth.Get();
 }
 
 int GetLensOverlayImageMaxWidthTier1() {
@@ -851,10 +824,6 @@ bool GetLensOverlayEnableInFullscreen() {
 
 int GetLensOverlaySegmentationMaskCornerRadius() {
   return kLensOverlaySegmentationMaskCornerRadius.Get();
-}
-
-bool IsLensOverlayTranslateButtonEnabled() {
-  return base::FeatureList::IsEnabled(kLensOverlayTranslateButton);
 }
 
 bool IsLensOverlaySidePanelOpenInNewTabEnabled() {

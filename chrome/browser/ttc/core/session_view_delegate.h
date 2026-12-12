@@ -10,7 +10,13 @@
 class BrowserWindowInterface;
 class Profile;
 
+namespace content {
+class WebContents;
+}  // namespace content
+
 namespace ttc {
+
+class SessionJournal;
 
 class SessionViewDelegate {
  public:
@@ -22,6 +28,10 @@ class SessionViewDelegate {
   // Returns the browser window the session is currently associated with. May
   // be null if there is no suitable window.
   virtual BrowserWindowInterface* GetBrowserWindowInterface() = 0;
+
+  // Returns the contents of the tab the session acts on, or null if there is
+  // none. The page context is read from the same tab.
+  virtual content::WebContents* GetVoiceFocusedWebContents() = 0;
 
   // Ends the session asynchronously. The session, and this delegate, will be
   // destroyed in a subsequent task so it is safe to call this from the
@@ -54,6 +64,9 @@ class SessionViewDelegate {
   // Resolves the pending HOTL confirmation asynchronously. Does nothing if no
   // confirmation is pending.
   virtual void AnswerHotlConfirmationAsync(bool approved) = 0;
+
+  // Returns the session journal.
+  virtual SessionJournal& GetJournal() = 0;
 };
 
 }  // namespace ttc

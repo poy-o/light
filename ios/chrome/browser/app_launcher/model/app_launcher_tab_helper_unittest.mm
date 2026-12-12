@@ -5,6 +5,7 @@
 #import "ios/chrome/browser/app_launcher/model/app_launcher_tab_helper.h"
 
 #import <memory>
+#import <optional>
 
 #import "base/command_line.h"
 #import "base/files/scoped_temp_dir.h"
@@ -14,6 +15,7 @@
 #import "base/memory/raw_ptr.h"
 #import "base/memory/scoped_refptr.h"
 #import "base/strings/sys_string_conversions.h"
+#import "base/test/run_until.h"
 #import "base/test/scoped_feature_list.h"
 #import "base/test/test_future.h"
 #import "base/time/default_clock.h"
@@ -24,6 +26,8 @@
 #import "ios/chrome/browser/app_launcher/model/app_launcher_tab_helper_browser_presentation_provider.h"
 #import "ios/chrome/browser/app_launcher/model/app_launcher_tab_helper_delegate.h"
 #import "ios/chrome/browser/app_launcher/model/fake_app_launcher_abuse_detector.h"
+#import "ios/chrome/browser/intelligence/actor/model/actor_tab_helper.h"
+#import "ios/chrome/browser/intelligence/actor/public/actor_control_state.h"
 #import "ios/chrome/browser/policy/model/enterprise_policy_test_helper.h"
 #import "ios/chrome/browser/policy_url_blocking/model/policy_url_blocking_service_factory.h"
 #import "ios/chrome/browser/reading_list/model/reading_list_model_factory.h"
@@ -48,6 +52,9 @@ class FakeAppLauncherTabHelperDelegate : public AppLauncherTabHelperDelegate {
   GURL GetLastLaunchedAppUrl() { return last_launched_app_url_; }
   size_t GetAppLaunchCount() { return app_launch_count_; }
   size_t GetAlertShownCount() { return alert_shown_count_; }
+  std::optional<AppLauncherAlertCause> GetLastAlertCause() const {
+    return last_alert_cause_;
+  }
   void SetShouldAcceptPrompt(bool should_accept_prompt) {
     should_accept_prompt_ = should_accept_prompt;
   }
@@ -103,6 +110,7 @@ class FakeAppLauncherTabHelperDelegate : public AppLauncherTabHelperDelegate {
                           AppLauncherAlertCause cause,
                           base::OnceCallback<void(bool)> completion) override {
     ++alert_shown_count_;
+    last_alert_cause_ = cause;
     std::move(completion).Run(should_accept_prompt_);
   }
 
@@ -113,6 +121,8 @@ class FakeAppLauncherTabHelperDelegate : public AppLauncherTabHelperDelegate {
   size_t app_launch_count_ = 0;
   // Number of times the repeated launches alert has been shown.
   size_t alert_shown_count_ = 0;
+  // Cause of the most recently shown app launch alert.
+  std::optional<AppLauncherAlertCause> last_alert_cause_;
   // Simulates the user tapping the accept button when prompted via
   // `-appLauncherTabHelper:showAlertOfRepeatedLaunchesWithCompletionHandler`.
   bool should_accept_prompt_ = false;
@@ -196,6 +206,28 @@ class AppLauncherTabHelperTest : public PlatformTest {
   void TearDown() override {
     application_state_swizzler_.reset();
     PlatformTest::TearDown();
+  }
+
+  // Runs `ShouldAllowRequest()` on `tab_helper_` and returns the resulting
+  // `PolicyDecision`.
+  [[nodiscard]] web::WebStatePolicyDecider::PolicyDecision
+  GetShouldAllowRequestPolicyDecision(
+      NSString* url_string,
+      bool target_frame_is_main,
+      bool target_frame_is_cross_origin,
+      bool target_window_is_cross_origin,
+      bool is_user_initiated,
+      bool user_tapped_recently,
+      ui::PageTransition transition_type =
+          ui::PageTransition::PAGE_TRANSITION_LINK) {
+    NSURL* url = [NSURL URLWithString:url_string];
+    const web::WebStatePolicyDecider::RequestInfo request_info(
+        transition_type, target_frame_is_main, target_frame_is_cross_origin,
+        target_window_is_cross_origin, is_user_initiated, user_tapped_recently);
+    base::test::TestFuture<web::WebStatePolicyDecider::PolicyDecision> future;
+    tab_helper_->ShouldAllowRequest([NSURLRequest requestWithURL:url],
+                                    request_info, future.GetCallback());
+    return future.Get();
   }
 
   [[nodiscard]] bool TestShouldAllowRequest(
@@ -675,6 +707,93 @@ TEST_F(AppLauncherTabHelperTest, iTunesURL) {
   EXPECT_EQ(1U, delegate_.GetAppLaunchCount());
 }
 
+// Tests that all Shortcuts app URL schemes require a confirmation prompt even
+// on user-initiated link taps.
+TEST_F(AppLauncherTabHelperTest, ShortcutsURLSchemesPrompt) {
+  NSArray<NSString*>* shortcuts_urls = @[
+    @"shortcuts://x-callback-url/run-shortcut?name=test",
+    @"shortcuts-production://x-callback-url/run-shortcut?name=test",
+    @"SHORTCUTS-PRODUCTION://x-callback-url/run-shortcut?name=test",
+    @"shortcuts-staging://1234",
+    @"workflow://1234",
+    @"workflow-production://1234",
+    @"workflow000000://1234",
+    @"workflow1B9AF7://1234",
+    @"workflow7B72E9://1234",
+    @"workflow49E845://1234",
+    @"workflow55DAE1://1234",
+    @"workflow3871DE://1234",
+    @"workflow19BD03://1234",
+    @"workflowA9A9A9://1234",
+    @"workflowDB49D8://1234",
+    @"workflowED4694://1234",
+    @"workflowFD6631://1234",
+    @"workflowFE9949://1234",
+    @"workflowFEC418://1234",
+    @"workflowFF4351://1234",
+    @"workflowFFD426://1234",
+  ];
+
+  // When the user rejects the prompt, the Shortcuts app is not launched.
+  delegate_.SetShouldAcceptPrompt(false);
+  size_t expected_alert_count = 0U;
+  for (NSString* url_string in shortcuts_urls) {
+    SCOPED_TRACE(base::SysNSStringToUTF8(url_string));
+    EXPECT_FALSE(TestShouldAllowRequest(url_string,
+                                        /*target_frame_is_main=*/true,
+                                        /*target_frame_is_cross_origin=*/false,
+                                        /*target_window_is_cross_origin=*/false,
+                                        /*is_user_initiated=*/true,
+                                        /*user_tapped_recently=*/true));
+    ++expected_alert_count;
+    EXPECT_EQ(expected_alert_count, delegate_.GetAlertShownCount());
+    EXPECT_EQ(AppLauncherAlertCause::kShortcutsURL,
+              delegate_.GetLastAlertCause());
+    EXPECT_EQ(0U, delegate_.GetAppLaunchCount());
+  }
+
+  // When the user accepts the prompt, the app is launched after prompting.
+  delegate_.SetShouldAcceptPrompt(true);
+  EXPECT_FALSE(TestShouldAllowRequest(
+      @"shortcuts-production://x-callback-url/run-shortcut?name=test",
+      /*target_frame_is_main=*/true,
+      /*target_frame_is_cross_origin=*/false,
+      /*target_window_is_cross_origin=*/false,
+      /*is_user_initiated=*/true,
+      /*user_tapped_recently=*/true));
+  EXPECT_EQ(expected_alert_count + 1U, delegate_.GetAlertShownCount());
+  EXPECT_EQ(AppLauncherAlertCause::kShortcutsURL,
+            delegate_.GetLastAlertCause());
+  EXPECT_EQ(1U, delegate_.GetAppLaunchCount());
+}
+
+// Tests that unrelated schemes with similar prefixes do not trigger the
+// Shortcuts confirmation prompt.
+TEST_F(AppLauncherTabHelperTest, NonShortcutsSimilarSchemesDoNotPrompt) {
+  NSArray<NSString*>* non_shortcuts_urls = @[
+    @"workflowy://1234",
+    @"myshortcuts://1234",
+    @"shortcuts123://1234",
+    @"workflow12345://1234",
+    @"workflow1234567://1234",
+    @"workflowzzzzzz://1234",
+  ];
+
+  size_t expected_launch_count = 0U;
+  for (NSString* url_string in non_shortcuts_urls) {
+    SCOPED_TRACE(base::SysNSStringToUTF8(url_string));
+    EXPECT_FALSE(TestShouldAllowRequest(url_string,
+                                        /*target_frame_is_main=*/true,
+                                        /*target_frame_is_cross_origin=*/false,
+                                        /*target_window_is_cross_origin=*/false,
+                                        /*is_user_initiated=*/true,
+                                        /*user_tapped_recently=*/true));
+    ++expected_launch_count;
+    EXPECT_EQ(0U, delegate_.GetAlertShownCount());
+    EXPECT_EQ(expected_launch_count, delegate_.GetAppLaunchCount());
+  }
+}
+
 // Tests that ShouldAllowRequest only launches apps for App Urls in main frame,
 // or iframe when there was a recent user interaction.
 TEST_F(AppLauncherTabHelperTest, ShouldAllowRequestWithAppUrl) {
@@ -1082,6 +1201,40 @@ TEST_F(BlockedUrlPolicyAppLauncherTabHelperTest, AllowedUrl) {
   EXPECT_EQ(GURL("valid://1234"), delegate_.GetLastLaunchedAppUrl());
 }
 
+// Tests that enterprise-blocklisted custom-scheme URLs still display the
+// blocked-URL error while the tab is controlled by the actor, without launching
+// external apps.
+TEST_F(BlockedUrlPolicyAppLauncherTabHelperTest,
+       BlockedUrlStillDisplaysErrorWhileActorControlled) {
+  constexpr char kBlockedAppUrl[] =
+      "itms-apps://itunes.apple.com/us/app/appname/id123";
+  // Wait for the async policy update and `URLBlocklistManager` rebuild so the
+  // `itms-apps://*` rule configured in `SetUp()` is active.
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return policy_blocklist_service_->GetURLBlocklistState(
+               GURL(kBlockedAppUrl)) ==
+           policy::URLBlocklist::URLBlocklistState::URL_IN_BLOCKLIST;
+  }));
+
+  ActorTabHelper::CreateForWebState(&web_state_);
+  ActorTabHelper* actor_tab_helper = ActorTabHelper::FromWebState(&web_state_);
+  ASSERT_NE(nullptr, actor_tab_helper);
+  actor_tab_helper->SetControlState(actor::ActorControlState::kActorControlled);
+
+  const web::WebStatePolicyDecider::PolicyDecision decision =
+      GetShouldAllowRequestPolicyDecision(
+          base::SysUTF8ToNSString(kBlockedAppUrl),
+          /*target_frame_is_main=*/true,
+          /*target_frame_is_cross_origin=*/false,
+          /*target_window_is_cross_origin=*/false,
+          /*is_user_initiated=*/true,
+          /*user_tapped_recently=*/true);
+  EXPECT_TRUE(decision.ShouldCancelNavigation());
+  EXPECT_TRUE(decision.ShouldDisplayError());
+  EXPECT_EQ(0U, delegate_.GetAppLaunchCount());
+  EXPECT_EQ(0U, delegate_.GetAlertShownCount());
+}
+
 // Test fixture for incognito AppLauncherTabHelper class.
 class IncognitoAppLauncherTabHelperTest : public AppLauncherTabHelperTest {
  protected:
@@ -1119,4 +1272,77 @@ TEST_F(IncognitoAppLauncherTabHelperTest, AppLaunchFails) {
                                       /*user_tapped_recently=*/true));
   EXPECT_EQ(2U, delegate_.GetAlertShownCount());
   EXPECT_EQ(0U, delegate_.GetAppLaunchCount());
+}
+
+// Tests that custom-scheme app URLs are silently cancelled without launching
+// external apps or showing confirmation alerts while the tab is controlled by
+// the actor, and resume normal behavior once paused or inactive.
+TEST_F(AppLauncherTabHelperTest, SuppressAppLaunchWhileActorControlled) {
+  ActorTabHelper::CreateForWebState(&web_state_);
+  ActorTabHelper* actor_tab_helper = ActorTabHelper::FromWebState(&web_state_);
+  ASSERT_NE(nullptr, actor_tab_helper);
+
+  actor_tab_helper->SetControlState(actor::ActorControlState::kActorControlled);
+
+  // Regular HTTP(S) navigations are still allowed while actor-controlled.
+  EXPECT_TRUE(TestShouldAllowRequest(@"https://www.linkedin.com/in/example",
+                                     /*target_frame_is_main=*/true,
+                                     /*target_frame_is_cross_origin=*/false,
+                                     /*target_window_is_cross_origin=*/false,
+                                     /*is_user_initiated=*/false,
+                                     /*user_tapped_recently=*/false));
+
+  // User-initiated and non-user-initiated custom-scheme requests should cancel
+  // silently without displaying an error, launching the app, or showing an
+  // alert.
+  const web::WebStatePolicyDecider::PolicyDecision decision =
+      GetShouldAllowRequestPolicyDecision(
+          @"valid://1234",
+          /*target_frame_is_main=*/true,
+          /*target_frame_is_cross_origin=*/false,
+          /*target_window_is_cross_origin=*/false,
+          /*is_user_initiated=*/true,
+          /*user_tapped_recently=*/true);
+  EXPECT_TRUE(decision.ShouldCancelNavigation());
+  EXPECT_FALSE(decision.ShouldDisplayError());
+
+  EXPECT_FALSE(TestShouldAllowRequest(@"valid://1234",
+                                      /*target_frame_is_main=*/true,
+                                      /*target_frame_is_cross_origin=*/false,
+                                      /*target_window_is_cross_origin=*/false,
+                                      /*is_user_initiated=*/false,
+                                      /*user_tapped_recently=*/false));
+  EXPECT_EQ(0U, delegate_.GetAppLaunchCount());
+  EXPECT_EQ(0U, delegate_.GetAlertShownCount());
+
+  // Direct `RequestToLaunchApp()` calls are also suppressed while controlled.
+  tab_helper_->RequestToLaunchApp(GURL("valid://1234"),
+                                  GURL("https://chromium.org"),
+                                  /*link_transition=*/true,
+                                  /*is_user_initiated=*/true,
+                                  /*user_tapped_recently=*/true);
+  EXPECT_EQ(0U, delegate_.GetAppLaunchCount());
+  EXPECT_EQ(0U, delegate_.GetAlertShownCount());
+
+  // Pausing (user takeover) restores normal app launching.
+  actor_tab_helper->SetControlState(actor::ActorControlState::kUserControlled);
+  EXPECT_FALSE(TestShouldAllowRequest(@"valid://1234",
+                                      /*target_frame_is_main=*/true,
+                                      /*target_frame_is_cross_origin=*/false,
+                                      /*target_window_is_cross_origin=*/false,
+                                      /*is_user_initiated=*/true,
+                                      /*user_tapped_recently=*/true));
+  EXPECT_EQ(1U, delegate_.GetAppLaunchCount());
+  EXPECT_EQ(GURL("valid://1234"), delegate_.GetLastLaunchedAppUrl());
+
+  // Returning to inactive also permits normal app launching.
+  actor_tab_helper->SetControlState(actor::ActorControlState::kInactive);
+  EXPECT_FALSE(TestShouldAllowRequest(@"valid://5678",
+                                      /*target_frame_is_main=*/true,
+                                      /*target_frame_is_cross_origin=*/false,
+                                      /*target_window_is_cross_origin=*/false,
+                                      /*is_user_initiated=*/true,
+                                      /*user_tapped_recently=*/true));
+  EXPECT_EQ(2U, delegate_.GetAppLaunchCount());
+  EXPECT_EQ(GURL("valid://5678"), delegate_.GetLastLaunchedAppUrl());
 }

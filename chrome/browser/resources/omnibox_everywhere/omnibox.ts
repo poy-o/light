@@ -47,10 +47,19 @@ import {getCss} from './omnibox.css.js';
 import {getHtml} from './omnibox.html.js';
 import {browserProxyFactory} from './omnibox_everywhere.mojom-webui.js';
 import type {OmniboxEverywhereProfileIconElement} from './profile_icon.js';
+import {installContextMenuToggleCloseListeners, PostMenuHoverSuppressor} from './unbounded_menu_utils.js';
 
 // Generic search icon, used until the browser pushes the default search
 // engine's icon and when there is no default search engine.
 const LOUPE_ICON = '//resources/cr_components/searchbox/icons/search_cr23.svg';
+
+export function getSearchEngineIconPath(
+    info: SearchEngineInfo|null|undefined, isDarkMode: boolean): string {
+  if (!info) {
+    return LOUPE_ICON;
+  }
+  return isDarkMode ? info.darkModeIconPath : info.iconPath;
+}
 
 // Default hold and cross-fade durations for rotating placeholder hints,
 // aligned with NTP Realbox's cycling placeholder config (2000ms hold, 250ms
@@ -90,6 +99,7 @@ export class OmniboxEverywhereOmniboxElement extends
       this.pageHandler().activateMetricsFunnel('PlusButton');
       this.isContextMenuOpen = true;
       this.finishAnimations_();
+      this.closeScreenshotMenu_();
       const context =
           this.shadowRoot?.querySelector<ContextualEntrypointAndMenuElement>(
               '#context');
@@ -137,7 +147,7 @@ export class OmniboxEverywhereOmniboxElement extends
         reflect: true,
       },
       searchEngineInfo: {type: Object},
-      isDarkMode_: {type: Boolean},
+      isDarkMode: {type: Boolean},
       searchboxVoiceSearchEnabled_: {
         type: Boolean,
         reflect: true,
@@ -242,7 +252,7 @@ export class OmniboxEverywhereOmniboxElement extends
   // (loupe, no placeholder) and voice search stays available. Null when there
   // is no default search engine (e.g. disabled by policy).
   accessor searchEngineInfo: SearchEngineInfo|null|undefined = undefined;
-  private accessor isDarkMode_: boolean = false;
+  accessor isDarkMode: boolean = false;
   protected accessor searchboxVoiceSearchEnabled_: boolean =
       loadTimeData.getBoolean('searchboxVoiceSearch');
   protected accessor searchboxLensSearchEnabled_: boolean =
@@ -265,20 +275,18 @@ export class OmniboxEverywhereOmniboxElement extends
   private screenshotMenuClosedListenerId_: number|null = null;
   private onVisibilityChange_ = () => {
     if (document.hidden && this.omniboxEverywhereUnboundedEnabled) {
-      this.getContextEntrypoint_()?.closeMenu();
-      this.isContextMenuOpen = false;
-      this.getScreenshotMenu_()?.close();
-      this.isScreenshotMenuOpen = false;
+      this.closeContextMenu_();
+      this.closeScreenshotMenu_();
     }
   };
+  private hoverSuppressor_ = new PostMenuHoverSuppressor(this);
   private placeholderCycler_: PlaceholderTextCycler|null = null;
   private currentCyclerTextsKey_: string = '';
   private currentCyclerInputEl_: HTMLInputElement|HTMLTextAreaElement|null =
       null;
   private isPlaceholderCycling_: boolean = false;
-  private darkModeMediaQuery_: MediaQueryList =
-      window.matchMedia('(prefers-color-scheme: dark)');
   private eventTracker_: EventTracker = new EventTracker();
+  private registeredLensButton_: HTMLElement|null = null;
 
   constructor() {
     super();
@@ -314,10 +322,7 @@ export class OmniboxEverywhereOmniboxElement extends
 
   override connectedCallback() {
     super.connectedCallback();
-    this.updateDarkMode_();
     document.addEventListener('visibilitychange', this.onVisibilityChange_);
-    this.eventTracker_.add(
-        this.darkModeMediaQuery_, 'change', () => this.updateDarkMode_());
     this.eventTracker_.add(
         document, 'visibilitychange', () => this.updatePlaceholderCycler_());
     this.autocompleteResultChangedListenerId_ =
@@ -348,9 +353,13 @@ export class OmniboxEverywhereOmniboxElement extends
         this.callbackRouter_.onScreenshotMenuClosed.addListener(() => {
           this.isScreenshotMenuOpen = false;
         });
-    this.pageHandler_.getInputState().then((response) => {
-      this.inputState_ = response.state;
-    });
+    // The handler is refused when this page isn't hosted in the popup.
+    this.pageHandler_.getInputState()
+        .then((response) => {
+          this.inputState_ = response.state;
+        })
+        .catch(() => {});
+    this.updateLensHelpBubbleRegistration_();
   }
 
   override disconnectedCallback() {
@@ -358,11 +367,13 @@ export class OmniboxEverywhereOmniboxElement extends
     this.clearScreenshotPointerupListener_();
     document.removeEventListener('visibilitychange', this.onVisibilityChange_);
     if (this.omniboxEverywhereUnboundedEnabled) {
-      this.getContextEntrypoint_()?.closeMenu();
-      this.getScreenshotMenu_()?.close(/*unboundedAlreadyDismissed=*/ true);
+      this.closeContextMenu_();
+      this.closeScreenshotMenu_(/*unboundedAlreadyDismissed=*/ true);
+    } else {
+      this.isContextMenuOpen = false;
+      this.isScreenshotMenuOpen = false;
     }
-    this.isContextMenuOpen = false;
-    this.isScreenshotMenuOpen = false;
+    this.hoverSuppressor_.clear();
     this.eventTracker_.removeAll();
     if (this.autocompleteResultChangedListenerId_ !== null) {
       this.callbackRouter_.removeListener(
@@ -387,6 +398,7 @@ export class OmniboxEverywhereOmniboxElement extends
     }
     this.placeholderCycler_?.stop();
     this.isPlaceholderCycling_ = false;
+    this.registeredLensButton_ = null;
   }
 
   override willUpdate(changedProperties: PropertyValues<this>) {
@@ -398,29 +410,28 @@ export class OmniboxEverywhereOmniboxElement extends
     if (!this.canCyclePlaceholders_()) {
       this.showLensPlaceholder_ = false;
     }
+    if (this.omniboxEverywhereUnboundedEnabled &&
+        ((changedProperties.get('isContextMenuOpen') &&
+          !this.isContextMenuOpen) ||
+         (changedProperties.get('isScreenshotMenuOpen') &&
+          !this.isScreenshotMenuOpen))) {
+      this.hoverSuppressor_.activate();
+    }
   }
 
   override firstUpdated(changedProperties: PropertyValues<this>) {
     super.firstUpdated(changedProperties);
     this.$.lensPlaceholder.innerHTML = this.i18nAdvanced(
         'searchBoxHintLens', {substitutions: ['<span></span>']});
-    const lensButton =
-        this.shadowRoot?.querySelector<HTMLElement>('#lensSearchButton');
-    if (lensButton) {
-      this.registerHelpBubble(
-          'kOmniboxEverywhereLensButtonElementId', lensButton, {
-            onHelpBubbleShown: () => {
-              this.isLensHelpBubbleShowing = true;
-            },
-            onHelpBubbleHidden: () => {
-              this.isLensHelpBubbleShowing = false;
-            },
-          });
-    }
+    installContextMenuToggleCloseListeners(
+        this.shadowRoot, () => this.omniboxEverywhereUnboundedEnabled,
+        () => this.getContextEntrypoint_(), () => this.isContextMenuOpen,
+        () => this.closeContextMenu_());
   }
 
   override updated(changedProperties: PropertyValues<this>) {
     super.updated(changedProperties);
+    this.updateLensHelpBubbleRegistration_();
     if (changedProperties.has('multiLineEnabled') ||
         this.$.input?.isUpdatePending) {
       this.$.input.updateComplete.then(() => {
@@ -431,6 +442,36 @@ export class OmniboxEverywhereOmniboxElement extends
       return;
     }
     this.updatePlaceholderCycler_();
+  }
+
+  // Keep the Lens help-bubble anchor synced with the conditionally rendered
+  // `#lensSearchButton`. Leaving a detached button registered causes
+  // `HelpBubbleController.show()` to insert `<help-bubble>` into detached DOM
+  // and throw when `focus()` accesses `this.$.buttons`.
+  private updateLensHelpBubbleRegistration_() {
+    const lensButton =
+        this.shadowRoot?.querySelector<HTMLElement>('#lensSearchButton') ??
+        null;
+    if (lensButton === this.registeredLensButton_) {
+      return;
+    }
+    if (this.registeredLensButton_) {
+      this.hideHelpBubble('kOmniboxEverywhereLensButtonElementId');
+      this.unregisterHelpBubble('kOmniboxEverywhereLensButtonElementId');
+      this.registeredLensButton_ = null;
+    }
+    if (lensButton) {
+      this.registerHelpBubble(
+          'kOmniboxEverywhereLensButtonElementId', lensButton, {
+            onHelpBubbleShown: () => {
+              this.isLensHelpBubbleShowing = true;
+            },
+            onHelpBubbleHidden: () => {
+              this.isLensHelpBubbleShowing = false;
+            },
+          });
+      this.registeredLensButton_ = lensButton;
+    }
   }
 
   focusInput() {
@@ -632,11 +673,7 @@ export class OmniboxEverywhereOmniboxElement extends
   }
 
   protected searchboxIcon_(): string {
-    if (!this.searchEngineInfo) {
-      return LOUPE_ICON;
-    }
-    return this.isDarkMode_ ? this.searchEngineInfo.darkModeIconPath :
-                              this.searchEngineInfo.iconPath;
+    return getSearchEngineIconPath(this.searchEngineInfo, this.isDarkMode);
   }
 
   protected showVoiceSearchButton_(): boolean {
@@ -645,10 +682,6 @@ export class OmniboxEverywhereOmniboxElement extends
 
   protected showLensSearchButton_(): boolean {
     return this.isFuseboxEnabled && this.searchboxLensSearchEnabled_;
-  }
-
-  private updateDarkMode_() {
-    this.isDarkMode_ = this.darkModeMediaQuery_.matches;
   }
 
   protected computePlaceholderText_(): string {
@@ -812,9 +845,10 @@ export class OmniboxEverywhereOmniboxElement extends
     this.wasScreenshotMenuOpenOnPointerDown_ = false;
     if (wasOpen) {
       if (this.omniboxEverywhereUnboundedEnabled) {
-        this.getScreenshotMenu_()?.close();
+        this.closeScreenshotMenu_();
+      } else {
+        this.isScreenshotMenuOpen = false;
       }
-      this.isScreenshotMenuOpen = false;
       return;
     }
     this.notifyHelpBubbleAnchorActivated(
@@ -822,6 +856,7 @@ export class OmniboxEverywhereOmniboxElement extends
     this.hideHelpBubble('kOmniboxEverywhereLensButtonElementId');
     const anchor = e.currentTarget as HTMLElement;
     if (this.omniboxEverywhereUnboundedEnabled) {
+      this.closeContextMenu_();
       const menu = this.getScreenshotMenu_();
       if (!menu) {
         return;
@@ -836,6 +871,7 @@ export class OmniboxEverywhereOmniboxElement extends
         return;
       }
       if (isUnbounded) {
+        browserProxyFactory.getInstance().handler.onLensSearchClicked();
         menu.showAt(anchor, {
           anchorAlignmentX: AnchorAlignment.AFTER_START,
           anchorAlignmentY: AnchorAlignment.AFTER_END,
@@ -855,14 +891,27 @@ export class OmniboxEverywhereOmniboxElement extends
     });
   }
 
-  private prepareForContextUpload_() {
+  private closeContextMenu_() {
     this.getContextEntrypoint_()?.closeMenu();
     this.isContextMenuOpen = false;
-    this.getScreenshotMenu_()?.close();
+  }
+
+  private closeScreenshotMenu_(unboundedAlreadyDismissed: boolean = false) {
+    this.getScreenshotMenu_()?.close(unboundedAlreadyDismissed);
     this.isScreenshotMenuOpen = false;
   }
 
+  private prepareForContextUpload_() {
+    this.hoverSuppressor_.activate();
+    this.closeContextMenu_();
+    this.closeScreenshotMenu_();
+    this.clearAutocompleteMatches();
+  }
+
   protected onScreenshotMenuClose_() {
+    if (this.omniboxEverywhereUnboundedEnabled && this.isScreenshotMenuOpen) {
+      this.hoverSuppressor_.activate();
+    }
     this.isScreenshotMenuOpen = false;
   }
 
@@ -950,6 +999,9 @@ export class OmniboxEverywhereOmniboxElement extends
         sourceType);
   }
 
+  // Close menus and clear matches immediately; `OmniboxEverywhereFileSelector`
+  // defers presenting the native picker until Blink finishes tearing down the
+  // unbounded popup window (`DidPresentFrameAfterDismissal()`).
   protected onOpenImageUpload_(e: Event) {
     recordContextualElementClickedMetric(
         this.entrypointName, 'ClassicPopup', ContextType.IMAGE);
@@ -1028,10 +1080,8 @@ export class OmniboxEverywhereOmniboxElement extends
       // Close the context and screenshot menus before hiding the searchbox,
       // otherwise an open menu remains in the DOM and intercepts clicks to the
       // composebox.
-      this.getContextEntrypoint_()?.closeMenu();
-      this.isContextMenuOpen = false;
-      this.getScreenshotMenu_()?.close();
-      this.isScreenshotMenuOpen = false;
+      this.closeContextMenu_();
+      this.closeScreenshotMenu_();
     }
     this.fire<ComposeboxState>('open-composebox', {
       text: this.$.input.inputElement.value,
@@ -1143,6 +1193,7 @@ export class OmniboxEverywhereOmniboxElement extends
     this.isContextMenuOpen = true;
     this.finishAnimations_();
     if (this.omniboxEverywhereUnboundedEnabled) {
+      this.closeScreenshotMenu_();
       return;
     }
     // `anchorRect` is in WebUI viewport coordinates (CSS DIPs). Forward the
@@ -1165,6 +1216,9 @@ export class OmniboxEverywhereOmniboxElement extends
   }
 
   protected onContextMenuClosed_() {
+    if (this.omniboxEverywhereUnboundedEnabled && this.isContextMenuOpen) {
+      this.hoverSuppressor_.activate();
+    }
     this.isContextMenuOpen = false;
   }
 

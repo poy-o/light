@@ -6,6 +6,7 @@
 
 #import "base/feature_list.h"
 #import "base/functional/bind.h"
+#import "base/ios/block_types.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/test/ios/wait_util.h"
 #import "components/collaboration/public/features.h"
@@ -125,16 +126,79 @@ void LongPressOn(id<GREYMatcher> matcher) {
              @"Long press failed.");
 }
 
-// Shares the group at `index`.
-void ShareGroupAtIndex(unsigned int index) {
-  // Share the first group.
-  LongPressTabGroupCellAtIndex(index);
-  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:ShareGroupButton()];
-  [[EarlGrey selectElementWithMatcher:ShareGroupButton()]
-      performAction:grey_tap()];
+// Returns a matcher for the enabled "Close Tab" context menu item.
+id<GREYMatcher> EnabledCloseTabContextMenuButton() {
+  return grey_allOf(
+      chrome_test_util::ButtonWithAccessibilityLabelId(
+          IDS_IOS_CONTENT_CONTEXT_CLOSETAB),
+      grey_not(grey_accessibilityTrait(UIAccessibilityTraitNotEnabled)), nil);
+}
 
-  // Verify that this opened the fake Share flow.
-  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:FakeShareFlowView()];
+// Long presses on `matcher` and taps the "Close Tab" item of the context menu.
+// On simulator bots, the long press is sometimes recognized as a tap, which
+// navigates away (e.g. opens the tab instead of its context menu). In that
+// case, `restore_ui` is run to get back to the UI showing `matcher` before
+// retrying the long press. `matcher` is considered gone when it no longer
+// matches a sufficiently visible element.
+void CloseTabUsingContextMenuOn(id<GREYMatcher> matcher,
+                                ProceduralBlock restore_ui) {
+  constexpr int kMaxLongPressAttempts = 3;
+  for (int attempt = 0; attempt < kMaxLongPressAttempts; ++attempt) {
+    if (attempt > 0 &&
+        ![ChromeEarlGrey
+            testUIElementAppearanceWithMatcher:grey_allOf(
+                                                   matcher,
+                                                   grey_sufficientlyVisible(),
+                                                   nil)]) {
+      restore_ui();
+    }
+    [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:matcher];
+    [ChromeEarlGreyUI waitForAppToIdle];
+    // Long press for a pre-determined duration to force the context menu to
+    // open, as the default long press can be too short on slow bots.
+    [[EarlGrey selectElementWithMatcher:matcher]
+        performAction:grey_longPressWithDuration(base::Seconds(1))];
+    if ([ChromeEarlGrey testUIElementAppearanceWithMatcher:
+                            EnabledCloseTabContextMenuButton()
+                                                   timeout:base::Seconds(3)]) {
+      [[EarlGrey selectElementWithMatcher:EnabledCloseTabContextMenuButton()]
+          performAction:grey_tap()];
+      return;
+    }
+  }
+  GREYFail(@"Context menu did not open after %d long presses.",
+           kMaxLongPressAttempts);
+}
+
+// Opens the Share flow of the group at `index` from its context menu.
+void OpenShareFlowUsingContextMenuForGroupAtIndex(int index) {
+  // On simulator bots, the long press is sometimes recognized as a tap, which
+  // opens the tab group view instead of the context menu. Close the tab group
+  // view and retry the long press in that case.
+  constexpr int kMaxLongPressAttempts = 3;
+  for (int attempt = 0; attempt < kMaxLongPressAttempts; ++attempt) {
+    LongPressTabGroupCellAtIndex(index);
+    if ([ChromeEarlGrey testUIElementAppearanceWithMatcher:ShareGroupButton()
+                                                   timeout:base::Seconds(3)]) {
+      [ChromeEarlGrey waitForAndTapButton:ShareGroupButton()];
+      [ChromeEarlGrey
+          waitForSufficientlyVisibleElementWithMatcher:FakeShareFlowView()];
+      return;
+    }
+    if ([ChromeEarlGrey
+            testUIElementAppearanceWithMatcher:CloseTabGroupButton()]) {
+      [[EarlGrey selectElementWithMatcher:CloseTabGroupButton()]
+          performAction:grey_tap()];
+      [ChromeEarlGrey
+          waitForUIElementToDisappearWithMatcher:CloseTabGroupButton()];
+    }
+  }
+  GREYFail(@"Failed to open the context menu of the group at index %d.", index);
+}
+
+// Shares the group at `index`.
+void ShareGroupAtIndex(int index) {
+  OpenShareFlowUsingContextMenuForGroupAtIndex(index);
 
   // Actually share the group.
   [[EarlGrey selectElementWithMatcher:NavigationBarSaveButton()]
@@ -736,14 +800,20 @@ std::unique_ptr<net::test_server::HttpResponse> HandleAttackerPage(
       performAction:grey_tap()];
   [ChromeEarlGrey waitForMainTabCount:1];
 
+  // Opens the tab group view from the tab grid, unless it is already displayed.
+  ProceduralBlock showTabGroupView = ^{
+    if (![ChromeEarlGrey
+            testUIElementAppearanceWithMatcher:TabGridCellAtIndex(0)
+                                       timeout:base::Seconds(2)]) {
+      OpenTabGroupAtIndex(0);
+    }
+  };
+
   // Close the tab by using the context menu and check the alert.
-  LongPressOn(TabGridCellAtIndex(0));
-  [[EarlGrey selectElementWithMatcher:
-                 grey_allOf(chrome_test_util::ButtonWithAccessibilityLabelId(
-                                IDS_IOS_CONTENT_CONTEXT_CLOSETAB),
-                            grey_not(grey_accessibilityTrait(
-                                UIAccessibilityTraitNotEnabled)),
-                            nil)] performAction:grey_tap()];
+  CloseTabUsingContextMenuOn(TabGridCellAtIndex(0), ^{
+    [ChromeEarlGreyUI openTabGrid];
+    showTabGroupView();
+  });
   [[EarlGrey selectElementWithMatcher:KeepSharedConfirmationButton()]
       assertWithMatcher:grey_sufficientlyVisible()];
   // Cancel the action.
@@ -752,16 +822,18 @@ std::unique_ptr<net::test_server::HttpResponse> HandleAttackerPage(
   [ChromeEarlGrey waitForMainTabCount:1];
 
   // Open the tab and try to close it with the tab grid icon context menu.
-  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:TabGridCellAtIndex(0)];
-  [[EarlGrey selectElementWithMatcher:TabGridCellAtIndex(0)]
-      performAction:grey_tap()];
-  LongPressOn(chrome_test_util::ShowTabsButton());
-  [[EarlGrey selectElementWithMatcher:
-                 grey_allOf(chrome_test_util::ButtonWithAccessibilityLabelId(
-                                IDS_IOS_CONTENT_CONTEXT_CLOSETAB),
-                            grey_not(grey_accessibilityTrait(
-                                UIAccessibilityTraitNotEnabled)),
-                            nil)] performAction:grey_tap()];
+  ProceduralBlock openTabFromTabGroupView = ^{
+    showTabGroupView();
+    [[EarlGrey selectElementWithMatcher:TabGridCellAtIndex(0)]
+        performAction:grey_tap()];
+    // Wait for the tab grid to be dismissed before interacting with the
+    // toolbar.
+    [ChromeEarlGrey waitForSufficientlyVisibleElementWithMatcher:
+                        chrome_test_util::ShowTabsButton()];
+  };
+  openTabFromTabGroupView();
+  CloseTabUsingContextMenuOn(chrome_test_util::ShowTabsButton(),
+                             openTabFromTabGroupView);
   [[EarlGrey selectElementWithMatcher:KeepSharedConfirmationButton()]
       assertWithMatcher:grey_sufficientlyVisible()];
   // Cancel the action.
@@ -1390,6 +1462,11 @@ std::unique_ptr<net::test_server::HttpResponse> HandleAttackerPage(
 // Tests that the badge on the tab switcher appears when a shared group is
 // updated and disappears when a user visits the updated page.
 - (void)testTabSwitcherBadge {
+  // The vertical sidebar (iPhone Duo folded) doesn't show the shared tab group
+  // activity blue dot, as Shared Tab Groups isn't launched.
+  if ([ChromeEarlGrey isDuoFoldedLayout]) {
+    EARL_GREY_TEST_SKIPPED(@"No activity blue dot in the vertical sidebar.");
+  }
   AddSharedGroup(/*owner=*/YES, self.testServer);
   [ChromeEarlGrey waitForMainTabCount:1];
 
@@ -1455,6 +1532,11 @@ std::unique_ptr<net::test_server::HttpResponse> HandleAttackerPage(
 // Tests that the activity indicators (blue dot and notification dot) on the
 // toolbar are updated when a shared group is updated.
 - (void)testActivityIndicatorsOnToolbar {
+  // The vertical sidebar (iPhone Duo folded) doesn't show the shared tab group
+  // activity blue dot, as Shared Tab Groups isn't launched.
+  if ([ChromeEarlGrey isDuoFoldedLayout]) {
+    EARL_GREY_TEST_SKIPPED(@"No activity blue dot in the vertical sidebar.");
+  }
   AddSharedGroup(/*owner=*/YES, self.testServer);
   [ChromeEarlGrey waitForMainTabCount:1];
 
@@ -1585,19 +1667,13 @@ std::unique_ptr<net::test_server::HttpResponse> HandleAttackerPage(
   // Open a Share flow.
   [ChromeEarlGreyUI openTabGrid];
   CreateTabGroupAtIndex(0, kGroup1Name);
-  LongPressTabGroupCellAtIndex(0);
-  [[EarlGrey selectElementWithMatcher:ShareGroupButton()]
-      performAction:grey_tap()];
-
-  // Verify that it opened the Share flow.
-  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:FakeShareFlowView()];
+  OpenShareFlowUsingContextMenuForGroupAtIndex(0);
 
   // Sign out.
   [SigninEarlGrey signOut];
 
   // Verify that it closed the Share flow.
-  [[EarlGrey selectElementWithMatcher:FakeShareFlowView()]
-      assertWithMatcher:grey_notVisible()];
+  [ChromeEarlGrey waitForUIElementToDisappearWithMatcher:FakeShareFlowView()];
 }
 
 // Checks that a Share screen is dismissed if the primary account changes in
@@ -1606,20 +1682,14 @@ std::unique_ptr<net::test_server::HttpResponse> HandleAttackerPage(
   // Open a Share flow.
   [ChromeEarlGreyUI openTabGrid];
   CreateTabGroupAtIndex(0, kGroup1Name);
-  LongPressTabGroupCellAtIndex(0);
-  [[EarlGrey selectElementWithMatcher:ShareGroupButton()]
-      performAction:grey_tap()];
-
-  // Verify that it opened the Share flow.
-  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:FakeShareFlowView()];
+  OpenShareFlowUsingContextMenuForGroupAtIndex(0);
 
   // Sign in to another account.
   [SigninEarlGrey signinWithFakeIdentity:[FakeSystemIdentity fakeIdentity2]
               waitForSyncTransportActive:YES];
 
   // Verify that it closed the Share flow.
-  [[EarlGrey selectElementWithMatcher:FakeShareFlowView()]
-      assertWithMatcher:grey_notVisible()];
+  [ChromeEarlGrey waitForUIElementToDisappearWithMatcher:FakeShareFlowView()];
 }
 
 @end

@@ -7,13 +7,11 @@ package org.chromium.chrome.browser.tab.state;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 
-import static org.chromium.chrome.browser.preferences.ChromePreferenceKeys.PRICE_TRACKING_IDS_FOR_TABS_WITH_PRICE_DROP;
 import static org.chromium.chrome.browser.tab.state.ShoppingPersistedTabDataService.isDataEligibleForPriceDrop;
 
 import androidx.test.annotation.UiThreadTest;
 import androidx.test.filters.SmallTest;
 
-import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Rule;
@@ -24,21 +22,19 @@ import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
 import org.chromium.base.ThreadUtils;
-import org.chromium.base.shared_preferences.SharedPreferencesManager;
 import org.chromium.base.test.BaseJUnit4ClassRunner;
 import org.chromium.base.test.util.CallbackHelper;
 import org.chromium.base.test.util.CommandLineFlags;
-import org.chromium.base.test.util.Features;
 import org.chromium.chrome.browser.commerce.ShoppingServiceFactory;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
-import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
 import org.chromium.chrome.browser.price_tracking.PriceTrackingFeatures;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.MockTab;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.state.ShoppingPersistedTabDataTestUtils.ShoppingServiceResponse;
 import org.chromium.components.commerce.core.ShoppingService;
+import org.chromium.components.prefs.PrefService;
+import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.content_public.browser.test.NativeLibraryTestUtils;
 import org.chromium.url.GURL;
 
@@ -60,7 +56,6 @@ public class ShoppingPersistedTabDataServiceTest {
     static final long HALF_SECOND = 500;
 
     private ShoppingPersistedTabDataService mService;
-    private SharedPreferencesManager mSharedPrefsManager;
 
     @Before
     public void setUp() {
@@ -69,16 +64,11 @@ public class ShoppingPersistedTabDataServiceTest {
                 () -> {
                     PersistedTabDataConfiguration.setUseTestConfig(true);
                 });
-        mService = new ShoppingPersistedTabDataService();
-        mSharedPrefsManager = ChromeSharedPreferences.getInstance();
+        doReturn(mProfileMock).when(mProfileMock).getOriginalProfile();
+        UserPrefs.setPrefServiceForTesting(mProfileMock, PrefService.createForTesting());
+        mService = new ShoppingPersistedTabDataService(mProfileMock);
         PriceTrackingFeatures.setPriceAnnotationsEnabledForTesting(false);
         ShoppingServiceFactory.setShoppingServiceForTesting(mShoppingService);
-    }
-
-    @After
-    public void tearDown() {
-        mSharedPrefsManager.writeStringSet(
-                PRICE_TRACKING_IDS_FOR_TABS_WITH_PRICE_DROP, new HashSet<>());
     }
 
     @Test
@@ -135,9 +125,7 @@ public class ShoppingPersistedTabDataServiceTest {
 
         Assert.assertFalse(mService.isInitialized());
         Assert.assertEquals(new HashSet<>(), mService.getTabsWithPriceDropForTesting());
-        Assert.assertEquals(
-                new HashSet<>(),
-                mSharedPrefsManager.readStringSet(PRICE_TRACKING_IDS_FOR_TABS_WITH_PRICE_DROP));
+        Assert.assertEquals(new HashSet<>(), mService.getPersistedTabIdsWithPriceDrop());
 
         mService.notifyPriceDropStatus(tab1, true);
         mService.notifyPriceDropStatus(tab2, true);
@@ -146,26 +134,21 @@ public class ShoppingPersistedTabDataServiceTest {
                 new HashSet<>(Arrays.asList(tab1, tab2)),
                 mService.getTabsWithPriceDropForTesting());
         Assert.assertEquals(
-                new HashSet<>(
-                        Arrays.asList(String.valueOf(tab1.getId()), String.valueOf(tab2.getId()))),
-                mSharedPrefsManager.readStringSet(PRICE_TRACKING_IDS_FOR_TABS_WITH_PRICE_DROP));
+                new HashSet<>(Arrays.asList(tab1.getId(), tab2.getId())),
+                mService.getPersistedTabIdsWithPriceDrop());
         Assert.assertTrue(mService.isInitialized());
 
         mService.notifyPriceDropStatus(tab1, false);
         Assert.assertEquals(
                 new HashSet<>(Arrays.asList(tab2)), mService.getTabsWithPriceDropForTesting());
         Assert.assertEquals(
-                new HashSet<>(Arrays.asList(String.valueOf(tab2.getId()))),
-                mSharedPrefsManager.readStringSet(PRICE_TRACKING_IDS_FOR_TABS_WITH_PRICE_DROP));
+                new HashSet<>(Arrays.asList(tab2.getId())),
+                mService.getPersistedTabIdsWithPriceDrop());
         Assert.assertTrue(mService.isInitialized());
 
         mService.notifyPriceDropStatus(tab2, false);
         Assert.assertEquals(0, mService.getTabsWithPriceDropForTesting().size());
-        Assert.assertEquals(
-                0,
-                mSharedPrefsManager
-                        .readStringSet(PRICE_TRACKING_IDS_FOR_TABS_WITH_PRICE_DROP)
-                        .size());
+        Assert.assertEquals(0, mService.getPersistedTabIdsWithPriceDrop().size());
         Assert.assertTrue(mService.isInitialized());
     }
 
@@ -186,7 +169,6 @@ public class ShoppingPersistedTabDataServiceTest {
 
     @Test
     @SmallTest
-    @Features.EnableFeatures({ChromeFeatureList.PRICE_CHANGE_MODULE})
     public void testGetAllShoppingPersistedTabDataWithPriceDrop() throws TimeoutException {
         // tab1 is not eligible as there is no price drop.
         MockTab tab1 = ShoppingPersistedTabDataTestUtils.createTabOnUiThread(123, mProfileMock);
@@ -219,7 +201,6 @@ public class ShoppingPersistedTabDataServiceTest {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     mService.initialize(new HashSet<>(Arrays.asList(tab1, tab2, tab3)));
-                    ShoppingPersistedTabData.onDeferredStartup();
                     mService.getAllShoppingPersistedTabDataWithPriceDrop(
                             result -> {
                                 Assert.assertEquals(2, result.size());

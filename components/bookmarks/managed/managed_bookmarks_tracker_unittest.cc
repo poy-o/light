@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
+#include <string_view>
 #include <utility>
 
 #include "base/files/file_path.h"
@@ -132,7 +134,7 @@ class ManagedBookmarksTrackerTest : public testing::Test {
 
   static bool NodeMatchesValue(const BookmarkNode* node,
                                const base::DictValue& dict) {
-    const std::string* title = dict.FindString("name");
+    std::optional<std::string_view> title = dict.FindStr("name");
     if (!title || node->GetTitle() != base::UTF8ToUTF16(*title))
       return false;
 
@@ -141,14 +143,14 @@ class ManagedBookmarksTrackerTest : public testing::Test {
       return children &&
              std::ranges::equal(
                  *children, node->children(),
-                 [](const base::Value& child, const auto& child_node) {
+                 [](const base::Value& child, const BookmarkNode* child_node) {
                    return child.is_dict() &&
-                          NodeMatchesValue(child_node.get(), child.GetDict());
+                          NodeMatchesValue(child_node, child.GetDict());
                  });
     }
     if (!node->is_url())
       return false;
-    const std::string* url = dict.FindString("url");
+    std::optional<std::string_view> url = dict.FindStr("url");
     return url && node->url() == *url;
   }
 
@@ -311,13 +313,13 @@ TEST_F(ManagedBookmarksTrackerTest, IsManaged) {
 
   const BookmarkNode* parent = managed_node();
   ASSERT_EQ(2u, parent->children().size());
-  EXPECT_TRUE(IsManaged(parent->children()[0].get()));
-  EXPECT_TRUE(IsManaged(parent->children()[1].get()));
+  EXPECT_TRUE(IsManaged(parent->children()[0]));
+  EXPECT_TRUE(IsManaged(parent->children()[1]));
 
-  parent = parent->children()[1].get();
+  parent = parent->children()[1];
   ASSERT_EQ(2u, parent->children().size());
-  EXPECT_TRUE(IsManaged(parent->children()[0].get()));
-  EXPECT_TRUE(IsManaged(parent->children()[1].get()));
+  EXPECT_TRUE(IsManaged(parent->children()[0]));
+  EXPECT_TRUE(IsManaged(parent->children()[1]));
 }
 
 TEST_F(ManagedBookmarksTrackerTest, RemoveAllUserBookmarksDoesntRemoveManaged) {

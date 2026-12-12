@@ -641,73 +641,44 @@ def _browser_startup_crossbench(
   """Browser startup benchmark for InitialWebUI vs Baseline."""
   # We cannot use --browser-config here because it conflicts with the
   # --browser flag automatically added by the Chromium test runner.
-
-  # NOTE: To update INITIAL_WEBUI_FEATURES and the shard maps:
-  # 1. Edit chrome/browser/ui/webui/webui_toolbar/scripts/enabled.sh.
-  # 2. Run generate_chrome_flags.py in that directory (which updates
-  #    about_flags.cc, INITIAL_WEBUI_FEATURES below, and the
-  #    browser_startup.crossbench entries in tools/perf/core/shard_maps/).
-  #    Pass --update-crossbench to also update
-  #    config/benchmark/browser_startup/browser.config.hjson in
-  #    third_party/crossbench.
-  INITIAL_WEBUI_FEATURES = (
-    "BypassOutdatedSurfaceActivation,"
-    "DeferBackgroundTabLoadsWhileVisiblePageLoads,"
-    "DeferHistoryBackendInit,"
-    "DeferLayoutDuringBrowserStartup,"
-    "DeferSessionStorageScavengingOnStartup,"
-    "DeferSpellcheckInitialization,"
-    "GpuPersistentCacheAsyncInitialize,"
-    "GtkCacheNavButtonIcons,"
-    "GtkPrefetchNavButtonIcons,"
-    "InitialWebUI,"
-    "InitialWebUIChromeOptimizations,"
-    "InitialWebUISurfaceSync:deadline_in_frames/12000/"
-    "renderer_commit_delay_ms/100000,"
-    "InitialWebUIWithoutExtensions,"
-    "InitialWebUIWithoutSpellCheckForNtp,"
-    "InitialWebUIWithoutTranslateForNtp,"
-    "LazyKeyedServiceInstantiation,"
-    "MacDeferInputContextUntilFirstPaint,"
-    "MacPumpTasksBeforeFinishLaunching,"
-    "OmniboxAimPopupDeferCreation,"
-    "OmniboxWebUIPopupDeferCreation,"
-    "OnlyUseWindowResizeHelperOnResize,"
-    "OptimizeVariationsIpc,"
-    "PerDependencyDeadlines,"
-    "PrioritizeCompositorTaskRunnerOnStartup,"
-    "PrioritizeResizeTaskRunnerOnStartup,"
-    "PrioritizeWebUINavigationURLLoader,"
-    "SendGPUChannelEarly,"
-    "SkipIPCChannelPausingForNonGuests,"
-    "TopChromeWebUIPrerendering:TopChromeWebUIPrerenderingAtStartup/false/"
-    "TopChromeWebUIPrerenderingUnbound/true,"
-    "TopChromeWebUISharedRenderer,"
-    "WebUIBackForwardButton,"
-    "WebUIBundledCodeCache,"
-    "WebUIBypassMojoConnections,"
-    "WebUIHomeButton,"
-    "WebUIReloadButton:WebUIReloadButtonBypassLoaderThrottles/true/"
-    "WebUIReloadButtonDeferBrowserViewShow/false/"
-    "WebUIReloadButtonKeepVisibleUntilPaint/true/"
-    "WebUIReloadButtonPrewarmWebUI/true/"
-    "WebUIReloadButtonPrewarmWebUIPreNavigate/true/"
-    "WebUIReloadButtonProfilePrewarming/true/"
-    "WebUIReloadButtonRestartUnresponsive/true/"
-    "WebUIReloadButtonRestartUnresponsiveRenderersTimeout/5s,"
-    "WebUISplitTabsButton,"
-    "WebUISyncDataPipeWrite,"
-    "WebUIToolbarFrameEvictionOptOut,"
-    "WebiumMetricsMapping:config/"
-    "CjsKOUV2ZW50TGF0ZW5jeS5HZXN0dXJlU2Nyb2xsVXBkYXRlLlRvdWNoc2NyZWVuLlRvdGFs"
-    "TGF0ZW5jeQooCiZQYWdlTG9hZC5JbnRlcmFjdGl2ZVRpbWluZy5JbnB1dERlbGF5Mwo4CjZH"
-    "cmFwaGljcy5TbW9vdGhuZXNzLlBlcmNlbnREcm9wcGVkRnJhbWVzMy5BbGxTZXF1ZW5jZXM="
-  )
+  # `--extra-browser-args` is additive across shard and job args, so passing a
+  # second `--initial-webui-features=...` collides in Crossbench; override
+  # individual features with `--disable-features` / `--enable-features` instead.
   return CrossbenchConfig(
     'browser_startup.crossbench',
     'browser-startup',
     estimated_runtime=estimated_runtime,
-    flags=(f'--enable-features={INITIAL_WEBUI_FEATURES}', *flags),
+    flags=('--extra-browser-args=--initial-webui-features=enabled', *flags),
+    repeat=10,
+  )
+
+
+# TODO(crbug.com/458578081): Remove once StartupOptimizationsStudy launches or
+# folds into default browser startup.
+@_register('browser_startup_optimization.crossbench')
+def _browser_startup_optimization_crossbench(
+  estimated_runtime: int = 60, flags: tuple[str, ...] = ()
+):
+  """Browser startup benchmark with StartupOptimizationsStudy flags enabled."""
+  # NOTE: Keep in sync with the Desktop StartupOptimizationsStudy Finch study.
+  # When updating this list, also update the matching
+  # browser_startup_optimization.crossbench entries in
+  # tools/perf/core/shard_maps/{linux-r350,mac-m1-pro,win-10}-perf_map.json;
+  # tools/perf/generate_perf_sharding.py validate enforces parity.
+  STARTUP_OPTIMIZATION_FEATURES = (
+    "DeferBackgroundTabLoadsWhileVisiblePageLoads,"
+    "GtkCacheNavButtonIcons,"
+    "GtkPrefetchNavButtonIcons,"
+    "InitialWebUIChromeOptimizations,"
+    "OptimizeVariationsIpc,"
+    "PrioritizeWebUINavigationURLLoader,"
+    "WebUISyncDataPipeWrite"
+  )
+  return CrossbenchConfig(
+    'browser_startup_optimization.crossbench',
+    'browser-startup',
+    estimated_runtime=estimated_runtime,
+    flags=(f'--enable-features={STARTUP_OPTIMIZATION_FEATURES}', *flags),
     repeat=10,
   )
 
@@ -769,19 +740,6 @@ def _motionmark1_3_crossbench(
   """Alias for the latest MotionMark 1.3.X version."""
   return CrossbenchConfig(
     'motionmark1.3.crossbench',
-    'motionmark_1.3',
-    estimated_runtime=estimated_runtime,
-    flags=flags,
-  )
-
-
-@_register('motionmark1.3-turbolev.crossbench')
-def _motionmark1_3_turbolev_crossbench(
-  estimated_runtime: int = 360, flags: tuple[str, ...] = ()
-):
-  flags += ('--js-flags=--turbolev',)
-  return CrossbenchConfig(
-    'motionmark1.3-turbolev.crossbench',
     'motionmark_1.3',
     estimated_runtime=estimated_runtime,
     flags=flags,
@@ -1024,6 +982,24 @@ def _crossbench_p90_embedder(
   return CrossbenchConfig(
     'p90.embedder.crossbench',
     'embedder',
+    estimated_runtime=estimated_runtime,
+    flags=flags,
+    auto_enable_field_trials=False,
+  )
+
+
+# Intentionally omit the 'web-power'/'web_power' prefix:
+# crossbench_result_converter.convert() dispatches on the display name, so a
+# 'web_power*' display name would route to _web_power() and fail on the missing
+# web_power_cpu_time.csv instead of using the generic TraceProcessor CSV /
+# chrome_histograms converter path.
+@_register('scrolling.crossbench')
+def _crossbench_scrolling(
+  estimated_runtime: int = 400, flags: tuple[str, ...] = ()
+):
+  return CrossbenchConfig(
+    'scrolling.crossbench',
+    'web-power-scroll',
     estimated_runtime=estimated_runtime,
     flags=flags,
     auto_enable_field_trials=False,

@@ -97,6 +97,13 @@ class BLINK_EXPORT WebAXObject {
                                                   ax::mojom::Role role);
   static WebAXObject FromWebDocumentFocused(const WebDocument&);
   static bool IsDirty(const WebDocument&);
+  // Returns true if |document| and its ancestor local frames are attached with
+  // clean layout, pre-paint, and paint properties, invalidation is allowed, no
+  // lifecycle update is in progress, and (when |document| already has an
+  // AXObjectCache) any open popup document is also clean, matching the layout
+  // check in RunAfterLayoutClean(). This checks only frame-tree layout
+  // cleanliness, not AX dirty/frozen state or display-lock throttling.
+  static bool IsLayoutClean(const WebDocument&);
 
   // Schedules |callback| on |document|'s existing AXObjectCache to run
   // asynchronously once layout and the accessibility tree are clean. Queued
@@ -152,8 +159,10 @@ class BLINK_EXPORT WebAXObject {
   bool IsEditable() const;
   bool AriaOwns(std::vector<WebAXObject>& owns_elements) const;
   bool CanvasHasFallbackContent() const;
-  bool HasRequestedOCR() const;
-  void ClearHasRequestedOCR() const;
+  // Returns true when Blink has requested renderer-side visual annotation for
+  // this canvas; cleared by the annotator once dispatched or no longer needed.
+  bool HasRequestedAnnotation() const;
+  void ClearHasRequestedAnnotation() const;
   ax::mojom::InvalidState InvalidState() const;
   int HeadingLevel() const;
   int HierarchicalLevel() const;

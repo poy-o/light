@@ -195,7 +195,9 @@
         "precommit_args": [
           "--gerrit-issue=${patch_issue}",
           "--gerrit-patchset=${patch_set}",
-          "--buildbucket-id=${buildbucket_build_id}"
+          "--buildbucket-id=${buildbucket_build_id}",
+          "--code-review-system=${patch_host}",
+          "--continuous-integration-system=${ci_system}"
         ],
         "swarming": {
           "dimensions": {
@@ -270,11 +272,6 @@
         "swarming": {
           "dimensions": {
             "os": "Ubuntu-22.04"
-          },
-          "optional_dimensions": {
-            "30": {
-              "cpu": "x86-64-e4"
-            }
           },
           "service_account": "chromium-tester@chops-service-accounts.iam.gserviceaccount.com",
           "shards": 24
@@ -401,7 +398,7 @@
             "os": "Ubuntu-22.04"
           },
           "service_account": "chromium-tester@chops-service-accounts.iam.gserviceaccount.com",
-          "shards": 1
+          "shards": 2
         },
         "test": "components_unittests",
         "test_id_prefix": "ninja://components:components_unittests/"
@@ -795,11 +792,6 @@
         "swarming": {
           "dimensions": {
             "os": "Ubuntu-22.04"
-          },
-          "optional_dimensions": {
-            "30": {
-              "cpu": "x86-64-e4"
-            }
           },
           "service_account": "chromium-tester@chops-service-accounts.iam.gserviceaccount.com",
           "shards": 15
@@ -1324,7 +1316,9 @@
         "precommit_args": [
           "--gerrit-issue=${patch_issue}",
           "--gerrit-patchset=${patch_set}",
-          "--buildbucket-id=${buildbucket_build_id}"
+          "--buildbucket-id=${buildbucket_build_id}",
+          "--code-review-system=${patch_host}",
+          "--continuous-integration-system=${ci_system}"
         ],
         "swarming": {
           "dimensions": {
@@ -1628,11 +1622,6 @@
         "swarming": {
           "dimensions": {
             "os": "Ubuntu-22.04"
-          },
-          "optional_dimensions": {
-            "30": {
-              "cpu": "x86-64-e4"
-            }
           },
           "service_account": "chromium-tester@chops-service-accounts.iam.gserviceaccount.com",
           "shards": 3
@@ -2108,11 +2097,6 @@
           "dimensions": {
             "os": "Ubuntu-22.04"
           },
-          "optional_dimensions": {
-            "30": {
-              "cpu": "x86-64-e4"
-            }
-          },
           "service_account": "chromium-tester@chops-service-accounts.iam.gserviceaccount.com",
           "shards": 10
         },
@@ -2324,11 +2308,6 @@
           "dimensions": {
             "os": "Ubuntu-22.04"
           },
-          "optional_dimensions": {
-            "30": {
-              "cpu": "x86-64-e4"
-            }
-          },
           "service_account": "chromium-tester@chops-service-accounts.iam.gserviceaccount.com",
           "shards": 7
         },
@@ -2474,7 +2453,6 @@
         "test_id_prefix": "ninja://ui/views:views_perftests/"
       },
       {
-        "experiment_percentage": 10,
         "isolate_profile_data": true,
         "location_filters": [
           "third_party/chromium-bidi/.+",
@@ -2505,8 +2483,10 @@
         "test_id_prefix": "ninja://third_party/chromium-bidi:webdriver_bidi_e2e_tests/"
       },
       {
-        "experiment_percentage": 10,
         "isolate_profile_data": true,
+        "location_filters": [
+          "third_party/chromium-bidi/.+"
+        ],
         "merge": {
           "script": "//testing/merge_scripts/standard_isolated_script_merge.py"
         },
@@ -2733,7 +2713,7 @@
     "gtest_tests": [
       {
         "args": [
-          "--enable-features=OriginKeyedProcessesByDefault"
+          "--enable-features=OriginKeyedProcessesByDefault,ExcludeAdsFromOriginIsolation"
         ],
         "merge": {
           "script": "//testing/merge_scripts/standard_gtest_merge.py"
@@ -2753,7 +2733,7 @@
       },
       {
         "args": [
-          "--enable-features=OriginKeyedProcessesByDefault"
+          "--enable-features=OriginKeyedProcessesByDefault,ExcludeAdsFromOriginIsolation"
         ],
         "merge": {
           "script": "//testing/merge_scripts/standard_gtest_merge.py"
@@ -2773,7 +2753,7 @@
       },
       {
         "args": [
-          "--enable-features=OriginKeyedProcessesByDefault"
+          "--enable-features=OriginKeyedProcessesByDefault,ExcludeAdsFromOriginIsolation"
         ],
         "merge": {
           "script": "//testing/merge_scripts/standard_gtest_merge.py"
@@ -2792,7 +2772,7 @@
       },
       {
         "args": [
-          "--enable-features=OriginKeyedProcessesByDefault"
+          "--enable-features=OriginKeyedProcessesByDefault,ExcludeAdsFromOriginIsolation"
         ],
         "merge": {
           "script": "//testing/merge_scripts/standard_gtest_merge.py"
@@ -2815,7 +2795,7 @@
         "args": [
           "--num-retries=3",
           "--write-run-histories-to=${ISOLATED_OUTDIR}/run_histories.json",
-          "--additional-driver-flag=--enable-features=OriginKeyedProcessesByDefault"
+          "--additional-driver-flag=--enable-features=OriginKeyedProcessesByDefault,ExcludeAdsFromOriginIsolation"
         ],
         "merge": {
           "args": [
@@ -2845,7 +2825,7 @@
         "args": [
           "--num-retries=3",
           "--write-run-histories-to=${ISOLATED_OUTDIR}/run_histories.json",
-          "--additional-driver-flag=--enable-features=OriginKeyedProcessesByDefault"
+          "--additional-driver-flag=--enable-features=OriginKeyedProcessesByDefault,ExcludeAdsFromOriginIsolation"
         ],
         "merge": {
           "args": [
@@ -2874,7 +2854,7 @@
       {
         "args": [
           "--test-launcher-filter-file=../../third_party/blink/web_tests/TestLists/chrome.filter",
-          "--additional-driver-flag=--enable-features=OriginKeyedProcessesByDefault"
+          "--additional-driver-flag=--enable-features=OriginKeyedProcessesByDefault,ExcludeAdsFromOriginIsolation"
         ],
         "merge": {
           "args": [

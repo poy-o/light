@@ -16,14 +16,17 @@
 #include "third_party/blink/renderer/core/input/event_handling_util.h"
 #include "third_party/blink/renderer/platform/graphics/touch_action.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_map.h"
+#include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
 #include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
 #include "third_party/blink/renderer/platform/wtf/vector.h"
 
 namespace blink {
 
-class LocalFrame;
 class Document;
+class Element;
+class LocalFrame;
 class Touch;
+class TouchList;
 
 // This class takes care of dispatching all touch events and
 // maintaining related states.
@@ -77,7 +80,10 @@ class CORE_EXPORT TouchEventManager final
   class TouchPointAttributes final
       : public GarbageCollected<TouchPointAttributes> {
    public:
-    void Trace(Visitor* visitor) const { visitor->Trace(target_); }
+    void Trace(Visitor* visitor) const {
+      visitor->Trace(target_);
+      visitor->Trace(shadow_hosts_);
+    }
 
     TouchPointAttributes() = default;
     explicit TouchPointAttributes(WebPointerEvent event)
@@ -91,8 +97,37 @@ class CORE_EXPORT TouchEventManager final
     // unless more new events arrives for this touch point.
     Vector<WebPointerEvent> coalesced_events_;
     Member<Node> target_;  // The target of each active touch point.
+    // Ancestor shadow hosts of |target_| at pointerdown time, ordered from
+    // innermost to outermost. Empty if |target_| did not start in a shadow
+    // tree. Used to ensure nodes removed from a shadow tree (and re-scoped to
+    // Document) are never exposed to outer tree scopes.
+    HeapVector<Member<Element>> shadow_hosts_;
     bool stale_;
   };
+
+  static void RecordShadowHosts(TouchPointAttributes*);
+  static Node* ResolveValidTarget(const TouchPointAttributes*);
+
+  // Checks recorded shadow-host boundaries in |point_attr->shadow_hosts_|
+  // (ordered innermost to outermost) from outermost down to |min_host_index|
+  // (inclusive), returning the outermost host whose recorded inner node no
+  // longer belongs to it. |point_attr| must be non-null. |start_node| is not
+  // traversed; it is returned as the fallback when no checked boundary is
+  // violated (or |min_host_index| is out of range) and may be nullptr, in which
+  // case nullptr is returned.
+  static Node* ResolveValidTarget(const TouchPointAttributes* point_attr,
+                                  Node* start_node,
+                                  wtf_size_t min_host_index);
+
+  // Re-validates a queued dispatch target against active touches in
+  // |touch_attribute_map_| after an earlier dispatch in the same flush. Prefers
+  // an exact |target_| match; otherwise, if |target_node| appears in a touch's
+  // |shadow_hosts_|, checks only strictly outer hosts to avoid retargeting
+  // inward to a shadow child. |target_node| may be nullptr (returns nullptr)
+  // and is returned unchanged if unmatched or still valid.
+  Node* RevalidateDispatchTarget(Node* target_node) const;
+
+  TouchList* SanitizeTouchListForDispatch(TouchList*) const;
 
   WebCoalescedInputEvent GenerateWebCoalescedInputEvent();
   Touch* CreateDomTouch(const TouchPointAttributes*, bool* known_target);

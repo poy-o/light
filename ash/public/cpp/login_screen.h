@@ -5,13 +5,16 @@
 #ifndef ASH_PUBLIC_CPP_LOGIN_SCREEN_H_
 #define ASH_PUBLIC_CPP_LOGIN_SCREEN_H_
 
+#include <memory>
 #include <string>
 
 #include "ash/public/cpp/ash_public_export.h"
 #include "ash/public/cpp/login_types.h"
 #include "ash/public/cpp/management_disclosure_client.h"
-#include "base/functional/callback_forward.h"
-#include "ui/views/widget/widget.h"
+
+namespace views {
+class Widget;
+}  // namespace views
 
 namespace ash {
 
@@ -62,6 +65,9 @@ class ASH_PUBLIC_EXPORT LoginScreen {
 
   // Shows or hides the parent access button on the login shelf.
   virtual void ShowParentAccessButton(bool show) = 0;
+
+  // Sets whether OS migration button can be shown on the login shelf.
+  virtual void ShowOsMigrationButton(bool show) = 0;
 
   // Sets if the guest button on the login shelf can be shown. Even if set to
   // true the button may still not be visible.

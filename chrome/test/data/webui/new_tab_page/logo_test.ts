@@ -10,9 +10,9 @@ import {$$, DoodleImageType, DoodleShareChannel, newTabPageProxyFactory, PageHan
 import {hexColorToSkColor} from 'chrome://resources/js/color_utils.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {PromiseResolver} from 'chrome://resources/js/promise_resolver.js';
-import {assertEquals, assertFalse, assertGE, assertLE, assertNear, assertTrue} from 'chrome://webui-test/chai_assert.js';
+import {assertDeepEquals, assertEquals, assertFalse, assertGE, assertLE, assertNear, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import type {TestMock} from 'chrome://webui-test/test_mock.js';
-import {microtasksFinished} from 'chrome://webui-test/test_util.js';
+import {eventToPromise, microtasksFinished} from 'chrome://webui-test/test_util.js';
 
 import {assertNotStyle, assertStyle, createBackgroundImage, createTheme, installMock, keydown, LAYOUT_TOLERANCE_PX} from './test_support.js';
 
@@ -70,6 +70,10 @@ function createImageDoodle(width: number = 500, height: number = 200): Doodle {
       shareUrl: 'https://foo.com',
     },
     description: 'Dummy',
+    superGUrl: null,
+    darkSuperGUrl: null,
+    smallDoodle: null,
+    darkSmallDoodle: null,
   };
 }
 
@@ -498,6 +502,84 @@ suite('NewTabPageLogoTest', () => {
     assertFalse(!!logo.shadowRoot.querySelector('ntp-doodle-share-dialog'));
   });
 
+  [null, ''].forEach(shareUrl => {
+    const label = shareUrl === null ? 'null' : 'empty';
+    test(`doodle with ${label} shareUrl hides share button`, async () => {
+      // Arrange.
+      const doodle = createImageDoodle();
+      doodle.image!.shareUrl = shareUrl;
+
+      // Act.
+      const logo = await createLogo(doodle, createTheme({isDark: false}));
+
+      // Assert.
+      assertNotStyle($$(logo, '#doodle')!, 'display', 'none');
+      assertNotStyle($$(logo, '#image')!, 'display', 'none');
+      assertFalse(!!$$(logo, '#shareButton'));
+      assertFalse(!!logo.shadowRoot.querySelector('ntp-doodle-share-dialog'));
+    });
+  });
+
+  test('sharing doodle without onClickUrl does not throw or log', async () => {
+    // Arrange.
+    const doodle = createImageDoodle();
+    doodle.image!.onClickUrl = null;
+    const logo = await createLogo(doodle, createTheme({isDark: false}));
+    $$<HTMLElement>(logo, '#shareButton')!.click();
+    await microtasksFinished();
+
+    // Act.
+    logo.shadowRoot.querySelector('ntp-doodle-share-dialog')!.dispatchEvent(
+        new CustomEvent('share', {detail: DoodleShareChannel.kFacebook}));
+    await microtasksFinished();
+
+    // Assert.
+    assertEquals(0, handler.getCallCount('onDoodleShared'));
+  });
+
+  test('hiding doodle closes open share dialog', async () => {
+    // Arrange.
+    const doodle = createImageDoodle();
+    doodle.image!.dark = null;
+    const logo = await createLogo(doodle, createTheme({isDark: false}));
+    $$<HTMLElement>(logo, '#shareButton')!.click();
+    await microtasksFinished();
+    assertTrue(!!logo.shadowRoot.querySelector('ntp-doodle-share-dialog'));
+
+    // Act.
+    logo.theme = createTheme({isDark: true});
+    await microtasksFinished();
+
+    // Assert.
+    assertFalse(!!logo.shadowRoot.querySelector('ntp-doodle-share-dialog'));
+  });
+
+  test(
+      'hiding doodle during lazy load prevents opening share dialog',
+      async () => {
+        // Arrange.
+        const lazyLoadResolver = new PromiseResolver<void>();
+        windowProxy.resetResolver('ensureLazyLoaded');
+        windowProxy.setResultFor('ensureLazyLoaded', lazyLoadResolver.promise);
+        const doodle = createImageDoodle();
+        doodle.image!.dark = null;
+        const logo = await createLogo(doodle, createTheme({isDark: false}));
+
+        // Act: click share button, hide doodle before lazy load completes, then
+        // resolve lazy load and restore the doodle.
+        $$<HTMLElement>(logo, '#shareButton')!.click();
+        await microtasksFinished();
+        logo.theme = createTheme({isDark: true});
+        await microtasksFinished();
+        lazyLoadResolver.resolve();
+        await microtasksFinished();
+        logo.theme = createTheme({isDark: false});
+        await microtasksFinished();
+
+        // Assert: share dialog remains closed when the doodle reappears.
+        assertFalse(!!logo.shadowRoot.querySelector('ntp-doodle-share-dialog'));
+      });
+
   [true, false].forEach(roundedIcons => {
     test(`share button icon with rounded icons ${roundedIcons}`, async () => {
       // Arrange.
@@ -637,5 +719,28 @@ suite('NewTabPageLogoTest', () => {
       assertEquals('supi', doodleId);
       assertEquals('123', shareId);
     });
+  });
+
+  test('fires doodle-loaded event when getDoodle resolves', async () => {
+    const doodleResolver = new PromiseResolver<{doodle: Doodle | null}>();
+    handler.setResultFor('getDoodle', doodleResolver.promise);
+    const logo = document.createElement('ntp-logo');
+    document.body.appendChild(logo);
+    const whenLoaded = eventToPromise('doodle-loaded', logo);
+
+    const doodle = createImageDoodle();
+    doodleResolver.resolve({doodle});
+    const loadedEvent = await whenLoaded as CustomEvent<Doodle|null>;
+    assertDeepEquals(doodle, loadedEvent.detail);
+
+    const nullResolver = new PromiseResolver<{doodle: Doodle | null}>();
+    handler.setResultFor('getDoodle', nullResolver.promise);
+    const logoWithoutDoodle = document.createElement('ntp-logo');
+    document.body.appendChild(logoWithoutDoodle);
+    const whenNullLoaded = eventToPromise('doodle-loaded', logoWithoutDoodle);
+
+    nullResolver.resolve({doodle: null});
+    const nullEvent = await whenNullLoaded as CustomEvent<Doodle|null>;
+    assertEquals(null, nullEvent.detail);
   });
 });

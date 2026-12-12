@@ -23,18 +23,16 @@ namespace {
 // Video animation asset names.
 NSString* const kDefaultBrowserAnimation = @"default_browser_animation";
 NSString* const kDefaultBrowserAnimationRtl = @"default_browser_animation_rtl";
-NSString* const kDefaultBrowserAnimationDarkmode =
-    @"default_browser_animation_darkmode";
 NSString* const kDefaultBrowserAnimationRtlDarkmode =
     @"default_browser_animation_rtl_darkmode";
 NSString* const kDefaultBrowserDefaultAppsAnimation =
     @"default_browser_default_apps_animation";
+NSString* const kDefaultBrowserDefaultAppsAnimationIpad =
+    @"default_browser_default_apps_animation_ipad";
 NSString* const kDefaultBrowserDefaultAppsAnimationRtl =
     @"default_browser_default_apps_animation_rtl";
-NSString* const kDefaultBrowserDefaultAppsAnimationDarkmode =
-    @"default_browser_default_apps_animation_darkmode";
-NSString* const kDefaultBrowserDefaultAppsAnimationRtlDarkmode =
-    @"default_browser_default_apps_animation_rtl_darkmode";
+NSString* const kDefaultBrowserDefaultAppsAnimationRtlIpad =
+    @"default_browser_default_apps_animation_rtl_ipad";
 NSString* const kDefaultBrowserAnimationIpad =
     @"default_browser_animation_ipad";
 NSString* const kDefaultBrowserAnimationRtlIpad =
@@ -49,50 +47,72 @@ NSString* const kSettingsKeypath = @"IDS_IOS_SETTINGS";
 
 // Returns the animation name.
 NSString* AnimationAssetName(BOOL useDefaultAppsDestination) {
-  if (ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_TABLET) {
-    return base::i18n::IsRTL() ? kDefaultBrowserAnimationRtlIpad
-                               : kDefaultBrowserAnimationIpad;
-  }
-
+  BOOL isTablet = ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_TABLET;
+  BOOL isRTL = base::i18n::IsRTL();
   if (useDefaultAppsDestination) {
-    return base::i18n::IsRTL() ? kDefaultBrowserDefaultAppsAnimationRtl
-                               : kDefaultBrowserDefaultAppsAnimation;
+    if (isTablet) {
+      return isRTL ? kDefaultBrowserDefaultAppsAnimationRtlIpad
+                   : kDefaultBrowserDefaultAppsAnimationIpad;
+    }
+    return isRTL ? kDefaultBrowserDefaultAppsAnimationRtl
+                 : kDefaultBrowserDefaultAppsAnimation;
   }
 
-  return base::i18n::IsRTL() ? kDefaultBrowserAnimationRtl
-                             : kDefaultBrowserAnimation;
+  if (isTablet) {
+    return isRTL ? kDefaultBrowserAnimationRtlIpad
+                 : kDefaultBrowserAnimationIpad;
+  }
+
+  return isRTL ? kDefaultBrowserAnimationRtl : kDefaultBrowserAnimation;
 }
 
-// Returns the animation name in dark mode. Not called on tablets, where the
-// animation uses dynamic colors instead of a dark mode asset.
+// Returns the animation name in dark mode, or nil if the animation uses dynamic
+// colors instead of a separate dark mode asset.
 NSString* AnimationAssetNameDarkmode(BOOL useDefaultAppsDestination) {
-  if (useDefaultAppsDestination) {
-    return base::i18n::IsRTL() ? kDefaultBrowserDefaultAppsAnimationRtlDarkmode
-                               : kDefaultBrowserDefaultAppsAnimationDarkmode;
+  if (useDefaultAppsDestination ||
+      ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_TABLET ||
+      !base::i18n::IsRTL()) {
+    return nil;
   }
 
-  return base::i18n::IsRTL() ? kDefaultBrowserAnimationRtlDarkmode
-                             : kDefaultBrowserAnimationDarkmode;
+  return kDefaultBrowserAnimationRtlDarkmode;
 }
 
-// Returns whether the animation supports dynamic colors.
-BOOL AreColorsDynamic() {
-  return ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_TABLET;
-}
-
-// Returns the color provider for the animation.
-NSDictionary<NSString*, UIColor*>* ColorProvider() {
+// Returns the color provider for the animations using dynamic colors.
+NSDictionary<NSString*, UIColor*>* ColorProvider(
+    BOOL useDefaultAppsDestination) {
+  NSString* chromeSecondaryColor =
+      (useDefaultAppsDestination &&
+       ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_TABLET)
+          ? kTextTertiaryColor
+          : kTextSecondaryColor;
   return @{
     kSeparatorColor : [UIColor colorNamed:kSeparatorColor],
     kBlueColor : [UIColor colorNamed:kBlueColor],
+    kGrey100Color : [UIColor colorNamed:kGrey100Color],
     kGrey200Color : [UIColor colorNamed:kGrey200Color],
     kBackgroundColor : [UIColor colorNamed:kBackgroundColor],
     kGroupedPrimaryBackgroundColor :
         [UIColor colorNamed:kGroupedPrimaryBackgroundColor],
     kGroupedSecondaryBackgroundColor :
         [UIColor colorNamed:kGroupedSecondaryBackgroundColor],
+    kSecondaryBackgroundColor : [UIColor colorNamed:kSecondaryBackgroundColor],
+    kTextfieldBackgroundColor : [UIColor colorNamed:kTextfieldBackgroundColor],
+    kBlue600Color : [UIColor colorNamed:kBlue600Color],
+    kBlue700Color : [UIColor colorNamed:kBlue700Color],
+    kGrey300Color : [UIColor colorNamed:kGrey300Color],
+    kPrimaryBackgroundColor : [UIColor colorNamed:kPrimaryBackgroundColor],
+    kDarkerScrimBackgroundColor :
+        [UIColor colorNamed:kDarkerScrimBackgroundColor],
+    kTextPrimaryColor : [UIColor colorNamed:kTextPrimaryColor],
+    // The chevron fill already has ~30% opacity in the Lottie JSON (for What's
+    // New), so strip the color's alpha to avoid multiplying it twice.
+    kLensOverlayConsentDialogAnimationPlayerButtonColor : [[UIColor
+        colorNamed:kLensOverlayConsentDialogAnimationPlayerButtonColor]
+        colorWithAlphaComponent:1.0],
+    kBrowserAppKeypath : [UIColor colorNamed:kTextPrimaryColor],
     kChromeKeypath : [UIColor colorNamed:kTextPrimaryColor],
-    kChromeSecondaryKeypath : [UIColor colorNamed:kTextSecondaryColor],
+    kChromeSecondaryKeypath : [UIColor colorNamed:chromeSecondaryColor],
     kDefaultBrowserAppKeypath : [UIColor colorNamed:kTextPrimaryColor],
     kSettingsKeypath : [UIColor colorNamed:kTextPrimaryColor],
   };
@@ -137,13 +157,16 @@ NSString* const kDefaultBrowserInstructionsViewDarkAnimationViewId =
       kDefaultBrowserInstructionsViewAnimationViewId;
   animationConfiguration.darkAccessibilityID =
       kDefaultBrowserInstructionsViewDarkAnimationViewId;
-  if (AreColorsDynamic()) {
-    animationConfiguration.useLegacyDarkMode = NO;
-    animationConfiguration.lightModeColorProvider = ColorProvider();
-    animationConfiguration.darkModeColorProvider = ColorProvider();
+  NSString* darkAnimationName =
+      AnimationAssetNameDarkmode(useDefaultAppsDestination);
+  if (darkAnimationName) {
+    animationConfiguration.darkAnimationName = darkAnimationName;
   } else {
-    animationConfiguration.darkAnimationName =
-        AnimationAssetNameDarkmode(useDefaultAppsDestination);
+    animationConfiguration.useLegacyDarkMode = NO;
+    NSDictionary<NSString*, UIColor*>* colorProvider =
+        ColorProvider(useDefaultAppsDestination);
+    animationConfiguration.lightModeColorProvider = colorProvider;
+    animationConfiguration.darkModeColorProvider = colorProvider;
   }
   animationConfiguration.animationBackgroundColor =
       [UIColor colorNamed:kGrey100Color];

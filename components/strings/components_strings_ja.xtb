@@ -138,7 +138,6 @@
 <translation id="1227224963052638717">不明なポリシー。</translation>
 <translation id="1227677022489889280">移動する理由をお知らせください（必須）</translation>
 <translation id="1228893227497259893">エンティティ識別子が正しくありません</translation>
-<translation id="122989279399348496">ログイン中は、サポートされているサイトで <ph name="DOMAIN" /> により <ph name="EMAIL" /> の確認が行われるため、受信トレイを確認する手間が省けます</translation>
 <translation id="1230244617745022071"><ph name="SOURCE" />（自動検出）</translation>
 <translation id="1232569758102978740">無題</translation>
 <translation id="1234539281285007945"><ph name="FIELD_1" /> が必要です</translation>
@@ -204,7 +203,6 @@
           <ph name="LIST_ITEM" />ご利用のインターネット サービス プロバイダ
         <ph name="END_LIST" /></translation>
 <translation id="133753543318803399">発行国</translation>
-<translation id="1337692097987160377">このタブを共有</translation>
 <translation id="1339601241726513588">登録ドメイン:</translation>
 <translation id="1340482604681802745">受け取り場所の住所</translation>
 <translation id="1343830902827845050">Chrome にログイン</translation>
@@ -547,7 +545,6 @@
 <translation id="1919367280705858090">特定のエラー メッセージに関する情報</translation>
 <translation id="1919526244108283799">400x600 mm</translation>
 <translation id="192020519938775529">{COUNT,plural, =0{なし}=1{1 件のサイト}other{# 件のサイト}}</translation>
-<translation id="192095259937375524">[このタブを共有] ボタンです。実行すると、リンクの共有、QR コードの作成、キャストなどを行ってこのタブを共有できます</translation>
 <translation id="1924727005275031552">新</translation>
 <translation id="1927930548546198515">Chrome は、リクエストの内容や、候補を採用または無視したときの動作など、この機能の利用状況を記録します</translation>
 <translation id="1932098463447129402">開始時刻</translation>
@@ -861,6 +858,7 @@
 <translation id="2413528052993050574">このサーバーが <ph name="DOMAIN" /> であることを確認できませんでした。このサーバーのセキュリティ証明書は取り消されている可能性があります。原因としては、不適切な設定や、悪意のあるユーザーによる接続妨害が考えられます。</translation>
 <translation id="2414676293664737497">マークダウン</translation>
 <translation id="2414886740292270097">ダーク</translation>
+<translation id="2425492359998362660">署名なし</translation>
 <translation id="2429702686644080813">動画を保存するにはログインしてください</translation>
 <translation id="2429716554270894715">布（防水）</translation>
 <translation id="2436186046335138073">すべての <ph name="PROTOCOL" /> リンクを <ph name="HANDLER_HOSTNAME" /> で開きますか？</translation>
@@ -1024,6 +1022,7 @@
 <translation id="2679659833697380">情報はデバイスに保存されます</translation>
 <translation id="2683195745483370038">その他の結果が見つかりました</translation>
 <translation id="2686919536310834199">文書作成サポートのフィードバックを送信します。</translation>
+<translation id="2687416458665007743">詳細と管理については、設定をご覧ください</translation>
 <translation id="2687555958734450033">最適サイズ</translation>
 <translation id="2688186765492306706">500x760 mm</translation>
 <translation id="2688969097326701645">はい、続行します</translation>
@@ -1174,6 +1173,7 @@
 <translation id="2962073860865348475">12x18 インチ</translation>
 <translation id="2965779286557330949">あと少しだけお待ちください。</translation>
 <translation id="2967098518029543669">Google アカウントに保存します</translation>
+<translation id="2970246374182665350">ログイン中は、サポートされているサイトで <ph name="DOMAIN" /> により <ph name="EMAIL" /> の確認が行われるため、受信トレイを確認する手間が省けます。<ph name="SETTINGS_LINK" /></translation>
 <translation id="2972581237482394796">やり直し(&amp;R)</translation>
 <translation id="2974468223369775963">この IBAN は Google アカウントに保存できず、代わりにこのデバイスの Chrome に保存されました。次回この IBAN を使用するときに再度確認が行われます。</translation>
 <translation id="297667759942911166">タブグループでの共同作業</translation>
@@ -1312,7 +1312,6 @@
 <translation id="3196374699162453920">予約コード</translation>
 <translation id="3196902089458890316">関連タブを常に共有して、関連性の高い回答を取得できるようにしますか？</translation>
 <translation id="3197136577151645743">このデバイスのアクティブ状態の検出を要求できる</translation>
-<translation id="3201749168732432347">特典とポイントカード</translation>
 <translation id="3202497928925179914"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" /> です。Tab キー、Enter キーの順に押して、Chrome の設定で同期する情報を管理します</translation>
 <translation id="3203025201812691413">URL を空白にすることはできません</translation>
 <translation id="320323717674993345">支払いをキャンセル</translation>
@@ -2104,7 +2103,6 @@
 <translation id="447665707681730621"><ph name="BUBBLE_MESSAGE" />。<ph name="LEARN_MORE_TEXT" /></translation>
 <translation id="4477350412780666475">次の曲</translation>
 <translation id="4480760608050410381">MP4 動画</translation>
-<translation id="4487815908577379452">特典とポイントカードを自動入力する</translation>
 <translation id="4489023393592172404">角形 4 号封筒</translation>
 <translation id="4489977488133295402">お支払い方法を自動入力する際に本人確認を行う</translation>
 <translation id="4490717597759821841">A7</translation>
@@ -2916,6 +2914,7 @@
 <translation id="5841007907672481419"><ph name="TYPE_1" /> から</translation>
 <translation id="5843987376989109187">この言語はまだサポートされていません。
     <ph name="BEGIN_LINK" />詳細<ph name="END_LINK" /></translation>
+<translation id="5847430652732393677">組織がネットワーク トラフィックをモニタリングしています</translation>
 <translation id="5848445080378515710">注文の確認が完了したら、<ph name="BNPL_ISSUER_NAME" /> のアカウントにログインするか、アカウントを作成する必要があります。このアカウントは Google ウォレットに自動的にリンクされます。</translation>
 <translation id="5848916806551637625">Pix アカウントは <ph name="ACCOUNT_EMAIL" /> にリンクされます。Pix コードの検出をオフにするには、<ph name="BEGIN_LINK1" />Chrome の設定<ph name="END_LINK1" />に移動してください。</translation>
 <translation id="5851548754964597211">タブ リスト</translation>
@@ -3344,6 +3343,7 @@
 <translation id="654687379535971584"><ph name="ORIGIN" /> - <ph name="DESTINATION" /></translation>
 <translation id="6547208576736763147">2 穴パンチ（左）</translation>
 <translation id="6550245281449521513">マウスのロックは許可されていません</translation>
+<translation id="6550289909915742225">割引と特典</translation>
 <translation id="6551737294564628267"><ph name="ATTRIBUTE_NAME" />、新しい値</translation>
 <translation id="6552244083450538912">アクセス先のウェブサイト、雇用主または学校、ご利用のインターネット サービス プロバイダによってアクティビティが確認される可能性があります</translation>
 <translation id="6552566579578780089">支払い</translation>
@@ -3832,7 +3832,6 @@
 <translation id="7399616692258236448">許可したサイト以外の位置情報リクエストが自動的にブロックされます</translation>
 <translation id="7400418766976504921">URL</translation>
 <translation id="7402375256128852434">最近使ったタブを追加</translation>
-<translation id="7403392780200267761">リンクの共有、QR コードの作成、キャストなどを行ってこのタブを共有します</translation>
 <translation id="7403591733719184120">ご使用の <ph name="DEVICE_NAME" /> は管理されています</translation>
 <translation id="7404785524901232736">{NUM_SOURCES,plural, =1{候補を削除しました。元のソースは削除されません。}other{候補を削除しました。元のソースは削除されません。}}</translation>
 <translation id="7405878640835614059"><ph name="ENROLLMENT_DOMAIN" /> によって、機能を追加するアプリケーションがインストールされました。このアプリケーションでは、ユーザーデータの一部にアクセスする場合があります。</translation>
@@ -4636,6 +4635,7 @@
 <translation id="8755125092386286553">A4x9</translation>
 <translation id="875657606603537618">埋め込みコンテンツ</translation>
 <translation id="8757526089434340176">Google Pay のクーポンをご利用いただけます</translation>
+<translation id="8757610766390556726">割引と特典を自動入力する</translation>
 <translation id="8758529215314160755">名前は <ph name="BEGIN_LINK" />Google アカウント<ph name="END_LINK" />（<ph name="ACCOUNT" />）で編集できます。</translation>
 <translation id="8759274551635299824">このカードは有効期限が切れています</translation>
 <translation id="87601671197631245">このサイトでは古いセキュリティ設定を使用しています。このサイトにパスワード、メッセージ、クレジット カードなどの情報を送信すると流出する恐れがあります。</translation>
@@ -4786,7 +4786,6 @@
 <translation id="901834265349196618">メール</translation>
 <translation id="90196294733273307">クレジット カード情報に関するダイアログが表示されました</translation>
 <translation id="9020742383383852663">A8</translation>
-<translation id="9021429684248523859"><ph name="SHARE_THIS_PAGE_FOCUSED_FRIENDLY_MATCH_TEXT" /> です。Tab、Enter キーの順に押すと、リンクの共有、QR コードの作成、キャストなどを行ってこのタブを共有できます</translation>
 <translation id="902590795160480390">PDF を読み込んでいます</translation>
 <translation id="9026253329950610248">Google サイト</translation>
 <translation id="9027020981272345766">Chrome Enterprise Core を試す</translation>

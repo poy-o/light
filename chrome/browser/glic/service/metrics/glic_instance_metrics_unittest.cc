@@ -14,7 +14,6 @@
 #include "base/test/metrics/user_action_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
-#include "chrome/browser/glic/glic_metrics.h"
 #include "chrome/browser/glic/glic_pref_names.h"
 #include "chrome/browser/glic/glic_pref_names_internal.h"
 #include "chrome/browser/glic/glic_profile_manager.h"
@@ -26,7 +25,9 @@
 #include "chrome/browser/glic/public/glic_enabling.h"
 #include "chrome/browser/glic/public/glic_keyed_service_factory.h"
 #include "chrome/browser/glic/public/provider_features.h"
+#include "chrome/browser/glic/service/glic_instance_helper.h"
 #include "chrome/browser/glic/service/glic_state_tracker.h"
+#include "chrome/browser/glic/service/metrics/glic_instance_helper_metrics.h"
 #include "chrome/browser/glic/service/metrics/metrics_types.h"
 #include "chrome/browser/glic/test_support/mock_glic_keyed_service.h"
 #include "chrome/browser/glic/test_support/structured_metrics_test_util.h"
@@ -47,7 +48,9 @@
 #include "components/tabs/public/tab_interface.h"
 #include "components/ukm/test_ukm_recorder.h"
 #include "content/public/test/browser_task_environment.h"
+#include "net/base/net_errors.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
+#include "services/metrics/public/cpp/ukm_source_id.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/unowned_user_data/unowned_user_data_host.h"
@@ -413,6 +416,51 @@ TEST_F(GlicInstanceMetricsTest, SubmitQueryCuiOutcomeRecorded_Abandoned) {
   metrics_.OnVisibilityChanged(false);
   histogram_tester_.ExpectUniqueSample("Glic.CUI.SubmitQuery.Outcome",
                                        GlicCuiOutcome::kAbandoned, 1);
+}
+
+// Regression test for crbug.com/591855812: the web client can report any
+// number of submissions without a response. Each one must resolve the trackers
+// of the turn it supersedes rather than leaving them pending.
+TEST_F(GlicInstanceMetricsTest, RepeatedSubmitsDoNotAccumulateCuiTrackers) {
+  constexpr int kSubmits = 10;
+  metrics_.OnVisibilityChanged(true);
+  for (int i = 0; i < kSubmits; ++i) {
+    metrics_.OnUserInputSubmitted(mojom::WebClientMode::kText,
+                                  mojom::PromptType::kUnspecified);
+  }
+  for (const char* histogram : {"Glic.CUI.SubmitQuery.Outcome",
+                                "Glic.CUI.ResponseCompletion.Outcome"}) {
+    histogram_tester_.ExpectUniqueSample(
+        histogram, GlicCuiOutcome::kUnknownCancel, kSubmits - 1);
+  }
+
+  // Only the last turn is still pending when the panel is hidden.
+  metrics_.OnVisibilityChanged(false);
+  for (const char* histogram : {"Glic.CUI.SubmitQuery.Outcome",
+                                "Glic.CUI.ResponseCompletion.Outcome"}) {
+    histogram_tester_.ExpectBucketCount(histogram, GlicCuiOutcome::kAbandoned,
+                                        1);
+    histogram_tester_.ExpectTotalCount(histogram, kSubmits);
+  }
+}
+
+TEST_F(GlicInstanceMetricsTest,
+       RepeatedOpensDoNotAccumulateFreImpressionCuiTrackers) {
+  constexpr int kOpens = 5;
+  ShowOptions show_options{FloatingShowOptions{}};
+  metrics_.OnVisibilityChanged(true);
+  for (int i = 0; i < kOpens; ++i) {
+    metrics_.OnOpen(mojom::InvocationSource::kTopChromeButton, show_options);
+  }
+  histogram_tester_.ExpectUniqueSample("Glic.CUI.FreImpression.Outcome",
+                                       GlicCuiOutcome::kUnknownCancel,
+                                       kOpens - 1);
+
+  // Only the last tracker is still pending when the panel is hidden.
+  metrics_.OnVisibilityChanged(false);
+  histogram_tester_.ExpectBucketCount("Glic.CUI.FreImpression.Outcome",
+                                      GlicCuiOutcome::kAbandoned, 1);
+  histogram_tester_.ExpectTotalCount("Glic.CUI.FreImpression.Outcome", kOpens);
 }
 
 TEST_F(GlicInstanceMetricsTest, OnShowInFloaty_WhileAlreadyOpen_LogsError) {
@@ -1166,6 +1214,106 @@ TEST_F(GlicInstanceMetricsTest, TurnUkm) {
       static_cast<int64_t>(mojom::WebClientMode::kText));
 }
 
+TEST_F(GlicInstanceMetricsTest, TurnSource_SidePanelText) {
+  metrics_.OnShowInSidePanel(&mock_tab_);
+  metrics_.OnVisibilityChanged(true);
+  metrics_.OnUserInputSubmitted(mojom::WebClientMode::kText,
+                                mojom::PromptType::kUnspecified);
+  metrics_.OnResponseStarted();
+  histogram_tester_.ExpectTotalCount("Glic.Turn.Source2", 0);
+
+  metrics_.OnResponseStopped(mojom::ResponseStopCause::kUnknown);
+  histogram_tester_.ExpectUniqueSample("Glic.Turn.Source2",
+                                       GlicTurnSource::kSidePanelText, 1);
+}
+
+TEST_F(GlicInstanceMetricsTest, TurnSource_FloatyAudio) {
+  metrics_.OnShowInFloaty(ShowOptions{FloatingShowOptions{}});
+  metrics_.OnVisibilityChanged(true);
+  metrics_.OnUserInputSubmitted(mojom::WebClientMode::kAudio,
+                                mojom::PromptType::kAudio);
+  metrics_.OnResponseStopped(mojom::ResponseStopCause::kUnknown);
+
+  histogram_tester_.ExpectUniqueSample("Glic.Turn.Source2",
+                                       GlicTurnSource::kFloatyAudio, 1);
+}
+
+// A response that did not follow user input has no turn source to report.
+TEST_F(GlicInstanceMetricsTest, TurnSource_OnlyRecordedForUserSubmittedTurns) {
+  metrics_.OnOpen(mojom::InvocationSource::kOsButton,
+                  ShowOptions::ForSidePanel(mock_tab_));
+  metrics_.OnShowInSidePanel(&mock_tab_);
+  metrics_.OnVisibilityChanged(true);
+
+  // A stop the client reports without any input.
+  metrics_.OnResponseStopped(mojom::ResponseStopCause::kUnknown);
+  histogram_tester_.ExpectTotalCount("Glic.Turn.Source2", 0);
+  histogram_tester_.ExpectTotalCount("Glic.Turn.InvocationSource2", 0);
+
+  // A user turn followed by two actor steps is one turn.
+  metrics_.OnUserInputSubmitted(mojom::WebClientMode::kText,
+                                mojom::PromptType::kUnspecified);
+  metrics_.OnResponseStarted();
+  metrics_.OnResponseStopped(mojom::ResponseStopCause::kUnknown);
+  for (int i = 0; i < 2; ++i) {
+    metrics_.OnActionSubmitted(/*is_retry=*/false);
+    metrics_.OnResponseStarted();
+    metrics_.OnResponseStopped(mojom::ResponseStopCause::kUnknown);
+  }
+
+  histogram_tester_.ExpectUniqueSample("Glic.Turn.Source2",
+                                       GlicTurnSource::kSidePanelText, 1);
+  histogram_tester_.ExpectUniqueSample("Glic.Turn.InvocationSource2",
+                                       mojom::InvocationSource::kOsButton, 1);
+}
+
+// Moving a floaty to the side panel does not report the floaty as closed, so
+// the next show in the floaty finds it still marked open. The turn must still
+// be attributed to the floaty.
+TEST_F(GlicInstanceMetricsTest, TurnSource_FloatyShownAgainAfterSidePanel) {
+  metrics_.OnShowInFloaty(ShowOptions{FloatingShowOptions{}});
+  metrics_.OnShowInSidePanel(&mock_tab_);
+  metrics_.OnShowInFloaty(ShowOptions{FloatingShowOptions{}});
+  metrics_.OnVisibilityChanged(true);
+  metrics_.OnUserInputSubmitted(mojom::WebClientMode::kAudio,
+                                mojom::PromptType::kAudio);
+  metrics_.OnResponseStopped(mojom::ResponseStopCause::kUnknown);
+
+  histogram_tester_.ExpectUniqueSample("Glic.Turn.Source2",
+                                       GlicTurnSource::kFloatyAudio, 1);
+}
+
+TEST_F(GlicInstanceMetricsTest, TurnInvocationSource_FromWhenInputSubmitted) {
+  const ShowOptions show_options = ShowOptions::ForSidePanel(mock_tab_);
+  metrics_.OnOpen(mojom::InvocationSource::kOsButton, show_options);
+  metrics_.OnShowInSidePanel(&mock_tab_);
+  metrics_.OnVisibilityChanged(true);
+  metrics_.OnUserInputSubmitted(mojom::WebClientMode::kText,
+                                mojom::PromptType::kUnspecified);
+  metrics_.OnResponseStarted();
+
+  // The panel is opened again from another entry point before the response
+  // stops.
+  metrics_.OnOpen(mojom::InvocationSource::kThreeDotsMenu, show_options);
+  metrics_.OnResponseStopped(mojom::ResponseStopCause::kUnknown);
+
+  histogram_tester_.ExpectUniqueSample("Glic.Turn.InvocationSource2",
+                                       mojom::InvocationSource::kOsButton, 1);
+
+  // A subsequent turn picks up the new invocation source.
+  metrics_.OnUserInputSubmitted(mojom::WebClientMode::kText,
+                                mojom::PromptType::kUnspecified);
+  metrics_.OnResponseStarted();
+  metrics_.OnResponseStopped(mojom::ResponseStopCause::kUnknown);
+
+  histogram_tester_.ExpectBucketCount("Glic.Turn.InvocationSource2",
+                                      mojom::InvocationSource::kOsButton, 1);
+  histogram_tester_.ExpectBucketCount("Glic.Turn.InvocationSource2",
+                                      mojom::InvocationSource::kThreeDotsMenu,
+                                      1);
+  histogram_tester_.ExpectTotalCount("Glic.Turn.InvocationSource2", 2);
+}
+
 TEST_F(GlicInstanceMetricsTest, RecordSkillsWebClientEvent_RoutesOpenedMenu) {
   metrics_.RecordSkillsWebClientEvent(mojom::SkillsWebClientEvent::kOpenedMenu);
 
@@ -1264,7 +1412,8 @@ TEST_F(GlicInstanceMetricsTest, SidePanelFirstOpenDuration_WithPrompts) {
 TEST_F(GlicInstanceMetricsTest, SidePanelFirstOpenDuration_NoPrompts) {
   EXPECT_CALL(mock_tab_, GetTabHandle()).WillRepeatedly(testing::Return(1));
   ShowOptions show_options{SidePanelShowOptions(mock_tab_)};
-  metrics_.OnOpen(mojom::InvocationSource::kAutoOpenedForPdf, show_options);
+  metrics_.OnOpen(mojom::InvocationSource::kAutoOpenedByContextualCue,
+                  show_options);
   metrics_.OnShowInSidePanel(&mock_tab_);
 
   task_environment_.FastForwardBy(base::Minutes(3));
@@ -1272,16 +1421,17 @@ TEST_F(GlicInstanceMetricsTest, SidePanelFirstOpenDuration_NoPrompts) {
                              GlicInstanceMetrics::CloseReason::kTabSwitched);
 
   histogram_tester_.ExpectUniqueTimeSample(
-      "Glic.InvocationSource.AutoOpenedForPdf.SidePanelFirstOpenDuration."
-      "NoPrompts",
+      "Glic.InvocationSource.AutoOpenedByContextualCue."
+      "SidePanelFirstOpenDuration.NoPrompts",
       base::Minutes(3), 1);
   histogram_tester_.ExpectTotalCount(
-      "Glic.InvocationSource.AutoOpenedForPdf.SidePanelFirstOpenDuration."
-      "WithPrompts",
+      "Glic.InvocationSource.AutoOpenedByContextualCue."
+      "SidePanelFirstOpenDuration.WithPrompts",
       0);
   histogram_tester_.ExpectUniqueSample(
-      "Glic.InvocationSource.AutoOpenedForPdf.SidePanelFirstOpenPromptCount", 0,
-      1);
+      "Glic.InvocationSource.AutoOpenedByContextualCue."
+      "SidePanelFirstOpenPromptCount",
+      0, 1);
 }
 
 TEST_F(GlicInstanceMetricsTest,
@@ -4181,6 +4331,146 @@ TEST_F(GlicInstanceMetricsTest, ZeroStateSuggestionsPendingInteraction) {
       "ContextualCueing.GlicSuggestions.Interaction.BySource.RecentPages", 0);
 }
 
+TEST_F(GlicInstanceMetricsTest, ZeroStateSuggestionsClosedBeforeLoaded) {
+  using Source = GlicInstanceMetrics::ZeroStateSuggestionsSource;
+  using Interaction = ZeroStateSuggestionsInteraction;
+  const GURL ntp_url("chrome://newtab/");
+  EXPECT_CALL(mock_tab_, GetTabHandle()).WillRepeatedly(testing::Return(1));
+
+  metrics_.OnVisibilityChanged(true);
+  metrics_.OnShowInSidePanel(&mock_tab_);
+  metrics_.OnZeroStateSuggestionsPending(ntp_url, /*is_new_tab_page=*/true);
+
+  // Closing an inactive embedder while pending must not end the impression.
+  metrics_.OnClose(/*is_active_embedder=*/false);
+  histogram_tester_.ExpectBucketCount(
+      "ContextualCueing.GlicSuggestions.Interaction.PageType.NewTabPage",
+      Interaction::kClosedBeforeSuggestionsLoaded, 0);
+
+  // Closing the active embedder before suggestions arrive records
+  // kClosedBeforeSuggestionsLoaded on PageType.* only.
+  metrics_.OnClose(/*is_active_embedder=*/true);
+  metrics_.OnVisibilityChanged(false);
+  // Late suggestions arriving after close must not record anything.
+  metrics_.OnZeroStateSuggestionsShown(ntp_url, /*is_new_tab_page=*/true,
+                                       Source::kRecentPages);
+
+  histogram_tester_.ExpectTotalCount(
+      "ContextualCueing.GlicSuggestions.Interaction.PageType.NewTabPage", 2);
+  histogram_tester_.ExpectBucketCount(
+      "ContextualCueing.GlicSuggestions.Interaction.PageType.NewTabPage",
+      Interaction::kShown, 1);
+  histogram_tester_.ExpectBucketCount(
+      "ContextualCueing.GlicSuggestions.Interaction.PageType.NewTabPage",
+      Interaction::kClosedBeforeSuggestionsLoaded, 1);
+  histogram_tester_.ExpectBucketCount(
+      "ContextualCueing.GlicSuggestions.Interaction.PageType.NewTabPage",
+      Interaction::kClosedWithoutInteraction, 0);
+  histogram_tester_.ExpectTotalCount(
+      "ContextualCueing.GlicSuggestions.Interaction.BySource.RecentPages", 0);
+  histogram_tester_.ExpectTotalCount(
+      "ContextualCueing.GlicSuggestions.Interaction.BySource.PageContext", 0);
+  histogram_tester_.ExpectTotalCount(
+      "ContextualCueing.GlicSuggestions.Interaction.BySource.Static", 0);
+}
+
+TEST_F(GlicInstanceMetricsTest,
+       ZeroStateSuggestionsDestroyedWhilePendingVsDeliveredWhileHidden) {
+  using Source = GlicInstanceMetrics::ZeroStateSuggestionsSource;
+  using Interaction = ZeroStateSuggestionsInteraction;
+  const GURL web_url("https://a.example.com/");
+  const GURL ntp_url("chrome://newtab/");
+  EXPECT_CALL(mock_tab_, GetTabHandle()).WillRepeatedly(testing::Return(1));
+
+  // Backgrounded by a tab switch and destroyed before suggestions ever arrive:
+  // records kClosedBeforeSuggestionsLoaded.
+  {
+    GlicInstanceMetrics metrics(&profile_metrics_service_, &profile_);
+    metrics.OnVisibilityChanged(true);
+    metrics.OnShowInSidePanel(&mock_tab_);
+    metrics.OnZeroStateSuggestionsPending(web_url, /*is_new_tab_page=*/false);
+    metrics.OnSidePanelClosed(&mock_tab_,
+                              GlicInstanceMetrics::CloseReason::kTabSwitched);
+    metrics.OnVisibilityChanged(false);
+    // GlicInstanceImpl::OnBoundTabDestroyed() order for an inactive embedder.
+    metrics.OnBoundTabDestroyed(&mock_tab_, /*is_active_embedder=*/false);
+    metrics.OnClose(/*is_active_embedder=*/false);
+  }  // Destructor calls OnInstanceDestroyed().
+
+  histogram_tester_.ExpectTotalCount(
+      "ContextualCueing.GlicSuggestions.Interaction.PageType.WebPage", 2);
+  histogram_tester_.ExpectBucketCount(
+      "ContextualCueing.GlicSuggestions.Interaction.PageType.WebPage",
+      Interaction::kShown, 1);
+  histogram_tester_.ExpectBucketCount(
+      "ContextualCueing.GlicSuggestions.Interaction.PageType.WebPage",
+      Interaction::kClosedBeforeSuggestionsLoaded, 1);
+  histogram_tester_.ExpectBucketCount(
+      "ContextualCueing.GlicSuggestions.Interaction.PageType.WebPage",
+      Interaction::kClosedWithoutInteraction, 0);
+  histogram_tester_.ExpectTotalCount(
+      "ContextualCueing.GlicSuggestions.Interaction.BySource.PageContext", 0);
+  histogram_tester_.ExpectTotalCount(
+      "ContextualCueing.GlicSuggestions.Interaction.BySource.Static", 0);
+
+  // Suggestions finish loading while hidden, then the instance is destroyed
+  // without returning: records kClosedWithoutInteraction (not before-loaded) on
+  // PageType.*, and nothing on BySource.* since Shown was never visible.
+  {
+    GlicInstanceMetrics metrics(&profile_metrics_service_, &profile_);
+    metrics.OnVisibilityChanged(true);
+    metrics.OnZeroStateSuggestionsPending(ntp_url, /*is_new_tab_page=*/true);
+    metrics.OnVisibilityChanged(false);
+    metrics.OnZeroStateSuggestionsShown(ntp_url, /*is_new_tab_page=*/true,
+                                        Source::kRecentPages);
+  }  // Destructor calls OnInstanceDestroyed().
+
+  histogram_tester_.ExpectTotalCount(
+      "ContextualCueing.GlicSuggestions.Interaction.PageType.NewTabPage", 2);
+  histogram_tester_.ExpectBucketCount(
+      "ContextualCueing.GlicSuggestions.Interaction.PageType.NewTabPage",
+      Interaction::kShown, 1);
+  histogram_tester_.ExpectBucketCount(
+      "ContextualCueing.GlicSuggestions.Interaction.PageType.NewTabPage",
+      Interaction::kClosedWithoutInteraction, 1);
+  histogram_tester_.ExpectBucketCount(
+      "ContextualCueing.GlicSuggestions.Interaction.PageType.NewTabPage",
+      Interaction::kClosedBeforeSuggestionsLoaded, 0);
+  histogram_tester_.ExpectTotalCount(
+      "ContextualCueing.GlicSuggestions.Interaction.BySource.RecentPages", 0);
+}
+
+TEST_F(GlicInstanceMetricsTest,
+       ZeroStateSuggestionsClosedDuringSamePageRefetch) {
+  using Source = GlicInstanceMetrics::ZeroStateSuggestionsSource;
+  using Interaction = ZeroStateSuggestionsInteraction;
+  const GURL ntp_url("chrome://newtab/");
+  EXPECT_CALL(mock_tab_, GetTabHandle()).WillRepeatedly(testing::Return(1));
+
+  metrics_.OnVisibilityChanged(true);
+  metrics_.OnShowInSidePanel(&mock_tab_);
+  metrics_.OnZeroStateSuggestionsPending(ntp_url, /*is_new_tab_page=*/true);
+  metrics_.OnZeroStateSuggestionsShown(ntp_url, /*is_new_tab_page=*/true,
+                                       Source::kRecentPages);
+  // A refetch on the same page keeps the loaded source, so closing while it is
+  // pending counts as a close after suggestions loaded.
+  metrics_.OnZeroStateSuggestionsPending(ntp_url, /*is_new_tab_page=*/true);
+  metrics_.OnClose(/*is_active_embedder=*/true);
+
+  histogram_tester_.ExpectBucketCount(
+      "ContextualCueing.GlicSuggestions.Interaction.PageType.NewTabPage",
+      Interaction::kShown, 1);
+  histogram_tester_.ExpectBucketCount(
+      "ContextualCueing.GlicSuggestions.Interaction.PageType.NewTabPage",
+      Interaction::kClosedWithoutInteraction, 1);
+  histogram_tester_.ExpectBucketCount(
+      "ContextualCueing.GlicSuggestions.Interaction.PageType.NewTabPage",
+      Interaction::kClosedBeforeSuggestionsLoaded, 0);
+  histogram_tester_.ExpectBucketCount(
+      "ContextualCueing.GlicSuggestions.Interaction.BySource.RecentPages",
+      Interaction::kClosedWithoutInteraction, 1);
+}
+
 TEST_F(GlicInstanceMetricsTest,
        ZeroStateSuggestionsSourceDeliveredWhileHidden) {
   using Source = GlicInstanceMetrics::ZeroStateSuggestionsSource;
@@ -4584,7 +4874,7 @@ TEST_F(GlicInstanceMetricsTest,
   metrics_.OnVisibilityChanged(true);
   metrics_.OnOpen(mojom::InvocationSource::kFre, show_options);
   metrics_.OnNativeFreAccepted();
-  metrics_.OnClientLoadError(ClientLoadErrorReason::kUnknown);
+  metrics_.OnClientLoadError({.reason = ClientLoadErrorReason::kUnknown});
   metrics_.OnGuestMilestoneFrameSubmitted(
       GlicInstanceMetrics::GuestMilestone::kActionable);
 
@@ -4714,6 +5004,14 @@ TEST_F(GlicInstanceMetricsTest,
        StructuredReason::CLIENT_LOAD_TIMEOUT_BEFORE_ONLOAD},
       {ClientLoadErrorReason::kClientLoadTimeoutAfterOnload,
        StructuredReason::CLIENT_LOAD_TIMEOUT_AFTER_ONLOAD},
+      {ClientLoadErrorReason::kGuestOriginBlockedGuestOrigin,
+       StructuredReason::GUEST_ORIGIN_BLOCKED_GUEST_ORIGIN},
+      {ClientLoadErrorReason::kGuestOriginBlockedNonHttp,
+       StructuredReason::GUEST_ORIGIN_BLOCKED_NON_HTTP},
+      {ClientLoadErrorReason::kGuestOriginBlockedGoogleDomain,
+       StructuredReason::GUEST_ORIGIN_BLOCKED_GOOGLE_DOMAIN},
+      {ClientLoadErrorReason::kGuestErrorPage,
+       StructuredReason::GUEST_ERROR_PAGE},
   };
 
   constexpr uint64_t kInvocationId = 42;
@@ -4722,13 +5020,111 @@ TEST_F(GlicInstanceMetricsTest,
   for (const auto& c : kCases) {
     SCOPED_TRACE(static_cast<int>(c.reason));
     ScopedStructuredEventCapture capture;
-    metrics_.OnClientLoadError(c.reason);
+    metrics_.OnClientLoadError({.reason = c.reason});
     auto events = capture.GetEvents("ClientLoadError");
     ASSERT_EQ(events.size(), 1u);
     EXPECT_EQ(GetIntMetric(*events[0], "Reason"),
               static_cast<int>(c.structured_reason));
     EXPECT_EQ(GetIntMetric(*events[0], "InvocationId"),
               static_cast<int64_t>(kInvocationId));
+    EXPECT_EQ(GetIntMetric(*events[0], "NetError"), std::nullopt);
+    EXPECT_EQ(GetIntMetric(*events[0], "HttpResponseCode"), std::nullopt);
+  }
+}
+
+TEST_F(GlicInstanceMetricsTest, OnClientLoadErrorRecordsPositiveNetErrorCode) {
+  using StructuredReason =
+      metrics::structured::events::v2::glic::GlicClientLoadErrorReason;
+
+  {
+    ScopedStructuredEventCapture capture;
+    metrics_.OnClientLoadError(
+        {.reason = ClientLoadErrorReason::kGuestLoadFailed,
+         .net_error = net::ERR_NAME_NOT_RESOLVED});
+    auto events = capture.GetEvents("ClientLoadError");
+    ASSERT_EQ(events.size(), 1u);
+    EXPECT_EQ(GetIntMetric(*events[0], "Reason"),
+              static_cast<int>(StructuredReason::GUEST_LOAD_FAILED));
+    EXPECT_EQ(GetIntMetric(*events[0], "NetError"),
+              -static_cast<int>(net::ERR_NAME_NOT_RESOLVED));
+  }
+
+  {
+    ScopedStructuredEventCapture capture;
+    metrics_.OnClientLoadError({.reason = ClientLoadErrorReason::kOffline,
+                                .net_error = net::ERR_INTERNET_DISCONNECTED});
+    auto events = capture.GetEvents("ClientLoadError");
+    ASSERT_EQ(events.size(), 1u);
+    EXPECT_EQ(GetIntMetric(*events[0], "Reason"),
+              static_cast<int>(StructuredReason::OFFLINE));
+    EXPECT_EQ(GetIntMetric(*events[0], "NetError"),
+              -static_cast<int>(net::ERR_INTERNET_DISCONNECTED));
+  }
+
+  {
+    ScopedStructuredEventCapture capture;
+    metrics_.OnClientLoadError(
+        {.reason = ClientLoadErrorReason::kGuestLoadFailed,
+         .net_error = net::OK});
+    auto events = capture.GetEvents("ClientLoadError");
+    ASSERT_EQ(events.size(), 1u);
+    EXPECT_EQ(GetIntMetric(*events[0], "NetError"), std::nullopt);
+  }
+}
+
+TEST_F(GlicInstanceMetricsTest, OnClientLoadErrorRecordsHttpResponseCode) {
+  using StructuredReason =
+      metrics::structured::events::v2::glic::GlicClientLoadErrorReason;
+
+  {
+    ScopedStructuredEventCapture capture;
+    metrics_.OnClientLoadError(
+        {.reason = ClientLoadErrorReason::kGuestHttpClientError,
+         .http_response_code = 403});
+    auto events = capture.GetEvents("ClientLoadError");
+    ASSERT_EQ(events.size(), 1u);
+    EXPECT_EQ(GetIntMetric(*events[0], "Reason"),
+              static_cast<int>(StructuredReason::GUEST_HTTP_CLIENT_ERROR));
+    EXPECT_EQ(GetIntMetric(*events[0], "NetError"), std::nullopt);
+    EXPECT_EQ(GetIntMetric(*events[0], "HttpResponseCode"), 403);
+  }
+
+  {
+    ScopedStructuredEventCapture capture;
+    metrics_.OnClientLoadError(
+        {.reason = ClientLoadErrorReason::kGuestHttpClientError,
+         .net_error = net::ERR_HTTP_RESPONSE_CODE_FAILURE,
+         .http_response_code = 404});
+    auto events = capture.GetEvents("ClientLoadError");
+    ASSERT_EQ(events.size(), 1u);
+    EXPECT_EQ(GetIntMetric(*events[0], "Reason"),
+              static_cast<int>(StructuredReason::GUEST_HTTP_CLIENT_ERROR));
+    EXPECT_EQ(GetIntMetric(*events[0], "NetError"),
+              -static_cast<int>(net::ERR_HTTP_RESPONSE_CODE_FAILURE));
+    EXPECT_EQ(GetIntMetric(*events[0], "HttpResponseCode"), 404);
+  }
+
+  {
+    ScopedStructuredEventCapture capture;
+    metrics_.OnClientLoadError(
+        {.reason = ClientLoadErrorReason::kGuestHttpServerError,
+         .http_response_code = 503});
+    auto events = capture.GetEvents("ClientLoadError");
+    ASSERT_EQ(events.size(), 1u);
+    EXPECT_EQ(GetIntMetric(*events[0], "Reason"),
+              static_cast<int>(StructuredReason::GUEST_HTTP_SERVER_ERROR));
+    EXPECT_EQ(GetIntMetric(*events[0], "NetError"), std::nullopt);
+    EXPECT_EQ(GetIntMetric(*events[0], "HttpResponseCode"), 503);
+  }
+
+  {
+    ScopedStructuredEventCapture capture;
+    metrics_.OnClientLoadError(
+        {.reason = ClientLoadErrorReason::kGuestHttpClientError,
+         .http_response_code = 0});
+    auto events = capture.GetEvents("ClientLoadError");
+    ASSERT_EQ(events.size(), 1u);
+    EXPECT_EQ(GetIntMetric(*events[0], "HttpResponseCode"), std::nullopt);
   }
 }
 
@@ -5526,4 +5922,353 @@ TEST_F(GlicInstanceMetricsTest,
   EXPECT_EQ(user_action_tester_.GetActionCount("Glic.Fre.UnexpectedWebFre"), 0);
 }
 
+TEST_F(GlicInstanceMetricsTest, FreShownAndDismissed) {
+  metrics_.OnOpen(mojom::InvocationSource::kOsButton,
+                  ShowOptions::ForSidePanel(mock_tab_));
+  EXPECT_EQ(user_action_tester_.GetActionCount("Glic.Fre.Shown"), 1);
+  histogram_tester_.ExpectUniqueSample("Glic.Fre.Shown.FlowSource",
+                                       OptInFlow::kGlicFre, 1);
+
+  // Closing without accept triggers "Dismissed".
+  metrics_.OnClose();
+  EXPECT_EQ(user_action_tester_.GetActionCount("Glic.Fre.Dismissed"), 1);
+  histogram_tester_.ExpectTotalCount("Glic.Fre.TotalTime.Dismissed.Onboarding",
+                                     1);
+  histogram_tester_.ExpectTotalCount(
+      "Glic.Consumer.Fre.TotalTime.Dismissed.Onboarding", 1);
+  histogram_tester_.ExpectUniqueSample("Glic.Fre.Shown.InvocationSource",
+                                       mojom::InvocationSource::kOsButton, 1);
+  histogram_tester_.ExpectUniqueSample("Glic.Fre.Dismissed.InvocationSource",
+                                       mojom::InvocationSource::kOsButton, 1);
+  histogram_tester_.ExpectUniqueSample(
+      "Glic.Consumer.Fre.Dismissed.InvocationSource",
+      mojom::InvocationSource::kOsButton, 1);
+  histogram_tester_.ExpectUniqueSample("Glic.Fre.Dismissed.FlowSource",
+                                       OptInFlow::kGlicFre, 1);
+}
+
+TEST_F(GlicInstanceMetricsTest, FreShownAndAccepted) {
+  metrics_.OnOpen(mojom::InvocationSource::kOsButton,
+                  ShowOptions::ForSidePanel(mock_tab_));
+  EXPECT_EQ(user_action_tester_.GetActionCount("Glic.Fre.Shown"), 1);
+  histogram_tester_.ExpectUniqueSample("Glic.Fre.Shown.FlowSource",
+                                       OptInFlow::kGlicFre, 1);
+
+  metrics_.OnOnboardingCompleted();
+  EXPECT_EQ(user_action_tester_.GetActionCount("Glic.Onboarding.OptInAccept"),
+            1);
+  histogram_tester_.ExpectTotalCount("Glic.Fre.TotalTime.Accepted.Onboarding",
+                                     1);
+  histogram_tester_.ExpectTotalCount(
+      "Glic.Consumer.Fre.TotalTime.Accepted.Onboarding", 1);
+
+  // Closing after accept should NOT trigger "Dismissed".
+  metrics_.OnClose();
+  EXPECT_EQ(user_action_tester_.GetActionCount("Glic.Fre.Dismissed"), 0);
+  histogram_tester_.ExpectUniqueSample("Glic.Fre.Shown.InvocationSource",
+                                       mojom::InvocationSource::kOsButton, 1);
+  histogram_tester_.ExpectUniqueSample(
+      "Glic.Consumer.Fre.Shown.InvocationSource",
+      mojom::InvocationSource::kOsButton, 1);
+  histogram_tester_.ExpectUniqueSample("Glic.Fre.Accept.InvocationSource",
+                                       mojom::InvocationSource::kOsButton, 1);
+  histogram_tester_.ExpectUniqueSample(
+      "Glic.Consumer.Fre.Accept.InvocationSource",
+      mojom::InvocationSource::kOsButton, 1);
+  histogram_tester_.ExpectUniqueSample("Glic.Fre.Accept.FlowSource",
+                                       OptInFlow::kGlicFre, 1);
+  histogram_tester_.ExpectTotalCount("Glic.Fre.Dismissed.InvocationSource", 0);
+}
+
+TEST_F(GlicInstanceMetricsTest, FreNotShownIfConsented) {
+  profile_.GetPrefs()->SetInteger(
+      prefs::kGlicCompletedFre, static_cast<int>(prefs::FreStatus::kCompleted));
+
+  metrics_.OnOpen(mojom::InvocationSource::kOsButton,
+                  ShowOptions::ForSidePanel(mock_tab_));
+  EXPECT_EQ(user_action_tester_.GetActionCount("Glic.Fre.Shown"), 0);
+
+  metrics_.OnClose();
+  EXPECT_EQ(user_action_tester_.GetActionCount("Glic.Fre.Dismissed"), 0);
+}
+
+TEST_F(GlicInstanceMetricsTest, MultiInstanceFre_IndependentTimersAndSources) {
+  GlicInstanceMetrics instance1(&profile_metrics_service_, &profile_);
+  GlicInstanceMetrics instance2(&profile_metrics_service_, &profile_);
+
+  instance1.OnOpen(mojom::InvocationSource::kOsButton,
+                   ShowOptions::ForSidePanel(mock_tab_));
+  instance2.OnOpen(mojom::InvocationSource::kOsHotkey,
+                   ShowOptions::ForSidePanel(mock_tab_));
+
+  EXPECT_EQ(user_action_tester_.GetActionCount("Glic.Fre.Shown"), 2);
+  histogram_tester_.ExpectBucketCount("Glic.Fre.Shown.InvocationSource",
+                                      mojom::InvocationSource::kOsButton, 1);
+  histogram_tester_.ExpectBucketCount("Glic.Fre.Shown.InvocationSource",
+                                      mojom::InvocationSource::kOsHotkey, 1);
+
+  task_environment_.FastForwardBy(base::Milliseconds(100));
+  instance1.OnClose();
+
+  task_environment_.FastForwardBy(base::Milliseconds(250));
+  instance2.OnOnboardingCompleted();
+  instance2.OnClose();
+
+  histogram_tester_.ExpectUniqueSample("Glic.Fre.Dismissed.InvocationSource",
+                                       mojom::InvocationSource::kOsButton, 1);
+  histogram_tester_.ExpectUniqueTimeSample(
+      "Glic.Fre.TotalTime.Dismissed.Onboarding", base::Milliseconds(100), 1);
+
+  histogram_tester_.ExpectUniqueSample("Glic.Fre.Accept.InvocationSource",
+                                       mojom::InvocationSource::kOsHotkey, 1);
+  histogram_tester_.ExpectUniqueTimeSample(
+      "Glic.Fre.TotalTime.Accepted.Onboarding", base::Milliseconds(350), 1);
+}
+
+TEST_F(GlicInstanceMetricsTest,
+       FreTabSwitchHideDoesNotDismissAndAcceptSucceeds) {
+  metrics_.OnVisibilityChanged(true);
+  metrics_.OnOpen(mojom::InvocationSource::kOsButton,
+                  ShowOptions::ForSidePanel(mock_tab_));
+
+  task_environment_.FastForwardBy(base::Milliseconds(100));
+  metrics_.OnVisibilityChanged(false);
+  EXPECT_EQ(user_action_tester_.GetActionCount("Glic.Fre.Dismissed"), 0);
+  histogram_tester_.ExpectTotalCount("Glic.Fre.Dismissed.InvocationSource", 0);
+
+  task_environment_.FastForwardBy(base::Milliseconds(200));
+  metrics_.OnVisibilityChanged(true);
+  metrics_.OnOnboardingCompleted();
+
+  EXPECT_EQ(user_action_tester_.GetActionCount("Glic.Onboarding.OptInAccept"),
+            1);
+  histogram_tester_.ExpectUniqueSample("Glic.Fre.Accept.InvocationSource",
+                                       mojom::InvocationSource::kOsButton, 1);
+  histogram_tester_.ExpectUniqueTimeSample(
+      "Glic.Fre.TotalTime.Accepted.Onboarding", base::Milliseconds(300), 1);
+}
+
+TEST_F(GlicInstanceMetricsTest,
+       FreInactiveEmbedderCloseDoesNotDismissAndSnapshotsSource) {
+  metrics_.OnOpen(mojom::InvocationSource::kOsButton,
+                  ShowOptions::ForSidePanel(mock_tab_));
+
+  // Detaching to floaty re-opens on the new surface and closes the old side
+  // panel embedder with `is_active_embedder=false`.
+  task_environment_.FastForwardBy(base::Milliseconds(100));
+  metrics_.OnOpen(mojom::InvocationSource::kDetachAttachButton,
+                  ShowOptions{FloatingShowOptions{}});
+  metrics_.OnClose(/*is_active_embedder=*/false);
+  EXPECT_EQ(user_action_tester_.GetActionCount("Glic.Fre.Shown"), 1);
+  histogram_tester_.ExpectUniqueSample("Glic.Fre.Shown.InvocationSource",
+                                       mojom::InvocationSource::kOsButton, 1);
+  EXPECT_EQ(user_action_tester_.GetActionCount("Glic.Fre.Dismissed"), 0);
+  histogram_tester_.ExpectTotalCount("Glic.Fre.Dismissed.InvocationSource", 0);
+
+  task_environment_.FastForwardBy(base::Milliseconds(150));
+  metrics_.OnOnboardingCompleted();
+
+  histogram_tester_.ExpectUniqueSample("Glic.Fre.Accept.InvocationSource",
+                                       mojom::InvocationSource::kOsButton, 1);
+  histogram_tester_.ExpectUniqueTimeSample(
+      "Glic.Fre.TotalTime.Accepted.Onboarding", base::Milliseconds(250), 1);
+}
+
+TEST_F(GlicInstanceMetricsTest, FreInstanceDestroyedRecordsDismissed) {
+  {
+    GlicInstanceMetrics instance(&profile_metrics_service_, &profile_);
+    instance.OnOpen(mojom::InvocationSource::kOsButton,
+                    ShowOptions::ForSidePanel(mock_tab_));
+    task_environment_.FastForwardBy(base::Milliseconds(120));
+  }
+
+  EXPECT_EQ(user_action_tester_.GetActionCount("Glic.Fre.Dismissed"), 1);
+  histogram_tester_.ExpectUniqueSample("Glic.Fre.Dismissed.InvocationSource",
+                                       mojom::InvocationSource::kOsButton, 1);
+  histogram_tester_.ExpectUniqueTimeSample(
+      "Glic.Fre.TotalTime.Dismissed.Onboarding", base::Milliseconds(120), 1);
+}
+
+TEST_F(GlicInstanceMetricsTest,
+       FreAcceptedElsewhereSuppressesDismissedOnClose) {
+  metrics_.OnOpen(mojom::InvocationSource::kOsButton,
+                  ShowOptions::ForSidePanel(mock_tab_));
+
+  // Simulate consent completed via another instance or experimental opt-in.
+  profile_.GetPrefs()->SetInteger(
+      prefs::kGlicCompletedFre, static_cast<int>(prefs::FreStatus::kCompleted));
+
+  metrics_.OnClose();
+  EXPECT_EQ(user_action_tester_.GetActionCount("Glic.Fre.Dismissed"), 0);
+  histogram_tester_.ExpectTotalCount("Glic.Fre.Dismissed.InvocationSource", 0);
+  histogram_tester_.ExpectTotalCount("Glic.Fre.TotalTime.Dismissed.Onboarding",
+                                     0);
+}
+
+TEST_F(GlicInstanceMetricsTest, FreAcceptedWithoutOpenDoesNotEmitUma) {
+  metrics_.OnOnboardingCompleted();
+
+  EXPECT_EQ(user_action_tester_.GetActionCount("Glic.Onboarding.OptInAccept"),
+            0);
+  histogram_tester_.ExpectTotalCount("Glic.Fre.Accept.FlowSource", 0);
+  histogram_tester_.ExpectTotalCount("Glic.Fre.Accept.InvocationSource", 0);
+  histogram_tester_.ExpectTotalCount("Glic.Fre.TotalTime.Accepted.Onboarding",
+                                     0);
+}
+
+TEST_F(GlicInstanceMetricsTest, FreOptinRejectedRecordsDismissedOnce) {
+  metrics_.OnOpen(mojom::InvocationSource::kOsButton,
+                  ShowOptions::ForSidePanel(mock_tab_));
+  task_environment_.FastForwardBy(base::Milliseconds(80));
+  metrics_.OnOptinRejected();
+  // The web client closes the panel after reporting rejection.
+  metrics_.OnClose();
+
+  EXPECT_EQ(user_action_tester_.GetActionCount("Glic.Fre.Dismissed"), 1);
+  histogram_tester_.ExpectUniqueSample("Glic.Fre.Dismissed.InvocationSource",
+                                       mojom::InvocationSource::kOsButton, 1);
+  histogram_tester_.ExpectUniqueTimeSample(
+      "Glic.Fre.TotalTime.Dismissed.Onboarding", base::Milliseconds(80), 1);
+}
+
+TEST_F(GlicInstanceMetricsTest, FreAcceptedWhenAlreadyConsentedIsNoOp) {
+  metrics_.OnOpen(mojom::InvocationSource::kOsButton,
+                  ShowOptions::ForSidePanel(mock_tab_));
+  profile_.GetPrefs()->SetInteger(
+      prefs::kGlicCompletedFre, static_cast<int>(prefs::FreStatus::kCompleted));
+
+  metrics_.OnOnboardingCompleted();
+
+  EXPECT_EQ(user_action_tester_.GetActionCount("Glic.Onboarding.OptInAccept"),
+            0);
+  histogram_tester_.ExpectTotalCount("Glic.Fre.Accept.FlowSource", 0);
+  histogram_tester_.ExpectTotalCount("Glic.Fre.Accept.InvocationSource", 0);
+  histogram_tester_.ExpectTotalCount("Glic.Fre.TotalTime.Accepted.Onboarding",
+                                     0);
+}
+
+TEST_F(GlicInstanceMetricsTest, FreOptinRejectedWithoutOpenDoesNotEmitUma) {
+  metrics_.OnOptinRejected();
+
+  EXPECT_EQ(user_action_tester_.GetActionCount("Glic.Fre.Dismissed"), 0);
+  histogram_tester_.ExpectTotalCount("Glic.Fre.Dismissed.FlowSource", 0);
+  histogram_tester_.ExpectTotalCount("Glic.Fre.Dismissed.InvocationSource", 0);
+  histogram_tester_.ExpectTotalCount("Glic.Fre.TotalTime.Dismissed.Onboarding",
+                                     0);
+}
+
+TEST_F(GlicInstanceMetricsTest,
+       FreOptinRejectedAfterConsentedElsewhereSuppressesDismissed) {
+  metrics_.OnOpen(mojom::InvocationSource::kOsButton,
+                  ShowOptions::ForSidePanel(mock_tab_));
+  profile_.GetPrefs()->SetInteger(
+      prefs::kGlicCompletedFre, static_cast<int>(prefs::FreStatus::kCompleted));
+
+  metrics_.OnOptinRejected();
+
+  EXPECT_EQ(user_action_tester_.GetActionCount("Glic.Fre.Dismissed"), 0);
+  histogram_tester_.ExpectTotalCount("Glic.Fre.Dismissed.FlowSource", 0);
+  histogram_tester_.ExpectTotalCount("Glic.Fre.Dismissed.InvocationSource", 0);
+  histogram_tester_.ExpectTotalCount("Glic.Fre.TotalTime.Dismissed.Onboarding",
+                                     0);
+}
+
+class GlicInstanceMetricsGeicFreTest : public GlicInstanceMetricsGeicTest {
+ protected:
+  GlicInstanceMetricsGeicFreTest() {
+    geic_fre_feature_list_.InitAndEnableFeature(features::kGeicFre);
+  }
+
+ private:
+  base::test::ScopedFeatureList geic_fre_feature_list_;
+};
+
+TEST_F(GlicInstanceMetricsGeicFreTest, EnterpriseGeicOnboardingAccept) {
+  geic_metrics_->OnOpen(mojom::InvocationSource::kOsButton,
+                        ShowOptions::ForSidePanel(mock_tab_));
+  geic_metrics_->OnOnboardingCompleted();
+
+  EXPECT_EQ(user_action_tester_.GetActionCount("Glic.Onboarding.OptInAccept"),
+            1);
+  histogram_tester_.ExpectUniqueSample("Glic.Fre.Accept.FlowSource",
+                                       OptInFlow::kGlicFre, 1);
+
+  histogram_tester_.ExpectTotalCount("Glic.Fre.TotalTime.Accepted.Onboarding",
+                                     1);
+  histogram_tester_.ExpectTotalCount(
+      "Glic.Enterprise.Fre.TotalTime.Accepted.Onboarding", 1);
+  histogram_tester_.ExpectTotalCount(
+      "Glic.Consumer.Fre.TotalTime.Accepted.Onboarding", 0);
+
+  histogram_tester_.ExpectUniqueSample("Glic.Fre.Accept.InvocationSource",
+                                       mojom::InvocationSource::kOsButton, 1);
+  histogram_tester_.ExpectUniqueSample(
+      "Glic.Enterprise.Fre.Accept.InvocationSource",
+      mojom::InvocationSource::kOsButton, 1);
+  histogram_tester_.ExpectTotalCount(
+      "Glic.Consumer.Fre.Accept.InvocationSource", 0);
+
+  histogram_tester_.ExpectUniqueSample("Glic.Fre.Shown.InvocationSource",
+                                       mojom::InvocationSource::kOsButton, 1);
+  histogram_tester_.ExpectUniqueSample(
+      "Glic.Enterprise.Fre.Shown.InvocationSource",
+      mojom::InvocationSource::kOsButton, 1);
+}
+
+TEST_F(GlicInstanceMetricsGeicFreTest, EnterpriseGeicOnboardingDismissed) {
+  geic_metrics_->OnOpen(mojom::InvocationSource::kOsButton,
+                        ShowOptions::ForSidePanel(mock_tab_));
+  geic_metrics_->OnClose();
+
+  histogram_tester_.ExpectUniqueSample(
+      "Glic.Enterprise.Fre.Dismissed.InvocationSource",
+      mojom::InvocationSource::kOsButton, 1);
+  histogram_tester_.ExpectTotalCount("Glic.Fre.Dismissed.InvocationSource", 1);
+  histogram_tester_.ExpectTotalCount(
+      "Glic.Consumer.Fre.Dismissed.InvocationSource", 0);
+  histogram_tester_.ExpectTotalCount(
+      "Glic.Enterprise.Fre.TotalTime.Dismissed.Onboarding", 1);
+  histogram_tester_.ExpectTotalCount(
+      "Glic.Consumer.Fre.TotalTime.Dismissed.Onboarding", 0);
+}
+
+TEST_F(GlicInstanceMetricsTest,
+       OnShowInSidePanel_WebContinuityMarksTabAsWebHandoffDaisyChained) {
+  EXPECT_CALL(mock_tab_, GetTabHandle()).WillRepeatedly(testing::Return(1));
+  EXPECT_CALL(mock_tab_, GetContents())
+      .WillRepeatedly(testing::Return(nullptr));
+  GlicInstanceHelper helper(&mock_tab_);
+
+  metrics_.OnOpen(mojom::InvocationSource::kWebContinuity,
+                  ShowOptions::ForSidePanel(mock_tab_));
+  metrics_.OnShowInSidePanel(&mock_tab_);
+  helper.OnDaisyChainAction(DaisyChainFirstAction::kInputSubmitted);
+
+  histogram_tester_.ExpectUniqueSample(
+      "Glic.Instance.AutoOpenedPanel.FirstAction.WebHandoff",
+      DaisyChainFirstAction::kInputSubmitted, 1);
+}
+
+TEST_F(GlicInstanceMetricsTest, WindowOpenUkm) {
+  metrics_.OnOpen(mojom::InvocationSource::kOsHotkey,
+                  ShowOptions{FloatingShowOptions{}});
+  metrics_.OnOpen(mojom::InvocationSource::kTopChromeButton,
+                  ShowOptions::ForSidePanel(mock_tab_));
+
+  auto entries = ukm_tester_.GetEntriesByName("Glic.WindowOpen");
+  ASSERT_EQ(entries.size(), 2u);
+
+  ukm_tester_.ExpectEntryMetric(entries[0], "Attached", false);
+  ukm_tester_.ExpectEntryMetric(
+      entries[0], "InvocationSource",
+      static_cast<int64_t>(mojom::InvocationSource::kOsHotkey));
+  EXPECT_EQ(entries[0]->source_id, ukm::NoURLSourceId());
+  EXPECT_FALSE(ukm_tester_.GetSourceForSourceId(entries[0]->source_id));
+
+  ukm_tester_.ExpectEntryMetric(entries[1], "Attached", true);
+  ukm_tester_.ExpectEntryMetric(
+      entries[1], "InvocationSource",
+      static_cast<int64_t>(mojom::InvocationSource::kTopChromeButton));
+  EXPECT_EQ(entries[1]->source_id, ukm::NoURLSourceId());
+}
 }  // namespace glic

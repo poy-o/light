@@ -29,14 +29,20 @@ IntelligenceHeaderItem* ActuationHeaderCloseItem();
 // Returns the header content of a task titled `task_title` in `task_state`.
 // While the task runs, the minimized header shows `current_step` below the
 // task title. Otherwise, a status message replaces the title and the task title
-// moves below it. The primary button pauses a pausable task, and stops any
-// other task.
+// moves below it. A minimized task waiting on the user also shows a button
+// revealing the intervention. The primary button pauses a pausable task, and
+// stops any other task.
 ActuationHeaderContentVariants* ActuationHeaderContentVariantsForTask(
     NSString* task_title,
     actor::ActorTaskState task_state,
     NSString* current_step);
 
-// TODO(crbug.com/586900659): Call the user response builders below from the
+// Returns the item asking the user the non-empty `question`, introduced by the
+// provider's `title`. The style and icon of clarification items are owned here.
+ActuationWorklogItem* ActuationWorklogItemForClarification(NSString* title,
+                                                           NSString* question);
+
+// TODO(crbug.com/571143843): Call the user response builders below from the
 // user response flow.
 
 // Returns the item showing that the user responded with `response`, which is
@@ -47,7 +53,16 @@ ActuationWorklogItem* ActuationWorklogItemForUserResponse(NSString* response);
 // Returns the item showing that the task continues after a user response.
 ActuationWorklogItem* ActuationWorklogItemForTaskContinues();
 
-// Returns the item showing that the task ended.
+// Returns the item showing that the task ended without a known outcome, e.g.
+// when it was stopped.
 ActuationWorklogItem* ActuationWorklogItemForTaskEnded();
+
+// Returns the item showing that the task successfully completed.
+ActuationWorklogItem* ActuationWorklogItemForTaskDone();
+
+// Returns the item showing that the task failed, with the provider's
+// non-empty `explanation` below it. The title, style and icon of task failed
+// items are owned here.
+ActuationWorklogItem* ActuationWorklogItemForTaskFailed(NSString* explanation);
 
 #endif  // IOS_CHROME_BROWSER_INTELLIGENCE_ACTOR_UI_ACTUATION_WORKLOG_VIEW_DATA_BUILDERS_H_

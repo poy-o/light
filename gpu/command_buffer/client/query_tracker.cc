@@ -19,7 +19,6 @@
 #include "gpu/command_buffer/client/gles2_cmd_helper.h"
 #include "gpu/command_buffer/client/gles2_implementation.h"
 #include "gpu/command_buffer/client/mapped_memory.h"
-#include "gpu/command_buffer/common/time.h"
 
 namespace gpu {
 namespace gles2 {
@@ -297,7 +296,7 @@ QueryTracker::Query* QueryTracker::GetQuery(GLuint client_id) {
 
 QueryTracker::Query* QueryTracker::GetCurrentQuery(GLenum target) {
   QueryTargetMap::iterator it = current_queries_.find(target);
-  return it != current_queries_.end() ? it->second : nullptr;
+  return it != current_queries_.end() ? it->second.get() : nullptr;
 }
 
 void QueryTracker::RemoveQuery(GLuint client_id) {

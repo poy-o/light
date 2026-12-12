@@ -269,6 +269,9 @@ void MultiBufferDataSource::SetPreload(media::DataSource::Preload preload) {
 void MultiBufferDataSource::SetTaintedCallback(
     media::DataSource::EventCb callback) {
   notify_tainted_cb_ = std::move(callback);
+  if (notify_tainted_cb_ && WouldTaintOrigin()) {
+    std::move(notify_tainted_cb_).Run(this);
+  }
 }
 
 bool MultiBufferDataSource::PassedTimingAllowOriginCheck() {
@@ -376,6 +379,10 @@ GURL MultiBufferDataSource::GetUrlDataOrigin() const {
     return GURL(*url_data_->data_origin());
   }
   return GetUrlAfterRedirects();
+}
+
+bool MultiBufferDataSource::HasOpaqueServiceWorkerSubstitution() const {
+  return url_data_->HasOpaqueServiceWorkerSubstitution();
 }
 
 void MultiBufferDataSource::Read(int64_t position,

@@ -18,9 +18,13 @@
 #include "services/screen_ai/buildflags/buildflags.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/base/cursor/mojom/cursor_type.mojom-forward.h"
-#include "ui/base/window_open_disposition.h"
+#include "ui/base/mojom/window_open_disposition.mojom-forward.h"
 #include "ui/gfx/geometry/rect.h"
 #include "v8/include/v8-forward.h"
+
+namespace base::i18n {
+enum class StringSearchSensitivity;
+}  // namespace base::i18n
 
 namespace gfx {
 class Vector2d;
@@ -75,7 +79,7 @@ class PDFiumEngineClient {
 
   // Navigate to the given url.
   virtual void NavigateTo(const std::string& url,
-                          WindowOpenDisposition disposition) {}
+                          ui::mojom::WindowOpenDisposition disposition) {}
 
   // Navigate to the given destination. Zero-based `page` index. `x`, `y` and
   // `zoom` are optional and can be nullptr.
@@ -156,7 +160,7 @@ class PDFiumEngineClient {
   virtual std::vector<SearchStringResult> SearchString(
       const std::u16string& needle,
       const std::u16string& haystack,
-      bool case_sensitive) = 0;
+      base::i18n::StringSearchSensitivity sensitivity) = 0;
 
   // Notifies the client that the document has finished loading.
   virtual void DocumentLoadComplete() {}

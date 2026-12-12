@@ -34,6 +34,7 @@
 #include "base/types/expected_macros.h"
 #include "services/on_device_model/decision/laya_query_adapter.h"
 #include "services/on_device_model/public/mojom/on_device_model.mojom.h"
+#include "tflite/converter/schema/schema_generated.h"
 #include "third_party/abseil-cpp/absl/types/span.h"
 #include "third_party/flatbuffers/src/include/flatbuffers/verifier.h"
 #include "third_party/litert/buildflags.h"
@@ -50,7 +51,6 @@
 #include "third_party/litert/src/litert/cc/litert_ranked_tensor_type.h"
 #include "third_party/litert/src/litert/cc/litert_tensor_buffer.h"
 #include "third_party/litert/src/litert/cc/options/litert_cpu_options.h"
-#include "third_party/litert/src/tflite/converter/schema/schema_generated.h"
 
 #if BUILDFLAG(BUILD_LITERT_WITH_XNNPACK)
 #include "third_party/litert/src/tflite/delegates/xnnpack/file_util.h"
@@ -244,11 +244,30 @@ class LayaModel::Impl {
           base::span(attention_mask).subspan(b * sig_seq_len, to_copy), 1);
     }
 
-    ASSIGN_OR_RETURN(
-        std::vector<float> raw_logits,
-        RunSignatureLocked(sig, batch_size, input_ids, attention_mask,
-                           adapter.marker_pos(), adapter.marker_mask(),
-                           adapter.question_type()));
+    // TODO(crbug.com/594795816): Run larger batches when models support them;
+    // exported Laya graphs fix the batch size at 1 (e.g. constant reshapes).
+    static constexpr size_t kMaxBatchSize = 1;
+    const size_t max_options = sig.max_options;
+    std::vector<float> raw_logits;
+    raw_logits.reserve(base::CheckMul(batch_size, max_options).ValueOrDie());
+    for (size_t start = 0; start < batch_size; start += kMaxBatchSize) {
+      const size_t count = std::min(kMaxBatchSize, batch_size - start);
+      ASSIGN_OR_RETURN(
+          std::vector<float> batch_logits,
+          RunSignatureLocked(
+              sig, count,
+              base::span(input_ids).subspan(start * sig_seq_len,
+                                            count * sig_seq_len),
+              base::span(attention_mask)
+                  .subspan(start * sig_seq_len, count * sig_seq_len),
+              adapter.marker_pos().subspan(start * max_options,
+                                           count * max_options),
+              adapter.marker_mask().subspan(start * max_options,
+                                            count * max_options),
+              adapter.question_type().subspan(start, count)));
+      raw_logits.insert(raw_logits.end(), batch_logits.begin(),
+                        batch_logits.end());
+    }
 
     std::vector<std::vector<float>> results;
     results.reserve(batch_size);

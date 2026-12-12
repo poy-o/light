@@ -11,7 +11,6 @@
 #include "base/barrier_callback.h"
 #include "base/check_is_test.h"
 #include "base/containers/flat_set.h"
-#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
@@ -58,7 +57,6 @@
 #include "chrome/browser/web_applications/web_app_translation_manager.h"
 #include "chrome/browser/web_applications/web_app_ui_manager.h"
 #include "chrome/browser/web_applications/web_app_utils.h"
-#include "chrome/common/chrome_features.h"
 #include "components/content_settings/core/common/content_settings.h"
 #include "components/content_settings/core/common/content_settings_types.h"
 #include "components/sync/base/time.h"
@@ -75,6 +73,8 @@
 #endif
 
 #if BUILDFLAG(IS_LINUX)
+#include "base/types/expected.h"
+#include "chrome/browser/web_applications/os_integration/dynamic_launcher_portal.h"
 #include "chrome/browser/web_applications/os_integration/web_app_shortcut_linux.h"
 #endif  // BUILDFLAG(IS_LINUX)
 
@@ -358,16 +358,22 @@ bool FinalizeInstallOrUpdateJob::ShouldRunPortalPreflight(
 }
 
 void FinalizeInstallOrUpdateJob::OnPortalPreflightCompleted(
-    std::optional<std::string> token) {
-  if (!token.has_value()) {
-    LOG(ERROR)
-        << "Portal PrepareInstall returned nullopt (user cancelled prompt)";
-    RunCallbackAndResetLock(webapps::AppId(),
-                            webapps::InstallResultCode::kUserInstallDeclined);
+    base::expected<std::string, PrepareInstallError> result) {
+  if (result.has_value()) {
+    portal_token_ = std::move(*result);
+    ContinueStartAfterPreflight();
     return;
   }
-  portal_token_ = token.value();
-  ContinueStartAfterPreflight();
+  switch (result.error()) {
+    case PrepareInstallError::kUserCancelled:
+      RunCallbackAndResetLock(webapps::AppId(),
+                              webapps::InstallResultCode::kUserInstallDeclined);
+      return;
+    case PrepareInstallError::kUnavailable:
+    case PrepareInstallError::kFailed:
+      ContinueStartAfterPreflight();
+      return;
+  }
 }
 #endif  // BUILDFLAG(IS_LINUX)
 
@@ -834,6 +840,13 @@ void FinalizeInstallOrUpdateJob::OnDatabaseCommitCompleted(
     synchronize_options->portal_token = portal_token_;
 #endif  // BUILDFLAG(IS_LINUX)
 
+#if BUILDFLAG(IS_MAC)
+    // The install dialog's Success step provides an explicit "Show in Finder"
+    // button on macOS, so do not automatically reveal the app shim in Finder
+    // during install finalization. Explicit post-install shortcut creation
+    // (e.g. from chrome://apps) still passes `SHORTCUT_CREATION_BY_USER`.
+    synchronize_options->reason = SHORTCUT_CREATION_AUTOMATED;
+#else
     switch (options_.source) {
       case WebAppManagement::kSystem:
       case WebAppManagement::kPolicy:
@@ -851,21 +864,10 @@ void FinalizeInstallOrUpdateJob::OnDatabaseCommitCompleted(
       case WebAppManagement::kSync:
       case WebAppManagement::kUserInstalled:
       case WebAppManagement::kIwaUserInstalled:
-#if BUILDFLAG(IS_MAC)
-        // When `kWebAppInstallDialog` is enabled, the dialog's Success step
-        // provides an explicit "Show in Finder" button on macOS, so do not
-        // automatically reveal the app shim in Finder during install
-        // finalization. Explicit post-install shortcut creation (e.g. from
-        // chrome://apps) still passes `SHORTCUT_CREATION_BY_USER`.
-        synchronize_options->reason =
-            base::FeatureList::IsEnabled(features::kWebAppInstallDialog)
-                ? SHORTCUT_CREATION_AUTOMATED
-                : SHORTCUT_CREATION_BY_USER;
-#else
         synchronize_options->reason = SHORTCUT_CREATION_BY_USER;
-#endif
         break;
     }
+#endif  // BUILDFLAG(IS_MAC)
   }
 
   // OS integration should always be enabled on ChromeOS for manifest updates.

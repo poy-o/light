@@ -41,7 +41,19 @@ void GlicSplitButtonDelegate::SetGlicSecondaryButtonPressedState(bool pressed) {
 }
 void GlicSplitButtonDelegate::UpdateGlicSplitButtonUi(
     const GlicSplitButtonUiState& state) {}
+bool GlicSplitButtonDelegate::CanPlayGlicWayfindingCue() const {
+  return false;
+}
+void GlicSplitButtonDelegate::SetHoldingGlicWayfindingOpenLook(bool hold) {}
+void GlicSplitButtonDelegate::PlayGlicWayfindingCue() {}
 void GlicSplitButtonDelegate::ShowActivityListBubble() {}
+void GlicSplitButtonDelegate::UpdateActivityListBubble() {
+  if (!IsActivityListBubbleShowing()) {
+    return;
+  }
+  CloseActivityListBubble();
+  ShowActivityListBubble();
+}
 void GlicSplitButtonDelegate::CloseActivityListBubble() {}
 bool GlicSplitButtonDelegate::IsActivityListBubbleShowing() {
   return false;

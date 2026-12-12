@@ -17,22 +17,27 @@
 
 #include "base/command_line.h"
 #include "base/files/file_path.h"
+#include "base/functional/callback.h"
 #include "base/json/json_writer.h"
 #include "base/location.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/path_service.h"
+#include "base/process/process.h"
 #include "base/run_loop.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/test/gmock_expected_support.h"
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "base/test/values_test_util.h"
 #include "base/threading/thread_restrictions.h"
+#include "base/time/time.h"
+#include "base/timer/elapsed_timer.h"
 #include "base/uuid.h"
 #include "base/values.h"
 #include "build/build_config.h"
+#include "components/bidi_mapper/features.h"
 #include "components/bidi_mapper/host/bidi_mapper_ui.h"
-#include "components/bidi_mapper/host/features.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/devtools_agent_host_observer.h"
@@ -98,7 +103,17 @@ class TestClient : public BidiMapperHost::Client {
   void DestroyHost() { host_.reset(); }
 
   bool is_closed() const { return is_closed_; }
+  const std::optional<FailureReason>& close_reason() const {
+    return close_reason_;
+  }
   const std::vector<base::DictValue>& events() const { return events_; }
+  const std::vector<NavigableAccessLevels>& access_requests() const {
+    return access_requests_;
+  }
+  // Sets the decision on the access requests that follow.
+  void set_access_result(BidiMapperHost::RequestAccessResult result) {
+    access_result_ = std::move(result);
+  }
 
   bool WaitUntilStarted() { return !start_outcome_.Get().has_value(); }
 
@@ -124,8 +139,7 @@ class TestClient : public BidiMapperHost::Client {
   bool CreateSession() {
     base::DictValue response =
         SendCommand("session.new", R"({"capabilities":{}})");
-    const std::string* type = response.FindString("type");
-    return type && *type == "success";
+    return response.FindStr("type") == "success";
   }
 
   bool WaitUntilClosed() {
@@ -140,7 +154,7 @@ class TestClient : public BidiMapperHost::Client {
     start_outcome_.SetValue(reason);
   }
 
-  void OnMessage(const std::string& message) override {
+  void OnMessage(std::string message) override {
     base::DictValue dict = ParseJsonDict(message);
     if (std::optional<int> id = dict.FindInt("id")) {
       responses_[*id] = std::move(dict);
@@ -149,21 +163,33 @@ class TestClient : public BidiMapperHost::Client {
     }
   }
 
-  void OnClosed() override { is_closed_ = true; }
+  void OnClosed(std::optional<FailureReason> reason) override {
+    is_closed_ = true;
+    close_reason_ = reason;
+  }
+
+  void OnAccessRequested(
+      const NavigableAccessLevels& navigables,
+      BidiMapperHost::RequestAccessCallback callback) override {
+    access_requests_.push_back(navigables);
+    std::move(callback).Run(access_result_);
+  }
 
   std::unique_ptr<BidiMapperHost> host_;
   base::test::TestFuture<std::optional<FailureReason>> start_outcome_;
   int last_command_id_ = 0;
   std::map<int, base::DictValue> responses_;
   std::vector<base::DictValue> events_;
+  std::vector<NavigableAccessLevels> access_requests_;
+  BidiMapperHost::RequestAccessResult access_result_{.approved = true};
   bool is_closed_ = false;
+  std::optional<FailureReason> close_reason_;
 };
 
 // Returns the error code of the response to a BiDi command, or an empty string
 // if the command succeeded.
 std::string GetError(const base::DictValue& response) {
-  const std::string* error = response.FindString("error");
-  return error ? *error : std::string();
+  return std::string(response.FindStr("error").value_or(""));
 }
 
 // Returns the top-level browsing contexts that the session of `client` sees.
@@ -181,7 +207,7 @@ base::ListValue GetContexts(TestClient& client) {
 // the page is loaded. Returns the error code of the response, or an empty
 // string on success.
 std::string Navigate(TestClient& client,
-                     const std::string& context,
+                     std::string_view context,
                      const GURL& url) {
   base::DictValue params;
   params.Set("context", context);
@@ -195,7 +221,7 @@ std::string Navigate(TestClient& client,
 // the browsing context with the given id, or -1 on failure. The mapper has to
 // reach into the page to answer.
 int CountElements(TestClient& client,
-                  const std::string& context,
+                  std::string_view context,
                   std::string_view selector) {
   base::DictValue params;
   params.Set("context", context);
@@ -311,7 +337,10 @@ IN_PROC_BROWSER_TEST_F(BidiMapperHostBrowserTest, StartAndStop) {
   ASSERT_THAT(mappers, SizeIs(1));
   EXPECT_EQ(mappers[0]->GetLastCommittedURL(), GURL(kBidiMapperUIURL));
   EXPECT_EQ(mappers[0]->GetBrowserContext(), browser_context());
-  EXPECT_EQ(mappers[0]->GetVisibility(), content::Visibility::HIDDEN);
+  EXPECT_TRUE(mappers[0]->IsNeverComposited());
+  EXPECT_EQ(mappers[0]->GetVisibility(), content::Visibility::VISIBLE);
+  EXPECT_EQ(mappers[0]->GetPrimaryMainFrame()->GetProcess()->GetPriority(),
+            base::Process::Priority::kUserBlocking);
   // The message filter took the bindings of the host away from the document,
   // so the mapper has no way to the client around the filter.
   EXPECT_EQ("undefined",
@@ -374,6 +403,9 @@ IN_PROC_BROWSER_TEST_F(BidiMapperHostBrowserTest, Session) {
   ASSERT_TRUE(content::NavigateToURL(shell(), url));
 
   TestClient client(browser_context());
+  const std::string host_session_id = client.host()->GetSessionId();
+  EXPECT_TRUE(base::Uuid::ParseLowercase(host_session_id).is_valid())
+      << host_session_id;
   ASSERT_TRUE(client.WaitUntilStarted());
 
   base::DictValue status = client.SendCommand("session.status");
@@ -385,11 +417,11 @@ IN_PROC_BROWSER_TEST_F(BidiMapperHostBrowserTest, Session) {
   base::DictValue session =
       client.SendCommand("session.new", R"({"capabilities":{}})");
   EXPECT_EQ(GetError(session), "");
-  const std::string* session_id =
-      session.FindStringByDottedPath("result.sessionId");
+  std::optional<std::string_view> session_id =
+      session.FindStrByDottedPath("result.sessionId");
   ASSERT_TRUE(session_id) << session;
-  EXPECT_TRUE(base::Uuid::ParseLowercase(*session_id).is_valid())
-      << *session_id;
+  EXPECT_EQ(*session_id, host_session_id);
+  EXPECT_EQ(client.host()->GetSessionId(), host_session_id);
 
   status = client.SendCommand("session.status");
   EXPECT_EQ(status.FindBoolByDottedPath("result.ready"), false);
@@ -401,17 +433,101 @@ IN_PROC_BROWSER_TEST_F(BidiMapperHostBrowserTest, Session) {
   base::ListValue contexts = GetContexts(client);
   ASSERT_EQ(contexts.size(), 1u);
   const base::DictValue& context = contexts[0].GetDict();
-  ASSERT_TRUE(context.FindString("url"));
-  EXPECT_EQ(*context.FindString("url"), url.spec());
-  ASSERT_TRUE(context.FindString("context"));
+  EXPECT_EQ(context.FindStr("url"), url.spec());
+  ASSERT_OK_AND_ASSIGN(std::string_view context_id, context.FindStr("context"));
   // The session reaches into the page.
-  EXPECT_EQ(CountElements(client, *context.FindString("context"), "title"), 1);
+  EXPECT_EQ(CountElements(client, context_id, "title"), 1);
 
   // Ending the session closes the host.
   base::DictValue end = client.SendCommand("session.end");
   EXPECT_EQ(GetError(end), "");
   EXPECT_TRUE(client.WaitUntilClosed());
+  EXPECT_EQ(client.close_reason(), std::nullopt);
   EXPECT_THAT(GetMapperWebContents(), IsEmpty());
+}
+
+// The client decides on the access levels that a restricted session requests
+// in each navigable, and the host lowers them afterwards.
+IN_PROC_BROWSER_TEST_F(BidiMapperHostBrowserTest, RestrictedSessionAccess) {
+  const GURL url("data:text/html,<title>page</title>");
+  ASSERT_TRUE(content::NavigateToURL(shell(), url));
+
+  TestClient client(browser_context());
+  ASSERT_TRUE(client.WaitUntilStarted());
+
+  base::DictValue session = client.SendCommand(
+      "session.new",
+      R"({"capabilities":{"alwaysMatch":{"goog:sessionType":"restricted"}}})");
+  ASSERT_EQ(GetError(session), "") << session;
+
+  // The session starts without access.
+  EXPECT_EQ(GetError(client.SendCommand("browsingContext.getTree")),
+            "unsupported operation");
+
+  // A request that names no navigable does not reach the client.
+  base::DictValue overview = client.SendCommand(
+      "goog:session.requestAccess",
+      R"({"grants":[{"commands":["browsingContext.getTree"],"events":[]}]})");
+  ASSERT_EQ(GetError(overview), "") << overview;
+  EXPECT_THAT(client.access_requests(), IsEmpty());
+  base::ListValue contexts = GetContexts(client);
+  ASSERT_EQ(contexts.size(), 1u);
+  ASSERT_OK_AND_ASSIGN(std::string_view context_view,
+                       contexts[0].GetDict().FindStr("context"));
+  const std::string context(context_view);
+
+  // The client gets the highest level that the request needs in the
+  // navigable. A refused request gives no access.
+  base::DictValue grant;
+  grant.Set("context", context);
+  grant.Set("commands", base::ListValue()
+                            .Append("browsingContext.locateNodes")
+                            .Append("browsingContext.navigate"));
+  grant.Set("events", base::ListValue());
+  base::DictValue request;
+  request.Set("grants", base::ListValue().Append(std::move(grant)));
+  const std::string request_json = *base::WriteJson(request);
+
+  client.set_access_result({.approved = false, .reason = "No active task"});
+  base::DictValue refused =
+      client.SendCommand("goog:session.requestAccess", request_json);
+  EXPECT_EQ(GetError(refused), "unsupported operation");
+  EXPECT_THAT(std::string(refused.FindStr("message").value_or("")),
+              testing::HasSubstr("No active task"));
+  ASSERT_THAT(client.access_requests(), SizeIs(1));
+  EXPECT_EQ(client.access_requests()[0],
+            NavigableAccessLevels({{context, TabAccessLevel::kWrite}}));
+  EXPECT_EQ(Navigate(client, context, url), "unsupported operation");
+
+  // An approved request gives the access of its grants.
+  client.set_access_result({.approved = true});
+  base::DictValue approved =
+      client.SendCommand("goog:session.requestAccess", request_json);
+  ASSERT_EQ(GetError(approved), "") << approved;
+  EXPECT_THAT(client.access_requests(), SizeIs(2));
+  EXPECT_EQ(Navigate(client, context, url), "");
+  EXPECT_EQ(CountElements(client, context, "title"), 1);
+
+  // The host lowers the access to `read`: the mapper removes the grant, which
+  // needs `write`, and tells the client.
+  EXPECT_THAT(client.events(), IsEmpty());
+  client.host()->NotifyAccessChanged({{context, TabAccessLevel::kRead}},
+                                     "The task stopped");
+  ASSERT_TRUE(base::test::RunUntil([&] { return !client.events().empty(); }));
+  const base::DictValue& event = client.events()[0];
+  EXPECT_EQ(event.FindStr("method"), "goog:session.changed");
+  EXPECT_EQ(event.FindStrByDottedPath("params.reason"), "The task stopped");
+  const base::ListValue* grants = event.FindListByDottedPath("params.grants");
+  ASSERT_TRUE(grants) << event;
+  // Only the grant for the tab overview is left.
+  EXPECT_THAT(*grants, SizeIs(1));
+  EXPECT_EQ(Navigate(client, context, url), "unsupported operation");
+
+  // The access binding is not left in the mapper document.
+  std::vector<content::WebContents*> mappers = GetMapperWebContents();
+  ASSERT_THAT(mappers, SizeIs(1));
+  EXPECT_EQ("undefined",
+            content::EvalJs(mappers[0], "typeof window.bidiHostRequestAccess"));
 }
 
 // A session keeps driving a page that it navigates to another site, which
@@ -426,9 +542,8 @@ IN_PROC_BROWSER_TEST_F(BidiMapperHostBrowserTest, Navigation) {
   ASSERT_TRUE(client.CreateSession());
   base::ListValue contexts = GetContexts(client);
   ASSERT_EQ(contexts.size(), 1u);
-  const std::string* context_id = contexts[0].GetDict().FindString("context");
-  ASSERT_TRUE(context_id);
-  const std::string context = *context_id;
+  ASSERT_OK_AND_ASSIGN(std::string_view context,
+                       contexts[0].GetDict().FindStr("context"));
 
   const GURL url = embedded_test_server()->GetURL("/title1.html");
   EXPECT_EQ(Navigate(client, context, url), "");
@@ -437,11 +552,59 @@ IN_PROC_BROWSER_TEST_F(BidiMapperHostBrowserTest, Navigation) {
   EXPECT_EQ(CountElements(client, context, "body"), 1);
 
   // The session still sees the page of the shell only, at its new address.
-  contexts = GetContexts(client);
+  base::ListValue updated_contexts = GetContexts(client);
+  ASSERT_EQ(updated_contexts.size(), 1u);
+  EXPECT_EQ(updated_contexts[0].GetDict().FindStr("url"), url.spec());
+}
+
+// `input.performActions` waits on `setTimeout` inside the mapper document for
+// non-zero pause/action durations. The mapper `WebContents` must not be subject
+// to Blink's 1 Hz background timer throttling, which would turn each short
+// pause into ~1 second.
+IN_PROC_BROWSER_TEST_F(BidiMapperHostBrowserTest,
+                       InputPerformActionsNotThrottled) {
+  ASSERT_FALSE(base::CommandLine::ForCurrentProcess()->HasSwitch(
+      switches::kDisableBackgroundTimerThrottling));
+
+  ASSERT_TRUE(content::NavigateToURL(
+      shell(), GURL("data:text/html,<title>page</title>")));
+
+  TestClient client(browser_context());
+  ASSERT_TRUE(client.WaitUntilStarted());
+  ASSERT_TRUE(client.CreateSession());
+
+  base::ListValue contexts = GetContexts(client);
   ASSERT_EQ(contexts.size(), 1u);
-  const std::string* context_url = contexts[0].GetDict().FindString("url");
-  ASSERT_TRUE(context_url);
-  EXPECT_EQ(*context_url, url.spec());
+  ASSERT_OK_AND_ASSIGN(std::string_view context,
+                       contexts[0].GetDict().FindStr("context"));
+
+  // Six sequential 10 ms pauses take ~60 ms unthrottled, whereas 1 Hz
+  // background timer clamping delays ticks 2..6 to separate 1 s wake-up
+  // boundaries (>= 5 s total).
+  base::ListValue pause_actions;
+  for (int i = 0; i < 6; ++i) {
+    base::DictValue pause;
+    pause.Set("type", "pause");
+    pause.Set("duration", 10);
+    pause_actions.Append(std::move(pause));
+  }
+  base::DictValue source;
+  source.Set("type", "none");
+  source.Set("id", "pause");
+  source.Set("actions", std::move(pause_actions));
+
+  base::ListValue actions;
+  actions.Append(std::move(source));
+
+  base::DictValue params;
+  params.Set("context", context);
+  params.Set("actions", std::move(actions));
+
+  base::ElapsedTimer timer;
+  EXPECT_EQ(GetError(client.SendCommand("input.performActions",
+                                        *base::WriteJson(params))),
+            "");
+  EXPECT_LT(timer.Elapsed(), base::Seconds(4));
 }
 
 // Hosts serve sessions independently, and do not show up in the sessions of
@@ -461,6 +624,7 @@ IN_PROC_BROWSER_TEST_F(BidiMapperHostBrowserTest, TwoHosts) {
   // The first session attaches to every new page and pauses it. The mapper of
   // another host has to start regardless.
   TestClient second(browser_context());
+  EXPECT_NE(first.host()->GetSessionId(), second.host()->GetSessionId());
   ASSERT_TRUE(second.WaitUntilStarted());
   ASSERT_TRUE(second.CreateSession());
   EXPECT_THAT(GetMapperWebContents(), SizeIs(2));
@@ -470,33 +634,30 @@ IN_PROC_BROWSER_TEST_F(BidiMapperHostBrowserTest, TwoHosts) {
   base::ListValue second_contexts = GetContexts(second);
   ASSERT_EQ(first_contexts.size(), 1u);
   ASSERT_EQ(second_contexts.size(), 1u);
-  const std::string* context =
-      first_contexts[0].GetDict().FindString("context");
-  ASSERT_TRUE(context);
+  ASSERT_OK_AND_ASSIGN(std::string_view context,
+                       first_contexts[0].GetDict().FindStr("context"));
   EXPECT_EQ(first_contexts, second_contexts);
   // The first session was told about the page of the shell when it
   // subscribed, and was not told about the mapper of the second host.
   for (const base::DictValue& event : first.events()) {
-    const std::string* event_context =
-        event.FindStringByDottedPath("params.context");
-    ASSERT_TRUE(event_context) << event;
-    EXPECT_EQ(*event_context, *context);
+    EXPECT_EQ(event.FindStrByDottedPath("params.context"), context) << event;
   }
 
   // Both sessions drive the page.
   const GURL first_url("data:text/html,<title>b</title>");
-  EXPECT_EQ(Navigate(first, *context, first_url), "");
+  EXPECT_EQ(Navigate(first, context, first_url), "");
   EXPECT_EQ(shell()->web_contents()->GetLastCommittedURL(), first_url);
   const GURL second_url("data:text/html,<title>c</title>");
-  EXPECT_EQ(Navigate(second, *context, second_url), "");
+  EXPECT_EQ(Navigate(second, context, second_url), "");
   EXPECT_EQ(shell()->web_contents()->GetLastCommittedURL(), second_url);
 
   // Ending a session does not affect the other one.
   EXPECT_EQ(GetError(first.SendCommand("session.end")), "");
   EXPECT_TRUE(first.WaitUntilClosed());
+  EXPECT_EQ(first.close_reason(), std::nullopt);
   EXPECT_THAT(GetMapperWebContents(), SizeIs(1));
   EXPECT_FALSE(second.is_closed());
-  EXPECT_EQ(CountElements(second, *context, "title"), 1);
+  EXPECT_EQ(CountElements(second, context, "title"), 1);
 }
 
 IN_PROC_BROWSER_TEST_F(BidiMapperHostBrowserTest, RefusesCdp) {
@@ -533,42 +694,6 @@ IN_PROC_BROWSER_TEST_F(BidiMapperHostBrowserTest, RefusesCdp) {
   // The session works as before, and gets no events of the DevTools protocol.
   EXPECT_EQ(GetContexts(client).size(), 1u);
   EXPECT_THAT(client.events(), IsEmpty());
-}
-
-// The message filter refuses the commands that a client may not use. For now
-// these are `script.evaluate` and `script.callFunction`.
-IN_PROC_BROWSER_TEST_F(BidiMapperHostBrowserTest, RefusesUnsupportedCommands) {
-  ASSERT_TRUE(content::NavigateToURL(
-      shell(), GURL("data:text/html,<title>page</title>")));
-
-  TestClient client(browser_context());
-  ASSERT_TRUE(client.WaitUntilStarted());
-  ASSERT_TRUE(client.CreateSession());
-  base::ListValue contexts = GetContexts(client);
-  ASSERT_EQ(contexts.size(), 1u);
-  const std::string* context = contexts[0].GetDict().FindString("context");
-  ASSERT_TRUE(context);
-
-  base::DictValue evaluate_params;
-  evaluate_params.Set("expression", "document.title = 'changed'");
-  evaluate_params.Set("awaitPromise", false);
-  evaluate_params.SetByDottedPath("target.context", *context);
-  EXPECT_EQ(GetError(client.SendCommand("script.evaluate",
-                                        *base::WriteJson(evaluate_params))),
-            "unsupported operation");
-
-  base::DictValue call_params;
-  call_params.Set("functionDeclaration",
-                  "() => { document.title = 'changed'; }");
-  call_params.Set("awaitPromise", false);
-  call_params.SetByDottedPath("target.context", *context);
-  EXPECT_EQ(GetError(client.SendCommand("script.callFunction",
-                                        *base::WriteJson(call_params))),
-            "unsupported operation");
-
-  // The page is as it was, and the session works as before.
-  EXPECT_EQ("page", content::EvalJs(shell(), "document.title"));
-  EXPECT_EQ(CountElements(client, *context, "title"), 1);
 }
 
 // The host evaluates a call in the mapper document to pass a message on. The
@@ -623,6 +748,7 @@ IN_PROC_BROWSER_TEST_F(BidiMapperHostBrowserTest, ClosedWhenMapperCrashes) {
   watcher.Wait();
 
   EXPECT_TRUE(client.WaitUntilClosed());
+  EXPECT_EQ(client.close_reason(), BidiMapperHost::FailureReason::kFailed);
   EXPECT_THAT(GetMapperWebContents(), IsEmpty());
   client.DestroyHost();
 }
@@ -644,6 +770,7 @@ IN_PROC_BROWSER_TEST_F(BidiMapperHostBrowserTest, ClosedWhenMapperIsNavigated) {
       content::NavigationController::LoadURLParams(
           embedded_test_server()->GetURL("/title1.html")));
   EXPECT_TRUE(client.WaitUntilClosed());
+  EXPECT_EQ(client.close_reason(), BidiMapperHost::FailureReason::kFailed);
   EXPECT_THAT(GetMapperWebContents(), IsEmpty());
 
   // The clients of the mapper were detached while its document was still the
@@ -670,6 +797,7 @@ IN_PROC_BROWSER_TEST_F(BidiMapperHostBrowserTest, ClosedWhenDetached) {
 
   content::DevToolsAgentHost::DetachAllClients();
   EXPECT_TRUE(client.WaitUntilClosed());
+  EXPECT_EQ(client.close_reason(), BidiMapperHost::FailureReason::kFailed);
   EXPECT_THAT(GetMapperWebContents(), IsEmpty());
 
   // DevTools took the connection of the mapper document away when it detached
@@ -693,6 +821,7 @@ IN_PROC_BROWSER_TEST_F(BidiMapperHostBrowserTest,
       R"({"id":100,"method":"session.status","params":{}})");
 
   EXPECT_TRUE(client.WaitUntilClosed());
+  EXPECT_EQ(client.close_reason(), BidiMapperHost::FailureReason::kFailed);
 }
 
 // Runs all tasks already queued on the current SequencedTaskRunner.
@@ -794,7 +923,7 @@ IN_PROC_BROWSER_TEST_F(BidiMapperHostBrowserTest, DestroyedInClientCallbacks) {
       Destroy();
     }
 
-    void OnMessage(const std::string& message) override {
+    void OnMessage(std::string message) override {
       ASSERT_TRUE(host_);
       base::DictValue dict = ParseJsonDict(message);
       std::optional<int> id = dict.FindInt("id");
@@ -808,10 +937,17 @@ IN_PROC_BROWSER_TEST_F(BidiMapperHostBrowserTest, DestroyedInClientCallbacks) {
       }
     }
 
-    void OnClosed() override {
+    void OnClosed(std::optional<FailureReason> reason) override {
       ASSERT_TRUE(host_);
       EXPECT_EQ(destroy_point_, DestroyPoint::kOnClosed);
+      EXPECT_FALSE(reason.has_value());
       Destroy();
+    }
+
+    void OnAccessRequested(
+        const NavigableAccessLevels& navigables,
+        BidiMapperHost::RequestAccessCallback callback) override {
+      std::move(callback).Run({});
     }
 
     const DestroyPoint destroy_point_;

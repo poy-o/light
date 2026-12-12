@@ -23,6 +23,7 @@
 #include "chrome/common/chrome_features.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
+#include "components/actor/core/actor_surface_handle.h"
 #include "components/tabs/public/mock_tab_interface.h"
 #include "content/public/test/browser_task_environment.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -154,8 +155,8 @@ class ActorUiStateManagerTest : public testing::Test {
 
   void AddTabToTask(TaskId task_id, TabInterface& tab) {
     base::RunLoop loop;
-    actor_keyed_service()->GetTask(task_id)->AddTab(
-        tab.GetHandle(),
+    actor_keyed_service()->GetTask(task_id)->AddActorSurface(
+        ActorSurfaceHandle::From(tab.GetHandle()),
         /*stop_task_on_detach=*/true,
         base::BindLambdaForTesting([&](ActionResultPtr result) {
           EXPECT_TRUE(IsOk(*result));
@@ -176,9 +177,10 @@ class ActorUiStateManagerTest : public testing::Test {
 
   // Creates a task that sends UI events to ActorUiStateManager, as in
   // production. Tasks from CreateTaskForTesting() send them to a mock.
-  TaskId CreateTaskWithUiEvents() {
+  TaskId CreateTaskWithUiEvents(
+      TaskSourceInfo source_info = TestTaskSourceInfo()) {
     return actor_keyed_service()->CreateTaskWithOptions(
-        TestTaskSourceInfo(), &policy_checker_, actor_ui_state_manager());
+        std::move(source_info), &policy_checker_, actor_ui_state_manager());
   }
 
  private:
@@ -475,6 +477,49 @@ TEST_F(ActorUiStateManagerUiEventUiTabScopedTest, GetsActiveTaskInfo) {
   EXPECT_EQ(actor_ui_state_manager()->GetInactiveTaskCount(), 0u);
 }
 
+TEST_F(ActorUiStateManagerUiEventUiTabScopedTest,
+       GetActorTaskSourceInfo_ActiveStoppedExpiredCancelledAndUnknown) {
+  // Unknown task returns std::nullopt.
+  EXPECT_FALSE(actor_ui_state_manager()
+                   ->GetActorTaskSourceInfo(TaskId(999))
+                   .has_value());
+
+  // Active task returns its source info.
+  TaskId task_id = CreateTaskWithUiEvents(
+      TaskSourceInfo(TaskSourceInfo::Client::kGlic, "conv_active"));
+  std::optional<TaskSourceInfo> active_info =
+      actor_ui_state_manager()->GetActorTaskSourceInfo(task_id);
+  ASSERT_TRUE(active_info.has_value());
+  EXPECT_EQ(active_info->type, TaskSourceInfo::Client::kGlic);
+  EXPECT_EQ(active_info->id, "conv_active");
+
+  // Stopped (finished) task preserves source info until expiry.
+  actor_keyed_service()->StopTask(task_id,
+                                  ActorTask::StoppedReason::kTaskComplete);
+  std::optional<TaskSourceInfo> stopped_info =
+      actor_ui_state_manager()->GetActorTaskSourceInfo(task_id);
+  ASSERT_TRUE(stopped_info.has_value());
+  EXPECT_EQ(stopped_info->type, TaskSourceInfo::Client::kGlic);
+  EXPECT_EQ(stopped_info->id, "conv_active");
+
+  task_environment().FastForwardBy(base::Seconds(
+      features::kGlicActorUiCompletedTaskExpiryDelaySeconds.Get()));
+  EXPECT_FALSE(
+      actor_ui_state_manager()->GetActorTaskSourceInfo(task_id).has_value());
+
+  // Cancelled task is not retained after stop and returns std::nullopt.
+  TaskId cancelled_task_id = CreateTaskWithUiEvents(
+      TaskSourceInfo(TaskSourceInfo::Client::kGlic, "conv_cancelled"));
+  ASSERT_TRUE(actor_ui_state_manager()
+                  ->GetActorTaskSourceInfo(cancelled_task_id)
+                  .has_value());
+  actor_keyed_service()->StopTask(cancelled_task_id,
+                                  ActorTask::StoppedReason::kStoppedByUser);
+  EXPECT_FALSE(actor_ui_state_manager()
+                   ->GetActorTaskSourceInfo(cancelled_task_id)
+                   .has_value());
+}
+
 TEST_F(ActorUiStateManagerUiEventUiTabScopedTest, TransientTaskDelayShowsUi) {
   TaskId task_id = actor_keyed_service()->CreateTransientTaskForTesting();
 
@@ -686,7 +731,8 @@ TEST_F(ActorUiStateManagerCursorChipTest,
   EXPECT_EQ(chip_text(), "Adding to cart");
 }
 
-TEST_F(ActorUiStateManagerCursorChipTest, Reflecting_ClearsChipAndDropsText) {
+TEST_F(ActorUiStateManagerCursorChipTest,
+       Reflecting_KeepsChipUntilNextActReplacesOrClears) {
   TaskId task_id = actor_keyed_service()->CreateTaskForTesting();
   AddTabToTask(task_id);
   actor_ui_state_manager()->OnUiEvent(
@@ -694,7 +740,51 @@ TEST_F(ActorUiStateManagerCursorChipTest, Reflecting_ClearsChipAndDropsText) {
   SetTaskState(task_id, ActorTask::State::kActing);
   ASSERT_EQ(chip_text(), "Typing query");
 
+  // Reflecting keeps the previous step's text even across long delays.
   SetTaskState(task_id, ActorTask::State::kReflecting);
+  task_environment().FastForwardBy(base::Seconds(10));
+  EXPECT_EQ(chip_text(), "Typing query");
+
+  // The next act replaces the chip text when it starts acting.
+  actor_ui_state_manager()->OnUiEvent(
+      TaskStepProgressUpdated(task_id, "Opening menu"));
+  SetTaskState(task_id, ActorTask::State::kActing);
+  EXPECT_EQ(chip_text(), "Opening menu");
+
+  // Reflecting keeps the new text, and a later act without a label clears it.
+  SetTaskState(task_id, ActorTask::State::kReflecting);
+  EXPECT_EQ(chip_text(), "Opening menu");
+  SetTaskState(task_id, ActorTask::State::kActing);
+  EXPECT_EQ(chip_text(), "");
+}
+
+TEST_F(ActorUiStateManagerCursorChipTest, PauseDuringReflecting_ClearsChip) {
+  TaskId task_id = actor_keyed_service()->CreateTaskForTesting();
+  AddTabToTask(task_id);
+  actor_ui_state_manager()->OnUiEvent(
+      TaskStepProgressUpdated(task_id, "Selecting item"));
+  SetTaskState(task_id, ActorTask::State::kActing);
+  SetTaskState(task_id, ActorTask::State::kReflecting);
+  ASSERT_EQ(chip_text(), "Selecting item");
+
+  PauseActorTask(task_id, /*from_actor=*/false);
+  EXPECT_EQ(chip_text(), "");
+
+  ResumeActorTask(task_id);
+  EXPECT_EQ(chip_text(), "");
+}
+
+TEST_F(ActorUiStateManagerCursorChipTest,
+       WaitingOnUserDuringReflecting_ClearsChip) {
+  TaskId task_id = actor_keyed_service()->CreateTaskForTesting();
+  AddTabToTask(task_id);
+  actor_ui_state_manager()->OnUiEvent(
+      TaskStepProgressUpdated(task_id, "Selecting item"));
+  SetTaskState(task_id, ActorTask::State::kActing);
+  SetTaskState(task_id, ActorTask::State::kReflecting);
+  ASSERT_EQ(chip_text(), "Selecting item");
+
+  SetTaskState(task_id, ActorTask::State::kWaitingOnUser);
   EXPECT_EQ(chip_text(), "");
 
   SetTaskState(task_id, ActorTask::State::kActing);
@@ -764,7 +854,7 @@ TEST_F(ActorUiStateManagerCursorChipTest,
 }
 
 // Known limit: a tab change alone does not move the chip. It moves on the
-// next step text (see above) or state change.
+// next step text (see above) or on a state change other than kReflecting.
 TEST_F(ActorUiStateManagerCursorChipTest,
        TabChangeWhileActing_ChipMovesOnNextStateChange) {
   TaskId task_id = CreateTaskWithUiEvents();
@@ -800,6 +890,20 @@ TEST_F(ActorUiStateManagerCursorChipTest, StopTask_ClearsChipOnEveryTab) {
   EXPECT_EQ(other_chip_text(), "");
 }
 
+TEST_F(ActorUiStateManagerCursorChipTest,
+       StopDuringReflecting_ClearsChipAtOnce) {
+  TaskId task_id = CreateTaskWithUiEvents();
+  ActorTask* task = actor_keyed_service()->GetTask(task_id);
+  AddTabToTask(task_id);
+  task->SetStepProgress("Checking out");
+  task->SetState(ActorTask::State::kActing);
+  task->SetState(ActorTask::State::kReflecting);
+  ASSERT_EQ(chip_text(), "Checking out");
+
+  actor_keyed_service()->StopTask(task_id, kStoppedByUser);
+  EXPECT_EQ(chip_text(), "");
+}
+
 // The UI sees an interrupt with user control as kPausedByActor, so the chip
 // follows the pause rule. Compare WaitingOnUser_HidesChipAndReShowsOnActing.
 TEST_F(ActorUiStateManagerCursorChipTest,
@@ -830,7 +934,8 @@ TEST_F(ActorUiStateManagerCursorChipTest,
   SetTaskState(task_id, ActorTask::State::kActing);
   ASSERT_EQ(chip_text(), "Act 1 step");
   SetTaskState(task_id, ActorTask::State::kReflecting);
-  ASSERT_EQ(chip_text(), "");
+  // The chip keeps the act 1 text while the task reflects.
+  ASSERT_EQ(chip_text(), "Act 1 step");
 
   // Act 2 sends step text, but its request fails before kActing.
   actor_ui_state_manager()->OnUiEvent(

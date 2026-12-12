@@ -57,6 +57,7 @@ import androidx.test.espresso.matcher.BoundedMatcher;
 import androidx.test.filters.LargeTest;
 import androidx.test.filters.MediumTest;
 import androidx.test.platform.app.InstrumentationRegistry;
+import androidx.test.runner.lifecycle.Stage;
 
 import org.hamcrest.Description;
 import org.hamcrest.Matcher;
@@ -69,14 +70,19 @@ import org.junit.runner.RunWith;
 
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.supplier.NonNullObservableSupplier;
+import org.chromium.base.test.util.ApplicationTestUtils;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.DisabledTest;
+import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.base.test.util.Restriction;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.layouts.LayoutType;
 import org.chromium.chrome.browser.night_mode.ChromeNightModeTestUtils;
+import org.chromium.chrome.browser.night_mode.GlobalNightModeStateProviderHolder;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.chrome.browser.tab_ui.TabCardThemeUtil;
@@ -93,9 +99,10 @@ import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.ChromeTriggers;
 import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
+import org.chromium.chrome.test.transit.hub.TabSwitcherStation;
 import org.chromium.chrome.test.transit.ntp.RegularNewTabPageStation;
 import org.chromium.chrome.test.util.ActivityTestUtils;
-import org.chromium.chrome.test.util.MenuUtils;
+import org.chromium.components.embedder_support.util.UrlUtilities;
 import org.chromium.components.tab_groups.TabGroupColorId;
 import org.chromium.components.tab_groups.TabGroupColorPickerUtils;
 import org.chromium.components.tab_groups.TabGroupId;
@@ -177,6 +184,7 @@ public class TabSwitcherLayoutTest {
 
     @Test
     @MediumTest
+    @DisableFeatures(ChromeFeatureList.UNDOABLE_TAB_CLOSURE_REWORK)
     public void testUrlUpdatedNotCrashing_ForUndoableClosedTab() throws Exception {
         ChromeTabbedActivity cta = mActivityTestRule.getActivity();
         cta.getSnackbarManager().disableForTesting();
@@ -404,6 +412,63 @@ public class TabSwitcherLayoutTest {
 
     @Test
     @MediumTest
+    public void testActivityRecreation_zeroTabsInHub_opensInitialNtpInBrowsing() {
+        final ChromeTabbedActivity cta = mActivityTestRule.getActivity();
+        enterTabSwitcher(cta);
+        verifyTabSwitcherCardCount(cta, 1);
+        closeFirstTabInTabSwitcher(cta);
+        verifyTabSwitcherCardCount(cta, 0);
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    Criteria.checkThat(
+                            cta.getTabModelSelector().getTotalTabCount(), Matchers.is(0));
+                    Criteria.checkThat(
+                            cta.getLayoutManager().isLayoutVisible(LayoutType.HUB),
+                            Matchers.is(true));
+                });
+
+        boolean targetNightMode =
+                !ThreadUtils.runOnUiThreadBlocking(
+                        () -> GlobalNightModeStateProviderHolder.getInstance().isInNightMode());
+        try {
+            final ChromeTabbedActivity ctaNightMode =
+                    ApplicationTestUtils.waitForActivityWithClass(
+                            ChromeTabbedActivity.class,
+                            Stage.RESUMED,
+                            () ->
+                                    ChromeNightModeTestUtils.setUpNightModeForChromeActivity(
+                                            targetNightMode));
+            mActivityTestRule.getActivityTestRule().setActivity(ctaNightMode);
+            assertEquals(targetNightMode, ColorUtils.inNightMode(ctaNightMode));
+            mActivityTestRule.waitForActivityNativeInitializationComplete();
+            CriteriaHelper.pollUiThread(ctaNightMode.getTabModelSelector()::isTabStateInitialized);
+            CriteriaHelper.pollUiThread(
+                    () -> {
+                        Criteria.checkThat(
+                                ctaNightMode.getTabModelSelector().getTotalTabCount(),
+                                Matchers.is(1));
+                        var layoutManager = ctaNightMode.getLayoutManager();
+                        Criteria.checkThat(layoutManager, Matchers.notNullValue());
+                        Criteria.checkThat(
+                                layoutManager.isLayoutVisible(LayoutType.HUB), Matchers.is(false));
+                        Criteria.checkThat(
+                                layoutManager.isLayoutVisible(LayoutType.BROWSING),
+                                Matchers.is(true));
+                        Tab activeTab = ctaNightMode.getActivityTab();
+                        Criteria.checkThat(activeTab, Matchers.notNullValue());
+                        Criteria.checkThat(
+                                UrlUtilities.isNtpUrl(activeTab.getUrl()), Matchers.is(true));
+                        Criteria.checkThat(activeTab.isLoading(), Matchers.is(false));
+                    });
+        } finally {
+            mActivityTestRule.closeAllWindowsAndDeleteInstanceAndTabState();
+            ThreadUtils.runOnUiThreadBlocking(
+                    ChromeNightModeTestUtils::tearDownNightModeAfterChromeActivityDestroyed);
+        }
+    }
+
+    @Test
+    @MediumTest
     public void testUndoClosure_AccessibilityMode() {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> AccessibilityStateTestHelper.setAccessibilityEnabledForTesting(true));
@@ -454,10 +519,10 @@ public class TabSwitcherLayoutTest {
     public void testTabGroupOverflowMenuInTabSwitcher_renameGroupAccept() {
         final ChromeTabbedActivity cta = mActivityTestRule.getActivity();
         createTabs(cta, false, 2);
-        enterTabSwitcher(cta);
+        TabSwitcherStation tabSwitcher = enterTabSwitcher(cta);
         verifyTabSwitcherCardCount(cta, 2);
         // Create a tab group.
-        mergeNormalTabsToGroupWithDialog(cta, 2);
+        mergeNormalTabsToGroupWithDialog(tabSwitcher, 2);
         verifyGroupVisualDataDialogOpenedAndDismiss(cta);
         verifyTabSwitcherCardCount(cta, 1);
 
@@ -500,10 +565,10 @@ public class TabSwitcherLayoutTest {
     public void testTabGroupOverflowMenuInTabSwitcher_renameGroupDecline() {
         final ChromeTabbedActivity cta = mActivityTestRule.getActivity();
         createTabs(cta, false, 2);
-        enterTabSwitcher(cta);
+        TabSwitcherStation tabSwitcher = enterTabSwitcher(cta);
         verifyTabSwitcherCardCount(cta, 2);
         // Create a tab group.
-        mergeNormalTabsToGroupWithDialog(cta, 2);
+        mergeNormalTabsToGroupWithDialog(tabSwitcher, 2);
         verifyGroupVisualDataDialogOpenedAndDismiss(cta);
         verifyTabSwitcherCardCount(cta, 1);
 
@@ -546,10 +611,10 @@ public class TabSwitcherLayoutTest {
     public void testTabGroupOverflowMenuInTabSwitcher_ungroupAccept() {
         final ChromeTabbedActivity cta = mActivityTestRule.getActivity();
         createTabs(cta, false, 2);
-        enterTabSwitcher(cta);
+        TabSwitcherStation tabSwitcher = enterTabSwitcher(cta);
         verifyTabSwitcherCardCount(cta, 2);
         // Create a tab group.
-        mergeNormalTabsToGroupWithDialog(cta, 2);
+        mergeNormalTabsToGroupWithDialog(tabSwitcher, 2);
         verifyGroupVisualDataDialogOpenedAndDismiss(cta);
         verifyTabSwitcherCardCount(cta, 1);
 
@@ -577,10 +642,10 @@ public class TabSwitcherLayoutTest {
     public void testTabGroupOverflowMenuInTabSwitcher_ungroupDecline() {
         final ChromeTabbedActivity cta = mActivityTestRule.getActivity();
         createTabs(cta, false, 2);
-        enterTabSwitcher(cta);
+        TabSwitcherStation tabSwitcher = enterTabSwitcher(cta);
         verifyTabSwitcherCardCount(cta, 2);
         // Create a tab group.
-        mergeNormalTabsToGroupWithDialog(cta, 2);
+        mergeNormalTabsToGroupWithDialog(tabSwitcher, 2);
         verifyGroupVisualDataDialogOpenedAndDismiss(cta);
         verifyTabSwitcherCardCount(cta, 1);
 
@@ -608,10 +673,10 @@ public class TabSwitcherLayoutTest {
     public void testTabGroupOverflowMenuInTabSwitcher_ungroupDoNotShowAgain() {
         final ChromeTabbedActivity cta = mActivityTestRule.getActivity();
         createTabs(cta, false, 2);
-        enterTabSwitcher(cta);
+        TabSwitcherStation tabSwitcher = enterTabSwitcher(cta);
         verifyTabSwitcherCardCount(cta, 2);
         // Create a tab group.
-        mergeNormalTabsToGroupWithDialog(cta, 2);
+        mergeNormalTabsToGroupWithDialog(tabSwitcher, 2);
         verifyGroupVisualDataDialogOpenedAndDismiss(cta);
         verifyTabSwitcherCardCount(cta, 1);
 
@@ -653,10 +718,10 @@ public class TabSwitcherLayoutTest {
     public void testTabGroupOverflowMenuInTabSwitcher_deleteGroupAccept() {
         final ChromeTabbedActivity cta = mActivityTestRule.getActivity();
         createTabs(cta, false, 2);
-        enterTabSwitcher(cta);
+        TabSwitcherStation tabSwitcher = enterTabSwitcher(cta);
         verifyTabSwitcherCardCount(cta, 2);
         // Create a tab group.
-        mergeNormalTabsToGroupWithDialog(cta, 2);
+        mergeNormalTabsToGroupWithDialog(tabSwitcher, 2);
         verifyGroupVisualDataDialogOpenedAndDismiss(cta);
         verifyTabSwitcherCardCount(cta, 1);
 
@@ -684,10 +749,10 @@ public class TabSwitcherLayoutTest {
     public void testTabGroupOverflowMenuInTabSwitcher_noDeleteIncognito() {
         final ChromeTabbedActivity cta = mActivityTestRule.getActivity();
         prepareTabs(1, 2, "about:blank");
-        enterTabSwitcher(cta);
+        TabSwitcherStation tabSwitcher = enterTabSwitcher(cta);
         verifyTabSwitcherCardCount(cta, 2);
         // Create a tab group.
-        mergeNormalTabsToGroupWithDialog(cta, 2);
+        mergeNormalTabsToGroupWithDialog(tabSwitcher, 2);
         verifyGroupVisualDataDialogOpenedAndDismiss(cta);
         verifyTabSwitcherCardCount(cta, 1);
 
@@ -721,10 +786,10 @@ public class TabSwitcherLayoutTest {
     public void testTabGroupOverflowMenuInTabSwitcher_deleteGroupDecline() {
         final ChromeTabbedActivity cta = mActivityTestRule.getActivity();
         createTabs(cta, false, 2);
-        enterTabSwitcher(cta);
+        TabSwitcherStation tabSwitcher = enterTabSwitcher(cta);
         verifyTabSwitcherCardCount(cta, 2);
         // Create a tab group.
-        mergeNormalTabsToGroupWithDialog(cta, 2);
+        mergeNormalTabsToGroupWithDialog(tabSwitcher, 2);
         verifyGroupVisualDataDialogOpenedAndDismiss(cta);
         verifyTabSwitcherCardCount(cta, 1);
 
@@ -754,12 +819,12 @@ public class TabSwitcherLayoutTest {
         String expectedDescription = "Open the tab group action menu for tab group Test";
         SnackbarManager snackbarManager = cta.getSnackbarManager();
         createTabs(cta, false, 4);
-        enterTabSwitcher(cta);
+        TabSwitcherStation tabSwitcher = enterTabSwitcher(cta);
         verifyTabSwitcherCardCount(cta, 4);
 
         // Merge last two tabs into a group.
         TabListEditorTestingRobot robot = new TabListEditorTestingRobot();
-        enterTabListEditor(cta);
+        enterTabListEditor(tabSwitcher);
         robot.resultRobot.verifyTabListEditorIsVisible();
 
         robot.actionRobot.clickItemAtAdapterPosition(2);
@@ -780,7 +845,7 @@ public class TabSwitcherLayoutTest {
 
         // Merge first two tabs into a group.
         robot = new TabListEditorTestingRobot();
-        enterTabListEditor(cta);
+        enterTabListEditor(tabSwitcher);
         robot.resultRobot.verifyTabListEditorIsVisible();
 
         robot.actionRobot.clickItemAtAdapterPosition(0);
@@ -827,10 +892,10 @@ public class TabSwitcherLayoutTest {
     public void testTabGroupDialogSingleTab() {
         final ChromeTabbedActivity cta = mActivityTestRule.getActivity();
         createTabs(cta, false, 1);
-        enterTabSwitcher(cta);
+        TabSwitcherStation tabSwitcher = enterTabSwitcher(cta);
         verifyTabSwitcherCardCount(cta, 1);
         // Create a tab group.
-        mergeNormalTabsToGroupWithDialog(cta, 1);
+        mergeNormalTabsToGroupWithDialog(tabSwitcher, 1);
         verifyGroupVisualDataDialogOpenedAndDismiss(cta);
         verifyTabSwitcherCardCount(cta, 1);
     }
@@ -841,10 +906,10 @@ public class TabSwitcherLayoutTest {
     public void testTabGroupOverflowMenuInTabSwitcher_deleteGroupNoShowSyncDisabled() {
         final ChromeTabbedActivity cta = mActivityTestRule.getActivity();
         createTabs(cta, false, 2);
-        enterTabSwitcher(cta);
+        TabSwitcherStation tabSwitcher = enterTabSwitcher(cta);
         verifyTabSwitcherCardCount(cta, 2);
         // Create a tab group.
-        mergeNormalTabsToGroupWithDialog(cta, 2);
+        mergeNormalTabsToGroupWithDialog(tabSwitcher, 2);
         verifyGroupVisualDataDialogOpenedAndDismiss(cta);
         verifyTabSwitcherCardCount(cta, 1);
 
@@ -1213,9 +1278,8 @@ public class TabSwitcherLayoutTest {
                 });
     }
 
-    private void enterTabListEditor(ChromeTabbedActivity cta) {
-        MenuUtils.invokeCustomMenuActionSync(
-                InstrumentationRegistry.getInstrumentation(), cta, R.id.menu_select_tabs);
+    private void enterTabListEditor(TabSwitcherStation tabSwitcher) {
+        tabSwitcher.openAppMenu().clickSelectTabs();
     }
 
     private void simulateJpegHasCachedWithAspectRatio(double aspectRatio) throws IOException {
@@ -1269,9 +1333,9 @@ public class TabSwitcherLayoutTest {
         verifyTabSwitcherCardCount(cta, expectedCount);
     }
 
-    private void mergeNormalTabsToGroupWithDialog(ChromeTabbedActivity cta, int tabCount) {
+    private void mergeNormalTabsToGroupWithDialog(TabSwitcherStation tabSwitcher, int tabCount) {
         TabListEditorTestingRobot robot = new TabListEditorTestingRobot();
-        enterTabListEditor(cta);
+        enterTabListEditor(tabSwitcher);
         robot.resultRobot.verifyTabListEditorIsVisible();
 
         for (int i = 0; i < tabCount; i++) {

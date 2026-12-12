@@ -12,12 +12,13 @@
 #include "third_party/blink/renderer/bindings/core/v8/script_function.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_promise.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
-#include "third_party/blink/renderer/bindings/core/v8/v8_throw_dom_exception.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_storage_access_types.h"
 #include "third_party/blink/renderer/core/inspector/console_message.h"
 #include "third_party/blink/renderer/core/loader/cookie_jar.h"
 #include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/modules/storage_access/storage_access_handle.h"
+#include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
+#include "third_party/blink/renderer/platform/bindings/script_state.h"
 
 namespace blink {
 
@@ -160,6 +161,20 @@ ScriptPromise<StorageAccessHandle> DocumentStorageAccess::requestStorageAccess(
                           DOMExceptionCode::kSecurityError,
                           DocumentStorageAccess::kNoAccessRequested));
   }
+  const bool requests_ungated_access =
+      storage_access_types->all() || storage_access_types->cookies() ||
+      storage_access_types->locks() ||
+      storage_access_types->createObjectURL() ||
+      storage_access_types->revokeObjectURL() ||
+      storage_access_types->broadcastChannel();
+  if (!requests_ungated_access &&
+      script_state->World().IsRestrictedIsolatedWorld()) {
+    return ScriptPromise<StorageAccessHandle>::RejectWithDOMException(
+        script_state,
+        MakeGarbageCollected<DOMException>(
+            DOMExceptionCode::kSecurityError,
+            StorageAccessHandle::kStorageDisabledInIsolatedWorld));
+  }
   return RequestStorageAccessImpl(
       script_state,
       /*request_unpartitioned_cookie_access=*/storage_access_types->all() ||
@@ -174,7 +189,7 @@ ScriptPromise<StorageAccessHandle> DocumentStorageAccess::requestStorageAccess(
             DCHECK(storage_access_types);
             DCHECK(resolver);
             resolver->Resolve(MakeGarbageCollected<StorageAccessHandle>(
-                *window, storage_access_types));
+                *window, storage_access_types, resolver->GetScriptState()));
           },
           WrapWeakPersistent(GetSupplementable()->domWindow()),
           WrapPersistent(storage_access_types)));
@@ -217,9 +232,8 @@ ScriptPromise<T> DocumentStorageAccess::RequestStorageAccessImpl(
         ConsoleMessage::Source::kSecurity, ConsoleMessage::Level::kError,
         "requestStorageAccess: May not be used in an insecure context."));
 
-    resolver->Reject(V8ThrowDOMException::CreateOrEmpty(
-        script_state->GetIsolate(), DOMExceptionCode::kNotAllowedError,
-        "requestStorageAccess not allowed"));
+    resolver->RejectWithDOMException(DOMExceptionCode::kNotAllowedError,
+                                     "requestStorageAccess not allowed");
     return promise;
   }
 
@@ -235,9 +249,8 @@ ScriptPromise<T> DocumentStorageAccess::RequestStorageAccessImpl(
         ConsoleMessage::Source::kSecurity, ConsoleMessage::Level::kError,
         "requestStorageAccess: Cannot be used by opaque origins."));
 
-    resolver->Reject(V8ThrowDOMException::CreateOrEmpty(
-        script_state->GetIsolate(), DOMExceptionCode::kNotAllowedError,
-        "requestStorageAccess not allowed"));
+    resolver->RejectWithDOMException(DOMExceptionCode::kNotAllowedError,
+                                     "requestStorageAccess not allowed");
     return promise;
   }
 
@@ -246,9 +259,8 @@ ScriptPromise<T> DocumentStorageAccess::RequestStorageAccessImpl(
         ConsoleMessage::Source::kSecurity, ConsoleMessage::Level::kError,
         "requestStorageAccess: May not be used in a credentialless iframe"));
 
-    resolver->Reject(V8ThrowDOMException::CreateOrEmpty(
-        script_state->GetIsolate(), DOMExceptionCode::kNotAllowedError,
-        "requestStorageAccess not allowed"));
+    resolver->RejectWithDOMException(DOMExceptionCode::kNotAllowedError,
+                                     "requestStorageAccess not allowed");
     return promise;
   }
 
@@ -264,10 +276,8 @@ ScriptPromise<T> DocumentStorageAccess::RequestStorageAccessImpl(
               "is sandboxed, and the 'allow-storage-access-by-user-activation' "
               "keyword is not set."));
 
-
-    resolver->Reject(V8ThrowDOMException::CreateOrEmpty(
-        script_state->GetIsolate(), DOMExceptionCode::kNotAllowedError,
-        "requestStorageAccess not allowed"));
+    resolver->RejectWithDOMException(DOMExceptionCode::kNotAllowedError,
+                                     "requestStorageAccess not allowed");
     return promise;
   }
 
@@ -278,9 +288,8 @@ ScriptPromise<T> DocumentStorageAccess::RequestStorageAccessImpl(
         "requestStorageAccess: Refused to execute request. The document is "
         "blocked from using the Storage Access API by permissions policy."));
 
-    resolver->Reject(V8ThrowDOMException::CreateOrEmpty(
-        script_state->GetIsolate(), DOMExceptionCode::kNotAllowedError,
-        "requestStorageAccess not allowed"));
+    resolver->RejectWithDOMException(DOMExceptionCode::kNotAllowedError,
+                                     "requestStorageAccess not allowed");
     return promise;
   }
 
@@ -321,15 +330,10 @@ void DocumentStorageAccess::ProcessStorageAccessPermissionState(
     mojom::blink::PermissionStatusWithDetailsPtr status) {
   DCHECK(resolver);
 
-  ScriptState* script_state = resolver->GetScriptState();
-  DCHECK(script_state);
-  ScriptState::Scope scope(script_state);
-
   // document could be no longer alive.
   if (!GetSupplementable()->dom_window_) {
-    resolver->Reject(V8ThrowDOMException::CreateOrEmpty(
-        script_state->GetIsolate(), DOMExceptionCode::kNotAllowedError,
-        "document shutdown"));
+    resolver->RejectWithDOMException(DOMExceptionCode::kNotAllowedError,
+                                     "document shutdown");
     return;
   }
 
@@ -344,9 +348,8 @@ void DocumentStorageAccess::ProcessStorageAccessPermissionState(
     GetSupplementable()->AddConsoleMessage(MakeGarbageCollected<ConsoleMessage>(
         ConsoleMessage::Source::kSecurity, ConsoleMessage::Level::kError,
         "requestStorageAccess: Permission denied."));
-    resolver->Reject(V8ThrowDOMException::CreateOrEmpty(
-        script_state->GetIsolate(), DOMExceptionCode::kNotAllowedError,
-        "requestStorageAccess not allowed"));
+    resolver->RejectWithDOMException(DOMExceptionCode::kNotAllowedError,
+                                     "requestStorageAccess not allowed");
   }
 }
 

@@ -380,17 +380,18 @@ void StandaloneTrustedVaultBackend::StoreKeys(
   CHECK(GetSupportedSecurityDomainIdValues().contains(security_domain));
   // Setters will create a user vault if it doesn't exist yet.
 
-  // Having retrieved (or downloaded) new keys indicates that information
-  // about past registration attempts (and probably failures) may no longer be
-  // relevant.
-  storage_->SetLastRegistrationReturnedLocalDataObsolete(
-      gaia_id, security_domain, false);
-
   const bool keys_changed =
       keys != storage_->GetVaultKeys(gaia_id, security_domain);
 
-  // Replace all keys (this also clears the "marked as stale" flag).
-  storage_->SetVaultKeys(gaia_id, security_domain, keys, last_key_version);
+  storage_->BatchMutateStorage([&] {
+    // Having retrieved (or downloaded) new keys indicates that information
+    // about past registration attempts (and probably failures) may no longer be
+    // relevant.
+    storage_->SetLastRegistrationReturnedLocalDataObsolete(
+        gaia_id, security_domain, false);
+    storage_->SetVaultKeys(gaia_id, security_domain, keys, last_key_version);
+    storage_->SetKeysMarkedAsStaleByConsumer(gaia_id, security_domain, false);
+  });
   if (keys_changed) {
     delegate_->NotifyVaultKeysChanged(security_domain, trigger);
   }
@@ -743,9 +744,28 @@ void StandaloneTrustedVaultBackend::ClearLocalDataForAccount(
   // account as it can succeed in these cases.
   if (primary_account_.has_value() &&
       primary_account_->gaia == account_info.gaia) {
+    if (base::FeatureList::IsEnabled(kTrustedVaultClearLocalStateOnReset)) {
+      CancelOngoingRegistrations(security_domain);
+      ResetDegradedRecoverabilityHandler(security_domain);
+    }
     MaybeRegisterLocalRecoveryFactors(security_domain);
   }
   NotifyIdleForTestingIfNecessary();
+}
+
+void StandaloneTrustedVaultBackend::CancelOngoingRegistrations(
+    SecurityDomainId security_domain) {
+  for (auto& factor : local_recovery_factors_) {
+    factor->CancelOngoingRegistrations(security_domain);
+  }
+}
+
+void StandaloneTrustedVaultBackend::ResetDegradedRecoverabilityHandler(
+    SecurityDomainId security_domain) {
+  auto handler_it = degraded_recoverability_handlers_.find(security_domain);
+  if (handler_it != degraded_recoverability_handlers_.end()) {
+    handler_it->second->Reset();
+  }
 }
 
 std::optional<CoreAccountInfo>

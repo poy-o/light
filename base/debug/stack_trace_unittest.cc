@@ -6,12 +6,15 @@
 
 #include <ptrauth.h>
 #include <stddef.h>
+#include <stdint.h>
 
+#include <array>
 #include <limits>
 #include <sstream>
 #include <string>
 
 #include "base/allocator/buildflags.h"
+#include "base/compiler_specific.h"
 #include "base/containers/span.h"
 #include "base/debug/debugging_buildflags.h"
 #include "base/immediate_crash.h"
@@ -33,6 +36,12 @@
 
 #if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
 #include "base/test/multiprocess_test.h"
+#endif
+
+#if BUILDFLAG(IS_WIN)
+#include <windows.h>
+
+#include "base/debug/alias.h"
 #endif
 
 namespace base::debug {
@@ -122,7 +131,46 @@ TEST_F(StackTraceTest, TruncatedTrace) {
   StackTrace truncated(2);
   EXPECT_EQ(2u, truncated.addresses().size());
 }
+
+namespace {
+
+NOINLINE DISABLE_TAIL_CALLS size_t
+CollectStackTraceRecursively(int depth, span<const void*> frames) {
+  if (depth > 0) {
+    return CollectStackTraceRecursively(depth - 1, frames);
+  }
+  return CollectStackTrace(frames);
+}
+
+}  // namespace
+
+// Verifies that unwinding through direct recursion (identical instruction
+// pointers at distinct stack pointers) is not prematurely terminated by
+// repeated-frame loop detection.
+TEST_F(StackTraceTest, CollectStackTraceRecursive) {
+  constexpr size_t kRecursionDepth = 5;
+  std::array<const void*, 256> frames;
+  size_t base_count = CollectStackTraceRecursively(0, frames);
+  ASSERT_LE(base_count + kRecursionDepth, frames.size());
+  size_t recursive_count =
+      CollectStackTraceRecursively(kRecursionDepth, frames);
+  EXPECT_EQ(recursive_count, base_count + kRecursionDepth);
+}
 #endif  // !defined(OFFICIAL_BUILD) && !BUILDFLAG(EXCLUDE_UNWIND_TABLES)
+
+#if BUILDFLAG(IS_ANDROID) && !(BUILDFLAG(EXCLUDE_UNWIND_TABLES) && \
+                               BUILDFLAG(CAN_UNWIND_WITH_FRAME_POINTERS))
+TEST_F(StackTraceTest, AndroidUnwindStopsOnRepeatedFrame) {
+  static constexpr uintptr_t kIps[] = {0x1000, 0x1100, 0x1100,
+                                       0x1200, 0x1200, 0x1300};
+  static constexpr uintptr_t kSps[] = {0x2000, 0x2010, 0x2020,
+                                       0x2030, 0x2030, 0x2040};
+  std::array<const void*, 8> out;
+  // Skips self (0x1000), keeps recursive frame (0x1100 at 0x2010 & 0x2020),
+  // keeps first 0x1200, and stops on repeated (0x1200, 0x2030).
+  EXPECT_EQ(CollectStackTraceFromFramesForTesting(kIps, kSps, out), 3u);
+}
+#endif
 
 // The test is used for manual testing, e.g., to see the raw output.
 TEST_F(StackTraceTest, DebugOutputToStream) {
@@ -507,6 +555,85 @@ TEST(StackTraceTest, UnsymbolizedStackTraces) {
   auto as_string = trace.ToString();
   EXPECT_THAT(as_string,
               ::testing::ContainsRegex("Dumping unresolved backtrace"));
+
+  // Restore global state.
+  EXPECT_TRUE(base::debug::EnableInProcessStackDumping());
+}
+
+namespace {
+
+LONG WINAPI DummyExceptionFilter(EXCEPTION_POINTERS*) {
+  NO_CODE_FOLDING();
+  return EXCEPTION_CONTINUE_SEARCH;
+}
+
+LONG WINAPI ExternalExceptionFilter(EXCEPTION_POINTERS*) {
+  NO_CODE_FOLDING();
+  return EXCEPTION_CONTINUE_SEARCH;
+}
+
+}  // namespace
+
+TEST(StackTraceTest, DisableWithoutEnablePreservesExceptionFilter) {
+  // Disable first so StackDumpExceptionFilter is not installed (the test suite
+  // enables it at startup).
+  ASSERT_TRUE(base::debug::DisableInProcessStackDumpingForTesting());
+
+  LPTOP_LEVEL_EXCEPTION_FILTER original_filter =
+      ::SetUnhandledExceptionFilter(&DummyExceptionFilter);
+
+  // Calling DisableInProcessStackDumpingForTesting() when stack dumping is not
+  // installed must not clobber an existing unhandled exception filter (such as
+  // Crashpad's).
+  EXPECT_TRUE(base::debug::DisableInProcessStackDumpingForTesting());
+  EXPECT_EQ(::SetUnhandledExceptionFilter(original_filter),
+            &DummyExceptionFilter);
+
+  // Restore global state.
+  EXPECT_TRUE(base::debug::EnableInProcessStackDumping());
+}
+
+TEST(StackTraceTest, RepeatedEnablePreservesPreviousFilter) {
+  ASSERT_TRUE(base::debug::DisableInProcessStackDumpingForTesting());
+
+  LPTOP_LEVEL_EXCEPTION_FILTER original_filter =
+      ::SetUnhandledExceptionFilter(&DummyExceptionFilter);
+
+  // Calling EnableInProcessStackDumping() twice must not overwrite the saved
+  // previous filter with StackDumpExceptionFilter.
+  EXPECT_TRUE(base::debug::EnableInProcessStackDumping());
+  EXPECT_TRUE(base::debug::EnableInProcessStackDumping());
+  EXPECT_TRUE(base::debug::DisableInProcessStackDumpingForTesting());
+  EXPECT_EQ(::SetUnhandledExceptionFilter(original_filter),
+            &DummyExceptionFilter);
+
+  // Restore global state.
+  EXPECT_TRUE(base::debug::EnableInProcessStackDumping());
+}
+
+TEST(StackTraceTest, DisableDoesNotClobberExternalExceptionFilter) {
+  ASSERT_NE(&DummyExceptionFilter, &ExternalExceptionFilter);
+  ASSERT_TRUE(base::debug::DisableInProcessStackDumpingForTesting());
+
+  LPTOP_LEVEL_EXCEPTION_FILTER original_filter =
+      ::SetUnhandledExceptionFilter(&DummyExceptionFilter);
+
+  EXPECT_TRUE(base::debug::EnableInProcessStackDumping());
+  LPTOP_LEVEL_EXCEPTION_FILTER stack_dump_filter =
+      ::SetUnhandledExceptionFilter(&ExternalExceptionFilter);
+  EXPECT_NE(stack_dump_filter, &DummyExceptionFilter);
+
+  // If another component installed a filter after
+  // EnableInProcessStackDumping(), disabling stack dumping must not clobber it.
+  EXPECT_TRUE(base::debug::DisableInProcessStackDumpingForTesting());
+  EXPECT_EQ(::SetUnhandledExceptionFilter(stack_dump_filter),
+            &ExternalExceptionFilter);
+
+  // Once the external filter is removed, disabling restores the original
+  // previous filter.
+  EXPECT_TRUE(base::debug::DisableInProcessStackDumpingForTesting());
+  EXPECT_EQ(::SetUnhandledExceptionFilter(original_filter),
+            &DummyExceptionFilter);
 
   // Restore global state.
   EXPECT_TRUE(base::debug::EnableInProcessStackDumping());

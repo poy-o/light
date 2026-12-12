@@ -123,6 +123,7 @@ class WebLocalFrameImpl;
 class WebPlugin;
 class WebViewImpl;
 class WidgetBase;
+enum class NavigationLowLatencyEvent;
 class WidgetEventHandler;
 class ScreenMetricsEmulator;
 
@@ -433,7 +434,6 @@ class CORE_EXPORT WebFrameWidgetImpl
                                      const WebString& value) override;
   void ClearEditCommands() override;
   bool IsPasting() override;
-  bool HandlingSelectRange() override;
   void CalculateSelectionBounds(gfx::Rect& anchor_in_root_frame,
                                 gfx::Rect& focus_in_root_frame) override;
   void ReleaseMouseLockAndPointerCaptureForTesting() override;
@@ -458,6 +458,7 @@ class CORE_EXPORT WebFrameWidgetImpl
                              const gfx::Rect& drag_obj_rect);
 
   bool DoingDragAndDrop() { return doing_drag_and_drop_; }
+  bool HandlingSelectRange();
   static void SetIgnoreInputEvents(
       const base::UnguessableToken& browsing_context_group_token,
       bool value);
@@ -483,10 +484,6 @@ class CORE_EXPORT WebFrameWidgetImpl
       CrossVariantMojoReceiver<
           mojom::blink::RenderInputRouterClientInterfaceBase>
           initial_viz_rir_client) override;
-  void InitializeCompositingFromPreviousWidget(
-      const display::ScreenInfos& screen_infos,
-      const cc::LayerTreeSettings* settings,
-      WebFrameWidget& previous_widget) override;
   void SetCompositorVisible(bool visible) override;
   void WarmUpCompositor() override;
   gfx::Size Size() override;
@@ -669,6 +666,10 @@ class CORE_EXPORT WebFrameWidgetImpl
   // Pause all rendering (main and compositor thread) in the compositor.
   [[nodiscard]] std::unique_ptr<cc::ScopedPauseRendering> PauseRendering();
 
+  // FrameWidget overrides.
+  void RegisterForCommitObservation(CommitObserver* observer) override;
+  void UnregisterFromCommitObservation(CommitObserver* observer) override;
+
   // Returns the maximum bounds for buffers allocated for rasterization and
   // compositing. This is is max texture size for GPU compositing and a browser
   // chosen limit in software mode.
@@ -824,6 +825,10 @@ class CORE_EXPORT WebFrameWidgetImpl
   void UpdateNavigationStateForCompositor(ukm::SourceId source_id,
                                           const KURL& url);
 
+  // Arms or tightens Android page-load low-latency frame deadlines on the
+  // compositor for top-most main frames.
+  void UpdateNavigationLowLatency(NavigationLowLatencyEvent event);
+
   // Propagates the HistoryItem's ItemSequenceNumber to the compositor. This is
   // used as part of a RenderFrameMetadata which is sent to the browser when the
   // compositor submits a frame.
@@ -962,7 +967,6 @@ class CORE_EXPORT WebFrameWidgetImpl
                          cc::PaintBenchmarkResult& result) override;
   KURL GetURLForDebugTrace() override;
   float GetTestingDeviceScaleFactorOverride() override;
-  void CountDroppedPointerDownForEventTiming(unsigned count) override;
   // mojom::blink::FrameWidget overrides.
   void DragTargetDragEnter(const WebDragData&,
                            const gfx::PointF& point_in_viewport,
@@ -1058,6 +1062,7 @@ class CORE_EXPORT WebFrameWidgetImpl
   void WaitForPageScaleAnimationForTesting(
       WaitForPageScaleAnimationForTestingCallback callback) override;
   void MoveCaret(const gfx::Point& point_in_dips) override;
+  void StopMiddleClickAutoscroll() override;
 
 #if BUILDFLAG(IS_IOS)
   void StartAutoscrollForSelectionToPoint(
@@ -1130,10 +1135,6 @@ class CORE_EXPORT WebFrameWidgetImpl
   Page* GetPage() const;
 
   mojom::blink::FrameWidgetHost* GetAssociatedFrameWidgetHost() const;
-
-  void InitializeCompositingInternal(const display::ScreenInfos& screen_infos,
-                                     const cc::LayerTreeSettings* settings,
-                                     WebFrameWidget* previous_widget);
 
   // Notifies RenderWidgetHostImpl that the frame widget has painted something.
   void DidMeaningfulLayout(WebMeaningfulLayout layout_type);
@@ -1351,6 +1352,7 @@ class CORE_EXPORT WebFrameWidgetImpl
 
   // Receiving document; see ResetScrollTimingForNewDocument().
   WeakMember<Document> scroll_timing_document_;
+  HeapHashSet<WeakMember<CommitObserver>> commit_observers_;
   base::TimeTicks scroll_timing_cutoff_;
   // Delayed read for records published after a scroll-end notification.
   TaskHandle scroll_timing_retry_;

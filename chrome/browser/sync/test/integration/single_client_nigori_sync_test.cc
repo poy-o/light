@@ -3,8 +3,12 @@
 // found in the LICENSE file.
 
 #include <algorithm>
+#include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "base/base64.h"
 #include "base/command_line.h"
@@ -45,6 +49,9 @@
 #include "components/password_manager/core/browser/password_store/password_form_converters.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
 #include "components/signin/public/base/signin_switches.h"
+#include "components/signin/public/identity_manager/account_capabilities_test_mutator.h"
+#include "components/signin/public/identity_manager/account_info.h"
+#include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/signin/public/identity_manager/identity_test_utils.h"
 #include "components/sync/base/data_type.h"
 #include "components/sync/base/features.h"
@@ -53,17 +60,20 @@
 #include "components/sync/engine/loopback_server/loopback_server_entity.h"
 #include "components/sync/model/crypto/key_derivation_params.h"
 #include "components/sync/model/crypto/nigori.h"
+#include "components/sync/model/model_error.h"
 #include "components/sync/nigori/cross_user_sharing_keys.h"
 #include "components/sync/nigori/cross_user_sharing_public_private_key_pair.h"
 #include "components/sync/nigori/cryptographer_impl.h"
 #include "components/sync/protocol/nigori_local_data.pb.h"
 #include "components/sync/service/sync_service.h"
+#include "components/sync/service/sync_service_crypto.h"
 #include "components/sync/service/sync_user_settings.h"
 #include "components/sync/service/trusted_vault_synthetic_field_trial.h"
 #include "components/sync/test/fake_server_nigori_helper.h"
 #include "components/sync/test/nigori_test_utils.h"
 #include "components/trusted_vault/command_line_switches.h"
 #include "components/trusted_vault/features.h"
+#include "components/trusted_vault/proto/vault.pb.h"
 #include "components/trusted_vault/securebox.h"
 #include "components/trusted_vault/standalone_trusted_vault_client.h"
 #include "components/trusted_vault/standalone_trusted_vault_server_constants.h"
@@ -115,7 +125,11 @@ using syncer::KeyParamsForTesting;
 using syncer::KeystoreKeyParamsForTesting;
 using syncer::Pbkdf2PassphraseKeyParamsForTesting;
 using syncer::TrustedVaultKeyParamsForTesting;
+using testing::Contains;
+using testing::ElementsAre;
 using testing::Eq;
+using testing::Field;
+using testing::Ne;
 using testing::NotNull;
 using testing::SizeIs;
 
@@ -579,13 +593,12 @@ IN_PROC_BROWSER_TEST_P(SingleClientNigoriSyncTest,
   EXPECT_TRUE(WaitForPasswordForms({password_form}));
 }
 
-// Tests that client can decrypt |pending_keys| with implicit passphrase in
-// backward-compatible keystore mode, when |keystore_decryptor_token| is
-// non-decryptable (corrupted). Additionally verifies that there is no
-// regression causing crbug.com/40668359.
+// Tests that when `keystore_decryptor_token` is non-decryptable (corrupted) in
+// backward-compatible keystore mode, the client reports keystore keys required
+// and does not accept a passphrase for decryption.
 IN_PROC_BROWSER_TEST_P(
     SingleClientNigoriSyncTest,
-    ShouldDecryptWithImplicitPassphraseInBackwardCompatibleKeystoreMode) {
+    ShouldRequireKeystoreKeysWhenBackwardCompatibleKeystoreDecryptorCorrupted) {
   const std::vector<std::vector<uint8_t>>& keystore_keys =
       GetFakeServer()->GetKeystoreKeys();
   ASSERT_THAT(keystore_keys, SizeIs(1));
@@ -612,10 +625,9 @@ IN_PROC_BROWSER_TEST_P(
       kPrimaryKeyParams.derivation_params, GetFakeServer());
   ASSERT_TRUE(SetupSync(NO_WAITING));
 
-  EXPECT_TRUE(PassphraseRequiredChecker(GetSyncService(0)).Wait());
-  EXPECT_TRUE(GetSyncService(0)->GetUserSettings()->SetDecryptionPassphrase(
-      "password"));
-  EXPECT_TRUE(WaitForPasswordForms({password_form}));
+  EXPECT_TRUE(KeystoreKeysRequiredChecker(GetSyncService(0)).Wait());
+  EXPECT_FALSE(GetSyncService(0)->GetActiveDataTypes().Has(syncer::PASSWORDS));
+  EXPECT_FALSE(GetSyncService(0)->GetUserSettings()->IsPassphraseRequired());
 }
 
 IN_PROC_BROWSER_TEST_P(
@@ -1167,6 +1179,58 @@ IN_PROC_BROWSER_TEST_P(
   EXPECT_TRUE(password_forms_added_checker.Wait());
 }
 
+IN_PROC_BROWSER_TEST_P(
+    SingleClientNigoriCrossUserSharingPublicPrivateKeyPairSyncTest,
+    ShouldReplaceCrossUserSharingKeyPairWhenCustomPassphraseSet) {
+  ASSERT_TRUE(SetupSync());
+
+  const sync_pb::CrossUserSharingPublicKey initial_public_key =
+      GetPublicKeyFromServer();
+  ASSERT_FALSE(initial_public_key.x25519_public_key().empty());
+
+  // Setting a custom passphrase must replace the published cross-user sharing
+  // public key while preserving version 0.
+  GetSyncService(0)->GetUserSettings()->SetEncryptionPassphrase("hunter2");
+  ASSERT_TRUE(PassphraseTypeChecker(GetSyncService(0),
+                                    syncer::PassphraseType::kCustomPassphrase)
+                  .Wait());
+  ASSERT_TRUE(ServerPassphraseTypeChecker(
+                  GetFakeServer(), syncer::PassphraseType::kCustomPassphrase)
+                  .Wait());
+
+  const sync_pb::CrossUserSharingPublicKey replaced_public_key =
+      GetPublicKeyFromServer();
+  EXPECT_EQ(replaced_public_key.version(), initial_public_key.version());
+  EXPECT_NE(replaced_public_key.x25519_public_key(),
+            initial_public_key.x25519_public_key());
+
+  // An invitation encrypted to the previous keystore-era public key must not
+  // decrypt, whereas an invitation encrypted to the new public key must be
+  // decrypted and saved.
+  InjectInvitationToServer(CreateEncryptedIncomingInvitationSpecifics(
+      CreateDefaultIncomingInvitation("user_old_key", "password_old_key"),
+      CreateDefaultSenderDisplayInfo(),
+      /*recipient_public_key=*/initial_public_key,
+      syncer::CrossUserSharingPublicPrivateKeyPair::GenerateNewKeyPair()));
+
+  PasswordFormsAddedChecker password_forms_added_checker(
+      GetPasswordStore(),
+      /*expected_new_password_forms=*/1);
+  InjectInvitationToServer(CreateEncryptedIncomingInvitationSpecifics(
+      CreateDefaultIncomingInvitation("user_new_key", "password_new_key"),
+      CreateDefaultSenderDisplayInfo(),
+      /*recipient_public_key=*/replaced_public_key,
+      syncer::CrossUserSharingPublicPrivateKeyPair::GenerateNewKeyPair()));
+
+  EXPECT_TRUE(password_forms_added_checker.Wait());
+
+  std::vector<std::unique_ptr<password_manager::PasswordForm>> all_logins =
+      passwords_helper::GetAllLogins(GetPasswordStore());
+  ASSERT_EQ(all_logins.size(), 1u);
+  EXPECT_EQ(all_logins.front()->username_value, u"user_new_key");
+  EXPECT_EQ(all_logins.front()->password_value.value(), u"password_new_key");
+}
+
 // Performs initial sync for Nigori, but doesn't allow initialized Nigori to be
 // committed.
 IN_PROC_BROWSER_TEST_P(SingleClientNigoriSyncTestWithNotAwaitQuiescence,
@@ -1273,6 +1337,21 @@ class SingleClientNigoriWithWebApiTest : public SingleClientNigoriSyncTest {
   trusted_vault::TrustedVaultClient* GetSyncTrustedVaultClient() {
     return TrustedVaultServiceFactory::GetForProfile(GetProfile(0))
         ->GetTrustedVaultClient(trusted_vault::SecurityDomainId::kChromeSync);
+  }
+
+  [[nodiscard]] bool SetTrustedVaultPassphraseEligibilityCapability(
+      bool eligible) {
+    signin::IdentityManager* identity_manager =
+        IdentityManagerFactory::GetForProfile(GetProfile(0));
+    AccountInfo account_info = identity_manager->FindExtendedAccountInfo(
+        GetSyncService(0)->GetAccountInfo());
+    if (account_info.IsEmpty()) {
+      return false;
+    }
+    AccountCapabilitiesTestMutator(&account_info)
+        .set_is_trusted_vault_passphrase_eligible(eligible);
+    signin::UpdateAccountInfoForAccount(identity_manager, account_info);
+    return true;
   }
 
  protected:
@@ -2143,6 +2222,139 @@ IN_PROC_BROWSER_TEST_P(SingleClientNigoriWithWebApiTest,
   EXPECT_FALSE(GetSecurityDomainsServer()->ReceivedInvalidRequest());
 }
 
+IN_PROC_BROWSER_TEST_P(
+    SingleClientNigoriWithWebApiTest,
+    ShouldSilentlyEnrollInTrustedVaultAndReencryptPasswords) {
+  std::unique_ptr<trusted_vault::SecureBoxKeyPair> gaia_password_key_pair =
+      trusted_vault::SecureBoxKeyPair::GenerateRandom();
+  const std::vector<uint8_t> gaia_password_public_key =
+      gaia_password_key_pair->public_key().ExportToBytes();
+  GetSecurityDomainsServer()->SetGaiaPasswordKeyPair(
+      std::move(gaia_password_key_pair));
+
+  ASSERT_TRUE(SetupSync());
+  ASSERT_TRUE(
+      SetTrustedVaultPassphraseEligibilityCapability(/*eligible=*/true));
+
+  ASSERT_THAT(GetSyncService(0)->GetUserSettings()->GetPassphraseType(),
+              Eq(syncer::PassphraseType::kKeystorePassphrase));
+  ASSERT_TRUE(FakeSecurityDomainsServerMemberStatusChecker(
+                  /*expected_member_count=*/1,
+                  /*expected_trusted_vault_key=*/
+                  trusted_vault::GetConstantTrustedVaultKey(),
+                  GetSecurityDomainsServer())
+                  .Wait());
+  // `FakeSecurityDomainsServerMemberStatusChecker` unblocks once the server
+  // handles registration; wait for the client to finish processing the response
+  // and persisting the pre-enrollment constant key locally.
+  base::test::TestFuture<void> idle_future;
+  static_cast<trusted_vault::StandaloneTrustedVaultClient*>(
+      GetSyncTrustedVaultClient())
+      ->WaitForIdleForTesting(idle_future.GetCallback());
+  ASSERT_TRUE(idle_future.Wait());
+
+  // Save a keystore-encrypted password before silent enrollment.
+  const KeyParamsForTesting keystore_key_params =
+      KeystoreKeyParamsForTesting(GetFakeServer()->GetKeystoreKeys().back());
+  const password_manager::PasswordForm password_form1 =
+      passwords_helper::CreateTestPasswordForm(1, GetPasswordStoreType());
+  GetPasswordStore()->AddLogin(
+      password_manager::FromPasswordForm(password_form1));
+  ASSERT_TRUE(
+      ServerPasswordsEqualityChecker(GetFakeServer(), {password_form1},
+                                     keystore_key_params.password,
+                                     keystore_key_params.derivation_params)
+          .Wait());
+
+  base::HistogramTester histogram_tester;
+  base::test::TestFuture<bool> can_enroll_future;
+  GetSyncService(0)->GetUserSettings()->IsTrustedVaultEnrollmentPossible(
+      can_enroll_future.GetCallback());
+  EXPECT_TRUE(can_enroll_future.Get());
+  histogram_tester.ExpectUniqueSample(
+      "Sync.TrustedVaultCanEnrollOutcome",
+      syncer::SyncTrustedVaultCanEnrollOutcome::kEligible, 1);
+
+  base::test::TestFuture<bool> enroll_future;
+  GetSyncService(0)->GetUserSettings()->EnrollInTrustedVault(
+      enroll_future.GetCallback());
+  const bool enrolled = enroll_future.Get();
+  histogram_tester.ExpectUniqueSample(
+      "Sync.TrustedVaultEnrollOutcome",
+      syncer::SyncTrustedVaultEnrollOutcome::kSuccess, 1);
+  ASSERT_TRUE(enrolled);
+
+  EXPECT_THAT(GetSyncService(0)->GetUserSettings()->GetPassphraseType(),
+              Eq(syncer::PassphraseType::kTrustedVaultPassphrase));
+  EXPECT_FALSE(GetSyncService(0)
+                   ->GetUserSettings()
+                   ->IsTrustedVaultKeyRequiredForPreferredDataTypes());
+  EXPECT_FALSE(GetSyncService(0)
+                   ->GetUserSettings()
+                   ->IsTrustedVaultRecoverabilityDegraded());
+
+  sync_pb::NigoriSpecifics specifics;
+  ASSERT_TRUE(GetServerNigori(GetFakeServer(), &specifics));
+  EXPECT_EQ(specifics.passphrase_type(),
+            sync_pb::NigoriSpecifics::TRUSTED_VAULT_PASSPHRASE);
+  EXPECT_EQ(specifics.trusted_vault_debug_info().key_version(),
+            GetSecurityDomainsServer()->GetCurrentEpoch());
+  EXPECT_GT(specifics.trusted_vault_debug_info().migration_time(), 0);
+
+  const std::vector<std::vector<uint8_t>> all_trusted_vault_keys =
+      GetSecurityDomainsServer()->GetAllTrustedVaultKeys();
+  ASSERT_THAT(all_trusted_vault_keys,
+              ElementsAre(trusted_vault::GetConstantTrustedVaultKey(),
+                          Ne(trusted_vault::GetConstantTrustedVaultKey())));
+  const std::vector<uint8_t>& rotated_key = all_trusted_vault_keys.back();
+
+  const std::vector<trusted_vault::FakeSecurityDomainsServer::Member> members =
+      GetSecurityDomainsServer()->GetMembers();
+  EXPECT_THAT(members,
+              Contains(trusted_vault::FakeSecurityDomainsServer::Member{
+                  .public_key = gaia_password_public_key,
+                  .member_type = trusted_vault_pb::SecurityDomainMember::
+                      MEMBER_TYPE_GAIA_PASSWORD}));
+  EXPECT_THAT(
+      members,
+      Contains(
+          Field(&trusted_vault::FakeSecurityDomainsServer::Member::member_type,
+                trusted_vault_pb::SecurityDomainMember::
+                    MEMBER_TYPE_PHYSICAL_DEVICE)));
+  EXPECT_TRUE(GetSecurityDomainsServer()->AllMembersHaveKey(rotated_key));
+  EXPECT_FALSE(GetSecurityDomainsServer()->ReceivedInvalidRequest());
+
+  // The pre-existing password on `FakeServer` must be re-encrypted with the
+  // rotated Trusted Vault key, and newly saved passwords must also commit
+  // encrypted with `rotated_key`.
+  const KeyParamsForTesting rotated_key_params =
+      TrustedVaultKeyParamsForTesting(rotated_key);
+  EXPECT_TRUE(
+      ServerPasswordsEqualityChecker(GetFakeServer(), {password_form1},
+                                     rotated_key_params.password,
+                                     rotated_key_params.derivation_params)
+          .Wait());
+
+  const password_manager::PasswordForm password_form2 =
+      passwords_helper::CreateTestPasswordForm(2, GetPasswordStoreType());
+  GetPasswordStore()->AddLogin(
+      password_manager::FromPasswordForm(password_form2));
+  EXPECT_TRUE(ServerPasswordsEqualityChecker(
+                  GetFakeServer(), {password_form1, password_form2},
+                  rotated_key_params.password,
+                  rotated_key_params.derivation_params)
+                  .Wait());
+
+  base::test::TestFuture<bool> post_enroll_can_enroll_future;
+  GetSyncService(0)->GetUserSettings()->IsTrustedVaultEnrollmentPossible(
+      post_enroll_can_enroll_future.GetCallback());
+  EXPECT_FALSE(post_enroll_can_enroll_future.Get());
+  histogram_tester.ExpectBucketCount(
+      "Sync.TrustedVaultCanEnrollOutcome",
+      syncer::SyncTrustedVaultCanEnrollOutcome::kAlreadyTrustedVaultPassphrase,
+      1);
+}
+
 // If device was successfully registered with constant key, it should silently
 // follow key rotation and transit to trusted vault passphrase without going
 // through key retrieval flow.
@@ -2579,6 +2791,144 @@ IN_PROC_BROWSER_TEST_P(SingleClientNigoriImplicitPassphraseMigrationSyncTest,
                   ->GetUserSettings()
                   ->GetExplicitPassphraseTime()
                   .is_null());
+}
+
+class SingleClientNigoriDisallowImplicitPassphraseSyncTest
+    : public SingleClientNigoriSyncTest {
+ public:
+  SingleClientNigoriDisallowImplicitPassphraseSyncTest() {
+    disallow_feature_list_.InitAndEnableFeature(
+        syncer::kSyncDisallowImplicitPassphrase);
+  }
+  ~SingleClientNigoriDisallowImplicitPassphraseSyncTest() override = default;
+
+ private:
+  base::test::ScopedFeatureList disallow_feature_list_;
+};
+
+INSTANTIATE_TEST_SUITE_P(
+    /* no prefix */,
+    SingleClientNigoriDisallowImplicitPassphraseSyncTest,
+    GetSyncTestModes(),
+    testing::PrintToStringParamName());
+
+// Verifies that when kSyncDisallowImplicitPassphrase is enabled, an
+// initialized IMPLICIT_PASSPHRASE Nigori from the server is rejected as invalid
+// rather than prompting for a passphrase or decrypting data.
+IN_PROC_BROWSER_TEST_P(SingleClientNigoriDisallowImplicitPassphraseSyncTest,
+                       ShouldFailOnImplicitPassphraseNigori) {
+  const KeyParamsForTesting kKeyParams =
+      Pbkdf2PassphraseKeyParamsForTesting("passphrase");
+  sync_pb::NigoriSpecifics specifics;
+  std::unique_ptr<syncer::CryptographerImpl> cryptographer =
+      syncer::CryptographerImpl::FromSingleKeyForTesting(
+          kKeyParams.password, kKeyParams.derivation_params);
+  *specifics.mutable_encryption_keybag() =
+      cryptographer->ExportEncryptedKeyBag();
+  SetNigoriInFakeServer(specifics, GetFakeServer());
+
+  const password_manager::PasswordForm password_form =
+      passwords_helper::CreateTestPasswordForm(0, GetPasswordStoreType());
+  passwords_helper::InjectEncryptedServerPassword(
+      password_form, kKeyParams.password, kKeyParams.derivation_params,
+      GetFakeServer());
+
+  base::HistogramTester histogram_tester;
+  ASSERT_TRUE(SetupSync());
+
+  histogram_tester.ExpectUniqueSample(
+      "Sync.ModelError.NIGORI",
+      syncer::ModelError::Type::kNigoriInvalidSpecifics,
+      /*expected_bucket_count=*/1);
+  EXPECT_EQ(GetSyncService(0)->GetUserSettings()->GetPassphraseType(),
+            std::nullopt);
+  EXPECT_FALSE(GetSyncService(0)->GetUserSettings()->IsPassphraseRequired());
+  EXPECT_TRUE(WaitForPasswordForms({}));
+}
+
+// Simulates upgrading from a version with kSyncDisallowImplicitPassphrase
+// disabled (PRE_ test) to a version with it enabled (main test).
+class SingleClientNigoriDisallowImplicitPassphraseUpgradeSyncTest
+    : public SingleClientNigoriSyncTest {
+ public:
+  SingleClientNigoriDisallowImplicitPassphraseUpgradeSyncTest() {
+    if (content::IsPreTest()) {
+      // Disable both disallow and client-side migration in PRE_ so the client
+      // persists IMPLICIT_PASSPHRASE locally.
+      upgrade_feature_list_.InitWithFeatures(
+          {}, {syncer::kSyncDisallowImplicitPassphrase,
+               syncer::kSyncMigrateFromImplicitPassphrase});
+    } else {
+      upgrade_feature_list_.InitAndEnableFeature(
+          syncer::kSyncDisallowImplicitPassphrase);
+    }
+  }
+  ~SingleClientNigoriDisallowImplicitPassphraseUpgradeSyncTest() override =
+      default;
+
+ private:
+  base::test::ScopedFeatureList upgrade_feature_list_;
+};
+
+INSTANTIATE_TEST_SUITE_P(
+    /* no prefix */,
+    SingleClientNigoriDisallowImplicitPassphraseUpgradeSyncTest,
+    GetSyncTestModes(),
+    testing::PrintToStringParamName());
+
+IN_PROC_BROWSER_TEST_P(
+    SingleClientNigoriDisallowImplicitPassphraseUpgradeSyncTest,
+    PRE_ShouldRecoverFromPersistedImplicitPassphraseAfterServerMigration) {
+  const KeyParamsForTesting kKeyParams =
+      Pbkdf2PassphraseKeyParamsForTesting("passphrase");
+  sync_pb::NigoriSpecifics specifics;
+  std::unique_ptr<syncer::CryptographerImpl> cryptographer =
+      syncer::CryptographerImpl::FromSingleKeyForTesting(
+          kKeyParams.password, kKeyParams.derivation_params);
+  *specifics.mutable_encryption_keybag() =
+      cryptographer->ExportEncryptedKeyBag();
+  SetNigoriInFakeServer(specifics, GetFakeServer());
+
+  ASSERT_TRUE(SetupSync());
+  ASSERT_TRUE(PassphraseRequiredChecker(GetSyncService(0)).Wait());
+  ASSERT_EQ(GetSyncService(0)->GetUserSettings()->GetPassphraseType(),
+            syncer::PassphraseType::kImplicitPassphrase);
+}
+
+IN_PROC_BROWSER_TEST_P(
+    SingleClientNigoriDisallowImplicitPassphraseUpgradeSyncTest,
+    ShouldRecoverFromPersistedImplicitPassphraseAfterServerMigration) {
+  // Simulate server-side migration from IMPLICIT_PASSPHRASE to
+  // KEYSTORE_PASSPHRASE while the browser was closed.
+  const std::vector<std::vector<uint8_t>>& keystore_keys =
+      GetFakeServer()->GetKeystoreKeys();
+  ASSERT_THAT(keystore_keys, SizeIs(1));
+  const KeyParamsForTesting kKeystoreKeyParams =
+      KeystoreKeyParamsForTesting(keystore_keys.back());
+  SetNigoriInFakeServer(BuildKeystoreNigoriSpecifics(
+                            /*keybag_keys_params=*/{kKeystoreKeyParams},
+                            /*keystore_decryptor_params=*/kKeystoreKeyParams,
+                            /*keystore_key_params=*/kKeystoreKeyParams),
+                        GetFakeServer());
+
+  const password_manager::PasswordForm password_form =
+      passwords_helper::CreateTestPasswordForm(0, GetPasswordStoreType());
+  passwords_helper::InjectEncryptedServerPassword(
+      password_form, kKeystoreKeyParams.password,
+      kKeystoreKeyParams.derivation_params, GetFakeServer());
+
+  base::HistogramTester histogram_tester;
+  ASSERT_TRUE(SetupClients());
+
+  // The cached IMPLICIT_PASSPHRASE pref should be treated as unknown rather
+  // than surfacing stale kImplicitPassphrase, and once the bridge drops its
+  // stale local IMPLICIT_PASSPHRASE Nigori and re-syncs, it should cleanly
+  // transition to kKeystorePassphrase and decrypt passwords.
+  EXPECT_TRUE(PassphraseTypeChecker(GetSyncService(0),
+                                    syncer::PassphraseType::kKeystorePassphrase)
+                  .Wait());
+  EXPECT_TRUE(WaitForPasswordForms({password_form}));
+  histogram_tester.ExpectTotalCount("Sync.ModelError.NIGORI", 0);
 }
 
 }  // namespace

@@ -5,6 +5,7 @@
 #include "third_party/blink/renderer/core/inspector/inspector_highlight.h"
 
 #include <memory>
+#include <optional>
 
 #include "base/numerics/angle_conversions.h"
 #include "third_party/blink/renderer/core/css/css_color.h"
@@ -17,6 +18,7 @@
 #include "third_party/blink/renderer/core/css/css_value.h"
 #include "third_party/blink/renderer/core/css/resolver/style_resolver.h"
 #include "third_party/blink/renderer/core/display_lock/display_lock_utilities.h"
+#include "third_party/blink/renderer/core/dom/column_pseudo_element.h"
 #include "third_party/blink/renderer/core/dom/dom_node_ids.h"
 #include "third_party/blink/renderer/core/dom/pseudo_element.h"
 #include "third_party/blink/renderer/core/frame/local_frame_view.h"
@@ -40,6 +42,7 @@
 #include "third_party/blink/renderer/core/layout/shapes/shape_outside_info.h"
 #include "third_party/blink/renderer/core/page/chrome_client.h"
 #include "third_party/blink/renderer/core/page/page.h"
+#include "third_party/blink/renderer/core/paint/paint_layer_scrollable_area.h"
 #include "third_party/blink/renderer/core/style/computed_style_constants.h"
 #include "third_party/blink/renderer/core/style/default_anchor_data.h"
 #include "third_party/blink/renderer/core/style/position_area.h"
@@ -401,7 +404,7 @@ std::unique_ptr<protocol::DictionaryValue> BuildElementInfo(Element* element) {
     }
   }
   if (!class_names.empty())
-    element_info->setString("className", class_names.ToString());
+    element_info->setString("className", class_names.ReleaseString());
 
   LayoutObject* layout_object = element->GetLayoutObject();
   LocalFrameView* containing_view = element->GetDocument().View();
@@ -793,8 +796,8 @@ std::unique_ptr<protocol::ListValue> BuildGridTrackSizes(
     if (rtl_offset && direction == kForColumns) {
       main_axis_pos = *rtl_offset + prev_position - width / 2;
     }
-    auto adjusted_size = AdjustForAbsoluteZoom::AdjustFloat(
-        width.ToFloat(), layout_box->Style());
+    auto adjusted_size =
+        absolute_zoom::AdjustFloat(width.ToFloat(), layout_box->Style());
     PhysicalOffset track_size_pos(main_axis_pos, *alt_axis_pos);
     if (direction == kForRows)
       track_size_pos = Transpose(track_size_pos);
@@ -1361,8 +1364,8 @@ const DevtoolsFlexInfo* GetFlexLinesAndItems(LayoutBox* layout_box,
           LogicalBoxFragment(layout_box->Style().GetWritingDirection(),
                              *To<PhysicalBoxFragment>(child_fragment))
               .FirstBaselineOrSynthesize(layout_box->Style().GetFontBaseline());
-      float adjusted_baseline = AdjustForAbsoluteZoom::AdjustFloat(
-          baseline + margins.top, box->Style());
+      float adjusted_baseline =
+          absolute_zoom::AdjustFloat(baseline + margins.top, box->Style());
 
       PhysicalRect item_rect =
           PhysicalRect(fragment_offset.left, fragment_offset.top,
@@ -1495,12 +1498,32 @@ std::unique_ptr<protocol::DictionaryValue> BuildFlexItemInfo(
 
   // For now, we only care about the cases where we can know the base size.
   if (base_size.IsFixed()) {
+    // TODO(crbug.com/592730641): Remove `baseSize`, which ignores transforms,
+    // once the overlay frontend only reads `baseSizePath`.
     flex_info->setDouble("baseSize", base_size.Pixels() * scale);
     flex_info->setBoolean("isHorizontalFlow", is_horizontal);
-    auto box_sizing = layout_object->Style().BoxSizing();
-    flex_info->setString("boxSizing", box_sizing == EBoxSizing::kBorderBox
-                                          ? "border"
-                                          : "content");
+    const bool is_border_box =
+        layout_object->Style().BoxSizing() == EBoxSizing::kBorderBox;
+    flex_info->setString("boxSizing", is_border_box ? "border" : "content");
+
+    // Map the base size box to the viewport the same way as the item's box
+    // model quads (see InspectorHighlightBase::BuildNodeQuads()), so that both
+    // go through the same transforms.
+    const auto* layout_box = To<LayoutBox>(layout_object);
+    PhysicalRect base_size_rect = is_border_box
+                                      ? layout_box->PhysicalBorderBoxRect()
+                                      : layout_box->PhysicalContentBoxRect();
+    if (is_horizontal) {
+      base_size_rect.size.width = LayoutUnit(base_size.Pixels());
+    } else {
+      base_size_rect.size.height = LayoutUnit(base_size.Pixels());
+    }
+    gfx::QuadF base_size_quad =
+        layout_box->LocalRectToAbsoluteQuad(base_size_rect);
+    FrameQuadToViewport(element->GetDocument().View(), base_size_quad);
+    HighlightPathBuilder base_size_builder;
+    base_size_builder.AppendPath(QuadToPath(base_size_quad), scale);
+    flex_info->setValue("baseSizePath", base_size_builder.Release());
 
     flex_info->setValue(
         "flexItemHighlightConfig",
@@ -1993,8 +2016,8 @@ void CollectQuads(Node* node,
       if (containing_view)
         FrameQuadToViewport(containing_view, out_quads[i]);
       if (adjust_for_absolute_zoom) {
-        AdjustForAbsoluteZoom::AdjustQuadMaybeExcludingCSSZoom(out_quads[i],
-                                                               *layout_object);
+        absolute_zoom::AdjustQuadMaybeExcludingCssZoom(out_quads[i],
+                                                       *layout_object);
       }
     }
   }
@@ -2560,14 +2583,10 @@ bool InspectorHighlight::GetBoxModel(
   }
 
   if (use_absolute_zoom) {
-    AdjustForAbsoluteZoom::AdjustQuadMaybeExcludingCSSZoom(content,
-                                                           *layout_object);
-    AdjustForAbsoluteZoom::AdjustQuadMaybeExcludingCSSZoom(padding,
-                                                           *layout_object);
-    AdjustForAbsoluteZoom::AdjustQuadMaybeExcludingCSSZoom(border,
-                                                           *layout_object);
-    AdjustForAbsoluteZoom::AdjustQuadMaybeExcludingCSSZoom(margin,
-                                                           *layout_object);
+    absolute_zoom::AdjustQuadMaybeExcludingCssZoom(content, *layout_object);
+    absolute_zoom::AdjustQuadMaybeExcludingCssZoom(padding, *layout_object);
+    absolute_zoom::AdjustQuadMaybeExcludingCssZoom(border, *layout_object);
+    absolute_zoom::AdjustQuadMaybeExcludingCssZoom(margin, *layout_object);
   }
 
   float scale = PageScaleFromFrameView(view);
@@ -2586,12 +2605,12 @@ bool InspectorHighlight::GetBoxModel(
                .setBorder(BuildArrayForQuad(border))
                .setMargin(BuildArrayForQuad(margin))
                .setWidth(model_object
-                             ? AdjustForAbsoluteZoom::AdjustLayoutUnit(
+                             ? absolute_zoom::AdjustLayoutUnit(
                                    model_object->OffsetWidth(), *model_object)
                                    .Round()
                              : bounding_box.width())
                .setHeight(model_object
-                              ? AdjustForAbsoluteZoom::AdjustLayoutUnit(
+                              ? absolute_zoom::AdjustLayoutUnit(
                                     model_object->OffsetHeight(), *model_object)
                                     .Round()
                               : bounding_box.height())
@@ -2784,11 +2803,32 @@ std::unique_ptr<protocol::DictionaryValue> BuildSnapContainerInfo(Node* node) {
     if (!area_node)
       continue;
 
-    auto* area_layout_box = area_node->GetLayoutBox();
-    gfx::QuadF area_box_quad = area_layout_box->LocalRectToAbsoluteQuad(
-        area_layout_box->PhysicalBorderBoxRect());
+    std::optional<gfx::QuadF> area_box_quad;
+    if (auto* area_layout_box = area_node->GetLayoutBox()) {
+      area_box_quad = area_layout_box->LocalRectToAbsoluteQuad(
+          area_layout_box->PhysicalBorderBoxRect());
+    } else if (auto* column_pseudo =
+                   DynamicTo<ColumnPseudoElement>(area_node)) {
+      // ::column pseudo-elements have no layout box; their box is the column
+      // rect, which is in the scrolling contents of a scrollable multicol
+      // container.
+      if (LayoutBox* multicol_box = ContentLayoutBoxFromNode(
+              &column_pseudo->UltimateOriginatingElement())) {
+        gfx::RectF column_rect(column_pseudo->ColumnRect());
+        if (multicol_box->IsScrollContainer()) {
+          column_rect.Offset(
+              -multicol_box->GetScrollableArea()->GetScrollOffset());
+        }
+        area_box_quad =
+            multicol_box->LocalToAbsoluteQuad(gfx::QuadF(column_rect));
+      }
+    }
+    DCHECK(area_box_quad);
+    if (!area_box_quad) {
+      continue;
+    }
     result_area->setValue("borderBox",
-                          BuildPathFromQuad(containing_view, area_box_quad));
+                          BuildPathFromQuad(containing_view, *area_box_quad));
 
     BuildSnapAlignment(snap_type, data.scroll_snap_align.alignment_block,
                        data.scroll_snap_align.alignment_inline, result_area);

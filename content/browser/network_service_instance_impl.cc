@@ -9,11 +9,13 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 
 #include "base/base_paths.h"
 #include "base/callback_list.h"
 #include "base/check.h"
+#include "base/check_op.h"
 #include "base/command_line.h"
 #include "base/environment.h"
 #include "base/feature_list.h"
@@ -21,6 +23,8 @@
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/location.h"
+#include "base/memory/scoped_refptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/message_loop/message_pump_type.h"
 #include "base/message_loop/message_pump_wakeup_counter.h"
 #include "base/metrics/histogram_functions.h"
@@ -88,7 +92,16 @@
 #include "services/network/public/mojom/socket_broker.mojom.h"
 
 #if BUILDFLAG(IS_ANDROID)
+#include <algorithm>
+#include <vector>
+
 #include "base/android/background_thread_pool_field_trial.h"
+#include "base/containers/span.h"
+#include "base/functional/callback.h"
+#include "base/functional/callback_helpers.h"
+#include "base/scoped_observation.h"
+#include "base/system/sys_info.h"
+#include "base/threading/platform_thread.h"
 #else
 #include "content/browser/network_sandbox.h"
 #endif
@@ -109,6 +122,14 @@
 #endif
 
 namespace content {
+
+#if BUILDFLAG(IS_ANDROID)
+// Excludes the in-process NetworkService thread from the big core cluster on
+// Android devices with three or more CPU clusters so it does not displace the
+// foreground renderer main thread.
+BASE_FEATURE(kNetworkServiceExcludeBigCoreAffinity,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+#endif  // BUILDFLAG(IS_ANDROID)
 
 namespace {
 
@@ -181,18 +202,34 @@ class BoostNetworkThreadPriority
             kNetworkServiceIncreasedPriorityDuringStartup)) {
       startup_boost_.emplace(boosted_thread_type_);
 
-      // Unretained is safe here because this object is a singleton.
+      // `WeakPtr` cancels any pending callback if `Shutdown()` runs before
+      // startup completes (e.g. during `RestartNetworkService()` or thread
+      // shutdown).
       GetContentClient()->browser()->PostAfterStartupTask(
           FROM_HERE, base::SequencedTaskRunner::GetCurrentDefault(),
           base::BindOnce(&BoostNetworkThreadPriority::OnStartupComplete,
-                         base::Unretained(this)));
+                         weak_ptr_factory_.GetWeakPtr()));
     }
 
     if (base::FeatureList::IsEnabled(
             kNetworkServiceIncreasedPriorityWhileLoading)) {
       // Add to the global scope since the goal is to boost the network thread
-      // while any page is loading.
+      // while any page is loading. Retain a reference to `observer_list` so
+      // `Shutdown()` can still remove `this` even after `DestroyForScope()`
+      // clears the global pointer during `PostMainMessageLoopRun()`.
       observer_list->AddMatchingObserver(this);
+      observer_list_ = std::move(observer_list);
+    }
+  }
+
+  void Shutdown() {
+    DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+    weak_ptr_factory_.InvalidateWeakPtrs();
+    startup_boost_.reset();
+    performance_scenario_boost_.reset();
+    if (observer_list_) {
+      observer_list_->RemoveMatchingObserver(this);
+      observer_list_.reset();
     }
   }
 
@@ -241,7 +278,144 @@ class BoostNetworkThreadPriority
   std::optional<base::PlatformThreadBase::RaiseThreadTypeLease> startup_boost_;
   std::optional<base::PlatformThreadBase::RaiseThreadTypeLease>
       performance_scenario_boost_;
+  scoped_refptr<performance_scenarios::PerformanceScenarioObserverList>
+      observer_list_;
+
+  base::WeakPtrFactory<BoostNetworkThreadPriority> weak_ptr_factory_{this};
 };
+
+#if BUILDFLAG(IS_ANDROID)
+bool HasSingleBigCore(base::span<const uint64_t> max_frequencies) {
+  if (max_frequencies.empty()) {
+    return false;
+  }
+  uint64_t max_frequency = *std::ranges::max_element(max_frequencies);
+  return std::ranges::count(max_frequencies, max_frequency) == 1;
+}
+
+// Keeps the dedicated in-process NetworkService thread off the big core cluster
+// during visible or focused page loads on Android devices with three or more
+// CPU clusters and a single big core, restoring all cores when loading
+// finishes.
+class NetworkServiceBigCoreAffinityController
+    : public performance_scenarios::MatchingScenarioObserver {
+ public:
+  using SetCanRunOnBigCoreCallback = base::RepeatingCallback<void(bool)>;
+  using GetMaxFrequenciesCallback =
+      base::RepeatingCallback<std::vector<uint64_t>()>;
+
+  static NetworkServiceBigCoreAffinityController& GetInstance() {
+    static base::NoDestructor<NetworkServiceBigCoreAffinityController> instance(
+        base::BindRepeating([](bool can_run) {
+          base::SetCanRunOnBigCore(base::PlatformThread::CurrentId(), can_run);
+        }),
+        base::BindRepeating([]() -> std::vector<uint64_t> {
+          return base::SysInfo::MaxFrequencyPerProcessor();
+        }));
+    return *instance;
+  }
+
+  explicit NetworkServiceBigCoreAffinityController(
+      SetCanRunOnBigCoreCallback set_can_run_on_big_core,
+      GetMaxFrequenciesCallback get_max_frequencies)
+      : performance_scenarios::MatchingScenarioObserver(
+            kVisibleOrFocusedPageLoadingPattern),
+        set_can_run_on_big_core_(std::move(set_can_run_on_big_core)),
+        get_max_frequencies_(std::move(get_max_frequencies)) {}
+
+  ~NetworkServiceBigCoreAffinityController() override = default;
+
+  void Initialize() {
+    DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+    if (initialized_) {
+      return;
+    }
+    initialized_ = true;
+
+    // Gate topology, observer availability, and conflicting affinity features
+    // before querying `kNetworkServiceExcludeBigCoreAffinity` so ineligible
+    // clients do not enroll in the experiment.
+    if (!base::IsEligibleForBigCoreAffinityChange() ||
+        !HasSingleBigCore(get_max_frequencies_.Run())) {
+      return;
+    }
+    scoped_refptr<performance_scenarios::PerformanceScenarioObserverList>
+        observer_list =
+            performance_scenarios::PerformanceScenarioObserverList::GetForScope(
+                performance_scenarios::ScenarioScope::kGlobal);
+    if (!observer_list) {
+      return;
+    }
+    if (base::FeatureList::IsEnabled(base::kRestrictBigCoreThreadAffinity)) {
+      return;
+    }
+    if (!base::FeatureList::IsEnabled(kNetworkServiceExcludeBigCoreAffinity)) {
+      return;
+    }
+
+    observer_list_ = std::move(observer_list);
+    observation_.Observe(observer_list_.get());
+
+    if (performance_scenarios::CurrentScenariosMatch(
+            performance_scenarios::ScenarioScope::kGlobal,
+            scenario_pattern())) {
+      ApplyCanRunOnBigCore(/*can_run=*/false);
+    }
+  }
+
+  void Shutdown() {
+    DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+    initialized_ = false;
+    if (big_core_excluded_) {
+      ApplyCanRunOnBigCore(/*can_run=*/true);
+    }
+    observation_.Reset();
+    observer_list_.reset();
+  }
+
+  // performance_scenarios::MatchingScenarioObserver:
+  void OnScenarioMatchChanged(performance_scenarios::ScenarioScope scope,
+                              bool matches_pattern) override {
+    DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+    if (matches_pattern == big_core_excluded_) {
+      return;
+    }
+    ApplyCanRunOnBigCore(/*can_run=*/!matches_pattern);
+  }
+
+ private:
+  // Include both kVisiblePageLoading and kFocusedPageLoading (they are mutually
+  // exclusive) across all input states so foreground loads match even during
+  // scrolling or taps.
+  static constexpr performance_scenarios::ScenarioPattern
+      kVisibleOrFocusedPageLoadingPattern = {
+          .loading =
+              {
+                  performance_scenarios::LoadingScenario::kVisiblePageLoading,
+                  performance_scenarios::LoadingScenario::kFocusedPageLoading,
+              },
+      };
+
+  void ApplyCanRunOnBigCore(bool can_run) {
+    big_core_excluded_ = !can_run;
+    TRACE_EVENT_INSTANT("loading", "NetworkServiceBigCoreAffinity",
+                        "can_run_on_big_core", can_run);
+    set_can_run_on_big_core_.Run(can_run);
+  }
+
+  THREAD_CHECKER(thread_checker_);
+  const SetCanRunOnBigCoreCallback set_can_run_on_big_core_;
+  const GetMaxFrequenciesCallback get_max_frequencies_;
+  scoped_refptr<performance_scenarios::PerformanceScenarioObserverList>
+      observer_list_;
+  base::ScopedObservation<
+      performance_scenarios::PerformanceScenarioObserverList,
+      performance_scenarios::MatchingScenarioObserver>
+      observation_{this};
+  bool initialized_ = false;
+  bool big_core_excluded_ = false;
+};
+#endif  // BUILDFLAG(IS_ANDROID)
 
 std::unique_ptr<network::NetworkService>& GetLocalNetworkService() {
   static base::SequenceLocalStorageSlot<
@@ -250,16 +424,24 @@ std::unique_ptr<network::NetworkService>& GetLocalNetworkService() {
   return service.GetOrCreateValue();
 }
 
-base::Thread& GetNetworkServiceDedicatedThread() {
-  static base::NoDestructor<base::Thread> thread{"NetworkService"};
-  CHECK(base::FeatureList::IsEnabled(kNetworkServiceDedicatedThread),
-        base::NotFatalUntil::M160);
+// Lifecycle state for the dedicated in-process network service thread.
+// Created on demand when `kNetworkServiceDedicatedThread` is enabled and
+// stopped/joined once during shutdown. Restarting after stop is not supported
+// because `net::NetTaskScheduler` caches per-thread globals for the lifetime of
+// the process.
+enum class DedicatedThreadState { kNotStarted, kRunning, kStopped };
+constinit DedicatedThreadState g_dedicated_thread_state =
+    DedicatedThreadState::kNotStarted;
+
+std::unique_ptr<base::Thread>& GetNetworkServiceDedicatedThreadStorage() {
+  static base::NoDestructor<std::unique_ptr<base::Thread>> thread;
   return *thread;
 }
 
-// The instance NetworkService used when hosting the service in-process. This is
-// set up by |CreateInProcessNetworkServiceOnThread()| and destroyed by
-// |ShutDownNetworkService()|.
+// The `NetworkService` instance used when hosting the service in-process. Only
+// accessed on the network service thread; created by
+// `CreateInProcessNetworkServiceOnThread()` and destroyed by
+// `DestroyInProcessNetworkServiceOnThread()`.
 network::NetworkService* g_in_process_instance = nullptr;
 
 static NetworkServiceClient* g_client = nullptr;
@@ -267,9 +449,21 @@ static NetworkServiceClient* g_client = nullptr;
 void CreateInProcessNetworkServiceOnThread(
     mojo::PendingReceiver<network::mojom::NetworkService> receiver) {
   TRACE_EVENT0("loading", "CreateInProcessNetworkServiceOnThread");
+  CHECK(!g_in_process_instance);
   g_in_process_instance = new network::NetworkService(
       nullptr /* registry */, std::move(receiver),
       true /* delay_initialization_until_set_client */);
+}
+
+void DestroyInProcessNetworkServiceOnThread() {
+  BoostNetworkThreadPriority::GetInstance().Shutdown();
+#if BUILDFLAG(IS_ANDROID)
+  if (base::FeatureList::IsEnabled(kNetworkServiceDedicatedThread)) {
+    NetworkServiceBigCoreAffinityController::GetInstance().Shutdown();
+  }
+#endif  // BUILDFLAG(IS_ANDROID)
+  delete g_in_process_instance;
+  g_in_process_instance = nullptr;
 }
 
 void MaybeInitializeSocketBrokers(
@@ -318,38 +512,51 @@ void CreateInProcessNetworkService(
   TRACE_EVENT0("loading", "CreateInProcessNetworkService");
   scoped_refptr<base::SingleThreadTaskRunner> task_runner;
   if (base::FeatureList::IsEnabled(kNetworkServiceDedicatedThread)) {
-    base::Thread::Options options(base::MessagePumpType::IO, 0);
-    if (base::FeatureList::IsEnabled(net::features::kNetTaskScheduler)) {
-      net::ConfigureSequenceManager(options);
-    }
+    CHECK_NE(g_dedicated_thread_state, DedicatedThreadState::kStopped);
+    std::unique_ptr<base::Thread>& dedicated_thread =
+        GetNetworkServiceDedicatedThreadStorage();
+    if (g_dedicated_thread_state == DedicatedThreadState::kNotStarted) {
+      dedicated_thread = std::make_unique<base::Thread>("NetworkService");
+      base::Thread::Options options(base::MessagePumpType::IO, 0);
+      if (base::FeatureList::IsEnabled(net::features::kNetTaskScheduler)) {
+        net::ConfigureSequenceManager(options);
+      }
 #if BUILDFLAG(IS_ANDROID)
-    // Local testing shows that when priority inheritance (PI) locks are enabled
-    // on Android, the network service thread is frequently queued behind thread
-    // pool worker threads when contending for a PI lock, regressing startup
-    // time. This is because of the Linux kernel enforcing FIFO ordering on
-    // threads of same priority contending on a PI lock. Increase the network
-    // thread's priority when PI locks are enabled to compensate for the shift
-    // from an unfair to a fair lock.
-    if (base::android::BackgroundThreadPoolFieldTrial::
-            ShouldUsePriorityInheritanceLocks()) {
-      options.thread_type = base::ThreadType::kPresentation;
-    }
+      // Local testing shows that when priority inheritance (PI) locks are
+      // enabled on Android, the network service thread is frequently queued
+      // behind thread pool worker threads when contending for a PI lock,
+      // regressing startup time. This is because of the Linux kernel enforcing
+      // FIFO ordering on threads of same priority contending on a PI lock.
+      // Increase the network thread's priority when PI locks are enabled to
+      // compensate for the shift from an unfair to a fair lock.
+      if (base::android::BackgroundThreadPoolFieldTrial::
+              ShouldUsePriorityInheritanceLocks()) {
+        options.thread_type = base::ThreadType::kPresentation;
+      }
 #endif  // BUILDFLAG(IS_ANDROID)
-    GetNetworkServiceDedicatedThread().StartWithOptions(std::move(options));
-    task_runner = GetNetworkServiceDedicatedThread().task_runner();
+      dedicated_thread->StartWithOptions(std::move(options));
+      g_dedicated_thread_state = DedicatedThreadState::kRunning;
+      dedicated_thread->task_runner()->PostTask(
+          FROM_HERE, base::BindOnce([]() {
+            mojo::InterfaceEndpointClient::SetThreadNameSuffixForMetrics(
+                kNetworkServiceSuffix);
+            base::MessagePumpWakeupCounter::InitializeForCurrentThread(
+                kNetworkServiceSuffix);
+            base::LockMetricsRecorder::EnableRecordingOnCurrentThread(
+                kNetworkServiceSuffix);
+#if BUILDFLAG(IS_ANDROID)
+            base::PlatformThreadPriorityMonitor::Get().RegisterCurrentThread(
+                kNetworkServiceSuffix);
+#endif  // BUILDFLAG(IS_ANDROID)
+          }));
+    }
+    task_runner = dedicated_thread->task_runner();
+#if BUILDFLAG(IS_ANDROID)
     task_runner->PostTask(
         FROM_HERE, base::BindOnce([]() {
-          mojo::InterfaceEndpointClient::SetThreadNameSuffixForMetrics(
-              kNetworkServiceSuffix);
-          base::MessagePumpWakeupCounter::InitializeForCurrentThread(
-              kNetworkServiceSuffix);
-          base::LockMetricsRecorder::EnableRecordingOnCurrentThread(
-              kNetworkServiceSuffix);
-#if BUILDFLAG(IS_ANDROID)
-          base::PlatformThreadPriorityMonitor::Get().RegisterCurrentThread(
-              kNetworkServiceSuffix);
-#endif  // BUILDFLAG(IS_ANDROID)
+          NetworkServiceBigCoreAffinityController::GetInstance().Initialize();
         }));
+#endif  // BUILDFLAG(IS_ANDROID)
   } else {
     task_runner = GetIOThreadTaskRunner({});
   }
@@ -461,8 +668,9 @@ void CreateNetworkServiceOnIOForTesting(
   GetLocalNetworkService()->Initialize(
       network::mojom::NetworkServiceParams::New(),
       true /* mock_network_change_notifier */);
-  if (completion_event)
+  if (completion_event) {
     completion_event->Signal();
+  }
 }
 
 void BindNetworkChangeManagerReceiver(
@@ -642,7 +850,8 @@ network::mojom::NetworkService* GetNetworkService() {
       // service.
       auto receiver =
           g_observed_network_service->remote().BindNewPipeAndPassReceiver();
-      auto leaked_pipe = receiver.PassPipe().release();
+      // Intentionally leak the pipe handle so the remote stays connected.
+      std::ignore = receiver.PassPipe().release();
     } else {
       if (!g_force_create_network_service_directly) {
         mojo::PendingReceiver<network::mojom::NetworkService> receiver =
@@ -881,11 +1090,22 @@ void ShutDownNetworkService() {
   }
   delete g_client;
   g_client = nullptr;
-  if (g_in_process_instance) {
-    GetNetworkTaskRunner()->DeleteSoon(FROM_HERE, g_in_process_instance);
-    g_in_process_instance = nullptr;
+  if (auto& task_runner = GetNetworkTaskRunnerStorage()) {
+    task_runner->PostTask(
+        FROM_HERE, base::BindOnce(&DestroyInProcessNetworkServiceOnThread));
+    task_runner.reset();
   }
-  GetNetworkTaskRunnerStorage().reset();
+}
+
+void StopNetworkServiceDedicatedThread() {
+  CHECK(!BrowserThread::IsThreadInitialized(BrowserThread::UI) ||
+        BrowserThread::CurrentlyOn(BrowserThread::UI));
+  if (g_dedicated_thread_state == DedicatedThreadState::kRunning) {
+    CHECK(!GetNetworkTaskRunnerStorage());
+    // Destroying the `base::Thread` stops and joins it.
+    GetNetworkServiceDedicatedThreadStorage().reset();
+    g_dedicated_thread_state = DedicatedThreadState::kStopped;
+  }
 }
 
 void RestartNetworkService() {
@@ -1117,5 +1337,22 @@ void CreateNetworkContextInNetworkService(
       base::BindOnce(&CreateNetworkContextInternal, std::move(context)));
 #endif  // BUILDFLAG(IS_ANDROID)
 }
+
+#if BUILDFLAG(IS_ANDROID)
+base::ScopedClosureRunner
+CreateNetworkServiceBigCoreAffinityControllerForTesting(
+    base::RepeatingCallback<void(bool can_run)> set_can_run_on_big_core,
+    std::vector<uint64_t> max_frequencies) {
+  auto controller = std::make_unique<NetworkServiceBigCoreAffinityController>(
+      std::move(set_can_run_on_big_core),
+      base::BindRepeating(
+          [](const std::vector<uint64_t>& freqs) { return freqs; },
+          std::move(max_frequencies)));
+  controller->Initialize();
+  return base::ScopedClosureRunner(
+      base::BindOnce(&NetworkServiceBigCoreAffinityController::Shutdown,
+                     std::move(controller)));
+}
+#endif  // BUILDFLAG(IS_ANDROID)
 
 }  // namespace content

@@ -13,11 +13,11 @@
 #include "base/functional/callback.h"
 #include "base/memory/raw_ref.h"
 #include "base/memory_coordinator/traits.h"
-#include "content/common/buildflags.h"
 #include "content/common/content_export.h"
 #include "content/common/memory_coordinator/memory_consumer_group_controller.h"
 #include "content/common/memory_coordinator/memory_consumer_group_host.h"
 #include "content/common/memory_coordinator/mojom/memory_coordinator.mojom.h"
+#include "content/public/common/buildflags.h"
 #include "content/public/common/child_process_id.h"
 #include "content/public/common/process_type.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
@@ -76,6 +76,8 @@ class CONTENT_EXPORT ChildMemoryConsumerRegistryHost
                         base::MemoryLimit memory_limit) override;
   void ClearOverrideLimit(uint32_t consumer_id,
                           base::MemoryLimit policy_limit) override;
+  void ReclaimMemory(base::MemoryConsumerTraits::MemoryType memory_type,
+                     base::MemoryLimit memory_limit) override;
 
 #if BUILDFLAG(ENABLE_MEMORY_COORDINATOR_INTERNALS)
   // mojom::MemoryCoordinatorDiagnosticsHost:

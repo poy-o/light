@@ -18,6 +18,7 @@
 #include "components/stream_transport/internal/features.h"
 #include "components/stream_transport/internal/metrics_utils.h"
 #include "components/stream_transport/internal/transport_session_impl.h"
+#include "components/stream_transport/public/common.h"
 
 namespace stream_transport {
 namespace {
@@ -31,18 +32,22 @@ size_t GetMaxConcurrentSessionsLimit() {
 
 TransportSessionRegistryImpl::TransportSessionRegistryImpl(
     base::WeakPtr<TransportChannel> channel,
-    TransportSessionImpl::DownstreamMessageCallback on_downstream_message)
+    TransportSessionImpl::DownstreamMessageCallback on_downstream_message,
+    TransportSessionImpl::ResendUpstreamCallback resend_upstream_callback)
     : TransportSessionRegistryImpl(std::move(channel),
                                    GetMaxConcurrentSessionsLimit(),
-                                   std::move(on_downstream_message)) {}
+                                   std::move(on_downstream_message),
+                                   std::move(resend_upstream_callback)) {}
 
 TransportSessionRegistryImpl::TransportSessionRegistryImpl(
     base::WeakPtr<TransportChannel> channel,
     size_t max_concurrent_sessions,
-    TransportSessionImpl::DownstreamMessageCallback on_downstream_message)
+    TransportSessionImpl::DownstreamMessageCallback on_downstream_message,
+    TransportSessionImpl::ResendUpstreamCallback resend_upstream_callback)
     : channel_(std::move(channel)),
       max_concurrent_sessions_(max_concurrent_sessions),
-      on_downstream_message_(std::move(on_downstream_message)) {
+      on_downstream_message_(std::move(on_downstream_message)),
+      resend_upstream_callback_(std::move(resend_upstream_callback)) {
   DCHECK(channel_);
 }
 
@@ -129,7 +134,7 @@ void TransportSessionRegistryImpl::EvictIdleSessions() {
 bool TransportSessionRegistryImpl::CanCreateSession(
     std::string_view session_id) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (session_id.empty() || session_id.size() > kMaxSessionIdLength) {
+  if (!IsValidSessionId(session_id)) {
     return false;
   }
   EvictIdleSessions();
@@ -143,8 +148,8 @@ TransportSessionImpl* TransportSessionRegistryImpl::CreateSession(
     std::string_view session_id,
     InitIngressSource ingress_source) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (session_id.empty() || session_id.size() > kMaxSessionIdLength) {
-    DLOG(WARNING) << "Rejecting CreateSession with invalid session_id length ("
+  if (!IsValidSessionId(session_id)) {
+    DLOG(WARNING) << "Rejecting CreateSession with invalid session_id (length="
                   << session_id.size() << ")";
     return nullptr;
   }
@@ -169,7 +174,8 @@ TransportSessionImpl* TransportSessionRegistryImpl::CreateSession(
   }
   RecordInitIngressSource(ingress_source);
   std::unique_ptr<TransportSessionImpl> session = TransportSessionImpl::Create(
-      session_id, channel_, ingress_source, on_downstream_message_);
+      session_id, channel_, ingress_source, on_downstream_message_,
+      resend_upstream_callback_);
   TransportSessionImpl* session_ptr = session.get();
   sessions_.emplace(std::string(session_id), std::move(session));
   for (auto& observer : observers_) {

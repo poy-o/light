@@ -17,35 +17,16 @@
 #include "components/tab_groups/tab_group_id.h"
 #include "components/tabs/public/split_tab_data.h"
 #include "components/tabs/public/tab_collection.h"
-#include "components/tabs/public/tab_collection_types.h"
 #include "components/tabs/public/tab_group.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/navigation_controller.h"
-
-namespace {
-
-tabs::ConstChildPtr GetNodeFromHandle(
-    const tabs::TabCollection::NodeHandle& handle) {
-  if (std::holds_alternative<tabs::TabCollection::Handle>(handle)) {
-    const tabs::TabCollection* collection =
-        std::get<tabs::TabCollection::Handle>(handle).Get();
-    return collection;
-  } else {
-    CHECK(std::holds_alternative<tabs::TabInterface::Handle>(handle));
-    const tabs::TabInterface* tab =
-        std::get<tabs::TabInterface::Handle>(handle).Get();
-    return tab;
-  }
-}
-
-}  // namespace
 
 RootTabCollectionNode::RootTabCollectionNode(
     TabStripModel* tab_strip_model,
     CustomAddChildViewCallback add_node_view_to_parent,
     CustomRemoveChildViewCallback remove_node_view_from_parent,
     TabStripOrientation orientation)
-    : TabCollectionNode(tab_strip_model->Root(), orientation),
+    : TabCollectionNode(tab_strip_model->Root()->GetHandle(), orientation),
       tab_strip_model_(tab_strip_model),
       add_node_view_to_parent_(add_node_view_to_parent),
       remove_node_view_from_parent_(remove_node_view_from_parent) {}
@@ -66,9 +47,15 @@ void RootTabCollectionNode::Init() {
 void RootTabCollectionNode::Reset() {
   tab_strip_model_->Root()->RemoveObserver(this);
   tab_strip_model_->RemoveObserver(this);
-  Deinitialize();
+  tab_strip_controller_->OnWillReset();
+  // Drop the index before destroying nodes so lookups cannot return dangling
+  // pointers, then let `remove_node_view_from_parent_` delete the entire view
+  // subtree in one pass instead of removing each descendant individually.
+  handle_to_node_map_.clear();
+  DeinitializeWithoutRemovingViews();
   views::View* view = std::exchange(node_view_, nullptr);
   remove_node_view_from_parent_.Run(view);
+  tab_strip_controller_->OnResetComplete();
 }
 
 void RootTabCollectionNode::Deinitialize() {
@@ -86,8 +73,8 @@ TabCollectionNode* RootTabCollectionNode::GetNodeForHandle(
 
 const TabCollectionNode* RootTabCollectionNode::GetNodeForHandle(
     const tabs::TabCollectionNodeHandle& handle) const {
-  // The index is filled in Init() and dropped in Deinitialize(); nothing looks
-  // nodes up outside that window.
+  // The index is filled in Init() and dropped in Deinitialize() or Reset();
+  // nothing looks nodes up outside that window.
   CHECK(!handle_to_node_map_.empty());
   const auto it = handle_to_node_map_.find(handle);
   return it != handle_to_node_map_.end() ? it->second.get() : nullptr;
@@ -153,9 +140,8 @@ void RootTabCollectionNode::OnChildrenAdded(
     bool insert_from_detached) {
   auto animate_layout = GetController()->ScopedAnimateLayout();
   for (auto handle : handles) {
-    tabs::ConstChildPtr child = GetNodeFromHandle(handle);
     GetNodeForHandle(position.parent_handle)
-        ->AddNewChild(GetPassKey(), child, position.index,
+        ->AddNewChild(GetPassKey(), handle, position.index,
                       /*perform_initialization=*/insert_from_detached,
                       base::BindOnce(&RootTabCollectionNode::RegisterSubtree,
                                      base::Unretained(this)));
@@ -221,7 +207,7 @@ void RootTabCollectionNode::OnChildMoved(
     src_parent_node->RemoveChild(GetPassKey(), moved_node_handle,
                                  RemoveChildReason::kMoved);
     dst_parent_node->AddNewChild(
-        GetPassKey(), GetNodeFromHandle(moved_node_handle), to_position.index,
+        GetPassKey(), moved_node_handle, to_position.index,
         /*perform_initialization=*/true,
         base::BindOnce(&RootTabCollectionNode::RegisterSubtree,
                        base::Unretained(this)));
@@ -256,21 +242,18 @@ void RootTabCollectionNode::OnTabStripModelChanged(
   std::set<tabs::TabInterface*> changed_tabs;
 
   if (selection.active_tab_changed()) {
-    if (selection.old_tab) {
-      changed_tabs.insert(selection.old_tab);
+    if (tabs::TabInterface* const old_tab = selection.old_state.active_tab()) {
+      changed_tabs.insert(old_tab);
     }
-    if (selection.new_tab) {
-      changed_tabs.insert(selection.new_tab);
+    tabs::TabInterface* const new_tab = selection.new_state.active_tab();
+    if (new_tab) {
+      changed_tabs.insert(new_tab);
     }
-    on_active_tab_changed_callback_list_.Notify(selection.new_tab);
+    on_active_tab_changed_callback_list_.Notify(new_tab);
   }
 
   if (selection.selection_changed()) {
-    SelectionHandles selected_tabs;
-    for (auto index : selection.new_model.selected_indices()) {
-      tabs::TabInterface* tab = tab_strip_model->GetTabAtIndex(index);
-      selected_tabs.insert(tab->GetHandle());
-    }
+    const SelectionHandles& selected_tabs = selection.new_state.selected_tabs();
     auto old_selections =
         base::STLSetDifference<SelectionHandles>(selected_tabs_, selected_tabs);
     auto new_selections =
@@ -358,6 +341,19 @@ void RootTabCollectionNode::OnTabGroupPromoted(
   }
 }
 
+void RootTabCollectionNode::WillCloseAllTabs(TabStripModel* tab_strip_model) {
+  tab_strip_controller_->OnWillCloseAllTabs();
+}
+
+void RootTabCollectionNode::CloseAllTabsStopped(TabStripModel* tab_strip_model,
+                                                CloseAllStoppedReason reason) {
+  tab_strip_controller_->OnCloseAllTabsStopped();
+  if (reason == CloseAllStoppedReason::kCloseAllCanceled) {
+    UpdateAccessibleTabIndices();
+    on_children_removed_callback_list_.Notify();
+  }
+}
+
 void RootTabCollectionNode::NotifyTabSelectionChanged(
     const std::set<tabs::TabInterface*>& changed_tabs) {
   std::set<TabCollectionNode*> nodes_to_notify;
@@ -393,7 +389,7 @@ void RootTabCollectionNode::NotifyTabSelectionChanged(
 }
 
 void RootTabCollectionNode::UpdateAccessibleTabIndices() {
-  if (tab_strip_model_->closing_all()) {
+  if (tab_strip_controller_->IsClosingAllTabs()) {
     return;
   }
 

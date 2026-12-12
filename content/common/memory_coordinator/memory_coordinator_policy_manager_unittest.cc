@@ -18,8 +18,8 @@
 #include "base/memory_coordinator/traits.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
-#include "content/common/buildflags.h"
 #include "content/common/memory_coordinator/memory_consumer_group_host.h"
+#include "content/public/common/buildflags.h"
 #include "content/public/common/memory_coordinator/memory_coordinator_policy.h"
 #include "content/public/test/memory_coordinator_browsertest_util.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -78,6 +78,10 @@ class MockMemoryConsumerGroupHost : public MemoryConsumerGroupHost {
   MOCK_METHOD(void,
               ClearOverrideLimit,
               (uint32_t consumer_id, base::MemoryLimit policy_limit),
+              (override));
+  MOCK_METHOD(void,
+              ReclaimMemory,
+              (base::MemoryConsumerTraits::MemoryType, base::MemoryLimit),
               (override));
 };
 
@@ -319,6 +323,67 @@ TEST_F(MemoryCoordinatorPolicyManagerTest, ReleaseMemory) {
   // Clean up.
   policy_manager().OnConsumerGroupRemoved(kConsumerId, kChildId);
   policy_manager().RemoveMemoryConsumerGroupHost(kChildId);
+}
+
+// ReclaimMemory() without a process reclaims memory in all processes.
+TEST_F(MemoryCoordinatorPolicyManagerTest, ReclaimMemory_AllProcesses) {
+  MockMemoryConsumerGroupHost local_host;
+  MockMemoryConsumerGroupHost child_host;
+  const ChildProcessId kChildId(1);
+  policy_manager().AddMemoryConsumerGroupHost(PROCESS_TYPE_BROWSER,
+                                              ChildProcessId(), &local_host);
+  policy_manager().AddMemoryConsumerGroupHost(PROCESS_TYPE_RENDERER, kChildId,
+                                              &child_host);
+
+  NiceMock<MockPolicy> policy(policy_manager());
+  MemoryCoordinatorPolicyRegistration reg(policy_manager(), policy);
+
+  constexpr base::MemoryConsumerTraits::MemoryType kType =
+      base::MemoryConsumerTraits::MemoryType::kV8Heap;
+  constexpr base::MemoryLimit kLimit = base::MemoryLimit::FromPercent(20);
+  EXPECT_CALL(local_host, ReclaimMemory(kType, kLimit));
+  EXPECT_CALL(child_host, ReclaimMemory(kType, kLimit));
+  policy.manager().ReclaimMemory(&policy, kType, kLimit);
+  Mock::VerifyAndClearExpectations(&local_host);
+  Mock::VerifyAndClearExpectations(&child_host);
+
+  // Clean up.
+  policy_manager().RemoveMemoryConsumerGroupHost(kChildId);
+  policy_manager().RemoveMemoryConsumerGroupHost(ChildProcessId());
+}
+
+// ReclaimMemory() with a process only reclaims memory in that process. A null
+// ID designates the current process.
+TEST_F(MemoryCoordinatorPolicyManagerTest, ReclaimMemory_SingleProcess) {
+  MockMemoryConsumerGroupHost local_host;
+  MockMemoryConsumerGroupHost child_host;
+  const ChildProcessId kChildId(1);
+  policy_manager().AddMemoryConsumerGroupHost(PROCESS_TYPE_BROWSER,
+                                              ChildProcessId(), &local_host);
+  policy_manager().AddMemoryConsumerGroupHost(PROCESS_TYPE_RENDERER, kChildId,
+                                              &child_host);
+
+  NiceMock<MockPolicy> policy(policy_manager());
+  MemoryCoordinatorPolicyRegistration reg(policy_manager(), policy);
+
+  constexpr base::MemoryConsumerTraits::MemoryType kType =
+      base::MemoryConsumerTraits::MemoryType::kV8Heap;
+  constexpr base::MemoryLimit kLimit = base::MemoryLimit::FromPercent(20);
+  EXPECT_CALL(local_host, ReclaimMemory).Times(0);
+  EXPECT_CALL(child_host, ReclaimMemory(kType, kLimit));
+  policy.manager().ReclaimMemory(&policy, kChildId, kType, kLimit);
+  Mock::VerifyAndClearExpectations(&local_host);
+  Mock::VerifyAndClearExpectations(&child_host);
+
+  EXPECT_CALL(local_host, ReclaimMemory(kType, kLimit));
+  EXPECT_CALL(child_host, ReclaimMemory).Times(0);
+  policy.manager().ReclaimMemory(&policy, ChildProcessId(), kType, kLimit);
+  Mock::VerifyAndClearExpectations(&local_host);
+  Mock::VerifyAndClearExpectations(&child_host);
+
+  // Clean up.
+  policy_manager().RemoveMemoryConsumerGroupHost(kChildId);
+  policy_manager().RemoveMemoryConsumerGroupHost(ChildProcessId());
 }
 
 TEST_F(MemoryCoordinatorPolicyManagerTest,

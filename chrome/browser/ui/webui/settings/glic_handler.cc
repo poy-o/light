@@ -10,6 +10,7 @@
 #include "base/check_op.h"
 #include "base/command_line.h"
 #include "base/functional/bind.h"
+#include "base/metrics/histogram_functions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/values.h"
 #include "build/build_config.h"
@@ -21,7 +22,6 @@
 #include "chrome/browser/glic/actor/glic_actor_policy_checker.h"
 #include "chrome/browser/glic/common/local_hotkey_manager.h"
 #include "chrome/browser/glic/glic_enums.h"
-#include "chrome/browser/glic/glic_metrics.h"
 #include "chrome/browser/glic/glic_pref_names.h"
 #include "chrome/browser/glic/public/glic_enabling.h"
 #include "chrome/browser/glic/public/glic_keyed_service.h"
@@ -69,6 +69,30 @@ base::ListValue ConvertActorLoginPermissionsToList(
   return permissions_list;
 }
 
+void RecordHotkeyCleared(glic::prefs::DefaultHotkeyScope default_scope,
+                         bool is_global,
+                         bool launcher_enabled) {
+  if (default_scope == glic::prefs::DefaultHotkeyScope::kGlobal) {
+    base::UmaHistogramEnumeration(
+        "Glic.Preferences.HotkeyCleared",
+        is_global ? glic::GlicHotkeyCleared::kDefaultGlobalWithGlobalScope
+                  : glic::GlicHotkeyCleared::kDefaultGlobalWithLocalScope);
+  } else if (default_scope == glic::prefs::DefaultHotkeyScope::kLocal) {
+    base::UmaHistogramEnumeration(
+        "Glic.Preferences.HotkeyCleared",
+        is_global ? glic::GlicHotkeyCleared::kDefaultLocalWithGlobalScope
+                  : glic::GlicHotkeyCleared::kDefaultLocalWithLocalScope);
+  } else if (launcher_enabled) {
+    // When `default_scope` is `kNotMigrated` (i.e. `kGlicHotkeyLocalScope` is
+    // disabled) and the launcher is enabled, the user has an active global
+    // hotkey and maps to `kDefaultGlobalWithGlobalScope` for Control vs.
+    // Treatment comparison.
+    base::UmaHistogramEnumeration(
+        "Glic.Preferences.HotkeyCleared",
+        glic::GlicHotkeyCleared::kDefaultGlobalWithGlobalScope);
+  }
+}
+
 }  // namespace
 
 GlicHandler::GlicHandler() = default;
@@ -106,6 +130,10 @@ void GlicHandler::RegisterMessages() {
   web_ui()->RegisterMessageCallback(
       "getGlicDisallowedByAdmin",
       base::BindRepeating(&GlicHandler::HandleGetGlicDisallowedByAdmin,
+                          base::Unretained(this)));
+  web_ui()->RegisterMessageCallback(
+      "getShowGeicDevicePolicyToggle",
+      base::BindRepeating(&GlicHandler::HandleGetShowGeicDevicePolicyToggle,
                           base::Unretained(this)));
   web_ui()->RegisterMessageCallback(
       "switchAssistantSelection",
@@ -166,7 +194,7 @@ void GlicHandler::OnJavascriptAllowed() {
     // Unretained is safe here since our subscription will expire upon our
     // destruction.
     glic_enabling_subscription_ = service->enabling().RegisterAllowedChanged(
-        base::BindRepeating(&GlicHandler::FireOnGlicDisallowedByAdminChanged,
+        base::BindRepeating(&GlicHandler::OnGlicAllowedChanged,
                             base::Unretained(this)));
 
     web_actuation_subscription_ = service->AddActOnWebCapabilityChangedCallback(
@@ -255,7 +283,7 @@ void GlicHandler::HandleSetGlicShortcut(const base::ListValue& args) {
   if (had_hotkey && accelerator_string.empty()) {
     auto default_scope = static_cast<glic::prefs::DefaultHotkeyScope>(
         local_state->GetInteger(glic::prefs::kGlicDefaultHotkeyScope));
-    glic::RecordHotkeyCleared(
+    RecordHotkeyCleared(
         default_scope,
         local_state->GetBoolean(glic::prefs::kGlicHotkeyGlobalScopeEnabled),
         local_state->GetBoolean(glic::prefs::kGlicLauncherEnabled));
@@ -304,19 +332,21 @@ void GlicHandler::HandleOnHotkeyScopeSettingsChange(
   auto default_scope =
       static_cast<glic::prefs::DefaultHotkeyScope>(default_scope_int);
 
-  if (default_scope == glic::prefs::DefaultHotkeyScope::kGlobal) {
-    glic::RecordHotkeyScopeChange(
-        is_global ? glic::GlicHotkeyScopeChange::kDefaultGlobalToGlobal
-                  : glic::GlicHotkeyScopeChange::kDefaultGlobalToLocal);
-  } else if (default_scope == glic::prefs::DefaultHotkeyScope::kLocal) {
-    glic::RecordHotkeyScopeChange(
-        is_global ? glic::GlicHotkeyScopeChange::kDefaultLocalToGlobal
-                  : glic::GlicHotkeyScopeChange::kDefaultLocalToLocal);
-  } else {
+  const glic::GlicHotkeyScopeChange scope_change = [&] {
+    if (default_scope == glic::prefs::DefaultHotkeyScope::kGlobal) {
+      return is_global ? glic::GlicHotkeyScopeChange::kDefaultGlobalToGlobal
+                       : glic::GlicHotkeyScopeChange::kDefaultGlobalToLocal;
+    }
+    if (default_scope == glic::prefs::DefaultHotkeyScope::kLocal) {
+      return is_global ? glic::GlicHotkeyScopeChange::kDefaultLocalToGlobal
+                       : glic::GlicHotkeyScopeChange::kDefaultLocalToLocal;
+    }
     // This should never be recorded to unless users change internal
     // preferences.
-    glic::RecordHotkeyScopeChange(glic::GlicHotkeyScopeChange::kNotMigrated);
-  }
+    return glic::GlicHotkeyScopeChange::kNotMigrated;
+  }();
+  base::UmaHistogramEnumeration("Glic.Preferences.HotkeyScopeChange",
+                                scope_change);
 }
 
 void GlicHandler::HandleSetShortcutSuspensionState(
@@ -341,6 +371,25 @@ void GlicHandler::HandleGetGlicDisallowedByAdmin(const base::ListValue& args) {
       glic::GlicEnabling::EnablementForProfile(profile).DisallowedByAdmin();
 
   ResolveJavascriptCallback(callback_id, base::Value(disallowed));
+}
+
+void GlicHandler::HandleGetShowGeicDevicePolicyToggle(
+    const base::ListValue& args) {
+  CHECK_EQ(1U, args.size());
+  const base::Value& callback_id = args[0];
+  AllowJavascript();
+
+  ResolveJavascriptCallback(
+      callback_id,
+      base::Value(glic::GlicEnabling::ShouldShowProviderSwitcherInSettings(
+          Profile::FromWebUI(web_ui()))));
+}
+
+void GlicHandler::FireShowGeicDevicePolicyToggleChanged() {
+  FireWebUIListener(
+      "show-geic-device-policy-toggle-changed",
+      base::Value(glic::GlicEnabling::ShouldShowProviderSwitcherInSettings(
+          Profile::FromWebUI(web_ui()))));
 }
 
 void GlicHandler::HandleSwitchAssistantSelection(const base::ListValue& args) {
@@ -376,6 +425,11 @@ void GlicHandler::HandleSetGlicSelectionShortcut(const base::ListValue& args) {
 
   AllowJavascript();
   ResolveJavascriptCallback(callback_id, base::Value());
+}
+
+void GlicHandler::OnGlicAllowedChanged() {
+  FireOnGlicDisallowedByAdminChanged();
+  FireShowGeicDevicePolicyToggleChanged();
 }
 
 void GlicHandler::FireOnGlicDisallowedByAdminChanged() {

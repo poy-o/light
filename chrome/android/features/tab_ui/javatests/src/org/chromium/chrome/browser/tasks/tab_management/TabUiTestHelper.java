@@ -7,7 +7,6 @@ package org.chromium.chrome.browser.tasks.tab_management;
 import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.action.ViewActions.click;
 import static androidx.test.espresso.assertion.ViewAssertions.matches;
-import static androidx.test.espresso.matcher.RootMatchers.withDecorView;
 import static androidx.test.espresso.matcher.ViewMatchers.isCompletelyDisplayed;
 import static androidx.test.espresso.matcher.ViewMatchers.isDescendantOfA;
 import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
@@ -19,13 +18,10 @@ import static androidx.test.espresso.matcher.ViewMatchers.withText;
 import static org.hamcrest.CoreMatchers.containsString;
 import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.is;
-import static org.hamcrest.Matchers.not;
-import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
-import static org.chromium.base.test.util.CallbackHelper.WAIT_TIMEOUT_SECONDS;
 import static org.chromium.base.test.util.CriteriaHelper.DEFAULT_MAX_TIME_TO_POLL;
 import static org.chromium.base.test.util.CriteriaHelper.DEFAULT_POLLING_INTERVAL;
 import static org.chromium.build.NullUtil.assumeNonNull;
@@ -33,7 +29,6 @@ import static org.chromium.components.browser_ui.widget.RecyclerViewTestUtils.wa
 
 import android.app.Activity;
 import android.content.Context;
-import android.graphics.drawable.BitmapDrawable;
 import android.os.SystemClock;
 import android.view.MotionEvent;
 import android.view.View;
@@ -42,7 +37,6 @@ import android.view.ViewGroup;
 import androidx.annotation.ColorInt;
 import androidx.annotation.Nullable;
 import androidx.core.view.ViewCompat;
-import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.test.espresso.NoMatchingRootException;
 import androidx.test.espresso.NoMatchingViewException;
@@ -54,11 +48,11 @@ import androidx.test.espresso.action.GeneralSwipeAction;
 import androidx.test.espresso.action.Press;
 import androidx.test.espresso.action.Swipe;
 import androidx.test.espresso.contrib.RecyclerViewActions;
-import androidx.test.platform.app.InstrumentationRegistry;
 
 import org.hamcrest.Matcher;
 
 import org.chromium.base.ThreadUtils;
+import org.chromium.base.test.transit.ConditionStatus;
 import org.chromium.base.test.transit.TrafficControl;
 import org.chromium.base.test.transit.Triggers;
 import org.chromium.base.test.transit.TripBuilder;
@@ -77,21 +71,20 @@ import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.chrome.browser.tab.TabSelectionType;
 import org.chromium.chrome.browser.tab_ui.TabCardThemeUtil;
 import org.chromium.chrome.browser.tab_ui.TabContentManager;
-import org.chromium.chrome.browser.tab_ui.TabThumbnailView;
 import org.chromium.chrome.browser.tabmodel.TabGroupMergeNotificationType;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.tabmodel.TabModelUtils;
 import org.chromium.chrome.tab_ui.R;
 import org.chromium.chrome.test.ChromeTabbedActivityTestRule;
+import org.chromium.chrome.test.transit.Journeys;
 import org.chromium.chrome.test.transit.hub.IncognitoTabSwitcherStation;
 import org.chromium.chrome.test.transit.hub.RegularTabSwitcherStation;
 import org.chromium.chrome.test.transit.hub.TabSwitcherStation;
+import org.chromium.chrome.test.transit.hub.TabThumbnailsLoadedCondition;
 import org.chromium.chrome.test.transit.ntp.IncognitoNewTabPageStation;
 import org.chromium.chrome.test.transit.ntp.RegularNewTabPageStation;
 import org.chromium.chrome.test.transit.page.CtaPageStation;
-import org.chromium.chrome.test.util.ChromeTabUtils;
-import org.chromium.chrome.test.util.MenuUtils;
 import org.chromium.components.browser_ui.util.motion.MotionEventTestUtils;
 import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.content_public.browser.LoadUrlParams;
@@ -100,6 +93,7 @@ import org.chromium.content_public.common.ContentUrlConstants;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Supplier;
 
 /** Utilities helper class for tab grid/group tests. */
 public class TabUiTestHelper {
@@ -138,16 +132,16 @@ public class TabUiTestHelper {
                         ? org.chromium.chrome.R.id.new_incognito_tab_menu_id
                         : org.chromium.chrome.R.id.new_tab_menu_id;
         TripBuilder openNewTab =
-                Triggers.runTo(
+                Triggers.runOnUiThreadTo(
                         () ->
-                                MenuUtils.invokeCustomMenuActionSync(
-                                        InstrumentationRegistry.getInstrumentation(), cta, menuId));
+                                assertTrue(
+                                        "Could not open a new tab from the menu handler.",
+                                        cta.onMenuOrKeyboardAction(menuId, /* fromMenu= */ true)));
         if (isIncognito) {
-            return openNewTab.hopOnTo(
-                    cta, IncognitoNewTabPageStation.newBuilder().initOpeningNewTab().build());
+            return openNewTab.reach(
+                    IncognitoNewTabPageStation.newBuilder().inNewTab().hoppingOnAt(cta));
         }
-        return openNewTab.hopOnTo(
-                cta, RegularNewTabPageStation.newBuilder().initOpeningNewTab().build());
+        return openNewTab.reach(RegularNewTabPageStation.newBuilder().inNewTab().hoppingOnAt(cta));
     }
 
     /**
@@ -202,12 +196,10 @@ public class TabUiTestHelper {
         Tab currentTab = ThreadUtils.runOnUiThreadBlocking(cta::getActivityTab);
         boolean incognito = currentTab.isIncognitoBranded();
         CtaPageStation page =
-                TrafficControl.hopOnAt(
-                        cta,
-                        CtaPageStation.newGenericBuilder()
-                                .withTabAlreadySelected(currentTab)
-                                .withIncognito(incognito)
-                                .build());
+                CtaPageStation.newGenericBuilder()
+                        .withIncognito(incognito)
+                        .shownIn(currentTab)
+                        .await();
         return incognito ? page.openIncognitoTabSwitcher() : page.openRegularTabSwitcher();
     }
 
@@ -400,93 +392,19 @@ public class TabUiTestHelper {
     }
 
     /**
-     * Check whether the tab list in {@link android.widget.PopupWindow} is completely showing. This
-     * can be used for tab grid dialog and tab group popup UI.
-     *
-     * @param cta The current running activity.
-     * @return Whether the tab list in a popup component is completely showing.
-     */
-    static boolean isPopupTabListCompletelyShowing(ChromeTabbedActivity cta) {
-        boolean isShowing = true;
-        try {
-            onView(withId(R.id.tab_list_recycler_view))
-                    .inRoot(withDecorView(not(cta.getWindow().getDecorView())))
-                    .check(matches(isCompletelyDisplayed()))
-                    .check((v, e) -> assertEquals(1f, v.getAlpha(), 0.0));
-        } catch (NoMatchingRootException | AssertionError e) {
-            isShowing = false;
-        } catch (Exception e) {
-            assert false : "error when inspecting pop up tab list.";
-        }
-        return isShowing;
-    }
-
-    /**
-     * Check whether the tab list in {@link android.widget.PopupWindow} is completely hidden. This
-     * can be used for tab grid dialog and tab group popup UI.
-     *
-     * @param cta The current running activity.
-     * @return Whether the tab list in a popup component is completely hidden.
-     */
-    static boolean isPopupTabListCompletelyHidden(ChromeTabbedActivity cta) {
-        boolean isHidden = false;
-        try {
-            onView(withId(R.id.tab_list_recycler_view))
-                    .inRoot(withDecorView(not(cta.getWindow().getDecorView())))
-                    .check(matches(isDisplayed()));
-        } catch (NoMatchingRootException e) {
-            isHidden = true;
-        } catch (Exception e) {
-            assert false : "error when inspecting pop up tab list.";
-        }
-        return isHidden;
-    }
-
-    /**
-     * Verify the number of tabs in the tab list showing in a popup component.
-     *
-     * @param cta The current running activity.
-     * @param count The count of the tabs in the tab list.
-     */
-    static void verifyShowingPopupTabList(ChromeTabbedActivity cta, int count) {
-        onView(withId(R.id.tab_list_recycler_view))
-                .inRoot(withDecorView(not(cta.getWindow().getDecorView())))
-                .check(ChildrenCountAssertion.havingTabCount(count));
-    }
-
-    /**
      * Merge all normal tabs into a single tab group.
      *
      * @param cta The current running activity.
      */
     public static void mergeAllNormalTabsToAGroup(ChromeTabbedActivity cta) {
-        mergeAllTabsToAGroup(cta, false);
-    }
-
-    /**
-     * Merge all incognito tabs into a single tab group.
-     *
-     * @param cta The current running activity.
-     */
-    static void mergeAllIncognitoTabsToAGroup(ChromeTabbedActivity cta) {
-        mergeAllTabsToAGroup(cta, true);
-    }
-
-    /**
-     * Merge all tabs in one tab model into a single tab group.
-     *
-     * @param cta The current running activity.
-     * @param isIncognito indicates the tab model that we are creating tab group in.
-     */
-    static void mergeAllTabsToAGroup(ChromeTabbedActivity cta, boolean isIncognito) {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     List<Tab> tabGroup = new ArrayList<>();
-                    TabModel tabModel = cta.getTabModelSelector().getModel(isIncognito);
+                    TabModel tabModel = cta.getTabModelSelector().getModel(false);
                     for (Tab tab : tabModel) {
                         tabGroup.add(tab);
                     }
-                    createTabGroup(cta, isIncognito, tabGroup);
+                    createTabGroup(cta, /* isIncognito= */ false, tabGroup);
                     assertEquals(1, tabModel.getTabGroupCount());
                 });
     }
@@ -596,15 +514,19 @@ public class TabUiTestHelper {
      * Make Chrome have {@code numTabs} of regular Tabs and {@code numIncognitoTabs} of incognito
      * tabs with {@code url} loaded.
      *
-     * <p>When {@code url} is null, opening a tab hops on at its NTP, which finishes the Stations
-     * the caller holds. Continue from the returned Station instead.
+     * <p>Opening a tab hops on Public Transit, which finishes the Stations the caller holds.
+     * Continue from the returned Station instead.
      *
      * @param rule The {@link ChromeTabbedActivityTestRule}.
      * @param numTabs The number of regular tabs.
      * @param numIncognitoTabs The number of incognito tabs.
-     * @param url The URL to load.
-     * @return The last new tab's Station, or null if {@code url} is not null or no tab was opened.
+     * @param url The web page URL to load, or null to keep the NTP.
+     * @return The last new tab's Station, or null if no tab was opened.
+     * @deprecated Use {@link Journeys#prepareTabsWithThumbnails} for Public Transit tests instead.
      */
+    // TODO(crbug.com/428024864): Migrate callers to Journeys#prepareTabsWithThumbnails() and
+    // remove.
+    @Deprecated
     public static @Nullable CtaPageStation prepareTabsWithThumbnail(
             ChromeTabbedActivityTestRule rule,
             int numTabs,
@@ -620,10 +542,10 @@ public class TabUiTestHelper {
         CtaPageStation page = null;
         if (numTabs > 1) {
             // When Chrome started, there is already one Tab created by default.
-            page = createTabsWithThumbnail(rule, numTabs - 1, url, false);
+            page = createTabsWithThumbnail(rule, /* page= */ null, numTabs - 1, url, false);
         }
         if (numIncognitoTabs > 0) {
-            page = createTabsWithThumbnail(rule, numIncognitoTabs, url, true);
+            page = createTabsWithThumbnail(rule, page, numIncognitoTabs, url, true);
         }
 
         assertEquals(numTabs, rule.tabsCount(false));
@@ -650,18 +572,20 @@ public class TabUiTestHelper {
      * test doesn't care about thumbnail, use {@link TabUiTestHelper#createTabs} instead since it's
      * faster.
      *
-     * <p>When {@code url} is null, opening a tab hops on at its NTP, which finishes the Stations
-     * the caller holds. Continue from the returned Station instead.
+     * <p>Opening a tab hops on Public Transit, which finishes the Stations the caller holds.
+     * Continue from the returned Station instead.
      *
      * @param rule The {@link ChromeTabbedActivityTestRule}.
+     * @param page The current Station to transition from, or null to hop on at the first new tab.
      * @param numTabs The number of tabs to create.
-     * @param url The URL to load. Skip loading when null, but the thumbnail for the NTP might not
-     *     be saved.
+     * @param url The web page URL to load. Skip loading when null, but the thumbnail for the NTP
+     *     might not be saved.
      * @param isIncognito Whether the tab is incognito tab.
-     * @return The last new tab's Station, or null if {@code url} is not null.
+     * @return The last new tab's Station.
      */
-    public static @Nullable CtaPageStation createTabsWithThumbnail(
+    private static CtaPageStation createTabsWithThumbnail(
             ChromeTabbedActivityTestRule rule,
+            @Nullable CtaPageStation page,
             int numTabs,
             @Nullable String url,
             boolean isIncognito) {
@@ -669,7 +593,6 @@ public class TabUiTestHelper {
         assertTrue(numTabs >= 1);
         int previousTabCount = rule.tabsCount(isIncognito);
 
-        CtaPageStation page = null;
         for (int i = 0; i < numTabs; i++) {
             TabModel previousTabModel = cta.getTabModelSelector().getCurrentModel();
             int previousTabIndex =
@@ -680,9 +603,10 @@ public class TabUiTestHelper {
 
             if (url == null) {
                 page = openNewTabFrom(page, cta, isIncognito);
+            } else if (page != null && page.isIncognito() == isIncognito) {
+                page = page.openWebPageInNewTab(url);
             } else {
-                ChromeTabUtils.fullyLoadUrlInNewTab(
-                        InstrumentationRegistry.getInstrumentation(), cta, url, isIncognito);
+                page = openNewTabFrom(page, cta, isIncognito).loadWebPageProgrammatically(url);
             }
 
             TabModel currentTabModel = cta.getTabModelSelector().getCurrentModel();
@@ -694,14 +618,11 @@ public class TabUiTestHelper {
             waitForThumbnailsToCapture(cta, previousTab, currentTab);
         }
 
-        ChromeTabUtils.waitForTabPageLoaded(
-                rule.getActivityTab(), null, null, WAIT_TIMEOUT_SECONDS * 3);
-
         assertEquals(numTabs + previousTabCount, rule.tabsCount(isIncognito));
 
         // Don't wait on the current tab to fetch. It should be fetched either when entering the
         // tab switcher or as a side-effect of unsticking the last tab.
-        return page;
+        return assumeNonNull(page);
     }
 
     private static void waitForThumbnailsToCapture(
@@ -754,45 +675,34 @@ public class TabUiTestHelper {
     }
 
     public static void waitForThumbnailsToFetch(RecyclerView recyclerView) {
+        waitForThumbnailsCondition(
+                recyclerView,
+                () -> TabThumbnailsLoadedCondition.checkThumbnailsLoaded(recyclerView));
+    }
+
+    /**
+     * Waits for the tab card at {@code position} in {@code recyclerView} to fetch and bind a valid
+     * non-placeholder thumbnail bitmap.
+     */
+    public static void waitForThumbnailToFetch(RecyclerView recyclerView, int position) {
+        waitForThumbnailsCondition(
+                recyclerView,
+                () ->
+                        TabThumbnailsLoadedCondition.checkThumbnailLoadedAtPosition(
+                                recyclerView, position));
+    }
+
+    private static void waitForThumbnailsCondition(
+            RecyclerView recyclerView, Supplier<ConditionStatus> conditionCheck) {
         assertTrue(recyclerView instanceof TabListRecyclerView);
         CriteriaHelper.pollUiThread(
                 () -> {
-                    LinearLayoutManager layoutManager =
-                            (LinearLayoutManager) recyclerView.getLayoutManager();
-                    Criteria.checkThat("LayoutManager is null.", layoutManager, notNullValue());
-                    assumeNonNull(layoutManager);
-                    int firstVisible = layoutManager.findFirstVisibleItemPosition();
-                    int lastVisible = layoutManager.findLastVisibleItemPosition();
-                    Criteria.checkThat(
-                            "No visible items.", firstVisible, not(RecyclerView.NO_POSITION));
-                    Criteria.checkThat(
-                            "Invalid last visible item.",
-                            lastVisible,
-                            not(RecyclerView.NO_POSITION));
-                    for (int i = firstVisible; i <= lastVisible; i++) {
-                        View v = layoutManager.findViewByPosition(i);
-                        Criteria.checkThat(
-                                "View at position " + i + " is null.", v, notNullValue());
-                        assumeNonNull(v);
-                        TabThumbnailView thumbnail = v.findViewById(R.id.tab_thumbnail);
-
-                        // Some items may not be cards or may not have thumbnails.
-                        if (thumbnail == null) continue;
-
-                        boolean hasValidBitmap =
-                                !thumbnail.isPlaceholder()
-                                        && (thumbnail.getDrawable()
-                                                instanceof BitmapDrawable bitmapDrawable)
-                                        && bitmapDrawable.getBitmap() != null;
-                        Criteria.checkThat(
-                                "The thumbnail for card at position " + i + " is missing.",
-                                hasValidBitmap,
-                                is(true));
-                    }
+                    ConditionStatus status = conditionCheck.get();
+                    Criteria.checkThat(status.getMessage(), status.isFulfilled(), is(true));
                 });
     }
 
-    public static void checkThumbnailsExist(Tab tab) {
+    private static void checkThumbnailsExist(Tab tab) {
         File etc1File = TabContentManager.getTabThumbnailFileEtc1(tab);
         CriteriaHelper.pollInstrumentationThread(
                 etc1File::exists,

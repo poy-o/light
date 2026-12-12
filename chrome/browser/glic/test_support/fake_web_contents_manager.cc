@@ -30,8 +30,8 @@ content::WebContents* FakeWebContentsManager::active_web_contents() const {
   return web_contents_;
 }
 
-content::WebContents* FakeWebContentsManager::webui_contents() const {
-  return web_contents_;
+content::WebContents* FakeWebContentsManager::overlay_contents() const {
+  return nullptr;
 }
 
 content::WebContents* FakeWebContentsManager::guest_contents() const {
@@ -40,6 +40,10 @@ content::WebContents* FakeWebContentsManager::guest_contents() const {
 
 void FakeWebContentsManager::OnActuatingChanged(bool actuating) {
   is_actuating_ = actuating;
+}
+
+void FakeWebContentsManager::OnAwaitingResponseChanged(bool awaiting_response) {
+  is_awaiting_response_ = awaiting_response;
 }
 
 void FakeWebContentsManager::OnTaskTabsVisibilityChanged(bool has_visible_tab) {
@@ -71,11 +75,6 @@ void FakeWebContentsManager::SetErrorCallback(base::RepeatingClosure callback) {
 
 std::optional<GuestState> FakeWebContentsManager::GetGuestState() const {
   return guest_state_;
-}
-
-void FakeWebContentsManager::WaitForLoad(
-    base::OnceCallback<void(bool failed)> callback) {
-  std::move(callback).Run(ShouldReloadOnShow());
 }
 
 void FakeWebContentsManager::TriggerErrorCallback() {

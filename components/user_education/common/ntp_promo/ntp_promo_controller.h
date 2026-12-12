@@ -5,9 +5,6 @@
 #ifndef COMPONENTS_USER_EDUCATION_COMMON_NTP_PROMO_NTP_PROMO_CONTROLLER_H_
 #define COMPONENTS_USER_EDUCATION_COMMON_NTP_PROMO_NTP_PROMO_CONTROLLER_H_
 
-#include <memory>
-
-#include "base/auto_reset.h"
 #include "base/memory/raw_ref.h"
 #include "base/time/time.h"
 #include "components/user_education/common/ntp_promo/ntp_promo_identifier.h"
@@ -19,6 +16,7 @@ namespace user_education {
 
 class NtpPromoRegistry;
 class UserEducationStorageService;
+struct NtpPromoData;
 
 // The contents of a promo as it will be shown in the NTP.
 struct NtpShowablePromo {
@@ -37,7 +35,7 @@ struct NtpShowablePromo {
   std::string action_button_text;
 };
 
-// This struct holds the values of controller-specific feature parameters.
+// This struct holds the values of controller-specific parameters.
 // An instance of this struct is passed to the `NtpPromoController` constructor.
 struct NtpPromoControllerParams {
   NtpPromoControllerParams();
@@ -47,22 +45,15 @@ struct NtpPromoControllerParams {
 
   // The number of sessions a promo may stay in the top spot before being
   // rotated out. If non-positive, there is no limit.
-  int max_sessions_per_term = 0;
+  int max_sessions_per_term = 2;
 
   // The maximum number of terms a promo can be shown before it is permanently
   // dismissed. If non-positive, there is no limit.
-  int max_terms = 0;
+  int max_terms = 3;
 
   // How long a promo is hidden after being clicked.
-  base::TimeDelta cool_off_duration;
-
-  // A list of promo IDs to suppress.
-  // TODO(crbug.com/427784414): Hook up this setting.
-  std::vector<NtpPromoIdentifier> suppress_list;
+  base::TimeDelta cool_off_duration = base::Days(90);
 };
-
-// Returns controller parameters from Finch-controllable feature params.
-NtpPromoControllerParams GetNtpPromoControllerParams();
 
 // Controls display of New Tab Page promos.
 class NtpPromoController {
@@ -75,14 +66,14 @@ class NtpPromoController {
                      UserEducationStorageService& storage_service,
                      const NtpPromoControllerParams& params);
 
-  // Determines if there is a showable promo. This may return false if
-  // promos are disabled, or if there are no eligible promos to show.
+  // Determines if there is a showable promo. This returns false if there are
+  // no eligible promos to show.
   virtual bool HasShowablePromo(
       const user_education::UserEducationContextPtr& context);
 
   // Provides a showable promo, intended to be displayed by the NTP.
-  // May update prefs as a side effect. If promos are disabled, or
-  // there are no eligible promos, an empty struct is returned.
+  // May update prefs as a side effect. If there are no eligible promos,
+  // an empty optional is returned.
   virtual std::optional<NtpShowablePromo> GenerateShowablePromo(
       const user_education::UserEducationContextPtr& context);
 
@@ -97,25 +88,17 @@ class NtpPromoController {
   // Called when the user explicitly dismisses/hides a promo.
   virtual void OnPromoDismissed(const NtpPromoIdentifier& id);
 
-  // Sets or resets the disabled state. Disable, when set, will last
-  // indefinitely.
-  virtual void SetAllPromosDisabled(bool disable);
-
  private:
   // Checks which promo ID (if any) was most recently shown in the top spot.
   // Returns an empty string if there is no recorded top-spot promo.
   NtpPromoIdentifier GetMostRecentTopSpotPromo();
 
-  // Returns whether promos are disabled for any reason.
-  bool ArePromosBlocked() const;
-
-  // Decides whether a specific promo should could be shown or not, independent
-  // of any other promo.
-  bool CanShowPromo(const NtpPromoIdentifier& id,
-                    const NtpPromoData& prefs,
+  // Decides whether a specific promo can be shown or not, independent of any
+  // other promo.
+  bool CanShowPromo(const NtpPromoData& prefs,
                     NtpPromoSpecification::Eligibility eligibility,
                     const base::Time& now,
-                    int current_session);
+                    int current_session) const;
 
   const raw_ref<NtpPromoRegistry> registry_;
   const raw_ref<UserEducationStorageService> storage_service_;

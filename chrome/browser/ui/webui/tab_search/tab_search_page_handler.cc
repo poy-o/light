@@ -23,12 +23,15 @@
 #include "base/timer/timer.h"
 #include "base/trace_event/trace_event.h"
 #include "chrome/browser/favicon/favicon_utils.h"
+#include "chrome/browser/metrics/critical_user_journeys/critical_user_journey_browser_utils.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search/search.h"
 #include "chrome/browser/sessions/tab_restore_service_factory.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/signin/signin_ui_util.h"
+#include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_live_tab_context.h"
+#include "chrome/browser/ui/browser_tabrestore.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
@@ -40,6 +43,7 @@
 #include "chrome/browser/ui/tabs/alert/tab_alert_controller.h"
 #include "chrome/browser/ui/tabs/features.h"
 #include "chrome/browser/ui/tabs/organizer/organizer_panel_controller.h"
+#include "chrome/browser/ui/tabs/pick_up_cuj_controller.h"
 #include "chrome/browser/ui/tabs/tab_data.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_strip_api/tab_strip_model_impl/browser_tab_strip_service_tracker.h"
@@ -408,17 +412,33 @@ void TabSearchPageHandler::SwitchToTab(
         OrganizerPanelCloseAction::kSwitchToTab);
   }
 
+  // Activating the target tab or window can synchronously hide or destroy the
+  // Tab Search bubble (running `LogCloseMetrics()`), so `action_` must be
+  // updated beforehand and `weak_this` checked before touching `this` after.
+  base::WeakPtr<TabSearchPageHandler> weak_this = weak_factory_.GetWeakPtr();
+  const tabs::TabHandle tab_handle = tab->GetHandle();
   tabs_api::TabStripService* const service =
       GetTabStripService(tab->GetBrowserWindowInterface());
   const auto result =
-      service->ActivateTab(tabs_api::NodeId::FromTabHandle(tab->GetHandle()));
+      service->ActivateTab(tabs_api::NodeId::FromTabHandle(tab_handle));
   CHECK(result.has_value(), base::NotFatalUntil::M162);
 
   // Tab search shows tabs from other windows in the profile. So if a user
   // selects a tab in another window, we need to manually activate it so
   // that we can bring that window to the foreground.
-  tab->GetBrowserWindowInterface()->GetWindow()->Activate();
-  if (log_metrics_) {
+  if (tabs::TabInterface* const activated_tab = tab_handle.Get()) {
+    activated_tab->GetBrowserWindowInterface()->GetWindow()->Activate();
+    if (tabs::TabInterface* const active_tab = tab_handle.Get()) {
+      PickUpCujController::NotifyRevisit(
+          PickUpCujController::EntryPoint::kTabSearch,
+          active_tab->GetContents());
+    }
+  }
+  if (!weak_this) {
+    return;
+  }
+  RecordTabSearchCujActionTaken();
+  if (weak_this && log_metrics_) {
     metrics_reporter_->Measure(
         "SwitchToTab",
         base::BindOnce(
@@ -446,6 +466,10 @@ void TabSearchPageHandler::OpenRecentlyClosedEntry(
     return;
   }
 
+  // Update `action_` optimistically before `RestoreEntryById()` because
+  // opening a foreground tab can synchronously hide or destroy the bubble and
+  // trigger `LogCloseMetrics()`. Roll back if the entry fails to restore.
+  const TabSearchCloseAction previous_action = action_;
   action_ = action_ == TabSearchCloseAction::kCloseTab
                 ? TabSearchCloseAction::kOpenRecentTabAndCloseTab
                 : TabSearchCloseAction::kOpenRecentTab;
@@ -458,9 +482,19 @@ void TabSearchPageHandler::OpenRecentlyClosedEntry(
   sessions::LiveTabContext* const live_tab_context =
       BrowserLiveTabContext::From(browser);
   CHECK(live_tab_context);
-  tab_restore_service->RestoreEntryById(
-      live_tab_context, SessionID::FromSerializedValue(session_id),
-      ui::mojom::WindowOpenDisposition::kNewForegroundTab);
+  base::WeakPtr<TabSearchPageHandler> weak_this = weak_factory_.GetWeakPtr();
+  if (const std::optional<std::vector<sessions::LiveTab*>> restored_tabs =
+          tab_restore_service->RestoreEntryById(
+              live_tab_context, SessionID::FromSerializedValue(session_id),
+              ui::mojom::WindowOpenDisposition::kNewForegroundTab)) {
+    chrome::NotifyRestoredPickUpRevisit(
+        PickUpCujController::EntryPoint::kTabSearch, *restored_tabs);
+    if (weak_this) {
+      RecordTabSearchCujActionTaken();
+    }
+  } else if (weak_this) {
+    action_ = previous_action;
+  }
 }
 
 void TabSearchPageHandler::ReplaceActiveSplitTab(int32_t replacement_tab_id) {
@@ -481,9 +515,7 @@ void TabSearchPageHandler::ReplaceActiveSplitTab(int32_t replacement_tab_id) {
   const auto result = GetTabStripService(browser)->ReplaceTabInSplit(
       tabs_api::NodeId::FromTabHandle(active_tab->GetHandle()),
       tabs_api::NodeId::FromTabHandle(replacement_tab->GetHandle()));
-  // TODO(crbug.com/590111100): CHECK-exclusion: Convert to a CHECK once we
-  // are confident it won't be triggered.
-  DCHECK(result.has_value());
+  CHECK(result.has_value(), base::NotFatalUntil::M162);
 }
 
 void TabSearchPageHandler::SaveRecentlyClosedExpandedPref(bool expanded) {
@@ -1101,6 +1133,12 @@ void TabSearchPageHandler::OnVisibilityChanged(content::Visibility visibility) {
     if (bubble_showing_) {
       LogCloseMetrics();
     }
+  } else if (visibility == content::Visibility::VISIBLE && !bubble_showing_ &&
+             ShouldEmitTabSearchCujEvents()) {
+    // Re-arm the CUJ session when the bubble is shown again without
+    // `BeforeBubbleWidgetShowed()`. Tab-hosted UIs keep one session per
+    // instance so `Tabs.TabSearch.*` sampling is unchanged for them.
+    StartBubbleSession();
   }
 }
 
@@ -1112,18 +1150,49 @@ bool TabSearchPageHandler::IsWebContentsVisible() {
 
 void TabSearchPageHandler::BeforeBubbleWidgetShowed() {
   NotifyTabsChanged();
+  StartBubbleSession();
+}
+
+void TabSearchPageHandler::StartBubbleSession() {
   bubble_showing_ = true;
   action_ = TabSearchCloseAction::kNoAction;
+  tab_search_cuj_action_emitted_ = false;
   num_tabs_closed_ = 0;
 }
 
 void TabSearchPageHandler::LogCloseMetrics() {
+  bubble_showing_ = false;
   if (log_metrics_) {
     base::UmaHistogramCounts1000("Tabs.TabSearch.NumTabsClosedPerInstance",
                                  num_tabs_closed_);
     base::UmaHistogramEnumeration("Tabs.TabSearch.CloseAction2", action_);
   }
-  bubble_showing_ = false;
+  // Switching to a tab or restoring a recently closed entry emits the CUJ
+  // action immediately. Closing tabs keeps the bubble open, so that action is
+  // credited when the session ends.
+  if (ShouldEmitTabSearchCujEvents() && !tab_search_cuj_action_emitted_) {
+    tab_search_cuj_action_emitted_ = true;
+    metrics::EmitBrowserCujEvent(
+        webui::GetBrowserWindowInterface(web_ui_->GetWebContents()),
+        action_ == TabSearchCloseAction::kNoAction
+            ? kTabSearchClosedNoActionEventId
+            : kTabSearchActionTakenEventId);
+  }
+}
+
+bool TabSearchPageHandler::ShouldEmitTabSearchCujEvents() const {
+  return log_metrics_ && !webui::GetTabInterface(web_ui_->GetWebContents());
+}
+
+void TabSearchPageHandler::RecordTabSearchCujActionTaken() {
+  if (!bubble_showing_ || !ShouldEmitTabSearchCujEvents() ||
+      tab_search_cuj_action_emitted_) {
+    return;
+  }
+  tab_search_cuj_action_emitted_ = true;
+  metrics::EmitBrowserCujEvent(
+      webui::GetBrowserWindowInterface(web_ui_->GetWebContents()),
+      kTabSearchActionTakenEventId);
 }
 
 void TabSearchPageHandler::SetTimerForTesting(

@@ -13,6 +13,8 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "chrome/browser/profiles/profile.h"
+#include "components/signin/public/base/signin_metrics.h"
+#include "components/signin/public/base/signin_prefs.h"
 #include "google_apis/gaia/core_account_id.h"
 
 class TokensLoadedCallbackRunner;
@@ -25,17 +27,24 @@ class DiceSignedInProfileCreator {
   // accounts from source_profile to it.
   // The initiator account is automatically registered as the primary account of
   // the new profile, while secondary accounts are added in the background.
+  // The new profile also inherits the default search provider and search engine
+  // choice metadata from `source_profile`.
   // The callback is called with the new profile or nullptr in case of failure.
   // The callback is never called synchronously.
   // If |local_profile_name| is not empty, it will be set as local name for the
   // new profile.
   // If |icon_index| is nullopt, a random icon will be selected.
+  // If `chrome_signin_user_choice` is not `kNoChoice`, sets it on the new
+  // profile's `SigninPrefs` for the primary account.
   DiceSignedInProfileCreator(Profile* source_profile,
                              const CoreAccountId& initiator_account_id,
                              std::vector<CoreAccountId> secondary_account_ids,
                              const std::u16string& local_profile_name,
                              std::optional<size_t> icon_index,
-                             base::OnceCallback<void(Profile*)> callback);
+                             base::OnceCallback<void(Profile*)> callback,
+                             signin_metrics::AccessPoint access_point,
+                             ChromeSigninUserChoice chrome_signin_user_choice =
+                                 ChromeSigninUserChoice::kNoChoice);
 
   // Uses this version when the profile already exists at `target_profile_path`
   // but may not be loaded in memory. The profile is loaded if necessary, and
@@ -44,7 +53,8 @@ class DiceSignedInProfileCreator {
                              const CoreAccountId& initiator_account_id,
                              std::vector<CoreAccountId> secondary_account_ids,
                              const base::FilePath& target_profile_path,
-                             base::OnceCallback<void(Profile*)> callback);
+                             base::OnceCallback<void(Profile*)> callback,
+                             signin_metrics::AccessPoint access_point);
 
   ~DiceSignedInProfileCreator();
 
@@ -72,6 +82,9 @@ class DiceSignedInProfileCreator {
   const CoreAccountId initiator_account_id_;
   const std::vector<CoreAccountId> secondary_account_ids_;
   const bool is_new_profile_ = false;
+  const signin_metrics::AccessPoint access_point_;
+  const ChromeSigninUserChoice chrome_signin_user_choice_ =
+      ChromeSigninUserChoice::kNoChoice;
 
   base::OnceCallback<void(Profile*)> callback_;
   std::unique_ptr<TokensLoadedCallbackRunner> tokens_loaded_callback_runner_;

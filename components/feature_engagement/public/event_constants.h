@@ -359,6 +359,10 @@ extern const char kIOSSafariImportRemindMeLater[];
 // Event fired when the First Run Experience (FRE) is completed on iOS.
 extern const char kIOSFirstRunComplete[];
 
+// Event fired when all deferred First Run Experience (FRE) screens have been
+// shown on iOS.
+extern const char kIOSDeferredFirstRunComplete[];
+
 // Event fired after the quiet period following FRE completion has elapsed.
 extern const char kIOSFREBadgeHoldbackPeriodElapsed[];
 
@@ -388,9 +392,6 @@ extern const char kIOSGeminiContextualCueChipUsed[];
 
 // Event fired when the Gemini Image Remix IPH is triggered.
 extern const char kIOSGeminiImageRemixIPHTrigger[];
-
-// Event fired when the Gemini Promo is completed for the first time on iOS.
-extern const char kIOSGeminiPromoFirstCompletion[];
 
 // Event fired when the user first became eligible for Ask Gemini.
 extern const char kIOSGeminiEligiblity[];

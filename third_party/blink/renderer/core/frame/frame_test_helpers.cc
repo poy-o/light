@@ -36,6 +36,7 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/unguessable_token.h"
 #include "build/build_config.h"
 #include "cc/trees/layer_tree_host.h"
 #include "cc/trees/layer_tree_settings.h"
@@ -357,7 +358,8 @@ WebLocalFrameImpl* CreateLocalChild(
   finish_creation(frame, DocumentToken(), InitiatorStateToken(),
                   mojo::NullRemote(),
                   std::make_unique<base::UnguessableToken>(
-                      base::UnguessableToken::Create()));
+                      base::UnguessableToken::Create()),
+                  base::UnguessableToken::Create());
   if (frame->GetFrame()) {
     client->ObserveConsoleMessages();
   }
@@ -381,7 +383,8 @@ WebLocalFrameImpl* CreateLocalChild(
   finish_creation(frame, DocumentToken(), InitiatorStateToken(),
                   mojo::NullRemote(),
                   std::make_unique<base::UnguessableToken>(
-                      base::UnguessableToken::Create()));
+                      base::UnguessableToken::Create()),
+                  base::UnguessableToken::Create());
   if (frame->GetFrame()) {
     client->ObserveConsoleMessages();
   }
@@ -515,7 +518,7 @@ WebViewImpl* WebViewHelper::InitializeWithOpener(
       CreateDefaultClientIfNeeded(web_frame_client, owned_web_frame_client);
   WebLocalFrame* frame = WebLocalFrame::CreateMainFrame(
       web_view_, web_frame_client, nullptr, mojo::NullRemote(),
-      LocalFrameToken(), DocumentToken(),
+      LocalFrameToken(), DocumentToken(), base::UnguessableToken::Create(),
       /*initiator_state_token=*/InitiatorStateToken(),
       // Passing a null policy_container will create an empty, default policy
       // container.
@@ -651,13 +654,16 @@ WebLocalFrameImpl* WebViewHelper::CreateLocalChild(
   std::unique_ptr<TestWebFrameClient> owned_client;
   client = CreateDefaultClientIfNeeded(client, owned_client);
   MockPolicyContainerHost mock_policy_container_host;
+  // Reuse `name` as the unique name in tests; unnamed children therefore
+  // receive an empty unique name.
   auto* frame = To<WebLocalFrameImpl>(parent.CreateLocalChild(
-      mojom::blink::TreeScopeType::kDocument, name, FramePolicy(), client,
+      mojom::blink::TreeScopeType::kDocument, name, name, FramePolicy(), client,
       nullptr, previous_sibling, properties, LocalFrameToken(), nullptr,
       DocumentToken(), InitiatorStateToken(), mojo::NullRemote(),
       std::make_unique<WebPolicyContainer>(
           WebPolicyContainerPolicies(),
-          mock_policy_container_host.BindNewEndpointAndPassDedicatedRemote())));
+          mock_policy_container_host.BindNewEndpointAndPassDedicatedRemote()),
+      base::UnguessableToken::Create()));
   client->Bind(frame, std::move(owned_client));
 
   TestWebFrameWidget* frame_widget =
@@ -676,7 +682,7 @@ WebLocalFrameImpl* WebViewHelper::CreateProvisional(
   auto* frame = To<WebLocalFrameImpl>(WebLocalFrame::CreateProvisional(
       client, nullptr, mojo::NullRemote(), LocalFrameToken(), &old_frame,
       FramePolicy(), WebFrame::ToCoreFrame(old_frame)->Tree().GetName(),
-      old_frame.View()));
+      old_frame.View(), base::UnguessableToken::Create()));
   client->Bind(frame, std::move(owned_client));
 
   // Create a widget, if necessary.
@@ -929,7 +935,8 @@ void TestWebFrameClient::FrameDetached(DetachReason detach_reason) {
 WebLocalFrame* TestWebFrameClient::CreateChildFrame(
     mojom::blink::TreeScopeType scope,
     const WebString& name,
-    const WebString& fallback_name,
+    const WebString& unique_name,
+    bool is_created_by_script,
     const FramePolicy& frame_policy,
     const WebFrameOwnerProperties&,
     FrameOwnerElementType,
@@ -948,7 +955,8 @@ WebLocalFrame* TestWebFrameClient::CreateChildFrame(
   finish_creation(frame, DocumentToken(), InitiatorStateToken(),
                   mojo::NullRemote(),
                   std::make_unique<base::UnguessableToken>(
-                      base::UnguessableToken::Create()));
+                      base::UnguessableToken::Create()),
+                  base::UnguessableToken::Create());
   if (frame->GetFrame()) {
     client_ptr->ObserveConsoleMessages();
   }
@@ -1256,7 +1264,9 @@ void TestWebFrameWidgetHost::AutoscrollStart(const gfx::PointF& position) {}
 
 void TestWebFrameWidgetHost::AutoscrollFling(const gfx::Vector2dF& position) {}
 
-void TestWebFrameWidgetHost::AutoscrollEnd() {}
+void TestWebFrameWidgetHost::AutoscrollEnd() {
+  ++autoscroll_end_count_;
+}
 
 void TestWebFrameWidgetHost::BindWidgetHost(
     mojo::PendingAssociatedReceiver<mojom::blink::WidgetHost> receiver,

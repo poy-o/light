@@ -18,13 +18,6 @@ namespace optimization_guide {
 BASE_FEATURE(kOnDeviceModelCachesDiskSpaceCheck,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
-namespace {
-
-// TTL for disk space evaluation result.
-constexpr base::TimeDelta kDiskSpaceFreshnessThreshold = base::Seconds(10);
-
-}  // namespace
-
 bool IsFreeDiskSpaceTooLowForOnDeviceModelCachesBuild(
     base::ByteSize free_disk_space_bytes) {
   if (!base::FeatureList::IsEnabled(kOnDeviceModelCachesDiskSpaceCheck)) {
@@ -37,8 +30,9 @@ bool IsFreeDiskSpaceTooLowForOnDeviceModelCachesBuild(
                  base::GiB(10).InMiB()))) >= free_disk_space_bytes;
 }
 
-DiskSpaceStatus::DiskSpaceStatus(const ManifestMonitorDelegate& delegate)
-    : delegate_(delegate) {}
+DiskSpaceStatus::DiskSpaceStatus(const ManifestMonitorDelegate& delegate,
+                                 base::RepeatingClosure on_refreshed)
+    : delegate_(delegate), on_refreshed_(std::move(on_refreshed)) {}
 
 DiskSpaceStatus::~DiskSpaceStatus() = default;
 
@@ -61,7 +55,7 @@ void DiskSpaceStatus::EnsureEvaluated(base::OnceClosure on_complete) {
 }
 
 bool DiskSpaceStatus::IsFresh() const {
-  return free_space_.has_value() &&
+  return !last_evaluated_.is_null() &&
          (base::Time::Now() - last_evaluated_) < kDiskSpaceFreshnessThreshold;
 }
 
@@ -75,6 +69,9 @@ void DiskSpaceStatus::OnDiskSpaceEvaluated(
   evaluation_pending_ = false;
   free_space_ = free_space;
   last_evaluated_ = base::Time::Now();
+  if (on_refreshed_) {
+    on_refreshed_.Run();
+  }
   for (auto& callback : std::exchange(callbacks_, {})) {
     std::move(callback).Run();
   }

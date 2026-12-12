@@ -110,15 +110,21 @@ bool IsRegularUserProfile(content::BrowserContext* browser_context) {
              Profile::FromBrowserContext(browser_context)) != nullptr;
 }
 
-bool IsGeicFinchGroupEnabledForContext(
-    content::BrowserContext* browser_context) {
-  if (!IsRegularUserProfile(browser_context)) {
+bool IsFeatureEnabledForProfile(content::BrowserContext* browser_context,
+                                const base::Feature& feature) {
+  if (!base::FeatureList::IsEnabled(feature) ||
+      !IsRegularUserProfile(browser_context)) {
     return false;
   }
   const GoogleGroupsManager* google_groups_manager =
       GoogleGroupsManagerFactory::GetForBrowserContext(browser_context);
   return !google_groups_manager ||
-         google_groups_manager->IsFeatureEnabledForProfile(features::kGeic);
+         google_groups_manager->IsFeatureEnabledForProfile(feature);
+}
+
+bool IsGeicFinchGroupEnabledForContext(
+    content::BrowserContext* browser_context) {
+  return IsFeatureEnabledForProfile(browser_context, features::kGeic);
 }
 
 std::vector<GeicSelectableStage> ParseSelectableFinchStages() {
@@ -223,20 +229,37 @@ bool IsGeicEnabledByFeature() {
          features::kGeicEnabledParam.Get();
 }
 
-bool CanSwitchBetweenGeminiProvidersInSettings(
-    content::BrowserContext* browser_context) {
+bool CanSwitchBetweenGeminiProviders(content::BrowserContext* browser_context) {
   std::optional<GeicGuestUrl> resolved = ResolveGeicGuestUrl(browser_context);
-  if (!resolved || resolved->source() != GuestUrlSource::kPolicy) {
+  if (!resolved) {
     return false;
   }
   Profile* profile = Profile::FromBrowserContext(browser_context);
-  if (!IsPersonalProfile(profile) ||
-      !IsConsumerGeminiAllowedByPolicy(profile)) {
+  if (!IsConsumerGeminiAllowedByPolicy(profile)) {
     return false;
   }
-  const policy::PolicyMap::Entry* entry =
-      GetGeminiEnterpriseUrlPolicyEntry(profile);
-  return entry && entry->scope == policy::POLICY_SCOPE_MACHINE;
+  if (IsFeatureEnabledForProfile(browser_context,
+                                 features::kGeicAllowAssistantSwitch)) {
+    return true;
+  }
+  if (resolved->source() != GuestUrlSource::kPolicy ||
+      !IsPersonalProfile(profile)) {
+    return false;
+  }
+  return IsGeminiEnterpriseUrlSetByMachinePolicy(browser_context);
+}
+
+bool IsGeminiEnterpriseUrlSetByMachinePolicy(
+    content::BrowserContext* browser_context) {
+  const policy::PolicyMap::Entry* entry = GetGeminiEnterpriseUrlPolicyEntry(
+      Profile::FromBrowserContext(browser_context));
+  if (!entry || entry->scope != policy::POLICY_SCOPE_MACHINE ||
+      entry->level != policy::POLICY_LEVEL_MANDATORY) {
+    return false;
+  }
+  // Some management tools clear string policies by setting them to "".
+  const base::Value* value = entry->value(base::Value::Type::STRING);
+  return value && !value->GetString().empty();
 }
 
 bool ShouldLatchToGeminiEnterprise(content::BrowserContext* browser_context,
@@ -248,7 +271,7 @@ bool ShouldLatchToGeminiEnterprise(content::BrowserContext* browser_context,
   if (!profile || !profile->GetPrefs()) {
     return false;
   }
-  if (!CanSwitchBetweenGeminiProvidersInSettings(browser_context)) {
+  if (!CanSwitchBetweenGeminiProviders(browser_context)) {
     return true;
   }
   // Any selection other than explicit `kConsumer` (including `kAuto`,

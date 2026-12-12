@@ -122,6 +122,7 @@
 #include "third_party/blink/renderer/core/frame/event_handler_registry.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
+#include "third_party/blink/renderer/core/frame/local_frame_client.h"
 #include "third_party/blink/renderer/core/frame/local_frame_metrics_aggregator.h"
 #include "third_party/blink/renderer/core/frame/local_frame_view.h"
 #include "third_party/blink/renderer/core/frame/remote_frame_client.h"
@@ -154,6 +155,7 @@
 #include "third_party/blink/renderer/core/layout/layout_text.h"
 #include "third_party/blink/renderer/core/loader/document_loader.h"
 #include "third_party/blink/renderer/core/loader/interactive_detector.h"
+#include "third_party/blink/renderer/core/page/autoscroll_controller.h"
 #include "third_party/blink/renderer/core/page/context_menu_controller.h"
 #include "third_party/blink/renderer/core/page/drag_actions.h"
 #include "third_party/blink/renderer/core/page/drag_data.h"
@@ -1754,8 +1756,8 @@ bool WebFrameWidgetImpl::ReadScrollTimingRecords(bool force) {
     if (!target || &target->GetDocument() != document) {
       continue;
     }
-    performance->AddScrollTiming(record.start_time, record.end_time,
-                                 record.input_type, target);
+    performance->AddScrollTiming(record.start_time, record.first_frame_time,
+                                 record.end_time, record.input_type, target);
   }
   return true;
 }
@@ -1873,6 +1875,7 @@ void WebFrameWidgetImpl::Trace(Visitor* visitor) const {
   visitor->Trace(animation_frame_timing_monitor_);
   visitor->Trace(unbounded_surface_state_);
   visitor->Trace(scroll_timing_document_);
+  visitor->Trace(commit_observers_);
   AnimationFrameTimingMonitor::Client::Trace(visitor);
 }
 
@@ -2962,31 +2965,11 @@ void WebFrameWidgetImpl::InitializeCompositing(
         initial_frame_sink_client,
     CrossVariantMojoReceiver<mojom::blink::RenderInputRouterClientInterfaceBase>
         initial_viz_rir_client) {
-  InitializeCompositingInternal(screen_infos, settings, nullptr);
-  widget_base_->SetInitialFrameSink(std::move(initial_frame_sink),
-                                    std::move(initial_frame_sink_client),
-                                    std::move(initial_viz_rir_client));
-}
-
-void WebFrameWidgetImpl::InitializeCompositingFromPreviousWidget(
-    const display::ScreenInfos& screen_infos,
-    const cc::LayerTreeSettings* settings,
-    WebFrameWidget& previous_widget) {
-  InitializeCompositingInternal(screen_infos, settings, &previous_widget);
-}
-
-void WebFrameWidgetImpl::InitializeCompositingInternal(
-    const display::ScreenInfos& screen_infos,
-    const cc::LayerTreeSettings* settings,
-    WebFrameWidget* previous_widget) {
   DCHECK(View()->does_composite());
   DCHECK(!non_composited_client_);  // Assure only one initialize is called.
   widget_base_->InitializeCompositing(
       *GetPage()->GetPageScheduler(), screen_infos, settings,
-      input_handler_weak_ptr_factory_.GetWeakPtr(),
-      previous_widget ? static_cast<WebFrameWidgetImpl*>(previous_widget)
-                            ->widget_base_.get()
-                      : nullptr);
+      input_handler_weak_ptr_factory_.GetWeakPtr());
   ResetScrollTimingForNewDocument();
 
   probe::DidInitializeFrameWidget(local_root_->GetFrame());
@@ -2997,6 +2980,10 @@ void WebFrameWidgetImpl::InitializeCompositingInternal(
   // sense to move LinkHighlight from Page to WidgetBase so initialization is
   // per-widget. See also: https://crbug.com/1344531.
   GetPage()->DidInitializeCompositing(*AnimationHost());
+
+  widget_base_->SetInitialFrameSink(std::move(initial_frame_sink),
+                                    std::move(initial_frame_sink_client),
+                                    std::move(initial_viz_rir_client));
 }
 
 void WebFrameWidgetImpl::InitializeNonCompositing(
@@ -3362,8 +3349,22 @@ void WebFrameWidgetImpl::BeginMainFrame(const viz::BeginFrameArgs& args) {
   GetPage()->GetValidationMessageClient().LayoutOverlay();
 }
 
+void WebFrameWidgetImpl::RegisterForCommitObservation(
+    CommitObserver* observer) {
+  commit_observers_.insert(observer);
+}
+
+void WebFrameWidgetImpl::UnregisterFromCommitObservation(
+    CommitObserver* observer) {
+  commit_observers_.erase(observer);
+}
+
 void WebFrameWidgetImpl::WillSnapshotCommitState() {
-  GetPage()->GetChromeClient().WillSnapshotCommitState();
+  // Make a copy since callbacks may modify the set as we're iterating it.
+  auto observers = commit_observers_;
+  for (auto& observer : observers) {
+    observer->WillSnapshotCommitState();
+  }
 }
 
 void WebFrameWidgetImpl::BeginCommitCompositorFrame() {
@@ -3482,28 +3483,6 @@ void WebFrameWidgetImpl::SetSuppressFrameRequestsWorkaroundFor704763Only(
     bool suppress_frame_requests) {
   GetPage()->Animator().SetSuppressFrameRequestsWorkaroundFor704763Only(
       suppress_frame_requests);
-}
-
-void WebFrameWidgetImpl::CountDroppedPointerDownForEventTiming(unsigned count) {
-  if (!local_root_ || !(local_root_->GetFrame()) ||
-      !(local_root_->GetFrame()->DomWindow())) {
-    return;
-  }
-  WindowPerformance* performance = DOMWindowPerformance::performance(
-      *(local_root_->GetFrame()->DomWindow()));
-
-  performance->eventCounts()->AddMultipleEvents(event_type_names::kPointerdown,
-                                                count);
-  // We only count dropped touchstart that can trigger pointerdown.
-  performance->eventCounts()->AddMultipleEvents(event_type_names::kTouchstart,
-                                                count);
-  // TouchEnd will not be dropped. But in touch event model only touch starts
-  // can set the target and after that the touch event always goes to that
-  // target. So if a touchstart has been dropped, the following touchend will
-  // not be dispatched. Meanwhile, the pointerup can be captured in the
-  // pointer_event_manager.
-  performance->eventCounts()->AddMultipleEvents(event_type_names::kTouchend,
-                                                count);
 }
 
 std::unique_ptr<cc::BeginMainFrameMetrics>
@@ -5539,8 +5518,7 @@ void WebFrameWidgetImpl::Replace(const String& word) {
   focused_frame->ReplaceSelection(word);
   // If the resulting selection is not actually a change in selection, we do not
   // need to explicitly notify about the selection change.
-  focused_frame->Client()->SyncSelectionIfRequired(
-      blink::SyncCondition::kNotForced);
+  focused_frame->SyncSelectionIfRequired(SyncCondition::kNotForced);
 }
 
 void WebFrameWidgetImpl::ReplaceMisspelling(const String& word) {
@@ -5642,6 +5620,16 @@ void WebFrameWidgetImpl::MoveCaret(const gfx::Point& point_in_dips) {
   }
   focused_frame->MoveCaretSelection(
       widget_base_->DIPsToRoundedBlinkSpace(point_in_dips));
+}
+
+void WebFrameWidgetImpl::StopMiddleClickAutoscroll() {
+  LocalFrame* local_root = local_root_ ? local_root_->GetFrame() : nullptr;
+  if (!local_root || !local_root->GetPage()) {
+    return;
+  }
+  local_root->GetPage()
+      ->GetAutoscrollController()
+      .StopMiddleClickAutoscrollStartedIn(local_root);
 }
 
 #if BUILDFLAG(IS_IOS)
@@ -6393,6 +6381,13 @@ void WebFrameWidgetImpl::UpdateNavigationStateForCompositor(
     const KURL& url) {
   LayerTreeHost()->SetSourceURL(source_id, GURL(url));
   PropagateHistorySequenceNumberToCompositor();
+}
+
+void WebFrameWidgetImpl::UpdateNavigationLowLatency(
+    NavigationLowLatencyEvent event) {
+  if (widget_base_ && ForTopMostMainFrame()) {
+    widget_base_->UpdateNavigationLowLatency(event);
+  }
 }
 
 void WebFrameWidgetImpl::PropagateHistorySequenceNumberToCompositor() {

@@ -41,19 +41,19 @@
 
 namespace blink {
 
-SVGElementResourceClient* SVGResources::GetClient(const LayoutObject& object) {
-  return To<SVGElement>(object.GetNode())->GetSVGResourceClient();
-}
+namespace {
 
-SVGElementResourceClient& SVGResources::EnsureClient(
-    const LayoutObject& object) {
+SVGElementResourceClient& EnsureClient(const LayoutObject& object) {
   return To<SVGElement>(object.GetNode())->EnsureSVGResourceClient();
 }
 
-gfx::RectF SVGResources::ReferenceBoxForEffects(
-    const LayoutObject& layout_object,
-    GeometryBox geometry_box,
-    ForeignObjectQuirk foreign_object_quirk) {
+}  // namespace
+
+namespace svg_resources {
+
+gfx::RectF ReferenceBoxForEffects(const LayoutObject& layout_object,
+                                  GeometryBox geometry_box,
+                                  ForeignObjectQuirk foreign_object_quirk) {
   // Text "sub-elements" (<tspan>, <textpath>, <a>) should use the entire
   // <text>s object bounding box rather then their own.
   // https://svgwg.org/svg2-draft/text.html#ObjectBoundingBoxUnitsTextObjects
@@ -100,10 +100,10 @@ gfx::RectF SVGResources::ReferenceBoxForEffects(
   return box;
 }
 
-void SVGResources::UpdateEffects(LayoutObject& object,
-                                 StyleDifference diff,
-                                 const ComputedStyle* old_style) {
-  const bool had_client = GetClient(object);
+void UpdateEffects(LayoutObject& object,
+                   StyleDifference diff,
+                   const ComputedStyle* old_style) {
+  const bool had_client = SVGElementResourceClient::From(object);
   const ComputedStyle& style = object.Style();
   if (auto* reference_clip =
           DynamicTo<ReferenceClipPathOperation>(style.ClipPath())) {
@@ -116,12 +116,12 @@ void SVGResources::UpdateEffects(LayoutObject& object,
   if (diff.filter_changed &&
       (style.HasFilter() || (old_style && old_style->HasFilter()))) {
     // We either created one above, or had one already.
-    DCHECK(GetClient(object));
-    GetClient(object)->InvalidateFilterData();
+    DCHECK(SVGElementResourceClient::From(object));
+    SVGElementResourceClient::From(object)->InvalidateFilterData();
   }
   if (!old_style || !had_client)
     return;
-  SVGElementResourceClient* client = GetClient(object);
+  auto* client = SVGElementResourceClient::From(object);
   if (auto* old_reference_clip =
           DynamicTo<ReferenceClipPathOperation>(old_style->ClipPath())) {
     old_reference_clip->RemoveClient(*client);
@@ -130,11 +130,10 @@ void SVGResources::UpdateEffects(LayoutObject& object,
     old_style->Filter().RemoveClient(*client);
 }
 
-void SVGResources::ClearEffects(const LayoutObject& object,
-                                const ComputedStyle* style) {
+void ClearEffects(const LayoutObject& object, const ComputedStyle* style) {
   if (!style)
     return;
-  SVGElementResourceClient* client = GetClient(object);
+  auto* client = SVGElementResourceClient::From(object);
   if (!client)
     return;
   if (auto* old_reference_clip =
@@ -150,10 +149,10 @@ void SVGResources::ClearEffects(const LayoutObject& object,
   }
 }
 
-void SVGResources::UpdatePaints(const LayoutObject& object,
-                                const ComputedStyle* old_style,
-                                const ComputedStyle& style) {
-  const bool had_client = GetClient(object);
+void UpdatePaints(const LayoutObject& object,
+                  const ComputedStyle* old_style,
+                  const ComputedStyle& style) {
+  const bool had_client = SVGElementResourceClient::From(object);
   if (StyleSVGResource* paint_resource = style.FillPaint().Resource())
     paint_resource->AddClient(EnsureClient(object));
   if (StyleSVGResource* paint_resource = style.StrokePaint().Resource())
@@ -162,11 +161,10 @@ void SVGResources::UpdatePaints(const LayoutObject& object,
     ClearPaints(object, old_style);
 }
 
-void SVGResources::ClearPaints(const LayoutObject& object,
-                               const ComputedStyle* style) {
+void ClearPaints(const LayoutObject& object, const ComputedStyle* style) {
   if (!style)
     return;
-  SVGResourceClient* client = GetClient(object);
+  SVGResourceClient* client = SVGElementResourceClient::From(object);
   if (!client)
     return;
   if (StyleSVGResource* paint_resource = style->FillPaint().Resource())
@@ -175,9 +173,8 @@ void SVGResources::ClearPaints(const LayoutObject& object,
     paint_resource->RemoveClient(*client);
 }
 
-void SVGResources::UpdateMarkers(const LayoutObject& object,
-                                 const ComputedStyle* old_style) {
-  const bool had_client = GetClient(object);
+void UpdateMarkers(const LayoutObject& object, const ComputedStyle* old_style) {
+  const bool had_client = SVGElementResourceClient::From(object);
   const ComputedStyle& style = object.Style();
   if (StyleSVGResource* marker_resource = style.MarkerStartResource())
     marker_resource->AddClient(EnsureClient(object));
@@ -189,11 +186,10 @@ void SVGResources::UpdateMarkers(const LayoutObject& object,
     ClearMarkers(object, old_style);
 }
 
-void SVGResources::ClearMarkers(const LayoutObject& object,
-                                const ComputedStyle* style) {
+void ClearMarkers(const LayoutObject& object, const ComputedStyle* style) {
   if (!style)
     return;
-  SVGResourceClient* client = GetClient(object);
+  SVGResourceClient* client = SVGElementResourceClient::From(object);
   if (!client)
     return;
   if (StyleSVGResource* marker_resource = style->MarkerStartResource())
@@ -203,6 +199,8 @@ void SVGResources::ClearMarkers(const LayoutObject& object,
   if (StyleSVGResource* marker_resource = style->MarkerEndResource())
     marker_resource->RemoveClient(*client);
 }
+
+}  // namespace svg_resources
 
 class SVGElementResourceClient::FilterData final
     : public GarbageCollected<SVGElementResourceClient::FilterData> {
@@ -254,6 +252,11 @@ class SVGElementResourceClient::FilterData final
   Member<Filter> filter_;
   Member<SVGFilterGraphNodeMap> node_map_;
 };
+
+SVGElementResourceClient* SVGElementResourceClient::From(
+    const LayoutObject& object) {
+  return To<SVGElement>(object.GetNode())->GetSVGResourceClient();
+}
 
 SVGElementResourceClient::SVGElementResourceClient(SVGElement* element)
     : element_(element) {}
@@ -372,7 +375,7 @@ void SVGElementResourceClient::UpdateFilterData(
     CompositorFilterOperations& operations) {
   DCHECK(element_->GetLayoutObject());
   const LayoutObject& object = *element_->GetLayoutObject();
-  gfx::RectF reference_box = SVGResources::ReferenceBoxForEffects(object);
+  gfx::RectF reference_box = svg_resources::ReferenceBoxForEffects(object);
   if (!operations.IsEmpty() && !filter_data_dirty_ &&
       reference_box == operations.ReferenceBox())
     return;
@@ -394,9 +397,9 @@ void SVGElementResourceClient::UpdateFilterData(
           builder, To<ReferenceFilterOperation>(*filter.at(0)));
     }
     operations.Clear();
-    FilterOperation* op = filter.Operations()[0].Get();
-    To<ReferenceFilterOperation>(*op).SetFilter(
-        filter_data_ ? filter_data_->GetFilter() : nullptr);
+    reference_filters_.clear();
+    reference_filters_.push_back(filter_data_ ? filter_data_->GetFilter()
+                                              : nullptr);
     if (filter_data_) {
       // If the referenced filter exists but does not contain any primitives,
       // then the rendering of the element should be disabled.
@@ -417,7 +420,9 @@ void SVGElementResourceClient::UpdateFilterData(
     if (FilterData* filter_data = filter_data_.Release())
       filter_data->Dispose();
 
-    operations = builder.BuildFilterOperations(filter);
+    reference_filters_.clear();
+    operations = builder.BuildFilterOperations(
+        filter, /*contains_backdrop=*/false, &reference_filters_);
   }
   operations.SetReferenceBox(reference_box);
   filter_data_dirty_ = false;
@@ -426,10 +431,11 @@ void SVGElementResourceClient::UpdateFilterData(
 void SVGElementResourceClient::InvalidateFilterData() {
   // If we performed an "optimized" invalidation via FilterPrimitiveChanged(),
   // we could have set |filter_data_dirty_| but not cleared |filter_data_|.
-  if (filter_data_dirty_ && !filter_data_)
+  if (filter_data_dirty_ && !filter_data_ && reference_filters_.empty())
     return;
   if (FilterData* filter_data = filter_data_.Release())
     filter_data->Dispose();
+  reference_filters_.clear();
   if (LayoutObject* layout_object = element_->GetLayoutObject()) {
     layout_object->SetNeedsPaintPropertyUpdate();
     MarkFilterDataDirty();
@@ -446,6 +452,7 @@ void SVGElementResourceClient::MarkFilterDataDirty() {
 void SVGElementResourceClient::Trace(Visitor* visitor) const {
   visitor->Trace(element_);
   visitor->Trace(filter_data_);
+  visitor->Trace(reference_filters_);
   SVGResourceClient::Trace(visitor);
 }
 
@@ -455,8 +462,10 @@ SVGResourceInvalidator::SVGResourceInvalidator(LayoutObject& object)
 void SVGResourceInvalidator::InvalidateEffects() {
   const ComputedStyle& style = object_.Style();
   if (style.HasFilter()) {
-    if (SVGElementResourceClient* client = SVGResources::GetClient(object_))
+    if (SVGElementResourceClient* client =
+            SVGElementResourceClient::From(object_)) {
       client->InvalidateFilterData();
+    }
   }
   if (style.HasClipPath() || style.HasMask()) {
     object_.SetShouldDoFullPaintInvalidation();
@@ -482,7 +491,7 @@ LayoutSVGResourcePaintServer* GetPaintServerResource(const SVGPaint& paint) {
 }  // namespace
 
 void SVGResourceInvalidator::InvalidatePaints() {
-  SVGElementResourceClient* client = SVGResources::GetClient(object_);
+  auto* client = SVGElementResourceClient::From(object_);
   if (!client)
     return;
   bool needs_invalidation = false;

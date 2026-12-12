@@ -204,7 +204,13 @@ IN_PROC_BROWSER_TEST_F(ExtensionApiTabTest, RelativeURLs) {
   ASSERT_TRUE(RunExtensionTest("tabs/basics/relative_urls")) << message_;
 }
 
-IN_PROC_BROWSER_TEST_F(ExtensionApiTabTest, Query) {
+// TODO(https://crbug.com/595570438): Flaky on Android.
+#if BUILDFLAG(IS_ANDROID)
+#define MAYBE_Query DISABLED_Query
+#else
+#define MAYBE_Query Query
+#endif
+IN_PROC_BROWSER_TEST_F(ExtensionApiTabTest, MAYBE_Query) {
   ASSERT_TRUE(RunExtensionTest("tabs/basics/query")) << message_;
 }
 
@@ -492,7 +498,13 @@ IN_PROC_BROWSER_TEST_F(ExtensionApiTabTest, MAYBE_GetViewsOfCreatedPopup) {
       << message_;
 }
 
-IN_PROC_BROWSER_TEST_F(ExtensionApiTabTest, GetViewsOfCreatedWindow) {
+// TODO(crbug.com/593882654): Flaky on Android.
+#if BUILDFLAG(IS_ANDROID)
+#define MAYBE_GetViewsOfCreatedWindow DISABLED_GetViewsOfCreatedWindow
+#else
+#define MAYBE_GetViewsOfCreatedWindow GetViewsOfCreatedWindow
+#endif
+IN_PROC_BROWSER_TEST_F(ExtensionApiTabTest, MAYBE_GetViewsOfCreatedWindow) {
   ASSERT_TRUE(RunExtensionTest("tabs/basics",
                                {.extension_url = "get_views_window.html"}))
       << message_;

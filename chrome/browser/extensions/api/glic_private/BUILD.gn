@@ -8,32 +8,91 @@ import("//third_party/protobuf/proto_library.gni")
 assert(enable_extensions_core,
        "Cannot depend on extensions because enable_extensions_core=false.")
 
+source_set("glic_extension_strings") {
+  sources = [
+    "glic_extension_strings.cc",
+    "glic_extension_strings.h",
+  ]
+
+  public_deps = [ "//base" ]
+
+  deps = [
+    "//base:i18n",
+    "//chrome:strings",
+    "//chrome/browser:browser_process",
+    "//chrome/browser:global_features",
+    "//components/application_locale_storage",
+    "//ui/base",
+  ]
+}
+
 source_set("glic_private") {
   sources = [
     "glic_private_api.cc",
     "glic_private_api.h",
+    "glic_private_function_base.h",
+    "glic_private_tab_sharing_api.cc",
+    "glic_private_tab_sharing_api.h",
+    "glic_private_tab_sharing_event_router.cc",
+    "glic_private_tab_sharing_event_router.h",
+    "glic_private_util.cc",
+    "glic_private_util.h",
+  ]
+
+  public_deps = [
+    "//base",
+    "//chrome/browser/glic",
+    "//chrome/browser/glic/common",
+    "//chrome/common/extensions/api",
+    "//components/signin/public/identity_manager",
+    "//components/tabs:public",
+    "//content/public/browser",
+    "//extensions/browser",
+    "//google_apis",
+    "//mojo/public/cpp/bindings",
+    "//url",
   ]
 
   deps = [
-    "//base",
+    "//base:i18n",
+    "//chrome:strings",
+    "//chrome/browser:browser_process",
     "//chrome/browser/contextual_tasks",
     "//chrome/browser/extensions",
-    "//chrome/browser/glic",
     "//chrome/browser/glic/actor",
+    "//chrome/browser/glic/browser_ui:modal",
+    "//chrome/browser/glic/browser_ui/tab_picker_modal",
     "//chrome/browser/metrics",
     "//chrome/browser/profiles:profile",
     "//chrome/browser/signin",
     "//chrome/browser/tab_list",
+    "//chrome/browser/ui/browser_window",
     "//chrome/browser/ui/navigator",
-    "//chrome/common/extensions/api",
+    "//chrome/browser/ui/tabs:page_context_eligibility_helper",
+    "//chrome/browser/ui/webui:webui_util",
+    "//chrome/common:constants",
+    "//chrome/common/extensions",
     "//components/contextual_tasks/public",
     "//components/endpoint_fetcher",
+    "//components/favicon/content",
     "//components/google/core/common",
-    "//components/signin/public/identity_manager",
+    "//components/optimization_guide/content/browser:page_context_eligibility",
+    "//components/optimization_guide/proto:optimization_guide_proto",
+    "//components/prefs",
+    "//components/sessions",
+    "//components/signin/public/base",
+    "//components/url_formatter",
     "//components/variations",
-    "//content/public/browser",
-    "//extensions/browser",
+    "//content/public/common",
     "//extensions/common",
-    "//url",
+    "//mojo/public/cpp/base:protobuf_support",
+    "//skia",
+    "//ui/base",
+    "//ui/gfx",
+    "//ui/gfx/codec",
   ]
+
+  if (is_android) {
+    deps += [ "//chrome/browser/android:tabs_public" ]
+  }
 }

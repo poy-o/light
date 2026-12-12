@@ -11,6 +11,9 @@ BASE_FEATURE(kAutofillAllowDefaultPreventedSubmission,
              base::FEATURE_ENABLED_BY_DEFAULT);
 // LINT.ThenChange(/components/autofill/ios/form_util/resources/autofill_form_features.ts:autofill_allow_default_prevented_submission)
 
+BASE_FEATURE(kAutofillClearLastInteractedFormInAllFramesIos,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
 // LINT.IfChange(autofill_count_form_submission_in_renderer)
 BASE_FEATURE(kAutofillCountFormSubmissionInRenderer,
              base::FEATURE_ENABLED_BY_DEFAULT);
@@ -49,6 +52,11 @@ BASE_FEATURE(kAutofillRejectFormSubmissionsWithoutUserGesture,
 BASE_FEATURE(kAutofillReportFormSubmissionErrors,
              base::FEATURE_DISABLED_BY_DEFAULT);
 // LINT.ThenChange(/components/autofill/ios/form_util/resources/autofill_form_features.ts:autofill_report_form_submission_errors)
+
+// LINT.IfChange(autofill_scope_form_activity_to_focused_field_ios)
+BASE_FEATURE(kAutofillScopeFormActivityToFocusedFieldIos,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+// LINT.ThenChange(//components/autofill/ios/form_util/resources/autofill_form_features.ts:autofill_scope_form_activity_to_focused_field_ios)
 
 BASE_FEATURE(kAutofillStickyInfobarIos, base::FEATURE_ENABLED_BY_DEFAULT);
 

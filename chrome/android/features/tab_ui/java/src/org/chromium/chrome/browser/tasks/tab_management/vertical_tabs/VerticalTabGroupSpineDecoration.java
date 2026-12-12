@@ -25,6 +25,11 @@ import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.tasks.tab_management.TabListItemAnimator;
 import org.chromium.chrome.browser.tasks.tab_management.TabListModel;
 import org.chromium.chrome.browser.tasks.tab_management.TabProperties;
+import org.chromium.chrome.browser.tasks.tab_management.data_provider.TabGroupItem;
+import org.chromium.chrome.browser.tasks.tab_management.data_provider.TabListDataObserver;
+import org.chromium.chrome.browser.tasks.tab_management.data_provider.TabListDataObserver.PayloadType;
+import org.chromium.chrome.browser.tasks.tab_management.data_provider.TabListDataProvider;
+import org.chromium.chrome.browser.tasks.tab_management.data_provider.TabListItem;
 import org.chromium.chrome.browser.ui.vertical_tabs.VerticalTabUtils;
 import org.chromium.chrome.tab_ui.R;
 import org.chromium.components.tab_groups.TabGroupColorId;
@@ -49,8 +54,10 @@ class VerticalTabGroupSpineDecoration extends RecyclerView.ItemDecoration {
     private static final long EXPAND_DURATION_MS = TabListItemAnimator.DEFAULT_MOVE_DURATION;
 
     private final TabListModel mModel;
+    // TODO(crbug.com/562590772): Remove once all surfaces use TabListDataProvider.
     private final TabModelSelector mTabModelSelector;
-    private final Callback<TabModel> mCurrentTabModelObserver;
+    // TODO(crbug.com/562590772): Remove once all surfaces use TabListDataProvider.
+    private final Callback<TabModel> mCurrentTabModelObserver = this::onCurrentTabModelChanged;
     private final Runnable mInvalidationTrigger;
     private final Set<Token> mDrawnGroups = new HashSet<>();
     private final Set<Token> mCollapsingOrExpandingGroupIds = new HashSet<>();
@@ -63,29 +70,39 @@ class VerticalTabGroupSpineDecoration extends RecyclerView.ItemDecoration {
     private final List<View> mSortedChildren = new ArrayList<>();
     private final ChildPositionComparator mChildPositionComparator = new ChildPositionComparator();
     private final GroupInfo mCurrentGroupInfo = new GroupInfo();
+    private final @Nullable TabListDataProvider mDataProvider;
 
+    // TODO(crbug.com/562590772): Remove once all surfaces use TabListDataProvider.
     private @Nullable TabModel mCurrentTabModel;
 
+    private final TabListDataObserver mTabListDataObserver =
+            new TabListDataObserver() {
+                @Override
+                public void onItemUpdated(TabListItem item, @PayloadType int payload) {
+                    if (!(item instanceof TabGroupItem groupItem)) return;
+                    if (payload == PayloadType.COLOR) {
+                        mInvalidationTrigger.run();
+                    } else if (payload == PayloadType.COLLAPSED) {
+                        onGroupCollapsedChanged(
+                                TabGroupId.fromRawToken(groupItem.getTabGroupId()),
+                                groupItem.isCollapsed());
+                    }
+                }
+            };
+
+    // TODO(crbug.com/562590772): Remove once all surfaces use TabListDataProvider.
     private final TabGroupObserver mTabGroupObserver =
             new TabGroupObserver() {
                 @Override
                 public void didChangeTabGroupColor(
-                        Token tabGroupId, @TabGroupColorId int newColor) {
+                        TabGroupId tabGroupId, @TabGroupColorId int newColor) {
                     mInvalidationTrigger.run();
                 }
 
                 @Override
                 public void didChangeTabGroupCollapsed(
-                        Token tabGroupId, boolean isCollapsed, boolean animate) {
-                    long durationMs = isCollapsed ? COLLAPSE_DURATION_MS : EXPAND_DURATION_MS;
-
-                    mCollapsingOrExpandingGroupIds.add(tabGroupId);
-                    mHandler.postDelayed(
-                            () -> {
-                                mCollapsingOrExpandingGroupIds.remove(tabGroupId);
-                                mInvalidationTrigger.run();
-                            },
-                            durationMs);
+                        TabGroupId tabGroupId, boolean isCollapsed, boolean animate) {
+                    onGroupCollapsedChanged(tabGroupId, isCollapsed);
                 }
             };
 
@@ -96,15 +113,19 @@ class VerticalTabGroupSpineDecoration extends RecyclerView.ItemDecoration {
      * @param invalidationTrigger A {@link Runnable} triggered to invalidate the recycler view.
      * @param model The {@link TabListModel} containing tab properties.
      * @param tabModelSelector The {@link TabModelSelector} used to fetch tab models.
+     * @param dataProvider The {@link TabListDataProvider} for group state, or null to fall back to
+     *     {@link TabModel}.
      */
     public VerticalTabGroupSpineDecoration(
             Context context,
             Runnable invalidationTrigger,
             TabListModel model,
-            TabModelSelector tabModelSelector) {
+            TabModelSelector tabModelSelector,
+            @Nullable TabListDataProvider dataProvider) {
         mInvalidationTrigger = invalidationTrigger;
         mModel = model;
         mTabModelSelector = tabModelSelector;
+        mDataProvider = dataProvider;
         Resources res = context.getResources();
         mSpineWidth = res.getDimensionPixelSize(R.dimen.vertical_tab_spine_width);
         mSpineRadius = res.getDimensionPixelSize(R.dimen.vertical_tab_spine_radius);
@@ -115,18 +136,23 @@ class VerticalTabGroupSpineDecoration extends RecyclerView.ItemDecoration {
                                 ? R.dimen.vertical_tab_item_margin_bottom_tablet
                                 : R.dimen.vertical_tab_item_margin_bottom);
 
-        mCurrentTabModelObserver = this::onCurrentTabModelChanged;
-        mTabModelSelector
-                .getCurrentTabModelSupplier()
-                .addSyncObserverAndCallIfNonNull(mCurrentTabModelObserver);
+        if (mDataProvider != null) {
+            mDataProvider.addObserver(mTabListDataObserver);
+        } else {
+            mTabModelSelector
+                    .getCurrentTabModelSupplier()
+                    .addSyncObserverAndCallIfNonNull(mCurrentTabModelObserver);
+        }
     }
 
     @Override
     public void onDraw(Canvas c, RecyclerView parent, RecyclerView.State state) {
-        TabModel tabModel = mTabModelSelector.getCurrentModel();
-        if (tabModel == null || mModel.isEmpty()) return;
+        if (mModel.isEmpty()) return;
 
-        boolean isIncognito = tabModel.isIncognitoBranded();
+        boolean isIncognito =
+                mDataProvider != null
+                        ? mDataProvider.isIncognitoBranded()
+                        : mTabModelSelector.getCurrentModel().isIncognitoBranded();
         boolean isRtl = LocalizationUtils.isLayoutRtl();
         float left;
         float right;
@@ -148,13 +174,13 @@ class VerticalTabGroupSpineDecoration extends RecyclerView.ItemDecoration {
 
         int sortedChildCount = mSortedChildren.size();
         for (int i = 0; i < sortedChildCount; i++) {
-            if (!tryUpdateGroupInfo(tabModel, parent, sortedChildCount, i)) continue;
+            if (!tryUpdateGroupInfo(parent, sortedChildCount, i)) continue;
 
             float top = calculateTop();
             float bottom = calculateBottom(parent, anyTabBeingDragged);
             if (bottom <= top) continue;
 
-            int color = mCurrentGroupInfo.getColor(parent.getContext(), isIncognito, tabModel);
+            int color = mCurrentGroupInfo.getColor(parent.getContext(), isIncognito);
             // If the group is being dragged, defer its spine drawing to make it the most top.
             if (mCurrentGroupInfo.mGroupDraggingY != null) {
                 deferredTop = top;
@@ -174,10 +200,14 @@ class VerticalTabGroupSpineDecoration extends RecyclerView.ItemDecoration {
 
     public void destroy() {
         mHandler.removeCallbacksAndMessages(null);
-        mTabModelSelector.getCurrentTabModelSupplier().removeObserver(mCurrentTabModelObserver);
-        if (mCurrentTabModel != null) {
-            mCurrentTabModel.removeTabGroupObserver(mTabGroupObserver);
-            mCurrentTabModel = null;
+        if (mDataProvider != null) {
+            mDataProvider.removeObserver(mTabListDataObserver);
+        } else {
+            mTabModelSelector.getCurrentTabModelSupplier().removeObserver(mCurrentTabModelObserver);
+            if (mCurrentTabModel != null) {
+                mCurrentTabModel.removeTabGroupObserver(mTabGroupObserver);
+                mCurrentTabModel = null;
+            }
         }
     }
 
@@ -187,6 +217,19 @@ class VerticalTabGroupSpineDecoration extends RecyclerView.ItemDecoration {
         c.drawRoundRect(mRectF, mSpineRadius, mSpineRadius, mPaint);
     }
 
+    private void onGroupCollapsedChanged(TabGroupId tabGroupId, boolean isCollapsed) {
+        long durationMs = isCollapsed ? COLLAPSE_DURATION_MS : EXPAND_DURATION_MS;
+        Token groupId = tabGroupId.getToken();
+        mCollapsingOrExpandingGroupIds.add(groupId);
+        mHandler.postDelayed(
+                () -> {
+                    mCollapsingOrExpandingGroupIds.remove(groupId);
+                    mInvalidationTrigger.run();
+                },
+                durationMs);
+    }
+
+    // TODO(crbug.com/562590772): Remove once all surfaces use TabListDataProvider.
     private void onCurrentTabModelChanged(@Nullable TabModel tabModel) {
         if (mCurrentTabModel != null) {
             mCurrentTabModel.removeTabGroupObserver(mTabGroupObserver);
@@ -302,7 +345,7 @@ class VerticalTabGroupSpineDecoration extends RecyclerView.ItemDecoration {
     }
 
     private boolean tryUpdateGroupInfo(
-            TabModel tabModel, RecyclerView parent, int parentChildCount, int currentIndex) {
+            RecyclerView parent, int parentChildCount, int currentIndex) {
         View view = mSortedChildren.get(currentIndex);
         PropertyModel model = mModel.get(parent.getChildAdapterPosition(view)).model;
         if (model == null) return false;
@@ -351,7 +394,7 @@ class VerticalTabGroupSpineDecoration extends RecyclerView.ItemDecoration {
             // If there is only one child, and the child is being dragged, then the whole tab group
             // is being dragged.
             if (mCurrentGroupInfo.mIsChildBeingDraggedInternally
-                    && tabModel.getTabCountForGroup(TabGroupId.fromRawToken(groupId)) <= 1) {
+                    && getTabCountForGroup(TabGroupId.fromRawToken(groupId)) <= 1) {
                 mCurrentGroupInfo.mIsChildBeingDraggedInternally = false;
                 mCurrentGroupInfo.mGroupDraggingY = childDraggingY;
             }
@@ -359,7 +402,21 @@ class VerticalTabGroupSpineDecoration extends RecyclerView.ItemDecoration {
         return true;
     }
 
-    private static class GroupInfo {
+    private int getTabCountForGroup(TabGroupId groupId) {
+        if (mDataProvider != null) {
+            return mDataProvider.getTabCountForGroup(groupId);
+        }
+        return mTabModelSelector.getCurrentModel().getTabCountForGroup(groupId);
+    }
+
+    private @TabGroupColorId int getTabGroupColor(TabGroupId groupId) {
+        if (mDataProvider != null) {
+            return mDataProvider.getTabGroupColor(groupId);
+        }
+        return mTabModelSelector.getCurrentModel().getTabGroupColorWithFallback(groupId);
+    }
+
+    private class GroupInfo {
         @Nullable View mView;
         @Nullable Integer mColorId;
         boolean mIsHeader;
@@ -390,13 +447,12 @@ class VerticalTabGroupSpineDecoration extends RecyclerView.ItemDecoration {
             mNextSiblingView = null;
         }
 
-        private int getColor(Context context, boolean isIncognito, TabModel tabModel) {
+        private int getColor(Context context, boolean isIncognito) {
             assert mGroupId != null;
             int colorId =
                     mColorId != null
                             ? mColorId
-                            : tabModel.getTabGroupColorWithFallback(
-                                    TabGroupId.fromRawToken(mGroupId));
+                            : getTabGroupColor(TabGroupId.fromRawToken(mGroupId));
             return TabGroupColorPickerUtils.getTabGroupColorPickerItemColor(
                     context, colorId, isIncognito);
         }

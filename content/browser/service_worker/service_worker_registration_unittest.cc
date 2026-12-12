@@ -18,6 +18,7 @@
 #include "base/notreached.h"
 #include "base/run_loop.h"
 #include "base/test/bind.h"
+#include "base/test/run_until.h"
 #include "base/test/simple_test_tick_clock.h"
 #include "base/test/test_simple_task_runner.h"
 #include "base/time/time.h"
@@ -32,6 +33,7 @@
 #include "content/browser/service_worker/service_worker_host.h"
 #include "content/browser/service_worker/service_worker_register_job.h"
 #include "content/browser/service_worker/service_worker_registration_object_host.h"
+#include "content/browser/service_worker/service_worker_request_id.h"
 #include "content/browser/service_worker/service_worker_test_utils.h"
 #include "content/browser/service_worker/test_service_worker_observer.h"
 #include "content/browser/storage_partition_impl.h"
@@ -62,7 +64,7 @@ namespace {
 // From service_worker_registration.cc.
 constexpr base::TimeDelta kMaxLameDuckTime = base::Minutes(5);
 
-int CreateInflightRequest(ServiceWorkerVersion* version) {
+ServiceWorkerRequestId CreateInflightRequest(ServiceWorkerVersion* version) {
   EXPECT_EQ(blink::ServiceWorkerStatusCode::kOk, StartServiceWorker(version));
   return version->StartRequest(ServiceWorkerMetrics::EventType::PUSH,
                                base::DoNothing());
@@ -191,6 +193,40 @@ class ServiceWorkerRegistrationTest : public testing::Test {
 
   ServiceWorkerContextCore* context() { return helper_->context(); }
   ServiceWorkerRegistry& registry() { return helper_->context()->registry(); }
+
+  scoped_refptr<ServiceWorkerVersion> CreateWaitingVersion(
+      ServiceWorkerRegistration* reg,
+      const GURL& script_url,
+      bool populate_script_cache = true) {
+    scoped_refptr<ServiceWorkerVersion> version =
+        CreateNewServiceWorkerVersion(context()->registry(), reg, script_url,
+                                      blink::mojom::ScriptType::kClassic);
+    if (populate_script_cache) {
+      std::vector<storage::mojom::ServiceWorkerResourceRecordPtr> records;
+      records.push_back(WriteToDiskCacheSync(
+          helper_->context()->GetStorageControl(), version->script_url(),
+          /*headers=*/{}, "I'm the body", "I'm a meta data"));
+      version->script_cache_map()->SetResources(records);
+      version->SetMainScriptResponse(
+          EmbeddedWorkerTestHelper::CreateMainScriptResponse());
+    }
+    version->set_fetch_handler_type(
+        ServiceWorkerVersion::FetchHandlerType::kNotSkippable);
+    reg->SetWaitingVersion(version);
+    version->SetStatus(ServiceWorkerVersion::INSTALLED);
+    return version;
+  }
+
+  void StoreRegistrationSync(ServiceWorkerRegistration* reg,
+                             ServiceWorkerVersion* version) {
+    std::optional<blink::ServiceWorkerStatusCode> status;
+    base::RunLoop store_loop;
+    context()->registry().StoreRegistration(
+        reg, version,
+        ReceiveServiceWorkerStatus(&status, store_loop.QuitClosure()));
+    store_loop.Run();
+    ASSERT_EQ(blink::ServiceWorkerStatusCode::kOk, status.value());
+  }
 
   class RegistrationListener : public ServiceWorkerRegistration::Listener {
    public:
@@ -385,6 +421,147 @@ TEST_F(ServiceWorkerRegistrationTest, NavigationPreload) {
   EXPECT_FALSE(version_2->navigation_preload_state().enabled);
 }
 
+// Verifies that ActivateWaitingVersion() keeps the registration alive when
+// synchronous callbacks invoked during activation drop the last external
+// reference.
+TEST_F(ServiceWorkerRegistrationTest,
+       ActivateWaitingVersion_LastExternalRefDroppedDuringActivation) {
+  const GURL kScope("https://www.example.not/");
+  const blink::StorageKey kKey =
+      blink::StorageKey::CreateFirstParty(url::Origin::Create(kScope));
+  const GURL kScript("https://www.example.not/service_worker.js");
+
+  blink::mojom::ServiceWorkerRegistrationOptions options;
+  options.scope = kScope;
+  scoped_refptr<ServiceWorkerRegistration> reg =
+      CreateNewServiceWorkerRegistration(context()->registry(), options, kKey);
+
+  scoped_refptr<ServiceWorkerVersion> version_1 =
+      CreateNewServiceWorkerVersion(context()->registry(), reg.get(), kScript,
+                                    blink::mojom::ScriptType::kClassic);
+  version_1->set_fetch_handler_type(
+      ServiceWorkerVersion::FetchHandlerType::kNotSkippable);
+  reg->SetActiveVersion(version_1);
+  version_1->SetStatus(ServiceWorkerVersion::ACTIVATED);
+
+  scoped_refptr<ServiceWorkerVersion> version_2 =
+      CreateWaitingVersion(reg.get(), kScript);
+  StoreRegistrationSync(reg.get(), version_2.get());
+
+  const int64_t registration_id = reg->id();
+  ServiceWorkerRegistration* raw_reg = reg.get();
+  ASSERT_TRUE(raw_reg->HasOneRef());
+
+  bool callback_called = false;
+  version_1->RegisterStatusChangeCallback(base::BindLambdaForTesting([&]() {
+    callback_called = true;
+    reg.reset();
+  }));
+
+  raw_reg->ActivateWaitingVersionWhenReady();
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return version_2->status() == ServiceWorkerVersion::ACTIVATED;
+  }));
+
+  EXPECT_TRUE(callback_called);
+  EXPECT_EQ(ServiceWorkerVersion::REDUNDANT, version_1->status());
+  EXPECT_EQ(ServiceWorkerVersion::ACTIVATED, version_2->status());
+
+  StopServiceWorker(version_2.get());
+  EXPECT_FALSE(context()->GetLiveRegistration(registration_id));
+}
+
+// Verifies that ContinueActivation() returns early without starting the worker
+// if a synchronous status-change callback dooms the activating version.
+TEST_F(ServiceWorkerRegistrationTest,
+       ActivateWaitingVersion_ActivatingVersionDoomedDuringActivation) {
+  const GURL kScope("https://www.example.not/");
+  const blink::StorageKey kKey =
+      blink::StorageKey::CreateFirstParty(url::Origin::Create(kScope));
+  const GURL kScript("https://www.example.not/service_worker.js");
+
+  blink::mojom::ServiceWorkerRegistrationOptions options;
+  options.scope = kScope;
+  scoped_refptr<ServiceWorkerRegistration> reg =
+      CreateNewServiceWorkerRegistration(context()->registry(), options, kKey);
+
+  scoped_refptr<ServiceWorkerVersion> version =
+      CreateWaitingVersion(reg.get(), kScript, /*populate_script_cache=*/false);
+
+  bool callback_called = false;
+  version->RegisterStatusChangeCallback(base::BindLambdaForTesting([&]() {
+    callback_called = true;
+    version->Doom();
+  }));
+
+  reg->ActivateWaitingVersionWhenReady();
+  EXPECT_TRUE(callback_called);
+  EXPECT_EQ(ServiceWorkerVersion::REDUNDANT, version->status());
+  EXPECT_EQ(blink::EmbeddedWorkerStatus::kStopped, version->running_status());
+}
+
+// Verifies that OnActivateEventFinished() exits cleanly without accessing
+// `context_` when synchronous callbacks invoked during SetStatus(ACTIVATED)
+// shut down the context.
+TEST_F(ServiceWorkerRegistrationTest,
+       ActivateWaitingVersion_ContextShutdownDuringActivatedCallback) {
+  const GURL kScope("https://www.example.not/");
+  const blink::StorageKey kKey =
+      blink::StorageKey::CreateFirstParty(url::Origin::Create(kScope));
+  const GURL kScript("https://www.example.not/service_worker.js");
+
+  blink::mojom::ServiceWorkerRegistrationOptions options;
+  options.scope = kScope;
+  scoped_refptr<ServiceWorkerRegistration> reg =
+      CreateNewServiceWorkerRegistration(context()->registry(), options, kKey);
+
+  scoped_refptr<ServiceWorkerVersion> version =
+      CreateWaitingVersion(reg.get(), kScript);
+  StoreRegistrationSync(reg.get(), version.get());
+
+  class ShutdownOnActivatedObserver : public ServiceWorkerVersion::Observer {
+   public:
+    ShutdownOnActivatedObserver(ServiceWorkerVersion* version,
+                                base::OnceClosure on_activated)
+        : version_(version), on_activated_(std::move(on_activated)) {
+      version_->AddObserver(this);
+    }
+    ~ShutdownOnActivatedObserver() override { Reset(); }
+
+    void Reset() {
+      if (version_) {
+        version_->RemoveObserver(this);
+        version_ = nullptr;
+      }
+    }
+
+    void OnVersionStateChanged(ServiceWorkerVersion* version) override {
+      if (version->status() == ServiceWorkerVersion::ACTIVATED) {
+        Reset();
+        if (on_activated_) {
+          std::move(on_activated_).Run();
+        }
+      }
+    }
+
+   private:
+    raw_ptr<ServiceWorkerVersion> version_;
+    base::OnceClosure on_activated_;
+  };
+
+  bool shutdown_called = false;
+  ShutdownOnActivatedObserver observer(version.get(),
+                                       base::BindLambdaForTesting([&]() {
+                                         shutdown_called = true;
+                                         helper_->context_wrapper()->Shutdown();
+                                       }));
+
+  reg->ActivateWaitingVersionWhenReady();
+  ASSERT_TRUE(base::test::RunUntil([&]() { return shutdown_called; }));
+  EXPECT_EQ(ServiceWorkerVersion::ACTIVATED, version->status());
+  EXPECT_FALSE(helper_->context());
+}
+
 // Sets up a registration with a waiting worker, and an active worker
 // with a controllee and an inflight request.
 class ServiceWorkerActivationTest : public ServiceWorkerRegistrationTest,
@@ -504,7 +681,9 @@ class ServiceWorkerActivationTest : public ServiceWorkerRegistrationTest,
   bool devtools_should_be_attached() const { return GetParam(); }
 
   ServiceWorkerRegistration* registration() { return registration_.get(); }
-  int inflight_request_id() const { return inflight_request_id_; }
+  ServiceWorkerRequestId inflight_request_id() const {
+    return inflight_request_id_;
+  }
 
   void AddControllee() {
     (*service_worker_client_)
@@ -571,7 +750,7 @@ class ServiceWorkerActivationTest : public ServiceWorkerRegistrationTest,
   raw_ptr<FakeServiceWorker> version_2_service_worker_ = nullptr;
 
   std::unique_ptr<ScopedServiceWorkerClient> service_worker_client_;
-  int inflight_request_id_ = -1;
+  ServiceWorkerRequestId inflight_request_id_;
 };
 
 // Test activation triggered by finishing all requests.

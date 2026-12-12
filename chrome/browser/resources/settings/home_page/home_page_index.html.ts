@@ -13,6 +13,31 @@ export function getHtml(this: SettingsHomePageIndexElement) {
   <settings-home-page slot="view" id="parent"
       route-path="${this.routes_.BASIC.path}">
   </settings-home-page>
+
+  <settings-sync-page slot="view" id="sync" data-parent-view-id="parent"
+      route-path="${this.routes_.SYNC.path}">
+  </settings-sync-page>
+
+  <settings-sync-controls-page slot="view" id="syncControls"
+      data-parent-view-id="parent"
+      route-path="${this.routes_.SYNC_ADVANCED.path}">
+  </settings-sync-controls-page>
+
+  <settings-account-page slot="view" id="account" data-parent-view-id="parent"
+      route-path="${this.routes_.ACCOUNT.path}">
+  </settings-account-page>
+
+  <settings-google-services-page slot="view" id="googleServices"
+      data-parent-view-id="parent"
+      route-path="${this.routes_.GOOGLE_SERVICES.path}">
+  </settings-google-services-page>
+
+  ${this.enableDeviceTabVisibilitySettings_ ? html`
+    <settings-device-tab-visibility-page slot="view" id="deviceTabVisibility"
+        data-parent-view-id="parent"
+        route-path="${this.routes_.DEVICE_TAB_VISIBILITY.path}">
+    </settings-device-tab-visibility-page>
+  ` : ''}
 </cr-view-manager>
 <!--_html_template_end_-->`;
 }

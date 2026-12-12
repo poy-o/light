@@ -36,7 +36,6 @@
 #include "chrome/browser/glic/service/glic_instance_impl.h"
 #include "chrome/browser/glic/service/glic_instance_limit_calculator.h"
 #include "chrome/browser/glic/service/glic_invoke_handler.h"
-#include "chrome/browser/glic/service/glic_onboarding_tracker.h"
 #include "chrome/browser/glic/service/glic_wayfinding_controller.h"
 #include "chrome/browser/glic/service/metrics/glic_instance_coordinator_metrics.h"
 #include "chrome/browser/glic/service/metrics/glic_invoke_metrics.h"
@@ -111,17 +110,12 @@ class GlicInstanceCoordinatorImpl
   void ContextAccessIndicatorChanged(GlicInstanceImpl& instance,
                                      bool enabled) override;
   bool IsInvoking(const GlicInstanceImpl* instance) const override;
-  void CancelInvoke(GlicInstanceImpl* instance) override;
+  void CancelInvoke(GlicInstanceImpl* instance, GlicInvokeError error) override;
   void CancelInvokesOnPanelClose(GlicInstanceImpl* instance,
                                  GlicInvokeError error) override;
-  // TODO(crbug.com/545714879): Remove OnInvoked, OnUserInputSubmitted, and
-  // OnFreOptInShown delegate overrides when GlicOnboardingTracker is refactored
-  // to free-standing profile helper functions.
-  void OnInvoked(mojom::InvocationSource source,
-                 ukm::SourceId source_id) override;
-  void OnUserInputSubmitted(ukm::SourceId source_id) override;
-  void OnFreOptInShown(ukm::SourceId source_id) override;
-  void OnUserLeftPanel(BrowserWindowInterface& window) override;
+  void OnInvoked(mojom::InvocationSource source) override;
+  void OnUserLeftPanel(BrowserWindowInterface& window,
+                       bool closed_by_user) override;
   std::unique_ptr<GlicWebContentsManager> CreateWebContentsManager() override;
   bool SwitchWebTabConversation(GlicInstanceImpl& source_instance,
                                 GlicWebHost& web_host,
@@ -259,7 +253,8 @@ class GlicInstanceCoordinatorImpl
  private:
   // Tells the Wayfinding controller the user left Glic, unless Glic is showing
   // on `window`'s active tab or the window has closed.
-  void MaybeReportUserLeftPanel(base::WeakPtr<BrowserWindowInterface> window);
+  void MaybeReportUserLeftPanel(base::WeakPtr<BrowserWindowInterface> window,
+                                bool closed_by_user);
   void OnProfileReadyStateChanged();
   void RemoveAllInstances(InstanceRemovalReason reason);
   void TransferTabGroupBinding(GlicInstanceImpl& source_instance,
@@ -435,7 +430,6 @@ class GlicInstanceCoordinatorImpl
 
   bool warming_enabled_ = true;
 
-  std::unique_ptr<GlicOnboardingTracker> onboarding_tracker_;
   std::unique_ptr<GlicWayfindingController> wayfinding_controller_;
 
   GlicInstanceCoordinatorMetrics metrics_;

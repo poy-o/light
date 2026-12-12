@@ -307,6 +307,13 @@ public class MediaSessionHelper implements MediaImageCallback {
                 }
                 if (!isControllable) {
                     mTimeOfLastUnplugPauseMs = 0;
+                    // Skip delayed hide work and volume stream reset when no notification is
+                    // shown.
+                    if (mNotificationInfoBuilder == null
+                            && MediaFeatureList.sOptimizeMediaNotificationUpdatesAndroid
+                                    .isEnabled()) {
+                        return;
+                    }
                     // Keep the hide delay even when locked so brief uncontrollable gaps (such as
                     // track transitions) do not stop the foreground service from the background.
                     hideNotificationDelayed();
@@ -430,7 +437,11 @@ public class MediaSessionHelper implements MediaImageCallback {
                 new WebContentsObserver(webContents) {
                     @Override
                     public void didFinishNavigationInPrimaryMainFrame(NavigationHandle navigation) {
-                        if (!navigation.hasCommitted() || navigation.isSameDocument()) {
+                        if (!navigation.hasCommitted()) {
+                            return;
+                        }
+                        if (navigation.isSameDocument()) {
+                            updateNotificationAttribution();
                             return;
                         }
 
@@ -452,6 +463,7 @@ public class MediaSessionHelper implements MediaImageCallback {
 
                         if (isNotificationHidingOrHidden()) return;
 
+                        mDelegate.updateMediaNotificationInfoBuilder(mNotificationInfoBuilder);
                         mNotificationInfoBuilder.setOrigin(mOrigin);
                         mNotificationInfoBuilder.setNotificationLargeIcon(mFavicon);
                         mNotificationInfoBuilder.setMediaSessionImage(mPageMediaImage);
@@ -529,6 +541,16 @@ public class MediaSessionHelper implements MediaImageCallback {
          * initialization.
          */
         MediaNotificationInfo.Builder createMediaNotificationInfoBuilder();
+
+        /**
+         * Updates embedder-specific fields on an existing {@link MediaNotificationInfo.Builder}
+         * when the hosting context, verification state, or primary main frame navigation changes.
+         *
+         * @return Whether any field on {@code builder} was modified.
+         */
+        default boolean updateMediaNotificationInfoBuilder(MediaNotificationInfo.Builder builder) {
+            return false;
+        }
 
         /** Shows a notification with the given metadata. */
         void showMediaNotification(MediaNotificationInfo notificationInfo);
@@ -642,6 +664,18 @@ public class MediaSessionHelper implements MediaImageCallback {
                 };
 
         return mLargeIconBridge.getLargeIconForUrl(pageUrl, size, callback);
+    }
+
+    /**
+     * Refreshes embedder-specific attribution fields on the active notification if one is showing.
+     * Only republishes the notification if the delegate modified the builder.
+     */
+    public void updateNotificationAttribution() {
+        if (isNotificationHidingOrHidden()) return;
+
+        if (mDelegate.updateMediaNotificationInfoBuilder(mNotificationInfoBuilder)) {
+            showNotification();
+        }
     }
 
     /**

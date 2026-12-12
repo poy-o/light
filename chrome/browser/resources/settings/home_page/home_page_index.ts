@@ -6,11 +6,18 @@ import 'chrome://resources/cr_elements/cr_view_manager/cr_view_manager.js';
 import './home_page.js';
 
 import type {CrViewManagerElement} from 'chrome://resources/cr_elements/cr_view_manager/cr_view_manager.js';
+import {assert} from 'chrome://resources/js/assert.js';
 import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 
+import {loadTimeData} from '../i18n_setup.js';
 import {routes} from '../route.js';
 import type {Route, SettingsRoutes} from '../router.js';
 import {RouteObserverMixinLit} from '../router.js';
+// clang-format off
+// <if expr="not is_chromeos">
+import type {SearchResult} from '../search_settings.js';
+// </if>
+// clang-format on
 import type {SettingsPlugin} from '../settings_main/settings_plugin.js';
 import {SearchableViewContainerMixinLit} from '../settings_page/searchable_view_container_mixin_lit.js';
 
@@ -48,6 +55,12 @@ export class SettingsHomePageIndexElement extends
 
   protected accessor routes_: SettingsRoutes = routes;
 
+  protected readonly enableDeviceTabVisibilitySettings_: boolean =
+      loadTimeData.getBoolean('enableDeviceTabVisibilitySettings');
+  // <if expr="not is_chromeos">
+  private currentQuery_: string = '';
+  // </if>
+
   override currentRouteChanged(newRoute: Route, oldRoute?: Route) {
     super.currentRouteChanged(newRoute, oldRoute);
 
@@ -58,6 +71,26 @@ export class SettingsHomePageIndexElement extends
         case routes.BASIC:
           this.$.viewManager.switchView(
               'parent', 'no-animation', 'no-animation');
+          break;
+        case routes.SYNC:
+          this.$.viewManager.switchView('sync', 'no-animation', 'no-animation');
+          break;
+        case routes.SYNC_ADVANCED:
+          this.$.viewManager.switchView(
+              'syncControls', 'no-animation', 'no-animation');
+          break;
+        case routes.ACCOUNT:
+          this.$.viewManager.switchView(
+              'account', 'no-animation', 'no-animation');
+          break;
+        case routes.GOOGLE_SERVICES:
+          this.$.viewManager.switchView(
+              'googleServices', 'no-animation', 'no-animation');
+          break;
+        case routes.DEVICE_TAB_VISIBILITY:
+          assert(this.enableDeviceTabVisibilitySettings_);
+          this.$.viewManager.switchView(
+              'deviceTabVisibility', 'no-animation', 'no-animation');
           break;
         // <if expr="not is_chromeos">
         case routes.IMPORT_DATA:
@@ -74,6 +107,26 @@ export class SettingsHomePageIndexElement extends
       }
     });
   }
+
+  // <if expr="not is_chromeos">
+  override async searchContents(query: string): Promise<SearchResult> {
+    this.currentQuery_ = query;
+    if (query !== '') {
+      await this.updateComplete;
+      const homePage = this.$.viewManager.querySelector('settings-home-page');
+      assert(homePage);
+      await homePage.ensureDefaultBrowserState();
+      if (query !== this.currentQuery_) {
+        return {
+          canceled: true,
+          matchCount: 0,
+          wasClearSearch: false,
+        };
+      }
+    }
+    return super.searchContents(query);
+  }
+  // </if>
 }
 
 declare global {

@@ -9,11 +9,14 @@
 #import "base/files/file_path.h"
 #import "base/memory/raw_ptr.h"
 #import "base/metrics/persistent_histogram_allocator.h"
+#import "base/test/bind.h"
 #import "base/test/scoped_feature_list.h"
 #import "build/branding_buildflags.h"
 #import "components/metrics/client_info.h"
+#import "components/metrics/cloned_install_detector.h"
 #import "components/metrics/dwa/dwa_recorder.h"
 #import "components/metrics/metrics_features.h"
+#import "components/metrics/metrics_pref_names.h"
 #import "components/metrics/metrics_service.h"
 #import "components/metrics/metrics_state_manager.h"
 #import "components/metrics/metrics_switches.h"
@@ -21,10 +24,12 @@
 #import "components/metrics/unsent_log_store.h"
 #import "components/prefs/testing_pref_service.h"
 #import "components/sync/test/test_sync_service.h"
+#import "components/ukm/ukm_pref_names.h"
 #import "components/ukm/ukm_service.h"
 #import "components/ukm/ukm_test_helper.h"
 #import "components/variations/synthetic_trial_registry.h"
 #import "ios/chrome/browser/history/model/history_service_factory.h"
+#import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_manager_ios.h"
 #import "ios/chrome/browser/sync/model/sync_service_factory.h"
@@ -75,6 +80,11 @@ class IOSChromeMetricsServiceClientTest : public PlatformTest {
   bool RegisterForProfileEvents(IOSChromeMetricsServiceClient* client,
                                 ProfileIOS* profile) {
     return client->RegisterForProfileEvents(profile);
+  }
+
+  void OnProfileLoaded(IOSChromeMetricsServiceClient* client,
+                       ProfileIOS* profile) {
+    client->OnProfileLoaded(nullptr, profile);
   }
 
   void OnProfileUnloaded(IOSChromeMetricsServiceClient* client,
@@ -167,7 +177,7 @@ TEST_F(IOSChromeMetricsServiceClientTest,
 
   // The number of providers registered in
   // IOSChromeMetricsServiceClient::RegisterMetricsServiceProviders().
-  const size_t expected_providers = 6;
+  const size_t expected_providers = 5;
 
   EXPECT_EQ(expected_providers,
             ukmService->metrics_providers_.GetProviders().size());
@@ -355,5 +365,80 @@ TEST_F(IOSChromeMetricsServiceClientTest,
       profile->GetPrefs(), false);
   EXPECT_FALSE(client->IsUkmAllowedForAllProfiles());
   EXPECT_NE(initial_client_id, ukm_service->client_id());
+  EXPECT_FALSE(ukm_test_helper.HasUnsentLogs());
+}
+
+// Tests that the running services are updated once when the events of a loaded
+// profile can't be observed, so UKM stops without waiting for another change.
+TEST_F(IOSChromeMetricsServiceClientTest,
+       UpdatesRunningServicesWhenProfileEventsCannotBeObserved) {
+  std::unique_ptr<IOSChromeMetricsServiceClient> client =
+      IOSChromeMetricsServiceClient::Create(metrics_state_manager_.get(),
+                                            synthetic_trial_registry_.get());
+  int update_count = 0;
+  client->SetUpdateRunningServicesCallback(
+      base::BindLambdaForTesting([&update_count] { ++update_count; }));
+  ASSERT_TRUE(client->AreNotificationListenersEnabledOnAllProfiles());
+
+  // Profiles without `HistoryService` and `SyncService` can't be observed.
+  std::unique_ptr<TestProfileIOS> profile = TestProfileIOS::Builder().Build();
+  OnProfileLoaded(client.get(), profile.get());
+  EXPECT_FALSE(client->AreNotificationListenersEnabledOnAllProfiles());
+  EXPECT_EQ(1, update_count);
+
+  // The running services aren't updated again as UKM is already disabled.
+  std::unique_ptr<TestProfileIOS> other_profile =
+      TestProfileIOS::Builder().Build();
+  OnProfileLoaded(client.get(), other_profile.get());
+  EXPECT_FALSE(client->AreNotificationListenersEnabledOnAllProfiles());
+  EXPECT_EQ(1, update_count);
+}
+
+// Verifies that when `ukm::kUkmFeature` is enabled, a cloned install resets the
+// UKM client ID on initialization and purges persisted UKM logs when detected.
+TEST_F(IOSChromeMetricsServiceClientTest,
+       ClonedInstallResetsUkmClientIdAndPurgesLogs) {
+  base::test::ScopedFeatureList local_feature_list;
+  local_feature_list.InitAndEnableFeature(ukm::kUkmFeature);
+
+  constexpr uint64_t kInitialUkmClientId = 12345;
+  GetApplicationContext()->GetLocalState()->SetUint64(ukm::prefs::kUkmClientId,
+                                                      kInitialUkmClientId);
+  // Recreate MetricsStateManager with kMetricsResetIds set to simulate startup
+  // after a cloned install was detected in the previous session.
+  metrics_state_manager_.reset();
+  prefs_.SetBoolean(metrics::prefs::kMetricsResetIds, true);
+  metrics_state_manager_ = metrics::MetricsStateManager::Create(
+      &prefs_, &enabled_state_provider_, std::wstring(), base::FilePath());
+  metrics_state_manager_->InstantiateFieldTrialList();
+
+  std::unique_ptr<IOSChromeMetricsServiceClient> client =
+      IOSChromeMetricsServiceClient::Create(metrics_state_manager_.get(),
+                                            synthetic_trial_registry_.get());
+  ukm::UkmService* ukm_service = client->GetUkmService();
+  ASSERT_TRUE(ukm_service);
+
+  ukm::UkmTestHelper ukm_test_helper(ukm_service);
+
+  // Enabling UKM initializes it, which should reset the UKM client ID via
+  // ShouldResetClientIdsOnClonedInstall().
+  ukm_test_helper.SetMsbbConsent();
+  ukm_service->EnableReporting();
+  EXPECT_NE(kInitialUkmClientId, ukm_service->client_id());
+  EXPECT_FALSE(prefs_.GetBoolean(metrics::prefs::kMetricsResetIds));
+
+  // Record a source into a persisted log.
+  ukm_test_helper.RecordSourceForTesting(ukm::UkmRecorder::GetNewSourceID());
+  ukm_test_helper.BuildAndStoreLog();
+  ASSERT_TRUE(ukm_test_helper.HasUnsentLogs());
+
+  // Trigger cloned install detection and verify persisted logs are purged via
+  // AddOnClonedInstallDetectedCallback().
+  static constexpr char kTestRawId[] = "test";
+  static constexpr int kTestHashedId = 2216819;
+  prefs_.SetInteger(metrics::prefs::kMetricsMachineId, kTestHashedId + 1);
+  metrics_state_manager_->cloned_install_detector_for_testing()
+      ->SaveMachineIdForTesting(&prefs_, kTestRawId);
+
   EXPECT_FALSE(ukm_test_helper.HasUnsentLogs());
 }

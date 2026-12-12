@@ -79,7 +79,6 @@
 #include "ui/linux/linux_ui_delegate.h"
 #include "ui/linux/nav_button_provider.h"
 #include "ui/linux/primary_paste_pref_observer.h"
-#include "ui/linux/window_button_order_observer.h"
 #include "ui/native_theme/native_theme.h"
 #include "ui/native_theme/os_settings_provider.h"
 #include "ui/ozone/public/ozone_platform.h"
@@ -295,10 +294,11 @@ bool GtkUi::Initialize() {
           &GtkUi::OnPrimaryPasteChanged);
   connect(settings, "notify::gtk-font-name", &GtkUi::OnFontNameChanged);
 
-  // Listen for DPI changes, if supported.  GdkScreen was removed in GTK4, so
-  // `gtk-xft-dpi` is the only DPI source there, even if it's currently unset
-  // (eg. on Wayland without the xdg-desktop-portal Settings interface).
-  if (GtkCheckVersion(4) || GetXftDpi() > 0) {
+  // Listen for DPI changes.  GdkScreen was removed in GTK4, so `gtk-xft-dpi`
+  // is the only DPI source there, even if it's currently unset (eg. on Wayland
+  // without the xdg-desktop-portal Settings interface).  On GTK3, the screen
+  // resolution tracks `gtk-xft-dpi` and also honors GDK_DPI_SCALE.
+  if (GtkCheckVersion(4)) {
     connect(settings, "notify::gtk-xft-dpi", &GtkUi::OnGtkXftDpiChanged);
   } else {
     GdkScreen* screen = gdk_screen_get_default();
@@ -542,11 +542,12 @@ gfx::Image GtkUi::GetIconForContentType(const std::string& content_type,
 void GtkUi::SetWindowButtonOrdering(
     const std::vector<views::FrameButton>& leading_buttons,
     const std::vector<views::FrameButton>& trailing_buttons) {
+  if (ui::LinuxUi::HasPortalWindowButtonOrder()) {
+    return;
+  }
   views::WindowButtonOrderProvider::GetInstance()->SetWindowButtonOrder(
       leading_buttons, trailing_buttons);
-
-  window_button_order_observer_list_.Notify(
-      &ui::WindowButtonOrderObserver::OnWindowButtonOrderingChange);
+  NotifyWindowButtonOrderChanged();
 }
 
 void GtkUi::SetWindowFrameAction(WindowFrameActionSource source,
@@ -643,21 +644,15 @@ void GtkUi::SetAccentColor(std::optional<SkColor> accent_color) {
   os_settings_provider_->SetAccentColor(accent_color);
 }
 
+void GtkUi::SetHighContrast(bool high_contrast) {
+  os_settings_provider_->SetHighContrast(high_contrast);
+}
+
 bool GtkUi::AnimationsEnabled() const {
   gboolean animations_enabled = false;
   g_object_get(gtk_settings_get_default(), "gtk-enable-animations",
                &animations_enabled, nullptr);
   return animations_enabled;
-}
-
-void GtkUi::AddWindowButtonOrderObserver(
-    ui::WindowButtonOrderObserver* observer) {
-  window_button_order_observer_list_.AddObserver(observer);
-}
-
-void GtkUi::RemoveWindowButtonOrderObserver(
-    ui::WindowButtonOrderObserver* observer) {
-  window_button_order_observer_list_.RemoveObserver(observer);
 }
 
 std::unique_ptr<ui::NavButtonProvider> GtkUi::CreateNavButtonProvider(

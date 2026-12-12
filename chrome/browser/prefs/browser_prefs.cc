@@ -41,6 +41,7 @@
 #include "chrome/browser/gpu/gpu_mode_manager.h"
 #include "chrome/browser/hid/hid_policy_allowed_devices.h"
 #include "chrome/browser/intranet_redirect_detector.h"
+#include "chrome/browser/launchpad/prefs.h"
 #include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/media/media_engagement_service.h"
 #include "chrome/browser/media/media_storage_id_salt.h"
@@ -254,6 +255,7 @@
 #endif
 
 #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+#include "chrome/browser/agents/agent_prefs.h"
 #include "chrome/browser/extensions/activity_log/activity_log.h"
 #include "chrome/browser/extensions/commands/command_service.h"
 #include "chrome/browser/extensions/component_loader_prefs.h"
@@ -261,7 +263,7 @@
 #include "chrome/browser/extensions/extension_util.h"
 #include "chrome/browser/extensions/low_trust_policy_install_block_manager.h"
 #include "chrome/browser/extensions/preinstalled_extensions.h"
-#include "chrome/browser/ui/extensions/extension_settings_overridden_dialog.h"
+#include "chrome/browser/extensions/simple_override_confirmation.h"
 #include "chrome/browser/ui/extensions/settings_api_bubble_helpers.h"
 #include "chrome/browser/ui/webui/extensions/extensions_ui_prefs.h"
 #include "extensions/browser/api/runtime/runtime_api.h"
@@ -424,7 +426,6 @@
 #include "chrome/browser/ash/net/ash_proxy_monitor.h"
 #include "chrome/browser/ash/net/network_throttling_observer.h"
 #include "chrome/browser/ash/net/secure_dns_manager.h"
-#include "chrome/browser/ash/net/system_client_cert_network_observer.h"
 #include "chrome/browser/ash/net/system_proxy_manager.h"
 #include "chrome/browser/ash/performance/doze_mode_power_status_scheduler.h"
 #include "chrome/browser/ash/platform_keys/key_permissions/key_permissions_manager_impl.h"
@@ -500,6 +501,7 @@
 #include "chromeos/ash/components/report/report_controller.h"
 #include "chromeos/ash/components/settings/device_settings_cache.h"
 #include "chromeos/ash/components/system/scheduler_configuration_manager_base.h"
+#include "chromeos/ash/components/system_client_cert/system_client_cert_network_observer.h"
 #include "chromeos/ash/components/timezone/timezone_resolver.h"
 #include "chromeos/ash/experiences/arc/arc_prefs.h"
 #include "chromeos/ash/experiences/policy/restriction_schedule/post_logout_notification_controller.h"
@@ -627,10 +629,6 @@ constexpr char kSessionRestoreTurnOffFromSessionInfoBarTimesShown[] =
 constexpr char kSessionRestorePrefChanged[] = "session.restore_pref_changed";
 
 constexpr char kLegacySyncSessionsGUID[] = "sync.session_sync_guid";
-
-const char kRefreshHeuristicBreakageException[] =
-    "fingerprinting_protection_filter.refresh_heuristic_breakage_exception_"
-    "sites";
 
 // Deprecated 12/2025.
 const char kPrivacyBudgetGeneration[] = "privacy_budget.generation";
@@ -1240,6 +1238,10 @@ inline constexpr char kUmaCellDataUse[] =
     "user_experience_metrics.uma_cell_datause";
 inline constexpr char kUserCellDataUse[] =
     "user_experience_metrics.user_call_datause";
+constexpr char kStabilityPageLoadCount[] =
+    "user_experience_metrics.stability.page_load_count";
+constexpr char kStabilityRendererLaunchCount[] =
+    "user_experience_metrics.stability.renderer_launch_count";
 #endif  // BUILDFLAG(IS_ANDROID)
 
 #if !BUILDFLAG(IS_ANDROID)
@@ -1262,6 +1264,56 @@ inline constexpr char kLomProfileId[] = "private_metrics.lom.profile_id";
 constexpr char kFeedOnDeviceUserActionsCollector[] =
     "feed.user_actions_collection";
 #endif  // BUILDFLAG(IS_ANDROID)
+
+#if BUILDFLAG(ENABLE_WEBUI_NTP)
+// Deprecated 12/2026.
+constexpr char kNtpToolChipsVisible[] = "NewTabPage.ToolChipsVisible";
+#endif  // BUILDFLAG(ENABLE_WEBUI_NTP)
+
+// Deprecated 12/2026.
+constexpr char kNtpPromoPrefDisabled[] = "in_product_help.ntp_promos.disabled";
+
+// Deprecated 12/2026.
+constexpr char kContextualCueingUcbContextualSearchImpressions[] =
+    "contextual_cueing.ucb.contextualsearch.impressions";
+constexpr char kContextualCueingUcbContextualSearchClicks[] =
+    "contextual_cueing.ucb.contextualsearch.clicks";
+constexpr char kContextualCueingUcbContextualSearchDismissals[] =
+    "contextual_cueing.ucb.contextualsearch.dismissals";
+
+#if BUILDFLAG(IS_CHROMEOS)
+// Deprecated 12/2026.
+constexpr char kPrintingOAuth2AuthorizationServers[] =
+    "printing.oauth2_authorization_servers";
+#endif  // BUILDFLAG(IS_CHROMEOS)
+
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+// Deprecated 12/2026.
+constexpr char kSimpleOverrideBeginConfirmationTimestampV1[] =
+    "extensions.simple_override_begin_confirmation_timestamp";
+constexpr char kSimpleOverrideBeginConfirmationTimestampV2[] =
+    "extensions.simple_override_begin_confirmation_timestamp_v2";
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+
+// Deprecated 12/2026.
+constexpr char kPersonalContextAtMemoryNoticeShouldBeShown[] =
+    "autofill.personal_context.at_memory_notice_should_be_shown";
+constexpr char kPersonalContextAtMemoryNoticeImpressionCount[] =
+    "autofill.personal_context.at_memory_notice_impression_count";
+
+// Deprecated 12/2026.
+constexpr char kGlicWindowLastDismissedTime[] =
+    "glic.window.last_dimissed_time";
+
+// Deprecated 12/2026.
+constexpr char kDefaultSearchProviderChoiceInvalidationTimestamp[] =
+    "default_search_provider.choice_invalidation_timestamp";
+
+#if BUILDFLAG(IS_CHROMEOS)
+// Deprecated 12/2026.
+inline constexpr char kPerformanceTracingEnabled[] =
+    "feedback.performance_tracing_enabled";
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
 // Register local state used only for migration (clearing or moving to a new
 // key).
@@ -1363,7 +1415,14 @@ void RegisterLocalStatePrefsForMigration(PrefRegistrySimple* registry) {
   // Deprecated 12/2026.
   registry->RegisterDictionaryPref(kUmaCellDataUse);
   registry->RegisterDictionaryPref(kUserCellDataUse);
+  registry->RegisterIntegerPref(kStabilityPageLoadCount, 0);
+  registry->RegisterIntegerPref(kStabilityRendererLaunchCount, 0);
 #endif  // BUILDFLAG(IS_ANDROID)
+
+#if BUILDFLAG(IS_CHROMEOS)
+  // Deprecated 12/2026.
+  registry->RegisterDictionaryPref(kPrintingOAuth2AuthorizationServers);
+#endif  // BUILDFLAG(IS_CHROMEOS)
 }
 
 // Register prefs used only for migration (clearing or moving to a new key).
@@ -1408,9 +1467,6 @@ void RegisterProfilePrefsForMigration(
 
   // Deprecated 10/2025.
   registry->RegisterStringPref(kLegacySyncSessionsGUID, std::string());
-
-  // Deprecated 11/2025.
-  registry->RegisterDictionaryPref(kRefreshHeuristicBreakageException);
 
   // Deprecated 12/2025.
   registry->RegisterBooleanPref(kReduceUserAgentMinorVersion, false);
@@ -1836,6 +1892,47 @@ void RegisterProfilePrefsForMigration(
   // Deprecated 11/2026.
   registry->RegisterListPref(kFeedOnDeviceUserActionsCollector);
 #endif  // BUILDFLAG(IS_ANDROID)
+
+#if BUILDFLAG(ENABLE_WEBUI_NTP)
+  // Deprecated 12/2026.
+  registry->RegisterBooleanPref(kNtpToolChipsVisible, true);
+#endif  // BUILDFLAG(ENABLE_WEBUI_NTP)
+
+  // Deprecated 12/2026.
+  registry->RegisterBooleanPref(kNtpPromoPrefDisabled, false);
+
+  // Deprecated 12/2026.
+  registry->RegisterIntegerPref(kContextualCueingUcbContextualSearchImpressions,
+                                0);
+  registry->RegisterIntegerPref(kContextualCueingUcbContextualSearchClicks, 0);
+  registry->RegisterIntegerPref(kContextualCueingUcbContextualSearchDismissals,
+                                0);
+
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+  // Deprecated 12/2026.
+  registry->RegisterTimePref(kSimpleOverrideBeginConfirmationTimestampV1,
+                             base::Time());
+  registry->RegisterTimePref(kSimpleOverrideBeginConfirmationTimestampV2,
+                             base::Time());
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+
+  // Deprecated 12/2026.
+  registry->RegisterBooleanPref(kPersonalContextAtMemoryNoticeShouldBeShown,
+                                true);
+  registry->RegisterIntegerPref(kPersonalContextAtMemoryNoticeImpressionCount,
+                                0);
+
+  // Deprecated 12/2026.
+  registry->RegisterTimePref(kGlicWindowLastDismissedTime, base::Time());
+
+  // Deprecated 12/2026.
+  registry->RegisterInt64Pref(kDefaultSearchProviderChoiceInvalidationTimestamp,
+                              0);
+
+#if BUILDFLAG(IS_CHROMEOS)
+  // Deprecated 12/2026.
+  registry->RegisterBooleanPref(kPerformanceTracingEnabled, false);
+#endif  // BUILDFLAG(IS_CHROMEOS)
 }
 
 }  // namespace
@@ -1884,7 +1981,6 @@ void RegisterLocalState(PrefRegistrySimple* registry) {
   language::GeoLanguageProvider::RegisterLocalStatePrefs(registry);
   language::UlpLanguageCodeLocator::RegisterLocalStatePrefs(registry);
   memory::EnterpriseMemoryLimitPrefObserver::RegisterPrefs(registry);
-  metrics::RegisterDemographicsLocalStatePrefs(registry);
   metrics::TabStatsTracker::RegisterPrefs(registry);
   network_time::NetworkTimeTracker::RegisterPrefs(registry);
   omnibox::RegisterLocalStatePrefs(registry);
@@ -2229,6 +2325,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
   site_engagement::ImportantSitesUtil::RegisterProfilePrefs(registry);
   IncognitoModePrefs::RegisterProfilePrefs(registry);
   language::LanguagePrefs::RegisterProfilePrefs(registry);
+  launchpad::prefs::RegisterProfilePrefs(registry);
   login_detection::prefs::RegisterProfilePrefs(registry);
   lookalikes::RegisterProfilePrefs(registry);
   media_prefs::RegisterUserPrefs(registry);
@@ -2256,6 +2353,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
   permissions::RegisterProfilePrefs(registry);
   content_settings::RegisterMediaCaptureProfilePrefs(registry);
   PlatformNotificationServiceImpl::RegisterProfilePrefs(registry);
+  policy::BrowserPolicyConnector::RegisterProfilePrefs(registry);
   policy::URLBlocklistManager::RegisterProfilePrefs(registry);
   PolicyUI::RegisterProfilePrefs(registry);
   PrefProxyConfigTrackerImpl::RegisterProfilePrefs(registry);
@@ -2287,6 +2385,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
   // official Dictation shortcuts are finalized.
   registry->RegisterStringPref(prefs::kVoiceTypingPressAndHoldHotkey,
                                "Ctrl+Shift+Alt+D");
+  registry->RegisterBooleanPref(prefs::kVoiceTypingOnDeviceEnabled, false);
 
 #if !BUILDFLAG(IS_ANDROID)
   indigo::prefs::RegisterProfilePrefs(registry);
@@ -2348,6 +2447,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
 #endif
 
 #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+  agents::prefs::RegisterProfilePrefs(registry);
   extensions::ActivityLog::RegisterProfilePrefs(registry);
   extensions::PermissionsManager::RegisterProfilePrefs(registry);
   extensions::ExtensionPrefs::RegisterProfilePrefs(registry);
@@ -2355,6 +2455,7 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
   extensions::RuntimeAPI::RegisterPrefs(registry);
   extensions::CommandService::RegisterProfilePrefs(registry);
   extensions::util::RegisterProfilePrefs(registry);
+  extensions::simple_override_confirmation::RegisterProfilePrefs(registry);
   extensions_ui_prefs::RegisterProfilePrefs(registry);
   ExtensionUrlOverrides::RegisterProfilePrefs(registry);
   update_client::RegisterProfilePrefs(registry);
@@ -2366,7 +2467,6 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
   // were nested in either a class or separate namespace with a simple
   // Register[Profile]Prefs() name.
   extensions::RegisterSettingsOverriddenUiPrefs(registry);
-  ExtensionSettingsOverriddenDialog::RegisterProfilePrefs(registry);
 
 #endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 
@@ -2407,9 +2507,10 @@ void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry,
   MostVisitedPrefObserver::RegisterProfilePrefs(registry);
   MostRelevantTabResumptionPageHandler::RegisterProfilePrefs(registry);
 #else
-  // Registered here because it is still accessed on Android (which doesn't use
-  // WebUI NTP).
+  // Registered here because they are still accessed on Android (which doesn't
+  // use WebUI NTP).
   registry->RegisterBooleanPref(ntp_prefs::kNtpShortcutsVisible, true);
+  registry->RegisterBooleanPref(prefs::kNtpModulesVisible, true);
 #endif  // BUILDFLAG(ENABLE_WEBUI_NTP)
 
 #if BUILDFLAG(IS_ANDROID)
@@ -2884,6 +2985,8 @@ void MigrateObsoleteLocalStatePrefs(PrefService* local_state) {
   // Added 12/2026.
   local_state->ClearPref(kUmaCellDataUse);
   local_state->ClearPref(kUserCellDataUse);
+  local_state->ClearPref(kStabilityPageLoadCount);
+  local_state->ClearPref(kStabilityRendererLaunchCount);
 #endif  // BUILDFLAG(IS_ANDROID)
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -2896,6 +2999,9 @@ void MigrateObsoleteLocalStatePrefs(PrefService* local_state) {
     local_state->ClearPref(ash::prefs::kDnsOverHttpsSalt);
     local_state->ClearPref(ash::prefs::kDnsOverHttpsTemplatesWithIdentifiers);
   }
+
+  // Added 12/2026.
+  local_state->ClearPref(kPrintingOAuth2AuthorizationServers);
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
   // Please don't delete the following line. It is used by PRESUBMIT.py.
@@ -2993,9 +3099,6 @@ void MigrateObsoleteProfilePrefs(PrefService* profile_prefs,
 
   // Added 10/2025.
   profile_prefs->ClearPref(kLegacySyncSessionsGUID);
-
-  // Added 11/2025.
-  profile_prefs->ClearPref(kRefreshHeuristicBreakageException);
 
   // Added 12/2025.
   profile_prefs->ClearPref(kReduceUserAgentMinorVersion);
@@ -3392,6 +3495,43 @@ void MigrateObsoleteProfilePrefs(PrefService* profile_prefs,
   // Added 11/2026.
   profile_prefs->ClearPref(kFeedOnDeviceUserActionsCollector);
 #endif  // BUILDFLAG(IS_ANDROID)
+
+#if BUILDFLAG(ENABLE_WEBUI_NTP)
+  // Added 12/2026.
+  profile_prefs->ClearPref(kNtpToolChipsVisible);
+#endif  // BUILDFLAG(ENABLE_WEBUI_NTP)
+
+  // Added 12/2026.
+  profile_prefs->ClearPref(kNtpPromoPrefDisabled);
+
+  // Added 12/2026.
+  profile_prefs->ClearPref(kContextualCueingUcbContextualSearchImpressions);
+  profile_prefs->ClearPref(kContextualCueingUcbContextualSearchClicks);
+  profile_prefs->ClearPref(kContextualCueingUcbContextualSearchDismissals);
+
+  // Added 12/2026.
+  contextual_cueing::prefs::MigrateObsoleteProfilePrefs(profile_prefs);
+
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+  // Added 12/2026.
+  profile_prefs->ClearPref(kSimpleOverrideBeginConfirmationTimestampV1);
+  profile_prefs->ClearPref(kSimpleOverrideBeginConfirmationTimestampV2);
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+
+  // Added 12/2026.
+  profile_prefs->ClearPref(kPersonalContextAtMemoryNoticeShouldBeShown);
+  profile_prefs->ClearPref(kPersonalContextAtMemoryNoticeImpressionCount);
+
+  // Added 12/2026.
+  profile_prefs->ClearPref(kGlicWindowLastDismissedTime);
+
+  // Added 12/2026.
+  profile_prefs->ClearPref(kDefaultSearchProviderChoiceInvalidationTimestamp);
+
+#if BUILDFLAG(IS_CHROMEOS)
+  // Added 12/2026.
+  profile_prefs->ClearPref(kPerformanceTracingEnabled);
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
   // Please don't delete the following line. It is used by PRESUBMIT.py.
   // END_MIGRATE_OBSOLETE_PROFILE_PREFS

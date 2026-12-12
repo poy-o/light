@@ -20,6 +20,7 @@
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/omnibox/omnibox_everywhere/desktop_windows/desktop_window_service.h"
@@ -32,6 +33,7 @@
 #include "components/keep_alive_registry/keep_alive_types.h"
 #include "components/keep_alive_registry/scoped_keep_alive.h"
 #include "components/prefs/pref_service.h"
+#include "components/search_engines/template_url_service.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/base_window.h"
 #include "ui/events/event_constants.h"
@@ -158,7 +160,15 @@ void OmniboxEverywhereController::SetTargetProfile(Profile* profile) {
   }
 
   target_profile_ = profile;
+  template_url_service_observation_.Reset();
+  if (target_profile_) {
+    if (TemplateURLService* template_url_service =
+            TemplateURLServiceFactory::GetForProfile(target_profile_)) {
+      template_url_service_observation_.Observe(template_url_service);
+    }
+  }
   background_mode_manager_->SetProfile(target_profile_);
+  NotifyUIManagerDefaultSearchEngineChanged();
 
   if (target_profile_) {
     PersistTargetProfilePath(target_profile_->GetPath());
@@ -183,14 +193,50 @@ void OmniboxEverywhereController::OnProfileManagerDestroying() {
   profile_manager_observation_.Reset();
 }
 
+void OmniboxEverywhereController::OnTemplateURLServiceChanged() {
+  background_mode_manager_->OnDefaultSearchEngineChanged();
+  NotifyUIManagerDefaultSearchEngineChanged();
+}
+
+void OmniboxEverywhereController::NotifyUIManagerDefaultSearchEngineChanged() {
+  if (!IsEnabled()) {
+    return;
+  }
+  ui_manager_->OnDefaultSearchEngineChanged(
+      template_url_service_observation_.GetSource());
+}
+
+void OmniboxEverywhereController::OnTemplateURLServiceShuttingDown() {
+  template_url_service_observation_.Reset();
+}
+
 bool OmniboxEverywhereController::IsProfileEligible(Profile* profile) const {
   return omnibox::IsOmniboxEverywhereEligible(profile) &&
          OmniboxEverywhereServiceFactory::GetForProfile(profile);
 }
 
+namespace {
+
+void RunOnLoadedIfEligible(
+    base::WeakPtr<OmniboxEverywhereController> controller,
+    Profile* profile,
+    base::OnceCallback<void(Profile*)> on_loaded,
+    base::OnceClosure on_ineligible) {
+  if (controller && profile && controller->IsProfileEligible(profile)) {
+    if (on_loaded) {
+      std::move(on_loaded).Run(profile);
+    }
+  } else if (on_ineligible) {
+    std::move(on_ineligible).Run();
+  }
+}
+
+}  // namespace
+
 bool OmniboxEverywhereController::LoadProfileAsync(
     const base::FilePath& profile_path,
-    base::OnceCallback<void(Profile*)> on_loaded) {
+    base::OnceCallback<void(Profile*)> on_loaded,
+    base::OnceClosure on_ineligible) {
   if (!g_browser_process || !g_browser_process->profile_manager()) {
     return false;
   }
@@ -201,8 +247,26 @@ bool OmniboxEverywhereController::LoadProfileAsync(
       return false;
     }
     if (on_loaded) {
+      // Re-look up `profile_path` when the task runs instead of binding a raw
+      // `Profile*` across `PostTask`, in case the profile is unloaded first.
       base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-          FROM_HERE, base::BindOnce(std::move(on_loaded), profile));
+          FROM_HERE,
+          base::BindOnce(
+              [](base::WeakPtr<OmniboxEverywhereController> controller,
+                 const base::FilePath& profile_path,
+                 base::OnceCallback<void(Profile*)> on_loaded,
+                 base::OnceClosure on_ineligible) {
+                ProfileManager* pm = g_browser_process
+                                         ? g_browser_process->profile_manager()
+                                         : nullptr;
+                Profile* loaded_profile =
+                    pm ? pm->GetProfileByPath(profile_path) : nullptr;
+                RunOnLoadedIfEligible(std::move(controller), loaded_profile,
+                                      std::move(on_loaded),
+                                      std::move(on_ineligible));
+              },
+              weak_factory_.GetWeakPtr(), profile_path, std::move(on_loaded),
+              std::move(on_ineligible)));
     }
     return true;
   }
@@ -225,21 +289,22 @@ bool OmniboxEverywhereController::LoadProfileAsync(
       base::BindOnce(
           [](base::WeakPtr<OmniboxEverywhereController> controller,
              std::unique_ptr<ScopedKeepAlive> /*keep_alive*/,
-             base::OnceCallback<void(Profile*)> on_loaded, Profile* profile) {
-            if (controller && profile &&
-                controller->IsProfileEligible(profile) && on_loaded) {
-              std::move(on_loaded).Run(profile);
-            }
+             base::OnceCallback<void(Profile*)> on_loaded,
+             base::OnceClosure on_ineligible, Profile* profile) {
+            RunOnLoadedIfEligible(std::move(controller), profile,
+                                  std::move(on_loaded),
+                                  std::move(on_ineligible));
           },
           weak_factory_.GetWeakPtr(), std::move(keep_alive),
-          std::move(on_loaded)));
+          std::move(on_loaded), std::move(on_ineligible)));
   return true;
 }
 
 bool OmniboxEverywhereController::InvokeForProfilePath(
     const base::FilePath& profile_path,
     InvocationSource source,
-    gfx::NativeWindow context) {
+    gfx::NativeWindow context,
+    base::OnceClosure on_ineligible) {
   views::Widget* widget =
       context ? views::Widget::GetWidgetForNativeWindow(context) : nullptr;
   base::WeakPtr<views::Widget> context_widget =
@@ -258,7 +323,8 @@ bool OmniboxEverywhereController::InvokeForProfilePath(
               controller->OnInvoke(source, profile, safe_context);
             }
           },
-          weak_factory_.GetWeakPtr(), context_widget, source));
+          weak_factory_.GetWeakPtr(), context_widget, source),
+      std::move(on_ineligible));
 }
 
 bool OmniboxEverywhereController::InvokeForStartup(InvocationSource source,
@@ -329,6 +395,8 @@ void OmniboxEverywhereController::OnEnabledPrefChanged() {
     // re-enabling creates a new widget.
     Close();
     ui_manager_->Shutdown();
+  } else {
+    NotifyUIManagerDefaultSearchEngineChanged();
   }
   ClearUserDisabledBackgroundPrefsIfEnforced();
 }

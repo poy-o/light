@@ -23,14 +23,15 @@
 #include "base/timer/elapsed_timer.h"
 #include "base/types/pass_key.h"
 #include "build/build_config.h"
+#include "chrome/browser/actor/actor_flow_delegate.h"
 #include "chrome/browser/actor/actor_navigation_throttle.h"
-#include "chrome/browser/actor/actor_surface_handle.h"
 #include "chrome/browser/actor/actor_task_delegate.h"
 #include "chrome/browser/actor/actor_task_options.h"
 #include "chrome/browser/actor/execution_engine.h"
 #include "chrome/browser/actor/tools/tool_request.h"
 #include "chrome/browser/glic/host/glic.mojom-forward.h"
 #include "chrome/common/glic_enums.mojom.h"
+#include "components/actor/core/actor_surface_handle.h"
 #include "components/actor/core/actor_ui_mode.h"
 #include "components/actor/core/aggregated_journal.h"
 #include "components/actor/core/task_id.h"
@@ -42,12 +43,17 @@
 #include "content/public/common/buildflags.h"
 #include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
 #include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
+#include "url/gurl.h"
 
 class Profile;
+namespace content {
+class NavigationEntry;
+}  // namespace content
 namespace actor {
 
 class ActionTrackerForMetrics;
 class ActorKeyedService;
+class ActuationFlowLogger;
 class EnterprisePolicyChecker;
 class TabObservationStrategy;
 
@@ -104,6 +110,12 @@ class ActorTask : public base::SupportsUserData {
 
   const TaskSourceInfo& source_info() const { return source_info_; }
 
+  // ID of the transport session that started this task, or std::nullopt if the
+  // task was not created through the browser actuator transport layer.
+  const std::optional<std::string>& transport_session_id() const {
+    return transport_session_id_;
+  }
+
   // Used for late registration/backfilling of the source-defined ID (e.g. Glic
   // conversation ID or TTC session ID) when it is not yet known at task
   // creation time.
@@ -119,6 +131,13 @@ class ActorTask : public base::SupportsUserData {
   // Returns true if navigations and critical actions performed during the task
   // should be excluded from Chrome history and critical action logging.
   bool skip_history_recording() const { return skip_history_recording_; }
+
+  // Which browser UI this task shows.
+  const ActorTaskUiOptions& ui_options() const { return ui_options_; }
+
+  // Returns whether tools may interrupt the task to prompt the user to focus a
+  // tab.
+  bool can_interrupt_for_focus() const { return can_interrupt_for_focus_; }
 
   std::optional<glic::mojom::InvocationSource> glic_initial_invocation_source()
       const {
@@ -245,6 +264,15 @@ class ActorTask : public base::SupportsUserData {
   // responsible for updating the actor with the latest state of the browser.
   void Resume();
 
+  // Pauses the task as the user if the actor controls it and records that the
+  // user took over. Does nothing once the task has completed or is already
+  // taken over.
+  void TakeOver();
+
+  // Whether the user took over the task. Cleared when the actor controls the
+  // task again or the task completes.
+  bool IsTakenOver() const;
+
   // Indicate the task is blocked waiting for user input. The task remains in an
   // actor-controlled state. User interaction is prevented unless
   // retain_user_control is set to `true`.
@@ -254,8 +282,13 @@ class ActorTask : public base::SupportsUserData {
       bool retain_user_control = false,
       InterruptReason interrupt_reason = InterruptReason::kUnknownReason);
 
-  // Uninterrupt from waiting on user input.
-  void Uninterrupt(State resumed_state);
+  // Exits `State::kWaitingOnUser` (entered via `Interrupt()`, which pauses
+  // rather than cancels an ongoing `Act()`), unlike `Resume()`, which exits
+  // `State::kPausedByUser` or `State::kPausedByActor` (entered via `Pause()`,
+  // which cancels any ongoing `Act()`). `new_state` is the target state to
+  // transition into; pass `std::nullopt` to transition to `State::kActing` if
+  // an `Act()` call is currently executing or `State::kReflecting` otherwise.
+  void Uninterrupt(std::optional<State> new_state);
 
   // Cancels any pending actions. Returns true if the task is still running, and
   // false otherwise.
@@ -291,26 +324,25 @@ class ActorTask : public base::SupportsUserData {
                        AddTabCallback callback);
   void RemoveActorSurface(ActorSurfaceHandle actor_surface_handle);
 
-  // Tab versions of the above.
-  void AddTab(tabs::TabHandle tab,
-              bool stop_task_on_detach,
-              AddTabCallback callback);
-  void RemoveTab(tabs::TabHandle tab);
-
   // Transient version of the above. The page will enter the same
   // simulated-visible state but only until the next call to Act. Until then it
   // will always be be included in the LastActedTabs set.
   void ObserveActorSurfaceOnce(ActorSurfaceHandle actor_surface_handle);
-  void ObserveTabOnce(tabs::TabHandle tab_handle);
 
-  // Returns true if the given surface or tab is part of this task's set.
+  // Returns true if the given surface is part of this task's set.
   bool HasActorSurface(ActorSurfaceHandle actor_surface_handle) const;
-  bool HasTab(tabs::TabHandle tab) const;
 
-  // Returns true if the given surface or tab is part of this task's controlled
-  // set and the task is under actor control.
+  // Returns true if the given surface is part of this task's controlled set
+  // and the task is under actor control.
   bool IsActingOnActorSurface(ActorSurfaceHandle actor_surface_handle) const;
-  bool IsActingOnTab(tabs::TabHandle tab) const;
+
+  // Returns true if the surface's page was on `entry`, at its current URL,
+  // while the actor controlled it, i.e. the entry was shared with the actor.
+  bool IsHistoryEntryReachedByTask(ActorSurfaceHandle actor_surface_handle,
+                                   const content::NavigationEntry& entry) const;
+
+  size_t GetHistoryEntriesReachedCountForTesting(
+      ActorSurfaceHandle actor_surface_handle) const;
 
   using ActorSurfaceHandleSet = absl::flat_hash_set<ActorSurfaceHandle>;
 
@@ -325,14 +357,6 @@ class ActorTask : public base::SupportsUserData {
   // preserved after task completion.
   ActorSurfaceHandle GetLastActuatedActorSurface() const;
 
-  using TabHandleSet = absl::flat_hash_set<tabs::TabHandle>;
-
-  // Tab versions of the above.
-  TabHandleSet GetTabs() const;
-  TabHandleSet GetLastActedTabs() const;
-  tabs::TabInterface* GetLastActuatedTab() const;
-  tabs::TabHandle GetLastActuatedTabHandle() const;
-
   base::WeakPtr<ActorTask> GetWeakPtr();
 
   Profile* GetProfile() const;
@@ -340,6 +364,10 @@ class ActorTask : public base::SupportsUserData {
   ActionTrackerForMetrics& action_tracker_for_metrics() const {
     return *action_tracker_for_metrics_;
   }
+
+  // Returns the browser actuator flow logger for this task, or nullptr for
+  // non-browser-actuator tasks or when flow logging is disabled.
+  ActuationFlowLogger* flow_logger() const { return flow_logger_.get(); }
 
   ActorKeyedService& actor_keyed_service() const { return service_.get(); }
   ui::UiEventDispatcher& ui_event_dispatcher() const {
@@ -367,7 +395,8 @@ class ActorTask : public base::SupportsUserData {
   // Method to be called when a surface this task acts on or observes is about
   // to go away: its tab is closing (ActorTabStripTrackerDesktop) or the
   // headless surface is being destroyed (ActorKeyedService). Stops the task if
-  // the surface was added with `stop_task_on_detach`.
+  // the surface was added with `stop_task_on_detach`; otherwise removes the
+  // surface from the task so the task keeps running and observers are notified.
   void OnActorSurfaceWillDetach(ActorSurfaceHandle actor_surface_handle);
 
   // Called when a headless surface in this task's set has become a tab
@@ -391,7 +420,9 @@ class ActorTask : public base::SupportsUserData {
  private:
   class ActorControlledTabState : public content::WebContentsObserver {
    public:
-    ActorControlledTabState(ActorTask* task, bool stop_task_on_detach);
+    ActorControlledTabState(ActorTask* task,
+                            ActorSurfaceHandle actor_surface_handle,
+                            bool stop_task_on_detach);
     ~ActorControlledTabState() override;
 
     void SetContents(content::WebContents* web_contents);
@@ -399,9 +430,13 @@ class ActorTask : public base::SupportsUserData {
     // content::WebContentsObserver overrides
     void PrimaryPageChanged(content::Page& page) override;
     void OnVisibilityChanged(content::Visibility visibility) override;
+    void DidFinishNavigation(
+        content::NavigationHandle* navigation_handle) override;
 
     // Parent task
     raw_ptr<ActorTask> task;
+    // The surface whose page this state observes.
+    const ActorSurfaceHandle actor_surface_handle;
     // Keeps the tab in "actuation mode". The runner is present when the tab is
     // actively being kept awake and is reset during pause.
     base::ScopedClosureRunner actuation_runner;
@@ -432,6 +467,10 @@ class ActorTask : public base::SupportsUserData {
   // the UI is done.
   void NotifyUiOfAddedTab(tabs::TabHandle tab_handle, AddTabCallback callback);
 
+  // Notifies the flow delegate that `tab_handle` was added if the task and tab
+  // are still live.
+  void NotifyFlowDelegateOfAddedTab(tabs::TabHandle tab_handle);
+
   // Transitions the tab from being actor controlled back to user being able to
   // interact with in.
   void DidTabExitActorControl(ActorSurfaceHandle actor_surface_handle);
@@ -449,6 +488,20 @@ class ActorTask : public base::SupportsUserData {
   bool CheckCrossProfileAndLog(ActorSurface* actor_surface,
                                ActorSurfaceHandle actor_surface_handle,
                                std::string_view method_name);
+
+  // Records `contents`' current history entry as reached on the surface.
+  void RecordHistoryEntryReachedByTask(ActorSurfaceHandle actor_surface_handle,
+                                       content::WebContents& contents);
+
+  // Carries reached entries over to `new_contents` when the tab is discarded.
+  void RemapHistoryEntriesReachedByTask(ActorSurfaceHandle actor_surface_handle,
+                                        content::WebContents& old_contents,
+                                        content::WebContents& new_contents);
+
+  // Records the entry a navigation committed to, if the actor controls the
+  // surface.
+  void OnNavigationFinishedOnSurface(ActorSurfaceHandle actor_surface_handle,
+                                     content::NavigationHandle& handle);
 
   // Callback from TabInterface for when the WebContents change.
   void HandleDiscardContents(tabs::TabInterface* tab,
@@ -476,6 +529,8 @@ class ActorTask : public base::SupportsUserData {
                        base::OnceClosure on_actions_accepted,
                        std::vector<mojom::ActionResultPtr> add_tab_results);
 
+  void RecordFlowStateTransition(State old_state, State new_state);
+
   State state_ = State::kCreated;
 
   const raw_ref<ActorKeyedService> service_;
@@ -484,6 +539,8 @@ class ActorTask : public base::SupportsUserData {
 
   TaskSourceInfo source_info_;
 
+  const std::optional<std::string> transport_session_id_;
+
   // The time at which the task was created.
   base::TimeTicks create_time_;
 
@@ -491,6 +548,10 @@ class ActorTask : public base::SupportsUserData {
   base::Time end_time_;
 
   std::unique_ptr<ActionTrackerForMetrics> action_tracker_for_metrics_;
+
+  // Declared before `execution_engine_` so it outlives tool execution and
+  // flushes any remaining open flow steps on teardown.
+  std::unique_ptr<ActuationFlowLogger> flow_logger_;
 
   // This is used by and should be kept above `execution_engine_`.
   std::unique_ptr<ui::UiEventDispatcher> ui_event_dispatcher_;
@@ -515,6 +576,9 @@ class ActorTask : public base::SupportsUserData {
   // be excluded from Chrome history and critical action logging.
   const bool skip_history_recording_ = false;
 
+  // Read from the task's ActorFlowDelegate when the task was created.
+  const ActorTaskUiOptions ui_options_;
+
   // Invocation source that first opened the Glic instance this task was
   // created from. nullopt for tasks not created via Glic.
   const std::optional<glic::mojom::InvocationSource>
@@ -524,6 +588,9 @@ class ActorTask : public base::SupportsUserData {
   // `controlled_tabs_`, `to_observe_tabs_` and `additional_tab_observations_`
   // are cleared each time Act() completes.
   const bool retain_tabs_after_act_;
+
+  // Whether tools may interrupt the task to prompt the user to focus a tab.
+  const bool can_interrupt_for_focus_ = true;
 
   // The callback to notify the client of the result of calling Act().
   ActCallback callback_for_act_;
@@ -566,6 +633,11 @@ class ActorTask : public base::SupportsUserData {
   // across task completion.
   ActorSurfaceHandle last_actuated_tab_;
 
+  // History entries reached by the task, per surface: entry ID to the URL it
+  // had. Kept even if a surface is removed and re-added.
+  absl::flat_hash_map<ActorSurfaceHandle, absl::flat_hash_map<int, GURL>>
+      history_entries_reached_by_task_;
+
   // A set of additional tab observations performed directly by the tools.
   std::vector<optimization_guide::proto::TabObservation>
       additional_tab_observations_;
@@ -579,6 +651,9 @@ class ActorTask : public base::SupportsUserData {
 
   // Whether the user should retain control of tabs while a task is interrupted.
   bool interrupted_task_needs_user_control_ = false;
+  // Whether the user has taken over control of the task via `TakeOver()`.
+  // Cleared when the actor regains control or the task completes.
+  bool taken_over_ = false;
 
   // Progress text for the current step.
   std::string step_progress_;
@@ -593,6 +668,9 @@ class ActorTask : public base::SupportsUserData {
 
   // Delegate for task-related events.
   base::WeakPtr<ActorTaskDelegate> delegate_;
+
+  // Delegate for flow-specific UI behavior.
+  const base::WeakPtr<ActorFlowDelegate> flow_delegate_;
 
   base::WeakPtr<ActorNavigationThrottle::Delegate> navigation_delegate_;
 

@@ -68,6 +68,8 @@ void HostFrameSinkManager::BindAndSetManager(
     RegisterAfterConnectionLoss();
     connection_was_lost_ = false;
   }
+
+  RestoreThrottling();
 }
 
 void HostFrameSinkManager::SetConnectionLostCallback(
@@ -84,7 +86,8 @@ void HostFrameSinkManager::SetViewTransitionResourcesCapturedCallback(
 void HostFrameSinkManager::RegisterFrameSinkId(
     const FrameSinkId& frame_sink_id,
     HostFrameSinkClient* client,
-    ReportFirstSurfaceActivation report_activation) {
+    ReportFirstSurfaceActivation report_activation,
+    std::optional<FrameSinkId> unbounded_owner_frame_sink_id) {
   DCHECK(frame_sink_id.is_valid());
   DCHECK(client);
 
@@ -95,6 +98,8 @@ void HostFrameSinkManager::RegisterFrameSinkId(
     // client will receive this notification (if `report_activation` is set)
     // the next time a new SurfaceId is submitted for this `frame_sink_id`.
     CHECK_EQ(data.report_activation, report_activation);
+    // Viz keeps the unbounded owner from the first registration.
+    CHECK(data.unbounded_owner_frame_sink_id == unbounded_owner_frame_sink_id);
     data.client = client;
     return;
   }
@@ -102,8 +107,10 @@ void HostFrameSinkManager::RegisterFrameSinkId(
   DCHECK(!data.has_created_compositor_frame_sink);
   data.client = client;
   data.report_activation = report_activation;
+  data.unbounded_owner_frame_sink_id = unbounded_owner_frame_sink_id;
   frame_sink_manager_->RegisterFrameSinkId(
-      frame_sink_id, report_activation == ReportFirstSurfaceActivation::kYes);
+      frame_sink_id, report_activation == ReportFirstSurfaceActivation::kYes,
+      unbounded_owner_frame_sink_id);
 }
 
 bool HostFrameSinkManager::IsFrameSinkIdRegistered(
@@ -157,6 +164,7 @@ void HostFrameSinkManager::InvalidateFrameSinkId(
 
   data.has_created_compositor_frame_sink = false;
   data.client = nullptr;
+  data.unbounded_owner_frame_sink_id.reset();
 
   // There may be frame sink hierarchy information left in FrameSinkData.
   if (data.IsEmpty()) {
@@ -477,16 +485,37 @@ void HostFrameSinkManager::InvalidateCopyOutputReadyCallback(
 
 void HostFrameSinkManager::Throttle(const std::vector<FrameSinkId>& ids,
                                     base::TimeDelta interval) {
-  frame_sink_manager_->Throttle(ids, interval);
+  throttled_frame_sink_ids_ = ids;
+  throttle_interval_ = interval;
+  if (frame_sink_manager_) {
+    frame_sink_manager_->Throttle(ids, interval);
+  }
 }
 
 void HostFrameSinkManager::StartThrottlingAllFrameSinks(
     base::TimeDelta interval) {
-  frame_sink_manager_->StartThrottlingAllFrameSinks(interval);
+  global_throttle_interval_ = interval;
+  if (frame_sink_manager_) {
+    frame_sink_manager_->StartThrottlingAllFrameSinks(interval);
+  }
 }
 
 void HostFrameSinkManager::StopThrottlingAllFrameSinks() {
-  frame_sink_manager_->StopThrottlingAllFrameSinks();
+  global_throttle_interval_.reset();
+  if (frame_sink_manager_) {
+    frame_sink_manager_->StopThrottlingAllFrameSinks();
+  }
+}
+
+void HostFrameSinkManager::RestoreThrottling() {
+  if (global_throttle_interval_) {
+    frame_sink_manager_->StartThrottlingAllFrameSinks(
+        *global_throttle_interval_);
+  }
+  if (!throttled_frame_sink_ids_.empty()) {
+    frame_sink_manager_->Throttle(throttled_frame_sink_ids_,
+                                  throttle_interval_);
+  }
 }
 
 void HostFrameSinkManager::AddHitTestRegionObserver(
@@ -549,7 +578,8 @@ void HostFrameSinkManager::RegisterAfterConnectionLoss() {
     if (data.client) {
       frame_sink_manager_->RegisterFrameSinkId(
           frame_sink_id,
-          data.report_activation == ReportFirstSurfaceActivation::kYes);
+          data.report_activation == ReportFirstSurfaceActivation::kYes,
+          data.unbounded_owner_frame_sink_id);
     }
     if (!data.debug_label.empty()) {
       frame_sink_manager_->SetFrameSinkDebugLabel(frame_sink_id,

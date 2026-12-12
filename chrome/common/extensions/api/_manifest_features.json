@@ -7,6 +7,14 @@
 // well as feature.h, simple_feature.h, and feature_provider.h.
 
 {
+  "agent": {
+    // Not restricted by channel: gated by the default-off `ApiAgent` feature
+    // flag.
+    "channel": "stable",
+    "extension_types": ["extension"],
+    "feature_flag": "ApiAgent",
+    "min_manifest_version": 3
+  },
   "app.linked_icons": {
     "channel": "stable",
     "extension_types": ["hosted_app"]

@@ -5,26 +5,327 @@
 #ifndef CHROME_BROWSER_AGENTS_AGENT_SERVICE_H_
 #define CHROME_BROWSER_AGENTS_AGENT_SERVICE_H_
 
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
 #include <vector>
 
+#include "base/containers/flat_map.h"
+#include "base/containers/flat_set.h"
+#include "base/functional/callback_forward.h"
+#include "base/memory/raw_ptr.h"
+#include "base/memory/scoped_refptr.h"
+#include "base/memory/weak_ptr.h"
+#include "base/observer_list.h"
+#include "base/observer_list_types.h"
+#include "base/scoped_observation.h"
+#include "base/time/time.h"
 #include "chrome/browser/agents/agent.h"
 #include "components/keyed_service/core/keyed_service.h"
+#include "components/origin_gating/core/decision.h"
+#include "components/origin_gating/core/origin_gating_checker.h"
+#include "components/tabs/public/tab_interface.h"
+#include "extensions/browser/extension_registry.h"
+#include "extensions/browser/extension_registry_observer.h"
+#include "extensions/common/extension_id.h"
+
+class GURL;
+
+namespace content {
+class BrowserContext;
+}  // namespace content
+
+namespace gfx {
+class Image;
+}  // namespace gfx
+
+namespace origin_gating {
+class GateableEvent;
+class GatingDecisionContext;
+class OriginGatingRegistration;
+}  // namespace origin_gating
 
 namespace agents {
 
-// Profile-scoped service that owns the list of agents.
-class AgentService : public KeyedService {
+class AgentPermissionsManager;
+
+// Profile-scoped service that tracks enabled extensions declaring the `agent`
+// manifest key, exposing one `Agent` per extension and notifying observers when
+// agents are added, removed, or updated. Disabled, blocked, and uninstalled
+// extensions are omitted.
+class AgentService : public KeyedService,
+                     public extensions::ExtensionRegistryObserver,
+                     public origin_gating::OriginGatingChecker::Delegate {
  public:
-  AgentService();
+  // Partial update to an existing conversation. Omitted fields are left
+  // unchanged.
+  struct ConversationUpdate {
+    ConversationUpdate();
+    ConversationUpdate(const ConversationUpdate&);
+    ConversationUpdate& operator=(const ConversationUpdate&);
+    ConversationUpdate(ConversationUpdate&&);
+    ConversationUpdate& operator=(ConversationUpdate&&);
+    ~ConversationUpdate();
+
+    std::optional<std::u16string> title;
+    std::optional<std::u16string> subtitle;
+    std::optional<Agent::Conversation::Status> status;
+    std::optional<base::Time> last_activity_time;
+  };
+
+  // An action the user took in an agent's flyout.
+  struct FlyoutAction {
+    enum class Type {
+      kNewConversation,
+      kChatAboutTab,
+      kOpenConversation,
+      kOpenShortcut,
+    };
+
+    Type type = Type::kNewConversation;
+    // The agent-provided ID of the conversation or shortcut, for
+    // kOpenConversation and kOpenShortcut. Must be empty for other types.
+    std::string id;
+    // The extension API ID of the tab to chat about, for kChatAboutTab. Unset
+    // if there is no such tab. Must be unset for other types.
+    std::optional<int> tab_id;
+  };
+
+  class Observer : public base::CheckedObserver {
+   public:
+    // Called when an agent is added, removed, or updated.
+    virtual void OnAgentsChanged() = 0;
+
+    // Called when the user takes `action` in the flyout of the agent backed by
+    // `extension_id`.
+    virtual void OnFlyoutAction(const extensions::ExtensionId& extension_id,
+                                const FlyoutAction& action) {}
+  };
+
+  explicit AgentService(content::BrowserContext* context);
   AgentService(const AgentService&) = delete;
   AgentService& operator=(const AgentService&) = delete;
   ~AgentService() override;
 
+  // Returns the agents, sorted by extension ID.
   const std::vector<Agent>& agents() const { return agents_; }
-  void SetAgents(std::vector<Agent> agents);
+
+  // Returns the agent backed by `extension_id`, or nullptr if there is none.
+  // The returned pointer is invalidated when an agent is added or removed, or
+  // on `Shutdown()`.
+  const Agent* GetAgent(const extensions::ExtensionId& extension_id) const;
+
+  // Returns the permissions manager of the agent backed by `extension_id`, or
+  // nullptr if there is none. The returned pointer is invalidated when the
+  // agent is removed or on `Shutdown()`.
+  AgentPermissionsManager* GetPermissionsManager(
+      const extensions::ExtensionId& extension_id);
+
+  // Replaces the conversations for the agent backed by `extension_id`, and
+  // notifies observers if they changed. For each incoming conversation that
+  // leaves `active_task` unset, preserves any existing `active_task` from the
+  // previously stored conversation with the same ID. Completed (`kFinished`)
+  // conversations are marked unseen unless an existing conversation with the
+  // same ID and `last_activity_time` was already completed and seen. Returns
+  // false if there is no such agent.
+  bool SetConversations(const extensions::ExtensionId& extension_id,
+                        std::vector<Agent::Conversation> conversations);
+
+  // Updates fields present in `update` on the conversation identified by
+  // `conversation_id` for the agent backed by `extension_id`, and notifies
+  // observers if at least one field changed. Completed (`kFinished`)
+  // conversations become unseen when transitioning to `kFinished` or changing
+  // `last_activity_time`. Returns false if there is no such agent or
+  // conversation.
+  bool UpdateConversation(const extensions::ExtensionId& extension_id,
+                          std::string_view conversation_id,
+                          ConversationUpdate update);
+
+  // Marks all unseen completed conversations for the agent backed by
+  // `extension_id` as seen, and notifies observers if any changed. Returns
+  // false if there is no such agent.
+  bool MarkConversationsSeen(const extensions::ExtensionId& extension_id);
+
+  // Sets the active task on the conversation identified by `conversation_id`
+  // for the agent backed by `extension_id`, and notifies observers. Any
+  // pre-populated `tab_states` on `task` are cleared. Returns false without
+  // changing state if there is no such agent or conversation, or if the
+  // conversation already has an active task.
+  bool StartTask(const extensions::ExtensionId& extension_id,
+                 std::string_view conversation_id,
+                 Agent::Conversation::Task task);
+
+  // Replaces the permissions of the active task on the conversation identified
+  // by `conversation_id` for the agent backed by `extension_id`, prunes any
+  // `tab_states` entries no longer permitted by the new permissions, and
+  // notifies observers if the permissions changed. The task's title and
+  // description stay unchanged. Returns false if there is no such agent or
+  // conversation, or if the conversation has no active task.
+  bool UpdateTaskPermissions(const extensions::ExtensionId& extension_id,
+                             std::string_view conversation_id,
+                             Agent::Conversation::Permissions permissions);
+
+  // Clears the active task and its permissions on the conversation identified
+  // by `conversation_id` for the agent backed by `extension_id`, and notifies
+  // observers. Returns false if there is no such agent or conversation, or if
+  // the conversation has no active task.
+  bool StopTask(const extensions::ExtensionId& extension_id,
+                std::string_view conversation_id);
+
+  // Replaces the explicit per-tab activity overrides on the active task of the
+  // conversation identified by `conversation_id` for the agent backed by
+  // `extension_id`, and notifies observers if they changed. `kWorking` and
+  // `kPaused` entries require `allowed_write_tabs`; `kReading` entries require
+  // `allowed_read_tabs` or `allowed_write_tabs`. Omitted `allowed_write_tabs`
+  // default to `TabActivityState::kWorking`; omitted `allowed_read_tabs` stay
+  // `TabActivityState::kIdle`. Passing an empty map resets overrides to those
+  // defaults. Returns false without changing state if there is no such agent,
+  // conversation, or active task, or if any entry has a null handle or lacks
+  // the required permission.
+  bool SetTabStates(
+      const extensions::ExtensionId& extension_id,
+      std::string_view conversation_id,
+      base::flat_map<tabs::TabHandle, Agent::Conversation::Task::TabState>
+          tab_states);
+
+  // Returns the current activity state for `tab` across all agents' active
+  // tasks, ordered by precedence: `kPausedByUser` > `kWorking` > `kReading` >
+  // `kPausedByAgent` > `kIdle`.
+  TabActivityState GetTabActivityState(tabs::TabHandle tab) const;
+
+  // Pauses agent actuation on `tab` while an active task has write access to
+  // it, and notifies observers. Pause state is tab-scoped across all agents and
+  // persists across `SetTabStates()` updates until `ResumeTabActuation()` is
+  // called or no active task retains write access to `tab`. Returns false
+  // without changing state if `tab` is not currently in
+  // `TabActivityState::kWorking`.
+  bool PauseTabActuation(tabs::TabHandle tab);
+
+  // Resumes agent actuation on a tab previously paused via
+  // `PauseTabActuation()`, and notifies observers. Returns false without
+  // changing state if `tab` is not currently in
+  // `TabActivityState::kPausedByUser`.
+  bool ResumeTabActuation(tabs::TabHandle tab);
+
+  // Replaces the shortcuts for the agent backed by `extension_id`, and notifies
+  // observers if they changed. Returns false if there is no such agent.
+  bool SetShortcuts(const extensions::ExtensionId& extension_id,
+                    std::vector<Agent::Shortcut> shortcuts);
+
+  // Notifies observers that the user took `action` in the flyout of the agent
+  // backed by `extension_id`. Returns false without notifying if there is no
+  // such agent, if `action` names a conversation or shortcut the agent doesn't
+  // have, or if `action` sets a field that its type doesn't use.
+  bool NotifyFlyoutAction(const extensions::ExtensionId& extension_id,
+                          const FlyoutAction& action);
+
+  // Returns whether agent permission requests are auto-approved without
+  // prompting the user.
+  bool GetAutoApprovePermissions() const;
+
+  // Updates the persisted auto-approve permissions preference.
+  void SetAutoApprovePermissions(bool auto_approve);
+
+  // Returns whether `tab` is in `allowed_write_tabs` of any active task.
+  bool IsTabInAnyActiveTaskWriteSet(tabs::TabHandle tab) const;
+
+  // Asynchronously checks whether an API-initiated navigation in `tab` from
+  // `source` to `destination` is allowed by the active tasks that include `tab`
+  // in `allowed_write_tabs` (and `GetAutoApprovePermissions()` for `http(s)`
+  // destinations). Non-`http(s)` schemes other than `about:blank` are always
+  // blocked. Returns false asynchronously if `features::kAgentsOriginGating` is
+  // disabled or after `Shutdown()`.
+  void IsNavigationAllowed(tabs::TabHandle tab,
+                           const GURL& source,
+                           const GURL& destination,
+                           base::OnceCallback<void(bool)> callback);
+
+  // Replaces the agents and notifies observers. Extensions loaded or unloaded
+  // afterwards still add and remove agents.
+  void SetAgentsForTesting(std::vector<Agent> agents);
+
+  void AddObserver(Observer* observer);
+  void RemoveObserver(Observer* observer);
 
  private:
+  // Adds an agent for `extension`, keeping `agents_` sorted, and starts loading
+  // its icon.
+  void AddAgent(const extensions::Extension& extension);
+  // Updates the agent's icon and notifies observers if `image` is non-empty and
+  // `extension` is still the enabled extension for its ID.
+  void OnIconLoaded(scoped_refptr<const extensions::Extension> extension,
+                    const gfx::Image& image);
+  // Creates a permissions manager for the agent backed by `extension_id`.
+  std::unique_ptr<AgentPermissionsManager> CreatePermissionsManager(
+      const extensions::ExtensionId& extension_id);
+  // Like GetAgent(), but mutable. Private so that agents can't be changed
+  // without notifying observers.
+  Agent* GetMutableAgent(const extensions::ExtensionId& extension_id);
+  // Returns the conversation identified by `conversation_id` for the agent
+  // backed by `extension_id`, or nullptr if there is no such agent or
+  // conversation.
+  const Agent::Conversation* GetConversation(
+      const extensions::ExtensionId& extension_id,
+      std::string_view conversation_id) const;
+  // Like GetConversation(), but mutable.
+  Agent::Conversation* GetMutableConversation(
+      const extensions::ExtensionId& extension_id,
+      std::string_view conversation_id);
+  // Origin-gating predicate checking whether the destination origin is in
+  // `allowed_origins` of any active task granting write access to the tab.
+  origin_gating::Decision EvaluateTaskAllowedOrigins(
+      origin_gating::GatingDecisionContext* context,
+      const origin_gating::GateableEvent& event) const;
+  // Removes any tabs from `paused_actuation_tabs_` that are no longer in any
+  // active task's `allowed_write_tabs`.
+  void PrunePausedActuationTabs();
+
+  // KeyedService:
+  void Shutdown() override;
+
+  // extensions::ExtensionRegistryObserver:
+  void OnExtensionLoaded(content::BrowserContext* browser_context,
+                         const extensions::Extension* extension) override;
+  void OnExtensionUnloaded(content::BrowserContext* browser_context,
+                           const extensions::Extension* extension,
+                           extensions::UnloadedExtensionReason reason) override;
+
+  // origin_gating::OriginGatingChecker::Delegate:
+  void DoesOriginRequireUserConfirmation(
+      origin_gating::GatingDecisionContext* context,
+      const origin_gating::GateableEvent& event,
+      DoesOriginRequireUserConfirmationCallback callback) const override;
+  void EvaluateEnterprisePolicy(
+      const GURL& destination,
+      EvaluateEnterprisePolicyCallback callback) const override;
+  void OnNoVerdict(origin_gating::GatingDecisionContext* context,
+                   const origin_gating::GateableEvent& event,
+                   bool requires_user_confirmation,
+                   base::OnceCallback<void(NoVerdictResult)> callback) override;
+
+  const raw_ptr<content::BrowserContext> context_;
+  // Sorted by extension ID.
   std::vector<Agent> agents_;
+  // One permissions manager per agent in `agents_`, keyed by extension ID.
+  base::flat_map<extensions::ExtensionId,
+                 std::unique_ptr<AgentPermissionsManager>>
+      permissions_managers_;
+  // Stateless checker registration used to gate API-initiated navigations in
+  // active task write tabs. Declared after `agents_` so it is destroyed before
+  // `agents_` even if `Shutdown()` is not called.
+  // TODO(b/590118107): Move the checker and Delegate to a task-scoped class.
+  std::unique_ptr<origin_gating::OriginGatingRegistration>
+      origin_gating_registration_;
+  // Tabs in an active task's `allowed_write_tabs` that the user has
+  // temporarily taken over. Tab-scoped across all agents and pruned only when
+  // no active task holds write access to the tab.
+  base::flat_set<tabs::TabHandle> paused_actuation_tabs_;
+  base::ObserverList<Observer> observers_;
+  base::ScopedObservation<extensions::ExtensionRegistry,
+                          extensions::ExtensionRegistryObserver>
+      registry_observation_{this};
+  base::WeakPtrFactory<AgentService> weak_ptr_factory_{this};
 };
 
 }  // namespace agents

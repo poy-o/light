@@ -6,6 +6,7 @@
 
 #include <utility>
 
+#include "base/check_is_test.h"
 #include "base/command_line.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
@@ -462,6 +463,12 @@ ChromeBrowserCloudManagementController::GetDeviceTrustKeyManager() {
   return device_trust_key_manager_.get();
 }
 
+void ChromeBrowserCloudManagementController::SetDeviceTrustKeyManagerForTesting(
+    std::unique_ptr<enterprise_connectors::DeviceTrustKeyManager> key_manager) {
+  CHECK_IS_TEST();
+  device_trust_key_manager_ = std::move(key_manager);
+}
+
 client_certificates::CertificateProvisioningService*
 ChromeBrowserCloudManagementController::GetCertificateProvisioningService() {
   if (!certificate_provisioning_service_) {
@@ -470,6 +477,15 @@ ChromeBrowserCloudManagementController::GetCertificateProvisioningService() {
   }
 
   return certificate_provisioning_service_.get();
+}
+
+void ChromeBrowserCloudManagementController::
+    SetCertificateProvisioningServiceForTesting(
+        std::unique_ptr<client_certificates::CertificateProvisioningService>
+            certificate_provisioning_service) {
+  CHECK_IS_TEST();
+  certificate_provisioning_service_ =
+      std::move(certificate_provisioning_service);
 }
 
 void ChromeBrowserCloudManagementController::SetGaiaURLLoaderFactory(

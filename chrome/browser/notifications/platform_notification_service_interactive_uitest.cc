@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <optional>
@@ -12,7 +13,12 @@
 
 #include "base/feature_list.h"
 #include "base/files/file_path.h"
+#include "base/functional/bind.h"
+#include "base/functional/callback.h"
+#include "base/metrics/histogram_base.h"
+#include "base/metrics/statistics_recorder.h"
 #include "base/path_service.h"
+#include "base/run_loop.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
@@ -75,7 +81,10 @@
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/mojom/permissions/permission_status.mojom.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/models/image_model.h"
 #include "ui/message_center/public/cpp/notification.h"
+#include "ui/message_center/public/cpp/notification_types.h"
+#include "ui/message_center/public/cpp/notifier_id.h"
 #include "ui/strings/grit/ui_strings.h"
 #include "url/gurl.h"
 #include "url/origin.h"
@@ -666,19 +675,37 @@ IN_PROC_BROWSER_TEST_F(PlatformNotificationServiceBrowserTest,
   ASSERT_EQ("ok", RunScript("DisplayPersistentNotification()"));
   ASSERT_EQ(1u, WaitForDisplayedNotifications(true /* is_persistent */).size());
 
-  // Block permissions and wait until notification got closed.
-  base::RunLoop run_loop;
-  display_service_tester_->SetNotificationClosedClosure(run_loop.QuitClosure());
+  // Block permissions and wait until the notification closes and the
+  // revocation deletion count UMA is recorded across all loaded
+  // StoragePartitions.
+  base::RunLoop close_run_loop;
+  display_service_tester_->SetNotificationClosedClosure(
+      close_run_loop.QuitClosure());
+
+  // `GrantNotificationPermissionForTest()` above also triggers
+  // `OnContentSettingChanged`, which asynchronously records a `0` sample.
+  // Ignore `0` samples so we wait for the revocation sample.
+  base::RunLoop histogram_run_loop;
+  base::StatisticsRecorder::ScopedHistogramSampleObserver
+      revoke_histogram_observer(
+          "Notifications.Permissions.RevokeDeleteCount",
+          base::BindRepeating(
+              [](base::RepeatingClosure quit_closure,
+                 std::string_view /*histogram_name*/, uint64_t /*name_hash*/,
+                 base::HistogramBase::Sample32 sample) {
+                if (sample > 0) {
+                  quit_closure.Run();
+                }
+              },
+              histogram_run_loop.QuitClosure()));
+
   BlockNotificationPermissionForTest();
-  run_loop.Run();
+  close_run_loop.Run();
 
   // Notification should be closed after blocking permissions.
   ASSERT_EQ(0u, GetDisplayedNotifications(true /* is_persistent */).size());
 
-  // We are still in the process of closing the notification, but the recording
-  // of the number of closed notifications happens after that. Run loop until
-  // that is done to verify the UMA entry.
-  base::RunLoop().RunUntilIdle();
+  histogram_run_loop.Run();
   histogram_tester_.ExpectBucketCount(
       "Notifications.Permissions.RevokeDeleteCount",
       1 /* deleted_notifications */, 1 /* sample_count */);
@@ -980,6 +1007,53 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_NE(active_web_contents, original_web_contents);
   EXPECT_EQ(active_web_contents->GetVisibleURL(),
             GURL(kTestNotificationOrigin));
+}
+
+IN_PROC_BROWSER_TEST_F(
+    PlatformNotificationServiceBrowserTest,
+    OrphanedNonPersistentNotificationWithInvalidOriginDoesNotOpenTab) {
+  Profile* profile = browser()->GetProfile();
+
+  NotificationDisplayServiceImpl* display_service =
+      NotificationDisplayServiceImpl::GetForProfile(profile);
+  ASSERT_TRUE(display_service);
+
+  NotificationHandler* handler = display_service->GetNotificationHandler(
+      NotificationHandler::Type::WEB_NON_PERSISTENT);
+  ASSERT_TRUE(handler);
+
+  ASSERT_EQ(browser()->GetTabStripModel()->count(), 1);
+  content::WebContents* original_web_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+
+  for (const GURL& invalid_origin :
+       {GURL(), GURL("http://"), GURL("chrome://settings/"),
+        GURL("https://a.test/path"), GURL("data:text/html,hi"),
+        GURL("file:///")}) {
+    SCOPED_TRACE(invalid_origin.possibly_invalid_spec());
+
+    message_center::Notification notification(
+        message_center::NOTIFICATION_TYPE_SIMPLE, kTestNotificationId,
+        /*title=*/std::u16string(), /*message=*/std::u16string(),
+        /*icon=*/ui::ImageModel(), /*display_source=*/std::u16string(),
+        invalid_origin, message_center::NotifierId(),
+        message_center::RichNotificationData(),
+        /*delegate=*/nullptr);
+    display_service->Display(NotificationHandler::Type::WEB_NON_PERSISTENT,
+                             notification, /*metadata=*/nullptr);
+    ASSERT_TRUE(display_service_tester_->GetNotification(kTestNotificationId));
+
+    base::RunLoop run_loop;
+    handler->OnClick(profile, invalid_origin, kTestNotificationId,
+                     /*action_index=*/std::nullopt, /*reply=*/std::nullopt,
+                     run_loop.QuitClosure());
+    run_loop.Run();
+
+    EXPECT_EQ(browser()->GetTabStripModel()->count(), 1);
+    EXPECT_EQ(browser()->GetTabStripModel()->GetActiveWebContents(),
+              original_web_contents);
+    EXPECT_FALSE(display_service_tester_->GetNotification(kTestNotificationId));
+  }
 }
 
 class PlatformNotificationServiceOrphanedClickTest

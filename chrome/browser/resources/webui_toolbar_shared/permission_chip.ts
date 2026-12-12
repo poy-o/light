@@ -60,11 +60,13 @@ export class PermissionChipElement extends PermissionChipElementBase {
   protected accessor isFullyCollapsed_: boolean = true;
 
   private registrationTracker_ = new HelpBubbleRegistrationTracker(this, {
-    getOptions: () => ({
-      onHighlightChanged: (highlighted: boolean) => {
-        this.setAnchorHighlighted_(highlighted);
-      },
-    }),
+    getOptions: () => {
+      return {
+        onHighlightChanged: (highlighted: boolean) => {
+          this.setAnchorHighlighted_(highlighted);
+        },
+      };
+    },
     onReset:
         () => {
           this.setAnchorHighlighted_(false);
@@ -189,6 +191,18 @@ export class PermissionChipElement extends PermissionChipElementBase {
 
   protected onPointercancel_() {
     this.onPointerleave_();
+  }
+
+  override focus(options?: FocusOptions) {
+    this.$.chip.focus(options);
+  }
+
+  protected onFocus_() {
+    this.delegate?.onChipFocusChanged?.(this.getIdentifier_(), true);
+  }
+
+  protected onBlur_() {
+    this.delegate?.onChipFocusChanged?.(this.getIdentifier_(), false);
   }
 
   protected onPointerdown_(e: PointerEvent) {

@@ -8,13 +8,18 @@ import shutil
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
+from mojom_bindings_generator import _BUILTIN_GENERATORS
+from mojom_bindings_generator import _UNVERIFIED_ALLOWED_GENERATORS
+from mojom_bindings_generator import LoadGenerators
 from mojom_bindings_generator import MakeImportStackMessage
 from mojom_bindings_generator import MojomProcessor
 from mojom_bindings_generator import RelativePath
 from mojom_bindings_generator import ScrambleMethodOrdinals
 from mojom_bindings_generator import _CreateArgumentParser
 from mojom_bindings_generator import main
+from mojom.generate import check
 from mojom_parser_test_case import MojomParserTestCase
 
 
@@ -341,6 +346,70 @@ class MojoBindingsGeneratorSaltCliTest(MojomParserTestCase):
         'Failed to parse BUILD= from //chrome/VERSION',
         proc.stdout + proc.stderr,
       )
+
+
+class MojoBindingsGeneratorUnverifiedTest(MojomParserTestCase):
+  """Tests language generator restrictions for [Unverified] parameters."""
+
+  _UNVERIFIED_MOJOM = """
+    module test.mojom;
+    interface PlainService {
+      Ping(int32 x);
+    };
+    interface UnverifiedService {
+      DoThing([Unverified] string input);
+    };
+  """
+
+  def setUp(self):
+    super().setUp()
+    self.WriteFile('unverified.mojom', self._UNVERIFIED_MOJOM)
+    self.ParseMojoms(['unverified.mojom'])
+
+  def _RunMain(self, mojom_file, generators, extra_args=()):
+    return main(
+      [
+        '-o',
+        self.GetPath('out'),
+        'generate',
+        '-d',
+        self.GetPath(''),
+        '-g',
+        generators,
+        '--bytecode_path',
+        '',
+        *extra_args,
+        self.GetPath(mojom_file),
+      ]
+    )
+
+  def testUnsupportedGeneratorsRejectUnverifiedInterfaces(self):
+    unsupported_languages = sorted(
+      set(_BUILTIN_GENERATORS.keys()) - _UNVERIFIED_ALLOWED_GENERATORS
+    )
+    for lang in unsupported_languages:
+      for extra_args in ((), ('-c', '')):
+        with self.subTest(lang=lang, extra_args=extra_args):
+          with self.assertRaises(check.CheckException) as ctx:
+            self._RunMain('unverified.mojom', lang, extra_args=extra_args)
+          message = str(ctx.exception)
+          self.assertIn('UnverifiedService', message)
+          self.assertIn(lang, message)
+          self.assertNotIn('PlainService', message)
+
+  def testAllowedGeneratorsAllowUnverifiedInterfaces(self):
+    self.assertEqual(
+      _UNVERIFIED_ALLOWED_GENERATORS,
+      frozenset(
+        {'c++', 'fuzzilli', 'javascript', 'jni', 'mojolpm', 'typescript'}
+      ),
+    )
+    for lang in sorted(_UNVERIFIED_ALLOWED_GENERATORS):
+      with self.subTest(lang=lang):
+        gen_cls = LoadGenerators(lang)[lang].Generator
+        with mock.patch.object(gen_cls, 'GenerateFiles') as mock_gen:
+          self.assertEqual(self._RunMain('unverified.mojom', lang), 0)
+          mock_gen.assert_called_once()
 
 
 if __name__ == "__main__":

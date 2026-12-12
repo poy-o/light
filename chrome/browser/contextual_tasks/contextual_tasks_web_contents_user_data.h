@@ -55,6 +55,7 @@ class ClientToSearchMessage;
 enum class LensOverlayDismissalSource;
 enum class MimeType;
 class SearchToClientMessage_UpdateThreadContextLibrary;
+class SearchToClientMessage_UpdateThreadTitle;
 }  // namespace lens
 
 namespace omnibox {
@@ -181,6 +182,23 @@ class ContextualTasksWebContentsUserData
   base::CallbackListSubscription RegisterZeroStateCallback(
       base::RepeatingClosure callback);
 
+  // Registers `callback` to run when Search Web updates or clears the active
+  // thread title via `UpdateThreadTitle` or `OnPageChanged`.
+  base::CallbackListSubscription RegisterThreadTitleChangedCallback(
+      base::RepeatingClosure callback);
+
+  // Returns the synced thread title for the primary page's active thread, or
+  // `std::nullopt` if none applies.
+  std::optional<std::string> GetSyncedThreadTitle() const;
+
+  // Returns the synced thread title matching `thread_id`, or `std::nullopt` if
+  // none matches. When `allow_untagged` is true, also returns a title received
+  // without an `mtid` (e.g., an initial query fallback before the first
+  // response assigns `mtid`).
+  std::optional<std::string> GetSyncedThreadTitleForThread(
+      std::string_view thread_id,
+      bool allow_untagged = false) const;
+
   void RegisterExtensionFrame(const void* handler_id);
   void UpdateExtensionFrameBound(
       const void* handler_id,
@@ -234,6 +252,8 @@ class ContextualTasksWebContentsUserData
           error_type) override;
 
   // ContextualTasksService::Observer:
+  void OnTaskUpdated(const ContextualTask& task,
+                     ContextualTasksService::TriggerSource source) override;
   void OnTaskDisassociatedFromTab(const base::Uuid& task_id,
                                   SessionID tab_id) override;
   void OnWillBeDestroyed() override;
@@ -333,7 +353,15 @@ class ContextualTasksWebContentsUserData
   // Unblocks `url` and clears `implicit_tab_` when manually attaching a tab.
   void OnManualTabContextAdded(const GURL& url, SessionID tab_session_id);
   std::optional<tabs::TabHandle> GetAutoSuggestedTabHandle() const;
+  void SetAutoSuggestedTabForTesting(tabs::TabHandle handle) {
+    implicit_tab_ = ImplicitTab{
+        .token = base::UnguessableToken::Create(),
+        .handle = handle,
+    };
+  }
   void RemoveImplicitTabContext();
+  // Clears any pending microphone grant or audio capture submit authorization.
+  void ResetAudioCapture();
   void PreservePreStagedContext();
 
   struct PendingImageContext {
@@ -379,9 +407,10 @@ class ContextualTasksWebContentsUserData
   std::optional<int32_t> GetTabHandleForSessionTabId(
       int32_t session_tab_id) const;
   // Resolves `session_tab_id` to its `TabHandle` ID by checking existing tab ID
-  // mappings and scanning open tabs in the browser window (recording the
-  // mapping if a matching open tab is found). Returns `std::nullopt` if no
-  // matching tab handle exists.
+  // mappings, scanning open tabs in the browser window, and falling back to
+  // `SessionMappedTabHandleFactory` for live tabs in the same `Profile`
+  // (recording the mapping when found). Returns `std::nullopt` if no matching
+  // tab handle exists.
   std::optional<int32_t> ResolveAndRecordTabHandleForSessionTabId(
       int32_t session_tab_id);
   const base::flat_map<int32_t, int32_t>& tab_handle_to_session_id() const {
@@ -408,6 +437,7 @@ class ContextualTasksWebContentsUserData
   void SendInjectChromeInput(InjectedInputType type, bool is_active);
   void SendMountContextLibrary();
   void UpdateContextLibraryInputState();
+  void UpdateContextLibraryState(int32_t tab_count);
   void SubscribeToInputStateModel(
       base::WeakPtr<contextual_search::InputStateModel> model);
   void OnInputStateChanged(const omnibox::InputState& state);
@@ -441,6 +471,8 @@ class ContextualTasksWebContentsUserData
   void MaybeFinishPendingSubmit();
   void OnPageContextIneligible();
   void OnPageChanged(bool is_zero_state);
+  void HandleUpdateThreadTitle(
+      const lens::SearchToClientMessage_UpdateThreadTitle& message);
   void AppendTabContextsToOnSubmitQueryResponse(
       lens::ClientToSearchMessage* response_message,
       contextual_search::ContextualSearchSessionHandle* session_handle,
@@ -477,7 +509,7 @@ class ContextualTasksWebContentsUserData
   // Returns true if `CONTEXT_LIBRARY` should be mounted in the AIM input plate
   // (either because the session has tabs to show or Smart Tab Sharing is
   // active).
-  bool ShouldMountContextLibrary();
+  bool ShouldMountContextLibrary(int32_t tab_count);
   // Returns true if any open tab in the browser window is eligible to be shown
   // in the tab picker, or if the session already has tabs that the tab picker
   // lists so that they can be deselected.
@@ -496,12 +528,16 @@ class ContextualTasksWebContentsUserData
     tabs::TabHandle handle;
   };
   std::optional<ImplicitTab> implicit_tab_;
-  bool is_adding_implicit_tab_ = false;
+  // Suppresses synchronous `OnTabContextUpdated()` dispatches during
+  // multi-step tab context mutations so callers emit a single update once the
+  // mutation completes.
+  bool defer_tab_context_updates_ = false;
   base::flat_set<GURL> dismissed_implicit_urls_;
   bool preserve_prestaged_context_ = false;
   bool has_unsubmitted_query_ = false;
   std::optional<PendingImageContext> pending_image_context_;
   base::RepeatingClosureList zero_state_callbacks_;
+  base::RepeatingClosureList thread_title_callbacks_;
 
   base::flat_map<base::UnguessableToken,
                  std::unique_ptr<contextual_search::InputStateModel>>

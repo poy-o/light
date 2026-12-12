@@ -33,10 +33,8 @@
 #include "chrome/browser/ui/webui/webui_embedding_context.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/testing_profile.h"
-#include "components/contextual_search/contextual_search_types.h"
 #include "components/contextual_tasks/public/features.h"
 #include "components/favicon_base/favicon_types.h"
-#include "components/lens/lens_overlay_mime_type.h"
 #include "components/omnibox/browser/test_omnibox_client.h"
 #include "components/omnibox/common/composebox_features.h"
 #include "components/policy/core/common/mock_configuration_policy_provider.h"
@@ -57,7 +55,19 @@
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/models/image_model.h"
 #include "ui/base/ui_base_features.h"
+#include "ui/color/color_id.h"
 #include "ui/gfx/image/image_unittest_util.h"
+
+#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
+#include "third_party/skia/include/core/SkColor.h"
+#include "ui/base/resource/resource_bundle.h"
+#include "ui/color/color_provider.h"
+#include "ui/gfx/geometry/size.h"
+#include "ui/gfx/image/image.h"
+#include "ui/gfx/image/image_skia.h"
+#include "ui/gfx/image/image_skia_rep.h"
+#include "ui/webui/resources/grit/webui_resources.h"
+#endif
 
 class FakeContextualSearchboxHandler : public ContextualSearchboxHandler {
  public:
@@ -225,106 +235,6 @@ class OmniboxContextMenuControllerTest : public testing::Test {
   std::unique_ptr<TestOmniboxContextMenuController> controller_;
 };
 
-TEST_F(OmniboxContextMenuControllerTest,
-       IsCommandIdEnabledHelper_InitialState) {
-  std::vector<contextual_search::FileInfo> file_infos;
-  int max_num_files = 5;
-
-  EXPECT_TRUE(controller()->IsCommandIdEnabledHelper(
-      IDC_OMNIBOX_CONTEXT_ADD_IMAGE, omnibox::ToolMode::TOOL_MODE_UNSPECIFIED,
-      file_infos, max_num_files, OmniboxPopupState::kNone));
-  EXPECT_TRUE(controller()->IsCommandIdEnabledHelper(
-      IDC_OMNIBOX_CONTEXT_ADD_FILE, omnibox::ToolMode::TOOL_MODE_UNSPECIFIED,
-      file_infos, max_num_files, OmniboxPopupState::kNone));
-  EXPECT_TRUE(controller()->IsCommandIdEnabledHelper(
-      IDC_OMNIBOX_CONTEXT_DEEP_RESEARCH,
-      omnibox::ToolMode::TOOL_MODE_UNSPECIFIED, file_infos, max_num_files,
-      OmniboxPopupState::kNone));
-  EXPECT_TRUE(controller()->IsCommandIdEnabledHelper(
-      IDC_OMNIBOX_CONTEXT_CREATE_IMAGES,
-      omnibox::ToolMode::TOOL_MODE_UNSPECIFIED, file_infos, max_num_files,
-      OmniboxPopupState::kNone));
-  EXPECT_TRUE(controller()->IsCommandIdEnabledHelper(
-      IDC_OMNIBOX_CONTEXT_CANVAS, omnibox::ToolMode::TOOL_MODE_UNSPECIFIED,
-      file_infos, max_num_files, OmniboxPopupState::kNone));
-}
-
-TEST_F(OmniboxContextMenuControllerTest,
-       IsCommandIdEnabledHelper_ImageGenMode) {
-  std::vector<contextual_search::FileInfo> file_infos;
-  int max_num_files = 5;
-
-  EXPECT_TRUE(controller()->IsCommandIdEnabledHelper(
-      IDC_OMNIBOX_CONTEXT_ADD_IMAGE, omnibox::ToolMode::TOOL_MODE_IMAGE_GEN,
-      file_infos, max_num_files, OmniboxPopupState::kNone));
-  EXPECT_FALSE(controller()->IsCommandIdEnabledHelper(
-      IDC_OMNIBOX_CONTEXT_ADD_FILE, omnibox::ToolMode::TOOL_MODE_IMAGE_GEN,
-      file_infos, max_num_files, OmniboxPopupState::kNone));
-}
-
-TEST_F(OmniboxContextMenuControllerTest,
-       IsCommandIdEnabledHelper_WithImageFile) {
-  std::vector<contextual_search::FileInfo> file_infos;
-  int max_num_files = 5;
-
-  contextual_search::FileInfo image_file;
-  image_file.mime_type = lens::MimeType::kImage;
-  file_infos.push_back(image_file);
-
-  EXPECT_FALSE(controller()->IsCommandIdEnabledHelper(
-      IDC_OMNIBOX_CONTEXT_DEEP_RESEARCH,
-      omnibox::ToolMode::TOOL_MODE_UNSPECIFIED, file_infos, max_num_files,
-      OmniboxPopupState::kNone));
-  EXPECT_TRUE(controller()->IsCommandIdEnabledHelper(
-      IDC_OMNIBOX_CONTEXT_CREATE_IMAGES,
-      omnibox::ToolMode::TOOL_MODE_UNSPECIFIED, file_infos, max_num_files,
-      OmniboxPopupState::kNone));
-  EXPECT_FALSE(controller()->IsCommandIdEnabledHelper(
-      IDC_OMNIBOX_CONTEXT_CANVAS, omnibox::ToolMode::TOOL_MODE_UNSPECIFIED,
-      file_infos, max_num_files, OmniboxPopupState::kNone));
-  EXPECT_TRUE(controller()->IsCommandIdEnabledHelper(
-      IDC_OMNIBOX_CONTEXT_ADD_IMAGE, omnibox::ToolMode::TOOL_MODE_UNSPECIFIED,
-      file_infos, max_num_files, OmniboxPopupState::kNone));
-}
-
-TEST_F(OmniboxContextMenuControllerTest,
-       IsCommandIdEnabledHelper_WithNonImageFile) {
-  std::vector<contextual_search::FileInfo> file_infos;
-  int max_num_files = 5;
-
-  contextual_search::FileInfo pdf_file;
-  pdf_file.mime_type = lens::MimeType::kPdf;
-  file_infos.push_back(pdf_file);
-
-  EXPECT_FALSE(controller()->IsCommandIdEnabledHelper(
-      IDC_OMNIBOX_CONTEXT_CREATE_IMAGES,
-      omnibox::ToolMode::TOOL_MODE_UNSPECIFIED, file_infos, max_num_files,
-      OmniboxPopupState::kNone));
-  EXPECT_FALSE(controller()->IsCommandIdEnabledHelper(
-      IDC_OMNIBOX_CONTEXT_CANVAS, omnibox::ToolMode::TOOL_MODE_UNSPECIFIED,
-      file_infos, max_num_files, OmniboxPopupState::kNone));
-  EXPECT_TRUE(controller()->IsCommandIdEnabledHelper(
-      IDC_OMNIBOX_CONTEXT_ADD_IMAGE, omnibox::ToolMode::TOOL_MODE_UNSPECIFIED,
-      file_infos, max_num_files, OmniboxPopupState::kNone));
-}
-
-TEST_F(OmniboxContextMenuControllerTest, IsCommandIdEnabledHelper_MaxFiles) {
-  std::vector<contextual_search::FileInfo> file_infos;
-  int max_num_files = 5;
-  contextual_search::FileInfo image_file;
-  image_file.mime_type = lens::MimeType::kImage;
-
-  for (int i = 0; i < max_num_files; ++i) {
-    file_infos.push_back(image_file);
-  }
-  EXPECT_FALSE(controller()->IsCommandIdEnabledHelper(
-      IDC_OMNIBOX_CONTEXT_ADD_IMAGE, omnibox::ToolMode::TOOL_MODE_UNSPECIFIED,
-      file_infos, max_num_files, OmniboxPopupState::kNone));
-  EXPECT_FALSE(controller()->IsCommandIdEnabledHelper(
-      IDC_OMNIBOX_CONTEXT_ADD_FILE, omnibox::ToolMode::TOOL_MODE_UNSPECIFIED,
-      file_infos, max_num_files, OmniboxPopupState::kNone));
-}
-
 TEST_F(OmniboxContextMenuControllerTest, GetMaxTabSuggestions_UsesServerLimit) {
   base::FieldTrialParams params;
   params[omnibox::kContextMenuMaxTabSuggestions.name] = "2";
@@ -490,6 +400,47 @@ TEST_F(OmniboxContextMenuControllerTest,
       ui::ImageModel());
 }
 
+TEST_F(OmniboxContextMenuControllerTest, GetIconForTool_PtmTool) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(omnibox::kAimUseSearchboxConfigIconIds);
+
+  omnibox::InputState state;
+  omnibox::ToolConfig gemini_pro_config;
+  gemini_pro_config.set_tool(omnibox::ToolMode::TOOL_MODE_GEMINI_PRO);
+  gemini_pro_config.mutable_icon()->set_icon_id(
+      omnibox::IconResourceIds::PTM_TOOL);
+  state.tool_configs.push_back(gemini_pro_config);
+  controller()->OnGetInputState(state);
+
+  ui::ImageModel ptm_tool_icon =
+      controller()->GetIconForTool(omnibox::ToolMode::TOOL_MODE_GEMINI_PRO);
+#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
+  constexpr gfx::Size kExpectedSize(ui::SimpleMenuModel::kDefaultIconSize,
+                                    ui::SimpleMenuModel::kDefaultIconSize);
+  ASSERT_TRUE(ptm_tool_icon.IsImageGenerator());
+  EXPECT_EQ(ptm_tool_icon.Size(), kExpectedSize);
+
+  ui::ResourceBundle& bundle = ui::ResourceBundle::GetSharedInstance();
+  auto expect_icon_for_background = [&](SkColor background_color,
+                                        int expected_resource_id) {
+    ui::ColorProvider color_provider;
+    color_provider.SetColorForTesting(ui::kColorMenuBackground,
+                                      background_color);
+    gfx::ImageSkia image = ptm_tool_icon.Rasterize(&color_provider);
+    EXPECT_EQ(image.size(), kExpectedSize);
+    EXPECT_TRUE(gfx::test::AreBitmapsEqual(
+        image.GetRepresentation(2.0f).GetBitmap(),
+        bundle.GetImageNamed(expected_resource_id).AsBitmap()));
+  };
+  expect_icon_for_background(SK_ColorWHITE,
+                             IDR_SEARCHBOX_ICONS_PTM_TOOL_LIGHT_32_PNG);
+  expect_icon_for_background(SK_ColorBLACK,
+                             IDR_SEARCHBOX_ICONS_PTM_TOOL_DARK_32_PNG);
+#else
+  EXPECT_TRUE(ptm_tool_icon.IsEmpty());
+#endif
+}
+
 TEST_F(OmniboxContextMenuControllerTest, GetIconForTool_LegacyFallback) {
   base::test::ScopedFeatureList feature_list;
   feature_list.InitAndDisableFeature(omnibox::kAimUseSearchboxConfigIconIds);
@@ -513,9 +464,8 @@ TEST_F(OmniboxContextMenuControllerTest, GetIconForTool_LegacyFallback) {
 }
 
 TEST_F(OmniboxContextMenuControllerTest, ExecuteCommand_DriveInputType) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures(
-      {omnibox::kAimUsePecApi, omnibox::kComposeboxDriveContextMenuOption}, {});
+  base::test::ScopedFeatureList feature_list(
+      omnibox::kComposeboxDriveContextMenuOption);
 
   omnibox::InputState state;
   state.allowed_input_types.push_back(omnibox::InputType::INPUT_TYPE_DRIVE);
@@ -545,9 +495,8 @@ TEST_F(OmniboxContextMenuControllerTest, ExecuteCommand_DriveInputType) {
 
 TEST_F(OmniboxContextMenuControllerTest,
        IsInputTypeEnabled_DriveDisabledInLoomnibox) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures(
-      {omnibox::kAimUsePecApi, omnibox::kComposeboxDriveContextMenuOption}, {});
+  base::test::ScopedFeatureList feature_list(
+      omnibox::kComposeboxDriveContextMenuOption);
 
   controller()->SetIsLoomnibox(false);
   EXPECT_TRUE(
@@ -560,9 +509,8 @@ TEST_F(OmniboxContextMenuControllerTest,
 
 TEST_F(OmniboxContextMenuControllerTest,
        AddContextualInputItems_DriveOmittedInLoomnibox) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures(
-      {omnibox::kAimUsePecApi, omnibox::kComposeboxDriveContextMenuOption}, {});
+  base::test::ScopedFeatureList feature_list(
+      omnibox::kComposeboxDriveContextMenuOption);
 
   omnibox::InputState state;
   state.allowed_input_types.push_back(omnibox::InputType::INPUT_TYPE_DRIVE);
@@ -586,9 +534,8 @@ TEST_F(OmniboxContextMenuControllerTest,
 
 TEST_F(OmniboxContextMenuControllerTest,
        ExecuteCommand_DriveDisabledInLoomnibox) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures(
-      {omnibox::kAimUsePecApi, omnibox::kComposeboxDriveContextMenuOption}, {});
+  base::test::ScopedFeatureList feature_list(
+      omnibox::kComposeboxDriveContextMenuOption);
 
   // Simulate a command ID mapped to DRIVE.
   int drive_command_id = 34000;
@@ -619,7 +566,8 @@ TEST_F(OmniboxContextMenuControllerTest, IsTabCommandId_HandlesInfinity) {
     EXPECT_TRUE(controller()->IsTabCommandId(33001));
     EXPECT_FALSE(controller()->IsTabCommandId(33002));
     EXPECT_FALSE(controller()->IsTabCommandId(32999));
-    EXPECT_FALSE(controller()->IsTabCommandId(54010));
+    EXPECT_FALSE(
+        controller()->IsTabCommandId(IDC_OMNIBOX_CONTEXT_SHARED_TABS_SUBMENU));
   }
 
   // Test 2: ContextManagementInComposebox and ContextManagementInOmnibox
@@ -636,7 +584,8 @@ TEST_F(OmniboxContextMenuControllerTest, IsTabCommandId_HandlesInfinity) {
     EXPECT_TRUE(controller()->IsTabCommandId(33002));
     EXPECT_TRUE(controller()->IsTabCommandId(33005));
     EXPECT_FALSE(controller()->IsTabCommandId(32999));
-    EXPECT_FALSE(controller()->IsTabCommandId(54010));
+    EXPECT_FALSE(
+        controller()->IsTabCommandId(IDC_OMNIBOX_CONTEXT_SHARED_TABS_SUBMENU));
   }
 
   // Test 3: InputState limit = -1 -> returns std::nullopt
@@ -651,7 +600,8 @@ TEST_F(OmniboxContextMenuControllerTest, IsTabCommandId_HandlesInfinity) {
     EXPECT_TRUE(controller()->IsTabCommandId(33002));
     EXPECT_TRUE(controller()->IsTabCommandId(33005));
     EXPECT_FALSE(controller()->IsTabCommandId(32999));
-    EXPECT_FALSE(controller()->IsTabCommandId(54010));
+    EXPECT_FALSE(
+        controller()->IsTabCommandId(IDC_OMNIBOX_CONTEXT_SHARED_TABS_SUBMENU));
   }
 }
 
@@ -724,7 +674,7 @@ TEST_F(OmniboxContextMenuControllerTest,
       "ContextualTasksForceEntryPointEligibility,"
       "ContextualTasksContext<ContextualTasksContextStudy."
       "ContextualTasksContextGroup:ContextualTasksContextSmartTabSharing/true",
-      "AimUsePecApi");
+      /*disable_features=*/"");
 
   FakeContextualSearchboxHandler fake_handler(profile_.get(),
                                               web_contents_.get());
@@ -741,7 +691,10 @@ TEST_F(OmniboxContextMenuControllerTest,
 
   // 1. Set Smart Tab Sharing active
   fake_handler.active_ = true;
-  controller()->RebuildMenu();
+  omnibox::InputState state;
+  state.allowed_input_types.push_back(
+      omnibox::InputType::INPUT_TYPE_BROWSER_TAB);
+  controller()->OnGetInputState(state);
 
   // 2. Verify: Toggle is in main menu
   EXPECT_TRUE(controller()
@@ -783,7 +736,7 @@ TEST_F(OmniboxContextMenuControllerTest,
       "ContextualTasksForceEntryPointEligibility,"
       "ContextualTasksContext<ContextualTasksContextStudy."
       "ContextualTasksContextGroup:ContextualTasksContextSmartTabSharing/true",
-      "AimUsePecApi");
+      /*disable_features=*/"");
 
   FakeContextualSearchboxHandler fake_handler(profile_.get(),
                                               web_contents_.get());
@@ -800,7 +753,10 @@ TEST_F(OmniboxContextMenuControllerTest,
 
   // 1. Set Smart Tab Sharing inactive
   fake_handler.active_ = false;
-  controller()->RebuildMenu();
+  omnibox::InputState state;
+  state.allowed_input_types.push_back(
+      omnibox::InputType::INPUT_TYPE_BROWSER_TAB);
+  controller()->OnGetInputState(state);
 
   // 2. Verify: Toggle is NOT in main menu
   EXPECT_FALSE(controller()
@@ -850,7 +806,7 @@ TEST_F(OmniboxContextMenuControllerTest,
       "ContextualTasksForceEntryPointEligibility,"
       "ContextualTasksContext<ContextualTasksContextStudy."
       "ContextualTasksContextGroup:ContextualTasksContextSmartTabSharing/true",
-      "AimUsePecApi");
+      /*disable_features=*/"");
 
   FakeContextualSearchboxHandler fake_handler(profile_.get(),
                                               web_contents_.get());
@@ -865,7 +821,10 @@ TEST_F(OmniboxContextMenuControllerTest,
   controller()->SetMockTabs(mock_tabs);
 
   fake_handler.active_ = false;
-  controller()->RebuildMenu();
+  omnibox::InputState state;
+  state.allowed_input_types.push_back(
+      omnibox::InputType::INPUT_TYPE_BROWSER_TAB);
+  controller()->OnGetInputState(state);
 
   ui::SimpleMenuModel* submenu = controller()->shared_tabs_menu_model();
   ASSERT_TRUE(submenu);
@@ -898,7 +857,7 @@ TEST_F(OmniboxContextMenuControllerTest,
       "WebUIOmniboxAimPopup:Omnibox_ShowContextMenuHeaders/false,"
       "ContextualTasksContext<ContextualTasksContextStudy."
       "ContextualTasksContextGroup:ContextualTasksContextSmartTabSharing/true",
-      "AimUsePecApi");
+      /*disable_features=*/"");
   ASSERT_FALSE(omnibox::kShowContextMenuHeaders.Get());
 
   FakeContextualSearchboxHandler fake_handler(profile_.get(),
@@ -914,7 +873,10 @@ TEST_F(OmniboxContextMenuControllerTest,
   controller()->SetMockTabs(mock_tabs);
 
   fake_handler.active_ = false;
-  controller()->RebuildMenu();
+  omnibox::InputState state;
+  state.allowed_input_types.push_back(
+      omnibox::InputType::INPUT_TYPE_BROWSER_TAB);
+  controller()->OnGetInputState(state);
 
   ui::SimpleMenuModel* submenu = controller()->shared_tabs_menu_model();
   ASSERT_TRUE(submenu);
@@ -930,10 +892,9 @@ TEST_F(OmniboxContextMenuControllerTest,
 TEST_F(OmniboxContextMenuControllerTest,
        SmartTabSharingToggleLayoutWhenDisabled) {
   base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures(
-      {omnibox::kContextManagementInComposebox,
-       omnibox::kContextManagementInOmnibox},
-      {contextual_tasks::kContextualTasksContext, omnibox::kAimUsePecApi});
+  feature_list.InitWithFeatures({omnibox::kContextManagementInComposebox,
+                                 omnibox::kContextManagementInOmnibox},
+                                {contextual_tasks::kContextualTasksContext});
 
   FakeContextualSearchboxHandler fake_handler(profile_.get(),
                                               web_contents_.get());
@@ -949,7 +910,10 @@ TEST_F(OmniboxContextMenuControllerTest,
   controller()->SetMockTabs(mock_tabs);
 
   // Rebuild menu
-  controller()->RebuildMenu();
+  omnibox::InputState state;
+  state.allowed_input_types.push_back(
+      omnibox::InputType::INPUT_TYPE_BROWSER_TAB);
+  controller()->OnGetInputState(state);
 
   // 1. Verify: Toggle is NOT in main menu
   EXPECT_FALSE(controller()
@@ -976,7 +940,7 @@ TEST_F(OmniboxContextMenuControllerTest,
   base::test::ScopedFeatureList feature_list;
   feature_list.InitWithFeatures({omnibox::kContextManagementInComposebox,
                                  omnibox::kContextManagementInOmnibox},
-                                {omnibox::kAimUsePecApi});
+                                /*disabled_features=*/{});
 
   FakeContextualSearchboxHandler fake_handler(profile_.get(),
                                               web_contents_.get());
@@ -992,7 +956,10 @@ TEST_F(OmniboxContextMenuControllerTest,
 
   // Disable tab context.
   controller()->SetTabContextEnabled(false);
-  controller()->RebuildMenu();
+  omnibox::InputState state;
+  state.allowed_input_types.push_back(
+      omnibox::InputType::INPUT_TYPE_BROWSER_TAB);
+  controller()->OnGetInputState(state);
 
   // Verify submenu is present.
   EXPECT_NE(std::nullopt, controller()->menu_model()->GetIndexOfCommandId(
@@ -1053,66 +1020,52 @@ TEST_F(OmniboxContextMenuControllerTest,
 
 TEST_F(OmniboxContextMenuControllerTest,
        HandleDriveUploadResponse_SuccessTransitionsState) {
+  SearchboxContextData searchbox_context_data(
+      browser_window_interface_.GetUnownedUserDataHost());
   auto* omnibox_controller =
       OmniboxContextMenuController::GetOmniboxController(web_contents_.get());
   ASSERT_TRUE(omnibox_controller);
   ASSERT_EQ(omnibox_controller->popup_state_manager()->popup_state(),
             OmniboxPopupState::kNone);
 
+  const base::UnguessableToken expected_token =
+      base::UnguessableToken::Create();
+  const GURL expected_icon_url(
+      "https://drive-thirdparty.googleusercontent.com/16/type/image/jpeg");
   auto response = searchbox::mojom::DriveUploadResponse::New();
   auto file = searchbox::mojom::DriveFile::New();
-  file->token = base::UnguessableToken::Create();
-  file->file_name = "test.txt";
-  file->mime_type = "text/plain";
+  file->token = expected_token;
+  file->file_name = "photo.jpg";
+  file->mime_type = "image/jpeg";
+  file->icon_url = expected_icon_url;
   response->files.push_back(std::move(file));
 
   OmniboxContextMenuController::HandleDriveUploadResponse(
       /*was_ai_mode_open=*/false, web_contents_->GetWeakPtr(),
       std::move(response));
 
-  // If upload is successful, state should transition to `kAim`.
+  // If upload is successful, state should transition to `kAim` and pending
+  // context should include the Drive file chip metadata without image data.
   EXPECT_EQ(omnibox_controller->popup_state_manager()->popup_state(),
             OmniboxPopupState::kAim);
+  auto pending_context = searchbox_context_data.TakePendingContext();
+  ASSERT_TRUE(pending_context);
+  ASSERT_EQ(1u, pending_context->file_infos.size());
+  ASSERT_TRUE(pending_context->file_infos[0]->is_file_attachment());
+  const auto& attachment =
+      pending_context->file_infos[0]->get_file_attachment();
+  EXPECT_EQ(expected_token, attachment->uuid);
+  EXPECT_EQ("photo.jpg", attachment->name);
+  EXPECT_EQ("image/jpeg", attachment->mime_type);
+  EXPECT_FALSE(attachment->image_data_url.has_value());
+  EXPECT_EQ(expected_icon_url, attachment->icon_url);
 }
 
-TEST_F(OmniboxContextMenuControllerTest, BuildMenu_IsIdempotent_LegacyApi) {
+TEST_F(OmniboxContextMenuControllerTest, BuildMenu_IsIdempotent) {
   base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndDisableFeature(omnibox::kAimUsePecApi);
-
-  std::vector<OmniboxContextMenuController::TabInfo> mock_tabs;
-  OmniboxContextMenuController::TabInfo tab1;
-  tab1.tab_id = 1;
-  tab1.title = u"Tab 1";
-  tab1.url = GURL("https://example.com/1");
-  mock_tabs.push_back(tab1);
-
-  OmniboxContextMenuController::TabInfo tab2;
-  tab2.tab_id = 2;
-  tab2.title = u"Tab 2";
-  tab2.url = GURL("https://example.com/2");
-  mock_tabs.push_back(tab2);
-
-  // Set mock tabs after construction and build the initial menu with them.
-  controller()->SetMockTabs(mock_tabs);
-  controller()->BuildMenu();
-
-  size_t initial_count = controller()->menu_model()->GetItemCount();
-  EXPECT_GT(initial_count, 0u);
-
-  // Calling BuildMenu again should reset and rebuild without duplicating items.
-  controller()->BuildMenu();
-  EXPECT_EQ(controller()->menu_model()->GetItemCount(), initial_count);
-
-  controller()->BuildMenu();
-  EXPECT_EQ(controller()->menu_model()->GetItemCount(), initial_count);
-}
-
-TEST_F(OmniboxContextMenuControllerTest, BuildMenu_IsIdempotent_PecApi) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures(
-      {omnibox::kAimUsePecApi, omnibox::kContextManagementInComposebox,
-       omnibox::kContextManagementInOmnibox},
-      {});
+  feature_list.InitWithFeatures({omnibox::kContextManagementInComposebox,
+                                 omnibox::kContextManagementInOmnibox},
+                                {});
 
   std::vector<OmniboxContextMenuController::TabInfo> mock_tabs;
   OmniboxContextMenuController::TabInfo tab1;
@@ -1145,10 +1098,9 @@ TEST_F(OmniboxContextMenuControllerTest, BuildMenu_IsIdempotent_PecApi) {
 TEST_F(OmniboxContextMenuControllerTest,
        OnInputStateChanged_RebuildsMenuWithoutDuplicates) {
   base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures(
-      {omnibox::kAimUsePecApi, omnibox::kContextManagementInComposebox,
-       omnibox::kContextManagementInOmnibox},
-      {});
+  feature_list.InitWithFeatures({omnibox::kContextManagementInComposebox,
+                                 omnibox::kContextManagementInOmnibox},
+                                {});
 
   std::vector<OmniboxContextMenuController::TabInfo> mock_tabs;
   OmniboxContextMenuController::TabInfo tab1;
@@ -1177,10 +1129,9 @@ TEST_F(OmniboxContextMenuControllerTest,
 TEST_F(OmniboxContextMenuControllerTest,
        Constructor_WithInjectedHandler_SynchronousInputStateDoesNotDuplicate) {
   base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures(
-      {omnibox::kAimUsePecApi, omnibox::kContextManagementInComposebox,
-       omnibox::kContextManagementInOmnibox},
-      {});
+  feature_list.InitWithFeatures({omnibox::kContextManagementInComposebox,
+                                 omnibox::kContextManagementInOmnibox},
+                                {});
 
   FakeContextualSearchboxHandler fake_handler(profile_.get(),
                                               web_contents_.get());
@@ -1216,10 +1167,9 @@ TEST_F(OmniboxContextMenuControllerTest,
 TEST_F(OmniboxContextMenuControllerTest,
        ToolAndModelTooltips_FeatureEnabledWithoutContextManagement) {
   base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures(
-      {omnibox::kComposeboxContextMenuTooltips, omnibox::kAimUsePecApi},
-      {omnibox::kContextManagementInComposebox,
-       omnibox::kContextManagementInOmnibox});
+  feature_list.InitWithFeatures({omnibox::kComposeboxContextMenuTooltips},
+                                {omnibox::kContextManagementInComposebox,
+                                 omnibox::kContextManagementInOmnibox});
 
   omnibox::InputState state;
   state.allowed_tools = {omnibox::ToolMode::TOOL_MODE_DEEP_SEARCH};
@@ -1265,10 +1215,9 @@ TEST_F(OmniboxContextMenuControllerTest,
 TEST_F(OmniboxContextMenuControllerTest,
        ToolAndModelTooltips_FeatureDisabledWithContextManagement) {
   base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures(
-      {omnibox::kContextManagementInComposebox,
-       omnibox::kContextManagementInOmnibox, omnibox::kAimUsePecApi},
-      {omnibox::kComposeboxContextMenuTooltips});
+  feature_list.InitWithFeatures({omnibox::kContextManagementInComposebox,
+                                 omnibox::kContextManagementInOmnibox},
+                                {omnibox::kComposeboxContextMenuTooltips});
 
   omnibox::InputState state;
   state.allowed_tools = {omnibox::ToolMode::TOOL_MODE_DEEP_SEARCH};
@@ -1305,11 +1254,10 @@ TEST_F(OmniboxContextMenuControllerTest,
 TEST_F(OmniboxContextMenuControllerTest,
        ShareTabsTooltip_TabsChecked_FeatureEnabled) {
   base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures(
-      {omnibox::kComposeboxContextMenuTooltips,
-       omnibox::kContextManagementInComposebox,
-       omnibox::kContextManagementInOmnibox, omnibox::kAimUsePecApi},
-      {});
+  feature_list.InitWithFeatures({omnibox::kComposeboxContextMenuTooltips,
+                                 omnibox::kContextManagementInComposebox,
+                                 omnibox::kContextManagementInOmnibox},
+                                {});
 
   std::vector<OmniboxContextMenuController::TabInfo> mock_tabs;
   OmniboxContextMenuController::TabInfo tab;
@@ -1331,11 +1279,10 @@ TEST_F(OmniboxContextMenuControllerTest,
 TEST_F(OmniboxContextMenuControllerTest,
        ShareTabsTooltip_NoTabsChecked_FeatureEnabled) {
   base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures(
-      {omnibox::kComposeboxContextMenuTooltips,
-       omnibox::kContextManagementInComposebox,
-       omnibox::kContextManagementInOmnibox, omnibox::kAimUsePecApi},
-      {});
+  feature_list.InitWithFeatures({omnibox::kComposeboxContextMenuTooltips,
+                                 omnibox::kContextManagementInComposebox,
+                                 omnibox::kContextManagementInOmnibox},
+                                {});
 
   std::vector<OmniboxContextMenuController::TabInfo> mock_tabs;
   OmniboxContextMenuController::TabInfo tab;
@@ -1358,10 +1305,9 @@ TEST_F(OmniboxContextMenuControllerTest,
 
 TEST_F(OmniboxContextMenuControllerTest, ShareTabsTooltip_FeatureDisabled) {
   base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures(
-      {omnibox::kContextManagementInComposebox,
-       omnibox::kContextManagementInOmnibox, omnibox::kAimUsePecApi},
-      {omnibox::kComposeboxContextMenuTooltips});
+  feature_list.InitWithFeatures({omnibox::kContextManagementInComposebox,
+                                 omnibox::kContextManagementInOmnibox},
+                                {omnibox::kComposeboxContextMenuTooltips});
 
   std::vector<OmniboxContextMenuController::TabInfo> mock_tabs;
   OmniboxContextMenuController::TabInfo tab;
@@ -1442,8 +1388,7 @@ class OmniboxContextMenuControllerSingleTabItemTest
         {{omnibox::kContextManagementInComposebox,
           {{omnibox::kContextManagementInComposeboxSingleTabMenuItem.name,
             "true"}}},
-         {omnibox::kContextManagementInOmnibox, {}},
-         {omnibox::kAimUsePecApi, {}}},
+         {omnibox::kContextManagementInOmnibox, {}}},
         {});
   }
 
@@ -1772,8 +1717,7 @@ TEST_F(OmniboxContextMenuControllerTest, SingleTabItem_HiddenWhenParamOff) {
       {{omnibox::kContextManagementInComposebox,
         {{omnibox::kContextManagementInComposeboxSingleTabMenuItem.name,
           "false"}}},
-       {omnibox::kContextManagementInOmnibox, {}},
-       {omnibox::kAimUsePecApi, {}}},
+       {omnibox::kContextManagementInOmnibox, {}}},
       {});
 
   OmniboxContextMenuController::TabInfo tab;

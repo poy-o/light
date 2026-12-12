@@ -1208,6 +1208,11 @@ TEST_F(ProfileResetterTest, ResetNTPCustomizationsTest) {
                  base::DictValue().Set("module", true));
   prefs->SetBoolean(ntp_prefs::kNtpAnimatedDoodlesEnabled, false);
   prefs->SetBoolean(ntp_prefs::kNtpDoodleMuralsEnabled, false);
+  prefs->SetDict(ntp_prefs::kNtpWidgetPlatformPresets,
+                 base::DictValue().Set("previewing", true));
+  prefs->SetInteger(ntp_prefs::kNtpWidgetOnboardingImpressionCount, 5);
+  prefs->SetBoolean(ntp_prefs::kNtpFocusModeEnabled, true);
+  prefs->SetBoolean(ntp_prefs::kNtpWidgetPlatformBrowseWidgetsDismissed, true);
   prefs->SetDict(prefs::kContextMenuAnimationState,
                  base::DictValue().Set("state", 1));
 
@@ -1224,6 +1229,12 @@ TEST_F(ProfileResetterTest, ResetNTPCustomizationsTest) {
       prefs->GetDict(ntp_prefs::kNtpModulesAutoRemovalDisabledDict).empty());
   EXPECT_TRUE(prefs->GetBoolean(ntp_prefs::kNtpAnimatedDoodlesEnabled));
   EXPECT_TRUE(prefs->GetBoolean(ntp_prefs::kNtpDoodleMuralsEnabled));
+  EXPECT_TRUE(prefs->GetDict(ntp_prefs::kNtpWidgetPlatformPresets).empty());
+  EXPECT_EQ(0,
+            prefs->GetInteger(ntp_prefs::kNtpWidgetOnboardingImpressionCount));
+  EXPECT_FALSE(prefs->GetBoolean(ntp_prefs::kNtpFocusModeEnabled));
+  EXPECT_FALSE(
+      prefs->GetBoolean(ntp_prefs::kNtpWidgetPlatformBrowseWidgetsDismissed));
   EXPECT_TRUE(prefs->GetDict(prefs::kContextMenuAnimationState).empty());
 }
 

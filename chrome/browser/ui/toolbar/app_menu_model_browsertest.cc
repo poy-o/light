@@ -420,12 +420,12 @@ IN_PROC_BROWSER_TEST_F(AppMenuModelTtcDisabledTest, TtcItemAbsent) {
   EXPECT_FALSE(model.GetIndexOfCommandId(IDC_SHOW_TTC_MENU).has_value());
 }
 
+// Verifies the share submenu excludes sharing items when disabled by policy.
 IN_PROC_BROWSER_TEST_F(AppMenuModelTest, DoNotShowShareSubMenuItem) {
-  PrefService* prefs = browser()->GetProfile()->GetPrefs();
 #if !BUILDFLAG(IS_CHROMEOS)
+  PrefService* prefs = browser()->GetProfile()->GetPrefs();
   prefs->SetBoolean(prefs::kDesktopSharingHubEnabled, false);
 #endif
-  prefs->SetBoolean(policy::policy_prefs::kDisableScreenshots, true);
 
   AppMenuModel model(this, browser());
   model.Init();
@@ -438,18 +438,10 @@ IN_PROC_BROWSER_TEST_F(AppMenuModelTest, DoNotShowShareSubMenuItem) {
   ASSERT_NE(submenu, nullptr);
 
   size_t expected_item_count = 7;
-  if (!sharing_hub::SharingIsDisabledByPolicy(browser()->GetProfile()) ||
-      sharing_hub::DesktopScreenshotsFeatureEnabled(browser()->GetProfile())) {
-    expected_item_count += 2;
-    if (!sharing_hub::SharingIsDisabledByPolicy(browser()->GetProfile())) {
-      // Copy URL, Send Tab to Self, and QR code generator items are always
-      // included when sharing is enabled by policy.
-      expected_item_count += 3;
-    }
-    if (sharing_hub::DesktopScreenshotsFeatureEnabled(
-            browser()->GetProfile())) {
-      expected_item_count += 1;
-    }
+  if (!sharing_hub::SharingIsDisabledByPolicy(browser()->GetProfile())) {
+    // Separator, header, Copy URL, Send Tab to Self, and QR code generator
+    // items are included when sharing is enabled by policy.
+    expected_item_count += 5;
   }
   EXPECT_EQ(expected_item_count, submenu->GetItemCount());
 }
@@ -1673,24 +1665,21 @@ IN_PROC_BROWSER_TEST_F(AppMenuModelSendTabToSelfEnhancedEnabledTest,
   EXPECT_FALSE(save_and_share_menu->IsEnabledAt(send_tab_index.value()));
 }
 
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 class AppMenuModelSendTabToSelfSigninPromosTest
     : public AppMenuModelSendTabToSelfTest {
  public:
   AppMenuModelSendTabToSelfSigninPromosTest() {
     feature_list_.InitWithFeatures(
         {kSendTabToSelfEnhancedDesktopUIv2,
-         send_tab_to_self::kSendTabToSelfSubmenuSigninPromos,
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
-         switches::kCrossDeviceSigninFromDesktopFollowup
-#endif
-        },
+         switches::kCrossDeviceSigninFromDesktopFollowup},
         {});
   }
 };
 
 // Tests that when `kOfferSignIn` is returned and
-// `kSendTabToSelfSubmenuSigninPromos` is enabled, the "Send to your device"
-// item in the Save and Share submenu is a submenu model.
+// `switches::kCrossDeviceSigninFromDesktopFollowup` is enabled, the "Send to
+// your device" item in the Save and Share submenu is a submenu model.
 IN_PROC_BROWSER_TEST_F(AppMenuModelSendTabToSelfSigninPromosTest,
                        SendTabToSelfSaveAndShareOfferSignIn) {
   auto* sync_service = static_cast<StubSendTabToSelfSyncService*>(
@@ -1718,8 +1707,8 @@ IN_PROC_BROWSER_TEST_F(AppMenuModelSendTabToSelfSigninPromosTest,
 }
 
 // Tests that when `kOfferReauth` is returned and
-// `kSendTabToSelfSubmenuSigninPromos` is enabled, the "Send to your device"
-// item in the Save and Share submenu is a submenu model.
+// `switches::kCrossDeviceSigninFromDesktopFollowup` is enabled, the "Send to
+// your device" item in the Save and Share submenu is a submenu model.
 IN_PROC_BROWSER_TEST_F(AppMenuModelSendTabToSelfSigninPromosTest,
                        SendTabToSelfSaveAndShareOfferReauth) {
   auto* sync_service = static_cast<StubSendTabToSelfSyncService*>(
@@ -1746,10 +1735,8 @@ IN_PROC_BROWSER_TEST_F(AppMenuModelSendTabToSelfSigninPromosTest,
   EXPECT_NE(nullptr, save_and_share_menu->GetSubmenuModelAt(send_tab_index));
 }
 
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
-// Tests that when `kInformNoTargetDevice` is returned and both
-// `kSendTabToSelfSubmenuSigninPromos` and
-// `switches::kCrossDeviceSigninFromDesktopFollowup` are enabled, the "Send to
+// Tests that when `kInformNoTargetDevice` is returned and
+// `switches::kCrossDeviceSigninFromDesktopFollowup` is enabled, the "Send to
 // your device" item in the Save and Share submenu is a submenu model.
 IN_PROC_BROWSER_TEST_F(AppMenuModelSendTabToSelfSigninPromosTest,
                        SendTabToSelfSaveAndShareInformNoTargetDevice) {
@@ -1776,7 +1763,7 @@ IN_PROC_BROWSER_TEST_F(AppMenuModelSendTabToSelfSigninPromosTest,
             save_and_share_menu->GetTypeAt(send_tab_index));
   EXPECT_NE(nullptr, save_and_share_menu->GetSubmenuModelAt(send_tab_index));
 }
-#endif
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 // Simulates a pending normal update on an unmanaged browser so that the

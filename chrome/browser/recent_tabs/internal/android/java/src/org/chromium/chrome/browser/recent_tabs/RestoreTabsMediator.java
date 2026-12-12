@@ -28,6 +28,7 @@ import org.chromium.chrome.browser.recent_tabs.ui.TabItemProperties;
 import org.chromium.chrome.browser.tabmodel.TabCreatorManager;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetContent;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
+import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.ShowContentResult;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetObserver;
 import org.chromium.components.feature_engagement.EventConstants;
 import org.chromium.ui.modelutil.MVCListAdapter.ListItem;
@@ -171,16 +172,21 @@ public class RestoreTabsMediator {
      */
     public boolean setVisible(boolean isVisible, BottomSheetContent content) {
         assert mBottomSheetController != null;
-        if (isVisible) {
-            mBottomSheetController.addObserver(mBottomSheetDismissedObserver);
-            if (!mBottomSheetController.requestShowContent(content, true)) {
-                mBottomSheetController.removeObserver(mBottomSheetDismissedObserver);
-                return false;
-            }
-        } else {
+        if (!isVisible) {
             mBottomSheetController.hideContent(content, true);
+            return true;
         }
-        return true;
+        @ShowContentResult
+        int result =
+                mBottomSheetController.requestShowContentWithResult(content, /* animate= */ true);
+        if (result == ShowContentResult.SHOWN) {
+            mBottomSheetController.addObserver(mBottomSheetDismissedObserver);
+            return true;
+        }
+        if (result == ShowContentResult.QUEUED) {
+            mBottomSheetController.hideContent(content, /* animate= */ false);
+        }
+        return false;
     }
 
     /** Dismiss the bottom sheet */
@@ -267,7 +273,6 @@ public class RestoreTabsMediator {
 
         // After selecting a device, rebuild all the tab list items for the new selection.
         setTabListItems();
-        mModel.set(RestoreTabsProperties.NUM_TABS_DESELECTED, 0);
     }
 
     /**
@@ -301,6 +306,8 @@ public class RestoreTabsMediator {
                     });
             tabItems.add(new ListItem(DetailItemType.TAB, model));
         }
+        mModel.set(RestoreTabsProperties.NUM_TABS_DESELECTED, 0);
+        mModel.set(RestoreTabsProperties.NUM_RESTORABLE_TABS, tabs.size());
     }
 
     /**
@@ -366,6 +373,9 @@ public class RestoreTabsMediator {
             // present a select all option.
             @Override
             public void onChangeSelectionStateForAllTabs() {
+                int numRestorableTabs = mModel.get(RestoreTabsProperties.NUM_RESTORABLE_TABS);
+                if (numRestorableTabs == 0) return;
+
                 ModelList allItems = mModel.get(RestoreTabsProperties.REVIEW_TABS_MODEL_LIST);
                 boolean allTabsSelected =
                         mModel.get(RestoreTabsProperties.NUM_TABS_DESELECTED) == 0;
@@ -375,7 +385,7 @@ public class RestoreTabsMediator {
 
                 // If all tabs are currently selected, then they will be deselected and vice versa.
                 if (allTabsSelected) {
-                    mModel.set(RestoreTabsProperties.NUM_TABS_DESELECTED, allItems.size());
+                    mModel.set(RestoreTabsProperties.NUM_TABS_DESELECTED, numRestorableTabs);
                 } else {
                     mModel.set(RestoreTabsProperties.NUM_TABS_DESELECTED, 0);
                 }
@@ -415,17 +425,17 @@ public class RestoreTabsMediator {
         TrackerFactory.getTrackerForProfile(mProfile)
                 .notifyEvent(EventConstants.RESTORE_TABS_PROMO_USED);
 
-        recordTabRestorationMetrics(tabs, selectedTabs);
+        recordTabRestorationMetrics(tabs, mModel.get(RestoreTabsProperties.NUM_RESTORABLE_TABS));
         mModel.set(RestoreTabsProperties.VISIBLE, false);
 
         // After restoration scroll GTS to the first restored tab in the tab list.
         mDelegate.scrollGTSToRestoredTabs(currentGTSTabListModelSize);
     }
 
-    private void recordTabRestorationMetrics(List<ForeignSessionTab> tabs, ModelList selectedTabs) {
-        assert selectedTabs.size() != 0;
-        float tabsRestoredPercentage = (float) tabs.size() / (float) selectedTabs.size() * 100;
-        RestoreTabsMetricsHelper.recordEligibleTabsForRestoreCountHistogram(selectedTabs.size());
+    private void recordTabRestorationMetrics(List<ForeignSessionTab> tabs, int eligibleTabCount) {
+        assert eligibleTabCount != 0;
+        float tabsRestoredPercentage = (float) tabs.size() / (float) eligibleTabCount * 100;
+        RestoreTabsMetricsHelper.recordEligibleTabsForRestoreCountHistogram(eligibleTabCount);
         RestoreTabsMetricsHelper.recordTabsRestoredCountHistogram(tabs.size());
         RestoreTabsMetricsHelper.recordTabsRestoredPercentageHistogram(
                 Math.round(tabsRestoredPercentage));
@@ -443,7 +453,7 @@ public class RestoreTabsMediator {
                     RestoreTabsOnFREDeviceRestoredFrom.NON_DEFAULT);
         }
 
-        if (tabs.size() == selectedTabs.size()) {
+        if (tabs.size() == eligibleTabCount) {
             RestoreTabsMetricsHelper.recordRestoredTabsResultHistogram(
                     RestoreTabsOnFRERestoredTabsResult.ALL);
         } else {

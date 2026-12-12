@@ -719,7 +719,8 @@ IN_PROC_BROWSER_TEST_P(CookieSettingsTest,
   };
 
   const char kBaseExpected[] =
-      "%s - UnknownError: The user denied permission to access the database.";
+      "%s - UnknownError: Failed to execute 'databases' on 'IDBFactory': The "
+      "user denied permission to access the database.";
 
   for (auto& op : kPromiseTestOps) {
     EXPECT_EQ(EvalJs(tab, base::StringPrintf(kPromiseBaseScript, op.cmd, op.cmd,
@@ -757,7 +758,8 @@ IN_PROC_BROWSER_TEST_P(CookieSettingsTest, BlockCookiesAlsoBlocksFileSystem) {
   const TestOp kTestOps[] = {
       {.name = "navigator.storage.getDirectory()",
        .code = "navigator.storage.getDirectory()",
-       .error = "SecurityError: Storage directory access is denied."},
+       .error = "SecurityError: Failed to execute 'getDirectory' on "
+                "'StorageManager': Storage directory access is denied."},
       {.name = "window.webkitRequestFileSystem()",
        .code = "new Promise((resolve, reject) => { "
                " window.webkitRequestFileSystem(window.TEMPORARY,"

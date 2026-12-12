@@ -518,7 +518,7 @@ void HTMLAnchorElementBase::HandleClick(MouseEvent& event) {
   url.Append(StripLeadingAndTrailingHtmlSpaces(
       FastGetAttribute(html_names::kHrefAttr)));
   AppendServerMapMousePosition(url, &event);
-  KURL completed_url = GetDocument().CompleteURL(url.ToString());
+  KURL completed_url = GetDocument().CompleteURL(url.ReleaseString());
 
   // Schedule the ping before the frame load. Prerender in Chrome may kill the
   // renderer as soon as the navigation is sent out.
@@ -667,9 +667,9 @@ void HTMLAnchorElement::AttachLayoutTree(AttachContext& context) {
   UpdateScrollTargetGroupMembership();
 }
 
-void HTMLAnchorElement::DetachLayoutTree(bool performing_reattach) {
+void HTMLAnchorElement::DetachLayoutTree(DetachReason reason) {
   ClearScrollTargetGroupMembership();
-  HTMLAnchorElementBase::DetachLayoutTree(performing_reattach);
+  HTMLAnchorElementBase::DetachLayoutTree(reason);
 }
 
 void HTMLAnchorElement::UpdateScrollTargetGroupMembership() {

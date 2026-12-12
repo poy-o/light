@@ -45,6 +45,7 @@
 #include "third_party/blink/renderer/core/page/chrome_client.h"
 #include "third_party/blink/renderer/platform/graphics/touch_action.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_set.h"
+#include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
 #include "ui/base/cursor/cursor.h"
 
 namespace ui {
@@ -56,7 +57,6 @@ namespace blink {
 class PagePopup;
 class PagePopupClient;
 class WebAutofillClient;
-class WebRecordReplayClient;
 class WebViewImpl;
 
 // Handles window-level notifications from core on behalf of a WebView.
@@ -68,6 +68,7 @@ class CORE_EXPORT ChromeClientImpl final : public ChromeClient {
 
   // ChromeClient methods:
   WebViewImpl* GetWebView() const override;
+  bool DoesComposite() const override;
   void ChromeDestroyed() override;
   void SetWindowRect(const gfx::Rect&, LocalFrame&) override;
   void MoveWindowTo(const gfx::Point&, LocalFrame&) override;
@@ -94,9 +95,6 @@ class CORE_EXPORT ChromeClientImpl final : public ChromeClient {
   bool SupportsDraggableRegions() override;
   void DraggableRegionsChanged() override;
   void BeginLifecycleUpdates(LocalFrame& main_frame) override;
-  void RegisterForCommitObservation(CommitObserver*) override;
-  void UnregisterFromCommitObservation(CommitObserver*) override;
-  void WillSnapshotCommitState() override;
   void RequestFrameWithoutVSyncFromRoot(LocalFrame& frame) override;
   bool StartDeferringCommits(LocalFrame& main_frame,
                              base::TimeDelta timeout,
@@ -117,6 +115,7 @@ class CORE_EXPORT ChromeClientImpl final : public ChromeClient {
                      const gfx::Rect& drag_obj_rect) override;
   bool AcceptsLoadDrops() const override;
   std::optional<bool> GetWebRTCPostQuantumKeyAgreement() const override;
+  std::optional<bool> GetWebRTCRtpHeaderEncryptionEnabled() const override;
   Page* CreateWindowDelegate(LocalFrame*,
                              const FrameLoadRequest&,
                              const AtomicString& name,
@@ -198,7 +197,7 @@ class CORE_EXPORT ChromeClientImpl final : public ChromeClient {
       DateTimeChooserClient*,
       const DateTimeChooserParameters&) override;
   ExternalDateTimeChooser* GetExternalDateTimeChooserForTesting() override;
-  void OpenFileChooser(LocalFrame*, scoped_refptr<FileChooser>) override;
+  void OpenFileChooser(LocalFrame*, FileChooser*) override;
   void SetCursor(const ui::Cursor&, LocalFrame*) override;
   void SetCursorOverridden(bool) override;
   ui::Cursor LastSetCursorForTesting() const override;
@@ -347,10 +346,6 @@ class CORE_EXPORT ChromeClientImpl final : public ChromeClient {
   // returns nullable.
   WebAutofillClient* AutofillClientFromFrame(LocalFrame*);
 
-  // Returns WebRecordReplayClient associated with the WebLocalFrame. This takes
-  // and returns nullable.
-  WebRecordReplayClient* RecordReplayClientFromFrame(LocalFrame*);
-
   // Returns a copy of |pending_rect|, adjusted for available screen area
   // constraints. This is used to synchronously estimate, or preemptively apply,
   // anticipated browser- or OS-imposed constraints. Note: This applies legacy
@@ -366,13 +361,12 @@ class CORE_EXPORT ChromeClientImpl final : public ChromeClient {
   raw_ptr<WebViewImpl, UnprotectedInRelease | DanglingUntriaged>
       web_view_;  // Weak pointer.
   HeapHashSet<WeakMember<PopupOpeningObserver>> popup_opening_observers_;
-  Vector<scoped_refptr<FileChooser>> file_chooser_queue_;
+  HeapVector<Member<FileChooser>> file_chooser_queue_;
   ui::Cursor last_set_mouse_cursor_for_testing_;
   bool cursor_overridden_;
   Member<ExternalDateTimeChooser> external_date_time_chooser_;
   bool did_request_non_empty_tool_tip_;
   std::optional<bool> before_unload_confirm_panel_result_for_testing_;
-  HeapHashSet<WeakMember<CommitObserver>> commit_observers_;
 
   // On Mac and Android Java UI, the select popups are rendered by the
   // browser.

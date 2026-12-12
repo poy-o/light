@@ -20,9 +20,9 @@
 #include "base/memory_coordinator/memory_limit.h"
 #include "base/memory_coordinator/traits.h"
 #include "base/observer_list.h"
-#include "content/common/buildflags.h"
 #include "content/common/content_export.h"
 #include "content/common/memory_coordinator/memory_consumer_group_controller.h"
+#include "content/public/common/buildflags.h"
 #include "content/public/common/child_process_id.h"
 #include "content/public/common/memory_consumer_update.h"
 #include "content/public/common/process_type.h"
@@ -132,6 +132,27 @@ class CONTENT_EXPORT MemoryCoordinatorPolicyManager
                        ConsumerFilterRef filter,
                        std::optional<base::MemoryLimit> memory_limit,
                        bool release_memory);
+
+  // Called by policies to reclaim the memory of `memory_type` released by
+  // consumers (e.g. a V8 garbage collection for the V8 heap), see
+  // MemoryConsumerRegistry::SetReclaimMemoryCallback(). `memory_type` must not
+  // be kUnmanaged. Releasing memory doesn't reclaim it automatically, so a
+  // policy typically calls this after asking consumers to release memory. When
+  // reclaiming multiple types of memory, the policy is responsible for calling
+  // this in the right order (e.g. the V8 heap before the native heap).
+  // `memory_limit` indicates how aggressively memory should be reclaimed.
+  //
+  // Reclaims memory in all processes.
+  void ReclaimMemory(MemoryCoordinatorPolicy* policy,
+                     base::MemoryConsumerTraits::MemoryType memory_type,
+                     base::MemoryLimit memory_limit);
+
+  // Same as above, but only in the process with `child_process_id`. A null
+  // `child_process_id` designates the current process.
+  void ReclaimMemory(MemoryCoordinatorPolicy* policy,
+                     ChildProcessId child_process_id,
+                     base::MemoryConsumerTraits::MemoryType memory_type,
+                     base::MemoryLimit memory_limit);
 
   // Release suppression -------------------------------------------------------
 

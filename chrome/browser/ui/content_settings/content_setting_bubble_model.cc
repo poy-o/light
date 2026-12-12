@@ -997,11 +997,15 @@ void ContentSettingPopupBubbleModel::OnListItemClicked(int index,
   if (!helper) {
     return;
   }
-  helper->ShowBlockedPopup(item_id_from_item_index(index),
-                           ui::DispositionFromEventFlags(event.flags()));
+  const int32_t item_id = item_id_from_item_index(index);
+  const ui::mojom::WindowOpenDisposition disposition =
+      ui::DispositionFromEventFlags(event.flags());
   RemoveListItem(index);
   content_settings::RecordPopupsAction(
       content_settings::POPUPS_ACTION_CLICKED_LIST_ITEM_CLICKED);
+  helper->ShowBlockedPopup(item_id, disposition);
+  // `ShowBlockedPopup()` may synchronously close the bubble and destroy `this`.
+  // Do not add any more code here!
 }
 
 void ContentSettingPopupBubbleModel::CommitChanges() {
@@ -1125,10 +1129,10 @@ void ContentSettingMediaStreamBubbleModel::OnDoneButtonClicked() {
     base::RecordAction(UserMetricsAction("Media.OpenPreferencesClicked"));
     CHECK(ShouldShowSystemMediaPermissions(), base::NotFatalUntil::M162);
 
-    if (CameraAccessed()) {
+    if (IsCameraAccessedButBlockedOnSystemLevel()) {
       base::mac::OpenSystemSettingsPane(
           base::mac::SystemSettingsPane::kPrivacySecurity_Camera);
-    } else if (MicrophoneAccessed()) {
+    } else if (IsMicrophoneAccessedButBlockedOnSystemLevel()) {
       base::mac::OpenSystemSettingsPane(
           base::mac::SystemSettingsPane::kPrivacySecurity_Microphone);
     }
@@ -1323,17 +1327,29 @@ void ContentSettingMediaStreamBubbleModel::UpdateSettings(
 }
 
 #if BUILDFLAG(IS_MAC)
+bool ContentSettingMediaStreamBubbleModel::
+    IsCameraAccessedButBlockedOnSystemLevel() const {
+  return CameraAccessed() &&
+         system_permission_settings::CheckSystemVideoCapturePermission() ==
+             system_permission_settings::SystemPermission::kDenied;
+}
+
+bool ContentSettingMediaStreamBubbleModel::
+    IsMicrophoneAccessedButBlockedOnSystemLevel() const {
+  return MicrophoneAccessed() &&
+         system_permission_settings::CheckSystemAudioCapturePermission() ==
+             system_permission_settings::SystemPermission::kDenied;
+}
+
 void ContentSettingMediaStreamBubbleModel::
     InitializeSystemMediaPermissionBubble() {
   CHECK(CameraAccessed() || MicrophoneAccessed(), base::NotFatalUntil::M162);
   base::RecordAction(
       base::UserMetricsAction("Media.ShowSystemMediaPermissionBubble"));
+  const bool camera_blocked = IsCameraAccessedButBlockedOnSystemLevel();
+  const bool mic_blocked = IsMicrophoneAccessedButBlockedOnSystemLevel();
   int title_id = 0;
-  if (MicrophoneAccessed() && CameraAccessed() &&
-      (system_permission_settings::CheckSystemVideoCapturePermission() ==
-           system_permission_settings::SystemPermission::kDenied ||
-       system_permission_settings::CheckSystemAudioCapturePermission() ==
-           system_permission_settings::SystemPermission::kDenied)) {
+  if (camera_blocked && mic_blocked) {
     title_id = IDS_CAMERA_MIC_TURNED_OFF_IN_MACOS;
     AddListItem(ContentSettingBubbleModel::ListItem(
         &(features::IsRoundedIconsEnabled() ? vector_icons::kVideocamFilledIcon
@@ -1345,18 +1361,14 @@ void ContentSettingMediaStreamBubbleModel::
                                             : vector_icons::kMicOldIcon),
         l10n_util::GetStringUTF16(IDS_MIC),
         l10n_util::GetStringUTF16(IDS_TURNED_OFF), false, true, 1));
-  } else if (CameraAccessed() &&
-             system_permission_settings::CheckSystemVideoCapturePermission() ==
-                 system_permission_settings::SystemPermission::kDenied) {
+  } else if (camera_blocked) {
     title_id = IDS_CAMERA_TURNED_OFF_IN_MACOS;
     AddListItem(ContentSettingBubbleModel::ListItem(
         &(features::IsRoundedIconsEnabled() ? vector_icons::kVideocamFilledIcon
                                             : vector_icons::kVideocamOldIcon),
         l10n_util::GetStringUTF16(IDS_CAMERA),
         l10n_util::GetStringUTF16(IDS_TURNED_OFF), false, true, 0));
-  } else if (MicrophoneAccessed() &&
-             system_permission_settings::CheckSystemAudioCapturePermission() ==
-                 system_permission_settings::SystemPermission::kDenied) {
+  } else if (mic_blocked) {
     title_id = IDS_MIC_TURNED_OFF_IN_MACOS;
     AddListItem(ContentSettingBubbleModel::ListItem(
         &(features::IsRoundedIconsEnabled() ? vector_icons::kMicFilledIcon
@@ -1374,14 +1386,10 @@ void ContentSettingMediaStreamBubbleModel::
 
 bool ContentSettingMediaStreamBubbleModel::ShouldShowSystemMediaPermissions() {
 #if BUILDFLAG(IS_MAC)
-  return (((system_permission_settings::CheckSystemVideoCapturePermission() ==
-                system_permission_settings::SystemPermission::kDenied &&
-            CameraAccessed() && !CameraBlocked()) ||
-           (system_permission_settings::CheckSystemAudioCapturePermission() ==
-                system_permission_settings::SystemPermission::kDenied &&
-            MicrophoneAccessed() && !MicrophoneBlocked())) &&
-          !(CameraAccessed() && CameraBlocked()) &&
-          !(MicrophoneAccessed() && MicrophoneBlocked()));
+  return (IsCameraAccessedButBlockedOnSystemLevel() ||
+          IsMicrophoneAccessedButBlockedOnSystemLevel()) &&
+         !(CameraAccessed() && CameraBlocked()) &&
+         !(MicrophoneAccessed() && MicrophoneBlocked());
 #else
   return false;
 #endif  // BUILDFLAG(IS_MAC)

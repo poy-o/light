@@ -55,6 +55,7 @@
 #include "components/autofill/core/browser/form_processing/autofill_ai/determine_attribute_types.h"
 #include "components/autofill/core/browser/form_structure.h"
 #include "components/autofill/core/browser/integrators/autofill_ai/autofill_ai_labels.h"
+#include "components/autofill/core/browser/integrators/personal_context/personal_context_autofill_util.h"
 #include "components/autofill/core/browser/permissions/autofill_ai/autofill_ai_permission_util.h"
 #include "components/autofill/core/browser/suggestions/suggestion.h"
 #include "components/autofill/core/browser/suggestions/suggestion_type.h"
@@ -68,7 +69,6 @@
 #include "components/feature_engagement/public/feature_constants.h"
 #include "components/personal_context/core/personal_context_features.h"
 #include "components/personal_context/core/personal_context_prefs.h"
-#include "components/personal_context/first_run/personal_context_first_run_service.h"
 #include "components/prefs/pref_service.h"
 #include "components/strings/grit/components_strings.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
@@ -914,19 +914,19 @@ std::vector<const EntityInstance*> OrderedEntitiesForSuggestion(
 // suggestion for `trigger_field_origin` on `client`.
 // For domain-constrained entity types (such as `kOrder` or `kShipment`), this
 // requires `trigger_field_origin` to match the primary main frame's origin and
-// the entity's associated domain to match the primary main frame's URL (via PSL
-// matching). For other entity types, returns true.
-bool IsAllowedForPageUrl(const EntityInstance& entity,
-                         const AutofillClient& client,
-                         const url::Origin& trigger_field_origin) {
+// the entity's associated domain to match that origin (via PSL matching). For
+// other entity types, returns true.
+bool IsAllowedForPageOrigin(const EntityInstance& entity,
+                            const AutofillClient& client,
+                            const url::Origin& trigger_field_origin) {
   if (!DoesEntityTypeSupportAffiliations(entity.type())) {
     return true;
   }
   if (client.GetLastCommittedPrimaryMainFrameOrigin() != trigger_field_origin) {
     return false;
   }
-  return entity.IsAffiliatedWithUrl(
-      client.GetLastCommittedPrimaryMainFrameURL());
+  return entity.IsAffiliatedWithOrigin(
+      client.GetLastCommittedPrimaryMainFrameOrigin());
 }
 
 std::vector<const EntityInstance*> GetEntitiesForSuggestion(
@@ -941,7 +941,7 @@ std::vector<const EntityInstance*> GetEntitiesForSuggestion(
     return !trigger_field_with_type ||
            !EntityShouldProduceSuggestion(*entity, *trigger_field_with_type,
                                           client.GetAppLocale()) ||
-           !IsAllowedForPageUrl(*entity, client, trigger_field.origin());
+           !IsAllowedForPageOrigin(*entity, client, trigger_field.origin());
   });
   return DedupedEntitiesForSuggestions(
       OrderedEntitiesForSuggestion(std::move(entities)), assignment,
@@ -1138,7 +1138,7 @@ std::optional<Suggestion> CreateDomainFallbackSuggestion(
   std::vector<const EntityInstance*> fallback_entities;
   for (const EntityInstance& entity : all_entities) {
     if (entity.type() != entity_type ||
-        IsAllowedForPageUrl(entity, client, trigger_field.origin())) {
+        IsAllowedForPageOrigin(entity, client, trigger_field.origin())) {
       continue;
     }
 
@@ -1326,10 +1326,8 @@ std::vector<Suggestion> CreateAutofillAiFillingSuggestions(
   bool should_show_personal_context_notice = false;
   if (IsPersonalContextNoticeSuggestionSupported() &&
       HasPersonalContextSuggestion(suggestions, all_entities)) {
-    personal_context::PersonalContextFirstRunService* service =
-        client.GetPersonalContextFirstRunService();
     should_show_personal_context_notice =
-        service && service->ShouldShowPersonalContextAmbientAutofillNotice();
+        ShouldShowPersonalContextAmbientAutofillNotice(client);
   }
 
   if (should_show_private_inference_notice &&

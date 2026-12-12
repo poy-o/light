@@ -7,17 +7,23 @@ import '//resources/cr_elements/cr_input/cr_input.js';
 import '//resources/cr_elements/cr_slider/cr_slider.js';
 import '//resources/cr_elements/cr_tab_box/cr_tab_box.js';
 import '//resources/cr_elements/cr_textarea/cr_textarea.js';
+// <if expr="not is_android">
+import '//resources/cr_elements/cr_toggle/cr_toggle.js';
+// </if>
 import '/strings.m.js';
 import './session_state_tab.js';
 
 import type {CrInputElement} from '//resources/cr_elements/cr_input/cr_input.js';
 import type {CrSliderElement} from '//resources/cr_elements/cr_slider/cr_slider.js';
+// <if expr="not is_android">
+import type {CrToggleElement} from '//resources/cr_elements/cr_toggle/cr_toggle.js';
+// </if>
 import {isMac} from '//resources/js/platform.js';
 import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
 import type {Time} from '//resources/mojo/mojo/public/mojom/base/time.mojom-webui.js';
 
 import {browserProxyFactory} from '../contextual_tasks_internals.mojom-webui.js';
-import type {BrowserProxy, EligibilityState, Tab} from '../contextual_tasks_internals.mojom-webui.js';
+import type {BrowserProxy, EligibilityState, QueryParam, Tab} from '../contextual_tasks_internals.mojom-webui.js';
 import {TabSelectionMode} from '../contextual_tasks_types.mojom-webui.js';
 
 import {getCss} from './app.css.js';
@@ -122,6 +128,23 @@ function isInputEmptyOrAllSelected(input: HTMLInputElement): boolean {
       (input.selectionStart === 0 && input.selectionEnd === input.value.length);
 }
 
+// LINT.IfChange(ForcedParamValidation)
+function hasAsciiControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; ++i) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isValidForcedParam(key: string, value: string): boolean {
+  return key.length > 0 && !key.includes('\'') && !hasAsciiControlChar(key) &&
+      !hasAsciiControlChar(value);
+}
+// LINT.ThenChange(//components/contextual_tasks/public/features.cc:ForcedParamValidation)
+
 export interface ContextualTasksInternalsAppElement {
   $: {
     tabSelectionModeSelect: HTMLSelectElement,
@@ -166,6 +189,9 @@ export class ContextualTasksInternalsAppElement extends CrLitElement {
       paramValue_: {type: String},
       currentParams_: {type: Object},
       forcedParamsError_: {type: String},
+      // <if expr="not is_android">
+      debugUiBordersEnabled_: {type: Boolean},
+      // </if>
       eligibilityState_: {type: Object},
     };
   }
@@ -181,11 +207,17 @@ export class ContextualTasksInternalsAppElement extends CrLitElement {
   protected accessor forcedHostError_: string = '';
   protected accessor paramKey_: string = '';
   protected accessor paramValue_: string = '';
-  private accessor currentParams_: {[key: string]: string} = {};
+  private accessor currentParams_: Map<string, string> = new Map();
   protected accessor forcedParamsError_: string = '';
+  // <if expr="not is_android">
+  protected accessor debugUiBordersEnabled_: boolean = false;
+  // </if>
   protected accessor eligibilityState_: EligibilityState|null = null;
 
   private proxy_: BrowserProxy = browserProxyFactory.getInstance();
+  // <if expr="not is_android">
+  private debugUiBordersRequestId_: number = 0;
+  // </if>
   private keydownListener_:
       (e: KeyboardEvent) => void = this.onKeydown_.bind(this);
 
@@ -195,17 +227,28 @@ export class ContextualTasksInternalsAppElement extends CrLitElement {
         this.onLogMessageAdded_.bind(this));
     document.addEventListener('keydown', this.keydownListener_);
     this.refreshCurrentHost_();
+    this.refreshCurrentParams_();
+    // <if expr="not is_android">
+    this.refreshDebugUiBorders_();
+    // </if>
     this.refreshEligibility_();
     this.syncTabsWithUrlHash_();
   }
 
   override disconnectedCallback() {
     super.disconnectedCallback();
+    // <if expr="not is_android">
+    ++this.debugUiBordersRequestId_;
+    // </if>
     document.removeEventListener('keydown', this.keydownListener_);
   }
 
   private refreshAll_() {
     this.refreshCurrentHost_();
+    this.refreshCurrentParams_();
+    // <if expr="not is_android">
+    this.refreshDebugUiBorders_();
+    // </if>
     this.refreshEligibility_();
     this.$.sessionStateTab.refresh();
   }
@@ -276,8 +319,33 @@ export class ContextualTasksInternalsAppElement extends CrLitElement {
     }
   }
 
+  private async refreshCurrentParams_() {
+    const response = await this.proxy_.handler.getForcedEmbeddedPageParams();
+    const nextParams = new Map<string, string>();
+    for (const {key, value} of response.params) {
+      nextParams.set(key, value);
+    }
+    this.currentParams_ = nextParams;
+  }
+
+  // <if expr="not is_android">
+  private async refreshDebugUiBorders_() {
+    const requestId = ++this.debugUiBordersRequestId_;
+    const response = await this.proxy_.handler.getDebugUiBordersEnabled();
+    if (!this.isConnected || requestId !== this.debugUiBordersRequestId_) {
+      return;
+    }
+    this.debugUiBordersEnabled_ = response.enabled;
+    const toggle =
+        this.shadowRoot.querySelector<CrToggleElement>('#debugUiBordersToggle');
+    if (toggle) {
+      toggle.checked = response.enabled;
+    }
+  }
+  // </if>
+
   protected getForcedParamEntries_(): Array<[string, string]> {
-    return Object.entries(this.currentParams_)
+    return Array.from(this.currentParams_.entries())
         .sort(([a], [b]) => a.localeCompare(b));
   }
 
@@ -350,7 +418,7 @@ export class ContextualTasksInternalsAppElement extends CrLitElement {
         !url.hostname.endsWith('.googlers.com') &&
         url.hostname !== 'google.com' && url.hostname !== 'googlers.com') {
       this.forcedHostError_ =
-          `Error: URL must be a Google domain (.google.com or .googlers.com)`;
+          'Error: URL must be a Google domain (.google.com or .googlers.com)';
       return;
     }
     // LINT.ThenChange(//components/contextual_tasks/public/features.cc:AllowedHosts)
@@ -460,10 +528,15 @@ export class ContextualTasksInternalsAppElement extends CrLitElement {
       return;
     }
 
-    const nextParams: {[key: string]: string} = {
-      ...this.currentParams_,
-      [rawKey]: rawValue,
-    };
+    if (!isValidForcedParam(rawKey, rawValue)) {
+      this.forcedParamsError_ =
+          'Error: Parameter keys cannot contain single quotes, and keys or ' +
+          'values cannot contain control characters.';
+      return;
+    }
+
+    const nextParams = new Map(this.currentParams_);
+    nextParams.set(rawKey, rawValue);
     this.paramKey_ = '';
     this.paramValue_ = '';
     this.forcedParamsError_ = '';
@@ -473,9 +546,15 @@ export class ContextualTasksInternalsAppElement extends CrLitElement {
   }
 
   private async mergeAndSaveParsedParams_(parsed: Array<[string, string]>) {
-    const nextParams: {[key: string]: string} = {...this.currentParams_};
+    if (parsed.some(([key, value]) => !isValidForcedParam(key, value))) {
+      this.forcedParamsError_ =
+          'Error: Parameter keys cannot contain single quotes, and keys or ' +
+          'values cannot contain control characters.';
+      return;
+    }
+    const nextParams = new Map(this.currentParams_);
     for (const [key, value] of parsed) {
-      nextParams[key] = value;
+      nextParams.set(key, value);
     }
     this.paramKey_ = '';
     this.paramValue_ = '';
@@ -504,8 +583,8 @@ export class ContextualTasksInternalsAppElement extends CrLitElement {
     if (!key) {
       return;
     }
-    const nextParams: {[key: string]: string} = {...this.currentParams_};
-    delete nextParams[key];
+    const nextParams = new Map(this.currentParams_);
+    nextParams.delete(key);
     this.forcedParamsError_ = '';
     await this.saveForcedParams_(nextParams);
   }
@@ -516,14 +595,28 @@ export class ContextualTasksInternalsAppElement extends CrLitElement {
     this.paramKey_ = '';
     this.paramValue_ = '';
     this.forcedParamsError_ = '';
-    this.saveForcedParams_({});
     await this.proxy_.handler.setForcedEmbeddedPageHost('');
-    await this.refreshCurrentHost_();
+    await this.proxy_.handler.resetForcedEmbeddedPageParams();
+    await Promise.all([
+      this.refreshCurrentHost_(),
+      this.refreshCurrentParams_(),
+    ]);
   }
 
-  private saveForcedParams_(params: {[key: string]: string}) {
-    this.currentParams_ = params;
+  private async saveForcedParams_(params: Map<string, string>) {
+    const serialized: QueryParam[] =
+        Array.from(params.entries(), ([key, value]) => ({key, value}));
+    await this.proxy_.handler.setForcedEmbeddedPageParams(serialized);
+    await this.refreshCurrentParams_();
   }
+
+  // <if expr="not is_android">
+  protected async onDebugUiBordersChange_(e: CustomEvent<boolean>) {
+    this.debugUiBordersEnabled_ = e.detail;
+    this.proxy_.handler.setDebugUiBordersEnabled(e.detail);
+    await this.refreshDebugUiBorders_();
+  }
+  // </if>
 
   protected async onSubmitClick_() {
     this.eventLogMessages_ = [];

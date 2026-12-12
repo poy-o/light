@@ -137,6 +137,56 @@ var TESTS = [
       self.postMessage('no worker clients found');
     }
     runNextTestOrQuit();
+  },
+
+  async function testConcurrentNotificationClickIsolation() {
+    let resolveA;
+    let resolveB;
+    const eA = await synthesizeNotificationClick('click-a');
+    eA.waitUntil(new Promise(resolve => {
+      resolveA = resolve;
+    }));
+    const eB = await synthesizeNotificationClick('click-b');
+    eB.waitUntil(new Promise(resolve => {
+      resolveB = resolve;
+    }));
+
+    resolveA();
+    await new Promise(r => setTimeout(r, 0));
+
+    let resultPromise = waitForPopupResult();
+    client.postMessage({type: 'delegate-popup'}, {delegate: 'popup'});
+    let result = await resultPromise;
+    self.postMessage('concurrent notificationclick result: ' + result);
+
+    resolveB();
+    await new Promise(r => setTimeout(r, 0));
+    runNextTestOrQuit();
+  },
+
+  async function testTransferErrorDoesNotConsumeToken() {
+    const e = await synthesizeNotificationClick();
+    let resolveTest;
+    e.waitUntil(new Promise(resolve => {
+      resolveTest = resolve;
+    }));
+
+    const ch = new MessageChannel();
+    try {
+      client.postMessage({type: 'delegate-popup'},
+                         {transfer: [ch.port1, ch.port1], delegate: 'popup'});
+      self.postMessage('duplicate transfer postMessage should have thrown');
+    } catch (err) {
+      self.postMessage('duplicate transfer postMessage threw: ' + err.name);
+    }
+
+    let resultPromise = waitForPopupResult();
+    client.postMessage({type: 'delegate-popup'}, {delegate: 'popup'});
+    let result = await resultPromise;
+    self.postMessage('postMessage after DataCloneError result: ' + result);
+    resolveTest();
+    await new Promise(r => setTimeout(r, 0));
+    runNextTestOrQuit();
   }
 ];
 

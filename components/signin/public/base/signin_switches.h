@@ -188,6 +188,12 @@ COMPONENT_EXPORT(SIGNIN_SWITCHES)
 BASE_DECLARE_FEATURE(kChromeOsUseConsentLevelSigninForNewUsers);
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
+// Clears the prefs registered with
+// `user_prefs::PrefRegistrySyncable::CLEAR_ON_SIGNOUT` when the primary account
+// is removed or replaced. Enabled by default; kept as a kill switch.
+COMPONENT_EXPORT(SIGNIN_SWITCHES)
+BASE_DECLARE_FEATURE(kClearPrefsOnSignout);
+
 #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
 // Feature flag to enable cross-device sign-in.
 COMPONENT_EXPORT(SIGNIN_SWITCHES)
@@ -420,11 +426,22 @@ enum class AccountPreviewSwitchingAccountDesktopArm {
 COMPONENT_EXPORT(SIGNIN_SWITCHES)
 BASE_DECLARE_FEATURE_PARAM(AccountPreviewSwitchingAccountDesktopArm,
                            kAccountPreviewSwitchingAccountDesktopArm);
-// Delay after profile startup before `AccountSwitchingManager` starts
-// evaluating and potentially triggers the cold-startup account switching promo.
+// Delay after refresh tokens finish loading for an eligible profile before
+// `AccountSwitchingManager` attempts to show the cold-startup account switching
+// promo.
 COMPONENT_EXPORT(SIGNIN_SWITCHES)
 BASE_DECLARE_FEATURE_PARAM(base::TimeDelta,
                            kAccountPreviewSwitchingAccountStartupDelay);
+// Maximum number of times the user can switch back via the Arm 1 Profile Menu
+// switch-back row during a switch-back window. Only applicable on
+// `AccountPreviewSwitchingAccountDesktopArm::kInProfileSwitch` (no-op on
+// `kNewProfile`). Negative values (the default) mean unlimited switch-backs
+// within the 7-day window (while still counting completed switch-backs in
+// `SigninPrefs`); 0 disables switch-back; positive values cap switch-backs to
+// that count.
+COMPONENT_EXPORT(SIGNIN_SWITCHES)
+BASE_DECLARE_FEATURE_PARAM(int,
+                           kAccountPreviewSwitchingAccountMaxSwitchBackCount);
 #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
 
 #if BUILDFLAG(IS_ANDROID)
@@ -542,10 +559,10 @@ COMPONENT_EXPORT(SIGNIN_SWITCHES)
 extern const base::FeatureParam<base::TimeDelta> kSearchAIModePromoFrequency;
 #endif
 
-#if BUILDFLAG(IS_ANDROID)
+#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
 COMPONENT_EXPORT(SIGNIN_SWITCHES)
 BASE_DECLARE_FEATURE(kEnableWebSigninLoadingDialog);
-#endif  // BUILDFLAG(IS_ANDROID)
+#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 // This feature controls showing the visually refreshed enterprise signin
@@ -675,10 +692,10 @@ COMPONENT_EXPORT(SIGNIN_SWITCHES)
 BASE_DECLARE_FEATURE(kForceHistoryOptInScreen);
 #endif  // BUILDFLAG(IS_ANDROID)
 
-#if BUILDFLAG(IS_ANDROID)
+#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
 COMPONENT_EXPORT(SIGNIN_SWITCHES)
 BASE_DECLARE_FEATURE(kForceShowWebSigninLoadingDialog);
-#endif  // BUILDFLAG(IS_ANDROID)
+#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
 
 #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
 COMPONENT_EXPORT(SIGNIN_SWITCHES)
@@ -753,6 +770,11 @@ BASE_DECLARE_FEATURE(kMakeIdentityManagerSourceOfAccounts);
 #if BUILDFLAG(IS_ANDROID)
 COMPONENT_EXPORT(SIGNIN_SWITCHES)
 BASE_DECLARE_FEATURE(kMakeIdentityManagerSourceOfAccountsPart2);
+#endif  // BUILDFLAG(IS_ANDROID)
+
+#if BUILDFLAG(IS_ANDROID)
+COMPONENT_EXPORT(SIGNIN_SWITCHES)
+BASE_DECLARE_FEATURE(kMakeIdentityManagerSourceOfAccountsPart3);
 #endif  // BUILDFLAG(IS_ANDROID)
 
 #if BUILDFLAG(IS_ANDROID)
@@ -848,8 +870,8 @@ BASE_DECLARE_FEATURE(kRecordChromeLastSigninTime);
 
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
 // Replaces the chrome://settings/manageProfile page with the profile
-// customization dialog in the entry points outside of Settings. Do not check
-// this feature directly, use `IsManageProfileDialogEnabled()`.
+// customization dialog. Do not check this feature directly, use
+// `IsManageProfileDialogEnabled()`.
 COMPONENT_EXPORT(SIGNIN_SWITCHES)
 BASE_DECLARE_FEATURE(kReplaceManageProfileWithDialog);
 // Returns whether the profile customization dialog replaces the
@@ -919,6 +941,13 @@ COMPONENT_EXPORT(SIGNIN_SWITCHES)
 BASE_DECLARE_FEATURE(kSigninWindows10DepreciationStateForTesting);
 COMPONENT_EXPORT(SIGNIN_SWITCHES) bool IsSigninWindows10DepreciationState();
 
+#if BUILDFLAG(IS_ANDROID)
+// Kill-switch for signing out the primary account on Android when
+// `prefs::kSigninAllowed` is false (e.g., `BrowserSignin=0`).
+COMPONENT_EXPORT(SIGNIN_SWITCHES)
+BASE_DECLARE_FEATURE(kSignOutWhenSigninNotAllowed);
+#endif  // BUILDFLAG(IS_ANDROID)
+
 // When enabled, /ListAccounts is not sent if there are no cookies for the Gaia
 // origin, as the response would contain no accounts.
 COMPONENT_EXPORT(SIGNIN_SWITCHES)
@@ -937,6 +966,14 @@ COMPONENT_EXPORT(SIGNIN_SWITCHES)
 BASE_DECLARE_FEATURE(kStableDeviceId);
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
+#if BUILDFLAG(ENABLE_DICE_SUPPORT)
+// Killswitch for stripping the Dice response header
+// (X-Chrome-ID-Consistency-Response) from Gaia responses delivered to
+// extensions.
+COMPONENT_EXPORT(SIGNIN_SWITCHES)
+BASE_DECLARE_FEATURE(kStripDiceResponseHeaderForExtensions);
+#endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
+
 #if BUILDFLAG(IS_IOS)
 // Killswitch for the feature to prefill the email of the account to add when
 // opening the "add account" flow for an ADDSESSION header.
@@ -949,6 +986,14 @@ BASE_DECLARE_FEATURE(kSupportAddSessionEmailPrefill);
 COMPONENT_EXPORT(SIGNIN_SWITCHES)
 BASE_DECLARE_FEATURE(kSupportErrorsInProfilePicker);
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+
+#if BUILDFLAG(IS_ANDROID)
+// When enabled, Chrome on Android enforces the RestrictSigninToPattern
+// enterprise policy. Accounts that don't match the pattern can't become the
+// primary account, and a primary account that stops matching is signed out.
+COMPONENT_EXPORT(SIGNIN_SWITCHES)
+BASE_DECLARE_FEATURE(kSupportRestrictSigninToPatternPolicy);
+#endif  // BUILDFLAG(IS_ANDROID)
 
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
 // Enables signin interception for web sign-in in popup windows.

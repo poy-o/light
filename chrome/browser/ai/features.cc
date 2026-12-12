@@ -6,11 +6,6 @@
 
 #include "base/feature_list.h"
 
-// Feature flag for enabling foundational models in the AI API, requires the
-// field param kModelVersionParam to specify the model version. Example:
-// --enable-features=AIApiFoundationalModel:model_version/v4
-BASE_FEATURE(kAIApiFoundationalModel, base::FEATURE_DISABLED_BY_DEFAULT);
-
 namespace features {
 
 BASE_FEATURE(kAILanguageModelOverrideConfiguration,
@@ -22,5 +17,33 @@ BASE_FEATURE(kAILanguageModelOverrideConfiguration,
 const base::FeatureParam<int> kAILanguageModelOverrideConfigurationOutputBuffer{
     &features::kAILanguageModelOverrideConfiguration,
     "ai_language_model_output_buffer", 1024};
+
+// Guards Prompt API responses against repetition loops by checking a bounded
+// trailing suffix with `optimization_guide::HasRepeatingSuffix()`. Enabled by
+// default for detection-only telemetry; set `halt` to true via Finch to cancel
+// repeating responses.
+// TODO(crbug.com/512149280): Move repetition checker to manifest config.
+BASE_FEATURE(kAILanguageModelRepetitionGuard, base::FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE_PARAM(bool,
+                   kAILanguageModelRepetitionGuardHalt,
+                   &kAILanguageModelRepetitionGuard,
+                   "halt",
+                   false);
+
+// Detects responses ending with a unit of at least `min_repeat_bytes` UTF-8
+// bytes repeated `min_consecutive_repeats` times (100+ bytes by default), which
+// is more conservative than OnDeviceExecution's 16 x 2.
+BASE_FEATURE_PARAM(int,
+                   kAILanguageModelRepetitionGuardMinRepeatBytes,
+                   &kAILanguageModelRepetitionGuard,
+                   "min_repeat_bytes",
+                   20);
+
+BASE_FEATURE_PARAM(int,
+                   kAILanguageModelRepetitionGuardMinConsecutiveRepeats,
+                   &kAILanguageModelRepetitionGuard,
+                   "min_consecutive_repeats",
+                   5);
 
 }  // namespace features

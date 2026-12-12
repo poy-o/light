@@ -4,6 +4,7 @@
 
 #include "components/enterprise/net/core/enterprise_proxy_service.h"
 
+#include <algorithm>
 #include <optional>
 #include <set>
 #include <string_view>
@@ -19,13 +20,11 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
 #include "base/values.h"
-#include "components/enterprise/browser/identifiers/profile_id_service.h"
 #include "components/enterprise/net/core/enterprise_network_auth_service.h"
 #include "components/enterprise/net/core/features.h"
 #include "components/enterprise/net/core/prefs.h"
 #include "components/enterprise/net/core/proxy_provisioning_domain_manager.h"
 #include "components/enterprise/net/core/utils.h"
-#include "components/language/core/browser/pref_names.h"
 #include "components/policy/core/common/policy_logger.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
@@ -234,13 +233,11 @@ EnterpriseProxyService::EnterpriseProxyService(
     PrefService* pref_service,
     EnterpriseNetworkAuthService* auth_service,
     GetURLLoaderFactoryCallback url_loader_factory_callback,
-    enterprise::ProfileIdService* profile_id_service,
     net::NetLog* net_log,
     std::optional<std::string> user_agent)
     : pref_service_(pref_service),
       auth_service_(auth_service),
       url_loader_factory_callback_(std::move(url_loader_factory_callback)),
-      profile_id_service_(profile_id_service),
       user_agent_(std::move(user_agent)),
       net_log_(net::NetLogWithSource::Make(
           net_log,
@@ -295,6 +292,17 @@ EnterpriseProxyService::GetProvisioningDomainConfigs() const {
 
 bool EnterpriseProxyService::IsRefreshInProgress() const {
   return !refreshing_managers_.empty();
+}
+
+bool EnterpriseProxyService::HasDomainsPendingInitialRules() const {
+  return std::ranges::any_of(
+      provisioning_domain_managers_,
+      [](const std::unique_ptr<ProxyProvisioningDomainManager>& manager) {
+        return manager->fetched_config().routing_rules.empty() &&
+               (manager->is_refresh_in_progress() ||
+                manager->state() ==
+                    ProvisioningDomainProxyConfig::State::kFailedTransient);
+      });
 }
 
 std::optional<ProvisioningDomainProxyConfig::ProxyEndpoint>
@@ -514,8 +522,16 @@ void EnterpriseProxyService::UpdateManagerRefreshStateAndCache(
     refreshing_managers_.erase(domain_manager);
   }
 
+  // Isolated Mode uses an ephemeral OTR overlay pref store; skip writing to
+  // the persisted config cache.
+  if (auth_service_->is_isolated_mode()) {
+    return;
+  }
+
   // Only persist valid or refresh-needed states; do not overwrite previously
-  // cached configurations with in-flight fetches or failure states.
+  // cached configurations with in-flight fetches or transient/recoverable
+  // failure states, while evicting entries whose routes were explicitly
+  // cleared.
   const ProvisioningDomainProxyConfig::State state = domain_manager->state();
   if (state == ProvisioningDomainProxyConfig::State::kValid ||
       state == ProvisioningDomainProxyConfig::State::kRefreshNeeded) {
@@ -525,6 +541,15 @@ void EnterpriseProxyService::UpdateManagerRefreshStateAndCache(
                                   kProvisioningDomainProxyConfigs);
       update->Set(policy_hash, domain_manager->ToDict());
     }
+  } else if (domain_manager->ShouldEvictCachedConfig()) {
+    std::string policy_hash = ComputePolicyHash(domain_manager->policy());
+    if (!policy_hash.empty() &&
+        pref_service_->GetDict(kProvisioningDomainProxyConfigs)
+            .contains(policy_hash)) {
+      ScopedDictPrefUpdate update(pref_service_,
+                                  kProvisioningDomainProxyConfigs);
+      update->Remove(policy_hash);
+    }
   }
 }
 
@@ -533,6 +558,8 @@ void EnterpriseProxyService::OnProvisioningDomainStateChanged(
   const size_t old_count = refreshing_managers_.size();
   UpdateManagerRefreshStateAndCache(domain_manager);
   const size_t new_count = refreshing_managers_.size();
+  const bool had_domains_pending_initial_rules = std::exchange(
+      has_domains_pending_initial_rules_, HasDomainsPendingInitialRules());
 
   if (old_count == 0 && new_count > 0) {
     VLOG_POLICY(1, ENTERPRISE_PROXY)
@@ -547,6 +574,13 @@ void EnterpriseProxyService::OnProvisioningDomainStateChanged(
         << " active routing rule(s)).";
     EndNetworkPause();
     NotifyDynamicRoutingStatusChanged();
+  } else if (has_domains_pending_initial_rules_ !=
+             had_domains_pending_initial_rules) {
+    // Unlike the dynamic routing overlay observers, `Observer`s also track
+    // whether domains are pending their initial rules, which can change while
+    // other domains still refresh, e.g. when the last domain without cached
+    // rules gets them while a domain with cached rules still refreshes.
+    observers_.Notify(&Observer::OnDynamicProxyConfigsStatusChanged);
   }
 }
 
@@ -638,20 +672,28 @@ void EnterpriseProxyService::RecreateProvisioningDomainManagers(
   provisioning_domain_observations_.RemoveAllObservations();
   provisioning_domain_managers_.clear();
 
-  const base::DictValue& cached_configs_dict =
-      pref_service_->GetDict(kProvisioningDomainProxyConfigs);
+  // Isolated Mode uses an OTR OverlayUserPrefStore that falls through to the
+  // regular profile's prefs; skip reading or pruning the persisted cache so
+  // Isolated Mode does not inherit the regular profile's cached routes.
+  const bool is_isolated_mode = auth_service_->is_isolated_mode();
+  const base::DictValue* cached_configs_dict =
+      is_isolated_mode
+          ? nullptr
+          : &pref_service_->GetDict(kProvisioningDomainProxyConfigs);
 
   std::set<std::string> active_policy_hashes;
 
   for (const auto& domain_val : policy_domains) {
     const base::DictValue* matching_cached_config =
-        FindMatchingCachedConfig(domain_val, &cached_configs_dict);
+        FindMatchingCachedConfig(domain_val, cached_configs_dict);
     auto manager = std::make_unique<ProxyProvisioningDomainManager>(
         domain_val, matching_cached_config, auth_service_,
         url_loader_factory_callback_);
-    std::string policy_hash = ComputePolicyHash(manager->policy());
-    if (!policy_hash.empty()) {
-      active_policy_hashes.insert(policy_hash);
+    if (!is_isolated_mode) {
+      std::string policy_hash = ComputePolicyHash(manager->policy());
+      if (!policy_hash.empty()) {
+        active_policy_hashes.insert(std::move(policy_hash));
+      }
     }
     ProxyProvisioningDomainManager* manager_ptr = manager.get();
     provisioning_domain_observations_.AddObservation(manager_ptr);
@@ -667,10 +709,12 @@ void EnterpriseProxyService::RecreateProvisioningDomainManagers(
   }
 
   // Prune cache entries for policy hashes that are no longer configured.
-  ScopedDictPrefUpdate update(pref_service_, kProvisioningDomainProxyConfigs);
-  update->EraseIf([&](const auto& entry) {
-    return !active_policy_hashes.contains(entry.first);
-  });
+  if (!is_isolated_mode) {
+    ScopedDictPrefUpdate update(pref_service_, kProvisioningDomainProxyConfigs);
+    update->EraseIf([&](const auto& entry) {
+      return !active_policy_hashes.contains(entry.first);
+    });
+  }
 
   const net::ProxyConfig::DynamicRoutingConfig new_routing_config =
       GetDynamicRoutingConfig();
@@ -680,8 +724,17 @@ void EnterpriseProxyService::RecreateProvisioningDomainManagers(
         << new_routing_config.routing_rules.size()
         << " active routing rule(s)).";
   }
+  const bool had_domains_pending_initial_rules = std::exchange(
+      has_domains_pending_initial_rules_, HasDomainsPendingInitialRules());
   if (new_routing_config != old_routing_config) {
     NotifyDynamicRoutingStatusChanged();
+  } else if (has_domains_pending_initial_rules_ !=
+             had_domains_pending_initial_rules) {
+    // Unlike the dynamic routing overlay observers, `Observer`s also track
+    // whether domains are pending their initial rules, which can change without
+    // changing the routing config, e.g. when the policy is removed while every
+    // domain waits in `kFailedTransient` for a retry.
+    observers_.Notify(&Observer::OnDynamicProxyConfigsStatusChanged);
   }
 }
 
@@ -702,23 +755,8 @@ void EnterpriseProxyService::NotifyObserversOfDestruction() {
 
 std::string EnterpriseProxyService::BuildBasicAuthUsername(
     const std::vector<ProxyExtraHeader>& proxy_headers) const {
-  std::string profile_id;
-  if (profile_id_service_) {
-    std::optional<std::string> pid = profile_id_service_->GetProfileId();
-    if (pid.has_value()) {
-      profile_id = *pid;
-    }
-  }
-  std::string accept_languages;
-  if (pref_service_ &&
-      pref_service_->FindPreference(language::prefs::kAcceptLanguages)) {
-    accept_languages =
-        pref_service_->GetString(language::prefs::kAcceptLanguages);
-  }
-
   net::HttpRequestHeaders resolved_proxy_headers =
-      ResolveExtraHeadersWithValues(proxy_headers, profile_id,
-                                    accept_languages);
+      auth_service_->ResolveExtraHeaders(proxy_headers);
   if (user_agent_.has_value()) {
     // Secure Gateway matches the key case-sensitively, and `SetHeader()` would
     // keep the casing of a PvD entry, so that entry is removed first.

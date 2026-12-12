@@ -153,9 +153,8 @@ bool IsCreditCardFormForSignaturePurposes(
          DenseSet<FormType>{FormType::kCreditCardForm};
 }
 
-bool IsPrimaryMainFrame(AutofillDriver& driver) {
-  return driver.IsActive() && driver.GetParent() == nullptr &&
-         !driver.IsEmbedded();
+bool IsPrimaryMainFrame(const AutofillDriver& driver) {
+  return driver.IsActive() && driver.IsMain() && !driver.IsEmbedded();
 }
 
 }  // namespace
@@ -374,8 +373,6 @@ void AutofillManager::QueryServerPredictions(
 
 void AutofillManager::OnFormsParsed(const std::vector<FormData>& forms) {
   DCHECK(!forms.empty());
-  OnBeforeProcessParsedForms();
-
   for (const FormData& form : forms) {
     // The FormStructure might not exist if the form cache hit its capacity of
     // `kAutofillManagerMaxFormCacheSize` and due to race conditions the initial
@@ -618,9 +615,8 @@ const FormStructure* AutofillManager::FindCachedFormById(
 const FormStructure* AutofillManager::FindCachedFormById(
     const FieldGlobalId& field_id) const {
   for (const auto& [form_id, form_structure] : form_structures_) {
-    if (std::ranges::any_of(*form_structure, [&](const auto& field) {
-          return field->global_id() == field_id;
-        })) {
+    if (std::ranges::contains(*form_structure, field_id,
+                              &AutofillField::global_id)) {
       return form_structure.get();
     }
   }

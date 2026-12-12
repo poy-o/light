@@ -41,13 +41,11 @@ export class TestUserEducationInternalsPageHandler extends TestBrowserProxy
       'getWhatsNewModules',
       'getWhatsNewEditions',
       'getNtpPromos',
-      'getNtpPromoPreferences',
       'clearNewBadgeData',
       'clearWhatsNewData',
       'clearWhatsNewModuleData',
       'clearWhatsNewEditionData',
       'clearNtpPromoData',
-      'clearNtpPromoPreferences',
       'launchWhatsNewStaging',
       'updateWhatsNewVersionOverride',
     ]);
@@ -145,11 +143,6 @@ export class TestUserEducationInternalsPageHandler extends TestBrowserProxy
     return Promise.resolve({ntpPromos: []});
   }
 
-  getNtpPromoPreferences() {
-    this.methodCalled('getNtpPromoPreferences');
-    return Promise.resolve({ntpPromoPreferences: []});
-  }
-
   clearNewBadgeData(featureName: string) {
     this.methodCalled('clearNewBadgeData', featureName);
     return Promise.resolve({errorMessage: ''});
@@ -172,11 +165,6 @@ export class TestUserEducationInternalsPageHandler extends TestBrowserProxy
 
   clearNtpPromoData(id: string) {
     this.methodCalled('clearNtpPromoData', id);
-    return Promise.resolve({errorMessage: ''});
-  }
-
-  clearNtpPromoPreferences() {
-    this.methodCalled('clearNtpPromoPreferences');
     return Promise.resolve({errorMessage: ''});
   }
 

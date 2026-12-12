@@ -31,6 +31,17 @@ import type {PropertyValues} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 import {BrowserProxyImpl} from './browser_proxy.js';
 import {getCss} from './history_item.css.js';
 import {getHtml} from './history_item.html.js';
+// <if expr="not is_android">
+import {eventToClickModifiers} from './mouse_event_util.js';
+// </if>
+
+// TODO(crbug.com/595528329): Remove the visit groups (this interface,
+// getCriticalActionGroups_() and their template and styles) once separate
+// visits are no longer merged into one entry.
+interface CriticalActionVisitGroup {
+  visitTime: Date;
+  actions: Array<{action: CriticalAction, flatIndex: number}>;
+}
 
 export interface HistoryItemElement {
   $: {
@@ -331,8 +342,49 @@ export class HistoryItemElement extends HistoryItemElementBase {
                            'HistoryPage_CriticalActionsCollapsed');
   }
 
-  protected getCriticalActions_(): CriticalAction[] {
+  private getCriticalActions_(): CriticalAction[] {
     return this.item?.criticalActions || [];
+  }
+
+  /**
+   * Groups `item.criticalActions` by visit boundaries (`isFirstInVisit`) while
+   * preserving each action's flat index for click handlers and element IDs.
+   * In browse view, if the entry's latest visit had no critical actions, it's
+   * listed first, with no actions, since the row's time is hidden while
+   * expanded.
+   */
+  protected getCriticalActionGroups_(): CriticalActionVisitGroup[] {
+    const actions = this.getCriticalActions_();
+    const groups: CriticalActionVisitGroup[] = [];
+    for (let i = 0; i < actions.length; i++) {
+      const action = actions[i]!;
+      if (groups.length === 0 || action.isFirstInVisit) {
+        groups.push({
+          visitTime: action.visitTime,
+          actions: [],
+        });
+      }
+      groups[groups.length - 1]!.actions.push({action, flatIndex: i});
+    }
+    // Search results keep their date on the row, so they don't need it. The
+    // entry's `time` is its latest visit's exact time, so visits in the same
+    // minute aren't mistaken for one.
+    if (this.item && !this.searchTerm && groups.length > 0) {
+      const latestVisitTime = new Date(this.item.time);
+      if (groups[0]!.visitTime.getTime() !== latestVisitTime.getTime()) {
+        groups.unshift({visitTime: latestVisitTime, actions: []});
+      }
+    }
+    return groups;
+  }
+
+  /**
+   * Formats a visit's time as hours and minutes, in the user's locale and its
+   * 12- or 24-hour clock.
+   */
+  protected getVisitTimeText_(visitTime: Date): string {
+    return visitTime.toLocaleTimeString(
+        undefined, {hour: 'numeric', minute: '2-digit'});
   }
 
   protected hasLinkout_(action: CriticalAction): boolean {
@@ -342,6 +394,15 @@ export class HistoryItemElement extends HistoryItemElementBase {
   protected getCriticalActionAriaLabel_(action: CriticalAction): string {
     return loadTimeData.getStringF(
         'criticalActionLinkoutA11yLabel', action.tooltip);
+  }
+
+  protected getCriticalActionAriaDescribedBy_(
+      action: CriticalAction, flatIndex: number, groupIndex: number): string {
+    const ids = [`critical-action-time-${groupIndex}`];
+    if (this.hasLinkout_(action)) {
+      ids.push(`critical-action-icon-${flatIndex}`);
+    }
+    return ids.join(' ');
   }
 
   protected onCriticalActionClick_(e: Event) {
@@ -414,7 +475,7 @@ export class HistoryItemElement extends HistoryItemElementBase {
   /**
    * Record metrics when a result is clicked.
    */
-  protected onLinkClick_() {
+  protected onLinkClick_(_e: MouseEvent) {
     const browserProxy = BrowserProxyImpl.getInstance();
     browserProxy.recordAction('EntryLinkClick');
 
@@ -422,14 +483,31 @@ export class HistoryItemElement extends HistoryItemElementBase {
       browserProxy.recordAction('SearchResultClick');
     }
 
+    // <if expr="not is_android">
+    // Route non-privileged desktop entry clicks through the browser so Pick Up
+    // revisit tracking starts synchronously with navigation (supporting
+    // foreground modifiers like Shift+Click without racing WebUI teardown).
+    // Privileged file:/about: links continue to be handled by app.ts's
+    // document listener.
+    if (!_e.defaultPrevented && (_e.button === 0 || _e.button === 1) &&
+        this.item?.url) {
+      const anchor = _e.currentTarget as HTMLAnchorElement;
+      if (anchor.protocol !== 'file:' && anchor.protocol !== 'about:') {
+        _e.preventDefault();
+        browserProxy.handler.openHistoryEntry(
+            this.item.url, eventToClickModifiers(_e));
+      }
+    }
+    // </if>
+
     this.fire('record-history-link-click', {
       resultType: HistoryResultType.TRADITIONAL,
       index: this.index,
     });
   }
 
-  protected onLinkAuxclick_() {
-    this.onLinkClick_();
+  protected onLinkAuxclick_(e: MouseEvent) {
+    this.onLinkClick_(e);
   }
 
   protected onLinkContextmenu_() {

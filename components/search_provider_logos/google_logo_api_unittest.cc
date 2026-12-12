@@ -5,11 +5,13 @@
 #include "components/search_provider_logos/google_logo_api.h"
 
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/path_service.h"
+#include "base/strings/string_util.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "url/gurl.h"
@@ -27,16 +29,19 @@ TEST(GoogleNewLogoApiTest, UsesHttps) {
   EXPECT_EQ(GURL("https://www.google.com.cn/async/ddljson"),
             GetGoogleDoodleURL(GURL("https://www.google.com.cn")));
 
-  // But "http://" gets replaced by "https://".
+  // "http://" gets replaced by "https://", including for .cn.
   EXPECT_EQ(GURL("https://www.google.com/async/ddljson"),
             GetGoogleDoodleURL(GURL("http://www.google.com")));
   EXPECT_EQ(GURL("https://www.google.de/async/ddljson"),
             GetGoogleDoodleURL(GURL("http://www.google.de")));
-  // ...except for .cn, which is allowed to keep "http://".
-  EXPECT_EQ(GURL("http://www.google.cn/async/ddljson"),
+  EXPECT_EQ(GURL("https://www.google.cn/async/ddljson"),
             GetGoogleDoodleURL(GURL("http://www.google.cn")));
-  EXPECT_EQ(GURL("http://www.google.com.cn/async/ddljson"),
+  EXPECT_EQ(GURL("https://www.google.com.cn/async/ddljson"),
             GetGoogleDoodleURL(GURL("http://www.google.com.cn")));
+
+  // Non-HTTP(S) schemes are rejected.
+  EXPECT_EQ(GURL(), GetGoogleDoodleURL(GURL("file:///etc/hosts")));
+  EXPECT_EQ(GURL(), GetGoogleDoodleURL(GURL("javascript:alert(1)")));
 }
 
 TEST(GoogleNewLogoApiTest, AppendPreliminaryParamsParsing) {
@@ -127,54 +132,43 @@ TEST(GoogleNewLogoApiTest, DoesNotResolveAbsoluteUrl) {
 }
 
 TEST(GoogleNewLogoApiTest, RequiresHttpsForContainedUrls) {
-  const GURL base_url("https://base.doo/");
-  const std::string json = R"json()]}'
+  constexpr const char* kDisallowedUrls[] = {
+      "http://www.doodle.com/target",
+      "javascript:alert(1)",
+      "chrome://settings",
+      "file:///etc/hosts",
+      "data:text/html,hi",
+  };
+  auto expect_rejected = [](const GURL& base_url, const char* url) {
+    SCOPED_TRACE(base_url.spec() + " -> " + url);
+    const std::string json = base::ReplaceStringPlaceholders(
+        R"json()]}'
 {
   "ddljson": {
     "doodle_type": "INTERACTIVE",
-    "target_url": "http://www.doodle.com/target",
-    "fullpage_interactive_url": "http://www.doodle.com/interactive",
+    "target_url": "$1",
+    "fullpage_interactive_url": "$1",
     "iframe_width_px": 500,
     "iframe_height_px": 200
   }
-})json";
+})json",
+        {url}, nullptr);
 
-  bool failed = false;
-  std::unique_ptr<EncodedLogo> logo =
-      ParseDoodleLogoResponse(base_url, json, base::Time(), &failed);
+    bool failed = false;
+    std::unique_ptr<EncodedLogo> logo =
+        ParseDoodleLogoResponse(base_url, json, base::Time(), &failed);
 
-  ASSERT_FALSE(failed);
-  ASSERT_TRUE(logo);
-  // Since the base URL is secure https://, the contained non-secure http://
-  // URLs should be ignored.
-  EXPECT_EQ(GURL(), logo->metadata.on_click_url);
-  EXPECT_EQ(GURL(), logo->metadata.full_page_url);
-}
+    ASSERT_FALSE(failed);
+    ASSERT_TRUE(logo);
+    EXPECT_EQ(GURL(), logo->metadata.on_click_url);
+    EXPECT_EQ(GURL(), logo->metadata.full_page_url);
+  };
 
-TEST(GoogleNewLogoApiTest, AcceptsHttpForContainedUrlsIfBaseInsecure) {
-  const GURL base_url("http://base.doo/");
-  const std::string json = R"json()]}'
-{
-  "ddljson": {
-    "doodle_type": "INTERACTIVE",
-    "target_url": "http://www.doodle.com/target",
-    "fullpage_interactive_url": "http://www.doodle.com/interactive",
-    "iframe_width_px": 500,
-    "iframe_height_px": 200
+  for (const char* url : kDisallowedUrls) {
+    expect_rejected(GURL("https://base.doo/"), url);
+    expect_rejected(GURL("http://base.doo/"), url);
   }
-})json";
-
-  bool failed = false;
-  std::unique_ptr<EncodedLogo> logo =
-      ParseDoodleLogoResponse(base_url, json, base::Time(), &failed);
-
-  ASSERT_FALSE(failed);
-  ASSERT_TRUE(logo);
-  // Since the base URL itself is non-secure http://, the contained non-secure
-  // URLs should also be accepted.
-  EXPECT_EQ(GURL("http://www.doodle.com/target"), logo->metadata.on_click_url);
-  EXPECT_EQ(GURL("http://www.doodle.com/interactive"),
-            logo->metadata.full_page_url);
+  expect_rejected(GURL("http://base.doo/"), "/relative_path");
 }
 
 TEST(GoogleNewLogoApiTest, ParsesStaticImage) {
@@ -755,6 +749,161 @@ TEST(GoogleNewLogoApiTest, ParsesCapturedApiResult) {
     bool has_image_data = logo && logo->encoded_image.get();
     EXPECT_EQ(has_image_data, test_case.has_image_data) << test_case.file;
   }
+}
+
+TEST(GoogleNewLogoApiTest, ParseDoodleLogResponseAllFields) {
+  const GURL base_url("https://www.google.com/");
+  const std::string json = R"json()]}'
+  {
+    "ddllog": {
+      "target_url_params": "ved=0ahUKEwi123&ictx=3",
+      "interaction_log_url": "/gen_204?atyp=i&ved=0ahUKEwi123",
+      "encoded_ei": "baz_ei"
+    }
+  })json";
+
+  std::optional<DoodleLogResponse> parsed =
+      ParseDoodleLogResponse(base_url, json);
+  ASSERT_TRUE(parsed.has_value());
+  EXPECT_EQ("ved=0ahUKEwi123&ictx=3", parsed->target_url_params);
+  EXPECT_EQ(GURL("https://www.google.com/gen_204?atyp=i&ved=0ahUKEwi123"),
+            parsed->interaction_log_url);
+  EXPECT_EQ("baz_ei", parsed->encoded_ei);
+}
+
+TEST(GoogleNewLogoApiTest, ParseDoodleLogResponseTargetUrlParamsOnly) {
+  const GURL base_url("https://www.google.com/");
+  const std::string json = R"json()]}'
+  {
+    "ddllog": {
+      "target_url_params": "ved=0ahUKEwi123"
+    }
+  })json";
+
+  std::optional<DoodleLogResponse> parsed =
+      ParseDoodleLogResponse(base_url, json);
+  ASSERT_TRUE(parsed.has_value());
+  EXPECT_EQ("ved=0ahUKEwi123", parsed->target_url_params);
+  EXPECT_EQ(std::nullopt, parsed->interaction_log_url);
+  EXPECT_EQ(std::nullopt, parsed->encoded_ei);
+}
+
+TEST(GoogleNewLogoApiTest, ParseDoodleLogResponseInteractionLogUrlOnly) {
+  const GURL base_url("https://www.google.co.uk/");
+  const std::string json = R"json()]}'
+  {
+    "ddllog": {
+      "interaction_log_url": "/gen_204?atyp=i&ved=abc"
+    }
+  })json";
+
+  std::optional<DoodleLogResponse> parsed =
+      ParseDoodleLogResponse(base_url, json);
+  ASSERT_TRUE(parsed.has_value());
+  EXPECT_EQ(std::nullopt, parsed->target_url_params);
+  EXPECT_EQ(GURL("https://www.google.co.uk/gen_204?atyp=i&ved=abc"),
+            parsed->interaction_log_url);
+  EXPECT_EQ(std::nullopt, parsed->encoded_ei);
+
+  const std::string relative_no_slash_json = R"json()]}'
+  {
+    "ddllog": {
+      "interaction_log_url": "gen_204?atyp=i&ved=abc"
+    }
+  })json";
+  std::optional<DoodleLogResponse> parsed_root =
+      ParseDoodleLogResponse(base_url, relative_no_slash_json);
+  ASSERT_TRUE(parsed_root.has_value());
+  EXPECT_EQ(GURL("https://www.google.co.uk/gen_204?atyp=i&ved=abc"),
+            parsed_root->interaction_log_url);
+}
+
+TEST(GoogleNewLogoApiTest, ParseDoodleLogResponseAbsoluteInteractionUrl) {
+  const GURL base_url("https://www.google.com/");
+  const std::string json = R"json()]}'
+  {
+    "ddllog": {
+      "interaction_log_url": "https://logs.google.com/gen_204?ved=abc"
+    }
+  })json";
+
+  std::optional<DoodleLogResponse> parsed =
+      ParseDoodleLogResponse(base_url, json);
+  ASSERT_TRUE(parsed.has_value());
+  EXPECT_EQ(GURL("https://logs.google.com/gen_204?ved=abc"),
+            parsed->interaction_log_url);
+}
+
+TEST(GoogleNewLogoApiTest, ParseDoodleLogResponseRejectsInsecureOrNonHttpUrls) {
+  const GURL https_base("https://www.google.com/");
+  const std::string http_downgrade_json = R"json()]}'
+  {
+    "ddllog": {
+      "interaction_log_url": "http://www.google.com/gen_204?ved=abc"
+    }
+  })json";
+  std::optional<DoodleLogResponse> downgraded =
+      ParseDoodleLogResponse(https_base, http_downgrade_json);
+  ASSERT_TRUE(downgraded.has_value());
+  EXPECT_EQ(std::nullopt, downgraded->interaction_log_url);
+
+  const std::string javascript_json = R"json()]}'
+  {
+    "ddllog": {
+      "interaction_log_url": "javascript:alert(1)"
+    }
+  })json";
+  std::optional<DoodleLogResponse> js_result =
+      ParseDoodleLogResponse(GURL("http://www.google.cn/"), javascript_json);
+  ASSERT_TRUE(js_result.has_value());
+  EXPECT_EQ(std::nullopt, js_result->interaction_log_url);
+}
+
+TEST(GoogleNewLogoApiTest, ParseDoodleLogResponseRejectsHttpWhenBaseIsHttp) {
+  const GURL http_base("http://www.google.cn/");
+  const std::string json = R"json()]}'
+  {
+    "ddllog": {
+      "interaction_log_url": "http://www.google.cn/gen_204?ved=abc"
+    }
+  })json";
+
+  std::optional<DoodleLogResponse> parsed =
+      ParseDoodleLogResponse(http_base, json);
+  ASSERT_TRUE(parsed.has_value());
+  EXPECT_EQ(std::nullopt, parsed->interaction_log_url);
+}
+
+TEST(GoogleNewLogoApiTest, ParseDoodleLogResponseEmptyFields) {
+  const GURL base_url("https://www.google.com/");
+  const std::string json = R"json()]}'
+  {
+    "ddllog": {
+      "target_url_params": "",
+      "interaction_log_url": "",
+      "encoded_ei": ""
+    }
+  })json";
+
+  std::optional<DoodleLogResponse> parsed =
+      ParseDoodleLogResponse(base_url, json);
+  ASSERT_TRUE(parsed.has_value());
+  EXPECT_EQ(std::nullopt, parsed->target_url_params);
+  EXPECT_EQ(std::nullopt, parsed->interaction_log_url);
+  EXPECT_EQ(std::nullopt, parsed->encoded_ei);
+}
+
+TEST(GoogleNewLogoApiTest, ParseDoodleLogResponseMalformedInputs) {
+  const GURL base_url("https://www.google.com/");
+
+  EXPECT_EQ(std::nullopt, ParseDoodleLogResponse(base_url, ""));
+  EXPECT_EQ(std::nullopt, ParseDoodleLogResponse(base_url, ")]}"));
+  EXPECT_EQ(std::nullopt, ParseDoodleLogResponse(base_url, R"({"ddllog":{}})"));
+  EXPECT_EQ(std::nullopt, ParseDoodleLogResponse(base_url, ")]}'not json"));
+  EXPECT_EQ(std::nullopt, ParseDoodleLogResponse(base_url, ")]}'[]"));
+  EXPECT_EQ(std::nullopt, ParseDoodleLogResponse(base_url, ")]}'{}"));
+  EXPECT_EQ(std::nullopt,
+            ParseDoodleLogResponse(base_url, R"()]}'{"ddllog":"invalid"})"));
 }
 
 }  // namespace search_provider_logos

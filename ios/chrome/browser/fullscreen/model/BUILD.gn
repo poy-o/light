@@ -20,13 +20,15 @@ source_set("model") {
     "//ios/chrome/browser/shared/public/commands",
     "//ios/chrome/browser/shared/public/features",
     "//ios/chrome/common:timing",
-    "//ios/web/common:critically_damped_spring",
   ]
 }
 
 source_set("unit_tests") {
   testonly = true
-  sources = [ "fullscreen_browser_agent_unittest.mm" ]
+  sources = [
+    "fullscreen_browser_agent_unittest.mm",
+    "fullscreen_progress_animator_unittest.mm",
+  ]
   deps = [
     ":model",
     "//base",
@@ -37,5 +39,6 @@ source_set("unit_tests") {
     "//ios/chrome/browser/shared/public/features",
     "//ios/chrome/common:timing",
     "//testing/gtest",
+    "//third_party/ocmock",
   ]
 }

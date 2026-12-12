@@ -39,6 +39,7 @@
 #include "content/browser/service_worker/service_worker_metrics.h"
 #include "content/browser/service_worker/service_worker_ping_controller.h"
 #include "content/browser/service_worker/service_worker_registration.h"
+#include "content/browser/service_worker/service_worker_request_id.h"
 #include "content/browser/service_worker/service_worker_script_cache_map.h"
 #include "content/browser/service_worker/service_worker_update_checker.h"
 #include "content/common/content_export.h"
@@ -119,6 +120,17 @@ FORWARD_DECLARE_TEST(ServiceWorkerVersionTest,
                      DefaultTimeoutRequestDoesNotAffectMaxTimeoutRequest);
 FORWARD_DECLARE_TEST(ServiceWorkerVersionTest, Doom);
 FORWARD_DECLARE_TEST(ServiceWorkerVersionTest, SetStatus_ReentrantSkipWaiting);
+FORWARD_DECLARE_TEST(ServiceWorkerVersionTest,
+                     FinishRequestWithFetchCount_ReentrantOnNoWork);
+FORWARD_DECLARE_TEST(ServiceWorkerVersionTest,
+                     FinishRequestWithFetchCount_ReentrantStopWorker);
+FORWARD_DECLARE_TEST(ServiceWorkerVersionTest,
+                     OnTimeoutTimer_DeterministicOrderAndReentrantMutation);
+FORWARD_DECLARE_TEST(ServiceWorkerVersionTest,
+                     OnTimeoutTimer_ReentrantStopWorker);
+FORWARD_DECLARE_TEST(ServiceWorkerVersionTest,
+                     OnTimeoutTimer_ReentrantSyncStopWorker);
+FORWARD_DECLARE_TEST(ServiceWorkerVersionTest, LegacyRequestTimeoutsKillSwitch);
 }  // namespace service_worker_version_unittest
 
 FORWARD_DECLARE_TEST(ServiceWorkerRegistryTest, ScriptResponseTime);
@@ -357,13 +369,13 @@ class CONTENT_EXPORT ServiceWorkerVersion
       StatusCallback callback);
 
   // Like StartRequest(), but marks the request for soft-update on completion.
-  int StartRequestForFunctionalEvent(
+  ServiceWorkerRequestId StartRequestForFunctionalEvent(
       ServiceWorkerMetrics::EventType event_type,
       StatusCallback error_callback);
 
   // Like StartRequestWithCustomTimeout(), but marks the request for
   // soft-update on completion.
-  int StartRequestForFunctionalEventWithCustomTimeout(
+  ServiceWorkerRequestId StartRequestForFunctionalEventWithCustomTimeout(
       ServiceWorkerMetrics::EventType event_type,
       StatusCallback error_callback,
       const base::TimeDelta& timeout,
@@ -396,8 +408,9 @@ class CONTENT_EXPORT ServiceWorkerVersion
   // call FinishRequest. EXCEPTION: If CreateSimpleEventCallback() is used,
   // `error_callback` is always called, even in the case of success.
   // TODO(http://crbug.com/1251834): Clean up this exception.
-  int StartRequest(ServiceWorkerMetrics::EventType event_type,
-                   StatusCallback error_callback);
+  ServiceWorkerRequestId StartRequest(
+      ServiceWorkerMetrics::EventType event_type,
+      StatusCallback error_callback);
 
   // Same as StartRequest, but allows the caller to specify a custom timeout for
   // the event, as well as the behavior for when the request times out.
@@ -406,10 +419,11 @@ class CONTENT_EXPORT ServiceWorkerVersion
   // They are just ignored. Timeouts can be added to the
   // blink::mojom::ServiceWorker interface instead (see DispatchSyncEvent for an
   // example).
-  int StartRequestWithCustomTimeout(ServiceWorkerMetrics::EventType event_type,
-                                    StatusCallback error_callback,
-                                    const base::TimeDelta& timeout,
-                                    TimeoutBehavior timeout_behavior);
+  ServiceWorkerRequestId StartRequestWithCustomTimeout(
+      ServiceWorkerMetrics::EventType event_type,
+      StatusCallback error_callback,
+      const base::TimeDelta& timeout,
+      TimeoutBehavior timeout_behavior);
 
   // Starts a request of type EventType::EXTERNAL_REQUEST.
   // Provides a mechanism to external clients to keep the worker running.
@@ -426,11 +440,11 @@ class CONTENT_EXPORT ServiceWorkerVersion
   // Pass the result of the event to |was_handled|, which is used to record
   // statistics based on the event status.
   // TODO(mek): Use something other than a bool for event status.
-  bool FinishRequest(int request_id, bool was_handled);
+  bool FinishRequest(ServiceWorkerRequestId request_id, bool was_handled);
 
   // Like FinishRequest(), but includes a count of how many fetches were
   // performed by the script while handling the event.
-  bool FinishRequestWithFetchCount(int request_id,
+  bool FinishRequestWithFetchCount(ServiceWorkerRequestId request_id,
                                    bool was_handled,
                                    uint32_t fetch_count);
 
@@ -442,11 +456,12 @@ class CONTENT_EXPORT ServiceWorkerVersion
   // through blink::mojom::ServiceWorker as finished for the |request_id|.
   // Simple event means those events expecting a response with only a status
   // code and the dispatch time. See service_worker.mojom.
-  SimpleEventCallback CreateSimpleEventCallback(int request_id);
+  SimpleEventCallback CreateSimpleEventCallback(
+      ServiceWorkerRequestId request_id);
 
   // Creates a callback for handling the completion of push events dispatched
   // through blink::mojom::ServiceWorker as finished for the |request_id|.
-  PushEventCallback CreatePushEventCallback(int request_id);
+  PushEventCallback CreatePushEventCallback(ServiceWorkerRequestId request_id);
 
   // This must be called when is_endpoint_ready() returns true, which is after
   // InitializeGlobalScope() is called.
@@ -582,7 +597,19 @@ class CONTENT_EXPORT ServiceWorkerVersion
     network_restrictions_id_ = network_restrictions_id;
   }
 
-  void MaybeRegisterNetworkRestrictions(base::OnceClosure callback);
+  // Returns true if this version has Connection-Allowlist policies that still
+  // need to be registered with the Network Service.
+  bool NeedsNetworkRestrictionsRegistration() const;
+
+  // Registers this version's network restrictions (e.g., Connection-Allowlist)
+  // with the Network Service if needed and runs `callback` once ready.
+  // `callback` may be executed synchronously (before this method returns) when
+  // registration is not needed or `this` is already being destroyed.
+  // `callback` receives true if this version is still alive (not in its
+  // destructor) once restrictions have been registered (or if none were
+  // needed), or false if registration was aborted by `~ServiceWorkerVersion()`.
+  void MaybeRegisterNetworkRestrictions(
+      base::OnceCallback<void(bool)> callback);
 
   // Returns the reason the embedded worker failed to start, using internal
   // information that may not be available to the caller. Returns
@@ -818,9 +845,10 @@ class CONTENT_EXPORT ServiceWorkerVersion
   // Timeout for a request to be handled.
   static constexpr base::TimeDelta kRequestTimeout = base::Minutes(5);
 
-  // Checks if there is an active and pending event that allows the worker to
-  // open a new window or focus an existing one.
-  bool HasPendingWindowInteractionEvent();
+  // Consumes the earliest pending `NOTIFICATION_CLICK` in-flight request within
+  // `blink::kPopupCapabilityDelegationLifespan` to allow a single `kPopup`
+  // capability delegation, if available and not from a fenced frame.
+  bool ConsumePendingNotificationClickForPopupDelegation();
 
   base::WeakPtr<ServiceWorkerVersion> GetWeakPtr();
 
@@ -919,6 +947,24 @@ class CONTENT_EXPORT ServiceWorkerVersion
   FRIEND_TEST_ALL_PREFIXES(
       service_worker_version_unittest::ServiceWorkerVersionTest,
       SetStatus_ReentrantSkipWaiting);
+  FRIEND_TEST_ALL_PREFIXES(
+      service_worker_version_unittest::ServiceWorkerVersionTest,
+      FinishRequestWithFetchCount_ReentrantOnNoWork);
+  FRIEND_TEST_ALL_PREFIXES(
+      service_worker_version_unittest::ServiceWorkerVersionTest,
+      FinishRequestWithFetchCount_ReentrantStopWorker);
+  FRIEND_TEST_ALL_PREFIXES(
+      service_worker_version_unittest::ServiceWorkerVersionTest,
+      OnTimeoutTimer_DeterministicOrderAndReentrantMutation);
+  FRIEND_TEST_ALL_PREFIXES(
+      service_worker_version_unittest::ServiceWorkerVersionTest,
+      OnTimeoutTimer_ReentrantStopWorker);
+  FRIEND_TEST_ALL_PREFIXES(
+      service_worker_version_unittest::ServiceWorkerVersionTest,
+      OnTimeoutTimer_ReentrantSyncStopWorker);
+  FRIEND_TEST_ALL_PREFIXES(
+      service_worker_version_unittest::ServiceWorkerVersionTest,
+      LegacyRequestTimeoutsKillSwitch);
   FRIEND_TEST_ALL_PREFIXES(ServiceWorkerRegistryTest, ScriptResponseTime);
   FRIEND_TEST_ALL_PREFIXES(ServiceWorkerBrowserTest,
                            WarmUpAndStartServiceWorker);
@@ -927,25 +973,25 @@ class CONTENT_EXPORT ServiceWorkerVersion
   FRIEND_TEST_ALL_PREFIXES(ServiceWorkerFetchDispatcherBrowserTest,
                            FetchEventTimeout);
 
-  // Contains timeout info for InflightRequest.
-  struct InflightRequestTimeoutInfo {
-    InflightRequestTimeoutInfo(int id,
-                               ServiceWorkerMetrics::EventType event_type,
+  // Contains timeout info for `InflightRequest`. Used by `OnTimeoutTimer()` to
+  // snapshot expired requests, and as the element type of `request_timeouts_`
+  // when `features::kServiceWorkerInlineRequestTimeouts` is disabled.
+  struct CONTENT_EXPORT InflightRequestTimeoutInfo {
+    InflightRequestTimeoutInfo(ServiceWorkerRequestId id,
                                const base::TimeTicks& expiration_time,
                                TimeoutBehavior timeout_behavior);
     ~InflightRequestTimeoutInfo();
-    // Compares |expiration_time|, or |id| if |expiration_time| is the same.
+    // Compares `expiration_time`, or `id` if `expiration_time` is the same.
     bool operator<(const InflightRequestTimeoutInfo& other) const;
 
-    const int id;
-    const ServiceWorkerMetrics::EventType event_type;
-    const base::TimeTicks expiration_time;
-    const TimeoutBehavior timeout_behavior;
+    ServiceWorkerRequestId id;
+    base::TimeTicks expiration_time;
+    TimeoutBehavior timeout_behavior;
   };
 
   // Keeps track of the status of each request, which starts at StartRequest()
   // and ends at FinishRequest().
-  struct InflightRequest {
+  struct CONTENT_EXPORT InflightRequest {
     // TODO(crbug.com/40864997): Remove this macro once we identified the cause
     // of the bug.
     SANITIZED_OBJECT();
@@ -954,19 +1000,30 @@ class CONTENT_EXPORT ServiceWorkerVersion
     InflightRequest(StatusCallback error_callback,
                     base::Time time,
                     const base::TimeTicks& time_ticks,
-                    ServiceWorkerMetrics::EventType event_type);
+                    ServiceWorkerMetrics::EventType event_type,
+                    const base::TimeTicks& expiration_time,
+                    TimeoutBehavior timeout_behavior);
     ~InflightRequest();
 
     StatusCallback error_callback;
     base::Time start_time;
     base::TimeTicks start_time_ticks;
     ServiceWorkerMetrics::EventType event_type;
+    // Time at which this request times out. `base::TimeTicks::Max()`
+    // (`is_max()`) indicates the request never times out and is preserved by
+    // `SetAllRequestExpirations()`; a null `base::TimeTicks` (`is_null()`)
+    // temporarily disables timeout while DevTools is attached.
+    base::TimeTicks expiration_time;
+    TimeoutBehavior timeout_behavior;
     // When true, FinishRequestWithFetchCount() will check for a stale
     // registration and schedule a soft update (spec step 8).
     bool soft_update_on_completion = false;
-    // Points to this request's entry in |request_timeouts_|. Please invalidate
-    // this when the corresponding entry is removed from `request_timeouts_`.
-    // TODO(crbug.com/499449324): Refactor this code by simplifying ownerships.
+    // True if this NOTIFICATION_CLICK request has already delegated the
+    // `kPopup` capability via `Client#postMessage({delegate: 'popup'})`.
+    bool popup_delegated = false;
+    // Points to this request's entry in `request_timeouts_` when
+    // `features::kServiceWorkerInlineRequestTimeouts` is disabled.
+    // TODO(crbug.com/499449324): Remove once the kill switch is removed.
     std::optional<std::set<InflightRequestTimeoutInfo>::iterator> timeout_iter;
   };
 
@@ -982,7 +1039,6 @@ class CONTENT_EXPORT ServiceWorkerVersion
   // The following methods all rely on the internal |tick_clock_| for the
   // current time.
   void RestartTick(base::TimeTicks* time) const;
-  bool RequestExpired(const base::TimeTicks& expiration_time) const;
   base::TimeDelta GetTickDuration(const base::TimeTicks& time) const;
 
   // EmbeddedWorkerInstance::Listener overrides:
@@ -1101,19 +1157,21 @@ class CONTENT_EXPORT ServiceWorkerVersion
   // Callback function for simple events dispatched through mojo interface
   // blink::mojom::ServiceWorker. Use CreateSimpleEventCallback() to
   // create a callback for a given |request_id|.
-  void OnSimpleEventFinished(int request_id,
+  void OnSimpleEventFinished(ServiceWorkerRequestId request_id,
                              blink::mojom::ServiceWorkerEventStatus status);
 
   // Callback function for push events dispatched through mojo interface
   // blink::mojom::ServiceWorker.
   void OnPushEventFinished(
-      int request_id,
+      ServiceWorkerRequestId request_id,
       blink::mojom::ServiceWorkerEventStatus status,
       const std::optional<std::vector<GURL>>& requested_urls);
 
   // The timeout timer periodically calls OnTimeoutTimer, which stops the worker
   // if it is excessively idle or unresponsive to ping.
   void StartTimeoutTimer();
+  // Must not be called while `in_dtor_` is true, because this method may
+  // invoke ScheduleUpdate() when `stale_time_` is set.
   void StopTimeoutTimer();
   void OnTimeoutTimer();
   void SetTimeoutTimerInterval(base::TimeDelta interval);
@@ -1132,7 +1190,7 @@ class CONTENT_EXPORT ServiceWorkerVersion
 
   // The caller of MaybeTimeoutRequest must increase reference count of |this|
   // to avoid it deleted during the execution.
-  bool MaybeTimeoutRequest(const InflightRequestTimeoutInfo& info);
+  bool MaybeTimeoutRequest(ServiceWorkerRequestId request_id);
   void SetAllRequestExpirations(const base::TimeTicks& expiration_time);
 
   // Sets |stale_time_| if this worker is stale, causing an update to eventually
@@ -1143,9 +1201,13 @@ class CONTENT_EXPORT ServiceWorkerVersion
       blink::ServiceWorkerStatusCode status,
       scoped_refptr<ServiceWorkerRegistration> registration);
 
+  // Handles worker stop or detach cleanup. Must not be called while `in_dtor_`
+  // is true, because this method retains a strong reference to `this`.
   void OnStoppedInternal(blink::EmbeddedWorkerStatus old_status);
 
-  // Fires and clears all start callbacks.
+  // Invokes and clears all start and warm-up callbacks. Must not be called
+  // while `in_dtor_` is true, because this method retains a strong reference
+  // to `this` across callback invocations.
   void FinishStartWorker(blink::ServiceWorkerStatusCode status);
 
   // Removes any pending external request that has Uuid of |request_uuid|.
@@ -1171,6 +1233,10 @@ class CONTENT_EXPORT ServiceWorkerVersion
   void GetClientOnExecutionReady(const std::string& client_uuid,
                                  GetClientCallback callback,
                                  bool success);
+
+  // Checks if there is an active and pending event that allows the worker to
+  // open a new window or focus an existing one.
+  bool HasPendingWindowInteractionEvent();
 
   // Checks if there is an active and pending PAYMENT_REQUEST event
   // for the current service worker version.
@@ -1266,18 +1332,23 @@ class CONTENT_EXPORT ServiceWorkerVersion
   std::vector<base::OnceClosure> status_change_callbacks_;
 
   // Holds in-flight requests, including requests due to outstanding push,
-  // fetch, sync, etc. events.
-  base::IDMap<std::unique_ptr<InflightRequest>> inflight_requests_;
+  // fetch, sync, etc. events. Uses strongly-typed 64-bit keys generated by
+  // `request_id_generator_` because long-lived workers can exceed INT32_MAX
+  // requests over a browser session and stopping a worker does not reset IDs.
+  using InflightRequestMap =
+      base::IDMap<std::unique_ptr<InflightRequest>, ServiceWorkerRequestId>;
+  ServiceWorkerRequestId::Generator request_id_generator_;
+  InflightRequestMap inflight_requests_;
 
-  // Keeps track of in-flight requests for timeout purposes. Requests are sorted
-  // by their expiration time (soonest to expire at the beginning of the
-  // set). The timeout timer periodically checks |request_timeouts_| for entries
-  // that should time out.
+  // Legacy timeout index used only when
+  // `features::kServiceWorkerInlineRequestTimeouts` is disabled.
+  // TODO(crbug.com/499449324): Remove once the kill switch is removed.
   std::set<InflightRequestTimeoutInfo> request_timeouts_;
 
   // Container for pending external requests for this service worker.
   // (key, value): (request uuid, request id).
-  using RequestUUIDToRequestIDMap = std::map<base::Uuid, int>;
+  using RequestUUIDToRequestIDMap =
+      std::map<base::Uuid, ServiceWorkerRequestId>;
   RequestUUIDToRequestIDMap external_request_uuid_to_request_id_;
 
   // Monotonically increases for accepted external requests in this worker run.
@@ -1495,10 +1566,11 @@ class CONTENT_EXPORT ServiceWorkerVersion
   // Whether the network restrictions for this worker have been registered with
   // the network service.
   bool network_restrictions_registered_ = false;
-  // Callbacks passed to MaybeRegisterNetworkRestrictions() that are waiting
+  // Callbacks passed to `MaybeRegisterNetworkRestrictions()` that are waiting
   // for the registration, which is in flight iff this is non-empty. Run when
   // the registration is done, or by the destructor.
-  std::vector<base::OnceClosure> pending_network_restrictions_callbacks_;
+  std::vector<base::OnceCallback<void(bool)>>
+      pending_network_restrictions_callbacks_;
 
   base::WeakPtrFactory<ServiceWorkerVersion> weak_factory_{this};
 };

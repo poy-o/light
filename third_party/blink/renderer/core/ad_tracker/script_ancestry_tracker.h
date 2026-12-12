@@ -33,12 +33,6 @@ class ExecutionContext;
 class LazyStackTrace;
 class LocalFrame;
 
-enum class ScriptAncestryTrackerType : uint8_t {
-  kAd = 0,
-  kExtension = 1,
-  kMaxValue = kExtension,
-};
-
 // ScriptAncestryTracker provides the common functionality for classes (such as
 // AdTracker) that need to keep track of a subset of "marked" scripts and the
 // scripts that were later loaded by those marked scripts, transitively. It's
@@ -113,8 +107,10 @@ class CORE_EXPORT ScriptAncestryTracker
   void DidCallFunction(V8ScriptId script_id, bool is_nested) override;
   void DidCreateAsyncTask(probe::AsyncTaskContext* task_context,
                           LazyStackTrace& stack_trace) override;
-  void DidStartAsyncTask(probe::AsyncTaskContext* task_context) override;
-  void DidFinishAsyncTask(probe::AsyncTaskContext* task_context) override;
+  void DidCreateCallback(ScriptAncestryData& ancestry,
+                         LazyStackTrace& stack_trace) override;
+  void DidStartAsyncTask(const ScriptAncestryData& ancestry) override;
+  void DidFinishAsyncTask() override;
   void DidCreateFrame(LocalFrame* frame, LazyStackTrace& stack_trace) override;
   void DidSwapFrame(LocalFrame* old_frame, LocalFrame* new_frame) override;
 
@@ -148,17 +144,15 @@ class CORE_EXPORT ScriptAncestryTracker
   //    If the script at the top of the stack is an unmarked script and the API
   //    was invoked by a marked script, the stack is classified as marked.
   //
+  // Note: APIs in `ignore_monkey_patches` are only honored while execution is
+  // inside the corresponding native C++ API (tracked via
+  // `ScriptInitiationMonitor::ScopedNativeApiExecutionMonitor`).
+  //
   // Note: This function is not idempotent when `ignore_monkey_patches` is
   // non-empty, as it tracks the first call to an API within a synchronous task.
   std::optional<V8ScriptId> GetMarkedScriptInStack(
       LazyStackTrace& stack_trace,
       MonkeyPatchableApiSet ignore_monkey_patches = {});
-
-  static constexpr MonkeyPatchableApiSet kDomInsertionApis = {
-      MonkeyPatchableApi::kNodeAppendChild,
-      MonkeyPatchableApi::kNodeInsertBefore,
-      MonkeyPatchableApi::kElementAppend,
-  };
 
   virtual void Shutdown();
   void Trace(Visitor*) const override;

@@ -8,11 +8,12 @@
 #include "base/check_deref.h"
 #include "base/check_op.h"
 #include "third_party/blink/renderer/core/ad_tracker/lazy_stack_trace.h"
+#include "third_party/blink/renderer/core/ad_tracker/monkey_patchable_api.h"
 #include "third_party/blink/renderer/core/core_export.h"
+#include "third_party/blink/renderer/platform/bindings/callback_script_ancestry.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_set.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/heap/member.h"
-#include "third_party/blink/renderer/platform/loader/fetch/ad_tagging_utils.h"
 #include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 #include "third_party/blink/renderer/platform/wtf/vector.h"
@@ -21,6 +22,7 @@ namespace blink {
 
 class LocalFrame;
 class ExecutionContext;
+class ScriptState;
 
 namespace probe {
 class ExecuteScript;
@@ -78,11 +80,14 @@ class CORE_EXPORT ScriptInitiationMonitor
     // Called after a JS function call completes.
     virtual void DidCallFunction(V8ScriptId script_id, bool is_nested) = 0;
 
-    // Async task lifecycle hooks to track provenance across async boundaries.
+    // Async task / callback lifecycle hooks to track provenance across async
+    // boundaries.
     virtual void DidCreateAsyncTask(probe::AsyncTaskContext* task_context,
                                     LazyStackTrace& stack_trace) = 0;
-    virtual void DidStartAsyncTask(probe::AsyncTaskContext* task_context) = 0;
-    virtual void DidFinishAsyncTask(probe::AsyncTaskContext* task_context) = 0;
+    virtual void DidCreateCallback(ScriptAncestryData& ancestry,
+                                   LazyStackTrace& stack_trace) {}
+    virtual void DidStartAsyncTask(const ScriptAncestryData& ancestry) = 0;
+    virtual void DidFinishAsyncTask() = 0;
 
     // Frame lifecycle hooks to track provenance of child frames created by
     // marked scripts.
@@ -90,6 +95,9 @@ class CORE_EXPORT ScriptInitiationMonitor
                                 LazyStackTrace& stack_trace) {}
     virtual void DidSwapFrame(LocalFrame* old_frame, LocalFrame* new_frame) {}
   };
+
+  // Registers the callback ancestry capture hook with platform/bindings/.
+  static void Init();
 
   // Helper to retrieve the monitor from the current ExecutionContext.
   static ScriptInitiationMonitor* FromExecutionContext(ExecutionContext*);
@@ -132,6 +140,36 @@ class CORE_EXPORT ScriptInitiationMonitor
   // current thread isolate if the window is unavailable.
   v8::Isolate* GetIsolate() const;
 
+  // Stack-allocated RAII scope that restores captured script ancestry for the
+  // duration of a WebIDL callback invocation.
+  class CORE_EXPORT ScopedCallbackScriptAncestry {
+    STACK_ALLOCATED();
+
+   public:
+    ScopedCallbackScriptAncestry(ExecutionContext* execution_context,
+                                 const ScriptAncestryData* ancestry) {
+      if (!ancestry || !ancestry->HasAnyMarkedScript()) {
+        return;
+      }
+      Enter(execution_context, *ancestry);
+    }
+    ScopedCallbackScriptAncestry(const ScopedCallbackScriptAncestry&) = delete;
+    ScopedCallbackScriptAncestry& operator=(
+        const ScopedCallbackScriptAncestry&) = delete;
+    ~ScopedCallbackScriptAncestry() {
+      if (monitor_) {
+        Exit();
+      }
+    }
+
+   private:
+    void Enter(ExecutionContext* execution_context,
+               const ScriptAncestryData& ancestry);
+    void Exit();
+
+    ScriptInitiationMonitor* monitor_ = nullptr;
+  };
+
   // Stack-allocated RAII scope used to tag synchronous script
   // compilation/execution initiated by extension injectors.
   class ScopedInjectedExtensionScriptExecution {
@@ -158,6 +196,49 @@ class CORE_EXPORT ScriptInitiationMonitor
     ScriptInitiationMonitor& monitor_;
   };
 
+  // Stack-allocated RAII scope that marks execution as being inside one or more
+  // native C++ implementations of monkey-patchable APIs (e.g.,
+  // Node::appendChild, Node::insertBefore, Node::append, History::pushState).
+  // Used to gate monkey-patch heuristics so that JS wrappers cannot exploit
+  // them outside the corresponding native API call.
+  class ScopedNativeApiExecutionMonitor {
+    STACK_ALLOCATED();
+
+   public:
+    // `monitor` may be nullptr (making this scope a no-op). If non-null,
+    // `monitor` must outlive this `ScopedNativeApiExecutionMonitor` instance.
+    ScopedNativeApiExecutionMonitor(ScriptInitiationMonitor* monitor,
+                                    MonkeyPatchableApiSet apis)
+        : monitor_(monitor) {
+      if (monitor_) {
+        previous_apis_ = monitor_->active_native_apis_;
+        monitor_->active_native_apis_.PutAll(apis);
+      }
+    }
+    ScopedNativeApiExecutionMonitor(ScriptInitiationMonitor* monitor,
+                                    MonkeyPatchableApi api)
+        : ScopedNativeApiExecutionMonitor(monitor, MonkeyPatchableApiSet{api}) {
+    }
+    ScopedNativeApiExecutionMonitor(const ScopedNativeApiExecutionMonitor&) =
+        delete;
+    ScopedNativeApiExecutionMonitor& operator=(
+        const ScopedNativeApiExecutionMonitor&) = delete;
+    ~ScopedNativeApiExecutionMonitor() {
+      if (monitor_) {
+        monitor_->active_native_apis_ = previous_apis_;
+      }
+    }
+
+   private:
+    ScriptInitiationMonitor* monitor_ = nullptr;
+    MonkeyPatchableApiSet previous_apis_;
+  };
+
+  // Returns the set of native C++ monkey-patchable APIs currently active on the
+  // call stack (excluding any nested JS execution triggered synchronously
+  // during those calls).
+  MonkeyPatchableApiSet ActiveNativeApis() const { return active_native_apis_; }
+
   // Returns the extension/injector ID for the currently executing injected
   // script, or an empty String if none.
   String CurrentScriptInjectorId() const {
@@ -169,6 +250,12 @@ class CORE_EXPORT ScriptInitiationMonitor
   void Trace(Visitor*) const;
 
  private:
+  static ScriptAncestryData CaptureCallbackScriptAncestry(
+      ScriptState& incumbent_script_state);
+  ScriptAncestryData CaptureCallbackAncestry();
+  void DidStartAsyncTask(const ScriptAncestryData& ancestry);
+  void DidFinishAsyncTask();
+
   void EnterInjectedExtensionScriptExecution(const String& script_injector_id) {
     injected_script_injector_ids_.emplace_back(script_injector_id);
   }
@@ -181,6 +268,8 @@ class CORE_EXPORT ScriptInitiationMonitor
   Member<LocalFrame> local_root_;
   HeapHashSet<WeakMember<Observer>> observers_;
   Vector<String> injected_script_injector_ids_;
+  Vector<MonkeyPatchableApiSet, 8> saved_active_native_apis_;
+  MonkeyPatchableApiSet active_native_apis_;
 };
 
 }  // namespace blink

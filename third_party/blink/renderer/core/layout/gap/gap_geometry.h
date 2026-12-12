@@ -45,14 +45,6 @@ class CORE_EXPORT BlockedStatus {
   }
   inline void SetBlockedStatus(BlockStatusId status) { status_ |= status; }
 
-  inline bool operator&(BlockStatusId status) const {
-    return HasBlockedStatus(status);
-  }
-  inline BlockedStatus& operator|=(BlockStatusId status) {
-    SetBlockedStatus(status);
-    return *this;
-  }
-
  private:
   wtf_size_t status_{kNone};
 };
@@ -76,6 +68,8 @@ class CORE_EXPORT GapGeometry : public GarbageCollected<GapGeometry> {
     kFlex,
     kMultiColumn,
   };
+
+  enum class SegmentEndpoint { kStart, kEnd };
 
   // Describes how gap-decoration placement order differs from geometric
   // paint order. Used by both flex (`flex-wrap: wrap-reverse` /
@@ -492,24 +486,14 @@ class CORE_EXPORT GapGeometry : public GarbageCollected<GapGeometry> {
   // `is_cap_intersection` indicates whether the intersection is a cap (at a
   // container edge or a dangling interior endpoint with no visible crossing
   // decoration; https://github.com/w3c/csswg-drafts/issues/13697).
-  LayoutUnit ComputeInsetEnd(const ComputedStyle& style,
-                             bool is_cap_intersection,
-                             bool is_column_gap,
-                             bool is_main,
-                             bool has_joining_decoration,
-                             LayoutUnit cross_gap_width,
-                             LayoutUnit cross_decoration_width) const;
-
-  // `is_cap_intersection` indicates whether the intersection is a cap (at a
-  // container edge or a dangling interior endpoint with no visible crossing
-  // decoration; https://github.com/w3c/csswg-drafts/issues/13697).
-  LayoutUnit ComputeInsetStart(const ComputedStyle& style,
-                               bool is_cap_intersection,
-                               bool is_column_gap,
-                               bool is_main,
-                               bool has_joining_decoration,
-                               LayoutUnit cross_gap_width,
-                               LayoutUnit cross_decoration_width) const;
+  LayoutUnit ComputeInset(const ComputedStyle& style,
+                          SegmentEndpoint endpoint,
+                          bool is_cap_intersection,
+                          bool is_column_gap,
+                          bool is_main,
+                          bool has_joining_decoration,
+                          LayoutUnit cross_gap_width,
+                          LayoutUnit cross_decoration_width) const;
 
  protected:
   // Only the subclass for each container type can create or copy a
@@ -544,9 +528,13 @@ class CORE_EXPORT GapGeometry : public GarbageCollected<GapGeometry> {
   // Fills `intersections` for a grid or multicol main gap.
   // Kept in the base class because both containers have identical behavior.
   void GenerateMainIntersectionListForGridAndMulticol(
-      GridTrackSizingDirection direction,
       GapSegmentStateCursor& cursor,
       Vector<GapIntersection>& intersections) const;
+
+  // Returns one flex line's or grid lane's range in this geometry's flattened
+  // `CrossGap` list. `owner_index` identifies the main gap after the owner, or
+  // `main_gaps_.size()` for the trailing owner.
+  GapIndexRange CrossGapRangeForOwner(wtf_size_t owner_index) const;
 
   // Each `column-rule-*` and `row-rule-*` property can hold a list of values.
   // Layout assigns these values to the cross gaps of the whole container, one
@@ -602,11 +590,22 @@ class CORE_EXPORT GapGeometry : public GarbageCollected<GapGeometry> {
   // Returns the number of row gap slots across all fragments. A gap suppressed
   // at a break still takes a slot, so later gaps keep their assigned values.
   // Returns `std::nullopt` if this container does not fragment row gaps.
-  // `box_fragment` must be part of a fragmented box.
+  // `box_fragment` must be part of a fragmented box. Subclasses that return a
+  // count must also override `StitchedRowGapIndex()`.
   virtual std::optional<wtf_size_t> StitchedRowGapCount(
       const PhysicalBoxFragment& box_fragment) const {
     return std::nullopt;
   }
+
+  // Converts a fragment-relative paint-order row-gap index (excluding
+  // non-paintable gaps) to its index across the whole container. Called only
+  // when `StitchedRowGapCount()` returns a count. `box_fragment` must be part
+  // of a fragmented box. `cross_gap_owner_index` identifies the owning flex
+  // line for column flex.
+  virtual wtf_size_t StitchedRowGapIndex(
+      const PhysicalBoxFragment& box_fragment,
+      wtf_size_t paint_order_gap_index,
+      std::optional<wtf_size_t> cross_gap_owner_index) const;
 
   // Returns whether each cross gap belongs to an owner (such as a flex line or
   // grid lane). Grid and multicol cross gaps cross the whole container, so they
@@ -706,11 +705,6 @@ class CORE_EXPORT GapGeometry : public GarbageCollected<GapGeometry> {
   wtf_size_t DecorationValueIndexForReversedMainGap(
       wtf_size_t stitched_gap_index,
       wtf_size_t gap_slot_count) const;
-
-  // Returns one flex line's or grid lane's range in this geometry's flattened
-  // `CrossGap` list. `owner_index` identifies the main gap after the owner, or
-  // `main_gaps_.size()` for the trailing owner.
-  GapIndexRange CrossGapRangeForOwner(wtf_size_t owner_index) const;
 
   // Fills `intersections` for a main gap at `gap_index`. The list includes:
   // - container content start

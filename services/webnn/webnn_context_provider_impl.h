@@ -80,8 +80,12 @@ class COMPONENT_EXPORT(WEBNN_SERVICE) WebNNContextProviderImpl
       mojo::PendingRemote<mojom::WebNNBrowserHost> webnn_browser_host);
 
   struct WebNNReceiversParams {
-    // Indicates whether the provider is operating in incognito mode.
+    // Disables persistent/on-disk artifacts across backends (skips Core ML on
+    // Apple and disables temporary external weights files for LiteRT).
     const bool is_incognito;
+    // Skips Core ML on Apple to match Incognito backend selection, while still
+    // allowing temporary external weights files in non-Incognito profiles.
+    const bool are_third_party_cookies_blocked;
     const int32_t client_id;
     const uint64_t client_tracing_id;
   };
@@ -115,6 +119,11 @@ class COMPONENT_EXPORT(WEBNN_SERVICE) WebNNContextProviderImpl
   // handle. Called when a `WebNNContext` instance has a connection error. After
   // this call, it is no longer safe to use the WebNNContextImpl.
   void RemoveWebNNContextImpl(const blink::WebNNContextToken& handle);
+
+  bool HasActiveContexts() const {
+    DCHECK_CALLED_ON_VALID_SEQUENCE(main_sequence_checker_);
+    return !context_impls_.empty();
+  }
 
 #if BUILDFLAG(IS_WIN)
   // Kill the GPU process to destroy all contexts.

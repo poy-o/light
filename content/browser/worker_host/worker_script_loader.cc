@@ -11,20 +11,32 @@
 #include "content/browser/service_worker/service_worker_client.h"
 #include "content/browser/service_worker/service_worker_main_resource_handle.h"
 #include "content/browser/service_worker/service_worker_main_resource_loader_interceptor.h"
+#include "content/browser/service_worker/service_worker_security_utils.h"
+#include "content/browser/worker_host/worker_util.h"
 #include "content/common/features.h"
+#include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
+#include "content/public/browser/shared_cors_origin_access_list.h"
 #include "content/public/common/url_utils.h"
 #include "net/base/ip_endpoint.h"
 #include "net/base/load_timing_info.h"
 #include "net/base/net_errors.h"
 #include "net/url_request/redirect_util.h"
+#include "services/network/public/cpp/cors/cors_error_status.h"
+#include "services/network/public/cpp/cors/origin_access_list.h"
 #include "services/network/public/cpp/record_ontransfersizeupdate_utils.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/cpp/url_loader_completion_status.h"
+#include "services/network/public/mojom/cors.mojom.h"
 #include "services/network/public/mojom/early_hints.mojom.h"
+#include "services/network/public/mojom/fetch_api.mojom.h"
+#include "url/origin.h"
 
 namespace content {
+
+BASE_FEATURE(kWorkerScriptLoaderSameOriginRedirectCheck,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 WorkerScriptLoader::WorkerScriptLoader(
     ChildProcessId process_id,
@@ -39,7 +51,8 @@ WorkerScriptLoader::WorkerScriptLoader(
     const BrowserContextGetter& browser_context_getter,
     scoped_refptr<network::SharedURLLoaderFactory> default_loader_factory,
     const net::MutableNetworkTrafficAnnotationTag& traffic_annotation)
-    : request_id_(request_id),
+    : worker_storage_key_(worker_storage_key),
+      request_id_(request_id),
       options_(options),
       resource_request_(resource_request),
       client_(std::move(client)),
@@ -206,8 +219,9 @@ void WorkerScriptLoader::FollowRedirect(
 void WorkerScriptLoader::SetPriority(net::RequestPriority priority,
                                      int32_t intra_priority_value) {
   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
-  if (url_loader_)
+  if (url_loader_) {
     url_loader_->SetPriority(priority, intra_priority_value);
+  }
 }
 // URLLoader end --------------------------------------------------------------
 
@@ -279,6 +293,54 @@ void WorkerScriptLoader::OnReceiveRedirect(
         network::URLLoaderCompletionStatus(net::ERR_UNSAFE_REDIRECT);
     CommitCompleted();
     return;
+  }
+
+  const bool was_fetched_via_service_worker =
+      response_head && response_head->was_fetched_via_service_worker;
+  if (was_fetched_via_service_worker &&
+      (worker_storage_key_.origin().opaque() ||
+       !worker_storage_key_.origin().IsSameOriginWith(redirect_info.new_url))) {
+    const bool is_shared_worker =
+        resource_request_.destination ==
+        network::mojom::RequestDestination::kSharedWorker;
+    if (!IsServiceWorkerScriptRedirectAllowed(worker_storage_key_.origin(),
+                                              redirect_info.new_url,
+                                              is_shared_worker)) {
+      complete_status_ =
+          network::URLLoaderCompletionStatus(net::ERR_UNSAFE_REDIRECT);
+      CommitCompleted();
+      return;
+    }
+  }
+
+  // Per Fetch HTTP-redirect fetch -> Main fetch, a `same-origin` mode request
+  // redirected to a URL that is not same-origin with `request_initiator` fails
+  // with a network error before service worker interception or network fetch
+  // (unless explicitly permitted by the CORS origin access list or
+  // `--disable-web-security`).
+  if (resource_request_.mode == network::mojom::RequestMode::kSameOrigin &&
+      (!resource_request_.request_initiator ||
+       !resource_request_.request_initiator->IsSameOriginWith(
+           redirect_info.new_url)) &&
+      base::FeatureList::IsEnabled(
+          kWorkerScriptLoaderSameOriginRedirectCheck) &&
+      !service_worker_security_utils::IsWebSecurityDisabled()) {
+    BrowserContext* browser_context = browser_context_getter_.Run();
+    const bool allowed_by_access_list =
+        resource_request_.request_initiator && browser_context &&
+        browser_context->GetSharedCorsOriginAccessList() &&
+        browser_context->GetSharedCorsOriginAccessList()
+                ->GetOriginAccessList()
+                .CheckAccessState(*resource_request_.request_initiator,
+                                  redirect_info.new_url) ==
+            network::cors::OriginAccessList::AccessState::kAllowed;
+    if (!allowed_by_access_list) {
+      complete_status_ =
+          network::URLLoaderCompletionStatus(network::CorsErrorStatus(
+              network::mojom::CorsError::kDisallowedByMode));
+      CommitCompleted();
+      return;
+    }
   }
 
   if (--redirect_limit_ == 0) {

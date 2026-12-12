@@ -8,6 +8,7 @@ import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.action.ViewActions.click;
 import static androidx.test.espresso.action.ViewActions.replaceText;
 import static androidx.test.espresso.matcher.ViewMatchers.isDescendantOfA;
+import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
 import static androidx.test.espresso.matcher.ViewMatchers.withContentDescription;
 import static androidx.test.espresso.matcher.ViewMatchers.withId;
 import static androidx.test.espresso.matcher.ViewMatchers.withText;
@@ -19,9 +20,12 @@ import static org.chromium.base.ThreadUtils.runOnUiThreadBlocking;
 import static org.chromium.base.test.transit.ViewFinder.waitForView;
 import static org.chromium.chrome.browser.tasks.tab_management.TabUiTestHelper.enterTabSwitcher;
 
+import android.view.View;
+
 import androidx.test.filters.MediumTest;
 import androidx.test.platform.app.InstrumentationRegistry;
 
+import org.hamcrest.Matcher;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -30,7 +34,7 @@ import org.junit.runner.RunWith;
 
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CriteriaHelper;
-import org.chromium.base.test.util.DisabledTest;
+import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.Restriction;
 import org.chromium.chrome.R;
@@ -46,11 +50,13 @@ import org.chromium.chrome.test.util.MenuUtils;
 import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.test.util.DeviceRestriction;
 
-/** Public transit tests for the Hub's history pane. */
+/** Public transit tests for the Hub's bookmarks pane. */
 @RunWith(ChromeJUnit4ClassRunner.class)
 @Batch(Batch.PER_CLASS)
 @EnableFeatures(ChromeFeatureList.BOOKMARK_PANE_ANDROID)
-@DisabledTest(message = "crbug.com/444494388")
+// The desktop bookmark popup is a focusable window that takes focus away from the activity
+// window, which blocks the Hub navigation these tests exercise.
+@DisableFeatures(ChromeFeatureList.ANDROID_DESKTOP_BOOKMARK_POPUP)
 public class BookmarkPaneTest {
     @Rule
     public AutoResetCtaTransitTestRule mCtaTestRule =
@@ -74,18 +80,7 @@ public class BookmarkPaneTest {
     @MediumTest
     @Restriction(DeviceFormFactor.PHONE)
     public void testBookmarkIsDisplayed() {
-        ChromeTabbedActivity cta = mCtaTestRule.getActivity();
-        String urlOne =
-                mCtaTestRule.getTestServer().getURL("/chrome/test/data/android/navigate/one.html");
-        mStartingPage.loadWebPageProgrammatically(urlOne);
-        BookmarkTestUtil.waitForBookmarkModelLoaded();
-        MenuUtils.invokeCustomMenuActionSync(
-                InstrumentationRegistry.getInstrumentation(),
-                mCtaTestRule.getActivity(),
-                R.id.bookmark_this_page_id);
-
-        enterTabSwitcher(cta);
-        enterBookmarkPane();
+        bookmarkPageOneAndEnterPane();
 
         waitForView(withText("Mobile bookmarks")).click();
         waitForView(withText("One"));
@@ -95,22 +90,11 @@ public class BookmarkPaneTest {
     @MediumTest
     @Restriction({DeviceRestriction.RESTRICTION_TYPE_NON_AUTO})
     public void testBookmarkSearchMatch() {
-        ChromeTabbedActivity cta = mCtaTestRule.getActivity();
-        String urlOne =
-                mCtaTestRule.getTestServer().getURL("/chrome/test/data/android/navigate/one.html");
-        mStartingPage.loadWebPageProgrammatically(urlOne);
-        BookmarkTestUtil.waitForBookmarkModelLoaded();
-        MenuUtils.invokeCustomMenuActionSync(
-                InstrumentationRegistry.getInstrumentation(),
-                mCtaTestRule.getActivity(),
-                R.id.bookmark_this_page_id);
+        bookmarkPageOneAndEnterPane();
 
-        enterTabSwitcher(cta);
-        enterBookmarkPane();
-
-        // Search for "One" in the history search box.
-        BookmarkTestUtil.getSearchBoxViewInteraction().perform(click());
-        BookmarkTestUtil.getSearchBoxViewInteraction().perform(replaceText("One"));
+        // Search for "One" in the bookmark search box.
+        waitForView(searchBoxMatcher()).click();
+        waitForView(searchBoxMatcher()).performViewAction(replaceText("One"));
 
         // Verify that "One" is displayed as a match.
         waitForView(withText("One"), withId(R.id.title));
@@ -123,12 +107,7 @@ public class BookmarkPaneTest {
         ChromeTabbedActivity cta = mCtaTestRule.getActivity();
         String urlOne =
                 mCtaTestRule.getTestServer().getURL("/chrome/test/data/android/navigate/one.html");
-        WebPageStation pageOne = mStartingPage.loadWebPageProgrammatically(urlOne);
-        BookmarkTestUtil.waitForBookmarkModelLoaded();
-        MenuUtils.invokeCustomMenuActionSync(
-                InstrumentationRegistry.getInstrumentation(),
-                mCtaTestRule.getActivity(),
-                R.id.bookmark_this_page_id);
+        WebPageStation pageOne = bookmarkPage(urlOne);
 
         String urlTwo =
                 mCtaTestRule.getTestServer().getURL("/chrome/test/data/android/navigate/two.html");
@@ -144,6 +123,23 @@ public class BookmarkPaneTest {
                 () -> urlOne.equals(cta.getTabModelSelector().getCurrentTab().getUrl().getSpec()));
     }
 
+    private WebPageStation bookmarkPage(String url) {
+        WebPageStation page = mStartingPage.loadWebPageProgrammatically(url);
+        BookmarkTestUtil.waitForBookmarkModelLoaded();
+        MenuUtils.invokeCustomMenuActionSync(
+                InstrumentationRegistry.getInstrumentation(),
+                mCtaTestRule.getActivity(),
+                R.id.bookmark_this_page_id);
+        return page;
+    }
+
+    private void bookmarkPageOneAndEnterPane() {
+        bookmarkPage(
+                mCtaTestRule.getTestServer().getURL("/chrome/test/data/android/navigate/one.html"));
+        enterTabSwitcher(mCtaTestRule.getActivity());
+        enterBookmarkPane();
+    }
+
     private void enterBookmarkPane() {
         onView(
                         allOf(
@@ -151,6 +147,17 @@ public class BookmarkPaneTest {
                                 withContentDescription(containsString("Bookmarks"))))
                 .perform(click());
         BookmarkTestUtil.waitForBookmarkModelLoaded();
+    }
+
+    // The search box is in the bookmark toolbar on phones and tablets and in a separate row with
+    // the desktop bookmarks layout, so match on the pane host instead of the toolbar. Narrow
+    // desktop windows hide that row and show an inline search box, so only match displayed views.
+    private static Matcher<View> searchBoxMatcher() {
+        return allOf(
+                withId(R.id.search_text),
+                isDescendantOfA(withId(R.id.search_box)),
+                isDescendantOfA(withId(R.id.hub_pane_host)),
+                isDisplayed());
     }
 
     private void clearBookmarks(Profile profile) {

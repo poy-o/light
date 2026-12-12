@@ -634,6 +634,19 @@ interesting attributes supported today.
   their respective products.  The attribute is a string value that can be
   referenced in a templating system and can be used for conditional generation.
 
+* **`[Unverified]`** *(experimental, optional)*:
+  Marks an interface request parameter as untrusted so receiving C++ bindings
+  require an explicit validation step before accessing the value (see
+  [Unverified
+  Parameters](/mojo/public/cpp/bindings/README.md#unverified-parameters) and
+  [Mojo Security
+  Guidelines](/docs/security/mojo.md#marking-unverified-parameters)).
+  `[Unverified]` is experimental and not required for now, and is a no-op in
+  JavaScript, TypeScript, and Fuzzilli bindings (interfaces with `[Unverified]`
+  parameters must not be implemented in non-test JS/TS code). Adding or removing
+  `[Unverified]` does not change the wire format or affect `[Stable]`
+  compatibility.
+
 ## Generated Code For Target Languages
 
 When the bindings generator successfully processes an input Mojom file, it emits
@@ -713,6 +726,11 @@ Mojom struct types by exploiting the type mapping system for
 [Rust](/mojo/public/rust/bindings/README.md#type-mapping) bindings. Messages
 rejected by custom validation logic trigger the same validation failure behavior
 as the built-in type validation routines.
+
+For context-dependent validation of individual request parameters in C++, you
+can also mark parameters with the experimental [`[Unverified]`](#attributes)
+attribute (optional for now; see [Unverified
+Parameters](/mojo/public/cpp/bindings/README.md#unverified-parameters)).
 
 ## Associated Interfaces
 

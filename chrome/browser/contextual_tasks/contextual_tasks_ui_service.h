@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "base/callback_list.h"
+#include "base/containers/flat_map.h"
 #include "base/functional/callback.h"
 #include "base/gtest_prod_util.h"
 #include "base/memory/weak_ptr.h"
@@ -181,6 +182,10 @@ class ContextualTasksUiService : public KeyedService {
   virtual void OnSearchResultsNavigationInSidePanel(
       content::OpenURLParams url_params,
       base::WeakPtr<ContextualTasksUIInterface> web_ui_interface);
+
+  // Returns true if `url` is allowed as a `window.open()` target from the
+  // desktop rearchitected side panel.
+  static bool IsAllowedWindowOpenTargetUrl(const GURL& url);
 
   // A notification that a navigation is occurring. This method gives the
   // service the opportunity to prevent the navigation from happening in
@@ -359,6 +364,10 @@ class ContextualTasksUiService : public KeyedService {
   // correct params and isn't a shopping query.
   bool IsValidSearchResultsPage(const GURL& url);
 
+  // Returns whether `url` is allowed to commit in the side panel, excluding
+  // text-fragment citations routed to the browser tab strip.
+  virtual bool CanUrlCommitInSidePanel(const GURL& url);
+
   // Returns whether a recreated side panel can load the provided URL again,
   // e.g. for a reopened tab: a Google AI URL, or a valid Google Search results
   // page like a Lens search. Excludes pages that the side panel only shows
@@ -505,6 +514,35 @@ class ContextualTasksUiService : public KeyedService {
   static GURL AddRequiredSidePanelUrlChanges(
       const GURL& url,
       content::WebContents* source_contents);
+
+  // Returns the active forced embedded page URL query parameters for `profile`.
+  // Regular profiles use their profile-scoped runtime override if set, falling
+  // back to the `contextual-tasks-forced-embedded-page-params` feature param.
+  // Null, off-the-record, and Guest profiles only return the feature param
+  // default.
+  static base::flat_map<std::string, std::string>
+  GetForcedEmbeddedPageParamsForProfile(const Profile* profile);
+
+  // Sets or clears the profile-scoped runtime override for forced embedded page
+  // URL query parameters. Passing `std::nullopt` clears the runtime override
+  // and falls back to the feature param; passing an empty map explicitly
+  // suppresses all forced parameters for `profile`. Entries failing
+  // `IsValidForcedEmbeddedPageParam()` are ignored. Ignored for null,
+  // off-the-record, and Guest profiles.
+  static void SetForcedEmbeddedPageParamsOverrideForProfile(
+      Profile* profile,
+      std::optional<base::flat_map<std::string, std::string>> params);
+
+  // Returns whether dashed red debug borders are enabled for Chrome-rendered
+  // Contextual Tasks UI surfaces in `profile`. Defaults to false and always
+  // returns false for null, off-the-record, and Guest profiles.
+  static bool IsDebugUiBordersEnabledForProfile(const Profile* profile);
+
+  // Sets whether dashed red debug borders are enabled for Chrome-rendered
+  // Contextual Tasks UI surfaces in `profile` for the current browser session.
+  // Ignored for null, off-the-record, and Guest profiles.
+  static void SetDebugUiBordersEnabledForProfile(Profile* profile,
+                                                 bool enabled);
 
  protected:
   friend class ContextualTasksUiServiceTest;

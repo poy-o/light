@@ -9,6 +9,8 @@
 #include "base/functional/bind.h"
 #include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/test/bind.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/uuid.h"
@@ -18,8 +20,11 @@
 #include "chrome/browser/sync/data_type_store_service_factory.h"
 #include "chrome/browser/sync/device_info_sync_service_factory.h"
 #include "chrome/browser/tab_group_sync/tab_group_sync_service_factory.h"
+#include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/interaction/browser_elements.h"
 #include "chrome/browser/ui/tabs/saved_tab_groups/most_recent_shared_tab_update_store.h"
 #include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_utils.h"
 #include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_web_contents_listener.h"
@@ -28,6 +33,8 @@
 #include "chrome/browser/ui/tabs/tab_group_deletion_dialog_controller.h"
 #include "chrome/browser/ui/tabs/tab_group_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/toasts/api/toast_id.h"
+#include "chrome/browser/ui/toasts/toast_controller.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/bookmarks/saved_tab_groups/saved_tab_group_bar.h"
 #include "chrome/common/channel_info.h"
@@ -61,6 +68,7 @@
 #include "content/public/test/browser_test_utils.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/base/interaction/element_tracker.h"
 #include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/views/view_utils.h"
 #include "url/gurl.h"
@@ -1247,6 +1255,176 @@ IN_PROC_BROWSER_TEST_F(TabGroupSyncDelegateBrowserTestWithFocusing,
   EXPECT_EQ(1, browser()->tab_strip_model()->count());
   EXPECT_EQ(std::nullopt, browser()->tab_strip_model()->GetTabGroupForTab(0));
   EXPECT_EQ(std::nullopt, browser()->tab_strip_model()->GetFocusedGroup());
+}
+
+IN_PROC_BROWSER_TEST_F(TabGroupSyncDelegateBrowserTestWithFocusing,
+                       OpenClosedSavedGroupExitsFocusAndShowsToast) {
+  TabStripModel* const tab_strip_model = browser()->tab_strip_model();
+  const LocalTabGroupID focused_local_id = tab_strip_model->AddToNewGroup({0});
+  WaitUntilCallbackReceived();
+
+  // Add a closed saved group (no local group id).
+  SavedTabGroup closed_group(u"Closed Group", TabGroupColorId::kBlue, {},
+                             std::nullopt);
+  closed_group.AddTabLocally(SavedTabGroupTab(GURL("about:blank"), u"Tab",
+                                              closed_group.saved_guid(),
+                                              /*position=*/0));
+  const base::Uuid closed_group_guid = closed_group.saved_guid();
+  service_->AddGroup(std::move(closed_group));
+
+  tab_strip_model->EnterFocusMode(focused_local_id);
+  ASSERT_EQ(focused_local_id, tab_strip_model->GetFocusedGroup());
+
+  base::HistogramTester histogram_tester;
+  std::optional<LocalTabGroupID> opened_group_id = service_->OpenTabGroup(
+      closed_group_guid, std::make_unique<TabGroupActionContextDesktop>(
+                             browser(), OpeningSource::kOpenedFromRevisitUi));
+
+  EXPECT_TRUE(opened_group_id.has_value());
+  EXPECT_EQ(std::nullopt, tab_strip_model->GetFocusedGroup());
+  histogram_tester.ExpectUniqueSample(
+      "TabGroups.Focus.ExitReason",
+      TabGroupFocusExitReason::kTabOutsideGroupActivated, 1);
+
+  ToastController* const toast_controller = ToastController::From(browser());
+  ASSERT_NE(nullptr, toast_controller);
+  EXPECT_EQ(ToastId::kTabGroupFocusExited,
+            toast_controller->GetCurrentToastId());
+}
+
+IN_PROC_BROWSER_TEST_F(
+    TabGroupSyncDelegateBrowserTestWithFocusing,
+    FocusClosedSavedGroupWhileAnotherGroupFocusedDoesNotShowToast) {
+  TabStripModel* const tab_strip_model = browser()->tab_strip_model();
+  const LocalTabGroupID focused_local_id = tab_strip_model->AddToNewGroup({0});
+  WaitUntilCallbackReceived();
+
+  SavedTabGroup closed_group(u"Closed Group", TabGroupColorId::kBlue, {},
+                             std::nullopt);
+  closed_group.AddTabLocally(SavedTabGroupTab(GURL("about:blank"), u"Tab",
+                                              closed_group.saved_guid(),
+                                              /*position=*/0));
+  const base::Uuid closed_group_guid = closed_group.saved_guid();
+  service_->AddGroup(std::move(closed_group));
+
+  tab_strip_model->EnterFocusMode(focused_local_id);
+  ASSERT_EQ(focused_local_id, tab_strip_model->GetFocusedGroup());
+
+  base::HistogramTester histogram_tester;
+  std::optional<LocalTabGroupID> opened_group_id = service_->OpenTabGroup(
+      closed_group_guid, std::make_unique<TabGroupActionContextDesktop>(
+                             browser(), OpeningSource::kOpenedFromRevisitUi,
+                             /*focus_on_open=*/true));
+  ASSERT_TRUE(opened_group_id.has_value());
+  tab_strip_model->EnterFocusMode(*opened_group_id);
+
+  EXPECT_EQ(*opened_group_id, tab_strip_model->GetFocusedGroup());
+  histogram_tester.ExpectUniqueSample(
+      "TabGroups.Focus.ExitReason", TabGroupFocusExitReason::kGroupCreated, 1);
+
+  ToastController* const toast_controller = ToastController::From(browser());
+  ASSERT_NE(nullptr, toast_controller);
+  EXPECT_EQ(std::nullopt, toast_controller->GetCurrentToastId());
+}
+
+IN_PROC_BROWSER_TEST_F(TabGroupSyncDelegateBrowserTest,
+                       PickUpCujOpenSavedTabGroup) {
+  std::vector<ui::CustomElementEventType> events;
+  auto subscription =
+      ui::ElementTracker::GetElementTracker()->AddCustomEventCallback(
+          kPickUpEnteredViaSavedTabGroupEventId,
+          BrowserElements::From(browser())->GetContext(),
+          base::BindLambdaForTesting([&events](ui::TrackedElement*) {
+            events.push_back(kPickUpEnteredViaSavedTabGroupEventId);
+          }));
+
+  chrome::AddTabAt(browser(), GURL("about:blank"), 1, /*foreground=*/false);
+  LocalTabGroupID local_id = browser()->tab_strip_model()->AddToNewGroup({1});
+  WaitUntilCallbackReceived();
+  const SavedTabGroup* saved_group = model_->Get(local_id);
+  ASSERT_TRUE(saved_group);
+  const base::Uuid saved_guid = saved_group->saved_guid();
+
+  // Non-revisit opening sources must not emit Pick Up CUJ events.
+  for (OpeningSource source : {OpeningSource::kOpenedFromTabRestore,
+                               OpeningSource::kAutoOpenedFromSync}) {
+    browser()->tab_strip_model()->CloseAllTabsInGroup(local_id);
+    std::optional<LocalTabGroupID> reopened =
+        SavedTabGroupUtils::OpenSavedTabGroup(browser(), saved_guid, source);
+    ASSERT_TRUE(reopened.has_value());
+    local_id = *reopened;
+  }
+  EXPECT_THAT(events, testing::IsEmpty());
+
+  // Revisit UI open emits the Saved Tab Group entry event.
+  browser()->tab_strip_model()->CloseAllTabsInGroup(local_id);
+  ASSERT_TRUE(SavedTabGroupUtils::OpenSavedTabGroup(
+                  browser(), saved_guid, OpeningSource::kOpenedFromRevisitUi)
+                  .has_value());
+  EXPECT_THAT(events,
+              testing::ElementsAre(kPickUpEnteredViaSavedTabGroupEventId));
+}
+
+IN_PROC_BROWSER_TEST_F(TabGroupSyncDelegateBrowserTest,
+                       PickUpCujOpenGroupInNewWindow) {
+  chrome::AddTabAt(browser(), GURL("about:blank"), 1, /*foreground=*/false);
+  LocalTabGroupID local_id = browser()->tab_strip_model()->AddToNewGroup({1});
+  WaitUntilCallbackReceived();
+  const SavedTabGroup* saved_group = model_->Get(local_id);
+  ASSERT_TRUE(saved_group);
+  const base::Uuid saved_guid = saved_group->saved_guid();
+
+  browser()->tab_strip_model()->CloseAllTabsInGroup(local_id);
+
+  const ui::ElementContext source_context =
+      BrowserElements::From(browser())->GetContext();
+  std::vector<ui::CustomElementEventType> source_events;
+  std::vector<std::pair<ui::ElementContext, ui::CustomElementEventType>>
+      all_events;
+  std::vector<ui::ElementTracker::Subscription> subscriptions;
+  for (ui::CustomElementEventType event_id :
+       {kPickUpEnteredViaSavedTabGroupEventId, kPickUpCompletedEventId,
+        kPickUpExitedQuickBounceEventId}) {
+    subscriptions.push_back(
+        ui::ElementTracker::GetElementTracker()->AddCustomEventCallback(
+            event_id, source_context,
+            base::BindLambdaForTesting(
+                [&source_events, event_id](ui::TrackedElement*) {
+                  source_events.push_back(event_id);
+                })));
+    subscriptions.push_back(
+        ui::ElementTracker::GetElementTracker()
+            ->AddCustomEventInAnyContextCallback(
+                event_id, base::BindLambdaForTesting(
+                              [&all_events, event_id](ui::TrackedElement* el) {
+                                all_events.emplace_back(el->context(),
+                                                        event_id);
+                              })));
+  }
+
+  ui_test_utils::BrowserCreatedObserver browser_created_observer;
+  SavedTabGroupUtils::OpenOrMoveGroupToNewWindow(browser(), saved_guid,
+                                                 service_);
+  BrowserWindowInterface* const dest_browser = browser_created_observer.Wait();
+  ASSERT_TRUE(dest_browser);
+  ASSERT_NE(dest_browser, browser());
+
+  EXPECT_THAT(source_events, testing::IsEmpty());
+
+  chrome::AddTabAt(dest_browser, GURL("about:blank"), -1,
+                   /*foreground=*/true);
+
+  const ui::ElementContext dest_context =
+      BrowserElements::From(dest_browser)->GetContext();
+  std::vector<ui::CustomElementEventType> dest_events;
+  for (const auto& [ctx, event_id] : all_events) {
+    if (ctx == dest_context) {
+      dest_events.push_back(event_id);
+    }
+  }
+  EXPECT_THAT(dest_events,
+              testing::ElementsAre(kPickUpEnteredViaSavedTabGroupEventId,
+                                   kPickUpExitedQuickBounceEventId));
 }
 
 }  // namespace

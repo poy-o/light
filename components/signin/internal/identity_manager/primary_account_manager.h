@@ -70,13 +70,15 @@ class PrimaryAccountManager : public ProfileOAuth2TokenServiceObserver {
 
   // Used to remove accounts from the token service and the account tracker.
   enum class RemoveAccountsOption {
+#if !BUILDFLAG(IS_ANDROID)
     // Do not remove accounts.
     kKeepAllAccounts = 0,
+#endif  // !BUILDFLAG(IS_ANDROID)
     // Remove all the accounts.
-    kRemoveAllAccounts,
+    kRemoveAllAccounts = 1,
     // Remove the primary account, but keep the accounts in the
     // `IdentityManager`.
-    kKeepAllAccountsAndClearPrimary,
+    kKeepAllAccountsAndClearPrimary = 2,
   };
 
   // Enum for histogram 'Signin.PAMInitialize.PrimaryAccountInfoState'.
@@ -150,10 +152,11 @@ class PrimaryAccountManager : public ProfileOAuth2TokenServiceObserver {
   // convenience wrapper over GetPrimaryAccountInfo().account_id.
   CoreAccountId GetPrimaryAccountId(signin::ConsentLevel consent_level) const;
 
-  // Sets the primary account with the required consent level. The primary
-  // account can only be changed if the user has not consented for sync. If the
-  // user has consented for sync already, then use ClearPrimaryAccount() or
-  // RevokeSync() instead.
+  // Sets the primary account with the required consent level. Changing the
+  // primary account to a different account without clearing it first via
+  // `ClearPrimaryAccount()` or `RemovePrimaryAccountButKeepTokens()` is not
+  // allowed. Upgrading an existing primary account from
+  // `ConsentLevel::kSignin` to `ConsentLevel::kSync` is permitted.
   // `prefs_committed_callback` is called once the primary account preferences
   // are written to the persistent storage.
   void SetPrimaryAccountInfo(
@@ -182,9 +185,11 @@ class PrimaryAccountManager : public ProfileOAuth2TokenServiceObserver {
 
 #endif  // !BUILDFLAG(IS_CHROMEOS)
 
+#if !BUILDFLAG(IS_ANDROID)
   // Rovokes the sync consent but leaves the primary account and the rest of
   // the accounts untouched.
   void RevokeSyncConsent(signin_metrics::ProfileSignout signout_source_metric);
+#endif  // !BUILDFLAG(IS_ANDROID)
 
   // Returns true while `OnPrimaryAccountChanged()` notifications are being
   // dispatched to the `SigninClient` and observers. The primary account state
@@ -193,14 +198,22 @@ class PrimaryAccountManager : public ProfileOAuth2TokenServiceObserver {
   bool IsCallingPrimaryAccountObservers() const;
 
 #if BUILDFLAG(IS_IOS)
-  // Whether a batch of primary account changes is in progress. See
+  // Returns whether a batch of primary account changes is in progress.
+  // Note: Primary account change batching is intended to be used for account
+  // switching only (a sign-out followed by a sign-in to a different account),
+  // and metrics recording relies on this assumption.
+  // See `StartBatchOfPrimaryAccountChanges()` and
   // `Observer::OnEndBatchOfPrimaryAccountChanges()`.
   bool IsBatchOfPrimaryAccountChangesInProgress() const;
 
-  // Starts a batch of primary account changes (e.g. when switching from one
-  // primary account to another). `OnEndBatchOfPrimaryAccountChanges()` is not
-  // sent on `OnPrimaryAccountChanged()` while the batch is running, and is sent
-  // when the returned `ScopedClosureRunner` is destructed.
+  // Starts a batch of primary account changes.
+  // `OnEndBatchOfPrimaryAccountChanges()` is not sent on
+  // `OnPrimaryAccountChanged()` while the batch is running, and is sent when
+  // the returned `ScopedClosureRunner` is destructed.
+  // Note: This method is intended to be used for account switching only (a
+  // sign-out followed by a sign-in to a different account). Metrics recording
+  // relies on this assumption, so do not use it for other purposes without
+  // updating metrics recording (e.g. by passing a batching reason).
   // See `Observer::OnEndBatchOfPrimaryAccountChanges()`.
   base::ScopedClosureRunner StartBatchOfPrimaryAccountChanges();
 #endif  // BUILDFLAG(IS_IOS)
@@ -316,8 +329,8 @@ class PrimaryAccountManager : public ProfileOAuth2TokenServiceObserver {
   bool is_calling_primary_account_observers_ = false;
 
 #if BUILDFLAG(IS_IOS)
-  // `true` if there is a batch of primary account changes (e.g. account
-  // switching) in progress. See `StartBatchOfPrimaryAccountChanges()`.
+  // `true` if there is a batch of primary account changes (an account switch)
+  // in progress. See `StartBatchOfPrimaryAccountChanges()`.
   bool batch_of_primary_account_changes_in_progress_ = false;
 
   // TODO(crbug.com/484371187): Investigate if reentrancy can be removed.

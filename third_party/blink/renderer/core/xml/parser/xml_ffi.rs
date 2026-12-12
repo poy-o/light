@@ -7,7 +7,7 @@ mod entities;
 use std::io::Cursor;
 use xml::{
     attribute::OwnedAttribute,
-    common::{Position, TextPosition},
+    common::{is_name_char, is_name_start_char, is_xml10_char, is_whitespace_char, Position, TextPosition},
     reader::{
         ErrorKind, EventReader as XmlEventReader, ImmutableEntitiesError,
         XmlEvent::{
@@ -134,18 +134,22 @@ fn dispatch_event(read_state: &XmlReadState) {
                 let version: &str = version.as_str();
 
                 let (standalone, encoding) = {
+                    // XMLDecl must start at byte 0
+                    // (https://www.w3.org/TR/xml/#NT-prolog);
+                    // `append_to_source()` already strips any leading BOM.
+                    const XML_DECL_PREFIX: &[u8] = b"<?xml";
+                    const XML_DECL_END: &[u8] = b"?>";
                     let reader = read_state.event_reader.borrow();
                     let buffer = reader.source().get_ref();
-                    let xml_declaration_view =
-                        read_state.last_event_position.get().and_then(|pos| {
-                            let start_index = pos.column as usize;
-                            if buffer[start_index..].starts_with(b"<?xml ") {
-                                buffer[start_index..].iter().position(|&c| c == b'>').map(
-                                    |end_offset| &buffer[start_index..start_index + end_offset + 1],
-                                )
-                            } else {
-                                None
-                            }
+                    let xml_declaration_view = buffer
+                        .strip_prefix(XML_DECL_PREFIX)
+                        .filter(|rest| {
+                            rest.first().is_some_and(|&b| is_whitespace_char(char::from(b)))
+                        })
+                        .and_then(|rest| {
+                            rest.windows(XML_DECL_END.len())
+                                .position(|w| w == XML_DECL_END)
+                                .map(|end_offset| &rest[..end_offset])
                         });
 
                     let standalone = standalone
@@ -423,6 +427,25 @@ fn parse_attributes(attributes_string: &[u8], success: &mut bool) -> Vec<Attribu
     Vec::new()
 }
 
+fn matches_xml_name_latin1(chars: &[u8]) -> bool {
+    let mut iter = chars.iter().copied().map(char::from);
+    iter.next().is_some_and(is_name_start_char) && iter.all(is_name_char)
+}
+
+fn matches_xml_name_utf16(chars: &[u16]) -> bool {
+    let mut iter = char::decode_utf16(chars.iter().copied());
+    matches!(iter.next(), Some(Ok(c)) if is_name_start_char(c))
+        && iter.all(|r| r.is_ok_and(is_name_char))
+}
+
+fn matches_xml_chars_latin1(chars: &[u8]) -> bool {
+    chars.iter().copied().map(char::from).all(is_xml10_char)
+}
+
+fn matches_xml_chars_utf16(chars: &[u16]) -> bool {
+    char::decode_utf16(chars.iter().copied()).all(|r| r.is_ok_and(is_xml10_char))
+}
+
 #[cxx::bridge(namespace = "xml_ffi")]
 mod ffi {
 
@@ -512,6 +535,11 @@ mod ffi {
             attributes_string: &[u8],
             success: &mut bool,
         ) -> Vec<AttributeNameValue>;
+
+        fn matches_xml_name_latin1(chars: &[u8]) -> bool;
+        fn matches_xml_name_utf16(chars: &[u16]) -> bool;
+        fn matches_xml_chars_latin1(chars: &[u8]) -> bool;
+        fn matches_xml_chars_utf16(chars: &[u16]) -> bool;
 
         fn attributes_next(
             attributes: &mut AttributesIterator,

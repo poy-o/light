@@ -11,8 +11,8 @@
 #include <utility>
 #include <vector>
 
+#include "base/files/scoped_file.h"
 #include "base/gtest_prod_util.h"
-#include "base/memory/raw_ptr.h"
 #include "base/test/launcher/test_result.h"
 #include "base/threading/thread_checker.h"
 #include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
@@ -80,8 +80,15 @@ class TestResultsTracker {
   // placeholder iteration.
   void GeneratePlaceholderIteration();
 
-  // Prints a summary of current test iteration to stdout.
-  void PrintSummaryOfCurrentIteration() const;
+  // Map where keys are test result statuses, and values are sets of tests
+  // which finished with that status.
+  using TestStatusMap = std::map<TestResult::Status, std::set<std::string>>;
+
+  // Prints a summary of `tests_by_status` to stdout.
+  void PrintSummaryByStatus(const TestStatusMap& tests_by_status) const;
+
+  // Prints any temporary directory leaks recorded for the current iteration.
+  void MaybePrintLeaks() const;
 
   // Prints a summary of all test iterations (not just the last one) to stdout.
   void PrintSummaryOfAllIterations() const;
@@ -96,10 +103,6 @@ class TestResultsTracker {
   [[nodiscard]] bool SaveSummaryAsJSON(
       const FilePath& path,
       const std::vector<std::string>& additional_tags) const;
-
-  // Map where keys are test result statuses, and values are sets of tests
-  // which finished with that status.
-  typedef std::map<TestResult::Status, std::set<std::string>> TestStatusMap;
 
   // Returns a test status map (see above) for current test iteration.
   TestStatusMap GetTestStatusMapForCurrentIteration() const;
@@ -189,7 +192,7 @@ class TestResultsTracker {
   int iteration_;
 
   // File handle of output file (can be NULL if no file).
-  raw_ptr<FILE> out_;
+  ScopedFILE out_;
 };
 
 }  // namespace base

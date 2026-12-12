@@ -11,11 +11,18 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import android.content.Intent;
+
 import androidx.test.filters.MediumTest;
+import androidx.test.runner.lifecycle.Stage;
 
 import org.hamcrest.Matchers;
 import org.junit.After;
@@ -30,7 +37,6 @@ import org.mockito.junit.MockitoRule;
 import org.chromium.base.ContextUtils;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.util.ApplicationTestUtils;
-import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.DisableLeakChecks;
@@ -38,6 +44,7 @@ import org.chromium.base.test.util.DoNotBatch;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.Restriction;
+import org.chromium.base.test.util.UrlUtils;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.actor.ActorBackgroundActuationManager;
 import org.chromium.chrome.browser.actor.ActorForegroundServiceControllerImpl;
@@ -53,7 +60,10 @@ import org.chromium.chrome.browser.actor.BackgroundTabRestorationHelper;
 import org.chromium.chrome.browser.actor.foreground_service.ActorForegroundServiceController;
 import org.chromium.chrome.browser.app.tabwindow.TabWindowManagerSingleton;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
+import org.chromium.chrome.browser.glic.GlicEnabling;
+import org.chromium.chrome.browser.glic.GlicKeyedService;
+import org.chromium.chrome.browser.glic.GlicKeyedServiceFactory;
+import org.chromium.chrome.browser.offscreen_rendering.OffscreenRenderingManager;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabDelegateFactory;
@@ -70,22 +80,25 @@ import org.chromium.chrome.browser.tabpersistence.TabStateDirectory;
 import org.chromium.chrome.browser.tabpersistence.TabStateFileManager;
 import org.chromium.chrome.browser.tabwindow.TabWindowManager;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.ChromeTabbedActivityTestRule;
+import org.chromium.chrome.test.transit.ChromeTransitTestRules;
+import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
+import org.chromium.chrome.test.util.ChromeApplicationTestUtils;
 import org.chromium.chrome.test.util.ChromeTabUtils;
 import org.chromium.components.embedder_support.contextmenu.ContextMenuPopulatorFactory;
 import org.chromium.components.tab_groups.TabGroupId;
+import org.chromium.content_public.common.ContentUrlConstants;
 import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.base.WindowAndroid;
 
 import java.io.File;
 import java.util.Collections;
+import java.util.Set;
 
 /**
  * Integration tests for Actor background actuation when Chrome transitions between foreground and
  * background states across activity lifecycle events.
  */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
 @EnableFeatures({
     ChromeFeatureList.GLIC_BACKGROUND_ACTUATION,
     ChromeFeatureList.ACTOR_LIVE_NOTIFICATION,
@@ -98,9 +111,11 @@ import java.util.Collections;
 @SuppressWarnings("DirectInvocationOnMock")
 public class ActorBackgroundActuationIntegrationTest {
     private static final int TASK_ID = 123;
+    private static final String GLIC_CONVERSATION_ID = "background-conversation";
 
     @Rule
-    public ChromeTabbedActivityTestRule mActivityTestRule = new ChromeTabbedActivityTestRule();
+    public FreshCtaTransitTestRule mActivityTestRule =
+            ChromeTransitTestRules.freshChromeTabbedActivityRule();
 
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
@@ -108,6 +123,7 @@ public class ActorBackgroundActuationIntegrationTest {
     @Mock private ActorTask mActorTask;
     @Mock private ActorForegroundServiceImpl mForegroundService;
     @Mock private ActorForegroundServiceImpl.LocalBinder mBinder;
+    @Mock private GlicKeyedService mGlicKeyedService;
 
     private ActorForegroundServiceControllerImpl mController;
     private ActorBackgroundActuationManager mBackgroundManager;
@@ -117,10 +133,12 @@ public class ActorBackgroundActuationIntegrationTest {
     @Before
     public void setUp() throws Exception {
         ChromeFeatureList.sGlicBackgroundActuationRequireNotifications.setForTesting(false);
+        // Must be set before the activity starts so that ActorTaskHelper exists and detaches tabs
+        // when the activity stops. Tests that detach tabs by hand are unaffected: their task owns
+        // mTab, so the extra detach on stop finds nothing left in the model.
+        GlicEnabling.setEnabledForTesting(true);
 
-        mActivityTestRule.startMainActivityOnBlankPage();
-        mTab = mActivityTestRule.getActivityTab();
-        ChromeTabUtils.waitForTabPageLoaded(mTab, (String) null);
+        mTab = mActivityTestRule.startOnBlankPage().getTab();
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
@@ -145,6 +163,7 @@ public class ActorBackgroundActuationIntegrationTest {
                             .thenReturn(TASK_ID);
 
                     ActorKeyedServiceFactory.setForTesting(mActorService);
+                    GlicKeyedServiceFactory.setForTesting(mGlicKeyedService);
 
                     when(mBinder.getService()).thenReturn(mForegroundService);
                     mController = new ActorForegroundServiceControllerImpl();
@@ -182,6 +201,7 @@ public class ActorBackgroundActuationIntegrationTest {
                 });
         ActorForegroundServiceController.setInstanceForTesting(null);
         ActorKeyedServiceFactory.setForTesting(null);
+        GlicKeyedServiceFactory.setForTesting(null);
     }
 
     /**
@@ -529,6 +549,85 @@ public class ActorBackgroundActuationIntegrationTest {
                 });
     }
 
+    @Test
+    @MediumTest
+    public void testHomeScreen_TaskWithoutTabs_DetachesGlicPinnedTabAndRestoresOnReturn()
+            throws Exception {
+        ChromeTabbedActivity activity = mActivityTestRule.getActivity();
+        TabModel model = activity.getTabModelSelector().getModel(/* incognito= */ false);
+        ThreadUtils.runOnUiThreadBlocking(() -> stubTaskWithoutTabs());
+
+        sendChromeToHomeScreen(activity);
+
+        int placeholderTabId =
+                ThreadUtils.runOnUiThreadBlocking(() -> verifyTabDetachedForTask(model));
+        String backgroundUrl = UrlUtils.encodeHtmlDataUri("<title>Detached</title>");
+        ChromeTabUtils.loadUrlOnUiThread(mTab, backgroundUrl);
+        CriteriaHelper.pollUiThread(
+                () -> !mTab.isLoading() && backgroundUrl.equals(mTab.getUrl().getSpec()));
+
+        ChromeApplicationTestUtils.launchChrome(ContextUtils.getApplicationContext());
+        ApplicationTestUtils.waitForActivityState(activity, Stage.RESUMED);
+        CriteriaHelper.pollUiThread(() -> model.indexOf(mTab) == 0);
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    verifyTabInForegroundModel(model, mTab);
+                    assertNull(model.getTabById(placeholderTabId));
+                    assertTrue(mBackgroundManager.getBackgroundSessions().isEmpty());
+                    assertEquals(backgroundUrl, mTab.getUrl().getSpec());
+                });
+    }
+
+    /**
+     * Verifies that tapping the task notification after Chrome was sent to the background, which
+     * detaches the task's tab, brings the activity back with that tab focused and Glic invoked on
+     * it with the task's conversation.
+     */
+    @Test
+    @MediumTest
+    public void testNotificationClick_ActivityStopped_FocusesRestoredTabAndInvokesGlic()
+            throws Exception {
+        ChromeTabbedActivity activity = mActivityTestRule.getActivity();
+        TabModel model = activity.getTabModelSelector().getModel(/* incognito= */ false);
+        Tab otherTab =
+                mActivityTestRule.loadUrlInNewTab(ContentUrlConstants.ABOUT_BLANK_DISPLAY_URL);
+        Intent intent = createNotificationIntentForTab();
+
+        ChromeApplicationTestUtils.fireHomeScreenIntent(activity);
+        ApplicationTestUtils.waitForActivityState(activity, Stage.STOPPED);
+        int placeholderTabId =
+                ThreadUtils.runOnUiThreadBlocking(
+                        () -> {
+                            assertEquals(2, model.getCount());
+                            Tab placeholder = model.getTabAt(0);
+                            assertNotNull(placeholder);
+                            assertNotEquals(mTab.getId(), placeholder.getId());
+                            assertNotEquals(otherTab.getId(), placeholder.getId());
+                            assertEquals(TabModel.INVALID_TAB_INDEX, model.indexOf(mTab));
+                            assertTrue(mTab.getIsOffscreenRenderingSupplier().get());
+                            assertEquals(1, mBackgroundManager.getBackgroundSessions().size());
+                            return placeholder.getId();
+                        });
+
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        ContextUtils.getApplicationContext().startActivity(intent);
+
+        ApplicationTestUtils.waitForActivityState(activity, Stage.RESUMED);
+        CriteriaHelper.pollUiThread(
+                () -> activity.getActivityTab() == mTab && model.indexOf(mTab) == 0);
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    assertEquals(2, model.getCount());
+                    assertEquals(mTab, model.getTabAt(0));
+                    assertEquals(mTab, model.getTabById(mTab.getId()));
+                    assertEquals(otherTab, model.getTabAt(1));
+                    assertNull(model.getTabById(placeholderTabId));
+                    assertFalse(mTab.getIsOffscreenRenderingSupplier().get());
+                });
+        verifyGlicInvokedOnceOnTaskTab();
+    }
+
     /**
      * Verifies that when background actuation is disabled, tabs are not detached to background
      * sessions upon background transitions.
@@ -611,10 +710,15 @@ public class ActorBackgroundActuationIntegrationTest {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     ActorTabStateHelper.listenAndSelectTabOnAdded(
-                            selector, activity.getLayoutManager(), originalTabId);
+                            selector,
+                            activity.getLayoutManager(),
+                            originalTabId,
+                            /* onTabSelected= */ null,
+                            /* routingSource= */ ActorForegroundServiceController.ActorRoutingSource
+                                    .NOTIFICATION);
 
                     TabState placeholderTabState = new TabState();
-                    placeholderTabState.tabGroupId = tabGroupId.getToken();
+                    placeholderTabState.tabGroupId = tabGroupId;
 
                     Tab restoredTab =
                             BackgroundTabRestorationHelper.maybeRestoreBackgroundTab(
@@ -741,6 +845,50 @@ public class ActorBackgroundActuationIntegrationTest {
 
         mController.restoreActiveWindowBackgroundTabs(
                 mockNewSelector, mSimulatedNewWindow, mockDelegateFactory);
+    }
+
+    private Intent createNotificationIntentForTab() {
+        return ThreadUtils.runOnUiThreadBlocking(
+                () ->
+                        mController.createTrustedBringTabToFrontIntent(
+                                TASK_ID,
+                                mTab.getId(),
+                                GLIC_CONVERSATION_ID,
+                                ActorTaskState.ACTING,
+                                ActorForegroundServiceController.ActorRoutingSource.NOTIFICATION));
+    }
+
+    /**
+     * Verifies that Glic opens on the task's tab exactly once, never on the placeholder that
+     * replaced it.
+     */
+    private void verifyGlicInvokedOnceOnTaskTab() {
+        verify(mGlicKeyedService, timeout(CriteriaHelper.DEFAULT_MAX_TIME_TO_POLL))
+                .invokeWithConversation(eq(mTab), eq(GLIC_CONVERSATION_ID), anyInt());
+        verify(mGlicKeyedService).invokeWithConversation(any(), any(), anyInt());
+    }
+
+    private void stubTaskWithoutTabs() {
+        when(mActorTask.getState()).thenReturn(ActorTaskState.CREATED);
+        when(mActorTask.getTabs()).thenReturn(Collections.emptySet());
+        when(mActorTask.getGlicPinnedTabs()).thenReturn(Set.of(mTab.getId()));
+        when(mActorTask.getLastActedTabs()).thenReturn(Collections.emptySet());
+        when(mActorTask.isActingOnTab(mTab.getId())).thenReturn(false);
+        when(mActorTask.getLastActuatedTabId()).thenReturn(Tab.INVALID_TAB_ID);
+        when(mActorService.getActiveTaskIdOnTab(mTab.getId())).thenReturn(null);
+        when(mActorService.getActiveTaskIdOnTab(mTab.getId(), false)).thenReturn(null);
+        when(mActorService.getActiveTaskIdOnTab(mTab.getId(), true)).thenReturn(null);
+    }
+
+    private static void sendChromeToHomeScreen(ChromeTabbedActivity activity) {
+        ChromeApplicationTestUtils.fireHomeScreenIntent(activity);
+        ApplicationTestUtils.waitForActivityState(activity, Stage.STOPPED);
+    }
+
+    private int verifyTabDetachedForTask(TabModel model) {
+        int placeholderTabId = verifyTabTransitionedToBackground(model, mTab);
+        assertEquals(TASK_ID, (int) mBackgroundManager.getBackgroundSessions().get(0).getTaskId());
+        return placeholderTabId;
     }
 
     private void verifyTabInForegroundModel(TabModel model, Tab expectedTab) {

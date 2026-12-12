@@ -280,7 +280,7 @@ class StorageHandler::IndexedDBObserver
  private:
   void ReconnectObserver() {
     DCHECK(!receiver_.is_bound());
-    if (!owner_) {
+    if (!owner_ || !owner_->storage_partition_) {
       return;
     }
 
@@ -291,6 +291,7 @@ class StorageHandler::IndexedDBObserver
         [](IndexedDBObserver* observer) {
           // If this observer disconnects because IndexedDB or the storage
           // service goes away, reconnect again.
+          observer->receiver_.reset();
           observer->ReconnectObserver();
         },
         this));
@@ -322,7 +323,7 @@ class StorageHandler::QuotaManagerObserver
       return;
     }
     manager->GetBucketsForStorageKey(
-        storage_key, /*delete_expired=*/false,
+        storage_key,
         base::BindOnce(
             [](base::WeakPtr<StorageHandler> owner_storage_handler,
                storage::QuotaErrorOr<std::set<storage::BucketInfo>> buckets) {
@@ -391,6 +392,15 @@ void StorageHandler::SetRenderer(int process_host_id,
   RenderProcessHost* process = RenderProcessHost::FromID(process_host_id);
   StoragePartition* new_storage_partition =
       process ? process->GetStoragePartition() : nullptr;
+  if (storage_partition_ != new_storage_partition) {
+    // The observers and quota override handle are bound to the previous
+    // storage partition, which may go away independently of this handler, so
+    // drop them along with it.
+    cache_storage_observer_.reset();
+    indexed_db_observer_.reset();
+    quota_override_handle_.reset();
+    quota_manager_observer_.reset();
+  }
   storage_partition_ = new_storage_partition;
   frame_host_ = frame_host;
 }
@@ -697,6 +707,12 @@ void StorageHandler::OverrideQuotaForOrigin(
     std::unique_ptr<OverrideQuotaForOriginCallback> callback) {
   if (!storage_partition_) {
     callback->sendFailure(Response::InternalError());
+    return;
+  }
+
+  if (quota_size.value_or(0) < 0) {
+    callback->sendFailure(
+        Response::InvalidParams("quotaSize must be non-negative"));
     return;
   }
 
@@ -1051,6 +1067,9 @@ DispatchResponse StorageHandler::SetStorageBucketTracking(
 
 DispatchResponse StorageHandler::DeleteStorageBucket(
     std::unique_ptr<protocol::Storage::StorageBucket> bucket) {
+  if (!storage_partition_) {
+    return Response::InternalError();
+  }
   storage::QuotaManagerProxy* manager = GetQuotaManagerProxy();
   DCHECK(manager);
 

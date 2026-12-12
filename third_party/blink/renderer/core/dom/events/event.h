@@ -139,19 +139,26 @@ class CORE_EXPORT Event : public ScriptWrappable, public DOMOriginUtils {
   const AtomicString& type() const { return type_; }
   void SetType(const AtomicString& type) { type_ = type; }
 
-  // Web exposed target of the event. Can't be a pseudo-element.
+  // Web-exposed target of the event. Never returns a PseudoElement (maps a
+  // connected PseudoElement to its ultimate originating element, or returns
+  // null if disconnected).
   EventTarget* target() const;
   void SetTarget(EventTarget*);
 
-
-  // This is the target that the event was dispatched to, without any
-  // retargeting. Can be a pseudo-element. Shouldn't we web exposed.
+  // Returns `target_` directly without `target()`'s PseudoElement sanitization,
+  // so it can return a PseudoElement (e.g. during DefaultEventHandler() for
+  // pseudo-elements with activation behavior). `target_` is still updated via
+  // SetTarget() throughout dispatch: retargeted across shadow boundaries while
+  // invoking listeners, set to EventTargetRespectingTargetRules() before
+  // dispatch and during post-processing, and retargeted to the outermost scope
+  // or cleared to null after dispatch.
   EventTarget* RawTarget() const { return target_.Get(); }
 
   // Converts |pseudo_element_target| to its CSSPseudoElement wrapper via
   // CSSPseudoElement::From() and stores it. Called while the pseudo is still
   // connected (during event path construction), so From() won't crash.
   void SetPseudoElementTarget(PseudoElement* pseudo_element_target);
+  void ClearPseudoElementTarget() { pseudo_element_target_ = nullptr; }
 
   EventTarget* currentTarget() const;
   void SetCurrentTarget(EventTarget* current_target) {
@@ -286,14 +293,16 @@ class CORE_EXPORT Event : public ScriptWrappable, public DOMOriginUtils {
 
   bool IsBeingDispatched() const { return eventPhase() != PhaseType::kNone; }
 
-  // Events that must not leak across isolated world, similar to how
+  // Events that must not leak across isolated worlds, similar to how
   // ErrorEvent behaves, can override this method.
   //
-  // Every path that surfaces an `Event` to script must consult this. Ordinary
-  // event listeners do so in `JSBasedEventListener::Invoke()`, but
-  // `EventTarget::FireEventListeners()` itself does not, so a
-  // `NativeEventListener` that forwards the raw `Event` on to script (e.g. the
-  // one backing `EventTarget#when()`) is responsible for checking it directly.
+  // Every path that surfaces an `Event` to script must consult this.
+  // `RegisteredEventListener::ShouldFire()` checks
+  // `EventListener::GetWorldIfAny()` before firing or removing `{once: true}`
+  // listeners (with defense-in-depth guards in `JSBasedEventListener::Invoke()`
+  // and `ObservableEventListener::Invoke()`). Any `NativeEventListener` without
+  // `GetWorldIfAny()` that forwards the raw `Event` to script must check this
+  // directly.
   virtual bool CanBeDispatchedInWorld(const DOMWrapperWorld&) const {
     return true;
   }
@@ -350,6 +359,18 @@ class CORE_EXPORT Event : public ScriptWrappable, public DOMOriginUtils {
   void Trace(Visitor*) const override;
 
  protected:
+  // Returns `target` unchanged unless it is a PseudoElement, in which case
+  // returns its ultimate originating element if connected or nullptr if
+  // disposed. Used so internal PseudoElement nodes are never exposed where an
+  // EventTarget is expected (script-facing pseudo-element access uses
+  // CSSPseudoElement instead).
+  static EventTarget* ResolvePseudoElementTarget(EventTarget* target);
+
+  // Asserts that `target` is not an internal PseudoElement node. Used by
+  // script-facing EventTarget accessors whose backing field resolves
+  // pseudo-elements at write time.
+  static void CheckNotPseudoElement(EventTarget* target);
+
   virtual void ReceivedTarget();
 
   // Returns the CSSPseudoElement that this event originated from, if any.

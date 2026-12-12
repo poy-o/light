@@ -71,8 +71,8 @@ bool IsSuccessfulEndReason(ActorBackgroundTaskEndReason reason) {
 int WaitingOnUserTitleMessageId(ActorTaskState task_state) {
   switch (task_state) {
     case ActorTaskState::kWaitingOnUser:
-      return IDS_IOS_ACTOR_BACKGROUND_TASK_INPUT_NEEDED;
     case ActorTaskState::kPausedByActor:
+      return IDS_IOS_ACTOR_BACKGROUND_TASK_INPUT_NEEDED;
     case ActorTaskState::kPausedByUser:
       return IDS_IOS_ACTOR_BACKGROUND_TASK_STOPPED;
     case ActorTaskState::kInit:
@@ -179,6 +179,7 @@ void ActorTaskBackgroundWorker::OnWillExecuteTool() {
 
 void ActorTaskBackgroundWorker::OnStopped(bool success) {
   weak_ptr_factory_.InvalidateWeakPtrs();
+  web_state_observations_.RemoveAllObservations();
   heartbeat_timer_.Stop();
   FinalizeBackgroundTask(success ? ActorBackgroundTaskEndReason::kSucceeded
                                  : ActorBackgroundTaskEndReason::kFailed);

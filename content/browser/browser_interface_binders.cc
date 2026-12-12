@@ -55,11 +55,10 @@
 #include "content/browser/quota/quota_internals_ui.h"
 #include "content/browser/renderer_host/clipboard_host_impl.h"
 #include "content/browser/renderer_host/file_utilities_host_impl.h"
+#include "content/browser/renderer_host/media/document_media_stream_host_tracker.h"
 #include "content/browser/renderer_host/media/media_devices_dispatcher_host.h"
-#include "content/browser/renderer_host/media/media_stream_dispatcher_host.h"
 #include "content/browser/renderer_host/media/media_stream_manager.h"
 #include "content/browser/renderer_host/media/rtc_logging_dispatcher.h"
-#include "content/browser/renderer_host/media/video_capture_host.h"
 #include "content/browser/renderer_host/render_frame_host_impl.h"
 #include "content/browser/renderer_host/render_process_host_impl.h"
 #include "content/browser/security/cpsp/child_process_security_policy_impl.h"
@@ -91,6 +90,7 @@
 #include "content/public/browser/shared_worker_instance.h"
 #include "content/public/browser/site_isolation_policy.h"
 #include "content/public/browser/storage_partition.h"
+#include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui_controller_interface_binder.h"
 #include "content/public/common/content_client.h"
 #include "content/public/common/content_features.h"
@@ -321,6 +321,31 @@ void InitializeWebNNCacheDirAndRun(base::OnceClosure callback) {
 }
 #endif
 
+void BindWebNNContextProvider(
+    RenderProcessHost* process_host,
+    WebContents* web_contents,
+    mojo::PendingReceiver<webnn::mojom::WebNNContextProvider> receiver) {
+  auto* process_host_impl = static_cast<RenderProcessHostImpl*>(process_host);
+  BrowserContext* browser_context = process_host_impl->GetBrowserContext();
+  const bool is_incognito = browser_context->IsOffTheRecord();
+  const bool are_third_party_cookies_blocked =
+      !GetContentClient()->browser()->AreThirdPartyCookiesGenerallyAllowed(
+          browser_context, web_contents);
+#if BUILDFLAG(IS_MAC)
+  // Only Core ML uses this cache directory, and Core ML is skipped in both
+  // modes.
+  if (!is_incognito && !are_third_party_cookies_blocked) {
+    InitializeWebNNCacheDirAndRun(base::BindOnce(
+        &viz::GpuClient::BindWebNNContextProvider,
+        process_host_impl->GetGpuClient()->GetWeakPtr(), std::move(receiver),
+        is_incognito, are_third_party_cookies_blocked));
+    return;
+  }
+#endif
+  process_host_impl->GetGpuClient()->BindWebNNContextProvider(
+      std::move(receiver), is_incognito, are_third_party_cookies_blocked);
+}
+
 void BindWebNNContextProviderForRenderFrame(
     RenderFrameHost* host,
     mojo::PendingReceiver<webnn::mojom::WebNNContextProvider> receiver) {
@@ -333,17 +358,9 @@ void BindWebNNContextProviderForRenderFrame(
     return;
   }
 
-  auto* process_host = static_cast<RenderProcessHostImpl*>(host->GetProcess());
-  const bool is_incognito = host->GetBrowserContext()->IsOffTheRecord();
-#if BUILDFLAG(IS_MAC)
-  InitializeWebNNCacheDirAndRun(
-      base::BindOnce(&viz::GpuClient::BindWebNNContextProvider,
-                     process_host->GetGpuClient()->GetWeakPtr(),
-                     std::move(receiver), is_incognito));
-#else
-  process_host->GetGpuClient()->BindWebNNContextProvider(std::move(receiver),
-                                                         is_incognito);
-#endif
+  BindWebNNContextProvider(host->GetProcess(),
+                           WebContents::FromRenderFrameHost(host),
+                           std::move(receiver));
 }
 
 template <typename WorkerHost>
@@ -374,18 +391,13 @@ void BindWebNNContextProviderForWorker(
     return;
   }
 
-  auto* process_host =
-      static_cast<RenderProcessHostImpl*>(host->GetProcessHost());
-  const bool is_incognito = process_host->GetBrowserContext()->IsOffTheRecord();
-#if BUILDFLAG(IS_MAC)
-  InitializeWebNNCacheDirAndRun(
-      base::BindOnce(&viz::GpuClient::BindWebNNContextProvider,
-                     process_host->GetGpuClient()->GetWeakPtr(),
-                     std::move(receiver), is_incognito));
-#else
-  process_host->GetGpuClient()->BindWebNNContextProvider(std::move(receiver),
-                                                         is_incognito);
-#endif
+  WebContents* web_contents = nullptr;
+  if constexpr (std::is_same_v<WorkerHost, DedicatedWorkerHost>) {
+    web_contents =
+        WebContents::FromRenderFrameHost(host->GetAncestorRenderFrameHost());
+  }
+  BindWebNNContextProvider(host->GetProcessHost(), web_contents,
+                           std::move(receiver));
 }
 
 void BindWebNNWeightsFileCreatorForRenderFrame(
@@ -918,12 +930,32 @@ void BindImageCaptureImpl(
 void BindCrossOriginStorageManager(
     RenderFrameHost* frame_host,
     mojo::PendingReceiver<blink::mojom::CrossOriginStorageManager> receiver) {
+  if (!frame_host->IsFeatureEnabled(
+          network::mojom::PermissionsPolicyFeature::kCrossOriginStorage)) {
+    // Drop cleanly rather than reporting a bad message: pre-commit frames and
+    // reused `RenderFrameHost`s transitioning off an initial empty document can
+    // race unassociated `BrowserInterfaceBroker` requests with
+    // `NavigationClient` commits.
+    return;
+  }
   CrossOriginStorageManagerImpl::BindForFrame(frame_host, std::move(receiver));
 }
 
 void BindCrossOriginStorageManagerForDedicatedWorker(
     DedicatedWorkerHost* host,
     mojo::PendingReceiver<blink::mojom::CrossOriginStorageManager> receiver) {
+  // TODO(crbug.com/562705553): Check the Permissions Policy on
+  // `DedicatedWorkerHost` itself once it tracks its own Permissions Policy,
+  // instead of checking the ancestor `RenderFrameHost`.
+  auto* ancestor_render_frame_host = host->GetAncestorRenderFrameHost();
+  if (!ancestor_render_frame_host ||
+      !ancestor_render_frame_host->IsFeatureEnabled(
+          network::mojom::PermissionsPolicyFeature::kCrossOriginStorage)) {
+    // Drop cleanly rather than reporting a bad message: the ancestor frame may
+    // be detached, or a synchronous `about:blank` commit may have downgraded
+    // its Permissions Policy without terminating this live `DedicatedWorker`.
+    return;
+  }
   CrossOriginStorageManagerImpl::BindForWorker(
       host, host->GetProcessHost(), host->GetWorkerStorageKey(),
       host->creator_cos_scope_ceiling(), host->creator_document(),
@@ -933,6 +965,21 @@ void BindCrossOriginStorageManagerForDedicatedWorker(
 void BindCrossOriginStorageManagerForSharedWorker(
     SharedWorkerHost* host,
     mojo::PendingReceiver<blink::mojom::CrossOriginStorageManager> receiver) {
+  // Without `PermissionsPolicyForSharedWorkers`, shared workers have no
+  // initialized Permissions Policy to inherit from or restrict via headers.
+  // Disallow Cross-Origin Storage in shared workers until that feature is
+  // enabled, preventing Permissions Policy bypasses.
+  if (!base::FeatureList::IsEnabled(
+          blink::features::kPermissionsPolicyForSharedWorkers) ||
+      !host->IsFeatureEnabled(
+          network::mojom::PermissionsPolicyFeature::kCrossOriginStorage)) {
+    bad_message::ReceivedBadMessage(
+        host->GetProcessHost(),
+        bad_message::BadMessageReason::
+            BIBI_BIND_CROSS_ORIGIN_STORAGE_MANAGER_BLOCKED_BY_PERMISSIONS_POLICY);
+    return;
+  }
+
   CrossOriginStorageManagerImpl::BindForWorker(
       host, host->GetProcessHost(), host->GetWorkerStorageKey(),
       host->creator_cos_scope_ceiling(), host->creator_document(),
@@ -1005,6 +1052,18 @@ void BindMidiSessionProvider(
     mojo::PendingReceiver<midi::mojom::MidiSessionProvider> receiver) {
   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M159);
 
+  if (!host->IsFeatureEnabled(
+          network::mojom::PermissionsPolicyFeature::kMidiFeature)) {
+    if (base::FeatureList::IsEnabled(
+            features::kMidiPermissionsPolicyBadMessage)) {
+      bad_message::ReceivedBadMessage(
+          host->GetProcess(),
+          bad_message::BadMessageReason::
+              BIBI_BIND_MIDI_SESSION_PROVIDER_BLOCKED_BY_PERMISSIONS_POLICY);
+    }
+    return;
+  }
+
   BrowserContext* browser_context = host->GetBrowserContext();
   PermissionController* permission_controller =
       browser_context->GetPermissionController();
@@ -1012,9 +1071,10 @@ void BindMidiSessionProvider(
   auto midi_descriptor =
       PermissionDescriptorUtil::CreatePermissionDescriptorForPermissionType(
           blink::PermissionType::MIDI);
-  if (permission_controller->GetPermissionStatusForCurrentDocument(
-          midi_descriptor, host) ==
-      blink::mojom::PermissionStatus::GRANTED) {
+  const blink::mojom::PermissionStatus midi_status =
+      permission_controller->GetPermissionStatusForCurrentDocument(
+          midi_descriptor, host);
+  if (midi_status == blink::mojom::PermissionStatus::GRANTED) {
     ChildProcessSecurityPolicyImpl::GetInstance()->GrantSendMidiMessage(
         host->GetProcess()->GetID().GetUnsafeValue());
   }
@@ -1022,9 +1082,10 @@ void BindMidiSessionProvider(
   auto midi_sysex_descriptor =
       PermissionDescriptorUtil::CreatePermissionDescriptorForPermissionType(
           blink::PermissionType::MIDI_SYSEX);
-  if (permission_controller->GetPermissionStatusForCurrentDocument(
-          midi_sysex_descriptor, host) ==
-      blink::mojom::PermissionStatus::GRANTED) {
+  const blink::mojom::PermissionStatus midi_sysex_status =
+      permission_controller->GetPermissionStatusForCurrentDocument(
+          midi_sysex_descriptor, host);
+  if (midi_sysex_status == blink::mojom::PermissionStatus::GRANTED) {
     ChildProcessSecurityPolicyImpl::GetInstance()->GrantSendMidiSysExMessage(
         host->GetProcess()->GetID().GetUnsafeValue());
   }
@@ -1033,6 +1094,8 @@ void BindMidiSessionProvider(
     GetIOThreadTaskRunner({})->PostTask(
         FROM_HERE,
         base::BindOnce(&MidiHost::BindReceiver, host->GetProcess()->GetID(),
+                       host->GetWeakDocumentPtr(), midi_status,
+                       midi_sysex_status,
                        BrowserMainLoop::GetInstance()->midi_service(),
                        std::move(receiver)));
   }
@@ -1316,16 +1379,11 @@ void PopulateBinderMapWithContext(
                 nullptr),
         GetIOThreadTaskRunner({}));
 
-    map->Add<blink::mojom::MediaStreamDispatcherHost>(
-        base::BindRepeating(&MediaStreamDispatcherHost::Create,
-                            host->GetGlobalId(),
-                            base::Unretained(media_stream_manager)),
-        GetIOThreadTaskRunner({}));
+    map->Add<blink::mojom::MediaStreamDispatcherHost>(base::BindRepeating(
+        &DocumentMediaStreamHostTracker::BindMediaStreamDispatcherHost));
 
-    map->Add<media::mojom::VideoCaptureHost>(
-        base::BindRepeating(&VideoCaptureHost::Create, host->GetGlobalId(),
-                            base::Unretained(media_stream_manager)),
-        GetIOThreadTaskRunner({}));
+    map->Add<media::mojom::VideoCaptureHost>(base::BindRepeating(
+        &DocumentMediaStreamHostTracker::BindVideoCaptureHost));
   }
 
   map->Add<blink::mojom::RTCLoggingDispatcher>(

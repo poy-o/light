@@ -41,6 +41,7 @@ import androidx.test.filters.MediumTest;
 import androidx.test.runner.lifecycle.Stage;
 
 import org.hamcrest.Matcher;
+import org.hamcrest.Matchers;
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
@@ -57,6 +58,8 @@ import org.chromium.base.test.BaseActivityTestRule;
 import org.chromium.base.test.util.ApplicationTestUtils;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CommandLineFlags;
+import org.chromium.base.test.util.Criteria;
+import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.Features;
@@ -67,7 +70,6 @@ import org.chromium.base.test.util.Restriction;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.device_lock.DeviceLockActivityLauncherImpl;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
-import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.browser.signin.services.AccountPreviewDataService;
 import org.chromium.chrome.browser.signin.services.AccountPreviewPreference;
 import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
@@ -114,7 +116,7 @@ public class FullscreenSigninAndHistorySyncIntegrationTest {
     @Rule
     public final RenderTestRule mRenderTestRule =
             RenderTestRule.Builder.withPublicCorpus()
-                    .setRevision(2)
+                    .setRevision(3)
                     .setBugComponent(RenderTestRule.Component.SERVICES_SIGN_IN)
                     .build();
 
@@ -885,7 +887,10 @@ public class FullscreenSigninAndHistorySyncIntegrationTest {
                 () -> {
                     Assert.assertTrue(
                             ForcedSigninStatusProvider.getForProfile(
-                                            ProfileManager.getLastUsedRegularProfile())
+                                            mActivity
+                                                    .getProfileProviderSupplier()
+                                                    .get()
+                                                    .getOriginalProfile())
                                     .isForcedSigninShowing());
                 });
         policyLoadedHistogram.assertExpected();
@@ -898,7 +903,10 @@ public class FullscreenSigninAndHistorySyncIntegrationTest {
                 () -> {
                     Assert.assertFalse(
                             ForcedSigninStatusProvider.getForProfile(
-                                            ProfileManager.getLastUsedRegularProfile())
+                                            mActivity
+                                                    .getProfileProviderSupplier()
+                                                    .get()
+                                                    .getOriginalProfile())
                                     .isForcedSigninShowing());
                 });
     }
@@ -930,7 +938,8 @@ public class FullscreenSigninAndHistorySyncIntegrationTest {
 
         launchActivity(/* shouldReplaceProgressBars= */ true, config);
 
-        waitForView(withId(R.id.signin_fre_continue_button)).performViewAction(scrollTo());
+        waitForLoadedSignInScreen();
+        onView(withId(R.id.signin_fre_continue_button)).perform(scrollTo());
 
         mRenderTestRule.render(
                 mActivityTestRule.getActivity().findViewById(android.R.id.content),
@@ -965,7 +974,7 @@ public class FullscreenSigninAndHistorySyncIntegrationTest {
         launchActivity(/* shouldReplaceProgressBars= */ true, config);
 
         // Wait for the sign-in screen to show.
-        waitForView(withId(R.id.signin_fre_continue_button));
+        waitForLoadedSignInScreen();
 
         mRenderTestRule.render(
                 mActivityTestRule.getActivity().findViewById(android.R.id.content),
@@ -993,6 +1002,25 @@ public class FullscreenSigninAndHistorySyncIntegrationTest {
         launchActivity(/* shouldReplaceProgressBars= */ true, config);
 
         // Verify that the fullscreen sign-in promo is shown with the specified account.
+        onView(withId(R.id.fullscreen_signin)).check(matches(isDisplayed()));
+        waitForView(withText(TestAccounts.ACCOUNT2.getFullName()));
+    }
+
+    @Test
+    @MediumTest
+    @EnableFeatures(SigninFeatures.DISABLE_ADD_ACCOUNT_WHEN_RESTRICTED)
+    public void testWithSelectedAccountEmail_existingAccount_addAccountDisabled() {
+        mSigninTestRule.addAccount(TestAccounts.ACCOUNT2);
+        mSigninTestRule.setAddingAccountsAllowed(false);
+        final FullscreenSigninAndHistorySyncConfig config =
+                getDefaultConfigBuilder()
+                        .selectedAccountEmail(TestAccounts.ACCOUNT2.getEmail())
+                        .build();
+
+        launchActivity(/* shouldReplaceProgressBars= */ true, config);
+
+        // The specified account is on the device, so it doesn't matter that the device doesn't
+        // allow adding accounts. The fullscreen sign-in promo is shown with the specified account.
         onView(withId(R.id.fullscreen_signin)).check(matches(isDisplayed()));
         waitForView(withText(TestAccounts.ACCOUNT2.getFullName()));
     }
@@ -1431,5 +1459,19 @@ public class FullscreenSigninAndHistorySyncIntegrationTest {
         var view = waitForView(matcher);
         view.performViewAction(scrollTo());
         view.click();
+    }
+
+    private void waitForLoadedSignInScreen() {
+        waitForView(withId(R.id.signin_fre_continue_button));
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    for (int viewId : new int[] {R.id.signin_fre_continue_button, R.id.title}) {
+                        View view = mActivity.findViewById(viewId);
+                        Criteria.checkThat(view, Matchers.notNullValue());
+                        Criteria.checkThat(view.isShown(), Matchers.is(true));
+                        Criteria.checkThat(view.getTransitionAlpha(), Matchers.is(1.0f));
+                        Criteria.checkThat(view.getAlpha(), Matchers.is(1.0f));
+                    }
+                });
     }
 }

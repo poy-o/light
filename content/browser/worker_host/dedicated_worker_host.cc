@@ -77,6 +77,7 @@
 #include "storage/browser/blob/blob_url_store_impl.h"
 #include "third_party/abseil-cpp/absl/functional/overload.h"
 #include "third_party/blink/public/common/features.h"
+#include "third_party/blink/public/common/features_generated.h"
 #include "third_party/blink/public/common/service_worker/service_worker_scope_match.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "third_party/blink/public/common/tokens/tokens.h"
@@ -143,7 +144,9 @@ DedicatedWorkerHost::DedicatedWorkerHost(
     base::WeakPtr<CrossOriginEmbedderPolicyReporter> creator_coep_reporter,
     const base::UnguessableToken& creator_network_restrictions_id,
     mojo::PendingReceiver<blink::mojom::DedicatedWorkerHost> host,
-    net::StorageAccessApiStatus storage_access_api_status)
+    net::StorageAccessApiStatus storage_access_api_status,
+    const network::PermissionsPolicy* creator_permissions_policy,
+    network::ParsedPermissionsPolicy allow_parameter)
     : service_(service),
       token_(token),
       worker_process_host_(worker_process_host),
@@ -168,7 +171,10 @@ DedicatedWorkerHost::DedicatedWorkerHost(
           service,
           creator_,
           RenderFrameHostImpl::From(
-              ancestor_document_.AsRenderFrameHostIfValid()))) {
+              ancestor_document_.AsRenderFrameHostIfValid()))),
+      creator_permissions_policy_(network::PermissionsPolicy::CopyStateFrom(
+          creator_permissions_policy)),
+      allow_parameter_(std::move(allow_parameter)) {
   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
   CHECK(worker_process_host_, base::NotFatalUntil::M160);
   CHECK(worker_process_host_->IsInitializedAndNotDead(),
@@ -261,6 +267,18 @@ void DedicatedWorkerHost::BindBrowserInterfaceBrokerReceiver(
     mojo::PendingReceiver<blink::mojom::BrowserInterfaceBroker> receiver) {
   CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
   CHECK(receiver.is_valid(), base::NotFatalUntil::M160);
+  if (base::FeatureList::IsEnabled(
+          blink::features::kPermissionsPolicyForDedicatedWorkers)) {
+    // Defer binding until `SetPermissionsPolicyHeader()` has initialized
+    // `permissions_policy_`, so binders checking `IsFeatureEnabled()` cannot
+    // race with header delivery. Because `broker_receiver_` is not yet bound
+    // and therefore cannot observe disconnect, watch `host_receiver_` for
+    // disconnect until `broker_receiver_` is bound.
+    pending_broker_receiver_ = std::move(receiver);
+    host_receiver_.set_disconnect_handler(base::BindOnce(
+        &DedicatedWorkerHost::OnMojoDisconnect, base::Unretained(this)));
+    return;
+  }
   broker_receiver_.Bind(std::move(receiver));
   broker_receiver_.set_disconnect_handler(base::BindOnce(
       &DedicatedWorkerHost::OnMojoDisconnect, base::Unretained(this)));
@@ -489,8 +507,7 @@ void DedicatedWorkerHost::StartScriptLoad(
       network::mojom::RequestDestination::kWorker, file_url_support_,
       storage_partition_impl->GetServiceWorkerContext(),
       service_worker_handle_.get(), std::move(blob_url_loader_factory), nullptr,
-      storage_partition_impl, partition_domain,
-      DedicatedWorkerDevToolsAgentHost::GetFor(this), token_.value(),
+      storage_partition_impl, partition_domain, GetDevToolsToken().value(),
       /*require_cross_site_request_for_cookies=*/false,
       storage_access_api_status, network_restrictions_id_,
       creator_network_restrictions_id_, creator_policies_.Clone(),
@@ -566,10 +583,38 @@ void DedicatedWorkerHost::DidStartScriptLoad(
   //
   // Only grant commit permissions if the URL is same-origin with the worker's
   // expected origin (e.g. for Isolated Web Apps or extensions).
-  if (url::Origin::Create(result->final_response_url)
-          .IsSameOriginWith(worker_storage_key_.origin())) {
+  if (worker_storage_key_.origin().IsSameOriginWith(
+          result->final_response_url)) {
     ChildProcessSecurityPolicyImpl::GetInstance()->GrantCommitURL(
         worker_process_host_->GetDeprecatedID(), result->final_response_url);
+  } else {
+    const bool was_fetched_via_service_worker =
+        result->main_script_load_params &&
+        result->main_script_load_params->response_head &&
+        result->main_script_load_params->response_head
+            ->was_fetched_via_service_worker;
+    RenderFrameHostImpl* ancestor_rfh = GetAncestorRenderFrameHost();
+    const bool allows_cross_origin_by_web_prefs =
+        ancestor_rfh && DoesWebPreferencesAllowCrossOriginWorkerScript(
+                            worker_storage_key_.origin(),
+                            ancestor_rfh->GetOrCreateWebPreferences());
+    if (!IsCrossOriginWorkerResponseAllowed(
+            worker_storage_key_.origin(), script_request_url_,
+            result->final_response_url,
+            {
+                .worker_type = WorkerScriptType::kDedicatedWorker,
+                .renderer_origin_is_opaque = renderer_origin_.opaque(),
+                .was_fetched_via_service_worker =
+                    was_fetched_via_service_worker,
+                .file_url_support = file_url_support_,
+                .allows_cross_origin_by_web_prefs =
+                    allows_cross_origin_by_web_prefs,
+            },
+            GetStoragePartitionImpl()->browser_context())) {
+      ScriptLoadStartFailed(
+          network::URLLoaderCompletionStatus(net::ERR_ABORTED));
+      return;
+    }
   }
   if (!ChildProcessSecurityPolicyImpl::GetInstance()->CanCommitURL(
           worker_process_host_->GetID(), result->final_response_url)) {
@@ -864,19 +909,23 @@ DedicatedWorkerHost::CreateNetworkFactoryForSubresources(
   // Use the creator's origin for `factory_params` to allow the worker to
   // perform fetches that use the "Outside Settings" origin as the initiator
   // (e.g., static imports in module workers).
+  const bool is_pdf = ancestor_render_frame_host->GetSiteInstance()->IsPdf() ||
+                      ancestor_render_frame_host->GetProcess()->IsPdf() ||
+                      worker_process_host_->IsPdf();
   network::mojom::URLLoaderFactoryParamsPtr factory_params =
       URLLoaderFactoryParamsHelper::CreateForFrame(
           ancestor_render_frame_host, creator_origin_, isolation_info_,
           worker_client_security_state_->Clone(), std::move(coep_reporter),
           std::move(dip_reporter), worker_process_host_,
-          ancestor_render_frame_host->IsFeatureEnabled(
-              network::mojom::PermissionsPolicyFeature::
-                  kPrivateStateTokenIssuance)
+          !is_pdf && ancestor_render_frame_host->IsFeatureEnabled(
+                         network::mojom::PermissionsPolicyFeature::
+                             kPrivateStateTokenIssuance)
               ? network::mojom::TrustTokenOperationPolicyVerdict::
                     kPotentiallyPermit
               : network::mojom::TrustTokenOperationPolicyVerdict::kForbid,
-          ancestor_render_frame_host->IsFeatureEnabled(
-              network::mojom::PermissionsPolicyFeature::kTrustTokenRedemption)
+          !is_pdf && ancestor_render_frame_host->IsFeatureEnabled(
+                         network::mojom::PermissionsPolicyFeature::
+                             kTrustTokenRedemption)
               ? network::mojom::TrustTokenOperationPolicyVerdict::
                     kPotentiallyPermit
               : network::mojom::TrustTokenOperationPolicyVerdict::kForbid,
@@ -888,7 +937,7 @@ DedicatedWorkerHost::CreateNetworkFactoryForSubresources(
   factory_params->is_outermost_main_frame = false;
   // The DevTools target of this worker owns the network conditions that
   // DevTools emulates for the worker's requests.
-  factory_params->devtools_throttling_profile_id = GetToken().value();
+  factory_params->devtools_throttling_profile_id = GetDevToolsToken().value();
   if (is_opaque_worker) {
     factory_params->require_cross_site_request_for_cookies = true;
     if (policy_container_host_ &&
@@ -1059,7 +1108,7 @@ void DedicatedWorkerHost::CreateWebSocketConnector(
               ? isolation_info_
               : ancestor_render_frame_host->GetIsolationInfoForSubresources(),
           worker_client_security_state_->Clone(), storage_access_api_status_,
-          network_restrictions_id_, GetToken().value()),
+          network_restrictions_id_, GetDevToolsToken().value()),
       std::move(receiver));
 }
 
@@ -1080,7 +1129,7 @@ void DedicatedWorkerHost::CreateWebTransportConnector(
   }
   // The DevTools target of this worker owns the network conditions of
   // its requests, as for the subresource factory of the worker.
-  const base::UnguessableToken devtools_token = GetToken().value();
+  const base::UnguessableToken devtools_token = GetDevToolsToken().value();
   mojo::MakeSelfOwnedReceiver(
       std::make_unique<WebTransportConnectorImpl>(
           worker_process_host_->GetDeprecatedID(),
@@ -1415,6 +1464,41 @@ base::WeakPtr<CrossOriginEmbedderPolicyReporter>
 DedicatedWorkerHost::GetWorkerCoepReporter() {
   CHECK(coep_reporter_, base::NotFatalUntil::M160);
   return coep_reporter_->GetWeakPtr();
+}
+
+void DedicatedWorkerHost::SetPermissionsPolicyHeader(
+    const network::ParsedPermissionsPolicy& permissions_policy_header) {
+  if (!base::FeatureList::IsEnabled(
+          blink::features::kPermissionsPolicyForDedicatedWorkers)) {
+    mojo::ReportBadMessage("DWH_PERMISSIONS_POLICY_DISABLED");
+    return;
+  }
+  if (!final_response_url_) {
+    mojo::ReportBadMessage("DWH_PERMISSIONS_POLICY_BEFORE_SCRIPT_LOAD");
+    return;
+  }
+  if (permissions_policy_) {
+    mojo::ReportBadMessage("DWH_PERMISSIONS_POLICY_HEADER_ALREADY_SET");
+    return;
+  }
+  permissions_policy_ = network::PermissionsPolicy::CreateFromParentPolicy(
+      creator_permissions_policy_.get(),
+      final_response_url_->SchemeIsLocal() ? network::ParsedPermissionsPolicy()
+                                           : permissions_policy_header,
+      allow_parameter_, renderer_origin_,
+      network::PermissionsPolicy::IsHeaderlessUrl(*final_response_url_));
+  host_receiver_.set_disconnect_handler(base::NullCallback());
+  CHECK(pending_broker_receiver_.is_valid());
+  broker_receiver_.Bind(std::move(pending_broker_receiver_));
+  broker_receiver_.set_disconnect_handler(base::BindOnce(
+      &DedicatedWorkerHost::OnMojoDisconnect, base::Unretained(this)));
+}
+
+bool DedicatedWorkerHost::IsFeatureEnabled(
+    network::mojom::PermissionsPolicyFeature feature) const {
+  CHECK(base::FeatureList::IsEnabled(
+      blink::features::kPermissionsPolicyForDedicatedWorkers));
+  return permissions_policy_ && permissions_policy_->IsFeatureEnabled(feature);
 }
 
 void DedicatedWorkerHost::EvictFromBackForwardCache(

@@ -278,6 +278,25 @@ void ScrollMarkerPseudoElement::SetActive(bool active) {
   }
 }
 
+void ScrollMarkerPseudoElement::DetachLayoutTree(DetachReason reason) {
+  if (reason == DetachReason::kAtomicMove) {
+    if (scroll_marker_group_) {
+      if (LayoutBox* group_box = scroll_marker_group_->GetLayoutBox()) {
+        if (LayoutObject* scroller_box =
+                group_box->ScrollerFromScrollMarkerGroup()) {
+          // Mark the scroller for layout before clearing `scroll_marker_group_`
+          // so it repopulates `::scroll-marker-group` even if the moved element
+          // is inside a `contain: strict` subtree.
+          scroller_box->SetNeedsLayoutAndFullPaintInvalidation(
+              layout_invalidation_reason::kScrollMarkersChanged);
+        }
+      }
+    }
+    SetScrollMarkerGroup(nullptr);
+  }
+  PseudoElement::DetachLayoutTree(reason);
+}
+
 void ScrollMarkerPseudoElement::Dispose() {
   SetScrollMarkerGroup(nullptr);
   PseudoElement::Dispose();
@@ -305,7 +324,8 @@ const ComputedStyle* ScrollMarkerPseudoElement::AdjustedLayoutStyle(
   // The layout parent of a scroll marker is the scroll marker group, not
   // the originating element of the scroll marker.
   StyleAdjuster::AdjustStyleForDisplay(builder, layout_parent_style, this,
-                                       &GetDocument());
+                                       &GetDocument(),
+                                       /*is_in_top_layer=*/false);
   if (style.IsCSSInertIsInherited() &&
       style.IsCSSInert() != layout_parent_style.IsCSSInert()) {
     // A ::scroll-marker gets its inertness from its ::scroll-marker-group

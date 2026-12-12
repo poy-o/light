@@ -11,11 +11,15 @@
 
 #include "base/containers/flat_set.h"
 #include "base/containers/span.h"
+#include "base/types/expected.h"
 #include "pdf/accessibility_structs.h"
 #include "ui/gfx/geometry/point_f.h"
 #include "ui/gfx/geometry/rect_f.h"
 
 namespace pdf {
+
+// Forward-declared from pdf_accessibility_metrics.h.
+enum class TableDetectionLimitExceeded;
 
 // A horizontal or vertical ruling line on a page, such as a table border or
 // column divider, in the same pixel coordinates as
@@ -121,23 +125,24 @@ struct HeuristicTable {
 
 // Finds grids formed by horizontal and vertical ruling lines that touch or
 // cross. Doesn't look at text. `ruling_lines` must be ordered as returned by
-// `ExtractRulingLines()`. Returns grids in no particular order.
-//
-// Records Accessibility.PdfHeuristics.GridTableCandidateOutcome for grids
-// rejected for overshooting lines. `DetectGridTables()` records the rest.
-std::vector<RulingGrid> DetectRulingGrids(
-    base::span<const RulingLine> ruling_lines);
+// `ExtractRulingLines()`. Returns grids in no particular order, or the limit
+// exceeded when there are too many lines to check. Records
+// Accessibility.PdfHeuristics.GridTableCandidateOutcome for grids rejected for
+// overshooting lines; `DetectGridTables()` records the rest.
+base::expected<std::vector<RulingGrid>, TableDetectionLimitExceeded>
+DetectRulingGrids(base::span<const RulingLine> ruling_lines);
 
 // Detects tables drawn as connected grids of horizontal and vertical ruling
 // lines. Returns tables sorted by `anchor_text_run_index`, with each cell's
-// `text_run_indices` ascending. Skips grids with right-to-left text, or with a
-// run in `excluded_run_indices`. Tables share no text runs: when two would,
-// such as a grid nested in another grid's cell, keeps the one with the earlier
-// anchor, or the larger one if the anchors are equal.
-//
-// Records Accessibility.PdfHeuristics.GridTableCandidateOutcome once per
-// candidate grid.
-std::vector<HeuristicTable> DetectGridTables(
+// `text_run_indices` ascending, or the limit exceeded if `DetectRulingGrids()`
+// skipped detection. Skips grids with right-to-left text, or with a run in
+// `excluded_run_indices`. Tables share no text runs: when two would, such as a
+// grid nested in another grid's cell, keeps the one with the earlier anchor, or
+// the larger one if the anchors are equal. Records
+// Accessibility.PdfHeuristics.GridTableCandidateOutcome once per candidate
+// grid.
+base::expected<std::vector<HeuristicTable>, TableDetectionLimitExceeded>
+DetectGridTables(
     base::span<const chrome_pdf::AccessibilityTextRunInfo> text_runs,
     base::span<const RulingLine> ruling_lines,
     const base::flat_set<size_t>& excluded_run_indices = {});
@@ -145,6 +150,16 @@ std::vector<HeuristicTable> DetectGridTables(
 // Returns the text run indices in all of `table`'s cells, row by row and left
 // to right within each row.
 std::vector<size_t> GetTableTextRunIndices(const HeuristicTable& table);
+
+// Returns the indices of the text runs just before each of `tables`' anchor
+// runs that sit above the table, such as the last line of a table title. Runs
+// in `table_text_run_indices` are skipped. Position is checked too, since runs
+// beside a table can come just before it in text order, e.g. table numbers
+// outside the detected grid.
+base::flat_set<size_t> GetAboveTableTextRunIndices(
+    base::span<const HeuristicTable> tables,
+    const base::flat_set<size_t>& table_text_run_indices,
+    base::span<const chrome_pdf::AccessibilityTextRunInfo> text_runs);
 
 }  // namespace pdf
 

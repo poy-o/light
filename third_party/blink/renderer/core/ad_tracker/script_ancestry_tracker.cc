@@ -43,9 +43,8 @@ ScriptAncestryTracker::ScriptAncestryTracker(LocalFrame* local_root,
                                              ScriptInitiationMonitor* monitor)
     : local_root_(local_root), monitor_(monitor) {
   CHECK(local_root_);
-  if (monitor_) {
-    monitor_->AddObserver(this);
-  }
+  CHECK(monitor_);
+  monitor_->AddObserver(this);
 }
 
 ScriptAncestryTracker::~ScriptAncestryTracker() = default;
@@ -116,7 +115,8 @@ void ScriptAncestryTracker::DidCompileModuleScript(
   RegisterScriptWithUrl(execution_context, script_id, script_url, is_inline,
                         stack_trace);
   if (task_context && IsMarkedScript(script_id)) {
-    task_context->SetMarkedScript(GetTrackerType(), script_id);
+    task_context->script_ancestry().SetMarkedScript(GetTrackerType(),
+                                                    script_id);
   }
 }
 
@@ -158,16 +158,15 @@ void ScriptAncestryTracker::DidCreateAsyncTask(
     return;
   }
 
-  if (!script_metadata_.empty()) {
+  if (MonkeyPatchableApiSet active_dom_insertion_apis =
+          base::Intersection(monitor_->ActiveNativeApis(), kDomInsertionApis);
+      !script_metadata_.empty() && !active_dom_insertion_apis.empty()) {
     v8::Isolate* isolate = GetIsolate();
     if (isolate && !isolate->GetCurrentContext().IsEmpty()) {
-      // TODO(jkarlin): Restrict the DOM insertion monkeypatch exception
-      // specifically to script element creation tasks (e.g., PendingScript) by
-      // passing the async task name/type to DidCreateAsyncTask.
       // Note: We do this check separately from GetMarkedScriptInStack because
       // we don't want to count it against the 1-call-per-sync-stack budget in
       // case downstream callers want to call GetMarkedScriptInStack.
-      if (WasApiCalledByNonAttributedScript(isolate, kDomInsertionApis,
+      if (WasApiCalledByNonAttributedScript(isolate, active_dom_insertion_apis,
                                             stack_trace)) {
         return;
       }
@@ -176,20 +175,30 @@ void ScriptAncestryTracker::DidCreateAsyncTask(
 
   if (std::optional<V8ScriptId> script_id =
           GetMarkedScriptInStack(stack_trace)) {
-    task_context->SetMarkedScript(GetTrackerType(), *script_id);
+    task_context->script_ancestry().SetMarkedScript(GetTrackerType(),
+                                                    *script_id);
+  }
+}
+
+void ScriptAncestryTracker::DidCreateCallback(ScriptAncestryData& ancestry,
+                                              LazyStackTrace& stack_trace) {
+  if (script_metadata_.empty() && !HasMarkedFrames()) {
+    return;
+  }
+
+  if (std::optional<V8ScriptId> script_id =
+          GetMarkedScriptInStack(stack_trace)) {
+    ancestry.SetMarkedScript(GetTrackerType(), *script_id);
   }
 }
 
 void ScriptAncestryTracker::DidStartAsyncTask(
-    probe::AsyncTaskContext* task_context) {
-  DCHECK(task_context);
-  async_script_stack_.emplace_back(
-      task_context->GetMarkedScript(GetTrackerType()));
+    const ScriptAncestryData& ancestry) {
+  async_script_stack_.emplace_back(ancestry.GetMarkedScript(GetTrackerType()));
 }
 
-void ScriptAncestryTracker::DidFinishAsyncTask(
-    probe::AsyncTaskContext* task_context) {
-  DCHECK(task_context);
+void ScriptAncestryTracker::DidFinishAsyncTask() {
+  CHECK(!async_script_stack_.empty());
   async_script_stack_.pop_back();
 }
 
@@ -294,6 +303,12 @@ std::optional<V8ScriptId> ScriptAncestryTracker::GetMarkedScriptInStack(
   if (script_metadata_.empty()) {
     return std::nullopt;
   }
+
+  // Only honor monkey-patch heuristics for APIs whose native C++ implementation
+  // is currently active on the call stack, so a monkey-patched JS wrapper
+  // cannot exploit the exemption for unrelated operations (e.g., subresource
+  // requests or frame creation) performed outside the native API call.
+  ignore_monkey_patches.RetainAll(monitor_->ActiveNativeApis());
 
   v8::Isolate* isolate = GetIsolate();
 

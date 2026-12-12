@@ -59,6 +59,7 @@ import org.chromium.chrome.browser.glic.GlicIntentConstants;
 import org.chromium.chrome.browser.handoff.HandoffController;
 import org.chromium.chrome.browser.handoff.HandoffUtils;
 import org.chromium.chrome.browser.init.ChromeBrowserInitializer;
+import org.chromium.chrome.browser.intents.BrowserIntentUtils;
 import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.PersistedInstanceType;
 import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
 import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
@@ -259,7 +260,9 @@ public class LaunchIntentDispatcher {
                                 task.getId(),
                                 task.getTargetTabId(),
                                 task.getGlicConversationId(),
-                                task.getState());
+                                task.getState(),
+                                ActorForegroundServiceController.ActorRoutingSource
+                                        .EXTERNAL_TRIGGER);
         if (bringToFrontIntent == null) {
             currentActivity.setResult(Activity.RESULT_CANCELED);
             recordExternalTriggerDispatchResult(
@@ -276,7 +279,7 @@ public class LaunchIntentDispatcher {
                 return Action.FINISH_ACTIVITY;
             }
             MultiWindowUtils.finishPersistedAppTask(currentActivity, targetWindowId);
-            bringToFrontIntent.putExtra(IntentHandler.EXTRA_WINDOW_ID, targetWindowId);
+            bringToFrontIntent.putExtra(BrowserIntentUtils.EXTRA_WINDOW_ID, targetWindowId);
             // Without this the launch below targets whichever task is on top rather than the
             // one holding the resolved window.
             bringToFrontIntent.addFlags(Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
@@ -511,15 +514,14 @@ public class LaunchIntentDispatcher {
             }
         }
 
+        Intent intent = new Intent(mIntent);
         // Should not be set by external apps, remove if present.
-        mIntent.removeExtra(IntentHandler.EXTRA_CCT_EARLY_NAV);
-        boolean startedNavigationEarly = maybeStartNavigation();
+        intent.removeExtra(IntentHandler.EXTRA_CCT_EARLY_NAV);
+        maybePutCallingAppPackage(intent);
+        boolean startedNavigationEarly = maybeStartNavigation(intent);
         RecordHistogram.recordBooleanHistogram(
                 "CustomTabs.Startup.StartedNavigationEarly", startedNavigationEarly);
         if (!startedNavigationEarly) maybePrefetchDnsInBackground();
-
-        Intent intent = new Intent(mIntent);
-        maybePutCallingAppPackage(intent);
 
         if (ChromeFeatureList.isEnabled(ChromeFeatureList.AVOID_TASK_TRAMPOLINES)) {
             // Avoid unnecessarily creating a second new task as we inherit these flags from the
@@ -606,19 +608,19 @@ public class LaunchIntentDispatcher {
         }
     }
 
-    private boolean maybeStartNavigation() {
+    private boolean maybeStartNavigation(Intent intent) {
         if (!ProfileManager.isInitialized()) return false;
-        if (IntentHandler.willLaunchIncognitoCustomTab(mIntent)) return false;
-        if (clearTopIntentsForCustomTabsEnabled(mIntent)
+        if (IntentHandler.willLaunchIncognitoCustomTab(intent)) return false;
+        if (clearTopIntentsForCustomTabsEnabled(intent)
                 && SessionDataHolder.getInstance()
-                                .getActiveHandlerClassInCurrentTask(mIntent, mActivity)
+                                .getActiveHandlerClassInCurrentTask(intent, mActivity)
                         != null) {
             return false;
         }
         // Not opening into an existing Activity, can start navigation early if a spare tab
         // exists.
         Profile profile = ProfileManager.getLastUsedRegularProfile();
-        return CustomTabsConnection.getInstance().startEarlyNavigationInHiddenTab(profile, mIntent);
+        return CustomTabsConnection.getInstance().startEarlyNavigationInHiddenTab(profile, intent);
     }
 
     /**

@@ -152,7 +152,7 @@ constinit const FeatureParam<std::string>
           },
           "browser": {
             "main": {
-              "branch-capacity-in-bytes": 2147483647,
+              "activate-lazily": true,
               "enable-quarantine": true,
               "enable-task-controlled-purge": true,
               "leak-on-destruction": false,
@@ -390,5 +390,7 @@ BASE_FEATURE(kPartitionAllocUsePriorityInheritanceLocks,
 #endif  // PA_BUILDFLAG(ENABLE_PARTITION_LOCK_PRIORITY_INHERITANCE)
 
 BASE_FEATURE(kPartitionAllocMemoryPressureMonitor, FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE(kPartitionAllocDumpOnHighBrpRefCount, FEATURE_ENABLED_BY_DEFAULT);
 
 }  // namespace base::features

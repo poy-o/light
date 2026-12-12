@@ -816,6 +816,24 @@ TEST_F(AutocompleteMatchTest, GetSuggestTemplateBehaviorKey) {
     keys.insert(key);
   }
   EXPECT_EQ(keys.size(), templates.size());
+
+  // `ignore_aim_udm` omits `udm=50` while preserving other `udm` values and
+  // fusebox actions.
+  match.suggest_template = templates[0];
+  EXPECT_EQ(match.GetSuggestTemplateBehaviorKey(/*ignore_aim_udm=*/true), "");
+  match.suggest_template = templates[1];
+  EXPECT_EQ(match.GetSuggestTemplateBehaviorKey(/*ignore_aim_udm=*/true),
+            match.GetSuggestTemplateBehaviorKey());
+  match.suggest_template = templates[0];
+  match.suggest_template->mutable_fusebox_action()->set_preselected_tool(
+      omnibox::TOOL_MODE_IMAGE_GEN);
+  EXPECT_NE(match.GetSuggestTemplateBehaviorKey(/*ignore_aim_udm=*/true), "");
+  EXPECT_EQ(match.GetSuggestTemplateBehaviorKey(/*ignore_aim_udm=*/true),
+            [&]() {
+              AutocompleteMatch tool_only;
+              tool_only.suggest_template = templates[2];
+              return tool_only.GetSuggestTemplateBehaviorKey();
+            }());
 }
 
 TEST_F(AutocompleteMatchTest, MergeScoringSignals) {
@@ -1489,6 +1507,12 @@ TEST_F(AutocompleteMatchTest, ShouldHideBasedOnStarterPack) {
   match.keyword = u"@gemini";
   EXPECT_FALSE(match.ShouldHideBasedOnStarterPack(template_url_service));
 
+  match.type = omnibox::AutocompleteMatchType::kStarterPack;
+  match.from_keyword = false;
+  match.keyword = u"@gemini";
+  EXPECT_FALSE(match.ShouldHideBasedOnStarterPack(template_url_service));
+  match.type = omnibox::AutocompleteMatchType::kUrlWhatYouTyped;
+
   match.from_keyword = true;
   match.keyword = u"@history";
   EXPECT_FALSE(match.ShouldHideBasedOnStarterPack(template_url_service));
@@ -1500,6 +1524,55 @@ TEST_F(AutocompleteMatchTest, ShouldHideBasedOnStarterPack) {
   match.from_keyword = true;
   match.keyword = u"@unknown";
   EXPECT_FALSE(match.ShouldHideBasedOnStarterPack(template_url_service));
+}
+
+TEST_F(AutocompleteMatchTest, StarterPackId) {
+  using template_url_starter_pack_data::StarterPackId;
+  auto* template_url_service =
+      search_engines_test_environment_.template_url_service();
+
+  TemplateURLData gemini_turl_data;
+  gemini_turl_data.SetKeyword(u"@gemini");
+  gemini_turl_data.starter_pack_id = static_cast<int>(StarterPackId::kGemini);
+  template_url_service->Add(std::make_unique<TemplateURL>(gemini_turl_data));
+
+  TemplateURLData history_turl_data;
+  history_turl_data.SetKeyword(u"@history");
+  history_turl_data.starter_pack_id = static_cast<int>(StarterPackId::kHistory);
+  template_url_service->Add(std::make_unique<TemplateURL>(history_turl_data));
+
+  TemplateURLData search_turl_data;
+  search_turl_data.SetKeyword(u"@keyword");
+  template_url_service->Add(std::make_unique<TemplateURL>(search_turl_data));
+
+  AutocompleteMatch match;
+  match.from_keyword = true;
+  match.keyword = u"@gemini";
+  EXPECT_EQ(match.StarterPackId(template_url_service), StarterPackId::kGemini);
+
+  // Featured starter pack suggestions have `from_keyword == false` before the
+  // user enters keyword mode (e.g. typing "@gemini" without pressing space).
+  match.type = omnibox::AutocompleteMatchType::kStarterPack;
+  match.from_keyword = false;
+  match.keyword = u"@gemini";
+  EXPECT_EQ(match.StarterPackId(template_url_service), StarterPackId::kGemini);
+
+  match.type = omnibox::AutocompleteMatchType::kUrlWhatYouTyped;
+  match.from_keyword = false;
+  match.keyword = u"@history";
+  EXPECT_EQ(match.StarterPackId(template_url_service), StarterPackId::kHistory);
+
+  match.from_keyword = true;
+  match.keyword = u"@keyword";
+  EXPECT_EQ(match.StarterPackId(template_url_service), StarterPackId::kNone);
+
+  match.from_keyword = true;
+  match.keyword = u"@unknown";
+  EXPECT_EQ(match.StarterPackId(template_url_service), StarterPackId::kNone);
+
+  match.from_keyword = false;
+  match.keyword = u"";
+  EXPECT_EQ(match.StarterPackId(template_url_service), StarterPackId::kNone);
 }
 
 TEST_F(AutocompleteMatchTest, GetKeywordUiState) {

@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <memory>
 #include <utility>
@@ -57,6 +58,7 @@
 #include "ui/ozone/common/bitmap_cursor.h"
 #include "ui/ozone/common/features.h"
 #include "ui/ozone/platform/wayland/common/wayland_overlay_config.h"
+#include "ui/ozone/platform/wayland/common/wayland_switches.h"
 #include "ui/ozone/platform/wayland/common/wayland_util.h"
 #include "ui/ozone/platform/wayland/host/wayland_async_cursor.h"
 #include "ui/ozone/platform/wayland/host/wayland_buffer_handle.h"
@@ -84,7 +86,6 @@
 #include "ui/ozone/platform/wayland/test/test_wayland_server_thread.h"
 #include "ui/ozone/platform/wayland/test/wayland_connection_test_api.h"
 #include "ui/ozone/platform/wayland/test/wayland_test.h"
-#include "ui/ozone/public/ozone_switches.h"
 #include "ui/platform_window/platform_window.h"
 #include "ui/platform_window/platform_window_delegate.h"
 #include "ui/platform_window/platform_window_init_properties.h"
@@ -470,6 +471,14 @@ class WaylandWindowTest : public WaylandTest {
                            configs);
   }
 
+  // Maps `window` by committing its first buffer.
+  void MapWindow(WaylandWindow* window,
+                 const MockWaylandPlatformWindowDelegate& delegate) {
+    CreateBufferAndPresentAsNewFrame(window, delegate, {800, 600}, 1.f);
+    ASSERT_TRUE(base::test::RunUntil(
+        [&]() { return window->root_surface()->has_buffer(); }));
+  }
+
   // Surface id of |window|'s the root surface. Stored for convenience.
   uint32_t surface_id_ = 0u;
 
@@ -510,6 +519,58 @@ TEST_P(WaylandWindowTest, DeleteWindowFromOnStateUpdateDuringSurfaceConfigure) {
   window->HandleToplevelConfigure(1024, 768, window_states);
   window->HandleSurfaceConfigure(2);
 
+  EXPECT_FALSE(window_);
+}
+
+// Regression test for https://crbug.com/578051265.
+TEST_P(WaylandWindowTest, DeleteWindowFromReentrantStateUpdate) {
+  EXPECT_CALL(delegate_, OnBoundsChanged(_)).Times(testing::AnyNumber());
+  int calls = 0;
+  delegate_.set_on_state_update_callback(base::BindLambdaForTesting([&]() {
+    if (++calls == 1) {
+      window_->SetBoundsInDIP(gfx::Rect(234, 345));
+      return true;
+    }
+    window_.reset();
+    return false;
+  }));
+
+  window_->SetBoundsInDIP(gfx::Rect(123, 234));
+
+  EXPECT_EQ(2, calls);
+  EXPECT_FALSE(window_);
+}
+
+// Regression test for https://crbug.com/578051265.
+TEST_P(WaylandWindowTest, DeleteWindowFromStateUpdateDuringSequencePoint) {
+  EXPECT_CALL(delegate_, OnBoundsChanged(_)).Times(testing::AnyNumber());
+
+  // Keep the maximum number of applied requests in flight so the next
+  // configure is throttled.
+  const int64_t first_viz_seq = delegate_.viz_seq() + 1;
+  window_->SetBoundsInDIP(gfx::Rect(500, 300));
+  window_->SetBoundsInDIP(gfx::Rect(510, 310));
+  window_->SetBoundsInDIP(gfx::Rect(520, 320));
+  ASSERT_EQ(first_viz_seq + 2, delegate_.viz_seq());
+
+  int calls = 0;
+  delegate_.set_on_state_update_callback(base::BindLambdaForTesting([&]() {
+    ++calls;
+    window_.reset();
+    return false;
+  }));
+  SendConfigureEvent(surface_id_, {700, 500},
+                     InitializeWlArrayWithActivatedState());
+  WaylandTestBase::SyncDisplay();
+  ASSERT_EQ(0, calls);
+  ASSERT_TRUE(window_);
+
+  // Latching the first request applies the throttled configure, which deletes
+  // the window.
+  WaylandWindow* window = window_.get();
+  window->OnSequencePoint(first_viz_seq);
+
+  EXPECT_EQ(1, calls);
   EXPECT_FALSE(window_);
 }
 
@@ -681,6 +742,119 @@ TEST_P(WaylandWindowTest, HandleTiledEdgesOnlyConfigure) {
 
   EXPECT_CALL(delegate_, OnWindowTiledStateChanged(WindowTiledEdges{}));
   SendConfigureEvent(surface_id_, kSize, InitializeWlArrayWithActivatedState());
+  VerifyAndClearExpectations();
+}
+
+// Verifies xdg_toplevel.wm_capabilities are latched on xdg_surface.configure
+// and gate unsupported compositor requests.
+TEST_P(WaylandWindowTest, HandleWmCapabilities) {
+  auto send_wm_capabilities = [this](const std::vector<uint32_t>& caps) {
+    PostToServerAndWait([id = surface_id_,
+                         caps](wl::TestWaylandServerThread* server) {
+      wl::MockSurface* surface = server->GetObject<wl::MockSurface>(id);
+      ASSERT_TRUE(surface);
+      wl::MockXdgTopLevel* toplevel = surface->xdg_surface()->xdg_toplevel();
+      ASSERT_TRUE(toplevel);
+      wl::ScopedWlArray array(std::vector<int32_t>(caps.begin(), caps.end()));
+      xdg_toplevel_send_wm_capabilities(toplevel->resource(), array.get());
+    });
+  };
+
+  // Default capabilities are all enabled until the compositor advertises them.
+  EXPECT_EQ(window_->applied_state().wm_capabilities,
+            WindowManagerCapabilities{});
+
+  // Ensure seat and mouse press serial exist so ShowWindowControlsMenu can
+  // send xdg_toplevel.show_window_menu when supported.
+  PostToServerAndWait([](wl::TestWaylandServerThread* server) {
+    wl_seat_send_capabilities(server->seat()->resource(),
+                              WL_SEAT_CAPABILITY_POINTER);
+  });
+  connection_->serial_tracker().UpdateSerial(wl::SerialType::kMousePress, 1);
+
+  // Per xdg-shell spec, wm_capabilities must not be applied until
+  // xdg_surface.configure arrives.
+  const WindowManagerCapabilities kFullscreenOnly{.window_menu = false,
+                                                  .maximize = false,
+                                                  .fullscreen = true,
+                                                  .minimize = false};
+  EXPECT_CALL(delegate_, OnWindowManagerCapabilitiesChanged(_)).Times(0);
+  send_wm_capabilities({XDG_TOPLEVEL_WM_CAPABILITIES_FULLSCREEN});
+  VerifyAndClearExpectations();
+  EXPECT_EQ(window_->applied_state().wm_capabilities,
+            WindowManagerCapabilities{});
+
+  EXPECT_CALL(delegate_, OnWindowManagerCapabilitiesChanged(kFullscreenOnly))
+      .Times(1);
+  SendConfigureEvent(surface_id_, window_->GetBoundsInDIP().size(),
+                     InitializeWlArrayWithActivatedState());
+  VerifyAndClearExpectations();
+  EXPECT_EQ(window_->applied_state().wm_capabilities, kFullscreenOnly);
+
+  // Unsupported requests must be suppressed; supported fullscreen still fires.
+  PostToServerAndWait([id = surface_id_](wl::TestWaylandServerThread* server) {
+    auto* toplevel =
+        server->GetObject<wl::MockSurface>(id)->xdg_surface()->xdg_toplevel();
+    EXPECT_CALL(*toplevel, SetMaximized()).Times(0);
+    EXPECT_CALL(*toplevel, SetMinimized()).Times(0);
+    EXPECT_CALL(*toplevel, ShowWindowMenu(_, _, _)).Times(0);
+    EXPECT_CALL(*toplevel, SetFullscreen()).Times(1);
+  });
+  window_->Maximize();
+  window_->Minimize();
+  window_->ShowWindowControlsMenu(gfx::Point(10, 10));
+  window_->SetFullscreen(true, display::kInvalidDisplayId);
+  SyncDisplay();
+  VerifyAndClearExpectations();
+
+  // Dynamic capability update to empty capabilities.
+  const WindowManagerCapabilities kNone{.window_menu = false,
+                                        .maximize = false,
+                                        .fullscreen = false,
+                                        .minimize = false};
+  EXPECT_CALL(delegate_, OnWindowManagerCapabilitiesChanged(kNone)).Times(1);
+  send_wm_capabilities({});
+  SendConfigureEvent(surface_id_, window_->GetBoundsInDIP().size(),
+                     InitializeWlArrayWithActivatedState());
+  VerifyAndClearExpectations();
+
+  // Fullscreen requests are still sent even when the capability is missing:
+  // the compositor ignores them, and views requires the fullscreen state to
+  // change synchronously (https://crbug.com/595650868).
+  ASSERT_NE(window_->GetPlatformWindowState(),
+            PlatformWindowState::kFullScreen);
+  PostToServerAndWait([id = surface_id_](wl::TestWaylandServerThread* server) {
+    auto* toplevel =
+        server->GetObject<wl::MockSurface>(id)->xdg_surface()->xdg_toplevel();
+    EXPECT_CALL(*toplevel, SetFullscreen()).Times(1);
+  });
+  window_->SetFullscreen(true, display::kInvalidDisplayId);
+  EXPECT_EQ(window_->GetPlatformWindowState(),
+            PlatformWindowState::kFullScreen);
+  SyncDisplay();
+  VerifyAndClearExpectations();
+
+  // Restoring capabilities re-enables requests.
+  EXPECT_CALL(delegate_,
+              OnWindowManagerCapabilitiesChanged(WindowManagerCapabilities{}))
+      .Times(1);
+  send_wm_capabilities({XDG_TOPLEVEL_WM_CAPABILITIES_WINDOW_MENU,
+                        XDG_TOPLEVEL_WM_CAPABILITIES_MAXIMIZE,
+                        XDG_TOPLEVEL_WM_CAPABILITIES_FULLSCREEN,
+                        XDG_TOPLEVEL_WM_CAPABILITIES_MINIMIZE});
+  SendConfigureEvent(surface_id_, window_->GetBoundsInDIP().size(),
+                     InitializeWlArrayWithActivatedState());
+  VerifyAndClearExpectations();
+
+  PostToServerAndWait([id = surface_id_](wl::TestWaylandServerThread* server) {
+    auto* toplevel =
+        server->GetObject<wl::MockSurface>(id)->xdg_surface()->xdg_toplevel();
+    EXPECT_CALL(*toplevel, SetMaximized()).Times(1);
+    EXPECT_CALL(*toplevel, ShowWindowMenu(_, _, _)).Times(1);
+  });
+  window_->Maximize();
+  window_->ShowWindowControlsMenu(gfx::Point(10, 10));
+  SyncDisplay();
   VerifyAndClearExpectations();
 }
 
@@ -4244,6 +4418,118 @@ TEST_P(WaylandWindowTest, WaylandPopupInitialBufferUsesParentScale) {
   });
 }
 
+// Tests that the delegate is notified of an origin change when the window moves
+// to another output, even if the outputs have the same scale. This is needed
+// for clients to update display-dependent state like window.screen.
+TEST_P(WaylandWindowTest, NotifiesOriginChangedOnPreferredOutputChange) {
+  VerifyAndClearExpectations();
+
+  PostToServerAndWait([](wl::TestWaylandServerThread* server) {
+    wl::TestOutput* output1 = server->output();
+    output1->SetPhysicalAndLogicalBounds({1920, 1080});
+    output1->Flush();
+    server->CreateAndInitializeOutput(
+        wl::TestOutputMetrics({1920, 0, 1920, 1080}));
+  });
+  WaitForAllDisplaysReady();
+
+  ASSERT_EQ(2u, screen_->GetAllDisplays().size());
+  const uint32_t output1_id =
+      screen_->GetOutputIdForDisplayId(screen_->GetAllDisplays().at(0).id());
+  const uint32_t output2_id =
+      screen_->GetOutputIdForDisplayId(screen_->GetAllDisplays().at(1).id());
+  const uint32_t wl_output1_id = GetObjIdForOutput(output1_id);
+  const uint32_t wl_output2_id = GetObjIdForOutput(output2_id);
+
+  auto send_enter = [&](uint32_t wl_output_id) {
+    PostToServerAndWait(
+        [id = surface_id_, wl_output_id](wl::TestWaylandServerThread* server) {
+          wl_surface_send_enter(
+              server->GetObject<wl::MockSurface>(id)->resource(),
+              server->GetObject<wl::TestOutput>(wl_output_id)->resource());
+        });
+  };
+  auto send_leave = [&](uint32_t wl_output_id) {
+    PostToServerAndWait(
+        [id = surface_id_, wl_output_id](wl::TestWaylandServerThread* server) {
+          wl_surface_send_leave(
+              server->GetObject<wl::MockSurface>(id)->resource(),
+              server->GetObject<wl::TestOutput>(wl_output_id)->resource());
+        });
+  };
+  auto expect_origin_changed = [&]() {
+    EXPECT_CALL(delegate_, OnBoundsChanged(_))
+        .WillOnce([](const PlatformWindowDelegate::BoundsChange& change) {
+          EXPECT_TRUE(change.origin_changed);
+        });
+  };
+
+  // Until it enters an output, the window is considered to be on the primary
+  // output, so entering it isn't a move.
+  ASSERT_EQ(
+      output1_id,
+      connection_->wayland_output_manager()->GetPrimaryOutput()->output_id());
+  EXPECT_CALL(delegate_, OnBoundsChanged(_)).Times(0);
+  send_enter(wl_output1_id);
+  VerifyAndClearExpectations();
+
+  // Entering a second output with the same scale doesn't change the preferred
+  // output.
+  EXPECT_CALL(delegate_, OnBoundsChanged(_)).Times(0);
+  send_enter(wl_output2_id);
+  VerifyAndClearExpectations();
+
+  // Leaving the first output moves the window to the second one.
+  expect_origin_changed();
+  send_leave(wl_output1_id);
+  VerifyAndClearExpectations();
+  EXPECT_EQ(window_->GetPreferredEnteredOutputId(), output2_id);
+
+  // Moving back to the first output is a move too.
+  expect_origin_changed();
+  send_enter(wl_output1_id);
+  send_leave(wl_output2_id);
+  VerifyAndClearExpectations();
+  EXPECT_EQ(window_->GetPreferredEnteredOutputId(), output1_id);
+}
+
+// Tests that the delegate is notified of an origin change when the window first
+// enters an output other than the primary one, since its display was assumed to
+// be the primary one until then.
+TEST_P(WaylandWindowTest, NotifiesOriginChangedOnFirstEnterOfNonPrimaryOutput) {
+  VerifyAndClearExpectations();
+
+  PostToServerAndWait([](wl::TestWaylandServerThread* server) {
+    wl::TestOutput* output1 = server->output();
+    output1->SetPhysicalAndLogicalBounds({1920, 1080});
+    output1->Flush();
+    server->CreateAndInitializeOutput(
+        wl::TestOutputMetrics({1920, 0, 1920, 1080}));
+  });
+  WaitForAllDisplaysReady();
+
+  ASSERT_EQ(2u, screen_->GetAllDisplays().size());
+  const uint32_t output2_id =
+      screen_->GetOutputIdForDisplayId(screen_->GetAllDisplays().at(1).id());
+  ASSERT_NE(
+      output2_id,
+      connection_->wayland_output_manager()->GetPrimaryOutput()->output_id());
+  const uint32_t wl_output2_id = GetObjIdForOutput(output2_id);
+
+  EXPECT_CALL(delegate_, OnBoundsChanged(_))
+      .WillOnce([](const PlatformWindowDelegate::BoundsChange& change) {
+        EXPECT_TRUE(change.origin_changed);
+      });
+  PostToServerAndWait(
+      [id = surface_id_, wl_output2_id](wl::TestWaylandServerThread* server) {
+        wl_surface_send_enter(
+            server->GetObject<wl::MockSurface>(id)->resource(),
+            server->GetObject<wl::TestOutput>(wl_output2_id)->resource());
+      });
+  VerifyAndClearExpectations();
+  EXPECT_EQ(window_->GetPreferredEnteredOutputId(), output2_id);
+}
+
 // Tests that a WaylandWindow uses the entered output with largest scale
 // factor as the preferred output. If scale factors are equal, the very first
 // entered display is used.
@@ -6212,6 +6498,81 @@ TEST_P(WaylandWindowTest, StartWithMinimizedAsync) {
   DoStartWithMinimizedTest(/*async_state=*/true);
 }
 
+// Some compositors (e.g. Weston) ignore set_minimized for unmapped toplevels,
+// so a Minimize() before the window is mapped must be sent once its first
+// buffer is committed.
+TEST_P(WaylandWindowTest, MinimizeBeforeMap) {
+  // Re-show `window_` so that it is not configured.
+  window_->Hide();
+  window_->Show(/*inactive=*/true);
+  WaylandTestBase::SyncDisplay();
+
+  PostToServerAndWait([id = surface_id_](wl::TestWaylandServerThread* server) {
+    auto* xdg_surface = server->GetObject<wl::MockSurface>(id)->xdg_surface();
+    EXPECT_CALL(*xdg_surface->xdg_toplevel(), SetMinimized()).Times(0);
+  });
+  window_->Minimize();
+  SendConfigureEvent(surface_id_, gfx::Size(800, 600),
+                     InitializeWlArrayWithActivatedState());
+  AdvanceFrameToCurrent(window_.get(), delegate_);
+  VerifyAndClearExpectations();
+  EXPECT_EQ(PlatformWindowState::kNormal, window_->GetPlatformWindowState());
+
+  PostToServerAndWait([id = surface_id_](wl::TestWaylandServerThread* server) {
+    auto* xdg_surface = server->GetObject<wl::MockSurface>(id)->xdg_surface();
+    EXPECT_CALL(*xdg_surface->xdg_toplevel(), SetMinimized());
+  });
+  EXPECT_CALL(delegate_,
+              OnWindowStateChanged(_, PlatformWindowState::kMinimized));
+  CreateBufferAndPresentAsNewFrame(window_.get(), delegate_,
+                                   /*buffer_size=*/gfx::Size(800, 600),
+                                   /*buffer_scale=*/1.f);
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return window_->GetPlatformWindowState() == PlatformWindowState::kMinimized;
+  }));
+  VerifyAndClearExpectations();
+}
+
+// A Minimize() after the first configure but before the first buffer is sent
+// right away, and set_minimized is sent again once the toplevel is mapped. The
+// buffer of a previous mapping does not count.
+TEST_P(WaylandWindowTest, MinimizeBeforeFirstBuffer) {
+  MapWindow(window_.get(), delegate_);
+  PostToServerAndWait([id = surface_id_](wl::TestWaylandServerThread* server) {
+    server->GetObject<wl::MockSurface>(id)->SendFrameCallback();
+  });
+  window_->Hide();
+  window_->Show(/*inactive=*/true);
+  WaylandTestBase::SyncDisplay();
+  SendConfigureEvent(surface_id_, gfx::Size(800, 600),
+                     InitializeWlArrayWithActivatedState());
+  WaylandTestBase::SyncDisplay();
+
+  PostToServerAndWait([id = surface_id_](wl::TestWaylandServerThread* server) {
+    auto* xdg_surface = server->GetObject<wl::MockSurface>(id)->xdg_surface();
+    EXPECT_CALL(*xdg_surface->xdg_toplevel(), SetMinimized());
+  });
+  window_->Minimize();
+  WaylandTestBase::SyncDisplay();
+  VerifyAndClearExpectations();
+
+  std::atomic<bool> resent = false;
+  PostToServerAndWait([id = surface_id_,
+                       &resent](wl::TestWaylandServerThread* server) {
+    auto* xdg_surface = server->GetObject<wl::MockSurface>(id)->xdg_surface();
+    EXPECT_CALL(*xdg_surface->xdg_toplevel(), SetMinimized())
+        .WillOnce([&resent]() { resent = true; });
+  });
+  CreateBufferAndPresentAsNewFrame(window_.get(), delegate_,
+                                   /*buffer_size=*/gfx::Size(800, 600),
+                                   /*buffer_scale=*/1.f);
+  EXPECT_TRUE(base::test::RunUntil([&]() {
+    WaylandTestBase::SyncDisplay();
+    return resent.load();
+  }));
+  VerifyAndClearExpectations();
+}
+
 class BlockableWaylandToplevelWindow : public WaylandToplevelWindow {
  public:
   BlockableWaylandToplevelWindow(MockWaylandPlatformWindowDelegate* delegate,
@@ -6359,6 +6720,8 @@ TEST_P(WaylandWindowTest, ChangeFocusDuringDispatch) {
                 server->GetObject<wl::MockSurface>(other_id);
             ASSERT_TRUE(other_surface);
             auto* pointer = server->seat()->pointer();
+            // Leaving in its own frame synthesizes a release for the pressed
+            // button.
             wl_pointer_send_leave(pointer->resource(), 3, surface->resource());
             wl_pointer_send_frame(pointer->resource());
 
@@ -6382,7 +6745,7 @@ TEST_P(WaylandWindowTest, ChangeFocusDuringDispatch) {
     wl_pointer_send_frame(pointer->resource());
   });
 
-  EXPECT_EQ(count, 3);
+  EXPECT_EQ(count, 4);
 }
 
 TEST_P(WaylandWindowTest, WindowMovedResized) {
@@ -8043,6 +8406,61 @@ TEST_P(WaylandWindowTest, HidingToplevelRejectsBubbleActivation) {
   EXPECT_FALSE(other_bubble->IsVisible());
 }
 
+// Re-entrant Hide() during HideNow() must be a no-op so it cannot clear
+// `hiding_` or reset `xdg_toplevel_` out from under the outer HideNow().
+TEST_P(WaylandWindowTest, ReentrantHideDuringHideRejectsBubbleActivation) {
+  MockWaylandPlatformWindowDelegate bubble_delegate(connection_.get());
+  auto wayland_bubble = CreateWaylandWindowWithParams(
+      PlatformWindowType::kBubble, gfx::Rect(10, 10, 50, 50), &bubble_delegate,
+      window_->GetWidget());
+  ASSERT_TRUE(wayland_bubble);
+  MockWaylandPlatformWindowDelegate other_bubble_delegate(connection_.get());
+  auto other_bubble = CreateWaylandWindowWithParams(
+      PlatformWindowType::kBubble, gfx::Rect(30, 30, 50, 50),
+      &other_bubble_delegate, window_->GetWidget());
+  ASSERT_TRUE(other_bubble);
+  wayland_bubble->Activate();
+  ASSERT_TRUE(wayland_bubble->IsActive());
+
+  EXPECT_CALL(bubble_delegate, OnActivationChanged(false)).WillOnce([&]() {
+    EXPECT_FALSE(window_->IsVisible());
+    window_->Hide();
+    window_->Show(/*inactive=*/false);
+    other_bubble->Show(/*inactive=*/true);
+    other_bubble->Activate();
+  });
+  EXPECT_CALL(other_bubble_delegate, OnActivationChanged(_)).Times(0);
+  EXPECT_CALL(delegate_, OnActivationChanged(true)).Times(0);
+
+  window_->Hide();
+  EXPECT_FALSE(window_->IsVisible());
+  EXPECT_FALSE(other_bubble->IsActive());
+  EXPECT_FALSE(wayland_bubble->IsVisible());
+  EXPECT_FALSE(other_bubble->IsVisible());
+}
+
+// Activating a bubble on an already-hidden toplevel must be rejected.
+TEST_P(WaylandWindowTest, HiddenToplevelRejectsBubbleActivation) {
+  MockWaylandPlatformWindowDelegate bubble_delegate(connection_.get());
+  auto wayland_bubble = CreateWaylandWindowWithParams(
+      PlatformWindowType::kBubble, gfx::Rect(10, 10, 50, 50), &bubble_delegate,
+      window_->GetWidget());
+  ASSERT_TRUE(wayland_bubble);
+
+  window_->Hide();
+  ASSERT_FALSE(window_->IsVisible());
+
+  wayland_bubble->Show(/*inactive=*/true);
+  ASSERT_TRUE(wayland_bubble->IsVisible());
+
+  EXPECT_CALL(bubble_delegate, OnActivationChanged(_)).Times(0);
+  EXPECT_CALL(delegate_, OnActivationChanged(_)).Times(0);
+
+  wayland_bubble->Activate();
+  EXPECT_FALSE(wayland_bubble->IsActive());
+  EXPECT_EQ(window_->AsWaylandToplevelWindow()->active_bubble(), nullptr);
+}
+
 // Verifies that when a WaylandBubble is hidden and destroyed during a
 // compositor-initiated parent state transition (such as exiting fullscreen via
 // a window manager shortcut), its wl_subsurface switches to synchronized mode,
@@ -8894,6 +9312,134 @@ TEST_P(WaylandWindowTest, NestedSecuritySurfaceBubbleKeepsTooltipPopup) {
   EXPECT_TRUE(tooltip->AsWaylandPopup());
 }
 
+// xdg_popups can't be stacked below a security-surface bubble, so popups that
+// would cover one are closed instead.
+TEST_P(WaylandWindowTest, SecuritySurfaceBubbleClosesObscuringPopups) {
+  testing::NiceMock<MockWaylandPlatformWindowDelegate> sec_delegate(
+      connection_.get());
+  PlatformWindowInitProperties sec_props;
+  sec_props.bounds = gfx::Rect(300, 45, 200, 50);
+  sec_props.type = PlatformWindowType::kPopup;
+  sec_props.parent_widget = window_->GetWidget();
+  sec_props.is_security_surface = true;
+  auto sec_bubble =
+      sec_delegate.CreateWaylandWindow(connection_.get(), std::move(sec_props));
+  ASSERT_TRUE(sec_bubble && sec_bubble->AsWaylandBubble());
+
+  // Popups that are open when the security surface is shown and cover it are
+  // closed. Others stay open.
+  testing::NiceMock<MockWaylandPlatformWindowDelegate> menu_delegate(
+      connection_.get());
+  auto menu = CreateWaylandWindowWithParams(
+      PlatformWindowType::kMenu, gfx::Rect(250, 30, 300, 200), &menu_delegate,
+      window_->GetWidget());
+  ASSERT_TRUE(menu && menu->IsVisible());
+  testing::NiceMock<MockWaylandPlatformWindowDelegate> tooltip_delegate(
+      connection_.get());
+  auto tooltip = CreateWaylandWindowWithParams(
+      PlatformWindowType::kTooltip, gfx::Rect(320, 50, 80, 30),
+      &tooltip_delegate, window_->GetWidget());
+  ASSERT_TRUE(tooltip && tooltip->AsWaylandPopup() && tooltip->IsVisible());
+  testing::NiceMock<MockWaylandPlatformWindowDelegate> other_menu_delegate(
+      connection_.get());
+  auto other_menu = CreateWaylandWindowWithParams(
+      PlatformWindowType::kMenu, gfx::Rect(300, 300, 150, 150),
+      &other_menu_delegate, window_->GetWidget());
+  ASSERT_TRUE(other_menu && other_menu->IsVisible());
+
+  EXPECT_CALL(menu_delegate, OnCloseRequest()).Times(1);
+  EXPECT_CALL(tooltip_delegate, OnCloseRequest()).Times(1);
+  EXPECT_CALL(other_menu_delegate, OnCloseRequest()).Times(0);
+  sec_bubble->Show(true);
+  ASSERT_TRUE(sec_bubble->IsVisible());
+  EXPECT_FALSE(menu->IsVisible());
+  EXPECT_FALSE(tooltip->IsVisible());
+  EXPECT_TRUE(other_menu->IsVisible());
+  Mock::VerifyAndClearExpectations(&menu_delegate);
+  Mock::VerifyAndClearExpectations(&tooltip_delegate);
+  Mock::VerifyAndClearExpectations(&other_menu_delegate);
+
+  // A popup that would cover the visible security surface isn't shown.
+  EXPECT_CALL(menu_delegate, OnCloseRequest()).Times(1);
+  menu->Show(false);
+  EXPECT_FALSE(menu->IsVisible());
+  Mock::VerifyAndClearExpectations(&menu_delegate);
+  const uint32_t menu_surface_id = menu->root_surface()->get_surface_id();
+  PostToServerAndWait([menu_surface_id](wl::TestWaylandServerThread* server) {
+    auto* surface = server->GetObject<wl::MockSurface>(menu_surface_id);
+    ASSERT_TRUE(surface);
+    EXPECT_FALSE(surface->xdg_surface());
+  });
+
+  // Showing a nested popup whose hidden parent popup would cover the security
+  // surface closes both instead of mapping an xdg_popup over a hidden parent.
+  testing::NiceMock<MockWaylandPlatformWindowDelegate> nested_menu_delegate(
+      connection_.get());
+  PlatformWindowInitProperties nested_props;
+  nested_props.bounds = gfx::Rect(300, 300, 100, 100);
+  nested_props.type = PlatformWindowType::kMenu;
+  nested_props.parent_widget = menu->GetWidget();
+  auto nested_menu = nested_menu_delegate.CreateWaylandWindow(
+      connection_.get(), std::move(nested_props));
+  ASSERT_TRUE(nested_menu && nested_menu->AsWaylandPopup());
+  EXPECT_CALL(menu_delegate, OnCloseRequest()).Times(1);
+  EXPECT_CALL(nested_menu_delegate, OnCloseRequest()).Times(1);
+  nested_menu->Show(false);
+  EXPECT_FALSE(menu->IsVisible());
+  EXPECT_FALSE(nested_menu->IsVisible());
+  Mock::VerifyAndClearExpectations(&menu_delegate);
+  Mock::VerifyAndClearExpectations(&nested_menu_delegate);
+
+  // Popups descended from the security surface may cover it.
+  testing::NiceMock<MockWaylandPlatformWindowDelegate> child_menu_delegate(
+      connection_.get());
+  EXPECT_CALL(child_menu_delegate, OnCloseRequest()).Times(0);
+  auto child_menu = CreateWaylandWindowWithParams(
+      PlatformWindowType::kMenu, gfx::Rect(310, 50, 100, 100),
+      &child_menu_delegate, sec_bubble->GetWidget());
+  ASSERT_TRUE(child_menu);
+  EXPECT_TRUE(child_menu->IsVisible());
+  Mock::VerifyAndClearExpectations(&child_menu_delegate);
+
+  // A visible popup moved over the security surface is closed.
+  EXPECT_CALL(other_menu_delegate, OnCloseRequest()).Times(1);
+  other_menu->SetBoundsInDIP(gfx::Rect(320, 60, 150, 150));
+  EXPECT_FALSE(other_menu->IsVisible());
+  Mock::VerifyAndClearExpectations(&other_menu_delegate);
+
+  // So is a visible popup the compositor positions over it, synchronously and
+  // without marking the hidden surface configured.
+  other_menu->SetBoundsInDIP(gfx::Rect(300, 300, 150, 150));
+  other_menu->Show(false);
+  ASSERT_TRUE(other_menu->IsVisible());
+  EXPECT_CALL(other_menu_delegate, OnCloseRequest()).Times(1);
+  SendConfigureEventPopup(other_menu.get(), gfx::Rect(320, 60, 150, 150));
+  PostToServerAndWait([id = other_menu->root_surface()->get_surface_id()](
+                          wl::TestWaylandServerThread* server) {
+    auto* surface = server->GetObject<wl::MockSurface>(id);
+    ASSERT_TRUE(surface && surface->xdg_surface());
+    xdg_surface_send_configure(surface->xdg_surface()->resource(),
+                               server->GetNextSerial());
+  });
+  EXPECT_FALSE(other_menu->IsVisible());
+  EXPECT_FALSE(other_menu->received_configure_event());
+  Mock::VerifyAndClearExpectations(&other_menu_delegate);
+
+  // Moving the security surface over a visible popup closes the popup.
+  other_menu->SetBoundsInDIP(gfx::Rect(300, 300, 150, 150));
+  other_menu->Show(false);
+  ASSERT_TRUE(other_menu->IsVisible());
+  EXPECT_CALL(other_menu_delegate, OnCloseRequest()).Times(1);
+  sec_bubble->SetBoundsInDIP(gfx::Rect(280, 280, 200, 50));
+  EXPECT_FALSE(other_menu->IsVisible());
+  Mock::VerifyAndClearExpectations(&other_menu_delegate);
+
+  // Once the security surface is hidden, popups can cover its bounds again.
+  sec_bubble->Hide();
+  menu->Show(false);
+  EXPECT_TRUE(menu->IsVisible());
+}
+
 TEST_P(WaylandWindowTest, SuspendedReportsOccluded) {
   base::test::ScopedFeatureList scoped_feature_list{kWaylandWindowOcclusion};
   VerifyAndClearExpectations();
@@ -8959,6 +9505,88 @@ TEST_P(WaylandWindowTest, HideAndShowReportOcclusionState) {
   window_->Show(/*inactive=*/false);
   WaylandTestBase::SyncDisplay();
   VerifyAndClearExpectations();
+}
+
+TEST_P(WaylandWindowTest, XdgDialogModal) {
+  // Regular non-modal windows should not create an xdg_dialog_v1 object.
+  PostToServerAndWait([](wl::TestWaylandServerThread* server) {
+    EXPECT_EQ(nullptr, server->xdg_wm_dialog_v1()->dialog());
+  });
+
+  MockWaylandPlatformWindowDelegate dialog_delegate(connection_.get());
+  auto window = CreateWaylandWindowWithParams(
+      PlatformWindowType::kWindow, gfx::Rect(0, 0, 100, 100), &dialog_delegate,
+      window_->GetWidget());
+  ASSERT_TRUE(window);
+
+  PostToServerAndWait([](wl::TestWaylandServerThread* server) {
+    EXPECT_EQ(nullptr, server->xdg_wm_dialog_v1()->dialog());
+  });
+
+  ui::SystemModalExtension* modal_extension =
+      ui::GetSystemModalExtension(*window);
+  ASSERT_TRUE(modal_extension);
+  modal_extension->SetSystemModal(true);
+
+  PostToServerAndWait([](wl::TestWaylandServerThread* server) {
+    wl::MockXdgDialogV1* dialog = server->xdg_wm_dialog_v1()->dialog();
+    ASSERT_TRUE(dialog);
+    EXPECT_TRUE(dialog->is_modal());
+  });
+
+  modal_extension->SetSystemModal(false);
+
+  PostToServerAndWait([](wl::TestWaylandServerThread* server) {
+    wl::MockXdgDialogV1* dialog = server->xdg_wm_dialog_v1()->dialog();
+    ASSERT_TRUE(dialog);
+    EXPECT_FALSE(dialog->is_modal());
+  });
+
+  // Setting modal while hidden (before xdg_toplevel exists) should apply modal
+  // state once Show() creates the new xdg_toplevel.
+  window->Hide();
+  PostToServerAndWait([](wl::TestWaylandServerThread* server) {
+    EXPECT_EQ(nullptr, server->xdg_wm_dialog_v1()->dialog());
+  });
+
+  modal_extension->SetSystemModal(true);
+  window->Show(false);
+  PostToServerAndWait([](wl::TestWaylandServerThread* server) {
+    wl::MockXdgDialogV1* dialog = server->xdg_wm_dialog_v1()->dialog();
+    ASSERT_TRUE(dialog);
+    EXPECT_TRUE(dialog->is_modal());
+  });
+}
+
+TEST_P(WaylandWindowTest, ToplevelSetParent) {
+  MockWaylandPlatformWindowDelegate child_delegate(connection_.get());
+  auto child_window = CreateWaylandWindowWithParams(
+      PlatformWindowType::kWindow, gfx::Rect(10, 10, 100, 100), &child_delegate,
+      window_->GetWidget());
+  ASSERT_TRUE(child_window);
+
+  const uint32_t child_surface_id =
+      child_window->root_surface()->get_surface_id();
+  auto verify_parent = [&]() {
+    PostToServerAndWait([parent_id = surface_id_, child_id = child_surface_id](
+                            wl::TestWaylandServerThread* server) {
+      auto* parent_surface = server->GetObject<wl::MockSurface>(parent_id);
+      auto* child_surface = server->GetObject<wl::MockSurface>(child_id);
+      ASSERT_TRUE(parent_surface && parent_surface->xdg_surface());
+      ASSERT_TRUE(child_surface && child_surface->xdg_surface());
+      ASSERT_TRUE(parent_surface->xdg_surface()->xdg_toplevel());
+      ASSERT_TRUE(child_surface->xdg_surface()->xdg_toplevel());
+      EXPECT_EQ(parent_surface->xdg_surface()->xdg_toplevel(),
+                child_surface->xdg_surface()->xdg_toplevel()->parent());
+    });
+  };
+
+  verify_parent();
+
+  // Hiding and re-showing recreates xdg_toplevel and should re-attach parent.
+  child_window->Hide();
+  child_window->Show(false);
+  verify_parent();
 }
 
 INSTANTIATE_TEST_SUITE_P(XdgVersionStableTest,

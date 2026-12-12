@@ -6,6 +6,7 @@
 
 #import <vector>
 
+#import "base/apple/foundation_util.h"
 #import "base/memory/raw_ptr.h"
 #import "base/strings/sys_string_conversions.h"
 #import "components/strings/grit/components_branded_strings.h"
@@ -36,7 +37,18 @@ class PageInfoSiteSecurityMediatorTest : public PlatformTest {
     fake_web_state_->SetNavigationManager(std::move(fake_navigation_manager));
   }
 
-  void SetVisibleURL(const GURL& url) {
+  // Commits a navigation item for `url`, which is also the visible item.
+  void SetCommittedURL(const GURL& url) {
+    auto item = web::NavigationItem::Create();
+    item->SetVirtualURL(url);
+    fake_navigation_manager_->SetLastCommittedItem(item.get());
+    fake_navigation_manager_->SetVisibleItem(item.get());
+    items_.push_back(std::move(item));
+  }
+
+  // Adds a pending navigation item for `url`, which becomes the visible item
+  // without being committed.
+  void SetPendingURL(const GURL& url) {
     auto item = web::NavigationItem::Create();
     item->SetVirtualURL(url);
     fake_navigation_manager_->SetVisibleItem(item.get());
@@ -53,7 +65,7 @@ class PageInfoSiteSecurityMediatorTest : public PlatformTest {
 
 // Tests configuration for an internal Chrome page.
 TEST_F(PageInfoSiteSecurityMediatorTest, TestChromePageConfiguration) {
-  SetVisibleURL(GURL("chrome://version"));
+  SetCommittedURL(GURL("chrome://version"));
 
   PageInfoSiteSecurityDescription* config =
       [PageInfoSiteSecurityMediator configurationForWebState:web_state()];
@@ -69,7 +81,7 @@ TEST_F(PageInfoSiteSecurityMediatorTest, TestChromePageConfiguration) {
 
 // Tests configuration for a standard web page.
 TEST_F(PageInfoSiteSecurityMediatorTest, TestWebPageConfiguration) {
-  SetVisibleURL(GURL("https://example.com/path"));
+  SetCommittedURL(GURL("https://example.com/path"));
 
   PageInfoSiteSecurityDescription* config =
       [PageInfoSiteSecurityMediator configurationForWebState:web_state()];
@@ -81,7 +93,7 @@ TEST_F(PageInfoSiteSecurityMediatorTest, TestWebPageConfiguration) {
 
 // Tests configuration for an Internationalized Domain Name (IDN) web page.
 TEST_F(PageInfoSiteSecurityMediatorTest, TestIDNWebPageConfiguration) {
-  SetVisibleURL(GURL("https://xn--e1afmkfd.xn--p1ai/"));
+  SetCommittedURL(GURL("https://xn--e1afmkfd.xn--p1ai/"));
 
   PageInfoSiteSecurityDescription* config =
       [PageInfoSiteSecurityMediator configurationForWebState:web_state()];
@@ -93,16 +105,35 @@ TEST_F(PageInfoSiteSecurityMediatorTest, TestIDNWebPageConfiguration) {
 
 // Tests that `siteDomain` omits "www." while `siteURL` preserves the full host.
 TEST_F(PageInfoSiteSecurityMediatorTest, TestSiteDomainOmitsTrivialSubdomains) {
-  SetVisibleURL(GURL("https://www.example.com/path"));
+  SetCommittedURL(GURL("https://www.example.com/path"));
   PageInfoSiteSecurityDescription* config =
       [PageInfoSiteSecurityMediator configurationForWebState:web_state()];
   EXPECT_NSEQ(@"www.example.com", config.siteURL);
   EXPECT_NSEQ(@"example.com", config.siteDomain);
 
-  SetVisibleURL(GURL("https://m.example.com/path"));
+  SetCommittedURL(GURL("https://m.example.com/path"));
   config = [PageInfoSiteSecurityMediator configurationForWebState:web_state()];
   EXPECT_NSEQ(@"m.example.com", config.siteURL);
   EXPECT_NSEQ(@"m.example.com", config.siteDomain);
+}
+
+// Tests that the configuration describes the committed page, not a pending
+// navigation.
+TEST_F(PageInfoSiteSecurityMediatorTest, TestPendingNavigationIsIgnored) {
+  SetCommittedURL(GURL("https://example.com/path"));
+  SetPendingURL(GURL("https://other.test/path"));
+
+  PageInfoSiteSecurityDescription* config =
+      [PageInfoSiteSecurityMediator configurationForWebState:web_state()];
+  EXPECT_NSEQ(@"example.com", config.siteURL);
+}
+
+// Tests that no configuration is returned before the first commit.
+TEST_F(PageInfoSiteSecurityMediatorTest, TestReturnsNilWithoutCommittedItem) {
+  SetPendingURL(GURL("https://example.com/path"));
+
+  EXPECT_NSEQ(
+      nil, [PageInfoSiteSecurityMediator configurationForWebState:web_state()]);
 }
 
 // Tests navigation item title view with both title and URL labels.
@@ -167,4 +198,58 @@ TEST_F(PageInfoSiteSecurityMediatorTest,
        TestNavigationItemTitleViewWithEmptyTitleAndURL) {
   UIView* titleView = CreatePageInfoNavigationItemTitleView(@"", @"");
   EXPECT_EQ(nil, titleView);
+}
+
+// Tests that the navigation item title view enforces LTR writing direction on
+// the URL prompt label so hosts starting with RTL characters are not reordered.
+TEST_F(PageInfoSiteSecurityMediatorTest,
+       TestNavigationItemTitleViewEnforcesLTRWritingDirection) {
+  NSString* title = l10n_util::GetNSString(IDS_IOS_PAGE_INFO_SITE_INFORMATION);
+  NSString* site_url = @"ب.google.com.ب.sv.uy";
+
+  UIView* title_view = CreatePageInfoNavigationItemTitleView(title, site_url);
+  UIStackView* stack_view = base::apple::ObjCCast<UIStackView>(title_view);
+  ASSERT_TRUE(stack_view);
+  ASSERT_EQ(2u, stack_view.arrangedSubviews.count);
+
+  UILabel* prompt_label =
+      base::apple::ObjCCastStrict<UILabel>(stack_view.arrangedSubviews[0]);
+  EXPECT_NSEQ(site_url, prompt_label.text);
+  ASSERT_EQ(site_url.length, prompt_label.attributedText.length);
+
+  NSParagraphStyle* paragraph_style =
+      [prompt_label.attributedText attribute:NSParagraphStyleAttributeName
+                                     atIndex:0
+                              effectiveRange:nil];
+  ASSERT_NE(nil, paragraph_style);
+  EXPECT_EQ(NSWritingDirectionLeftToRight,
+            paragraph_style.baseWritingDirection);
+  EXPECT_EQ(NSLineBreakByTruncatingHead, paragraph_style.lineBreakMode);
+  EXPECT_EQ(NSTextAlignmentCenter, paragraph_style.alignment);
+}
+
+// Tests that the navigation item title view preserves natural writing direction
+// when the prompt is a localized non-URL label (such as on chrome:// pages).
+TEST_F(PageInfoSiteSecurityMediatorTest,
+       TestNavigationItemTitleViewUsesNaturalDirectionForNonURL) {
+  NSString* title = l10n_util::GetNSString(IDS_IOS_PAGE_INFO_SITE_INFORMATION);
+  NSString* label = l10n_util::GetNSString(IDS_IOS_PAGE_INFO_CHROME_PAGE_LABEL);
+
+  UIView* title_view = CreatePageInfoNavigationItemTitleView(
+      title, label, NSWritingDirectionNatural);
+  UIStackView* stack_view = base::apple::ObjCCast<UIStackView>(title_view);
+  ASSERT_TRUE(stack_view);
+  ASSERT_EQ(2u, stack_view.arrangedSubviews.count);
+
+  UILabel* prompt_label =
+      base::apple::ObjCCastStrict<UILabel>(stack_view.arrangedSubviews[0]);
+  EXPECT_NSEQ(label, prompt_label.text);
+  ASSERT_EQ(label.length, prompt_label.attributedText.length);
+
+  NSParagraphStyle* paragraph_style =
+      [prompt_label.attributedText attribute:NSParagraphStyleAttributeName
+                                     atIndex:0
+                              effectiveRange:nil];
+  ASSERT_NE(nil, paragraph_style);
+  EXPECT_EQ(NSWritingDirectionNatural, paragraph_style.baseWritingDirection);
 }

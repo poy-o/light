@@ -4,6 +4,7 @@
 
 #include "chrome/browser/ui/webui/side_panel/customize_chrome/customize_chrome_page_handler.h"
 
+#include <algorithm>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -11,10 +12,13 @@
 #include <utility>
 #include <vector>
 
+#include "base/command_line.h"
 #include "base/files/file.h"
 #include "base/files/file_path.h"
 #include "base/i18n/tag_converters.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/raw_ref.h"
+#include "base/scoped_observation.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/bind.h"
 #include "base/test/gmock_move_support.h"
@@ -22,9 +26,13 @@
 #include "base/test/metrics/user_action_tester.h"
 #include "base/test/mock_callback.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/values.h"
+#include "chrome/browser/extensions/extension_url_overrides.h"
+#include "chrome/browser/extensions/test_extension_system.h"
 #include "chrome/browser/global_features.h"
 #include "chrome/browser/new_tab_page/modules/modules_constants.h"
 #include "chrome/browser/new_tab_page/modules/new_tab_page_modules.h"
+#include "chrome/browser/new_tab_page/modules/widget_platform/widget_platform_page_handler.h"
 #include "chrome/browser/new_tab_page/prefs/ntp_pref_names.h"
 #include "chrome/browser/search/background/ntp_background_service_factory.h"
 #include "chrome/browser/search/background/ntp_custom_background_service.h"
@@ -52,15 +60,21 @@
 #include "components/ntp_tiles/features.h"
 #include "components/ntp_tiles/tile_type.h"
 #include "components/optimization_guide/core/optimization_guide_features.h"
+#include "components/prefs/pref_service.h"
 #include "components/search/ntp_features.h"
 #include "components/search_engines/template_url_service.h"
+#include "components/sync_preferences/testing_pref_service_syncable.h"
 #include "components/themes/ntp_background_data.h"
 #include "components/themes/ntp_custom_background_service_observer.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_task_environment.h"
 #include "content/public/test/test_web_contents_factory.h"
+#include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/extension_registry.h"
+#include "extensions/browser/extension_registry_observer.h"
+#include "extensions/browser/extension_system.h"
 #include "extensions/common/extension_builder.h"
+#include "extensions/common/manifest_handlers/chrome_url_overrides_handler.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/cpp/weak_wrapper_shared_url_loader_factory.h"
@@ -76,6 +90,7 @@
 #include "ui/color/color_provider.h"
 #include "ui/native_theme/mock_os_settings_provider.h"
 #include "ui/native_theme/native_theme.h"
+#include "ui/shell_dialogs/select_file_dialog.h"
 #include "ui/shell_dialogs/select_file_dialog_factory.h"
 #include "ui/shell_dialogs/selected_file_info.h"
 
@@ -192,7 +207,6 @@ class MockPage : public side_panel::mojom::CustomizeChromePage {
   MOCK_METHOD(void,
               NtpManagedByNameUpdated,
               (const std::string&, const std::string&));
-  MOCK_METHOD(void, SetToolsSettings, (bool visible));
   MOCK_METHOD(
       void,
       SetFooterSettings,
@@ -330,9 +344,7 @@ class CustomizeChromePageHandlerTest : public testing::Test {
     task_environment_.RunUntilIdle();
   }
 
-  void TearDown() override {
-    test_url_loader_factory_.ClearResponses();
-  }
+  void TearDown() override { test_url_loader_factory_.ClearResponses(); }
 
   void SetMostVisitedPrefs(bool custom_links_visible,
                            bool enterprise_shortcuts_visible,
@@ -1003,7 +1015,7 @@ TEST_F(CustomizeChromePageHandlerTest, ChooseLocalCustomBackgroundSuccess) {
   base::MockCallback<
       CustomizeChromePageHandler::ChooseLocalCustomBackgroundCallback>
       callback;
-  ui::SelectFileDialog::SetFactory(
+  ui::ScopedSetSelectFileDialogFactory dialog_factory(
       std::make_unique<TestSelectFileDialogFactory>(false));
   EXPECT_CALL(callback, Run(_)).Times(1).WillOnce(SaveArg<0>(&success));
   EXPECT_CALL(mock_ntp_custom_background_service_,
@@ -1022,7 +1034,7 @@ TEST_F(CustomizeChromePageHandlerTest, ChooseLocalCustomBackgroundCancel) {
   base::MockCallback<
       CustomizeChromePageHandler::ChooseLocalCustomBackgroundCallback>
       callback;
-  ui::SelectFileDialog::SetFactory(
+  ui::ScopedSetSelectFileDialogFactory dialog_factory(
       std::make_unique<TestSelectFileDialogFactory>(true));
   EXPECT_CALL(callback, Run(_)).Times(1).WillOnce(SaveArg<0>(&success));
   ASSERT_EQ(0, user_action_tester().GetActionCount(
@@ -1212,30 +1224,6 @@ TEST_F(CustomizeChromePageHandlerTest, UpdateScrollToSection) {
   EXPECT_EQ(CustomizeChromeSection::kAppearance, section);
 }
 
-// Tests that SetToolChipsVisible sets the pref to the given value.
-TEST_F(CustomizeChromePageHandlerTest, SetToolChipsVisible) {
-  profile().GetPrefs()->SetBoolean(prefs::kNtpToolChipsVisible, false);
-  handler().SetToolChipsVisible(true);
-  mock_page_.FlushForTesting();
-
-  EXPECT_TRUE(profile().GetPrefs()->GetBoolean(prefs::kNtpToolChipsVisible));
-}
-
-// Tests that UpdateToolChipsSettings calls the page with SetToolsSettings
-TEST_F(CustomizeChromePageHandlerTest, UpdateToolChipsSettings) {
-  bool visible;
-
-  EXPECT_CALL(mock_page_, SetToolsSettings)
-      .Times(1)
-      .WillOnce([&visible](bool visible_arg) { visible = visible_arg; });
-
-  profile().GetPrefs()->SetBoolean(prefs::kNtpToolChipsVisible, true);
-  mock_page_.FlushForTesting();
-
-  EXPECT_TRUE(visible);
-  EXPECT_TRUE(profile().GetPrefs()->GetBoolean(prefs::kNtpToolChipsVisible));
-}
-
 class CustomizeChromePageHandlerWallpaperSearchTest
     : public CustomizeChromePageHandlerTest,
       public ::testing::WithParamInterface<bool> {
@@ -1262,7 +1250,7 @@ TEST_P(CustomizeChromePageHandlerWallpaperSearchTest,
   base::MockCallback<
       CustomizeChromePageHandler::ChooseLocalCustomBackgroundCallback>
       callback;
-  ui::SelectFileDialog::SetFactory(
+  ui::ScopedSetSelectFileDialogFactory dialog_factory(
       std::make_unique<TestSelectFileDialogFactory>(false));
 
   if (WallpaperSearchEnabled()) {
@@ -1647,44 +1635,520 @@ TEST_F(CustomizeChromePageHandlerTest,
                                    /*personal_shortcuts_visible=*/true);
   EXPECT_EQ(4, event_count);
 
-  // Cards (modules), tools, and footer emit.
+  // Cards (modules) and footer emit.
   handler().SetModulesVisible(false);
   EXPECT_EQ(5, event_count);
 
   handler().SetModuleDisabled("recipe_tasks", true);
   EXPECT_EQ(6, event_count);
 
-  handler().SetToolChipsVisible(false);
+  handler().SetFooterVisible(false);
   EXPECT_EQ(7, event_count);
 
-  handler().SetFooterVisible(false);
-  EXPECT_EQ(8, event_count);
-
   // Local background upload: cancel does NOT emit, file selection emits.
-  ui::SelectFileDialog::SetFactory(
-      std::make_unique<TestSelectFileDialogFactory>(/*auto_cancel=*/true));
-  base::MockCallback<
-      CustomizeChromePageHandler::ChooseLocalCustomBackgroundCallback>
-      cancel_callback;
-  EXPECT_CALL(cancel_callback, Run(false)).Times(1);
-  handler().ChooseLocalCustomBackground(cancel_callback.Get());
-  EXPECT_EQ(8, event_count);
-
-  ui::SelectFileDialog::SetFactory(
-      std::make_unique<TestSelectFileDialogFactory>(/*auto_cancel=*/false));
-  base::MockCallback<
-      CustomizeChromePageHandler::ChooseLocalCustomBackgroundCallback>
-      select_callback;
-  EXPECT_CALL(select_callback, Run(true)).Times(1);
-  handler().ChooseLocalCustomBackground(select_callback.Get());
-  EXPECT_EQ(9, event_count);
+  {
+    ui::ScopedSetSelectFileDialogFactory dialog_factory(
+        std::make_unique<TestSelectFileDialogFactory>(/*auto_cancel=*/true));
+    base::MockCallback<
+        CustomizeChromePageHandler::ChooseLocalCustomBackgroundCallback>
+        cancel_callback;
+    EXPECT_CALL(cancel_callback, Run(false)).Times(1);
+    handler().ChooseLocalCustomBackground(cancel_callback.Get());
+    EXPECT_EQ(7, event_count);
+  }
+  {
+    ui::ScopedSetSelectFileDialogFactory dialog_factory(
+        std::make_unique<TestSelectFileDialogFactory>(/*auto_cancel=*/false));
+    base::MockCallback<
+        CustomizeChromePageHandler::ChooseLocalCustomBackgroundCallback>
+        select_callback;
+    EXPECT_CALL(select_callback, Run(true)).Times(1);
+    handler().ChooseLocalCustomBackground(select_callback.Get());
+    EXPECT_EQ(8, event_count);
+  }
 
   // Non-customization navigation links and refresh calls do NOT emit.
   handler().OpenChromeWebStore();
   handler().UpdateModulesSettings();
   handler().UpdateMostVisitedSettings();
-  EXPECT_EQ(9, event_count);
+  EXPECT_EQ(8, event_count);
 
-  ui::SelectFileDialog::SetFactory(nullptr);
   webui::SetBrowserWindowInterface(web_contents_.get(), nullptr);
+}
+
+class CustomizeChromePageHandlerWidgetPlatformTest
+    : public CustomizeChromePageHandlerTest {
+ public:
+  void SetUp() override {
+    scoped_feature_list_.InitWithFeatures(
+        /*enabled_features=*/{ntp_features::kNtpMostRelevantTabResumptionModule,
+                              ntp_features::kNtpWidgetPlatform},
+        /*disabled_features=*/{});
+    CustomizeChromePageHandlerTest::SetUp();
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+TEST_F(CustomizeChromePageHandlerWidgetPlatformTest,
+       SetModuleDisabledUpdatesWidgetPlatformPresets) {
+  // Toggling modules while `active_preset_id` is unset does not persist
+  // changes to `kNtpWidgetPlatformPresets` or legacy module prefs.
+  const std::string kTabResumptionId(
+      ntp_modules::kMostRelevantTabResumptionModuleId);
+  EXPECT_CALL(mock_page_, SetModulesSettings).Times(0);
+  handler().SetModuleDisabled(kTabResumptionId, /*disabled=*/false);
+  handler().SetModuleDisabled(kTabResumptionId, /*disabled=*/true);
+  mock_page_.FlushForTesting();
+  testing::Mock::VerifyAndClearExpectations(&mock_page_);
+
+  EXPECT_TRUE(profile()
+                  .GetPrefs()
+                  ->GetDict(ntp_prefs::kNtpWidgetPlatformPresets)
+                  .empty());
+  EXPECT_TRUE(
+      profile().GetPrefs()->GetList(prefs::kNtpDisabledModules).empty());
+  EXPECT_TRUE(profile()
+                  .GetPrefs()
+                  ->GetDict(ntp_prefs::kNtpModulesAutoRemovalDisabledDict)
+                  .empty());
+
+  // With an active preset set, enabling a module updates
+  // `kNtpWidgetPlatformPresets` without writing `kNtpDisabledModules`, and
+  // pushes updated module settings from `kNtpWidgetPlatformPresets`.
+  std::vector<side_panel::mojom::ModuleSettingsPtr> pushed_settings;
+  bool pushed_managed = false;
+  bool pushed_visible = false;
+  EXPECT_CALL(mock_page_, SetModulesSettings)
+      .WillRepeatedly(
+          [&](std::vector<side_panel::mojom::ModuleSettingsPtr> settings,
+              bool managed, bool visible) {
+            pushed_settings = std::move(settings);
+            pushed_managed = managed;
+            pushed_visible = visible;
+          });
+
+  profile().GetPrefs()->SetDict(
+      ntp_prefs::kNtpWidgetPlatformPresets,
+      base::DictValue()
+          .Set(ntp::kWidgetPlatformActivePresetIdKey,
+               ntp::kClassicWidgetPresetId)
+          .Set(ntp::kWidgetPlatformPresetsKey,
+               base::DictValue().Set(
+                   ntp::kClassicWidgetPresetId,
+                   base::DictValue().Set(ntp::kWidgetPresetLayoutKey,
+                                         base::ListValue()))));
+
+  handler().SetModuleDisabled(kTabResumptionId, /*disabled=*/false);
+  mock_page_.FlushForTesting();
+
+  EXPECT_TRUE(
+      profile().GetPrefs()->GetList(prefs::kNtpDisabledModules).empty());
+  EXPECT_TRUE(profile()
+                  .GetPrefs()
+                  ->GetDict(ntp_prefs::kNtpModulesAutoRemovalDisabledDict)
+                  .empty());
+  const base::DictValue& presets_dict =
+      profile().GetPrefs()->GetDict(ntp_prefs::kNtpWidgetPlatformPresets);
+  EXPECT_THAT(presets_dict.FindString(ntp::kWidgetPlatformActivePresetIdKey),
+              testing::Pointee(testing::Eq(ntp::kClassicWidgetPresetId)));
+  const base::ListValue* layout =
+      presets_dict.FindDict(ntp::kWidgetPlatformPresetsKey)
+          ->FindDict(ntp::kClassicWidgetPresetId)
+          ->FindList(ntp::kWidgetPresetLayoutKey);
+  ASSERT_TRUE(layout);
+  ASSERT_EQ(layout->size(), 1u);
+  EXPECT_THAT((*layout)[0].GetDict().FindString(ntp::kWidgetIdKey),
+              testing::Pointee(testing::Eq(kTabResumptionId)));
+  EXPECT_EQ((*layout)[0].GetDict().FindBool(ntp::kWidgetEnabledKey), true);
+  EXPECT_FALSE(pushed_managed);
+  EXPECT_TRUE(pushed_visible);
+  ASSERT_FALSE(pushed_settings.empty());
+  auto enabled_it = std::ranges::find(
+      pushed_settings, kTabResumptionId,
+      [](const side_panel::mojom::ModuleSettingsPtr& s) { return s->id; });
+  ASSERT_NE(enabled_it, pushed_settings.end());
+  EXPECT_TRUE((*enabled_it)->enabled);
+
+  // Disabling flips `enabled` back to false in `kNtpWidgetPlatformPresets` and
+  // pushes `enabled == false` via `SetModulesSettings`.
+  handler().SetModuleDisabled(kTabResumptionId, /*disabled=*/true);
+  mock_page_.FlushForTesting();
+
+  EXPECT_TRUE(
+      profile().GetPrefs()->GetList(prefs::kNtpDisabledModules).empty());
+  const base::ListValue* updated_layout =
+      profile()
+          .GetPrefs()
+          ->GetDict(ntp_prefs::kNtpWidgetPlatformPresets)
+          .FindDict(ntp::kWidgetPlatformPresetsKey)
+          ->FindDict(ntp::kClassicWidgetPresetId)
+          ->FindList(ntp::kWidgetPresetLayoutKey);
+  ASSERT_TRUE(updated_layout);
+  ASSERT_EQ(updated_layout->size(), 1u);
+  EXPECT_EQ((*updated_layout)[0].GetDict().FindBool(ntp::kWidgetEnabledKey),
+            false);
+  auto disabled_it = std::ranges::find(
+      pushed_settings, kTabResumptionId,
+      [](const side_panel::mojom::ModuleSettingsPtr& s) { return s->id; });
+  ASSERT_NE(disabled_it, pushed_settings.end());
+  EXPECT_FALSE((*disabled_it)->enabled);
+}
+
+TEST_F(CustomizeChromePageHandlerWidgetPlatformTest,
+       UpdateModulesSettingsReadsWidgetPlatformPresets) {
+  const std::string kTabResumptionId(
+      ntp_modules::kMostRelevantTabResumptionModuleId);
+  // Populate legacy disabled/hidden/visible prefs and confirm writing them does
+  // not trigger `SetModulesSettings` when `kNtpWidgetPlatform` is enabled.
+  EXPECT_CALL(mock_page_, SetModulesSettings).Times(0);
+  profile().GetPrefs()->SetBoolean(prefs::kNtpModulesVisible, false);
+  profile().GetPrefs()->SetList(prefs::kNtpDisabledModules,
+                                base::ListValue().Append(kTabResumptionId));
+  profile().GetPrefs()->SetList(prefs::kNtpHiddenModules,
+                                base::ListValue().Append(kTabResumptionId));
+  mock_page_.FlushForTesting();
+  testing::Mock::VerifyAndClearExpectations(&mock_page_);
+
+  // Updating `kNtpWidgetPlatformPresets` pushes settings derived from the
+  // active preset rather than the legacy prefs above.
+  std::vector<side_panel::mojom::ModuleSettingsPtr> settings;
+  bool managed = true;
+  bool visible = false;
+  EXPECT_CALL(mock_page_, SetModulesSettings)
+      .WillOnce(
+          [&](std::vector<side_panel::mojom::ModuleSettingsPtr> s, bool m,
+              bool v) {
+            settings = std::move(s);
+            managed = m;
+            visible = v;
+          });
+  profile().GetPrefs()->SetDict(
+      ntp_prefs::kNtpWidgetPlatformPresets,
+      base::DictValue()
+          .Set(ntp::kWidgetPlatformActivePresetIdKey,
+               ntp::kClassicWidgetPresetId)
+          .Set(ntp::kWidgetPlatformPresetsKey,
+               base::DictValue().Set(
+                   ntp::kClassicWidgetPresetId,
+                   base::DictValue().Set(
+                       ntp::kWidgetPresetLayoutKey,
+                       base::ListValue().Append(
+                           base::DictValue()
+                               .Set(ntp::kWidgetIdKey, kTabResumptionId)
+                               .Set(ntp::kWidgetColSpanKey, 1)
+                               .Set(ntp::kWidgetRowSpanKey, 1)
+                               .Set(ntp::kWidgetEnabledKey, true))))));
+  mock_page_.FlushForTesting();
+  testing::Mock::VerifyAndClearExpectations(&mock_page_);
+
+  EXPECT_FALSE(managed);
+  EXPECT_TRUE(visible);
+  auto it = std::ranges::find(
+      settings, kTabResumptionId,
+      [](const side_panel::mojom::ModuleSettingsPtr& s) { return s->id; });
+  ASSERT_NE(it, settings.end());
+  EXPECT_TRUE((*it)->enabled);
+  EXPECT_TRUE((*it)->visible);
+
+  // Explicit `UpdateModulesSettings()` returns the same widget platform state.
+  settings.clear();
+  EXPECT_CALL(mock_page_, SetModulesSettings)
+      .WillOnce(
+          [&](std::vector<side_panel::mojom::ModuleSettingsPtr> s, bool m,
+              bool v) {
+            settings = std::move(s);
+            managed = m;
+            visible = v;
+          });
+  handler().UpdateModulesSettings();
+  mock_page_.FlushForTesting();
+
+  EXPECT_FALSE(managed);
+  EXPECT_TRUE(visible);
+  auto refreshed_it = std::ranges::find(
+      settings, kTabResumptionId,
+      [](const side_panel::mojom::ModuleSettingsPtr& s) { return s->id; });
+  ASSERT_NE(refreshed_it, settings.end());
+  EXPECT_TRUE((*refreshed_it)->enabled);
+  EXPECT_TRUE((*refreshed_it)->visible);
+}
+
+TEST_F(CustomizeChromePageHandlerTest,
+       FileSelectedSurvivesHandlerDestructionOnExtensionDisable) {
+  auto* extension_system = static_cast<extensions::TestExtensionSystem*>(
+      extensions::ExtensionSystem::Get(&profile()));
+  extension_system->CreateExtensionService(
+      base::CommandLine::ForCurrentProcess(), base::FilePath(),
+      /*autoupdate_enabled=*/false);
+  auto* registrar = extensions::ExtensionRegistrar::Get(&profile());
+  auto* registry = extensions::ExtensionRegistry::Get(&profile());
+
+  auto extension =
+      extensions::ExtensionBuilder("NTP Extension")
+          .SetManifestKey("chrome_url_overrides",
+                          base::DictValue().Set("newtab", "ext.html"))
+          .Build();
+  registrar->AddExtension(extension.get());
+  ExtensionUrlOverrides::RegisterOrActivateChromeURLOverrides(
+      &profile(),
+      extensions::URLOverrides::GetChromeURLOverrides(extension.get()));
+
+  ntp_background_service_observer_ = nullptr;
+  ntp_custom_background_service_observer_ = nullptr;
+  struct DestroyHandlerOnUnload : public extensions::ExtensionRegistryObserver {
+    DestroyHandlerOnUnload(extensions::ExtensionRegistry* registry,
+                           std::unique_ptr<CustomizeChromePageHandler>& handler)
+        : handler_(handler) {
+      observation_.Observe(registry);
+    }
+    void OnExtensionUnloaded(content::BrowserContext*,
+                             const extensions::Extension*,
+                             extensions::UnloadedExtensionReason) override {
+      handler_->reset();
+    }
+    const raw_ref<std::unique_ptr<CustomizeChromePageHandler>> handler_;
+    base::ScopedObservation<extensions::ExtensionRegistry,
+                            extensions::ExtensionRegistryObserver>
+        observation_{this};
+  } observer(registry, handler_);
+
+  ui::ScopedSetSelectFileDialogFactory dialog_factory(
+      std::make_unique<TestSelectFileDialogFactory>(/*auto_cancel=*/false));
+  base::MockCallback<
+      CustomizeChromePageHandler::ChooseLocalCustomBackgroundCallback>
+      callback;
+  EXPECT_CALL(callback, Run(true)).Times(1);
+  EXPECT_CALL(mock_ntp_custom_background_service_,
+              SelectLocalBackgroundImage(An<const base::FilePath&>()))
+      .Times(1);
+
+  handler().ChooseLocalCustomBackground(callback.Get());
+  EXPECT_EQ(nullptr, handler_);
+  EXPECT_EQ(1, user_action_tester().GetActionCount(
+                   "NTPRicherPicker.Backgrounds.UploadConfirmed"));
+  EXPECT_TRUE(registry->disabled_extensions().Contains(extension->id()));
+}
+
+class CustomizeChromePageHandlerWidgetPlatformManagedPolicyTest
+    : public CustomizeChromePageHandlerWidgetPlatformTest {
+ public:
+  void SetUp() override {
+    profile().GetTestingPrefService()->SetManagedPref(prefs::kNtpModulesVisible,
+                                                      base::Value(false));
+    CustomizeChromePageHandlerWidgetPlatformTest::SetUp();
+  }
+};
+
+TEST_F(CustomizeChromePageHandlerWidgetPlatformManagedPolicyTest,
+       SetModuleDisabledFallsBackWhenModulesVisibleManaged) {
+  const std::string kTabResumptionId(
+      ntp_modules::kMostRelevantTabResumptionModuleId);
+  profile().GetPrefs()->SetDict(
+      ntp_prefs::kNtpWidgetPlatformPresets,
+      base::DictValue()
+          .Set(ntp::kWidgetPlatformActivePresetIdKey,
+               ntp::kClassicWidgetPresetId)
+          .Set(ntp::kWidgetPlatformPresetsKey,
+               base::DictValue().Set(
+                   ntp::kClassicWidgetPresetId,
+                   base::DictValue().Set(ntp::kWidgetPresetLayoutKey,
+                                         base::ListValue()))));
+
+  // With `prefs::kNtpModulesVisible` managed by policy (false), widget
+  // platform is disabled and `SetModuleDisabled` falls back to
+  // `prefs::kNtpDisabledModules` without updating widget presets.
+  std::vector<side_panel::mojom::ModuleSettingsPtr> pushed_settings;
+  EXPECT_CALL(mock_page_,
+              SetModulesSettings(_, /*managed=*/true, /*visible=*/false))
+      .WillOnce([&](std::vector<side_panel::mojom::ModuleSettingsPtr> settings,
+                    bool /*managed*/, bool /*visible*/) {
+        pushed_settings = std::move(settings);
+      });
+  handler().SetModuleDisabled(kTabResumptionId, /*disabled=*/true);
+  mock_page_.FlushForTesting();
+  testing::Mock::VerifyAndClearExpectations(&mock_page_);
+
+  auto disabled_it = std::ranges::find(
+      pushed_settings, kTabResumptionId,
+      [](const side_panel::mojom::ModuleSettingsPtr& s) { return s->id; });
+  ASSERT_NE(disabled_it, pushed_settings.end());
+  EXPECT_FALSE((*disabled_it)->enabled);
+
+  EXPECT_EQ(profile().GetPrefs()->GetList(prefs::kNtpDisabledModules),
+            base::ListValue().Append(kTabResumptionId));
+  EXPECT_TRUE(profile()
+                  .GetPrefs()
+                  ->GetDict(ntp_prefs::kNtpModulesAutoRemovalDisabledDict)
+                  .FindBool(kTabResumptionId)
+                  .value_or(false));
+  const base::ListValue* layout =
+      profile()
+          .GetPrefs()
+          ->GetDict(ntp_prefs::kNtpWidgetPlatformPresets)
+          .FindDict(ntp::kWidgetPlatformPresetsKey)
+          ->FindDict(ntp::kClassicWidgetPresetId)
+          ->FindList(ntp::kWidgetPresetLayoutKey);
+  ASSERT_TRUE(layout);
+  EXPECT_TRUE(layout->empty());
+
+  // The fallback also applies when `prefs::kNtpModulesVisible` is managed true.
+  EXPECT_CALL(mock_page_,
+              SetModulesSettings(_, /*managed=*/true, /*visible=*/true))
+      .Times(1);
+  profile().GetTestingPrefService()->SetManagedPref(prefs::kNtpModulesVisible,
+                                                    base::Value(true));
+  mock_page_.FlushForTesting();
+  testing::Mock::VerifyAndClearExpectations(&mock_page_);
+
+  pushed_settings.clear();
+  EXPECT_CALL(mock_page_,
+              SetModulesSettings(_, /*managed=*/true, /*visible=*/true))
+      .WillOnce([&](std::vector<side_panel::mojom::ModuleSettingsPtr> settings,
+                    bool /*managed*/, bool /*visible*/) {
+        pushed_settings = std::move(settings);
+      });
+  handler().SetModuleDisabled(kTabResumptionId, /*disabled=*/false);
+  mock_page_.FlushForTesting();
+
+  auto enabled_it = std::ranges::find(
+      pushed_settings, kTabResumptionId,
+      [](const side_panel::mojom::ModuleSettingsPtr& s) { return s->id; });
+  ASSERT_NE(enabled_it, pushed_settings.end());
+  EXPECT_TRUE((*enabled_it)->enabled);
+
+  EXPECT_TRUE(
+      profile().GetPrefs()->GetList(prefs::kNtpDisabledModules).empty());
+  layout = profile()
+               .GetPrefs()
+               ->GetDict(ntp_prefs::kNtpWidgetPlatformPresets)
+               .FindDict(ntp::kWidgetPlatformPresetsKey)
+               ->FindDict(ntp::kClassicWidgetPresetId)
+               ->FindList(ntp::kWidgetPresetLayoutKey);
+  ASSERT_TRUE(layout);
+  EXPECT_TRUE(layout->empty());
+}
+
+TEST_F(CustomizeChromePageHandlerWidgetPlatformTest,
+       SetModulesVisibleUpdatesFocusModeEnabled) {
+  EXPECT_CALL(mock_page_,
+              SetModulesSettings(_, /*managed=*/false, /*visible=*/false))
+      .Times(1);
+  handler().SetModulesVisible(false);
+  mock_page_.FlushForTesting();
+
+  EXPECT_TRUE(
+      profile().GetPrefs()->GetBoolean(ntp_prefs::kNtpFocusModeEnabled));
+  EXPECT_TRUE(profile().GetPrefs()->GetBoolean(prefs::kNtpModulesVisible));
+  EXPECT_TRUE(profile()
+                  .GetPrefs()
+                  ->GetDict(ntp_prefs::kNtpModulesAutoRemovalDisabledDict)
+                  .empty());
+  testing::Mock::VerifyAndClearExpectations(&mock_page_);
+
+  EXPECT_CALL(mock_page_,
+              SetModulesSettings(_, /*managed=*/false, /*visible=*/true))
+      .Times(1);
+  handler().SetModulesVisible(true);
+  mock_page_.FlushForTesting();
+
+  EXPECT_FALSE(
+      profile().GetPrefs()->GetBoolean(ntp_prefs::kNtpFocusModeEnabled));
+  EXPECT_TRUE(profile().GetPrefs()->GetBoolean(prefs::kNtpModulesVisible));
+  EXPECT_TRUE(profile()
+                  .GetPrefs()
+                  ->GetDict(ntp_prefs::kNtpModulesAutoRemovalDisabledDict)
+                  .empty());
+}
+
+TEST_F(CustomizeChromePageHandlerWidgetPlatformTest,
+       FocusModePrefChangeUpdatesModulesSettings) {
+  EXPECT_CALL(mock_page_,
+              SetModulesSettings(_, /*managed=*/false, /*visible=*/false))
+      .Times(1);
+  profile().GetPrefs()->SetBoolean(ntp_prefs::kNtpFocusModeEnabled, true);
+  mock_page_.FlushForTesting();
+  testing::Mock::VerifyAndClearExpectations(&mock_page_);
+
+  EXPECT_CALL(mock_page_,
+              SetModulesSettings(_, /*managed=*/false, /*visible=*/true))
+      .Times(1);
+  profile().GetPrefs()->SetBoolean(ntp_prefs::kNtpFocusModeEnabled, false);
+  mock_page_.FlushForTesting();
+}
+
+TEST_F(CustomizeChromePageHandlerWidgetPlatformManagedPolicyTest,
+       ModulesVisibleFallsBackWhenManagedByPolicy) {
+  ASSERT_FALSE(
+      profile().GetPrefs()->GetBoolean(ntp_prefs::kNtpFocusModeEnabled));
+
+  // When `prefs::kNtpModulesVisible` is managed at construction, the handler
+  // does not observe `ntp_prefs::kNtpFocusModeEnabled`.
+  EXPECT_CALL(mock_page_, SetModulesSettings).Times(0);
+  profile().GetPrefs()->SetBoolean(ntp_prefs::kNtpFocusModeEnabled, true);
+  mock_page_.FlushForTesting();
+  profile().GetPrefs()->SetBoolean(ntp_prefs::kNtpFocusModeEnabled, false);
+  mock_page_.FlushForTesting();
+  testing::Mock::VerifyAndClearExpectations(&mock_page_);
+
+  // With `prefs::kNtpModulesVisible` managed false, Customize Chrome reports
+  // managed=true, visible=false and SetModulesVisible falls back without
+  // modifying `kNtpFocusModeEnabled`.
+  EXPECT_CALL(mock_page_,
+              SetModulesSettings(_, /*managed=*/true, /*visible=*/false))
+      .Times(1);
+  handler().UpdateModulesSettings();
+  mock_page_.FlushForTesting();
+  testing::Mock::VerifyAndClearExpectations(&mock_page_);
+
+  EXPECT_CALL(mock_page_,
+              SetModulesSettings(_, /*managed=*/true, /*visible=*/false))
+      .Times(1);
+  handler().SetModulesVisible(true);
+  mock_page_.FlushForTesting();
+  EXPECT_FALSE(
+      profile().GetPrefs()->GetBoolean(ntp_prefs::kNtpFocusModeEnabled));
+  EXPECT_TRUE(profile()
+                  .GetPrefs()
+                  ->GetDict(ntp_prefs::kNtpModulesAutoRemovalDisabledDict)
+                  .FindBool(ntp_modules::kAllModulesId)
+                  .value_or(false));
+  testing::Mock::VerifyAndClearExpectations(&mock_page_);
+
+  // With `prefs::kNtpModulesVisible` managed true, Customize Chrome reports
+  // managed=true, visible=true and SetModulesVisible falls back without
+  // modifying `kNtpFocusModeEnabled`.
+  EXPECT_CALL(mock_page_,
+              SetModulesSettings(_, /*managed=*/true, /*visible=*/true))
+      .Times(1);
+  profile().GetTestingPrefService()->SetManagedPref(prefs::kNtpModulesVisible,
+                                                    base::Value(true));
+  mock_page_.FlushForTesting();
+  testing::Mock::VerifyAndClearExpectations(&mock_page_);
+
+  EXPECT_CALL(mock_page_,
+              SetModulesSettings(_, /*managed=*/true, /*visible=*/true))
+      .Times(1);
+  handler().SetModulesVisible(false);
+  mock_page_.FlushForTesting();
+  EXPECT_FALSE(
+      profile().GetPrefs()->GetBoolean(ntp_prefs::kNtpFocusModeEnabled));
+  testing::Mock::VerifyAndClearExpectations(&mock_page_);
+
+  // Removing the managed pref restores Focus Mode as the source of truth.
+  EXPECT_CALL(mock_page_,
+              SetModulesSettings(_, /*managed=*/false, /*visible=*/true))
+      .Times(1);
+  profile().GetTestingPrefService()->RemoveManagedPref(
+      prefs::kNtpModulesVisible);
+  mock_page_.FlushForTesting();
+  testing::Mock::VerifyAndClearExpectations(&mock_page_);
+
+  profile().GetPrefs()->SetBoolean(ntp_prefs::kNtpFocusModeEnabled, true);
+  EXPECT_CALL(mock_page_,
+              SetModulesSettings(_, /*managed=*/false, /*visible=*/false))
+      .Times(1);
+  handler().UpdateModulesSettings();
+  mock_page_.FlushForTesting();
 }

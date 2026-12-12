@@ -114,6 +114,7 @@ class TabView : public views::View,
   bool IsClosing() const { return !collection_node_; }
   bool split() const { return split_; }
   bool pinned() const { return pinned_; }
+  tabs::TabInterface* GetTabInterface();
   const tabs::TabInterface* GetTabInterface() const;
 
   GlowHoverController* GetHoverControllerForTesting() {
@@ -198,6 +199,7 @@ class TabView : public views::View,
 
   void UpdateHoverCard(HoverCardAnchorTarget* target,
                        HoverCardUpdateType hover_card_update_type);
+  void UpdateHoverCardForTabDataChanged();
   void OnHoverStateChanged();
 
   double GetHoverAnimationValue() const;

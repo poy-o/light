@@ -440,17 +440,9 @@ bool UnloadController::RunUnloadEventsHelper(content::WebContents* contents) {
   return false;
 }
 
-#if BUILDFLAG(IS_MAC)
-extern void LightSidebarNotifyTabCloseCancelled(BrowserWindowInterface* browser,
-                                                content::WebContents* tab);
-#endif
-
 bool UnloadController::BeforeUnloadFired(content::WebContents* contents,
                                          bool proceed) {
   if (!proceed) {
-#if BUILDFLAG(IS_MAC)
-    LightSidebarNotifyTabCloseCancelled(browser_, contents);
-#endif
     DevToolsWindow::OnPageCloseCanceled(contents);
 
     // Inform PerformanceManager that page close was aborted. Any priority boost

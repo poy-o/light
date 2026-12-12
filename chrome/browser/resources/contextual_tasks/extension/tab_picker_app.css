@@ -4,11 +4,12 @@
 
 /* #css_wrapper_metadata_start
  * #type=style-lit
+ * #import=./debug_ui_borders.css.js
  * #import=chrome://resources/cr_elements/cr_icons_lit.css.js
  * #import=chrome://resources/cr_elements/cr_shared_vars.css.js
  * #import=chrome://resources/cr_elements/mwb_shared_vars.css.js
  * #scheme=chrome
- * #include=cr-icons-lit
+ * #include=cr-icons-lit debug-ui-borders
  * #css_wrapper_metadata_end */
 
 :host {
@@ -18,7 +19,7 @@
   height: max-content;
   width: 100%;
 
-  --tab-picker-item-color: var(--color-composebox-file-chip-text, #1f1f1f);
+  --tab-picker-item-color: var(--color-composebox-file-chip-text, #0a0a0a);
   --tab-picker-disabled-text-color:
       var(--color-composebox-context-entrypoint-text-disabled,
           rgba(31, 31, 31, 0.38));
@@ -28,10 +29,8 @@
   --tab-picker-favicon-more-items-color: #474747;
   --tab-picker-favicon-skeleton-color: #e1e3e1;
   --tab-picker-focus-outline-color: #336ef3;
-  /* Matches the font of the Search page's other (+) menu rows: Arial, as
-   * Search doesn't enable its Google Sans webfont on this surface. CSS doesn't
-   * inherit into an iframe, and the page is cross-origin, so the frame can't
-   * pick up the page's font itself. */
+  /* Font family defaults to Arial and is selected via the font query parameter
+   * to match the host Search (+) menu. */
   --tab-picker-font-family: var(--cr-composebox-context-menu-font-family,
       Arial, sans-serif);
   /* Matches the hover state layer of the Search page's other (+) menu rows:
@@ -62,6 +61,37 @@
           var(--color-menu-background, rgba(44, 46, 54, 1))));
 }
 
+:host([font='google_sans']) {
+  --tab-picker-font-family: var(--cr-composebox-context-menu-font-family,
+      'Google Sans', Roboto, Arial, sans-serif);
+}
+
+:host([font='google_sans_flex']) {
+  --tab-picker-font-family: var(--cr-composebox-context-menu-font-family,
+      'Google Sans Flex', Roboto, Arial, sans-serif);
+}
+
+:host([font='arial']) {
+  --tab-picker-font-family: var(--cr-composebox-context-menu-font-family,
+      Arial, sans-serif);
+}
+
+:host([font='roboto']) {
+  --tab-picker-font-family: var(--cr-composebox-context-menu-font-family,
+      Roboto, sans-serif);
+}
+
+#tabHeader {
+  color: var(--tab-picker-item-color);
+  font-family: var(--tab-picker-font-family);
+  font-size: 11px;
+  /* WebUI's 500 would render as regular, since Arial has no medium face. */
+  font-weight: 700;
+  line-height: 16px;
+  margin: 0;
+  padding: 8px 14px 4px 14px;
+}
+
 #singleTabItem,
 #shareTabsTrigger {
   --iron-icon-height: 20px;
@@ -81,8 +111,9 @@
   justify-content: flex-start;
   line-height: 18px;
   min-height: 38px;
-  padding: 0 20px 0 2px;
-  text-align: left;
+  padding-block: 0;
+  padding-inline: 2px 20px;
+  text-align: start;
   width: 100%;
 }
 
@@ -182,6 +213,10 @@ composebox-favicon-group {
   flex-shrink: 0;
 }
 
+:host-context([dir='rtl']) .share-tabs-arrow {
+  transform: scaleX(-1);
+}
+
 .tab-title {
   display: block;
   overflow: hidden;
@@ -209,6 +244,11 @@ composebox-favicon-group {
   width: 320px;
 }
 
+:host-context([debug-ui-borders]) #tabMenu::part(dialog) {
+  outline: 2px dashed red;
+  outline-offset: -2px;
+}
+
 #tabMenu .dropdown-item {
   --iron-icon-height: 16px;
   --iron-icon-width: 16px;
@@ -227,7 +267,7 @@ composebox-favicon-group {
   justify-content: flex-start;
   max-width: none;
   padding: 6px 14px;
-  text-align: left;
+  text-align: start;
   width: 100%;
 }
 
@@ -252,8 +292,7 @@ composebox-favicon-group {
 #automaticallyAddTabsHeader,
 #manuallyAddTabsHeader {
   color: var(--tab-picker-item-color);
-  font-family: var(--cr-composebox-context-menu-font-family,
-      'Google Sans', Roboto, sans-serif);
+  font-family: var(--tab-picker-font-family);
   font-size: 11px;
   font-weight: 500;
   line-height: 16px;

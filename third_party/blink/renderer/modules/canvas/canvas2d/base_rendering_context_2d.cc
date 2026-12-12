@@ -106,6 +106,7 @@
 #include "third_party/blink/renderer/platform/fonts/font.h"
 #include "third_party/blink/renderer/platform/fonts/font_selection_types.h"
 #include "third_party/blink/renderer/platform/fonts/font_selector.h"
+#include "third_party/blink/renderer/platform/fonts/plain_text_node.h"
 #include "third_party/blink/renderer/platform/fonts/plain_text_painter.h"
 #include "third_party/blink/renderer/platform/fonts/simple_font_data.h"
 #include "third_party/blink/renderer/platform/geometry/path.h"
@@ -262,9 +263,6 @@ BaseRenderingContext2D::~BaseRenderingContext2D() {
     CheckGpuTimers(RasterInterface());
   }
   ResetSharedImagePool();
-  if (sw_image_provider_context_provider_wrapper_) {
-    sw_image_provider_context_provider_wrapper_->RemoveObserver(this);
-  }
 }
 
 void BaseRenderingContext2D::Dispose() {
@@ -397,10 +395,6 @@ void BaseRenderingContext2D::ResetBacking() {
   canvas_image_provider_.reset();
   cached_snapshot_.reset();
   cached_content_id_ = cc::PaintImage::kInvalidContentId;
-  if (sw_image_provider_context_provider_wrapper_) {
-    sw_image_provider_context_provider_wrapper_->RemoveObserver(this);
-    sw_image_provider_context_provider_wrapper_.reset();
-  }
   notify_gpu_context_lost_task_.Cancel();
   notified_context_lost_ = false;
   if (Host()) {
@@ -448,7 +442,6 @@ void BaseRenderingContext2D::CreateSharedImagePool(
     RasterMode raster_mode,
     gpu::SharedImageUsageSet shared_image_usage_flags) {
   CHECK(!HasBacking());
-  CHECK(!sw_image_provider_context_provider_wrapper_);
   CHECK(!shared_image_usage_flags.HasAny(gpu::SHARED_IMAGE_USAGE_WEBGPU_READ |
                                          gpu::SHARED_IMAGE_USAGE_WEBGPU_WRITE));
 
@@ -583,7 +576,8 @@ void BaseRenderingContext2D::CreateSharedImagePool(
 
   image_pool_ = gpu::SharedImagePool<Resource>::Create(
       image_info, sii,
-      is_accelerated_ ? "CanvasResourceRaster" : "CanvasResourceRasterGmb",
+      is_accelerated_ ? gpu::kCanvasResourceRasterDebugLabel
+                      : "CanvasResourceRasterGmb",
       is_single_buffered ? 0 : kMaxRecycledCanvasResources);
   resource_recycling_enabled_ =
       base::MakeRefCounted<base::RefCountedData<bool>>(true);
@@ -689,9 +683,12 @@ void BaseRenderingContext2D::CreateSoftwareSurface() {
   if (!surface_) {
     return;
   }
-  surface_->getCanvas()->clear(alpha_type == kOpaque_SkAlphaType
-                                   ? SkColors::kBlack
-                                   : SkColors::kTransparent);
+  // SkSurfaces::Raster() zero-initializes its pixels to transparent black, so
+  // only opaque canvases need a clear. This is security-sensitive, see
+  // NewSoftwareBackingIsTransparentBlack.
+  if (alpha_type == kOpaque_SkAlphaType) {
+    surface_->getCanvas()->clear(SkColors::kBlack);
+  }
   CanvasMemoryDumpProvider::Instance()->RegisterClient(this);
   sw_snapshot_paint_image_id_ = cc::PaintImage::GetNextId();
   sw_snapshot_paint_image_content_id_ = cc::PaintImage::kInvalidContentId;
@@ -802,17 +799,10 @@ CanvasImageProvider* BaseRenderingContext2D::GetOrCreateCanvasImageProvider() {
   } else {
     cache = &Image::SharedCCDecodeCache();
 
-    if (context_provider_wrapper_) {
-      context_provider_wrapper = context_provider_wrapper_;
-    } else {
-      CHECK(!sw_image_provider_context_provider_wrapper_);
-      sw_image_provider_context_provider_wrapper_ =
-          SharedGpuContext::ContextProviderWrapper();
-      if (sw_image_provider_context_provider_wrapper_) {
-        sw_image_provider_context_provider_wrapper_->AddObserver(this);
-      }
-      context_provider_wrapper = sw_image_provider_context_provider_wrapper_;
-    }
+    // Without a GPU-composited backing, the provider gets the shared GPU
+    // context when it first draws a texture-backed image, so that canvases
+    // that never do don't create it.
+    context_provider_wrapper = context_provider_wrapper_;
   }
 
   canvas_image_provider_ = std::make_unique<CanvasImageProvider>(
@@ -2313,17 +2303,14 @@ void BaseRenderingContext2D::DrawTextInternal(
   bool bidi_override = !shaped_text && computed_style &&
                        IsOverride(computed_style->GetUnicodeBidi());
 
-  // Obtain `paint_canvas` and `state` after `AccessFont`,
-  // `EnsureComputedStyle`, `ToTextDirection`, and `ResolveFilterIfNeeded`,
-  // which can synchronously execute script and reset the canvas recorder or
-  // state stack. Abort if we don't have a paint canvas (e.g. the context was
-  // lost).
+  // Resolve any pending filter after `AccessFont`, `EnsureComputedStyle`, and
+  // `ToTextDirection`, and abort early if there is no paint canvas (e.g. the
+  // context was lost). Do not keep the `PaintCanvas` pointer or state reference
+  // across text measurement below.
   ResolveFilterIfNeeded();
-  cc::PaintCanvas* paint_canvas = GetOrCreatePaintCanvas();
-  if (!paint_canvas) {
+  if (!GetOrCreatePaintCanvas()) {
     return;
   }
-  const CanvasRenderingContext2DState& state = GetState();
 
   PlainTextPainter& text_painter = host->GetPlainTextPainter();
   // Draw the item text at the correct point.
@@ -2340,12 +2327,21 @@ void BaseRenderingContext2D::DrawTextInternal(
     bounds.Offset(-run_visual_left, 0.0f);
   } else {
     TextRun text_run(text, direction, bidi_override);
+    shaped_node = &text_painter.SegmentAndShape(text_run, *font);
     if (run_start == 0 && run_end == text.length()) [[likely]] {
-      font_width = text_painter.ComputeInlineSize(text_run, *font, &bounds);
+      font_width = shaped_node->AccumulateInlineSize(&bounds);
     } else {
-      font_width = text_painter.ComputeSubInlineSize(text_run, run_start,
+      font_width = text_painter.ComputeSubInlineSize(*shaped_node, run_start,
                                                      run_end, *font, &bounds);
     }
+  }
+
+  // Text measurement can trigger font loading and re-entrancy that resets the
+  // recorder or state stack. Re-fetch `paint_canvas` before recording or
+  // drawing.
+  cc::PaintCanvas* paint_canvas = GetOrCreatePaintCanvas();
+  if (!paint_canvas) {
+    return;
   }
 
   bool use_max_width = (max_width && *max_width < font_width);
@@ -2393,7 +2389,7 @@ void BaseRenderingContext2D::DrawTextInternal(
     }
 
     // Map the bounds to the canvas coordinate system and record the text.
-    exact_bounds = state.GetTransform().MapRect(exact_bounds);
+    exact_bounds = GetState().GetTransform().MapRect(exact_bounds);
     host->RecordRenderedText(text.substr(run_start, run_end - run_start),
                              exact_bounds,
                              font_data->GetFontMetrics().FloatHeight());
@@ -2416,8 +2412,7 @@ void BaseRenderingContext2D::DrawTextInternal(
 
   Draw<OverdrawOp::kNone>(
       /*draw_func=*/
-      [font, shaped_node, text = std::move(text), direction, bidi_override,
-       location, run_start, run_end, canvas, &text_painter](
+      [font, shaped_node, location, run_start, run_end, canvas, &text_painter](
           MemoryManagedPaintCanvas* c, const cc::PaintFlags* flags) {
         // Font::DrawType::kGlyphsAndClusters is required for printing to PDF,
         // otherwise the character to glyph mapping will not be reversible,
@@ -2431,15 +2426,8 @@ void BaseRenderingContext2D::DrawTextInternal(
         Font::DrawType draw_type = (canvas && canvas->IsPrinting())
                                        ? Font::DrawType::kGlyphsAndClusters
                                        : Font::DrawType::kGlyphsOnly;
-        if (shaped_node) {
-          text_painter.DrawNode(*shaped_node, run_start, run_end, *font, *c,
-                                location, *flags, draw_type);
-          return;
-        }
-        TextRun text_run(text, direction, bidi_override);
-        text_painter.DrawWithBidiReorder(text_run, run_start, run_end, *font,
-                                         Font::kUseFallbackIfFontNotReady, *c,
-                                         location, *flags, draw_type);
+        text_painter.DrawNode(*shaped_node, run_start, run_end, *font, *c,
+                              location, *flags, draw_type);
       },
       NoOverdraw, bounds, paint_type, CanvasRenderingContext2DState::kNoImage,
       CanvasPerformanceMonitor::DrawType::kText, /*resolve_filter=*/false);

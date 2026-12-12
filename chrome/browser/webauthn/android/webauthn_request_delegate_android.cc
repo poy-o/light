@@ -23,7 +23,6 @@
 #include "chrome/browser/touch_to_fill/password_manager/touch_to_fill_password_manager_webauthn_delegate.h"
 #include "chrome/browser/webauthn/android/credential_sorter_android.h"
 #include "chrome/browser/webauthn/password_credential_fetcher.h"
-#include "chrome/browser/webauthn/webauthn_metrics_util.h"
 #include "components/password_manager/content/browser/content_password_manager_driver.h"
 #include "components/password_manager/content/browser/keyboard_replacing_surface_visibility_controller_impl.h"
 #include "components/password_manager/core/browser/origin_credential_store.h"
@@ -31,6 +30,8 @@
 #include "components/password_manager/core/browser/password_string.h"
 #include "components/webauthn/android/webauthn_cred_man_delegate.h"
 #include "components/webauthn/android/webauthn_cred_man_delegate_factory.h"
+#include "components/webauthn/core/browser/webauthn_metrics_util.h"
+#include "content/public/browser/browser_context.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "device/fido/discoverable_credential_metadata.h"
@@ -102,7 +103,7 @@ void WebAuthnRequestDelegateAndroid::OnWebAuthnRequestPending(
   switch (mediation_type) {
     case webauthn::AssertionMediationType::kConditional: {
       conditional_request_in_progress_ = true;
-      ReportConditionalUiPasskeyCount(credentials.size());
+      webauthn::metrics::RecordConditionalUiPasskeyCount(credentials.size());
       ChromeWebAuthnCredentialsDelegate* credentials_delegate =
           ChromeWebAuthnCredentialsDelegateFactory::GetFactory(
               content::WebContents::FromRenderFrameHost(frame_host))
@@ -121,7 +122,7 @@ void WebAuthnRequestDelegateAndroid::OnWebAuthnRequestPending(
       CHECK(frame_host->IsInPrimaryMainFrame());
       password_fetcher_ = PasswordCredentialFetcher::Create(frame_host);
       password_fetcher_->FetchPasswords(
-          frame_host->GetLastCommittedURL(),
+          frame_host->GetLastCommittedOrigin(),
           base::BindOnce(
               &WebAuthnRequestDelegateAndroid::MaybeShowTouchToFillSheet,
               weak_ptr_factory_.GetWeakPtr(),
@@ -146,8 +147,9 @@ void WebAuthnRequestDelegateAndroid::MaybeShowTouchToFillSheet(
         password_credentials) {
   content::RenderFrameHost* frame_host = &render_frame_host();
 
-  if (is_immediate && passkey_credentials.empty() &&
-      password_credentials.empty()) {
+  if (is_immediate &&
+      (frame_host->GetBrowserContext()->IsOffTheRecord() ||
+       (passkey_credentials.empty() && password_credentials.empty()))) {
     non_credential_callback_.Run(
         webauthn::NonCredentialReturnReason::kImmediateNoCredentials);
     return;

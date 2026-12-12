@@ -601,8 +601,6 @@ class OmniboxAimWebUiInteractiveTest
   OmniboxAimWebUiInteractiveTest() {
     std::vector<base::test::FeatureRefAndParams> enabled_features =
         GetEnabledFeatures(/*force_enable_aim=*/true);
-    enabled_features.emplace_back(omnibox::kAimUsePecApi,
-                                  base::FieldTrialParams());
     feature_list_.InitWithFeaturesAndParameters(
         enabled_features, {omnibox::kAimServerEligibilityEnabled,
                            omnibox::kAimFuseboxEligibilityCheckEnabled,
@@ -939,8 +937,6 @@ class OmniboxAimUploadInteractiveTest
  public:
   OmniboxAimUploadInteractiveTest() {
     auto enabled_features = GetEnabledFeatures(/*force_enable_aim=*/true);
-    enabled_features.emplace_back(omnibox::kAimUsePecApi,
-                                  base::FieldTrialParams());
     feature_list_.InitWithFeaturesAndParameters(
         enabled_features, {omnibox::kAimServerEligibilityEnabled,
                            omnibox::kAimFuseboxEligibilityCheckEnabled,
@@ -973,7 +969,6 @@ class OmniboxAimUploadInteractiveTest
 
   void TearDownOnMainThread() override {
     scoped_config_.reset();
-    ui::SelectFileDialog::SetFactory(nullptr);
     OmniboxAimWebUiInteractiveTestBase::TearDownOnMainThread();
   }
 
@@ -1017,9 +1012,8 @@ IN_PROC_BROWSER_TEST_P(OmniboxAimUploadInteractiveTest,
   ASSERT_TRUE(base::PathService::Get(chrome::DIR_TEST_DATA, &test_data_dir));
   base::FilePath file_path = test_data_dir.AppendASCII(GetParam().file_name);
 
-  ui::SelectFileDialog::SetFactory(
-      std::make_unique<content::FakeSelectFileDialogFactory>(
-          std::vector<base::FilePath>{file_path}));
+  content::ScopedSelectFileDialogFactory dialog_factory(
+      std::vector<base::FilePath>{file_path});
 
   RunTestSequence(
       Do([this]() {
@@ -1078,8 +1072,6 @@ class WebUIOmniboxSimplificationInteractiveTest
             {omnibox::kHideClassicContextButton.name, "false"},
             {"Omnibox_ContextButtonHasBackground", "true"},
             {"Omnibox_ContextButtonShapeIsOblong", "true"}});
-    enabled_features.emplace_back(omnibox::kAimUsePecApi,
-                                  base::FieldTrialParams());
     feature_list_.InitWithFeaturesAndParameters(
         enabled_features, {omnibox::kAimServerEligibilityEnabled,
                            omnibox::kAimFuseboxEligibilityCheckEnabled});

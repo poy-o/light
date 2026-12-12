@@ -509,12 +509,17 @@ export const SearchboxMixin = <T extends Constructor<CrLitElement>>(
       return this.hasMatches();
     }
 
+    shouldSuppressDropdownForMultiline(): boolean {
+      return this.multiLineEnabled &&
+          (this.getInputElement()?.isMultiline() ?? false);
+    }
+
     updateDropdownVisibility(): void {
       this.dropdownIsVisible = this.shouldDropdownBeVisible();
 
-      if (this.multiLineEnabled && this.dropdownIsVisible) {
+      if (this.dropdownIsVisible) {
         const isUserTyping = (this.result?.input.length ?? 0) > 0;
-        if (isUserTyping && this.getInputElement()?.isMultiline()) {
+        if (isUserTyping && this.shouldSuppressDropdownForMultiline()) {
           this.dropdownIsVisible = false;
         }
       }
@@ -1205,7 +1210,7 @@ export const SearchboxMixin = <T extends Constructor<CrLitElement>>(
       // visible.
       if (!this.dropdownIsVisible) {
         if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-          if (this.multiLineEnabled && this.getInputElement()?.isMultiline()) {
+          if (this.shouldSuppressDropdownForMultiline()) {
             return;
           }
           const inputValue = this.getInputElement().inputElement.value;
@@ -1493,8 +1498,8 @@ export const SearchboxMixin = <T extends Constructor<CrLitElement>>(
      */
     acceptInlineAutocomplete(e: KeyboardEvent): boolean {
       const input = this.getInputElement();
-      const lastInput = input?.lastInput();
-      if (!lastInput?.inline) {
+      const lastInput = input.lastInput();
+      if (!lastInput.inline) {
         return false;
       }
 
@@ -1579,6 +1584,7 @@ export interface SearchboxMixinInterface extends
   isInputEmpty(): boolean;
   narrateSelection(selection: OmniboxPopupSelection): void;
   shouldDropdownBeVisible(): boolean;
+  shouldSuppressDropdownForMultiline(): boolean;
   updateDropdownVisibility(): void;
   unfreezeActiveQueryId(): void;
 

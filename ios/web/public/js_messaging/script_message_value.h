@@ -13,6 +13,7 @@
 #include <variant>
 #include <vector>
 
+#include "base/compiler_specific.h"
 #include "base/notreached.h"
 #include "base/values.h"
 #include "ios/web/public/js_messaging/script_message_dict_value.h"
@@ -54,6 +55,10 @@ class ScriptMessageValue {
 
   // Returns the stored dictionary if the type matches, or `nullptr` otherwise.
   const ScriptMessageDictValue* GetIfDict() const;
+  // Returns the stored list if the type matches, or `nullptr` otherwise.
+  const ScriptMessageListValue* GetIfList() const LIFETIME_BOUND;
+  // Returns the stored string if the type matches, or `std::nullopt` otherwise.
+  std::optional<std::string_view> GetIfStr() const LIFETIME_BOUND;
 
   // Copies all data stored in this object into a base::Value object.
   // TODO(crbug.com/514993435): This is a temporary function. It will be removed

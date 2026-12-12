@@ -22,13 +22,11 @@
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/mock_callback.h"
-#include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "base/test/test_future.h"
 #include "base/types/expected.h"
 #include "components/signin/public/identity_manager/access_token_info.h"
 #include "components/signin/public/identity_manager/account_info.h"
-#include "components/trusted_vault/features.h"
 #include "components/trusted_vault/proto/vault.pb.h"
 #include "components/trusted_vault/proto_string_bytes_conversion.h"
 #include "components/trusted_vault/securebox.h"
@@ -1023,8 +1021,8 @@ TEST_P(TrustedVaultConnectionImplTest,
   std::unique_ptr<TrustedVaultConnection::Request> request =
       connection()->DownloadNewKeys(
           /*account_info=*/CoreAccountInfo(), security_domain(),
-          TrustedVaultKeyAndVersion(/*key=*/std::vector<uint8_t>(),
-                                    /*version=*/1),
+          {TrustedVaultKeyAndVersion(/*key=*/std::vector<uint8_t>(),
+                                     /*version=*/1)},
           /*device_key_pair=*/MakeTestKeyPair(), base::DoNothing());
   EXPECT_THAT(request, NotNull());
 
@@ -1050,8 +1048,8 @@ TEST_P(TrustedVaultConnectionImplTest,
   std::unique_ptr<TrustedVaultConnection::Request> request =
       connection()->DownloadNewKeys(
           /*account_info=*/CoreAccountInfo(), security_domain(),
-          TrustedVaultKeyAndVersion(/*key=*/std::vector<uint8_t>(),
-                                    /*version=*/1),
+          {TrustedVaultKeyAndVersion(/*key=*/std::vector<uint8_t>(),
+                                     /*version=*/1)},
           /*device_key_pair=*/MakeTestKeyPair(), callback.Get());
   ASSERT_THAT(request, NotNull());
 
@@ -1078,9 +1076,9 @@ TEST_P(TrustedVaultConnectionImplTest,
   std::unique_ptr<TrustedVaultConnection::Request> request =
       connection->DownloadNewKeys(
           /*account_info=*/CoreAccountInfo(), security_domain(),
-          TrustedVaultKeyAndVersion(
+          {TrustedVaultKeyAndVersion(
               /*key=*/std::vector<uint8_t>(),
-              /*version=*/1),
+              /*version=*/1)},
           /*device_key_pair=*/MakeTestKeyPair(), callback.Get());
   ASSERT_THAT(request, NotNull());
 
@@ -1095,9 +1093,9 @@ TEST_P(TrustedVaultConnectionImplTest,
   std::unique_ptr<TrustedVaultConnection::Request> request =
       connection()->DownloadNewKeys(
           /*account_info=*/CoreAccountInfo(), security_domain(),
-          TrustedVaultKeyAndVersion(
+          {TrustedVaultKeyAndVersion(
               /*key=*/std::vector<uint8_t>(),
-              /*version=*/1),
+              /*version=*/1)},
           /*device_key_pair=*/MakeTestKeyPair(), callback.Get());
   ASSERT_THAT(request, NotNull());
 
@@ -1312,7 +1310,7 @@ TEST_P(TrustedVaultConnectionImplTest,
       connection()->DownloadAuthenticationFactorsRegistrationState(
           /*account_info=*/CoreAccountInfo(), security_domain(),
           {trusted_vault_pb::SecurityDomainMember::MEMBER_TYPE_PHYSICAL_DEVICE},
-          callback.Get(), base::NullCallback());
+          /*force_strong_read=*/false, callback.Get(), base::NullCallback());
   ASSERT_THAT(request, NotNull());
 
   EXPECT_CALL(callback,
@@ -1679,6 +1677,29 @@ TEST_P(TrustedVaultConnectionImplTest,
       /*member_filter=*/{}, /*force_strong_read=*/false,
       /*next_page_token=*/std::nullopt, net::HTTP_OK,
       /*response_body=*/"not a valid protobuf"));
+}
+
+TEST_P(TrustedVaultConnectionImplTest,
+       DownloadAuthenticationFactorsRegistrationState_ForceStrongRead) {
+  base::test::TestFuture<DownloadAuthenticationFactorsRegistrationStateResult>
+      result_future;
+  std::unique_ptr<TrustedVaultConnection::Request> request =
+      connection()->DownloadAuthenticationFactorsRegistrationState(
+          /*account_info=*/CoreAccountInfo(), security_domain(),
+          /*recovery_factor_filter=*/{}, /*force_strong_read=*/true,
+          result_future.GetCallback(), base::NullCallback());
+  ASSERT_THAT(request, NotNull());
+
+  ASSERT_TRUE(RespondToListSecurityDomainMembersRequest(
+      /*security_domain_filter=*/{security_domain()},
+      /*member_filter=*/{}, /*force_strong_read=*/true,
+      /*next_page_token=*/std::nullopt, net::HTTP_OK,
+      /*response_body=*/
+      MakeSecurityDomainMembers({}, /*next_page_token=*/std::nullopt)
+          .SerializeAsString()));
+  EXPECT_EQ(
+      result_future.Get().state,
+      DownloadAuthenticationFactorsRegistrationStateResult::State::kEmpty);
 }
 
 TEST_P(TrustedVaultConnectionImplTest, DownloadGaiaPasswordPublicKeySuccess) {

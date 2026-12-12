@@ -109,8 +109,6 @@ import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ntp.RegularNewTabPageStation;
 import org.chromium.chrome.test.transit.page.WebPageStation;
-import org.chromium.chrome.test.util.BottomBarTestUtils;
-import org.chromium.chrome.test.util.NewTabPageTestUtils;
 import org.chromium.chrome.test.util.OmniboxTestUtils;
 import org.chromium.components.browser_ui.styles.ChromeColors;
 import org.chromium.components.browser_ui.styles.IncognitoColors;
@@ -476,14 +474,12 @@ public class ToolbarPhoneTest {
 
         CriteriaHelper.pollUiThread(
                 () -> {
-                    View button =
-                            BottomBarTestUtils.findOptionalButton(mActivityTestRule.getActivity());
+                    View button = mToolbar.getOptionalButtonViewForTesting();
                     return button != null && button.getVisibility() == View.VISIBLE;
                 });
 
         // Replace the coordinator with a mock, and set the button to visible with 0 width.
-        View optionalButtonView =
-                BottomBarTestUtils.findOptionalButton(mActivityTestRule.getActivity());
+        View optionalButtonView = mToolbar.getOptionalButtonViewForTesting();
         when(mOptionalButtonCoordinator.getViewForDrawing()).thenReturn(optionalButtonView);
         when(mOptionalButtonCoordinator.getViewWidth()).thenReturn(0);
         when(mOptionalButtonCoordinator.getViewVisibility()).thenReturn(View.VISIBLE);
@@ -521,14 +517,12 @@ public class ToolbarPhoneTest {
 
         CriteriaHelper.pollUiThread(
                 () -> {
-                    View button =
-                            BottomBarTestUtils.findOptionalButton(mActivityTestRule.getActivity());
+                    View button = mToolbar.getOptionalButtonViewForTesting();
                     return button != null && button.getVisibility() == View.VISIBLE;
                 });
 
         // Replace the coordinator with a mock, and set the button to gone with regular width.
-        View optionalButtonView =
-                BottomBarTestUtils.findOptionalButton(mActivityTestRule.getActivity());
+        View optionalButtonView = mToolbar.getOptionalButtonViewForTesting();
         when(mOptionalButtonCoordinator.getViewForDrawing()).thenReturn(optionalButtonView);
         when(mOptionalButtonCoordinator.getViewWidth()).thenReturn(optionalButtonView.getWidth());
         when(mOptionalButtonCoordinator.getViewVisibility()).thenReturn(View.GONE);
@@ -564,16 +558,11 @@ public class ToolbarPhoneTest {
         // Show a button, this will inflate the optional button view and create its coordinator.
         ThreadUtils.runOnUiThreadBlocking(() -> mToolbar.updateOptionalButton(buttonData));
 
-        CriteriaHelper.pollUiThread(
-                () ->
-                        BottomBarTestUtils.findOptionalButton(mActivityTestRule.getActivity())
-                                != null);
-        waitForView(
-                equalTo(BottomBarTestUtils.findOptionalButton(mActivityTestRule.getActivity())));
+        CriteriaHelper.pollUiThread(() -> mToolbar.getOptionalButtonViewForTesting() != null);
+        waitForView(equalTo(mToolbar.getOptionalButtonViewForTesting()));
 
         // Replace the coordinator with a mock, and set the button to visible with regular width.
-        View optionalButtonView =
-                BottomBarTestUtils.findOptionalButton(mActivityTestRule.getActivity());
+        View optionalButtonView = mToolbar.getOptionalButtonViewForTesting();
         when(mOptionalButtonCoordinator.getViewForDrawing()).thenReturn(optionalButtonView);
         when(mOptionalButtonCoordinator.getViewWidth()).thenReturn(optionalButtonView.getWidth());
         when(mOptionalButtonCoordinator.getViewVisibility()).thenReturn(View.VISIBLE);
@@ -593,9 +582,7 @@ public class ToolbarPhoneTest {
     @MediumTest
     public void testSigninButton_DrawnWhenVisible() {
         // Inflate the real view using the real coordinator.
-        mActivityTestRule.loadUrl(getOriginalNativeNtpUrl());
-        Tab tab = mActivityTestRule.getActivityTab();
-        NewTabPageTestUtils.waitForNtpLoaded(tab);
+        mPage.loadNativeNtp();
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     mToolbar.getSigninButtonCoordinatorForTesting().updateButtonVisibility();
@@ -618,9 +605,7 @@ public class ToolbarPhoneTest {
     @MediumTest
     public void testSigninButton_NotDrawnWhenNotVisible() {
         // Inflate the real view using the real coordinator.
-        mActivityTestRule.loadUrl(getOriginalNativeNtpUrl());
-        Tab tab = mActivityTestRule.getActivityTab();
-        NewTabPageTestUtils.waitForNtpLoaded(tab);
+        mPage.loadNativeNtp();
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     mToolbar.getSigninButtonCoordinatorForTesting().updateButtonVisibility();
@@ -641,9 +626,7 @@ public class ToolbarPhoneTest {
     @MediumTest
     @DisableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
     public void testSigninButton_followsToolbarNtpState() {
-        mActivityTestRule.loadUrl(getOriginalNativeNtpUrl());
-        Tab tab = mActivityTestRule.getActivityTab();
-        NewTabPageTestUtils.waitForNtpLoaded(tab);
+        mPage.loadNativeNtp();
         CriteriaHelper.pollUiThread(() -> mToolbar.isLocationBarShownInNtp());
         CriteriaHelper.pollUiThread(
                 () -> mToolbar.getSigninButtonCoordinatorForTesting().isShown());
@@ -672,9 +655,7 @@ public class ToolbarPhoneTest {
         assertNotEquals(homeSurfaceToolbarBackgroundColor, toolbarBackgroundDrawable.getColor());
 
         // Load the new tab page.
-        mActivityTestRule.loadUrl(getOriginalNativeNtpUrl());
-        Tab tab = mActivityTestRule.getActivityTab();
-        NewTabPageTestUtils.waitForNtpLoaded(tab);
+        mPage.loadNativeNtp();
         assertEquals(true, mToolbar.isLocationBarShownInNtp());
         assertEquals(homeSurfaceToolbarBackgroundColor, toolbarBackgroundDrawable.getColor());
 
@@ -702,9 +683,7 @@ public class ToolbarPhoneTest {
                 locationBarCoordinator.getUrlActionContainerEndMarginForTesting());
 
         // Load the new tab page.
-        mActivityTestRule.loadUrl(getOriginalNativeNtpUrl());
-        Tab tab = mActivityTestRule.getActivityTab();
-        NewTabPageTestUtils.waitForNtpLoaded(tab);
+        mPage.loadNativeNtp();
         assertEquals(true, mToolbar.isLocationBarShownInNtp());
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
@@ -773,9 +752,7 @@ public class ToolbarPhoneTest {
                             mToolbar.getLocationBarOffsetForFocusAnimation(/* hasFocus= */ true));
                 });
 
-        mActivityTestRule.loadUrl(getOriginalNativeNtpUrl());
-        Tab tab = mActivityTestRule.getActivityTab();
-        NewTabPageTestUtils.waitForNtpLoaded(tab);
+        Tab tab = mPage.loadNativeNtp().getTab();
         assertEquals(true, mToolbar.isLocationBarShownInNtp());
 
         // Test focus when should not show search engine logo.
@@ -820,9 +797,7 @@ public class ToolbarPhoneTest {
     @MediumTest
     @EnableFeatures(ChromeFeatureList.NTP_AURORA)
     public void testLocationBarNotShiftedAfterNtpUnfocus() {
-        mActivityTestRule.loadUrl(getOriginalNativeNtpUrl());
-        Tab tab = mActivityTestRule.getActivityTab();
-        NewTabPageTestUtils.waitForNtpLoaded(tab);
+        mPage.loadNativeNtp();
         assertTrue(mToolbar.isLocationBarShownInNtp());
 
         float baselineTranslationX =

@@ -5,7 +5,6 @@
 #include "components/contextual_tasks/public/features.h"
 
 #include "base/containers/flat_map.h"
-#include "base/functional/callback_helpers.h"
 #include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
 #include "components/contextual_tasks/public/host_override.h"
@@ -119,7 +118,7 @@ TEST(FeaturesTest, ForcedEmbeddedPageParams_FromFeatureParam) {
   scoped_features.InitAndEnableFeatureWithParameters(
       kContextualTasks,
       {{"contextual-tasks-forced-embedded-page-params",
-        "?=ignored&hl=en&deb=0&flag&empty_val=&hl=ja&note=a%27b+c"}});
+        "?=ignored&a%27b=bad&hl=en&deb=0&flag&empty_val=&hl=ja&note=a%27b+c"}});
 
   const base::flat_map<std::string, std::string> expected = {{"deb", "0"},
                                                              {"empty_val", ""},
@@ -129,45 +128,18 @@ TEST(FeaturesTest, ForcedEmbeddedPageParams_FromFeatureParam) {
   EXPECT_EQ(expected, GetForcedEmbeddedPageParams());
 }
 
-TEST(FeaturesTest, ForcedEmbeddedPageParams_SetOverrideRuntime) {
-  base::ScopedClosureRunner reset(
-      base::BindOnce(&SetForcedEmbeddedPageParamsOverride, std::nullopt));
+TEST(FeaturesTest, IsValidForcedEmbeddedPageParam) {
+  EXPECT_TRUE(IsValidForcedEmbeddedPageParam("deb", "0"));
+  EXPECT_TRUE(IsValidForcedEmbeddedPageParam("flag", ""));
+  EXPECT_TRUE(IsValidForcedEmbeddedPageParam("my param", "a'b c"));
+  EXPECT_TRUE(IsValidForcedEmbeddedPageParam("k", "\xC2\xA0"));
 
-  base::flat_map<std::string, std::string> runtime_params = {
-      {"", "ignored"}, {"deb", "0"}, {"empty_val", ""}, {"gl", "us"}};
-  SetForcedEmbeddedPageParamsOverride(std::move(runtime_params));
-  const base::flat_map<std::string, std::string> expected = {
-      {"deb", "0"}, {"empty_val", ""}, {"gl", "us"}};
-  EXPECT_EQ(expected, GetForcedEmbeddedPageParams());
-
-  SetForcedEmbeddedPageParamsOverride(
-      base::flat_map<std::string, std::string>{});
-  EXPECT_TRUE(GetForcedEmbeddedPageParams().empty());
-}
-
-TEST(FeaturesTest, ForcedEmbeddedPageParams_RuntimeOverrideTakesPrecedence) {
-  base::ScopedClosureRunner reset(
-      base::BindOnce(&SetForcedEmbeddedPageParamsOverride, std::nullopt));
-  base::test::ScopedFeatureList scoped_features;
-  scoped_features.InitAndEnableFeatureWithParameters(
-      kContextualTasks,
-      {{"contextual-tasks-forced-embedded-page-params", "hl=ja&cs=1"}});
-
-  base::flat_map<std::string, std::string> override_params = {{"deb", "0"}};
-  SetForcedEmbeddedPageParamsOverride(override_params);
-  EXPECT_EQ(override_params, GetForcedEmbeddedPageParams());
-
-  // An explicit empty map clears all forced params without falling back to the
-  // feature param.
-  SetForcedEmbeddedPageParamsOverride(
-      base::flat_map<std::string, std::string>{});
-  EXPECT_TRUE(GetForcedEmbeddedPageParams().empty());
-
-  // Clearing the runtime override restores the feature param fallback.
-  SetForcedEmbeddedPageParamsOverride(std::nullopt);
-  const base::flat_map<std::string, std::string> expected_from_flag = {
-      {"cs", "1"}, {"hl", "ja"}};
-  EXPECT_EQ(expected_from_flag, GetForcedEmbeddedPageParams());
+  EXPECT_FALSE(IsValidForcedEmbeddedPageParam("", "val"));
+  EXPECT_FALSE(IsValidForcedEmbeddedPageParam("a'b", "1"));
+  EXPECT_FALSE(IsValidForcedEmbeddedPageParam("k\t", "1"));
+  EXPECT_FALSE(IsValidForcedEmbeddedPageParam("k", "v\n"));
+  EXPECT_FALSE(IsValidForcedEmbeddedPageParam("k", std::string("\x00", 1)));
+  EXPECT_FALSE(IsValidForcedEmbeddedPageParam("k", "\x7F"));
 }
 
 TEST(FeaturesTest, IsContextualTasksUnboundedMenuEnabled_DefaultDisabled) {
@@ -206,9 +178,10 @@ TEST(FeaturesTest, IsContextualTasksUIEnabled_SidePanelRearchitectureEnabled) {
   EXPECT_TRUE(IsContextualTasksUIEnabled());
 }
 
-TEST(FeaturesTest,
-     IsContextualTasksEphemeralEntryPointEnabled_DefaultDisabled) {
-  EXPECT_FALSE(IsContextualTasksEphemeralEntryPointEnabled());
+TEST(FeaturesTest, IsContextualTasksEphemeralEntryPointEnabled_Default) {
+  // The ephemeral entry point is launched on desktop only.
+  EXPECT_EQ(!BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS),
+            IsContextualTasksEphemeralEntryPointEnabled());
 }
 
 TEST(FeaturesTest, IsContextualTasksEphemeralEntryPointEnabled_LegacyParam) {
@@ -217,6 +190,19 @@ TEST(FeaturesTest, IsContextualTasksEphemeralEntryPointEnabled_LegacyParam) {
       kContextualTasksEphemeralBrandedEntryPoint,
       {{"ContextualTasksEntryPoint", "toolbar-ephemeral-branded"}});
   EXPECT_TRUE(IsContextualTasksEphemeralEntryPointEnabled());
+}
+
+TEST(FeaturesTest, IsContextualTasksEphemeralEntryPointEnabled_Killswitch) {
+  // Disabling the feature must turn the legacy entry point off even though the
+  // param's default selects the branded toolbar button on desktop. The pin
+  // button refactor is a separate entry point with its own feature, so it is
+  // disabled here too.
+  base::test::ScopedFeatureList scoped_features;
+  scoped_features.InitWithFeatures(
+      {}, {kContextualTasksEphemeralBrandedEntryPoint,
+           kContextualTasksEphemeralPinButtonRefactor});
+  EXPECT_FALSE(IsContextualTasksEphemeralBrandedEntryPointEnabled());
+  EXPECT_FALSE(IsContextualTasksEphemeralEntryPointEnabled());
 }
 
 TEST(FeaturesTest,
@@ -231,8 +217,11 @@ TEST(FeaturesTest,
 TEST(FeaturesTest,
      IsContextualTasksEphemeralEntryPointEnabled_RefactorRequiresPinningV2) {
   base::test::ScopedFeatureList scoped_features;
-  scoped_features.InitWithFeatures({kContextualTasksEphemeralPinButtonRefactor},
-                                   {kContextualTasksPinningV2});
+  // Turn the legacy entry point off so that only the refactor path is under
+  // test.
+  scoped_features.InitWithFeatures(
+      {kContextualTasksEphemeralPinButtonRefactor},
+      {kContextualTasksPinningV2, kContextualTasksEphemeralBrandedEntryPoint});
   EXPECT_FALSE(IsContextualTasksEphemeralEntryPointEnabled());
 }
 
@@ -299,11 +288,15 @@ TEST(FeaturesTest, GetEphemeralButtonContextMenuOption_EnumOptions) {
 }
 
 TEST(FeaturesTest, GetEphemeralButtonContextMenuOption_LegacyBooleanFallback) {
+  // The legacy boolean is only consulted when the enum option is
+  // "hide-side-panel", which is no longer the default on desktop, so set it
+  // explicitly.
   {
     base::test::ScopedFeatureList scoped_features;
     scoped_features.InitAndEnableFeatureWithParameters(
         kContextualTasksEphemeralButtonContextMenu,
-        {{"ContextualTasksEphemeralButtonContextMenuCloseSidePanel", "true"}});
+        {{"ContextualTasksEphemeralButtonContextMenuOption", "hide-side-panel"},
+         {"ContextualTasksEphemeralButtonContextMenuCloseSidePanel", "true"}});
     EXPECT_EQ(EphemeralButtonContextMenuOption::kCloseSidePanel,
               GetEphemeralButtonContextMenuOption());
   }
@@ -311,7 +304,8 @@ TEST(FeaturesTest, GetEphemeralButtonContextMenuOption_LegacyBooleanFallback) {
     base::test::ScopedFeatureList scoped_features;
     scoped_features.InitAndEnableFeatureWithParameters(
         kContextualTasksEphemeralButtonContextMenu,
-        {{"ContextualTasksEphemeralButtonContextMenuCloseSidePanel", "false"}});
+        {{"ContextualTasksEphemeralButtonContextMenuOption", "hide-side-panel"},
+         {"ContextualTasksEphemeralButtonContextMenuCloseSidePanel", "false"}});
     EXPECT_EQ(EphemeralButtonContextMenuOption::kHideSidePanel,
               GetEphemeralButtonContextMenuOption());
   }

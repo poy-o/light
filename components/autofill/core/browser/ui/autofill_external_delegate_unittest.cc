@@ -107,6 +107,7 @@
 #include "components/personal_context/core/mock_personal_context_eligibility_service.h"
 #include "components/personal_context/core/personal_context_prefs.h"
 #include "components/prefs/pref_registry_simple.h"
+#include "components/prefs/pref_service.h"
 #include "components/strings/grit/components_strings.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -5036,9 +5037,10 @@ TEST_F(AutofillExternalDelegateTest, OnSuggestionsShown_PersonalContextNotice) {
   IssueOnQuery();
   ON_CALL(autofill_client(), GetSessionIdForCurrentAutofillSuggestions)
       .WillByDefault(Return(AutofillClient::SuggestionUiSessionId(1)));
-  EXPECT_EQ(autofill_client()
-                .GetPersonalContextFirstRunService()
-                ->ambient_autofill_notice_impressions(),
+  PrefService* prefs = autofill_client().GetPrefs();
+  EXPECT_EQ(prefs->GetInteger(
+                personal_context::prefs::
+                    kPersonalContextAmbientAutofillNoticeImpressionCount),
             0);
 
   external_delegate().OnSuggestionsShown(
@@ -5046,9 +5048,9 @@ TEST_F(AutofillExternalDelegateTest, OnSuggestionsShown_PersonalContextNotice) {
           Suggestion(SuggestionType::kPersonalContextNotice)},
       /*metadata=*/{});
 
-  EXPECT_EQ(autofill_client()
-                .GetPersonalContextFirstRunService()
-                ->ambient_autofill_notice_impressions(),
+  EXPECT_EQ(prefs->GetInteger(
+                personal_context::prefs::
+                    kPersonalContextAmbientAutofillNoticeImpressionCount),
             1);
 
   // Showing suggestions again in the same session should not increment.
@@ -5057,9 +5059,9 @@ TEST_F(AutofillExternalDelegateTest, OnSuggestionsShown_PersonalContextNotice) {
           Suggestion(SuggestionType::kPersonalContextNotice)},
       /*metadata=*/{});
 
-  EXPECT_EQ(autofill_client()
-                .GetPersonalContextFirstRunService()
-                ->ambient_autofill_notice_impressions(),
+  EXPECT_EQ(prefs->GetInteger(
+                personal_context::prefs::
+                    kPersonalContextAmbientAutofillNoticeImpressionCount),
             1);
 
   // Hiding and showing again should increment if we generate a new session ID.
@@ -5071,23 +5073,24 @@ TEST_F(AutofillExternalDelegateTest, OnSuggestionsShown_PersonalContextNotice) {
           Suggestion(SuggestionType::kPersonalContextNotice)},
       /*metadata=*/{});
 
-  EXPECT_EQ(autofill_client()
-                .GetPersonalContextFirstRunService()
-                ->ambient_autofill_notice_impressions(),
+  EXPECT_EQ(prefs->GetInteger(
+                personal_context::prefs::
+                    kPersonalContextAmbientAutofillNoticeImpressionCount),
             2);
 }
 
 // Tests that the personal context notice is removed and the pref is updated for
 // ambient autofill.
 TEST_F(AutofillExternalDelegateTest, RemoveSuggestion_PersonalContextNotice) {
-  EXPECT_FALSE(autofill_client()
-                   .GetPersonalContextFirstRunService()
-                   ->is_ambient_autofill_notice_acknowledged());
+  PrefService* prefs = autofill_client().GetPrefs();
+  EXPECT_TRUE(prefs->GetBoolean(
+      personal_context::prefs::
+          kPersonalContextAmbientAutofillNoticeShouldBeShown));
   EXPECT_TRUE(external_delegate().RemoveSuggestion(
       Suggestion(SuggestionType::kPersonalContextNotice)));
-  EXPECT_TRUE(autofill_client()
-                  .GetPersonalContextFirstRunService()
-                  ->is_ambient_autofill_notice_acknowledged());
+  EXPECT_FALSE(prefs->GetBoolean(
+      personal_context::prefs::
+          kPersonalContextAmbientAutofillNoticeShouldBeShown));
 }
 
 TEST_F(AutofillExternalDelegateTest,

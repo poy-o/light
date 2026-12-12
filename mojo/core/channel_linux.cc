@@ -9,12 +9,14 @@
 #include <linux/memfd.h>
 #include <sys/eventfd.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/utsname.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -39,12 +41,12 @@
 #include "base/metrics/histogram_macros.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/posix/eintr_wrapper.h"
+#include "base/rand_util.h"
 #include "base/system/sys_info.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/task/task_runner.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
-#include "mojo/buildflags.h"
 #include "mojo/core/embedder/features.h"
 
 namespace mojo::core {
@@ -95,18 +97,35 @@ struct UpgradeOfferMessage {
   // constexpr static int kEventFdZeroWakeNotifier = 2;
 
   constexpr static int kDefaultVersion = kEventFdNotifier;
-  constexpr static int kDefaultPages = 4;
+  constexpr static int kDefaultUnits = 4;
 
   static bool IsValidVersion(int version) {
     return version == kEventFdNotifier;
   }
 
   int version = kDefaultVersion;
-  int num_pages = kDefaultPages;
+  // Legacy parameter specifying the shared memory size. On Android, this sets
+  // the number of 4 KB units (instead of memory pages), and the region size is
+  // rounded up to a multiple of 16 KB. On other platforms, this is the number
+  // of system memory pages.
+  int num_pages = kDefaultUnits;
 };
 
 constexpr size_t RoundUpToWordBoundary(size_t size) {
   return base::bits::AlignUp(size, sizeof(void*));
+}
+
+size_t SharedMemSize(uint32_t num_units) {
+#if BUILDFLAG(IS_ANDROID)
+  // WebView renderers run with 16 KB pages on newer Android, while
+  // compatibility processes run with 4 KB pages and need to agree on the same
+  // region size.
+  constexpr size_t kUnitSize = 4 * 1024;
+  constexpr size_t kRoundingSize = 16 * 1024;
+  return base::bits::AlignUp(size_t{num_units} * kUnitSize, kRoundingSize);
+#else
+  return size_t{num_units} * base::GetPageSize();
+#endif
 }
 
 base::ScopedFD CreateSealedMemFD(size_t size) {
@@ -290,7 +309,19 @@ class ChannelLinux::SharedBuffer {
 
   static std::unique_ptr<SharedBuffer> Create(const base::ScopedFD& memfd,
                                               size_t size) {
-    if (!memfd.is_valid()) {
+    if (!memfd.is_valid() || size == 0) {
+      return nullptr;
+    }
+
+    // Ensure the memfd has been truncated to the expected size.
+    struct stat st;
+    if (fstat(memfd.get(), &st) < 0) {
+      DPLOG(ERROR) << "Unable to stat memfd";
+      return nullptr;
+    }
+
+    if (st.st_size < 0 || static_cast<uint64_t>(st.st_size) != size) {
+      DVLOG(1) << "Memfd size mismatch: " << st.st_size << " != " << size;
       return nullptr;
     }
 
@@ -318,6 +349,7 @@ class ChannelLinux::SharedBuffer {
   uint8_t* usable_region_ptr() {
     return UNSAFE_TODO(base_ptr_ + kReservedSpace);
   }
+  size_t len() const { return len_; }
   size_t usable_len() const { return len_ - kReservedSpace; }
   bool is_valid() const { return base_ptr_ != nullptr && len_ > 0; }
 
@@ -560,13 +592,9 @@ class ChannelLinux::SharedBuffer {
 
 ChannelLinux::ChannelLinux(
     Delegate* delegate,
-    ConnectionParams connection_params,
-    HandlePolicy handle_policy,
+    PlatformChannelEndpoint endpoint,
     scoped_refptr<base::SingleThreadTaskRunner> io_task_runner)
-    : ChannelPosix(delegate,
-                   std::move(connection_params),
-                   handle_policy,
-                   io_task_runner),
+    : ChannelPosix(delegate, std::move(endpoint), std::move(io_task_runner)),
       num_pages_(g_shared_mem_pages.load()) {}
 
 ChannelLinux::~ChannelLinux() = default;
@@ -634,11 +662,7 @@ void ChannelLinux::OfferSharedMemUpgrade() {
   // that exactly one of the callers proceeds and that caller completes the
   // offer, so an offer is never lost or duplicated.
   if (!offered_.test_and_set() && UpgradesEnabled()) {
-    // Before we offer we need to make sure we can send handles, if we can't
-    // then no point in trying.
-    if (handle_policy() == HandlePolicy::kAcceptHandles) {
-      OfferSharedMemUpgradeInternal();
-    }
+    OfferSharedMemUpgradeInternal();
   }
 }
 
@@ -658,12 +682,6 @@ bool ChannelLinux::OnControlMessage(Message::MessageType message_type,
       if (!UpgradeOfferMessage::IsValidVersion(msg->version)) {
         LOG(ERROR) << "Reject shared mem upgrade unexpected version: "
                    << msg->version;
-        RejectUpgradeOffer();
-        return true;
-      }
-
-      if (!is_for_ipcz()) {
-        LOG(ERROR) << "Rejecting UPGRADE_OFFER for non-ipcz transport";
         RejectUpgradeOffer();
         return true;
       }
@@ -713,7 +731,7 @@ bool ChannelLinux::OnControlMessage(Message::MessageType message_type,
       }
 
       std::unique_ptr<SharedBuffer> read_sb = SharedBuffer::Create(
-          std::move(memfd), msg->num_pages * base::GetPageSize());
+          memfd, SharedMemSize(base::saturated_cast<uint32_t>(msg->num_pages)));
       if (!read_sb || !read_sb->is_valid()) {
         RejectUpgradeOffer();
         return true;
@@ -760,8 +778,8 @@ bool ChannelLinux::OnControlMessage(Message::MessageType message_type,
       break;
   }
 
-  return ChannelPosix::OnControlMessage(message_type, payload, payload_size,
-                                        std::move(handles));
+  return Channel::OnControlMessage(message_type, payload, payload_size,
+                                   std::move(handles));
 }
 
 void ChannelLinux::SharedMemReadReady() {
@@ -830,17 +848,12 @@ void ChannelLinux::OnWriteError(Error error) {
 }
 
 void ChannelLinux::RejectUpgradeOffer() {
-  if (is_for_ipcz()) {
-    ChannelPosix::Write(
-        Message::CreateIpczMessage({}, {}, Message::MessageType::UPGRADE_REJECT,
-                                   IncrementLastSentChannelSequenceNumber()));
-  } else {
-    ChannelPosix::RejectPreIpczUpgradeOffer();
-  }
+  ChannelPosix::Write(
+      Message::CreateIpczMessage({}, {}, Message::MessageType::UPGRADE_REJECT,
+                                 IncrementLastSentChannelSequenceNumber()));
 }
 
 void ChannelLinux::AcceptUpgradeOffer() {
-  CHECK(is_for_ipcz());
   ChannelPosix::Write(
       Message::CreateIpczMessage({}, {}, Message::MessageType::UPGRADE_ACCEPT,
                                  IncrementLastSentChannelSequenceNumber()));
@@ -873,7 +886,7 @@ std::optional<std::vector<PlatformHandle>> ChannelLinux::SetupMemFdForWrite() {
     return std::nullopt;
   }
 
-  const size_t kSize = num_pages_ * base::GetPageSize();
+  const size_t kSize = SharedMemSize(num_pages_);
   base::ScopedFD memfd = CreateSealedMemFD(kSize);
   if (!memfd.is_valid()) {
     PLOG(ERROR) << "Unable to create memfd";
@@ -922,14 +935,12 @@ void ChannelLinux::OfferSharedMemUpgradeInternal() {
   UpgradeOfferMessage offer_msg;
   offer_msg.num_pages = num_pages_;
   offer_msg.version = UpgradeOfferMessage::kEventFdNotifier;
-  MessagePtr msg;
-  DCHECK(is_for_ipcz());
   auto data =
       UNSAFE_TODO(base::span(reinterpret_cast<const uint8_t*>(&offer_msg),
                              sizeof(UpgradeOfferMessage)));
-  msg = Message::CreateIpczMessage(data, std::move(*handles),
-                                   Message::MessageType::UPGRADE_OFFER,
-                                   IncrementLastSentChannelSequenceNumber());
+  MessagePtr msg = Message::CreateIpczMessage(
+      data, std::move(*handles), Message::MessageType::UPGRADE_OFFER,
+      IncrementLastSentChannelSequenceNumber());
   ChannelPosix::Write(std::move(msg));
 }
 
@@ -994,9 +1005,19 @@ bool ChannelLinux::IsSharedMemWriterForTesting() {
   return shared_mem_writer_;
 }
 
+size_t ChannelLinux::SharedMemWriteBufferSizeForTesting() {
+  base::AutoLock lock(memfd_write_lock_);
+  return write_buffer_ ? write_buffer_->len() : 0;
+}
+
 bool ChannelLinux::HasSharedMemReaderForTesting() const {
   DCHECK(io_task_runner_->RunsTasksInCurrentSequence());
   return shared_read_buffer_ && read_notifier_;
+}
+
+size_t ChannelLinux::SharedMemReadBufferSizeForTesting() const {
+  CHECK(io_task_runner_->RunsTasksInCurrentSequence());
+  return shared_read_buffer_ ? shared_read_buffer_->len() : 0;
 }
 
 }  // namespace mojo::core

@@ -60,8 +60,11 @@ enum class WebInstallServiceResult {
   kManifestIdMismatch = 8,
   kInstallInProgress = 9,
   kNoManifestIcons = 10,
+  // Recorded when the browser rejects an install request upfront because the
+  // initiating frame lacks transient user activation.
+  kMissingUserActivation = 11,
   // Insert new values above this line.
-  kMaxValue = kNoManifestIcons,
+  kMaxValue = kMissingUserActivation,
 };
 // LINT.ThenChange(//tools/metrics/histograms/metadata/webapps/enums.xml:WebInstallServiceResult)
 
@@ -126,6 +129,30 @@ class WebInstallServiceImpl
   FRIEND_TEST_ALL_PREFIXES(WebInstallServiceImplTest,
                            MissingLaunchIconAfterRead);
 
+  // Browser-side validation failure reasons returned by
+  // `ValidateInstallRequest()`. Note that `kPermissionsPolicyDisallowed`
+  // terminates the renderer via `ReportBadMessageAndDeleteThis()`.
+  enum class InstallValidationError {
+    kFrameInactive,
+    kPermissionsPolicyDisallowed,
+    kInstallInProgress,
+    kMissingUserActivation,
+    kPermissionDenied,
+  };
+
+  // Shared entry point for `InstallFromManifest()` and
+  // `ElementInstallFromManifest()` after feature-flag verification. Validates
+  // preconditions, centralizes error/bad-message dispatch, and starts either
+  // the manifest URL flow or current-document flow.
+  void StartInstallRequest(blink::mojom::ManifestInstallOptionsPtr options,
+                           InstallFromManifestCallback callback,
+                           bool triggered_from_element);
+
+  // Validates browser-side trust boundaries (active frame, Permissions Policy,
+  // concurrent install guard, transient user activation, and non-ignorable
+  // permission denials) before starting any install flow.
+  base::expected<void, InstallValidationError> ValidateInstallRequest();
+
   // Internal entry point for the manifest URL install flow. Acquires the
   // install-in-progress guard and wraps the callback so the guard is
   // released on every exit path.
@@ -164,7 +191,9 @@ class WebInstallServiceImpl
       std::optional<GURL> linked_manifest_url,
       std::optional<blink::Manifest> manifest,
       bool valid_manifest_for_web_app,
-      webapps::InstallableStatusCode error_code);
+      webapps::InstallableStatusCode error_code,
+      std::optional<blink::mojom::ManifestRequestResult>
+          manifest_request_result);
 
   void RecheckInstalledAppMaybeLaunch(
       InstallFromManifestCallbackWithMetrics callback_with_metrics,

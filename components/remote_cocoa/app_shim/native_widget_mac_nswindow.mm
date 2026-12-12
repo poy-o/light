@@ -58,19 +58,35 @@ bool AreWindowShadowsDisabled() {
 void OrderChildWindow(NSWindow* child_window,
                       NSWindow* other_window,
                       NSWindowOrderingMode ordering_mode) {
+  const bool keep_toolbar_attached = base::FeatureList::IsEnabled(
+      remote_cocoa::features::kKeepToolbarFullScreenWindowAttachedOnReorder);
   NSWindow* parent = [child_window parentWindow];
   DCHECK(parent);
 
-  // `ordered_children` sorts children windows back to front.
+  // `ordered_children` sorts the reordered child windows back to front.
   NSArray<NSWindow*>* children = [[child_window parentWindow] childWindows];
   std::vector<std::pair<NSInteger, NSWindow*>> ordered_children;
   for (NSWindow* child in children) {
+    // AppKit's `NSToolbarFullScreenWindow` holds internal state like
+    // `_sharesParentFirstResponder` across parent attachment; detaching and
+    // re-adding it strips that state. Skip it when enabled while leaving all
+    // other child windows in the reorder loop.
+    if (keep_toolbar_attached &&
+        remote_cocoa::IsNSToolbarFullScreenWindow(child)) {
+      continue;
+    }
     ordered_children.emplace_back([child orderedIndex], child);
   }
   std::sort(ordered_children.begin(), ordered_children.end(), std::greater<>());
 
+  if (keep_toolbar_attached) {
+    // Stacking relative to a skipped `NSToolbarFullScreenWindow` sibling would
+    // leave `child_window` detached when `ordered_children` is rebuilt.
+    CHECK(!remote_cocoa::IsNSToolbarFullScreenWindow(other_window));
+  }
+
   // If `other_window` is nullptr, place `child_window` in front of (or behind)
-  // all other children windows.
+  // the reordered child windows.
   if (other_window == nullptr) {
     other_window = ordering_mode == NSWindowAbove
                        ? ordered_children.back().second
@@ -85,7 +101,7 @@ void OrderChildWindow(NSWindow* child_window,
   DCHECK(ordering_mode != NSWindowBelow || !relative_to_parent)
       << "Placing a child window behind its parent is not supported.";
 
-  for (NSWindow* child in children) {
+  for (auto [ordered_index, child] : ordered_children) {
     [parent removeChildWindow:child];
   }
 
@@ -95,7 +111,7 @@ void OrderChildWindow(NSWindow* child_window,
     [parent addChildWindow:child_window ordered:NSWindowAbove];
   }
 
-  // Re-parent children windows in the desired order.
+  // Re-parent the reordered child windows in the desired order.
   for (auto [ordered_index, child] : ordered_children) {
     if (child != child_window && child != other_window) {
       [parent addChildWindow:child ordered:NSWindowAbove];
@@ -128,7 +144,7 @@ void OrderChildWindow(NSWindow* child_window,
 - (void)_removeFromGroups:(NSWindow*)window;
 - (void)_setFrame:(NSRect)frameRect
     fromAdjustmentToScreen:(NSScreen*)screen
-            anchorIfNeeded:(const CGPoint*)anchor
+            anchorIfNeeded:(CGPoint*)anchor
                    animate:(BOOL)animate;
 - (void)_setFrameAfterMove:(NSRect)frameRect;
 - (BOOL)_isNonactivatingPanel;
@@ -229,6 +245,7 @@ struct NSEdgeAndCornerThicknesses {
   BOOL _isShufflingForOrdering;
   BOOL _miniaturizationInProgress;
   BOOL _inSetFrameFromAdjustment;
+  BOOL _inSetFrameAfterMove;
   std::unique_ptr<NativeWidgetMacNSWindowHeadlessInfo> _headless_info;
 }
 @synthesize bridgedNativeWidgetId = _bridgedNativeWidgetId;
@@ -321,10 +338,18 @@ struct NSEdgeAndCornerThicknesses {
 
 - (void)addChildWindow:(NSWindow*)childWin ordered:(NSWindowOrderingMode)place {
   // Attaching a window to be a child window resets the window level, so
-  // restore the window level afterwards.
-  NSInteger level = childWin.level;
+  // restore the window level afterwards, see
+  // NativeWidgetNSWindowBridge::SetWindowLevel().
+  // Only do this for our children: Some AppKit child windows,
+  // such as the "show word definition" popover rely on the level
+  // reset.
+  const BOOL restoreLevel =
+      [childWin isKindOfClass:[NativeWidgetMacNSWindow class]];
+  const NSInteger level = childWin.level;
   [super addChildWindow:childWin ordered:place];
-  childWin.level = level;
+  if (restoreLevel) {
+    childWin.level = level;
+  }
   if (self.childWindowAddedHandler) {
     self.childWindowAddedHandler(childWin);
   }
@@ -536,6 +561,7 @@ struct NSEdgeAndCornerThicknesses {
       continue;
     }
     if (NSMinY(other_screen.frame) >= NSMaxY(target_screen.frame) - 1.0 &&
+        NSMinY(other_screen.frame) <= NSMaxY(target_screen.frame) + 1.0 &&
         NSMinX(other_screen.frame) < NSMaxX(frameRect) &&
         NSMaxX(other_screen.frame) > NSMinX(frameRect)) {
       has_screen_above = YES;
@@ -621,7 +647,7 @@ struct NSEdgeAndCornerThicknesses {
 // overwrite the move or resize loop's calculated position.
 - (void)_setFrame:(NSRect)frameRect
     fromAdjustmentToScreen:(NSScreen*)screen
-            anchorIfNeeded:(const CGPoint*)anchor
+            anchorIfNeeded:(CGPoint*)anchor
                    animate:(BOOL)animate {
   if ([self shouldSuppressAppKitFrameAdjustments]) {
     return;
@@ -642,10 +668,14 @@ struct NSEdgeAndCornerThicknesses {
   if ([self shouldSuppressAppKitFrameAdjustments]) {
     return;
   }
-  if (_inSetFrameFromAdjustment) {
+  // AppKit's -_setFrameAfterMove: delegates to
+  // -_setFrame:fromAdjustmentToScreen:anchorIfNeeded:animate:. Guard this entry
+  // point separately so legitimate post-move screen adjustments are not dropped
+  // while keeping direct and mutual reentrancy bounded (crbug.com/565371514).
+  if (_inSetFrameAfterMove) {
     return;
   }
-  base::AutoReset<BOOL> resetter(&_inSetFrameFromAdjustment, YES);
+  base::AutoReset<BOOL> resetter(&_inSetFrameAfterMove, YES);
   if ([NSWindow instancesRespondToSelector:_cmd]) {
     [super _setFrameAfterMove:frameRect];
   }

@@ -5,6 +5,8 @@
 #ifndef BASE_METRICS_RUNTIME_FIELD_TRIAL_OVERRIDES_H_
 #define BASE_METRICS_RUNTIME_FIELD_TRIAL_OVERRIDES_H_
 
+#include <stdint.h>
+
 #include <optional>
 #include <string>
 #include <string_view>
@@ -42,6 +44,8 @@ class BASE_EXPORT RuntimeFieldTrialInfo {
   const std::string& group_name() const { return group_name_; }
   const base::FieldTrialParams& params() const { return params_; }
   const FieldTrial* overridden_trial() const { return overridden_trial_; }
+  uint64_t applied_generation_id() const { return applied_generation_id_; }
+  void set_applied_generation_id(uint64_t generation_id);
   bool is_active() const { return is_active_; }
 
   // Marks this runtime override as active and notifies
@@ -66,6 +70,10 @@ class BASE_EXPORT RuntimeFieldTrialInfo {
   // ENABLED_BY_DEFAULT feature). Weak pointer (owned by the FieldTrialList
   // singleton).
   raw_ptr<const FieldTrial> overridden_trial_;
+  // Generation ID at which this override instance was published (0 before
+  // publication or when child-process sync is disabled). Write-once via
+  // `set_applied_generation_id()`.
+  uint64_t applied_generation_id_ = 0;
   // Whether this runtime override has been activated (e.g. due to an associated
   // feature being queried).
   bool is_active_ = false;
@@ -94,13 +102,17 @@ class BASE_EXPORT RuntimeFieldTrialOverrides {
     // with `previous_override_trial_name` set to "MyTrialKillswitch50Pct" to
     // indicate that this previous override has been superseded.
     //
-    // NOTE: Do not add/remove observers in this callback.
+    // NOTE: Do not add/remove observers in this callback, and do not call
+    // `ApplyRuntimeOverride()` from it (doing so is a CHECK failure).
     virtual void OnRuntimeFieldTrialOverride(
         const RuntimeFieldTrialInfo& override_info,
         std::string_view previous_override_trial_name) = 0;
 
     // Called when a runtime override becomes active (e.g. upon feature query
     // for an ACTIVATE_ON_QUERY override).
+    //
+    // NOTE: Do not call `ApplyRuntimeOverride()` from this callback (doing so
+    // is a CHECK failure).
     virtual void OnRuntimeFieldTrialOverrideActivated(
         const RuntimeFieldTrialInfo& override_info) {}
   };
@@ -114,7 +126,8 @@ class BASE_EXPORT RuntimeFieldTrialOverrides {
   static RuntimeFieldTrialOverrides* GetInstance();
 
   // Applies a FieldTrial runtime override. Returns false if the application
-  // fails.
+  // fails, in which case the existing overrides are left unchanged and
+  // observers are not notified. Must not be called from an `Observer` callback.
   //
   // `override_info`: Information about the runtime override to apply.
   // `previous_override_trial_name`: The name of the previous override that this
@@ -156,6 +169,10 @@ class BASE_EXPORT RuntimeFieldTrialOverrides {
   // runtime FieldTrial override.
   bool IsFieldTrialOverridden(const FieldTrial& trial) const;
 
+  // Returns true if `trial_name` matches the startup trial overridden by any
+  // registered runtime override, whether active or not.
+  bool IsTrialNameOverridden(std::string_view trial_name) const;
+
   // Adds/removes an observer to be notified when a runtime override is
   // applied. Observers are not notified of existing overrides when they are
   // added.
@@ -194,6 +211,10 @@ class BASE_EXPORT RuntimeFieldTrialOverrides {
                      /*check_empty=*/false,
                      base::ObserverListReentrancyPolicy::kAllowReentrancy>
       observers_ GUARDED_BY_CONTEXT(sequence_checker_);
+
+  // True while observers are being notified. Used to detect calls to
+  // `ApplyRuntimeOverride()` made by observers, which are not supported.
+  bool is_notifying_observers_ GUARDED_BY_CONTEXT(sequence_checker_) = false;
 
   SEQUENCE_CHECKER(sequence_checker_);
 };

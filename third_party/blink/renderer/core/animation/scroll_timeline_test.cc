@@ -1470,18 +1470,112 @@ TEST_F(ScrollTimelineTest, UpdateSnapshotHandlesReentrantAnimationDetach) {
   EXPECT_EQ(nullptr, range_animation->timeline());
   EXPECT_FALSE(range_animation->GetRangeStartInternal().has_value());
   EXPECT_FALSE(range_animation->GetRangeEndInternal().has_value());
-  EXPECT_EQ(nullptr, target->GetComputedStyle());
+  // Lazy slot assignment during UpdateSnapshot runs pass 1 only, so target's
+  // layout tree / ComputedStyle are detached at the next lifecycle update.
+  EXPECT_NE(nullptr, target->GetComputedStyle());
   EXPECT_EQ(3u, scroll_timeline->GetAnimations().size());
 
-  // Verify remaining attached animations continue to update on scroll.
+  // Verify remaining attached animations continue to update on scroll, and
+  // pass 2 detaches the unassigned target on the lifecycle update.
   scrollable_area->SetScrollOffset(ScrollOffset(0, 150),
                                    mojom::blink::ScrollType::kProgrammatic,
                                    cc::ScrollSourceType::kNone);
   SimulateFrame();
+  EXPECT_EQ(nullptr, target->GetComputedStyle());
   for (wtf_size_t i = 8; i < siblings.size(); ++i) {
     EXPECT_EQ(V8AnimationPlayState::Enum::kRunning, siblings[i]->playState());
     EXPECT_CURRENT_TIME_AS_PERCENT_NEAR(50.0, siblings[i]);
   }
+}
+
+TEST_F(ScrollTimelineTest, DetachedUserAgentPlaceholderDoesNotLeak) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      body { timeline-scope: --vt, --st, --ta; }
+      #view-input::placeholder { view-timeline: --vt; }
+      #scroll-input::placeholder { scroll-timeline: --st; }
+      #ta::placeholder { view-timeline: --ta; }
+      @keyframes keep { from { opacity: 0.5; } to { opacity: 1; } }
+      .anim { width: 1px; height: 1px; animation: keep 1s linear both; }
+    </style>
+    <input id="view-input" placeholder="Secret view">
+    <input id="scroll-input" placeholder="Secret scroll">
+    <textarea id="ta" placeholder="Secret textarea"></textarea>
+    <div id="view-anim" class="anim" style="animation-timeline: --vt"></div>
+    <div id="scroll-anim" class="anim" style="animation-timeline: --st"></div>
+    <div id="ta-anim" class="anim" style="animation-timeline: --ta"></div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+  SimulateFrame();
+
+  Element* view_input = GetElementById("view-input");
+  Element* scroll_input = GetElementById("scroll-input");
+  Element* textarea = GetElementById("ta");
+  auto* view_timeline = DynamicTo<ViewTimeline>(
+      GetElementById("view-anim")->getAnimations()[0]->timeline());
+  auto* scroll_timeline = DynamicTo<ScrollTimeline>(
+      GetElementById("scroll-anim")->getAnimations()[0]->timeline());
+  auto* ta_timeline = DynamicTo<ViewTimeline>(
+      GetElementById("ta-anim")->getAnimations()[0]->timeline());
+  ASSERT_TRUE(view_timeline);
+  ASSERT_TRUE(scroll_timeline);
+  ASSERT_TRUE(ta_timeline);
+
+  EXPECT_EQ(view_timeline->subject(), view_input);
+  EXPECT_EQ(scroll_timeline->source(), scroll_input);
+  EXPECT_EQ(ta_timeline->subject(), textarea);
+
+  // Detach the UA shadow placeholder divs without running a lifecycle update
+  // first (mirrors synchronous JS access right after mutating `type` or
+  // clearing `placeholder`).
+  view_input->setAttribute(html_names::kTypeAttr, AtomicString("checkbox"));
+  scroll_input->setAttribute(html_names::kTypeAttr, AtomicString("checkbox"));
+  textarea->removeAttribute(html_names::kPlaceholderAttr);
+
+  EXPECT_EQ(view_timeline->subject(), view_input);
+  EXPECT_EQ(scroll_timeline->source(), scroll_input);
+  EXPECT_EQ(ta_timeline->subject(), textarea);
+  EXPECT_EQ(view_timeline->source(), nullptr);
+  EXPECT_EQ(ta_timeline->source(), nullptr);
+
+  // Also verify after a full lifecycle update.
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(view_timeline->subject(), view_input);
+  EXPECT_EQ(scroll_timeline->source(), scroll_input);
+  EXPECT_EQ(ta_timeline->subject(), textarea);
+}
+
+TEST_F(ScrollTimelineTest, DisposedPseudoElementSubjectRetainsHost) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      #scroller { overflow: scroll; width: 100px; height: 100px; }
+      #target::before {
+        content: "hi";
+        display: block;
+        width: 20px;
+        height: 20px;
+        animation: keep 1s linear both;
+        animation-timeline: view();
+      }
+      @keyframes keep { from { opacity: 0.5; } to { opacity: 1; } }
+    </style>
+    <div id="scroller"><div id="target"></div></div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+  SimulateFrame();
+
+  Element* target = GetElementById("target");
+  auto animations = GetDocument().getAnimations();
+  ASSERT_EQ(animations.size(), 1u);
+  auto* view_timeline = DynamicTo<ViewTimeline>(animations[0]->timeline());
+  ASSERT_TRUE(view_timeline);
+  EXPECT_EQ(view_timeline->subject(), target);
+  EXPECT_EQ(view_timeline->source(), GetElementById("scroller"));
+
+  target->remove();
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(view_timeline->subject(), target);
+  EXPECT_EQ(view_timeline->source(), nullptr);
 }
 
 }  //  namespace blink

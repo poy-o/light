@@ -87,9 +87,6 @@ void SecuritySection::RegisterSearchItems(Profile* profile) {
       &SecuritySection::UpdateSecureDnsProviderItem, base::Unretained(this)));
   UpdateSecureDnsProviderItem();
 #endif
-  security.Add(SettingId::kJavascriptOptimization,
-               IDS_SETTINGS_SECURITY_JAVASCRIPT_OPTIMIZATION_LINK_TITLE,
-               IDS_SETTINGS_TAG_JAVASCRIPT_OPTIMIZATION);
   // Mirrors loadTimeData "enableSecurityKeysSubpage" and
   // "enableSecurityKeysBioEnrollment".
   if (settings_utils::IsSecurityKeysSubpageEnabled()) {

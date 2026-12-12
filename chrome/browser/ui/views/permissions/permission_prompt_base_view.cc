@@ -128,7 +128,7 @@ void PermissionPromptBaseView::AddedToWidget() {
   if (url_identity_.type == UrlIdentity::Type::kDefault) {
     // There is a risk of URL spoofing from origins that are too wide to fit in
     // the bubble; elide origins from the front to prevent this.
-    GetBubbleFrameView()->SetTitleView(
+    SetTitleView(
         CreateTitleOriginLabel(GetWindowTitle(), GetTitleBoldedRanges()));
   }
 
@@ -174,6 +174,11 @@ bool PermissionPromptBaseView::ShouldIgnoreButtonPressedEventHandling(
   // Ignore button pressed events whenever we're occluded by a
   // picture-in-picture window.
   return occluded_by_picture_in_picture_;
+}
+
+bool PermissionPromptBaseView::ShouldAllowKeyEventsDuringInputProtection()
+    const {
+  return false;
 }
 
 void PermissionPromptBaseView::OnOcclusionStateChanged(bool occluded) {
@@ -269,7 +274,8 @@ void PermissionPromptBaseView::FilterUnintenedEventsAndRunCallbacks(
     int button_id,
     const ui::Event& event) {
   if (GetDialogClientView()->IsPossiblyUnintendedInteraction(
-          event, /*allow_key_events=*/false)) {
+          event,
+          /*allow_key_events=*/ShouldAllowKeyEventsDuringInputProtection())) {
     return;
   }
 

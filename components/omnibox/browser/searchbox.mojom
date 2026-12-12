@@ -55,12 +55,6 @@ struct UrlEmphasis {
   bool scheme_dangerous = false;
 };
 
-// See components/omnibox/browser/autocomplete_match.h.
-struct ACMatchClassification {
-  uint32 offset;
-  int32 style;
-};
-
 // See components/omnibox/browser/actions/omnibox_action.h
 struct Action {
   // Controls contents in action chip. Can be HTML or text.
@@ -207,11 +201,6 @@ struct FileAttachment {
   // from a trusted Google domain by DrivePickerSanitizer in the trusted
   // browser process before being populated here.
   url.mojom.Url? icon_url;
-  // The URL of the file thumbnail, if available. This is currently only
-  // populated for Google Drive files. The URL is validated to originate
-  // from a trusted Google domain by DrivePickerSanitizer in the trusted
-  // browser process before being populated here.
-  url.mojom.Url? thumbnail_url;
 };
 
 // The source/origin of a tab attachment. Used to track how a tab was
@@ -282,6 +271,7 @@ enum FreStage {
 struct FreState {
   FreStage stage;
   array<string> current_hotkey_tokens;
+  bool is_google_dse;
 };
 
 // Branding for the default search engine (DSE), computed in the browser so
@@ -309,11 +299,6 @@ struct SelectedFileInfo {
   bool is_deletable;
   // Time that the file was selected at.
   mojo_base.mojom.JSTime selection_time;
-  // The URL of the file thumbnail, if available. This is currently only
-  // populated for Google Drive files. The URL is validated to originate
-  // from a trusted Google domain by DrivePickerSanitizer in the trusted
-  // browser process before being populated here.
-  url.mojom.Url? thumbnail_url;
 };
 
 // Indicates whether a suggestion group is in the primary or the secondary
@@ -450,7 +435,6 @@ struct DriveFile {
   mojo_base.mojom.UnguessableToken token;
   string mime_type;
   string file_name;
-  string? thumbnail_url;
   url.mojom.Url? icon_url;
 };
 

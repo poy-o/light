@@ -6,8 +6,8 @@ import 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
 
 import {assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {microtasksFinished} from 'chrome://webui-test/test_util.js';
-import {PermissionAction, PermissionChipTheme, PermissionPromptStyle} from 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
-import type {PermissionChipState, PermissionDashboardElement, PermissionDashboardState} from 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
+import {LhsChipIdentifier, PermissionAction, PermissionChipTheme, PermissionPromptStyle} from 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
+import type {PermissionChipElement, PermissionChipState, PermissionDashboardElement, PermissionDashboardState} from 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
 
 suite('PermissionDashboardTest', function() {
   let dashboard: PermissionDashboardElement;
@@ -195,4 +195,31 @@ suite('PermissionDashboardTest', function() {
         assertTrue(messageEl.clientWidth > 0);
         assertTrue(messageEl.scrollWidth > messageEl.clientWidth);
       });
+
+  // Pane traversal (F6) focuses the chips with `focusChip()`.
+  test('Focus chips', async function() {
+    dashboard.dashboardState = {
+      indicatorChip: createChipState(true),
+      requestChip: createChipState(true),
+      isDividerVisible: true,
+    };
+    await microtasksFinished();
+
+    const request = dashboard.shadowRoot.querySelector<PermissionChipElement>(
+        '#request-chip');
+    const indicator = dashboard.shadowRoot.querySelector<PermissionChipElement>(
+        '#indicator-chip');
+    assertTrue(!!request);
+    assertTrue(!!indicator);
+
+    assertTrue(dashboard.focusChip(LhsChipIdentifier.kPermissionRequest));
+    assertEquals(request, dashboard.shadowRoot.activeElement);
+    assertEquals(request.$.chip, request.shadowRoot.activeElement);
+    assertTrue(request.$.chip.matches(':focus-visible'));
+
+    assertTrue(dashboard.focusChip(LhsChipIdentifier.kPermissionIndicator));
+    assertEquals(indicator, dashboard.shadowRoot.activeElement);
+    assertEquals(indicator.$.chip, indicator.shadowRoot.activeElement);
+    assertTrue(indicator.$.chip.matches(':focus-visible'));
+  });
 });

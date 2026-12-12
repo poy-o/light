@@ -206,9 +206,21 @@
     "META": {"sizes": {"includes": [10],}},
     "includes": [2750],
   },
+  "<(SHARED_INTERMEDIATE_DIR)/chrome/browser/resources/actor_internals/tasks_viewer/resources.grd": {
+    "META": {"sizes": {"includes": [10]}},
+    "includes": [2751],
+  },
   "<(SHARED_INTERMEDIATE_DIR)/chrome/browser/resources/actor_overlay/resources.grd": {
     "META": {"sizes": {"includes": [10]}},
     "includes": [2755],
+  },
+  "<(SHARED_INTERMEDIATE_DIR)/chrome/browser/resources/agent_permission_prompt/resources.grd": {
+    "META": {"sizes": {"includes": [10]}},
+    "includes": [2756],
+  },
+  "<(SHARED_INTERMEDIATE_DIR)/chrome/browser/resources/agents_flyout/resources.grd": {
+    "META": {"sizes": {"includes": [10]}},
+    "includes": [2757],
   },
   "<(SHARED_INTERMEDIATE_DIR)/chrome/browser/resources/app_home/resources.grd": {
     "META": {"sizes": {"includes": [20]}},
@@ -394,10 +406,6 @@
     "META": {"sizes": {"includes": [10]}},
     "includes": [3640],
   },
-  "<(SHARED_INTERMEDIATE_DIR)/chrome/browser/resources/chromeos/slow/resources.grd": {
-    "META": {"sizes": {"includes": [5]}},
-    "includes": [3650],
-  },
   "<(SHARED_INTERMEDIATE_DIR)/chrome/browser/resources/chromeos/smb_shares/resources.grd": {
     "META": {"sizes": {"includes": [10]}},
     "includes": [3655],
@@ -431,7 +439,7 @@
     "includes": [3760],
   },
   "<(SHARED_INTERMEDIATE_DIR)/chrome/browser/resources/context_hub/resources.grd": {
-    "META": {"sizes": {"includes": [90]}},
+    "META": {"sizes": {"includes": [110]}},
     "includes": [3768],
   },
   "<(SHARED_INTERMEDIATE_DIR)/chrome/browser/resources/contextual_cueing/internals/resources.grd": {
@@ -526,6 +534,10 @@
     "META": {"sizes": {"includes": [30]}},
     "includes": [4033],
   },
+  "<(SHARED_INTERMEDIATE_DIR)/chrome/browser/resources/glic/tab_picker/resources.grd": {
+    "META": {"sizes": {"includes": [15]}},
+    "includes": [4034],
+  },
     "<(SHARED_INTERMEDIATE_DIR)/chrome/browser/resources/guest_view_shared/resources.grd": {
     "META": {"sizes": {"includes": [10]}},
     "includes": [4035],
@@ -575,7 +587,7 @@
     "includes": [4170],
   },
   "<(SHARED_INTERMEDIATE_DIR)/chrome/browser/resources/lens/overlay/resources.grd": {
-    "META": {"sizes": {"includes": [90]}},
+    "META": {"sizes": {"includes": [110]}},
     "includes": [4180],
   },
   "<(SHARED_INTERMEDIATE_DIR)/chrome/browser/resources/lens/shared/resources.grd": {
@@ -623,7 +635,7 @@
     "includes": [4396],
   },
   "<(SHARED_INTERMEDIATE_DIR)/chrome/browser/resources/new_tab_page/resources.grd": {
-    "META": {"sizes": {"includes": [200]}},
+    "META": {"sizes": {"includes": [250]}},
     "includes": [4400],
   },
   "<(SHARED_INTERMEDIATE_DIR)/chrome/browser/resources/new_tab_page/untrusted/resources.grd": {
@@ -631,7 +643,7 @@
     "includes": [4410],
   },
   "<(SHARED_INTERMEDIATE_DIR)/chrome/browser/resources/new_tab_page_extension/resources.grd": {
-    "META": {"sizes": {"includes": [200]}},
+    "META": {"sizes": {"includes": [250]}},
     "includes": [4415],
   },
   "<(SHARED_INTERMEDIATE_DIR)/chrome/browser/resources/new_tab_page_instant/resources.grd": {
@@ -773,10 +785,6 @@
   "<(SHARED_INTERMEDIATE_DIR)/chrome/browser/resources/side_panel/customize_chrome/resources.grd": {
     "META": {"sizes": {"includes": [100],}},
     "includes": [4840],
-  },
-  "<(SHARED_INTERMEDIATE_DIR)/chrome/browser/resources/side_panel/history/resources.grd": {
-    "META": {"sizes": {"includes": [5],}},
-    "includes": [4850],
   },
   "<(SHARED_INTERMEDIATE_DIR)/chrome/browser/resources/side_panel/history_clusters/resources.grd": {
     "META": {"sizes": {"includes": [5],}},

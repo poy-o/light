@@ -26,7 +26,8 @@ class GURL;
 // Starts the Gemini flow with the given startup state.
 - (void)startGeminiFlowWithStartupState:(GeminiStartupState*)startupState;
 
-// Dismiss the Gemini flow with a completion block.
+// Dismisses the Gemini flow, including an in-progress entry flow, then runs
+// `completion`.
 - (void)dismissGeminiFlowWithCompletion:(ProceduralBlock)completion;
 
 // Handles hiding the Gemini floaty from an update `source`. When in a hidden
@@ -51,6 +52,12 @@ class GURL;
                                            completion:(void (^)(BOOL success))
                                                           completion;
 
+// Starts the Gemini Actor First Run Experience flow. `completion` would be
+// invoked when user exits the flow, and `granted` would be YES if user grants
+// Gemini to perform task on their behalf.
+- (void)startGeminiActorFirstRunWithCompletion:
+    (void (^)(BOOL granted))completion;
+
 // Presents a Gemini Live microphone authorization alert or Settings prompt.
 - (void)showGeminiLiveMicrophoneAlertWithBaseViewController:
             (UIViewController*)baseViewController
@@ -66,8 +73,8 @@ class GURL;
 // - `showSnackbarOnCompletion`: Whether to show a snackbar when the flow
 //   completes with an ineligible state (e.g., page not eligible, account
 //   restricted).
-// - `completion`: Called with the final result of the flow. Pass nil if
-//   the result is not needed.
+// - `completion`: Called once with the result of the flow, including when it
+//   is cancelled. Pass nil if the result is not needed.
 - (void)
     startGeminiEntryFlowWithStartupState:(GeminiStartupState*)startupState
                       baseViewController:(UIViewController*)baseViewController

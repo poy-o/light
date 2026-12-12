@@ -23,12 +23,15 @@
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/grit/branded_strings.h"
 #include "components/prefs/pref_service.h"
+#include "components/safe_browsing/content/browser/client_side_detection/client_side_detection_host.h"
 #include "components/safe_browsing/core/common/safe_browsing_prefs.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
 #include "ui/base/interaction/element_identifier.h"
 #include "ui/base/mojom/ui_base_types.mojom-shared.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
+#include "ui/gfx/geometry/size.h"
+#include "ui/views/widget/scoped_widget.h"
 #include "ui/views/widget/widget.h"
 #include "url/gurl.h"
 
@@ -37,11 +40,9 @@ DEFINE_ELEMENT_IDENTIFIER_VALUE(kReportUnsafeSiteWebviewElementId);
 
 namespace {
 
-void OnWidgetClose(std::unique_ptr<views::Widget> widget,
-                   views::Widget::ClosedReason closed_reason) {
+void OnWidgetClose(views::Widget::ClosedReason closed_reason) {
   base::UmaHistogramEnumeration(
       "SafeBrowsing.ReportUnsafeSite.DialogClosedReason", closed_reason);
-  widget.reset();
 }
 
 // Serves the Safe Browsing policy links, which branded builds open in a tab.
@@ -109,8 +110,12 @@ void ReportUnsafeSiteDialog::Show(BrowserWindowInterface* browser) {
       IDS_REPORT_UNSAFE_SITE_DIALOG_TITLE);
   FeedbackUI* feedback_ui = contents_wrapper->GetWebUIController();
   feedback_ui->set_triggering_web_contents(web_contents);
-  feedback_ui->set_screenshot_taker(
-      ScreenshotTaker::Start(web_contents->GetPrimaryMainFrame()->GetView()));
+  feedback_ui->set_screenshot_taker(ScreenshotTaker::Start(
+      web_contents->GetPrimaryMainFrame()->GetView(),
+      gfx::Size(
+          safe_browsing::ClientSideDetectionHost::kMaxHighResScreenshotWidth,
+          safe_browsing::ClientSideDetectionHost::
+              kMaxHighResScreenshotHeight)));
 
   webui_dialog::WebDialogSpec spec;
   spec.modal_type = ui::mojom::ModalType::kChild;
@@ -124,15 +129,14 @@ void ReportUnsafeSiteDialog::Show(BrowserWindowInterface* browser) {
   spec.element_identifier = kReportUnsafeSiteWebviewElementId;
   spec.add_new_contents_callback =
       base::BindRepeating(&OpenLinkInBrowser, tab_interface->GetWeakPtr());
-  std::unique_ptr<views::Widget> widget = webui_dialog::ChromeWebUIDialog::Show(
+  views::ScopedWidget widget = webui_dialog::ChromeWebUIDialog::Show(
       tab_interface->GetBrowserWindowInterface()
           ->GetWindow()
           ->GetNativeWindow(),
-      std::move(contents_wrapper), spec);
+      std::move(contents_wrapper), spec, base::BindOnce(&OnWidgetClose));
   feedback_ui->set_dialog_widget(widget.get());
 
-  widget->MakeCloseSynchronous(
-      base::BindOnce(&OnWidgetClose, std::move(widget)));
+  views::ScopedWidget::OwnSelfUntilClosed(std::move(widget));
 }
 
 }  // namespace feedback

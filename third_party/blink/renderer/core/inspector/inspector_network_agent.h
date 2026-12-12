@@ -192,7 +192,6 @@ class CORE_EXPORT InspectorNetworkAgent final
                                 ClientNavigationReason);
   void FrameClearedScheduledNavigation(LocalFrame*);
 
-  void WillCreateP2PSocketUdp(std::optional<base::UnguessableToken>*);
   void WillCreateWebSocket(ExecutionContext*,
                            uint64_t identifier,
                            const KURL& request_url,
@@ -281,6 +280,11 @@ class CORE_EXPORT InspectorNetworkAgent final
 
   void SetDevToolsIds(ResourceRequest& request, const FetchInitiatorInfo&);
   void IsCacheDisabled(bool* is_cache_disabled) const;
+
+  // Sets `*should_upgrade` to `true` if any active network override affects
+  // request headers, cache mode, or service-worker bypass before `MemoryCache`
+  // lookup/revalidation. Callers must initialize `*should_upgrade` to `false`.
+  void ShouldUpgradeResourceRequestForLoader(bool* should_upgrade) const;
   void ShouldApplyDevtoolsCookieSettingOverrides(
       bool* should_apply_devtools_overrides) const;
 
@@ -333,6 +337,7 @@ class CORE_EXPORT InspectorNetworkAgent final
       std::optional<bool> emulate_offline_service_worker,
       std::unique_ptr<protocol::Array<protocol::Network::NetworkConditions>>
           matched_network_conditions,
+      std::optional<bool> block_p2p,
       std::unique_ptr<protocol::Array<String>>* rule_ids_result) override;
   protocol::Response overrideNetworkState(
       bool offline,

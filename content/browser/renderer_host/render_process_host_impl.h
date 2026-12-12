@@ -178,6 +178,7 @@ class SiteInfo;
 class SiteInstance;
 class SiteInstanceImpl;
 enum class ProcessReusePolicy;
+enum class SiteShard;
 struct ChildProcessTerminationInfo;
 struct GlobalRenderFrameHostId;
 
@@ -444,6 +445,7 @@ class CONTENT_EXPORT RenderProcessHostImpl
       int32_t& new_routing_id,
       base::UnguessableToken& devtools_frame_token,
       blink::DocumentToken& document_token,
+      base::UnguessableToken& devtools_navigation_token,
       std::unique_ptr<base::UnguessableToken>& sandbox_origin_token);
 
   void AddInternalObserver(RenderProcessHostInternalObserver* observer);
@@ -515,6 +517,24 @@ class CONTENT_EXPORT RenderProcessHostImpl
   // wants to ignore via ContentBrowserClient::GetProcessCountToIgnoreForLimit.
   static size_t GetProcessCountForLimit();
 
+  // Returns the per-shard renderer process limit for `browser_context`, or 0 if
+  // there is none.
+  static size_t GetMaxRendererProcessCountPerShard(
+      BrowserContext* browser_context);
+
+  // Returns true if `shard` of `browser_context` has reached the per-shard
+  // renderer process limit. A process counts towards the limit of the shard it
+  // is used for. An unused process counts towards the limit of every shard, as
+  // it can still be used for any of them. Spares and processes that are locked
+  // to a site are not counted.
+  static bool IsPerShardProcessLimitReached(BrowserContext* browser_context,
+                                            SiteShard shard);
+
+  // Returns true if all shards of `browser_context` have reached the per-shard
+  // renderer process limit (see IsPerShardProcessLimitReached()). No spare
+  // should be created for `browser_context` then.
+  static bool AreAllShardsAtProcessLimit(BrowserContext* browser_context);
+
   // Returns true if |host| is suitable for rendering a page in the given
   // |isolation_context|, where the page would utilize |site_info.site_url()| as
   // its SiteInstance site URL, and its process would be locked to
@@ -536,12 +556,21 @@ class CONTENT_EXPORT RenderProcessHostImpl
                                     SiteInstanceImpl* site_instance);
 
   // Returns true if there is at least one "warm" (pending, committed, or
-  // delayed shutdown) process that is locked to `site_info` and suitable
-  // for reuse in `isolation_context`.
+  // delayed shutdown) process that is locked to `site_info` and eligible for
+  // reuse in `isolation_context` under `process_reuse_policy`.
   static bool HasWarmLockedProcess(BrowserContext* browser_context,
                                    const IsolationContext& isolation_context,
                                    const SiteInfo& site_info,
                                    ProcessReusePolicy process_reuse_policy);
+
+  // Returns true if `host` is a tracked "warm" (pending, committed, or delayed
+  // shutdown) process that is locked to `site_info` and eligible for reuse in
+  // `isolation_context` under `process_reuse_policy`.
+  static bool IsReusableWarmLockedProcess(
+      RenderProcessHost* host,
+      const IsolationContext& isolation_context,
+      const SiteInfo& site_info,
+      ProcessReusePolicy process_reuse_policy);
 
   // Returns true if RenderProcessHost shutdown should be delayed by a few
   // seconds to allow the subframe's process to be potentially reused. This aims
@@ -1005,13 +1034,6 @@ class CONTENT_EXPORT RenderProcessHostImpl
     // Indicates that this RenderProcessHost is hosting a Top Chrome WebUI.
     // Only used on desktop.
     kForTopChromeWebUI = 1 << 5,
-
-    // Indicates that this RenderProcessHost is exclusively hosting privileged
-    // contents (a WebContents created with PrivilegedParams). This flag is set
-    // at process creation, before the process lock is applied, so that code
-    // running during process setup (e.g. delivery of extension content scripts)
-    // can already tell that the process is privileged.
-    kPrivileged = 1 << 6,
   };
 
 #if BUILDFLAG(IS_ANDROID)
@@ -1097,8 +1119,9 @@ class CONTENT_EXPORT RenderProcessHostImpl
   void InitializeChannelProxy();
 
   // Initializes shared memory regions between this host and its renderer.
-  // Called at the end of each call to InitializeChannelProxy() so the shared
-  // memory regions can be sent to the (new) renderer.
+  // Called from each call to Init(), after the channel is set up, so the shared
+  // memory regions can be sent to the (new) renderer. Not called for hosts that
+  // are never launched, so they don't hold the regions' file descriptors.
   void InitializeSharedMemoryRegionsOnceChannelIsUp();
 
   // Resets |channel_|, removing it from the attachment broker if necessary.
@@ -1365,6 +1388,13 @@ class CONTENT_EXPORT RenderProcessHostImpl
       const GlobalRenderFrameHostId& render_frame_host_id,
       bool is_prerendering);
 
+  // The callback for handling the prewarmed speculative state change of each
+  // RFH in the process. Tracked so `IsOnlyHostingPrerenderedFramesOrEmpty()`
+  // and `HasLoadingFrames()` treat idle prewarmed speculative RFHs explicitly.
+  void OnRenderFrameHostPrewarmedSpeculativeStateChanged(
+      const GlobalRenderFrameHostId& render_frame_host_id,
+      bool is_prewarmed_speculative);
+
   bool ShouldPauseChannelUntilProcessLaunched();
 
   mojo::OutgoingInvitation mojo_invitation_;
@@ -1491,6 +1521,8 @@ class CONTENT_EXPORT RenderProcessHostImpl
   std::set<GlobalRenderFrameHostId> render_frame_host_id_set_;
 
   std::set<GlobalRenderFrameHostId> prerendering_frame_host_id_set_;
+
+  std::set<GlobalRenderFrameHostId> prewarmed_speculative_frame_host_id_set_;
 
   // The observers watching our lifetime.
   base::ObserverList<RenderProcessHostObserver> observers_;
@@ -1654,7 +1686,8 @@ class CONTENT_EXPORT RenderProcessHostImpl
   // A shared memory mapping of a std::atomic<TimeTicks> used to atomically
   // communicate the last time the hosted renderer was foregrounded. This is
   // preferable to IPC as it ensures the timing is visible immediately after
-  // recovering from a jank (e.g. important for metrics).
+  // recovering from a jank (e.g. important for metrics). Empty until the first
+  // Init(), or if creating the region failed.
   // TODO(pmonette): Update this to support all process priority levels.
   std::optional<base::AtomicSharedMemory<base::TimeTicks>>
       last_foreground_time_region_;

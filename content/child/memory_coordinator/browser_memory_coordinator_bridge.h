@@ -12,9 +12,9 @@
 #include "base/memory/weak_ptr.h"
 #include "base/memory_coordinator/traits.h"
 #include "base/sequence_checker.h"
-#include "content/common/buildflags.h"
 #include "content/common/memory_coordinator/memory_coordinator_policy_manager.h"
 #include "content/common/memory_coordinator/mojom/memory_coordinator.mojom.h"
+#include "content/public/common/buildflags.h"
 #include "content/public/common/memory_coordinator/memory_coordinator_policy.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
@@ -57,6 +57,8 @@ class BrowserMemoryCoordinatorBridge
                         base::MemoryLimit memory_limit) override;
   void ClearOverrideLimit(uint32_t consumer_id,
                           base::MemoryLimit policy_limit) override;
+  void ReclaimMemory(base::MemoryConsumerTraits::MemoryType memory_type,
+                     base::MemoryLimit memory_limit) override;
 #if BUILDFLAG(ENABLE_MEMORY_COORDINATOR_INTERNALS)
   void EnableDiagnosticsReporting(
       mojo::PendingRemote<mojom::MemoryCoordinatorDiagnosticsHost> host)

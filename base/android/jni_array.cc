@@ -167,7 +167,7 @@ ScopedJavaLocalRef<jobjectArray> ToJavaArrayOfStrings(
 }
 
 void AppendJavaStringArrayToStringVector(JNIEnv* env,
-                                         const JavaRef<jobjectArray>& array,
+                                         JavaRef<jobjectArray> array,
                                          std::vector<std::u16string>* out) {
   DCHECK(out);
   if (!array) {
@@ -180,13 +180,14 @@ void AppendJavaStringArrayToStringVector(JNIEnv* env,
   size_t old_size = out->size();
   out->resize(old_size + len);
   span<std::u16string> back = span(*out).last(len);
+  const auto& string_array = array.As<JArray<jstring>>();
   for (size_t i = 0; i < len; ++i) {
-    back[i] = array.GetAs<std::u16string>(env, i);
+    back[i] = string_array.GetAs<std::u16string>(env, i);
   }
 }
 
 void AppendJavaStringArrayToStringVector(JNIEnv* env,
-                                         const JavaRef<jobjectArray>& array,
+                                         JavaRef<jobjectArray> array,
                                          std::vector<std::string>* out) {
   DCHECK(out);
   if (!array) {
@@ -199,13 +200,14 @@ void AppendJavaStringArrayToStringVector(JNIEnv* env,
   size_t old_size = out->size();
   out->resize(old_size + len);
   span<std::string> back = span(*out).last(len);
+  const auto& string_array = array.As<JArray<jstring>>();
   for (size_t i = 0; i < len; ++i) {
-    back[i] = array.GetAs<std::string>(env, i);
+    back[i] = string_array.GetAs<std::string>(env, i);
   }
 }
 
 void AppendJavaByteArrayToByteVector(JNIEnv* env,
-                                     const JavaRef<jbyteArray>& byte_array,
+                                     JavaRef<jbyteArray> byte_array,
                                      std::vector<uint8_t>* out) {
   DCHECK(out);
   if (!byte_array) {
@@ -221,7 +223,7 @@ void AppendJavaByteArrayToByteVector(JNIEnv* env,
 }
 
 void JavaByteArrayToByteVector(JNIEnv* env,
-                               const JavaRef<jbyteArray>& byte_array,
+                               JavaRef<jbyteArray> byte_array,
                                std::vector<uint8_t>* out) {
   DCHECK(out);
   DCHECK(byte_array);
@@ -231,7 +233,7 @@ void JavaByteArrayToByteVector(JNIEnv* env,
 }
 
 size_t JavaByteArrayToByteSpan(JNIEnv* env,
-                               const JavaRef<jbyteArray>& byte_array,
+                               JavaRef<jbyteArray> byte_array,
                                base::span<uint8_t> dest) {
   CHECK(byte_array);
   size_t len = byte_array.GetSize(env);
@@ -241,7 +243,7 @@ size_t JavaByteArrayToByteSpan(JNIEnv* env,
 }
 
 void JavaByteArrayToString(JNIEnv* env,
-                           const JavaRef<jbyteArray>& byte_array,
+                           JavaRef<jbyteArray> byte_array,
                            std::string* out) {
   DCHECK(out);
   CHECK(byte_array);
@@ -251,17 +253,17 @@ void JavaByteArrayToString(JNIEnv* env,
 }
 
 void JavaBooleanArrayToBoolVector(JNIEnv* env,
-                                  const JavaRef<jbooleanArray>& boolean_array,
+                                  JavaRef<jbooleanArray> boolean_array,
                                   std::vector<bool>* out) {
   DCHECK(out);
   if (!boolean_array) {
     return;
   }
-  *out = jni_zero::FromJniArray<std::vector<bool>>(env, boolean_array);
+  *out = jni_zero::FromJniType<std::vector<bool>>(boolean_array);
 }
 
 void JavaIntArrayToIntVector(JNIEnv* env,
-                             const JavaRef<jintArray>& int_array,
+                             JavaRef<jintArray> int_array,
                              std::vector<int>* out) {
   DCHECK(out);
   size_t len = int_array.GetSize(env);
@@ -270,13 +272,13 @@ void JavaIntArrayToIntVector(JNIEnv* env,
 }
 
 void JavaLongArrayToInt64Vector(JNIEnv* env,
-                                const JavaRef<jlongArray>& long_array,
+                                JavaRef<jlongArray> long_array,
                                 std::vector<int64_t>* out) {
   JavaLongArrayToLongVector(env, long_array, out);
 }
 
 void JavaLongArrayToLongVector(JNIEnv* env,
-                               const JavaRef<jlongArray>& long_array,
+                               JavaRef<jlongArray> long_array,
                                std::vector<int64_t>* out) {
   DCHECK(out);
   size_t len = long_array.GetSize(env);
@@ -285,7 +287,7 @@ void JavaLongArrayToLongVector(JNIEnv* env,
 }
 
 void JavaFloatArrayToFloatVector(JNIEnv* env,
-                                 const JavaRef<jfloatArray>& float_array,
+                                 JavaRef<jfloatArray> float_array,
                                  std::vector<float>* out) {
   DCHECK(out);
   size_t len = float_array.GetSize(env);
@@ -294,7 +296,7 @@ void JavaFloatArrayToFloatVector(JNIEnv* env,
 }
 
 void JavaDoubleArrayToDoubleVector(JNIEnv* env,
-                                   const JavaRef<jdoubleArray>& double_array,
+                                   JavaRef<jdoubleArray> double_array,
                                    std::vector<double>* out) {
   DCHECK(out);
   size_t len = double_array.GetSize(env);
@@ -303,7 +305,7 @@ void JavaDoubleArrayToDoubleVector(JNIEnv* env,
 }
 
 void JavaArrayOfByteArrayToStringVector(JNIEnv* env,
-                                        const JavaRef<jobjectArray>& array,
+                                        JavaRef<jobjectArray> array,
                                         std::vector<std::string>* out) {
   DCHECK(out);
   size_t len = array.GetSize(env);
@@ -316,7 +318,7 @@ void JavaArrayOfByteArrayToStringVector(JNIEnv* env,
 }
 
 void JavaArrayOfByteArrayToBytesVector(JNIEnv* env,
-                                       const JavaRef<jobjectArray>& array,
+                                       JavaRef<jobjectArray> array,
                                        std::vector<std::vector<uint8_t>>* out) {
   DCHECK(out);
   const size_t len = array.GetSize(env);
@@ -330,7 +332,7 @@ void JavaArrayOfByteArrayToBytesVector(JNIEnv* env,
 
 void Java2dStringArrayTo2dStringVector(
     JNIEnv* env,
-    const JavaRef<jobjectArray>& array,
+    JavaRef<jobjectArray> array,
     std::vector<std::vector<std::u16string>>* out) {
   DCHECK(out);
   size_t len = array.GetSize(env);
@@ -345,7 +347,7 @@ void Java2dStringArrayTo2dStringVector(
 
 void Java2dStringArrayTo2dStringVector(
     JNIEnv* env,
-    const JavaRef<jobjectArray>& array,
+    JavaRef<jobjectArray> array,
     std::vector<std::vector<std::string>>* out) {
   DCHECK(out);
   size_t len = array.GetSize(env);
@@ -359,7 +361,7 @@ void Java2dStringArrayTo2dStringVector(
 }
 
 void JavaArrayOfIntArrayToIntVector(JNIEnv* env,
-                                    const JavaRef<jobjectArray>& array,
+                                    JavaRef<jobjectArray> array,
                                     std::vector<std::vector<int>>* out) {
   DCHECK(out);
   size_t len = array.GetSize(env);

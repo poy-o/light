@@ -6,12 +6,12 @@
 
 #include <cmath>
 #include <limits>
-#include <map>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "base/containers/to_vector.h"
 #include "base/functional/callback.h"
 #include "base/memory/ref_counted.h"
 #include "base/memory/scoped_refptr.h"
@@ -78,6 +78,17 @@ static constexpr char kRpIdRequired[] =
 static constexpr char kVirtualEnvironmentNotEnabled[] =
     "The Virtual Authenticator Environment has not been enabled for this "
     "session";
+
+// Returns the virtual authenticator manager of `frame_host`, or nullptr if
+// there is none, including when the target is not attached to a frame.
+static VirtualAuthenticatorManagerImpl* MaybeGetVirtualAuthenticatorManager(
+    RenderFrameHostImpl* frame_host) {
+  if (!frame_host) {
+    return nullptr;
+  }
+  return AuthenticatorEnvironment::GetInstance()
+      ->MaybeGetVirtualAuthenticatorManager(frame_host->frame_tree_node());
+}
 
 class GetCredentialCallbackAggregator
     : public base::RefCounted<GetCredentialCallbackAggregator> {
@@ -156,10 +167,6 @@ std::optional<device::FidoTransportProtocol> ConvertToFidoTransportProtocol(
   return std::nullopt;
 }
 // LINT.ThenChange(//third_party/blink/public/devtools_protocol/domains/WebAuthn.pdl:AuthenticatorTransport)
-
-std::vector<uint8_t> CopyBinaryToVector(const Binary& binary) {
-  return std::vector<uint8_t>(binary.begin(), binary.end());
-}
 
 bool IsValidSignCount(double sign_count) {
   return sign_count >= -1 &&
@@ -255,8 +262,7 @@ Response WebAuthnHandler::AddVirtualAuthenticator(
     std::unique_ptr<WebAuthn::VirtualAuthenticatorOptions> options,
     String* out_authenticator_id) {
   VirtualAuthenticatorManagerImpl* authenticator_manager =
-      AuthenticatorEnvironment::GetInstance()
-          ->MaybeGetVirtualAuthenticatorManager(frame_host_->frame_tree_node());
+      MaybeGetVirtualAuthenticatorManager(frame_host_);
   if (!authenticator_manager)
     return Response::ServerError(kVirtualEnvironmentNotEnabled);
 
@@ -363,8 +369,7 @@ Response WebAuthnHandler::AddVirtualAuthenticator(
 Response WebAuthnHandler::RemoveVirtualAuthenticator(
     const String& authenticator_id) {
   VirtualAuthenticatorManagerImpl* authenticator_manager =
-      AuthenticatorEnvironment::GetInstance()
-          ->MaybeGetVirtualAuthenticatorManager(frame_host_->frame_tree_node());
+      MaybeGetVirtualAuthenticatorManager(frame_host_);
   if (!authenticator_manager)
     return Response::ServerError(kVirtualEnvironmentNotEnabled);
 
@@ -380,8 +385,7 @@ Response WebAuthnHandler::SetResponseOverrideBits(
     std::optional<bool> is_bad_uv,
     std::optional<bool> is_bad_up) {
   VirtualAuthenticatorManagerImpl* authenticator_manager =
-      AuthenticatorEnvironment::GetInstance()
-          ->MaybeGetVirtualAuthenticatorManager(frame_host_->frame_tree_node());
+      MaybeGetVirtualAuthenticatorManager(frame_host_);
   if (!authenticator_manager)
     return Response::ServerError(kVirtualEnvironmentNotEnabled);
 
@@ -454,7 +458,7 @@ void WebAuthnHandler::AddCredential(
 
   bool credential_created;
   std::vector<uint8_t> credential_id =
-      CopyBinaryToVector(credential->GetCredentialId());
+      base::ToVector(credential->GetCredentialId());
 
   std::optional<uint32_t> counter;
   if (!IsValidSignCount(credential->GetSignCount())) {
@@ -481,7 +485,7 @@ void WebAuthnHandler::AddCredential(
 
     credential_created = authenticator->AddResidentRegistration(
         credential_id, credential->GetRpId(""), credential->GetPrivateKey(),
-        counter, CopyBinaryToVector(user_handle), credential->GetUserName(""),
+        counter, base::ToVector(user_handle), credential->GetUserName(""),
         credential->GetUserDisplayName(""));
   } else {
     credential_created =
@@ -506,7 +510,7 @@ void WebAuthnHandler::AddCredential(
 
   if (credential->HasLargeBlob()) {
     authenticator->SetLargeBlob(
-        credential_id, CopyBinaryToVector(credential->GetLargeBlob({})),
+        credential_id, base::ToVector(credential->GetLargeBlob({})),
         base::BindOnce(
             [](std::unique_ptr<AddCredentialCallback> callback, bool success) {
               if (!success) {
@@ -546,15 +550,15 @@ void WebAuthnHandler::GetCredential(
     return;
   }
 
-  auto registration =
-      authenticator->registrations().find(CopyBinaryToVector(credential_id));
-  if (registration == authenticator->registrations().end()) {
+  const device::VirtualFidoDevice::RegistrationData* registration =
+      authenticator->FindRegistration(credential_id);
+  if (!registration) {
     callback->sendFailure(Response::InvalidParams(kCredentialNotFound));
     return;
   }
 
   authenticator->GetLargeBlob(
-      registration->first,
+      base::ToVector(credential_id),
       base::BindOnce(
           [](std::unique_ptr<WebAuthn::Credential> registration,
              std::unique_ptr<GetCredentialCallback> callback,
@@ -564,9 +568,8 @@ void WebAuthnHandler::GetCredential(
             }
             callback->sendSuccess(std::move(registration));
           },
-          BuildCredentialFromRegistration(*authenticator,
-                                          base::span(registration->first),
-                                          registration->second),
+          BuildCredentialFromRegistration(*authenticator, credential_id,
+                                          *registration),
           std::move(callback)));
 }
 
@@ -582,14 +585,14 @@ void WebAuthnHandler::GetCredentials(
 
   auto aggregator = base::MakeRefCounted<GetCredentialCallbackAggregator>(
       std::move(callback));
-  for (const auto& registration : authenticator->registrations()) {
+  for (const auto& [cred_id, registration] :
+       authenticator->GetRegistrations()) {
     authenticator->GetLargeBlob(
-        registration.first,
+        base::ToVector(cred_id),
         base::BindOnce(&GetCredentialCallbackAggregator::OnLargeBlob,
                        aggregator,
-                       BuildCredentialFromRegistration(
-                           *authenticator, base::span(registration.first),
-                           registration.second)));
+                       BuildCredentialFromRegistration(*authenticator, cred_id,
+                                                       *registration)));
   }
 }
 
@@ -600,8 +603,9 @@ Response WebAuthnHandler::RemoveCredential(const String& authenticator_id,
   if (!response.IsSuccess())
     return response;
 
-  if (!authenticator->RemoveRegistration(CopyBinaryToVector(credential_id)))
+  if (!authenticator->RemoveRegistration(base::ToVector(credential_id))) {
     return Response::InvalidParams(kCredentialNotFound);
+  }
 
   return Response::Success();
 }
@@ -653,9 +657,10 @@ Response WebAuthnHandler::SetCredentialProperties(
     return response;
   }
 
-  std::vector<uint8_t> credential_id = CopyBinaryToVector(in_credential_id);
-  auto registration = authenticator->registrations().find(credential_id);
-  if (registration == authenticator->registrations().end()) {
+  std::vector<uint8_t> credential_id = base::ToVector(in_credential_id);
+  const device::VirtualFidoDevice::RegistrationData* registration =
+      authenticator->FindRegistration(credential_id);
+  if (!registration) {
     return Response::InvalidParams(kCredentialNotFound);
   }
 
@@ -670,7 +675,7 @@ Response WebAuthnHandler::SetCredentialProperties(
     if (active_cmtg_key_index.has_value()) {
       if (*active_cmtg_key_index < 0 ||
           static_cast<size_t>(*active_cmtg_key_index) >=
-              registration->second.cmtg_keys.size()) {
+              registration->cmtg_keys.size()) {
         return Response::InvalidParams(kActiveCmtgKeyIndexOutOfBounds);
       }
       CHECK(authenticator->SetSelectedCmtgKeyIndex(credential_id,
@@ -705,8 +710,7 @@ Response WebAuthnHandler::FindAuthenticator(
     VirtualAuthenticator** out_authenticator) {
   *out_authenticator = nullptr;
   VirtualAuthenticatorManagerImpl* authenticator_manager =
-      AuthenticatorEnvironment::GetInstance()
-          ->MaybeGetVirtualAuthenticatorManager(frame_host_->frame_tree_node());
+      MaybeGetVirtualAuthenticatorManager(frame_host_);
   if (!authenticator_manager)
     return Response::ServerError(kVirtualEnvironmentNotEnabled);
 

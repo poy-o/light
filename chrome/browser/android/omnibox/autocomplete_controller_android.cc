@@ -46,6 +46,7 @@
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/common/webui_url_constants.h"
 #include "components/browser_ui/util/android/url_constants.h"
+#include "components/contextual_search/input_state_model.h"
 #include "components/omnibox/browser/autocomplete_classifier.h"
 #include "components/omnibox/browser/autocomplete_controller_config.h"
 #include "components/omnibox/browser/autocomplete_controller_emitter.h"
@@ -131,6 +132,26 @@ content::WebContents* GetContextualTaskSpecificWebContents(
   return nullptr;
 }
 
+// Copying `InputState` directly leaks `sam=`/`shaq=1` on flag-off or
+// non-composebox sessions and diverges from `tool_mode` during image uploads.
+// TODO(crbug.com/594876173): Pass `InputState` directly and drop `tool_mode`.
+omnibox::InputState BuildSuggestInputState(
+    const ComposeboxQueryControllerBridge& bridge,
+    OmniboxEventProto::PageClassification page_classification,
+    omnibox::ToolKey tool_mode) {
+  omnibox::InputState input_state;
+  input_state.active_tool = tool_mode;
+  if (const contextual_search::InputStateModel* model =
+          bridge.input_state_model();
+      model && model->dynamic_aim_fulfillment_enabled() &&
+      omnibox::IsComposebox(page_classification)) {
+    const omnibox::InputState& model_state = model->GetInputState();
+    input_state.active_model = model_state.active_model;
+    input_state.will_fulfill_in_aim = model_state.will_fulfill_in_aim;
+  }
+  return input_state;
+}
+
 }  // namespace
 
 AutocompleteControllerAndroid::AutocompleteControllerAndroid(
@@ -199,9 +220,8 @@ void AutocompleteControllerAndroid::Start(
     if (AreLensSuggestInputsReady(*inputs)) {
       input_.set_lens_overlay_suggest_inputs(std::move(inputs));
     }
-    omnibox::InputState input_state;
-    input_state.active_tool = tool_mode;
-    input_.set_input_state(input_state);
+    input_.set_input_state(
+        BuildSuggestInputState(*bridge, page_classification, tool_mode));
   }
   autocomplete_controller_->Start(input_);
 }
@@ -279,20 +299,19 @@ void AutocompleteControllerAndroid::OnOmniboxFocused(
 
   // Proactively start up a renderer, to reduce the time to display search
   // results, especially if a Service Worker is used. This is done in a PostTask
-  // with a experiment-configured delay so that the CPU usage associated with
-  // starting a new renderer process does not impact the Omnibox initialization.
+  // with a delay so that the CPU usage associated with starting a new renderer
+  // process does not impact the Omnibox initialization.
   // Note that there's a small chance the renderer will be started after the
   // next navigation if the delay is too long, but the spare renderer will
   // probably get used anyways by a later navigation.
   if (!profile_->IsOffTheRecord() &&
       page_classification != OmniboxEventProto::ANDROID_SEARCH_WIDGET &&
       !omnibox::IsNTPPage(page_classification)) {
-    int spare_renderer_delay_ms = omnibox::kOmniboxSpareRendererDelayMs.Get();
     content::GetUIThreadTaskRunner({})->PostDelayedTask(
         FROM_HERE,
         base::BindOnce(&AutocompleteControllerAndroid::WarmUpRenderProcess,
                        weak_ptr_factory_.GetWeakPtr()),
-        base::Milliseconds(spare_renderer_delay_ms));
+        base::Seconds(1));
   }
 
   input_ = AutocompleteInput(omnibox_text, page_classification,
@@ -315,9 +334,8 @@ void AutocompleteControllerAndroid::OnOmniboxFocused(
         tool_mode != omnibox::TOOL_MODE_IMAGE_GEN_UPLOAD) {
       input_.set_lens_overlay_suggest_inputs(std::move(inputs));
     }
-    omnibox::InputState input_state;
-    input_state.active_tool = tool_mode;
-    input_.set_input_state(input_state);
+    input_.set_input_state(
+        BuildSuggestInputState(*bridge, page_classification, tool_mode));
   }
 
   autocomplete_controller_->Start(input_);
@@ -435,12 +453,13 @@ void AutocompleteControllerAndroid::OnSuggestionSelected(
           PrerenderPredictionStatus::kNotStarted);
     }
   }
-  {
+  if (auto* action_predictor =
+          predictors::AutocompleteActionPredictorFactory::GetForProfile(
+              profile_)) {
     TRACE_EVENT(
         "omnibox",
         "OnSuggestionSelected.AutocompleteActionPredictor.OnOmniboxOpenedUrl");
-    predictors::AutocompleteActionPredictorFactory::GetForProfile(profile_)
-        ->OnOmniboxOpenedUrl(log);
+    action_predictor->OnOmniboxOpenedUrl(log);
   }
   autocomplete_controller_->MaybeProcessInlineLocationSuggestionMatch(match);
 }

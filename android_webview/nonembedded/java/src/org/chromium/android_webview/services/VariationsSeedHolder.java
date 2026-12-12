@@ -41,11 +41,8 @@ public class VariationsSeedHolder {
     private static void writeSeedWithoutClosing(SeedInfo seed, ParcelFileDescriptor destination) {
         // writeSeed() will close "out", but closing "out" will not close "destination".
         FileOutputStream out = new FileOutputStream(destination.getFileDescriptor());
-        VariationsUtils.writeSeed(
-                out,
-                seed,
-                AwEntropyState.getLowEntropySource(),
-                AwEntropyState.getLimitedEntropyRandomizationSource());
+        // The limited entropy randomization source is intentionally not sent to apps.
+        VariationsUtils.writeSeed(out, seed, AwEntropyState.getLowEntropySource());
     }
 
     // Use mSeedHandler to send tasks to mSeedThread.
@@ -129,13 +126,13 @@ public class VariationsSeedHolder {
                 }
                 // SafeModeVariationsSeedContentProvider serves this seed file directly to apps
                 // during FastVariationsSeed SafeMode without going through SeedWriter. Therefore,
-                // the device-level entropy sources must be persisted here so SafeMode clients
-                // stay synchronized.
+                // the device-level low entropy source must be persisted here so SafeMode clients
+                // stay synchronized. The limited entropy randomization source is intentionally
+                // not sent to apps.
                 if (!VariationsUtils.writeSeed(
                         out,
                         VariationsSeedHolder.this.mSeed,
-                        AwEntropyState.getLowEntropySource(),
-                        AwEntropyState.getLimitedEntropyRandomizationSource())) {
+                        AwEntropyState.getLowEntropySource())) {
                     Log.e(TAG, "Failed to write seed file " + newSeedFile + " for update");
                     return;
                 }
@@ -148,6 +145,52 @@ public class VariationsSeedHolder {
         }
     }
 
+    // A Runnable which removes a legacy limited entropy randomization source from the service's
+    // seed file. Older Android WebView versions wrote the value into this file, which
+    // SafeModeVariationsSeedContentProvider serves to apps as-is. Must run on mSeedThread.
+    //
+    // TODO(crbug.com/592248356): Remove this once legacy values are unlikely to remain on devices.
+    private class LegacySeedFileUpdater implements Runnable {
+        @Override
+        public void run() {
+            assert Thread.currentThread() == mSeedThread;
+            File seedFile = VariationsUtils.getSeedFile();
+            if (!VariationsUtils.seedFileHasLegacyLimitedEntropyRandomizationSource(seedFile)) {
+                return;
+            }
+
+            SeedInfo seed = VariationsUtils.readSeedFile(seedFile);
+            if (seed == null) {
+                // The file contains the legacy value but isn't otherwise a usable seed. Delete it;
+                // a new seed will be fetched.
+                if (!seedFile.delete()) {
+                    Log.e(TAG, "Failed to delete seed file " + seedFile);
+                }
+                return;
+            }
+
+            // Preserve the modification time, since isSeedFileFresh() relies on it; updating must
+            // not make a stale seed look fresh.
+            long lastModified = seedFile.lastModified();
+            File newSeedFile = VariationsUtils.getNewSeedFile();
+            FileOutputStream out;
+            try {
+                out = new FileOutputStream(newSeedFile);
+            } catch (FileNotFoundException e) {
+                Log.e(TAG, "Failed to open seed file " + newSeedFile + " for legacy update");
+                return;
+            }
+            if (!VariationsUtils.writeSeed(out, seed, AwEntropyState.getLowEntropySource())) {
+                Log.e(TAG, "Failed to write seed file " + newSeedFile + " for legacy update");
+                return;
+            }
+            if (lastModified > 0 && !newSeedFile.setLastModified(lastModified)) {
+                Log.e(TAG, "Failed to set modification time of " + newSeedFile);
+            }
+            VariationsUtils.replaceOldWithNewSeed();
+        }
+    }
+
     @VisibleForTesting
     protected VariationsSeedHolder() {
         AwEntropyState.ensureLowEntropySourceInitialized();
@@ -155,6 +198,8 @@ public class VariationsSeedHolder {
         mSeedThread = new HandlerThread(/* name= */ "seed_holder");
         mSeedThread.start();
         mSeedHandler = new Handler(mSeedThread.getLooper());
+        // Posted first so that it runs before any SeedWriter or SeedUpdater.
+        mSeedHandler.post(new LegacySeedFileUpdater());
     }
 
     public static VariationsSeedHolder getInstance() {

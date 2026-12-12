@@ -72,19 +72,35 @@ source_set("ui") {
   ]
 }
 
+source_set("close_tab_confirmation_alert") {
+  sources = [
+    "actor_close_tab_confirmation_alert.h",
+    "actor_close_tab_confirmation_alert.mm",
+  ]
+  deps = [
+    "//ios/chrome/app/strings",
+    "//ui/base",
+  ]
+  public_deps = [ "//base" ]
+  frameworks = [ "UIKit.framework" ]
+}
+
 source_set("unit_tests") {
   testonly = true
   sources = [
+    "actor_close_tab_confirmation_alert_unittest.mm",
     "actor_input_plate_view_unittest.mm",
     "actor_overlay_scrim_view_unittest.mm",
     "actor_overlay_view_controller_unittest.mm",
     "actuation_intervention_view_controller_unittest.mm",
     "actuation_intervention_view_unittest.mm",
+    "actuation_task_card_view_unittest.mm",
     "actuation_worklog_view_controller_unittest.mm",
     "actuation_worklog_view_data_builders_unittest.mm",
     "actuation_worklog_view_unittest.mm",
   ]
   deps = [
+    ":close_tab_confirmation_alert",
     ":ui",
     "//ios/chrome/app/strings",
     "//ios/chrome/browser/app_bar/ui:constants",
@@ -92,6 +108,7 @@ source_set("unit_tests") {
     "//ios/chrome/browser/shared/coordinator/layout_guide",
     "//ios/chrome/browser/shared/coordinator/scene/state",
     "//ios/chrome/browser/shared/coordinator/scene/state:test_support",
+    "//ios/chrome/browser/shared/ui/symbols",
     "//ios/chrome/browser/shared/ui/util",
     "//ios/chrome/browser/shared/ui/util:util_swift",
     "//ios/chrome/common/ui/util",
@@ -99,6 +116,7 @@ source_set("unit_tests") {
     "//ios/chrome/test/app:test_support",
     "//ios/web/public/test",
     "//testing/gtest",
+    "//third_party/ocmock",
     "//ui/base",
   ]
 }

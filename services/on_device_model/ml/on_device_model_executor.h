@@ -32,6 +32,7 @@
 #include "services/on_device_model/public/mojom/on_device_model.mojom.h"
 #include "services/on_device_model/public/mojom/on_device_model_service.mojom.h"
 #include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
 
 namespace ml {
 
@@ -113,6 +114,8 @@ class COMPONENT_EXPORT(ON_DEVICE_MODEL_ML) SessionImpl final
   SessionAccessor::Ptr CloneAccessor(base::PassKey<BatchScorer> pass_key);
 
  private:
+  friend class Responder;
+
   void RemoveContext(ContextHolder* context);
   void RemoveBatchScorer(BatchScorer* scorer);
 
@@ -125,10 +128,12 @@ class COMPONENT_EXPORT(ON_DEVICE_MODEL_ML) SessionImpl final
   std::set<std::unique_ptr<BatchScorer>> batch_scorers_;
   std::optional<uint32_t> adaptation_id_;
   std::optional<std::string> model_response_prefix_;
-  // Whether tool declarations have been seen in input.
-  bool has_tool_declarations_ = false;
-  // Whether tool calls have been emitted and tool responses are expected.
-  bool awaiting_tool_responses_ = false;
+  // Tool names declared in appended inputs for this session.
+  absl::flat_hash_set<std::string> declared_tool_names_;
+  // Pending tool calls (call_id -> tool name) from the last completed
+  // generation that require matching ToolResponse inputs before the next
+  // Generate() call.
+  absl::flat_hash_map<std::string, std::string> pending_tool_calls_;
 };
 
 // Uses the ChromeML API to create a model based on the params passed to

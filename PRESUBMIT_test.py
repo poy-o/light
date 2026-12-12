@@ -12,6 +12,7 @@ import dataclasses
 import enum
 import os
 import os.path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1879,6 +1880,87 @@ class CheckNoDownstreamDepsTest(unittest.TestCase):
             'Expected %d items, found %d: %s' % (0, len(msgs), msgs))
 
 
+class CheckNoWholeChromeTestDataTest(unittest.TestCase):
+
+    def _Check(self, new_lines, path='chrome/test/BUILD.gn'):
+        input_api = MockInputApi()
+        input_api.files = [MockAffectedFile(path, new_lines, [])]
+        return PRESUBMIT.CheckNoWholeChromeTestData(input_api, MockOutputApi())
+
+    def testWholeChromeTestDataInBrowserBuildGnErrors(self):
+        results = self._Check(
+            ['  data = [ "//chrome/test/data/" ]'],
+            path='chrome/browser/foo/BUILD.gn',
+        )
+        self.assertEqual(1, len(results))
+        self.assertEqual('error', results[0].type)
+        self.assertEqual(
+            ['chrome/browser/foo/BUILD.gn:1: "//chrome/test/data/"'],
+            results[0].items,
+        )
+
+    def testWholeChromeTestDataWithoutTrailingSlashErrors(self):
+        results = self._Check(
+            ['  data = [ "//chrome/test/data" ]'],
+            path='ash/foo/BUILD.gn',
+        )
+        self.assertEqual(1, len(results))
+        self.assertEqual('error', results[0].type)
+        self.assertEqual(
+            ['ash/foo/BUILD.gn:1: "//chrome/test/data"'],
+            results[0].items,
+        )
+
+    def testRelativeDataDirInChromeTestBuildGnErrors(self):
+        results = self._Check(
+            ['  data = [ "data/" ]'],
+            path='chrome/test/BUILD.gn',
+        )
+        self.assertEqual(1, len(results))
+        self.assertEqual('error', results[0].type)
+
+    def testRelativeDataDirOutsideChromeTestBuildGnIsAllowed(self):
+        self.assertEqual(
+            [],
+            self._Check(
+                ['  data = [ "data/" ]'],
+                path='chrome/browser/foo/BUILD.gn',
+            ),
+        )
+
+    def testWebuiDirInChromeTestDataBuildGnErrors(self):
+        results = self._Check(
+            ['  data += [ "webui/" ]'],
+            path='chrome/test/data/BUILD.gn',
+        )
+        self.assertEqual(1, len(results))
+        self.assertEqual('error', results[0].type)
+
+    def testSpecificSubdirOrFileIsAllowed(self):
+        self.assertEqual(
+            [],
+            self._Check(
+                [
+                    '  data = [',
+                    '    "//chrome/test/data/simple.html",',
+                    '    "//chrome/test/data/banners/",',
+                    '    "data/extensions/",',
+                    '  ]',
+                ],
+                path='chrome/test/BUILD.gn',
+            ),
+        )
+
+    def testCommentIsIgnored(self):
+        self.assertEqual(
+            [],
+            self._Check(
+                ['  # Do not add "//chrome/test/data/" or "data/" here.'],
+                path='chrome/test/BUILD.gn',
+            ),
+        )
+
+
 class AndroidDebuggableBuildTest(unittest.TestCase):
 
     def testCheckAndroidDebuggableBuild(self):
@@ -3413,10 +3495,28 @@ class BannedTypeCheckTest(unittest.TestCase):
                      ['if (PackageManager.FEATURE_PC) {}']),
             MockFile('content/java/problematic/desktopandroid2.java',
                      ['if (BuildConfig.IS_DESKTOP_ANDROID) {}']),
+            MockFile(
+                'some/java/problematic/mockito_rule.java',
+                ['public MockitoRule mMockitoRule = MockitoJUnit.rule();'],
+            ),
+            MockFile(
+                'some/java/problematic/mockito_rule_lenient.java',
+                [
+                    'public MockitoRule mMockitoRule = '
+                    'MockitoJUnit.rule().strictness(Strictness.LENIENT);'
+                ],
+            ),
+            MockFile(
+                'some/java/ok/mockito_rule_strict.java',
+                [
+                    'public MockitoRule mMockitoRule = '
+                    'MockitoJUnit.rule().strictness(Strictness.STRICT_STUBS);'
+                ],
+            ),
         ]
 
         errors = PRESUBMIT.CheckNoBannedPatterns(input_api, MockOutputApi())
-        self.assertEqual(14, len(errors))
+        self.assertEqual(16, len(errors))
         self.assertIn('some/java/problematic/diskread.java', errors[0].message)
         self.assertIn('some/java/problematic/diskwrite.java',
                       errors[1].message)
@@ -3447,6 +3547,13 @@ class BannedTypeCheckTest(unittest.TestCase):
                       errors[12].message)
         self.assertIn('content/java/problematic/desktopandroid2.java',
                       errors[13].message)
+        self.assertIn('some/java/problematic/mockito_rule.java',
+                      errors[14].message)
+        self.assertIn('some/java/problematic/mockito_rule_lenient.java',
+                      errors[15].message)
+        self.assertTrue(
+            all('some/java/ok/mockito_rule_strict.java' not in e.message
+                for e in errors))
 
     def testBannedGnPatterns(self):
         input_api = MockInputApi()
@@ -3519,9 +3626,37 @@ class BannedTypeCheckTest(unittest.TestCase):
                     'std::ranges::reverse_view rv(vec);',
                     'std::ranges::zip_view zv(vec1, vec2);',
                     'std::ranges::as_rvalue_view arv(vec);',
+                    'std::ranges::transform_view tv(vec, fn);',
+                    'std::ranges::enumerate_view ev(vec);',
+                    'std::ranges::zip_transform_view ztv(fn, vec1, vec2);',
+                    'std::ranges::adjacent_view<V, 2> av(vec);',
+                    'std::ranges::adjacent_transform_view<V, F, 2> atv;',
+                    'std::ranges::elements_view<V, 0> elv(map);',
+                    'std::ranges::keys_view kv(map);',
+                    'std::ranges::values_view vv(map);',
+                    'std::ranges::common_view cv(vec);',
+                    'std::ranges::empty_view<int> emv;',
+                    'std::ranges::single_view sv(value);',
+                    'std::ranges::iota_view iv(0, 3);',
+                    'std::ranges::repeat_view rpv(value, count);',
                     'std::ranges::views::reverse(vec);',
                     'std::ranges::views::zip(vec1, vec2);',
                     'std::ranges::views::as_rvalue(vec);',
+                    'std::ranges::views::transform(vec, fn);',
+                    'std::ranges::views::enumerate(vec);',
+                    'std::ranges::views::zip_transform(fn, vec1, vec2);',
+                    'std::ranges::views::adjacent<3>(vec);',
+                    'std::ranges::views::pairwise(vec);',
+                    'std::ranges::views::adjacent_transform<3>(vec, fn);',
+                    'std::ranges::views::pairwise_transform(vec, fn);',
+                    'std::ranges::views::elements<0>(map);',
+                    'std::ranges::views::keys(map);',
+                    'std::ranges::views::values(map);',
+                    'std::ranges::views::common(vec);',
+                    'std::ranges::views::empty<int>;',
+                    'std::ranges::views::single(value);',
+                    'std::ranges::views::iota(0, count);',
+                    'std::ranges::views::repeat(value, count);',
                     'std::ranges::swap(a, b);',
                 ],
             ),
@@ -3531,6 +3666,21 @@ class BannedTypeCheckTest(unittest.TestCase):
                     'std::views::reverse(vec);',
                     'std::views::zip(vec1, vec2);',
                     'std::views::as_rvalue(vec);',
+                    'std::views::transform(vec, fn);',
+                    'std::views::enumerate(vec);',
+                    'std::views::zip_transform(fn, vec1, vec2);',
+                    'std::views::adjacent<3>(vec);',
+                    'std::views::pairwise(vec);',
+                    'std::views::adjacent_transform<3>(vec, fn);',
+                    'std::views::pairwise_transform(vec, fn);',
+                    'std::views::elements<0>(map);',
+                    'std::views::keys(map);',
+                    'std::views::values(map);',
+                    'std::views::common(vec);',
+                    'std::views::empty<int>;',
+                    'std::views::single(value);',
+                    'std::views::iota(0, count);',
+                    'std::views::repeat(value, count);',
                 ],
             ),
             MockFile(
@@ -3539,9 +3689,14 @@ class BannedTypeCheckTest(unittest.TestCase):
                     'std::ranges::borrowed_subrange_t(subrange);',
                     # Edge case: make sure std::ranges::views is disallowed,
                     # even though std::ranges::view is allowed.
-                    'std::ranges::views::take(first, count);',
-                    'std::ranges::views::transform(vec, fn);',
-                    'std::ranges::transform_view tv;',
+                    'std::ranges::views::filter(vec, fn);',
+                    'std::ranges::views::take_while(vec, fn);',
+                    'std::ranges::views::take(vec, count);',
+                    'std::ranges::views::drop(vec, count);',
+                    'std::ranges::take_view tkv(vec, count);',
+                    'std::ranges::drop_view dv(vec, count);',
+                    'std::ranges::filter_view fv;',
+                    'std::ranges::istream_view<int> iv(stream);',
                 ],
             ),
             MockFile(
@@ -3549,8 +3704,13 @@ class BannedTypeCheckTest(unittest.TestCase):
                 [
                     'std::views::all(vec);',
                     'std::views::filter(vec, fn);',
+                    'std::views::take(vec, count);',
+                    'std::views::drop(vec, count);',
                     'namespace views = std::views;',
                     'using std::views::all;',
+                    'std::views::istream<int>(stream);',
+                    'std::views::counted(it, count);',
+                    'std::views::stride(vec, 2);',
                 ],
             ),
             MockFile(
@@ -3592,7 +3752,7 @@ class BannedTypeCheckTest(unittest.TestCase):
 
         # Each entry in results corresponds to a BanRule with a violation, in
         # the order they were encountered.
-        self.assertEqual(16, len(results))
+        self.assertEqual(26, len(results))
         self.assertIn('some/cpp/problematic/file.cc', results[0].message)
         self.assertIn('third_party/blink/problematic/file.cc',
                       results[1].message)
@@ -3613,17 +3773,29 @@ class BannedTypeCheckTest(unittest.TestCase):
         self.assertIn('banned_ranges_usage.cc', results[6].message)
         self.assertIn('banned_ranges_usage.cc', results[7].message)
         self.assertIn('banned_ranges_usage.cc', results[8].message)
-        self.assertIn('views_usage.cc', results[9].message)
-        self.assertIn('views_usage.cc', results[10].message)
-        self.assertIn('views_usage.cc', results[11].message)
-        self.assertIn('views_usage.cc', results[12].message)
-        self.assertIn('content/desktop_android.cc', results[13].message)
+        self.assertIn('banned_ranges_usage.cc', results[9].message)
+        self.assertIn('banned_ranges_usage.cc', results[10].message)
+        self.assertIn('banned_ranges_usage.cc', results[11].message)
+        self.assertIn('banned_ranges_usage.cc', results[12].message)
+        self.assertIn('banned_ranges_usage.cc', results[13].message)
+        self.assertIn('views_usage.cc', results[14].message)
+        self.assertIn('views_usage.cc', results[15].message)
+        self.assertIn('views_usage.cc', results[16].message)
+        self.assertIn('views_usage.cc', results[17].message)
+        self.assertIn('views_usage.cc', results[18].message)
+        self.assertIn('views_usage.cc', results[19].message)
+        self.assertIn('views_usage.cc', results[20].message)
+        self.assertIn('views_usage.cc', results[21].message)
+        self.assertIn('views_usage.cc', results[22].message)
+        self.assertIn('content/desktop_android.cc', results[23].message)
         self.assertTrue(
             all('content/desktop_android_test.cc' not in r.message
                 for r in results))
-        self.assertIn('some/cpp/problematic/json_parse.cc', results[14].message)
-        self.assertIn('some/cpp/problematic/json_parse_no_namespace.cc',
-                      results[15].message)
+        self.assertIn('some/cpp/problematic/json_parse.cc', results[24].message)
+        self.assertIn(
+            'some/cpp/problematic/json_parse_no_namespace.cc',
+            results[25].message,
+        )
         self.assertTrue(
             all('third_party/json/ok/json_parse.cc' not in r.message
                 for r in results))
@@ -3633,10 +3805,11 @@ class BannedTypeCheckTest(unittest.TestCase):
             all('v8/ok/v8_json_parse.cc' not in r.message for r in results))
 
         # Check ResultLocation data. Line nums start at 1.
-        self.assertEqual(results[13].locations[0].file_path,
-                         'content/desktop_android.cc')
-        self.assertEqual(results[13].locations[0].start_line, 2)
-        self.assertEqual(results[13].locations[0].end_line, 2)
+        self.assertEqual(
+            results[23].locations[0].file_path, 'content/desktop_android.cc'
+        )
+        self.assertEqual(results[23].locations[0].start_line, 2)
+        self.assertEqual(results[23].locations[0].end_line, 2)
 
     def testBannedWebContentsDestroyedDoesNotMatchWatcher(self):
         input_api = MockInputApi()
@@ -3720,6 +3893,25 @@ class BannedTypeCheckTest(unittest.TestCase):
             self.assertTrue(
                 all('third_party/ok/file.cc' not in r.message
                     for r in results))
+
+    def testBannedCppRand(self):
+        input_api = MockInputApi()
+        input_api.files = [
+            MockFile('some/cpp/problematic/file.cc', ['int x = rand();']),
+            MockFile(
+                'third_party/blink/problematic/file.cc', ['int x = rand();']
+            ),
+            MockFile('third_party/ok/file.h', ['  and rand() is awful.']),
+        ]
+        results = PRESUBMIT.CheckNoBannedPatterns(input_api, MockOutputApi())
+        self.assertEqual(2, len(results))
+        self.assertIn('some/cpp/problematic/file.cc', results[0].message)
+        self.assertIn(
+            'third_party/blink/problematic/file.cc', results[1].message
+        )
+        self.assertTrue(
+            all('third_party/ok/file.h' not in r.message for r in results)
+        )
 
     def testBannedIcuLocaleGetDefault(self):
         input_api = MockInputApi()
@@ -4004,6 +4196,69 @@ class BannedTypeCheckTest(unittest.TestCase):
         self.assertIn("third_party/blink/renderer/foo_unittest.cc",
                       results[3].message)
         for excluded in ("foo/bar.cc", "third_party/foo/test/bar.cc"):
+            self.assertTrue(all(excluded not in r.message for r in results))
+
+    def testBannedUserDefinedLiterals(self):
+        input_api = MockInputApi()
+        input_api.files = [
+            MockFile(
+                "base/foo.cc",
+                [
+                    'using std::literals::operator""sv;',
+                    'using std::string_view_literals::operator""sv;',
+                ],
+            ),
+            MockFile(
+                "third_party/blink/renderer/foo.cc",
+                ['using std::string_literals::operator""s;'],
+            ),
+            MockFile(
+                "components/foo/third_party/bar.cc",
+                ['using std::string_view_literals::operator""sv;'],
+            ),
+            MockFile(
+                "base/strings/string_util_unittest.cc",
+                ['using std::string_view_literals::operator""sv;'],
+            ),
+            MockFile(
+                "third_party/blink/renderer/modules/webcodecs/test_helpers.cc",
+                ['using std::string_view_literals::operator""sv;'],
+            ),
+            MockFile(
+                "third_party/protobuf/upb/wire/decode_fast/test_unknown.cc",
+                ['using std::string_view_literals::operator""sv;'],
+            ),
+            MockFile(
+                r"third_party\protobuf\upb\wire\decode_fast\test_unknown.cc",
+                ['using std::string_view_literals::operator""sv;'],
+            ),
+            MockFile(
+                "ios/third_party/foo/bar.cc",
+                ['using std::literals::operator""sv;'],
+            ),
+        ]
+
+        results = PRESUBMIT.CheckNoBannedPatterns(input_api, MockOutputApi())
+
+        self.assertEqual(4, len(results))
+        self.assertIn("base/foo.cc:1:", results[0].message)
+        self.assertIn("base/foo.cc:2:", results[1].message)
+        self.assertIn(
+            "third_party/blink/renderer/foo.cc:1:", results[2].message
+        )
+        self.assertIn(
+            "components/foo/third_party/bar.cc:1:", results[3].message
+        )
+        for result in results:
+            self.assertEqual("error", result.type)
+            self.assertIn("User-defined literals", result.message)
+        for excluded in (
+            "base/strings/string_util_unittest.cc",
+            "third_party/blink/renderer/modules/webcodecs/test_helpers.cc",
+            "third_party/protobuf/",
+            r"third_party\protobuf",
+            "ios/third_party/",
+        ):
             self.assertTrue(all(excluded not in r.message for r in results))
 
 
@@ -7736,6 +7991,7 @@ class CheckUnwantedDependenciesTest(unittest.TestCase):
         presubmit error.
         """
         mock_input_api = MockInputApi()
+        mock_input_api.is_committing = True
         mock_input_api.files = [
             MockFile('base/foo.cc',
                      ['#include "chrome/browser/foo.h"']),
@@ -7750,6 +8006,7 @@ class CheckUnwantedDependenciesTest(unittest.TestCase):
         detected.
         """
         mock_input_api = MockInputApi()
+        mock_input_api.is_committing = True
         mock_input_api.files = [
             MockFile('base/foo.cc',
                      ['   #include "chrome/browser/foo.h"',
@@ -7763,6 +8020,7 @@ class CheckUnwantedDependenciesTest(unittest.TestCase):
     def testAllowedCppInclude(self):
         """Adding an allowed #include statement should pass cleanly."""
         mock_input_api = MockInputApi()
+        mock_input_api.is_committing = True
         mock_input_api.files = [
             MockFile('base/foo.cc',
                      ['#include "base/memory/raw_ptr.h"']),
@@ -7796,6 +8054,7 @@ class CheckUnwantedDependenciesTest(unittest.TestCase):
         and passed to checkdeps.
         """
         mock_input_api = MockInputApi()
+        mock_input_api.is_committing = True
         mock_input_api.files = [
             MockFile('base/foo.proto',
                      ['import \'chrome/browser/sync_entity.proto\';']),
@@ -7818,6 +8077,7 @@ class CheckUnwantedDependenciesTest(unittest.TestCase):
         includes and passed to checkdeps.
         """
         mock_input_api = MockInputApi()
+        mock_input_api.is_committing = True
         mock_input_api.files = [
             MockFile('base/foo.cc',
                      ['#include_next "chrome/browser/foo.h"']),
@@ -7840,6 +8100,7 @@ class CheckUnwantedDependenciesTest(unittest.TestCase):
         import public"foo.proto") should match.
         """
         mock_input_api = MockInputApi()
+        mock_input_api.is_committing = True
         mock_input_api.files = [
             MockFile('base/foo.proto',
                      ['import public"chrome/browser/foo.proto";']),
@@ -7862,6 +8123,7 @@ class CheckUnwantedDependenciesTest(unittest.TestCase):
         import"foo.proto") should match.
         """
         mock_input_api = MockInputApi()
+        mock_input_api.is_committing = True
         mock_input_api.files = [
             MockFile('base/foo.proto',
                      ['import"chrome/browser/foo.proto";']),
@@ -7884,6 +8146,7 @@ class CheckUnwantedDependenciesTest(unittest.TestCase):
         presubmit error.
         """
         mock_input_api = MockInputApi()
+        mock_input_api.is_committing = True
         mock_input_api.files = [
             MockFile('base/foo.proto',
                      ['import "chrome/browser/foo.proto";']),
@@ -8004,6 +8267,409 @@ class CheckUnwantedDependenciesTest(unittest.TestCase):
                 mock_input_api, MockOutputApi())
             self.assertEqual(1, len(results))
             self.assertEqual('error', results[0].type)
+
+    def testLinuxUploadSkipsDuplicateCppAndProtoErrors(self):
+        """On Linux uploads, C++/Proto DISALLOW errors are delegated to
+        CheckFullCheckdepsOnUpload, while TEMP_ALLOW warnings and Java errors
+        are still reported here.
+        """
+        mock_input_api = MockInputApi()
+        mock_input_api.platform = 'linux'
+        mock_input_api.is_committing = False
+        mock_input_api.cpu_count = 8
+        mock_input_api.files = [
+            MockFile(
+                'base/foo.cc',
+                [
+                    '#include "chrome/browser/foo.h"',
+                    '#include "temp/bar.h"',
+                ],
+            ),
+            MockFile(
+                'base/foo.proto',
+                [
+                    'import "chrome/browser/foo.proto";',
+                    'import "temp/bar.proto";',
+                ],
+            ),
+            MockFile('base/Foo.java', ['import bad.Bad;']),
+        ]
+        cpp_violations = [
+            ('base/foo.cc', Rule.DISALLOW, 'Illegal include: chrome/browser'),
+            ('base/foo.cc', Rule.TEMP_ALLOW, 'Temp allow: temp/bar.h'),
+        ]
+        proto_violations = [
+            ('base/foo.proto', Rule.DISALLOW, 'Illegal import: chrome/browser'),
+            ('base/foo.proto', Rule.TEMP_ALLOW, 'Temp allow: temp/bar.proto'),
+        ]
+        java_violations = [
+            ('base/Foo.java', Rule.DISALLOW, 'Illegal import: bad.Bad'),
+        ]
+        with mock.patch.object(
+            checkdeps.DepsChecker,
+            'CheckAddedCppIncludes',
+            return_value=cpp_violations,
+        ):
+            with mock.patch.object(
+                checkdeps.DepsChecker,
+                'CheckAddedProtoImports',
+                return_value=proto_violations,
+            ):
+                with mock.patch.object(
+                    checkdeps.DepsChecker,
+                    'CheckAddedJavaImports',
+                    return_value=java_violations,
+                ):
+                    results = PRESUBMIT.CheckUnwantedDependencies(
+                        mock_input_api, MockOutputApi()
+                    )
+
+        errors = [r for r in results if r.type == 'error']
+        warnings = [r for r in results if r.type == 'promptOrNotify']
+        self.assertEqual(1, len(errors))
+        self.assertEqual(1, len(errors[0].items))
+        self.assertIn(os.path.join('base', 'Foo.java'), errors[0].items[0])
+        self.assertEqual(1, len(warnings))
+        self.assertEqual(2, len(warnings[0].items))
+
+    def testFallbackUploadCasesKeepCppErrors(self):
+        """Non-Linux uploads, sub-repository uploads, Cog/non-git checkouts,
+        single-CPU hosts, and opted-out Linux uploads do not run full
+        checkdeps.py, so CheckUnwantedDependencies still reports C++ errors.
+        """
+        cases = (
+            ('win32', False, {}, 8, False, True),
+            ('darwin', False, {}, 8, False, True),
+            ('linux', True, {}, 8, False, True),
+            (
+                'linux',
+                False,
+                {'PRESUBMIT_SKIP_FULL_CHECKDEPS': '1'},
+                8,
+                False,
+                True,
+            ),
+            ('linux', False, {}, 1, False, True),
+            ('linux', False, {}, 8, True, True),
+            ('linux', False, {}, 8, False, False),
+        )
+        for platform, subrepo, environ, cpu_count, is_cog, has_git in cases:
+            mock_input_api = MockInputApi()
+            mock_input_api.platform = platform
+            mock_input_api.is_committing = False
+            mock_input_api.environ = environ
+            mock_input_api.cpu_count = cpu_count
+            if subrepo:
+                mock_input_api.change.RepositoryRoot = lambda: os.path.join(
+                    mock_input_api.PresubmitLocalPath(), 'clank'
+                )
+            elif is_cog:
+                cog_root = '/google/cog/cloud/user/ws/src'
+                mock_input_api.PresubmitLocalPath = lambda: cog_root
+                mock_input_api.change.RepositoryRoot = lambda: cog_root
+                mock_input_api.os_path.exists = lambda _: True
+            elif not has_git:
+                orig_exists = mock_input_api.os_path.exists
+                mock_input_api.os_path.exists = lambda p, _orig=orig_exists: (
+                    False if os.path.basename(p) == '.git' else _orig(p)
+                )
+            mock_input_api.files = [
+                MockFile('base/foo.cc', ['#include "chrome/browser/foo.h"']),
+            ]
+            # For the fake Cog path, mock DepsChecker so we don't try to read
+            # DEPS under /google/cog/cloud.
+            if is_cog:
+                disallow_rule = [
+                    (
+                        os.path.join(
+                            '/google/cog/cloud/user/ws/src', 'base', 'foo.cc'
+                        ),
+                        Rule.DISALLOW,
+                        'Illegal include: chrome/browser/foo.h',
+                    )
+                ]
+                with mock.patch.object(checkdeps, 'DepsChecker') as mock_cls:
+                    mock_cls.return_value.CheckAddedCppIncludes.return_value = (
+                        disallow_rule
+                    )
+                    results = PRESUBMIT.CheckUnwantedDependencies(
+                        mock_input_api, MockOutputApi()
+                    )
+            else:
+                results = PRESUBMIT.CheckUnwantedDependencies(
+                    mock_input_api, MockOutputApi()
+                )
+            case = (platform, subrepo, environ, cpu_count, is_cog, has_git)
+            self.assertEqual(1, len(results), case)
+            self.assertEqual('error', results[0].type, case)
+
+
+class CheckFullCheckdepsOnUploadTest(unittest.TestCase):
+    def _MakeInputApi(
+        self,
+        files,
+        platform='linux',
+        is_committing=False,
+        subrepo=False,
+        environ=None,
+        cpu_count=8,
+        is_cog=False,
+        has_git=True,
+    ):
+        mock_input_api = MockInputApi()
+        mock_input_api.platform = platform
+        mock_input_api.is_committing = is_committing
+        mock_input_api.cpu_count = cpu_count
+        if environ:
+            mock_input_api.environ = dict(environ)
+        if subrepo:
+            mock_input_api.change.RepositoryRoot = lambda: os.path.join(
+                mock_input_api.PresubmitLocalPath(), 'clank'
+            )
+        if is_cog:
+            cog_root = '/google/cog/cloud/user/ws/src'
+            mock_input_api.PresubmitLocalPath = lambda: cog_root
+            mock_input_api.change.RepositoryRoot = lambda: cog_root
+            mock_input_api.os_path.exists = lambda _: True
+        elif not has_git:
+            mock_input_api.os_path.exists = lambda _: False
+        mock_input_api.files = files
+        return mock_input_api
+
+    def testTriggerConditions(self):
+        should_run = [
+            ('edited DEPS', self._MakeInputApi([MockFile('ash/DEPS', [])])),
+            ('root DEPS', self._MakeInputApi([MockFile('DEPS', [])])),
+            (
+                'deleted DEPS',
+                self._MakeInputApi([MockFile('ash/DEPS', [], action='D')]),
+            ),
+            (
+                'C++ without includes',
+                self._MakeInputApi([MockFile('base/foo.cc', ['int x = 1;'])]),
+            ),
+            (
+                'header file',
+                self._MakeInputApi([MockFile('base/foo.h', ['int x;'])]),
+            ),
+            (
+                'proto without imports',
+                self._MakeInputApi(
+                    [MockFile('base/foo.proto', ['message M {}'])]
+                ),
+            ),
+            (
+                'opt-out env set to 0',
+                self._MakeInputApi(
+                    [MockFile('ash/DEPS', [])],
+                    environ={'PRESUBMIT_SKIP_FULL_CHECKDEPS': '0'},
+                ),
+            ),
+            (
+                'opt-out env set to false',
+                self._MakeInputApi(
+                    [MockFile('ash/DEPS', [])],
+                    environ={'PRESUBMIT_SKIP_FULL_CHECKDEPS': 'false'},
+                ),
+            ),
+        ]
+        for label, mock_input_api in should_run:
+            with mock.patch.object(
+                mock_input_api, 'RunTests', return_value=[]
+            ) as mock_run:
+                PRESUBMIT.CheckFullCheckdepsOnUpload(
+                    mock_input_api, MockOutputApi()
+                )
+                mock_run.assert_called_once()
+                cmds = mock_run.call_args[0][0]
+                self.assertEqual(1, len(cmds), label)
+                self.assertEqual('checkdeps', cmds[0].name, label)
+                root = mock_input_api.PresubmitLocalPath()
+                self.assertEqual(
+                    [
+                        mock_input_api.python3_executable,
+                        os.path.join(
+                            root, 'buildtools', 'checkdeps', 'checkdeps.py'
+                        ),
+                        '--root',
+                        root,
+                    ],
+                    cmds[0].cmd,
+                    label,
+                )
+
+        should_skip = [
+            (
+                'committing on Linux',
+                self._MakeInputApi(
+                    [MockFile('ash/DEPS', [])], is_committing=True
+                ),
+            ),
+            (
+                'opted out with 1',
+                self._MakeInputApi(
+                    [MockFile('ash/DEPS', [])],
+                    environ={'PRESUBMIT_SKIP_FULL_CHECKDEPS': '1'},
+                ),
+            ),
+            (
+                'opted out with true',
+                self._MakeInputApi(
+                    [MockFile('ash/DEPS', [])],
+                    environ={'PRESUBMIT_SKIP_FULL_CHECKDEPS': 'true'},
+                ),
+            ),
+            (
+                'Windows upload',
+                self._MakeInputApi(
+                    [MockFile('ash/DEPS', [])], platform='win32'
+                ),
+            ),
+            (
+                'macOS upload',
+                self._MakeInputApi(
+                    [MockFile('ash/DEPS', [])], platform='darwin'
+                ),
+            ),
+            (
+                'sub-repository upload',
+                self._MakeInputApi([MockFile('ash/DEPS', [])], subrepo=True),
+            ),
+            (
+                'single-CPU host',
+                self._MakeInputApi([MockFile('ash/DEPS', [])], cpu_count=1),
+            ),
+            (
+                'Cog workspace',
+                self._MakeInputApi([MockFile('ash/DEPS', [])], is_cog=True),
+            ),
+            (
+                'non-git checkout',
+                self._MakeInputApi([MockFile('ash/DEPS', [])], has_git=False),
+            ),
+            (
+                'non-relevant files',
+                self._MakeInputApi(
+                    [
+                        MockFile('foo.py', ['import os']),
+                        MockFile('README.md', ['hi']),
+                        MockFile('Foo.java', ['import a.B;']),
+                    ]
+                ),
+            ),
+            (
+                'deleted C++ and proto only',
+                self._MakeInputApi(
+                    [
+                        MockFile('base/foo.cc', [], action='D'),
+                        MockFile('base/foo.proto', [], action='D'),
+                    ]
+                ),
+            ),
+        ]
+        for label, mock_input_api in should_skip:
+            with mock.patch.object(mock_input_api, 'RunTests') as mock_run:
+                results = PRESUBMIT.CheckFullCheckdepsOnUpload(
+                    mock_input_api, MockOutputApi()
+                )
+                mock_run.assert_not_called()
+                self.assertEqual([], results, label)
+
+    def testEndToEnd(self):
+        """Verifies CheckFullCheckdepsOnUpload runs checkdeps.py against an
+        isolated git repository and catches DEPS edits, deletions, and syntax
+        errors.
+        """
+        git_cmd = 'git.bat' if os.name == 'nt' else 'git'
+        with tempfile.TemporaryDirectory() as temp_dir:
+            subprocess.run([git_cmd, 'init', '-q', temp_dir], check=True)
+            with open(os.path.join(temp_dir, 'DEPS'), 'w') as f:
+                f.write('include_rules = ["-disallowed", "+allowed"]\n')
+            os.makedirs(os.path.join(temp_dir, 'sub'))
+            with open(os.path.join(temp_dir, 'sub', 'a.cc'), 'w') as f:
+                f.write('#include "allowed/x.h"\n')
+            subprocess.run([git_cmd, '-C', temp_dir, 'add', '.'], check=True)
+
+            # Copy checkdeps scripts untracked so CheckFullCheckdepsOnUpload
+            # invokes checkdeps.py from PresubmitLocalPath() without scanning
+            # them.
+            dst_checkdeps = os.path.join(temp_dir, 'buildtools', 'checkdeps')
+            os.makedirs(dst_checkdeps)
+            for name in os.listdir(_CHECKDEPS_PATH):
+                if name.endswith('.py'):
+                    shutil.copy2(
+                        os.path.join(_CHECKDEPS_PATH, name),
+                        os.path.join(dst_checkdeps, name),
+                    )
+
+            def RunOnFiles(files):
+                mock_input_api = MockInputApi()
+                mock_input_api.platform = 'linux'
+                mock_input_api.is_committing = False
+                mock_input_api.cpu_count = 8
+                mock_input_api.PresubmitLocalPath = lambda: temp_dir
+                mock_input_api.change.RepositoryRoot = lambda: temp_dir
+                mock_input_api.files = files
+                return PRESUBMIT.CheckFullCheckdepsOnUpload(
+                    mock_input_api, MockOutputApi()
+                )
+
+            # Clean tree passes quietly without emitting a notification.
+            self.assertEqual(
+                [],
+                RunOnFiles([MockAffectedFile('DEPS', [], local_root=temp_dir)]),
+            )
+
+            # Tightening DEPS without touching sub/a.cc fails and explains the
+            # default and opt-out.
+            with open(os.path.join(temp_dir, 'DEPS'), 'w') as f:
+                f.write('include_rules = ["-disallowed", "-allowed"]\n')
+            results = RunOnFiles(
+                [MockAffectedFile('DEPS', [], local_root=temp_dir)]
+            )
+            self.assertEqual(1, len(results))
+            self.assertEqual('error', results[0].type)
+            self.assertIn(
+                'runs by default on Linux uploads', results[0].message
+            )
+            self.assertIn('PRESUBMIT_SKIP_FULL_CHECKDEPS=1', results[0].message)
+            self.assertIn('allowed/x.h', results[0].long_text)
+
+            # Adding sub/DEPS to allow it passes; deleting sub/DEPS fails.
+            sub_deps = os.path.join(temp_dir, 'sub', 'DEPS')
+            with open(sub_deps, 'w') as f:
+                f.write('include_rules = ["+allowed"]\n')
+            subprocess.run(
+                [git_cmd, '-C', temp_dir, 'add', 'sub/DEPS'], check=True
+            )
+            self.assertEqual(
+                [],
+                RunOnFiles(
+                    [MockAffectedFile('sub/DEPS', [], local_root=temp_dir)]
+                ),
+            )
+
+            os.remove(sub_deps)
+            results = RunOnFiles(
+                [
+                    MockAffectedFile(
+                        'sub/DEPS', [], action='D', local_root=temp_dir
+                    )
+                ]
+            )
+            self.assertEqual(1, len(results))
+            self.assertEqual('error', results[0].type)
+            self.assertIn('allowed/x.h', results[0].long_text)
+
+            # Syntax error in DEPS fails cleanly.
+            with open(os.path.join(temp_dir, 'DEPS'), 'w') as f:
+                f.write('include_rules = [\n')
+            results = RunOnFiles(
+                [MockAffectedFile('DEPS', [], local_root=temp_dir)]
+            )
+            self.assertEqual(1, len(results))
+            self.assertEqual('error', results[0].type)
+            self.assertIn('Error:', results[0].long_text)
 
 
 class ExtensionFastPathsTest(unittest.TestCase):

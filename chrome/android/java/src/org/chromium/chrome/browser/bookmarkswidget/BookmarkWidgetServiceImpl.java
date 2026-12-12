@@ -41,7 +41,6 @@ import org.chromium.build.annotations.Initializer;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
-import org.chromium.chrome.browser.IntentHandler;
 import org.chromium.chrome.browser.base.SplitCompatRemoteViewsService;
 import org.chromium.chrome.browser.bookmarks.BookmarkListEntry;
 import org.chromium.chrome.browser.bookmarks.BookmarkModel;
@@ -50,8 +49,9 @@ import org.chromium.chrome.browser.bookmarks.BookmarkNodeMaskBit;
 import org.chromium.chrome.browser.bookmarks.BookmarkUiPrefs;
 import org.chromium.chrome.browser.bookmarks.ImprovedBookmarkQueryHandler;
 import org.chromium.chrome.browser.init.ChromeBrowserInitializer;
+import org.chromium.chrome.browser.intents.BrowserIntentUtils;
 import org.chromium.chrome.browser.night_mode.SystemNightModeMonitor;
-import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
+import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.browser.ui.favicon.FaviconUtils;
 import org.chromium.components.bookmarks.BookmarkId;
@@ -61,6 +61,7 @@ import org.chromium.components.browser_ui.widget.RoundedIconGenerator;
 import org.chromium.components.favicon.IconType;
 import org.chromium.components.favicon.LargeIconBridge;
 import org.chromium.components.favicon.LargeIconBridge.LargeIconCallback;
+import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.ui.base.ViewUtils;
 import org.chromium.url.GURL;
 
@@ -86,8 +87,8 @@ import java.util.concurrent.atomic.AtomicReference;
 public class BookmarkWidgetServiceImpl extends SplitCompatRemoteViewsService.Impl {
     private static final String TAG = "BookmarkWidget";
     private static final String ACTION_CHANGE_FOLDER_SUFFIX = ".CHANGE_FOLDER";
-    private static final String PREF_CURRENT_FOLDER = "bookmarkswidget.current_folder";
-    private static final String EXTRA_FOLDER_ID = "folderId";
+    @VisibleForTesting static final String PREF_CURRENT_FOLDER = "bookmarkswidget.current_folder";
+    @VisibleForTesting static final String EXTRA_FOLDER_ID = "folderId";
 
     @UiThread
     @Override
@@ -115,12 +116,38 @@ public class BookmarkWidgetServiceImpl extends SplitCompatRemoteViewsService.Imp
         if (preferences != null) preferences.edit().clear().apply();
     }
 
+    private static boolean isActiveWidgetId(int widgetId) {
+        if (widgetId < 0) return false;
+        Context context = ContextUtils.getApplicationContext();
+        AppWidgetManager appWidgetManager = AppWidgetManager.getInstance(context);
+        if (appWidgetManager == null) return false;
+        int[] activeWidgetIds =
+                appWidgetManager.getAppWidgetIds(BookmarkWidgetProvider.getComponentName(context));
+        if (activeWidgetIds == null) return false;
+        for (int activeId : activeWidgetIds) {
+            if (activeId == widgetId) return true;
+        }
+        return false;
+    }
+
+    static @Nullable BookmarkId parseBookmarkId(@Nullable String bookmarkIdString) {
+        if (TextUtils.isEmpty(bookmarkIdString)) {
+            return null;
+        }
+        BookmarkId bookmarkId = BookmarkId.getBookmarkIdFromString(bookmarkIdString);
+        if (bookmarkId.getId() < 0 || !bookmarkId.toString().equals(bookmarkIdString)) {
+            return null;
+        }
+        return bookmarkId;
+    }
+
     static void changeFolder(Intent intent) {
         int widgetId = IntentUtils.safeGetIntExtra(intent, AppWidgetManager.EXTRA_APPWIDGET_ID, -1);
-        String serializedFolder = IntentUtils.safeGetStringExtra(intent, EXTRA_FOLDER_ID);
-        if (widgetId >= 0 && serializedFolder != null) {
+        BookmarkId folderId =
+                parseBookmarkId(IntentUtils.safeGetStringExtra(intent, EXTRA_FOLDER_ID));
+        if (folderId != null && isActiveWidgetId(widgetId)) {
             SharedPreferences prefs = getWidgetState(widgetId);
-            prefs.edit().putString(PREF_CURRENT_FOLDER, serializedFolder).apply();
+            prefs.edit().putString(PREF_CURRENT_FOLDER, folderId.toString()).apply();
             redrawWidget(widgetId);
         }
     }
@@ -160,11 +187,11 @@ public class BookmarkWidgetServiceImpl extends SplitCompatRemoteViewsService.Imp
 
         @UiThread
         @Initializer
-        public void initialize(final BookmarkId folderId, BookmarkLoaderCallback callback) {
+        public void initialize(
+                Profile profile, final BookmarkId folderId, BookmarkLoaderCallback callback) {
             mCallback = callback;
-            mBookmarkModel =
-                    BookmarkModel.getForProfile(ProfileManager.getLastUsedRegularProfile());
-            mBookmarkUiPrefs = new BookmarkUiPrefs(ChromeSharedPreferences.getInstance());
+            mBookmarkModel = BookmarkModel.getForProfile(profile);
+            mBookmarkUiPrefs = new BookmarkUiPrefs(UserPrefs.get(profile));
             mQueryHandler =
                     new ImprovedBookmarkQueryHandler(
                             mBookmarkModel,
@@ -225,6 +252,7 @@ public class BookmarkWidgetServiceImpl extends SplitCompatRemoteViewsService.Imp
         private int mIconColor;
 
         // Accessed only on the UI thread
+        private Profile mProfile;
         private BookmarkModel mBookmarkModel;
         private @Nullable BookmarkModelObserver mBookmarkModelObserver;
         private final RoundedIconGenerator mIconGenerator;
@@ -260,9 +288,9 @@ public class BookmarkWidgetServiceImpl extends SplitCompatRemoteViewsService.Imp
                 RecordUserAction.record("BookmarkNavigatorWidgetAdded");
             }
 
-            mBookmarkModel =
-                    BookmarkModel.getForProfile(ProfileManager.getLastUsedRegularProfile());
-            mLargeIconBridge = new LargeIconBridge(ProfileManager.getLastUsedRegularProfile());
+            mProfile = ProfileManager.getLastUsedRegularProfile();
+            mBookmarkModel = BookmarkModel.getForProfile(mProfile);
+            mLargeIconBridge = new LargeIconBridge(mProfile);
             mBookmarkModelObserver =
                     new BookmarkModelObserver() {
                         @Override
@@ -360,6 +388,7 @@ public class BookmarkWidgetServiceImpl extends SplitCompatRemoteViewsService.Imp
                     TaskTraits.UI_DEFAULT,
                     () ->
                             bookmarkLoader.initialize(
+                                    mProfile,
                                     folderId,
                                     (@Nullable BookmarkItem folder,
                                             @Nullable BookmarkItem parent,
@@ -545,7 +574,8 @@ public class BookmarkWidgetServiceImpl extends SplitCompatRemoteViewsService.Imp
 
                 fillIn = new Intent(Intent.ACTION_VIEW);
                 fillIn.putExtra(
-                        IntentHandler.EXTRA_PAGE_TRANSITION_BOOKMARK_ID, item.getId().toString());
+                        BrowserIntentUtils.EXTRA_PAGE_TRANSITION_BOOKMARK_ID,
+                        item.getId().toString());
                 if (!item.getUrl().isEmpty()) {
                     fillIn.addCategory(Intent.CATEGORY_BROWSABLE)
                             .setData(Uri.parse(item.getUrl().getSpec()));

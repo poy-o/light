@@ -92,6 +92,26 @@ interface PageHandlerFactory {
   // Creates and binds a new PageHandler to handle calls from the WebUI page.
   CreatePageHandler(
       pending_remote<Page> page, pending_receiver<PageHandler> handler);
+
+  // Called once at load by a page that the browser may move to another
+  // browser window, instead of `CreatePageHandler()` here and in
+  // `searchbox.mojom`. The browser then creates the page's handlers itself:
+  // it calls `client` once the popup is attached to a window, and again after
+  // each move to another window.
+  ConnectWindowSessionClient(pending_remote<WindowSessionClient> client);
+};
+
+// Implemented by the page of a classic or full popup to receive its page
+// handlers from the browser.
+interface WindowSessionClient {
+  // Gives the page the handlers for the browser window that now embeds the
+  // popup. They replace the ones from an earlier call, which the browser
+  // destroyed when the popup left its previous window.
+  BindWindowSession(
+      pending_remote<searchbox.mojom.PageHandler> searchbox_handler,
+      pending_receiver<searchbox.mojom.Page> searchbox_page,
+      pending_remote<PageHandler> popup_handler,
+      pending_receiver<Page> popup_page);
 };
 
 enum OmniboxEscapeAction {
@@ -150,6 +170,12 @@ interface PageHandler {
   // Notifies the browser that the user has pasted text into the Omnibox.
   // Discards the call if `sequence_number` is stale.
   OnPaste(string text, gfx.mojom.Range selection, uint32 sequence_number);
+
+  // Notifies the browser that the user accepted the default match's additional
+  // text, replacing the input's text with `text` (its `fill_into_edit`) and
+  // putting the caret at its end, without rerunning autocomplete.
+  // Discards the call if `sequence_number` is stale.
+  OnAcceptAdditionalText(string text, uint32 sequence_number);
 
   // Notifies the browser that the user has cut or copied text from the Omnibox.
   // Discards the call if `sequence_number` is stale.

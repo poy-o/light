@@ -12,12 +12,13 @@ import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.transit.Station;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.incognito.IncognitoUtils;
+import org.chromium.chrome.browser.settings.MainSettings;
 import org.chromium.chrome.test.transit.CtaAppMenuFacility;
 import org.chromium.chrome.test.transit.Journeys;
 import org.chromium.chrome.test.transit.ntp.IncognitoNewTabPageStation;
 import org.chromium.chrome.test.transit.ntp.RegularNewTabPageStation;
 import org.chromium.chrome.test.transit.quick_delete.QuickDeleteDialogFacility;
-import org.chromium.chrome.test.transit.settings.SettingsStation;
+import org.chromium.chrome.test.transit.settings.SettingsFacility;
 import org.chromium.chrome.test.transit.ui.ModalDialogFacility;
 
 import java.util.Collections;
@@ -109,7 +110,8 @@ public class TabSwitcherAppMenuFacility<HostStationT extends TabSwitcherStation>
 
     /** Select "New tab" from the app menu. */
     public RegularNewTabPageStation openNewTab() {
-        return mNewTab.scrollToAndSelectTo().arriveAt(createNewTabPageStation());
+        return mNewTab.scrollToAndSelectTo()
+                .reach(RegularNewTabPageStation.newBuilder().inNewTab());
     }
 
     /** Select "New Incognito tab" or "New Incognito Window" from the app menu. */
@@ -121,7 +123,7 @@ public class TabSwitcherAppMenuFacility<HostStationT extends TabSwitcherStation>
         } else {
             return mNewIncognitoTab
                     .scrollToAndSelectTo()
-                    .arriveAt(createNewIncognitoTabPageStation());
+                    .reach(IncognitoNewTabPageStation.newBuilder().inNewTab());
         }
     }
 
@@ -132,8 +134,8 @@ public class TabSwitcherAppMenuFacility<HostStationT extends TabSwitcherStation>
     }
 
     /** Select "Settings" from the app menu. */
-    public SettingsStation openSettings() {
-        return mSettings.scrollToAndSelectTo().arriveAt(createSettingsStation());
+    public SettingsFacility<MainSettings> openSettings() {
+        return mSettings.scrollToAndSelectTo().reach(SettingsFacility.showing(MainSettings.class));
     }
 
     /** Select "Close all tabs" from the app menu. */

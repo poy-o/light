@@ -41,7 +41,6 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/regional_capabilities/regional_capabilities_service_factory.h"
-#include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/ssl/https_upgrades_util.h"
 #include "chrome/browser/subscription_eligibility/subscription_eligibility_service_factory.h"
@@ -132,7 +131,6 @@
 #include "components/optimization_guide/core/optimization_guide_features.h"
 #include "components/password_manager/core/common/password_manager_features.h"
 #include "components/performance_manager/public/features.h"
-#include "components/permissions/features.h"
 #include "components/personal_context/core/personal_context_eligibility_service.h"
 #include "components/personal_context/core/personal_context_types.h"
 #include "components/pref_registry/pref_registry_syncable.h"
@@ -141,14 +139,13 @@
 #include "components/safe_browsing/core/common/features.h"
 #include "components/search_engines/search_engine_choice/search_engine_choice_switches.h"
 #include "components/search_engines/search_engines_switches.h"
-#include "components/search_engines/template_url_service.h"
+#include "components/signin/public/base/signin_buildflags.h"
 #include "components/signin/public/base/signin_pref_names.h"
 #include "components/signin/public/base/signin_switches.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/subscription_eligibility/subscription_eligibility_service.h"
 #include "components/sync/base/features.h"
 #include "components/wallet/core/browser/walletable_permission_utils.h"
-#include "content/public/browser/isolated_web_apps_policy.h"
 #include "content/public/browser/url_data_source.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui.h"
@@ -157,7 +154,6 @@
 #include "crypto/crypto_buildflags.h"
 #include "printing/buildflags/buildflags.h"
 #include "services/device/public/cpp/device_features.h"
-#include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/public_buildflags.h"
 #include "ui/base/interaction/element_identifier.h"
 #include "ui/webui/tracked_element/tracked_element_handler_document_singleton.h"
@@ -202,6 +198,7 @@
 #include "chrome/browser/ui/webui/settings/settings_default_browser_handler.h"
 #include "chrome/browser/ui/webui/settings/settings_manage_profile_handler.h"
 #include "chrome/browser/ui/webui/settings/system_handler.h"
+#include "chrome/browser/ui/webui/whats_new/whats_new_util.h"
 #include "components/language/core/common/language_experiments.h"
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
@@ -340,6 +337,13 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
                                                profile->GetPrefs()->GetBoolean(
                                                    prefs::kSigninAllowed));
 
+#if BUILDFLAG(ENABLE_DICE_SUPPORT)
+  html_source->AddBoolean("replaceManageProfileWithDialog",
+                          switches::IsManageProfileDialogEnabled());
+#else
+  html_source->AddBoolean("replaceManageProfileWithDialog", false);
+#endif
+
   html_source->AddBoolean("shouldUseMetricsConsentRestructure",
                           metrics::MetricsReportingChoiceService::
                               ShouldUseMetricsConsentRestructure());
@@ -364,11 +368,9 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
         ->FetchPriceEmailPref();
   }
 
-  TemplateURLService* template_url_service =
-      TemplateURLServiceFactory::GetForProfile(profile);
   html_source->AddBoolean(
       "showSearchAggregatorSuggest",
-      template_url_service->GetEnterpriseSearchAggregatorEngine());
+      settings_utils::ShouldShowSearchAggregatorSuggest(profile));
 
   regional_capabilities::RegionalCapabilitiesService* regional_capabilties =
       regional_capabilities::RegionalCapabilitiesServiceFactory::GetForProfile(
@@ -404,7 +406,7 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
 
   html_source->AddBoolean(
       "enableKeyboardLockPrompt",
-      base::FeatureList::IsEnabled(permissions::features::kKeyboardLockPrompt));
+      settings_utils::IsKeyboardLockContentSettingEnabled());
 
 #if BUILDFLAG(ENABLE_COMPOSE)
   const bool compose_enabled = ComposeEnabling::IsEnabledForProfile(profile);
@@ -499,7 +501,7 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
 
   html_source->AddBoolean(
       "enableCapturedSurfaceControl",
-      base::FeatureList::IsEnabled(blink::features::kCapturedSurfaceControl));
+      settings_utils::IsCapturedSurfaceControlContentSettingEnabled());
 
 #if BUILDFLAG(ENABLE_SMART_CARD)
   html_source->AddBoolean(
@@ -508,8 +510,9 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
 #endif
 
 #if BUILDFLAG(IS_CHROMEOS)
-  html_source->AddBoolean("enableWebPrintingContentSetting",
-                          content::AreIsolatedWebAppsEnabled(profile));
+  html_source->AddBoolean(
+      "enableWebPrintingContentSetting",
+      settings_utils::IsWebPrintingContentSettingEnabled(profile));
 #endif
 
 #if BUILDFLAG(IS_WIN) && BUILDFLAG(GOOGLE_CHROME_BRANDING)
@@ -530,10 +533,15 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
 
   html_source->AddBoolean(
       "enableWebAppInstallation",
-      base::FeatureList::IsEnabled(blink::features::kWebAppInstallation));
+      settings_utils::IsWebAppInstallationContentSettingEnabled());
 
   html_source->AddBoolean("enableLocalNetworkAccessSetting",
                           settings_utils::IsLocalNetworkAccessSettingEnabled());
+
+  html_source->AddBoolean(
+      "siteDetailsHighlightConfiguredPermissions",
+      base::FeatureList::IsEnabled(
+          features::kSiteDetailsHighlightConfiguredPermissions));
 
   // Autofill
   const auto& autofill_client =
@@ -673,9 +681,6 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
 
   html_source->AddString("aiSettingsSection", ai_settings_section);
   html_source->AddBoolean("glicDisallowedByAdmin", glic_disallowed_by_admin);
-  html_source->AddBoolean(
-      "showGeicDevicePolicyToggle",
-      glic::GetGlicProviderSpec(profile).CanSwitchBetweenGeminiProviders());
 
   html_source->AddBoolean(
       "showAutofillAiControl",
@@ -687,6 +692,10 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
   bool show_dictation_control =
       dictation_keyed_service &&
       dictation_keyed_service->ShouldShowSettingsPage();
+  html_source->AddBoolean(
+      "showDictationOnDeviceSetting",
+      show_dictation_control &&
+          base::FeatureList::IsEnabled(dictation::kDictationOnDeviceSetting));
 
   std::pair<const std::string_view, bool> optimization_guide_features[] = {
       {"showComposeControl", compose_visible},
@@ -741,6 +750,12 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
   show_ai_features_section = true;
 #endif  // BUILDFLAG(GOOGLE_CHROME_BRANDING)
 
+  const bool show_agents_settings =
+      base::FeatureList::IsEnabled(features::kAgents) &&
+      profile->IsRegularProfile();
+  html_source->AddBoolean("showAgentsSettings", show_agents_settings);
+  show_ai_features_section |= show_agents_settings;
+
   // Within the AI subpage are separate sections for Glic, for GEIC, and for all
   // other AI features. The visibility of these is separately controlled, but
   // we want to show the subpage if any of them are enabled.
@@ -750,13 +765,9 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
   html_source->AddBoolean("showAiPageAiFeatureSection",
                           show_ai_features_section);
 
-  bool show_batch_upload_promo =
-      SyncServiceFactory::GetForProfile(profile) != nullptr;
-#if BUILDFLAG(ENABLE_DICE_SUPPORT)
-  show_batch_upload_promo &=
-      base::FeatureList::IsEnabled(syncer::kUnoPhase2FollowUp);
-#endif
-  html_source->AddBoolean("showBatchUploadPromo", show_batch_upload_promo);
+  html_source->AddBoolean(
+      "showBatchUploadPromo",
+      SyncServiceFactory::GetForProfile(profile) != nullptr);
 
   html_source->AddBoolean(
       "searchSettingsUpdate",
@@ -768,6 +779,9 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
   html_source->AddString(
       "settingsRefresh2026",
       features::IsSettingsRefresh2026Enabled() ? "settings-refresh-2026" : "");
+#if !BUILDFLAG(IS_CHROMEOS)
+  html_source->AddBoolean("showWhatsNewChip", whats_new::IsEnabled());
+#endif
   html_source->AddBoolean("enableSettingsSearch2026",
                           features::IsSettingsSearch2026Enabled());
 
@@ -780,6 +794,9 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
   html_source->AddString(
       "webuiRefresh2026",
       features::IsWebuiRefresh2026Enabled() ? "webui-refresh-2026" : "");
+  html_source->AddString(
+      "webuiRefresh2027",
+      features::IsSettingsRefresh2026Enabled() ? "webui-refresh-2027" : "");
 
   html_source->AddBoolean(
       "showUniversalOptOutSettings",

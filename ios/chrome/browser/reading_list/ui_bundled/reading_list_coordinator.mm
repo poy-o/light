@@ -68,6 +68,7 @@
 #import "ios/chrome/browser/shared/ui/table_view/table_view_navigation_controller_constants.h"
 #import "ios/chrome/browser/shared/ui/util/pasteboard_util.h"
 #import "ios/chrome/browser/sharing/ui_bundled/sharing_coordinator.h"
+#import "ios/chrome/browser/sharing/ui_bundled/sharing_coordinator_delegate.h"
 #import "ios/chrome/browser/sharing/ui_bundled/sharing_params.h"
 #import "ios/chrome/browser/signin/model/account_preview_data_service_factory.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
@@ -98,6 +99,7 @@
                                       ReadingListListViewControllerAudience,
                                       ReadingListListViewControllerDelegate,
                                       ReadingListMenuProvider,
+                                      SharingCoordinatorDelegate,
                                       SigninPromoViewConsumer,
                                       SigninPromoViewMediatorDelegate,
                                       UIAdaptivePresentationControllerDelegate>
@@ -142,6 +144,8 @@
   // Coordinator to display the "Set a reminder" screen for the user's current
   // tab.
   ReminderNotificationsCoordinator* _reminderNotificationsCoordinator;
+  // Factory creating reading list table items and their accessibility actions.
+  ReadingListListItemFactory* _itemFactory;
 }
 
 #pragma mark - ChromeCoordinator
@@ -158,14 +162,13 @@
   // Create the mediator.
   ReadingListModel* model = ReadingListModelFactory::GetForProfile(profile);
   _syncService = SyncServiceFactory::GetForProfile(profile);
-  ReadingListListItemFactory* itemFactory =
-      [[ReadingListListItemFactory alloc] init];
+  _itemFactory = [[ReadingListListItemFactory alloc] init];
   FaviconLoader* faviconLoader =
       IOSChromeFaviconLoaderFactory::GetForProfile(profile);
   self.mediator = [[ReadingListMediator alloc] initWithModel:model
                                                  syncService:_syncService
                                                faviconLoader:faviconLoader
-                                             listItemFactory:itemFactory];
+                                             listItemFactory:_itemFactory];
   // Initialize services.
   _sceneHandler =
       HandlerForProtocol(self.browser->GetCommandDispatcher(), SceneCommands);
@@ -174,6 +177,7 @@
       std::make_unique<AuthenticationServiceObserverBridge>(_authService, self);
   _identityManager = IdentityManagerFactory::GetForProfile(profile);
   _prefService = profile->GetPrefs();
+  _itemFactory.delegate = self;
 
   // Create the table.
   self.tableViewController = [[ReadingListTableViewController alloc] init];
@@ -186,7 +190,7 @@
 
   self.tableViewController.menuProvider = self;
 
-  itemFactory.accessibilityDelegate = self.tableViewController;
+  _itemFactory.accessibilityDelegate = self.tableViewController;
 
   // Present RecentTabsNavigationController.
   self.navigationController = [[TableViewNavigationController alloc]
@@ -266,8 +270,11 @@
   [self.mediator disconnect];
   self.mediator = nil;
 
-  [self.sharingCoordinator stop];
-  self.sharingCoordinator = nil;
+  _itemFactory.delegate = nil;
+  _itemFactory.accessibilityDelegate = nil;
+  _itemFactory = nil;
+
+  [self stopSharingCoordinator];
 
   [_reminderNotificationsCoordinator stop];
   _reminderNotificationsCoordinator = nil;
@@ -289,6 +296,7 @@
 - (void)dealloc {
   CHECK(!_authServiceObserverBridge);
   CHECK(!self.mediator);
+  CHECK(!_itemFactory);
 }
 
 #pragma mark - ReadingListListViewControllerAudience
@@ -708,13 +716,23 @@
       [[SharingParams alloc] initWithURL:URL
                                    title:title
                                 scenario:SharingScenario::ReadingListEntry];
-  [self.sharingCoordinator stop];
-  self.sharingCoordinator = [[SharingCoordinator alloc]
+  [self stopSharingCoordinator];
+  SharingCoordinator* coordinator = [[SharingCoordinator alloc]
       initWithBaseViewController:self.tableViewController
                          browser:self.browser
                           params:params
                       sourceItem:view];
-  [self.sharingCoordinator start];
+  coordinator.delegate = self;
+  self.sharingCoordinator = coordinator;
+  [coordinator start];
+}
+
+// Stops and releases `self.sharingCoordinator`.
+- (void)stopSharingCoordinator {
+  SharingCoordinator* coordinator = self.sharingCoordinator;
+  coordinator.delegate = nil;
+  [coordinator stop];
+  self.sharingCoordinator = nil;
 }
 
 // Returns YES if the user cannot turn on sync for enterprise policy reasons.
@@ -734,6 +752,13 @@
         IDS_IOS_SIGNIN_PROMO_REVIEW_READING_LIST_SETTINGS);
   }
   return l10n_util::GetNSString(IDS_IOS_SIGNIN_PROMO_READING_LIST);
+}
+
+#pragma mark - SharingCoordinatorDelegate
+
+- (void)sharingCoordinatorShouldStop:(SharingCoordinator*)coordinator {
+  CHECK_EQ(self.sharingCoordinator, coordinator);
+  [self stopSharingCoordinator];
 }
 
 #pragma mark - ReadingListListItemFactoryDelegate

@@ -55,6 +55,8 @@ DEFINE_VARIATION_PARAM(kIPHAndroidBottomBarEducation,
                        "IPH_AndroidBottomBarEducation");
 DEFINE_VARIATION_PARAM(kIPHAndroidBottomBarEducationTooltips,
                        "IPH_AndroidBottomBarEducationTooltips");
+DEFINE_VARIATION_PARAM(kIPHAndroidBottomBarGlicStandalone,
+                       "IPH_AndroidBottomBarGlicStandalone");
 DEFINE_VARIATION_PARAM(kIPHAndroidTabDeclutter, "IPH_AndroidTabDeclutter");
 DEFINE_VARIATION_PARAM(kIPHAndroidVerticalTabsNewLabel,
                        "IPH_AndroidVerticalTabsNewLabel");
@@ -372,6 +374,8 @@ DEFINE_VARIATION_PARAM(kIPHiOSDefaultBrowserBannerPromoFeature,
                        "IPH_iOSDefaultBrowserBannerPromoFeature");
 DEFINE_VARIATION_PARAM(kIPHiOSDefaultBrowserOffCyclePromoFeature,
                        "IPH_iOSDefaultBrowserOffCyclePromo");
+DEFINE_VARIATION_PARAM(kIPHiOSDeferredFirstRunFeature,
+                       "IPH_iOSDeferredFirstRunFeature");
 DEFINE_VARIATION_PARAM(kIPHiOSReminderNotificationsOverflowMenuBubbleFeature,
                        "IPH_iOSReminderNotificationsOverflowMenuBubbleFeature");
 DEFINE_VARIATION_PARAM(
@@ -407,7 +411,6 @@ DEFINE_VARIATION_PARAM(kIPHiOSGeminiImageRemixFeature,
                        "IPH_iOSGeminiImageRemixFeature");
 DEFINE_VARIATION_PARAM(kIPHiOSGeminiWhatCanGeminiDo,
                        "IPHiOSGeminiWhatCanGeminiDo");
-DEFINE_VARIATION_PARAM(kIPHiOSNewIAPromoFeature, "IPH_iOSNewIAPromoFeature");
 DEFINE_VARIATION_PARAM(kIPHiOSBottomOmniboxFeature,
                        "IPH_iOSBottomOmniboxFeature");
 DEFINE_VARIATION_PARAM(kIPHiOSPinMostVisitedSiteFeature,
@@ -453,6 +456,8 @@ DEFINE_VARIATION_PARAM(kIPHGMCLocalMediaCastingFeature,
 DEFINE_VARIATION_PARAM(kIPHGMCSaveVideoFrameFeature, "IPH_GMCSaveVideoFrame");
 DEFINE_VARIATION_PARAM(kIPHGlassFrameOptInFeature, "IPH_GlassFrameOptIn");
 DEFINE_VARIATION_PARAM(kIPHGlassFrameOptOutFeature, "IPH_GlassFrameOptOut");
+DEFINE_VARIATION_PARAM(kIPHGlicAskGeminiWayfindingFeature,
+                       "IPH_GlicAskGeminiWayfinding");
 DEFINE_VARIATION_PARAM(kIPHGlicPromoFeature, "IPH_GlicPromo");
 DEFINE_VARIATION_PARAM(kIPHGlicTrustFirstOnboardingShortcutSnoozePromoFeature,
                        "IPH_GlicTrustFirstOnboardingShortcutSnoozePromo");
@@ -715,6 +720,7 @@ inline constexpr flags_ui::FeatureEntry::FeatureVariation
         VARIATION_ENTRY(kIPHAndroidBottomBarAddressBar),
         VARIATION_ENTRY(kIPHAndroidBottomBarEducation),
         VARIATION_ENTRY(kIPHAndroidBottomBarEducationTooltips),
+        VARIATION_ENTRY(kIPHAndroidBottomBarGlicStandalone),
         VARIATION_ENTRY(kIPHAndroidTabDeclutter),
         VARIATION_ENTRY(kIPHAndroidVerticalTabsNewLabel),
         VARIATION_ENTRY(kIPHAndroidVerticalTabsPromoFeature),
@@ -841,6 +847,7 @@ inline constexpr flags_ui::FeatureEntry::FeatureVariation
         VARIATION_ENTRY(kIPHiOSContextualPanelSampleModelFeature),
         VARIATION_ENTRY(kIPHiOSDefaultBrowserBannerPromoFeature),
         VARIATION_ENTRY(kIPHiOSDefaultBrowserOverflowMenuBadgeFeature),
+        VARIATION_ENTRY(kIPHiOSDeferredFirstRunFeature),
         VARIATION_ENTRY(kIPHiOSDockingPromoFeature),
         VARIATION_ENTRY(kIPHiOSDownloadAutoDeletionFeature),
         VARIATION_ENTRY(kIPHiOSGeminiContextualCueChip),
@@ -854,7 +861,6 @@ inline constexpr flags_ui::FeatureEntry::FeatureVariation
         VARIATION_ENTRY(kIPHiOSLensKeyboardFeature),
         VARIATION_ENTRY(kIPHiOSLensOverlayEntrypointTipFeature),
         VARIATION_ENTRY(kIPHiOSLensOverlayEscapeHatchTipFeature),
-        VARIATION_ENTRY(kIPHiOSNewIAPromoFeature),
         VARIATION_ENTRY(kIPHiOSOverflowMenuCustomizationFeature),
         VARIATION_ENTRY(kIPHIOSPageActionMenu),
         VARIATION_ENTRY(kIPHiOSPinMostVisitedSiteFeature),
@@ -928,6 +934,7 @@ inline constexpr flags_ui::FeatureEntry::FeatureVariation
         VARIATION_ENTRY(kIPHExplicitBrowserSigninPreferenceRememberedFeature),
         VARIATION_ENTRY(kIPHGlassFrameOptInFeature),
         VARIATION_ENTRY(kIPHGlassFrameOptOutFeature),
+        VARIATION_ENTRY(kIPHGlicAskGeminiWayfindingFeature),
         VARIATION_ENTRY(kIPHGlicPromoFeature),
         VARIATION_ENTRY(kIPHGlicTrustFirstOnboardingShortcutSnoozePromoFeature),
         VARIATION_ENTRY(kIPHGlicTryItFeature),

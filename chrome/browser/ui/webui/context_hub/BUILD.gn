@@ -16,14 +16,6 @@ mojom("mojo_bindings") {
     {
       types = [
         {
-          mojom = "browser.context_hub.mojom.AutoTodoStatus"
-          cpp = "::context_hub::AutoTodoEntry::Status"
-        },
-        {
-          mojom = "browser.context_hub.mojom.AutoTodoGroup"
-          cpp = "::context_hub::ThirdPartyData::GroupType"
-        },
-        {
           mojom = "browser.context_hub.mojom.GmailReference"
           cpp = "::context_hub::GmailReference"
         },
@@ -40,26 +32,6 @@ mojom("mojo_bindings") {
           cpp = "::context_hub::SourceReference"
         },
         {
-          mojom = "browser.context_hub.mojom.FirstPartyData"
-          cpp = "::context_hub::FirstPartyData"
-        },
-        {
-          mojom = "browser.context_hub.mojom.ThirdPartyData"
-          cpp = "::context_hub::ThirdPartyData"
-        },
-        {
-          mojom = "browser.context_hub.mojom.AutoTodoData"
-          cpp = "::std::variant<::context_hub::FirstPartyData, ::context_hub::ThirdPartyData>"
-        },
-        {
-          mojom = "browser.context_hub.mojom.AutoTodoItem"
-          cpp = "::context_hub::AutoTodoEntry"
-        },
-        {
-          mojom = "browser.context_hub.mojom.AutoTodosGenerationMetadata"
-          cpp = "::context_hub::AutoTodosGenerationMetadata"
-        },
-        {
           mojom = "browser.context_hub.mojom.EntryType"
           cpp = "::context_hub::MemoryBankType"
         },
@@ -70,6 +42,38 @@ mojom("mojo_bindings") {
         {
           mojom = "browser.context_hub.mojom.SmartSearchResult"
           cpp = "::personal_context::proto::SmartSearchItem"
+        },
+        {
+          mojom = "browser.context_hub.mojom.ProjectCardKind"
+          cpp = "::personal_context::proto::ProjectCard::Kind"
+        },
+        {
+          mojom = "browser.context_hub.mojom.ProjectCardStatus"
+          cpp = "::personal_context::proto::ProjectCard::Status"
+        },
+        {
+          mojom = "browser.context_hub.mojom.ProjectPendingActionType"
+          cpp = "::personal_context::proto::ProjectCard::PendingAction::Type"
+        },
+        {
+          mojom = "browser.context_hub.mojom.ProjectPendingAction"
+          cpp = "::personal_context::proto::ProjectCard::PendingAction"
+        },
+        {
+          mojom = "browser.context_hub.mojom.ProjectHighlight"
+          cpp = "::personal_context::proto::ProjectCard::Highlight"
+        },
+        {
+          mojom = "browser.context_hub.mojom.ProjectResource"
+          cpp = "::personal_context::proto::ProjectCard::Resource"
+        },
+        {
+          mojom = "browser.context_hub.mojom.CalendarDate"
+          cpp = "::personal_context::proto::Date"
+        },
+        {
+          mojom = "browser.context_hub.mojom.ProjectCard"
+          cpp = "::personal_context::proto::ProjectCard"
         },
         {
           mojom = "browser.context_hub.mojom.ChatReference"
@@ -112,6 +116,7 @@ source_set("context_hub_page_handler") {
 
   deps = [
     "//chrome/browser/context_hub",
+    "//chrome/browser/context_hub/project_resume",
     "//chrome/browser/favicon",
     "//chrome/browser/history",
     "//chrome/browser/page_image_service",
@@ -124,6 +129,7 @@ source_set("context_hub_page_handler") {
     "//components/keyed_service/core",
     "//components/page_image_service",
     "//components/page_image_service/mojom:mojo_bindings",
+    "//components/personal_context/proto:personal_context_proto",
     "//components/sessions",
     "//skia",
   ]
@@ -182,8 +188,6 @@ source_set("context_hub") {
   if (!is_android) {
     public_deps += [ "//chrome/browser/launchpad/mojom:mojo_bindings" ]
     deps += [
-      "//chrome/browser/glic",
-      "//chrome/browser/glic/actor",
       "//chrome/browser/launchpad",
       "//chrome/browser/ui/webui:favicon_source",
       "//chrome/browser/ui/webui/launchpad",

@@ -446,7 +446,8 @@ class PasswordControllerTest : public PlatformTest {
     autofill::PasswordFormGenerationData generation_data = {form_id, field_id,
                                                             FieldRendererId()};
     [passwordController_.sharedPasswordController
-        formEligibleForGenerationFound:generation_data];
+        formEligibleForGenerationFound:generation_data
+                            forFrameId:GetMainWebFrameId()];
     __block BOOL block_was_called = NO;
     [passwordController_.sharedPasswordController
         injectGeneratedPasswordForFormId:FormRendererId(1)
@@ -2314,6 +2315,29 @@ TEST_F(PasswordControllerTest, PasswordManagerManualFillingAssistanceMetric) {
 
   histogram_tester.ExpectUniqueSample("PasswordManager.FillingAssistance",
                                       FillingAssistance::kManual, 1);
+}
+
+// Verifies that `-webStateDestroyed:` disconnects the shared controller before
+// resetting the password manager.
+TEST_F(PasswordControllerTest,
+       WebStateDestroyedDisconnectsSharedControllerBeforeResettingManager) {
+  ASSERT_NE(passwordController_.passwordManager, nullptr);
+  ASSERT_EQ(passwordController_.sharedPasswordController.formHelper.delegate,
+            passwordController_.sharedPasswordController);
+
+  weak_client_ = nullptr;
+  [passwordController_ webStateDestroyed:web_state()];
+
+  EXPECT_EQ(passwordController_.passwordManager, nullptr);
+  EXPECT_EQ(passwordController_.sharedPasswordController.formHelper.delegate,
+            nil);
+
+  // Calling `-webStateDestroyed:` on the already-disconnected shared controller
+  // must be a safe no-op.
+  [passwordController_.sharedPasswordController webStateDestroyed:web_state()];
+
+  // Complete WebState destruction cleanly.
+  web_state_.reset();
 }
 
 // Test case data for form submission detection testing after form removals.

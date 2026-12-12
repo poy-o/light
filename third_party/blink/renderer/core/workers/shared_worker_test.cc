@@ -37,9 +37,11 @@
 #include "third_party/blink/public/mojom/worker/shared_worker_host.mojom-blink.h"
 #include "third_party/blink/public/platform/task_type.h"
 #include "third_party/blink/public/platform/web_fetch_client_settings_object.h"
+#include "third_party/blink/public/platform/web_isolated_world_info.h"
 #include "third_party/blink/public/platform/web_policy_container.h"
 #include "third_party/blink/public/web/web_shared_worker.h"
 #include "third_party/blink/public/web/web_shared_worker_client.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_union_sharedworkeroptions_string.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_union_trustedscripturl_usvstring.h"
 #include "third_party/blink/renderer/core/dom/events/event.h"
@@ -57,11 +59,16 @@
 #include "third_party/blink/renderer/core/workers/shared_worker_global_scope.h"
 #include "third_party/blink/renderer/core/workers/shared_worker_thread.h"
 #include "third_party/blink/renderer/core/workers/worker_or_worklet_global_scope.h"
+#include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
+#include "third_party/blink/renderer/platform/bindings/exception_code.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
+#include "third_party/blink/renderer/platform/bindings/script_state.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/heap/persistent.h"
 #include "third_party/blink/renderer/platform/heap/thread_state.h"
+#include "third_party/blink/renderer/platform/loader/fetch/loader_freeze_mode.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_fetcher.h"
+#include "third_party/blink/renderer/platform/loader/fetch/resource_fetcher_properties.h"
 #include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
 #include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
 #include "third_party/blink/renderer/platform/weborigin/kurl.h"
@@ -693,22 +700,22 @@ class WebSharedWorkerMixedContentUseCounterTest : public testing::Test {
   }
 
   template <typename Func>
-  void RunOnWorkerThread(Func&& func) {
+  void RunOnWorkerThread(Func&& func,
+                         TaskType task_type = TaskType::kInternalDefault) {
     base::RunLoop run_loop;
     base::OnceClosure quit_closure = run_loop.QuitClosure();
     SharedWorkerThread* worker_thread =
         static_cast<WebSharedWorkerImpl*>(worker_.get())
             ->GetWorkerThreadForTesting();
     ASSERT_TRUE(worker_thread);
-    worker_thread->GetTaskRunner(TaskType::kInternalDefault)
-        ->PostTask(
-            FROM_HERE, base::BindLambdaForTesting([&]() {
-              base::ScopedClosureRunner quit_runner(std::move(quit_closure));
-              auto* global_scope =
-                  To<SharedWorkerGlobalScope>(worker_thread->GlobalScope());
-              ASSERT_TRUE(global_scope);
-              func(*global_scope);
-            }));
+    worker_thread->GetTaskRunner(task_type)->PostTask(
+        FROM_HERE, base::BindLambdaForTesting([&]() {
+          base::ScopedClosureRunner quit_runner(std::move(quit_closure));
+          auto* global_scope =
+              To<SharedWorkerGlobalScope>(worker_thread->GlobalScope());
+          ASSERT_TRUE(global_scope);
+          func(*global_scope);
+        }));
     run_loop.Run();
   }
 
@@ -806,6 +813,36 @@ TEST_F(WebSharedWorkerMixedContentUseCounterTest,
   EXPECT_FALSE(host_.HasUsedFeature(WebFeature::kMixedContentInSharedWorker));
 }
 
+TEST_F(WebSharedWorkerMixedContentUseCounterTest,
+       FreezeUsesStrictLoaderFreezeModeAndResumeRestoresExecution) {
+  StartWorker(KURL("https://example.com/worker.js"),
+              KURL("https://example.com/"),
+              /*is_constructor_secure_context=*/true);
+
+  worker_->Freeze();
+
+  // TaskType::kInternalTest runs inside the worker's nested freeze loop.
+  RunOnWorkerThread(
+      [](SharedWorkerGlobalScope& global_scope) {
+        EXPECT_TRUE(global_scope.IsContextFrozenOrPaused());
+        EXPECT_FALSE(global_scope.is_in_back_forward_cache());
+        EXPECT_EQ(LoaderFreezeMode::kStrict,
+                  global_scope.GetLoaderFreezeMode());
+        EXPECT_EQ(LoaderFreezeMode::kStrict,
+                  global_scope.Fetcher()->GetProperties().FreezeMode());
+      },
+      TaskType::kInternalTest);
+
+  worker_->Resume();
+  RunOnWorkerThread([](SharedWorkerGlobalScope& global_scope) {
+    EXPECT_FALSE(global_scope.IsContextFrozenOrPaused());
+    EXPECT_FALSE(global_scope.is_in_back_forward_cache());
+    EXPECT_EQ(LoaderFreezeMode::kNone, global_scope.GetLoaderFreezeMode());
+    EXPECT_EQ(LoaderFreezeMode::kNone,
+              global_scope.Fetcher()->GetProperties().FreezeMode());
+  });
+}
+
 class SharedWorkerEarlyAbortTest : public PageTestBase {
  public:
   void SetUp() override {
@@ -814,9 +851,10 @@ class SharedWorkerEarlyAbortTest : public PageTestBase {
   }
 
   SharedWorker* CreateWorker(const String& url,
-                             ExceptionState& exception_state) {
+                             ExceptionState& exception_state,
+                             ScriptState* script_state = nullptr) {
     return SharedWorker::Create(
-        GetFrame().DomWindow(),
+        script_state ? script_state : ToScriptStateForMainWorld(&GetFrame()),
         MakeGarbageCollected<V8UnionTrustedScriptURLOrUSVString>(url),
         MakeGarbageCollected<V8UnionSharedWorkerOptionsOrString>(
             g_empty_string),
@@ -878,6 +916,86 @@ TEST_F(SharedWorkerEarlyAbortTest,
 
   ThreadState::Current()->CollectAllGarbageForTesting();
   EXPECT_FALSE(weak_worker);
+}
+
+TEST_F(SharedWorkerEarlyAbortTest,
+       StorageRestrictedIsolatedWorldBlocksSharedWorkerCreation) {
+  constexpr int32_t kBlockedWorldId = 34;
+  WebIsolatedWorldInfo info;
+  info.is_restricted = true;
+  SetIsolatedWorldInfo(kBlockedWorldId, info);
+  base::ScopedClosureRunner reset_world(blink::BindOnce([] {
+    SetIsolatedWorldInfo(kBlockedWorldId, WebIsolatedWorldInfo());
+    ClearIsolatedWorldRestrictionForTesting(kBlockedWorldId);
+  }));
+
+  LocalFrame& frame = GetFrame();
+  ScriptState* main_state = ToScriptStateForMainWorld(&frame);
+  ScriptState* blocked_state =
+      ToScriptState(&frame, *DOMWrapperWorld::EnsureIsolatedWorld(
+                                main_state->GetIsolate(), kBlockedWorldId));
+  {
+    ScriptState::Scope scope(blocked_state);
+    DummyExceptionStateForTesting shared_ec;
+    EXPECT_EQ(CreateWorker("https://example.test/shared.js", shared_ec,
+                           blocked_state),
+              nullptr);
+    EXPECT_EQ(shared_ec.CodeAs<DOMExceptionCode>(),
+              DOMExceptionCode::kSecurityError);
+    EXPECT_EQ(shared_ec.Message(),
+              "SharedWorker creation is disabled in this isolated world.");
+  }
+  EXPECT_FALSE(GetDocument().IsUseCounted(WebFeature::kSharedWorkerStart));
+}
+
+TEST_F(SharedWorkerEarlyAbortTest,
+       StorageRestrictedIsolatedWorldBlocksSharedWorkerBeforeTrustedTypes) {
+  constexpr int32_t kBlockedWorldId = 34;
+  WebIsolatedWorldInfo info;
+  info.is_restricted = true;
+  SetIsolatedWorldInfo(kBlockedWorldId, info);
+  base::ScopedClosureRunner reset_world(blink::BindOnce([] {
+    SetIsolatedWorldInfo(kBlockedWorldId, WebIsolatedWorldInfo());
+    ClearIsolatedWorldRestrictionForTesting(kBlockedWorldId);
+  }));
+
+  NavigateTo(
+      KURL("https://example.test/"),
+      {{"Content-Security-Policy", "require-trusted-types-for 'script'"}});
+
+  LocalFrame& frame = GetFrame();
+  ScriptState* main_state = ToScriptStateForMainWorld(&frame);
+  ScriptState* blocked_state =
+      ToScriptState(&frame, *DOMWrapperWorld::EnsureIsolatedWorld(
+                                main_state->GetIsolate(), kBlockedWorldId));
+  {
+    ScriptState::Scope scope(blocked_state);
+    DummyExceptionStateForTesting blocked_ec;
+    EXPECT_EQ(CreateWorker("https://example.test/shared.js", blocked_ec,
+                           blocked_state),
+              nullptr);
+    EXPECT_EQ(blocked_ec.CodeAs<DOMExceptionCode>(),
+              DOMExceptionCode::kSecurityError);
+    EXPECT_EQ(blocked_ec.Message(),
+              "SharedWorker creation is disabled in this isolated world.");
+  }
+  EXPECT_FALSE(GetDocument().IsUseCounted(WebFeature::kSharedWorkerStart));
+  EXPECT_FALSE(
+      GetDocument().IsUseCounted(WebFeature::kTrustedTypesAssignmentError));
+
+  // Verify Trusted Types is enforced for the main world.
+  {
+    ScriptState::Scope scope(main_state);
+    DummyExceptionStateForTesting main_ec;
+    EXPECT_EQ(
+        CreateWorker("https://example.test/shared.js", main_ec, main_state),
+        nullptr);
+    EXPECT_TRUE(main_ec.HadException());
+    EXPECT_NE(main_ec.CodeAs<DOMExceptionCode>(),
+              DOMExceptionCode::kSecurityError);
+  }
+  EXPECT_TRUE(
+      GetDocument().IsUseCounted(WebFeature::kTrustedTypesAssignmentError));
 }
 
 }  // namespace blink

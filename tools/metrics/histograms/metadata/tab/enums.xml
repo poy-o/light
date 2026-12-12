@@ -53,6 +53,17 @@ chromium-metrics-reviews@google.com.
 
 <!-- LINT.ThenChange(//chrome/android/java/src/org/chromium/chrome/browser/compositor/layouts/phone/AnimationFreezeChecker.java:AnimationState) -->
 
+<!-- LINT.IfChange(ArchivedTabCleanupGate) -->
+
+<enum name="ArchivedTabCleanupGate">
+  <int value="0" label="Live archived selector"/>
+  <int value="1" label="Teardown snapshot"/>
+  <int value="2" label="Unknown (aborted)"/>
+  <int value="3" label="Incognito exempt"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/tabwindow/internal/android/java/src/org/chromium/chrome/browser/tabwindow/TabWindowManagerImpl.java:ArchivedTabCleanupGate) -->
+
 <!-- LINT.IfChange(AttemptFastKillForDiscardResult) -->
 
 <enum name="AttemptFastKillForDiscardResult">
@@ -200,6 +211,7 @@ chromium-metrics-reviews@google.com.
   <int value="9" label="Group un-shared from UI"/>
   <int value="10" label="Open from toast action"/>
   <int value="11" label="Opened from projects panel"/>
+  <int value="12" label="Opened from restore tabs promo"/>
 </enum>
 
 <!-- LINT.ThenChange(//components/saved_tab_groups/public/types.h:OpeningSource) -->
@@ -450,6 +462,8 @@ chromium-metrics-reviews@google.com.
   <int value="3" label="Tree too deep error"/>
   <int value="4" label="Unknown collection type error"/>
   <int value="5" label="Missing root node with tabs error"/>
+  <int value="6" label="Orphaned tabs"/>
+  <int value="7" label="Database error"/>
 </enum>
 
 <!-- LINT.ThenChange(//chrome/browser/tab/tab_storage_type.h:StorageLoadWarningCode) -->
@@ -527,7 +541,7 @@ chromium-metrics-reviews@google.com.
   <int value="5" label="Active tab unpinned"/>
   <int value="6" label="Tab group header dragged into window"/>
   <int value="7" label="Active tab group changed or ungrouped"/>
-  <int value="8" label="Tab outside focused group closed"/>
+  <int value="8" label="Tab outside focused group closed (Deprecated)"/>
   <int value="9" label="Tab context menu ('Unfocus tab group')"/>
   <int value="10" label="Tab group created or opened"/>
   <int value="11" label="Bookmarks bar context menu ('Unfocus group')"/>
@@ -535,6 +549,8 @@ chromium-metrics-reviews@google.com.
   <int value="13" label="Organizer panel context menu ('Unfocus group')"/>
   <int value="14" label="Tab group header unfocus button"/>
   <int value="15" label="Tab outside focused group activated"/>
+  <int value="16" label="Focused group detached or moved to another window"/>
+  <int value="17" label="Last tab removed or moved from focused group"/>
 </enum>
 
 <!-- LINT.ThenChange(//chrome/browser/ui/tabs/tab_enums.h:TabGroupFocusExitReason) -->
@@ -727,6 +743,8 @@ chromium-metrics-reviews@google.com.
   <int value="3" label="TabContextMenu"/>
   <int value="4" label="MacViewMenu"/>
   <int value="5" label="WhatsNew"/>
+  <int value="6" label="IPH"/>
+  <int value="7" label="UndoInfoBar"/>
 </enum>
 
 <!-- LINT.ThenChange(//chrome/browser/ui/tabs/vertical_tab_strip_metrics.h:VerticalTabStripEntryPoint) -->

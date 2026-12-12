@@ -138,7 +138,6 @@ V nasprotnem primeru bodo to blokirale nastavitve zasebnosti. S tem bo vsebina, 
 <translation id="1227224963052638717">Neznan pravilnik</translation>
 <translation id="1227677022489889280">Navedite razlog za premik (obvezno)</translation>
 <translation id="1228893227497259893">Napačni identifikator subjekta</translation>
-<translation id="122989279399348496">Ko ste prijavljeni, lahko <ph name="DOMAIN" /> na podprtih spletnih mestih potrdi <ph name="EMAIL" />, da vam ni treba preverjati nabiralnika za prejeto pošto</translation>
 <translation id="1230244617745022071"><ph name="SOURCE" /> (samodejno zaznano)</translation>
 <translation id="1232569758102978740">Brez naslova</translation>
 <translation id="1234539281285007945">Polje <ph name="FIELD_1" /> je obvezno</translation>
@@ -204,7 +203,6 @@ V nasprotnem primeru bodo to blokirale nastavitve zasebnosti. S tem bo vsebina, 
           <ph name="LIST_ITEM" />ponudniku internetnih storitev.
         <ph name="END_LIST" /></translation>
 <translation id="133753543318803399">Država izdajateljica</translation>
-<translation id="1337692097987160377">Deli ta zavihek z drugimi</translation>
 <translation id="1339601241726513588">Domena za prijavo:</translation>
 <translation id="1340482604681802745">Naslov za prevzem</translation>
 <translation id="1343830902827845050">Prijava v Chrome</translation>
@@ -547,7 +545,6 @@ V nasprotnem primeru bodo to blokirale nastavitve zasebnosti. S tem bo vsebina, 
 <translation id="1919367280705858090">Pomoč pri določenem sporočilu o napaki</translation>
 <translation id="1919526244108283799">400 x 600 mm</translation>
 <translation id="192020519938775529">{COUNT,plural, =0{Brez}=1{1 spletno mesto}one{# spletno mesto}two{# spletni mesti}few{# spletna mesta}other{# spletnih mest}}</translation>
-<translation id="192095259937375524">Gumb za deljenje zavihka, aktivirajte, če želite ta zavihek deliti z drugimi tako, da delite povezavo, ustvarite kodo QR, ga predvajate oziroma na kak drug način</translation>
 <translation id="1924727005275031552">Novo</translation>
 <translation id="1927930548546198515">Chrome beleži, kako uporabljate to funkcijo, na primer vaše zahteve in vedenje, ko sprejmete ali prezrete predloge</translation>
 <translation id="1932098463447129402">Ne pred</translation>
@@ -861,6 +858,7 @@ V nasprotnem primeru bodo to blokirale nastavitve zasebnosti. S tem bo vsebina, 
 <translation id="2413528052993050574">Strežniku ni uspelo dokazati, da je <ph name="DOMAIN" />; njegovo varnostno potrdilo je bilo morda preklicano. Razlog za to je lahko napačna konfiguracija ali napadalčevo prestrezanje povezave.</translation>
 <translation id="2414676293664737497">Markdown</translation>
 <translation id="2414886740292270097">Temno</translation>
+<translation id="2425492359998362660">Nepodpisano</translation>
 <translation id="2429702686644080813">Prijavite se, če želite shraniti videoposnetek</translation>
 <translation id="2429716554270894715">Fabric (Waterproof)</translation>
 <translation id="2436186046335138073">Dovoli gostitelju <ph name="HANDLER_HOSTNAME" /> odpreti vse povezave za <ph name="PROTOCOL" />?</translation>
@@ -1024,6 +1022,7 @@ V nasprotnem primeru bodo to blokirale nastavitve zasebnosti. S tem bo vsebina, 
 <translation id="2679659833697380">Vaši podatki so shranjeni v napravi</translation>
 <translation id="2683195745483370038">Najdeni so bili drugi rezultati</translation>
 <translation id="2686919536310834199">Pošlji povratne informacije za funkcijo »Pomoč pri pisanju«.</translation>
+<translation id="2687416458665007743">Preberite več in upravljajte v nastavitvah</translation>
 <translation id="2687555958734450033">Najustreznejše</translation>
 <translation id="2688186765492306706">500 x 760 mm</translation>
 <translation id="2688969097326701645">Da, nadaljuj</translation>
@@ -1174,6 +1173,7 @@ V nasprotnem primeru bodo to blokirale nastavitve zasebnosti. S tem bo vsebina, 
 <translation id="2962073860865348475">12 x 18 palcev</translation>
 <translation id="2965779286557330949">Samo še nekaj sekund …</translation>
 <translation id="2967098518029543669">shranite ga v računu Google</translation>
+<translation id="2970246374182665350">Ko ste prijavljeni, lahko <ph name="DOMAIN" /> na podprtih spletnih mestih potrdi <ph name="EMAIL" />, da vam ni treba preverjati nabiralnika za prejeto pošto. <ph name="SETTINGS_LINK" /></translation>
 <translation id="2972581237482394796">&amp;Uveljavi</translation>
 <translation id="2974468223369775963">Te številke IBAN ni bilo mogoče shraniti v računu Google. Namesto tega je shranjena v Chromu v tej napravi. Chrome vas bo ob naslednji uporabi te številke IBAN znova vprašal.</translation>
 <translation id="297667759942911166">Sodelujte v skupinah zavihkov</translation>
@@ -1312,7 +1312,6 @@ V nasprotnem primeru bodo to blokirale nastavitve zasebnosti. S tem bo vsebina, 
 <translation id="3196374699162453920">Koda rezervacije</translation>
 <translation id="3196902089458890316">Želite vedno deliti ustrezne zavihke za boljše odgovore?</translation>
 <translation id="3197136577151645743">Lahko zahteva, da izve, kdaj aktivno uporabljate napravo.</translation>
-<translation id="3201749168732432347">Ponudbe in kartice zvestobe</translation>
 <translation id="3202497928925179914"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, pritisnite tabulatorko, nato Enter, če želite upravljati, kateri podatki se sinhronizirajo v Chromovih nastavitvah.</translation>
 <translation id="3203025201812691413">Polje za URL ne sme biti prazno</translation>
 <translation id="320323717674993345">Prekliči plačilo</translation>
@@ -2104,7 +2103,6 @@ V nasprotnem primeru bodo to blokirale nastavitve zasebnosti. S tem bo vsebina, 
 <translation id="447665707681730621"><ph name="BUBBLE_MESSAGE" />. <ph name="LEARN_MORE_TEXT" /></translation>
 <translation id="4477350412780666475">Naslednja skladba</translation>
 <translation id="4480760608050410381">Video MP4</translation>
-<translation id="4487815908577379452">Izpolnjevanje ponudb in kartic zvestobe</translation>
 <translation id="4489023393592172404">Kuverta Kaku 4</translation>
 <translation id="4489977488133295402">Potrdite, da ste to vi, za samodejno izpolnjevanje plačilnih sredstev</translation>
 <translation id="4490717597759821841">A7</translation>
@@ -2916,6 +2914,7 @@ V nasprotnem primeru bodo to blokirale nastavitve zasebnosti. S tem bo vsebina, 
 <translation id="5841007907672481419">S spletnega mesta <ph name="TYPE_1" /></translation>
 <translation id="5843987376989109187">Ta jezik še ni podprt.
     <ph name="BEGIN_LINK" />Več o tem<ph name="END_LINK" /></translation>
+<translation id="5847430652732393677">Vaša organizacija nadzira omrežni promet</translation>
 <translation id="5848445080378515710">Ko pregledate naročilo, se morate prijaviti v račun pri ponudniku <ph name="BNPL_ISSUER_NAME" /> ali ga ustvariti. Ta račun bo samodejno povezan v Google Denarnici.</translation>
 <translation id="5848916806551637625">Račun Pix bo povezan z računom <ph name="ACCOUNT_EMAIL" />. Zaznavanje kode Pix lahko izklopite v <ph name="BEGIN_LINK1" />Chromovih nastavitvah<ph name="END_LINK1" />.</translation>
 <translation id="5851548754964597211">Seznam zavihkov</translation>
@@ -3344,6 +3343,7 @@ V nasprotnem primeru bodo to blokirale nastavitve zasebnosti. S tem bo vsebina, 
 <translation id="654687379535971584"><ph name="ORIGIN" /> – <ph name="DESTINATION" /></translation>
 <translation id="6547208576736763147">Dvojno luknjanje na levi</translation>
 <translation id="6550245281449521513">Zaklepanje miške ni dovoljeno</translation>
+<translation id="6550289909915742225">Ponudbe in nagrade</translation>
 <translation id="6551737294564628267"><ph name="ATTRIBUTE_NAME" />, novo</translation>
 <translation id="6552244083450538912">Vaša dejavnost je morda vidna: spletnim mestom, ki jih obiščete, delodajalcu ali šoli, ponudniku internetnih storitev</translation>
 <translation id="6552566579578780089">Plačila</translation>
@@ -3832,7 +3832,6 @@ Dodatne podrobnosti:
 <translation id="7399616692258236448">Zahteve za lokacijo so samodejno blokirane za vsa spletna mesta, razen tiste z vašim dovoljenjem</translation>
 <translation id="7400418766976504921">URL</translation>
 <translation id="7402375256128852434">Dodajte nedavne zavihke</translation>
-<translation id="7403392780200267761">Delite ta zavihek z drugimi tako, da delite povezavo, ustvarite kodo QR, ga predvajate oziroma na kak drug način.</translation>
 <translation id="7403591733719184120">Naprava <ph name="DEVICE_NAME" /> je upravljana</translation>
 <translation id="7404785524901232736">{NUM_SOURCES,plural, =1{Predlog je odstranjen. Izvirni vir ne bo izbrisan.}one{Predlog je odstranjen. Izvirni viri ne bodo izbrisani.}two{Predlog je odstranjen. Izvirni viri ne bodo izbrisani.}few{Predlog je odstranjen. Izvirni viri ne bodo izbrisani.}other{Predlog je odstranjen. Izvirni viri ne bodo izbrisani.}}</translation>
 <translation id="7405878640835614059">Skrbnik <ph name="ENROLLMENT_DOMAIN" /> je namestil aplikacije zaradi dodatnih funkcij. Aplikacije imajo dostop do nekaterih vaših podatkov.</translation>
@@ -4635,6 +4634,7 @@ Dodatne podrobnosti:
 <translation id="8755125092386286553">A4x9</translation>
 <translation id="875657606603537618">vdelana vsebina</translation>
 <translation id="8757526089434340176">Na voljo je ponudba Googla Pay</translation>
+<translation id="8757610766390556726">Izpolnjevanje ponudb in nagrad</translation>
 <translation id="8758529215314160755">Ime lahko uredite <ph name="BEGIN_LINK" />v računu Google<ph name="END_LINK" /> <ph name="ACCOUNT" /></translation>
 <translation id="8759274551635299824">Ta kartica je potekla</translation>
 <translation id="87601671197631245">To spletno mesto uporablja zastarelo varnostno konfiguracijo, zaradi česar so lahko vaši podatki ob pošiljanju temu spletnemu mestu izpostavljeni (npr. gesla, sporočila ali številke kreditnih kartic).</translation>
@@ -4785,7 +4785,6 @@ Dodatne podrobnosti:
 <translation id="901834265349196618">e-pošta</translation>
 <translation id="90196294733273307">Prikazano je bilo pogovorno okno s podatki o kreditni kartici</translation>
 <translation id="9020742383383852663">A8</translation>
-<translation id="9021429684248523859"><ph name="SHARE_THIS_PAGE_FOCUSED_FRIENDLY_MATCH_TEXT" />, pritisnite tabulatorko, nato Enter, če želite ta zavihek deliti z drugimi tako, da delite povezavo, ustvarite kodo QR, ga predvajate oziroma na kak drug način.</translation>
 <translation id="902590795160480390">Nalaganje PDF-ja</translation>
 <translation id="9026253329950610248">Google Spletna mesta</translation>
 <translation id="9027020981272345766">Preizkusite Chrome Enterprise Core</translation>

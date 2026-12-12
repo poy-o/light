@@ -21,6 +21,7 @@
 #import "base/metrics/histogram_functions.h"
 #import "base/metrics/user_metrics.h"
 #import "base/path_service.h"
+#import "base/process/current_process.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/task/sequenced_task_runner.h"
 #import "base/task/single_thread_task_runner.h"
@@ -207,6 +208,11 @@ void IOSChromeMainParts::ApplyFeatureList() {
 }
 
 void IOSChromeMainParts::PreCreateThreads() {
+  // Identify this process as the browser process so TrackNameRecorder emits
+  // the proper process type and name on both Blink and non-Blink iOS builds.
+  base::CurrentProcess::GetInstance().SetProcessType(
+      base::CurrentProcessType::PROCESS_BROWSER);
+
 #if !BUILDFLAG(USE_BLINK)
   // Initialize Perfetto tracing before threads are spawned so the
   // TrackNameRecorder can capture and name the new background threads.
@@ -297,11 +303,6 @@ void IOSChromeMainParts::PostCreateThreads() {
 void IOSChromeMainParts::PreMainMessageLoopRun() {
   application_context_->PreMainMessageLoopRun();
 
-  // Retrieve first run information for future use.
-  base::ThreadPool::PostTask(
-      FROM_HERE, {base::MayBlock(), base::TaskPriority::BEST_EFFORT},
-      base::BindOnce(&FirstRun::LoadSentinelInfo));
-
   // ContentSettingsPattern need to be initialized before creating the
   // ProfileIOS.
   ContentSettingsPattern::SetNonWildcardDomainNonPortSchemes({});
@@ -382,6 +383,16 @@ void IOSChromeMainParts::PreMainMessageLoopRun() {
 }
 
 void IOSChromeMainParts::PostMainMessageLoopRun() {
+#if !BUILDFLAG(USE_BLINK)
+  // IOSTracingController is a NoDestructor singleton (Blink builds use the
+  // content layer for Perfetto tracing instead). Shut down its stack sampling
+  // profiler here while ThreadPool is still alive, before WebMainLoop tears
+  // down ThreadPool, so TracingProfileBuilder can clean up its trace writer.
+  if (IOSTracingController::HasInstance()) {
+    IOSTracingController::GetInstance().Shutdown();
+  }
+#endif
+
   TranslateServiceIOS::Shutdown();
 
   segmentation_platform::UkmDatabaseClientHolder::GetClientInstance(nullptr)

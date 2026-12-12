@@ -13,8 +13,6 @@
 #import "base/strings/strcat.h"
 #import "base/task/sequenced_task_runner.h"
 #import "base/time/time.h"
-#import "ios/chrome/browser/default_browser/model/features.h"
-#import "ios/chrome/browser/default_browser/model/utils.h"
 #import "ios/chrome/browser/picture_in_picture/public/picture_in_picture_configuration.h"
 #import "ios/chrome/browser/picture_in_picture/ui/picture_in_picture_mutator.h"
 #import "ios/chrome/browser/picture_in_picture/ui/picture_in_picture_player_view.h"
@@ -44,10 +42,6 @@ constexpr CGFloat kPlayPauseButtonPointSize = 25.0;
 NSString* accessibilityLabel(PictureInPictureFeature feature) {
   switch (feature) {
     case PictureInPictureFeature::kDefaultBrowser:
-      if (IsDefaultBrowserPipTextVideoEnabled()) {
-        return l10n_util::GetNSString(
-            IDS_IOS_DEFAULT_BROWSER_PIP_TEXT_VIDEO_ACCESSIBILITY_DESCRIPTION);
-      }
       return l10n_util::GetNSString(
           IDS_IOS_DEFAULT_BROWSER_PIP_ACCESSIBILITY_ANNOUNCEMENT);
   }
@@ -260,7 +254,10 @@ NSString* accessibilityLabel(PictureInPictureFeature feature) {
   [self.contentView addGestureRecognizer:tapGesture];
   self.contentView.userInteractionEnabled = YES;
 
-  self.contentView.accessibilityElements = @[ _playerView, _playPauseButton ];
+  // List `_playPauseButton` before the full-bleed `_playerView` so
+  // accessibility hit-testing (Voice Control item names and VoiceOver touch
+  // exploration) hits the button instead of the video container.
+  self.contentView.accessibilityElements = @[ _playPauseButton, _playerView ];
 
   [self showControls];
 }
@@ -271,16 +268,33 @@ NSString* accessibilityLabel(PictureInPictureFeature feature) {
   _playPauseButton.alpha = alpha;
 }
 
+// Notifies assistive technologies after a control visibility transition ends.
+- (void)notifyAccessibilityLayoutChangedIfFinished:(BOOL)finished {
+  if (finished) {
+    UIAccessibilityPostNotification(UIAccessibilityLayoutChangedNotification,
+                                    nil);
+  }
+}
+
+// Animates the controls overlay and play/pause button to `alpha` and notifies
+// assistive technologies after the transition ends.
+- (void)animateControlsToAlpha:(CGFloat)alpha {
+  __weak __typeof(self) weakSelf = self;
+  [UIView animateWithDuration:kControlsAnimationDuration
+      animations:^{
+        [weakSelf setControlsAlpha:alpha];
+      }
+      completion:^(BOOL finished) {
+        [weakSelf notifyAccessibilityLayoutChangedIfFinished:finished];
+      }];
+}
+
 // Shows controls with animation and auto-hides after a delay.
 - (void)showControls {
-  __weak __typeof(self) weakSelf = self;
-
-  [UIView animateWithDuration:kControlsAnimationDuration
-                   animations:^{
-                     [weakSelf setControlsAlpha:1.0];
-                   }];
+  [self animateControlsToAlpha:1.0];
 
   // Cancel any pending hide task and schedule a new one.
+  __weak __typeof(self) weakSelf = self;
   _hideControlsClosure.Reset(base::BindOnce(^{
     [weakSelf hideControls];
   }));
@@ -296,12 +310,7 @@ NSString* accessibilityLabel(PictureInPictureFeature feature) {
 - (void)hideControls {
   // Cancel any pending hide task if we are hiding manually.
   _hideControlsClosure.Cancel();
-
-  __weak __typeof(self) weakSelf = self;
-  [UIView animateWithDuration:kControlsAnimationDuration
-                   animations:^{
-                     [weakSelf setControlsAlpha:0.0];
-                   }];
+  [self animateControlsToAlpha:0.0];
 }
 
 // Toggles controls visibility.
@@ -370,8 +379,11 @@ NSString* accessibilityLabel(PictureInPictureFeature feature) {
     return;
   }
 
-  // Hide controls when player view or play/pause button is unfocused.
-  if (unfocusedElement == _playerView || unfocusedElement == _playPauseButton) {
+  // Hide controls when focus leaves the video, unless VoiceOver is running so
+  // `_playPauseButton` remains reachable on forward swipes.
+  if (!UIAccessibilityIsVoiceOverRunning() &&
+      (unfocusedElement == _playerView ||
+       unfocusedElement == _playPauseButton)) {
     [self hideControls];
   }
 }

@@ -7,27 +7,30 @@
 
 #include <memory>
 
+#include "base/functional/callback_forward.h"
+#include "base/time/time.h"
 #include "build/build_config.h"
 #include "content/common/content_export.h"
+#include "content/public/browser/desktop_media_id.h"
 
 static_assert(BUILDFLAG(IS_MAC));
 
 #if defined(__OBJC__)
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 
+#include <cstdint>
 #include <optional>
+#include <vector>
 
+#include "base/functional/callback.h"
 #include "base/memory/weak_ptr.h"
 #include "base/task/single_thread_task_runner.h"
-#include "base/time/time.h"
 #include "base/timer/elapsed_timer.h"
 #include "base/timer/timer.h"
 #include "content/browser/media/capture/native_screen_capture_picker.h"
 #include "content/public/browser/desktop_capture.h"
-#include "content/public/browser/desktop_media_id.h"
 #include "content/public/browser/screenlock_observer.h"
 #include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
-#include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
 #include "third_party/webrtc/modules/desktop_capture/desktop_capturer.h"
 
 @class PickerObserver;
@@ -42,6 +45,11 @@ class SkBitmap;
 namespace content {
 
 class NativeScreenCapturePicker;
+
+namespace desktop_capture {
+class RetainedNativeScreenCaptureSession;
+class ScreenshotCaptureRequest;
+}  // namespace desktop_capture
 
 // Tracks whether an `Open()` attempt reached any terminal `RequestOutcome`,
 // allowing comparison of `kOpened` against `kOutcomeRecorded` within a single
@@ -77,9 +85,23 @@ enum class SCContentSharingPickerRequestOutcome {
 CONTENT_EXPORT std::unique_ptr<NativeScreenCapturePicker>
 CreateNativeScreenCapturePickerMac();
 
-CONTENT_EXPORT void CaptureScreenshotFromMacNativePicker(
+// Captures a single screenshot for `session_id` on the active
+// `NativeScreenCapturePickerMac` instance and invokes `callback` asynchronously
+// on the calling sequence. Destroying the returned handle (on the calling
+// sequence) drops `callback`.
+CONTENT_EXPORT std::unique_ptr<desktop_capture::ScreenshotCaptureRequest>
+CaptureScreenshotFromMacNativePicker(
     DesktopMediaID::Id session_id,
     base::OnceCallback<void(const ::SkBitmap&)> callback);
+
+// Retains `session_id` for repeated screenshots on the active
+// `NativeScreenCapturePickerMac` instance and returns a handle that captures
+// from it and releases it on destruction. Returns nullptr if there is no active
+// picker instance or the session cannot be retained. Must be called on the UI
+// thread.
+std::unique_ptr<desktop_capture::RetainedNativeScreenCaptureSession>
+CreateMacRetainedNativeScreenCaptureSession(DesktopMediaID::Id session_id,
+                                            base::TimeDelta idle_timeout);
 
 #if defined(__OBJC__)
 
@@ -117,20 +139,34 @@ class API_AVAILABLE(macos(14.0)) CONTENT_EXPORT NativeScreenCapturePickerMac
   // grace period used for live capture devices.
   //
   // Returns false without creating or changing any state if:
-  // - `idle_timeout` is not positive,
-  // - `session_id` already has an active capture device, or
+  // - `idle_timeout` is not positive or is infinite (`base::TimeDelta::Max()`),
+  // - `session_id` is already retained or has an active capture device, or
   // - no session with that id holds a content filter (e.g., nothing was picked
   //   yet or it was already cleaned up).
   bool RetainSessionForScreenshots(DesktopMediaID::Id session_id,
                                    base::TimeDelta idle_timeout);
 
-  // Captures a single screenshot for `session_id`. The first screenshot on a
-  // session waits `kPickerFadeOutDelay` so the system picker UI finishes fading
-  // out; repeat screenshots on a retained session capture immediately. May
-  // invoke `callback` synchronously if `session_id` is not capturable or stream
-  // setup fails on the immediate path (production callers via
-  // `CaptureScreenshotFromMacNativePicker()` always receive `callback`
-  // asynchronously).
+  // Releases `session_id` immediately if it is currently retained for
+  // screenshots (and deactivates the picker if nothing else is active).
+  // No-op if the session was already released, evicted, or is not retained.
+  void ReleaseRetainedSession(DesktopMediaID::Id session_id);
+
+  // Retains `session_id` and returns a handle bound to this picker instance, or
+  // nullptr if retention fails.
+  std::unique_ptr<desktop_capture::RetainedNativeScreenCaptureSession>
+  CreateRetainedSession(DesktopMediaID::Id session_id,
+                        base::TimeDelta idle_timeout);
+
+  // Captures a single screenshot for `session_id`. The first screenshot waits
+  // `kPickerFadeOutDelay` for the picker UI to fade out; repeat screenshots on
+  // a retained session start immediately. Concurrent calls on the same session
+  // coalesce into one capture, and evicting the session mid-capture resolves
+  // all pending callbacks with an empty bitmap.
+  //
+  // May invoke `callback` synchronously if `session_id` is not capturable or
+  // immediate stream setup fails; `CaptureScreenshotFromMacNativePicker()` and
+  // `CreateMacRetainedNativeScreenCaptureSession()` always invoke `callback`
+  // asynchronously.
   void CaptureScreenshot(DesktopMediaID::Id session_id,
                          base::OnceCallback<void(const SkBitmap&)> callback);
 
@@ -154,6 +190,7 @@ class API_AVAILABLE(macos(14.0)) CONTENT_EXPORT NativeScreenCapturePickerMac
 
  private:
   friend class NativeScreenCapturePickerMacTest;
+  using ScreenshotCallback = base::OnceCallback<void(const SkBitmap&)>;
 
   struct CaptureSession {
     CaptureSession();
@@ -176,6 +213,10 @@ class API_AVAILABLE(macos(14.0)) CONTENT_EXPORT NativeScreenCapturePickerMac
     // Timer to cleanup the session state, either after the device is closed or
     // once a retained session has been idle for `idle_timeout`.
     base::OneShotTimer cleanup_timer;
+    // Callbacks coalesced into an in-flight screenshot on this session.
+    // Non-empty from `CaptureScreenshot()` (including `kPickerFadeOutDelay`)
+    // until completion or session eviction.
+    std::vector<ScreenshotCallback> pending_screenshot_callbacks;
 
     std::optional<desktop_capture::ApplicationAudioCaptureId>
         primary_audio_capture_id;
@@ -184,6 +225,16 @@ class API_AVAILABLE(macos(14.0)) CONTENT_EXPORT NativeScreenCapturePickerMac
     bool window_list_updated_logged = false;
     bool primary_app_removed_logged = false;
     bool application_audio_requested_logged = false;
+  };
+
+  // Identifies one device created by CreateDevice(). A session id is reused
+  // when a capture restarts (for example after applyConstraints()), so
+  // per-device state must not be keyed by session id alone.
+  using DeviceToken = uint64_t;
+
+  struct StreamEntry {
+    DesktopMediaID::Id session_id;
+    DeviceToken device;
   };
 
   // ScreenlockObserver:
@@ -199,21 +250,36 @@ class API_AVAILABLE(macos(14.0)) CONTENT_EXPORT NativeScreenCapturePickerMac
                                    SCContentFilter* filter);
 
   void ScheduleCleanup(DesktopMediaID::Id id);
+  // Removes session state without invoking callbacks. Callers must run the
+  // returned callbacks after updating picker state (e.g.
+  // `MaybeDeactivatePicker()`).
+  [[nodiscard]] std::vector<ScreenshotCallback>
+  TakePendingCallbacksAndEraseSession(DesktopMediaID::Id id);
+  [[nodiscard]] std::vector<ScreenshotCallback>
+  TakeAllPendingCallbacksAndEraseSessions();
   void CleanupContentFilter(DesktopMediaID::Id id);
   void OnRetainedSessionIdleTimeout(DesktopMediaID::Id id);
   void StartRetainedSessionIdleTimer(DesktopMediaID::Id session_id,
                                      CaptureSession& session);
 
   // Callback called by `ScreenCaptureKitDeviceMac` on creating a new stream.
-  void UpdateStreamMap(DesktopMediaID::Id id, SCStream* stream);
+  void UpdateStreamMap(DeviceToken device,
+                       DesktopMediaID::Id id,
+                       SCStream* stream);
+  // Called when the device for `device` stops or is destroyed. This is the
+  // only signal for a device whose launch was aborted after Close() already
+  // ran, so it must release everything that device registered.
+  void OnDeviceTornDown(DeviceToken device);
   // Drops every `stream_to_id_map_` entry for `id`, releasing those streams.
   void EraseStreamsForSession(DesktopMediaID::Id id);
+  // Drops every `stream_to_id_map_` entry registered by `device`.
+  void EraseStreamsForDevice(DeviceToken device);
+  // Drops every active device for `id`.
+  void EraseDevicesForSession(DesktopMediaID::Id id);
+  bool HasActiveDevice(DesktopMediaID::Id id) const;
 
-  void CaptureScreenshotInternal(
-      DesktopMediaID::Id session_id,
-      base::OnceCallback<void(const SkBitmap&)> callback);
+  void CaptureScreenshotInternal(DesktopMediaID::Id session_id);
   void OnScreenshotCaptured(DesktopMediaID::Id session_id,
-                            base::OnceCallback<void(const SkBitmap&)> callback,
                             const SkBitmap& bitmap);
 
   void MaybeDeactivatePicker();
@@ -244,11 +310,14 @@ class API_AVAILABLE(macos(14.0)) CONTENT_EXPORT NativeScreenCapturePickerMac
   // Map of all sessions, indexed by their unique DesktopMediaID::Id.
   absl::flat_hash_map<DesktopMediaID::Id, std::unique_ptr<CaptureSession>>
       sessions_;
-  // `active_source_ids_` keeps a track of the number of active capture
-  // sessions.
-  absl::flat_hash_set<DesktopMediaID::Id> active_source_ids_;
-  // Reverse lookup to find session ID when the OS provides an SCStream*.
-  absl::flat_hash_map<SCStream*, DesktopMediaID::Id> stream_to_id_map_;
+  // Devices that are currently running, mapped to their session id. The
+  // picker stays active while this is non-empty.
+  absl::flat_hash_map<DeviceToken, DesktopMediaID::Id> active_devices_;
+  // Next token handed out by CreateDevice(). Starts at 1 so 0 is never used.
+  DeviceToken next_device_token_ = 1;
+  // Reverse lookup to find the session (and the device that registered it)
+  // when the OS provides an SCStream*.
+  absl::flat_hash_map<SCStream*, StreamEntry> stream_to_id_map_;
 
   const scoped_refptr<base::SingleThreadTaskRunner> device_task_runner_;
   base::WeakPtrFactory<NativeScreenCapturePickerMac> weak_ptr_factory_{this};

@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/check.h"
 #include "base/command_line.h"
 #include "base/containers/span.h"
 #include "base/feature_list.h"
@@ -151,6 +152,7 @@
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "ui/base/clipboard/test/clipboard_test_util.h"
 #include "ui/base/clipboard/test/test_clipboard.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/base/resource/resource_bundle.h"
 #include "ui/compositor/test/draw_waiter_for_test.h"
 #include "ui/events/base_event_utils.h"
@@ -170,6 +172,12 @@
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "ash/webui/grit/ash_webui_common_resources.h"
+#endif
+
+#if BUILDFLAG(IS_LINUX)
+#include "base/notreached.h"
+#include "content/browser/browser_main_loop.h"
+#include "content/browser/media/media_keys_listener_manager_impl.h"
 #endif
 
 #if BUILDFLAG(IS_WIN)
@@ -1195,7 +1203,30 @@ void SimulateMouseEvent(WebContents* web_contents,
   auto* web_contents_impl = static_cast<WebContentsImpl*>(web_contents);
   auto* rwhvb = static_cast<RenderWidgetHostViewBase*>(
       web_contents->GetRenderWidgetHostView());
-  blink::WebMouseEvent mouse_event(type, 0, ui::EventTimeForNow());
+  int modifiers = 0;
+  if (type == blink::WebInputEvent::Type::kMouseDown ||
+      type == blink::WebInputEvent::Type::kMouseMove) {
+    switch (button) {
+      case blink::WebMouseEvent::Button::kLeft:
+        modifiers = blink::WebInputEvent::kLeftButtonDown;
+        break;
+      case blink::WebMouseEvent::Button::kRight:
+        modifiers = blink::WebInputEvent::kRightButtonDown;
+        break;
+      case blink::WebMouseEvent::Button::kMiddle:
+        modifiers = blink::WebInputEvent::kMiddleButtonDown;
+        break;
+      case blink::WebMouseEvent::Button::kBack:
+        modifiers = blink::WebInputEvent::kBackButtonDown;
+        break;
+      case blink::WebMouseEvent::Button::kForward:
+        modifiers = blink::WebInputEvent::kForwardButtonDown;
+        break;
+      default:
+        break;
+    }
+  }
+  blink::WebMouseEvent mouse_event(type, modifiers, ui::EventTimeForNow());
   mouse_event.button = button;
   mouse_event.SetPositionInWidget(point.x(), point.y());
   // Mac needs positionInScreen for events to plugins.
@@ -4366,12 +4397,13 @@ void PwnMessageHelper::FileSystemCreate(RenderProcessHost* process,
 }
 
 // static
-void PwnMessageHelper::FileSystemWrite(RenderProcessHost* process,
-                                       int request_id,
-                                       GURL file_path,
-                                       std::string blob_uuid,
-                                       int64_t position,
-                                       const blink::StorageKey& storage_key) {
+void PwnMessageHelper::FileSystemWrite(
+    RenderProcessHost* process,
+    int request_id,
+    GURL file_path,
+    mojo::PendingRemote<blink::mojom::Blob> blob,
+    int64_t position,
+    const blink::StorageKey& storage_key) {
   TestFileapiOperationWaiter waiter;
   mojo::Remote<blink::mojom::FileSystemManager> file_system_manager =
       GetFileSystemManager(process, storage_key);
@@ -4380,9 +4412,9 @@ void PwnMessageHelper::FileSystemWrite(RenderProcessHost* process,
       &waiter, listener.InitWithNewPipeAndPassReceiver());
   mojo::Remote<blink::mojom::FileSystemCancellableOperation> op;
 
-  file_system_manager->Write(
-      file_path, process->GetBrowserContext()->GetBlobRemote(blob_uuid),
-      position, op.BindNewPipeAndPassReceiver(), std::move(listener));
+  file_system_manager->Write(file_path, std::move(blob), position,
+                             op.BindNewPipeAndPassReceiver(),
+                             std::move(listener));
   waiter.WaitForOperationToFinish();
 }
 
@@ -4393,7 +4425,7 @@ bool PwnMessageHelper::OpenPopup(RenderFrameHost* render_frame_host,
   params->allow_popup =
       true;  // The compromised renderer lies and sets this to true
   params->window_container_type = mojom::WindowContainerType::NORMAL;
-  params->disposition = WindowOpenDisposition::kNewPopup;
+  params->disposition = ui::mojom::WindowOpenDisposition::kNewPopup;
   params->features = blink::mojom::WindowFeatures::New();
   params->referrer = blink::mojom::Referrer::New();
 
@@ -4415,7 +4447,7 @@ void PwnMessageHelper::OpenURL(RenderFrameHost* render_frame_host,
                                const GURL& url) {
   auto params = blink::mojom::OpenURLParams::New();
   params->url = url;
-  params->disposition = WindowOpenDisposition::kCurrentTab;
+  params->disposition = ui::mojom::WindowOpenDisposition::kCurrentTab;
   params->should_replace_current_entry = false;
   params->user_gesture = true;
   params->initiator_state_token =
@@ -5017,6 +5049,30 @@ base::CallbackListSubscription RegisterWebContentsCreationCallback(
     base::RepeatingCallback<void(WebContents*)> callback) {
   return WebContentsImpl::FriendWrapper::AddCreatedCallbackForTesting(callback);
 }
+
+#if BUILDFLAG(IS_LINUX)
+void SimulateSystemMediaControlsKeyPress(ui::KeyboardCode key_code) {
+  MediaKeysListenerManagerImpl* manager =
+      BrowserMainLoop::GetInstance()->media_keys_listener_manager();
+  CHECK(manager);
+  switch (key_code) {
+    case ui::VKEY_MEDIA_PLAY_PAUSE:
+      manager->OnPlayPause(/*sender=*/nullptr);
+      break;
+    case ui::VKEY_MEDIA_NEXT_TRACK:
+      manager->OnNext(/*sender=*/nullptr);
+      break;
+    case ui::VKEY_MEDIA_PREV_TRACK:
+      manager->OnPrevious(/*sender=*/nullptr);
+      break;
+    case ui::VKEY_MEDIA_STOP:
+      manager->OnStop(/*sender=*/nullptr);
+      break;
+    default:
+      NOTREACHED();
+  }
+}
+#endif  // BUILDFLAG(IS_LINUX)
 
 #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
 void SetConditionalFocusWindowForTesting(base::TimeDelta window) {

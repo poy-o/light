@@ -16,8 +16,6 @@
 #include "base/values.h"
 #include "chrome/browser/actor/actor_keyed_service.h"
 #include "chrome/browser/actor/actor_proto_conversion.h"
-#include "chrome/browser/actor/actor_surface.h"
-#include "chrome/browser/actor/actor_surface_handle.h"
 #include "chrome/browser/actor/actor_task.h"
 #include "chrome/browser/actor/actor_test_util.h"
 #include "chrome/browser/actor/tools/observation_delay_controller.h"
@@ -33,6 +31,8 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/common/actor.mojom.h"
 #include "components/actor/core/actor_features.h"
+#include "components/actor/core/actor_surface.h"
+#include "components/actor/core/actor_surface_handle.h"
 #include "components/actor/public/mojom/actor_types.mojom.h"
 #include "components/optimization_guide/content/browser/page_content_proto_provider.h"
 #include "components/optimization_guide/proto/features/actions_data.pb.h"
@@ -1183,8 +1183,9 @@ class ActorToolsTestScriptToolRegistration : public ActorToolsTestScriptTool {
   // as the actor's client would take it once an action completes.
   std::vector<std::string> GetObservedToolNames() {
     TestFuture<ActorKeyedService::TabObservationResult> observation;
-    actor_keyed_service().RequestTabObservation(
-        *active_tab(), task_id_, /*screenshot_collection_options=*/std::nullopt,
+    actor_keyed_service().RequestActorSurfaceObservation(
+        ActorSurfaceHandle::From(active_tab()->GetHandle()), task_id_,
+        /*screenshot_collection_options=*/std::nullopt,
         observation.GetCallback());
 
     std::vector<std::string> names;

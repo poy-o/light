@@ -48,7 +48,7 @@
 #include "ui/views/controls/image_view.h"
 #include "ui/views/controls/menu/menu_item_view.h"
 #include "ui/views/controls/menu/test_menu_item_view.h"
-#include "ui/views/test/scoped_views_test_helper.h"
+#include "ui/views/test/views_test_helper.h"
 #include "ui/views/widget/widget.h"
 
 using bookmarks::BookmarkModel;
@@ -122,7 +122,8 @@ class BookmarkContextMenuTest : public testing::Test,
   // before background threads start.
   base::test::ScopedFeatureList ntp_simplification_feature_list_;
   content::BrowserTaskEnvironment task_environment_;
-  views::ScopedViewsTestHelper views_test_helper_;
+  std::unique_ptr<views::ViewsTestHelper> views_test_helper_ =
+      views::ViewsTestHelper::Create();
   std::unique_ptr<TestingProfile> profile_;
   raw_ptr<BookmarkModel> model_;
   TestingBookmarkNavigationWrapper wrapper_;
@@ -178,8 +179,8 @@ class BookmarkContextMenuTest : public testing::Test,
 TEST_P(BookmarkContextMenuTest, DeleteURL) {
   const BookmarkNode* node_to_delete =
       SyncEnableBookmarksInTransportModeEnabled()
-          ? model_->account_bookmark_bar_node()->children().front().get()
-          : model_->bookmark_bar_node()->children().front().get();
+          ? model_->account_bookmark_bar_node()->children().front()
+          : model_->bookmark_bar_node()->children().front();
   std::vector<raw_ptr<const BookmarkNode, DanglingUntriaged>> nodes = {
       node_to_delete};
   BookmarkContextMenu controller(nullptr, nullptr, profile_.get(),
@@ -195,13 +196,13 @@ TEST_P(BookmarkContextMenuTest, DeleteURL) {
 
 // Tests counting tabs for 'open all' on a folder with a couple of bookmarks.
 TEST_P(BookmarkContextMenuTest, OpenCount) {
-  const BookmarkNode* folder = model_->bookmark_bar_node()->children()[1].get();
+  const BookmarkNode* folder = model_->bookmark_bar_node()->children()[1];
   // Should count F1's child but not F11's child, as that's what OpenAll would
   // open.
   EXPECT_EQ(2, bookmarks::OpenCount(folder));
 
   if (SyncEnableBookmarksInTransportModeEnabled()) {
-    folder = model_->account_bookmark_bar_node()->children()[1].get();
+    folder = model_->account_bookmark_bar_node()->children()[1];
     // Should count acc_F1's child but not acc_F11's child.
     EXPECT_EQ(1, bookmarks::OpenCount(folder));
   }
@@ -210,7 +211,7 @@ TEST_P(BookmarkContextMenuTest, OpenCount) {
 // Same as above, but for counting bookmarks that would be opened in an
 // incognito window.
 TEST_P(BookmarkContextMenuTest, OpenCountIncognito) {
-  const BookmarkNode* folder = model_->bookmark_bar_node()->children()[1].get();
+  const BookmarkNode* folder = model_->bookmark_bar_node()->children()[1];
 
   // Should count f1a but not f1b, as that's what OpenAll would open.
   EXPECT_EQ(1, bookmarks::OpenCount(folder, profile_.get()));
@@ -220,7 +221,7 @@ TEST_P(BookmarkContextMenuTest, OpenCountIncognito) {
 // url.
 TEST_P(BookmarkContextMenuTest, SingleURL) {
   std::vector<raw_ptr<const BookmarkNode, DanglingUntriaged>> nodes = {
-      model_->bookmark_bar_node()->children().front().get(),
+      model_->bookmark_bar_node()->children().front(),
   };
   BookmarkContextMenu controller(nullptr, nullptr, profile_.get(),
                                  BookmarkLaunchLocation::kNone, nodes, false,
@@ -240,8 +241,8 @@ TEST_P(BookmarkContextMenuTest, SingleURL) {
 // urls.
 TEST_P(BookmarkContextMenuTest, MultipleURLs) {
   std::vector<raw_ptr<const BookmarkNode, DanglingUntriaged>> nodes = {
-      model_->bookmark_bar_node()->children()[0].get(),
-      model_->bookmark_bar_node()->children()[1]->children()[0].get(),
+      model_->bookmark_bar_node()->children()[0],
+      model_->bookmark_bar_node()->children()[1]->children()[0],
   };
   BookmarkContextMenu controller(nullptr, nullptr, profile_.get(),
                                  BookmarkLaunchLocation::kNone, nodes, false,
@@ -259,7 +260,7 @@ TEST_P(BookmarkContextMenuTest, MultipleURLs) {
 // folder.
 TEST_P(BookmarkContextMenuTest, SingleFolder) {
   std::vector<raw_ptr<const BookmarkNode, DanglingUntriaged>> nodes = {
-      model_->bookmark_bar_node()->children()[2].get(),
+      model_->bookmark_bar_node()->children()[2],
   };
   BookmarkContextMenu controller(nullptr, nullptr, profile_.get(),
                                  BookmarkLaunchLocation::kNone, nodes, false,
@@ -279,8 +280,8 @@ TEST_P(BookmarkContextMenuTest, SingleFolder) {
 // folders, all of which are empty.
 TEST_P(BookmarkContextMenuTest, MultipleEmptyFolders) {
   std::vector<raw_ptr<const BookmarkNode, DanglingUntriaged>> nodes = {
-      model_->bookmark_bar_node()->children()[2].get(),
-      model_->bookmark_bar_node()->children()[3].get(),
+      model_->bookmark_bar_node()->children()[2],
+      model_->bookmark_bar_node()->children()[3],
   };
   BookmarkContextMenu controller(nullptr, nullptr, profile_.get(),
                                  BookmarkLaunchLocation::kNone, nodes, false,
@@ -299,8 +300,8 @@ TEST_P(BookmarkContextMenuTest, MultipleEmptyFolders) {
 // folders, some of which contain URLs.
 TEST_P(BookmarkContextMenuTest, MultipleFoldersWithURLs) {
   std::vector<raw_ptr<const BookmarkNode, DanglingUntriaged>> nodes = {
-      model_->bookmark_bar_node()->children()[3].get(),
-      model_->bookmark_bar_node()->children()[4].get(),
+      model_->bookmark_bar_node()->children()[3],
+      model_->bookmark_bar_node()->children()[4],
   };
   BookmarkContextMenu controller(nullptr, nullptr, profile_.get(),
                                  BookmarkLaunchLocation::kNone, nodes, false,
@@ -317,7 +318,7 @@ TEST_P(BookmarkContextMenuTest, MultipleFoldersWithURLs) {
 // Tests the enabled state of open incognito.
 TEST_P(BookmarkContextMenuTest, DisableIncognito) {
   std::vector<raw_ptr<const BookmarkNode, DanglingUntriaged>> nodes = {
-      model_->bookmark_bar_node()->children().front().get(),
+      model_->bookmark_bar_node()->children().front(),
   };
   Profile* incognito =
       profile_->GetPrimaryOTRProfile(/*create_if_needed=*/true);
@@ -353,7 +354,7 @@ TEST_P(BookmarkContextMenuTest, CutCopyPasteNodeWithoutAccountNodes) {
 
   // Select the first bookmark (f1a).
   std::vector<raw_ptr<const BookmarkNode, DanglingUntriaged>> selected_nodes = {
-      bb_node->children()[0].get()};
+      bb_node->children()[0]};
 
   // Test the Copy command.
   {
@@ -416,7 +417,7 @@ TEST_P(BookmarkContextMenuTest, CutCopyPasteNodeWithAccountNodes) {
   {
     // Select the first local bookmark (f1a).
     std::vector<raw_ptr<const BookmarkNode, DanglingUntriaged>> selected_nodes =
-        {bb_node->children()[0].get()};
+        {bb_node->children()[0]};
     BookmarkContextMenu controller(nullptr, nullptr, profile_.get(),
                                    BookmarkLaunchLocation::kNone,
                                    selected_nodes, false, false);
@@ -432,7 +433,7 @@ TEST_P(BookmarkContextMenuTest, CutCopyPasteNodeWithAccountNodes) {
   // Test the Paste command.
   {
     // Select the first local bookmark (f1a).
-    const BookmarkNode* local_bookmark_to_copy = bb_node->children()[0].get();
+    const BookmarkNode* local_bookmark_to_copy = bb_node->children()[0];
     std::vector<raw_ptr<const BookmarkNode, DanglingUntriaged>> selected_nodes =
         {local_bookmark_to_copy};
 
@@ -458,7 +459,7 @@ TEST_P(BookmarkContextMenuTest, CutCopyPasteNodeWithAccountNodes) {
   {
     // Select the first account bookmark (acc_f1a).
     std::vector<raw_ptr<const BookmarkNode, DanglingUntriaged>> selected_nodes =
-        {account_bb_node->children()[0].get()};
+        {account_bb_node->children()[0]};
     BookmarkContextMenu controller(nullptr, nullptr, profile_.get(),
                                    BookmarkLaunchLocation::kNone,
                                    selected_nodes, false, false);
@@ -478,7 +479,7 @@ TEST_P(BookmarkContextMenuTest, ShowManagedBookmarks) {
   // Create a BookmarkContextMenu for the bookmarks bar.
   const BookmarkNode* bb_node = model_->bookmark_bar_node();
   std::vector<raw_ptr<const BookmarkNode, DanglingUntriaged>> nodes = {
-      bb_node->children().front().get(),
+      bb_node->children().front(),
   };
   std::unique_ptr<BookmarkContextMenu> controller(new BookmarkContextMenu(
       nullptr, nullptr, profile_.get(), BookmarkLaunchLocation::kNone, nodes,
@@ -531,13 +532,13 @@ TEST_P(BookmarkContextMenuTest, ParentWidgetDestroyedBeforeMenu) {
   views::Widget::InitParams params(
       views::Widget::InitParams::CLIENT_OWNS_WIDGET,
       views::Widget::InitParams::TYPE_WINDOW);
-  params.context = views_test_helper_.GetContext();
+  params.context = views_test_helper_->GetContext();
   auto widget = std::make_unique<views::Widget>();
   widget->Init(std::move(params));
 
   const BookmarkNode* bb_node = model_->bookmark_bar_node();
   std::vector<raw_ptr<const BookmarkNode, DanglingUntriaged>> nodes = {
-      bb_node->children().front().get(),
+      bb_node->children().front(),
   };
 
   auto controller = std::make_unique<BookmarkContextMenu>(
@@ -563,7 +564,7 @@ class BookmarkContextMenuUpdateSubMenuStateTest
 TEST_P(BookmarkContextMenuUpdateSubMenuStateTest, UpdateSubMenuState) {
   const BookmarkNode* bb_node = model_->bookmark_bar_node();
   std::vector<raw_ptr<const BookmarkNode, DanglingUntriaged>> nodes = {
-      bb_node->children().front().get(),
+      bb_node->children().front(),
   };
 
   BookmarkContextMenu controller(nullptr, nullptr, profile_.get(),
@@ -622,7 +623,7 @@ TEST_P(BookmarkContextMenuUpdateSubMenuStateTest, UpdateSubMenuState) {
 TEST_P(BookmarkContextMenuUpdateSubMenuStateTest, ManagedVisibilityState) {
   const BookmarkNode* bb_node = model_->bookmark_bar_node();
   std::vector<raw_ptr<const BookmarkNode, DanglingUntriaged>> nodes = {
-      bb_node->children().front().get(),
+      bb_node->children().front(),
   };
 
   BookmarkContextMenu controller(nullptr, nullptr, profile_.get(),
@@ -653,7 +654,7 @@ TEST_P(BookmarkContextMenuUpdateSubMenuStateTest,
        UpdateBookmarkBarVisibilityOnUserAction) {
   const BookmarkNode* bb_node = model_->bookmark_bar_node();
   std::vector<raw_ptr<const BookmarkNode, DanglingUntriaged>> nodes = {
-      bb_node->children().front().get(),
+      bb_node->children().front(),
   };
 
   BookmarkContextMenu controller(nullptr, nullptr, profile_.get(),
@@ -678,7 +679,7 @@ TEST_P(BookmarkContextMenuUpdateSubMenuStateTest,
 TEST_P(BookmarkContextMenuUpdateSubMenuStateTest, LogsUserActions) {
   const BookmarkNode* bb_node = model_->bookmark_bar_node();
   std::vector<raw_ptr<const BookmarkNode, DanglingUntriaged>> nodes = {
-      bb_node->children().front().get(),
+      bb_node->children().front(),
   };
 
   BookmarkContextMenu controller(nullptr, nullptr, profile_.get(),

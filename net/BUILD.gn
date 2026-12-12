@@ -7,6 +7,7 @@ import("//build/config/cast.gni")
 import("//build/config/compiler/compiler.gni")
 import("//build/config/cronet/config.gni")
 import("//build/config/features.gni")
+import("//build/rust/crubit/assert_no_deps_on_rust_api_from_cpp.gni")
 import("//build/rust/rust_static_library.gni")
 import("//crypto/features.gni")
 import("//net/features.gni")
@@ -27,6 +28,12 @@ if (is_android) {
 } else if (is_ios) {
   import("//build/config/apple/mobile_config.gni")
   import("//build/config/ios/bundle_data_from_filelist.gni")
+}
+
+if (enable_websockets) {
+  # Guarded because Cronet does not support `rust_api_from_cpp`
+  # (https://crbug.com/576651451).
+  import("//build/rust/rust_api_from_cpp.gni")
 }
 
 enable_built_in_dns = use_blink
@@ -111,7 +118,10 @@ if (is_linux || is_chromeos) {
 buildflag_header("cronet_buildflags") {
   header = "cronet_buildflags.h"
   header_dir = "net/base"
-  flags = [ "CRONET_BUILD=$is_cronet_build" ]
+  flags = [
+    "CRONET_BUILD=$is_cronet_build",
+    "CRONET_FOR_AOSP_BUILD=$is_cronet_for_aosp_build",
+  ]
 }
 
 buildflag_header("disk_cache_buildflags") {
@@ -160,7 +170,10 @@ source_set("chrome_root_store_types") {
       "http/transport_security_state_pins_source.h",
     ]
   }
-  public_deps = [ "//base" ]
+  public_deps = [
+    "//base",
+    "//net/base:net_export_header",
+  ]
 }
 
 # Encapsulates the generated chrome-root-store-inc.cc, signer-set-inc.cc, and
@@ -199,6 +212,7 @@ rust_static_library("http_chunked_decoder_rust") {
   cxx_bindings = [ "http/http_chunked_decoder.rs" ]
   visibility = [ ":*" ]
   allow_unsafe = true
+  deps = [ "//base:safe_conversions" ]
 }
 
 if (!disable_brotli_filter) {
@@ -244,6 +258,78 @@ if (!disable_brotli_filter) {
       configs -= [ "//build/config/compiler:default_optimization" ]
       configs += [ "//build/config/compiler:optimize_max" ]
     }
+  }
+}
+
+if (enable_websockets) {
+  source_set("websocket_extension_parser_ffi") {
+    visibility = [ ":*" ]
+    public = [ "websockets/websocket_extension_parser_ffi.h" ]
+    public_deps = [ "//base" ]
+  }
+
+  rust_api_from_cpp("websocket_extension_parser_ffi_rs_api") {
+    visibility = [ ":*" ]
+    bindings_target = ":websocket_extension_parser_ffi"
+    public_headers = [ "websockets/websocket_extension_parser_ffi.h" ]
+    root_namespaces = [ "net::websocket_extension_parser_rust" ]
+  }
+
+  rust_static_library("websocket_extension_parser_rust") {
+    crate_root = "websockets/websocket_extension_parser.rs"
+    sources = [ crate_root ]
+    visibility = [ ":*" ]
+    deps = [ ":websocket_extension_parser_ffi_rs_api" ]
+    cpp_api_from_rust = {
+      target_name = "websocket_extension_parser_rust_bindings"
+      cpp_namespace = "net::websocket_extension_parser_rust"
+      h_out = "${target_gen_dir}/websockets/websocket_extension_parser_rust.h"
+      bindings_deps = [ ":websocket_extension_parser_ffi_rs_api" ]
+    }
+
+    # Like `:net`.
+    if (!is_debug && !optimize_for_size) {
+      configs -= [ "//build/config/compiler:default_optimization" ]
+      configs += [ "//build/config/compiler:optimize_max" ]
+    }
+  }
+
+  # The sources of `:net` that `#include` the Crubit bindings of
+  # `:websocket_extension_parser_rust`. With `public = []`, the rest of `:net`
+  # and the targets that depend on it don't wait for the Rust compilation (see
+  # //docs/rust/crubit/build_performance.md).
+  source_set("websocket_extension_parser") {
+    visibility = [ ":net" ]
+    public = []
+    sources = [ "websockets/websocket_extension_parser.cc" ]
+    deps = [
+      ":net_deps",
+      ":websocket_extension_parser_ffi",
+      ":websocket_extension_parser_rust_bindings",
+    ]
+    public_deps = [ ":net_public_deps" ]
+
+    # Like `:net`.
+    if (!is_debug && !optimize_for_size) {
+      configs -= [ "//build/config/compiler:default_optimization" ]
+      configs += [ "//build/config/compiler:optimize_max" ]
+    }
+  }
+}
+
+if (is_android && is_cronet_for_aosp_build) {
+  # Placeholder target for AOSP's dnsproxyd address sorter client
+  # (`libresolv_address_sorter_srcs` and `libresolv_address_sorter_headers` from
+  # packages/modules/DnsResolver). Because the C++ sources live in AOSP rather
+  # than Chromium, `sources` is intentionally empty here; gn2bp wires the Soong
+  # filegroup and header_libs onto the generated `cc_library_static` while
+  # reusing the exact compile flags, defines, and vendored libc++ include dirs
+  # that GN emits on this target.
+  source_set("aosp_address_sorter") {
+    visibility = [ ":net" ]
+    sources = []
+    configs -= [ "//build/config/compiler:chromium_code" ]
+    configs += [ "//build/config/compiler:no_chromium_code" ]
   }
 }
 
@@ -607,7 +693,6 @@ component("net") {
     "disk_cache/blockfile/eviction.cc",
     "disk_cache/blockfile/eviction.h",
     "disk_cache/blockfile/experiments.h",
-    "disk_cache/blockfile/file.cc",
     "disk_cache/blockfile/file.h",
     "disk_cache/blockfile/file_block.h",
     "disk_cache/blockfile/file_lock.cc",
@@ -1336,12 +1421,12 @@ component("net") {
   }
 
   deps = [
-    ":cronet_buildflags",
     ":http_chunked_decoder_rust",
     ":net_deps",
     "//components/network_time/time_tracker",
     "//components/unexportable_keys",
     "//net/http:transport_security_state_generated_files",
+    "//third_party/rust/libz_rs_sys",
     "//third_party/rust/sfv/v0_16/wrapper",
     "//third_party/simdutf",
   ]
@@ -1499,6 +1584,9 @@ component("net") {
       "ssl/ssl_platform_key_android.cc",
       "ssl/ssl_platform_key_android.h",
     ]
+    if (is_cronet_for_aosp_build) {
+      deps += [ ":aosp_address_sorter" ]
+    }
   }
 
   if (is_chromeos && use_nss_certs) {
@@ -1717,6 +1805,7 @@ component("net") {
 
   if (!is_win) {
     sources += [
+      "disk_cache/blockfile/file.cc",
       "http/http_auth_handler_ntlm_portable.cc",
       "http/http_auth_ntlm_mechanism.cc",
       "http/http_auth_ntlm_mechanism.h",
@@ -1943,7 +2032,6 @@ component("net") {
       "websockets/websocket_event_interface.h",
       "websockets/websocket_extension.cc",
       "websockets/websocket_extension.h",
-      "websockets/websocket_extension_parser.cc",
       "websockets/websocket_extension_parser.h",
       "websockets/websocket_frame.cc",
       "websockets/websocket_frame.h",
@@ -1971,6 +2059,8 @@ component("net") {
       "websockets/websocket_stream.cc",
       "websockets/websocket_stream.h",
     ]
+    deps += [ ":websocket_extension_parser" ]
+    allow_circular_includes_from += [ ":websocket_extension_parser" ]
   }
 
   # ICU support.
@@ -2103,6 +2193,7 @@ source_set("net_deps") {
   visibility = [
     ":brotli",
     ":net",
+    ":websocket_extension_parser",
     "//crypto",
     "//net/dns",
     "//net/dns:dns_client",
@@ -2115,7 +2206,6 @@ source_set("net_deps") {
   ]
 
   public_deps = [
-    ":cronet_buildflags",
     ":isolation_info_proto",
     ":net_features",
     ":preload_decoder",
@@ -2175,6 +2265,11 @@ source_set("net_deps") {
       public_deps += [ "//third_party/zstd:compress" ]
     }
   }
+
+  # Applied here (not //net) because //net:websocket_extension_parser uses
+  # rust_api_from_cpp when enable_websockets (!is_cronet_build) is true.
+  # See //build/rust/crubit/assert_no_deps_on_rust_api_from_cpp.gni.
+  assert_no_deps = assert_no_deps_on_rust_api_from_cpp
 }
 
 # Public dependencies for the //net component and for any build targets (e.g.
@@ -2184,6 +2279,7 @@ source_set("net_public_deps") {
   visibility = [
     ":brotli",
     ":net",
+    ":websocket_extension_parser",
     "//net/dns",
     "//net/dns:dns_client",
     "//net/dns:host_resolver",
@@ -2196,6 +2292,7 @@ source_set("net_public_deps") {
 
   public_deps = [
     ":buildflags",
+    ":cronet_buildflags",
     ":net_nqe_proto",
     "//base",
     "//crypto",
@@ -2213,6 +2310,9 @@ source_set("net_public_deps") {
   if (chrome_root_store_supported) {
     public_deps += [ "//net/cert:root_store_proto_lite" ]
   }
+
+  # See //build/rust/crubit/assert_no_deps_on_rust_api_from_cpp.gni.
+  assert_no_deps = assert_no_deps_on_rust_api_from_cpp
 }
 
 grit("net_resources") {
@@ -2960,10 +3060,8 @@ if (is_ios) {
 
   bundle_data("registry_controlled_domains_bundle_data") {
     testonly = true
-    sources = [
-      "//net/base/registry_controlled_domains/effective_tld_names.dat",
-      "//net/base/registry_controlled_domains/effective_tld_names.gperf",
-    ]
+    sources =
+        [ "//net/base/registry_controlled_domains/effective_tld_names.dat" ]
     outputs = [ "{{bundle_resources_dir}}/" +
                 "{{source_root_relative_dir}}/{{source_file_part}}" ]
   }
@@ -3594,7 +3692,7 @@ target(_test_target_type, "net_unittests") {
     sources += [ "base/sockaddr_util_posix_unittest.cc" ]
   }
 
-  if (is_android || is_chromeos) {
+  if (is_android || is_chromeos || is_linux) {
     sources += [ "base/network_change_notifier_passive_unittest.cc" ]
   }
 
@@ -3746,6 +3844,8 @@ target(_test_target_type, "net_unittests") {
       "websockets/websocket_test_util.cc",
       "websockets/websocket_test_util.h",
     ]
+    fuzztests +=
+        [ "WebSocketExtensionParserParityTest.ParseWebSocketExtensionsParity" ]
   }
 
   if (!disable_file_support) {
@@ -3860,10 +3960,7 @@ target(_test_target_type, "net_unittests") {
     shard_timeout = 300
 
     if (enable_chrome_android_internal) {
-      data_deps += [
-        "//clank/build/bot/filters:net_unittests_filters",
-        "//internal/testing/filters:net_unittests_filters",
-      ]
+      data_deps += [ "//internal/testing/filters:net_unittests_filters" ]
     }
   }
 

@@ -182,7 +182,8 @@ class AutofillPopupControllerImpl : public AutofillPopupController {
   // Notifies the view that the suggestions provided by the controller changed.
   // If `prefer_prev_arrow_side` is `true`, the view takes prev arrow side as
   // the first preferred when recalculating the popup position.
-  void OnSuggestionsChanged(bool prefer_prev_arrow_side);
+  // Returns whether the popup remains shown.
+  bool OnSuggestionsChanged(bool prefer_prev_arrow_side);
 
   void UpdateFilteredSuggestions();
 
@@ -261,6 +262,13 @@ class AutofillPopupControllerImpl : public AutofillPopupController {
 
   // Tracks whether the active popup view in `view_` is tabbed.
   bool is_tabbed_popup_ = false;
+
+  // Whether the popup was successfully shown at least once, so `Hide()` only
+  // notifies the delegate (`ClearPreviewedForm()` and `OnSuggestionsHidden()`)
+  // after the popup has been shown (see crbug.com/593756215). Not reset in
+  // `ClearState()`/`Recycle()` because a recycled controller was already shown
+  // and may still have an active preview.
+  bool was_shown_ = false;
 
   // AutofillPopupControllerImpl deletes itself. To simplify memory management,
   // we delete the object asynchronously.

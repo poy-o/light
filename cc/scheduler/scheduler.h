@@ -133,7 +133,7 @@ class CC_EXPORT Scheduler : public viz::BeginFrameObserverBase {
   // pending_tree, call this method to notify that this pending tree is ready to
   // be activated, that is to be copied to the active tree.
   void NotifyReadyToActivate();
-  bool IsReadyToActivate();
+  bool IsReadyToActivate() const;
   void NotifyReadyToDraw();
   void SetBeginFrameSource(viz::BeginFrameSource* source);
 
@@ -268,7 +268,9 @@ class CC_EXPORT Scheduler : public viz::BeginFrameObserverBase {
   void SetWaitingForScrollEvent(bool waiting_for_scroll_event);
 
   // When we receive an input event, we may want to back off of throttling, so
-  // we pass this information down to |SchedulerStateMachine|.
+  // we pass this information down to |SchedulerStateMachine|. Callers must
+  // invoke this only after servicing or queuing the input event, since
+  // unthrottling may immediately trigger |ProcessScheduledActions()|.
   void NotifyInputEvent();
 
   const viz::BeginFrameSource* begin_frame_source() const {
@@ -297,12 +299,7 @@ class CC_EXPORT Scheduler : public viz::BeginFrameObserverBase {
     return state_machine_->consecutive_no_damage_main_frames();
   }
 
-  void SetViewTransitionSnapshotCapturing(bool capturing) {
-    state_machine_->SetViewTransitionSnapshotCapturing(capturing);
-  }
-  ViewTransitionSnapshotState& view_transition_snapshot_state() {
-    return state_machine_->view_transition_snapshot_state();
-  }
+  void SetViewTransitionSnapshotCapturing(bool capturing);
   const ViewTransitionSnapshotState& view_transition_snapshot_state() const {
     return state_machine_->view_transition_snapshot_state();
   }
@@ -386,9 +383,10 @@ class CC_EXPORT Scheduler : public viz::BeginFrameObserverBase {
   void ScheduleBeginImplFrameDeadline();
 
   // Starts or stops begin frames as needed by checking
-  // SchedulerStateMachine::BeginFrameNeeded(). This only happens when the
-  // scheduler is not processing a begin frame (BeginImplFrameState::IDLE).
-  void StartOrStopBeginFrames();
+  // SchedulerStateMachine::ShouldSubscribeToBeginFrames(). This only happens
+  // when the scheduler is not processing a begin frame
+  // (BeginImplFrameState::IDLE). Returns true if observation state changed.
+  bool StartOrStopBeginFrames();
 
   // This will only post a task if the args are valid and there's no existing
   // task. That implies that we're still expecting begin frames. If begin frames
@@ -427,7 +425,6 @@ class CC_EXPORT Scheduler : public viz::BeginFrameObserverBase {
   void DrawForced();
   void ProcessScheduledActions();
   void UpdateCompositorTimingHistoryRecordingEnabled();
-  void AdvanceCommitStateIfPossible();
 
   void BeginImplFrameWithDeadline(const viz::BeginFrameArgs& args);
   void BeginImplFrameSynchronous(const viz::BeginFrameArgs& args);
@@ -437,8 +434,6 @@ class CC_EXPORT Scheduler : public viz::BeginFrameObserverBase {
   void SendDidNotProduceFrame(const viz::BeginFrameArgs& args,
                               FrameSkippedReason reason);
   void OnBeginImplFrameDeadline();
-  void PollToAdvanceCommitState();
-  void BeginMainFrameAnimateAndLayoutOnly(const viz::BeginFrameArgs& args);
 
   bool IsInsideAction(SchedulerStateMachine::Action action) {
     return inside_action_ == action;

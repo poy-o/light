@@ -135,18 +135,6 @@ NSString* SummaryFromMessages(const std::vector<PersistentMessage>& messages) {
            openGroupWithSyncID:(const base::Uuid&)syncID {
 }
 
-- (void)tabGroupsPanelMediator:(TabGroupsPanelMediator*)tabGroupsPanelMediator
-    showDeleteGroupConfirmationWithSyncID:(const base::Uuid)syncID
-                               sourceView:(UIView*)sourceView {
-}
-
-- (void)tabGroupsPanelMediator:(TabGroupsPanelMediator*)tabGroupsPanelMediator
-    startLeaveOrDeleteSharedGroupWithSyncID:(const base::Uuid)syncID
-                                 groupTitle:(NSString*)groupTitle
-                                  forAction:(TabGroupActionType)actionType
-                                 sourceView:(UIView*)sourceView {
-}
-
 - (id<FacePileProviding>)facePileProviderForGroupID:
     (const std::string&)groupID {
   return [[FakeFacePileProvider alloc] init];
@@ -390,8 +378,9 @@ TEST_F(TabGroupsPanelMediatorTest,
   EXPECT_NE(toolbars_mutator.configuration, nil);
   EXPECT_EQ(TabGridPageTabGroups, toolbars_mutator.configuration.page);
 
-  // Done button is enabled.
+  // Done button is enabled, and counts the Regular tabs it returns to.
   EXPECT_TRUE(toolbars_mutator.configuration.exitTabGridButton);
+  EXPECT_EQ(1u, toolbars_mutator.configuration.tabCount);
 
   // All other buttons are disabled.
   EXPECT_FALSE(toolbars_mutator.configuration.selectAllButton);
@@ -406,6 +395,31 @@ TEST_F(TabGroupsPanelMediatorTest,
   EXPECT_FALSE(toolbars_mutator.configuration.selectTabsButton);
   EXPECT_FALSE(toolbars_mutator.configuration.deselectAllButton);
   EXPECT_FALSE(toolbars_mutator.configuration.cancelSearchButton);
+}
+
+// Tests that while the panel is selected, the Done button and its tab count
+// follow the Regular tabs, e.g. when deleting a group closes its tabs.
+TEST_F(TabGroupsPanelMediatorTest, SelectedPanelFollowsRegularTabCount) {
+  TabGroupsPanelMediator* mediator = CreateMediator(&tab_group_sync_service_);
+  FakeTabGridToolbarsMediator* toolbars_mutator =
+      [[FakeTabGridToolbarsMediator alloc] init];
+  mediator.toolbarsMutator = toolbars_mutator;
+  [mediator currentlySelectedGrid:YES];
+  ASSERT_FALSE(toolbars_mutator.configuration.exitTabGridButton);
+  ASSERT_EQ(0u, toolbars_mutator.configuration.tabCount);
+
+  web_state_list_.InsertWebState(std::make_unique<web::FakeWebState>());
+  web_state_list_.InsertWebState(std::make_unique<web::FakeWebState>());
+  EXPECT_TRUE(toolbars_mutator.configuration.exitTabGridButton);
+  EXPECT_EQ(2u, toolbars_mutator.configuration.tabCount);
+
+  web_state_list_.CloseWebStateAt(0, WebStateList::ClosingReason::kUserAction);
+  EXPECT_EQ(1u, toolbars_mutator.configuration.tabCount);
+
+  // Deleting a group closes its tabs in a batch.
+  CloseAllWebStates(web_state_list_, WebStateList::ClosingReason::kUserAction);
+  EXPECT_FALSE(toolbars_mutator.configuration.exitTabGridButton);
+  EXPECT_EQ(0u, toolbars_mutator.configuration.tabCount);
 }
 
 // Tests that setting a consumer before the service initialization doesn't
@@ -592,63 +606,6 @@ TEST_F(TabGroupsPanelMediatorTest, UpdateGroup) {
   EXPECT_NSEQ(consumer.notificationItem, nil);
   EXPECT_EQ(consumer.tabGroupItems.count, 1u);
   EXPECT_EQ(consumer.reconfigureItemCallCount, 1u);
-}
-
-// Tests that a group which doesn't exist locally is deleted from the tab group
-// sync service.
-TEST_F(TabGroupsPanelMediatorTest, DeleteRemoteGroup) {
-  TabGroupsPanelMediator* mediator =
-      CreateMediator(&fake_tab_group_sync_service_);
-
-  // Set a saved tab group.
-  tab_groups::SavedTabGroup group = tab_groups::test::CreateTestSavedTabGroup();
-  fake_tab_group_sync_service_.AddGroup(group);
-  EXPECT_TRUE(
-      fake_tab_group_sync_service_.GetGroup(group.saved_guid()).has_value());
-
-  TabGroupsPanelItem* item = [[TabGroupsPanelItem alloc]
-      initWithSavedTabGroupID:group.saved_guid()
-                 sharingState:SharingState::kSharedAndOwned];
-  [mediator deleteSyncedTabGroup:item.savedTabGroupID];
-
-  EXPECT_FALSE(
-      fake_tab_group_sync_service_.GetGroup(group.saved_guid()).has_value());
-}
-
-// Tests that a group which exists locally is deleted from the tab group sync
-// service.
-TEST_F(TabGroupsPanelMediatorTest, DeleteLocalGroup) {
-  TabGroupsPanelMediator* mediator =
-      CreateMediator(&fake_tab_group_sync_service_);
-
-  // Create a web state.
-  auto fake_web_state = std::make_unique<web::FakeWebState>();
-  browser_->GetWebStateList()->InsertWebState(
-      std::move(fake_web_state),
-      WebStateList::InsertionParams::Automatic().Activate());
-
-  // Create a tab group.
-  tab_groups::TabGroupId tab_group_id = tab_groups::TabGroupId::GenerateNew();
-  tab_groups::TabGroupVisualData visual_data = tab_groups::TabGroupVisualData(
-      u"Test Group", tab_groups::TabGroupColorId::kGrey);
-  const TabGroup* tab_group =
-      browser_->GetWebStateList()->CreateGroup({0}, visual_data, tab_group_id);
-
-  // Set a saved tab group with a local ID of the tab group created above.
-  tab_groups::SavedTabGroup group = tab_groups::test::CreateTestSavedTabGroup();
-  group.SetLocalGroupId(tab_group->tab_group_id());
-  fake_tab_group_sync_service_.AddGroup(group);
-  EXPECT_EQ(1u, browser_->GetWebStateList()->GetGroups().size());
-  EXPECT_EQ(1, browser_->GetWebStateList()->count());
-
-  TabGroupsPanelItem* item = [[TabGroupsPanelItem alloc]
-      initWithSavedTabGroupID:group.saved_guid()
-                 sharingState:SharingState::kNotShared];
-  [mediator deleteSyncedTabGroup:item.savedTabGroupID];
-
-  // Check if the number of groups and tabs is 0.
-  EXPECT_EQ(0u, browser_->GetWebStateList()->GetGroups().size());
-  EXPECT_EQ(0, browser_->GetWebStateList()->count());
 }
 
 // Tests that `facePileProviderForItem` returns an UIView when the group is

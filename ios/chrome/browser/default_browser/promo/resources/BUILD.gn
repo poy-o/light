@@ -37,17 +37,14 @@ bundle_data("animation_files") {
     "default_browser_animation_rtl_darkmode_ipad.json",
     "default_browser_animation_rtl_ipad.json",
     "default_browser_default_apps_animation.json",
-    "default_browser_default_apps_animation_darkmode.json",
+    "default_browser_default_apps_animation_ipad.json",
     "default_browser_default_apps_animation_rtl.json",
-    "default_browser_default_apps_animation_rtl_darkmode.json",
+    "default_browser_default_apps_animation_rtl_ipad.json",
   ]
   outputs = [ "{{bundle_resources_dir}}/{{source_file_part}}" ]
 }
 
 bundle_data("default_browser_promo_videos") {
-  sources = [
-    "default_apps_settings_instructions_video.mp4",
-    "text_instructions_video.mp4",
-  ]
+  sources = [ "default_apps_settings_instructions_video.mp4" ]
   outputs = [ "{{bundle_resources_dir}}/{{source_file_part}}" ]
 }

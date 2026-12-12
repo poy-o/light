@@ -235,6 +235,9 @@ class ObservableEventListener final : public NativeEventListener {
                           const ObservableEventListenerOptions*);
 
   // NativeEventListener overrides:
+  const DOMWrapperWorld* GetWorldIfAny() const final {
+    return &script_state_->World();
+  }
   void Invoke(ExecutionContext*, Event*) final;
 
   void Trace(Visitor*) const override;
@@ -295,20 +298,24 @@ void ObservableEventListener::Invoke(ExecutionContext* execution_context,
   // is detached.
   DCHECK(script_state_->ContextIsValid());
 
-  if (!incumbent_script_state_->ContextIsValid()) {
+  // TODO(crbug.com/579285865): Share these script-listener guards and event
+  // wrapping with `JSBasedEventListener::Invoke()` via a common helper.
+  // Don't re-enter V8 if script is forbidden, execution is being terminated in
+  // this isolate (e.g., worker termination or DevTools TerminateExecution,
+  // matching `JSBasedEventListener::Invoke()`), or the incumbent context is
+  // invalid.
+  if (ScriptForbiddenScope::IsScriptForbidden() ||
+      script_state_->GetIsolate()->IsExecutionTerminating() ||
+      !incumbent_script_state_->ContextIsValid()) {
     return;
   }
 
   // Some events are bound to the `DOMWrapperWorld` they were created in (see
   // `Event::CanBeDispatchedInWorld()`), and must not be surfaced to script in
-  // any other world. Ordinary event listeners enforce this in
-  // `JSBasedEventListener::Invoke()`; since `this` is a `NativeEventListener`,
-  // it does not go through that path and must perform the same check itself.
-  //
-  // This must happen before `ScriptValue::From()` below: creating the wrapper
-  // in the subscriber's world is itself the leak, not merely invoking the
-  // subscriber. Note that this filters in both directions, since
-  // `script_state_` is the *subscriber's* script state.
+  // any other world. `RegisteredEventListener::ShouldFire()` checks
+  // `GetWorldIfAny()` during `EventTarget::FireEventListeners()`; keep this
+  // guard as defense-in-depth before `ScriptValue::From()` creates a wrapper in
+  // the subscriber's world.
   if (!event->CanBeDispatchedInWorld(script_state_->World())) {
     return;
   }

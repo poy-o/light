@@ -22,6 +22,7 @@
 #include "base/byte_size.h"
 #include "base/command_line.h"
 #include "base/containers/flat_map.h"
+#include "base/containers/flat_set.h"
 #include "base/files/file.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
@@ -62,6 +63,7 @@
 #include "base/time/default_tick_clock.h"
 #include "base/time/time.h"
 #include "base/types/expected.h"
+#include "base/unguessable_token.h"
 #include "base/values.h"
 #include "build/blink_buildflags.h"
 #include "build/build_config.h"
@@ -180,6 +182,7 @@
 #include "net/reporting/reporting_report.h"
 #include "net/reporting/reporting_target_type.h"
 #include "net/socket/client_socket_pool.h"
+#include "net/socket/ssl_client_socket.h"
 #include "net/socket/transport_client_socket_pool.h"
 #include "net/ssl/ssl_info.h"
 #include "net/storage_access_api/status.h"
@@ -3899,7 +3902,8 @@ TEST_F(NetworkContextTest, P2PHostResolution) {
   mojo::Remote<mojom::P2PTrustedSocketManager> trusted_socket_manager;
   mojo::Remote<mojom::P2PSocketManager> socket_manager;
   network_context_remote_->CreateP2PSocketManager(
-      network_anonymization_key, receiver.BindNewPipeAndPassRemote(),
+      network_anonymization_key, /*devtools_token=*/std::nullopt,
+      receiver.BindNewPipeAndPassRemote(),
       trusted_socket_manager.BindNewPipeAndPassReceiver(),
       socket_manager.BindNewPipeAndPassReceiver());
 
@@ -3970,7 +3974,8 @@ TEST_F(NetworkContextTest, P2PHostResolutionWithFamily) {
   mojo::Remote<mojom::P2PTrustedSocketManager> trusted_socket_manager;
   mojo::Remote<mojom::P2PSocketManager> socket_manager;
   network_context_remote_->CreateP2PSocketManager(
-      network_anonymization_key, receiver.BindNewPipeAndPassRemote(),
+      network_anonymization_key, /*devtools_token=*/std::nullopt,
+      receiver.BindNewPipeAndPassRemote(),
       trusted_socket_manager.BindNewPipeAndPassReceiver(),
       socket_manager.BindNewPipeAndPassReceiver());
 
@@ -5405,6 +5410,125 @@ TEST_F(NetworkContextTest, ClearEmptyHttpAuthCache) {
   run_loop.Run();
 
   EXPECT_EQ(0u, cache->GetEntriesSizeForTesting());
+}
+
+TEST_F(NetworkContextTest, ClearClientCertCache) {
+  std::unique_ptr<NetworkContext> network_context =
+      CreateContextWithParams(CreateNetworkContextParamsForTesting());
+  // Isolated sessions have their own decisions, which must be cleared too.
+  // That includes retired sessions, which in-flight requests keep alive through
+  // their handles.
+  const GURL kUrl("https://example.com/");
+  const base::UnguessableToken retired_profile_id =
+      base::UnguessableToken::Create();
+  network_context->SetSocketLayerNetworkConditions(
+      retired_profile_id, ThrottlingClientId(), /*client_order=*/0,
+      base::Milliseconds(10), 1000.0, 1000.0);
+  scoped_refptr<net::HttpTransactionFactoryHandle> retired_handle =
+      network_context->GetIsolatedTransactionFactory(retired_profile_id, kUrl);
+  ASSERT_TRUE(retired_handle);
+  network_context->ClearSocketLayerNetworkConditions(retired_profile_id,
+                                                     ThrottlingClientId());
+  ASSERT_EQ(network_context->GetRetiredIsolatedSessionCountForTesting(), 1u);
+
+  const base::UnguessableToken profile_id = base::UnguessableToken::Create();
+  network_context->SetSocketLayerNetworkConditions(
+      profile_id, ThrottlingClientId(), /*client_order=*/0,
+      base::Milliseconds(10), 1000.0, 1000.0);
+  scoped_refptr<net::HttpTransactionFactoryHandle> handle =
+      network_context->GetIsolatedTransactionFactory(profile_id, kUrl);
+  ASSERT_TRUE(handle);
+  const std::array<net::SSLClientContext*, 3> ssl_client_contexts = {
+      network_context->url_request_context()
+          ->http_transaction_factory()
+          ->GetSession()
+          ->ssl_client_context(),
+      handle->factory()->GetSession()->ssl_client_context(),
+      retired_handle->factory()->GetSession()->ssl_client_context()};
+
+  const net::HostPortPair kSubdomain("bit-0.attacker.com", 443);
+  const net::HostPortPair kDomain("attacker.com", 443);
+  const net::HostPortPair kDefaultPort("example.com", 443);
+  const net::HostPortPair kOtherPort("example.com", 8443);
+  const net::HostPortPair kIPv6("::1", 443);
+  const base::flat_set<net::HostPortPair> kAllServers(
+      {kSubdomain, kDomain, kDefaultPort, kOtherPort, kIPv6});
+
+  auto expect_remaining_after_clear =
+      [&](const char* description, bool use_null_filter,
+          mojom::ClearDataFilter::Type type, std::vector<std::string> domains,
+          std::vector<url::Origin> origins,
+          const base::flat_set<net::HostPortPair>& expected_remaining) {
+        SCOPED_TRACE(description);
+        for (net::SSLClientContext* context : ssl_client_contexts) {
+          // A null certificate records a decision to send no certificate.
+          for (const auto& server : kAllServers) {
+            context->SetClientCertificate(server, nullptr, nullptr);
+          }
+        }
+        mojom::ClearDataFilterPtr filter;
+        if (!use_null_filter) {
+          filter = mojom::ClearDataFilter::New(type, std::move(domains),
+                                               std::move(origins));
+        }
+        base::RunLoop run_loop;
+        network_context->ClearClientCertCache(
+            base::Time::Min(), base::Time::Max(), std::move(filter),
+            run_loop.QuitClosure());
+        run_loop.Run();
+        for (net::SSLClientContext* context : ssl_client_contexts) {
+          EXPECT_EQ(context->GetClientCertificateCachedServersForTesting(),
+                    expected_remaining);
+        }
+      };
+
+  constexpr auto kDelete = mojom::ClearDataFilter::Type::DELETE_MATCHES;
+  constexpr auto kKeep = mojom::ClearDataFilter::Type::KEEP_MATCHES;
+  // A null filter clears everything.
+  expect_remaining_after_clear("Null filter", /*use_null_filter=*/true, kDelete,
+                               {}, {}, {});
+  // A non-null filter with empty lists matches nothing.
+  expect_remaining_after_clear("Empty delete list", /*use_null_filter=*/false,
+                               kDelete, {}, {}, kAllServers);
+  expect_remaining_after_clear("Empty keep list", /*use_null_filter=*/false,
+                               kKeep, {}, {}, {});
+  expect_remaining_after_clear("Site", /*use_null_filter=*/false, kDelete,
+                               {"attacker.com"}, {},
+                               {kDefaultPort, kOtherPort, kIPv6});
+  // Origins match decisions as https://host:port, including IPv6 literals.
+  expect_remaining_after_clear(
+      "Origins", /*use_null_filter=*/false, kDelete, {},
+      {url::Origin::Create(GURL("https://example.com:8443")),
+       url::Origin::Create(GURL("https://[::1]"))},
+      {kSubdomain, kDomain, kDefaultPort});
+  expect_remaining_after_clear("Keep list", /*use_null_filter=*/false, kKeep,
+                               {"example.com"}, {}, {kDefaultPort, kOtherPort});
+}
+
+TEST_F(NetworkContextTestWithMockTime, ClearClientCertCacheTimeRange) {
+  const base::Time start = base::Time::Now();
+  std::unique_ptr<NetworkContext> network_context =
+      CreateContextWithParams(CreateNetworkContextParamsForTesting());
+  net::SSLClientContext* ssl_client_context =
+      network_context->url_request_context()
+          ->http_transaction_factory()
+          ->GetSession()
+          ->ssl_client_context();
+
+  const net::HostPortPair kOldServer("old.example", 443);
+  const net::HostPortPair kNewServer("new.example", 443);
+  ssl_client_context->SetClientCertificate(kOldServer, nullptr, nullptr);
+  task_environment_.AdvanceClock(base::Hours(2));
+  ssl_client_context->SetClientCertificate(kNewServer, nullptr, nullptr);
+
+  // Only the decisions made within the time range are cleared.
+  base::RunLoop run_loop;
+  network_context->ClearClientCertCache(start + base::Hours(1),
+                                        base::Time::Max(), /*filter=*/nullptr,
+                                        run_loop.QuitClosure());
+  run_loop.Run();
+  EXPECT_EQ(ssl_client_context->GetClientCertificateCachedServersForTesting(),
+            base::flat_set<net::HostPortPair>({kOldServer}));
 }
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -11975,6 +12099,77 @@ TEST_F(NetworkContextTest, FactoriesDeletedWhenBindingsCleared) {
   EXPECT_GT(network_context->num_url_loader_factories_for_testing(), 1u);
   network_context->ResetURLLoaderFactories();
   EXPECT_EQ(network_context->num_url_loader_factories_for_testing(), 0u);
+}
+
+TEST_F(NetworkContextTest, CancelKeepaliveRequests) {
+  net::EmbeddedTestServer test_server;
+  net::test_server::ControllableHttpResponse response1(&test_server, "/ka1");
+  net::test_server::ControllableHttpResponse response2(&test_server, "/ka2");
+  net::test_server::ControllableHttpResponse response3(&test_server, "/normal");
+  ASSERT_TRUE(test_server.Start());
+
+  std::unique_ptr<NetworkContext> network_context =
+      CreateContextWithParams(CreateNetworkContextParamsForTesting());
+
+  auto loader_params = mojom::URLLoaderFactoryParams::New();
+  loader_params->process_id = OriginatingProcessId::browser();
+  loader_params->is_orb_enabled = false;
+  mojo::Remote<mojom::URLLoaderFactory> factory;
+  network_context->CreateURLLoaderFactory(factory.BindNewPipeAndPassReceiver(),
+                                          std::move(loader_params));
+
+  const base::UnguessableToken token1 = base::UnguessableToken::Create();
+  const base::UnguessableToken token2 = base::UnguessableToken::Create();
+
+  auto start_request = [&](const char* path, bool keepalive,
+                           base::UnguessableToken token,
+                           mojo::Remote<mojom::URLLoader>& loader,
+                           TestURLLoaderClient& client) {
+    ResourceRequest request;
+    request.url = test_server.GetURL(path);
+    request.keepalive = keepalive;
+    request.keepalive_token = token;
+    factory->CreateLoaderAndStart(
+        loader.BindNewPipeAndPassReceiver(), /*request_id=*/0,
+        mojom::kURLLoadOptionNone, request, client.CreateRemote(),
+        net::MutableNetworkTrafficAnnotationTag(TRAFFIC_ANNOTATION_FOR_TESTS));
+  };
+
+  mojo::Remote<mojom::URLLoader> loader1, loader2, loader3;
+  TestURLLoaderClient client1, client2, client3;
+  start_request("/ka1", /*keepalive=*/true, token1, loader1, client1);
+  start_request("/ka2", /*keepalive=*/true, token2, loader2, client2);
+  start_request("/normal", /*keepalive=*/false, token1, loader3, client3);
+
+  response1.WaitForRequest();
+  response2.WaitForRequest();
+  response3.WaitForRequest();
+  ASSERT_EQ(3u, network_context->url_request_context()->url_requests()->size());
+
+  // Cancel only keepalive requests matching token1.
+  base::test::TestFuture<void> cancel_future;
+  network_context->CancelKeepaliveRequests({token1},
+                                           cancel_future.GetCallback());
+  ASSERT_TRUE(cancel_future.Wait());
+  EXPECT_EQ(2u, network_context->url_request_context()->url_requests()->size());
+
+  // The matching keepalive loader (loader1) must be destroyed in the network
+  // service before the callback runs, closing its pipes without waiting for a
+  // response.
+  client1.RunUntilDisconnect();
+  EXPECT_FALSE(client1.has_received_response());
+
+  // Non-matching keepalive (loader2) and non-keepalive (loader3) requests
+  // must remain alive and complete normally.
+  response2.Send("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK");
+  response2.Done();
+  client2.RunUntilComplete();
+  EXPECT_EQ(net::OK, client2.completion_status().error_code);
+
+  response3.Send("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nOK");
+  response3.Done();
+  client3.RunUntilComplete();
+  EXPECT_EQ(net::OK, client3.completion_status().error_code);
 }
 
 static ResourceRequest CreateResourceRequest(const char* method,

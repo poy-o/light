@@ -437,7 +437,7 @@ void View::PropagateWillClearFocusManager() {
       child->PropagateWillClearFocusManager();
     }
   }
-  WillClearFocusManager();
+  UnregisterAccelerators(true);
 }
 
 // Size and disposition --------------------------------------------------------
@@ -2510,10 +2510,6 @@ void View::ViewHierarchyChanged(const ViewHierarchyChangedDetails& details) {}
 
 void View::VisibilityChanged(View* starting_from, bool is_visible) {}
 
-void View::WillClearFocusManager() {
-  UnregisterAccelerators(true);
-}
-
 void View::NativeViewHierarchyChanged() {
   RegisterPendingAccelerators();
 }
@@ -3461,8 +3457,7 @@ void View::DoRemoveChildView(View* view,
                              View* new_parent) {
   CHECK(view, base::NotFatalUntil::M163);
 
-  const auto i = FindChild(view);
-  if (i == children_.cend()) {
+  if (FindChild(view) == children_.cend()) {
     return;
   }
 
@@ -3530,8 +3525,12 @@ void View::DoRemoveChildView(View* view,
     view_to_be_deleted.reset(view);
   }
 
+  // Re-locate `view` rather than holding an iterator across callbacks above.
   CHECK(!iterating_);
-  children_.erase(i);
+  if (const auto i = FindChild(view); i != children_.cend()) {
+    view->RemoveFromFocusList();
+    children_.erase(i);
+  }
 
   if (update_tool_tip) {
     UpdateTooltip();

@@ -14,6 +14,7 @@
 #import "base/strings/string_split.h"
 #import "base/strings/string_util.h"
 #import "base/system/sys_info.h"
+#import "base/time/time.h"
 #import "components/segmentation_platform/public/features.h"
 #import "components/sync/base/features.h"
 #import "components/sync_preferences/features.h"
@@ -718,26 +719,6 @@ bool IsOmniboxCrashFixKillSwitchEnabled() {
   return base::FeatureList::IsEnabled(kOmniboxCrashFixKillSwitch);
 }
 
-BASE_FEATURE(kAIMEligibilityServiceStartWithProfile,
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
-bool IsAIMEligibilityServiceStartWithProfileEnabled() {
-  return base::FeatureList::IsEnabled(kAIMEligibilityServiceStartWithProfile);
-}
-
-BASE_FEATURE(kAIMNTPEntrypointTablet, base::FEATURE_ENABLED_BY_DEFAULT);
-
-bool IsAIMNTPEntrypointTabletEnabled() {
-  return base::FeatureList::IsEnabled(kAIMNTPEntrypointTablet);
-}
-
-BASE_FEATURE(kAIMEligibilityRefreshNTPModules,
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
-bool IsAIMEligibilityRefreshNTPModulesEnabled() {
-  return base::FeatureList::IsEnabled(kAIMEligibilityRefreshNTPModules);
-}
-
 BASE_FEATURE(kAssistantContainer, base::FEATURE_DISABLED_BY_DEFAULT);
 
 const char kAssistantContainerParam[] = "kAssistantContainerParam";
@@ -844,12 +825,6 @@ BASE_FEATURE(kDisplayTracing, base::FEATURE_ENABLED_BY_DEFAULT);
 
 bool IsDisplayTracingEnabled() {
   return base::FeatureList::IsEnabled(kDisplayTracing);
-}
-
-BASE_FEATURE(kDisableComposeboxFromAIMNTP, base::FEATURE_ENABLED_BY_DEFAULT);
-
-bool IsDisableComposeboxFromAIMNTPEnabled() {
-  return base::FeatureList::IsEnabled(kDisableComposeboxFromAIMNTP);
 }
 
 BASE_FEATURE(kRecordRecentActiveDays, base::FEATURE_ENABLED_BY_DEFAULT);
@@ -1000,19 +975,6 @@ bool IsAssistantAimMinimizedStateEnabled() {
   return base::FeatureList::IsEnabled(kAssistantAimMinimizedState);
 }
 
-BASE_FEATURE(kIOSBackendPromoServiceIntegration,
-             base::FEATURE_DISABLED_BY_DEFAULT);
-
-bool IsIOSBackendPromoServiceIntegrationEnabled() {
-  return base::FeatureList::IsEnabled(kIOSBackendPromoServiceIntegration);
-}
-
-BASE_FEATURE(kIOSBackendPromoCustomUI, base::FEATURE_DISABLED_BY_DEFAULT);
-
-bool IsIOSBackendPromoCustomUIEnabled() {
-  return base::FeatureList::IsEnabled(kIOSBackendPromoCustomUI);
-}
-
 BASE_FEATURE(kUseUIGraphicsImageRendererForFallbackIcons,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
@@ -1047,12 +1009,6 @@ BASE_FEATURE(kIOSPhishGuardPasteShortcutDetection,
 
 bool IsIOSPhishGuardPasteShortcutDetectionEnabled() {
   return base::FeatureList::IsEnabled(kIOSPhishGuardPasteShortcutDetection);
-}
-
-BASE_FEATURE(kSupportGoogleOneDeepLink, base::FEATURE_ENABLED_BY_DEFAULT);
-
-bool IsGoogleOneDeepLinkEnabled() {
-  return base::FeatureList::IsEnabled(kSupportGoogleOneDeepLink);
 }
 
 BASE_FEATURE(kEnableDiscoverBackgroundRefresh,
@@ -1130,22 +1086,10 @@ bool IsAimCobrowseWebSelectionSearchEnabled() {
          base::FeatureList::IsEnabled(kAimCobrowseWebSelectionSearch);
 }
 
-BASE_FEATURE(kAppBarAssistantCustomization, base::FEATURE_ENABLED_BY_DEFAULT);
-
-bool IsAppBarAssistantCustomizationEnabled() {
-  return base::FeatureList::IsEnabled(kAppBarAssistantCustomization);
-}
-
 BASE_FEATURE(kGreyImageCIFilter, base::FEATURE_DISABLED_BY_DEFAULT);
 
 bool IsGreyImageCIFilterEnabled() {
   return base::FeatureList::IsEnabled(kGreyImageCIFilter);
-}
-
-BASE_FEATURE(kLightAppBar, base::FEATURE_ENABLED_BY_DEFAULT);
-
-bool IsLightAppBarEnabled() {
-  return base::FeatureList::IsEnabled(kLightAppBar);
 }
 
 BASE_FEATURE(kAssistantAimThreads, base::FEATURE_DISABLED_BY_DEFAULT);
@@ -1158,6 +1102,33 @@ BASE_FEATURE(kVoiceSearchEvolutionPhase1, base::FEATURE_DISABLED_BY_DEFAULT);
 
 bool IsVoiceSearchEvolutionPhase1Enabled() {
   return base::FeatureList::IsEnabled(kVoiceSearchEvolutionPhase1);
+}
+
+BASE_FEATURE(kVoiceSearchRemoveTextToSpeech, base::FEATURE_ENABLED_BY_DEFAULT);
+
+bool IsVoiceSearchTextToSpeechRemoved() {
+  return base::FeatureList::IsEnabled(kVoiceSearchRemoveTextToSpeech);
+}
+
+const base::FeatureParam<base::TimeDelta>
+    kVoiceSearchAutoSubmitEndpointingGracePeriod{
+        &kVoiceSearchEvolutionPhase1, "auto_submit_endpointing_grace_period",
+        base::Milliseconds(750)};
+
+base::TimeDelta GetVoiceSearchAutoSubmitEndpointingGracePeriod() {
+  base::TimeDelta grace = kVoiceSearchAutoSubmitEndpointingGracePeriod.Get();
+  if (grace.is_negative() || grace.is_inf() || grace > base::Seconds(30)) {
+    return kVoiceSearchAutoSubmitEndpointingGracePeriod.default_value;
+  }
+  return grace;
+}
+
+BASE_FEATURE(kVoiceSearchServerSideEndpointing,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
+bool IsVoiceSearchServerSideEndpointingEnabled() {
+  return IsVoiceSearchEvolutionPhase1Enabled() &&
+         base::FeatureList::IsEnabled(kVoiceSearchServerSideEndpointing);
 }
 
 BASE_FEATURE(kFiveButtonAppBarLayout, base::FEATURE_ENABLED_BY_DEFAULT);
@@ -1255,4 +1226,10 @@ BASE_FEATURE_PARAM(double,
 
 bool IsMagicStackSurfaceAwareRankingEnabled() {
   return base::FeatureList::IsEnabled(kMagicStackSurfaceAwareRanking);
+}
+
+BASE_FEATURE(kBackToOpener, base::FEATURE_DISABLED_BY_DEFAULT);
+
+bool IsBackToOpenerEnabled() {
+  return base::FeatureList::IsEnabled(kBackToOpener);
 }

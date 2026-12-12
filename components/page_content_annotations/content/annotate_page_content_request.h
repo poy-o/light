@@ -8,13 +8,16 @@
 #include <stdint.h>
 
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "base/containers/flat_map.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/raw_ref.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/time/time.h"
 #include "base/timer/elapsed_timer.h"
 #include "base/types/expected.h"
 #include "components/content_extraction/content/browser/inner_text.h"
@@ -32,6 +35,10 @@
 namespace base {
 class ScopedClosureRunner;
 }
+
+namespace content {
+class Page;
+}  // namespace content
 
 namespace tabs {
 class TabInterface;
@@ -98,6 +105,28 @@ class AnnotatedPageContentRequest : public content::WebContentsObserver {
   };
   // LINT.ThenChange(//tools/metrics/histograms/metadata/optimization/enums.xml:OptimizationGuidePageContentExtractionTriggerSource)
 
+  // LINT.IfChange(CachedContentCompressionResult)
+  // These values are persisted to logs. Entries should not be renumbered and
+  // numeric values should never be reused.
+  enum class CachedContentCompressionResult {
+    kSuccess = 0,
+    kSerializationFailed = 1,
+    kCompressionFailed = 2,
+    kMaxValue = kCompressionFailed,
+  };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/optimization/enums.xml:PageContentExtractionCachedContentCompressionResult)
+
+  // LINT.IfChange(CachedContentDecompressionResult)
+  // These values are persisted to logs. Entries should not be renumbered and
+  // numeric values should never be reused.
+  enum class CachedContentDecompressionResult {
+    kSuccess = 0,
+    kDecompressionFailed = 1,
+    kParseFailed = 2,
+    kMaxValue = kParseFailed,
+  };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/optimization/enums.xml:PageContentExtractionCachedContentDecompressionResult)
+
   AnnotatedPageContentRequest(
       tabs::TabInterface& tab,
       content::WebContents* web_contents,
@@ -116,8 +145,16 @@ class AnnotatedPageContentRequest : public content::WebContentsObserver {
   // Returns the cached APC for `page` and whether it is eligible for
   // server upload. Will return nullopt if not available or not supported (e.g.
   // for PDFs, the text extraction result is never cached).
+  // When `kPageContentExtractionCompressCache` is enabled, the cache is kept
+  // compressed, so each call inflates and parses it (a few milliseconds for a
+  // text-heavy page) and returns a fresh object; callers that need the content
+  // repeatedly should keep the result rather than call this again.
   std::optional<ExtractedPageContentResult> GetCachedContentAndEligibility(
       bool log_metrics = true);
+
+  // Returns the extraction timestamp of the currently cached page content, or
+  // a null `base::Time` if no content is cached.
+  base::Time GetCachedExtractionTimestamp() const;
 
   // Returns whether the cached APC for `page` is eligible for server upload.
   // Will return nullopt if not available.
@@ -152,6 +189,7 @@ class AnnotatedPageContentRequest : public content::WebContentsObserver {
   friend class AnnotatePageContentRequestTest;
 
   // content::WebContentsObserver:
+  void PrimaryPageWillBeDeactivated(content::Page& page) override;
   void PrimaryPageChanged(content::Page& page) override;
   void DidStartNavigation(
       content::NavigationHandle* navigation_handle) override;
@@ -176,6 +214,7 @@ class AnnotatedPageContentRequest : public content::WebContentsObserver {
   // complete, or false if it should return immediately (with cached content or
   // nullopt).
   bool ShouldAsyncWaitForExtraction() const;
+  void ResetOutgoingPageState();
   void ResetForNewNavigation(bool is_same_document);
 
   // `on_hide` should be true iff this extraction is being triggered
@@ -195,12 +234,27 @@ class AnnotatedPageContentRequest : public content::WebContentsObserver {
   void OnPageContextFetched(TriggerSource trigger_source,
                             FetchPageContextResultCallbackArg result);
 
+  // Stores `compressed` (the serialized and compressed `page_content`) in the
+  // cache, if compression succeeded and the cache still holds that extraction,
+  // and drops the parsed form.
+  void OnPageContentCompressed(
+      scoped_refptr<const RefCountedAnnotatedPageContent> page_content,
+      std::optional<std::string> compressed);
+
+  // Returns the cached content with its page content parsed, if any. If
+  // decompressing or parsing compressed content fails, drops the unusable
+  // content (while preserving server upload eligibility) and returns
+  // `std::nullopt`.
+  std::optional<ExtractedPageContentResult> GetCachedContent();
+
   void OnInnerTextReceived(
       base::TimeTicks start_time,
       std::unique_ptr<content_extraction::InnerTextResult> result);
 
   void RecordAnnotatedPageContentMetrics(
       const optimization_guide::proto::AnnotatedPageContent& proto);
+
+  bool HasPendingCallbacks() const;
 
   void ResolveAllCallbacksWith(
       const std::optional<ExtractedPageContentResult>& result);
@@ -294,7 +348,37 @@ class AnnotatedPageContentRequest : public content::WebContentsObserver {
 
   // TODO(b/503685696): Support on-demand extraction for PDF, which may require
   // adding PDF text extraction result to the cache.
-  std::optional<ExtractedPageContentResult> cached_content_;
+  //
+  // When `kPageContentExtractionCompressCache` is enabled, the page content is
+  // cached serialized and gzip-compressed: a parsed `AnnotatedPageContent` is
+  // ~2 MB of protobuf objects for a text-heavy page and ~400 KB on the wire,
+  // but ~100 KB compressed; every tab keeps one, and it is only read when a
+  // feature asks for it. `GetCachedContent()` inflates and parses it on demand.
+  struct CachedContent {
+    explicit CachedContent(ExtractedPageContentResult result);
+    CachedContent(CachedContent&&) noexcept;
+    CachedContent& operator=(CachedContent&&);
+    ~CachedContent();
+
+    // Drops the cached content, screenshot, and extraction timestamp after an
+    // unrecoverable decompression or parse failure while preserving
+    // `result.is_eligible_for_server_upload`.
+    void ClearContent();
+
+    // `result.page_content` and `compressed_page_content` are mutually
+    // exclusive:
+    // - Initially (and if `kPageContentExtractionCompressCache` is disabled or
+    //   compression fails), `result.page_content` is held so that observers
+    //   and pending callbacks see the same object as the cache, and
+    //   `compressed_page_content` is `std::nullopt`.
+    // - After `OnPageContentCompressed()` succeeds, `compressed_page_content`
+    //   is set (non-empty) and `result.page_content` is reset.
+    // - After `ClearContent()`, both are cleared while
+    //   `result.is_eligible_for_server_upload` is preserved.
+    ExtractedPageContentResult result;
+    std::optional<std::string> compressed_page_content;
+  };
+  std::optional<CachedContent> cached_content_;
 
   std::vector<GetExtractedPageContentAndEligibilityCallback>
       on_demand_callbacks_;
@@ -311,6 +395,8 @@ class AnnotatedPageContentRequest : public content::WebContentsObserver {
   // The active monitor used to determine when the page has settled upon a
   // committed navigation. Only non-null if `use_page_settled_monitor_` is true.
   std::unique_ptr<PageSettledMonitor> active_page_settled_monitor_;
+
+  base::WeakPtr<content::Page> primary_page_;
 
   FetchPageContextCallback fetch_page_context_callback_;
   GetTabIdCallback get_tab_id_callback_;

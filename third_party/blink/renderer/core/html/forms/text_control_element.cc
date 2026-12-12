@@ -301,7 +301,7 @@ String TextControlElement::StrippedPlaceholder() const {
     }
     stripped.Append(character);
   }
-  return stripped.ToString();
+  return stripped.ReleaseString();
 }
 
 bool TextControlElement::PlaceholderShouldBeVisible() const {
@@ -497,7 +497,7 @@ void TextControlElement::setRangeText(const String& replacement,
   // programmatic edit.
   {
     ScopedSkipValueAutoDiff skip_value_auto_diff(*this);
-    SetValue(text.ToString(), TextFieldEventBehavior::kDispatchNoEvent,
+    SetValue(text.ReleaseString(), TextFieldEventBehavior::kDispatchNoEvent,
              TextControlSetValueSelection::kDoNotSet);
     if (RuntimeEnabledFeatures::OpaqueRangeEnabled(GetExecutionContext())) {
       CommitProgrammaticOpaqueRangeEdit(original_text, start, end);
@@ -1360,6 +1360,16 @@ TextControlElement* EnclosingTextControl(const Node* container) {
              : nullptr;
 }
 
+bool IsInTextControlInnerEditor(const Node& node) {
+  const TextControlElement* text_control = EnclosingTextControl(&node);
+  if (!text_control) {
+    return false;
+  }
+  const Element* inner_editor = text_control->InnerEditorElement();
+  return inner_editor &&
+         (&node == inner_editor || node.IsDescendantOf(inner_editor));
+}
+
 String TextControlElement::DirectionForFormData() const {
   for (const HTMLElement* element = this; element;
        element = Traversal<HTMLElement>::FirstAncestor(*element)) {
@@ -1418,9 +1428,9 @@ void TextControlElement::SetSuggestedValue(const String& value) {
   // non-null one indicates it should be hidden so that the suggested value can
   // be shown.
   if (auto* editor = InnerEditorElement()) {
-    if (!value.IsNull() && !InnerEditorValue().empty()) {
+    if (!new_suggested_value.IsNull() && !InnerEditorValue().empty()) {
       editor->SetVisibility(false);
-    } else if (value.IsNull()) {
+    } else if (new_suggested_value.IsNull()) {
       editor->SetVisibility(true);
     }
   }
@@ -1474,7 +1484,12 @@ void TextControlElement::CloneNonAttributePropertiesFrom(
       static_cast<const TextControlElement&>(source);
   last_change_was_user_edit_ = source_element.last_change_was_user_edit_;
   interacted_state_ = source_element.interacted_state_;
-  HTMLFormControlElement::CloneNonAttributePropertiesFrom(source, data);
+  if (source_element.has_been_heuristic_custom_password_js_) {
+    has_been_heuristic_custom_password_js_ = true;
+    UpdatePasswordTracking();
+  }
+  HTMLFormControlElementWithState::CloneNonAttributePropertiesFrom(source,
+                                                                   data);
 }
 
 TextOverflowData TextControlElement::ValueForTextOverflow() const {

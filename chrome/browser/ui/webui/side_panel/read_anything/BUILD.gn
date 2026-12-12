@@ -9,6 +9,7 @@ assert(!is_android)
 source_set("read_anything") {
   sources = [
     "chrome_os_extension_wrapper.cc",
+    "read_anything_accessibility_bridge.cc",
     "read_anything_iph_controller.cc",
     "read_anything_translate_observer.cc",
     "read_anything_untrusted_page_handler.cc",
@@ -16,6 +17,7 @@ source_set("read_anything") {
   ]
   public = [
     "chrome_os_extension_wrapper.h",
+    "read_anything_accessibility_bridge.h",
     "read_anything_iph_controller.h",
     "read_anything_translate_observer.h",
     "read_anything_untrusted_page_handler.h",
@@ -46,7 +48,6 @@ source_set("read_anything") {
     "//chrome/browser/reader_mode",
     "//chrome/browser/resources/side_panel/read_anything:resources",
     "//chrome/browser/resources/side_panel/shared:resources_grit",
-    "//chrome/browser/screen_ai:main_content_extraction_service_handler",
     "//chrome/browser/speech",
     "//chrome/browser/translate",
     "//chrome/browser/ui:accelerator_table",
@@ -54,21 +55,25 @@ source_set("read_anything") {
     "//chrome/browser/ui:ui_features",
     "//chrome/browser/ui/side_panel",
     "//chrome/browser/ui/tabs:tab_strip",
+    "//chrome/browser/ui/toasts",
+    "//chrome/browser/ui/toasts/api:toasts",
     "//chrome/browser/ui/toolbar",
     "//chrome/browser/ui/user_education",
     "//chrome/browser/ui/webui:theme_source",
     "//chrome/browser/ui/webui/user_education",
     "//chrome/browser/user_education",
     "//chrome/common",
+    "//components/accessibility/main_content_extraction",
     "//components/language/core/common",
     "//components/language_detection/core",
     "//components/pdf/common:constants",
-    "//components/pdf/common:util",
+    "//components/tabs:public",
     "//components/user_education/webui",
     "//components/user_education/webui:mojo_bindings",
     "//components/web_distiller/content/browser",
     "//extensions/browser/mime_handler",
     "//pdf:features",
+    "//services/metrics/public/cpp:metrics_cpp",
     "//ui/strings",
     "//ui/webui",
     "//ui/webui/resources",
@@ -88,14 +93,34 @@ source_set("read_anything") {
   }
 }
 
+source_set("test_support") {
+  testonly = true
+  sources = [
+    "mock_read_anything_untrusted_page.cc",
+    "mock_read_anything_untrusted_page.h",
+  ]
+  public_deps = [
+    "//base",
+    "//chrome/common/read_anything:mojo_bindings",
+    "//mojo/public/cpp/bindings",
+    "//skia",
+    "//testing/gmock",
+    "//ui/accessibility",
+    "//url",
+  ]
+}
+
 source_set("unit_tests") {
   testonly = true
   sources = [
+    "read_anything_accessibility_bridge_unittest.cc",
     "read_anything_iph_controller_unittest.cc",
     "read_anything_translate_observer_unittest.cc",
   ]
   deps = [
     ":read_anything",
+    ":test_support",
+    "//base",
     "//base/test:test_support",
     "//chrome/browser/translate",
     "//chrome/browser/ui/browser_window/test:test_support",
@@ -103,9 +128,11 @@ source_set("unit_tests") {
     "//chrome/browser/ui/read_anything:impl",
     "//chrome/browser/ui/side_panel:side_panel_views_dependent",
     "//chrome/browser/ui/side_panel:test_support",
+    "//chrome/common",
     "//chrome/test:test_support",
     "//chrome/test/base:chrome_render_view_host_test_harness",
     "//chrome/test/user_education:impl",
+    "//components/pdf/common:constants",
     "//components/tabs:test_support",
     "//components/translate/content/browser",
     "//components/translate/content/common",
@@ -114,8 +141,12 @@ source_set("unit_tests") {
     "//components/user_education/test",
     "//content/public/browser",
     "//content/test:test_support",
+    "//extensions/browser/mime_handler",
+    "//extensions/common:common_constants",
     "//mojo/public/cpp/bindings",
     "//net",
+    "//pdf:buildflags",
+    "//services/metrics/public/cpp:metrics_cpp",
     "//testing/gmock",
     "//testing/gtest",
     "//ui/accessibility",
@@ -129,6 +160,7 @@ source_set("browser_tests") {
   sources = [ "read_anything_untrusted_page_handler_browsertest.cc" ]
   deps = [
     ":read_anything",
+    ":test_support",
     "//chrome/browser/feedback:feedback_enum",
     "//chrome/browser/pdf:pdf_extension_test_utils",
     "//chrome/browser/readaloud",
@@ -138,6 +170,8 @@ source_set("browser_tests") {
     "//chrome/browser/ui/read_anything:views",
     "//chrome/browser/ui/side_panel",
     "//chrome/browser/ui/side_panel:side_panel_views_dependent",
+    "//chrome/browser/ui/toasts",
+    "//chrome/browser/ui/toasts/api:toasts",
     "//chrome/browser/ui/user_education",
     "//chrome/browser/ui/views/frame:browser_view_header",
     "//chrome/browser/ui/views/translate",
@@ -148,6 +182,7 @@ source_set("browser_tests") {
     "//chrome/test/user_education",
     "//components/language_detection/core",
     "//components/prefs",
+    "//components/tabs:public",
     "//components/translate/content/browser",
     "//components/translate/content/browser:test_support",
     "//components/translate/content/common",
@@ -156,7 +191,6 @@ source_set("browser_tests") {
     "//content/test:test_support",
     "//extensions/browser/mime_handler",
     "//mojo/public/cpp/test_support:test_utils",
-    "//services/metrics/public/cpp:metrics_cpp",
     "//testing/gmock",
     "//testing/gtest",
   ]

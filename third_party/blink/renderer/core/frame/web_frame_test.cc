@@ -36,10 +36,12 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <string_view>
 #include <tuple>
 #include <vector>
 
 #include "base/compiler_specific.h"
+#include "base/containers/span.h"
 #include "base/containers/to_vector.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
@@ -102,6 +104,7 @@
 #include "third_party/blink/public/platform/web_url_request.h"
 #include "third_party/blink/public/platform/web_url_response.h"
 #include "third_party/blink/public/test/test_web_frame_content_dumper.h"
+#include "third_party/blink/public/web/web_agent_cluster_key.h"
 #include "third_party/blink/public/web/web_console_message.h"
 #include "third_party/blink/public/web/web_document.h"
 #include "third_party/blink/public/web/web_document_loader.h"
@@ -112,6 +115,7 @@
 #include "third_party/blink/public/web/web_local_frame_client.h"
 #include "third_party/blink/public/web/web_local_frame_metrics_observer.h"
 #include "third_party/blink/public/web/web_local_frame_observer.h"
+#include "third_party/blink/public/web/web_navigation_params.h"
 #include "third_party/blink/public/web/web_navigation_timings.h"
 #include "third_party/blink/public/web/web_navigation_type.h"
 #include "third_party/blink/public/web/web_print_page_description.h"
@@ -163,6 +167,7 @@
 #include "third_party/blink/renderer/core/events/mouse_event.h"
 #include "third_party/blink/renderer/core/execution_context/agent.h"
 #include "third_party/blink/renderer/core/execution_context/security_context.h"
+#include "third_party/blink/renderer/core/execution_context/window_agent.h"
 #include "third_party/blink/renderer/core/exported/web_view_impl.h"
 #include "third_party/blink/renderer/core/frame/browser_controls.h"
 #include "third_party/blink/renderer/core/frame/event_handler_registry.h"
@@ -170,6 +175,7 @@
 #include "third_party/blink/renderer/core/frame/frame_test_helpers.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
+#include "third_party/blink/renderer/core/frame/local_frame_client.h"
 #include "third_party/blink/renderer/core/frame/local_frame_mojo_handler.h"
 #include "third_party/blink/renderer/core/frame/local_frame_view.h"
 #include "third_party/blink/renderer/core/frame/remote_frame.h"
@@ -197,6 +203,7 @@
 #include "third_party/blink/renderer/core/layout/layout_view.h"
 #include "third_party/blink/renderer/core/loader/document_loader.h"
 #include "third_party/blink/renderer/core/loader/frame_load_request.h"
+#include "third_party/blink/renderer/core/loader/history_item.h"
 #include "third_party/blink/renderer/core/messaging/blink_cloneable_message.h"
 #include "third_party/blink/renderer/core/messaging/blink_transferable_message.h"
 #include "third_party/blink/renderer/core/page/chrome_client.h"
@@ -222,6 +229,8 @@
 #include "third_party/blink/renderer/core/testing/wait_for_event.h"
 #include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
 #include "third_party/blink/renderer/platform/exported/wrapped_resource_request.h"
+#include "third_party/blink/renderer/platform/heap/persistent.h"
+#include "third_party/blink/renderer/platform/heap/thread_state.h"
 #include "third_party/blink/renderer/platform/keyboard_codes.h"
 #include "third_party/blink/renderer/platform/loader/fetch/fetch_context.h"
 #include "third_party/blink/renderer/platform/loader/fetch/raw_resource.h"
@@ -246,6 +255,7 @@
 #include "third_party/blink/renderer/platform/weborigin/kurl_hash.h"
 #include "third_party/blink/renderer/platform/weborigin/scheme_registry.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
+#include "third_party/blink/renderer/platform/widget/widget_base.h"
 #include "third_party/blink/renderer/platform/wtf/casting.h"
 #include "third_party/blink/renderer/platform/wtf/forward.h"
 #include "third_party/blink/renderer/platform/wtf/hash_map.h"
@@ -257,6 +267,7 @@
 #include "ui/events/keycodes/dom/dom_key.h"
 #include "ui/gfx/geometry/test/geometry_util.h"
 #include "ui/gfx/geometry/transform.h"
+#include "ui/gfx/range/range.h"
 #include "v8/include/v8.h"
 
 using blink::mojom::SelectionMenuBehavior;
@@ -616,7 +627,7 @@ class ScriptExecutionCallbackHelper final {
       ADD_FAILURE() << "Expected a single result, but found nullopt";
       return String();
     }
-    if (const std::string* str = result_->GetIfString()) {
+    if (std::optional<std::string_view> str = result_->GetIfStr()) {
       return String(*str);
     }
 
@@ -5136,10 +5147,7 @@ TEST_F(WebFrameTest, ClearFocusedNodeTest) {
 class ChangedSelectionCounter : public frame_test_helpers::TestWebFrameClient {
  public:
   ChangedSelectionCounter() = default;
-  void DidChangeSelection(bool isSelectionEmpty,
-                          blink::SyncCondition force_sync) override {
-    ++call_count_;
-  }
+  void DidChangeSelection(bool isSelectionEmpty) override { ++call_count_; }
   int Count() const { return call_count_; }
   void Reset() { call_count_ = 0; }
 
@@ -5244,7 +5252,8 @@ class ContextLifetimeTestWebFrameClient
   WebLocalFrame* CreateChildFrame(
       mojom::blink::TreeScopeType scope,
       const WebString& name,
-      const WebString& fallback_name,
+      const WebString& unique_name,
+      bool is_created_by_script,
       const FramePolicy&,
       const WebFrameOwnerProperties&,
       FrameOwnerElementType,
@@ -5627,7 +5636,8 @@ class SetChromePropertyOnContextCreationWebFrameClient
   WebLocalFrame* CreateChildFrame(
       mojom::blink::TreeScopeType scope,
       const WebString& name,
-      const WebString& fallback_name,
+      const WebString& unique_name,
+      bool is_created_by_script,
       const FramePolicy& frame_policy,
       const WebFrameOwnerProperties&,
       FrameOwnerElementType,
@@ -8475,6 +8485,7 @@ class TestCachePolicyWebFrameClient
       mojom::blink::TreeScopeType scope,
       const WebString&,
       const WebString&,
+      bool,
       const FramePolicy&,
       const WebFrameOwnerProperties& frame_owner_properties,
       FrameOwnerElementType,
@@ -8930,7 +8941,8 @@ class FailCreateChildFrame : public frame_test_helpers::TestWebFrameClient {
   WebLocalFrame* CreateChildFrame(
       mojom::blink::TreeScopeType scope,
       const WebString& name,
-      const WebString& fallback_name,
+      const WebString& unique_name,
+      bool is_created_by_script,
       const FramePolicy&,
       const WebFrameOwnerProperties& frame_owner_properties,
       FrameOwnerElementType,
@@ -9924,7 +9936,8 @@ class WebFrameSwapTestClient : public frame_test_helpers::TestWebFrameClient {
   WebLocalFrame* CreateChildFrame(
       mojom::blink::TreeScopeType scope,
       const WebString& name,
-      const WebString& fallback_name,
+      const WebString& unique_name,
+      bool is_created_by_script,
       const FramePolicy&,
       const WebFrameOwnerProperties&,
       FrameOwnerElementType,
@@ -10520,7 +10533,8 @@ TEST_F(WebFrameSwapTest, EventsOnDisconnectedElementSkipped) {
   // Layout ensures that elements in the local_child frame get LayoutObjects
   // attached, but doesn't paint, because the child frame needs to not have
   // been composited for the purpose of this test.
-  local_child->GetFrameView()->UpdateStyleAndLayout();
+  local_child->GetFrame()->GetDocument()->UpdateStyleAndLayout(
+      DocumentUpdateReason::kTest);
   Document* child_document = local_child->GetFrame()->GetDocument();
   EventHandlerRegistry& event_registry =
       local_child->GetFrame()->GetEventHandlerRegistry();
@@ -12147,7 +12161,7 @@ TEST_F(WebFrameTest, CopyTextInImageDocument) {
 class SelectionMockWebFrameClient
     : public frame_test_helpers::TestWebFrameClient {
  public:
-  MOCK_METHOD(void, DidChangeSelection, (bool, blink::SyncCondition));
+  MOCK_METHOD(void, DidChangeSelection, (bool));
 };
 
 TEST_F(WebFrameTest, ImeSelectionCommitDoesNotChangeClipboard) {
@@ -12165,9 +12179,9 @@ TEST_F(WebFrameTest, ImeSelectionCommitDoesNotChangeClipboard) {
           ->MainFrameImpl();
   WebViewImpl* web_view = web_view_helper.GetWebView();
   WebFrameWidget* widget = web_view->MainFrameImpl()->FrameWidgetImpl();
-  EXPECT_CALL(web_frame_client, DidChangeSelection(true, _))
+  EXPECT_CALL(web_frame_client, DidChangeSelection(true))
       .WillRepeatedly(Return());  // Happens due to edit change.
-  EXPECT_CALL(web_frame_client, DidChangeSelection(false, _))
+  EXPECT_CALL(web_frame_client, DidChangeSelection(false))
       .WillRepeatedly([widget] { EXPECT_FALSE(widget->HandlingInputEvent()); });
 
   Document* document = web_frame->GetFrame()->GetDocument();
@@ -12470,7 +12484,7 @@ TEST_F(WebFrameTest, SetSelectionForAccessibilityHandlingInputEvent) {
   WebFrameWidget* widget = web_view->MainFrameImpl()->FrameWidgetImpl();
 
   bool was_handling_input_event = false;
-  EXPECT_CALL(web_frame_client, DidChangeSelection(_, _))
+  EXPECT_CALL(web_frame_client, DidChangeSelection(_))
       .WillRepeatedly([widget, &was_handling_input_event] {
         was_handling_input_event = widget->HandlingInputEvent();
       });
@@ -12511,7 +12525,7 @@ TEST_F(WebFrameTest, SetSelectionForAccessibilityHandlingInputEventDisabled) {
   WebFrameWidget* widget = web_view->MainFrameImpl()->FrameWidgetImpl();
 
   bool was_handling_input_event = false;
-  EXPECT_CALL(web_frame_client, DidChangeSelection(_, _))
+  EXPECT_CALL(web_frame_client, DidChangeSelection(_))
       .WillRepeatedly([widget, &was_handling_input_event] {
         was_handling_input_event = widget->HandlingInputEvent();
       });
@@ -12674,7 +12688,8 @@ class WebLocalFrameVisibilityChangeTest
   WebLocalFrame* CreateChildFrame(
       mojom::blink::TreeScopeType scope,
       const WebString& name,
-      const WebString& fallback_name,
+      const WebString& unique_name,
+      bool is_created_by_script,
       const FramePolicy&,
       const WebFrameOwnerProperties&,
       FrameOwnerElementType,
@@ -12730,6 +12745,59 @@ TEST_F(WebLocalFrameVisibilityChangeTest, ParentVisibilityChange) {
 static void EnableGlobalReuseForUnownedMainFrames(WebSettings* settings) {
   settings->SetShouldReuseGlobalForUnownedMainFrame(true);
 }
+
+namespace {
+
+constexpr int32_t kTestIsolatedWorldId = 42;
+
+void EnableGlobalReuseWithSiteKeyedAgents(WebSettings* settings) {
+  EnableGlobalReuseForUnownedMainFrames(settings);
+  // Default is true in unit tests; disable so WindowAgents are site-keyed.
+  settings->SetAllowUniversalAccessFromFileURLs(false);
+}
+
+// Initializes `world`, commits a cross-site navigation that reuses the window
+// with a new site-keyed WindowAgent, verifies the old agent is GC'd, and checks
+// ScriptState::EnqueueMicrotask() runs on the new agent's EventLoop.
+void ReuseGlobalWithNewAgentAndVerifyMicrotask(WebLocalFrameImpl* main_frame,
+                                               DOMWrapperWorld& world) {
+  LocalFrame* frame = main_frame->GetFrame();
+  LocalDOMWindow* initial_window = frame->DomWindow();
+  WeakPersistent<Agent> initial_agent = initial_window->GetAgent();
+  ASSERT_TRUE(initial_agent);
+  ScriptState* script_state = ToScriptState(frame, world);
+  ASSERT_TRUE(script_state);
+
+  const KURL url = ToKURL("http://example.com/");
+  auto params = WebNavigationParams::CreateWithEmptyHTMLForTesting(url);
+  params->agent_cluster_key = WebAgentClusterKey(url);
+  MockPolicyContainerHost policy_container_host;
+  params->policy_container = std::make_unique<WebPolicyContainer>(
+      WebPolicyContainerPolicies(),
+      policy_container_host.BindNewEndpointAndPassDedicatedRemote());
+  main_frame->CommitNavigation(std::move(params), /*extra_data=*/nullptr);
+  frame_test_helpers::PumpPendingRequestsForFrameToLoad(main_frame);
+
+  ASSERT_EQ(initial_window, frame->DomWindow());
+  ASSERT_EQ(script_state, ToScriptState(frame, world));
+  ASSERT_NE(initial_agent.Get(), frame->DomWindow()->GetAgent());
+  ThreadState::Current()->CollectAllGarbageForTesting();
+  ASSERT_FALSE(initial_agent);
+
+  scheduler::EventLoop* event_loop =
+      frame->DomWindow()->GetAgent()->event_loop();
+  EXPECT_EQ(event_loop->microtask_queue(),
+            script_state->GetContext()->GetMicrotaskQueue());
+  bool callback_ran = false;
+  script_state->EnqueueMicrotask(
+      blink::BindOnce([](bool* ran, ScriptState*) { *ran = true; },
+                      Unretained(&callback_ran)));
+  EXPECT_FALSE(callback_ran);
+  event_loop->PerformMicrotaskCheckpoint();
+  EXPECT_TRUE(callback_ran);
+}
+
+}  // namespace
 
 // A main frame with no opener should have a unique security origin. Thus, the
 // global should never be reused on the initial navigation.
@@ -12809,6 +12877,81 @@ TEST(WebFrameGlobalReuseTest, ReuseForMainFrameIfEnabled) {
             ToCoreString(isolate,
                          result->ToString(main_frame->MainWorldScriptContext())
                              .ToLocalChecked()));
+}
+
+// Regression test for crbug.com/568895051.
+TEST(WebFrameGlobalReuseTest, EnqueueMicrotaskAfterGlobalReuse) {
+  test::TaskEnvironment task_environment;
+  frame_test_helpers::WebViewHelper helper;
+  helper.InitializeWithSettings(EnableGlobalReuseWithSiteKeyedAgents);
+  WebLocalFrameImpl* main_frame = helper.LocalMainFrame();
+  v8::Isolate* isolate = helper.GetAgentGroupScheduler().Isolate();
+  v8::HandleScope scope(isolate);
+
+  ASSERT_NO_FATAL_FAILURE(ReuseGlobalWithNewAgentAndVerifyMicrotask(
+      main_frame, DOMWrapperWorld::MainWorld(isolate)));
+
+  main_frame->ExecuteScript(WebScriptSource(
+      "var ran = false;"
+      "const [s1] = new ReadableStream({start(c) { c.enqueue(1); }}).tee();"
+      "s1.getReader().read().then(() => { ran = true; });"));
+  v8::Local<v8::Value> result =
+      main_frame->ExecuteScriptAndReturnValue(WebScriptSource("ran"));
+  EXPECT_TRUE(!result.IsEmpty() && result->IsTrue());
+}
+
+// Reusing the global with only an isolated world initialized must skip the
+// uninitialized main world and update the isolated world's microtask queue.
+TEST(WebFrameGlobalReuseTest, IsolatedWorldMicrotasksAfterGlobalReuse) {
+  test::TaskEnvironment task_environment;
+  frame_test_helpers::WebViewHelper helper;
+  helper.InitializeWithSettings(EnableGlobalReuseWithSiteKeyedAgents);
+  WebLocalFrameImpl* main_frame = helper.LocalMainFrame();
+  v8::Isolate* isolate = helper.GetAgentGroupScheduler().Isolate();
+  v8::HandleScope scope(isolate);
+  DOMWrapperWorld* world =
+      DOMWrapperWorld::EnsureIsolatedWorld(isolate, kTestIsolatedWorldId);
+
+  ASSERT_NO_FATAL_FAILURE(
+      ReuseGlobalWithNewAgentAndVerifyMicrotask(main_frame, *world));
+  ASSERT_TRUE(ToV8ContextMaybeEmpty(main_frame->GetFrame(),
+                                    DOMWrapperWorld::MainWorld(isolate))
+                  .IsEmpty());
+
+  main_frame->ExecuteScriptInIsolatedWorld(
+      kTestIsolatedWorldId,
+      WebScriptSource(
+          "var ran = false; Promise.resolve().then(() => { ran = true; });"),
+      BackForwardCacheAware::kAllow);
+  v8::Local<v8::Value> result =
+      main_frame->ExecuteScriptInIsolatedWorldAndReturnValue(
+          kTestIsolatedWorldId, WebScriptSource("ran"),
+          BackForwardCacheAware::kAllow);
+  EXPECT_TRUE(!result.IsEmpty() && result->IsTrue());
+}
+
+// Reassigning the same WindowAgent while a context is entered must be a no-op
+// so V8's Context::SetMicrotaskQueue() API checks are not tripped.
+TEST(WebFrameGlobalReuseTest, ResetWindowAgentSameAgentWhileContextEntered) {
+  test::TaskEnvironment task_environment;
+  frame_test_helpers::WebViewHelper helper;
+  helper.Initialize();
+  LocalFrame* frame = helper.LocalMainFrame()->GetFrame();
+  v8::Isolate* isolate = helper.GetAgentGroupScheduler().Isolate();
+  v8::HandleScope scope(isolate);
+  ScriptState* script_state = ToScriptState(
+      frame,
+      *DOMWrapperWorld::EnsureIsolatedWorld(isolate, kTestIsolatedWorldId));
+  ASSERT_TRUE(script_state);
+  auto* window_agent = To<WindowAgent>(frame->DomWindow()->GetAgent());
+
+  ScriptState::Scope context_scope(script_state);
+  v8::MicrotasksScope microtasks_scope(
+      isolate, window_agent->event_loop()->microtask_queue(),
+      v8::MicrotasksScope::kDoNotRunMicrotasks);
+  frame->DomWindow()->ResetWindowAgent(window_agent);
+  EXPECT_EQ(window_agent->event_loop()->microtask_queue(),
+            script_state->GetContext()->GetMicrotaskQueue());
 }
 
 // blink::mojom::LocalFrameHost instance that intercepts DownloadURL() calls.
@@ -14624,7 +14767,8 @@ TEST_F(WebFrameTest, NoLoadingCompletionCallbacksInDetach) {
     WebLocalFrame* CreateChildFrame(
         mojom::blink::TreeScopeType scope,
         const WebString& name,
-        const WebString& fallback_name,
+        const WebString& unique_name,
+        bool is_created_by_script,
         const FramePolicy&,
         const WebFrameOwnerProperties&,
         FrameOwnerElementType,
@@ -16097,7 +16241,8 @@ class IframeBeginNavivationCountTestWebFrameClient
   WebLocalFrame* CreateChildFrame(
       mojom::blink::TreeScopeType scope,
       const WebString& name,
-      const WebString& fallback_name,
+      const WebString& unique_name,
+      bool is_created_by_script,
       const FramePolicy& frame_policy,
       const WebFrameOwnerProperties&,
       FrameOwnerElementType,
@@ -16725,6 +16870,797 @@ TEST_F(WebFrameTest, DidFinishLoadForPrinting) {
   url_test_helpers::ServeAsynchronousRequests();
   RunPendingTasks();
   Mock::VerifyAndClearExpectations(&observer);
+
+  web_view_helper.Reset();
+}
+
+namespace {
+
+class TestUniqueNameLocalFrameHost : public FakeLocalFrameHost {
+ public:
+  struct RecordedNameChange {
+    String name;
+    String unique_name;
+  };
+
+  void DidChangeName(const String& name, const String& unique_name) override {
+    name_changes_.push_back(RecordedNameChange{name, unique_name});
+  }
+
+  const Vector<RecordedNameChange>& name_changes() const {
+    return name_changes_;
+  }
+  void ClearNameChanges() { name_changes_.clear(); }
+
+ private:
+  Vector<RecordedNameChange> name_changes_;
+};
+
+class TestUniqueNameFrameClient
+    : public frame_test_helpers::TestWebFrameClient {
+ public:
+  struct CreatedChildRecord {
+    String name;
+    String unique_name;
+    bool is_created_by_script = false;
+  };
+
+  TestUniqueNameFrameClient() {
+    host_.Init(GetRemoteNavigationAssociatedInterfaces());
+  }
+
+  void set_defer_begin_navigation(bool defer) {
+    defer_begin_navigation_ = defer;
+  }
+  void set_child_defer_begin_navigation(bool defer) {
+    child_defer_begin_navigation_ = defer;
+  }
+
+  TestUniqueNameLocalFrameHost& host() { return host_; }
+  const Vector<CreatedChildRecord>& created_children() const {
+    return created_children_;
+  }
+  TestUniqueNameFrameClient* child_client(wtf_size_t index) const {
+    return child_clients_[index].get();
+  }
+
+  void BeginNavigation(std::unique_ptr<WebNavigationInfo> info) override {
+    if (defer_begin_navigation_) {
+      return;
+    }
+    frame_test_helpers::TestWebFrameClient::BeginNavigation(std::move(info));
+  }
+
+  WebLocalFrame* CreateChildFrame(
+      mojom::blink::TreeScopeType scope,
+      const WebString& name,
+      const WebString& unique_name,
+      bool is_created_by_script,
+      const FramePolicy&,
+      const WebFrameOwnerProperties&,
+      FrameOwnerElementType,
+      WebPolicyContainerBindParams policy_container_bind_params,
+      ukm::SourceId document_ukm_source_id,
+      FinishChildFrameCreationFn finish_creation) override {
+    auto child_client = std::make_unique<TestUniqueNameFrameClient>();
+    child_client->set_defer_begin_navigation(child_defer_begin_navigation_);
+    TestUniqueNameFrameClient* raw_child_client = child_client.get();
+    child_clients_.push_back(std::move(child_client));
+    created_children_.push_back(CreatedChildRecord{
+        String(name), String(unique_name), is_created_by_script});
+    return frame_test_helpers::CreateLocalChild(
+        *Frame(), scope, raw_child_client,
+        std::move(policy_container_bind_params), finish_creation);
+  }
+
+ private:
+  TestUniqueNameLocalFrameHost host_;
+  Vector<CreatedChildRecord> created_children_;
+  Vector<std::unique_ptr<TestUniqueNameFrameClient>> child_clients_;
+  bool defer_begin_navigation_ = false;
+  bool child_defer_begin_navigation_ = false;
+};
+
+void CommitChildHTML(WebLocalFrame* child,
+                     std::string_view html,
+                     const char* url = "http://example.com/") {
+  auto params = WebNavigationParams::CreateWithHTMLStringForTesting(
+      html, url_test_helpers::ToKURL(url));
+  MockPolicyContainerHost mock_policy_container_host;
+  params->policy_container = std::make_unique<WebPolicyContainer>(
+      WebPolicyContainerPolicies(),
+      mock_policy_container_host.BindNewEndpointAndPassDedicatedRemote());
+  To<WebLocalFrameImpl>(child)->CommitNavigation(std::move(params), nullptr);
+  frame_test_helpers::PumpPendingRequestsForFrameToLoad(child);
+}
+
+}  // namespace
+
+TEST_F(WebFrameTest, MainFrameUniqueNameAlwaysEmpty) {
+  TestUniqueNameFrameClient main_client;
+  frame_test_helpers::WebViewHelper web_view_helper;
+  web_view_helper.Initialize(&main_client);
+  WebLocalFrameImpl* main_frame = web_view_helper.LocalMainFrame();
+  frame_test_helpers::LoadHTMLString(
+      main_frame, "<html><body></body></html>",
+      url_test_helpers::ToKURL("http://example.com/"));
+
+  main_frame->SetName(WebString::FromUtf8("main_name"));
+  main_client.host().FlushForTesting();
+
+  EXPECT_TRUE(main_frame->UniqueName().IsEmpty());
+  ASSERT_EQ(1u, main_client.host().name_changes().size());
+  EXPECT_EQ("main_name", main_client.host().name_changes()[0].name);
+  EXPECT_FALSE(main_client.host().name_changes()[0].name.IsNull());
+  EXPECT_EQ("", main_client.host().name_changes()[0].unique_name);
+  EXPECT_FALSE(main_client.host().name_changes()[0].unique_name.IsNull());
+
+  web_view_helper.Reset();
+}
+
+TEST_F(WebFrameTest, DidChangeNameNullWebStringSendsNonNullEmptyStrings) {
+  TestUniqueNameFrameClient main_client;
+  frame_test_helpers::WebViewHelper web_view_helper;
+  web_view_helper.Initialize(&main_client);
+  WebLocalFrameImpl* main_frame = web_view_helper.LocalMainFrame();
+  frame_test_helpers::LoadHTMLString(
+      main_frame, "<html><body></body></html>",
+      url_test_helpers::ToKURL("http://example.com/"));
+
+  // Start from a non-empty name so resetting to a null WebString triggers
+  // DidChangeName (as WebFrameTestProxy does on teardown/reset) and verify it
+  // sends non-null empty strings over Mojo without failing validation.
+  main_frame->SetName(WebString::FromUtf8("initial"));
+  main_client.host().FlushForTesting();
+  main_client.host().ClearNameChanges();
+
+  main_frame->SetName(WebString());
+  main_client.host().FlushForTesting();
+
+  ASSERT_EQ(1u, main_client.host().name_changes().size());
+  EXPECT_EQ("", main_client.host().name_changes()[0].name);
+  EXPECT_FALSE(main_client.host().name_changes()[0].name.IsNull());
+  EXPECT_EQ("", main_client.host().name_changes()[0].unique_name);
+  EXPECT_FALSE(main_client.host().name_changes()[0].unique_name.IsNull());
+
+  web_view_helper.Reset();
+}
+
+TEST_F(WebFrameTest, UniqueNameGenerationForChildFrames) {
+  TestUniqueNameFrameClient main_client;
+  frame_test_helpers::WebViewHelper web_view_helper;
+  web_view_helper.Initialize(&main_client);
+  WebLocalFrameImpl* main_frame = web_view_helper.LocalMainFrame();
+
+  frame_test_helpers::LoadHTMLString(
+      main_frame,
+      "<iframe name='alpha'></iframe>"
+      "<iframe name='alpha'></iframe>"
+      "<iframe></iframe>",
+      url_test_helpers::ToKURL("http://example.com/"));
+
+  ASSERT_EQ(3u, main_client.created_children().size());
+  WebFrame* child0 = main_frame->FirstChild();
+  ASSERT_TRUE(child0);
+  WebFrame* child1 = child0->NextSibling();
+  ASSERT_TRUE(child1);
+  WebFrame* child2 = child1->NextSibling();
+  ASSERT_TRUE(child2);
+
+  EXPECT_EQ("alpha", main_client.created_children()[0].name);
+  EXPECT_EQ("alpha", main_client.created_children()[0].unique_name);
+  EXPECT_FALSE(main_client.created_children()[0].is_created_by_script);
+  EXPECT_EQ("alpha", main_client.created_children()[1].name);
+  EXPECT_EQ("<!--framePath //<!--frame1-->-->",
+            main_client.created_children()[1].unique_name);
+  EXPECT_FALSE(main_client.created_children()[1].is_created_by_script);
+  EXPECT_TRUE(main_client.created_children()[2].name.empty());
+  EXPECT_EQ("<!--framePath //<!--frame2-->-->",
+            main_client.created_children()[2].unique_name);
+  EXPECT_FALSE(main_client.created_children()[2].is_created_by_script);
+
+  EXPECT_EQ("alpha", child0->UniqueName().Utf8());
+  EXPECT_EQ("<!--framePath //<!--frame1-->-->", child1->UniqueName().Utf8());
+  EXPECT_EQ("<!--framePath //<!--frame2-->-->", child2->UniqueName().Utf8());
+
+  web_view_helper.Reset();
+}
+
+TEST_F(WebFrameTest, DidChangeNameUpdatesUniqueNameBeforeCommit) {
+  TestUniqueNameFrameClient main_client;
+  main_client.set_child_defer_begin_navigation(true);
+  frame_test_helpers::WebViewHelper web_view_helper;
+  web_view_helper.Initialize(&main_client);
+  WebLocalFrameImpl* main_frame = web_view_helper.LocalMainFrame();
+  frame_test_helpers::LoadHTMLString(
+      main_frame,
+      "<iframe name='initial' src='http://example.com/a.html'></iframe>",
+      url_test_helpers::ToKURL("http://example.com/"));
+  WebLocalFrame* child = main_frame->FirstChild()->ToWebLocalFrame();
+  ASSERT_TRUE(child);
+  TestUniqueNameFrameClient* child_client = main_client.child_client(0);
+
+  child->SetName(WebString::FromUtf8("before_commit"));
+  RunPendingTasks();
+  child_client->host().FlushForTesting();
+
+  EXPECT_EQ("before_commit", child->UniqueName().Utf8());
+  ASSERT_EQ(1u, child_client->host().name_changes().size());
+  EXPECT_EQ("before_commit", child_client->host().name_changes()[0].name);
+  EXPECT_EQ("before_commit",
+            child_client->host().name_changes()[0].unique_name);
+
+  web_view_helper.Reset();
+}
+
+TEST_F(WebFrameTest, DidChangeNameBeforeCommitDeduplicatesConflict) {
+  TestUniqueNameFrameClient main_client;
+  main_client.set_child_defer_begin_navigation(true);
+  frame_test_helpers::WebViewHelper web_view_helper;
+  web_view_helper.Initialize(&main_client);
+  WebLocalFrameImpl* main_frame = web_view_helper.LocalMainFrame();
+  frame_test_helpers::LoadHTMLString(
+      main_frame,
+      "<iframe name='taken' src='http://example.com/a.html'></iframe>"
+      "<iframe name='initial' src='http://example.com/b.html'></iframe>",
+      url_test_helpers::ToKURL("http://example.com/"));
+  WebLocalFrame* child1 =
+      main_frame->FirstChild()->NextSibling()->ToWebLocalFrame();
+  ASSERT_TRUE(child1);
+  TestUniqueNameFrameClient* child1_client = main_client.child_client(1);
+
+  child1->SetName(WebString::FromUtf8("taken"));
+  RunPendingTasks();
+  child1_client->host().FlushForTesting();
+
+  EXPECT_EQ("<!--framePath //<!--frame1-->-->", child1->UniqueName().Utf8());
+  ASSERT_EQ(1u, child1_client->host().name_changes().size());
+  EXPECT_EQ("taken", child1_client->host().name_changes()[0].name);
+  EXPECT_EQ("<!--framePath //<!--frame1-->-->",
+            child1_client->host().name_changes()[0].unique_name);
+
+  web_view_helper.Reset();
+}
+
+TEST_F(WebFrameTest, DidChangeNameFreezesUniqueNameAfterCommit) {
+  TestUniqueNameFrameClient main_client;
+  main_client.set_child_defer_begin_navigation(true);
+  frame_test_helpers::WebViewHelper web_view_helper;
+  web_view_helper.Initialize(&main_client);
+  WebLocalFrameImpl* main_frame = web_view_helper.LocalMainFrame();
+  frame_test_helpers::LoadHTMLString(
+      main_frame,
+      "<iframe name='frozen_target' src='http://example.com/b.html'></iframe>",
+      url_test_helpers::ToKURL("http://example.com/"));
+  WebLocalFrame* child = main_frame->FirstChild()->ToWebLocalFrame();
+  ASSERT_TRUE(child);
+  TestUniqueNameFrameClient* child_client = main_client.child_client(0);
+
+  // In Blink-only tests (`TestWebFrameClient` does not call
+  // `UpdateCurrentHistoryItem()` on commit), commit a navigation and explicitly
+  // call `UpdateCurrentHistoryItem()` to populate `current_history_item_`,
+  // which records the `unique_name` target and prevents subsequent
+  // `DidChangeName()` calls from modifying `unique_name`.
+  CommitChildHTML(child, "<p>committed</p>", "http://example.com/b.html");
+  child->UpdateCurrentHistoryItem();
+
+  child->SetName(WebString::FromUtf8("after_commit"));
+  RunPendingTasks();
+  child_client->host().FlushForTesting();
+
+  HistoryItem* item = child->GetCurrentHistoryItem();
+  ASSERT_TRUE(item);
+  EXPECT_EQ("frozen_target", item->Target());
+  EXPECT_EQ("frozen_target", child->UniqueName().Utf8());
+  ASSERT_EQ(1u, child_client->host().name_changes().size());
+  EXPECT_EQ("after_commit", child_client->host().name_changes()[0].name);
+  EXPECT_EQ("frozen_target",
+            child_client->host().name_changes()[0].unique_name);
+
+  web_view_helper.Reset();
+}
+
+TEST_F(WebFrameTest, UniqueNameReplacesUnpairedSurrogates) {
+  TestUniqueNameFrameClient main_client;
+  main_client.set_child_defer_begin_navigation(true);
+  frame_test_helpers::WebViewHelper web_view_helper;
+  web_view_helper.Initialize(&main_client);
+  WebLocalFrameImpl* main_frame = web_view_helper.LocalMainFrame();
+  frame_test_helpers::LoadHTMLString(
+      main_frame,
+      "<iframe name='initial' src='http://example.com/a.html'></iframe>",
+      url_test_helpers::ToKURL("http://example.com/"));
+  WebLocalFrame* child = main_frame->FirstChild()->ToWebLocalFrame();
+  ASSERT_TRUE(child);
+
+  const std::u16string name_with_unpaired_surrogate = {u'a', 0xD800, u'b'};
+  child->SetName(WebString::FromUtf16(name_with_unpaired_surrogate));
+
+  EXPECT_EQ("a\uFFFDb", child->UniqueName().Utf8());
+
+  web_view_helper.Reset();
+}
+
+TEST_F(WebFrameTest, ScriptCreatedChildFreezesUniqueNameImmediately) {
+  TestUniqueNameFrameClient main_client;
+  main_client.set_child_defer_begin_navigation(true);
+  frame_test_helpers::WebViewHelper web_view_helper;
+  web_view_helper.Initialize(&main_client);
+  WebLocalFrameImpl* main_frame = web_view_helper.LocalMainFrame();
+  frame_test_helpers::LoadHTMLString(
+      main_frame, "<html><body></body></html>",
+      url_test_helpers::ToKURL("http://example.com/"));
+
+  main_frame->ExecuteScript(
+      WebScriptSource("const f = document.createElement('iframe');"
+                      "f.name = 'script_initial';"
+                      "f.src = 'http://example.com/uncommitted.html';"
+                      "document.body.appendChild(f);"));
+  WebLocalFrame* child = main_frame->FirstChild()->ToWebLocalFrame();
+  ASSERT_TRUE(child);
+  TestUniqueNameFrameClient* child_client = main_client.child_client(0);
+
+  // Even while the navigation is uncommitted, renaming a script-created child
+  // keeps its unique name frozen.
+  child->SetName(WebString::FromUtf8("script_renamed"));
+  RunPendingTasks();
+  child_client->host().FlushForTesting();
+
+  ASSERT_EQ(1u, main_client.created_children().size());
+  EXPECT_TRUE(main_client.created_children()[0].is_created_by_script);
+  const String initial_unique_name =
+      main_client.created_children()[0].unique_name;
+  EXPECT_THAT(initial_unique_name.Utf8(),
+              testing::AllOf(testing::StartsWith("<!--dynamicFrame"),
+                             testing::EndsWith("-->")));
+  EXPECT_EQ(initial_unique_name.Utf8(), child->UniqueName().Utf8());
+  ASSERT_EQ(1u, child_client->host().name_changes().size());
+  EXPECT_EQ("script_renamed", child_client->host().name_changes()[0].name);
+  EXPECT_EQ(initial_unique_name,
+            child_client->host().name_changes()[0].unique_name);
+
+  web_view_helper.Reset();
+}
+
+TEST_F(WebFrameTest, UniqueNameUsesSubresourceAttributeFallback) {
+  TestUniqueNameFrameClient main_client;
+  main_client.set_child_defer_begin_navigation(true);
+  frame_test_helpers::WebViewHelper web_view_helper;
+  web_view_helper.Initialize(&main_client);
+  WebLocalFrameImpl* main_frame = web_view_helper.LocalMainFrame();
+
+  frame_test_helpers::LoadHTMLString(
+      main_frame, "<object data='data:text/html,hi' type='text/html'></object>",
+      url_test_helpers::ToKURL("http://example.com/"));
+  RunPendingTasks();
+
+  ASSERT_EQ(1u, main_client.created_children().size());
+  WebLocalFrame* object_child = main_frame->FirstChild()->ToWebLocalFrame();
+  ASSERT_TRUE(object_child);
+  EXPECT_TRUE(main_client.created_children()[0].name.empty());
+  EXPECT_EQ("data:text/html,hi", main_client.created_children()[0].unique_name);
+  EXPECT_TRUE(object_child->AssignedName().IsEmpty());
+  EXPECT_EQ("data:text/html,hi", object_child->UniqueName().Utf8());
+
+  web_view_helper.Reset();
+}
+
+TEST_F(WebFrameTest, UniqueNameNestedSubframes) {
+  TestUniqueNameFrameClient main_client;
+  main_client.set_child_defer_begin_navigation(true);
+  frame_test_helpers::WebViewHelper web_view_helper;
+  web_view_helper.Initialize(&main_client);
+  WebLocalFrameImpl* main_frame = web_view_helper.LocalMainFrame();
+  frame_test_helpers::LoadHTMLString(
+      main_frame,
+      "<iframe name='outer'></iframe>"
+      "<iframe></iframe>",
+      url_test_helpers::ToKURL("http://example.com/"));
+  WebLocalFrame* named_child = main_frame->FirstChild()->ToWebLocalFrame();
+  ASSERT_TRUE(named_child);
+  WebLocalFrame* unnamed_child = named_child->NextSibling()->ToWebLocalFrame();
+  ASSERT_TRUE(unnamed_child);
+
+  CommitChildHTML(named_child, "<iframe></iframe>");
+  CommitChildHTML(unnamed_child, "<iframe></iframe>");
+
+  // Nested subframes include ancestor unique names up to the first ancestor
+  // whose unique name begins with `<!--framePath`.
+  WebFrame* named_grandchild = named_child->FirstChild();
+  ASSERT_TRUE(named_grandchild);
+  EXPECT_EQ("<!--framePath //outer/<!--frame0-->-->",
+            named_grandchild->UniqueName().Utf8());
+  WebFrame* unnamed_grandchild = unnamed_child->FirstChild();
+  ASSERT_TRUE(unnamed_grandchild);
+  EXPECT_EQ("<!--framePath //<!--frame1-->/<!--frame0-->-->",
+            unnamed_grandchild->UniqueName().Utf8());
+
+  web_view_helper.Reset();
+}
+
+TEST_F(WebFrameTest, UniqueNamePropagatesOnLocalProvisionalCreateAndSwap) {
+  TestUniqueNameFrameClient main_client;
+  main_client.set_child_defer_begin_navigation(true);
+  frame_test_helpers::WebViewHelper web_view_helper;
+  web_view_helper.Initialize(&main_client);
+  WebLocalFrameImpl* main_frame = web_view_helper.LocalMainFrame();
+  frame_test_helpers::LoadHTMLString(
+      main_frame,
+      "<iframe name='initial_name' src='http://example.com/a.html'></iframe>",
+      url_test_helpers::ToKURL("http://example.com/"));
+  WebLocalFrame* old_child = main_frame->FirstChild()->ToWebLocalFrame();
+  ASSERT_TRUE(old_child);
+
+  WebLocalFrameImpl* provisional =
+      web_view_helper.CreateProvisional(*old_child);
+  const std::string copied_on_create = provisional->UniqueName().Utf8();
+  // Renaming the old frame before Swap() updates the provisional frame on Swap.
+  old_child->SetName(WebString::FromUtf8("updated_before_swap"));
+  const bool swapped =
+      frame_test_helpers::SwapLocalFrame(old_child, provisional);
+
+  EXPECT_EQ("initial_name", copied_on_create);
+  EXPECT_TRUE(swapped);
+  EXPECT_EQ("updated_before_swap", provisional->UniqueName().Utf8());
+
+  web_view_helper.Reset();
+}
+
+TEST_F(WebFrameTest, UniqueNamePropagatesOnRemoteToLocalSwap) {
+  TestUniqueNameFrameClient main_client;
+  main_client.set_child_defer_begin_navigation(true);
+  frame_test_helpers::WebViewHelper web_view_helper;
+  web_view_helper.Initialize(&main_client);
+  WebLocalFrameImpl* main_frame = web_view_helper.LocalMainFrame();
+  frame_test_helpers::LoadHTMLString(
+      main_frame, "<iframe name='initial_name'></iframe>",
+      url_test_helpers::ToKURL("http://example.com/"));
+  WebRemoteFrameImpl* remote = frame_test_helpers::CreateRemote();
+  frame_test_helpers::SwapRemoteFrame(main_frame->FirstChild(), remote);
+  remote->GetFrame()->SetReplicatedName(String("remote_name"),
+                                        String("remote_unique"));
+
+  const std::string remote_unique_name = remote->UniqueName().Utf8();
+  WebLocalFrameImpl* provisional = web_view_helper.CreateProvisional(*remote);
+  const std::string copied_on_create = provisional->UniqueName().Utf8();
+  const bool swapped = frame_test_helpers::SwapLocalFrame(remote, provisional);
+
+  EXPECT_EQ("remote_unique", remote_unique_name);
+  EXPECT_EQ("remote_unique", copied_on_create);
+  EXPECT_TRUE(swapped);
+  EXPECT_EQ("remote_unique", provisional->UniqueName().Utf8());
+
+  web_view_helper.Reset();
+}
+
+TEST_F(WebFrameTest, UniqueNameDeduplicatesAgainstRemoteSibling) {
+  TestUniqueNameFrameClient main_client;
+  main_client.set_child_defer_begin_navigation(true);
+  frame_test_helpers::WebViewHelper web_view_helper;
+  web_view_helper.Initialize(&main_client);
+  WebLocalFrameImpl* main_frame = web_view_helper.LocalMainFrame();
+  frame_test_helpers::LoadHTMLString(
+      main_frame,
+      "<iframe name='first' src='http://example.com/a.html'></iframe>"
+      "<iframe name='second' src='http://example.com/b.html'></iframe>",
+      url_test_helpers::ToKURL("http://example.com/"));
+  WebFrame* child0 = main_frame->FirstChild();
+  WebLocalFrame* child1 = child0->NextSibling()->ToWebLocalFrame();
+  ASSERT_TRUE(child0);
+  ASSERT_TRUE(child1);
+  WebRemoteFrameImpl* remote = frame_test_helpers::CreateRemote();
+  frame_test_helpers::SwapRemoteFrame(child0, remote);
+  remote->GetFrame()->SetReplicatedName(String("shared"), String("shared"));
+
+  // Renaming the uncommitted local sibling to `shared` conflicts with the
+  // remote sibling and generates a path-based unique name.
+  child1->SetName(WebString::FromUtf8("shared"));
+
+  EXPECT_EQ("shared", remote->UniqueName().Utf8());
+  EXPECT_EQ("<!--framePath //<!--frame1-->-->", child1->UniqueName().Utf8());
+
+  web_view_helper.Reset();
+}
+
+TEST_F(WebFrameTest, RemoteFrameCreateLocalChildSetsExplicitUniqueName) {
+  frame_test_helpers::TestWebFrameClient local_child_client;
+  frame_test_helpers::WebViewHelper remote_view_helper;
+  remote_view_helper.InitializeRemote();
+  WebRemoteFrame* remote_main = remote_view_helper.RemoteMainFrame();
+  MockPolicyContainerHost mock_policy_container_host;
+
+  WebLocalFrame* local_child = remote_main->CreateLocalChild(
+      mojom::blink::TreeScopeType::kDocument, WebString::FromUtf8("ctx_name"),
+      WebString::FromUtf8("explicit_unique"), FramePolicy(),
+      &local_child_client, nullptr, nullptr, WebFrameOwnerProperties(),
+      LocalFrameToken(), nullptr, DocumentToken(), InitiatorStateToken(),
+      mojo::NullRemote(),
+      std::make_unique<WebPolicyContainer>(
+          WebPolicyContainerPolicies(),
+          mock_policy_container_host.BindNewEndpointAndPassDedicatedRemote()),
+      base::UnguessableToken::Create());
+
+  ASSERT_TRUE(local_child);
+  local_child_client.Bind(local_child, nullptr);
+  EXPECT_EQ("ctx_name", local_child->AssignedName().Utf8());
+  EXPECT_EQ("explicit_unique", local_child->UniqueName().Utf8());
+
+  remote_view_helper.Reset();
+}
+
+class TestTextSelectionChangedLocalFrameHost : public FakeLocalFrameHost {
+ public:
+  struct SelectionUpdate {
+    String text;
+    uint32_t offset;
+    gfx::Range range;
+    bool has_selection;
+  };
+
+  void TextSelectionChanged(const String& text,
+                            uint32_t offset,
+                            const gfx::Range& range,
+                            bool has_selection) override {
+    updates_.push_back(SelectionUpdate{text, offset, range, has_selection});
+  }
+
+  const Vector<SelectionUpdate>& updates() const { return updates_; }
+  void ClearUpdates() { updates_.clear(); }
+
+ private:
+  Vector<SelectionUpdate> updates_;
+};
+
+class WebFrameSelectionSyncTest : public WebFrameTest {
+ protected:
+  void InitializeWithHtml(const char* html) {
+    frame_host_.Init(
+        web_frame_client_.GetRemoteNavigationAssociatedInterfaces());
+    web_view_helper_.Initialize(&web_frame_client_);
+    RunPendingTasks();
+    main_frame()
+        ->GetFrame()
+        ->GetDocument()
+        ->documentElement()
+        ->SetInnerHTMLWithoutTrustedTypes(html);
+    RunPendingTasks();
+  }
+
+  void TearDown() override {
+    web_view_helper_.Reset();
+    WebFrameTest::TearDown();
+  }
+
+  WebLocalFrameImpl* main_frame() { return web_view_helper_.LocalMainFrame(); }
+  WebFrameWidgetImpl* widget() { return main_frame()->FrameWidgetImpl(); }
+  TestTextSelectionChangedLocalFrameHost& frame_host() { return frame_host_; }
+
+ private:
+  TestTextSelectionChangedLocalFrameHost frame_host_;
+  frame_test_helpers::TestWebFrameClient web_frame_client_;
+  frame_test_helpers::WebViewHelper web_view_helper_;
+};
+
+TEST_F(WebFrameSelectionSyncTest, DidChangeSelectionSyncsAndDeduplicates) {
+  InitializeWithHtml("<input id='target' value='hello world'>");
+
+  // Outside an input event, selection changes are not synced to the browser.
+  main_frame()->ExecuteScript(
+      WebScriptSource(WebString("const el = document.getElementById('target');"
+                                "el.focus(); el.setSelectionRange(0, 5);")));
+  RunPendingTasks();
+  EXPECT_TRUE(frame_host().updates().empty());
+
+  // Inside an input event, selection changes sync text, offset, range, and
+  // has_selection.
+  widget()->SetHandlingInputEvent(true);
+  main_frame()->ExecuteScript(WebScriptSource(WebString(
+      "document.getElementById('target').setSelectionRange(6, 11);")));
+  widget()->SetHandlingInputEvent(false);
+  RunPendingTasks();
+
+  ASSERT_EQ(frame_host().updates().size(), 1u);
+  EXPECT_EQ(frame_host().updates()[0].text, "hello world");
+  EXPECT_EQ(frame_host().updates()[0].offset, 0u);
+  EXPECT_EQ(frame_host().updates()[0].range, gfx::Range(6, 11));
+  EXPECT_TRUE(frame_host().updates()[0].has_selection);
+
+  // Repeated non-forced sync with identical selection is deduplicated.
+  frame_host().ClearUpdates();
+  main_frame()->SyncSelectionIfRequired(SyncCondition::kNotForced);
+  RunPendingTasks();
+  EXPECT_TRUE(frame_host().updates().empty());
+
+  // Forced sync sends an update even when the selection is unchanged.
+  main_frame()->SyncSelectionIfRequired(SyncCondition::kForced);
+  RunPendingTasks();
+  ASSERT_EQ(frame_host().updates().size(), 1u);
+  EXPECT_EQ(frame_host().updates()[0].range, gfx::Range(6, 11));
+  EXPECT_TRUE(frame_host().updates()[0].has_selection);
+
+  // Collapsing the selection updates has_selection to false.
+  frame_host().ClearUpdates();
+  widget()->SetHandlingInputEvent(true);
+  main_frame()->ExecuteScript(WebScriptSource(
+      WebString("document.getElementById('target').setSelectionRange(6, 6);")));
+  widget()->SetHandlingInputEvent(false);
+  RunPendingTasks();
+
+  ASSERT_EQ(frame_host().updates().size(), 1u);
+  EXPECT_EQ(frame_host().updates()[0].range, gfx::Range(6, 6));
+  EXPECT_FALSE(frame_host().updates()[0].has_selection);
+}
+
+TEST_F(WebFrameSelectionSyncTest,
+       DidChangeSelectionEditContextSyncsOutsideInputEvent) {
+  InitializeWithHtml("<div id='editor' tabindex='0'></div>");
+
+  ASSERT_FALSE(widget()->HandlingInputEvent());
+  main_frame()->ExecuteScript(WebScriptSource(
+      WebString("const el = document.getElementById('editor');"
+                "const ec = new EditContext({text: 'hello world'});"
+                "el.editContext = ec;"
+                "el.focus();"
+                "ec.updateSelection(0, 5);")));
+  RunPendingTasks();
+
+  ASSERT_FALSE(frame_host().updates().empty());
+  const auto& last = frame_host().updates().back();
+  EXPECT_EQ(last.text, "hello world");
+  EXPECT_EQ(last.offset, 0u);
+  EXPECT_EQ(last.range, gfx::Range(0, 5));
+  EXPECT_TRUE(last.has_selection);
+}
+
+TEST_F(WebFrameSelectionSyncTest,
+       DidChangeSelectionNonEditableSyncsSelectedTextAndOffset) {
+  InitializeWithHtml("<p id='target'>hello world</p>");
+
+  widget()->SetHandlingInputEvent(true);
+  main_frame()->ExecuteScript(WebScriptSource(
+      WebString("const node = document.getElementById('target').firstChild;"
+                "const range = document.createRange();"
+                "range.setStart(node, 6); range.setEnd(node, 11);"
+                "const sel = window.getSelection();"
+                "sel.removeAllRanges(); sel.addRange(range);")));
+  widget()->SetHandlingInputEvent(false);
+  RunPendingTasks();
+
+  ASSERT_EQ(frame_host().updates().size(), 1u);
+  EXPECT_EQ(frame_host().updates()[0].text, "world");
+  EXPECT_EQ(frame_host().updates()[0].offset, 6u);
+  EXPECT_EQ(frame_host().updates()[0].range, gfx::Range(6, 11));
+  EXPECT_TRUE(frame_host().updates()[0].has_selection);
+}
+
+TEST_F(WebFrameSelectionSyncTest,
+       DidChangeSelectionEditableSlicesSurroundingTextWindow) {
+  InitializeWithHtml("<input id='target'>");
+  main_frame()->ExecuteScript(WebScriptSource(
+      WebString("const el = document.getElementById('target');"
+                "el.value = 'a'.repeat(120) + 'hello' + 'b'.repeat(120);"
+                "el.focus();")));
+  RunPendingTasks();
+  frame_host().ClearUpdates();
+
+  widget()->SetHandlingInputEvent(true);
+  main_frame()->ExecuteScript(WebScriptSource(WebString(
+      "document.getElementById('target').setSelectionRange(120, 125);")));
+  widget()->SetHandlingInputEvent(false);
+  RunPendingTasks();
+
+  const std::string expected =
+      std::string(100, 'a') + "hello" + std::string(100, 'b');
+  ASSERT_EQ(frame_host().updates().size(), 1u);
+  EXPECT_EQ(frame_host().updates()[0].text, String::FromUtf8(expected));
+  EXPECT_EQ(frame_host().updates()[0].offset, 20u);
+  EXPECT_EQ(frame_host().updates()[0].range, gfx::Range(120, 125));
+  EXPECT_TRUE(frame_host().updates()[0].has_selection);
+}
+
+TEST_F(WebFrameSelectionSyncTest,
+       DidChangeSelectionHandlingSelectRangeReplaceAndCacheReset) {
+  InitializeWithHtml("<input id='target' value='hello world'>");
+  widget()->SetFocus(true);
+
+  // Syncs when HandlingSelectRange() is true even outside an input event.
+  ASSERT_FALSE(widget()->HandlingInputEvent());
+  widget()->widget_base_for_testing()->set_handling_select_range(true);
+  main_frame()->ExecuteScript(
+      WebScriptSource(WebString("const el = document.getElementById('target');"
+                                "el.focus(); el.setSelectionRange(6, 11);")));
+  widget()->widget_base_for_testing()->set_handling_select_range(false);
+  RunPendingTasks();
+
+  ASSERT_FALSE(frame_host().updates().empty());
+  EXPECT_EQ(frame_host().updates().back().text, "hello world");
+  EXPECT_EQ(frame_host().updates().back().range, gfx::Range(6, 11));
+  EXPECT_TRUE(frame_host().updates().back().has_selection);
+
+  // WebFrameWidgetImpl::Replace() syncs via SyncSelectionIfRequired when
+  // HandlingInputEvent() and HandlingSelectRange() are both false.
+  frame_host().ClearUpdates();
+  static_cast<mojom::blink::FrameWidgetInputHandler*>(widget())->Replace(
+      "there");
+  RunPendingTasks();
+
+  ASSERT_EQ(frame_host().updates().size(), 1u);
+  EXPECT_EQ(frame_host().updates()[0].text, "hello there");
+  EXPECT_EQ(frame_host().updates()[0].offset, 0u);
+#if BUILDFLAG(IS_ANDROID)
+  // Android's EditingBehavior::ShouldSelectReplacement() keeps the replaced
+  // text selected.
+  EXPECT_EQ(frame_host().updates()[0].range, gfx::Range(6, 11));
+  EXPECT_TRUE(frame_host().updates()[0].has_selection);
+#else
+  EXPECT_EQ(frame_host().updates()[0].range, gfx::Range(11, 11));
+  EXPECT_FALSE(frame_host().updates()[0].has_selection);
+#endif
+
+  // Empty-selection DidChangeSelection clears selection_text_ and resyncs
+  // non-empty editable text even when range and has_selection are unchanged.
+  frame_host().ClearUpdates();
+  widget()->SetHandlingInputEvent(true);
+  main_frame()->DidChangeSelection(/*is_selection_empty=*/true,
+                                   SyncCondition::kNotForced);
+  widget()->SetHandlingInputEvent(false);
+  RunPendingTasks();
+  EXPECT_EQ(frame_host().updates().size(), 1u);
+}
+
+TEST_F(WebFrameTest,
+       DidChangeSelectionDetachedDuringClientCallbackDoesNotCrash) {
+  class DetachingChildClient : public frame_test_helpers::TestWebFrameClient {
+   public:
+    void DidChangeSelection(bool is_selection_empty) override {
+      if (auto* parent = Frame()->Parent()) {
+        parent->ToWebLocalFrame()->ExecuteScript(WebScriptSource(
+            WebString("document.getElementById('f').remove();")));
+      }
+    }
+  };
+
+  class MainFrameClient : public frame_test_helpers::TestWebFrameClient {
+   public:
+    WebLocalFrame* CreateChildFrame(
+        mojom::blink::TreeScopeType scope,
+        const WebString& name,
+        const WebString& unique_name,
+        bool is_created_by_script,
+        const FramePolicy&,
+        const WebFrameOwnerProperties&,
+        FrameOwnerElementType,
+        WebPolicyContainerBindParams policy_container_bind_params,
+        ukm::SourceId document_ukm_source_id,
+        FinishChildFrameCreationFn finish_creation) override {
+      return frame_test_helpers::CreateLocalChild(
+          *Frame(), scope, &child_client_,
+          std::move(policy_container_bind_params), finish_creation);
+    }
+
+   private:
+    DetachingChildClient child_client_;
+  };
+
+  MainFrameClient main_client;
+  frame_test_helpers::WebViewHelper web_view_helper;
+  web_view_helper.Initialize(&main_client);
+  RunPendingTasks();
+
+  WebLocalFrameImpl* main_frame = web_view_helper.LocalMainFrame();
+  main_frame->GetFrame()
+      ->GetDocument()
+      ->documentElement()
+      ->SetInnerHTMLWithoutTrustedTypes("<iframe id='f'></iframe>");
+  RunPendingTasks();
+
+  WebLocalFrameImpl* child_frame =
+      To<WebLocalFrameImpl>(main_frame->FirstChild());
+  ASSERT_TRUE(child_frame);
+
+  child_frame->DidChangeSelection(/*is_selection_empty=*/false,
+                                  SyncCondition::kForced);
+  EXPECT_EQ(child_frame->GetFrame(), nullptr);
 
   web_view_helper.Reset();
 }

@@ -86,6 +86,7 @@ class AsyncCheckTrackerTest : public content::RenderViewHostTestHarness {
   }
 
   void CallPendingCheckerCompleted(int64_t navigation_id,
+                                   const GURL& url,
                                    bool proceed,
                                    bool has_post_commit_interstitial_skipped,
                                    bool all_checks_completed) {
@@ -93,10 +94,10 @@ class AsyncCheckTrackerTest : public content::RenderViewHostTestHarness {
       // This mocks how BaseUIManager caches unsafe resource if
       // load_post_commit_error_page is false.
       UnsafeResource resource;
-      resource.url = url_;
+      resource.url = url;
       resource.threat_type = SBThreatType::SB_THREAT_TYPE_URL_PHISHING;
       resource.navigation_id = navigation_id;
-      ui_manager_->AddUnsafeResource(url_, resource);
+      ui_manager_->AddUnsafeResource(url, resource);
     }
     UrlCheckerHolder::OnCompleteCheckResult result(
         proceed, /*showed_interstitial=*/true,
@@ -107,7 +108,7 @@ class AsyncCheckTrackerTest : public content::RenderViewHostTestHarness {
     task_environment()->RunUntilIdle();
   }
 
-  void CallTransferUrlChecker(int64_t navigation_id) {
+  void CallTransferUrlChecker(int64_t navigation_id, const GURL& url) {
     auto checker = std::make_unique<UrlCheckerHolder>(
         /*delegate_getter=*/base::NullCallback(), content::FrameTreeNodeId(),
         navigation_id, mock_web_contents_getter_.Get(),
@@ -126,8 +127,12 @@ class AsyncCheckTrackerTest : public content::RenderViewHostTestHarness {
         /*v5_get_hash_protocol_manager=*/nullptr,
         /*prioritize_navigation_callbacks=*/false,
         /*profile_mode_suffix=*/"Regular");
-    checker->AddUrlInRedirectChainForTesting(url_);
+    checker->AddUrlInRedirectChainForTesting(url);
     tracker_->TransferUrlChecker(std::move(checker));
+  }
+
+  size_t ShowInterstitialAfterFinishNavigationIdsSize() const {
+    return tracker_->show_interstitial_after_finish_navigation_per_id_.size();
   }
 
   GURL url_;
@@ -143,7 +148,7 @@ TEST_F(AsyncCheckTrackerTest,
   // This can happen when the complete callback is scheduled before the checker
   // is scheduled to be deleted on the UI thread. Mock this scenario by not
   // calling CallTransferUrlChecker.
-  CallPendingCheckerCompleted(handle.GetNavigationId(), /*proceed=*/false,
+  CallPendingCheckerCompleted(handle.GetNavigationId(), url_, /*proceed=*/false,
                               /*has_post_commit_interstitial_skipped=*/true,
                               /*all_checks_completed=*/true);
   CallDidFinishNavigation(handle, /*has_committed=*/true);
@@ -153,7 +158,7 @@ TEST_F(AsyncCheckTrackerTest,
 TEST_F(AsyncCheckTrackerTest,
        DisplayBlockingPageNotCalled_PendingCheckNotCompleted) {
   content::MockNavigationHandle handle(url_, main_rfh());
-  CallTransferUrlChecker(handle.GetNavigationId());
+  CallTransferUrlChecker(handle.GetNavigationId(), url_);
   CallDidFinishNavigation(handle, /*has_committed=*/true);
   EXPECT_EQ(ui_manager_->DisplayBlockingPageCalledTimes(), 0);
 }
@@ -162,8 +167,8 @@ TEST_F(AsyncCheckTrackerTest,
        DisplayBlockingPageNotCalled_PendingCheckProceed) {
   base::HistogramTester histograms;
   content::MockNavigationHandle handle(url_, main_rfh());
-  CallTransferUrlChecker(handle.GetNavigationId());
-  CallPendingCheckerCompleted(handle.GetNavigationId(), /*proceed=*/true,
+  CallTransferUrlChecker(handle.GetNavigationId(), url_);
+  CallPendingCheckerCompleted(handle.GetNavigationId(), url_, /*proceed=*/true,
                               /*has_post_commit_interstitial_skipped=*/false,
                               /*all_checks_completed=*/true);
   CallDidFinishNavigation(handle, /*has_committed=*/true);
@@ -178,8 +183,8 @@ TEST_F(AsyncCheckTrackerTest,
        DisplayBlockingPageNotCalled_PostCommitInterstitialNotSkipped) {
   base::HistogramTester histograms;
   content::MockNavigationHandle handle(url_, main_rfh());
-  CallTransferUrlChecker(handle.GetNavigationId());
-  CallPendingCheckerCompleted(handle.GetNavigationId(), /*proceed=*/false,
+  CallTransferUrlChecker(handle.GetNavigationId(), url_);
+  CallPendingCheckerCompleted(handle.GetNavigationId(), url_, /*proceed=*/false,
                               /*has_post_commit_interstitial_skipped=*/false,
                               /*all_checks_completed=*/true);
   CallDidFinishNavigation(handle, /*has_committed=*/true);
@@ -194,19 +199,22 @@ TEST_F(AsyncCheckTrackerTest,
 TEST_F(AsyncCheckTrackerTest,
        DisplayBlockingPageNotCalled_NavigationNotCommitted) {
   content::MockNavigationHandle handle(url_, main_rfh());
-  CallTransferUrlChecker(handle.GetNavigationId());
-  CallPendingCheckerCompleted(handle.GetNavigationId(), /*proceed=*/false,
+  CallTransferUrlChecker(handle.GetNavigationId(), url_);
+  CallPendingCheckerCompleted(handle.GetNavigationId(), url_, /*proceed=*/false,
                               /*has_post_commit_interstitial_skipped=*/true,
                               /*all_checks_completed=*/true);
+  EXPECT_EQ(ShowInterstitialAfterFinishNavigationIdsSize(), 1u);
+
   CallDidFinishNavigation(handle, /*has_committed=*/false);
+  EXPECT_EQ(ShowInterstitialAfterFinishNavigationIdsSize(), 0u);
   EXPECT_EQ(ui_manager_->DisplayBlockingPageCalledTimes(), 0);
 }
 
 TEST_F(AsyncCheckTrackerTest, DisplayBlockingPageCalled) {
   base::HistogramTester histograms;
   content::MockNavigationHandle handle(url_, main_rfh());
-  CallTransferUrlChecker(handle.GetNavigationId());
-  CallPendingCheckerCompleted(handle.GetNavigationId(), /*proceed=*/false,
+  CallTransferUrlChecker(handle.GetNavigationId(), url_);
+  CallPendingCheckerCompleted(handle.GetNavigationId(), url_, /*proceed=*/false,
                               /*has_post_commit_interstitial_skipped=*/true,
                               /*all_checks_completed=*/true);
   CallDidFinishNavigation(handle, /*has_committed=*/true);
@@ -228,13 +236,13 @@ TEST_F(AsyncCheckTrackerTest, DisplayBlockingPageCalled) {
 TEST_F(AsyncCheckTrackerTest,
        DisplayBlockingPageCalled_DidFinishNavigationCalledFirst) {
   content::MockNavigationHandle handle(url_, main_rfh());
-  CallTransferUrlChecker(handle.GetNavigationId());
+  CallTransferUrlChecker(handle.GetNavigationId(), url_);
   CallDidFinishNavigation(handle, /*has_committed=*/true);
   // Usually has_post_commit_interstitial_skipped is false if
   // DidFinishNavigation is already called. It can be true if
   // DidFinishNavigation happens to be called between when
   // PendingCheckerCompleted is scheduled and when it is run.
-  CallPendingCheckerCompleted(handle.GetNavigationId(), /*proceed=*/false,
+  CallPendingCheckerCompleted(handle.GetNavigationId(), url_, /*proceed=*/false,
                               /*has_post_commit_interstitial_skipped=*/true,
                               /*all_checks_completed=*/true);
   EXPECT_EQ(ui_manager_->DisplayBlockingPageCalledTimes(), 1);
@@ -245,6 +253,41 @@ TEST_F(AsyncCheckTrackerTest,
             main_rfh()->GetGlobalId().child_id.value());
   EXPECT_EQ(resource.rfh_locator.render_frame_token,
             main_rfh()->GetFrameToken().value());
+}
+
+TEST_F(AsyncCheckTrackerTest,
+       DisplayBlockingPageCalled_QueuedNavigationCompletedBeforeEarlierCommit) {
+  const GURL url_1("https://example1.com/");
+  const GURL url_2("https://example2.com/");
+  content::MockNavigationHandle handle_1(url_1, main_rfh());
+  content::MockNavigationHandle handle_2(url_2, main_rfh());
+  CallTransferUrlChecker(handle_1.GetNavigationId(), url_1);
+  CallTransferUrlChecker(handle_2.GetNavigationId(), url_2);
+
+  // The newer navigation completes its check while queued behind `handle_1`.
+  CallPendingCheckerCompleted(handle_2.GetNavigationId(), url_2,
+                              /*proceed=*/false,
+                              /*has_post_commit_interstitial_skipped=*/true,
+                              /*all_checks_completed=*/true);
+  EXPECT_EQ(tracker_->PendingCheckersSizeForTesting(), 1u);
+  EXPECT_EQ(ShowInterstitialAfterFinishNavigationIdsSize(), 1u);
+
+  // Committing `handle_1` retains its pending checker and `handle_2`'s
+  // deferred interstitial without showing a blocking page.
+  CallDidFinishNavigation(handle_1, /*has_committed=*/true);
+  EXPECT_EQ(ui_manager_->DisplayBlockingPageCalledTimes(), 0);
+  EXPECT_EQ(tracker_->PendingCheckersSizeForTesting(), 1u);
+  EXPECT_EQ(ShowInterstitialAfterFinishNavigationIdsSize(), 1u);
+
+  // Committing `handle_2` deletes `handle_1`'s still-pending checker and
+  // displays `handle_2`'s deferred blocking page.
+  CallDidFinishNavigation(handle_2, /*has_committed=*/true);
+  EXPECT_EQ(tracker_->PendingCheckersSizeForTesting(), 0u);
+  EXPECT_EQ(ShowInterstitialAfterFinishNavigationIdsSize(), 0u);
+  EXPECT_EQ(ui_manager_->DisplayBlockingPageCalledTimes(), 1);
+  EXPECT_EQ(ui_manager_->GetDisplayedResource().navigation_id,
+            handle_2.GetNavigationId());
+  EXPECT_EQ(ui_manager_->GetDisplayedResource().url, url_2);
 }
 
 TEST_F(AsyncCheckTrackerTest, IsMainPageLoadPending) {
@@ -459,46 +502,51 @@ TEST_F(AsyncCheckTrackerTest, GetBlockedPageCommittedTimestamp) {
 TEST_F(AsyncCheckTrackerTest,
        PendingCheckersManagement_TransferWithSameNavigationId) {
   EXPECT_EQ(tracker_->PendingCheckersSizeForTesting(), 0u);
-  CallTransferUrlChecker(/*navigation_id=*/1);
+  CallTransferUrlChecker(/*navigation_id=*/1, url_);
   EXPECT_EQ(tracker_->PendingCheckersSizeForTesting(), 1u);
-  CallTransferUrlChecker(/*navigation_id=*/2);
+  CallTransferUrlChecker(/*navigation_id=*/2, url_);
   EXPECT_EQ(tracker_->PendingCheckersSizeForTesting(), 2u);
   // Transfer a checker with the same navigation id. This scenario can be
   // triggered by HTTP client hints.
-  CallTransferUrlChecker(/*navigation_id=*/2);
+  CallTransferUrlChecker(/*navigation_id=*/2, url_);
   // The previous checker should be deleted. The deletion should happen on the
   // UI thread.
   EXPECT_EQ(tracker_->PendingCheckersSizeForTesting(), 2u);
 }
 
-TEST_F(AsyncCheckTrackerTest,
-       PendingCheckersManagement_DeleteOldCheckersAfterDidFinishNavigation) {
+TEST_F(
+    AsyncCheckTrackerTest,
+    PendingCheckersManagement_DeleteUncommittedCheckersOnDidFinishNavigation) {
   base::HistogramTester histograms;
   content::MockNavigationHandle handle_1(url_, main_rfh());
   content::MockNavigationHandle handle_2(url_, main_rfh());
   content::MockNavigationHandle handle_3(url_, main_rfh());
-  CallTransferUrlChecker(handle_1.GetNavigationId());
+  CallTransferUrlChecker(handle_1.GetNavigationId(), url_);
   histograms.ExpectUniqueSample("SafeBrowsing.AsyncCheck.PendingCheckersSize",
                                 /*sample=*/1,
                                 /*expected_count=*/1);
-  CallTransferUrlChecker(handle_2.GetNavigationId());
+  CallTransferUrlChecker(handle_2.GetNavigationId(), url_);
   histograms.ExpectBucketCount("SafeBrowsing.AsyncCheck.PendingCheckersSize",
                                /*sample=*/2,
                                /*expected_count=*/1);
-  CallTransferUrlChecker(handle_3.GetNavigationId());
+  CallTransferUrlChecker(handle_3.GetNavigationId(), url_);
   histograms.ExpectBucketCount("SafeBrowsing.AsyncCheck.PendingCheckersSize",
                                /*sample=*/3,
                                /*expected_count=*/1);
   EXPECT_EQ(tracker_->PendingCheckersSizeForTesting(), 3u);
 
-  // Only the third navigation is committed successfully.
+  // Uncommitted navigations delete their own checkers immediately.
   CallDidFinishNavigation(handle_1, /*has_committed=*/false);
+  EXPECT_EQ(tracker_->PendingCheckersSizeForTesting(), 2u);
   CallDidFinishNavigation(handle_2, /*has_committed=*/false);
-  CallDidFinishNavigation(handle_3, /*has_committed=*/true);
-  // Only keep the checker for the committed navigation.
   EXPECT_EQ(tracker_->PendingCheckersSizeForTesting(), 1u);
 
-  CallPendingCheckerCompleted(handle_3.GetNavigationId(), /*proceed=*/false,
+  // Committing `handle_3` retains its checker until it completes.
+  CallDidFinishNavigation(handle_3, /*has_committed=*/true);
+  EXPECT_EQ(tracker_->PendingCheckersSizeForTesting(), 1u);
+
+  CallPendingCheckerCompleted(handle_3.GetNavigationId(), url_,
+                              /*proceed=*/false,
                               /*has_post_commit_interstitial_skipped=*/true,
                               /*all_checks_completed=*/true);
   // The remaining checker is deleted because proceed is false.
@@ -506,11 +554,104 @@ TEST_F(AsyncCheckTrackerTest,
 }
 
 TEST_F(AsyncCheckTrackerTest,
-       PendingCheckersManagement_CheckerNotDeletedIfAllChecksCompletedFalse) {
-  CallTransferUrlChecker(/*navigation_id=*/1);
+       PendingCheckersManagement_RetainQueuedNavigationAfterEarlierCommit) {
+  content::MockNavigationHandle handle_1(url_, main_rfh());
+  content::MockNavigationHandle handle_2(url_, main_rfh());
+  content::MockNavigationHandle handle_3(url_, main_rfh());
+  CallTransferUrlChecker(handle_1.GetNavigationId(), url_);
+  CallTransferUrlChecker(handle_2.GetNavigationId(), url_);
+  CallTransferUrlChecker(handle_3.GetNavigationId(), url_);
+  EXPECT_EQ(tracker_->PendingCheckersSizeForTesting(), 3u);
+
+  // `handle_1` commits while `handle_2` and `handle_3` are still pending.
+  CallDidFinishNavigation(handle_1, /*has_committed=*/true);
+  EXPECT_EQ(tracker_->PendingCheckersSizeForTesting(), 3u);
+
+  // `handle_2` commits, replacing `handle_1` (whose checker gets deleted),
+  // while retaining `handle_2` and the still-queued `handle_3`.
+  CallDidFinishNavigation(handle_2, /*has_committed=*/true);
+  EXPECT_EQ(tracker_->PendingCheckersSizeForTesting(), 2u);
+
+  // `handle_3` commits, deleting `handle_2`'s checker and keeping `handle_3`.
+  CallDidFinishNavigation(handle_3, /*has_committed=*/true);
   EXPECT_EQ(tracker_->PendingCheckersSizeForTesting(), 1u);
 
-  CallPendingCheckerCompleted(/*navigation_id=*/1, /*proceed=*/true,
+  // Late verdict for `handle_2` is ignored because its checker was deleted.
+  CallPendingCheckerCompleted(handle_2.GetNavigationId(), url_,
+                              /*proceed=*/false,
+                              /*has_post_commit_interstitial_skipped=*/true,
+                              /*all_checks_completed=*/true);
+  EXPECT_EQ(ui_manager_->DisplayBlockingPageCalledTimes(), 0);
+  EXPECT_EQ(tracker_->PendingCheckersSizeForTesting(), 1u);
+
+  // Verdict for `handle_3` arrives after commit and shows the blocking page.
+  CallPendingCheckerCompleted(handle_3.GetNavigationId(), url_,
+                              /*proceed=*/false,
+                              /*has_post_commit_interstitial_skipped=*/true,
+                              /*all_checks_completed=*/true);
+  EXPECT_EQ(tracker_->PendingCheckersSizeForTesting(), 0u);
+  EXPECT_EQ(ui_manager_->DisplayBlockingPageCalledTimes(), 1);
+  EXPECT_EQ(ui_manager_->GetDisplayedResource().navigation_id,
+            handle_3.GetNavigationId());
+}
+
+TEST_F(AsyncCheckTrackerTest,
+       DidFinishNavigation_NonPrimaryAndSameDocumentDoNotDisruptPrimaryState) {
+  const GURL url_1("https://example1.com/");
+  const GURL url_2("https://example2.com/");
+  const GURL non_primary_url("https://non-primary.example/");
+  content::MockNavigationHandle primary_1(url_1, main_rfh());
+  content::MockNavigationHandle primary_2(url_2, main_rfh());
+  content::MockNavigationHandle non_primary_handle(non_primary_url, main_rfh());
+  non_primary_handle.set_is_in_primary_main_frame(false);
+  content::MockNavigationHandle same_doc_handle(url_1, main_rfh());
+  same_doc_handle.set_is_same_document(true);
+
+  CallTransferUrlChecker(primary_1.GetNavigationId(), url_1);
+  CallTransferUrlChecker(primary_2.GetNavigationId(), url_2);
+  CallTransferUrlChecker(non_primary_handle.GetNavigationId(), non_primary_url);
+
+  // `primary_1` commits with a pending checker; `primary_2` completes with a
+  // deferred interstitial while still pending.
+  CallDidFinishNavigation(primary_1, /*has_committed=*/true);
+  CallPendingCheckerCompleted(primary_2.GetNavigationId(), url_2,
+                              /*proceed=*/false,
+                              /*has_post_commit_interstitial_skipped=*/true,
+                              /*all_checks_completed=*/true);
+  EXPECT_EQ(tracker_->PendingCheckersSizeForTesting(), 2u);
+  EXPECT_EQ(ShowInterstitialAfterFinishNavigationIdsSize(), 1u);
+
+  // Finishing a non-primary-main-frame navigation deletes only its own checker
+  // and leaves `primary_1`'s checker and `primary_2`'s deferred interstitial
+  // intact.
+  CallDidFinishNavigation(non_primary_handle, /*has_committed=*/true);
+  EXPECT_EQ(tracker_->PendingCheckersSizeForTesting(), 1u);
+  EXPECT_EQ(ShowInterstitialAfterFinishNavigationIdsSize(), 1u);
+  EXPECT_EQ(ui_manager_->DisplayBlockingPageCalledTimes(), 0);
+
+  // A same-document navigation leaves primary state untouched.
+  CallDidFinishNavigation(same_doc_handle, /*has_committed=*/true);
+  EXPECT_EQ(tracker_->PendingCheckersSizeForTesting(), 1u);
+  EXPECT_EQ(ShowInterstitialAfterFinishNavigationIdsSize(), 1u);
+  EXPECT_EQ(ui_manager_->DisplayBlockingPageCalledTimes(), 0);
+
+  // When `primary_2` commits, `primary_1`'s checker is deleted and
+  // `primary_2`'s blocking page is displayed.
+  CallDidFinishNavigation(primary_2, /*has_committed=*/true);
+  EXPECT_EQ(tracker_->PendingCheckersSizeForTesting(), 0u);
+  EXPECT_EQ(ShowInterstitialAfterFinishNavigationIdsSize(), 0u);
+  EXPECT_EQ(ui_manager_->DisplayBlockingPageCalledTimes(), 1);
+  EXPECT_EQ(ui_manager_->GetDisplayedResource().navigation_id,
+            primary_2.GetNavigationId());
+  EXPECT_EQ(ui_manager_->GetDisplayedResource().url, url_2);
+}
+
+TEST_F(AsyncCheckTrackerTest,
+       PendingCheckersManagement_CheckerNotDeletedIfAllChecksCompletedFalse) {
+  CallTransferUrlChecker(/*navigation_id=*/1, url_);
+  EXPECT_EQ(tracker_->PendingCheckersSizeForTesting(), 1u);
+
+  CallPendingCheckerCompleted(/*navigation_id=*/1, url_, /*proceed=*/true,
                               /*has_post_commit_interstitial_skipped=*/false,
                               /*all_checks_completed=*/false);
   // If all_checks_completed is false, the checker should be kept alive to
@@ -518,7 +659,7 @@ TEST_F(AsyncCheckTrackerTest,
   // are server redirects.
   EXPECT_EQ(tracker_->PendingCheckersSizeForTesting(), 1u);
 
-  CallPendingCheckerCompleted(/*navigation_id=*/1, /*proceed=*/true,
+  CallPendingCheckerCompleted(/*navigation_id=*/1, url_, /*proceed=*/true,
                               /*has_post_commit_interstitial_skipped=*/false,
                               /*all_checks_completed=*/true);
   EXPECT_EQ(tracker_->PendingCheckersSizeForTesting(), 0u);
@@ -526,8 +667,8 @@ TEST_F(AsyncCheckTrackerTest,
 
 TEST_F(AsyncCheckTrackerTest,
        PendingCheckersManagement_DestructWithPendingCheckers) {
-  CallTransferUrlChecker(/*navigation_id=*/1);
-  CallTransferUrlChecker(/*navigation_id=*/2);
+  CallTransferUrlChecker(/*navigation_id=*/1, url_);
+  CallTransferUrlChecker(/*navigation_id=*/2, url_);
   EXPECT_EQ(tracker_->PendingCheckersSizeForTesting(), 2u);
 
   tracker_ = nullptr;
@@ -560,27 +701,27 @@ class AsyncCheckTrackerObserverTest : public AsyncCheckTrackerTest {
 TEST_F(AsyncCheckTrackerObserverTest, OnAsyncSafeBrowsingCheckCompleted) {
   tracker_->AddObserver(&observer_);
 
-  CallTransferUrlChecker(/*navigation_id=*/1);
-  CallPendingCheckerCompleted(/*navigation_id=*/1, /*proceed=*/true,
+  CallTransferUrlChecker(/*navigation_id=*/1, url_);
+  CallPendingCheckerCompleted(/*navigation_id=*/1, url_, /*proceed=*/true,
                               /*has_post_commit_interstitial_skipped=*/false,
                               /*all_checks_completed=*/false);
   // Observer not notified, because all_checks_completed is false.
   EXPECT_EQ(observer_.AsyncCheckCompletedTimes(), 0);
 
-  CallPendingCheckerCompleted(/*navigation_id=*/1, /*proceed=*/true,
+  CallPendingCheckerCompleted(/*navigation_id=*/1, url_, /*proceed=*/true,
                               /*has_post_commit_interstitial_skipped=*/false,
                               /*all_checks_completed=*/true);
   EXPECT_EQ(observer_.AsyncCheckCompletedTimes(), 1);
-  CallTransferUrlChecker(/*navigation_id=*/2);
-  CallPendingCheckerCompleted(/*navigation_id=*/2, /*proceed=*/true,
+  CallTransferUrlChecker(/*navigation_id=*/2, url_);
+  CallPendingCheckerCompleted(/*navigation_id=*/2, url_, /*proceed=*/true,
                               /*has_post_commit_interstitial_skipped=*/false,
                               /*all_checks_completed=*/true);
   EXPECT_EQ(observer_.AsyncCheckCompletedTimes(), 2);
 
   tracker_->RemoveObserver(&observer_);
 
-  CallTransferUrlChecker(/*navigation_id=*/3);
-  CallPendingCheckerCompleted(/*navigation_id=*/3, /*proceed=*/true,
+  CallTransferUrlChecker(/*navigation_id=*/3, url_);
+  CallPendingCheckerCompleted(/*navigation_id=*/3, url_, /*proceed=*/true,
                               /*has_post_commit_interstitial_skipped=*/false,
                               /*all_checks_completed=*/true);
   // Observer not notified, because it has removed itself.

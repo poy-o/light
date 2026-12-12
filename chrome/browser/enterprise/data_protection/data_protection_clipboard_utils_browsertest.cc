@@ -14,6 +14,7 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ref.h"
+#include "base/memory/weak_ptr.h"
 #include "base/run_loop.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
@@ -43,6 +44,7 @@
 #include "chrome/browser/profiles/profile_test_util.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/toasts/api/toast_id.h"
 #include "chrome/browser/ui/toasts/toast_controller.h"
@@ -52,6 +54,7 @@
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/enterprise/connectors/core/cloud_content_scanning/common.h"
+#include "components/enterprise/connectors/core/common.h"
 #include "components/enterprise/connectors/core/features.h"
 #include "components/enterprise/connectors/core/reporting_test_utils.h"
 #include "components/enterprise/data_controls/content/browser/last_replaced_clipboard_data.h"
@@ -88,6 +91,7 @@
 #include "ui/base/clipboard/test/clipboard_test_util.h"
 #include "ui/base/clipboard/test/test_clipboard.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/views/controls/button/md_text_button.h"
 #include "ui/views/controls/textarea/textarea.h"
 #include "ui/views/test/button_test_api.h"
@@ -129,9 +133,12 @@ class DialogObserver : public enterprise_connectors::
         SetObserverForTesting(nullptr);
   }
   void ViewsFirstShown(
-      enterprise_connectors::ContentAnalysisDialogDelegate* dialog,
+      enterprise_connectors::ContentAnalysisDialogDelegateBase* dialog,
       base::TimeTicks timestamp) override {
-    dialog_ = dialog;
+    // Desktop builds always create the Views implementation.
+    dialog_ =
+        static_cast<enterprise_connectors::ContentAnalysisDialogDelegate*>(
+            dialog);
     run_loop_.Quit();
   }
   enterprise_connectors::ContentAnalysisDialogDelegate* WaitForDialog() {
@@ -194,8 +201,7 @@ class HoldBitmapVerdictDelegate
       ui::ClipboardFormatType format_type,
       std::unique_ptr<enterprise_connectors::BinaryUploadRequest> request)
       override {
-    if (format_type != ui::ClipboardFormatType::PngType() &&
-        format_type != ui::ClipboardFormatType::BitmapType()) {
+    if (!enterprise_connectors::IsImageClipboardFormat(format_type)) {
       FakeContentAnalysisDelegate::FakeUploadClipboardDataForDeepScanning(
           std::move(format_type), std::move(request));
       return;
@@ -3621,6 +3627,111 @@ IN_PROC_BROWSER_TEST_P(DataControlsClipboardUtilsBrowserTest,
             data_controls::CopyRestrictionLevel::kBlocked);
 }
 
+IN_PROC_BROWSER_TEST_P(DataControlsClipboardUtilsBrowserTest,
+                       Copy_ContentAnalysisBlocked_Svg) {
+  active_user_test_mixin_->SetFakeCookieValue();
+
+  SetupDMToken();
+
+  enterprise_connectors::test::SetAnalysisConnector(
+      browser()->GetProfile()->GetPrefs(),
+      enterprise_connectors::AnalysisConnector::DATA_COPIED,
+      R"(
+        {
+          "service_provider": "google",
+          "enable": [
+            {
+              "url_list": ["*"],
+              "tags": ["dlp"]
+            }
+          ],
+          "block_until_verdict": 1
+        })",
+      machine_scope());
+  enterprise_connectors::ContentAnalysisDelegate::SetFactoryForTesting(
+      base::BindRepeating(
+          &enterprise_connectors::test::FakeContentAnalysisDelegate::Create,
+          base::DoNothing(),
+          base::BindRepeating([](const std::string&, const base::FilePath&) {
+            return enterprise_connectors::test::FakeContentAnalysisDelegate::
+                DlpResponse(enterprise_connectors::ContentAnalysisResponse::
+                                Result::SUCCESS,
+                            "dlp",
+                            enterprise_connectors::ContentAnalysisResponse::
+                                Result::TriggeredRule::BLOCK);
+          }),
+          "dm_token"));
+
+  ASSERT_TRUE(embedded_test_server()->Start());
+  GURL url = embedded_test_server()->GetURL("/empty.html");
+  ASSERT_TRUE(content::NavigateToURL(contents(), url));
+
+  auto source = content::ClipboardEndpoint::ForFrame(
+      ui::DataTransferEndpoint(url), base::BindLambdaForTesting([this]() {
+        return contents()->GetBrowserContext();
+      }),
+      *contents()->GetPrimaryMainFrame());
+
+  content::ClipboardPasteData data;
+  data.svg = u"<svg></svg>";
+  ui::ClipboardMetadata metadata = {
+      .size = data.size(),
+      .format_type = ui::ClipboardFormatType::SvgType(),
+  };
+
+  base::test::TestFuture<const ui::ClipboardFormatType&,
+                         const content::ClipboardPasteData&,
+                         std::optional<std::u16string>>
+      future;
+
+  data_controls::GetLastReplacedClipboardData() = {};
+  ui::ClipboardMonitor::GetInstance()->NotifyClipboardDataChanged();
+
+  IsClipboardCopyAllowedByPolicy(source, metadata, data, future.GetCallback());
+
+  EXPECT_EQ(data_controls::GetLastReplacedClipboardData().restriction_level,
+            data_controls::CopyRestrictionLevel::kOngoingScan);
+
+  EXPECT_EQ(future.Get<0>().GetName(), metadata.format_type.GetName());
+
+  EXPECT_TRUE(future.Get<1>().empty());
+
+  auto replacement = future.Get<2>();
+  EXPECT_TRUE(replacement.has_value());
+
+  {
+    ui::ScopedClipboardWriter scw(ui::ClipboardBuffer::kCopyPaste);
+    scw.WriteText(replacement.value_or(u""));
+  }
+
+  EXPECT_EQ(data_controls::GetLastReplacedClipboardData().restriction_level,
+            data_controls::CopyRestrictionLevel::kBlocked);
+}
+
+IN_PROC_BROWSER_TEST_P(DataControlsClipboardUtilsBrowserTest,
+                       Paste_ContentAnalysisBlocked_Svg) {
+  SetupDMToken();
+  SetupContentAnalysisToBlock();
+
+  DialogObserver dialog_observer;
+  base::test::TestFuture<std::optional<content::ClipboardPasteData>> future;
+  auto source = content::ClipboardEndpoint::ForOutsideChrome(std::nullopt);
+  auto destination = CreateURLClipboardEndpoint("https://google.com");
+  content::ClipboardPasteData data;
+  data.svg = u"<svg></svg>";
+  ui::ClipboardMetadata metadata = {
+      .size = data.size(),
+      .format_type = ui::ClipboardFormatType::SvgType(),
+  };
+  PasteIfAllowedByPolicy(source, destination, metadata, std::move(data),
+                         future.GetCallback());
+
+  auto* dialog = dialog_observer.WaitForDialog();
+  ASSERT_TRUE(dialog);
+  EXPECT_FALSE(future.Get());
+  dialog->CancelDialog();
+}
+
 IN_PROC_BROWSER_TEST_P(
     DataControlsClipboardUtilsBrowserTest,
     Copy_ContentAnalysisBlocked_NoToastIfBlockUntilVerdictIsUnset) {
@@ -5254,5 +5365,99 @@ IN_PROC_BROWSER_TEST_P(DataControlsClipboardUtilsBrowserTest,
             3);
 
   EXPECT_TRUE(deleted.Wait());
+}
+
+IN_PROC_BROWSER_TEST_P(DataControlsClipboardUtilsBrowserTest,
+                       Paste_BlockedCopyPlaceholderAfterSourceTabClosed) {
+  SetupDMToken();
+  SetupContentAnalysisToBlockCopy();
+  enterprise_connectors::test::SetAnalysisConnector(
+      browser()->GetProfile()->GetPrefs(),
+      enterprise_connectors::AnalysisConnector::BULK_DATA_ENTRY,
+      R"({
+        "service_provider": "google",
+        "enable": [{"url_list": ["*"], "tags": ["dlp"]}],
+        "block_until_verdict": 1,
+        "minimum_data_size": 1
+      })",
+      machine_scope());
+
+  ASSERT_TRUE(embedded_test_server()->Start());
+  GURL url = embedded_test_server()->GetURL("/title1.html");
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
+
+  const std::u16string expected_blocked_message = l10n_util::GetStringUTF16(
+      IDS_ENTERPRISE_CONTENT_ANALYSIS_COPY_BLOCKED_MESSAGE);
+  const std::string expected_blocked_utf8 =
+      base::UTF16ToUTF8(expected_blocked_message);
+
+  base::test::TestFuture<void> copy_blocked;
+  ClipboardEnterpriseMessageObserver waiter(expected_blocked_message,
+                                            copy_blocked.GetCallback());
+  enterprise_connectors::test::FakeContentAnalysisDelegate::
+      ResetStaticDialogFlagsAndTotalRequestsCount();
+  data_controls::GetLastReplacedClipboardData() = {};
+
+  ASSERT_TRUE(content::ExecJs(contents(),
+                              "document.body.innerText = 'a'.repeat(100);"
+                              "const range = document.createRange();"
+                              "range.selectNodeContents(document.body);"
+                              "const selection = window.getSelection();"
+                              "selection.removeAllRanges();"
+                              "selection.addRange(range);"));
+  contents()->Copy();
+  ASSERT_TRUE(copy_blocked.Wait());
+  ASSERT_EQ(data_controls::GetLastReplacedClipboardData().restriction_level,
+            data_controls::CopyRestrictionLevel::kBlocked);
+
+  // TestClipboard increments its sequence number and notifies ClipboardMonitor
+  // for each format inside one commit (WriteText, then WriteData for
+  // SourceRFHTokenType), whereas real clipboards commit once. Sync the tracked
+  // seqno to the final committed sequence number.
+  data_controls::GetLastReplacedClipboardData().seqno =
+      ui::Clipboard::GetForCurrentThread()->GetSequenceNumber(
+          ui::ClipboardBuffer::kCopyPaste);
+
+  const int copy_scan_requests = enterprise_connectors::test::
+      FakeContentAnalysisDelegate::GetTotalAnalysisRequestsCount();
+  ASSERT_GT(copy_scan_requests, 0);
+
+  auto paste_and_read_text = [](content::WebContents* tab) {
+    EXPECT_TRUE(
+        content::ExecJs(tab,
+                        "var pastedText = new Promise((resolve) => {"
+                        "  document.addEventListener('paste', (e) => {"
+                        "    resolve(e.clipboardData.getData('text/plain'));"
+                        "  }, {once: true});"
+                        "});"));
+    tab->Paste();
+    return content::EvalJs(tab, "pastedText");
+  };
+
+  base::WeakPtr<content::WebContents> source_tab = contents()->GetWeakPtr();
+
+  // Source tab still open: pasting into another tab returns the blocked
+  // placeholder without running paste content analysis.
+  ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
+      browser(), url, ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  EXPECT_EQ(paste_and_read_text(contents()), expected_blocked_utf8);
+  EXPECT_EQ(enterprise_connectors::test::FakeContentAnalysisDelegate::
+                GetTotalAnalysisRequestsCount(),
+            copy_scan_requests);
+
+  // Close the source tab and paste into a fresh tab (avoiding
+  // PasteAllowedRequest's cache): it should still return the placeholder
+  // without running paste content analysis.
+  browser()->GetTabStripModel()->CloseWebContentsAt(0,
+                                                    TabCloseTypes::CLOSE_NONE);
+  ASSERT_FALSE(source_tab);
+  ASSERT_TRUE(ui_test_utils::NavigateToURLWithDisposition(
+      browser(), url, ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP));
+  EXPECT_EQ(paste_and_read_text(contents()), expected_blocked_utf8);
+  EXPECT_EQ(enterprise_connectors::test::FakeContentAnalysisDelegate::
+                GetTotalAnalysisRequestsCount(),
+            copy_scan_requests);
 }
 }  // namespace enterprise_data_protection

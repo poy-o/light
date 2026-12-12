@@ -87,8 +87,15 @@ class SingleClientStandaloneTransportSyncTest : public SyncTest {
   // but now only runs in transport mode. It might be worth renaming or merging
   // with other tests.
   SingleClientStandaloneTransportSyncTest() : SyncTest(SINGLE_CLIENT) {
-    override_features_.InitAndEnableFeature(
-        switches::kSyncEnableBookmarksInTransportMode);
+    override_features_.InitWithFeatures(
+        /*enabled_features=*/
+        {
+#if BUILDFLAG(IS_CHROMEOS)
+            syncer::kSyncEnableContactInfoDataTypeForCustomPassphraseUsers,
+#endif  // BUILDFLAG(IS_CHROMEOS)
+            switches::kSyncEnableBookmarksInTransportMode,
+        },
+        /*disabled_features=*/{});
   }
 
   SyncTest::SetupSyncMode GetSetupSyncMode() const override {
@@ -354,8 +361,8 @@ IN_PROC_BROWSER_TEST_F(SingleClientStandaloneTransportSyncTest,
 
   // CONTACT_INFO is controlled by the kAutofill datatype. With a custom
   // passphrase, it's additionally guarded by
-  // IsContactInfoDataTypeForCustomPassphraseUsersEnabled(), which is enabled by
-  // default on all platforms.
+  // IsContactInfoDataTypeForCustomPassphraseUsersEnabled(). It is enabled by
+  // default on mobile and desktop, and enabled by this test on ChromeOS.
   EXPECT_TRUE(
       GetSyncService(0)->GetActiveDataTypes().Has(syncer::CONTACT_INFO));
 }
@@ -515,26 +522,16 @@ IN_PROC_BROWSER_TEST_F(ReplaceSyncWithSigninMigrationSyncTest,
 // On ChromeOS, there exists no sync setup incomplete state.
 #if !BUILDFLAG(IS_CHROMEOS)
 // TODO(crbug.com/40067025): Remove these tests once
-// kMigrateOutOfSyncSetupIncompleteState and kUnoPhase2FollowUp are removed.
+// `switches::kMigrateOutOfSyncSetupIncompleteState` is removed.
 class SyncSetupIncompleteMigrationSyncTest : public SyncTest {
  public:
   SyncSetupIncompleteMigrationSyncTest() : SyncTest(SINGLE_CLIENT) {
-    std::vector<base::test::FeatureRef> features = {
-        switches::kMigrateOutOfSyncSetupIncompleteState,
-        syncer::kUnoPhase2FollowUp};
-    std::vector<base::test::FeatureRef> enabled_features;
-    std::vector<base::test::FeatureRef> disabled_features = {
-        // This is disabled because if enabled, the sync to sign-in migration is
-        // triggered which also migrates the sync setup incomplete users.
-        switches::kMigrateSyncingUserToSignedIn};
-    if (content::IsPreTest()) {
-      disabled_features.insert(disabled_features.end(), features.begin(),
-                               features.end());
-    } else {
-      enabled_features.insert(enabled_features.end(), features.begin(),
-                              features.end());
-    }
-    feature_list_.InitWithFeatures(enabled_features, disabled_features);
+    feature_list_.InitWithFeatureStates(
+        {// This is disabled because if enabled, the sync to sign-in migration
+         // is triggered which also migrates the sync setup incomplete users.
+         {switches::kMigrateSyncingUserToSignedIn, false},
+         {switches::kMigrateOutOfSyncSetupIncompleteState,
+          !content::IsPreTest()}});
   }
 
   // PRE_ tests use SetupSyncWithCustomSettings().

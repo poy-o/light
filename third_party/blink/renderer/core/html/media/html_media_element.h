@@ -339,6 +339,7 @@ class CORE_EXPORT HTMLMediaElement
   void TextTrackReadyStateChanged(TextTrack*);
 
   void TextTrackModeChanged(TextTrack*);
+  void TextTrackKindChanged(TextTrack*);
   void DisableAutomaticTextTrackSelection();
 
   // EventTarget function.
@@ -512,6 +513,10 @@ class CORE_EXPORT HTMLMediaElement
   // and has not passed a cors check, meaning that we should return
   // as little information as possible about it.
   bool MediaShouldBeOpaque() const;
+
+  // Return true if MediaError.message must be omitted to avoid leaking details
+  // of a cross-origin, non-CORS media resource (including after HAVE_METADATA).
+  bool ErrorMessageShouldBeOpaque() const;
 
   void DidMoveToNewDocument(Document& old_document) override;
   virtual KURL PosterImageURL() const { return KURL(); }
@@ -787,8 +792,12 @@ class CORE_EXPORT HTMLMediaElement
 
   void UpdateControlsVisibility();
   virtual void UpdateVideoFrameAvailability() {}
+  virtual void UpdateHardwareSecureVideoState() {}
 
   TextTrackContainer& EnsureTextTrackContainer();
+  void UpdateTextTrackStyleRegistration(TextTrack&);
+  void AddRenderedTextTracksToStyleEngine();
+  void RemoveAllTextTracksFromStyleEngine(Document&);
 
   void ChangeNetworkStateFromLoadingToIdle();
 

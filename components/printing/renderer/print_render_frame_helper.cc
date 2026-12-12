@@ -695,7 +695,8 @@ class HeaderAndFooterContext {
     return blink::WebLocalFrame::CreateMainFrame(
         web_view_, &frame_client_, nullptr, mojo::NullRemote(),
         blink::LocalFrameToken(), blink::DocumentToken(),
-        blink::InitiatorStateToken(), nullptr);
+        base::UnguessableToken::Create(), blink::InitiatorStateToken(),
+        nullptr);
   }
 
   void InitWebView() {
@@ -852,7 +853,8 @@ class PrepareFrameAndViewForPrint : public blink::WebViewClient,
   blink::WebLocalFrame* CreateChildFrame(
       blink::mojom::TreeScopeType scope,
       const blink::WebString& name,
-      const blink::WebString& fallback_name,
+      const blink::WebString& unique_name,
+      bool is_created_by_script,
       const blink::FramePolicy& frame_policy,
       const blink::WebFrameOwnerProperties& frame_owner_properties,
       blink::FrameOwnerElementType owner_type,
@@ -984,7 +986,8 @@ void PrepareFrameAndViewForPrint::CopySelection(
   blink::WebView::ApplyWebPreferences(prefs, web_view);
   blink::WebLocalFrame* main_frame = blink::WebLocalFrame::CreateMainFrame(
       web_view, this, nullptr, mojo::NullRemote(), blink::LocalFrameToken(),
-      blink::DocumentToken(), blink::InitiatorStateToken(), nullptr);
+      blink::DocumentToken(), base::UnguessableToken::Create(),
+      blink::InitiatorStateToken(), nullptr);
   frame_.Reset(main_frame);
   mojo::AssociatedRemote<blink::mojom::FrameWidget> frame_widget;
   mojo::PendingAssociatedReceiver<blink::mojom::FrameWidget>
@@ -1051,7 +1054,8 @@ void PrepareFrameAndViewForPrint::BindToFrame(
 blink::WebLocalFrame* PrepareFrameAndViewForPrint::CreateChildFrame(
     blink::mojom::TreeScopeType scope,
     const blink::WebString& name,
-    const blink::WebString& fallback_name,
+    const blink::WebString& unique_name,
+    bool is_created_by_script,
     const blink::FramePolicy& frame_policy,
     const blink::WebFrameOwnerProperties& frame_owner_properties,
     blink::FrameOwnerElementType frame_owner_type,

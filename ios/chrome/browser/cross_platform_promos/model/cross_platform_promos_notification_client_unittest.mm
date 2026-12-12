@@ -4,10 +4,13 @@
 
 #import "ios/chrome/browser/cross_platform_promos/model/cross_platform_promos_notification_client.h"
 
+#import "base/functional/bind.h"
+#import "base/strings/sys_string_conversions.h"
 #import "base/test/metrics/histogram_tester.h"
 #import "base/test/task_environment.h"
 #import "components/desktop_to_mobile_promos/promos_types.h"
 #import "components/prefs/pref_service.h"
+#import "components/sync_device_info/fake_device_info_sync_service.h"
 #import "ios/chrome/browser/cross_platform_promos/model/cross_platform_promos_service.h"
 #import "ios/chrome/browser/cross_platform_promos/model/cross_platform_promos_service_factory.h"
 #import "ios/chrome/browser/push_notification/model/constants.h"
@@ -17,6 +20,7 @@
 #import "ios/chrome/browser/shared/model/browser/test/test_browser.h"
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
+#import "ios/chrome/browser/sync/model/device_info_sync_service_factory.h"
 #import "testing/gmock/include/gmock/gmock.h"
 #import "testing/platform_test.h"
 #import "third_party/ocmock/OCMock/OCMock.h"
@@ -28,7 +32,10 @@ namespace {
 class MockCrossPlatformPromosService : public CrossPlatformPromosService {
  public:
   explicit MockCrossPlatformPromosService(ProfileIOS& profile)
-      : CrossPlatformPromosService(&profile) {}
+      : CrossPlatformPromosService(
+            profile.GetPrefs(),
+            DeviceInfoSyncServiceFactory::GetForProfile(profile),
+            BrowserListFactory::GetForProfile(profile)) {}
   MOCK_METHOD1(ShowLensPromo, void(Browser*));
   MOCK_METHOD1(ShowESBPromo, void(Browser*));
   MOCK_METHOD1(ShowCPEPromo, void(Browser*));
@@ -41,6 +48,9 @@ class CrossPlatformPromosNotificationClientTest : public PlatformTest {
  public:
   void SetUp() override {
     TestProfileIOS::Builder builder;
+    builder.AddTestingFactory(
+        DeviceInfoSyncServiceFactory::GetInstance(),
+        base::BindOnce(&std::make_unique<syncer::FakeDeviceInfoSyncService>));
     builder.AddTestingFactory(
         CrossPlatformPromosServiceFactory::GetInstance(),
         base::BindOnce(
@@ -68,10 +78,18 @@ class CrossPlatformPromosNotificationClientTest : public PlatformTest {
 
   UNNotificationResponse* CreateMockNotificationResponse(
       desktop_to_mobile_promos::PromoType promo_type) {
+    return CreateMockNotificationResponseWithPromoTypeValue(
+        @(static_cast<int>(promo_type)));
+  }
+
+  // Creates a response whose payload carries `promo_type_value` verbatim, to
+  // simulate malformed or unsupported promo types.
+  UNNotificationResponse* CreateMockNotificationResponseWithPromoTypeValue(
+      id promo_type_value) {
     UNMutableNotificationContent* content =
         [[UNMutableNotificationContent alloc] init];
     content.userInfo = @{
-      kDesktopToMobilePromoTypeKey : @(static_cast<int>(promo_type)),
+      kDesktopToMobilePromoTypeKey : promo_type_value,
       kPushNotificationClientIdKey :
           @(static_cast<int>(PushNotificationClientId::kCrossPlatformPromos))
     };
@@ -172,4 +190,32 @@ TEST_F(CrossPlatformPromosNotificationClientTest, GetNotificationType) {
   auto type = client_->GetNotificationType(response.notification);
   ASSERT_TRUE(type.has_value());
   EXPECT_EQ(type.value(), NotificationType::kCrossPlatformPromoPasswords);
+}
+
+// Tests that unsupported and out-of-range promo types are rejected instead of
+// crashing or being treated as a shown promo.
+TEST_F(CrossPlatformPromosNotificationClientTest,
+       HandleInteraction_InvalidPromoType) {
+  CreateBrowser();
+  NSArray* invalid_promo_type_values = @[
+    @(static_cast<int>(desktop_to_mobile_promos::PromoType::kAddress)),
+    @(static_cast<int>(desktop_to_mobile_promos::PromoType::kPayment)),
+    @0,
+    @-1,
+    @(static_cast<int>(desktop_to_mobile_promos::PromoType::kMaxValue) + 1),
+  ];
+  for (id value in invalid_promo_type_values) {
+    UNNotificationResponse* response =
+        CreateMockNotificationResponseWithPromoTypeValue(value);
+    ASSERT_TRUE(client_->CanHandleNotification(response.notification))
+        << base::SysNSStringToUTF8([value description]);
+    EXPECT_FALSE(client_->GetNotificationType(response.notification))
+        << base::SysNSStringToUTF8([value description]);
+    EXPECT_FALSE(client_->HandleNotificationInteraction(response))
+        << base::SysNSStringToUTF8([value description]);
+  }
+  histogram_tester_.ExpectTotalCount(
+      "IOS.CrossPlatformPromos.PushNotification.Interaction", 0);
+  histogram_tester_.ExpectTotalCount(
+      "IOS.CrossPlatformPromos.Promo.Shown.FromPush", 0);
 }

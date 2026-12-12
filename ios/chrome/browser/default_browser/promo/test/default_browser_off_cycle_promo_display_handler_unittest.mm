@@ -33,9 +33,6 @@
 - (void)showSignin:(ShowSigninCommand*)command {
 }
 
-- (void)showWhatsNewPromo {
-}
-
 - (void)showChoicePromo {
 }
 
@@ -50,16 +47,6 @@
 }
 
 - (void)showFullscreenSigninPromo {
-}
-
-- (void)showHomeBackgroundCustomizationPromo {
-}
-
-- (void)showDockingPromo {
-}
-
-- (void)showCredentialProviderPromoWithTrigger:
-    (CredentialProviderPromoTrigger)trigger {
 }
 
 - (void)showAccountSwitchingPromo {

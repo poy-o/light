@@ -23,6 +23,7 @@
 #include "base/containers/hashing_lru_cache.h"
 #include "base/containers/unique_ptr_adapters.h"
 #include "base/functional/callback.h"
+#include "base/functional/function_ref.h"
 #include "base/memory/raw_ptr.h"
 #include "base/sequence_checker.h"
 #include "base/time/time.h"
@@ -112,6 +113,7 @@ class HttpTransactionFactoryHandle;
 class HostPortPair;
 class IsolationInfo;
 class NetworkAnonymizationKey;
+class SSLClientContext;
 class StaticHttpUserAgentSettings;
 class URLRequestContext;
 class URLRequestContextBuilder;
@@ -289,6 +291,9 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
       mojo::PendingReceiver<mojom::URLLoaderFactory> receiver,
       mojom::URLLoaderFactoryParamsPtr params) override;
   void ResetURLLoaderFactories() override;
+  void CancelKeepaliveRequests(
+      const std::vector<base::UnguessableToken>& tokens,
+      CancelKeepaliveRequestsCallback callback) override;
   void GetViaObliviousHttp(
       mojom::ObliviousHttpRequestPtr request,
       mojo::PendingRemote<mojom::ObliviousHttpClient> client) override;
@@ -375,7 +380,8 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
   void SetNetworkConditions(
       const base::UnguessableToken& throttling_profile_id,
       const base::UnguessableToken& throttling_client_id,
-      std::vector<mojom::MatchedNetworkConditionsPtr> conditions) override;
+      std::vector<mojom::MatchedNetworkConditionsPtr> conditions,
+      bool block_p2p) override;
 
   void SetSocketLayerNetworkConditions(
       const base::UnguessableToken& throttling_profile_id,
@@ -561,6 +567,7 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
 #if BUILDFLAG(IS_P2P_ENABLED)
   void CreateP2PSocketManager(
       const net::NetworkAnonymizationKey& network_anonymization_key,
+      const std::optional<base::UnguessableToken>& devtools_token,
       mojo::PendingRemote<mojom::P2PTrustedSocketManagerClient> client,
       mojo::PendingReceiver<mojom::P2PTrustedSocketManager>
           trusted_socket_manager,
@@ -660,6 +667,10 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
   void FlushMatchingCachedClientCert(
       const scoped_refptr<net::X509Certificate>& certificate) override;
   void FlushClientCertCache() override;
+  void ClearClientCertCache(base::Time start_time,
+                            base::Time end_time,
+                            mojom::ClearDataFilterPtr filter,
+                            ClearClientCertCacheCallback callback) override;
   void RestrictNetworkForIds(
       std::vector<mojom::IdAndAllowlistedPatternsPtr> ids_to_patterns,
       RestrictNetworkForIdsCallback callback) override;
@@ -1082,6 +1093,12 @@ class COMPONENT_EXPORT(NETWORK_SERVICE) NetworkContext
   // aborting a request, which tears down its URLLoader - cannot destroy a
   // session while the iteration is still using it.
   std::vector<scoped_refptr<IsolatedSession>> GetAllIsolatedSessions();
+
+  // Runs `function` on the non-null SSLClientContext of the primary session
+  // and of every isolated session returned by GetAllIsolatedSessions(). Each
+  // of them caches its own client certificate decisions.
+  void ForEachSSLClientContext(
+      base::FunctionRef<void(net::SSLClientContext*)> function);
 
   // Moves `session`, which the caller removed from `isolated_sessions_`, into
   // `retired_isolated_sessions_`. The session's handle stays functional, so

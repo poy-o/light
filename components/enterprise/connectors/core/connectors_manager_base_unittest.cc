@@ -4,7 +4,9 @@
 
 #include "components/enterprise/connectors/core/connectors_manager_base.h"
 
+#include "base/feature_list.h"
 #include "base/json/json_reader.h"
+#include "base/memory/raw_ref.h"
 #include "base/test/scoped_feature_list.h"
 #include "components/enterprise/connectors/core/analysis_settings.h"
 #include "components/enterprise/connectors/core/connectors_prefs.h"
@@ -231,6 +233,8 @@ TEST_F(ConnectorsManagerBaseNetworkRequestFeatureDisabledTest,
   auto settings = manager.GetNetworkRequestAnalysisSettings(
       GURL("https://foo.com"), GURL("https://bar.org"));
   EXPECT_FALSE(settings.has_value());
+  EXPECT_FALSE(
+      manager.CanTabTriggerNetworkRequestAnalysis(GURL("https://foo.com")));
 }
 
 class ConnectorsManagerBaseNetworkRequestTest
@@ -326,6 +330,8 @@ TEST_F(ConnectorsManagerBaseNetworkRequestTest, NonAuditRule) {
   auto settings = manager.GetNetworkRequestAnalysisSettings(
       GURL("https://foo.com"), GURL("https://bar.org"));
   EXPECT_FALSE(settings.has_value());
+  EXPECT_FALSE(
+      manager.CanTabTriggerNetworkRequestAnalysis(GURL("https://foo.com")));
 }
 
 TEST_F(ConnectorsManagerBaseNetworkRequestTest, EmptyPolicy) {
@@ -336,7 +342,113 @@ TEST_F(ConnectorsManagerBaseNetworkRequestTest, EmptyPolicy) {
   auto settings = manager.GetNetworkRequestAnalysisSettings(
       GURL("https://foo.com"), GURL("https://bar.org"));
   EXPECT_FALSE(settings.has_value());
+  EXPECT_FALSE(
+      manager.CanTabTriggerNetworkRequestAnalysis(GURL("https://foo.com")));
+}
+
+TEST_F(ConnectorsManagerBaseNetworkRequestTest,
+       CanTabTriggerNetworkRequestAnalysis) {
+  TestConnectorsManagerBase manager(pref_service(), GetServiceProviderConfig());
+  EXPECT_FALSE(
+      manager.CanTabTriggerNetworkRequestAnalysis(GURL("https://foo.com")));
+
+  {
+    ScopedConnectorPref scoped_pref(pref_service(), kOnNetworkRequestPref,
+                                    kNormalNetworkRequestSettingsPref);
+    EXPECT_TRUE(
+        manager.CanTabTriggerNetworkRequestAnalysis(GURL("https://foo.com")));
+    EXPECT_FALSE(manager.CanTabTriggerNetworkRequestAnalysis(
+        GURL("https://nonmatching.com")));
+  }
+
+  EXPECT_FALSE(
+      manager.CanTabTriggerNetworkRequestAnalysis(GURL("https://foo.com")));
+
+  {
+    ScopedConnectorPref scoped_pref(pref_service(), kOnNetworkRequestPref,
+                                    kPartialMatchingNetworkRequestSettingsPref);
+    EXPECT_TRUE(
+        manager.CanTabTriggerNetworkRequestAnalysis(GURL("https://foo.com")));
+    EXPECT_TRUE(
+        manager.CanTabTriggerNetworkRequestAnalysis(GURL("https://other.com")));
+  }
+
+  EXPECT_FALSE(
+      manager.CanTabTriggerNetworkRequestAnalysis(GURL("https://foo.com")));
+  EXPECT_FALSE(
+      manager.CanTabTriggerNetworkRequestAnalysis(GURL("https://other.com")));
 }
 #endif  // !BUILDFLAG(IS_IOS)
+
+#if BUILDFLAG(IS_ANDROID)
+// On Android, the paste and file upload connectors roll out behind feature
+// flags. While the flag is off, a set policy must not produce any settings.
+struct AndroidFlagGatedConnector {
+  AnalysisConnector connector;
+  const char* pref;
+  raw_ref<const base::Feature> feature;
+};
+
+class ConnectorsManagerBaseAndroidFlagTest
+    : public ConnectorsManagerBaseTest,
+      public testing::WithParamInterface<AndroidFlagGatedConnector> {
+ protected:
+  AnalysisConnector connector() const { return GetParam().connector; }
+  const char* pref() const { return GetParam().pref; }
+  const base::Feature& feature() const { return *GetParam().feature; }
+};
+
+TEST_P(ConnectorsManagerBaseAndroidFlagTest, DisabledWithoutFeature) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(feature());
+  TestConnectorsManagerBase manager(pref_service(), GetServiceProviderConfig());
+  ScopedConnectorPref scoped_pref(pref_service(), pref(),
+                                  kNormalFileDownloadedSettingsPref);
+
+  EXPECT_FALSE(manager.IsAnalysisConnectorEnabled(connector()));
+  EXPECT_FALSE(manager.GetAnalysisSettings(GURL("https://foo.com"), connector())
+                   .has_value());
+  EXPECT_TRUE(manager.GetAnalysisServiceProviderNames(connector()).empty());
+  EXPECT_TRUE(manager.GetAnalysisConnectorsSettingsForTesting().empty());
+}
+
+TEST_P(ConnectorsManagerBaseAndroidFlagTest, EnabledWithFeature) {
+  base::test::ScopedFeatureList scoped_feature_list(feature());
+  TestConnectorsManagerBase manager(pref_service(), GetServiceProviderConfig());
+  ASSERT_TRUE(manager.GetAnalysisConnectorsSettingsForTesting().empty());
+
+  {
+    ScopedConnectorPref scoped_pref(pref_service(), pref(),
+                                    kNormalFileDownloadedSettingsPref);
+
+    EXPECT_TRUE(manager.IsAnalysisConnectorEnabled(connector()));
+    EXPECT_TRUE(
+        manager.GetAnalysisSettings(GURL("https://foo.com"), connector())
+            .has_value());
+    EXPECT_EQ(std::vector<std::string>{"google"},
+              manager.GetAnalysisServiceProviderNames(connector()));
+  }
+
+  // Pref observation clears the cache when the pref is cleared.
+  EXPECT_FALSE(manager.IsAnalysisConnectorEnabled(connector()));
+  EXPECT_TRUE(manager.GetAnalysisConnectorsSettingsForTesting().empty());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    ,
+    ConnectorsManagerBaseAndroidFlagTest,
+    testing::Values(
+        AndroidFlagGatedConnector{AnalysisConnector::BULK_DATA_ENTRY,
+                                  kOnBulkDataEntryPref,
+                                  raw_ref(kEnableBulkDataEntryAndroid)},
+        AndroidFlagGatedConnector{
+            AnalysisConnector::FILE_ATTACHED, kOnFileAttachedPref,
+            raw_ref(kEnableFileAttachedEnterpriseScanOnClank)}),
+    [](const testing::TestParamInfo<AndroidFlagGatedConnector>& info) {
+      return info.param.connector == AnalysisConnector::BULK_DATA_ENTRY
+                 ? "BulkDataEntry"
+                 : "FileAttached";
+    });
+#endif  // BUILDFLAG(IS_ANDROID)
 
 }  // namespace enterprise_connectors

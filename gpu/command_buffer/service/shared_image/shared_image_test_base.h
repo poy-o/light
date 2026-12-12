@@ -21,6 +21,7 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/skia/include/core/SkAlphaType.h"
 #include "third_party/skia/include/core/SkBitmap.h"
+#include "ui/gl/gl_context.h"
 
 namespace gpu {
 
@@ -51,7 +52,7 @@ class SharedImageTestBase : public testing::Test {
   static std::vector<SkPixmap> GetSkPixmaps(
       const std::vector<SkBitmap>& bitmaps);
 
-  SharedImageTestBase();
+  explicit SharedImageTestBase(bool is_thread_safe = false);
   ~SharedImageTestBase() override;
 
   bool use_passthrough() const;
@@ -100,12 +101,16 @@ class SharedImageTestBase : public testing::Test {
   std::unique_ptr<DawnContextProvider> dawn_context_provider_;
 #endif
 
+  // Subclass can customize GLContextAttribs used when InitializeContext()
+  // creates `gl_context_`.
+  virtual gl::GLContextAttribs GetGLContextAttribs() const;
+
   scoped_refptr<gl::GLSurface> gl_surface_;
   scoped_refptr<gl::GLContext> gl_context_;
   scoped_refptr<SharedContextState> context_state_;
 
   MemoryTypeTracker memory_type_tracker_{nullptr};
-  SharedImageManager shared_image_manager_{/*thread_safe=*/false};
+  SharedImageManager shared_image_manager_;
   SharedImageRepresentationFactory shared_image_representation_factory_{
       &shared_image_manager_, nullptr};
 

@@ -35,8 +35,8 @@ class WebContents;
 
 namespace bidi_mapper {
 
-// Runs the BiDi mapper in a hidden WebContents that it owns, and drives it
-// over the DevTools protocol the way ChromeDriver does:
+// Runs the BiDi mapper in a never-composited `WebContents` that it owns, and
+// drives it over the DevTools protocol the way ChromeDriver does:
 //  - the mapper is loaded in an empty document;
 //  - `window.cdp` in that document is a browser-wide DevTools protocol
 //    connection relayed directly by the host to a browser DevTools agent host;
@@ -71,7 +71,10 @@ class BidiMapperHostImpl : public BidiMapperHost,
   void Start(int32_t privileged_feature_id);
 
   // BidiMapperHost:
+  const std::string& GetSessionId() const override;
   void SendBidiMessage(std::string_view message) override;
+  void NotifyAccessChanged(const NavigableAccessLevels& navigables,
+                           std::optional<std::string> reason) override;
 
  private:
   enum class State {
@@ -133,6 +136,15 @@ class BidiMapperHostImpl : public BidiMapperHost,
   // Called when the mapper document calls `bidiHostSendMessage`.
   void OnMessageForClient(std::string message);
 
+  // Called when the mapper document calls `bidiHostRequestAccess`: passes the
+  // access request of the mapper on to the client.
+  void OnAccessRequestFromMapper(std::string_view payload);
+  // Passes the decision of the client on the access request with the given id
+  // on to the mapper.
+  void OnAccessDecision(int request_id, RequestAccessResult result);
+  // Fails the host if an evaluation in the mapper document threw or failed.
+  void OnEvaluateResult(const base::DictValue* result);
+
   // Stops the mapper and notifies the client: with OnFailed() if the host is
   // starting, or with OnClosed() if it is running. Detaches both DevTools
   // clients right away, taking the DevTools protocol connection away from the
@@ -153,6 +165,7 @@ class BidiMapperHostImpl : public BidiMapperHost,
 
   const raw_ptr<content::BrowserContext> browser_context_;
   const raw_ptr<Client> client_;
+  const std::string session_id_;
 
   State state_ = State::kNotStarted;
 

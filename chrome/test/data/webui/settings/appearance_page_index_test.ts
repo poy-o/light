@@ -37,6 +37,10 @@ suite('AppearancePageIndex', function() {
   });
 
   test('Routing', async function() {
+    assertTrue(!!index.$.viewManager.querySelector(
+        'settings-appearance-page#parent[slot=view]'));
+    assertFalse(!!index.$.viewManager.querySelector(
+        'settings-appearance-page-v2#parent[slot=view]'));
     assertEquals(routes.BASIC, Router.getInstance().getCurrentRoute());
     assertActiveView(index, 'parent');
 
@@ -82,6 +86,10 @@ suite('AppearancePageIndexSettingsRefresh2026', function() {
   });
 
   test('Routing', async function() {
+    assertFalse(!!index.$.viewManager.querySelector(
+        'settings-appearance-page#parent[slot=view]'));
+    assertTrue(!!index.$.viewManager.querySelector(
+        'settings-appearance-page-v2#parent[slot=view]'));
     assertFalse(!!index.shadowRoot.querySelector('#fonts'));
     assertEquals(routes.BASIC, Router.getInstance().getCurrentRoute());
     assertActiveView(index, 'parent');
@@ -89,20 +97,32 @@ suite('AppearancePageIndexSettingsRefresh2026', function() {
     Router.getInstance().navigateTo(routes.FONTS);
     await microtasksFinished();
     assertActiveView(index, 'parent');
+
+    Router.getInstance().navigateTo(routes.APPEARANCE);
+    await microtasksFinished();
+    assertActiveView(index, 'parent');
   });
 
   test('Search', async function() {
-    // Text inside the fonts subpage yields no matches since #fonts is not
-    // rendered under Appearance when SettingsRefresh2026 is enabled.
-    let result = await index.searchContents('Minimum font size');
-    assertFalse(result.canceled);
-    assertEquals(0, result.matchCount);
-    assertFalse(result.wasClearSearch);
-    assertTrue(
-        !!index.$.viewManager.querySelector('#parent[hidden-by-search]'));
+    // Text inside the fonts subpage and removed controls yields no matches
+    // under Appearance when SettingsRefresh2026 is enabled.
+    for (const query
+             of ['Minimum font size',
+                 'Customize fonts',
+                 'Font size',
+                 'Page zoom',
+                 'hover preview card',
+                 'Show home button',
+    ]) {
+      const result = await index.searchContents(query);
+      assertFalse(result.canceled);
+      assertEquals(0, result.matchCount);
+      assertFalse(result.wasClearSearch);
+      assertTrue(
+          !!index.$.viewManager.querySelector('#parent[hidden-by-search]'));
+    }
 
-    // Only the parent view matches 'Customize fonts' (1 match instead of 2).
-    result = await index.searchContents('Customize fonts');
+    const result = await index.searchContents('Customize your toolbar');
     assertFalse(result.canceled);
     assertEquals(1, result.matchCount);
     assertFalse(result.wasClearSearch);

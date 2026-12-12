@@ -11,6 +11,7 @@
 #include "build/buildflag.h"
 #include "components/viz/common/resources/shared_image_format_utils.h"
 #include "gpu/command_buffer/service/feature_info.h"
+#include "gpu/command_buffer/service/gles2_cmd_validation.h"
 #include "gpu/vulkan/vulkan_ycbcr_info.h"
 #include "ui/gfx/color_space.h"
 #include "ui/gl/gl_bindings.h"
@@ -362,6 +363,8 @@ SkColorType ToClosestSkColorTypeExternalSampler(viz::SharedImageFormat format) {
   }
 }
 
+GLFormatCaps::GLFormatCaps() = default;
+
 GLFormatCaps::GLFormatCaps(const gles2::FeatureInfo* feature_info)
     : angle_rgbx_internal_format_(
           feature_info->feature_flags().angle_rgbx_internal_format),
@@ -370,7 +373,23 @@ GLFormatCaps::GLFormatCaps(const gles2::FeatureInfo* feature_info)
       ext_texture_norm16_(feature_info->feature_flags().ext_texture_norm16),
       enable_texture_half_float_linear_(
           feature_info->feature_flags().enable_texture_half_float_linear),
-      is_atleast_gles3_(feature_info->gl_version_info().IsAtLeastGLES(3, 0)) {}
+      is_atleast_gles3_(feature_info->gl_version_info().IsAtLeastGLES(3, 0)),
+      valid_pixel_types_(feature_info->validators()->pixel_type.GetValues()),
+      valid_texture_internal_formats_(
+          feature_info->validators()->texture_internal_format.GetValues()),
+      valid_texture_storage_internal_formats_(
+          feature_info->validators()
+              ->texture_internal_format_storage.GetValues()),
+      valid_texture_formats_(
+          feature_info->validators()->texture_format.GetValues()),
+      valid_compressed_texture_formats_(
+          feature_info->validators()->compressed_texture_format.GetValues()) {}
+
+GLFormatCaps::GLFormatCaps(const GLFormatCaps&) = default;
+GLFormatCaps& GLFormatCaps::operator=(const GLFormatCaps&) = default;
+GLFormatCaps::GLFormatCaps(GLFormatCaps&&) = default;
+GLFormatCaps& GLFormatCaps::operator=(GLFormatCaps&&) = default;
+GLFormatCaps::~GLFormatCaps() = default;
 
 GLFormatDesc GLFormatCaps::ToGLFormatDescExternalSampler(
     viz::SharedImageFormat format) const {
@@ -599,6 +618,29 @@ DXGI_FORMAT ToDXGIFormat(viz::SharedImageFormat format) {
   return DXGI_FORMAT_UNKNOWN;
 }
 #endif  // BUILDFLAG(IS_WIN)
+
+bool IsFormatSupportedForDawnGL(viz::SharedImageFormat format) {
+  // Only single-plane formats whose GL texture storage format (from
+  // GLFormatCaps) matches what Dawn expects for ToDawnFormat(format) are
+  // supported:
+  // - kRGBX_8888 / kBGRX_8888 allocate 3-channel GL_RGB8 / GL_RGBX8_ANGLE
+  //   storage, whereas ToDawnFormat() maps them to 4-channel RGBA8Unorm /
+  //   BGRA8Unorm, causing GL_INVALID_OPERATION on glTexSubImage2D.
+  // - Formats without a ToDawnFormat() mapping (e.g. kRGBA_4444, kBGR_565,
+  //   kBGRA_1010102) have no equivalent Dawn texture format.
+  // - kETC1 maps to ETC2RGB8Unorm which does not match GL_ETC1_RGB8_OES.
+  // - Multi-planar formats are not yet implemented for Dawn GL representations
+  //   (see crbug.com/40278761).
+  return format == viz::SinglePlaneFormat::kRGBA_8888 ||
+         format == viz::SinglePlaneFormat::kBGRA_8888 ||
+         format == viz::SinglePlaneFormat::kRGBA_F16 ||
+         format == viz::SinglePlaneFormat::kR_8 ||
+         format == viz::SinglePlaneFormat::kRG_88 ||
+         format == viz::SinglePlaneFormat::kR_16 ||
+         format == viz::SinglePlaneFormat::kRG_1616 ||
+         format == viz::SinglePlaneFormat::kR_F16 ||
+         format == viz::SinglePlaneFormat::kRGBA_1010102;
+}
 
 wgpu::TextureFormat ToDawnFormat(viz::SharedImageFormat format) {
   if (format == viz::SinglePlaneFormat::kRGBA_8888 ||

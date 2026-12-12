@@ -9,6 +9,7 @@
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
+#include "base/scoped_environment_variable_override.h"
 #include "base/test/bind.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/gtk/gtk_compat.h"
@@ -56,6 +57,17 @@ TEST_F(GtkUtilXftDpiTest, GetFontScaleWithoutXftDpi) {
   }
 }
 
+// Regression test for crbug.com/595685412: on GTK3, GDK_DPI_SCALE scales the
+// effective DPI, eg. to compensate for GDK_SCALE.
+TEST_F(GtkUtilXftDpiTest, GetFontScaleHonorsGdkDpiScale) {
+  if (GtkCheckVersion(4)) {
+    GTEST_SKIP() << "GDK_DPI_SCALE is not supported on GTK4";
+  }
+  base::ScopedEnvironmentVariableOverride dpi_scale("GDK_DPI_SCALE", "0.5");
+  SetXftDpi(144 * 1024);
+  EXPECT_EQ(GetFontScale(), 0.75);
+}
+
 TEST(GtkUtilTest, IsGdkFatalErrorMessage) {
   // Fatal Wayland error messages.
   EXPECT_TRUE(
@@ -83,6 +95,17 @@ TEST(GtkUtilTest, IsGdkFatalErrorMessage) {
       IsGdkFatalErrorMessage("GLib", "Lost connection to Wayland compositor."));
   EXPECT_FALSE(
       IsGdkFatalErrorMessage("", "Lost connection to Wayland compositor."));
+}
+
+TEST(GtkUtilTest, IsIgnoredGdkMessage) {
+  // https://crbug.com/41441859: logged for every key event that GTK3's XIM
+  // module puts back on GDK's queue for Chrome's foreign client window.
+  EXPECT_TRUE(IsIgnoredGdkMessage(
+      "Gdk", "gdk_window_set_user_time called on non-toplevel\n"));
+
+  EXPECT_FALSE(IsIgnoredGdkMessage("Gdk", "Window 0x1234 is not mapped"));
+  EXPECT_FALSE(IsIgnoredGdkMessage(
+      "Gtk", "gdk_window_set_user_time called on non-toplevel\n"));
 }
 
 TEST(GtkUtilTest, GtkLogWriterFatalDisconnectIntercepted) {

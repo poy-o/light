@@ -4,6 +4,8 @@
 
 #include "chrome/browser/ui/webui/new_tab_page/new_tab_page_ui.h"
 
+#include <optional>
+
 #include "base/functional/bind.h"
 #include "base/test/scoped_feature_list.h"
 #include "build/branding_buildflags.h"
@@ -287,17 +289,25 @@ TEST_F(NewTabPageUITest, GetLoadTimeData_LhsRailConfig) {
   action_only_item->set_name("AI Mode history");
   action_only_item->mutable_click_action()->set_client_action(
       omnibox::LhsRailConfig::ClickAction::CLIENT_ACTION_EXPAND_RAIL);
+  action_only_item->set_placement(
+      omnibox::LhsRailConfig::LhsItem::PLACEMENT_BRANDMARK_HOVER);
 
   auto* valid_item = lhs_config.add_lhs_items();
   valid_item->set_icon_svg("<svg id='1'></svg>");
+  valid_item->set_dark_icon_svg("<svg id='1-dark'></svg>");
+  valid_item->set_icon_render_mode(
+      omnibox::LhsRailConfig::LhsItem::ICON_RENDER_MODE_MULTICOLOR);
   valid_item->set_name("Tasks");
   valid_item->mutable_click_action()->set_client_action(
       omnibox::LhsRailConfig::ClickAction::CLIENT_ACTION_NAVIGATE);
+  valid_item->set_placement(omnibox::LhsRailConfig::LhsItem::PLACEMENT_RAIL);
   valid_item->mutable_click_action()->mutable_link()->set_relative_url(
       "/search?udm=50&atvm=3");
 
   auto* missing_slash_item = lhs_config.add_lhs_items();
   missing_slash_item->set_icon_svg("<svg id='2'></svg>");
+  missing_slash_item->set_icon_render_mode(
+      omnibox::LhsRailConfig::LhsItem::ICON_RENDER_MODE_MONOCHROME);
   missing_slash_item->set_name("Missing Leading Slash");
   missing_slash_item->mutable_click_action()->set_client_action(
       omnibox::LhsRailConfig::ClickAction::CLIENT_ACTION_NAVIGATE);
@@ -348,24 +358,46 @@ TEST_F(NewTabPageUITest, GetLoadTimeData_LhsRailConfig) {
 
   const base::DictValue& item0 = (*items)[0].GetDict();
   EXPECT_EQ(*item0.FindString("iconSvg"), "<svg id='0'></svg>");
+  EXPECT_EQ(item0.FindStr("darkIconSvg"), std::nullopt);
+  EXPECT_EQ(item0.FindInt("iconRenderMode"),
+            static_cast<int>(
+                omnibox::LhsRailConfig::LhsItem::ICON_RENDER_MODE_UNSPECIFIED));
   EXPECT_EQ(*item0.FindString("name"), "AI Mode history");
   EXPECT_EQ(
       item0.FindInt("clientAction"),
       static_cast<int>(
           omnibox::LhsRailConfig::ClickAction::CLIENT_ACTION_EXPAND_RAIL));
+  EXPECT_EQ(item0.FindInt("placement"),
+            static_cast<int>(
+                omnibox::LhsRailConfig::LhsItem::PLACEMENT_BRANDMARK_HOVER));
   EXPECT_EQ(item0.FindString("targetUrl"), nullptr);
 
   const base::DictValue& item1 = (*items)[1].GetDict();
   EXPECT_EQ(*item1.FindString("iconSvg"), "<svg id='1'></svg>");
+  EXPECT_EQ(item1.FindStr("darkIconSvg"), "<svg id='1-dark'></svg>");
+  EXPECT_EQ(item1.FindInt("iconRenderMode"),
+            static_cast<int>(
+                omnibox::LhsRailConfig::LhsItem::ICON_RENDER_MODE_MULTICOLOR));
   EXPECT_EQ(*item1.FindString("name"), "Tasks");
   EXPECT_EQ(item1.FindInt("clientAction"),
             static_cast<int>(
                 omnibox::LhsRailConfig::ClickAction::CLIENT_ACTION_NAVIGATE));
+  EXPECT_EQ(item1.FindInt("placement"),
+            static_cast<int>(omnibox::LhsRailConfig::LhsItem::PLACEMENT_RAIL));
   ASSERT_NE(item1.FindString("targetUrl"), nullptr);
   EXPECT_EQ(*item1.FindString("targetUrl"),
             "https://www.google.com/search?udm=50&atvm=3");
 
+  const base::DictValue& item2 = (*items)[2].GetDict();
+  EXPECT_EQ(item2.FindStr("darkIconSvg"), std::nullopt);
+  EXPECT_EQ(item2.FindInt("iconRenderMode"),
+            static_cast<int>(
+                omnibox::LhsRailConfig::LhsItem::ICON_RENDER_MODE_MONOCHROME));
+
   for (size_t i = 2; i < items->size(); ++i) {
+    EXPECT_EQ((*items)[i].GetDict().FindInt("placement"),
+              static_cast<int>(
+                  omnibox::LhsRailConfig::LhsItem::PLACEMENT_UNSPECIFIED));
     EXPECT_EQ((*items)[i].GetDict().FindString("targetUrl"), nullptr);
   }
 
@@ -428,4 +460,28 @@ TEST_F(NewTabPageUITest, GetLoadTimeData_ThreadsRailRequiresLhsRailConfig) {
   EXPECT_FALSE(
       load_time_data_ineligible.FindBool("enableThreadsRail").value_or(true));
   EXPECT_EQ(load_time_data_ineligible.FindDict("lhsRailConfig"), nullptr);
+}
+
+TEST_F(NewTabPageUITest, GetLoadTimeData_ThreadsRailLoadTimeoutMs) {
+  TemplateURLServiceFactory::GetInstance()->SetTestingFactoryAndUse(
+      &profile(),
+      base::BindRepeating(&TemplateURLServiceFactory::BuildInstanceFor));
+
+  {
+    base::test::ScopedFeatureList scoped_feature_list{
+        ntp_features::kNtpThreadsRail};
+    base::DictValue load_time_data = ntp::BuildLoadTimeData(
+        &profile(), /*session_allows_drag_and_drop=*/false);
+    EXPECT_EQ(load_time_data.FindInt("threadsRailLoadTimeoutMs"), 0);
+  }
+
+  {
+    base::test::ScopedFeatureList scoped_feature_list;
+    scoped_feature_list.InitAndEnableFeatureWithParameters(
+        ntp_features::kNtpThreadsRail,
+        {{"NtpThreadsRailLoadTimeoutMs", "15000"}});
+    base::DictValue load_time_data = ntp::BuildLoadTimeData(
+        &profile(), /*session_allows_drag_and_drop=*/false);
+    EXPECT_EQ(load_time_data.FindInt("threadsRailLoadTimeoutMs"), 15000);
+  }
 }

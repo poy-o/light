@@ -28,12 +28,15 @@ BASE_DECLARE_FEATURE(kSettingsSearchEngineJourney);
 BASE_DECLARE_FEATURE(kSettingsSitesDashboardJourney);
 BASE_DECLARE_FEATURE(kSettingsSuperchargedSearchJourney);
 BASE_DECLARE_FEATURE(kCustomizeChromeJourney);
+BASE_DECLARE_FEATURE(kEditPdfJourney);
 BASE_DECLARE_FEATURE(kReadAnythingJourney);
 BASE_DECLARE_FEATURE(kShareUrlJourney);
 BASE_DECLARE_FEATURE(kSplitViewJourney);
 BASE_DECLARE_FEATURE(kTabSearchJourney);
 BASE_DECLARE_FEATURE(kFocusModeJourney);
 BASE_DECLARE_FEATURE_PARAM(base::TimeDelta, kFocusModeMinCompletionDwell);
+BASE_DECLARE_FEATURE(kPickUpJourney);
+BASE_DECLARE_FEATURE_PARAM(base::TimeDelta, kPickUpDwellThreshold);
 
 // HaTS Survey feature flags.
 BASE_DECLARE_FEATURE(kHappinessTrackingSurveysForDownloadJourney);
@@ -65,6 +68,12 @@ extern const char kHatsSurveyTriggerTabSearchJourney[];
 
 BASE_DECLARE_FEATURE(kHappinessTrackingSurveysForFocusModeJourney);
 extern const char kHatsSurveyTriggerFocusModeJourney[];
+
+BASE_DECLARE_FEATURE(kHappinessTrackingSurveysForPickUpJourney);
+extern const char kHatsSurveyTriggerPickUpJourney[];
+
+BASE_DECLARE_FEATURE(kHappinessTrackingSurveysForEditPdfJourney);
+extern const char kHatsSurveyTriggerEditPdfJourney[];
 
 }  // namespace metrics
 

@@ -16,6 +16,7 @@
 #include "build/build_config.h"
 #include "chrome/browser/after_startup_task_utils.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/enterprise/client_certificates/cert_utils.h"
 #include "chrome/browser/enterprise/client_certificates/certificate_provisioning_service_factory.h"
 #include "chrome/browser/enterprise/identifiers/profile_id_service_factory.h"
 #include "chrome/browser/enterprise/signals/user_permission_service_factory.h"
@@ -41,6 +42,8 @@
 #include "components/enterprise/client_certificates/core/private_key.h"
 #include "components/enterprise/client_certificates/core/private_key_types.h"
 #include "components/enterprise/client_certificates/core/scoped_ssl_key_converter.h"
+#include "components/enterprise/isolated_mode/isolated_mode_features.h"
+#include "components/enterprise/isolated_mode/scoped_isolated_mode_override_for_testing.h"
 #include "components/keyed_service/core/keyed_service_base_factory.h"
 #include "components/policy/core/common/cloud/cloud_policy_util.h"
 #include "components/policy/core/common/policy_switches.h"
@@ -49,6 +52,7 @@
 #include "components/policy/test_support/embedded_policy_test_server.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/browser_task_traits.h"
+#include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "net/cert/x509_certificate.h"
@@ -286,6 +290,15 @@ class ClientCertificateBrowserTestBase : public MixinBasedPlatformBrowserTest {
     EXPECT_EQ(client_certificate->issuer().common_name, GetIssuerCommonName());
   }
 
+  bool NavigateToMtlsInProfile(Profile* profile) {
+    std::unique_ptr<content::WebContents> web_contents =
+        content::WebContents::Create(
+            content::WebContents::CreateParams(profile));
+    return content::NavigateToURL(
+        web_contents.get(),
+        embedded_https_test_server().GetURL("mtls.google.com", "/mtls"));
+  }
+
   std::string GetDefaultExpectedCommonName() {
     if (is_profile_scenario()) {
       return enterprise::ProfileIdServiceFactory::GetForProfile(GetProfile())
@@ -432,6 +445,143 @@ IN_PROC_BROWSER_TEST_P(ClientCertificateBrowserTest,
       CertificateProvisioningServiceFactory::GetInstance();
   EXPECT_TRUE(factory->IsServiceCreated(GetProfile()));
 }
+
+IN_PROC_BROWSER_TEST_P(ClientCertificateBrowserTest,
+                       UseIdentityInMtlsInIncognito) {
+  SetCertificateAutoselectionPolicy();
+  EnablePolicyAndWaitForIdentity();
+
+  Profile* incognito_profile =
+      GetProfile()->GetPrimaryOTRProfile(/*create_if_needed=*/true);
+  ASSERT_TRUE(incognito_profile);
+  ASSERT_TRUE(incognito_profile->IsIncognitoProfile());
+
+  EXPECT_FALSE(
+      CertificateProvisioningServiceFactory::GetForProfile(incognito_profile));
+  EXPECT_FALSE(
+      GetBrowserCertificateProvisioningServiceForProfile(incognito_profile));
+
+  EXPECT_FALSE(NavigateToMtlsInProfile(incognito_profile));
+  EXPECT_FALSE(captured_request_);
+}
+
+class ClientCertificateIncognitoFeatureDisabledBrowserTest
+    : public ClientCertificateBrowserTest {
+ protected:
+  ClientCertificateIncognitoFeatureDisabledBrowserTest() {
+    scoped_feature_list_.InitAndDisableFeature(
+        features::kDisableBrowserClientCertificatesInIncognito);
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_P(ClientCertificateIncognitoFeatureDisabledBrowserTest,
+                       UseIdentityInMtlsInIncognito) {
+  SetCertificateAutoselectionPolicy();
+  EnablePolicyAndWaitForIdentity();
+
+  Profile* incognito_profile =
+      GetProfile()->GetPrimaryOTRProfile(/*create_if_needed=*/true);
+  ASSERT_TRUE(incognito_profile);
+  ASSERT_TRUE(incognito_profile->IsIncognitoProfile());
+
+  EXPECT_FALSE(
+      CertificateProvisioningServiceFactory::GetForProfile(incognito_profile));
+  EXPECT_TRUE(
+      GetBrowserCertificateProvisioningServiceForProfile(incognito_profile));
+
+  bool nav_succeeded = NavigateToMtlsInProfile(incognito_profile);
+  if (is_profile_scenario()) {
+    EXPECT_FALSE(nav_succeeded);
+    EXPECT_FALSE(captured_request_);
+  } else {
+    EXPECT_TRUE(nav_succeeded);
+    ASSERT_TRUE(captured_request_);
+    VerifyClientCert(captured_request_->client_certificate);
+  }
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    /* no prefix */,
+    ClientCertificateIncognitoFeatureDisabledBrowserTest,
+    testing::Bool());
+
+class ClientCertificateIsolatedModeBrowserTest
+    : public ClientCertificateBrowserTest {
+ protected:
+  explicit ClientCertificateIsolatedModeBrowserTest(
+      bool enable_isolated_mode_m2 = true) {
+    scoped_feature_list_.InitWithFeatureState(
+        enterprise_isolated_mode::kEnterpriseIsolatedModeMilestone2,
+        enable_isolated_mode_m2);
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+  enterprise_isolated_mode::ScopedIsolatedModeOverrideForTesting
+      scoped_isolated_mode_;
+};
+
+IN_PROC_BROWSER_TEST_P(ClientCertificateIsolatedModeBrowserTest,
+                       UseIdentityInMtlsInIsolatedMode) {
+  SetCertificateAutoselectionPolicy();
+  EnablePolicyAndWaitForIdentity();
+
+  Profile* isolated_profile =
+      GetProfile()->GetPrimaryOTRProfile(/*create_if_needed=*/true);
+  ASSERT_TRUE(isolated_profile);
+  ASSERT_TRUE(isolated_profile->IsEnterpriseIsolatedModeProfile());
+
+  EXPECT_EQ(
+      CertificateProvisioningServiceFactory::GetForProfile(GetProfile()),
+      CertificateProvisioningServiceFactory::GetForProfile(isolated_profile));
+  EXPECT_TRUE(
+      GetBrowserCertificateProvisioningServiceForProfile(isolated_profile));
+
+  ASSERT_TRUE(NavigateToMtlsInProfile(isolated_profile));
+  ASSERT_TRUE(captured_request_);
+  VerifyClientCert(captured_request_->client_certificate);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    /* no prefix */,
+    ClientCertificateIsolatedModeBrowserTest,
+    testing::Bool());
+
+class ClientCertificateIsolatedModeMilestone2DisabledBrowserTest
+    : public ClientCertificateIsolatedModeBrowserTest {
+ protected:
+  ClientCertificateIsolatedModeMilestone2DisabledBrowserTest()
+      : ClientCertificateIsolatedModeBrowserTest(
+            /*enable_isolated_mode_m2=*/false) {}
+};
+
+IN_PROC_BROWSER_TEST_P(
+    ClientCertificateIsolatedModeMilestone2DisabledBrowserTest,
+    UseIdentityInMtlsInIsolatedMode) {
+  SetCertificateAutoselectionPolicy();
+  EnablePolicyAndWaitForIdentity();
+
+  Profile* isolated_profile =
+      GetProfile()->GetPrimaryOTRProfile(/*create_if_needed=*/true);
+  ASSERT_TRUE(isolated_profile);
+  ASSERT_TRUE(isolated_profile->IsEnterpriseIsolatedModeProfile());
+
+  EXPECT_FALSE(
+      CertificateProvisioningServiceFactory::GetForProfile(isolated_profile));
+  EXPECT_FALSE(
+      GetBrowserCertificateProvisioningServiceForProfile(isolated_profile));
+
+  EXPECT_FALSE(NavigateToMtlsInProfile(isolated_profile));
+  EXPECT_FALSE(captured_request_);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    /* no prefix */,
+    ClientCertificateIsolatedModeMilestone2DisabledBrowserTest,
+    testing::Bool());
 
 IN_PROC_BROWSER_TEST_P(ClientCertificateBrowserTest,
                        UseIdentityInMtlsWithComputerName) {

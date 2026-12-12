@@ -7,6 +7,8 @@ package org.chromium.chrome.test.transit.page;
 import static androidx.test.espresso.matcher.ViewMatchers.withContentDescription;
 import static androidx.test.espresso.matcher.ViewMatchers.withId;
 
+import static org.hamcrest.Matchers.is;
+
 import static org.chromium.base.test.transit.ViewSpec.viewSpec;
 import static org.chromium.chrome.browser.url_constants.UrlConstantResolver.getOriginalNativeNtpUrl;
 import static org.chromium.chrome.browser.url_constants.UrlConstantResolver.getOriginalNtpUrl;
@@ -19,6 +21,7 @@ import android.view.View;
 import com.google.errorprone.annotations.CheckReturnValue;
 
 import org.chromium.base.DeviceInfo;
+import org.chromium.base.TriStateUtils;
 import org.chromium.base.test.transit.Condition;
 import org.chromium.base.test.transit.Outcome;
 import org.chromium.base.test.transit.SimpleConditions;
@@ -40,12 +43,15 @@ import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.chrome.browser.tab.TabSelectionType;
 import org.chromium.chrome.browser.tabmodel.TabClosingSource;
+import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelUtils;
 import org.chromium.chrome.browser.url_constants.UrlOverrideUtils;
 import org.chromium.chrome.test.transit.ChromeTriggers;
 import org.chromium.chrome.test.transit.SoftKeyboardFacility;
 import org.chromium.chrome.test.transit.hub.IncognitoTabSwitcherStation;
 import org.chromium.chrome.test.transit.hub.RegularTabSwitcherStation;
+import org.chromium.chrome.test.transit.hub.TabSwitcherStation;
+import org.chromium.chrome.test.transit.hub.TabThumbnailsLoadedCondition;
 import org.chromium.chrome.test.transit.layouts.LayoutTypeVisibleCondition;
 import org.chromium.chrome.test.transit.ntp.IncognitoNewTabPageStation;
 import org.chromium.chrome.test.transit.ntp.RegularNewTabPageStation;
@@ -54,7 +60,9 @@ import org.chromium.chrome.test.transit.omnibox.OmniboxFacility;
 import org.chromium.chrome.test.transit.signin.SignedOutAccountMenuFacility;
 import org.chromium.chrome.test.transit.tab_search.TabSearchOverlayFacility;
 import org.chromium.chrome.test.transit.tab_strip.TabStripFacility;
+import org.chromium.chrome.test.transit.tabmodel.TabAddedCondition;
 import org.chromium.chrome.test.transit.tabmodel.TabClosingCondition;
+import org.chromium.chrome.test.transit.tabmodel.TabThumbnailsCapturedCarryOn;
 import org.chromium.chrome.test.transit.toolbar.ToolbarFacility;
 import org.chromium.chrome.test.transit.vertical_tabs.VerticalTabsFacility;
 import org.chromium.components.signin.SigninFeatureMap;
@@ -88,12 +96,21 @@ public class CtaPageStation extends BasePageStation<ChromeTabbedActivity> {
 
     /** Use the CtaPageStation's subclass |newBuilder()|. */
     protected CtaPageStation(Config config) {
+        this(config, new ToolbarFacility());
+    }
+
+    /**
+     * Use the CtaPageStation's subclass |newBuilder()|.
+     *
+     * @param defaultToolbar the ToolbarFacility entered by default with this Station.
+     */
+    protected CtaPageStation(Config config, ToolbarFacility defaultToolbar) {
         super(ChromeTabbedActivity.class, config);
 
         declareEnterCondition(
                 new LayoutTypeVisibleCondition(mActivityElement, LayoutType.BROWSING));
 
-        mToolbar = declareDefaultChild(new ToolbarFacility());
+        mToolbar = declareDefaultChild(defaultToolbar);
     }
 
     /** Returns the ACTIVE toolbar of this Station. */
@@ -121,16 +138,14 @@ public class CtaPageStation extends BasePageStation<ChromeTabbedActivity> {
         return getToolbar()
                 .optionalToolbarMicButtonElement
                 .clickTo()
-                .arriveAt(createSearchPageStation(query));
+                .reach(searchResultsPage(query));
     }
 
-    /** Returns a {@link WebPageStation} expecting a search results page for the given query. */
-    public WebPageStation createSearchPageStation(String query) {
-        return WebPageStation.newBuilder()
-                .initFrom(this)
-                // TODO(b/543914644): Create a method for verifying url args directly.
-                .withExpectedUrlSubstring(SEARCH_PATH + "?" + SEARCH_QUERY_PARAM + "=" + query)
-                .build();
+    /** Outcome: this tab shows the search results page for |query|. */
+    public Outcome<WebPageStation> searchResultsPage(String query) {
+        // TODO(b/543914644): Create a method for verifying url args directly.
+        return WebPageStation.at(SEARCH_PATH + "?" + SEARCH_QUERY_PARAM + "=" + query)
+                .inSameTab(this);
     }
 
     /** Long presses the tab switcher button to open the action menu. */
@@ -189,14 +204,14 @@ public class CtaPageStation extends BasePageStation<ChromeTabbedActivity> {
         return expectTabStrip().openTabSearchOverlay();
     }
 
-    /** Opens the Tab Search overlay via keyboard shortcut (Alt+Shift+A). */
+    /** Opens the Tab Search overlay via keyboard shortcut (Ctrl+Shift+A). */
     public TabSearchOverlayFacility<CtaPageStation> openTabSearchOverlayViaShortcut() {
         assert ChromeFeatureList.sTabSearchForDesktop.isEnabled();
         return runOnUiThreadTo(
                         () -> {
                             ChromeTabbedActivity activity = getActivity();
                             long now = SystemClock.uptimeMillis();
-                            int metaState = KeyEvent.META_ALT_ON | KeyEvent.META_SHIFT_ON;
+                            int metaState = KeyEvent.META_CTRL_ON | KeyEvent.META_SHIFT_ON;
                             activity.dispatchKeyEvent(
                                     new KeyEvent(
                                             now,
@@ -232,6 +247,16 @@ public class CtaPageStation extends BasePageStation<ChromeTabbedActivity> {
     }
 
     /**
+     * Shortcut to open the native NTP in a new tab programmatically, even with the WebUI NTP
+     * override.
+     */
+    public RegularNewTabPageStation openNativeNtpInNewTabFast() {
+        assert !mIsIncognito : "Opens the regular native NTP, so start from a regular tab.";
+        return openFakeLink(
+                getOriginalNativeNtpUrl(), RegularNewTabPageStation.newNativeNtpBuilder());
+    }
+
+    /**
      * Shortcut to open a new incognito tab programmatically as if selecting "New Incognito Tab"
      * from the app menu.
      */
@@ -239,7 +264,7 @@ public class CtaPageStation extends BasePageStation<ChromeTabbedActivity> {
         assert mIsIncognito || !IncognitoUtils.shouldOpenIncognitoAsWindow()
                 : "Incognito tabs can only be opened in incognito windows.";
         return ChromeTriggers.invokeCustomMenuActionTo(R.id.new_incognito_tab_menu_id, this)
-                .arriveAt(IncognitoNewTabPageStation.newBuilder().initOpeningNewTab().build());
+                .reach(IncognitoNewTabPageStation.newBuilder().inNewTab());
     }
 
     /**
@@ -262,8 +287,9 @@ public class CtaPageStation extends BasePageStation<ChromeTabbedActivity> {
 
     /**
      * Creates a new secondary profile and opens a new window bound to it, arriving at its NTP.
-     * Callers must be {@code @DoNotBatch} and enable {@code AndroidMultiprofile} and {@code
-     * AndroidMultiprofileStartupData}.
+     * Callers must enable {@code AndroidMultiprofile} and either use {@link
+     * org.chromium.chrome.test.transit.MultiProfileCleanupRule} (batched with
+     * {@code @Batch(Batch.PER_CLASS)}) or be {@code @DoNotBatch}.
      */
     public RegularNewTabPageStation openNewWindowInNewProfileFast(String profileName) {
         assert profileName != null && !profileName.isEmpty() : "Expected a non-empty profile name";
@@ -340,24 +366,64 @@ public class CtaPageStation extends BasePageStation<ChromeTabbedActivity> {
     /** Shortcut to select a different tab programmatically. */
     public <T extends CtaPageStation> T selectTabFast(
             Tab tabToSelect, Supplier<Builder<T>> pageStationFactory) {
-        return runOnUiThreadTo(
-                        () ->
-                                TabModelUtils.selectTabById(
-                                        getTabModelSelector(),
-                                        tabToSelect.getId(),
-                                        TabSelectionType.FROM_USER))
-                .arriveAt(
-                        pageStationFactory
-                                .get()
-                                .withIncognito(tabToSelect.isIncognitoBranded())
-                                .initSelectingExistingTab()
-                                .build());
+        return pageStationFactory
+                .get()
+                .withIncognito(tabToSelect.isIncognitoBranded())
+                .inSelectedTab()
+                .after(
+                        runOnUiThreadTo(
+                                () ->
+                                        TabModelUtils.selectTabById(
+                                                getTabModelSelector(),
+                                                tabToSelect.getId(),
+                                                TabSelectionType.FROM_USER)));
     }
 
     /** The current tab starts closing and the next tab in the same TabModel is selected. */
     public <T extends CtaPageStation> Outcome<T> nextTabSelected(Builder<T> nextPageBuilder) {
-        return Outcome.enter(nextPageBuilder.initFrom(this).withIsSelectingTabs(1).build())
+        return nextPageBuilder
+                .withIncognito(isIncognito())
+                .inSelectedTab()
                 .andWaitFor(new TabClosingCondition(tabModelElement));
+    }
+
+    /** Outcome: a new background tab is added to this TabModel and loads |expectedUrl|. */
+    public Outcome<Tab> backgroundTabLoaded(String expectedUrl) {
+        return backgroundTabLoaded(getTabModel(), expectedUrl);
+    }
+
+    /**
+     * Outcome: a new tab is added to |tabModel| and loads |expectedUrl|.
+     *
+     * <p>Doesn't need an active Station, e.g. for a window behind another one (not RESUMED).
+     */
+    public static Outcome<Tab> backgroundTabLoaded(TabModel tabModel, String expectedUrl) {
+        TabAddedCondition tabAdded = new TabAddedCondition(1, () -> tabModel);
+        return Outcome.waitFor(
+                        tabAdded,
+                        new PageLoadedCondition(
+                                tabAdded, TriStateUtils.from(tabModel.isOffTheRecord())),
+                        new PageUrlCondition(is(expectedUrl), tabAdded))
+                .returning(tabAdded);
+    }
+
+    /**
+     * Another existing tab is selected and restores its Omnibox input, so the Omnibox is focused.
+     * |pageBuilder| should expect the Omnibox focused, e.g. with an {@link OmniboxFacility}.
+     */
+    public <T extends CtaPageStation> Outcome<T> tabSelectedWithOmniboxFocused(
+            Builder<T> pageBuilder) {
+        return withOmniboxFocused(
+                pageBuilder.withIncognito(mIsIncognito).inSelectedTab(), getActivity());
+    }
+
+    /**
+     * |page| is reached with the Omnibox focused. Phones hide the toolbar buttons while focused, so
+     * {@link #getDefaultToolbar()} is skipped there.
+     */
+    protected static <T extends CtaPageStation> Outcome<T> withOmniboxFocused(
+            Outcome<T> page, ChromeTabbedActivity activity) {
+        return activity.isTablet() ? page : page.withoutDefaultChild(p -> p.getDefaultToolbar());
     }
 
     /**
@@ -402,6 +468,32 @@ public class CtaPageStation extends BasePageStation<ChromeTabbedActivity> {
         return getToolbar().tabSwitcherButtonElement.clickTo();
     }
 
+    /**
+     * Opens the regular tab switcher and waits for all tab thumbnails to be captured and loaded.
+     */
+    public RegularTabSwitcherStation openRegularTabSwitcherWithThumbnails() {
+        return openTabSwitcherWithThumbnails(
+                RegularTabSwitcherStation.from(getTabModelSelector()), /* isIncognito= */ false);
+    }
+
+    /**
+     * Opens the incognito tab switcher and waits for all tab thumbnails to be captured and loaded.
+     */
+    public IncognitoTabSwitcherStation openIncognitoTabSwitcherWithThumbnails() {
+        return openTabSwitcherWithThumbnails(
+                IncognitoTabSwitcherStation.from(getTabModelSelector()), /* isIncognito= */ true);
+    }
+
+    private <T extends TabSwitcherStation> T openTabSwitcherWithThumbnails(
+            T destination, boolean isIncognito) {
+        assert mIsIncognito == isIncognito;
+        assert destination.recyclerViewElement != null;
+        return clickTabSwitcherButtonTo()
+                .enterStateAnd(new TabThumbnailsCapturedCarryOn(getTabModelSelector(), isIncognito))
+                .waitForAnd(new TabThumbnailsLoadedCondition(destination.recyclerViewElement))
+                .arriveAt(destination);
+    }
+
     /** Loads a |url| leading to a web page in the same tab and waits to transition. */
     public WebPageStation loadWebPageProgrammatically(String url) {
         return loadPageProgrammatically(url, WebPageStation.newBuilder());
@@ -416,6 +508,15 @@ public class CtaPageStation extends BasePageStation<ChromeTabbedActivity> {
         return loadPageProgrammatically(ntpUrl, RegularNewTabPageStation.newBuilder());
     }
 
+    /**
+     * Loads the native NTP in the same tab and waits to transition, even with the WebUI NTP
+     * override.
+     */
+    public RegularNewTabPageStation loadNativeNtp() {
+        return loadPageProgrammatically(
+                getOriginalNativeNtpUrl(), RegularNewTabPageStation.newNativeNtpBuilder());
+    }
+
     public WebPageStation loadAboutBlank() {
         return loadWebPageProgrammatically("about:blank");
     }
@@ -427,11 +528,10 @@ public class CtaPageStation extends BasePageStation<ChromeTabbedActivity> {
                                 getActivity()
                                         .getTabCreator(mIsIncognito)
                                         .launchUrl(url, TabLaunchType.FROM_LINK))
-                .arriveAt(
-                        builder.initOpeningNewTab()
-                                .withIncognito(mIsIncognito)
+                .reach(
+                        builder.withIncognito(mIsIncognito)
                                 .withExpectedUrlSubstring(url)
-                                .build());
+                                .inNewTab());
     }
 
     /**
@@ -455,11 +555,10 @@ public class CtaPageStation extends BasePageStation<ChromeTabbedActivity> {
                                 getActivity()
                                         .getTabCreator(mIsIncognito)
                                         .launchUrl(url, TabLaunchType.FROM_CHROME_UI))
-                .arriveAt(
-                        builder.initOpeningNewTab()
-                                .withIncognito(mIsIncognito)
+                .reach(
+                        builder.withIncognito(mIsIncognito)
                                 .withExpectedUrlSubstring(url)
-                                .build());
+                                .inNewTab());
     }
 
     /**
@@ -516,22 +615,20 @@ public class CtaPageStation extends BasePageStation<ChromeTabbedActivity> {
     public WebPageStation swipeToolbarToPreviousTab(WebPageStation pageStation) {
         return pageStation
                 .swipeToolbarToPreviousTabTo()
-                .arriveAt(
+                .reach(
                         WebPageStation.newBuilder()
-                                .initFrom(pageStation)
-                                .initSelectingExistingTab()
-                                .build());
+                                .withIncognito(pageStation.isIncognito())
+                                .inSelectedTab());
     }
 
     /** Move to next tab by swiping the toolbar left. */
     public WebPageStation swipeToolbarToNextTab(WebPageStation pageStation) {
         return pageStation
                 .swipeToolbarToNextTabTo()
-                .arriveAt(
+                .reach(
                         WebPageStation.newBuilder()
-                                .initFrom(pageStation)
-                                .initSelectingExistingTab()
-                                .build());
+                                .withIncognito(pageStation.isIncognito())
+                                .inSelectedTab());
     }
 
     public TripBuilder swipeToolbarTo(boolean directionRight) {

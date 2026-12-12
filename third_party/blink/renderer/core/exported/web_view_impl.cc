@@ -49,7 +49,6 @@
 #include "media/base/media_switches.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
 #include "third_party/blink/public/common/features.h"
-#include "third_party/blink/public/common/fingerprinting_protection/noise_token.h"
 #include "third_party/blink/public/common/history/session_history_constants.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/blink/public/common/page/color_provider_color_maps.h"
@@ -600,13 +599,6 @@ WebViewImpl::WebViewImpl(
     // `fenced_frame_mode` should only be set if creating an MPArch
     // fenced frame.
     DCHECK(!fenced_frame_mode);
-  }
-
-  // When not compositing, keep the Page in the loop so that it will paint all
-  // content into the root layer, as multiple layers can only be used when
-  // compositing them together later.
-  if (does_composite_) {
-    page_->GetSettings().SetAcceleratedCompositingEnabled(true);
   }
 
   dev_tools_emulator_ = MakeGarbageCollected<DevToolsEmulator>(this);
@@ -2776,6 +2768,10 @@ void WebViewImpl::SetPageLifecycleStateInternal(
       probe::DidRestoreFromBackForwardCache(local_frame);
 
       if (local_frame->IsOutermostMainFrame()) {
+        if (WebFrameWidgetImpl* widget = MainFrameImpl()->FrameWidgetImpl()) {
+          widget->UpdateNavigationLowLatency(
+              NavigationLowLatencyEvent::kRestored);
+        }
         Document* document = local_frame->GetDocument();
         if (auto* document_rules =
                 DocumentSpeculationRules::FromIfExists(*document)) {
@@ -3797,6 +3793,12 @@ void WebViewImpl::ActivatePrerenderedPage(
 
   // From here all new documents will have prerendering false.
   GetPage()->SetIsPrerendering(false);
+  // Only unblock script execution if this page actually paused JavaScript
+  // execution during prerendering (e.g., prerender-until-script). Otherwise,
+  // scripts were already allowed to run and may currently be paused in a
+  // nested message loop (such as the DevTools debugger).
+  const bool should_unblock_scripts =
+      GetPage()->ShouldPauseJavaScriptExecutionOnPrerender();
 
   // Collect local documents. This is because we are about to run the
   // prerenderchange event and post-prerendering activation steps on each
@@ -3806,6 +3808,13 @@ void WebViewImpl::ActivatePrerenderedPage(
   Member<Document> main_frame_document;
   if (auto* local_frame = DynamicTo<LocalFrame>(GetPage()->MainFrame())) {
     main_frame_document = local_frame->GetDocument();
+    if (WebLocalFrameImpl* main_frame = MainFrameImpl()) {
+      if (WebFrameWidgetImpl* widget = main_frame->FrameWidgetImpl()) {
+        widget->UpdateNavigationLowLatency(
+            local_frame->IsLoading() ? NavigationLowLatencyEvent::kCommitted
+                                     : NavigationLowLatencyEvent::kRestored);
+      }
+    }
   }
   if (main_frame_document) {
     RecordPrerenderActivationSignalDelay(GetPage()->PrerenderMetricSuffix());
@@ -3830,7 +3839,7 @@ void WebViewImpl::ActivatePrerenderedPage(
 
   if (main_frame_document) {
     main_frame_document->ActivateForPrerendering(
-        *prerender_page_activation_params);
+        *prerender_page_activation_params, should_unblock_scripts);
     prerender_page_activation_params->view_transition_state.reset();
   }
 
@@ -3839,7 +3848,8 @@ void WebViewImpl::ActivatePrerenderedPage(
   // the event on all documents without a chance for other IPCs from the browser
   // to arrive in the intervening time, resulting in an unclear state.
   for (auto& document : child_frame_documents) {
-    document->ActivateForPrerendering(*prerender_page_activation_params);
+    document->ActivateForPrerendering(*prerender_page_activation_params,
+                                      should_unblock_scripts);
   }
 
   std::move(callback).Run();

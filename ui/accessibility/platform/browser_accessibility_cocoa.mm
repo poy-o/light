@@ -518,6 +518,12 @@ bool IsDateOrDateTimeSpinButton(const ui::BrowserAccessibility& node) {
   return false;
 }
 
+bool IsSelected(ui::BrowserAccessibility& node) {
+  AXPlatformNodeCocoa* cocoaNode =
+      ObjCCastStrict<AXPlatformNodeCocoa>(node.GetNativeViewAccessible().Get());
+  return [[cocoaNode accessibilitySelected] boolValue];
+}
+
 }  // namespace
 
 namespace ui {
@@ -782,7 +788,8 @@ bool IsAXCustomActionNamesForTestingProjectionEnabled() {
 //   - it is focusable (a tab stop; skipping it in linear nav while it stays a
 //     tab stop is inconsistent), or
 //   - it is a live region (alert / status / log), which must not be hidden from
-//     linear navigation.
+//     linear navigation. The exception is an alert without its own name or
+//     description: with nothing to announce it is empty, as in WebKit.
 // Descendants use the full per-node predicate (-resolveEmptyGroupSubtree),
 // which is how named / text leaves stay reachable.
 - (BOOL)isEmptyGroupSubtree {
@@ -798,9 +805,13 @@ bool IsAXCustomActionNamesForTestingProjectionEnabled() {
   // Checked before the cache fast-path because that cache is keyed on
   // -resolveEmptyGroupSubtree, which does not consult the live-region role.
   const ui::AXNodeData& data = _owner->GetData();
+  const bool is_unnamed_alert =
+      data.role == ax::mojom::Role::kAlert &&
+      data.GetStringAttribute(ax::mojom::StringAttribute::kName).empty() &&
+      data.GetStringAttribute(ax::mojom::StringAttribute::kDescription).empty();
   if (data.HasState(ax::mojom::State::kFocusable) ||
       data.HasStringAttribute(ax::mojom::StringAttribute::kChildTreeId) ||
-      ui::IsLiveRegion(data.role)) {
+      (ui::IsLiveRegion(data.role) && !is_unnamed_alert)) {
     return NO;
   }
   // Fast path: a cached descendant "empty" implies root-empty too (the root
@@ -1553,34 +1564,33 @@ bool IsAXCustomActionNamesForTestingProjectionEnabled() {
   // "IsDescendantOf" also returns true when the two objects are equivalent.
   if (focusedChild && focusedChild != _owner &&
       focusedChild->IsDescendantOf(_owner)) {
-    // If this container is not multi-selectable, try to skip iterating over the
-    // children because there could only be at most one selected child. The
-    // selected child should also be equivalent to the focused child, because
-    // selection is tethered to the focus.
+    // Avoids iterating over options when:
+    // 1. This is a single-select listbox
+    // 2. Selection follows focus, or at least matches the user provided focus.
+    // If this is a single-select listbox and selection does not follow focus,
+    // we will find the selected node during the iteration below.
     if (!GetState(_owner, ax::mojom::State::kMultiselectable) &&
-        focusedChild->GetBoolAttribute(ax::mojom::BoolAttribute::kSelected)) {
+        IsSelected(*focusedChild)) {
       [ret addObject:focusedChild->GetNativeViewAccessible().Get()];
       return ret;
     }
 
-    // If this container is multi-selectable, only append the focused child
-    // if it is actually selected. This avoids falsely announcing unselected
-    // focused items as selected.
+    // In a multiselectable listbox, list the focused option first (if
+    // selected).
     if (GetState(_owner, ax::mojom::State::kMultiselectable) &&
-        focusedChild->GetBoolAttribute(ax::mojom::BoolAttribute::kSelected)) {
+        IsSelected(*focusedChild)) {
       [ret addObject:focusedChild->GetNativeViewAccessible().Get()];
     }
   }
 
-  // If this container is multi-selectable, we need to return any additional
-  // children (other than the focused child) with the "selected" state. If this
-  // container is not multi-selectable, but none of its children have the focus,
-  // we need to return all its children with the "selected" state.
+  // Find the (remaining) selected children in the scenarios where:
+  // 1. Focus is not on an option.
+  // 2. Focus is on an unselected option in a single-select listbox.
+  // 3. The listbox is multiselectable.
   for (auto it = _owner->PlatformChildrenBegin();
        it != _owner->PlatformChildrenEnd(); ++it) {
     BrowserAccessibility* child = it.get();
-    if (child->GetBoolAttribute(ax::mojom::BoolAttribute::kSelected) &&
-        child != focusedChild) {
+    if (IsSelected(*child) && child != focusedChild) {
       [ret addObject:child->GetNativeViewAccessible().Get()];
     }
   }
@@ -2537,7 +2547,19 @@ bool IsAXCustomActionNamesForTestingProjectionEnabled() {
     if (position->IsNullPosition()) {
       return nil;
     }
-    return @(position->AsTextPosition()->text_offset());
+
+    // The index is relative to the start of the whole document.
+    const BrowserAccessibility* root =
+        _owner->manager()->GetBrowserAccessibilityRoot();
+    if (!root) {
+      return nil;
+    }
+    std::optional<int> index = position->GetTextOffsetInAncestor(
+        root->node(), ax::mojom::MoveDirection::kForward);
+    if (!index) {
+      return nil;
+    }
+    return @(*index);
   }
 
   if ([attribute

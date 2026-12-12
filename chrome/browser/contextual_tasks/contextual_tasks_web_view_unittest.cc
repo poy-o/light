@@ -16,6 +16,7 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/run_loop.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/uuid.h"
 #include "chrome/browser/autocomplete/aim_eligibility_service_factory.h"
 #include "chrome/browser/contextual_search/contextual_search_web_contents_helper.h"
 #include "chrome/browser/contextual_tasks/contextual_tasks_cookie_synchronizer.h"
@@ -25,6 +26,7 @@
 #include "chrome/browser/contextual_tasks/contextual_tasks_ui_base.h"
 #include "chrome/browser/contextual_tasks/contextual_tasks_ui_service.h"
 #include "chrome/browser/contextual_tasks/contextual_tasks_ui_service_factory.h"
+#include "chrome/browser/contextual_tasks/contextual_tasks_web_contents_user_data.h"
 #include "chrome/browser/contextual_tasks/mock_contextual_tasks_panel_controller.h"
 #include "chrome/browser/contextual_tasks/mock_contextual_tasks_ui_service_delegate.h"
 #include "chrome/browser/signin/chrome_signin_client_factory.h"
@@ -42,11 +44,15 @@
 #include "chrome/test/base/testing_profile_manager.h"
 #include "chrome/test/views/chrome_views_test_base.h"
 #include "components/browser_apis/ui_controllers/toolbar/toolbar_ui_api_data_model.mojom.h"
+#include "components/contextual_tasks/public/contextual_task.h"
 #include "components/contextual_tasks/public/features.h"
+#include "components/contextual_tasks/public/mock_contextual_tasks_service.h"
 #include "components/lens/lens_overlay_dismissal_source.h"
 #include "components/tabs/public/mock_tab_interface.h"
 #include "components/variations/scoped_variations_ids_provider.h"
 #include "content/public/browser/file_select_listener.h"
+#include "content/public/browser/media_stream_request.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/visibility.h"
@@ -55,12 +61,17 @@
 #include "content/public/test/navigation_simulator.h"
 #include "content/public/test/test_renderer_host.h"
 #include "content/public/test/web_contents_tester.h"
+#include "net/base/net_errors.h"
 #include "services/network/test/test_url_loader_factory.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/blink/public/common/mediastream/media_stream_request.h"
 #include "third_party/blink/public/common/web_preferences/web_preferences.h"
 #include "third_party/blink/public/mojom/choosers/file_chooser.mojom.h"
 #include "third_party/blink/public/mojom/css/preferred_color_scheme.mojom.h"
+#include "third_party/blink/public/mojom/mediastream/media_stream.mojom.h"
+#include "third_party/blink/public/mojom/window_features/window_features.mojom.h"
+#include "third_party/lens_server_proto/search_communication.pb.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/base/unowned_user_data/unowned_user_data_host.h"
@@ -73,6 +84,7 @@
 #include "ui/views/focus/focus_manager.h"
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/widget/widget.h"
+#include "url/origin.h"
 
 using testing::_;
 using testing::NiceMock;
@@ -97,11 +109,13 @@ class MockLensSearchController : public LensSearchController {
 
 class FakeContextualTasksUiService : public ContextualTasksUiService {
  public:
-  explicit FakeContextualTasksUiService(Profile* profile)
+  explicit FakeContextualTasksUiService(
+      Profile* profile,
+      ContextualTasksService* contextual_tasks_service = nullptr)
       : ContextualTasksUiService(
             profile,
             std::make_unique<NiceMock<MockContextualTasksUiServiceDelegate>>(),
-            /*contextual_tasks_service=*/nullptr,
+            contextual_tasks_service,
             /*identity_manager=*/nullptr,
             /*aim_eligibility_service=*/nullptr,
             /*eligibility_manager=*/nullptr,
@@ -142,11 +156,15 @@ class ContextualTasksWebViewTest : public testing::Test {
         .WillByDefault(ReturnRef(unowned_user_data_host_));
 
     ContextualTasksUiServiceFactory::GetInstance()->SetTestingFactory(
-        profile_, base::BindRepeating([](content::BrowserContext* context)
-                                          -> std::unique_ptr<KeyedService> {
-          return std::make_unique<FakeContextualTasksUiService>(
-              Profile::FromBrowserContext(context));
-        }));
+        profile_, base::BindRepeating(
+                      [](ContextualTasksService* tasks_service,
+                         content::BrowserContext* context)
+                          -> std::unique_ptr<KeyedService> {
+                        return std::make_unique<FakeContextualTasksUiService>(
+                            Profile::FromBrowserContext(context),
+                            tasks_service);
+                      },
+                      &mock_contextual_tasks_service_));
   }
 
   void TearDown() override {
@@ -159,6 +177,7 @@ class ContextualTasksWebViewTest : public testing::Test {
   content::BrowserTaskEnvironment task_environment_;
   variations::test::ScopedVariationsIdsProvider scoped_variations_ids_provider_{
       variations::VariationsIdsProvider::Mode::kUseSignedInState};
+  NiceMock<MockContextualTasksService> mock_contextual_tasks_service_;
   TestingProfileManager profile_manager_{TestingBrowserProcess::GetGlobal()};
   content::RenderViewHostTestEnabler rvh_test_enabler_;
   base::test::ScopedFeatureList feature_list_;
@@ -421,6 +440,97 @@ TEST_F(ContextualTasksWebViewTest, RedirectToSearchUrlShowsGhostLoader) {
   EXPECT_TRUE(web_view_->IsGhostLoaderVisible());
 }
 
+TEST_F(ContextualTasksWebViewTest,
+       DisallowedExternalNavigationsDoNotShowGhostLoaderOrResetAiPage) {
+  web_view_ = std::make_unique<ContextualTasksWebView>(browser_window_.get());
+  auto* toolbar_ui = ContextualTasksUIBase::FromWebContents(
+      web_view_->toolbar_web_view()->GetWebContents());
+  ASSERT_NE(toolbar_ui, nullptr);
+
+  std::unique_ptr<content::WebContents> web_contents =
+      content::WebContentsTester::CreateTestWebContents(profile_, nullptr);
+  web_view_->SetWebContents(web_contents.get());
+
+  content::NavigationSimulator::NavigateAndCommitFromDocument(
+      GURL("https://ai.google.com/search?q=test"),
+      web_contents->GetPrimaryMainFrame());
+  ASSERT_TRUE(toolbar_ui->IsAiPage());
+  ASSERT_FALSE(web_view_->IsGhostLoaderVisible());
+
+  const GURL kDisallowedUrls[] = {
+      GURL("https://example.com/product"),
+      GURL("https://www.google.com/aclk?sa=l&adurl=https://merchant.example/"),
+      GURL("https://www.google.com/search?udm=28&q=shoes"),
+  };
+  for (const GURL& url : kDisallowedUrls) {
+    auto sim = content::NavigationSimulator::CreateRendererInitiated(
+        url, web_contents->GetPrimaryMainFrame());
+    sim->Start();
+    EXPECT_FALSE(web_view_->IsGhostLoaderVisible()) << url;
+    EXPECT_TRUE(toolbar_ui->IsAiPage()) << url;
+    sim->Fail(net::ERR_ABORTED);
+    EXPECT_FALSE(web_view_->IsGhostLoaderVisible()) << url;
+    EXPECT_TRUE(toolbar_ui->IsAiPage()) << url;
+  }
+}
+
+TEST_F(ContextualTasksWebViewTest,
+       SrpTextFragmentCitationDoesNotShowGhostLoader) {
+  web_view_ = std::make_unique<ContextualTasksWebView>(browser_window_.get());
+
+  std::unique_ptr<content::WebContents> web_contents =
+      content::WebContentsTester::CreateTestWebContents(profile_, nullptr);
+  web_view_->SetWebContents(web_contents.get());
+
+  auto sim = content::NavigationSimulator::CreateRendererInitiated(
+      GURL("https://www.google.com/search?q=test#:~:text=highlight"),
+      web_contents->GetPrimaryMainFrame());
+  sim->Start();
+  EXPECT_FALSE(web_view_->IsGhostLoaderVisible());
+}
+
+TEST_F(ContextualTasksWebViewTest,
+       RedirectToDisallowedExternalUrlDoesNotShowGhostLoader) {
+  web_view_ = std::make_unique<ContextualTasksWebView>(browser_window_.get());
+  auto* toolbar_ui = ContextualTasksUIBase::FromWebContents(
+      web_view_->toolbar_web_view()->GetWebContents());
+  ASSERT_NE(toolbar_ui, nullptr);
+
+  std::unique_ptr<content::WebContents> web_contents =
+      content::WebContentsTester::CreateTestWebContents(profile_, nullptr);
+  web_view_->SetWebContents(web_contents.get());
+
+  content::NavigationSimulator::NavigateAndCommitFromDocument(
+      GURL("https://ai.google.com/search?q=test"),
+      web_contents->GetPrimaryMainFrame());
+  ASSERT_TRUE(toolbar_ui->IsAiPage());
+
+  auto sim = content::NavigationSimulator::CreateRendererInitiated(
+      GURL("https://ai.google.com/search?q=next"),
+      web_contents->GetPrimaryMainFrame());
+  sim->Start();
+  EXPECT_FALSE(web_view_->IsGhostLoaderVisible());
+
+  sim->Redirect(GURL("https://example.com/external"));
+  EXPECT_FALSE(web_view_->IsGhostLoaderVisible());
+  EXPECT_TRUE(toolbar_ui->IsAiPage());
+}
+
+TEST_F(ContextualTasksWebViewTest,
+       SetWebContentsWithAlreadyLoadingExternalUrlDoesNotShowGhostLoader) {
+  web_view_ = std::make_unique<ContextualTasksWebView>(browser_window_.get());
+
+  std::unique_ptr<content::WebContents> web_contents =
+      content::WebContentsTester::CreateTestWebContents(profile_, nullptr);
+  auto sim = content::NavigationSimulator::CreateRendererInitiated(
+      GURL("https://example.com/product"), web_contents->GetPrimaryMainFrame());
+  sim->Start();
+  ASSERT_TRUE(web_contents->IsLoading());
+
+  web_view_->SetWebContents(web_contents.get());
+  EXPECT_FALSE(web_view_->IsGhostLoaderVisible());
+}
+
 class TestFileSelectListener : public content::FileSelectListener {
  public:
   explicit TestFileSelectListener(base::OnceClosure on_canceled)
@@ -450,11 +560,8 @@ class TestFileSelectListener : public content::FileSelectListener {
 // the "Add images" and "Add files" actions of the AI Mode input plate.
 TEST_F(ContextualTasksWebViewTest, RunFileChooserOpensFileDialog) {
   base::RunLoop run_loop;
-  ui::FakeSelectFileDialog::Factory* factory =
-      ui::FakeSelectFileDialog::RegisterFactory();
-  factory->SetOpenCallback(run_loop.QuitClosure());
-  base::ScopedClosureRunner reset_factory(
-      base::BindOnce([] { ui::SelectFileDialog::SetFactory(nullptr); }));
+  ui::FakeSelectFileDialog::ScopedFactory factory;
+  factory.SetOpenCallback(run_loop.QuitClosure());
 
   web_view_ = std::make_unique<ContextualTasksWebView>(browser_window_.get());
   std::unique_ptr<content::WebContents> web_contents =
@@ -474,7 +581,7 @@ TEST_F(ContextualTasksWebViewTest, RunFileChooserOpensFileDialog) {
   run_loop.Run();
 
   EXPECT_FALSE(listener->canceled());
-  ui::FakeSelectFileDialog* dialog = factory->GetLastDialog();
+  ui::FakeSelectFileDialog* dialog = factory.GetLastDialog();
   ASSERT_NE(dialog, nullptr);
 
   // Close the dialog so that  releases its self-reference.
@@ -566,6 +673,16 @@ class MockTabWebContentsDelegate : public content::WebContentsDelegate {
                const content::OpenURLParams& params,
                base::OnceCallback<void(content::NavigationHandle&)>
                    navigation_handle_callback),
+              (override));
+  MOCK_METHOD(content::WebContents*,
+              AddNewContents,
+              (content::WebContents * source,
+               std::unique_ptr<content::WebContents> new_contents,
+               const GURL& target_url,
+               ui::mojom::WindowOpenDisposition disposition,
+               const blink::mojom::WindowFeatures& window_features,
+               bool user_gesture,
+               bool* was_blocked),
               (override));
 };
 
@@ -1232,6 +1349,15 @@ TEST_F(ContextualTasksWebViewTest,
   // WebContents visible.
   web_view_->AddedToWidget();
   EXPECT_EQ(web_contents->GetVisibility(), content::Visibility::VISIBLE);
+
+  // Removing `web_view_` from the Widget (e.g. when cached in `SidePanelEntry`
+  // while another side panel entry is shown) hides the hosted `WebContents`.
+  web_view_->RemovedFromWidget();
+  EXPECT_EQ(web_contents->GetVisibility(), content::Visibility::HIDDEN);
+
+  // Re-attaching the cached view restores visibility.
+  web_view_->AddedToWidget();
+  EXPECT_EQ(web_contents->GetVisibility(), content::Visibility::VISIBLE);
 }
 
 class FakePermissionController : public ContextualTasksPermissionController {
@@ -1426,6 +1552,52 @@ class ContextualTasksWebViewFocusTest : public ChromeViewsTestBase {
   }
 
  protected:
+  std::unique_ptr<content::WebContents> CreateSearchWebContents() {
+    std::unique_ptr<content::WebContents> web_contents =
+        content::WebContentsTester::CreateTestWebContents(profile_.get(),
+                                                          nullptr);
+    content::NavigationSimulator::NavigateAndCommitFromBrowser(
+        web_contents.get(), GURL("https://www.google.com/search?q=test"));
+    return web_contents;
+  }
+
+  static blink::mojom::MediaStreamRequestResult SendMediaAccessRequest(
+      content::WebContents* web_contents,
+      blink::mojom::MediaStreamType audio_type) {
+    blink::mojom::MediaStreamRequestResult out_result =
+        blink::mojom::MediaStreamRequestResult::OK;
+    bool callback_called = false;
+    content::MediaStreamRequest request(
+        web_contents->GetPrimaryMainFrame()
+            ->GetProcess()
+            ->GetID()
+            .GetUnsafeValue(),
+        web_contents->GetPrimaryMainFrame()->GetRoutingID(),
+        /*page_request_id=*/0,
+        url::Origin::Create(GURL("https://www.google.com")),
+        /*user_gesture=*/true, blink::MEDIA_GENERATE_STREAM,
+        /*requested_audio_device_ids=*/{}, /*requested_video_device_ids=*/{},
+        audio_type, blink::mojom::MediaStreamType::NO_SERVICE,
+        /*disable_local_echo=*/false,
+        /*request_pan_tilt_zoom_permission=*/false,
+        /*captured_surface_control_active=*/false);
+    web_contents->GetDelegate()->RequestMediaAccessPermission(
+        web_contents, request,
+        base::BindOnce(
+            [](bool* called, blink::mojom::MediaStreamRequestResult* result_out,
+               const blink::mojom::StreamDevicesSet& devices,
+               blink::mojom::MediaStreamRequestResult result,
+               std::unique_ptr<content::MediaStreamUI> ui) {
+              *called = true;
+              *result_out = result;
+              EXPECT_TRUE(devices.stream_devices.empty());
+              EXPECT_EQ(ui, nullptr);
+            },
+            &callback_called, &out_result));
+    EXPECT_TRUE(callback_called);
+    return out_result;
+  }
+
   variations::test::ScopedVariationsIdsProvider scoped_variations_ids_provider_{
       variations::VariationsIdsProvider::Mode::kUseSignedInState};
   content::RenderViewHostTestEnabler rvh_test_enabler_;
@@ -1541,6 +1713,490 @@ TEST_F(ContextualTasksWebViewFocusTest,
 
   web_view->SetWebContents(nullptr);
   widget.reset();
+}
+
+void SendUpdateThreadTitle(
+    content::WebContents* wc,
+    const std::string& title,
+    std::optional<std::string> thread_id = std::nullopt) {
+  lens::SearchToClientMessage message;
+  auto* update = message.mutable_update_thread_title();
+  update->set_title(title);
+  if (thread_id.has_value()) {
+    update->set_thread_id(*thread_id);
+  }
+  std::vector<uint8_t> bytes(message.ByteSizeLong());
+  message.SerializeToArray(bytes.data(), bytes.size());
+  ASSERT_TRUE(ContextualTasksWebContentsUserData::GetOrCreateForWebContents(wc)
+                  ->OnSearchMessageReceived(bytes));
+}
+
+void SendPageChanged(content::WebContents* wc, bool is_zero_state) {
+  lens::SearchToClientMessage message;
+  message.mutable_on_page_changed()->set_is_zero_state(is_zero_state);
+  std::vector<uint8_t> bytes(message.ByteSizeLong());
+  message.SerializeToArray(bytes.data(), bytes.size());
+  ASSERT_TRUE(ContextualTasksWebContentsUserData::GetOrCreateForWebContents(wc)
+                  ->OnSearchMessageReceived(bytes));
+}
+
+TEST_F(
+    ContextualTasksWebViewTest,
+    UpdateThreadTitle_DisplaysSyncedTitleAndSurvivesSameDocumentNavigations) {
+  web_view_ = std::make_unique<ContextualTasksWebView>(browser_window_.get());
+  auto* toolbar_ui = ContextualTasksUIBase::FromWebContents(
+      web_view_->toolbar_web_view()->GetWebContents());
+  ASSERT_NE(toolbar_ui, nullptr);
+
+  std::unique_ptr<content::WebContents> web_contents =
+      content::WebContentsTester::CreateTestWebContents(profile_, nullptr);
+  web_view_->SetWebContents(web_contents.get());
+
+  // Visual/Lens SRP2AIM starts with empty `q` and follow-up text in `mq`.
+  content::NavigationSimulator::NavigateAndCommitFromDocument(
+      GURL("https://ai.google.com/search?q=&mq=what+shoe+is+this&vsrid=abc"),
+      web_contents->GetPrimaryMainFrame());
+  EXPECT_TRUE(toolbar_ui->IsAiPage());
+  EXPECT_EQ(toolbar_ui->GetThreadTitle(), std::nullopt);
+
+  // Search Web pushes the untagged query fallback, then strips `mq` from URL.
+  SendUpdateThreadTitle(web_contents.get(), "what shoe is this");
+  EXPECT_EQ(toolbar_ui->GetThreadTitle(), "what shoe is this");
+  content::NavigationSimulator::CreateRendererInitiated(
+      GURL("https://ai.google.com/search?q=&vsrid=abc"),
+      web_contents->GetPrimaryMainFrame())
+      ->CommitSameDocument();
+  EXPECT_EQ(toolbar_ui->GetThreadTitle(), "what shoe is this");
+
+  // First turn assigns `mtid` and `mstk` via same-document navigation: untagged
+  // title survives until the generated title arrives.
+  content::NavigationSimulator::CreateRendererInitiated(
+      GURL("https://ai.google.com/search?q=&vsrid=abc&mtid=t1&mstk=m1"),
+      web_contents->GetPrimaryMainFrame())
+      ->CommitSameDocument();
+  EXPECT_EQ(toolbar_ui->GetThreadTitle(), "what shoe is this");
+
+  // Generated title for matching `mtid` updates the toolbar immediately.
+  SendUpdateThreadTitle(web_contents.get(), "Red Running Shoes", "t1");
+  EXPECT_EQ(toolbar_ui->GetThreadTitle(), "Red Running Shoes");
+
+  // Follow-up same-document `mstk` update and `atvm=1` drawer toggle preserve
+  // the synced title even when `q` is empty.
+  content::NavigationSimulator::CreateRendererInitiated(
+      GURL("https://ai.google.com/search?q=&vsrid=abc&mtid=t1&mstk=m2&atvm=1"),
+      web_contents->GetPrimaryMainFrame())
+      ->CommitSameDocument();
+  EXPECT_EQ(toolbar_ui->GetThreadTitle(), "Red Running Shoes");
+
+  // Background thread rename in the history drawer does not overwrite the
+  // active toolbar title.
+  SendUpdateThreadTitle(web_contents.get(), "Other Thread", "t2");
+  EXPECT_EQ(toolbar_ui->GetThreadTitle(), "Red Running Shoes");
+
+  // Renaming the active thread updates the toolbar title.
+  SendUpdateThreadTitle(web_contents.get(), "My Sneakers", "t1");
+  EXPECT_EQ(toolbar_ui->GetThreadTitle(), "My Sneakers");
+
+  // Navigating to zero state via `OnPageChanged(true)` clears the title cleanly
+  // even before the URL drops thread params.
+  SendPageChanged(web_contents.get(), /*is_zero_state=*/true);
+  EXPECT_EQ(toolbar_ui->GetThreadTitle(), std::nullopt);
+
+  // Committing the zero-state URL keeps the title cleared, and a background
+  // rename in zero state does not populate the toolbar.
+  content::NavigationSimulator::CreateRendererInitiated(
+      GURL("https://ai.google.com/search"), web_contents->GetPrimaryMainFrame())
+      ->CommitSameDocument();
+  SendUpdateThreadTitle(web_contents.get(), "Background In Zero State", "t3");
+  EXPECT_EQ(toolbar_ui->GetThreadTitle(), std::nullopt);
+}
+
+TEST_F(ContextualTasksWebViewTest,
+       UpdateThreadTitle_PreMtidArrivalAndThreadSwitchAndTabSwitches) {
+  web_view_ = std::make_unique<ContextualTasksWebView>(browser_window_.get());
+  auto* toolbar_ui = ContextualTasksUIBase::FromWebContents(
+      web_view_->toolbar_web_view()->GetWebContents());
+  ASSERT_NE(toolbar_ui, nullptr);
+
+  std::unique_ptr<content::WebContents> wc1 =
+      content::WebContentsTester::CreateTestWebContents(profile_, nullptr);
+  std::unique_ptr<content::WebContents> wc2 =
+      content::WebContentsTester::CreateTestWebContents(profile_, nullptr);
+
+  web_view_->SetWebContents(wc1.get());
+  content::NavigationSimulator::NavigateAndCommitFromDocument(
+      GURL("https://ai.google.com/search?vsrid=img1"),
+      wc1->GetPrimaryMainFrame());
+  EXPECT_EQ(toolbar_ui->GetThreadTitle(), std::nullopt);
+
+  // `UpdateThreadTitle` with `mtid=t1` arrives before `history.replaceState`
+  // adds `mtid=t1` to the URL: the toolbar updates immediately and retains the
+  // title once `mtid=t1` commits.
+  SendUpdateThreadTitle(wc1.get(), "Visual Thread Title", "t1");
+  EXPECT_EQ(toolbar_ui->GetThreadTitle(), "Visual Thread Title");
+  content::NavigationSimulator::CreateRendererInitiated(
+      GURL("https://ai.google.com/search?vsrid=img1&mtid=t1&mstk=m1"),
+      wc1->GetPrimaryMainFrame())
+      ->CommitSameDocument();
+  EXPECT_EQ(toolbar_ui->GetThreadTitle(), "Visual Thread Title");
+
+  // Switching to `wc2` shows `wc2`'s title; background title updates on `wc1`
+  // do not overwrite `wc2`'s toolbar, and are reflected upon switching back.
+  content::NavigationSimulator::NavigateAndCommitFromDocument(
+      GURL("https://ai.google.com/search?q=second+tab&mtid=t2"),
+      wc2->GetPrimaryMainFrame());
+  web_view_->SetWebContents(wc2.get());
+  EXPECT_EQ(toolbar_ui->GetThreadTitle(), "second tab");
+
+  SendUpdateThreadTitle(wc1.get(), "Renamed While Backgrounded", "t1");
+  EXPECT_EQ(toolbar_ui->GetThreadTitle(), "second tab");
+
+  web_view_->SetWebContents(wc1.get());
+  EXPECT_EQ(toolbar_ui->GetThreadTitle(), "Renamed While Backgrounded");
+
+  // Restoring another thread via `pushState` + `OnPageChanged(false)` clears
+  // the previous thread's synced title and falls back to URL `q` for older
+  // Search Web pages (ignoring whitespace-only `q=%20`).
+  content::NavigationSimulator::CreateRendererInitiated(
+      GURL("https://ai.google.com/search?q=%20&mtid=t3&mstk=m3"),
+      wc1->GetPrimaryMainFrame())
+      ->CommitSameDocument();
+  SendPageChanged(wc1.get(), /*is_zero_state=*/false);
+  EXPECT_EQ(toolbar_ui->GetThreadTitle(), std::nullopt);
+
+  content::NavigationSimulator::CreateRendererInitiated(
+      GURL("https://ai.google.com/search?q=legacy+restored&mtid=t4&mstk=m4"),
+      wc1->GetPrimaryMainFrame())
+      ->CommitSameDocument();
+  SendPageChanged(wc1.get(), /*is_zero_state=*/false);
+  EXPECT_EQ(toolbar_ui->GetThreadTitle(), "legacy restored");
+
+  // Non-AI navigations and error pages clear the toolbar title.
+  content::NavigationSimulator::NavigateAndCommitFromDocument(
+      GURL("https://www.google.com/search?q=srp"), wc1->GetPrimaryMainFrame());
+  EXPECT_FALSE(toolbar_ui->IsAiPage());
+  EXPECT_EQ(toolbar_ui->GetThreadTitle(), std::nullopt);
+
+  content::NavigationSimulator::NavigateAndCommitFromDocument(
+      GURL("https://ai.google.com/search?q=before+error&mtid=t5"),
+      wc1->GetPrimaryMainFrame());
+  SendUpdateThreadTitle(wc1.get(), "Before Error", "t5");
+  EXPECT_EQ(toolbar_ui->GetThreadTitle(), "Before Error");
+
+  auto error_sim = content::NavigationSimulator::CreateRendererInitiated(
+      GURL("https://ai.google.com/search?q=failed&mtid=t5"),
+      wc1->GetPrimaryMainFrame());
+  error_sim->Fail(net::ERR_FAILED);
+  error_sim->CommitErrorPage();
+  EXPECT_FALSE(toolbar_ui->IsAiPage());
+  EXPECT_EQ(toolbar_ui->GetThreadTitle(), std::nullopt);
+
+  // Switching away and back to an AI error document keeps toolbar state
+  // cleared.
+  web_view_->SetWebContents(wc2.get());
+  EXPECT_TRUE(toolbar_ui->IsAiPage());
+  EXPECT_EQ(toolbar_ui->GetThreadTitle(), "second tab");
+  web_view_->SetWebContents(wc1.get());
+  EXPECT_FALSE(toolbar_ui->IsAiPage());
+  EXPECT_EQ(toolbar_ui->GetThreadTitle(), std::nullopt);
+
+  // An aborted navigation while on an AI error document also keeps toolbar
+  // state cleared.
+  auto aborted_sim = content::NavigationSimulator::CreateRendererInitiated(
+      GURL("https://ai.google.com/search?q=aborted&mtid=t5"),
+      wc1->GetPrimaryMainFrame());
+  aborted_sim->Start();
+  aborted_sim->AbortCommit();
+  EXPECT_FALSE(toolbar_ui->IsAiPage());
+  EXPECT_EQ(toolbar_ui->GetThreadTitle(), std::nullopt);
+}
+
+TEST_F(ContextualTasksWebViewFocusTest,
+       BlocksMediaAccessWhenUnattachedToWidget) {
+  std::unique_ptr<content::WebContents> web_contents =
+      CreateSearchWebContents();
+  auto unattached_view =
+      std::make_unique<ContextualTasksWebView>(browser_window_.get());
+  unattached_view->SetWebContents(web_contents.get());
+  ASSERT_EQ(web_contents->GetVisibility(), content::Visibility::VISIBLE);
+
+  EXPECT_EQ(SendMediaAccessRequest(
+                web_contents.get(),
+                blink::mojom::MediaStreamType::DEVICE_AUDIO_CAPTURE),
+            blink::mojom::MediaStreamRequestResult::INVALID_STATE);
+
+  // Even when marked active in the permission controller, an unattached view
+  // cannot request media capture.
+  NiceMock<MockContextualTasksPanelController> panel_controller(
+      browser_window_.get());
+  ContextualTasksPermissionController permission_controller(nullptr);
+  ON_CALL(panel_controller, permission_controller())
+      .WillByDefault(Return(&permission_controller));
+  permission_controller.RegisterWebContents(web_contents.get(),
+                                            /*start_inactive=*/false);
+  permission_controller.SetActiveWebContents(web_contents.get());
+  ASSERT_TRUE(permission_controller.IsActiveWebContents(web_contents.get()));
+  EXPECT_EQ(SendMediaAccessRequest(
+                web_contents.get(),
+                blink::mojom::MediaStreamType::DEVICE_AUDIO_CAPTURE),
+            blink::mojom::MediaStreamRequestResult::INVALID_STATE);
+
+  permission_controller.UnregisterWebContents(web_contents.get());
+  unattached_view->SetWebContents(nullptr);
+}
+
+TEST_F(ContextualTasksWebViewFocusTest,
+       BlocksMediaAccessWhenDetachedFromWidgetAndRestoresOnAttach) {
+  std::unique_ptr<content::WebContents> web_contents =
+      CreateSearchWebContents();
+  std::unique_ptr<views::Widget> widget =
+      CreateTestWidget(views::Widget::InitParams::CLIENT_OWNS_WIDGET);
+  ContextualTasksWebView* web_view = widget->SetContentsView(
+      std::make_unique<ContextualTasksWebView>(browser_window_.get()));
+  web_view->SetWebContents(web_contents.get());
+  widget->Show();
+  ASSERT_EQ(web_contents->GetVisibility(), content::Visibility::VISIBLE);
+
+  // Without a panel permission controller, media access fails closed.
+  EXPECT_EQ(SendMediaAccessRequest(
+                web_contents.get(),
+                blink::mojom::MediaStreamType::DEVICE_AUDIO_CAPTURE),
+            blink::mojom::MediaStreamRequestResult::INVALID_STATE);
+
+  NiceMock<MockContextualTasksPanelController> panel_controller(
+      browser_window_.get());
+  ContextualTasksPermissionController permission_controller(nullptr);
+  ON_CALL(panel_controller, permission_controller())
+      .WillByDefault(Return(&permission_controller));
+  permission_controller.RegisterWebContents(web_contents.get(),
+                                            /*start_inactive=*/false);
+  permission_controller.SetActiveWebContents(web_contents.get());
+
+  // Detaching the view from its widget hides `web_contents` and blocks media.
+  web_view->RemovedFromWidget();
+  EXPECT_EQ(web_contents->GetVisibility(), content::Visibility::HIDDEN);
+  EXPECT_EQ(SendMediaAccessRequest(
+                web_contents.get(),
+                blink::mojom::MediaStreamType::DEVICE_AUDIO_CAPTURE),
+            blink::mojom::MediaStreamRequestResult::INVALID_STATE);
+
+  // Re-attaching with an active `WebContents` lets requests reach
+  // `MediaCaptureDevicesDispatcher` (`NO_SERVICE` yields `NOT_SUPPORTED`).
+  web_view->AddedToWidget();
+  EXPECT_EQ(web_contents->GetVisibility(), content::Visibility::VISIBLE);
+  EXPECT_EQ(SendMediaAccessRequest(web_contents.get(),
+                                   blink::mojom::MediaStreamType::NO_SERVICE),
+            blink::mojom::MediaStreamRequestResult::NOT_SUPPORTED);
+
+  permission_controller.UnregisterWebContents(web_contents.get());
+  web_view->SetWebContents(nullptr);
+  widget.reset();
+}
+
+TEST_F(ContextualTasksWebViewFocusTest,
+       GatesMediaAccessOnPermissionControllerActiveState) {
+  std::unique_ptr<content::WebContents> web_contents =
+      CreateSearchWebContents();
+  std::unique_ptr<views::Widget> widget =
+      CreateTestWidget(views::Widget::InitParams::CLIENT_OWNS_WIDGET);
+  ContextualTasksWebView* web_view = widget->SetContentsView(
+      std::make_unique<ContextualTasksWebView>(browser_window_.get()));
+  web_view->SetWebContents(web_contents.get());
+  widget->Show();
+  ASSERT_EQ(web_contents->GetVisibility(), content::Visibility::VISIBLE);
+
+  NiceMock<MockContextualTasksPanelController> panel_controller(
+      browser_window_.get());
+  ContextualTasksPermissionController permission_controller(nullptr);
+  ON_CALL(panel_controller, permission_controller())
+      .WillByDefault(Return(&permission_controller));
+
+  permission_controller.RegisterWebContents(web_contents.get(),
+                                            /*start_inactive=*/true);
+  EXPECT_FALSE(permission_controller.IsActiveWebContents(web_contents.get()));
+  EXPECT_EQ(SendMediaAccessRequest(
+                web_contents.get(),
+                blink::mojom::MediaStreamType::DEVICE_AUDIO_CAPTURE),
+            blink::mojom::MediaStreamRequestResult::INVALID_STATE);
+
+  permission_controller.SetActiveWebContents(web_contents.get());
+  EXPECT_TRUE(permission_controller.IsActiveWebContents(web_contents.get()));
+  EXPECT_EQ(SendMediaAccessRequest(web_contents.get(),
+                                   blink::mojom::MediaStreamType::NO_SERVICE),
+            blink::mojom::MediaStreamRequestResult::NOT_SUPPORTED);
+
+  permission_controller.SetActiveWebContents(nullptr);
+  EXPECT_FALSE(permission_controller.IsActiveWebContents(web_contents.get()));
+  EXPECT_EQ(SendMediaAccessRequest(
+                web_contents.get(),
+                blink::mojom::MediaStreamType::DEVICE_AUDIO_CAPTURE),
+            blink::mojom::MediaStreamRequestResult::INVALID_STATE);
+
+  permission_controller.UnregisterWebContents(web_contents.get());
+  web_view->SetWebContents(nullptr);
+  widget.reset();
+}
+
+TEST_F(ContextualTasksWebViewTest,
+       AddNewContents_ForwardsTabAndAssociatesTask) {
+  tabs::MockTabInterface mock_tab;
+  std::unique_ptr<content::WebContents> tab_contents =
+      content::WebContentsTester::CreateTestWebContents(profile_, nullptr);
+  NiceMock<MockTabWebContentsDelegate> tab_delegate;
+  tab_contents->SetDelegate(&tab_delegate);
+  ON_CALL(mock_tab, GetContents()).WillByDefault(Return(tab_contents.get()));
+  ON_CALL(*browser_window_, GetActiveTabInterface())
+      .WillByDefault(Return(&mock_tab));
+
+  NiceMock<MockContextualTasksPanelController> panel_controller(
+      browser_window_.get());
+  const base::Uuid task_id = base::Uuid::GenerateRandomV4();
+  ON_CALL(panel_controller, GetCurrentTask())
+      .WillByDefault(Return(ContextualTask(task_id)));
+
+  web_view_ = std::make_unique<ContextualTasksWebView>(browser_window_.get());
+  std::unique_ptr<content::WebContents> panel_contents =
+      content::WebContentsTester::CreateTestWebContents(profile_, nullptr);
+  panel_contents->UpdateWebContentsVisibility(content::Visibility::VISIBLE);
+  web_view_->SetWebContents(panel_contents.get());
+
+  std::unique_ptr<content::WebContents> new_contents =
+      content::WebContentsTester::CreateTestWebContents(profile_, nullptr);
+  content::WebContents* raw_new_contents = new_contents.get();
+  const GURL target_url("https://example.com/");
+
+  EXPECT_CALL(mock_contextual_tasks_service_, AssociateTabWithTask(task_id, _))
+      .Times(1);
+  EXPECT_CALL(
+      tab_delegate,
+      AddNewContents(tab_contents.get(), _, target_url,
+                     ui::mojom::WindowOpenDisposition::kNewForegroundTab, _,
+                     true, _))
+      .WillOnce(Return(raw_new_contents));
+
+  bool was_blocked = false;
+  EXPECT_EQ(
+      raw_new_contents,
+      web_view_->AddNewContents(
+          panel_contents.get(), std::move(new_contents), target_url,
+          ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+          blink::mojom::WindowFeatures(), /*user_gesture=*/true, &was_blocked));
+  EXPECT_FALSE(was_blocked);
+
+  tab_contents->SetDelegate(nullptr);
+}
+
+TEST_F(ContextualTasksWebViewTest,
+       AddNewContents_ForwardsPopupWithoutTaskAssociation) {
+  tabs::MockTabInterface mock_tab;
+  std::unique_ptr<content::WebContents> tab_contents =
+      content::WebContentsTester::CreateTestWebContents(profile_, nullptr);
+  NiceMock<MockTabWebContentsDelegate> tab_delegate;
+  tab_contents->SetDelegate(&tab_delegate);
+  ON_CALL(mock_tab, GetContents()).WillByDefault(Return(tab_contents.get()));
+  ON_CALL(*browser_window_, GetActiveTabInterface())
+      .WillByDefault(Return(&mock_tab));
+
+  NiceMock<MockContextualTasksPanelController> panel_controller(
+      browser_window_.get());
+  ON_CALL(panel_controller, GetCurrentTask())
+      .WillByDefault(Return(ContextualTask(base::Uuid::GenerateRandomV4())));
+
+  web_view_ = std::make_unique<ContextualTasksWebView>(browser_window_.get());
+  std::unique_ptr<content::WebContents> panel_contents =
+      content::WebContentsTester::CreateTestWebContents(profile_, nullptr);
+  panel_contents->UpdateWebContentsVisibility(content::Visibility::VISIBLE);
+  web_view_->SetWebContents(panel_contents.get());
+
+  std::unique_ptr<content::WebContents> new_contents =
+      content::WebContentsTester::CreateTestWebContents(profile_, nullptr);
+  content::WebContents* raw_new_contents = new_contents.get();
+  const GURL target_url("https://example.com/");
+
+  EXPECT_CALL(mock_contextual_tasks_service_, AssociateTabWithTask(_, _))
+      .Times(0);
+  EXPECT_CALL(
+      tab_delegate,
+      AddNewContents(tab_contents.get(), _, target_url,
+                     ui::mojom::WindowOpenDisposition::kNewPopup, _, true, _))
+      .WillOnce(Return(raw_new_contents));
+
+  bool was_blocked = false;
+  EXPECT_EQ(
+      raw_new_contents,
+      web_view_->AddNewContents(
+          panel_contents.get(), std::move(new_contents), target_url,
+          ui::mojom::WindowOpenDisposition::kNewPopup,
+          blink::mojom::WindowFeatures(), /*user_gesture=*/true, &was_blocked));
+  EXPECT_FALSE(was_blocked);
+
+  tab_contents->SetDelegate(nullptr);
+}
+
+TEST_F(ContextualTasksWebViewTest,
+       AddNewContents_RejectsHiddenPiPAndDisallowedScheme) {
+  tabs::MockTabInterface mock_tab;
+  std::unique_ptr<content::WebContents> tab_contents =
+      content::WebContentsTester::CreateTestWebContents(profile_, nullptr);
+  NiceMock<MockTabWebContentsDelegate> tab_delegate;
+  tab_contents->SetDelegate(&tab_delegate);
+  ON_CALL(mock_tab, GetContents()).WillByDefault(Return(tab_contents.get()));
+  ON_CALL(*browser_window_, GetActiveTabInterface())
+      .WillByDefault(Return(&mock_tab));
+
+  web_view_ = std::make_unique<ContextualTasksWebView>(browser_window_.get());
+  std::unique_ptr<content::WebContents> panel_contents =
+      content::WebContentsTester::CreateTestWebContents(profile_, nullptr);
+  panel_contents->UpdateWebContentsVisibility(content::Visibility::VISIBLE);
+  web_view_->SetWebContents(panel_contents.get());
+
+  EXPECT_CALL(tab_delegate, AddNewContents(_, _, _, _, _, _, _)).Times(0);
+
+  // Disallowed scheme.
+  {
+    bool was_blocked = false;
+    EXPECT_EQ(nullptr, web_view_->AddNewContents(
+                           panel_contents.get(),
+                           content::WebContentsTester::CreateTestWebContents(
+                               profile_, nullptr),
+                           GURL("javascript:alert(1)"),
+                           ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+                           blink::mojom::WindowFeatures(),
+                           /*user_gesture=*/true, &was_blocked));
+    EXPECT_TRUE(was_blocked);
+  }
+
+  // Picture-in-Picture disposition.
+  {
+    bool was_blocked = false;
+    EXPECT_EQ(nullptr,
+              web_view_->AddNewContents(
+                  panel_contents.get(),
+                  content::WebContentsTester::CreateTestWebContents(profile_,
+                                                                    nullptr),
+                  GURL("https://example.com/"),
+                  ui::mojom::WindowOpenDisposition::kNewPictureInPicture,
+                  blink::mojom::WindowFeatures(), /*user_gesture=*/true,
+                  &was_blocked));
+    EXPECT_TRUE(was_blocked);
+  }
+
+  // Hidden source WebContents.
+  panel_contents->UpdateWebContentsVisibility(content::Visibility::HIDDEN);
+  {
+    bool was_blocked = false;
+    EXPECT_EQ(nullptr, web_view_->AddNewContents(
+                           panel_contents.get(),
+                           content::WebContentsTester::CreateTestWebContents(
+                               profile_, nullptr),
+                           GURL("https://example.com/"),
+                           ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+                           blink::mojom::WindowFeatures(),
+                           /*user_gesture=*/true, &was_blocked));
+    EXPECT_TRUE(was_blocked);
+  }
+
+  tab_contents->SetDelegate(nullptr);
 }
 
 }  // namespace

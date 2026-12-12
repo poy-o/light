@@ -19,6 +19,7 @@
 #include "device/fido/attestation_object.h"
 #include "device/fido/authenticator_data.h"
 #include "device/fido/prf_input.h"
+#include "device/fido/public/fido_constants.h"
 
 namespace sync_pb {
 class WebauthnCredentialSpecifics;
@@ -52,7 +53,8 @@ inline constexpr size_t kHmacSecretSize = 32u;
 inline constexpr size_t kLargeBlobMaxCompressedSize = 2048u;
 
 // The maximum allowed uncompressed size (in bytes) of a large blob in GPM.
-inline constexpr size_t kLargeBlobMaxUncompressedSize = 1024u * 1024u;
+inline constexpr size_t kLargeBlobMaxUncompressedSize =
+    device::kMaxLargeBlobReadSize;
 
 // Extension output data for passkey creation and assertion.
 struct ExtensionOutputData {
@@ -146,6 +148,18 @@ GeneratePasskeyAndEncryptSecrets(
 // `crypto::ProcessBound`.
 bool DecryptWebauthnCredentialSpecificsData(
     base::span<const uint8_t> trusted_vault_key,
+    base::span<const uint8_t> device_authorization_key,
+    const sync_pb::WebauthnCredentialSpecifics& in,
+    sync_pb::WebauthnCredentialSpecifics_Encrypted* out);
+
+// Attempts to decrypt `in` into `out` (which must be non-null) using a matching
+// key from `trusted_vault_keys` (assumed to be ordered from oldest to newest).
+// If `in.has_key_version()` is `true` and `in.key_version() > 0`, only keys
+// matching `in.key_version()` are tried; otherwise keys are tried from newest
+// to oldest until decryption succeeds.
+bool DecryptWebauthnCredentialSpecificsData(
+    base::span<const trusted_vault::TrustedVaultKeyAndVersion>
+        trusted_vault_keys,
     base::span<const uint8_t> device_authorization_key,
     const sync_pb::WebauthnCredentialSpecifics& in,
     sync_pb::WebauthnCredentialSpecifics_Encrypted* out);

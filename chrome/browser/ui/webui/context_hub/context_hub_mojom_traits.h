@@ -20,33 +20,15 @@
 #include "chrome/browser/ui/webui/context_hub/context_hub.mojom-shared.h"
 #include "components/optimization_guide/proto/features/context_hub.pb.h"
 #include "components/personal_context/proto/features/common_data.pb.h"
+#include "components/personal_context/proto/features/project_resume.pb.h"
 #include "components/personal_context/proto/features/smart_search.pb.h"
 #include "mojo/public/cpp/bindings/array_traits_protobuf.h"
 #include "mojo/public/cpp/bindings/enum_traits.h"
 #include "mojo/public/cpp/bindings/struct_traits.h"
 #include "mojo/public/cpp/bindings/union_traits.h"
-#include "third_party/abseil-cpp/absl/functional/overload.h"
 #include "url/gurl.h"
 
 namespace mojo {
-
-template <>
-struct EnumTraits<browser::context_hub::mojom::AutoTodoStatus,
-                  context_hub::AutoTodoEntry::Status> {
-  static browser::context_hub::mojom::AutoTodoStatus ToMojom(
-      context_hub::AutoTodoEntry::Status input);
-  static context_hub::AutoTodoEntry::Status FromMojom(
-      browser::context_hub::mojom::AutoTodoStatus input);
-};
-
-template <>
-struct EnumTraits<browser::context_hub::mojom::AutoTodoGroup,
-                  context_hub::ThirdPartyData::GroupType> {
-  static browser::context_hub::mojom::AutoTodoGroup ToMojom(
-      context_hub::ThirdPartyData::GroupType input);
-  static context_hub::ThirdPartyData::GroupType FromMojom(
-      browser::context_hub::mojom::AutoTodoGroup input);
-};
 
 template <>
 struct StructTraits<browser::context_hub::mojom::GmailReferenceDataView,
@@ -132,126 +114,6 @@ struct UnionTraits<browser::context_hub::mojom::SourceReferenceDataView,
 
   static bool Read(browser::context_hub::mojom::SourceReferenceDataView data,
                    context_hub::SourceReference* out);
-};
-
-template <>
-struct StructTraits<browser::context_hub::mojom::FirstPartyDataDataView,
-                    context_hub::FirstPartyData> {
-  static const std::vector<context_hub::SourceReference>& source_references(
-      const context_hub::FirstPartyData& first_party) {
-    return first_party.source_references;
-  }
-
-  static const std::optional<GURL>& actionable_url(
-      const context_hub::FirstPartyData& first_party) {
-    return first_party.actionable_url;
-  }
-
-  static bool Read(browser::context_hub::mojom::FirstPartyDataDataView data,
-                   context_hub::FirstPartyData* out);
-};
-
-template <>
-struct StructTraits<browser::context_hub::mojom::ThirdPartyDataDataView,
-                    context_hub::ThirdPartyData> {
-  static int64_t tab_id(const context_hub::ThirdPartyData& third_party) {
-    return third_party.tab_id;
-  }
-
-  static base::Time last_active_timestamp(
-      const context_hub::ThirdPartyData& third_party) {
-    return third_party.last_active_timestamp;
-  }
-
-  static context_hub::ThirdPartyData::GroupType group_type(
-      const context_hub::ThirdPartyData& third_party) {
-    return third_party.group_type;
-  }
-
-  static bool Read(browser::context_hub::mojom::ThirdPartyDataDataView data,
-                   context_hub::ThirdPartyData* out);
-};
-
-template <>
-struct UnionTraits<
-    browser::context_hub::mojom::AutoTodoDataDataView,
-    std::variant<context_hub::FirstPartyData, context_hub::ThirdPartyData>> {
-  static browser::context_hub::mojom::AutoTodoDataDataView::Tag GetTag(
-      const std::variant<context_hub::FirstPartyData,
-                         context_hub::ThirdPartyData>& data) {
-    using Tag = browser::context_hub::mojom::AutoTodoDataDataView::Tag;
-    return std::visit(
-        absl::Overload{
-            [](const context_hub::FirstPartyData&) { return Tag::kFirstParty; },
-            [](const context_hub::ThirdPartyData&) { return Tag::kThirdParty; },
-        },
-        data);
-  }
-
-  static const context_hub::FirstPartyData& first_party(
-      const std::variant<context_hub::FirstPartyData,
-                         context_hub::ThirdPartyData>& data) {
-    return std::get<context_hub::FirstPartyData>(data);
-  }
-
-  static const context_hub::ThirdPartyData& third_party(
-      const std::variant<context_hub::FirstPartyData,
-                         context_hub::ThirdPartyData>& data) {
-    return std::get<context_hub::ThirdPartyData>(data);
-  }
-
-  static bool Read(browser::context_hub::mojom::AutoTodoDataDataView data,
-                   std::variant<context_hub::FirstPartyData,
-                                context_hub::ThirdPartyData>* out);
-};
-
-template <>
-struct StructTraits<browser::context_hub::mojom::AutoTodoItemDataView,
-                    context_hub::AutoTodoEntry> {
-  static const std::string& id(const context_hub::AutoTodoEntry& entry) {
-    return entry.id;
-  }
-  static const std::string& title(const context_hub::AutoTodoEntry& entry) {
-    return entry.title;
-  }
-  static const std::string& description(
-      const context_hub::AutoTodoEntry& entry) {
-    return entry.description;
-  }
-  static context_hub::AutoTodoEntry::Status status(
-      const context_hub::AutoTodoEntry& entry) {
-    return entry.status;
-  }
-  static float score(const context_hub::AutoTodoEntry& entry) {
-    return entry.importance_score;
-  }
-  static const std::variant<context_hub::FirstPartyData,
-                            context_hub::ThirdPartyData>&
-  data(const context_hub::AutoTodoEntry& entry) {
-    return entry.data;
-  }
-
-  static bool Read(browser::context_hub::mojom::AutoTodoItemDataView data,
-                   context_hub::AutoTodoEntry* out);
-};
-
-template <>
-struct StructTraits<
-    browser::context_hub::mojom::AutoTodosGenerationMetadataDataView,
-    context_hub::AutoTodosGenerationMetadata> {
-  static base::Time last_generation_time(
-      const context_hub::AutoTodosGenerationMetadata& metadata) {
-    return metadata.last_generation_time;
-  }
-
-  static bool has_error(
-      const context_hub::AutoTodosGenerationMetadata& metadata) {
-    return metadata.has_error;
-  }
-
-  static bool Read(
-      browser::context_hub::mojom::AutoTodosGenerationMetadataDataView data,
-      context_hub::AutoTodosGenerationMetadata* out);
 };
 
 template <>
@@ -409,6 +271,181 @@ struct StructTraits<browser::context_hub::mojom::MemoryBankChatMessageDataView,
   static bool Read(
       browser::context_hub::mojom::MemoryBankChatMessageDataView data,
       context_hub::MemoryBankChatHistoryTurn* out);
+};
+
+template <>
+struct EnumTraits<browser::context_hub::mojom::ProjectCardKind,
+                  personal_context::proto::ProjectCard::Kind> {
+  static browser::context_hub::mojom::ProjectCardKind ToMojom(
+      personal_context::proto::ProjectCard::Kind input);
+  static personal_context::proto::ProjectCard::Kind FromMojom(
+      browser::context_hub::mojom::ProjectCardKind input);
+};
+
+template <>
+struct EnumTraits<browser::context_hub::mojom::ProjectCardStatus,
+                  personal_context::proto::ProjectCard::Status> {
+  static browser::context_hub::mojom::ProjectCardStatus ToMojom(
+      personal_context::proto::ProjectCard::Status input);
+  static personal_context::proto::ProjectCard::Status FromMojom(
+      browser::context_hub::mojom::ProjectCardStatus input);
+};
+
+template <>
+struct EnumTraits<browser::context_hub::mojom::ProjectPendingActionType,
+                  personal_context::proto::ProjectCard::PendingAction::Type> {
+  static browser::context_hub::mojom::ProjectPendingActionType ToMojom(
+      personal_context::proto::ProjectCard::PendingAction::Type input);
+  static personal_context::proto::ProjectCard::PendingAction::Type FromMojom(
+      browser::context_hub::mojom::ProjectPendingActionType input);
+};
+
+template <>
+struct StructTraits<browser::context_hub::mojom::ProjectPendingActionDataView,
+                    personal_context::proto::ProjectCard::PendingAction> {
+  static std::string_view text(
+      const personal_context::proto::ProjectCard::PendingAction& action) {
+    return action.text();
+  }
+
+  static personal_context::proto::ProjectCard::PendingAction::Type type(
+      const personal_context::proto::ProjectCard::PendingAction& action) {
+    return action.type();
+  }
+
+  static const google::protobuf::RepeatedPtrField<
+      personal_context::proto::SourceReference>&
+  source_references(
+      const personal_context::proto::ProjectCard::PendingAction& action) {
+    return action.source_references();
+  }
+
+  static bool Read(
+      browser::context_hub::mojom::ProjectPendingActionDataView data,
+      personal_context::proto::ProjectCard::PendingAction* out);
+};
+
+template <>
+struct StructTraits<browser::context_hub::mojom::ProjectHighlightDataView,
+                    personal_context::proto::ProjectCard::Highlight> {
+  static std::string_view text(
+      const personal_context::proto::ProjectCard::Highlight& highlight) {
+    return highlight.text();
+  }
+
+  static const google::protobuf::RepeatedPtrField<
+      personal_context::proto::SourceReference>&
+  source_references(
+      const personal_context::proto::ProjectCard::Highlight& highlight) {
+    return highlight.source_references();
+  }
+
+  static bool Read(browser::context_hub::mojom::ProjectHighlightDataView data,
+                   personal_context::proto::ProjectCard::Highlight* out);
+};
+
+template <>
+struct StructTraits<browser::context_hub::mojom::ProjectResourceDataView,
+                    personal_context::proto::ProjectCard::Resource> {
+  static std::string_view reason(
+      const personal_context::proto::ProjectCard::Resource& resource) {
+    return resource.reason();
+  }
+
+  static const personal_context::proto::SourceReference& source_reference(
+      const personal_context::proto::ProjectCard::Resource& resource) {
+    return resource.source_reference();
+  }
+
+  static bool Read(browser::context_hub::mojom::ProjectResourceDataView data,
+                   personal_context::proto::ProjectCard::Resource* out);
+};
+
+template <>
+struct StructTraits<browser::context_hub::mojom::CalendarDateDataView,
+                    personal_context::proto::Date> {
+  static int32_t year(const personal_context::proto::Date& date) {
+    return date.year();
+  }
+
+  static int32_t month(const personal_context::proto::Date& date) {
+    return date.month();
+  }
+
+  static int32_t day(const personal_context::proto::Date& date) {
+    return date.day();
+  }
+
+  static bool Read(browser::context_hub::mojom::CalendarDateDataView data,
+                   personal_context::proto::Date* out);
+};
+
+template <>
+struct StructTraits<browser::context_hub::mojom::ProjectCardDataView,
+                    personal_context::proto::ProjectCard> {
+  static std::string_view card_id(
+      const personal_context::proto::ProjectCard& card) {
+    return card.card_id();
+  }
+
+  static std::string_view title(
+      const personal_context::proto::ProjectCard& card) {
+    return card.title();
+  }
+
+  static std::string_view summary(
+      const personal_context::proto::ProjectCard& card) {
+    return card.summary();
+  }
+
+  static personal_context::proto::ProjectCard::Kind kind(
+      const personal_context::proto::ProjectCard& card) {
+    return card.kind();
+  }
+
+  static personal_context::proto::ProjectCard::Status status(
+      const personal_context::proto::ProjectCard& card) {
+    return card.status();
+  }
+
+  static float score(const personal_context::proto::ProjectCard& card) {
+    return card.score();
+  }
+
+  static std::string_view user_focus(
+      const personal_context::proto::ProjectCard& card) {
+    return card.user_focus();
+  }
+
+  static const google::protobuf::RepeatedPtrField<
+      personal_context::proto::ProjectCard::PendingAction>&
+  pending_actions(const personal_context::proto::ProjectCard& card) {
+    return card.pending_actions();
+  }
+
+  static const google::protobuf::RepeatedPtrField<
+      personal_context::proto::ProjectCard::Highlight>&
+  highlights(const personal_context::proto::ProjectCard& card) {
+    return card.highlights();
+  }
+
+  static const google::protobuf::RepeatedPtrField<
+      personal_context::proto::ProjectCard::Resource>&
+  resources(const personal_context::proto::ProjectCard& card) {
+    return card.resources();
+  }
+
+  static const google::protobuf::RepeatedPtrField<
+      personal_context::proto::SourceReference>&
+  source_references(const personal_context::proto::ProjectCard& card) {
+    return card.source_references();
+  }
+
+  static std::optional<personal_context::proto::Date> last_activity_date(
+      const personal_context::proto::ProjectCard& card);
+
+  static bool Read(browser::context_hub::mojom::ProjectCardDataView data,
+                   personal_context::proto::ProjectCard* out);
 };
 
 }  // namespace mojo

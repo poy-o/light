@@ -4,21 +4,25 @@
 
 #include "chrome/browser/actor/tools/media_control_tool.h"
 
+#include <algorithm>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <variant>
 
 #include "base/check.h"
-#include "chrome/browser/actor/actor_surface.h"
-#include "chrome/browser/actor/actor_task.h"
+#include "chrome/browser/actor/tool_result_data.h"
 #include "chrome/browser/actor/tools/observation_delay_controller.h"
 #include "chrome/browser/actor/tools/tool_callbacks.h"
+#include "chrome/browser/actor/tools/tool_result.h"
 #include "chrome/common/actor/action_result.h"
+#include "components/actor/core/actor_surface.h"
 #include "components/actor/public/mojom/actor_types.mojom.h"
 #include "content/public/browser/media_session.h"
 #include "content/public/browser/web_contents.h"
+#include "services/media_session/public/mojom/media_session.mojom.h"
 #include "third_party/abseil-cpp/absl/functional/overload.h"
 #include "third_party/abseil-cpp/absl/strings/str_format.h"
 
@@ -59,11 +63,12 @@ void MediaControlTool::Validate(DeprecatedToolCallback callback) {
   PostResponseTask(std::move(callback), MakeOkResult());
 }
 
-void MediaControlTool::Invoke(DeprecatedToolCallback callback) {
+void MediaControlTool::Invoke(ToolResultCallback callback) {
   ActorSurface* actor_surface = actor_surface_handle_.Get();
   if (!actor_surface) {
-    PostResponseTask(std::move(callback),
-                     MakeResult(mojom::ActionResultCode::kTabWentAway));
+    PostResponseTask(
+        std::move(callback),
+        ToolResult(ToolError(mojom::ActionResultCode::kTabWentAway)));
     return;
   }
 
@@ -72,34 +77,108 @@ void MediaControlTool::Invoke(DeprecatedToolCallback callback) {
   content::MediaSession* media_session =
       content::MediaSession::GetIfExists(actor_surface->GetWebContents());
   if (!media_session) {
-    PostResponseTask(std::move(callback),
-                     MakeResult(mojom::ActionResultCode::kMediaControlNoMedia));
+    PostResponseTask(
+        std::move(callback),
+        ToolResult(ToolError(mojom::ActionResultCode::kMediaControlNoMedia)));
     return;
   }
 
+  using SessionState = media_session::mojom::MediaSessionInfo::SessionState;
+
+  // The media session doesn't track muted players (e.g. muted autoplay) or
+  // players that haven't started. When inactive, report an error unless the
+  // session will still route the action to a page MediaSession handler.
+  const SessionState state = media_session->GetMediaSessionInfoSync()->state;
+  const bool is_inactive = state == SessionState::kInactive;
+  // When `is_inactive`, `MediaSessionInfo::is_controllable is false, so
+  // `GetMediaSessionActionsSync()` only contains the page's own handlers.
+  auto has_page_action =
+      [media_session](media_session::mojom::MediaSessionAction action) {
+        return std::ranges::contains(
+            media_session->GetMediaSessionActionsSync(), action);
+      };
+  auto make_no_media_error = []() {
+    return ToolError(mojom::ActionResultCode::kMediaControlNoMedia,
+                     "No controllable media player found. The media may be "
+                     "muted or not started yet.");
+  };
+
   // Invoke the appropriate media control action.
-  std::visit(
+  std::optional<ToolError> error = std::visit(
       absl::Overload(
-          [media_session](const PlayMedia& arg) {
-            // Resume media playback.
-            media_session->Resume(content::MediaSession::SuspendType::kSystem);
-          },
-          [media_session](const PauseMedia& arg) {
-            // Suspend media playback.
-            media_session->Suspend(content::MediaSession::SuspendType::kSystem);
-          },
-          [media_session](const SeekMedia& arg) {
-            // Seek to a specific time in the media.
-            auto media_position = media_session->GetMediaSessionPosition();
-            if (arg.seek_time >= base::Seconds(0) && media_position &&
-                arg.seek_time <= media_position->duration()) {
-              media_session->SeekTo(arg.seek_time);
+          [media_session, state, is_inactive, &has_page_action,
+           &make_no_media_error](
+              const PlayMedia& arg) -> std::optional<ToolError> {
+            if (is_inactive &&
+                (arg.suspend_type != content::MediaSession::SuspendType::kUI ||
+                 !has_page_action(
+                     media_session::mojom::MediaSessionAction::kPlay))) {
+              return make_no_media_error();
             }
+            media_session->Resume(arg.suspend_type);
+            // Detect when a `kSystem` resume was a no-op:
+            // `MediaSessionImpl::Resume(kSystem)` only resumes media that was
+            // suspended by `kSystem`, and synchronously transitions session
+            // state from `kSuspended` to `kActive` when it does. If the media
+            // was paused by the page (`kContent`) or user (`kUI`),
+            // `Resume(kSystem)` returns early and leaves the session
+            // `kSuspended`.
+            //
+            // This check must be limited to `kSystem`; `Resume(kUI)` on a page
+            // with a registered 'play' handler routes asynchronously to the
+            // page without updating session state first, so staying
+            // `kSuspended` immediately after `Resume(kUI)` does not mean it
+            // failed.
+            if (arg.suspend_type ==
+                    content::MediaSession::SuspendType::kSystem &&
+                state == SessionState::kSuspended &&
+                media_session->GetMediaSessionInfoSync()->state ==
+                    SessionState::kSuspended) {
+              return ToolError(
+                  mojom::ActionResultCode::kMediaControlCannotResume,
+                  "Cannot resume media that was paused by the page or user.");
+            }
+            return std::nullopt;
+          },
+          [media_session, is_inactive, &make_no_media_error](
+              const PauseMedia& arg) -> std::optional<ToolError> {
+            // `MediaSessionImpl::Suspend()` returns early when not active
+            // before checking page pause handlers, so an inactive session
+            // never routes a pause.
+            if (is_inactive) {
+              return make_no_media_error();
+            }
+            media_session->Suspend(arg.suspend_type);
+            return std::nullopt;
+          },
+          [media_session, is_inactive, &has_page_action, &make_no_media_error](
+              const SeekMedia& arg) -> std::optional<ToolError> {
+            auto media_position = media_session->GetMediaSessionPosition();
+            bool no_seek_available_on_session =
+                is_inactive &&
+                !has_page_action(
+                    media_session::mojom::MediaSessionAction::kSeekTo);
+            if (!media_position || no_seek_available_on_session) {
+              return make_no_media_error();
+            }
+            if (arg.seek_time < base::Seconds(0) ||
+                arg.seek_time > media_position->duration()) {
+              return ToolError(
+                  mojom::ActionResultCode::kMediaSeekToTimeOutOfBounds,
+                  "Invalid time sought on media.");
+            }
+            media_session->SeekTo(arg.seek_time);
+            return std::nullopt;
           }),
       media_control_);
 
+  if (error) {
+    PostResponseTask(std::move(callback), ToolResult(std::move(*error)));
+    return;
+  }
+
   // Post a task to run the callback with a success result.
-  PostResponseTask(std::move(callback), MakeOkResult());
+  PostResponseTask(std::move(callback), ToolResult::Success());
 }
 
 std::string MediaControlTool::DebugString() const {

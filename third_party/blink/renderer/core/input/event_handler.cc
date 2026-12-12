@@ -31,11 +31,13 @@
 #include <memory>
 #include <utility>
 
+#include "base/auto_reset.h"
 #include "base/check.h"
 #include "base/debug/crash_logging.h"
 #include "base/debug/dump_without_crashing.h"
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
+#include "third_party/blink/public/common/dom/dom_node_id.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/blink/public/common/input/web_mouse_wheel_event.h"
@@ -342,6 +344,50 @@ void EventHandler::Clear() {
   last_deferred_tap_element_ = nullptr;
   should_use_touch_event_adjusted_point_ = false;
   touch_adjustment_result_.unique_event_id = 0;
+}
+
+void EventHandler::NodeChildrenWillBeRemoved(ContainerNode& container) {
+  mouse_event_manager_->NodeChildrenWillBeRemoved(container);
+  pointer_event_manager_->NodeChildrenWillBeRemoved(container);
+
+  // Touch pointer streams are owned by the local-root frame's
+  // PointerEventManager even when targeting elements in same-process subframes,
+  // so node/pseudo removals in a child frame must also notify the local-root
+  // PointerEventManager to avoid retaining detached (e.g. shadow-DOM) elements
+  // in `element_under_pointer_`. This is related to the bigger problem in
+  // https://crbug.com/41152547.
+  if (RuntimeEnabledFeatures::RetargetBoundaryEventTargetsEnabled() && frame_ &&
+      &frame_->LocalFrameRoot() != frame_) {
+    frame_->LocalFrameRoot()
+        .GetEventHandler()
+        .pointer_event_manager_->NodeChildrenWillBeRemoved(container);
+  }
+}
+
+void EventHandler::NodeWillBeRemoved(Node& node) {
+  mouse_event_manager_->NodeWillBeRemoved(node);
+  pointer_event_manager_->NodeWillBeRemoved(node);
+
+  // See NodeChildrenWillBeRemoved for why we need to update LocalFrameRoot.
+  if (RuntimeEnabledFeatures::RetargetBoundaryEventTargetsEnabled() && frame_ &&
+      &frame_->LocalFrameRoot() != frame_) {
+    frame_->LocalFrameRoot()
+        .GetEventHandler()
+        .pointer_event_manager_->NodeWillBeRemoved(node);
+  }
+}
+
+void EventHandler::HandlePseudoElementRemoval(PseudoElement& pseudo) {
+  mouse_event_manager_->HandlePseudoElementRemoval(pseudo);
+  pointer_event_manager_->HandlePseudoElementRemoval(pseudo);
+
+  // See NodeChildrenWillBeRemoved for why we need to update LocalFrameRoot.
+  if (RuntimeEnabledFeatures::RetargetBoundaryEventTargetsEnabled() && frame_ &&
+      &frame_->LocalFrameRoot() != frame_) {
+    frame_->LocalFrameRoot()
+        .GetEventHandler()
+        .pointer_event_manager_->HandlePseudoElementRemoval(pseudo);
+  }
 }
 
 void EventHandler::UpdateSelectionForMouseDrag() {
@@ -910,8 +956,9 @@ WebInputEventResult EventHandler::HandleMousePressEvent(
     return result;
   }
 
-  if (discarded_events_.mouse_down_target != kInvalidDOMNodeId &&
-      discarded_events_.mouse_down_target == mev.InnerNode()->GetDomNodeId() &&
+  if (discarded_events_.mouse_down_target &&
+      discarded_events_.mouse_down_target ==
+          mev.InnerNode()->GetTypedDomNodeId() &&
       mouse_event.TimeStamp() - discarded_events_.mouse_down_time <
           event_handling_util::kDiscardedEventMistakeInterval) {
     mev.InnerNode()->GetDocument().CountUse(
@@ -919,11 +966,11 @@ WebInputEventResult EventHandler::HandleMousePressEvent(
   }
   if (event_handling_util::ShouldDiscardEventTargetingFrame(mev.Event(),
                                                             *frame_)) {
-    discarded_events_.mouse_down_target = mev.InnerNode()->GetDomNodeId();
+    discarded_events_.mouse_down_target = mev.InnerNode()->GetTypedDomNodeId();
     discarded_events_.mouse_down_time = mouse_event.TimeStamp();
     return WebInputEventResult::kHandledSuppressed;
   } else {
-    discarded_events_.mouse_down_target = kInvalidDOMNodeId;
+    discarded_events_.mouse_down_target = DOMNodeIdType();
     discarded_events_.mouse_down_time = base::TimeTicks();
   }
 
@@ -1332,6 +1379,8 @@ WebInputEventResult EventHandler::HandleMouseReleaseEvent(
                                                             *frame_)) {
     event_result = WebInputEventResult::kHandledSuppressed;
   } else {
+    base::AutoReset<bool> dispatching_release =
+        GetSelectionController().ScopedMouseReleaseEventDispatch();
     event_result = DispatchMousePointerEvent(
         WebInputEvent::Type::kPointerUp, mev.InnerPossiblyPseudoElement(),
         mev.Event(), Vector<WebMouseEvent>(), Vector<WebMouseEvent>(),
@@ -1656,7 +1705,7 @@ bool EventHandler::HasPointerCapture(PointerId pointer_id,
 }
 
 void EventHandler::ElementRemoved(Element* target) {
-  if (!target->GetDocument().StatePreservingAtomicMoveInProgress()) {
+  if (!target->IsInAtomicMoveSubtree()) {
     pointer_event_manager_->ElementRemoved(target);
   }
   if (target)
@@ -1768,9 +1817,9 @@ WebInputEventResult EventHandler::HandleGestureEventInFrame(
     const GestureEventWithHitTestResults& targeted_event) {
   bool is_tap =
       targeted_event.Event().GetType() == WebInputEvent::Type::kGestureTap;
-  if (is_tap && discarded_events_.tap_target != kInvalidDOMNodeId &&
+  if (is_tap && discarded_events_.tap_target &&
       discarded_events_.tap_target ==
-          targeted_event.InnerNode()->GetDomNodeId() &&
+          targeted_event.InnerNode()->GetTypedDomNodeId() &&
       targeted_event.Event().TimeStamp() - discarded_events_.tap_time <
           event_handling_util::kDiscardedEventMistakeInterval) {
     targeted_event.InnerNode()->GetDocument().CountUse(
@@ -1779,13 +1828,14 @@ WebInputEventResult EventHandler::HandleGestureEventInFrame(
   if (event_handling_util::ShouldDiscardEventTargetingFrame(
           targeted_event.Event(), *frame_)) {
     if (is_tap) {
-      discarded_events_.tap_target = targeted_event.InnerNode()->GetDomNodeId();
+      discarded_events_.tap_target =
+          targeted_event.InnerNode()->GetTypedDomNodeId();
       discarded_events_.tap_time = targeted_event.Event().TimeStamp();
     }
     return WebInputEventResult::kHandledSuppressed;
   }
   if (is_tap) {
-    discarded_events_.tap_target = kInvalidDOMNodeId;
+    discarded_events_.tap_target = DOMNodeIdType();
     discarded_events_.tap_time = base::TimeTicks();
   }
   return gesture_manager_->HandleGestureEventInFrame(targeted_event);
@@ -2457,8 +2507,20 @@ void EventHandler::SetResizingFrameSet(HTMLFrameSetElement* frame_set) {
   frame_set_being_resized_ = frame_set;
 }
 
-void EventHandler::ResizeScrollableAreaDestroyed() {
-  scroll_manager_->ClearResizeScrollableArea(true);
+void EventHandler::ResizeScrollableAreaDestroyed(
+    PaintLayerScrollableArea* scrollable_area) {
+  if (!RuntimeEnabledFeatures::TouchResizerDragScopedToPointerEnabled()) {
+    scroll_manager_->ClearResizeScrollableArea(true);
+    return;
+  }
+
+  scroll_manager_->ClearResizeScrollableAreaIfMatching(scrollable_area);
+  pointer_event_manager_->ClearResizerDragIfMatching(scrollable_area);
+  LocalFrame& local_root = frame_->LocalFrameRoot();
+  if (&local_root != frame_) {
+    local_root.GetEventHandler()
+        .pointer_event_manager_->ClearResizerDragIfMatching(scrollable_area);
+  }
 }
 
 void EventHandler::HoverTimerFired(TimerBase*) {

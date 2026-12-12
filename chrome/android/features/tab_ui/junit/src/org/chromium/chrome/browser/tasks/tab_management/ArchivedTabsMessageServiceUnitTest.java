@@ -49,15 +49,16 @@ import org.chromium.base.supplier.SettableNonNullObservableSupplier;
 import org.chromium.base.supplier.SettableNullableObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.RobolectricUtil;
+import org.chromium.base.test.util.UserActionTester;
 import org.chromium.chrome.browser.app.tabmodel.ArchivedTabModelOrchestrator;
 import org.chromium.chrome.browser.app.tabmodel.ArchivedTabModelOrchestrator.LeaseReason;
 import org.chromium.chrome.browser.back_press.BackPressManager;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
-import org.chromium.chrome.browser.crypto.CipherFactory;
 import org.chromium.chrome.browser.hub.PaneManager;
 import org.chromium.chrome.browser.layouts.LayoutStateProvider;
 import org.chromium.chrome.browser.layouts.LayoutType;
 import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.session_crypto.SessionStateCryptor;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabArchiveSettings;
 import org.chromium.chrome.browser.tab.TabArchiver;
@@ -137,16 +138,20 @@ public class ArchivedTabsMessageServiceUnitTest {
             mLayoutStateProviderSupplier = ObservableSuppliers.createMonotonic();
     private Activity mActivity;
     private ViewGroup mRootView;
+    private UserActionTester mUserActionTester;
     private ArchivedTabsMessageService mArchivedTabsMessageService;
 
     @Before
     public void setUp() throws Exception {
+        mUserActionTester = new UserActionTester();
         mActivityScenarioRule.getScenario().onActivity(activity -> mActivity = activity);
         mRootView = new FrameLayout(mActivity);
 
+        TabArchiveSettings.setInstanceForTesting(mTabArchiveSettings);
+        ArchivedTabModelOrchestrator.setInstanceForTesting(mArchivedTabModelOrchestrator);
+
         doReturn(TIME_DELTA_DAYS).when(mTabArchiveSettings).getArchiveTimeDeltaDays();
         doReturn(mTabCountSupplier).when(mTabArchiveSettings).getArchivedTabCountSupplier();
-        doReturn(mTabArchiveSettings).when(mArchivedTabModelOrchestrator).getTabArchiveSettings();
         doReturn(mTabCountSupplier).when(mArchivedTabModelOrchestrator).getTabCountSupplier();
         mTabListCoordinatorSupplier.set(mTabListCoordinator);
 
@@ -156,6 +161,7 @@ public class ArchivedTabsMessageServiceUnitTest {
         when(mProfile.getOriginalProfile()).thenReturn(mProfile);
         when(mProfile.isNativeInitialized()).thenReturn(true);
         when(mProfile.shutdownStarted()).thenReturn(false);
+        when(mProfile.isOffTheRecord()).thenReturn(false);
         when(mArchivedTabModelOrchestrator.getProfile()).thenReturn(mProfile);
         when(mArchivedTabModelOrchestrator.getTabArchiver()).thenReturn(mTabArchiver);
         when(mArchivedTabModelOrchestrator.isTabModelInitialized()).thenReturn(true);
@@ -167,7 +173,7 @@ public class ArchivedTabsMessageServiceUnitTest {
 
     @After
     public void tearDown() {
-        ArchivedTabModelOrchestrator.setInstanceForTesting(null);
+        mUserActionTester.tearDown();
     }
 
     private void createArchivedTabsMessageService() {
@@ -175,7 +181,7 @@ public class ArchivedTabsMessageServiceUnitTest {
         mArchivedTabsMessageService =
                 new ArchivedTabsMessageService(
                         mActivity,
-                        mArchivedTabModelOrchestrator,
+                        mProfile,
                         mBrowserControlsStateProvider,
                         mTabContentManager,
                         mRootView,
@@ -311,6 +317,7 @@ public class ArchivedTabsMessageServiceUnitTest {
         verify(mTabModel, times(2)).getTabById(TAB_ID);
         verify(mTabArchiver).archiveAndRemoveTabs(any(), eq(List.of(mTab)));
         verify(mLease).destroy();
+        assertEquals(1, mUserActionTester.getActionCount("Tabs.ArchivedTabByDrag"));
     }
 
     @Test
@@ -327,6 +334,7 @@ public class ArchivedTabsMessageServiceUnitTest {
         mRunnableCaptor.getValue().run();
         verify(mTabArchiver).archiveAndRemoveTabs(any(), eq(List.of(mTab)));
         verify(mLease).destroy();
+        assertEquals(1, mUserActionTester.getActionCount("Tabs.ArchivedTabByDrag"));
     }
 
     @Test
@@ -343,6 +351,7 @@ public class ArchivedTabsMessageServiceUnitTest {
 
         verify(mTabArchiver, never()).archiveAndRemoveTabs(any(), any());
         verify(mLease).destroy();
+        assertEquals(0, mUserActionTester.getActionCount("Tabs.ArchivedTabByDrag"));
     }
 
     @Test
@@ -360,6 +369,7 @@ public class ArchivedTabsMessageServiceUnitTest {
 
         verify(mTabArchiver, never()).archiveAndRemoveTabs(any(), any());
         verify(mLease).destroy();
+        assertEquals(0, mUserActionTester.getActionCount("Tabs.ArchivedTabByDrag"));
     }
 
     @Test
@@ -372,12 +382,14 @@ public class ArchivedTabsMessageServiceUnitTest {
 
         verify(mArchivedTabModelOrchestrator, never()).acquireLease(anyInt());
         verify(mTabArchiver, never()).archiveAndRemoveTabs(any(), any());
+        assertEquals(0, mUserActionTester.getActionCount("Tabs.ArchivedTabByDrag"));
     }
 
     @Test
     public void testOnDropListener_orchestratorDestroyed_resurrects() {
         OnDropOnArchivalMessageCardEventListener onDropObserver =
                 createServiceAndCaptureOnDropListener();
+        mArchivedTabsMessageService.getCustomCardModelForTesting().get(CLICK_HANDLER).run();
 
         when(mArchivedTabModelOrchestrator.isDestroyed()).thenReturn(true);
 
@@ -397,11 +409,14 @@ public class ArchivedTabsMessageServiceUnitTest {
 
         onDropObserver.onDropTab(TAB_ID);
 
+        verify(mArchivedTabsDialogCoordinator).destroy();
         verify(newOrchestrator)
-                .maybeCreateAndInitTabModels(eq(mTabContentManager), any(CipherFactory.class));
+                .maybeCreateAndInitTabModels(
+                        eq(mTabContentManager), any(SessionStateCryptor.class));
         verify(newOrchestrator).acquireLease(LeaseReason.DRAG_TO_ARCHIVE);
         verify(mTabArchiver).archiveAndRemoveTabs(any(), eq(List.of(mTab)));
         verify(mLease).destroy();
+        assertEquals(1, mUserActionTester.getActionCount("Tabs.ArchivedTabByDrag"));
     }
 
     @Test
@@ -415,6 +430,7 @@ public class ArchivedTabsMessageServiceUnitTest {
 
         verify(mArchivedTabModelOrchestrator, never()).acquireLease(anyInt());
         verify(mTabArchiver, never()).archiveAndRemoveTabs(any(), any());
+        assertEquals(0, mUserActionTester.getActionCount("Tabs.ArchivedTabByDrag"));
     }
 
     @Test
@@ -468,10 +484,10 @@ public class ArchivedTabsMessageServiceUnitTest {
     @Test
     public void testOpenArchivedTabsDialog_orchestratorDestroyed_resurrects() {
         createArchivedTabsMessageService();
-        Profile profile = mock(Profile.class);
-        when(profile.isNativeInitialized()).thenReturn(true);
-        when(profile.shutdownStarted()).thenReturn(false);
-        when(mArchivedTabModelOrchestrator.getProfile()).thenReturn(profile);
+        PropertyModel model = mArchivedTabsMessageService.getCustomCardModelForTesting();
+        model.get(CLICK_HANDLER).run();
+        verify(mArchivedTabsDialogCoordinator).show(mOnTabSelectingListener);
+
         when(mArchivedTabModelOrchestrator.isDestroyed()).thenReturn(true);
 
         ArchivedTabModelOrchestrator newOrchestrator = mock(ArchivedTabModelOrchestrator.class);
@@ -488,37 +504,44 @@ public class ArchivedTabsMessageServiceUnitTest {
                             return null;
                         })
                 .when(newOrchestrator)
-                .maybeCreateAndInitTabModels(eq(mTabContentManager), any(CipherFactory.class));
+                .maybeCreateAndInitTabModels(
+                        eq(mTabContentManager), any(SessionStateCryptor.class));
         ArchivedTabModelOrchestrator.setInstanceForTesting(newOrchestrator);
 
-        try {
-            PropertyModel model = mArchivedTabsMessageService.getCustomCardModelForTesting();
-            model.get(CLICK_HANDLER).run();
+        model.get(CLICK_HANDLER).run();
 
-            verify(newOrchestrator)
-                    .maybeCreateAndInitTabModels(eq(mTabContentManager), any(CipherFactory.class));
-            verify(mArchivedTabsDialogCoordinator).destroy();
-            verify(newDialogCoordinator).show(mOnTabSelectingListener);
-        } finally {
-            ArchivedTabModelOrchestrator.setInstanceForTesting(null);
-        }
+        verify(newOrchestrator)
+                .maybeCreateAndInitTabModels(
+                        eq(mTabContentManager), any(SessionStateCryptor.class));
+        verify(mArchivedTabsDialogCoordinator).destroy();
+        verify(newDialogCoordinator).show(mOnTabSelectingListener);
     }
 
     @Test
     public void testOpenArchivedTabsDialog_invalidProfile_doesNotOpen() {
         createArchivedTabsMessageService();
-        Profile profile = mock(Profile.class);
-        when(mArchivedTabModelOrchestrator.getProfile()).thenReturn(profile);
-        when(profile.isNativeInitialized()).thenReturn(true);
-        when(profile.shutdownStarted()).thenReturn(true);
+        when(mProfile.isNativeInitialized()).thenReturn(true);
+        when(mProfile.shutdownStarted()).thenReturn(true);
 
         PropertyModel model = mArchivedTabsMessageService.getCustomCardModelForTesting();
         model.get(CLICK_HANDLER).run();
         verify(mArchivedTabsDialogCoordinator, never()).show(any());
 
-        when(profile.isNativeInitialized()).thenReturn(false);
-        when(profile.shutdownStarted()).thenReturn(false);
+        when(mProfile.isNativeInitialized()).thenReturn(false);
+        when(mProfile.shutdownStarted()).thenReturn(false);
         model.get(CLICK_HANDLER).run();
         verify(mArchivedTabsDialogCoordinator, never()).show(any());
+
+        when(mProfile.isNativeInitialized()).thenReturn(true);
+        when(mProfile.isOffTheRecord()).thenReturn(true);
+        model.get(CLICK_HANDLER).run();
+        verify(mArchivedTabsDialogCoordinator, never()).show(any());
+    }
+
+    @Test
+    public void testConstructorDoesNotInstantiateOrchestrator() {
+        ArchivedTabModelOrchestrator.setInstanceForTesting(null);
+        createArchivedTabsMessageService();
+        assertFalse(ArchivedTabModelOrchestrator.isInstantiatedForProfile(mProfile));
     }
 }

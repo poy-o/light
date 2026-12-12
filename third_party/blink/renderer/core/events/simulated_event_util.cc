@@ -66,13 +66,13 @@ void PopulateMouseEventInitCoordinates(
         dom_window->GetFrame()->View()->FrameToScreen(center_rect).origin();
 
     initializer->setScreenX(
-        AdjustForAbsoluteZoom::AdjustInt(screen_center.x(), layout_object));
+        absolute_zoom::AdjustInt(screen_center.x(), *layout_object));
     initializer->setScreenY(
-        AdjustForAbsoluteZoom::AdjustInt(screen_center.y(), layout_object));
-    initializer->setClientX(AdjustForAbsoluteZoom::AdjustInt(
-        frame_center_point.x(), layout_object));
-    initializer->setClientY(AdjustForAbsoluteZoom::AdjustInt(
-        frame_center_point.y(), layout_object));
+        absolute_zoom::AdjustInt(screen_center.y(), *layout_object));
+    initializer->setClientX(
+        absolute_zoom::AdjustInt(frame_center_point.x(), *layout_object));
+    initializer->setClientY(
+        absolute_zoom::AdjustInt(frame_center_point.y(), *layout_object));
   }
 }
 
@@ -171,10 +171,12 @@ MouseEvent* CreateMouseOrPointerEvent(
       }
     }
     created_event = MakeGarbageCollected<PointerEvent>(
-        event_type, initializer, timestamp, synthetic_type);
+        /*script_state=*/nullptr, event_type, initializer, timestamp,
+        synthetic_type);
   } else {
-    created_event = MakeGarbageCollected<MouseEvent>(event_type, initializer,
-                                                     timestamp, synthetic_type);
+    created_event = MakeGarbageCollected<MouseEvent>(
+        /*script_state=*/nullptr, event_type, initializer, timestamp,
+        synthetic_type);
   }
 
   created_event->SetTrusted(
@@ -185,7 +187,8 @@ MouseEvent* CreateMouseOrPointerEvent(
   if (synthetic_type == MouseEvent::kRealOrIndistinguishable) {
     auto* mouse_event = To<MouseEvent>(created_event->UnderlyingEvent());
     created_event->InitCoordinates(mouse_event->clientX(),
-                                   mouse_event->clientY());
+                                   mouse_event->clientY(),
+                                   /*script_state=*/nullptr);
   }
 
   return created_event;

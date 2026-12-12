@@ -102,6 +102,7 @@
 #include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/geometry/point.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/rounded_corners_f.h"
 #include "ui/gfx/geometry/transform_util.h"
 #include "ui/gfx/scoped_canvas.h"
 #include "ui/gfx/shadow_value.h"
@@ -114,6 +115,7 @@
 #include "ui/views/widget/widget_delegate.h"
 #include "ui/wm/core/coordinate_conversion.h"
 #include "ui/wm/core/cursor_util.h"
+#include "ui/wm/core/shadow_types.h"
 
 namespace ash {
 
@@ -313,6 +315,22 @@ views::Widget::InitParams CreateWidgetParams(aura::Window* parent,
   params.parent = parent;
   params.bounds = bounds;
   params.name = name;
+  return params;
+}
+
+// Same as `CreateWidgetParams()`, with rounded corners, a drop shadow, and an
+// inside highlight border enabled.
+views::Widget::InitParams CreateDecoratedWidgetParams(
+    aura::Window* parent,
+    const gfx::Rect& bounds,
+    const std::string& name,
+    const gfx::RoundedCornersF& rounded_corners) {
+  views::Widget::InitParams params = CreateWidgetParams(parent, bounds, name);
+  params.shadow_type = views::Widget::InitParams::ShadowType::kDrop;
+  params.shadow_elevation = wm::kShadowElevationInactiveWindow;
+  params.rounded_corners = rounded_corners;
+  params.init_properties_container.SetProperty(
+      wm::kWindowHighlightBorderKey, wm::HighlightBorderType::kInside);
   return params;
 }
 
@@ -744,8 +762,17 @@ void CaptureModeSession::SetSettingsMenuShown(bool shown, bool by_key_event) {
   capture_mode_bar_view_->SetSettingsMenuShown(shown);
 
   if (!shown) {
+    base::WeakPtr<views::Widget> settings_widget =
+        capture_mode_settings_widget_
+            ? capture_mode_settings_widget_->GetWeakPtr()
+            : nullptr;
     capture_mode_settings_widget_.reset();
     capture_mode_settings_view_ = nullptr;
+
+    if (settings_widget) {
+      focus_cycler_->OnMenuClosed(settings_widget.get());
+    }
+
     // After closing CaptureMode settings view, show CaptureLabel view if it has
     // been hidden.
     if (capture_label_widget_ && !capture_label_widget_->IsVisible())
@@ -762,9 +789,10 @@ void CaptureModeSession::SetSettingsMenuShown(bool shown, bool by_key_event) {
     capture_mode_settings_widget_ = std::make_unique<views::Widget>();
     capture_toast_controller_.DismissCurrentToastIfAny();
 
-    capture_mode_settings_widget_->Init(CreateWidgetParams(
+    capture_mode_settings_widget_->Init(CreateDecoratedWidgetParams(
         parent, CaptureModeSettingsView::GetBounds(capture_mode_bar_view_),
-        "CaptureModeSettingsWidget"));
+        "CaptureModeSettingsWidget",
+        capture_mode::kSettingsMenuRoundedCorners));
     capture_mode_settings_view_ =
         capture_mode_settings_widget_->SetContentsView(
             std::make_unique<CaptureModeSettingsView>(this, active_behavior_));
@@ -3211,7 +3239,8 @@ void CaptureModeSession::UpdateCaptureLabelWidget(
     capture_label_widget_ = std::make_unique<views::Widget>();
     auto* parent = GetParentContainer(current_root_);
     capture_label_widget_->Init(
-        CreateWidgetParams(parent, gfx::Rect(), "CaptureLabel"));
+        CreateDecoratedWidgetParams(parent, gfx::Rect(), "CaptureLabel",
+                                    capture_mode::kCaptureLabelRoundedCorners));
     capture_label_view_ = capture_label_widget_->SetContentsView(
         std::make_unique<CaptureLabelView>(
             this,
@@ -3569,8 +3598,16 @@ void CaptureModeSession::MaybeUpdateCameraPreviewBounds() {
 void CaptureModeSession::SetRecordingTypeMenuShown(bool shown,
                                                    bool by_key_event) {
   if (!shown) {
+    base::WeakPtr<views::Widget> menu_widget =
+        recording_type_menu_widget_ ? recording_type_menu_widget_->GetWeakPtr()
+                                    : nullptr;
     recording_type_menu_widget_.reset();
     recording_type_menu_view_ = nullptr;
+
+    if (menu_widget) {
+      focus_cycler_->OnMenuClosed(menu_widget.get());
+    }
+
     return;
   }
 
@@ -3585,12 +3622,13 @@ void CaptureModeSession::SetRecordingTypeMenuShown(bool shown,
     recording_type_menu_widget_ = std::make_unique<views::Widget>();
     capture_toast_controller_.DismissCurrentToastIfAny();
 
-    recording_type_menu_widget_->Init(
-        CreateWidgetParams(parent,
-                           RecordingTypeMenuView::GetIdealScreenBounds(
-                               capture_label_widget_->GetWindowBoundsInScreen(),
-                               current_root_->GetBoundsInScreen()),
-                           "RecordingTypeMenuWidget"));
+    recording_type_menu_widget_->Init(CreateDecoratedWidgetParams(
+        parent,
+        RecordingTypeMenuView::GetIdealScreenBounds(
+            capture_label_widget_->GetWindowBoundsInScreen(),
+            current_root_->GetBoundsInScreen()),
+        "RecordingTypeMenuWidget",
+        capture_mode::kRecordingTypeMenuRoundedCorners));
     recording_type_menu_view_ = recording_type_menu_widget_->SetContentsView(
         std::make_unique<RecordingTypeMenuView>(
             base::BindRepeating(&CaptureModeSession::SetRecordingTypeMenuShown,
@@ -3870,10 +3908,10 @@ void CaptureModeSession::InitInternal() {
   // the region is not larger than the current display.
   ClampCaptureRegionToRootWindowSize();
 
-  capture_mode_bar_widget_->Init(
-      CreateWidgetParams(GetParentContainer(current_root_),
-                         active_behavior_->GetCaptureBarBounds(current_root_),
-                         "CaptureModeBarWidget"));
+  capture_mode_bar_widget_->Init(CreateDecoratedWidgetParams(
+      GetParentContainer(current_root_),
+      active_behavior_->GetCaptureBarBounds(current_root_),
+      "CaptureModeBarWidget", capture_mode::kCaptureBarRoundedCorners));
   capture_mode_bar_view_ = capture_mode_bar_widget_->SetContentsView(
       active_behavior_->CreateCaptureModeBarView());
   std::u16string capture_mode_bar_a11y_title =

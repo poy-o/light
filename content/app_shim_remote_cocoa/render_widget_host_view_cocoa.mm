@@ -5,8 +5,9 @@
 #import "content/app_shim_remote_cocoa/render_widget_host_view_cocoa.h"
 
 #include <AppKit/AppKit.h>
-#include <Carbon/Carbon.h>  // for <HIToolbox/Events.h>
+#include <Carbon/Carbon.h>  // for <HIToolbox/Events.h>, TSMGetActiveDocument
 #include <CoreGraphics/CoreGraphics.h>
+#import <objc/runtime.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -48,6 +49,7 @@
 #include "ui/accessibility/platform/browser_accessibility_manager_mac.h"
 #import "ui/base/clipboard/clipboard_util_mac.h"
 #import "ui/base/cocoa/appkit_utils.h"
+#include "ui/base/cocoa/drag_coordinator.h"
 #import "ui/base/cocoa/menu_utils.h"
 #import "ui/base/cocoa/nsmenu_additions.h"
 #import "ui/base/cocoa/nsmenuitem_additions.h"
@@ -214,6 +216,39 @@ void ExtractUnderlines(NSAttributedString* string,
 
 }  // namespace
 
+// TODO(https://crbug.com/560198210): Remove once FB25889481 is fixed in macOS.
+// Guards NSPopoverTouchBarItem's character picker button against a HIToolbox
+// null-deref crash when no NSTextInputContext or TSM document is active.
+@interface CharacterPickerTouchBarItemTarget : NSObject
+- (instancetype)initWithPopoverItem:(NSPopoverTouchBarItem*)item;
+- (void)showCharacterPicker:(id)sender;
+@end
+
+@implementation CharacterPickerTouchBarItemTarget {
+  NSPopoverTouchBarItem* __weak _item;
+}
+
+- (instancetype)initWithPopoverItem:(NSPopoverTouchBarItem*)item {
+  if ((self = [super init])) {
+    _item = item;
+  }
+  return self;
+}
+
+- (void)showCharacterPicker:(id)sender {
+  // Query +currentInputContext first so AppKit syncs with firstResponder
+  // before checking TSMGetActiveDocument().
+  if (![NSTextInputContext currentInputContext] || !TSMGetActiveDocument()) {
+    // Unlike the Touch Bar popover, the standard Character Palette
+    // handles a missing active TSM document.
+    [NSApp orderFrontCharacterPalette:sender];
+    return;
+  }
+  [_item showPopover:sender];
+}
+
+@end
+
 // RenderWidgetHostViewCocoa ---------------------------------------------------
 
 // Private methods:
@@ -243,6 +278,7 @@ void ExtractUnderlines(NSAttributedString* string,
 - (void)didGetRect:(const std::optional<gfx::Rect>&)rect
     forTextCheckingResult:(NSTextCheckingResult*)result;
 - (BOOL)isPendingCorrectionTextUnchanged;
+- (BOOL)isPasswordLike;
 - (void)requestTextSuggestions;
 - (void)sendWindowFrameInScreenToHost;
 - (bool)hostIsDisconnected;
@@ -434,6 +470,12 @@ gfx::PointF GetSanitizedFlippedPoint(NSPoint point, CGFloat height) {
   NSInteger _textSuggestionsSequenceNumber;
   BOOL _shouldRequestTextSubstitutions;
   BOOL _substitutionWasApplied;
+  // The most recent text the user typed. Text substitutions only apply to a
+  // suffix of it, so that a page can't get substitutions for text it set.
+  std::u16string _typedText;
+  // Whether an edit command ran since the user last typed, so `_typedText`
+  // should be trimmed to match the renderer's text.
+  BOOL _shouldSyncTypedText;
   // The text replacement candidate whose correction indicator is waiting for
   // the bounds of the text it replaces (see -requestTextSubstitutions).
   NSTextCheckingResult* __strong _pendingCorrectionResult;
@@ -548,6 +590,10 @@ static NSWindow* __weak _deferredResignKeyWindow;
     NSTextCheckingResult* adjustedResult =
         [result resultByAdjustingRangesWithOffset:_availableTextOffset];
     if (cursorLocation != NSMaxRange(adjustedResult.range)) {
+      continue;
+    }
+    if (!base::EndsWith(_typedText, base::SysNSStringToUTF16([availableText
+                                        substringWithRange:result.range]))) {
       continue;
     }
 
@@ -690,9 +736,7 @@ static NSWindow* __weak _deferredResignKeyWindow;
   }
   [touchBarItem
       updateWithInsertionPointVisibility:_textSelectionRange.is_empty()];
-  if (_textInputType == ui::TEXT_INPUT_TYPE_PASSWORD ||
-      _textInputFlags & ui::TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD ||
-      _textInputFlags & ui::TEXT_INPUT_FLAG_HAS_BEEN_CUSTOM_PASSWORD) {
+  if ([self isPasswordLike]) {
     return;
   }
   if (!touchBarItem.candidateListVisible) {
@@ -736,7 +780,7 @@ static NSWindow* __weak _deferredResignKeyWindow;
   if (_textInputType == ui::TEXT_INPUT_TYPE_NONE) {
     return 0;
   }
-  if (_textInputType == ui::TEXT_INPUT_TYPE_PASSWORD) {
+  if ([self isPasswordLike]) {
     return 0;
   }
   if (_textInputFlags & ui::TEXT_INPUT_FLAG_AUTOCORRECT_OFF) {
@@ -767,13 +811,21 @@ static NSWindow* __weak _deferredResignKeyWindow;
   [NSSpellChecker.sharedSpellChecker.substitutionsPanel orderFront:sender];
 }
 
+- (BOOL)isPasswordLike {
+  return _textInputType == ui::TEXT_INPUT_TYPE_PASSWORD ||
+         (_textInputFlags & (ui::TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD |
+                             ui::TEXT_INPUT_FLAG_HAS_BEEN_CUSTOM_PASSWORD)) !=
+             0;
+}
+
 - (bool)canTransformText {
   if (_textInputType == ui::TEXT_INPUT_TYPE_NONE) {
     return NO;
   }
-  if (_textInputType == ui::TEXT_INPUT_TYPE_PASSWORD ||
-      _textInputFlags & ui::TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD ||
-      _textInputFlags & ui::TEXT_INPUT_FLAG_HAS_BEEN_CUSTOM_PASSWORD) {
+  if ([self isPasswordLike]) {
+    return NO;
+  }
+  if (!_textSelectionRange.is_empty() && [self selectedText].empty()) {
     return NO;
   }
 
@@ -815,6 +867,19 @@ static NSWindow* __weak _deferredResignKeyWindow;
   _availableTextChangeCounter++;
   _textSelectionRange = range;
   _substitutionWasApplied = NO;
+  if (_shouldSyncTypedText) {
+    // An edit command (e.g., Option+Backspace) may have deleted some of the
+    // typed text. Remove characters from the end of `_typedText` until the text
+    // before the caret ends with it.
+    const size_t caret = range.IsValid() ? range.GetMin() : offset;
+    std::u16string_view textBeforeCaret;
+    if (caret >= offset && caret - offset <= text.size()) {
+      textBeforeCaret = std::u16string_view(text).substr(0, caret - offset);
+    }
+    while (!base::EndsWith(textBeforeCaret, _typedText)) {
+      _typedText.pop_back();
+    }
+  }
   // Dismissing the indicator makes NSSpellChecker accept the correction, so
   // decide here instead: accept it only if its text is unchanged.
   NSTextCheckingResult* pendingResult = _pendingCorrectionResult;
@@ -857,6 +922,17 @@ static NSWindow* __weak _deferredResignKeyWindow;
   _textInputType = textInputType;
 
   [self invalidateTouchBar];
+}
+
+- (void)setTextInputFlags:(int)textInputFlags {
+  const bool wasPassword =
+      (_textInputFlags & ui::TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD) != 0;
+  const bool isPassword =
+      (textInputFlags & ui::TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD) != 0;
+  _textInputFlags = textInputFlags;
+  if (wasPassword != isPassword) {
+    [self invalidateTouchBar];
+  }
 }
 
 - (std::u16string)selectedText {
@@ -994,6 +1070,8 @@ static NSWindow* __weak _deferredResignKeyWindow;
 }
 
 - (void)setHostDisconnected {
+  ui::ClearLeftMousePressForDragForView(self);
+
   // Set the host to be an abandoned message pipe, and set the hostHelper
   // to forward messages to that host.
   std::ignore = _dummyHost.BindNewPipeAndPassReceiver();
@@ -1199,6 +1277,12 @@ static NSWindow* __weak _deferredResignKeyWindow;
     [self synchronizeFirstResponderWithKeyTrackingWindow:YES];
   }
 
+  if (theEvent.type == NSEventTypeLeftMouseDown ||
+      theEvent.type == NSEventTypeLeftMouseUp ||
+      theEvent.type == NSEventTypeMouseMoved) {
+    ui::ClearLeftMousePressForDrag();
+  }
+
   if (_responderDelegate &&
       [_responderDelegate respondsToSelector:@selector(handleEvent:)]) {
     BOOL handled = [_responderDelegate handleEvent:theEvent];
@@ -1336,10 +1420,16 @@ static NSWindow* __weak _deferredResignKeyWindow;
   // popup. A click outside the text field would cause the text field to drop
   // the focus, and then EditorHostImpl::textFieldDidEndEditing() would cancel
   // the popup anyway, so we're OK.
-  if (type == NSEventTypeLeftMouseDown)
+  if (type == NSEventTypeLeftMouseDown) {
     _hasOpenMouseDown = YES;
-  else if (type == NSEventTypeLeftMouseUp)
+    // Only record presses for drag initiation while connected to a live host,
+    // so clicks on a disconnected view cannot authorize a drag in an ancestor.
+    if (![self hostIsDisconnected]) {
+      ui::RecordLeftMousePressForDrag(self);
+    }
+  } else if (type == NSEventTypeLeftMouseUp) {
     _hasOpenMouseDown = NO;
+  }
 
   // TODO(suzhe): We should send mouse events to the input method first if it
   // wants to handle them. But it won't work without implementing method
@@ -2811,7 +2901,8 @@ extern NSString* NSTextInputReplacementRangeAttributeName;
   }
 
   if (_textInputType == ui::TEXT_INPUT_TYPE_NONE ||
-      _textInputType == ui::TEXT_INPUT_TYPE_PASSWORD) {
+      _textInputType == ui::TEXT_INPUT_TYPE_PASSWORD ||
+      _textInputType == ui::TEXT_INPUT_TYPE_DATE_TIME_FIELD) {
     return nil;
   }
 
@@ -2980,9 +3071,14 @@ extern NSString* NSTextInputReplacementRangeAttributeName;
   // wish to accept a pending correcting following the insertion of a character.
   const bool isInsertCommand =
       base::StartsWith(command, "insert", base::CompareCase::INSENSITIVE_ASCII);
-  if (_pendingCorrectionResult && !isInsertCommand) {
-    _pendingCorrectionResult = nil;
-    [self.spellChecker dismissCorrectionIndicatorForView:self];
+  if (!isInsertCommand) {
+    // Keep `_typedText` in sync with edits (deletions, caret moves, etc.) once
+    // the renderer reports their effect; see -setTextSelectionText:.
+    _shouldSyncTypedText = YES;
+    if (_pendingCorrectionResult) {
+      _pendingCorrectionResult = nil;
+      [self.spellChecker dismissCorrectionIndicatorForView:self];
+    }
   }
 
   // If this method is called when handling a key down event, then we need to
@@ -3053,6 +3149,16 @@ extern NSString* NSTextInputReplacementRangeAttributeName;
     // |interpretKeyEvents:| returns.
     _textToBeInserted.append(base::SysNSStringToUTF16(imText));
     _shouldRequestTextSubstitutions = YES;
+    _shouldSyncTypedText = NO;
+    // Only keep the most recently typed characters, so `_typedText` doesn't
+    // grow without bound. This matches the maximum number of characters before
+    // the selection sent by the renderer (kExtraCharsBeforeAndAfterSelection in
+    // web_local_frame_impl.cc).
+    constexpr size_t kMaxTypedTextLength = 100;
+    _typedText.append(base::SysNSStringToUTF16(imText));
+    if (_typedText.size() > kMaxTypedTextLength) {
+      _typedText.erase(0, _typedText.size() - kMaxTypedTextLength);
+    }
   } else {
     // Fix the issue that Apple intelligence's writing tools not working. The
     // writing tools bubble will grab the focus from browser after the user
@@ -3136,6 +3242,7 @@ extern NSString* NSTextInputReplacementRangeAttributeName;
 
   // If we switch windows (or are removed from the view hierarchy), cancel any
   // open mouse-downs.
+  ui::ClearLeftMousePressForDragForView(self);
   if (_hasOpenMouseDown) {
     WebMouseEvent event(WebInputEvent::Type::kMouseUp,
                         WebInputEvent::kNoModifiers, ui::EventTimeForNow());
@@ -3229,7 +3336,9 @@ extern NSString* NSTextInputReplacementRangeAttributeName;
   UTType* acceptUTType = ui::UTTypeForServicesType(returnType);
 
   const BOOL canSendText = [sendUTType isEqual:UTTypeUTF8PlainText] &&
-                           !_textSelectionRange.is_empty();
+                           !_textSelectionRange.is_empty() &&
+                           ![self isPasswordLike] &&
+                           ![self selectedText].empty();
   const BOOL canAcceptText = [acceptUTType isEqual:UTTypeUTF8PlainText] &&
                              _textInputType != ui::TEXT_INPUT_TYPE_NONE;
 
@@ -3303,15 +3412,33 @@ extern NSString* NSTextInputReplacementRangeAttributeName;
     touchBar.customizationIdentifier = ui::GetTouchBarId(kWebContentTouchBarId);
     touchBar.templateItems = [NSSet setWithObject:_candidateListTouchBarItem];
     bool includeEmojiPicker =
-        _textInputType == ui::TEXT_INPUT_TYPE_TEXT ||
-        _textInputType == ui::TEXT_INPUT_TYPE_SEARCH ||
-        _textInputType == ui::TEXT_INPUT_TYPE_TEXT_AREA ||
-        _textInputType == ui::TEXT_INPUT_TYPE_CONTENT_EDITABLE;
+        (_textInputType == ui::TEXT_INPUT_TYPE_TEXT ||
+         _textInputType == ui::TEXT_INPUT_TYPE_SEARCH ||
+         _textInputType == ui::TEXT_INPUT_TYPE_TEXT_AREA ||
+         _textInputType == ui::TEXT_INPUT_TYPE_CONTENT_EDITABLE) &&
+        !(_textInputFlags & ui::TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD);
     if (includeEmojiPicker) {
       touchBar.defaultItemIdentifiers = @[
         NSTouchBarItemIdentifierCharacterPicker,
         NSTouchBarItemIdentifierCandidateList
       ];
+      // TODO(https://crbug.com/560198210): Remove once FB25889481 is fixed.
+      if (auto* characterPickerItem =
+              base::apple::ObjCCast<NSPopoverTouchBarItem>([touchBar
+                  itemForIdentifier:NSTouchBarItemIdentifierCharacterPicker])) {
+        if (auto* button = base::apple::ObjCCast<NSControl>(
+                characterPickerItem.collapsedRepresentation)) {
+          static const char kCharacterPickerTargetKey = 0;
+          CharacterPickerTouchBarItemTarget* target =
+              [[CharacterPickerTouchBarItemTarget alloc]
+                  initWithPopoverItem:characterPickerItem];
+          objc_setAssociatedObject(characterPickerItem,
+                                   &kCharacterPickerTargetKey, target,
+                                   OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+          button.target = target;
+          button.action = @selector(showCharacterPicker:);
+        }
+      }
     } else {
       touchBar.defaultItemIdentifiers =
           @[ NSTouchBarItemIdentifierCandidateList ];
@@ -3332,8 +3459,7 @@ extern NSString* NSTextInputReplacementRangeAttributeName;
 // Supporting application services
 //
 
-@interface RenderWidgetHostViewCocoa (
-    NSServicesRequests)<NSServicesMenuRequestor>
+@interface RenderWidgetHostViewCocoa (NSServicesRequests)
 @end
 
 @implementation RenderWidgetHostViewCocoa (NSServicesRequests)
@@ -3343,9 +3469,11 @@ extern NSString* NSTextInputReplacementRangeAttributeName;
 
   bool wasAbleToWriteAtLeastOneType = false;
 
+  const std::u16string selected_text = [self selectedText];
   if ([typeSet containsObject:UTTypeUTF8PlainText] &&
-      !_textSelectionRange.is_empty()) {
-    NSString* text = base::SysUTF16ToNSString([self selectedText]);
+      !_textSelectionRange.is_empty() && ![self isPasswordLike] &&
+      !selected_text.empty()) {
+    NSString* text = base::SysUTF16ToNSString(selected_text);
     wasAbleToWriteAtLeastOneType |= [pboard writeObjects:@[ text ]];
   }
 

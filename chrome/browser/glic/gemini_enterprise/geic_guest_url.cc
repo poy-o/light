@@ -5,6 +5,7 @@
 #include "chrome/browser/glic/gemini_enterprise/geic_guest_url.h"
 
 #include <algorithm>
+#include <array>
 #include <iterator>
 #include <optional>
 #include <string>
@@ -244,6 +245,26 @@ std::string GetGeicSkillsPath(const GURL& url,
   return base::StrCat({"/", base::JoinString(mount, "/")});
 }
 
+GURL RemoveIgnoredGuestUrlKeyQueryParams(GURL url) {
+  // Query params that don't identify the GE instance.
+  static constexpr auto kIgnoredQueryParams = std::to_array<std::string_view>({
+      "hl",                          // UI locale.
+      kWorkforceProviderQueryParam,  // BYOID provider.
+      "jsmode",                      // Web app JS build.
+  });
+  for (std::string_view param : kIgnoredQueryParams) {
+    url = net::AppendOrReplaceQueryParameter(url, param, std::nullopt);
+  }
+  if (url.query().empty()) {
+    // AppendOrReplaceQueryParameter() always sets a query, so drop the empty
+    // "?" it leaves when no other params remain.
+    GURL::Replacements replacements;
+    replacements.ClearQuery();
+    url = url.ReplaceComponents(replacements);
+  }
+  return url;
+}
+
 }  // namespace
 
 GURL CanonicalizeGuestUrl(const GURL& input_url) {
@@ -296,6 +317,15 @@ GURL CanonicalizeGuestUrl(const GURL& input_url) {
         base::StrCat({cid_base, kSidePanelPath});
     GURL::Replacements replacements;
     replacements.SetPathStr(side_panel_path);
+    return input_url.ReplaceComponents(replacements);
+  }
+
+  // Strip a trailing slash from canonical `.../side-panel/` paths so that
+  // `/cid/<cid>`, `/cid/<cid>/side-panel`, and `/cid/<cid>/side-panel/` share a
+  // single canonical URL and FRE/storage key.
+  if (path.ends_with("/side-panel/")) {
+    GURL::Replacements replacements;
+    replacements.SetPathStr(path.substr(0, path.size() - 1));
     return input_url.ReplaceComponents(replacements);
   }
 
@@ -356,6 +386,10 @@ GeicGuestUrl& GeicGuestUrl::operator=(const GeicGuestUrl&) = default;
 GeicGuestUrl::GeicGuestUrl(GeicGuestUrl&&) noexcept = default;
 GeicGuestUrl& GeicGuestUrl::operator=(GeicGuestUrl&&) noexcept = default;
 GeicGuestUrl::~GeicGuestUrl() = default;
+
+std::string GeicGuestUrl::GetGuestUrlKey() const {
+  return RemoveIgnoredGuestUrlKeyQueryParams(url_).spec();
+}
 
 GURL GeicGuestUrl::SkillsUrl() const {
   GURL url = url_;

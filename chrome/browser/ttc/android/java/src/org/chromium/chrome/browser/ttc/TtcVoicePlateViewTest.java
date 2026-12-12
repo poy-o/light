@@ -6,13 +6,16 @@ package org.chromium.chrome.browser.ttc;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.verify;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.app.Activity;
+import android.graphics.drawable.LayerDrawable;
 import android.view.PointerIcon;
 import android.view.View;
 import android.widget.ImageButton;
@@ -32,6 +35,14 @@ import org.robolectric.annotation.Config;
 
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.components.browser_ui.widget.floating_pill.FloatingPillView;
+import org.chromium.ui.listmenu.BasicListMenu;
+import org.chromium.ui.listmenu.ListItemType;
+import org.chromium.ui.listmenu.ListMenuHost;
+import org.chromium.ui.listmenu.ListMenuItemProperties;
+import org.chromium.ui.modelutil.MVCListAdapter.ListItem;
+import org.chromium.ui.modelutil.MVCListAdapter.ModelList;
+import org.chromium.ui.widget.AnchoredPopupWindow;
+import org.chromium.ui.widget.AnchoredPopupWindow.HorizontalOrientation;
 
 /** Unit tests for {@link TtcVoicePlateView}. */
 @RunWith(BaseRobolectricTestRunner.class)
@@ -40,6 +51,7 @@ public class TtcVoicePlateViewTest {
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
     @Mock private View.OnClickListener mOnClickListener;
+    @Mock private View.OnClickListener mOnPinToToolbarClickListener;
 
     private Activity mActivity;
     private TtcVoicePlateView mPlate;
@@ -77,7 +89,7 @@ public class TtcVoicePlateViewTest {
     @Test
     public void testPauseButton() {
         ImageButton pause = mPlate.getPauseButtonForTesting();
-        String pauseLabel = mActivity.getString(R.string.ttc_voice_plate_pause);
+        String pauseLabel = mActivity.getString(R.string.ttc_voice_plate_mute);
         assertEquals(pauseLabel, pause.getContentDescription());
         assertEquals(pauseLabel, pause.getTooltipText());
         assertEquals(
@@ -103,41 +115,146 @@ public class TtcVoicePlateViewTest {
     }
 
     @Test
-    public void testCloseButton() {
-        ImageButton close = mPlate.getCloseButtonForTesting();
-        String closeLabel = mActivity.getString(R.string.close);
-        assertEquals(closeLabel, close.getContentDescription());
-        assertEquals(closeLabel, close.getTooltipText());
+    public void testMenuButton() {
+        ImageButton menu = mPlate.getMenuButtonForTesting();
+        String menuLabel = mActivity.getString(R.string.ttc_voice_plate_more_options);
+        assertEquals(menuLabel, menu.getContentDescription());
+        assertEquals(menuLabel, menu.getTooltipText());
 
-        // At the end of the pill, after the pause button, as on desktop.
+        // At the end of the pill.
         FloatingPillView pill = mPlate.getPillForTesting();
-        int count = pill.getChildCount();
-        assertSame(close, pill.getChildAt(count - 1));
-        assertSame(mPlate.getPauseButtonForTesting(), pill.getChildAt(count - 2));
+        assertSame(menu, pill.getChildAt(pill.getChildCount() - 1));
+        // Its ripple draws outside the button, as the other pill buttons' do.
+        assertTrue(menu.getBackground().isProjected());
+        // The ripple still invalidates through the layer, so that its hover and focus highlights
+        // animate.
+        assertNotNull(((LayerDrawable) menu.getBackground()).getDrawable(1).getCallback());
 
-        mPlate.setOnCloseClickListener(mOnClickListener);
-        close.performClick();
-        verify(mOnClickListener).onClick(close);
+        mActivity.setContentView(mPlate.getView());
+        mPlate.setVisible(true);
+        AnchoredPopupWindow[] popup = new AnchoredPopupWindow[1];
+        ListMenuHost.setMenuChangedListenerForTesting(
+                menuPopup -> {
+                    popup[0] = menuPopup;
+                    return menuPopup;
+                });
+        assertFalse(menu.isActivated());
+        menu.performClick();
+        assertTrue(mPlate.getMenuHostForTesting().isMenuShowing());
+        // As on desktop: below the button, towards its end, and a click outside the menu only
+        // closes it. The button is highlighted while it shows.
+        assertFalse(popup[0].isVerticalOverlapAnchorForTesting());
+        assertEquals(
+                HorizontalOrientation.LAYOUT_DIRECTION,
+                popup[0].getPreferredHorizontalOrientationForTesting());
+        assertTrue(popup[0].isTouchModalForTesting());
+        assertTrue(menu.isActivated());
+
+        // The menu goes away with the plate, e.g. when the session ends.
+        mPlate.setVisible(false);
+        assertFalse(mPlate.getMenuHostForTesting().isMenuShowing());
+        assertFalse(menu.isActivated());
     }
 
     @Test
-    public void testMutedShowsResume() {
-        ImageButton pause = mPlate.getPauseButtonForTesting();
-        String resumeLabel = mActivity.getString(R.string.ttc_voice_plate_resume);
+    public void testMenuItems() {
+        mPlate.setOnPinToToolbarClickListener(mOnPinToToolbarClickListener);
+        mPlate.setOnCloseClickListener(mOnClickListener);
 
+        ModelList items = mPlate.createMenuItems();
+        assertEquals(3, items.size());
+        assertMenuItem(
+                items.get(0),
+                R.string.ttc_overflow_menu_pin,
+                R.drawable.ic_keep_24dp,
+                mOnPinToToolbarClickListener);
+        assertEquals(ListItemType.DIVIDER, items.get(1).type);
+        assertMenuItem(
+                items.get(2),
+                R.string.ttc_overflow_menu_close,
+                R.drawable.btn_close,
+                mOnClickListener);
+
+        // Clicking an item in the menu runs its listener.
+        BasicListMenu menu = mPlate.createMenu();
+        menu.clickItemForTesting(0);
+        verify(mOnPinToToolbarClickListener).onClick(any());
+        menu.clickItemForTesting(2);
+        verify(mOnClickListener).onClick(any());
+    }
+
+    @Test
+    public void testMenuOffersToUnpinWhilePinned() {
+        mPlate.setOnPinToToolbarClickListener(mOnPinToToolbarClickListener);
+        mPlate.setPinnedToToolbar(true);
+        // Opens the same settings as "Pin to toolbar".
+        assertMenuItem(
+                mPlate.createMenuItems().get(0),
+                R.string.ttc_overflow_menu_unpin,
+                R.drawable.ic_keep_off_24dp,
+                mOnPinToToolbarClickListener);
+
+        mPlate.setPinnedToToolbar(false);
+        assertMenuItem(
+                mPlate.createMenuItems().get(0),
+                R.string.ttc_overflow_menu_pin,
+                R.drawable.ic_keep_24dp,
+                mOnPinToToolbarClickListener);
+    }
+
+    private static void assertMenuItem(
+            ListItem item, int titleId, int iconId, View.OnClickListener listener) {
+        assertEquals(ListItemType.MENU_ITEM, item.type);
+        assertEquals(titleId, item.model.get(ListMenuItemProperties.TITLE_ID));
+        assertEquals(iconId, item.model.get(ListMenuItemProperties.START_ICON_ID));
+        assertSame(listener, item.model.get(ListMenuItemProperties.CLICK_LISTENER));
+    }
+
+    @Test
+    public void testSaveTraceButton() {
+        ImageButton saveTrace = mPlate.getSaveTraceButtonForTesting();
+        String saveTraceLabel = mActivity.getString(R.string.ttc_voice_plate_save_trace);
+        assertEquals(saveTraceLabel, saveTrace.getContentDescription());
+        assertEquals(saveTraceLabel, saveTrace.getTooltipText());
+
+        // Between the mute and menu buttons, as on desktop.
+        FloatingPillView pill = mPlate.getPillForTesting();
+        int index = pill.indexOfChild(saveTrace);
+        assertSame(mPlate.getPauseButtonForTesting(), pill.getChildAt(index - 1));
+        assertSame(mPlate.getMenuButtonForTesting(), pill.getChildAt(index + 1));
+
+        // Only shown while it can save a trace.
+        assertEquals(View.GONE, saveTrace.getVisibility());
+        mPlate.setOnSaveTraceClickListener(mOnClickListener);
+        assertEquals(View.VISIBLE, saveTrace.getVisibility());
+        saveTrace.performClick();
+        verify(mOnClickListener).onClick(saveTrace);
+
+        mPlate.setOnSaveTraceClickListener(null);
+        assertEquals(View.GONE, saveTrace.getVisibility());
+    }
+
+    @Test
+    public void testMutedShowsUnmute() {
+        ImageButton pause = mPlate.getPauseButtonForTesting();
+        String unmuteLabel = mActivity.getString(R.string.ttc_voice_plate_unmute);
+        assertFalse(pause.isActivated());
+
+        // As on desktop: a crossed-out microphone, in the error color (activated).
         mPlate.setMicMuted(true);
-        assertEquals(resumeLabel, pause.getContentDescription());
-        assertEquals(resumeLabel, pause.getTooltipText());
+        assertEquals(unmuteLabel, pause.getContentDescription());
+        assertEquals(unmuteLabel, pause.getTooltipText());
         assertEquals(
-                R.drawable.ic_play_arrow_white_24dp,
+                R.drawable.ic_mic_off_white_24dp,
                 shadowOf(pause.getDrawable()).getCreatedFromResId());
+        assertTrue(pause.isActivated());
 
         mPlate.setMicMuted(false);
         assertEquals(
-                mActivity.getString(R.string.ttc_voice_plate_pause), pause.getContentDescription());
+                mActivity.getString(R.string.ttc_voice_plate_mute), pause.getContentDescription());
         assertEquals(
-                R.drawable.ic_pause_white_24dp,
-                shadowOf(pause.getDrawable()).getCreatedFromResId());
+                R.drawable.ic_mic_white_24dp, shadowOf(pause.getDrawable()).getCreatedFromResId());
+        assertFalse(pause.isActivated());
     }
 
     @Test

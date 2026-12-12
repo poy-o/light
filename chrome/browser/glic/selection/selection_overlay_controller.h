@@ -33,7 +33,9 @@
 #include "chrome/browser/selection/suggestion_service.h"
 #include "chrome/browser/ui/lens/overlay_base_controller.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+#include "components/enterprise/buildflags/buildflags.h"
 #include "components/page_content_annotations/content/page_context_fetcher.h"
+#include "components/prefs/pref_change_registrar.h"
 #include "mojo/public/cpp/bindings/generic_pending_associated_receiver.h"
 #include "mojo/public/cpp/bindings/pending_associated_receiver.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
@@ -42,6 +44,11 @@
 #include "mojo/public/cpp/bindings/remote.h"
 #include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
 #include "ui/gfx/geometry/rect.h"
+
+#if BUILDFLAG(ENTERPRISE_DATA_CONTROLS)
+#include "base/scoped_observation.h"
+#include "components/enterprise/data_controls/core/browser/rules_service_base.h"
+#endif
 
 namespace content {
 class NavigationHandle;
@@ -55,6 +62,12 @@ class WebView;
 
 class BrowserWindowInterface;
 
+namespace dictation {
+enum class DictationStreamEndTrigger;
+class SessionController;
+enum class SessionState;
+}  // namespace dictation
+
 namespace optimization_guide {
 enum class PageContextEligibilityStatus;
 }  // namespace optimization_guide
@@ -67,6 +80,9 @@ class GlicSharingManagerInternal;
 class SelectionOverlayController
     : public OverlayBaseController,
       public selection::SelectionOverlayPageHandler,
+#if BUILDFLAG(ENTERPRISE_DATA_CONTROLS)
+      public data_controls::RulesServiceBase::Observer,
+#endif
       public TabStripModelObserver {
  public:
   enum class CloseReason {
@@ -124,7 +140,8 @@ class SelectionOverlayController
   // applying to every entry point.
   bool CanStartSession();
 
-  // Returns whether `tab`'s page is eligible and no actor task acts on it.
+  // Returns whether `tab`'s page is eligible, enterprise screenshot protection
+  // allows it, and no actor task acts on it.
   static bool IsTabEligibleForSession(tabs::TabInterface& tab);
 
   void Show(mojom::TabContextOptionsPtr options,
@@ -136,7 +153,6 @@ class SelectionOverlayController
                          selection::InteractionOptionsPtr interaction_options,
                          ::selection::EntryPoint entry_point);
   void Close(CloseReason reason = CloseReason::kOther);
-
   // Invokes the prompt endpoint identified by `endpoint_id` from a suggestion
   // with `prompt` and any eligible selected regions, closing the overlay if
   // required by the endpoint. When `prompt` is empty, invokes the endpoint
@@ -186,8 +202,11 @@ class SelectionOverlayController
   GetActivePromptEndpointIdForTesting() const {
     return session_->active_endpoint_id;
   }
+  bool IsVoiceInputActiveForTesting() const;
+  dictation::SessionController* GetVoiceInputSessionForTesting() const;
 
  private:
+  class ActiveVoiceSession;
   void WillDiscardContents(tabs::TabInterface* tab,
                            content::WebContents* old_contents,
                            content::WebContents* new_contents);
@@ -201,12 +220,32 @@ class SelectionOverlayController
   void OnActiveTabChanged(BrowserWindowInterface* window);
   void UpdateForTabVisibility();
   void ObserveActiveTabChanges();
+  void ObserveWindowActivation();
+  void OnBrowserDidBecomeInactive(BrowserWindowInterface* window);
+  void ObserveDictationAvailability();
+  void UpdateVoiceInputAvailability();
+  bool IsVoiceInputAvailable() const;
+  bool IsVoiceInputActive() const;
+  void CancelVoiceInputInternal(bool notify_client,
+                                dictation::DictationStreamEndTrigger trigger);
+  void OnVoiceInputComplete(base::WeakPtr<ActiveVoiceSession> active_session,
+                            std::u16string transcript);
+  void OnVoiceSessionStateChanged(
+      base::WeakPtr<ActiveVoiceSession> active_session,
+      dictation::SessionState state);
   // Subscribes to the Glic side panel state for `tab_` for the length of the
   // session, and forwards changes to the overlay.
   void ObserveSidePanelState();
   // Subscribes to page context eligibility for `tab_` for the length of the
   // session. See `OnPageContextEligibilityChanged()`.
   void ObservePageContextEligibility();
+  // Subscribes to enterprise DLP policy updates
+  // (`DataProtectionNavigationController` screenshot updates and
+  // `DataControlsRules` updates) for `tab_` for the length of the session.
+  void ObserveDlpPolicyChanges();
+#if BUILDFLAG(ENTERPRISE_SCREENSHOT_PROTECTION)
+  void OnScreenshotAllowedUpdated(bool allowed);
+#endif
   void OnSidePanelStateChanged(GlicSidePanelCoordinator::State state);
   // Binds the web client's end of the session. See
   // `Session::capture_region_observer`.
@@ -273,6 +312,9 @@ class SelectionOverlayController
   void SetActivePromptEndpoint(
       ::selection::mojom::PromptEndpointId endpoint_id) override;
   void SubmitPrompt(const std::string& prompt) override;
+  void StartVoiceInput(
+      mojo::PendingReceiver<selection::VoiceInputSession> session_receiver,
+      mojo::PendingRemote<selection::VoiceInputClient> client_remote) override;
   void GetSuggestedActions(
       mojo::PendingRemote<selection::SuggestedActionsListener> listener)
       override;
@@ -282,6 +324,11 @@ class SelectionOverlayController
   void OpenSettings() override;
   void OpenDogfoodFeedback() override;
   void NotifyOverlayRendered() override;
+
+#if BUILDFLAG(ENTERPRISE_DATA_CONTROLS)
+  // `data_controls::RulesServiceBase::Observer`:
+  void OnRulesUpdated() override;
+#endif
 
  private:
   void OnScreenshotTaken(const SkBitmap& bitmap);
@@ -386,6 +433,11 @@ class SelectionOverlayController
   // whether the page had already asked, i.e. it was ready.
   bool BindPendingPageHandler();
   void Reset();
+  bool IsBlockedByDlpPolicy() const;
+  // Clears any synced panel region context, cancels pending endpoint requests,
+  // notifies the capture observer of an error, and closes the overlay. Called
+  // when enterprise DLP policy starts blocking the tab during a session.
+  void CloseOnDlpBlock();
   void OnTextSurroundingSelectionAvailable(
       const base::UnguessableToken& region_id,
       uint64_t generation,
@@ -421,7 +473,7 @@ class SelectionOverlayController
   // before the session starts, and replaced with a fresh one by `Reset()` when
   // it ends, so nothing carries over to the next session.
   struct Session {
-    explicit Session(selection::SelectionOverlayPageHandler* handler);
+    explicit Session(SelectionOverlayController* controller);
     ~Session();
 
     // Connections to and from the overlay WebUI. Only valid while
@@ -481,6 +533,14 @@ class SelectionOverlayController
     std::optional<CloseReason> close_reason;
     // Subscription to the active tab changes of the window that hosts `tab_`.
     base::CallbackListSubscription active_tab_subscription;
+    // Subscription to window deactivation for the window that hosts `tab_`.
+    base::CallbackListSubscription window_inactive_subscription;
+    // Subscription to dictation availability changes for the profile.
+    base::CallbackListSubscription dictation_availability_subscription;
+    // Observes changes to Dictation onboarding completion for the profile.
+    PrefChangeRegistrar dictation_onboarding_pref_registrar;
+    // Active voice dictation session for the prompt box, if any.
+    std::unique_ptr<ActiveVoiceSession> voice_session;
     // Subscription to the Glic side panel state for `tab_`, so the overlay
     // learns when the panel opens or closes.
     base::CallbackListSubscription side_panel_state_subscription;
@@ -496,6 +556,17 @@ class SelectionOverlayController
     // The currently active prompt endpoint ID for this session, or nullopt if
     // no endpoint is available.
     std::optional<::selection::mojom::PromptEndpointId> active_endpoint_id;
+#if BUILDFLAG(ENTERPRISE_SCREENSHOT_PROTECTION)
+    // Subscription to `DataProtectionNavigationController` screenshot-allowed
+    // updates for the active session.
+    base::CallbackListSubscription screenshot_allowed_subscription;
+#endif
+#if BUILDFLAG(ENTERPRISE_DATA_CONTROLS)
+    // Observes live `DataControlsRules` policy updates for the active session.
+    base::ScopedObservation<data_controls::RulesServiceBase,
+                            data_controls::RulesServiceBase::Observer>
+        data_controls_rules_observation;
+#endif
   };
   // Never null.
   std::unique_ptr<Session> session_ = std::make_unique<Session>(this);

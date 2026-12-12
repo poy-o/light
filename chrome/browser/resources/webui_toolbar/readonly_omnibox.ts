@@ -53,6 +53,8 @@ interface OmniboxInputDelegate {
       element: ReadonlyOmniboxElement, dragFile: OmniboxActionDropFile): void;
   handleDragStart(element: ReadonlyOmniboxElement): void;
   handleTabSwitchRendered(version: number): void;
+  handleCopyOrCutAll(element: ReadonlyOmniboxElement, browserVersion: number):
+      void;
 }
 
 // Implementation of input handling that works by forwarding the relevant
@@ -200,6 +202,12 @@ class MojoOmniboxInputDelegate implements OmniboxInputDelegate {
   handleTabSwitchRendered(version: number): void {
     this.browserProxy_.toolbarUIHandler.onOmniboxAction({
       tabSwitchPainted: version,
+    });
+  }
+
+  handleCopyOrCutAll(_: ReadonlyOmniboxElement, browserVersion: number): void {
+    this.browserProxy_.toolbarUIHandler.onOmniboxAction({
+      copyOrCutAll: browserVersion,
     });
   }
 }
@@ -566,6 +574,8 @@ export class ReadonlyOmniboxElement extends CrLitElement {
         case FocusRequestTarget.kUnspecified:
         case FocusRequestTarget.kFirstFocusable:
         case FocusRequestTarget.kAppMenu:
+        case FocusRequestTarget.kPermissionRequestChip:
+        case FocusRequestTarget.kPermissionIndicatorChip:
           // Not relevant here.
           return;
 
@@ -932,7 +942,7 @@ export class ReadonlyOmniboxElement extends CrLitElement {
   private updateStateFromTextInput(): boolean {
     let changed = false;
     const inputState = this.$.textInput.lastInput();
-    const newUserText = inputState ? inputState.text : '';
+    const newUserText = inputState.text;
     const oldValue = this.userText;
     const oldInline = this.omniboxViewState.inlineAutocompletion;
     const oldAll = oldValue + oldInline;
@@ -942,7 +952,7 @@ export class ReadonlyOmniboxElement extends CrLitElement {
       this.omniboxViewState.inlineAutocompletion =
           oldAll.substring(newUserText.length);
     } else {
-      const newInlineAutocompletion = inputState ? inputState.inline : '';
+      const newInlineAutocompletion = inputState.inline;
       if (this.userText !== newUserText ||
           this.omniboxViewState.inlineAutocompletion !==
               newInlineAutocompletion) {
@@ -1133,7 +1143,16 @@ export class ReadonlyOmniboxElement extends CrLitElement {
     }
   }
 
+  private notifyCopyOrCut_(): void {
+    if (this.$.textInput.inputElement.value.length > 0 &&
+        this.isAllSelected()) {
+      this.inputDelegate_.handleCopyOrCutAll(
+          this, this.omniboxViewState.browserVersion);
+    }
+  }
+
   private onInputCopy_(e: ClipboardEvent): void {
+    this.notifyCopyOrCut_();
     if (e.clipboardData &&
         this.populateDataTransfer_(e.clipboardData, /*forClipboard=*/ true)) {
       e.preventDefault();
@@ -1141,6 +1160,7 @@ export class ReadonlyOmniboxElement extends CrLitElement {
   }
 
   private onInputCut_(e: ClipboardEvent): void {
+    this.notifyCopyOrCut_();
     if (e.clipboardData &&
         this.populateDataTransfer_(e.clipboardData, /*forClipboard=*/ true)) {
       e.preventDefault();

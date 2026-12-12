@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "base/containers/flat_map.h"
 #include "base/functional/callback_forward.h"
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
@@ -24,6 +25,7 @@
 #include "base/timer/elapsed_timer.h"
 #include "base/timer/timer.h"
 #include "base/values.h"
+#include "components/critical_actions/core/browser/critical_action_history_utils.h"
 #include "components/critical_actions/core/browser/critical_action_types.h"
 #include "components/history/core/browser/history_service.h"
 #include "components/history/core/browser/history_service_observer.h"
@@ -137,6 +139,13 @@ class BrowsingHistoryService : public HistoryServiceObserver,
     // synced visits).
     std::vector<history::VisitID> all_visit_ids;
 
+    // Time of each visit in `all_visit_ids`, keyed by visit ID. Lets
+    // chrome://history list each visit's critical actions under that visit's
+    // own time when several same-day visits are merged into one entry.
+    // TODO(crbug.com/595528329): Remove once separate visits are no longer
+    // merged into one entry.
+    base::flat_map<history::VisitID, base::Time> visit_times;
+
     // Critical actions performed during any of the visits represented by this
     // entry, deduplicated and ordered by visit and timestamp (latest first).
     // Populated only when `critical_actions::features::kCriticalActionHistory`
@@ -186,7 +195,11 @@ class BrowsingHistoryService : public HistoryServiceObserver,
 
   ~BrowsingHistoryService() override;
 
-  // Start a new query with the given parameters.
+  // Starts a new query with the given parameters. When
+  // `kBrowsingHistoryRetryWebHistory` is enabled, a page that made no progress
+  // because Web History failed or timed out (including an empty first page) may
+  // be held back and retried with exponential backoff until Web History
+  // succeeds, a new query starts, or `Shutdown()` runs.
   virtual void QueryHistory(const std::u16string& search_text,
                             const QueryOptions& options);
 
@@ -325,17 +338,26 @@ class BrowsingHistoryService : public HistoryServiceObserver,
       base::OnceCallback<void(base::Time)> callback,
       HistoryLastVisitResult result);
 
-  // Merges/groups the query results from the local history database and the
-  // history server, fetches critical actions if applicable, and returns the
-  // assembled results to the `BrowsingHistoryDriver`.
+  // Fetches critical actions for the local results in `state` if applicable,
+  // then combines the results and returns them to the `BrowsingHistoryDriver`
+  // (see `CombineAndReturnResults()`).
   void AssembleAndReturnResults(scoped_refptr<QueryHistoryState> state);
 
-  // Callback invoked when critical actions for `results` have been fetched.
+  // Callback invoked when critical actions for the local results in `state`
+  // have been fetched. `timer` was started right before the fetch.
   void OnCriticalActionsComplete(
       scoped_refptr<QueryHistoryState> state,
-      std::vector<HistoryEntry> results,
       base::ElapsedTimer timer,
       std::vector<critical_actions::CriticalActionEntry> raw_actions);
+
+  // Merges/groups the query results from the local history database and the
+  // history server (see `GroupSimilarVisits()` and `MergeDuplicateResults()`),
+  // attaches `actions_by_visit_id` to them, and returns them to the
+  // `BrowsingHistoryDriver`, unless Web History should be retried.
+  void CombineAndReturnResults(
+      scoped_refptr<QueryHistoryState> state,
+      const critical_actions::CriticalActionsByVisitId& actions_by_visit_id,
+      bool queried_critical_actions);
 
   // Sends the assembled `results` (with any critical actions attached) to
   // `driver_`.

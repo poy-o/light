@@ -292,6 +292,15 @@ ______________________________________________________________________
   2. Class methods (convenience constructors first)
   3. Initializers (`-init...`)
   4. Instance methods
+- **Use `inline constexpr` for compile-time C++ constants in headers:** Declare
+  compile-time C++ constants in headers as `inline constexpr` rather than
+  `extern const`, following
+  [Defining compile-time constants correctly](/styleguide/c++/defining_compile_time_const.md).
+  Keep `extern` for Objective-C constants and non-compile-time objects such as
+  `base::FeatureParam`. When adding `inline constexpr` constants to a legacy
+  header with sibling compile-time C++ `extern const` declarations, consider
+  migrating them in the same CL when small, or in a follow-up CL, to
+  [keep the header internally consistent](#modifying-existing-and-legacy-code).
 
 ### Properties and Instance Variables
 
@@ -401,6 +410,15 @@ ______________________________________________________________________
   - **Do not use `DCHECK`:** Never add new `DCHECK`s; use `CHECK` instead. (The
     only exception is `DCHECK_CALLED_ON_VALID_SEQUENCE()` /
     `DCHECK_CALLED_ON_VALID_THREAD()`, which have no `CHECK` equivalent.)
+
+### Control Flow and Early Returns
+
+- **Prefer early returns over unnecessary `else` blocks:** Keep control flow
+  flat by omitting `else` after `return`, `continue`, or `break`, and returning
+  early from a clearly shorter final branch. Leave `if (@available(...))` and
+  `if constexpr` blocks intact. When neither branch exits early, keep
+  `if`/`else` for `else if` chains, short symmetric branches, or when code
+  follows.
 
 ### Deallocation and Deterministic Cleanup
 

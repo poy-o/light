@@ -206,6 +206,7 @@ WebView* WebRemoteFrameImpl::View() const {
 WebLocalFrame* WebRemoteFrameImpl::CreateLocalChild(
     mojom::blink::TreeScopeType scope,
     const WebString& name,
+    const WebString& unique_name,
     const FramePolicy& frame_policy,
     WebLocalFrameClient* client,
     InterfaceRegistry* interface_registry,
@@ -217,7 +218,8 @@ WebLocalFrame* WebRemoteFrameImpl::CreateLocalChild(
     const InitiatorStateToken& initiator_state_token,
     CrossVariantMojoRemote<mojom::BrowserInterfaceBrokerInterfaceBase>
         interface_broker,
-    std::unique_ptr<WebPolicyContainer> policy_container) {
+    std::unique_ptr<WebPolicyContainer> policy_container,
+    const base::UnguessableToken& devtools_navigation_token) {
   auto* child = MakeGarbageCollected<WebLocalFrameImpl>(
       base::PassKey<WebRemoteFrameImpl>(), scope, client, interface_registry,
       frame_token);
@@ -240,10 +242,12 @@ WebLocalFrame* WebRemoteFrameImpl::CreateLocalChild(
 
   child->InitializeCoreFrame(
       *GetFrame()->GetPage(), owner, this, previous_sibling,
-      FrameInsertType::kInsertInConstructor, name, window_agent_factory, opener,
-      document_token, initiator_state_token, std::move(interface_broker),
-      std::move(policy_container), storage_key,
-      /*creator_base_url=*/NullUrl());
+      FrameInsertType::kInsertInConstructor, name, unique_name,
+      window_agent_factory, opener, document_token, initiator_state_token,
+      std::move(interface_broker), std::move(policy_container), storage_key,
+      /*creator_base_url=*/NullUrl(),
+      network::mojom::blink::WebSandboxFlags::kNone,
+      /*sandbox_origin_token=*/nullptr, devtools_navigation_token);
   DCHECK(child->GetFrame());
   return child;
 }
@@ -397,10 +401,6 @@ v8::Local<v8::Object> WebRemoteFrameImpl::GlobalProxy(
 
 gfx::Rect WebRemoteFrameImpl::GetCompositingRect() {
   return GetFrame()->View()->GetCompositingRect();
-}
-
-WebString WebRemoteFrameImpl::UniqueName() const {
-  return GetFrame()->UniqueName();
 }
 
 const FrameVisualProperties&

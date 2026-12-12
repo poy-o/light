@@ -94,11 +94,13 @@
 #include "third_party/blink/public/common/manifest/manifest.h"
 #include "third_party/blink/public/common/renderer_preferences/renderer_preferences.h"
 #include "third_party/blink/public/common/user_agent/user_agent_metadata.h"
+#include "third_party/blink/public/mojom/choosers/file_chooser.mojom.h"
 #include "third_party/blink/public/mojom/file_system_access/file_system_access_cloud_identifier.mojom.h"
 #include "third_party/blink/public/mojom/file_system_access/file_system_access_error.mojom.h"
 #include "third_party/blink/public/mojom/origin_trials/origin_trials_settings.mojom.h"
 #include "third_party/blink/public/mojom/payments/secure_payment_confirmation_service.mojom.h"
 #include "ui/base/clipboard/clipboard_metadata.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/gfx/image/image_skia.h"
 #include "ui/shell_dialogs/select_file_policy.h"
 #include "url/gurl.h"
@@ -283,8 +285,8 @@ ContentBrowserClient::DetermineAddressSpaceFromURL(const GURL& url) {
   return network::mojom::IPAddressSpace::kUnknown;
 }
 
-void ContentBrowserClient::LogWebUIUsage(
-    std::variant<WebUI*, GURL> webui_variant) {
+void ContentBrowserClient::LogWebUIUsage(const GURL& web_ui_url,
+                                         WebUI* web_ui) {
   return;
 }
 
@@ -423,10 +425,6 @@ bool ContentBrowserClient::ShouldUrlUseApplicationIsolationLevel(
   return false;
 }
 
-bool ContentBrowserClient::IsInitialWebUIURL(const GURL& url) {
-  return false;
-}
-
 bool ContentBrowserClient::IsTopChromeWebUIURL(const GURL& url) {
   return false;
 }
@@ -453,6 +451,11 @@ ContentBrowserClient::GetWebContentsFromWindowIfCaptureHandleAllowed(
 }
 
 size_t ContentBrowserClient::GetMaxRendererProcessCountOverride() {
+  return 0u;
+}
+
+size_t ContentBrowserClient::GetMaxRendererProcessCountPerShardOverride(
+    BrowserContext* browser_context) {
   return 0u;
 }
 
@@ -833,7 +836,7 @@ bool ContentBrowserClient::CanCreateWindow(
     const GURL& target_url,
     const Referrer& referrer,
     const std::string& frame_name,
-    WindowOpenDisposition disposition,
+    ui::mojom::WindowOpenDisposition disposition,
     const blink::mojom::WindowFeatures& features,
     bool user_gesture,
     bool opener_suppressed,
@@ -1619,6 +1622,14 @@ bool ContentBrowserClient::IsDragAllowedByPolicy(
     const ClipboardEndpoint& source,
     const DropData& drop_data) {
   return true;
+}
+
+void ContentBrowserClient::CheckFileChooserFilesAllowedByPolicy(
+    RenderFrameHost* render_frame_host,
+    std::vector<blink::mojom::FileChooserFileInfoPtr> files,
+    blink::mojom::FileChooserParams_Mode mode,
+    CheckFileChooserFilesAllowedCallback callback) {
+  std::move(callback).Run(std::move(files));
 }
 
 #if BUILDFLAG(ENABLE_VR)

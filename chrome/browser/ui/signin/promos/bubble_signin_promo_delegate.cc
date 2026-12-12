@@ -4,9 +4,11 @@
 
 #include "chrome/browser/ui/signin/promos/bubble_signin_promo_delegate.h"
 
+#include "base/check.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/not_fatal_until.h"
+#include "base/notreached.h"
 #include "base/task/single_thread_task_runner.h"
-#include "chrome/browser/extensions/sync/account_extension_tracker.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/signin/signin_promo_util.h"
@@ -18,13 +20,11 @@
 #include "components/signin/public/base/signin_switches.h"
 #include "components/signin/public/identity_manager/identity_utils.h"
 #include "components/sync/base/data_type.h"
-#include "components/sync/base/features.h"
 #include "components/sync/base/user_selectable_type.h"
 #include "components/sync/service/sync_service.h"
 #include "components/sync/service/sync_user_settings.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
-#include "extensions/common/extension_id.h"
 
 namespace {
 
@@ -49,7 +49,11 @@ syncer::DataType GetDataTypeFromAccessPoint(
 BubbleSignInPromoDelegate::BubbleSignInPromoDelegate(
     content::WebContents& web_contents,
     signin_metrics::AccessPoint access_point)
-    : web_contents_(web_contents.GetWeakPtr()), access_point_(access_point) {}
+    : web_contents_(web_contents.GetWeakPtr()), access_point_(access_point) {
+  CHECK(!Profile::FromBrowserContext(web_contents.GetBrowserContext())
+             ->IsOffTheRecord(),
+        base::NotFatalUntil::M165);
+}
 
 BubbleSignInPromoDelegate::~BubbleSignInPromoDelegate() = default;
 
@@ -62,9 +66,12 @@ void BubbleSignInPromoDelegate::OnSignIn(const AccountInfo& account) {
 
   // Signing in is triggered by the user interacting with the sign-in promo.
   Profile* profile =
-      Profile::FromBrowserContext(web_contents_->GetBrowserContext())
-          ->GetOriginalProfile();
+      Profile::FromBrowserContext(web_contents_->GetBrowserContext());
   CHECK(profile);
+  if (profile->IsOffTheRecord()) {
+    NOTREACHED(base::NotFatalUntil::M165);
+    profile = profile->GetOriginalProfile();
+  }
 
   if (!signin::IsSignInPromo(access_point_)) {
     signin_ui_util::EnableHistorySyncFromSingleAccountPromo(
@@ -73,8 +80,12 @@ void BubbleSignInPromoDelegate::OnSignIn(const AccountInfo& account) {
   }
 
   base::UmaHistogramEnumeration("Signin.SignInPromo.Accepted", access_point_);
-  signin_ui_util::SignInFromSingleAccountPromo(
-      profile, account.GetCoreAccountInfo(), access_point_);
+  if (signin_ui_util::SignInFromSingleAccountPromo(
+          profile, account.GetCoreAccountInfo(), access_point_) ==
+      signin_ui_util::SignInFromSingleAccountPromoResult::
+          kAlreadySignedInAsDifferentAccount) {
+    return;
+  }
   OnSignInPromoAccepted(profile);
 }
 
@@ -141,18 +152,6 @@ void BubbleSignInPromoForSyncableDataTypeDelegate::OnSignInPromoAccepted(
 
 void BubbleSignInPromoForSyncableDataTypeDelegate::
     MaybeHandleSyncableDataTypeAfterSignIn(Profile* profile) {
-  if (!base::FeatureList::IsEnabled(syncer::kUnoPhase2FollowUp) &&
-      access_point_ == signin_metrics::AccessPoint::kExtensionInstallBubble) {
-    // Make sure the `data_id_` is of the correct type.
-    CHECK(std::holds_alternative<extensions::ExtensionId>(data_id_));
-    const extensions::ExtensionId extension_id =
-        std::move(std::get<extensions::ExtensionId>(data_id_));
-
-    extensions::AccountExtensionTracker::Get(profile)
-        ->OnSignInInitiatedFromExtensionPromo(extension_id);
-    return;
-  }
-
   signin::SignedInState signed_in_state =
       signin::GetSignedInState(IdentityManagerFactory::GetForProfile(profile));
 

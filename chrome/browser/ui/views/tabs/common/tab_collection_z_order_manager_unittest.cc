@@ -11,6 +11,7 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
+#include "ui/compositor/layer.h"
 #include "ui/views/test/views_test_base.h"
 #include "ui/views/view.h"
 
@@ -19,9 +20,24 @@ namespace {
 using ZOrderLevel = TabCollectionZOrderManager::ZOrderLevel;
 using testing::ElementsAre;
 
+class FakeZOrderDelegate : public TabCollectionZOrderManager::Delegate {
+ public:
+  void set_suppress_updates(bool suppress) { suppress_updates_ = suppress; }
+
+  // TabCollectionZOrderManager::Delegate:
+  bool ShouldSuppressZOrderUpdates() const override {
+    return suppress_updates_;
+  }
+
+ private:
+  bool suppress_updates_ = false;
+};
+
 class TestZOrderContainer : public TabCollectionZOrderManager {
   METADATA_HEADER(TestZOrderContainer, TabCollectionZOrderManager)
  public:
+  explicit TestZOrderContainer(Delegate* delegate = nullptr)
+      : TabCollectionZOrderManager(delegate) {}
   using TabCollectionZOrderManager::InvalidateZOrder;
 };
 
@@ -59,14 +75,16 @@ TEST_F(TabCollectionZOrderManagerTest, SortedByZOrderLevel) {
       container.AddChildView(CreateChild(ZOrderLevel::kDefault));
   views::View* underline_child =
       container.AddChildView(CreateChild(ZOrderLevel::kGroupUnderline));
+  views::View* highlight_child =
+      container.AddChildView(CreateChild(ZOrderLevel::kGroupHighlight));
   views::View* hovered_child =
       container.AddChildView(CreateChild(ZOrderLevel::kHovered));
   views::View* selected_child =
       container.AddChildView(CreateChild(ZOrderLevel::kSelected));
 
   EXPECT_THAT(container.GetChildrenInZOrder(),
-              ElementsAre(default_child, hovered_child, selected_child,
-                          active_child, underline_child));
+              ElementsAre(highlight_child, default_child, hovered_child,
+                          selected_child, active_child, underline_child));
 }
 
 TEST_F(TabCollectionZOrderManagerTest, StableSortPreservesRelativeOrder) {
@@ -157,12 +175,16 @@ TEST_F(TabCollectionZOrderManagerTest,
   EXPECT_TRUE(
       TabCollectionZOrderManager::ShouldPropagateZOrder(ZOrderLevel::kActive));
   EXPECT_FALSE(TabCollectionZOrderManager::ShouldPropagateZOrder(
+      ZOrderLevel::kGroupHighlight));
+  EXPECT_FALSE(TabCollectionZOrderManager::ShouldPropagateZOrder(
       ZOrderLevel::kGroupUnderline));
 
+  views::View* highlight =
+      container.AddChildView(CreateChild(ZOrderLevel::kGroupHighlight));
   views::View* underline =
       container.AddChildView(CreateChild(ZOrderLevel::kGroupUnderline));
-  // Container itself should not elevate because kGroupUnderline does not
-  // propagate.
+  // Container itself should not elevate because kGroupHighlight and
+  // kGroupUnderline do not propagate.
   EXPECT_EQ(container.GetProperty(kTabZOrderKey), ZOrderLevel::kDefault);
 
   views::View* selected_tab =
@@ -170,9 +192,10 @@ TEST_F(TabCollectionZOrderManagerTest,
   // Container elevates to kSelected.
   EXPECT_EQ(container.GetProperty(kTabZOrderKey), ZOrderLevel::kSelected);
 
-  // But underline is ordered after selected_tab inside container's Z-order.
+  // Highlight is ordered before selected_tab and underline after inside
+  // container's Z-order.
   EXPECT_THAT(container.GetChildrenInZOrder(),
-              ElementsAre(selected_tab, underline));
+              ElementsAre(highlight, selected_tab, underline));
 }
 
 TEST_F(TabCollectionZOrderManagerTest, NestedContainersPropagateZOrderUpward) {
@@ -389,6 +412,210 @@ TEST_F(TabCollectionZOrderManagerTest, MultiSelectionWithActiveTabHandoff) {
   EXPECT_THAT(
       container.GetChildrenInZOrder(),
       ElementsAre(tab1_default, tab3_selected, tab4_active, tab2_selected));
+}
+
+TEST_F(TabCollectionZOrderManagerTest,
+       OnChildZOrderChangedReordersDirectChildLayers) {
+  TestZOrderContainer container;
+  container.SetPaintToLayer();
+  views::View* child1 =
+      container.AddChildView(CreateChild(ZOrderLevel::kDefault));
+  child1->SetPaintToLayer();
+  views::View* child2 =
+      container.AddChildView(CreateChild(ZOrderLevel::kDefault));
+  child2->SetPaintToLayer();
+  ASSERT_THAT(container.layer()->children(),
+              ElementsAre(child1->layer(), child2->layer()));
+
+  child1->SetProperty(kTabZOrderKey, ZOrderLevel::kActive);
+  container.OnChildZOrderChanged(child1);
+
+  EXPECT_THAT(container.layer()->children(),
+              ElementsAre(child2->layer(), child1->layer()));
+}
+
+TEST_F(TabCollectionZOrderManagerTest,
+       OnChildZOrderChangedReordersLayeredDescendantOfLayerlessChild) {
+  TestZOrderContainer container;
+  container.SetPaintToLayer();
+  views::View* child1 =
+      container.AddChildView(CreateChild(ZOrderLevel::kDefault));
+  views::View* layered_descendant =
+      child1->AddChildView(std::make_unique<views::View>());
+  layered_descendant->SetPaintToLayer();
+  views::View* child2 =
+      container.AddChildView(CreateChild(ZOrderLevel::kDefault));
+  child2->SetPaintToLayer();
+  ASSERT_EQ(child1->layer(), nullptr);
+  ASSERT_THAT(container.layer()->children(),
+              ElementsAre(layered_descendant->layer(), child2->layer()));
+
+  child1->SetProperty(kTabZOrderKey, ZOrderLevel::kActive);
+  container.OnChildZOrderChanged(child1);
+
+  EXPECT_THAT(container.layer()->children(),
+              ElementsAre(child2->layer(), layered_descendant->layer()));
+}
+
+TEST_F(TabCollectionZOrderManagerTest, InvalidateZOrderReordersChildLayers) {
+  TestZOrderContainer container;
+  container.SetPaintToLayer();
+  views::View* child1 =
+      container.AddChildView(CreateChild(ZOrderLevel::kDefault));
+  views::View* layered_descendant =
+      child1->AddChildView(std::make_unique<views::View>());
+  layered_descendant->SetPaintToLayer();
+  views::View* child2 =
+      container.AddChildView(CreateChild(ZOrderLevel::kDefault));
+  child2->SetPaintToLayer();
+  ASSERT_THAT(container.layer()->children(),
+              ElementsAre(layered_descendant->layer(), child2->layer()));
+
+  child1->SetProperty(kTabZOrderKey, ZOrderLevel::kActive);
+  container.InvalidateZOrder();
+
+  EXPECT_THAT(container.layer()->children(),
+              ElementsAre(child2->layer(), layered_descendant->layer()));
+}
+
+TEST_F(TabCollectionZOrderManagerTest,
+       NestedContainerBubbleReordersLayersInLayeredParent) {
+  TestZOrderContainer parent_container;
+  parent_container.SetPaintToLayer();
+  TestZOrderContainer* child_container =
+      parent_container.AddChildView(std::make_unique<TestZOrderContainer>());
+  views::View* nested_tab =
+      child_container->AddChildView(CreateChild(ZOrderLevel::kDefault));
+  nested_tab->SetPaintToLayer();
+  views::View* sibling =
+      parent_container.AddChildView(CreateChild(ZOrderLevel::kDefault));
+  sibling->SetPaintToLayer();
+  ASSERT_THAT(parent_container.layer()->children(),
+              ElementsAre(nested_tab->layer(), sibling->layer()));
+
+  nested_tab->SetProperty(kTabZOrderKey, ZOrderLevel::kActive);
+  child_container->OnChildZOrderChanged(nested_tab);
+  EXPECT_THAT(parent_container.layer()->children(),
+              ElementsAre(sibling->layer(), nested_tab->layer()));
+
+  nested_tab->SetProperty(kTabZOrderKey, ZOrderLevel::kDefault);
+  child_container->OnChildZOrderChanged(nested_tab);
+  EXPECT_THAT(parent_container.layer()->children(),
+              ElementsAre(nested_tab->layer(), sibling->layer()));
+}
+
+TEST_F(TabCollectionZOrderManagerTest,
+       RemovingLayeredActiveChildFromNestedContainerClearsCacheAndAllowsReAdd) {
+  TestZOrderContainer parent_container;
+  parent_container.SetPaintToLayer();
+  TestZOrderContainer* child_container =
+      parent_container.AddChildView(std::make_unique<TestZOrderContainer>());
+  views::View* sibling =
+      parent_container.AddChildView(CreateChild(ZOrderLevel::kDefault));
+  sibling->SetPaintToLayer();
+  views::View* default_child =
+      child_container->AddChildView(CreateChild(ZOrderLevel::kDefault));
+  default_child->SetPaintToLayer();
+  views::View* active_child =
+      child_container->AddChildView(CreateChild(ZOrderLevel::kActive));
+  active_child->SetPaintToLayer();
+  ASSERT_THAT(parent_container.layer()->children(),
+              ElementsAre(sibling->layer(), default_child->layer(),
+                          active_child->layer()));
+
+  child_container->RemoveChildViewT(active_child);
+
+  EXPECT_TRUE(child_container->is_z_order_cache_empty_for_testing());
+  EXPECT_THAT(parent_container.layer()->children(),
+              ElementsAre(default_child->layer(), sibling->layer()));
+
+  auto added_child_owned = std::make_unique<views::View>();
+  added_child_owned->SetProperty(kTabZOrderKey, ZOrderLevel::kDefault);
+  added_child_owned->SetPaintToLayer();
+  views::View* added_child =
+      child_container->AddChildView(std::move(added_child_owned));
+  EXPECT_THAT(child_container->GetChildrenInZOrder(),
+              ElementsAre(default_child, added_child));
+  EXPECT_THAT(parent_container.layer()->children(),
+              ElementsAre(default_child->layer(), added_child->layer(),
+                          sibling->layer()));
+}
+
+TEST_F(TabCollectionZOrderManagerTest,
+       ReorderChildViewUpdatesZOrderAndChildLayers) {
+  TestZOrderContainer container;
+  container.SetPaintToLayer();
+  views::View* child1 =
+      container.AddChildView(CreateChild(ZOrderLevel::kDefault));
+  child1->SetPaintToLayer();
+  views::View* child2 =
+      container.AddChildView(CreateChild(ZOrderLevel::kDefault));
+  child2->SetPaintToLayer();
+  ASSERT_THAT(container.GetChildrenInZOrder(), ElementsAre(child1, child2));
+  ASSERT_THAT(container.layer()->children(),
+              ElementsAre(child1->layer(), child2->layer()));
+
+  container.ReorderChildView(child2, 0);
+
+  EXPECT_THAT(container.GetChildrenInZOrder(), ElementsAre(child2, child1));
+  EXPECT_THAT(container.layer()->children(),
+              ElementsAre(child2->layer(), child1->layer()));
+}
+
+TEST_F(TabCollectionZOrderManagerTest,
+       SuppressUpdatesSkipsPropertyAndLayerUpdatesUntilInvalidated) {
+  FakeZOrderDelegate delegate;
+  TestZOrderContainer parent_container(&delegate);
+  parent_container.SetPaintToLayer();
+  TestZOrderContainer* child_container = parent_container.AddChildView(
+      std::make_unique<TestZOrderContainer>(&delegate));
+  views::View* sibling =
+      parent_container.AddChildView(CreateChild(ZOrderLevel::kSelected));
+  sibling->SetPaintToLayer();
+  views::View* default_child =
+      child_container->AddChildView(CreateChild(ZOrderLevel::kDefault));
+  default_child->SetPaintToLayer();
+  views::View* active_child =
+      child_container->AddChildView(CreateChild(ZOrderLevel::kActive));
+  active_child->SetPaintToLayer();
+
+  // Populate caches and verify initial z-order propagation and layer order.
+  ASSERT_THAT(child_container->GetChildrenInZOrder(),
+              ElementsAre(default_child, active_child));
+  ASSERT_EQ(child_container->GetProperty(kTabZOrderKey), ZOrderLevel::kActive);
+  ASSERT_EQ(parent_container.GetProperty(kTabZOrderKey), ZOrderLevel::kActive);
+  ASSERT_THAT(parent_container.layer()->children(),
+              ElementsAre(sibling->layer(), default_child->layer(),
+                          active_child->layer()));
+
+  delegate.set_suppress_updates(true);
+
+  // Removing the active child must still clear the cache so it cannot retain
+  // dangling pointers, while skipping property and layer updates.
+  child_container->RemoveChildViewT(active_child);
+  EXPECT_TRUE(child_container->is_z_order_cache_empty_for_testing());
+  EXPECT_EQ(child_container->GetProperty(kTabZOrderKey), ZOrderLevel::kActive);
+  EXPECT_EQ(parent_container.GetProperty(kTabZOrderKey), ZOrderLevel::kActive);
+  EXPECT_THAT(parent_container.layer()->children(),
+              ElementsAre(sibling->layer(), default_child->layer()));
+
+  // Changing a remaining child's z-order is also deferred while suppressed.
+  default_child->SetProperty(kTabZOrderKey, ZOrderLevel::kHovered);
+  child_container->OnChildZOrderChanged(default_child);
+  EXPECT_EQ(child_container->GetProperty(kTabZOrderKey), ZOrderLevel::kActive);
+  EXPECT_EQ(parent_container.GetProperty(kTabZOrderKey), ZOrderLevel::kActive);
+
+  delegate.set_suppress_updates(false);
+  child_container->InvalidateZOrder();
+  parent_container.InvalidateZOrder();
+
+  EXPECT_EQ(child_container->GetProperty(kTabZOrderKey), ZOrderLevel::kHovered);
+  EXPECT_EQ(parent_container.GetProperty(kTabZOrderKey),
+            ZOrderLevel::kSelected);
+  EXPECT_THAT(child_container->GetChildrenInZOrder(),
+              ElementsAre(default_child));
+  EXPECT_THAT(parent_container.layer()->children(),
+              ElementsAre(default_child->layer(), sibling->layer()));
 }
 
 }  // namespace

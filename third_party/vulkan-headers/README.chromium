@@ -2,7 +2,7 @@ Name: Vulkan API headers
 Short Name: Vulkan
 URL: https://github.com/KhronosGroup/Vulkan-Headers
 Version: N/A
-Revision: d277a0a3cda9c682708c93279f0c72cd6b0ae3f3
+Revision: 69adb3b9f65bd88e3b1794dc04dd3a9de660f13b
 Update Mechanism: Autoroll
 Security Critical: yes
 Shipped: yes

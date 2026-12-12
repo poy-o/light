@@ -585,7 +585,7 @@ chromium-metrics-reviews@google.com.
   <int value="100160" label="NetworkQualities"/>
   <int value="100161" label="(obsolete) NtpAppPageNames"/>
   <int value="100162" label="(obsolete, no longer synced) PageColors"/>
-  <int value="100163" label="PerformanceTracingEnabled"/>
+  <int value="100163" label="(obsolete) PerformanceTracingEnabled"/>
   <int value="100164" label="PluginsAlwaysOpenPdfExternally"/>
   <int value="100165" label="(obsolete) PrivacySandboxApisEnabled"/>
   <int value="100166"
@@ -1754,6 +1754,9 @@ chromium-metrics-reviews@google.com.
   <int value="2" label="Notes field is set only in the backup"/>
   <int value="3"
       label="Notes field is set only in the backup but not decryptable"/>
+  <int value="4"
+      label="Notes field is set only in the backup with a different
+             encryption key"/>
 </enum>
 
 <!-- LINT.ThenChange(/components/sync/engine/data_type_worker.h:SyncPasswordNotesStateInUpdate) -->
@@ -1964,6 +1967,47 @@ chromium-metrics-reviews@google.com.
 
 <!-- LINT.ThenChange(/components/browser_sync/sync_to_signin_migration.cc:SyncToSigninMigrationType) -->
 
+<!-- LINT.IfChange(SyncTrustedVaultCanEnrollOutcome) -->
+
+<enum name="SyncTrustedVaultCanEnrollOutcome">
+  <int value="0" label="Eligible"/>
+  <int value="1" label="Not eligible in Trusted Vault client"/>
+  <int value="2" label="Local Sync enabled"/>
+  <int value="3" label="Not signed in"/>
+  <int value="4" label="Sync transport paused"/>
+  <int value="5" label="Sync transport disabled"/>
+  <int value="6" label="Sync transport initializing"/>
+  <int value="7" label="Already Trusted Vault passphrase"/>
+  <int value="8" label="Using non-keystore passphrase"/>
+  <int value="9" label="Account capability is false"/>
+  <int value="10" label="Account capability is unknown"/>
+  <int value="11" label="Crypto user action required"/>
+  <int value="12" label="Sync reset"/>
+</enum>
+
+<!-- LINT.ThenChange(/components/sync/service/sync_service_crypto.h:SyncTrustedVaultCanEnrollOutcome) -->
+
+<!-- LINT.IfChange(SyncTrustedVaultEnrollOutcome) -->
+
+<enum name="SyncTrustedVaultEnrollOutcome">
+  <int value="0" label="Success"/>
+  <int value="1" label="Trusted Vault client enrollment failed"/>
+  <int value="2" label="Nigori passphrase transition failed"/>
+  <int value="3" label="Local Sync enabled"/>
+  <int value="4" label="Not signed in"/>
+  <int value="5" label="Sync transport paused"/>
+  <int value="6" label="Sync transport disabled"/>
+  <int value="7" label="Sync transport initializing"/>
+  <int value="8" label="Already Trusted Vault passphrase"/>
+  <int value="9" label="Using non-keystore passphrase"/>
+  <int value="10" label="Account capability is false"/>
+  <int value="11" label="Account capability is unknown"/>
+  <int value="12" label="Crypto user action required"/>
+  <int value="13" label="Sync reset"/>
+</enum>
+
+<!-- LINT.ThenChange(/components/sync/service/sync_service_crypto.h:SyncTrustedVaultEnrollOutcome) -->
+
 <!-- LINT.IfChange(SyncUserEventType) -->
 
 <enum name="SyncUserEventType">
@@ -2006,6 +2050,7 @@ chromium-metrics-reviews@google.com.
   <int value="10" label="Password Save Prompt"/>
   <int value="11" label="GPM Settings Passkey Promo Card"/>
   <int value="12" label="Passkey Unlock App Menu"/>
+  <int value="13" label="Password Autofill Dropdown"/>
 </enum>
 
 <!-- LINT.ThenChange(/components/trusted_vault/trusted_vault_client.h:TrustedVaultUserActionTrigger) -->

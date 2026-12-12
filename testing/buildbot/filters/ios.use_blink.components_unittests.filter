@@ -29,6 +29,17 @@
 -AutofillAgentTest.DidSelectSuggestion_AutocompleteEntry
 -AutofillAgentTest.FillData_UpdateWithResults
 
+# TODO(crbug.com/595840747): New AutofillAgentOtherTextFieldInputTest and
+# AutofillAgentTextFieldInputTest tests added by https://crrev.com/c/8918787
+# have been failing on iOS Blink.
+-All/AutofillAgentOtherTextFieldInputTest.ReportedWithFeatureEnabled/email
+-All/AutofillAgentOtherTextFieldInputTest.ReportedWithFeatureEnabled/number
+-All/AutofillAgentOtherTextFieldInputTest.ReportedWithFeatureEnabled/search
+-All/AutofillAgentOtherTextFieldInputTest.ReportedWithFeatureEnabled/tel
+-All/AutofillAgentOtherTextFieldInputTest.ReportedWithFeatureEnabled/url
+-All/AutofillAgentTextFieldInputTest.ReportedWithFeatureDisabled/password
+-All/AutofillAgentTextFieldInputTest.ReportedWithFeatureDisabled/text
+
 # TODO(crbug.com/40945936): Test currently fails on iOS blink. And,
 # https://crrev.com/c/5854580 changed some test type to value-parameterized
 # tests.
@@ -95,8 +106,22 @@
 -PasswordFormHelperTest.FillPasswordFormWithFillData_Success_NoFill
 -PasswordFormHelperTest.FillPasswordIntoForm_UserTypedUsername_FillFromPassword
 -PasswordFormHelperTest.FillPasswordIntoForm_UserTypedUsername_FillFromUsername
+-PasswordFormHelperTest.FillPasswordFormWithGeneratedPassword
+-PasswordFormHelperTest.FillPasswordFormWithGeneratedPassword_MalformedFillResult
 -PasswordFormHelperTest.FillUsernameAndPassword_MissingFillResultField
 -PasswordFormHelperTest.FillUsernameAndPassword_TriggerSubmission
+
+# TODO(crbug.com/595689725): New PasswordFormHelperTest tests added by
+# https://crrev.com/c/8896499 have been failing on iOS Blink.
+-PasswordFormHelperTest.ExtractPasswordFormData_FrameDestroyedDuringPendingCall
+-PasswordFormHelperTest.ExtractPasswordFormData_NullFrame
+-PasswordFormHelperTest.ExtractPasswordFormData_NullJsResult
+-PasswordFormHelperTest.FillPasswordFormWithFillData_MissingDriverFactory
+-PasswordFormHelperTest.FindPasswordFormsInFrame_FrameDestroyedDuringPendingCall
+-PasswordFormHelperTest.FindPasswordFormsInFrame_NilCompletionHandler
+-PasswordFormHelperTest.FindPasswordFormsInFrame_NullFrame
+-PasswordFormHelperTest.FindPasswordFormsInFrame_NullJsResult
+-PasswordFormHelperTest.UpdateFieldDataOnUserInput_NullFrame
 
 # TODO(crbug.com/40281649): Test currently fails on iOS blink.
 -SharedPasswordControllerTest.FillField
@@ -219,6 +244,15 @@
 -FieldLogUkmMetricTest/LogFocusedComplexFormAtFormRemoveTest.TestEmittedUKM/ablation_study
 -FieldLogUkmMetricTest/LogFocusedComplexFormAtFormRemoveTest.TestEmittedUKM/ablation_study_in_dry_run_mode
 -PrivateAiNetworkDriverIOSTest.CreateNetworkContext
+
+# TODO(crbug.com/594831220): IOSBookmarkParser calls
+# content::BrowserTaskExecutor, which web::WebTaskEnvironment does not
+# set up under USE_BLINK.
+-IOSBookmarkParserTest.BlocksInlineScriptFromRewritingDom
+-IOSBookmarkParserTest.BlocksRemoteNetworkRequests
+-IOSBookmarkParserTest.ParsesValidBookmarks
+-IOSBookmarkParserTest.ReturnsParsingFailedOnMissingFile
+-IOSBookmarkParserTest.ReturnsParsingFailedOnWebContentProcessTermination
 
 # TODO(crbug.com/538332325): PasskeyTabHelperTest have been failing on iOS blink
 # port. Some of the tests were added by https://crrev.com/c/7868131.

@@ -4,34 +4,51 @@
 
 #include "ui/views/controls/editable_combobox/editable_password_combobox.h"
 
+#include <stddef.h>
+
 #include <memory>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/raw_ref.h"
 #include "base/test/mock_callback.h"
 #include "build/build_config.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/accessibility/ax_enums.mojom.h"
+#include "ui/accessibility/ax_node_data.h"
+#include "ui/base/ime/input_method.h"
+#include "ui/base/ime/input_method_observer.h"
+#include "ui/base/ime/text_input_client.h"
 #include "ui/base/ime/text_input_flags.h"
+#include "ui/base/ime/text_input_type.h"
 #include "ui/base/models/combobox_model.h"
 #include "ui/base/models/menu_model.h"
 #include "ui/base/models/simple_combobox_model.h"
 #include "ui/events/test/event_generator.h"
 #include "ui/events/types/event_type.h"
 #include "ui/gfx/geometry/point.h"
+#include "ui/gfx/range/range.h"
 #include "ui/gfx/render_text.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/controls/button/button.h"
 #include "ui/views/controls/button/image_button.h"
 #include "ui/views/controls/editable_combobox/editable_combobox.h"
+#include "ui/views/controls/menu/menu_runner.h"
 #include "ui/views/controls/textfield/textfield.h"
+#include "ui/views/test/menu_test_utils.h"
 #include "ui/views/test/views_test_base.h"
 #include "ui/views/view.h"
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_utils.h"
+
+#if BUILDFLAG(IS_MAC)
+#include "ui/views/controls/menu/menu_closure_animation_mac.h"
+#endif
 
 namespace views {
 
@@ -62,6 +79,29 @@ class EditablePasswordComboboxTest : public ViewsTestBase {
     return combobox()->GetItemTextForTesting(index);
   }
 
+  void SelectItem(size_t index) { combobox()->OnItemSelected(index); }
+
+  ui::AXNodeData GetAccessibleNodeData() {
+    ui::AXNodeData data;
+    combobox()->GetViewAccessibility().GetAccessibleNodeData(&data);
+    return data;
+  }
+
+  void ExpectProtectedAccessibleValue(size_t expected_length) {
+    const ui::AXNodeData data = GetAccessibleNodeData();
+    EXPECT_TRUE(data.HasState(ax::mojom::State::kProtected));
+    EXPECT_EQ(data.GetString16Attribute(ax::mojom::StringAttribute::kValue),
+              std::u16string(expected_length,
+                             gfx::RenderText::kPasswordReplacementChar));
+  }
+
+  void ExpectUnprotectedAccessibleValue(std::u16string_view expected_value) {
+    const ui::AXNodeData data = GetAccessibleNodeData();
+    EXPECT_FALSE(data.HasState(ax::mojom::State::kProtected));
+    EXPECT_EQ(data.GetString16Attribute(ax::mojom::StringAttribute::kValue),
+              expected_value);
+  }
+
   // Clicks the eye button to reveal or obscure the password.
   void ClickEye() {
     ToggleImageButton* eye = combobox()->GetEyeButtonForTesting();
@@ -76,6 +116,8 @@ class EditablePasswordComboboxTest : public ViewsTestBase {
 
   Textfield& GetTextfield() { return combobox()->GetTextfield(); }
 
+  Widget* widget() { return widget_.get(); }
+
   base::MockCallback<Button::PressedCallback::Callback>* eye_mock_callback() {
     return &eye_callback_;
   }
@@ -86,6 +128,11 @@ class EditablePasswordComboboxTest : public ViewsTestBase {
 
   // Used for simulating eye button clicks.
   std::unique_ptr<ui::test::EventGenerator> generator_;
+
+#if BUILDFLAG(IS_MAC)
+  MenuClosureAnimationMac::ScopedDisableAnimationsForTesting
+      disable_closure_animations_;
+#endif
 };
 
 // Initializes the combobox with the given items.
@@ -134,6 +181,13 @@ void EditablePasswordComboboxTest::SetUp() {
 }
 
 void EditablePasswordComboboxTest::TearDown() {
+  if (widget_) {
+    if (EditablePasswordCombobox* box = combobox();
+        box && box->menu_runner_ && box->menu_runner_->IsRunning()) {
+      box->menu_runner_->Cancel();
+      test::WaitForMenuClosureAnimation();
+    }
+  }
   generator_.reset();
   if (widget_) {
     widget_->Close();
@@ -156,6 +210,8 @@ TEST_F(EditablePasswordComboboxTest, PasswordCanBeHiddenAndRevealed) {
   EXPECT_EQ(u"item1", GetItemAt(1));
   EXPECT_TRUE(GetTextfield().GetTextInputFlags() &
               ui::TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD);
+  gfx::Range range;
+  EXPECT_FALSE(GetTextfield().GetTextRange(&range));
 
   combobox()->RevealPasswords(/*revealed=*/false);
   EXPECT_FALSE(combobox()->ArePasswordsRevealed());
@@ -163,6 +219,64 @@ TEST_F(EditablePasswordComboboxTest, PasswordCanBeHiddenAndRevealed) {
   EXPECT_EQ(kObscuredPassword, GetItemAt(1));
   EXPECT_TRUE(GetTextfield().GetTextInputFlags() &
               ui::TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD);
+  EXPECT_FALSE(GetTextfield().GetTextRange(&range));
+}
+
+TEST_F(EditablePasswordComboboxTest,
+       RevealPasswordsPreservesPasswordFlagsDuringNotifications) {
+  class PasswordNotificationObserver : public ui::InputMethodObserver {
+   public:
+    explicit PasswordNotificationObserver(const ui::TextInputClient& expected)
+        : expected_(expected) {}
+
+    void OnFocus() override {}
+    void OnBlur() override {}
+    void OnCaretBoundsChanged(const ui::TextInputClient* client) override {
+      if (client == &expected_.get()) {
+        VerifyProtected(client);
+      }
+    }
+    void OnTextInputStateChanged(const ui::TextInputClient* client) override {
+      if (client == &expected_.get()) {
+        ++state_changes_;
+        VerifyProtected(client);
+      }
+    }
+    void OnInputMethodDestroyed(const ui::InputMethod* input_method) override {}
+
+    int state_changes() const { return state_changes_; }
+
+   private:
+    void VerifyProtected(const ui::TextInputClient* client) {
+      const bool is_password =
+          client->GetTextInputType() == ui::TEXT_INPUT_TYPE_PASSWORD ||
+          (client->GetTextInputFlags() & ui::TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD);
+      EXPECT_TRUE(is_password);
+      gfx::Range range;
+      EXPECT_FALSE(client->GetTextRange(&range));
+    }
+
+    const raw_ref<const ui::TextInputClient> expected_;
+    int state_changes_ = 0;
+  };
+
+  GetTextfield().RequestFocus();
+  GetTextfield().SetText(u"item0");
+
+  ui::InputMethod* input_method = widget()->GetInputMethod();
+  ASSERT_TRUE(input_method);
+  PasswordNotificationObserver observer(GetTextfield());
+  input_method->AddObserver(&observer);
+
+  combobox()->RevealPasswords(/*revealed=*/true);
+  combobox()->RevealPasswords(/*revealed=*/false);
+
+  input_method->RemoveObserver(&observer);
+  // Not all platform InputMethod implementations notify observers on
+  // OnCaretBoundsChanged() in unit tests (e.g. Mac, Fuchsia, and Windows
+  // without TSFBridge), though OnCaretBoundsChanged() is still checked above
+  // whenever fired.
+  EXPECT_GT(observer.state_changes(), 0);
 }
 
 TEST_F(EditablePasswordComboboxTest, EyeButtonClickInvokesCallback) {
@@ -178,6 +292,83 @@ TEST_F(EditablePasswordComboboxTest, NoCrashWithoutWidget) {
               ui::SimpleComboboxModel::Item(u"item1")}));
   // Showing the dropdown should silently fail.
   combobox->RevealPasswords(true);
+}
+
+TEST_F(EditablePasswordComboboxTest, AccessibleValueObscuredAndRevealed) {
+  ExpectProtectedAccessibleValue(0);
+
+  // `SetText()` masks the accessible value while obscured.
+  combobox()->SetText(u"secret");
+  ExpectProtectedAccessibleValue(6);
+
+  // Clearing text empties the accessible value while remaining protected.
+  combobox()->SetText(u"");
+  ExpectProtectedAccessibleValue(0);
+
+  // User-triggered text insertion masks the accessible value while obscured.
+  GetTextfield().InsertOrReplaceText(u"typed");
+  EXPECT_EQ(combobox()->GetText(), u"typed");
+  ExpectProtectedAccessibleValue(5);
+
+  // Revealing exposes the plaintext value and clears `kProtected`.
+  combobox()->RevealPasswords(/*revealed=*/true);
+  ExpectUnprotectedAccessibleValue(u"typed");
+
+  // Hiding re-masks the accessible value and restores `kProtected`.
+  combobox()->RevealPasswords(/*revealed=*/false);
+  ExpectProtectedAccessibleValue(5);
+}
+
+TEST_F(EditablePasswordComboboxTest, AccessibleValueMaskedOnItemSelection) {
+  SelectItem(0);
+  EXPECT_EQ(combobox()->GetText(), u"item0");
+  ExpectProtectedAccessibleValue(5);
+}
+
+TEST_F(EditablePasswordComboboxTest, AccessibleValueMaskedWhenDisabled) {
+  combobox()->SetText(u"secret");
+  combobox()->SetEnabled(false);
+  ExpectProtectedAccessibleValue(6);
+
+  combobox()->SetText(u"disabledpw");
+  ExpectProtectedAccessibleValue(10);
+
+  // Disabling an ancestor keeps the value masked and protected.
+  combobox()->SetEnabled(true);
+  combobox()->parent()->SetEnabled(false);
+  combobox()->SetText(u"ancestor");
+  ExpectProtectedAccessibleValue(8);
+}
+
+TEST_F(EditablePasswordComboboxTest,
+       RevealAndHideWhileDisabledRestoresProtectedMask) {
+  combobox()->SetText(u"secret");
+  combobox()->RevealPasswords(/*revealed=*/true);
+  ExpectUnprotectedAccessibleValue(u"secret");
+
+  combobox()->SetEnabled(false);
+  combobox()->RevealPasswords(/*revealed=*/false);
+  ExpectProtectedAccessibleValue(6);
+}
+
+TEST_F(EditablePasswordComboboxTest, AccessibleValueMaskedWhenReadOnly) {
+  GetTextfield().SetReadOnly(true);
+  combobox()->SetText(u"readonly");
+  ExpectProtectedAccessibleValue(8);
+}
+
+TEST_F(EditablePasswordComboboxTest,
+       AccessibleValueWhileRevealedThenReObscured) {
+  combobox()->RevealPasswords(/*revealed=*/true);
+  combobox()->SetText(u"visible");
+  ExpectUnprotectedAccessibleValue(u"visible");
+
+  SelectItem(0);
+  EXPECT_EQ(combobox()->GetText(), u"item0");
+  ExpectUnprotectedAccessibleValue(u"item0");
+
+  combobox()->RevealPasswords(/*revealed=*/false);
+  ExpectProtectedAccessibleValue(5);
 }
 
 }  // namespace views

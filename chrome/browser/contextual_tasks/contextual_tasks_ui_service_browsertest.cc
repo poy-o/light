@@ -4,11 +4,16 @@
 
 #include "chrome/browser/contextual_tasks/contextual_tasks_ui_service.h"
 
+#include <algorithm>
 #include <vector>
 
+#include "base/strings/string_number_conversions.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/test/values_test_util.h"
 #include "base/uuid.h"
+#include "build/build_config.h"
 #include "chrome/browser/autocomplete/aim_eligibility_service_factory.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/companion/text_finder/text_highlighter_manager.h"
@@ -20,15 +25,21 @@
 #include "chrome/browser/contextual_tasks/contextual_tasks_ui_service_delegate.h"
 #include "chrome/browser/contextual_tasks/contextual_tasks_ui_service_factory.h"
 #include "chrome/browser/contextual_tasks/contextual_tasks_utils.h"
+#include "chrome/browser/feedback/public/feedback_source.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/themes/theme_service.h"
 #include "chrome/browser/themes/theme_service_factory.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/lens/lens_media_link_handler.h"
+#include "chrome/browser/ui/side_panel/side_panel_entry.h"
+#include "chrome/browser/ui/side_panel/side_panel_entry_id.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/toasts/api/toast_id.h"
 #include "chrome/browser/ui/toasts/toast_controller.h"
 #include "chrome/browser/ui/toasts/toast_metrics.h"
+#include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/views/side_panel/side_panel.h"
+#include "chrome/browser/ui/webui/feedback/feedback_dialog.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "components/contextual_tasks/public/contextual_tasks_service.h"
@@ -38,6 +49,7 @@
 #include "components/omnibox/browser/mock_aim_eligibility_service.h"
 #include "components/omnibox/common/omnibox_features.h"
 #include "components/prefs/pref_service.h"
+#include "components/prefs/scoped_user_pref_update.h"
 #include "components/sessions/content/session_tab_helper.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/navigation_controller.h"
@@ -50,8 +62,21 @@
 #include "net/dns/mock_host_resolver.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "testing/gmock/include/gmock/gmock.h"
+#include "ui/base/base_window.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/base/page_transition_types.h"
+#include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/size.h"
+
+#if BUILDFLAG(IS_CHROMEOS)
+#include "ash/webui/os_feedback_ui/url_constants.h"
+#include "base/strings/escape.h"
+#include "base/strings/strcat.h"
+#include "chrome/browser/ash/system_web_apps/system_web_app_manager.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#include "chrome/grit/branded_strings.h"
+#include "ui/base/l10n/l10n_util.h"
+#endif
 
 namespace contextual_tasks {
 
@@ -687,6 +712,21 @@ class ContextualTasksUiServiceRearchitectureEnabledTest
         {contextual_tasks::kContextualTasksClobberActiveTab});
   }
 
+  // InProcessBrowserTest:
+  void SetUpOnMainThread() override {
+    ContextualTasksUiServiceZeroStateTestBase::SetUpOnMainThread();
+    EnsureMinimumBrowserBounds(browser());
+  }
+
+  void EnsureMinimumBrowserBounds(BrowserWindowInterface* target_browser) {
+    ui::BaseWindow* window = target_browser->GetWindow();
+    ASSERT_TRUE(window);
+    if (window->GetBounds().width() < 1000 ||
+        window->GetBounds().height() < 700) {
+      window->SetBounds(gfx::Rect(0, 0, 1000, 700));
+    }
+  }
+
   std::string GetExpectedCs(BrowserWindowInterface* browser = nullptr) {
     BrowserWindowInterface* target_browser =
         browser ? browser : this->browser();
@@ -709,10 +749,14 @@ IN_PROC_BROWSER_TEST_F(ContextualTasksUiServiceRearchitectureEnabledTest,
           browser()->GetProfile());
   GURL initial_url("https://example.com/ai-page");
   tabs::TabInterface* tab = browser()->GetTabStripModel()->GetActiveTab();
+  auto* controller = ContextualTasksPanelController::From(browser());
+  ASSERT_TRUE(controller);
+  const gfx::Size initial_viewport = controller->GetContentViewportSize();
+  ASSERT_GT(initial_viewport.width(), 0);
+  ASSERT_GT(initial_viewport.height(), 0);
 
   ui_service->StartTaskUiInSidePanel(browser(), tab, initial_url, nullptr);
 
-  auto* controller = ContextualTasksPanelController::From(browser());
   ASSERT_TRUE(base::test::RunUntil([&]() {
     return controller && controller->IsPanelOpenForContextualTask();
   }));
@@ -724,6 +768,10 @@ IN_PROC_BROWSER_TEST_F(ContextualTasksUiServiceRearchitectureEnabledTest,
   GURL expected_url =
       net::AppendOrReplaceQueryParameter(initial_url, "sourceid", "chrome");
   expected_url = net::AppendOrReplaceQueryParameter(expected_url, "ccb", "1");
+  expected_url = net::AppendOrReplaceQueryParameter(
+      expected_url, "bih", base::NumberToString(initial_viewport.height()));
+  expected_url = net::AppendOrReplaceQueryParameter(
+      expected_url, "biw", base::NumberToString(initial_viewport.width()));
   expected_url =
       net::AppendOrReplaceQueryParameter(expected_url, "cs", GetExpectedCs());
   expected_url = net::AppendOrReplaceQueryParameter(expected_url, "gsc", "2");
@@ -735,17 +783,22 @@ IN_PROC_BROWSER_TEST_F(ContextualTasksUiServiceRearchitectureEnabledTest,
 IN_PROC_BROWSER_TEST_F(ContextualTasksUiServiceRearchitectureEnabledTest,
                        StartTaskUiInSidePanel_IncognitoUsesDarkMode) {
   BrowserWindowInterface* incognito_browser = CreateIncognitoBrowser();
+  EnsureMinimumBrowserBounds(incognito_browser);
   ContextualTasksUiService* ui_service =
       ContextualTasksUiServiceFactory::GetForBrowserContext(
           incognito_browser->GetProfile());
   GURL initial_url("https://example.com/ai-page");
   tabs::TabInterface* tab =
       incognito_browser->GetTabStripModel()->GetActiveTab();
+  auto* controller = ContextualTasksPanelController::From(incognito_browser);
+  ASSERT_TRUE(controller);
+  const gfx::Size initial_viewport = controller->GetContentViewportSize();
+  ASSERT_GT(initial_viewport.width(), 0);
+  ASSERT_GT(initial_viewport.height(), 0);
 
   ui_service->StartTaskUiInSidePanel(incognito_browser, tab, initial_url,
                                      nullptr);
 
-  auto* controller = ContextualTasksPanelController::From(incognito_browser);
   ASSERT_TRUE(base::test::RunUntil([&]() {
     return controller && controller->IsPanelOpenForContextualTask();
   }));
@@ -757,6 +810,10 @@ IN_PROC_BROWSER_TEST_F(ContextualTasksUiServiceRearchitectureEnabledTest,
   GURL expected_url =
       net::AppendOrReplaceQueryParameter(initial_url, "sourceid", "chrome");
   expected_url = net::AppendOrReplaceQueryParameter(expected_url, "ccb", "1");
+  expected_url = net::AppendOrReplaceQueryParameter(
+      expected_url, "bih", base::NumberToString(initial_viewport.height()));
+  expected_url = net::AppendOrReplaceQueryParameter(
+      expected_url, "biw", base::NumberToString(initial_viewport.width()));
   expected_url = net::AppendOrReplaceQueryParameter(
       expected_url, "cs", GetExpectedCs(incognito_browser));
   expected_url = net::AppendOrReplaceQueryParameter(expected_url, "gsc", "2");
@@ -785,12 +842,20 @@ IN_PROC_BROWSER_TEST_F(ContextualTasksUiServiceRearchitectureEnabledTest,
   ASSERT_TRUE(panel_contents);
   content::WaitForLoadStop(panel_contents);
 
+  const gfx::Size open_viewport = controller->GetContentViewportSize();
+  ASSERT_GT(open_viewport.width(), 0);
+  ASSERT_GT(open_viewport.height(), 0);
+
   GURL second_url("https://example.com/ai-page-2");
   ui_service->StartTaskUiInSidePanel(browser(), tab, second_url, nullptr);
   content::WaitForLoadStop(panel_contents);
 
-  GURL expected_second_url =
-      net::AppendOrReplaceQueryParameter(second_url, "cs", GetExpectedCs());
+  GURL expected_second_url = net::AppendOrReplaceQueryParameter(
+      second_url, "bih", base::NumberToString(open_viewport.height()));
+  expected_second_url = net::AppendOrReplaceQueryParameter(
+      expected_second_url, "biw", base::NumberToString(open_viewport.width()));
+  expected_second_url = net::AppendOrReplaceQueryParameter(
+      expected_second_url, "cs", GetExpectedCs());
   expected_second_url =
       net::AppendOrReplaceQueryParameter(expected_second_url, "gsc", "2");
   expected_second_url =
@@ -831,6 +896,8 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_TRUE(handled);
 
   std::string gsc_val;
+  std::string biw_val;
+  std::string bih_val;
   ASSERT_TRUE(base::test::RunUntil([&]() {
     content::NavigationEntry* entry =
         panel_contents->GetController().GetPendingEntry()
@@ -838,8 +905,16 @@ IN_PROC_BROWSER_TEST_F(
             : panel_contents->GetController().GetVisibleEntry();
     return entry &&
            net::GetValueForKeyInQuery(entry->GetURL(), "gsc", &gsc_val) &&
-           gsc_val == "2";
+           gsc_val == "2" &&
+           net::GetValueForKeyInQuery(entry->GetURL(), "biw", &biw_val) &&
+           net::GetValueForKeyInQuery(entry->GetURL(), "bih", &bih_val);
   }));
+  int biw = 0;
+  int bih = 0;
+  ASSERT_TRUE(base::StringToInt(biw_val, &biw));
+  ASSERT_TRUE(base::StringToInt(bih_val, &bih));
+  EXPECT_GT(biw, 0);
+  EXPECT_GT(bih, 0);
 }
 
 IN_PROC_BROWSER_TEST_F(
@@ -875,6 +950,8 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_TRUE(handled);
 
   std::string gsc_val;
+  std::string biw_val;
+  std::string bih_val;
   ASSERT_TRUE(base::test::RunUntil([&]() {
     content::NavigationEntry* entry =
         panel_contents->GetController().GetPendingEntry()
@@ -882,8 +959,16 @@ IN_PROC_BROWSER_TEST_F(
             : panel_contents->GetController().GetVisibleEntry();
     return entry &&
            net::GetValueForKeyInQuery(entry->GetURL(), "gsc", &gsc_val) &&
-           gsc_val == "2";
+           gsc_val == "2" &&
+           net::GetValueForKeyInQuery(entry->GetURL(), "biw", &biw_val) &&
+           net::GetValueForKeyInQuery(entry->GetURL(), "bih", &bih_val);
   }));
+  int biw = 0;
+  int bih = 0;
+  ASSERT_TRUE(base::StringToInt(biw_val, &biw));
+  ASSERT_TRUE(base::StringToInt(bih_val, &bih));
+  EXPECT_GT(biw, 0);
+  EXPECT_GT(bih, 0);
 }
 
 IN_PROC_BROWSER_TEST_F(
@@ -928,8 +1013,10 @@ IN_PROC_BROWSER_TEST_F(
   content::WebContents* panel_contents = controller->GetActiveWebContents();
   ASSERT_TRUE(panel_contents);
 
-  GURL url("https://www.google.com/search?q=aim_test&gsc=2&hl=en&cs=" +
-           GetExpectedCs());
+  GURL url(
+      "https://www.google.com/search?q=aim_test&gsc=2&hl=en&biw=400"
+      "&bih=600&cs=" +
+      GetExpectedCs());
   content::OpenURLParams params =
       content::OpenURLParams::CreateBrowserInitiated(
           url, ui::mojom::WindowOpenDisposition::kCurrentTab,
@@ -941,6 +1028,129 @@ IN_PROC_BROWSER_TEST_F(
       /*is_mobile_ua=*/false, std::nullopt, std::nullopt,
       blink::mojom::WindowFeatures());
   EXPECT_FALSE(handled);
+}
+
+IN_PROC_BROWSER_TEST_F(
+    ContextualTasksUiServiceRearchitectureEnabledTest,
+    SidePanelNavigation_MissingViewportParams_AppendsBiwAndBih) {
+  ContextualTasksUiService* ui_service =
+      ContextualTasksUiServiceFactory::GetForBrowserContext(
+          browser()->GetProfile());
+  GURL initial_url("https://www.google.com/search?q=test");
+  tabs::TabInterface* tab = browser()->GetTabStripModel()->GetActiveTab();
+
+  ui_service->StartTaskUiInSidePanel(browser(), tab, initial_url, nullptr);
+
+  auto* controller = ContextualTasksPanelController::From(browser());
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return controller && controller->IsPanelOpenForContextualTask();
+  }));
+
+  content::WebContents* panel_contents = controller->GetActiveWebContents();
+  ASSERT_TRUE(panel_contents);
+
+  GURL url("https://www.google.com/search?q=aim_test&gsc=2&hl=en&cs=" +
+           GetExpectedCs());
+  content::OpenURLParams params =
+      content::OpenURLParams::CreateBrowserInitiated(
+          url, ui::mojom::WindowOpenDisposition::kCurrentTab,
+          ui::PAGE_TRANSITION_LINK);
+
+  const gfx::Size expected_viewport = controller->GetContentViewportSize();
+  ASSERT_GT(expected_viewport.width(), 0);
+  ASSERT_GT(expected_viewport.height(), 0);
+
+  bool handled = ui_service->HandleNavigation(
+      params, panel_contents, /*is_from_embedded_page=*/true,
+      /*from_can_create_window=*/false, /*is_same_site_or_from_ui=*/true,
+      /*is_mobile_ua=*/false, std::nullopt, std::nullopt,
+      blink::mojom::WindowFeatures());
+  EXPECT_TRUE(handled);
+
+  GURL navigated_url;
+  std::string biw_val;
+  std::string bih_val;
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    content::NavigationEntry* entry =
+        panel_contents->GetController().GetPendingEntry()
+            ? panel_contents->GetController().GetPendingEntry()
+            : panel_contents->GetController().GetVisibleEntry();
+    if (!entry) {
+      return false;
+    }
+    navigated_url = entry->GetURL();
+    std::string q_val;
+    return net::GetValueForKeyInQuery(navigated_url, "q", &q_val) &&
+           q_val == "aim_test" &&
+           net::GetValueForKeyInQuery(navigated_url, "biw", &biw_val) &&
+           net::GetValueForKeyInQuery(navigated_url, "bih", &bih_val);
+  }));
+
+  int biw = 0;
+  int bih = 0;
+  ASSERT_TRUE(base::StringToInt(biw_val, &biw));
+  ASSERT_TRUE(base::StringToInt(bih_val, &bih));
+  EXPECT_EQ(biw, expected_viewport.width());
+  EXPECT_EQ(bih, expected_viewport.height());
+
+  // Re-checking the rewritten URL does not trigger another interception.
+  content::OpenURLParams rewritten_params =
+      content::OpenURLParams::CreateBrowserInitiated(
+          navigated_url, ui::mojom::WindowOpenDisposition::kCurrentTab,
+          ui::PAGE_TRANSITION_LINK);
+  EXPECT_FALSE(ui_service->HandleNavigation(
+      rewritten_params, panel_contents, /*is_from_embedded_page=*/true,
+      /*from_can_create_window=*/false, /*is_same_site_or_from_ui=*/true,
+      /*is_mobile_ua=*/false, std::nullopt, std::nullopt,
+      blink::mojom::WindowFeatures()));
+}
+
+IN_PROC_BROWSER_TEST_F(ContextualTasksUiServiceRearchitectureEnabledTest,
+                       StartTaskUiInSidePanel_UsesPersistedSidePanelWidthPref) {
+  BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser());
+  ASSERT_TRUE(browser_view);
+  ASSERT_TRUE(browser_view->side_panel());
+  const int border_width =
+      std::max(0, browser_view->side_panel()->GetMinimumSize().width() -
+                      SidePanelEntry::kSidePanelDefaultContentWidth);
+  constexpr int kCustomContentWidth = 520;
+  {
+    ScopedDictPrefUpdate update(browser()->GetProfile()->GetPrefs(),
+                                prefs::kSidePanelIdToWidth);
+    update->Set(SidePanelEntryIdToString(SidePanelEntry::Id::kContextualTasks),
+                kCustomContentWidth + border_width);
+  }
+
+  ContextualTasksUiService* ui_service =
+      ContextualTasksUiServiceFactory::GetForBrowserContext(
+          browser()->GetProfile());
+  GURL initial_url("https://example.com/ai-page");
+  tabs::TabInterface* tab = browser()->GetTabStripModel()->GetActiveTab();
+
+  ui_service->StartTaskUiInSidePanel(browser(), tab, initial_url, nullptr);
+
+  auto* controller = ContextualTasksPanelController::From(browser());
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return controller && controller->IsPanelOpenForContextualTask();
+  }));
+
+  content::WebContents* panel_contents = controller->GetActiveWebContents();
+  ASSERT_TRUE(panel_contents);
+  content::WaitForLoadStop(panel_contents);
+
+  std::string biw_val;
+  std::string bih_val;
+  ASSERT_TRUE(net::GetValueForKeyInQuery(panel_contents->GetLastCommittedURL(),
+                                         "biw", &biw_val));
+  ASSERT_TRUE(net::GetValueForKeyInQuery(panel_contents->GetLastCommittedURL(),
+                                         "bih", &bih_val));
+  int biw = 0;
+  int bih = 0;
+  ASSERT_TRUE(base::StringToInt(biw_val, &biw));
+  ASSERT_TRUE(base::StringToInt(bih_val, &bih));
+  EXPECT_EQ(biw, kCustomContentWidth);
+  EXPECT_GT(bih, 0);
+  EXPECT_LT(bih, browser_view->height());
 }
 
 IN_PROC_BROWSER_TEST_F(ContextualTasksUiServiceRearchitectureEnabledTest,
@@ -1166,6 +1376,54 @@ IN_PROC_BROWSER_TEST_F(
   }));
 
   contextual_tasks::SetForcedEmbeddedPageHostOverride(std::nullopt);
+}
+
+IN_PROC_BROWSER_TEST_F(ContextualTasksUiServiceBrowserTest, OpenFeedbackUi) {
+  browser()->GetProfile()->GetPrefs()->SetBoolean(prefs::kUserFeedbackAllowed,
+                                                  true);
+  base::HistogramTester histogram_tester;
+  ContextualTasksUiService* ui_service =
+      ContextualTasksUiServiceFactory::GetForBrowserContext(
+          browser()->GetProfile());
+  ASSERT_NE(ui_service, nullptr);
+  const GURL page_url("https://example.com/page");
+
+#if BUILDFLAG(IS_CHROMEOS)
+  ash::SystemWebAppManager::GetForTest(browser()->GetProfile())
+      ->InstallSystemAppsForTesting();
+  const GURL expected_url(base::StrCat(
+      {ash::kChromeUIOSFeedbackUrl, "/?description_placeholder_text=",
+       base::EscapeQueryParamValue(
+           l10n_util::GetStringUTF8(IDS_LENS_SEND_FEEDBACK),
+           /*use_plus=*/false),
+       "&category_tag=cobrowse&page_url=",
+       base::EscapeQueryParamValue(page_url.spec(), /*use_plus=*/false)}));
+  content::TestNavigationObserver navigation_observer(expected_url);
+  navigation_observer.StartWatchingNewWebContents();
+
+  ui_service->OpenFeedbackUi(browser(), page_url);
+  navigation_observer.Wait();
+
+  EXPECT_EQ(FeedbackDialog::GetInstanceForTest(), nullptr);
+  EXPECT_EQ(expected_url, GlobalBrowserCollection::GetInstance()
+                              ->GetLastActiveBrowser()
+                              ->GetTabStripModel()
+                              ->GetActiveWebContents()
+                              ->GetVisibleURL());
+#else
+  ui_service->OpenFeedbackUi(browser(), page_url);
+
+  ASSERT_NE(FeedbackDialog::GetInstanceForTest(), nullptr);
+  base::DictValue dialog_args = base::test::ParseJsonDict(
+      FeedbackDialog::GetInstanceForTest()->GetDialogArgs());
+  EXPECT_EQ(dialog_args.FindStr("categoryTag"), "cobrowse");
+  EXPECT_EQ(dialog_args.FindStr("pageUrl"), page_url.spec());
+  EXPECT_EQ(dialog_args.FindStr("flow"), "regular");
+  EXPECT_EQ(dialog_args.FindInt("productId"), std::nullopt);
+#endif
+
+  histogram_tester.ExpectUniqueSample(
+      "Feedback.RequestSource", feedback::kFeedbackSourceContextualTasks, 1);
 }
 
 }  // namespace contextual_tasks

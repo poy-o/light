@@ -6,6 +6,7 @@
 
 #include <stdint.h>
 
+#include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/test/gmock_callback_support.h"
 #include "base/test/task_environment.h"
@@ -292,6 +293,167 @@ TEST_F(ManifestDemuxerTest, SeekInterruptedByError) {
   // shut down all weak_ptrs and canceled all callbacks.
   std::move(delay_cb).Run(kNoTimestamp);
   task_environment_.RunUntilIdle();
+}
+
+TEST_F(ManifestDemuxerTest, OnErrorIsTerminalAndIgnoresSubsequentCalls) {
+  ManifestDemuxer::DelayCallback delay_cb;
+  EXPECT_CALL(*mock_engine_, OnTimeUpdate(_, _, _))
+      .WillOnce([&delay_cb](base::TimeDelta, double,
+                            ManifestDemuxer::DelayCallback cb) {
+        delay_cb = std::move(cb);
+      });
+  InitializeDemuxer();
+  ASSERT_TRUE(!!delay_cb);
+
+  EXPECT_CALL(*mock_host_, OnDemuxerError(_)).Times(1);
+  manifest_demuxer_->OnError(PIPELINE_ERROR_NETWORK);
+  EXPECT_FALSE(manifest_demuxer_->has_pending_event_for_testing());
+
+  EXPECT_CALL(*mock_engine_, StartWaitingForSeek()).Times(0);
+  EXPECT_CALL(*mock_engine_, AbortPendingReads(_)).Times(0);
+  EXPECT_CALL(*mock_engine_, Seek(_, _)).Times(0);
+  manifest_demuxer_->AbortPendingReads();
+  manifest_demuxer_->StartWaitingForSeek(base::Seconds(1));
+  manifest_demuxer_->CancelPendingSeek(base::Seconds(1));
+  manifest_demuxer_->SetPlaybackRate(1.0);
+  EXPECT_TRUE(manifest_demuxer_->GetAllStreams().empty());
+
+  bool track_change_called = false;
+  manifest_demuxer_->OnTracksChanged(
+      DemuxerStream::VIDEO, std::nullopt, base::Seconds(0),
+      base::BindOnce(
+          [](bool* called, DemuxerStream* stream) {
+            EXPECT_EQ(stream, nullptr);
+            *called = true;
+          },
+          &track_change_called));
+  EXPECT_TRUE(track_change_called);
+
+  EXPECT_CALL(*this, MockSeekComplete(PipelineStatus(PIPELINE_ERROR_ABORT)))
+      .Times(1);
+  manifest_demuxer_->Seek(base::Seconds(1),
+                          base::BindOnce(&ManifestDemuxerTest::MockSeekComplete,
+                                         base::Unretained(this)));
+
+  std::move(delay_cb).Run(base::Seconds(1));
+  task_environment_.RunUntilIdle();
+  EXPECT_FALSE(manifest_demuxer_->has_next_task_for_testing());
+}
+
+TEST_F(ManifestDemuxerTest, DirectStopDuringPendingSeekResetsAndAbortsSeek) {
+  ManifestDemuxer::DelayCallback delay_cb;
+  EXPECT_CALL(*mock_engine_, OnTimeUpdate(_, _, _))
+      .WillOnce([&delay_cb](base::TimeDelta, double,
+                            ManifestDemuxer::DelayCallback cb) {
+        delay_cb = std::move(cb);
+      });
+  InitializeDemuxer();
+  ASSERT_TRUE(!!delay_cb);
+
+  EXPECT_CALL(*mock_engine_, StartWaitingForSeek()).Times(1);
+  EXPECT_CALL(*mock_engine_, Seek(_, _)).Times(0);
+  manifest_demuxer_->StartWaitingForSeek(base::Seconds(10));
+  manifest_demuxer_->Seek(base::Seconds(10),
+                          base::BindOnce(&ManifestDemuxerTest::MockSeekComplete,
+                                         base::Unretained(this)));
+  EXPECT_TRUE(manifest_demuxer_->has_pending_seek_for_testing());
+
+  manifest_demuxer_->Stop();
+  EXPECT_FALSE(manifest_demuxer_->has_pending_seek_for_testing());
+
+  EXPECT_CALL(*this, MockSeekComplete(PipelineStatus(PIPELINE_ERROR_ABORT)))
+      .Times(1);
+  manifest_demuxer_->Seek(base::Seconds(20),
+                          base::BindOnce(&ManifestDemuxerTest::MockSeekComplete,
+                                         base::Unretained(this)));
+  task_environment_.RunUntilIdle();
+}
+
+TEST(ManifestDemuxerThreadingTest, CrossThreadSeekCallsAfterOnErrorDoNotCrash) {
+  base::test::TaskEnvironment task_environment;
+  base::Thread media_thread("MediaThread");
+  ASSERT_TRUE(media_thread.Start());
+  auto media_task_runner = media_thread.task_runner();
+
+  auto media_log = std::make_unique<NiceMock<MockMediaLog>>();
+  auto mock_host = std::make_unique<NiceMock<MockDemuxerHost>>();
+  auto mock_engine = std::make_unique<MockEngine>();
+  MockEngine* engine_ptr = mock_engine.get();
+
+  auto demuxer = std::make_unique<ManifestDemuxer>(
+      media_task_runner, base::DoNothing(), std::move(mock_engine),
+      media_log.get());
+
+  EXPECT_CALL(*engine_ptr, Initialize(_, _))
+      .WillOnce(RunOnceCallback<1>(OkStatus()));
+  EXPECT_CALL(*engine_ptr, OnTimeUpdate(_, _, _))
+      .WillOnce(RunOnceCallback<2>(kNoTimestamp));
+  EXPECT_CALL(*engine_ptr, Stop()).Times(1);
+  EXPECT_CALL(*engine_ptr, StartWaitingForSeek()).Times(0);
+  EXPECT_CALL(*engine_ptr, AbortPendingReads(_)).Times(0);
+  EXPECT_CALL(*engine_ptr, Seek(_, _)).Times(0);
+  EXPECT_CALL(*mock_host, OnDemuxerError(_)).Times(1);
+
+  base::RunLoop init_and_error_loop;
+  media_task_runner->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](ManifestDemuxer* d, MockDemuxerHost* host,
+             base::OnceClosure done) {
+            base::ScopedClosureRunner quit_runner(std::move(done));
+            d->Initialize(host, base::DoNothing());
+            auto* chunk_demuxer = d->GetChunkDemuxerForTesting();
+            ASSERT_EQ(chunk_demuxer->AddId("test", "video/webm", "vorbis,vp8"),
+                      ChunkDemuxer::Status::kOk);
+            chunk_demuxer->SetTracksWatcher(
+                "test",
+                base::BindRepeating([](std::unique_ptr<MediaTracks>) {}));
+            chunk_demuxer->SetParseWarningCallback(
+                "test", base::BindRepeating([](SourceBufferParseWarning) {}));
+            scoped_refptr<DecoderBuffer> bear1 =
+                ReadTestDataFile("bear-320x240.webm");
+            ASSERT_TRUE(chunk_demuxer->AppendToParseBuffer("test", *bear1));
+            for (;;) {
+              base::TimeDelta offset;
+              auto result = chunk_demuxer->RunSegmentParserLoop(
+                  "test", base::Seconds(0), base::Seconds(10), &offset);
+              if (result != StreamParser::ParseStatus::kSuccessHasMoreData) {
+                ASSERT_EQ(result, StreamParser::ParseStatus::kSuccess);
+                break;
+              }
+            }
+            // Simulate a fatal error while suspended (host drops the error).
+            d->OnError(PIPELINE_ERROR_NETWORK);
+          },
+          base::Unretained(demuxer.get()), base::Unretained(mock_host.get()),
+          init_and_error_loop.QuitClosure()));
+  init_and_error_loop.Run();
+
+  // Main-thread calls after OnError must be dropped safely without touching a
+  // doomed WeakPtrFactory.
+  demuxer->StartWaitingForSeek(base::Seconds(5));
+  demuxer->CancelPendingSeek(base::Seconds(5));
+
+  PipelineStatus seek_status = PIPELINE_OK;
+  base::RunLoop resume_loop;
+  media_task_runner->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](ManifestDemuxer* d, PipelineStatus* out, base::OnceClosure done) {
+            d->Seek(base::Seconds(5),
+                    base::BindOnce([](PipelineStatus* out,
+                                      PipelineStatus status) { *out = status; },
+                                   out));
+            std::move(done).Run();
+          },
+          base::Unretained(demuxer.get()), base::Unretained(&seek_status),
+          resume_loop.QuitClosure()));
+  resume_loop.Run();
+  EXPECT_EQ(seek_status, PIPELINE_ERROR_ABORT);
+
+  engine_ptr = nullptr;
+  media_task_runner->DeleteSoon(FROM_HERE, std::move(demuxer));
+  media_thread.Stop();
 }
 
 TEST_F(ManifestDemuxerTest, CancelSeekAfterDemuxerBeforeEngine) {
@@ -595,6 +757,83 @@ TEST_F(ManifestDemuxerTest, RejectsAdtsSegmentEndingMidFrame) {
   // must fail rather than leaving partial frame bytes in the parser queue.
   EXPECT_FALSE(manifest_demuxer_->AppendAndParseData(
       "test", base::Seconds(10), &offset, adts_bytes.first(20u)));
+}
+
+TEST_F(ManifestDemuxerTest, ForceConfigChangeEmitsConfigChangedOnSameConfig) {
+  EXPECT_CALL(*this, MockInitComplete(_)).Times(1);
+  EXPECT_CALL(*mock_engine_, OnTimeUpdate(_, _, _))
+      .WillOnce(RunOnceCallback<2>(kNoTimestamp));
+  EXPECT_CALL(*mock_engine_, FilterDemuxerStreams(_))
+      .WillRepeatedly(ReturnArg<0>());
+  EXPECT_CALL(*mock_engine_, Initialize(_, _))
+      .WillOnce(RunOnceCallback<1>(OkStatus()));
+
+  manifest_demuxer_->Initialize(
+      mock_host_.get(), base::BindOnce(&ManifestDemuxerTest::MockInitComplete,
+                                       base::Unretained(this)));
+
+  ASSERT_TRUE(
+      manifest_demuxer_->AddRole("test", RelaxedParserSupportedType::kMP4));
+  manifest_demuxer_->SetSequenceMode("test", true);
+
+  scoped_refptr<DecoderBuffer> frag_mp4 =
+      ReadTestDataFile("bear-1280x720-av_frag.mp4");
+  base::TimeDelta offset;
+  ASSERT_TRUE(manifest_demuxer_->AppendAndParseData("test", kInfiniteDuration,
+                                                    &offset, *frag_mp4));
+
+  // Find the video stream and read its first buffer under the initial config.
+  DemuxerStream* video_stream = nullptr;
+  for (DemuxerStream* stream : manifest_demuxer_->GetAllStreams()) {
+    if (stream->type() == DemuxerStream::VIDEO) {
+      video_stream = stream;
+      break;
+    }
+  }
+  ASSERT_NE(video_stream, nullptr);
+
+  auto read_one = [&](DemuxerStream::Status* out_status) {
+    base::RunLoop loop;
+    video_stream->Read(
+        1, base::BindOnce(
+               [](DemuxerStream::Status* out, base::OnceClosure quit,
+                  DemuxerStream::Status status,
+                  DemuxerStream::DecoderBufferVector) {
+                 *out = status;
+                 std::move(quit).Run();
+               },
+               out_status, loop.QuitClosure()));
+    loop.Run();
+  };
+
+  // Re-append the exact same init+media segment after ResetParserState and
+  // ForceConfigChange. Even though the VideoDecoderConfig matches, the stream
+  // must signal kConfigChanged at the boundary.
+  manifest_demuxer_->ResetParserState("test", kInfiniteDuration, &offset);
+  manifest_demuxer_->ForceConfigChange("test");
+  ASSERT_TRUE(manifest_demuxer_->AppendAndParseData("test", kInfiniteDuration,
+                                                    &offset, *frag_mp4));
+
+  bool saw_ok_before_change = false;
+  bool saw_config_changed = false;
+  for (int i = 0; i < 500; ++i) {
+    DemuxerStream::Status status = DemuxerStream::kError;
+    read_one(&status);
+    if (status == DemuxerStream::kConfigChanged) {
+      saw_config_changed = true;
+      break;
+    }
+    ASSERT_EQ(status, DemuxerStream::kOk);
+    saw_ok_before_change = true;
+  }
+  EXPECT_TRUE(saw_ok_before_change);
+  EXPECT_TRUE(saw_config_changed);
+
+  // Reading the updated config completes the config change so reads resume.
+  EXPECT_TRUE(video_stream->video_decoder_config().IsValidConfig());
+  DemuxerStream::Status post_change_status = DemuxerStream::kError;
+  read_one(&post_change_status);
+  EXPECT_EQ(post_change_status, DemuxerStream::kOk);
 }
 #endif  // BUILDFLAG(USE_PROPRIETARY_CODECS)
 

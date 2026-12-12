@@ -126,7 +126,7 @@ class TestChromeAutofillClient : public autofill::ChromeAutofillClientIOS {
              passwordField:(BOOL)passwordField
              requiresHTTPS:(BOOL)requiresHTTPS
            jumpToNextField:(BOOL)jumpToNextField
-                actionType:(autofill::mojom::FieldActionType)actionType {
+         requiresSameFrame:(BOOL)requiresSameFrame {
 }
 - (void)autofillFormWithCredential:(ManualFillCredential*)credential
                       shouldReauth:(BOOL)shouldReauth {
@@ -218,12 +218,11 @@ class ManualFillCardMediatorTest : public PlatformTest {
   // Sets up `content_injector_` expectation for a direct chip fill of
   // `expected_value`.
   void ExpectDirectChipFill(NSString* expected_value, bool requires_https) {
-    OCMExpect([content_injector()
-        userDidPickContent:expected_value
-             passwordField:NO
-             requiresHTTPS:requires_https
-           jumpToNextField:YES
-                actionType:autofill::mojom::FieldActionType::kReplaceAll]);
+    OCMExpect([content_injector() userDidPickContent:expected_value
+                                       passwordField:NO
+                                       requiresHTTPS:requires_https
+                                     jumpToNextField:YES
+                                   requiresSameFrame:YES]);
   }
 
   // Sets up `content_injector_` and `navigation_delegate_` expectations for a
@@ -557,13 +556,11 @@ TEST_F(ManualFillCardMediatorTest, DidTapButtons_RespectsInjectionCheck) {
   OCMReject([content_injector() autofillFormWithSuggestion:[OCMArg any]
                                                    atIndex:0])
       .ignoringNonObjectArgs();
-  OCMReject(
-      [content_injector()
-          userDidPickContent:[OCMArg any]
-               passwordField:NO
-               requiresHTTPS:NO
-             jumpToNextField:NO
-                  actionType:autofill::mojom::FieldActionType::kReplaceAll])
+  OCMReject([content_injector() userDidPickContent:[OCMArg any]
+                                     passwordField:NO
+                                     requiresHTTPS:NO
+                                   jumpToNextField:NO
+                                 requiresSameFrame:NO])
       .ignoringNonObjectArgs();
   OCMReject([navigation_delegate()
                 requestFullCreditCard:[OCMArg any]

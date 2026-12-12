@@ -6,8 +6,11 @@
 
 #include "base/feature_list.h"
 #include "chrome/browser/agents/agent_service.h"
+#include "chrome/browser/origin_gating/origin_gating_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/common/chrome_features.h"
+#include "extensions/browser/extension_registry_factory.h"
+#include "extensions/browser/image_loader_factory.h"
 
 namespace agents {
 
@@ -25,7 +28,11 @@ AgentServiceFactory* AgentServiceFactory::GetInstance() {
 
 AgentServiceFactory::AgentServiceFactory()
     : ProfileKeyedServiceFactory("AgentService",
-                                 ProfileSelections::BuildForRegularProfile()) {}
+                                 ProfileSelections::BuildForRegularProfile()) {
+  DependsOn(extensions::ExtensionRegistryFactory::GetInstance());
+  DependsOn(extensions::ImageLoaderFactory::GetInstance());
+  DependsOn(origin_gating::OriginGatingServiceFactory::GetInstance());
+}
 
 AgentServiceFactory::~AgentServiceFactory() = default;
 
@@ -35,7 +42,7 @@ AgentServiceFactory::BuildServiceInstanceForBrowserContext(
   if (!base::FeatureList::IsEnabled(features::kAgents)) {
     return nullptr;
   }
-  return std::make_unique<AgentService>();
+  return std::make_unique<AgentService>(context);
 }
 
 }  // namespace agents

@@ -4,22 +4,26 @@
 
 #include "components/bookmarks/browser/bookmark_utils.h"
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include <algorithm>
 #include <array>
-#include <memory>
 #include <unordered_set>
 #include <utility>
 
+#include "base/check.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
+#include "base/functional/function_ref.h"
 #include "base/i18n/case_conversion.h"
 #include "base/i18n/string_search.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/user_metrics.h"
 #include "base/metrics/user_metrics_action.h"
+#include "base/notreached.h"
 #include "base/strings/string_util.h"
+#include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
 #include "base/uuid.h"
@@ -77,8 +81,11 @@ void CloneBookmarkNodeImpl(BookmarkModel* model,
 bool DoesBookmarkTextContainWords(const std::u16string& text,
                                   const std::vector<std::u16string>& words) {
   for (size_t i = 0; i < words.size(); ++i) {
-    if (!base::i18n::StringSearchIgnoringCaseAndAccents(words[i], text, nullptr,
-                                                        nullptr)) {
+    // Falls back to symmetric case- and accent-insensitive matching when
+    // `base::i18n::kAsymmetricDiacriticStringSearch` is disabled.
+    if (!base::i18n::StringSearch(words[i], text,
+                                  base::i18n::StringSearchSensitivity::
+                                      kCaseInsensitiveAsymmetricAccents)) {
       return false;
     }
   }
@@ -310,9 +317,7 @@ BookmarkNodesSplitByAccountAndLocal GetPermanentNodesForDisplay(
     const BookmarkModel* model) {
   BookmarkNodesSplitByAccountAndLocal permanent_nodes;
 
-  for (const auto& permanent_node : model->root_node()->children()) {
-    BookmarkNode* node = permanent_node.get();
-
+  for (const BookmarkNode* node : model->root_node()->children()) {
     // Do not include permanent nodes if they should not be visible.
     if (PruneFoldersForDisplay(model, node)) {
       continue;
@@ -541,6 +546,45 @@ const BookmarkNode* GetParentForNewNodes(BookmarkModel* model,
       GetMostRecentlyModifiedUserFolders(model);
   CHECK(!nodes.empty());
   return nodes[0];
+}
+
+void MakeTitleUnique(size_t child_count,
+                     base::FunctionRef<const BookmarkNode*(size_t)> get_child,
+                     const GURL& url,
+                     std::u16string* title) {
+  std::unordered_set<std::u16string> titles;
+  std::u16string original_title_lower = base::i18n::ToLower(*title);
+  for (size_t i = 0; i < child_count; ++i) {
+    const BookmarkNode* node = get_child(i);
+    if (node->is_url() && node->url() == url &&
+        base::StartsWith(base::i18n::ToLower(node->GetTitle()),
+                         original_title_lower, base::CompareCase::SENSITIVE)) {
+      titles.insert(node->GetTitle());
+    }
+  }
+
+  if (!titles.contains(*title)) {
+    return;
+  }
+
+  for (size_t i = 0; i < titles.size(); ++i) {
+    std::u16string new_title =
+        *title + base::ASCIIToUTF16(base::StringPrintf(" (%zu)", i + 1));
+    if (!titles.contains(new_title)) {
+      *title = std::move(new_title);
+      return;
+    }
+  }
+  NOTREACHED();
+}
+
+void MakeTitleUnique(const BookmarkNode* parent,
+                     const GURL& url,
+                     std::u16string* title) {
+  CHECK(parent);
+  MakeTitleUnique(
+      parent->children().size(),
+      [parent](size_t index) { return parent->children()[index]; }, url, title);
 }
 
 bool PruneFoldersForDisplay(const BookmarkModel* model,

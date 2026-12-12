@@ -138,7 +138,6 @@ En cas contrari, la configuració de privadesa el bloquejarà. Això permetrà q
 <translation id="1227224963052638717">Política desconeguda.</translation>
 <translation id="1227677022489889280">Indica el motiu pel qual el vols moure (obligatori)</translation>
 <translation id="1228893227497259893">Identificador d'entitat incorrecte</translation>
-<translation id="122989279399348496">Mentre tens la sessió iniciada, <ph name="DOMAIN" /> pot confirmar <ph name="EMAIL" /> en llocs web compatibles perquè no hagis de consultar la safata d'entrada</translation>
 <translation id="1230244617745022071"><ph name="SOURCE" /> (detectat automàticament)</translation>
 <translation id="1232569758102978740">Sense títol</translation>
 <translation id="1234539281285007945">El camp <ph name="FIELD_1" /> és obligatori</translation>
@@ -204,7 +203,6 @@ En cas contrari, la configuració de privadesa el bloquejarà. Això permetrà q
 <ph name="LIST_ITEM" />el teu proveïdor d'Internet
 <ph name="END_LIST" /></translation>
 <translation id="133753543318803399">País emissor</translation>
-<translation id="1337692097987160377">Comparteix aquesta pestanya</translation>
 <translation id="1339601241726513588">Domini d'inscripció:</translation>
 <translation id="1340482604681802745">Adreça de recollida</translation>
 <translation id="1343830902827845050">Inicia la sessió a Chrome</translation>
@@ -547,7 +545,6 @@ En cas contrari, la configuració de privadesa el bloquejarà. Això permetrà q
 <translation id="1919367280705858090">Obtenir ajuda amb un missatge d'error específic</translation>
 <translation id="1919526244108283799">400 x 600 mm</translation>
 <translation id="192020519938775529">{COUNT,plural, =0{Cap}=1{1 lloc}other{# llocs}}</translation>
-<translation id="192095259937375524">Botó Comparteix aquesta pestanya: activa'l per compartir aquesta pestanya mitjançant l'enllaç, creant un codi QR, fent una emissió i d'altres maneres</translation>
 <translation id="1924727005275031552">Nous</translation>
 <translation id="1927930548546198515">Chrome registra com utilitzes la funció, com ara les teves sol·licituds i el teu comportament quan acceptes o ignores els suggeriments</translation>
 <translation id="1932098463447129402">No abans</translation>
@@ -861,6 +858,7 @@ En cas contrari, la configuració de privadesa el bloquejarà. Això permetrà q
 <translation id="2413528052993050574">El servidor no ha pogut comprovar que sigui <ph name="DOMAIN" /> perquè és possible que el seu certificat de seguretat s'hagi revocat. Això pot ser a causa d'una configuració incorrecta o d'un atacant que intercepta la vostra connexió.</translation>
 <translation id="2414676293664737497">Markdown</translation>
 <translation id="2414886740292270097">Fosc</translation>
+<translation id="2425492359998362660">Sense signar</translation>
 <translation id="2429702686644080813">Inicia la sessió per desar el vídeo</translation>
 <translation id="2429716554270894715">Tela (impermeable)</translation>
 <translation id="2436186046335138073">Voleu permetre que <ph name="HANDLER_HOSTNAME" /> obri tots els enllaços de <ph name="PROTOCOL" />?</translation>
@@ -1024,6 +1022,7 @@ En cas contrari, la configuració de privadesa el bloquejarà. Això permetrà q
 <translation id="2679659833697380">La teva informació es desa al dispositiu</translation>
 <translation id="2683195745483370038">S'han trobat altres resultats</translation>
 <translation id="2686919536310834199">Envia comentaris sobre la funció Ajuda'm a escriure.</translation>
+<translation id="2687416458665007743">Obtén més informació i gestiona-ho a la configuració</translation>
 <translation id="2687555958734450033">Mida òptima</translation>
 <translation id="2688186765492306706">500 x 760 mm</translation>
 <translation id="2688969097326701645">Sí, continua</translation>
@@ -1174,6 +1173,7 @@ En cas contrari, la configuració de privadesa el bloquejarà. Això permetrà q
 <translation id="2962073860865348475">12 x 18 polzades</translation>
 <translation id="2965779286557330949">Només falten uns segons...</translation>
 <translation id="2967098518029543669">desa-la al teu Compte de Google</translation>
+<translation id="2970246374182665350">Mentre tens la sessió iniciada, <ph name="DOMAIN" /> pot confirmar <ph name="EMAIL" /> en llocs web compatibles perquè no hagis de consultar la safata d'entrada. <ph name="SETTINGS_LINK" /></translation>
 <translation id="2972581237482394796">&amp;Refés</translation>
 <translation id="2974468223369775963">Aquest IBAN no s'ha pogut desar al teu Compte de Google. S'ha desat a Chrome en aquest dispositiu. Chrome t'ho tornarà a preguntar la propera vegada que utilitzis aquest IBAN.</translation>
 <translation id="297667759942911166">Col·labora en grups de pestanyes</translation>
@@ -1312,7 +1312,6 @@ Per amagar les opcions de Paga més tard, ves a la <ph name="BEGIN_LINK" />confi
 <translation id="3196374699162453920">Codi de reserva</translation>
 <translation id="3196902089458890316">Vols compartir sempre les pestanyes rellevants per obtenir millors respostes?</translation>
 <translation id="3197136577151645743">Pot demanar permís per saber quan estàs utilitzant aquest dispositiu de manera activa</translation>
-<translation id="3201749168732432347">Ofertes i targetes de fidelització</translation>
 <translation id="3202497928925179914"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />: prem Tab i després Retorn per gestionar la informació que sincronitzes a la configuració de Chrome</translation>
 <translation id="3203025201812691413">L'URL no pot ser buit</translation>
 <translation id="320323717674993345">Cancel·la el pagament</translation>
@@ -1908,7 +1907,7 @@ Per amagar les opcions de Paga més tard, ves a la <ph name="BEGIN_LINK" />confi
 <translation id="4185037616931963178">Actualitza el número de rectificació de manera segura</translation>
 <translation id="4186035307311647330">Deixa de seguir el preu</translation>
 <translation id="4191334393248735295">Llargada</translation>
-<translation id="4195459680867822611">Botó Mostra consells per a Chrome: activa'l per obtenir informació sobre les funcions de Chrome</translation>
+<translation id="4195459680867822611">Botó Mostra Consells de Chrome: activa'l per obtenir informació sobre les funcions de Chrome</translation>
 <translation id="4195643157523330669">Obre en una pestanya nova</translation>
 <translation id="4196861286325780578">&amp;Refés el moviment</translation>
 <translation id="4199131764832701740">Afegeix el passaport a Google Wallet</translation>
@@ -2104,7 +2103,6 @@ Per amagar les opcions de Paga més tard, ves a la <ph name="BEGIN_LINK" />confi
 <translation id="447665707681730621"><ph name="BUBBLE_MESSAGE" />. <ph name="LEARN_MORE_TEXT" />.</translation>
 <translation id="4477350412780666475">Pista següent</translation>
 <translation id="4480760608050410381">Vídeo MP4</translation>
-<translation id="4487815908577379452">Emplena les ofertes i les targetes de fidelització</translation>
 <translation id="4489023393592172404">Sobre Kaku 4</translation>
 <translation id="4489977488133295402">Verifica la teva identitat per emplenar automàticament les formes de pagament</translation>
 <translation id="4490717597759821841">A7</translation>
@@ -2163,7 +2161,7 @@ Per amagar les opcions de Paga més tard, ves a la <ph name="BEGIN_LINK" />confi
 <translation id="4598556348158889687">Gestió de l'emmagatzematge</translation>
 <translation id="4599572944836204718">Paga més ràpid amb Google Pay un cop desis la targeta. Les dades de la targeta s'encripten a Google Wallet.</translation>
 <translation id="4603727370377253901">Reserves de vols</translation>
-<translation id="4607608436550361748">Mostra consells per a Chrome</translation>
+<translation id="4607608436550361748">Mostra consells de Chrome</translation>
 <translation id="460848736049414407">Bloquejat per l'administrador</translation>
 <translation id="4612631413844865947">Hi ha hagut un error en processar la comanda a <ph name="MERCHANT_ORIGIN" /> a través de <ph name="PAYMENT_APP_ORIGIN" />.</translation>
 <translation id="4612904677925722054">És possible que aquest lloc web inclogui contingut no apte per a menors. El teu pare, mare o tutor ha de dir si pots visitar-lo.</translation>
@@ -2916,6 +2914,7 @@ Per amagar les opcions de Paga més tard, ves a la <ph name="BEGIN_LINK" />confi
 <translation id="5841007907672481419">De <ph name="TYPE_1" /></translation>
 <translation id="5843987376989109187">Aquest idioma encara no s'admet.
     <ph name="BEGIN_LINK" />Més informació<ph name="END_LINK" /></translation>
+<translation id="5847430652732393677">La teva organització supervisa el trànsit de xarxa</translation>
 <translation id="5848445080378515710">Després de revisar la comanda, has d'iniciar la sessió al compte de <ph name="BNPL_ISSUER_NAME" /> o crear-ne un. Aquest compte s'enllaçarà automàticament a Google Wallet.</translation>
 <translation id="5848916806551637625">El compte de Pix s'enllaçarà a <ph name="ACCOUNT_EMAIL" />. Per desactivar la detecció de codis Pix, ves a la <ph name="BEGIN_LINK1" />configuració de Chrome<ph name="END_LINK1" />.</translation>
 <translation id="5851548754964597211">Llista de pestanyes</translation>
@@ -3344,6 +3343,7 @@ Per amagar les opcions de Paga més tard, ves a la <ph name="BEGIN_LINK" />confi
 <translation id="654687379535971584"><ph name="ORIGIN" /> - <ph name="DESTINATION" /></translation>
 <translation id="6547208576736763147">Encunyació doble a l'esquerra</translation>
 <translation id="6550245281449521513">No està permès bloquejar el ratolí</translation>
+<translation id="6550289909915742225">Ofertes i recompenses</translation>
 <translation id="6551737294564628267"><ph name="ATTRIBUTE_NAME" />, nou</translation>
 <translation id="6552244083450538912">És possible que la teva activitat sigui visible per als llocs web que visitis, la teva empresa o el teu centre educatiu i el teu proveïdor d'Internet</translation>
 <translation id="6552566579578780089">Pagaments</translation>
@@ -3832,7 +3832,6 @@ Detalls addicionals:
 <translation id="7399616692258236448">Les sol·licituds d'ubicació es bloquegen automàticament en tots els llocs web, excepte els que permetis</translation>
 <translation id="7400418766976504921">URL</translation>
 <translation id="7402375256128852434">Afegeix pestanyes recents</translation>
-<translation id="7403392780200267761">Pots compartir aquesta pestanya mitjançant l'enllaç, creant un codi QR, fent una emissió i d'altres maneres</translation>
 <translation id="7403591733719184120">El dispositiu <ph name="DEVICE_NAME" /> està gestionat</translation>
 <translation id="7404785524901232736">{NUM_SOURCES,plural, =1{S’ha suprimit el suggeriment. La font original no se suprimirà.}other{S’ha suprimit el suggeriment. Les fonts originals no se suprimiran.}}</translation>
 <translation id="7405878640835614059"><ph name="ENROLLMENT_DOMAIN" /> ha instal·lat aplicacions per obtenir funcions addicionals. Les aplicacions tenen accés a algunes de les teves dades.</translation>
@@ -4635,6 +4634,7 @@ Detalls addicionals:
 <translation id="8755125092386286553">A4x9</translation>
 <translation id="875657606603537618">contingut incrustat</translation>
 <translation id="8757526089434340176">Hi ha una oferta de Google Pay disponible</translation>
+<translation id="8757610766390556726">Emplena les ofertes i les recompenses</translation>
 <translation id="8758529215314160755">Pots editar el teu nom al teu <ph name="BEGIN_LINK" />Compte de Google<ph name="END_LINK" /> <ph name="ACCOUNT" /></translation>
 <translation id="8759274551635299824">Aquesta targeta ha caducat</translation>
 <translation id="87601671197631245">Aquest lloc web utilitza una configuració de seguretat obsoleta i, per tant, la informació que hi enviïs podria quedar exposada (per exemple, les contrasenyes, els missatges o les targetes de crèdit).</translation>
@@ -4785,7 +4785,6 @@ Detalls addicionals:
 <translation id="901834265349196618">correu electrònic</translation>
 <translation id="90196294733273307">S'ha mostrat un quadre de diàleg amb les dades de la targeta de crèdit</translation>
 <translation id="9020742383383852663">A8</translation>
-<translation id="9021429684248523859"><ph name="SHARE_THIS_PAGE_FOCUSED_FRIENDLY_MATCH_TEXT" />: prem Tab i després Retorn per compartir aquesta pestanya mitjançant l'enllaç, creant un codi QR, fent una emissió i d'altres maneres</translation>
 <translation id="902590795160480390">S'està carregant el PDF</translation>
 <translation id="9026253329950610248">Google Sites</translation>
 <translation id="9027020981272345766">Prova Chrome Enterprise Core</translation>

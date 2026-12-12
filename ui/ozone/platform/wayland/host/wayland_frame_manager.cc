@@ -6,11 +6,13 @@
 
 #include <presentation-time-client-protocol.h>
 #include <sync/sync.h>
+#include <xdg-shell-client-protocol.h>
 
 #include <cstdint>
 #include <ranges>
 #include <variant>
 
+#include "base/command_line.h"
 #include "base/containers/fixed_flat_set.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
@@ -20,6 +22,7 @@
 #include "base/trace_event/typed_macros.h"
 #include "third_party/perfetto/include/perfetto/tracing/track.h"
 #include "ui/base/ui_base_features.h"
+#include "ui/base/ui_base_switches.h"
 #include "ui/gfx/color_space.h"
 #include "ui/gfx/geometry/rect_conversions.h"
 #include "ui/gfx/geometry/rrect_f.h"
@@ -32,6 +35,8 @@
 #include "ui/ozone/platform/wayland/host/wayland_buffer_handle.h"
 #include "ui/ozone/platform/wayland/host/wayland_buffer_manager_host.h"
 #include "ui/ozone/platform/wayland/host/wayland_connection.h"
+#include "ui/ozone/platform/wayland/host/wayland_output.h"
+#include "ui/ozone/platform/wayland/host/wayland_output_manager.h"
 #include "ui/ozone/platform/wayland/host/wayland_subsurface.h"
 #include "ui/ozone/platform/wayland/host/wayland_surface.h"
 #include "ui/ozone/platform/wayland/host/wayland_window.h"
@@ -46,21 +51,18 @@ constexpr uint32_t kMaxFramesInFlight = 3u;
 // value that optimally identifies a freeze due to window occlusion so
 // that it warrants ignoring frame callbacks during tab capture.
 constexpr int kFrameCallbackTimeoutMs = 50;
-// How long an in-flight wl_surface.frame callback may go unanswered before the
-// window is reported as occluded. This runs on every compositor, not only when
-// an output is powered off. wl_surface.frame says: "A server should avoid
-// signaling the frame callbacks if the surface is not visible in any way, e.g.
-// the surface is off-screen, or completely obscured by other opaque surfaces."
-// So a window on another workspace or fully covered by other windows is also
-// reported as occluded, which is the intended semantics. This matters on
-// compositors that don't send xdg_toplevel::suspended (e.g. Weston and sway
-// with xdg_wm_base v5), including when the output enters DPMS-off. The value
-// matches Mutter's delay before sending xdg_toplevel::suspended
+// How long an in-flight wl_surface.frame callback may go unanswered before a
+// window is reported as occluded on compositors advertising xdg_wm_base < v6
+// (i.e. without xdg_toplevel::suspended, such as Weston and sway).
+// wl_surface.frame says: "A server should avoid signaling the frame callbacks
+// if the surface is not visible in any way, e.g. the surface is off-screen, or
+// completely obscured by other opaque surfaces." Armed as a second stage of
+// `frame_callback_timer_` after the 50 ms freeze timeout. The total 3 s delay
+// matches Mutter's delay before sending suspended
 // (https://gitlab.gnome.org/GNOME/mutter/-/merge_requests/3019).
-// Both this and kFrameCallbackTimeoutMs are armed for the same in-flight
-// callback: the 50 ms one only changes frame playback during tab capture,
-// while this one changes the window's visibility.
 constexpr base::TimeDelta kFrameCallbackOcclusionTimeout = base::Seconds(3);
+static_assert(kFrameCallbackOcclusionTimeout >
+              base::Milliseconds(kFrameCallbackTimeoutMs));
 
 constexpr base::TimeDelta kPresentationFlushTimerDuration =
     base::Milliseconds(160);
@@ -69,6 +71,11 @@ constexpr base::TimeDelta kPresentationFlushTimerStopThreshold =
 
 constexpr char kBoundsRectNanOrInf[] =
     "Overlay bounds_rect is invalid (NaN or infinity).";
+
+bool IsBackgroundingOccludedWindowsDisabled() {
+  return base::CommandLine::ForCurrentProcess()->HasSwitch(
+      switches::kDisableBackgroundingOccludedWindowsForTesting);
+}
 
 bool ContainsVideo(const wl::WaylandOverlayConfig& config) {
   return config.priority_hint ==
@@ -186,6 +193,16 @@ void WaylandFrameManager::RecordFrame(std::unique_ptr<WaylandFrame> frame) {
 }
 
 void WaylandFrameManager::MaybeProcessPendingFrame() {
+  const bool should_ack = ShouldAckSwapWithoutCommit();
+  if (should_ack != should_ack_swap_without_commit_) {
+    EvaluateShouldAckSwapWithoutCommit();
+    if (should_ack) {
+      // EvaluateShouldAckSwapWithoutCommit() already re-entered
+      // MaybeProcessPendingFrame() on the false -> true transition.
+      return;
+    }
+  }
+
   if (pending_frames_.empty())
     return;
 
@@ -323,7 +340,7 @@ void WaylandFrameManager::PlayBackFrame(std::unique_ptr<WaylandFrame> frame) {
       });
 
   if (should_ack_swap_without_commit_) {
-    SetFakeFeedback(frame.get());
+    SetFakeFeedback(frame.get(), base::TimeDelta());
     submitted_frames_.push_back(std::move(frame));
 
     VerifyNumberOfSubmittedFrames();
@@ -349,9 +366,8 @@ void WaylandFrameManager::PlayBackFrame(std::unique_ptr<WaylandFrame> frame) {
            wl_fixed_from_double(config.opacity) == 0)) {
         // The subsurface owning the pending frame callback is being hidden and
         // will not be presented, so allow this frame to request a replacement
-        // callback on a visible surface. Keep the occlusion state: the
-        // replacement callback takes over from the hidden one.
-        ClearFrameCallback();
+        // callback on a visible surface.
+        ResetFrameCallback();
         break;
       }
     }
@@ -573,14 +589,11 @@ std::optional<bool> WaylandFrameManager::ApplySurfaceConfigure(
       frame_callback_surface_id_ = surface->get_surface_id();
       frame_callback_frame_id_ = frame->frame_id;
       created_frame_callback = true;
-      if (frame_callback_timer_.IsRunning()) {
-        frame_callback_timer_.Reset();
-      } else {
-        frame_callback_timer_.Start(
-            FROM_HERE, base::Milliseconds(kFrameCallbackTimeoutMs), this,
-            &WaylandFrameManager::FrameCallbackTimeout);
-      }
-      MaybeStartFrameCallbackOcclusionTimer();
+      CHECK(!frame_callback_timer_.IsRunning());
+      CHECK(!frame_callback_occluded_);
+      frame_callback_timer_.Start(
+          FROM_HERE, base::Milliseconds(kFrameCallbackTimeoutMs), this,
+          &WaylandFrameManager::FrameCallbackTimeout);
       wl_callback_add_listener(wl_frame_callback_.get(),
                                &kFrameCallbackListener, this);
       needs_commit = true;
@@ -683,27 +696,17 @@ void WaylandFrameManager::HandleFrameCallback(wl_callback* callback) {
 }
 
 void WaylandFrameManager::ResetFrameCallback() {
-  ClearFrameCallback();
-  SetFrameCallbackOccluded(false);
-}
-
-void WaylandFrameManager::ClearFrameCallback() {
   wl_frame_callback_.reset();
   frame_callback_surface_id_ = 0;
   frame_callback_frame_id_ = 0;
   frame_callback_timer_.Stop();
-  frame_callback_occlusion_timer_.Stop();
+  SetFrameCallbackOccluded(false);
 }
 
-void WaylandFrameManager::MaybeStartFrameCallbackOcclusionTimer() {
-  if (!IsWaylandWindowOcclusionEnabled() || !wl_frame_callback_ ||
-      window_->IsSuspended() || frame_callback_occluded_ ||
-      frame_callback_occlusion_timer_.IsRunning()) {
-    return;
-  }
-  frame_callback_occlusion_timer_.Start(
-      FROM_HERE, kFrameCallbackOcclusionTimeout, this,
-      &WaylandFrameManager::FrameCallbackOcclusionTimeout);
+bool WaylandFrameManager::UseFrameCallbackOcclusionFallback() const {
+  return IsWaylandWindowOcclusionEnabled() &&
+         wl::get_version_of_object(connection_->shell()) <
+             XDG_TOPLEVEL_STATE_SUSPENDED_SINCE_VERSION;
 }
 
 void WaylandFrameManager::FrameCallbackOcclusionTimeout() {
@@ -740,12 +743,16 @@ void WaylandFrameManager::OnPresented(
     uint32_t flags) {
   auto* self = static_cast<WaylandFrameManager*>(data);
   CHECK(self, base::NotFatalUntil::M163);
+  // `refresh` is 0 when the compositor can't predict the next refresh, e.g.
+  // with variable refresh rate or a wlroots headless output. Fall back to the
+  // output's mode instead of letting consumers assume 60Hz.
+  const base::TimeDelta interval =
+      refresh ? base::Nanoseconds(refresh) : self->GetOutputRefreshInterval();
   self->HandlePresentationFeedback(
       presentation_feedback,
       gfx::PresentationFeedback(self->connection_->ConvertPresentationTime(
                                     tv_sec_hi, tv_sec_lo, tv_nsec),
-                                base::Nanoseconds(refresh),
-                                GetPresentationKindFlags(flags)));
+                                interval, GetPresentationKindFlags(flags)));
 }
 
 // static
@@ -1083,11 +1090,27 @@ void WaylandFrameManager::MaybeProcessSubmittedFrames() {
   UpdatePresentationFlushTimer();
 }
 
-void WaylandFrameManager::SetFakeFeedback(WaylandFrame* frame) {
+void WaylandFrameManager::SetFakeFeedback(WaylandFrame* frame,
+                                          base::TimeDelta interval) {
   CHECK(!frame->feedback.has_value() || frame->feedback->failed(),
         base::NotFatalUntil::M163);
   frame->feedback = frame->feedback.value_or(
-      gfx::PresentationFeedback(base::TimeTicks::Now(), base::TimeDelta(), 0));
+      gfx::PresentationFeedback(base::TimeTicks::Now(), interval, 0));
+}
+
+base::TimeDelta WaylandFrameManager::GetOutputRefreshInterval() const {
+  const auto* output_manager = connection_->wayland_output_manager();
+  if (!output_manager) {
+    return base::TimeDelta();
+  }
+  const auto output_id = window_->GetPreferredEnteredOutputId();
+  const WaylandOutput* output = output_id
+                                    ? output_manager->GetOutput(*output_id)
+                                    : output_manager->GetPrimaryOutput();
+  if (!output || output->GetMetrics().refresh_mhz <= 0) {
+    return base::TimeDelta();
+  }
+  return base::Seconds(1000) / output->GetMetrics().refresh_mhz;
 }
 
 void WaylandFrameManager::ProcessOldSubmittedFrame(WaylandFrame* frame) {
@@ -1103,7 +1126,7 @@ void WaylandFrameManager::ProcessOldSubmittedFrame(WaylandFrame* frame) {
   // feedback has already been set (e.g. when acking swaps without commit or
   // discarding a frame).
   if (!connection_->presentation() && !frame->feedback.has_value()) {
-    SetFakeFeedback(frame);
+    SetFakeFeedback(frame, GetOutputRefreshInterval());
   }
 }
 
@@ -1151,6 +1174,14 @@ void WaylandFrameManager::FrameCallbackTimeout() {
   DVLOG(1) << "surface=" << window_->root_surface()->get_surface_id()
            << " frame callback timed out";
   frame_callback_freeze_detected_ = true;
+  if (wl_frame_callback_ && !frame_callback_occluded_ &&
+      UseFrameCallbackOcclusionFallback()) {
+    frame_callback_timer_.Start(
+        FROM_HERE,
+        kFrameCallbackOcclusionTimeout -
+            base::Milliseconds(kFrameCallbackTimeoutMs),
+        this, &WaylandFrameManager::FrameCallbackOcclusionTimeout);
+  }
   EvaluateShouldSkipFrameCallbacks();
 }
 
@@ -1186,15 +1217,25 @@ void WaylandFrameManager::FreezeTimeout() {
 void WaylandFrameManager::Hide() {
   if (wl_frame_callback_) {
     ResetFrameCallback();
-    // Mutter sometimes does not call buffer.release if wl_surface role is
-    // destroyed, causing graphics freeze. Manually release them and trigger
-    // OnSubmission callbacks.
-    if (!submitted_frames_.empty()) {
-      for (auto& submitted : submitted_frames_.back()->submitted_buffers) {
-        submitted.second->OnExplicitRelease(submitted.first);
-      }
-      submitted_frames_.back()->submitted_buffers.clear();
-      submitted_frames_.back()->feedback = gfx::PresentationFeedback::Failure();
+  }
+
+  // Some compositors keep buffers of an unmapped surface until the wl_surface
+  // itself is destroyed (Mutter can skip buffer.release when the role is
+  // destroyed, libweston keeps the last painted buffer when a newer one was
+  // pending at the null commit). The root surface is reused after Show(), so
+  // every buffer still held by a submitted frame must be released and its
+  // OnSubmission fired, or OnSubmission for later frames never ships and the
+  // window never reappears.
+  for (auto& frame : submitted_frames_) {
+    if (frame->submitted_buffers.empty()) {
+      continue;
+    }
+    for (auto& submitted : frame->submitted_buffers) {
+      submitted.second->OnExplicitRelease(submitted.first);
+    }
+    frame->submitted_buffers.clear();
+    if (!frame->presentation_acked) {
+      frame->feedback = gfx::PresentationFeedback::Failure();
     }
   }
 
@@ -1242,28 +1283,38 @@ void WaylandFrameManager::OnWindowSuspensionChanged() {
            << " surface=" << window_->root_surface()->get_surface_id()
            << " is_suspended=" << window_->IsSuspended();
   EvaluateShouldAckSwapWithoutCommit();
-  if (window_->IsSuspended()) {
-    frame_callback_occlusion_timer_.Stop();
-  } else {
-    SetFrameCallbackOccluded(false);
-    MaybeStartFrameCallbackOcclusionTimer();
-  }
 }
 
-void WaylandFrameManager::OnWindowVisibilityChanged() {
-  DVLOG(1) << __func__ << " surface=" << GetRootSurfaceId()
-           << " is_visible=" << window_->IsVisible();
-  EvaluateShouldAckSwapWithoutCommit();
+bool WaylandFrameManager::ShouldAckSwapWithoutCommit() const {
+  const bool suspended = window_->IsSuspended();
+  const bool hidden = !window_->IsVisible();
+  // A hidden window has no shell role: Hide() unmaps it and clears
+  // received_configure_event_, so no configure event and no frame callback
+  // will arrive while it stays hidden. Holding its frames would stall the
+  // swap ack forever and freeze frame production (viz treats an unacked swap
+  // as a busy GPU), deadlocking embedders that wait for the first paint of a
+  // hidden window before showing it and starving video capture. Ack those
+  // swaps without committing so viz keeps advancing, matching X11 which acks
+  // swaps while hidden. The configure check excludes a deferred hide, which
+  // keeps the window mapped and committing until its activation token is used.
+  const bool ack_for_no_shell_role =
+      hidden && !window_->received_configure_event();
+  // Video capture needs frames even while the compositor throttles a suspended
+  // window.
+  const bool ack_for_capture = video_capture_count_ > 0 && suspended;
+  // --disable-backgrounding-occluded-windows only affects occluded windows,
+  // not hidden ones, matching WebContentsImpl.
+  const bool ack_for_occluded =
+      suspended && !hidden && IsBackgroundingOccludedWindowsDisabled();
+  return ack_for_no_shell_role || ack_for_capture || ack_for_occluded;
 }
 
 void WaylandFrameManager::EvaluateShouldAckSwapWithoutCommit() {
   bool prev_should_ack_swap_without_commit = should_ack_swap_without_commit_;
-  should_ack_swap_without_commit_ =
-      video_capture_count_ > 0 &&
-      (window_->IsSuspended() || !window_->IsVisible());
+  should_ack_swap_without_commit_ = ShouldAckSwapWithoutCommit();
   if (begin_frame_source_) {
-    // Frames acked without commit still feed the video capturer, so keep
-    // producing them while suspended.
+    // Frames acked without commit still feed the video capturer or an
+    // unthrottled occluded window, so keep producing them while suspended.
     begin_frame_source_->SetProductionSuspended(
         window_->IsSuspended() && !should_ack_swap_without_commit_);
   }
@@ -1277,7 +1328,7 @@ void WaylandFrameManager::EvaluateShouldAckSwapWithoutCommit() {
       for (auto& frame : submitted_frames_) {
         frame->submitted_buffers.clear();
         if (!frame->feedback.has_value() || frame->feedback->failed()) {
-          SetFakeFeedback(frame.get());
+          SetFakeFeedback(frame.get(), base::TimeDelta());
         }
       }
     }
@@ -1314,7 +1365,8 @@ void WaylandFrameManager::EvaluateShouldSkipFrameCallbacks() {
   // [3]
   // https://gitlab.gnome.org/GNOME/mutter/-/merge_requests/3019/diffs#0d2bb2c9a5b108a9e8d01556d3f3bf5d3e4ecca2_115_117
   should_skip_frame_callbacks_ =
-      video_capture_count_ > 0 && frame_callback_freeze_detected_;
+      (video_capture_count_ > 0 || IsBackgroundingOccludedWindowsDisabled()) &&
+      frame_callback_freeze_detected_;
 
   if (!prev_skip_frame_callbacks && should_skip_frame_callbacks_) {
     DVLOG(1) << "surface=" << window_->root_surface()->get_surface_id()

@@ -30,7 +30,7 @@ BASE_FEATURE(kSensorsAskByDefault, base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kSensorPrivacyMitigations, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Enables delivering sensor readings via Mojo IPC instead of shared memory.
-BASE_FEATURE(kSensorsOverMojo, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kSensorsOverMojo, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Expose serial port logical connection state and dispatch connection events
 // for Bluetooth serial ports when the Bluetooth device connection state
@@ -75,12 +75,6 @@ BASE_FEATURE(kWebUsbEnforceStandardRequestAllowlist,
 // already claimed interfaces, and avoids overwriting endpoint mapping entries.
 // See crbug.com/513167952.
 BASE_FEATURE(kWebUsbHardenEndpointAliasing, base::FEATURE_ENABLED_BY_DEFAULT);
-
-// When enabled, resetting a USB device drops the active configuration back to
-// 0 (unconfigured) and clears claimed interfaces, endpoints, and detached
-// interface state.
-BASE_FEATURE(kWebUsbResetInvalidatesConfiguration,
-             base::FEATURE_DISABLED_BY_DEFAULT);
 
 // When enabled, accessing the navigator.hid attribute does not prevent the
 // frame from entering the back forward cache.

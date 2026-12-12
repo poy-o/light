@@ -21,6 +21,7 @@
 #include "crypto/sha2.h"
 #include "net/base/features.h"
 #include "net/cert/chrome_root_store_mtc_ca_certificate.h"
+#include "net/cert/internal/chrome_root_store_data.h"
 #include "net/cert/root_store_proto_lite/root_store.pb.h"
 #include "net/cert/root_store_proto_lite/signer_set.pb.h"
 #include "net/cert/time_conversions.h"
@@ -33,28 +34,15 @@
 #include "third_party/boringssl/src/include/openssl/mem.h"
 #include "third_party/boringssl/src/include/openssl/pool.h"
 #include "third_party/boringssl/src/pki/cert_errors.h"
+#include "third_party/boringssl/src/pki/input.h"
 #include "third_party/boringssl/src/pki/parsed_certificate.h"
 #include "third_party/boringssl/src/pki/path_builder.h"
+#include "third_party/boringssl/src/pki/signature_algorithm.h"
 #include "third_party/boringssl/src/pki/trust_store.h"
 
 namespace net {
 
 namespace {
-
-std::optional<bssl::SignatureAlgorithm>
-SignerSignatureAlgorithmToBsslSignatureAlgorithm(
-    chrome_root_store::SignatureAlgorithm signature_algorithm) {
-  switch (signature_algorithm) {
-    case chrome_root_store::SIGNATURE_ALGORITHM_ML_DSA44:
-      return bssl::SignatureAlgorithm::kMldsa44;
-    case chrome_root_store::SIGNATURE_ALGORITHM_ML_DSA65:
-      return bssl::SignatureAlgorithm::kMldsa65;
-    case chrome_root_store::SIGNATURE_ALGORITHM_ML_DSA87:
-      return bssl::SignatureAlgorithm::kMldsa87;
-    default:
-      return std::nullopt;
-  }
-}
 
 // Returns an MTC CA certificate for `issuer`, or nullptr on error.
 std::shared_ptr<const bssl::ParsedCertificate> CreateMtcCaCertificate(
@@ -69,6 +57,49 @@ std::shared_ptr<const bssl::ParsedCertificate> CreateMtcCaCertificate(
   return bssl::ParsedCertificate::Create(
       std::move(der), x509_util::DefaultParseCertificateOptions(),
       /*errors=*/nullptr);
+}
+
+// Returns whether `cert` is an MTC CA certificate matching `issuer`'s CA ID, CA
+// cosigner signature algorithm, and CA cosigner key.
+bool IsMtcCaCertificateFor(const bssl::ParsedCertificate& cert,
+                           const Signer& issuer) {
+  if (!cert.mtc_ca_info() ||
+      cert.mtc_ca_info()->ca_id != bssl::der::Input(issuer.base_id)) {
+    return false;
+  }
+  if (auto cosign_sigalg = bssl::ParseSignatureAlgorithm(
+          cert.mtc_ca_info()->ca_cosign_algorithm_tlv);
+      !cosign_sigalg || *cosign_sigalg != issuer.signature_algorithm) {
+    return false;
+  }
+  return cert.tbs().spki_tlv ==
+         bssl::der::Input(x509_util::CryptoBufferAsSpan(issuer.key.get()));
+}
+
+// Returns the MTC CA certificate for `issuer`, or nullptr on error. If the
+// compiled-in MTC CA certificate for `issuer` matches, it is used without
+// copying. Otherwise, such as for an issuer from a component update that does
+// not match the compiled-in data, the certificate is built from its fields.
+//
+// Both are encoded by EncodeChromeRootStoreMtcCaCertificate(), which depends
+// only on the CA ID, signature algorithm, and key, so a matching compiled-in
+// certificate is byte-for-byte identical to the one that would be built. This
+// keeps the memory savings independent of component-updated serial number
+// restrictions, which are never encoded in the certificate.
+std::shared_ptr<const bssl::ParsedCertificate> GetMtcCaCertificate(
+    const Signer& issuer) {
+  if (std::optional<base::span<const uint8_t>> compiled_cert =
+          FindCompiledMtcCaCert(issuer.base_id)) {
+    // This is safe since the certificate is compiled in and static.
+    std::shared_ptr<const bssl::ParsedCertificate> cert =
+        bssl::ParsedCertificate::Create(
+            x509_util::CreateCryptoBufferFromStaticDataUnsafe(*compiled_cert),
+            x509_util::DefaultParseCertificateOptions(), /*errors=*/nullptr);
+    if (cert && IsMtcCaCertificateFor(*cert, issuer)) {
+      return cert;
+    }
+  }
+  return CreateMtcCaCertificate(issuer);
 }
 
 }  // namespace
@@ -385,21 +416,6 @@ TrustStoreChrome::AnchorExtraData& TrustStoreChrome::AnchorExtraData::operator=(
 TrustStoreChrome::AnchorExtraData& TrustStoreChrome::AnchorExtraData::operator=(
     TrustStoreChrome::AnchorExtraData&& other) = default;
 
-TrustStoreChrome::MtcAnchorExtraData::MtcAnchorExtraData(Signer signer_config)
-    : signer_config(std::move(signer_config)) {}
-TrustStoreChrome::MtcAnchorExtraData::~MtcAnchorExtraData() = default;
-
-TrustStoreChrome::MtcAnchorExtraData::MtcAnchorExtraData(
-    const TrustStoreChrome::MtcAnchorExtraData& other) = default;
-TrustStoreChrome::MtcAnchorExtraData::MtcAnchorExtraData(
-    TrustStoreChrome::MtcAnchorExtraData&& other) = default;
-TrustStoreChrome::MtcAnchorExtraData&
-TrustStoreChrome::MtcAnchorExtraData::operator=(
-    const TrustStoreChrome::MtcAnchorExtraData& other) = default;
-TrustStoreChrome::MtcAnchorExtraData&
-TrustStoreChrome::MtcAnchorExtraData::operator=(
-    TrustStoreChrome::MtcAnchorExtraData&& other) = default;
-
 TrustStoreChrome::TrustStoreChrome()
     : TrustStoreChrome(ChromeRootStoreData::CreateFromCompiledRootStore(),
                        /*mtc_metadata=*/nullptr,
@@ -419,6 +435,7 @@ TrustStoreChrome::TrustStoreChrome(
     const ChromeRootStoreMtcMetadata* mtc_metadata,
     ConstraintOverrideMap override_constraints)
     : override_constraints_(std::move(override_constraints)) {
+  // `trust_anchors` contains only classical roots.
   for (const auto& anchor : root_store_data.trust_anchors()) {
     if (anchor.crs_root_id || !anchor.constraints.empty()) {
       TrustStoreChrome::AnchorExtraData trust_store_anchor_data;
@@ -446,11 +463,11 @@ TrustStoreChrome::TrustStoreChrome(
     eutl_trust_store_.AddTrustAnchor(anchor.certificate);
   }
 
+  // MTC CAs are found in `signer_set`.
   if (root_store_data.signer_set()) {
     for (const auto& issuer : root_store_data.signer_set()->trusted_issuers()) {
-      TrustStoreChrome::MtcAnchorExtraData trust_store_anchor_data(issuer);
-
       std::vector<bssl::LogTrustedSubtrees> trusted_subtrees;
+      base::flat_map<uint64_t, uint64_t> revoked_serials;
       if (mtc_metadata) {
         auto it = mtc_metadata->mtc_anchor_data().find(issuer.base_id);
         if (it != mtc_metadata->mtc_anchor_data().end()) {
@@ -460,8 +477,7 @@ TrustStoreChrome::TrustStoreChrome(
               it->second;
 
           trusted_subtrees = mtc_anchor_data.trusted_subtrees;
-          trust_store_anchor_data.revoked_serials =
-              mtc_anchor_data.revoked_serials;
+          revoked_serials = mtc_anchor_data.revoked_serials;
         }
       }
 
@@ -469,14 +485,14 @@ TrustStoreChrome::TrustStoreChrome(
       // ParseAndFilterSigner, so we don't need to cleanly handle them here.
       CHECK_EQ(issuer.spec_version, chrome_root_store::SPEC_VERSION_DRAFT07);
       std::shared_ptr<const bssl::ParsedCertificate> mtc_ca_cert =
-          CreateMtcCaCertificate(issuer);
+          GetMtcCaCertificate(issuer);
       bssl::CertificateTrust mtc_ca_trust =
           bssl::CertificateTrust::ForTrustAnchor();
       mtc_ca_trust.trusted_subtrees =
           bssl::TrustedSubtreeSet::Create(std::move(trusted_subtrees));
       // Skip invalid issuers and issuers with the same CA ID as an earlier one.
       if (!mtc_ca_cert || !mtc_ca_trust.trusted_subtrees ||
-          GetMTCAnchorData(issuer.base_id)) {
+          mtc_ca_lookup_map_.contains(base::as_string_view(issuer.base_id))) {
         // TODO(crbug.com/452986180): ignoring an invalid issuer at this point
         // isn't ideal. The way code is structured now makes that a bit hard to
         // handle a failure here properly since if it got this far the
@@ -492,10 +508,20 @@ TrustStoreChrome::TrustStoreChrome(
         continue;
       }
 
+      TrustStoreChrome::AnchorExtraData anchor_data;
+      anchor_data.crs_root_id = issuer.crs_root_id;
+      anchor_data.constraints = issuer.constraints;
+      anchor_data.signer_config = issuer;
+      anchor_data.revoked_serials = std::move(revoked_serials);
+      auto der_cert = base::as_string_view(mtc_ca_cert->der_cert());
+      anchor_extra_data_[der_cert] = std::move(anchor_data);
+
+      mtc_ca_lookup_map_[base::as_string_view(
+          mtc_ca_cert->mtc_ca_info()->ca_id)] =
+          std::make_pair(base::as_string_view(mtc_ca_cert->tbs().spki_tlv),
+                         der_cert);
       trust_store_.AddCertificate(std::move(mtc_ca_cert),
                                   std::move(mtc_ca_trust));
-      mtc_anchor_extra_data_.emplace(issuer.base_id,
-                                     std::move(trust_store_anchor_data));
     }
 
     signer_set_timestamp_ = root_store_data.signer_set()->timestamp();
@@ -619,29 +645,12 @@ bssl::CertificateTrust TrustStoreChrome::GetTrust(
 }
 
 bool TrustStoreChrome::Contains(const bssl::ParsedCertificate* cert) const {
-  if (cert->mtc_ca_info()) {
-    // MTC CAs are trusted if and only if they have `mtc_anchor_extra_data_`.
-    // TODO(crbug.com/575507260): Match MTC CA certificates by DER, like other
-    // certificates.
-    return GetMTCAnchorData(cert->mtc_ca_info()->ca_id);
-  }
   return trust_store_.Contains(cert);
 }
 
-std::optional<int32_t> TrustStoreChrome::GetCrsRootIdForMTC(
-    const bssl::ParsedCertificate* mtc_ca_cert) const {
-  const MtcAnchorExtraData* anchor_data =
-      GetMTCAnchorData(mtc_ca_cert->mtc_ca_info()->ca_id);
-  if (!anchor_data) {
-    return {};
-  }
-
-  return anchor_data->signer_config.crs_root_id;
-}
-
-std::optional<int32_t> TrustStoreChrome::GetCrsRootIdForClassicalCert(
-    const bssl::ParsedCertificate* cert) const {
-  const AnchorExtraData* anchor_data = GetAnchorData(cert);
+std::optional<int32_t> TrustStoreChrome::GetCrsRootIdForCert(
+    const bssl::CertPathBuilderResultPath* path) const {
+  const AnchorExtraData* anchor_data = GetAnchorData(path->certs.back().get());
   if (!anchor_data) {
     return {};
   }
@@ -649,71 +658,57 @@ std::optional<int32_t> TrustStoreChrome::GetCrsRootIdForClassicalCert(
   return anchor_data->crs_root_id;
 }
 
-std::optional<int32_t> TrustStoreChrome::GetCrsRootIdForCert(
+base::span<const ChromeRootCertConstraints>
+TrustStoreChrome::GetConstraintsForCert(
     const bssl::CertPathBuilderResultPath* path) const {
   const bssl::ParsedCertificate* root = path->certs.back().get();
-  if (root->mtc_ca_info()) {
-    return GetCrsRootIdForMTC(root);
-  }
-  return GetCrsRootIdForClassicalCert(root);
-}
-
-base::span<const ChromeRootCertConstraints>
-TrustStoreChrome::GetConstraintsForMTC(
-    const bssl::ParsedCertificate* mtc_ca_cert) const {
-  const MtcAnchorExtraData* anchor_data =
-      GetMTCAnchorData(mtc_ca_cert->mtc_ca_info()->ca_id);
-  if (!anchor_data) {
-    return {};
-  }
-
-  // TODO(crbug.com/452986180): support constraint overrides for MTC anchors.
-
-  return anchor_data->signer_config.constraints;
-}
-
-base::span<const ChromeRootCertConstraints>
-TrustStoreChrome::GetConstraintsForClassicalCert(
-    const bssl::ParsedCertificate* cert) const {
   if (!override_constraints_.empty()) {
     const std::array<uint8_t, crypto::kSHA256Length> cert_hash =
-        crypto::SHA256Hash(cert->der_cert());
+        crypto::SHA256Hash(root->der_cert());
     auto it = override_constraints_.find(cert_hash);
     if (it != override_constraints_.end()) {
       return it->second;
     }
   }
 
-  const AnchorExtraData* anchor_data = GetAnchorData(cert);
+  const AnchorExtraData* anchor_data = GetAnchorData(root);
   if (anchor_data) {
     return anchor_data->constraints;
   }
   return {};
 }
 
-base::span<const ChromeRootCertConstraints>
-TrustStoreChrome::GetConstraintsForCert(
+base::optional_ref<const Signer> TrustStoreChrome::GetSignerConfigForCert(
     const bssl::CertPathBuilderResultPath* path) const {
-  const bssl::ParsedCertificate* root = path->certs.back().get();
-  if (root->mtc_ca_info()) {
-    return GetConstraintsForMTC(root);
+  const AnchorExtraData* anchor_data = GetAnchorData(path->certs.back().get());
+  if (!anchor_data) {
+    return std::nullopt;
   }
-  return GetConstraintsForClassicalCert(root);
+
+  return anchor_data->signer_config;
+}
+
+const TrustStoreChrome::AnchorExtraData*
+TrustStoreChrome::GetMtcCaDataForRevocation(
+    const bssl::ParsedCertificate& mtc_ca_cert) const {
+  if (!mtc_ca_cert.mtc_ca_info()) {
+    return nullptr;
+  }
+  auto it = mtc_ca_lookup_map_.find(
+      base::as_string_view(mtc_ca_cert.mtc_ca_info()->ca_id));
+  if (it == mtc_ca_lookup_map_.end() ||
+      it->second.first != base::as_string_view(mtc_ca_cert.tbs().spki_tlv)) {
+    return nullptr;
+  }
+  auto anchor_it = anchor_extra_data_.find(it->second.second);
+  CHECK(anchor_it != anchor_extra_data_.end());
+  return &anchor_it->second;
 }
 
 const TrustStoreChrome::AnchorExtraData* TrustStoreChrome::GetAnchorData(
     const bssl::ParsedCertificate* cert) const {
   auto it = anchor_extra_data_.find(base::as_string_view(cert->der_cert()));
   if (it == anchor_extra_data_.end()) {
-    return nullptr;
-  }
-  return &it->second;
-}
-
-const TrustStoreChrome::MtcAnchorExtraData* TrustStoreChrome::GetMTCAnchorData(
-    base::span<const uint8_t> ca_id) const {
-  auto it = mtc_anchor_extra_data_.find(ca_id);
-  if (it == mtc_anchor_extra_data_.end()) {
     return nullptr;
   }
   return &it->second;
@@ -890,15 +885,14 @@ bool TrustStoreChrome::IsMtcCosignerPolicySatisfied(
     return false;
   }
 
-  const TrustStoreChrome::MtcAnchorExtraData* mtc_anchor_data =
-      GetMTCAnchorData(mtc_ca_cert.mtc_ca_info()->ca_id);
-  if (!mtc_anchor_data) {
+  const AnchorExtraData* ca_data = GetAnchorData(&mtc_ca_cert);
+  if (!ca_data || !ca_data->signer_config) {
     NetLogCosignerPolicyResult(false, "CA data missing",
                                valid_additional_cosigners, cosigner_status,
                                net_log);
     return false;
   }
-  const Signer& ca_signer = mtc_anchor_data->signer_config;
+  const Signer& ca_signer = *ca_data->signer_config;
 
   std::string ca_operator =
       GetOperatorForSignerIfUsableAtTime(ca_signer, cert_not_before);

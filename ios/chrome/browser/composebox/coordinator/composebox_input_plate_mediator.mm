@@ -113,6 +113,7 @@
 #import "ios/chrome/browser/url_loading/model/url_loading_params.h"
 #import "ios/chrome/browser/url_loading/model/url_loading_util.h"
 #import "ios/chrome/browser/voice/model/voice_search_navigations_tab_helper.h"
+#import "ios/chrome/browser/voice/model/voice_search_url_rewriter.h"
 #import "ios/chrome/common/NSString+Chromium.h"
 #import "ios/chrome/common/ui/favicon/favicon_attributes.h"
 #import "ios/chrome/common/ui/util/image_util.h"
@@ -1210,6 +1211,10 @@ lens::ImageEncodingOptions GetDefaultImageEncodingOptions() {
     case contextual_search::ContextUploadStatus::kProcessingSuggestSignalsReady:
       // Signals are ready, we are no longer waiting.
       _awaitingAttachmentSignals = NO;
+      // The signals can be ready as soon as the upload starts, before the
+      // context change is notified, so notifies it first for the reloaded
+      // suggestions to see the attachment.
+      [self notifyContextChanged];
       [self reloadSuggestions];
       break;
     case contextual_search::ContextUploadStatus::kNotUploaded:
@@ -1284,11 +1289,13 @@ lens::ImageEncodingOptions GetDefaultImageEncodingOptions() {
 
   [_items removeItem:item];
 
+  // Notifies the context change first, so the reloaded suggestions see the
+  // input state without the item (e.g. Create Images without an image).
+  [self notifyContextChanged];
+
   if (_contextualSearchSession) {
     [self reloadSuggestions];
   }
-
-  [self notifyContextChanged];
 }
 
 // Returns whether `item`'s URL is equivalent to the current visible URL of the
@@ -2222,6 +2229,9 @@ lens::ImageEncodingOptions GetDefaultImageEncodingOptions() {
 - (void)didCreateSearchURL:(GURL)URL fromVoiceSearch:(BOOL)fromVoiceSearch {
   DCHECK_CALLED_ON_VALID_SEQUENCE(_sequenceChecker);
   [self recordNavigationInitiated];
+  if (fromVoiceSearch) {
+    URL = AppendVoiceSearchQueryParam(URL);
+  }
 
   // If the active tab is attached to the composebox, an AIM query should
   // invoke the Assistant directly using the query URL instead of routing
@@ -2883,20 +2893,11 @@ lens::ImageEncodingOptions GetDefaultImageEncodingOptions() {
   // Hide the plus button is different from !allowsMultimodalActions. When the
   // plus button is hidden, the user can still use multimodal actions from other
   // sources such as drag and drop.
-  BOOL hidePlusButton = NO;
   BOOL isRegularSearch =
       _uiInputState.activeTool == ComposeboxMode::kRegularSearch;
-  if (IsComposeboxConditionalPlusButtonEnabled() && !self.isCobrowse &&
-      isRegularSearch && compactMode) {
-    BOOL isPreEditURL = !_userInputInProgress && _hasText;
-    BOOL isURLQuery = _userInputInProgress && _hasText && !_isSearchQuery;
-    hidePlusButton = isURLQuery;
-    if (GetComposeboxConditionalPlusButtonVariant() ==
-            ComposeboxConditionalPlusButtonVariant::kHideInPreEdit &&
-        isPreEditURL) {
-      hidePlusButton = YES;
-    }
-  }
+  BOOL isURLQuery = _userInputInProgress && _hasText && !_isSearchQuery;
+  BOOL hidePlusButton =
+      !self.isCobrowse && isRegularSearch && compactMode && isURLQuery;
 
   BOOL showLeadingImage =
       !self.isCobrowse &&

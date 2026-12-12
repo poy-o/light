@@ -38,6 +38,7 @@ import org.chromium.ui.display.DisplayUtil;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
+import java.util.Objects;
 import java.util.function.Supplier;
 
 /**
@@ -51,6 +52,14 @@ public class EdgeToEdgeUtils {
     private static boolean sAlwaysDrawWebEdgeToEdgeForTesting;
     private static @Nullable Boolean sHas3ButtonNavBarForTesting;
     private static @Nullable Boolean sIsEdgeToEdgeAutomotiveEnabledForTesting;
+
+    /**
+     * Minimum screen width (in dp) at or above which a tablet is no longer considered a "small
+     * tablet". By default, the bottom chin will be hidden on tablets with a minimum width above
+     * this threshold and shown on tablets with a minimum width below this threshold (assuming
+     * that ShowBottomChinOnSmallTablets is enabled).
+     */
+    private static final int SMALL_TABLET_MIN_WIDTH_DP = 768;
 
     private static final String ELIGIBLE_HISTOGRAM = "Android.EdgeToEdge.Eligible2";
     private static final String INELIGIBLE_REASON_HISTOGRAM =
@@ -288,9 +297,10 @@ public class EdgeToEdgeUtils {
      *
      * <ul>
      *   <li>width < MinWidthThreshold: bottom e2e disabled.
-     *   <li>MinWidthThreshold <= width < InvisibleBottomChinMinWidth: bottom e2e enabled and the
-     *       bottom chin is visible by default. Same as behavior on phone.
-     *   <li>InvisibleBottomChinMinWidth <= width: fully e2e and the bottom chin is invisible by
+     *   <li>MinWidthThreshold <= width < SMALL_TABLET_MIN_WIDTH_DP: bottom e2e enabled and the
+     *       bottom chin is visible by default when {@code ShowBottomChinOnSmallTablets} is enabled.
+     *       Same as behavior on phone.
+     *   <li>SMALL_TABLET_MIN_WIDTH_DP <= width: fully e2e and the bottom chin is invisible by
      *       default.
      * </ul>
      */
@@ -303,17 +313,15 @@ public class EdgeToEdgeUtils {
     }
 
     /**
-     * Returns {@code true} when the tablet's smallest screen width is below {@code
-     * InvisibleBottomChinMinWidth} (meaning the bottom chin is visible by default like on phones,
-     * whereas wider tablets hide the bottom chin by default).
+     * Returns {@code true} when {@code ShowBottomChinOnSmallTablets} is enabled and the tablet's
+     * smallest screen width is below {@link #SMALL_TABLET_MIN_WIDTH_DP} (meaning the bottom chin is
+     * visible by default like on phones, whereas wider tablets hide the bottom chin by default).
      */
     public static boolean shouldShowBottomChinByDefaultOnTablet(Context context) {
-        int widthThreshold =
-                ChromeFeatureList.sEdgeToEdgeTabletInvisibleBottomChinMinWidth.getValue();
-        if (widthThreshold == -1) {
+        if (!ChromeFeatureList.sShowBottomChinOnSmallTablets.isEnabled()) {
             return false;
         }
-        return DisplayUtil.getCurrentSmallestScreenWidth(context) < widthThreshold;
+        return DisplayUtil.getCurrentSmallestScreenWidth(context) < SMALL_TABLET_MIN_WIDTH_DP;
     }
 
     /** Whether edge-to-edge should be enabled everywhere. */
@@ -622,7 +630,7 @@ public class EdgeToEdgeUtils {
         if (sAlwaysDrawWebEdgeToEdgeForTesting || tab.shouldEnableEmbeddedMediaExperience()) {
             return true;
         }
-        return getWasViewportFitCover(tab);
+        return Objects.equals(getViewportFit(tab), ViewportFit.COVER);
     }
 
     /**
@@ -738,17 +746,6 @@ public class EdgeToEdgeUtils {
                 || tappableElementInsets.right > 0;
     }
 
-    /**
-     * Returns whether the given Tab has a web page that was already rendered with
-     * viewport-fit=cover.
-     */
-    static boolean getWasViewportFitCover(Tab tab) {
-        assert tab != null;
-        SafeAreaInsetsTracker safeAreaInsetsTracker =
-                DisplayCutoutController.getSafeAreaInsetsTracker(tab);
-        return safeAreaInsetsTracker == null ? false : safeAreaInsetsTracker.isViewportFitCover();
-    }
-
     public static void setAlwaysDrawWebEdgeToEdgeForTesting(boolean drawWebEdgeToEdge) {
         sAlwaysDrawWebEdgeToEdgeForTesting = drawWebEdgeToEdge;
         ResettersForTesting.register(() -> sAlwaysDrawWebEdgeToEdgeForTesting = false);
@@ -843,7 +840,7 @@ public class EdgeToEdgeUtils {
             return true;
         }
 
-        return getWasViewportFitCover(tab);
+        return Objects.equals(getViewportFit(tab), ViewportFit.COVER);
     }
 
     /**
@@ -885,6 +882,33 @@ public class EdgeToEdgeUtils {
             return isNativeTabDrawingToTopEdge(tab);
         }
         return false;
+    }
+
+    /**
+     * Returns the {@link ViewportFit} value for the given Tab's web page, normalizing {@link
+     * ViewportFit#COVER_FORCED_BY_USER_AGENT} to {@link ViewportFit#COVER}. Returns {@code null}
+     * for null or destroyed tabs and native pages.
+     *
+     * @param tab The Tab to check.
+     * @return The {@link ViewportFit} value of the web page, or {@code null} if the tab does not
+     *     represent a live web page.
+     */
+    public static @ViewportFit.EnumType @Nullable Integer getViewportFit(@Nullable Tab tab) {
+        if (tab == null || tab.isDestroyed() || tab.isNativePage()) {
+            return null;
+        }
+        SafeAreaInsetsTracker safeAreaInsetsTracker =
+                DisplayCutoutController.getSafeAreaInsetsTracker(tab);
+        // Default to AUTO when no tracker exists yet: Blink does not emit viewportFitChanged on
+        // initial AUTO loads, and DisplayCutoutTabHelper is lazily created on non-AUTO updates.
+        if (safeAreaInsetsTracker == null) {
+            return ViewportFit.AUTO;
+        }
+        @ViewportFit.EnumType int viewportFit = safeAreaInsetsTracker.getViewportFit();
+        if (viewportFit == ViewportFit.COVER_FORCED_BY_USER_AGENT) {
+            return ViewportFit.COVER;
+        }
+        return viewportFit;
     }
 
     /**

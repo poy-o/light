@@ -311,7 +311,7 @@ class PopupViewViews : public PopupBaseView,
 
   // AutofillPopupView:
   bool HandleKeyPressEvent(const input::NativeWebKeyboardEvent& event) override;
-  void OnSuggestionsChanged(bool prefer_prev_arrow_side) override;
+  bool OnSuggestionsChanged(bool prefer_prev_arrow_side) override;
 
   // PopupBaseView:
   [[nodiscard]] bool DoUpdateBoundsAndRedrawPopup() override;
@@ -356,9 +356,7 @@ class PopupViewViews : public PopupBaseView,
   // the suggestion's message is being announced to the user by focusing the row
   // view (which must be selectable). Currently, only `PopupWarningView` is
   // supported.
-  // Returns true if the popup survived the accessibility event dispatch, false
-  // if it was destroyed. DO NOT access the popup if it has been destroyed.
-  [[nodiscard]] bool MaybeA11yFocusInformationalSuggestion();
+  void MaybeA11yFocusInformationalSuggestion();
 
   // Controller for this view.
   base::WeakPtr<AutofillPopupController> controller_ = nullptr;

@@ -16,6 +16,7 @@
 #import "base/metrics/histogram_functions.h"
 #import "base/notreached.h"
 #import "base/strings/sys_string_conversions.h"
+#import "base/values.h"
 #import "components/crash/core/common/crash_key.h"
 #import "components/feature_engagement/public/tracker.h"
 #import "components/prefs/pref_service.h"
@@ -25,7 +26,6 @@
 #import "ios/chrome/browser/app_store_rating/model/features.h"
 #import "ios/chrome/browser/authentication/account_switching_promo/coordinator/account_switching_promo_display_handler.h"
 #import "ios/chrome/browser/authentication/signin/fullscreen_promo/coordinator/fullscreen_signin_promo_display_handler.h"
-#import "ios/chrome/browser/authentication/signin/fullscreen_promo/public/features.h"
 #import "ios/chrome/browser/credential_provider_promo/ui_bundled/credential_provider_promo_display_handler.h"
 #import "ios/chrome/browser/default_browser/model/utils.h"
 #import "ios/chrome/browser/default_browser/promo/model/default_browser_off_cycle_promo_display_handler.h"
@@ -38,6 +38,7 @@
 #import "ios/chrome/browser/default_browser/promo/tailored/ui/made_for_ios_default_browser_promo_view_provider.h"
 #import "ios/chrome/browser/default_browser/promo/tailored/ui/stay_safe_default_browser_promo_view_provider.h"
 #import "ios/chrome/browser/feature_engagement/model/tracker_factory.h"
+#import "ios/chrome/browser/first_run/coordinator/deferred_first_run_promo_display_handler.h"
 #import "ios/chrome/browser/first_run/public/features.h"
 #import "ios/chrome/browser/home_customization/coordinator/home_customization_ephemeral_theme_promo_display_handler.h"
 #import "ios/chrome/browser/home_customization/model/home_background_customization_service.h"
@@ -60,16 +61,19 @@
 #import "ios/chrome/browser/promos_manager/public/utils.h"
 #import "ios/chrome/browser/safari_data_import/coordinator/safari_data_import_reminder_promo_display_handler.h"
 #import "ios/chrome/browser/safari_data_import/model/features.h"
+#import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
+#import "ios/chrome/browser/shared/public/commands/credential_provider_promo_commands.h"
 #import "ios/chrome/browser/shared/public/commands/level_up_commands.h"
 #import "ios/chrome/browser/shared/public/commands/new_tab_page_commands.h"
 #import "ios/chrome/browser/shared/public/commands/picture_in_picture_commands.h"
 #import "ios/chrome/browser/shared/public/commands/promos_manager_commands.h"
 #import "ios/chrome/browser/shared/public/commands/scene_commands.h"
 #import "ios/chrome/browser/shared/public/commands/scene_sign_in_commands.h"
+#import "ios/chrome/browser/shared/public/commands/whats_new_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/public/features/system_flags.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
@@ -106,11 +110,13 @@
       std::map<promos_manager::Promo, id<StandardPromoAlertProvider>>>
       _alertProviderPromos;
 
-  // The currently displayed promo data, if any.
-  std::optional<PromoDisplayData> _currentPromoData;
-
   // The handler for the SceneCommands.
   id<SceneCommands> _sceneHandler;
+
+  // Whether this coordinator directly presented the currently displayed promo
+  // (via a view, bannered view, or alert provider) and therefore owns reporting
+  // its dismissal.
+  BOOL _ownsDisplayedPromo;
 }
 
 // A mediator that observes when it's a good time to display a promo.
@@ -179,8 +185,11 @@
 }
 
 - (void)stop {
-  self.mediator = nil;
+  // The dismissal of the displayed promo is reported through the mediator, so
+  // this must happen before the mediator is disconnected.
   [self dismissViewControllers];
+  [self.mediator disconnect];
+  self.mediator = nil;
   _displayHandlerPromos.clear();
   _viewProviderPromos.clear();
   _banneredViewProviderPromos.clear();
@@ -205,6 +214,10 @@
 }
 
 - (void)displayPromoCallback {
+  if (tests_hook::DisablePromoManagerDisplayingPromo()) {
+    return;
+  }
+
   // Check if UI is no longer available before proceeding. It is possible that
   // while tracker is being initialized the UI can change and become not
   // available.
@@ -213,8 +226,8 @@
     return;
   }
 
-  // If there's already a displayed promo, skip.
-  if (_currentPromoData.has_value()) {
+  // If there's already a displayed promo, in any window of the profile, skip.
+  if ([self.mediator isPromoDisplayed]) {
     return;
   }
 
@@ -226,33 +239,28 @@
   }
 }
 
-- (void)promoWasDismissed {
-  if (_currentPromoData.has_value() && !_currentPromoData.value().was_forced) {
-    PromoConfigsSet configs = [self promoConfigs];
-    auto it = configs.find(_currentPromoData.value().promo);
-    if (it == configs.end()) {
-      return;
-    }
-
-    feature_engagement::Tracker* tracker =
-        feature_engagement::TrackerFactory::GetForProfile(self.profile);
-    tracker->Dismissed(*it->feature_engagement_feature);
-  }
-  _currentPromoData = std::nullopt;
-}
-
 - (void)displayPromo:(PromoDisplayData)promoData {
   if (tests_hook::DisablePromoManagerDisplayingPromo()) {
     return;
   }
 
   promos_manager::Promo promo = promoData.promo;
-  _currentPromoData = promoData;
-
   auto handler_it = _displayHandlerPromos.find(promo);
   auto provider_it = _viewProviderPromos.find(promo);
   auto bannered_provider_it = _banneredViewProviderPromos.find(promo);
   auto alert_provider_it = _alertProviderPromos.find(promo);
+
+  // Only promos presented directly by this coordinator are dismissed by it.
+  // Promos in `_displayHandlerPromos` report their own dismissal.
+  _ownsDisplayedPromo =
+      handler_it == _displayHandlerPromos.end() &&
+      (provider_it != _viewProviderPromos.end() ||
+       bannered_provider_it != _banneredViewProviderPromos.end() ||
+       alert_provider_it != _alertProviderPromos.end());
+
+  // Recorded before the promo is handed to its handler or provider, as some
+  // promos report their dismissal synchronously.
+  [self.mediator promoWillBeDisplayed:promoData];
 
   id<PromosManagerCommands> promosManagerCommandsHandler = HandlerForProtocol(
       self.browser->GetCommandDispatcher(), PromosManagerCommands);
@@ -380,6 +388,9 @@
     // These are niche edge cases that almost exclusively occur during local,
     // manual testing.
     [self.mediator deregisterPromo:promo];
+
+    // The promo is not displayed after all.
+    [self.mediator promoWasDismissed];
   }
 }
 
@@ -535,7 +546,10 @@
     self.banneredViewController = nil;
   }
 
-  [self promoWasDismissed];
+  if (_ownsDisplayedPromo) {
+    _ownsDisplayedPromo = NO;
+    [self.mediator promoWasDismissed];
+  }
 }
 
 // Runs the default action of `alertProvider`, then records the promo as
@@ -564,6 +578,9 @@
 
 // LINT.IfChange(PromosManagerRegisteredPromos)
 - (void)registerStandardPromoDisplayHandlerPromos {
+  ProfileIOS* profile = self.profile;
+  CommandDispatcher* dispatcher = self.browser->GetCommandDispatcher();
+
   // App Store rating promo handler.
   if (IsAppStoreRatingEnabled()) {
     _displayHandlerPromos[promos_manager::Promo::AppStoreRating] =
@@ -571,13 +588,19 @@
   }
 
   // What's New promo handler.
+  id<WhatsNewCommands> whatsNewHandler =
+      HandlerForProtocol(dispatcher, WhatsNewCommands);
   _displayHandlerPromos[promos_manager::Promo::WhatsNew] =
-      [[WhatsNewPromoDisplayHandler alloc] init];
+      [[WhatsNewPromoDisplayHandler alloc]
+          initWithWhatsNewHandler:whatsNewHandler];
 
   // Credentials provider promo handler.
+  id<CredentialProviderPromoCommands> credentialProviderPromoHandler =
+      HandlerForProtocol(dispatcher, CredentialProviderPromoCommands);
   _displayHandlerPromos[promos_manager::Promo::CredentialProviderExtension] =
-      [[CredentialProviderPromoDisplayHandler alloc] init];
-
+      [[CredentialProviderPromoDisplayHandler alloc]
+          initWithCredentialProviderPromoHandler:
+              credentialProviderPromoHandler];
 
   // Default browser promo handler.
   _displayHandlerPromos[promos_manager::Promo::DefaultBrowser] =
@@ -590,10 +613,8 @@
   }
 
   // Sign-in fullscreen promo handler.
-  if (IsFullscreenSigninPromoManagerMigrationEnabled()) {
-    _displayHandlerPromos[promos_manager::Promo::FullscreenSignin] =
-        [[FullscreenSigninPromoDisplayHandler alloc] init];
-  }
+  _displayHandlerPromos[promos_manager::Promo::FullscreenSignin] =
+      [[FullscreenSigninPromoDisplayHandler alloc] init];
 
   // Smart account switching startup promo handler.
   if (base::FeatureList::IsEnabled(
@@ -603,37 +624,49 @@
   }
 
   // Safari Import remind me later handler.
-  if (ShouldShowSafariDataImportEntryPoint(self.profile->GetPrefs())) {
+  if (ShouldShowSafariDataImportEntryPoint(profile->GetPrefs())) {
     _displayHandlerPromos[promos_manager::Promo::SafariImportRemindMeLater] =
         [[SafariDataImportReminderPromoDisplayHandler alloc]
-            initWithSceneCommandsHandler:_sceneHandler
-                  promosManagerUIHandler:self];
+            initWithSceneHandler:_sceneHandler
+                   promosManager:PromosManagerFactory::GetForProfile(profile)];
   }
 
+  // Home background customization promo handler.
+  id<NewTabPageCommands> newTabPageHandler =
+      HandlerForProtocol(dispatcher, NewTabPageCommands);
   _displayHandlerPromos[promos_manager::Promo::HomeBackgroundCustomization] =
-      [[HomeBackgroundCustomizationPromoDisplayHandler alloc] init];
+      [[HomeBackgroundCustomizationPromoDisplayHandler alloc]
+          initWithNewTabPageHandler:newTabPageHandler];
 
   // Level Up promo handler.
   if (IsLevelUpEnabled()) {
-    id<LevelUpCommands> levelUpHandler = HandlerForProtocol(
-        self.browser->GetCommandDispatcher(), LevelUpCommands);
+    id<LevelUpCommands> levelUpHandler =
+        HandlerForProtocol(dispatcher, LevelUpCommands);
     _displayHandlerPromos[promos_manager::Promo::LevelUp] =
         [[LevelUpPromoDisplayHandler alloc]
             initWithLevelUpCommandsHandler:levelUpHandler];
   }
 
+  // Deferred First Run promo handler. Check `kFirstRunDeferredScreens` before
+  // `IsFREAblationEnabled()` to avoid activating the trial for users without
+  // deferred screens.
+  PrefService* localState = GetApplicationContext()->GetLocalState();
+  CHECK(localState);
+  if (!localState->GetList(prefs::kFirstRunDeferredScreens).empty() &&
+      first_run::IsFREAblationEnabled()) {
+    _displayHandlerPromos[promos_manager::Promo::DeferredFirstRun] =
+        [[DeferredFirstRunPromoDisplayHandler alloc] init];
+  }
+
   // Ephemeral theme promo handler.
   HomeBackgroundCustomizationService* backgroundCustomizationService =
-      HomeBackgroundCustomizationServiceFactory::GetForProfile(self.profile);
+      HomeBackgroundCustomizationServiceFactory::GetForProfile(profile);
   if (!backgroundCustomizationService
            ->IsCustomizationDisabledOrColorManagedByPolicy() &&
       IsNTPEphemeralThemeEnabled()) {
-    id<NewTabPageCommands> ntpHandler = HandlerForProtocol(
-        self.browser->GetCommandDispatcher(), NewTabPageCommands);
     _displayHandlerPromos[promos_manager::Promo::EphemeralTheme] =
         [[HomeCustomizationEphemeralThemePromoDisplayHandler alloc]
-            initWithNewTabPageCommandsHandler:ntpHandler
-                       promosManagerUIHandler:self];
+            initWithNewTabPageHandler:newTabPageHandler];
   }
 }
 

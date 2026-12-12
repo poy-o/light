@@ -53,6 +53,7 @@ group("resources") {
     public_deps += [
       ":component_extension_resources",
       "contextual_tasks/extension:resources",
+      "glic/tab_picker:resources",
       "omnibox_internals/aim_eligibility_extension:resources",
     ]
     if (enable_webui_ntp) {
@@ -67,6 +68,8 @@ group("resources") {
       "about_sys:resources",
       "access_code_cast:resources",
       "actor_overlay:resources",
+      "agent_permission_prompt:resources",
+      "agents_flyout:resources",
       "app_service_internals:resources",
       "autofill_ml_internals:resources",
       "certificate_manager:resources",
@@ -98,7 +101,6 @@ group("resources") {
       "side_panel/bookmarks:resources",
       "side_panel/comments:resources",
       "side_panel/commerce:resources",
-      "side_panel/history:resources",
       "side_panel/history_clusters:resources",
       "side_panel/read_anything:resources",
       "side_panel/reading_list:resources",
@@ -276,6 +278,7 @@ if (enable_extensions_core) {
 
     inputs = [
       "glic/extension/manifest.json",
+      "glic/extension/tab_picker.html",
       "network_speech_synthesis/mv3/audio.html",
       "network_speech_synthesis/mv3/audio.js",
       "network_speech_synthesis/mv3/service_worker.js",
@@ -283,7 +286,11 @@ if (enable_extensions_core) {
       "network_speech_synthesis/tts_extension.js",
       "reading_mode_gdocs_helper/content.js",
       "reading_mode_gdocs_helper/gdocs_script.js",
+      "$root_gen_dir/chrome/browser/resources/glic/extension/tab_picker_bundled/tab_picker.rollup.js",
       "$root_gen_dir/chrome/browser/resources/glic/extension/tsc/background.js",
+      "$root_gen_dir/chrome/browser/resources/glic/extension/tsc/color_scheme.js",
+      "$root_gen_dir/chrome/browser/resources/glic/extension/tsc/gemini_origins.js",
+      "$root_gen_dir/chrome/browser/resources/glic/extension/tsc/glic_context_uploader.js",
     ]
 
     if (is_chrome_branded || enable_hangout_services_extension) {
@@ -304,7 +311,10 @@ if (enable_extensions_core) {
 
     # Some resources within component_extension_resources.grd are generated at
     # build time so we include them as explicit dependencies here
-    deps = [ "//chrome/browser/resources/glic/extension:build_ts" ]
+    deps = [
+      "//chrome/browser/resources/glic/extension:build_ts",
+      "//chrome/browser/resources/glic/extension:bundle_tab_picker",
+    ]
 
     if (is_chromeos) {
       inputs += [
@@ -427,6 +437,7 @@ if (!is_android) {
 group("dev_ui_resources") {
   public_deps = [
     "accessibility:resources",
+    "actor_internals/tasks_viewer:resources",
     "bluetooth_internals:resources",
     "browser_actuator_internals:resources",
     "components:resources",
@@ -520,6 +531,7 @@ repack("dev_ui_paks") {
 
   sources = [
     "$root_gen_dir/chrome/accessibility_resources.pak",
+    "$root_gen_dir/chrome/actor_internals_tasks_viewer_resources.pak",
     "$root_gen_dir/chrome/bluetooth_internals_resources.pak",
     "$root_gen_dir/chrome/browser_actuator_internals_resources.pak",
     "$root_gen_dir/chrome/components_resources.pak",

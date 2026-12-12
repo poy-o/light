@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <stddef.h>
+
 #include <memory>
 #include <optional>
 #include <string>
@@ -9,11 +11,14 @@
 #include <utility>
 #include <vector>
 
+#include "base/containers/extend.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/run_loop.h"
 #include "base/strings/strcat.h"
+#include "base/strings/utf_string_conversions.h"
+#include "base/test/bind.h"
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/time/time.h"
@@ -22,6 +27,7 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/printing/background_printing_manager.h"
 #include "chrome/browser/printing/browser_printing_context_factory_for_test.h"
+#include "chrome/browser/printing/print_attribution.h"
 #include "chrome/browser/printing/print_error_dialog.h"
 #include "chrome/browser/printing/print_job.h"
 #include "chrome/browser/printing/print_preview_dialog_controller.h"
@@ -43,9 +49,11 @@
 #include "chrome/common/read_anything/read_anything.mojom.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "components/enterprise/buildflags/buildflags.h"
 #include "components/input/native_web_keyboard_event.h"
 #include "components/prefs/pref_service.h"
 #include "components/tabs/public/tab_interface.h"
+#include "components/url_formatter/url_formatter.h"
 #include "components/web_modal/web_contents_modal_dialog_manager.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host.h"
@@ -60,6 +68,7 @@
 #include "printing/buildflags/buildflags.h"
 #include "printing/printing_context.h"
 #include "printing/printing_features.h"
+#include "testing/gmock/include/gmock/gmock.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "ui/accessibility/accessibility_features.h"
 #include "ui/accessibility/ax_enums.mojom.h"
@@ -73,6 +82,30 @@
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/test/mock_activation_controller.h"
 #include "ui/views/view.h"
+#include "ui/views/widget/widget.h"
+
+#if BUILDFLAG(IS_CHROMEOS)
+#include "base/test/metrics/histogram_tester.h"
+#include "chrome/browser/ash/policy/dlp/dlp_content_restriction_set.h"
+#include "chrome/browser/ash/policy/dlp/dlp_rules_manager.h"
+#include "chrome/browser/ash/policy/dlp/test/dlp_content_manager_test_helper.h"
+#include "components/enterprise/data_controls/core/browser/dlp_histogram_helper.h"
+#endif
+
+#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS) && !BUILDFLAG(IS_CHROMEOS)
+#include "base/files/file_path.h"
+#include "base/strings/stringprintf.h"
+#include "chrome/browser/enterprise/connectors/analysis/content_analysis_delegate.h"
+#include "chrome/browser/enterprise/connectors/analysis/content_analysis_dialog_controller.h"
+#include "chrome/browser/enterprise/connectors/analysis/content_analysis_dialog_delegate.h"
+#include "chrome/browser/enterprise/connectors/analysis/content_analysis_dialog_delegate_base.h"
+#include "chrome/browser/enterprise/connectors/test/deep_scanning_test_utils.h"
+#include "chrome/browser/enterprise/connectors/test/fake_content_analysis_delegate.h"
+#include "chrome/browser/policy/dm_token_utils.h"
+#include "components/enterprise/common/proto/connectors.pb.h"
+#include "components/policy/core/common/cloud/dm_token.h"
+#include "url/gurl.h"
+#endif
 
 namespace {
 
@@ -123,7 +156,44 @@ std::optional<float> GetLineTop(content::WebContents* preview_dialog,
   return line->GetLocation().y();
 }
 
-// Used by IrmClosedDuringHiddenPendingPrintCancelsPrint below.
+// Returns the names of the static text nodes under `node` that contain
+// `text`.
+std::vector<std::string> GetLinesContaining(ui::BrowserAccessibility* node,
+                                            std::string_view text) {
+  std::vector<std::string> lines;
+  if (node->GetRole() == ax::mojom::Role::kStaticText &&
+      node->GetName().contains(text)) {
+    lines.push_back(node->GetName());
+  }
+  for (size_t i = 0; i < node->PlatformChildCount(); ++i) {
+    base::Extend(lines, GetLinesContaining(node->PlatformGetChild(i), text));
+  }
+  return lines;
+}
+
+// Returns the names of the static text nodes in `preview_dialog`'s PDF that
+// contain `text`, or none if the PDF's accessibility tree hasn't loaded yet.
+std::vector<std::string> GetPdfLinesContaining(
+    content::WebContents* preview_dialog,
+    std::string_view text) {
+  if (!content::GetRootAccessibilityNode(preview_dialog)) {
+    return {};
+  }
+  content::FindAccessibilityNodeCriteria criteria;
+  criteria.role = ax::mojom::Role::kPdfRoot;
+  ui::AXPlatformNodeDelegate* pdf =
+      content::FindAccessibilityNode(preview_dialog, criteria);
+  if (!pdf) {
+    return {};
+  }
+  auto* pdf_root = ui::BrowserAccessibility::FromAXPlatformNodeDelegate(pdf);
+  if (!pdf_root) {
+    return {};
+  }
+  return GetLinesContaining(pdf_root, text);
+}
+
+// Used by tests that click Print in Print Preview or watch print jobs.
 #if !BUILDFLAG(IS_CHROMEOS)
 // Selectors for ClickPrintPreviewButton().
 constexpr char kPrintButton[] = ".action-button";
@@ -201,6 +271,55 @@ class JobWatcher : public printing::PrintJob::Observer {
   base::OnceClosure quit_;
 };
 #endif  // !BUILDFLAG(IS_CHROMEOS)
+
+#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS) && !BUILDFLAG(IS_CHROMEOS)
+// Observes the content analysis dialog to record when it is shown and whether
+// its widget is visible, and when it is destroyed.
+class ScanDialogObserver : public enterprise_connectors::
+                               ContentAnalysisDialogController::TestObserver {
+ public:
+  ScanDialogObserver() {
+    enterprise_connectors::ContentAnalysisDialogController::
+        SetShowDialogDelayForTesting(base::TimeDelta());
+    enterprise_connectors::ContentAnalysisDialogController::
+        SetObserverForTesting(this);
+  }
+  ScanDialogObserver(const ScanDialogObserver&) = delete;
+  ScanDialogObserver& operator=(const ScanDialogObserver&) = delete;
+  ~ScanDialogObserver() override {
+    enterprise_connectors::ContentAnalysisDialogController::
+        SetObserverForTesting(nullptr);
+  }
+
+  void ViewsFirstShown(
+      enterprise_connectors::ContentAnalysisDialogDelegateBase* dialog,
+      base::TimeTicks timestamp) override {
+    shown_ = true;
+    // Desktop builds always create the Views implementation.
+    views::Widget* widget =
+        static_cast<enterprise_connectors::ContentAnalysisDialogDelegate*>(
+            dialog)
+            ->GetWidget();
+    widget_visible_ = widget && widget->IsVisible();
+  }
+
+  void DestructorCalled(
+      enterprise_connectors::ContentAnalysisDialogDelegateBase* dialog)
+      override {
+    destroyed_ = true;
+  }
+
+  bool shown() const { return shown_; }
+  bool widget_visible() const { return widget_visible_; }
+  bool destroyed() const { return destroyed_; }
+
+ private:
+  bool shown_ = false;
+  bool widget_visible_ = false;
+  bool destroyed_ = false;
+};
+#endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS) &&
+        // !BUILDFLAG(IS_CHROMEOS)
 
 }  // namespace
 
@@ -466,6 +585,38 @@ IN_PROC_BROWSER_TEST_F(ReadAnythingPrintingBrowserTest,
   EXPECT_GE(b, 0xC0u);
 }
 
+// The footer of an IRM print shows the tab's URL, not IRM's.
+IN_PROC_BROWSER_TEST_F(ReadAnythingPrintingBrowserTest,
+                       IrmPrintFooterShowsTabUrl) {
+  NavigateToArticle();
+  content::WebContents* irm_contents = OpenIRM();
+  ASSERT_TRUE(irm_contents);
+  WaitForDistillation(irm_contents);
+
+  printing::TestPrintPreviewObserver observer(/*wait_for_loaded=*/true);
+  chrome::ExecuteCommand(browser(), IDC_PRINT);
+  content::WebContents* preview_dialog =
+      observer.WaitUntilPreviewIsReadyAndReturnPreviewDialog();
+  ASSERT_TRUE(preview_dialog);
+  // IRM must be the one printing, or a print of the tab would pass too.
+  ASSERT_EQ(irm_contents,
+            printing::PrintPreviewDialogController::GetInstance()->GetInitiator(
+                preview_dialog));
+
+  content::ScopedAccessibilityModeOverride mode_override(preview_dialog,
+                                                         ui::kAXModeComplete);
+  content::WaitForAccessibilityTreeToContainNodeWithName(
+      preview_dialog, LineNodeName(kBottomSentinel));
+
+  const std::string tab_url = base::UTF16ToUTF8(url_formatter::FormatUrl(
+      GetActiveTab()->GetContents()->GetLastCommittedURL()));
+  ASSERT_GE(observer.rendered_page_count(), 2u);
+  EXPECT_THAT(GetPdfLinesContaining(preview_dialog, tab_url),
+              testing::SizeIs(observer.rendered_page_count()));
+  EXPECT_THAT(GetPdfLinesContaining(preview_dialog, "chrome-untrusted"),
+              testing::IsEmpty());
+}
+
 // Static line focus pads the IRM content so that the first and last lines can
 // scroll to the middle of the screen. Printing leaves the padding out, so the
 // printout is laid out the same as with line focus off.
@@ -701,6 +852,124 @@ IN_PROC_BROWSER_TEST_F(ReadAnythingPrintingBrowserTest,
 }
 #endif  // !BUILDFLAG(IS_CHROMEOS)
 
+#if BUILDFLAG(IS_CHROMEOS)
+// A ChromeOS DLP print restriction on the tab's page blocks an IRM print.
+IN_PROC_BROWSER_TEST_F(ReadAnythingPrintingBrowserTest,
+                       DlpPrintRestrictionBlocksIrmPrint) {
+  NavigateToArticle();
+  content::WebContents* tab_contents = GetActiveTab()->GetContents();
+  policy::DlpContentRestrictionSet restrictions;
+  restrictions.SetRestriction(policy::DlpContentRestriction::kPrint,
+                              policy::DlpRulesManager::Level::kBlock,
+                              tab_contents->GetLastCommittedURL());
+  policy::DlpContentManagerTestHelper dlp_helper;
+  dlp_helper.ChangeConfidentiality(tab_contents, restrictions);
+
+  content::WebContents* irm_contents = OpenIRM();
+  ASSERT_TRUE(irm_contents);
+  WaitForDistillation(irm_contents);
+  ASSERT_EQ(irm_contents, printing::GetWebContentsToPrint(GetActiveTab()));
+
+  auto* print_view_manager = UseTestPrintViewManager(irm_contents);
+
+  base::HistogramTester histogram_tester;
+  chrome::ExecuteCommand(browser(), IDC_PRINT);
+  // Returns once IRM's print request is allowed or rejected.
+  print_view_manager->WaitUntilPreviewIsShownOrCancelled();
+
+  EXPECT_FALSE(printing::PrintPreviewDialogController::GetInstance()
+                   ->GetPrintPreviewForContents(irm_contents));
+  histogram_tester.ExpectUniqueSample(
+      data_controls::GetDlpHistogramPrefix() +
+          data_controls::dlp::kPrintingBlockedUMA,
+      true, 1);
+}
+#endif  // BUILDFLAG(IS_CHROMEOS)
+
+#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS) && !BUILDFLAG(IS_CHROMEOS)
+// Tests that a print content analysis policy for the article's URL applies to
+// a print from IRM, whose own URL the policy does not list, and that the scan
+// dialog is visible while IRM covers the tab. Not on ChromeOS, where Print
+// Preview has no default printer to print to (see above).
+IN_PROC_BROWSER_TEST_F(ReadAnythingPrintingBrowserTest,
+                       EnterprisePolicyBlocksIrmPrintFromPreview) {
+  NavigateToArticle();
+  const GURL article_url = embedded_test_server()->GetURL(kArticlePath);
+  content::WebContents* tab_contents = GetActiveTab()->GetContents();
+
+  static constexpr char kDmToken[] = "fake-dm-token";
+  policy::SetDMTokenForTesting(policy::DMToken::CreateValidToken(kDmToken));
+  enterprise_connectors::test::SetAnalysisConnector(
+      browser()->GetProfile()->GetPrefs(),
+      enterprise_connectors::AnalysisConnector::PRINT,
+      base::StringPrintf(R"({"service_provider": "google",
+                             "enable": [{"url_list": ["%s"], "tags": ["dlp"]}],
+                             "block_until_verdict": 1})",
+                         article_url.spec().c_str()));
+  content::WebContents* scanned_contents = nullptr;
+  enterprise_connectors::ContentAnalysisDelegate::SetFactoryForTesting(
+      base::BindLambdaForTesting(
+          [&scanned_contents](
+              content::WebContents* web_contents,
+              enterprise_connectors::ContentAnalysisDelegate::Data data,
+              enterprise_connectors::ContentAnalysisDelegate::CompletionCallback
+                  callback,
+              enterprise_connectors::DeepScanAccessPoint access_point) {
+            scanned_contents = web_contents;
+            using enterprise_connectors::test::FakeContentAnalysisDelegate;
+            return FakeContentAnalysisDelegate::Create(
+                base::DoNothing(),
+                base::BindRepeating(
+                    [](const std::string&, const base::FilePath&) {
+                      return FakeContentAnalysisDelegate::DlpResponse(
+                          enterprise_connectors::ContentAnalysisResponse::
+                              Result::SUCCESS,
+                          "block_rule",
+                          enterprise_connectors::TriggeredRule::BLOCK);
+                    }),
+                kDmToken, web_contents, std::move(data), std::move(callback),
+                access_point);
+          }));
+  base::ScopedClosureRunner reset_factory(base::BindOnce(
+      &enterprise_connectors::ContentAnalysisDelegate::ResetFactoryForTesting));
+
+  ScanDialogObserver dialog_observer;
+
+  content::WebContents* irm_contents = OpenIRM();
+  ASSERT_TRUE(irm_contents);
+  WaitForDistillation(irm_contents);
+
+  JobWatcher job_watcher;
+  UseTestPrintViewManager(irm_contents, job_watcher.GetCallback());
+
+  printing::TestPrintPreviewObserver observer(/*wait_for_loaded=*/true);
+  chrome::ExecuteCommand(browser(), IDC_PRINT);
+  content::WebContents* preview_dialog =
+      observer.WaitUntilPreviewIsReadyAndReturnPreviewDialog();
+  ASSERT_TRUE(preview_dialog);
+  ASSERT_EQ(irm_contents,
+            printing::PrintPreviewDialogController::GetInstance()->GetInitiator(
+                preview_dialog));
+  content::WebContentsDestroyedWatcher preview_watcher(preview_dialog);
+
+  ASSERT_EQ("clicked", ClickPrintPreviewButton(preview_dialog, kPrintButton));
+  ASSERT_TRUE(base::test::RunUntil([&] { return dialog_observer.shown(); }));
+
+  EXPECT_EQ(tab_contents, scanned_contents);
+  EXPECT_TRUE(dialog_observer.widget_visible());
+
+  // `TestObserver` causes `ContentAnalysisDialogController` to close failure
+  // dialogs on update.
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return dialog_observer.destroyed(); }));
+  preview_watcher.Wait();
+  job_watcher.WaitForCreatedJobsDestroyed();
+
+  EXPECT_EQ(0, job_watcher.created_count());
+}
+#endif  // BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS) &&
+        // !BUILDFLAG(IS_CHROMEOS)
+
 // On Mac, Cmd+P goes through the main menu, not the browser's shortcuts.
 #if !BUILDFLAG(IS_MAC)
 class ReadAnythingPrintingShortcutBrowserTest
@@ -780,8 +1049,10 @@ IN_PROC_BROWSER_TEST_F(ReadAnythingPrintingDisabledBrowserTest,
   content::WebContents* irm_contents = OpenIRM();
   ASSERT_TRUE(irm_contents);
 
-  // With flag disabled, PrintViewManager is not attached to the IRM contents.
+  // With flag disabled, `PrintViewManager` and print attribution are not
+  // attached to the IRM contents.
   EXPECT_EQ(printing::PrintViewManager::FromWebContents(irm_contents), nullptr);
+  EXPECT_EQ(printing::GetPrintAttributionContents(*irm_contents), irm_contents);
 
   tabs::TabInterface* tab = GetActiveTab();
   EXPECT_EQ(printing::GetWebContentsToPrint(tab), tab->GetContents());

@@ -294,14 +294,15 @@ static void AddMarker(Document* document,
   }
 
   if (type == DocumentMarker::kSpelling) {
-    document->Markers().AddSpellingMarker(range_to_mark, description.ToString(),
+    document->Markers().AddSpellingMarker(range_to_mark,
+                                          description.ReleaseString(),
                                           should_hide_suggestion_menu);
     return;
   }
 
   DCHECK_EQ(type, DocumentMarker::kGrammar);
-  document->Markers().AddGrammarMarker(range_to_mark, description.ToString(),
-                                       should_hide_suggestion_menu);
+  document->Markers().AddGrammarMarker(
+      range_to_mark, description.ReleaseString(), should_hide_suggestion_menu);
 }
 
 void SpellChecker::MarkAndReplaceFor(
@@ -489,6 +490,10 @@ void SpellChecker::RespondToChangedSelection() {
   idle_spell_check_controller_->RespondToChangedSelection();
 }
 
+void SpellChecker::RespondToChangedFocus() {
+  idle_spell_check_controller_->RespondToChangedFocus();
+}
+
 void SpellChecker::RespondToChangedContents() {
   idle_spell_check_controller_->RespondToChangedContents();
 }
@@ -514,6 +519,11 @@ void SpellChecker::RemoveSpellingMarkersUnderWords(
   DocumentMarkerController& marker_controller =
       GetFrame().GetDocument()->Markers();
   marker_controller.RemoveSpellingMarkersUnderWords(words);
+}
+
+void SpellChecker::RemoveSpellingMarkersIf(
+    base::FunctionRef<bool(const String&)> matches) {
+  GetFrame().GetDocument()->Markers().RemoveSpellingMarkersIf(matches);
 }
 
 static Node* FindFirstMarkable(Node* node) {

@@ -7,6 +7,7 @@
 #include <string_view>
 
 #include "base/base_paths.h"
+#include "base/base_switches.h"
 #include "base/check.h"
 #include "base/command_line.h"
 #include "base/files/file_path.h"
@@ -27,6 +28,8 @@
 #include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
 
 #if BUILDFLAG(IS_WIN)
+#include <objbase.h>
+
 #include <shlobj.h>
 
 #include <memory>
@@ -198,6 +201,19 @@ int main(int argc, char** argv) {
   auto scoped_com_initializer =
       std::make_unique<base::win::ScopedCOMInitializer>(
           base::win::ScopedCOMInitializer::kMTA);
+  CHECK(scoped_com_initializer->Succeeded());
+
+  // Hold a baseline COM server process reference for the lifetime of the test
+  // process. The test binary links WRL's `Module<OutOfProc>` (used by
+  // `app_server_win.cc` and `ipc_unittest.cc`), whose `DecrementObjectCount()`
+  // calls `::CoReleaseServerProcess()`. Without this baseline ref, any batched
+  // test that constructs and destroys a WRL `RuntimeClass` drops the COM server
+  // process refcount to 0, causing COM to call `::CoSuspendClassObjects()` and
+  // break later tests in the same batch that register COM class objects (such
+  // as `UpdaterIPCTestCase.AllRpcsComplete` and
+  // `UpdaterIPCInternalTestCase.AllIpcsComplete`).
+  ::CoAddRefServerProcess();
+  absl::Cleanup release_com_server_process = [] { ::CoReleaseServerProcess(); };
 
   // Failing to disable COM exception handling is a critical error.
   CHECK(SUCCEEDED(updater::DisableCOMExceptionHandling()))
@@ -216,12 +232,17 @@ int main(int argc, char** argv) {
   // Assume all test bots have the {ISOLATED_OUTDIR} environment variable set or
   // run in bot mode (`--test-launcher-bot-mode` or `CHROME_HEADLESS`).
   // Otherwise, don't run branded updater tests on a developer's system because
-  // doing so breaks the updater on the system.
+  // doing so breaks the updater on the system. A multiprocess test child is
+  // exempt: its parent test process has already passed this check, and the
+  // child can run with an environment that the parent didn't pass on, such as
+  // that of another token.
   using std::operator""sv;
   if constexpr ("ChromiumUpdater"sv.compare(PRODUCT_FULLNAME_STRING)) {
+    const base::CommandLine* command_line =
+        base::CommandLine::ForCurrentProcess();
     if (!getenv("ISOLATED_OUTDIR") && !getenv("CHROME_HEADLESS") &&
-        !base::CommandLine::ForCurrentProcess()->HasSwitch(
-            switches::kTestLauncherBotMode)) {
+        !command_line->HasSwitch(switches::kTestLauncherBotMode) &&
+        !command_line->HasSwitch(switches::kTestChildProcess)) {
       LOG(ERROR)
           << "Running branded updater tests breaks the updater for "
              "the branded browser. This is unavoidable in the current "

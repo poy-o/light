@@ -87,9 +87,6 @@ class BASE_EXPORT ThreadGroup {
   // `synchronous_thread_start_for_testing` is true if this ThreadGroup should
   // synchronously wait for OnMainEntry() after starting each worker. Can only
   // be called once. CHECKs on failure.
-  // Note: Under kAsyncThreadPoolInit, the initial threads are created
-  // asynchronously on `service_thread_task_runner` rather than on the calling
-  // thread.
   virtual void Start(
       size_t max_tasks,
       size_t max_best_effort_tasks,
@@ -137,12 +134,6 @@ class BASE_EXPORT ThreadGroup {
   // invoke PushTaskSourceAndWakeUpWorkersImpl().
   virtual void PushTaskSourceAndWakeUpWorkers(
       RegisteredTaskSourceAndTransaction transaction_with_task_source) = 0;
-
-  // Move all task sources at least `min_thread_type`, from this
-  // ThreadGroup's PriorityQueue to the |destination_thread_group|'s.
-  void HandoffTaskSourcesToOtherThreadGroupAtLeastThreadType(
-      ThreadType min_thread_type,
-      ThreadGroup* destination_thread_group);
 
   // Move all task sources at most `max_thread_type`, from this
   // ThreadGroup's PriorityQueue to the |destination_thread_group|'s.

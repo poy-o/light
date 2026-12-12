@@ -29,7 +29,11 @@
 #import "components/autofill/ios/common/features.h"
 #import "components/infobars/core/infobar.h"
 #import "components/infobars/core/infobar_manager.h"
+#import "components/personal_context/core/mock_personal_context_eligibility_service.h"
+#import "components/personal_context/core/personal_context_prefs.h"
+#import "components/personal_context/core/personal_context_types.h"
 #import "components/personal_context/first_run/test_personal_context_first_run_service.h"
+#import "components/prefs/pref_service.h"
 #import "ios/chrome/browser/autofill/model/autofill_ai_save_entity_prompt_model.h"
 #import "ios/chrome/browser/autofill/model/bottom_sheet/autofill_bottom_sheet_java_script_feature.h"
 #import "ios/chrome/browser/autofill/model/bottom_sheet/save_card_bottom_sheet_model.h"
@@ -43,6 +47,9 @@
 #import "ios/chrome/browser/autofill/ui_bundled/chrome_autofill_client_ios.h"
 #import "ios/chrome/browser/history/model/history_service_factory.h"
 #import "ios/chrome/browser/infobars/model/infobar_manager_impl.h"
+#import "ios/chrome/browser/intelligence/actor/model/actor_tab_helper.h"
+#import "ios/chrome/browser/intelligence/actor/public/actor_control_state.h"
+#import "ios/chrome/browser/intelligence/features/features.h"
 #import "ios/chrome/browser/personal_context/model/ios_personal_context_first_run_service_factory.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
 #import "ios/chrome/browser/shared/public/commands/autofill_commands.h"
@@ -88,8 +95,20 @@ class TestChromeAutofillClientIOS : public autofill::ChromeAutofillClientIOS {
     mock_ai_manager_ = ai_manager;
   }
 
+  personal_context::PersonalContextEligibilityService*
+  GetPersonalContextEligibilityService() const override {
+    return eligibility_service_;
+  }
+
+  void SetPersonalContextEligibilityService(
+      personal_context::PersonalContextEligibilityService* service) {
+    eligibility_service_ = service;
+  }
+
  private:
   raw_ptr<autofill::AutofillAiManager> mock_ai_manager_ = nullptr;
+  raw_ptr<personal_context::PersonalContextEligibilityService>
+      eligibility_service_ = nullptr;
 };
 
 }  // namespace
@@ -380,13 +399,23 @@ class AutofillBottomSheetTabHelperTest : public PlatformTest {
     ON_CALL(*mock_ai_manager_, GetSuggestions)
         .WillByDefault(Return(suggestions));
 
-    personal_context::TestPersonalContextFirstRunService* first_run_service =
-        static_cast<personal_context::TestPersonalContextFirstRunService*>(
-            IOSPersonalContextFirstRunServiceFactory::GetForProfile(
-                profile_.get()));
-    ASSERT_NE(first_run_service, nullptr);
-    first_run_service->set_should_show_ambient_autofill_notice(
-        should_show_ambient_notice);
+    SetShouldShowAmbientAutofillNotice(should_show_ambient_notice);
+  }
+
+  // Makes `ShouldShowPersonalContextAmbientAutofillNotice()` return
+  // `should_show` by making the account eligible, turning the Autofill
+  // settings toggle on and setting the notice pref.
+  void SetShouldShowAmbientAutofillNotice(bool should_show) {
+    ON_CALL(mock_eligibility_service_, GetEligibilityState())
+        .WillByDefault(Return(
+            personal_context::PersonalContextEligibilityState::kEligible));
+    profile_->GetPrefs()->SetBoolean(
+        personal_context::prefs::kPersonalContextInAutofillSettingsToggleStatus,
+        true);
+    profile_->GetPrefs()->SetBoolean(
+        personal_context::prefs::
+            kPersonalContextAmbientAutofillNoticeShouldBeShown,
+        should_show);
   }
 
   // Installs an idempotent JavaScript spy in the main frame's bottom sheet
@@ -419,9 +448,43 @@ class AutofillBottomSheetTabHelperTest : public PlatformTest {
         AutofillBottomSheetJavaScriptFeature::GetInstance());
   }
 
+  // Installs an idempotent JavaScript spy in the main frame's bottom sheet
+  // content world that records `[rendererIds, allowAutofocus]` for each
+  // `bottomSheet.attachListeners` invocation.
+  void InstallAttachListenersSpy() {
+    NSString* script =
+        @"(() => {"
+        @"  window.attachListenersCalls = [];"
+        @"  window.originalAttachListeners ??= "
+        @"      __gCrWeb.registeredApis.bottomSheet.functions.attachListeners;"
+        @"  const originalAttach = window.originalAttachListeners;"
+        @"  __gCrWeb.registeredApis.bottomSheet.functions.attachListeners = "
+        @"      function(rendererIds, allowAutofocus, ...rest) {"
+        @"        window.attachListenersCalls.push("
+        @"            [rendererIds, allowAutofocus]);"
+        @"        return originalAttach.apply("
+        @"            this, [rendererIds, allowAutofocus, ...rest]);"
+        @"      };"
+        @"  return typeof originalAttach === 'function';"
+        @"})();";
+    ASSERT_NSEQ(@YES, web::test::ExecuteJavaScriptForFeatureAndReturnResult(
+                          web_state_.get(), script,
+                          AutofillBottomSheetJavaScriptFeature::GetInstance()));
+  }
+
+  // Returns the recorded `[rendererIds, allowAutofocus]` argument lists for all
+  // calls to `bottomSheet.attachListeners` since `InstallAttachListenersSpy()`
+  // ran.
+  NSArray* GetAttachListenersCalls() {
+    return web::test::ExecuteJavaScriptForFeatureAndReturnResult(
+        web_state_.get(), @"window.attachListenersCalls",
+        AutofillBottomSheetJavaScriptFeature::GetInstance());
+  }
+
  protected:
   AutofillBottomSheetTabHelperTest()
-      : web_client_(std::make_unique<ChromeWebClient>()) {
+      : scoped_feature_list_(kActorTools),
+        web_client_(std::make_unique<ChromeWebClient>()) {
     TestProfileIOS::Builder builder;
     builder.AddTestingFactory(
         autofill::PersonalDataManagerFactory::GetInstance(),
@@ -443,6 +506,7 @@ class AutofillBottomSheetTabHelperTest : public PlatformTest {
     web::WebState::CreateParams params(profile_.get());
     web_state_ = web::WebState::Create(params);
 
+    ActorTabHelper::CreateForWebState(web_state_.get());
     AutofillBottomSheetTabHelper::CreateForWebState(web_state_.get());
     helper_ = AutofillBottomSheetTabHelper::FromWebState(web_state_.get());
 
@@ -465,15 +529,23 @@ class AutofillBottomSheetTabHelperTest : public PlatformTest {
     autofill_client_ = std::make_unique<
         autofill::WithFakedFromWebState<TestChromeAutofillClientIOS>>(
         profile_.get(), web_state_.get(), infobar_manager, autofill_agent_);
-    // Use NiceMock to ignore uninteresting lifecycle calls (e.g., OnFormSeen)
-    // that are triggered by form activities but not relevant to testing the
-    // bottom sheet trigger.
+    // Use NiceMock to ignore uninteresting calls that are triggered by form
+    // activities but not relevant to testing the bottom sheet trigger.
     mock_ai_manager_ =
         std::make_unique<NiceMock<autofill::MockAutofillAiManager>>(
             autofill_client_.get(),
             autofill::StrikeDatabaseFactory::GetForProfile(profile_.get()));
     static_cast<TestChromeAutofillClientIOS*>(autofill_client_.get())
         ->SetMockAiManager(mock_ai_manager_.get());
+
+    // The account is not eligible for Personal Context by default. Tests opt
+    // in via `SetShouldShowAmbientAutofillNotice()`.
+    ON_CALL(mock_eligibility_service_, GetEligibilityState())
+        .WillByDefault(
+            Return(personal_context::PersonalContextEligibilityState::
+                       kDisabledNotEligible));
+    static_cast<TestChromeAutofillClientIOS*>(autofill_client_.get())
+        ->SetPersonalContextEligibilityService(&mock_eligibility_service_);
   }
 
   ~AutofillBottomSheetTabHelperTest() override {
@@ -481,6 +553,7 @@ class AutofillBottomSheetTabHelperTest : public PlatformTest {
         ->SetMockAiManager(nullptr);
   }
 
+  base::test::ScopedFeatureList scoped_feature_list_;
   IOSChromeScopedTestingLocalState scoped_testing_local_state_;
   web::WebTaskEnvironment task_environment_;
   autofill::test::AutofillUnitTestEnvironment autofill_test_environment_{
@@ -488,11 +561,12 @@ class AutofillBottomSheetTabHelperTest : public PlatformTest {
   web::ScopedTestingWebClient web_client_;
   std::unique_ptr<TestProfileIOS> profile_;
   std::unique_ptr<web::WebState> web_state_;
+  NiceMock<personal_context::MockPersonalContextEligibilityService>
+      mock_eligibility_service_;
   std::unique_ptr<autofill::AutofillClient> autofill_client_;
   std::unique_ptr<autofill::MockAutofillAiManager> mock_ai_manager_;
   raw_ptr<AutofillBottomSheetTabHelper> helper_;
   AutofillAgent* autofill_agent_;
-  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 // Tests that receiving a valid form for password generation triggers the
@@ -546,7 +620,7 @@ TEST_F(AutofillBottomSheetTabHelperTest,
 TEST_F(
     AutofillBottomSheetTabHelperTest,
     UpdateListenersForPaymentsForm_ListenersInvalidation_DetachWhenNotCreditCard) {
-  scoped_feature_list_.InitAndEnableFeature(
+  base::test::ScopedFeatureList feature_list(
       kAutofillPaymentsSheetDetachInvalidatedListenersIos);
 
   // Using LoadHtml to fake a real page load. This instantiates the main
@@ -1309,12 +1383,7 @@ TEST_F(AutofillBottomSheetTabHelperTest,
       autofill::EntityInstance::RecordType::kPersonalContext;
   entity_manager->SetPersonalContextEntitiesForTesting(
       {autofill::test::GetPassportEntityInstance(entity_options)});
-  personal_context::TestPersonalContextFirstRunService* first_run_service =
-      static_cast<personal_context::TestPersonalContextFirstRunService*>(
-          IOSPersonalContextFirstRunServiceFactory::GetForProfile(
-              profile_.get()));
-  ASSERT_NE(first_run_service, nullptr);
-  first_run_service->set_should_show_ambient_autofill_notice(true);
+  SetShouldShowAmbientAutofillNotice(true);
 
   autofill::AutofillDriverIOS* main_driver =
       autofill::AutofillDriverIOS::FromWebStateAndWebFrame(web_state_.get(),
@@ -1544,4 +1613,171 @@ TEST_F(AutofillBottomSheetTabHelperTest,
       helper_->TakeSaveCardBottomSheetModel();
   EXPECT_NE(taken, nullptr);
   EXPECT_EQ(helper_->GetSaveCardBottomSheetModel(), nullptr);
+}
+
+// Tests that listeners registered while `kActorControlled` are deferred in
+// JavaScript until control leaves `kActorControlled` (e.g. `kUserControlled`
+// for manual sign-in), at which point they are attached without autofocus.
+TEST_F(AutofillBottomSheetTabHelperTest,
+       ActorControl_DefersAttachUntilUserControlled) {
+  web::test::LoadHtml(@"<html><body></body></html>", web_state_.get());
+  web::WebFrame* main_frame =
+      AutofillBottomSheetJavaScriptFeature::GetInstance()
+          ->GetWebFramesManager(web_state_.get())
+          ->GetMainWebFrame();
+  ASSERT_NE(main_frame, nullptr);
+  const std::string frame_id = main_frame->GetFrameId();
+
+  FakeAutofillCommandsForBottomSheet* commands_handler =
+      [[FakeAutofillCommandsForBottomSheet alloc] init];
+  helper_->SetAutofillBottomSheetHandler(
+      (id<AutofillCommands>)commands_handler);
+
+  ActorTabHelper* actor_tab_helper =
+      ActorTabHelper::FromWebState(web_state_.get());
+  ASSERT_NE(actor_tab_helper, nullptr);
+  actor_tab_helper->SetControlState(actor::ActorControlState::kActorControlled);
+
+  InstallAttachListenersSpy();
+  const autofill::FieldRendererId password_id(42);
+  helper_->AttachPasswordListeners({password_id}, frame_id);
+
+  // JavaScript attachment is deferred while the actor controls the tab.
+  EXPECT_NSEQ(@[], GetAttachListenersCalls());
+
+  // Handing control back to the user (`kUserControlled`) attaches the deferred
+  // listeners with `allow_autofocus=false`.
+  actor_tab_helper->SetControlState(actor::ActorControlState::kUserControlled);
+  NSArray* expected_attach_calls = @[ @[ @[ @42 ], @NO ] ];
+  EXPECT_NSEQ(expected_attach_calls, GetAttachListenersCalls());
+
+  // Focusing the field while `kUserControlled` shows the credential sheet.
+  helper_->OnFormMessageReceived(
+      ScriptMessageForForm(ValidPaymentsFormMessageBody(
+          frame_id, password_id, /*has_user_gesture=*/true)));
+  EXPECT_TRUE(commands_handler.showCredentialBottomSheetCalled);
+}
+
+// Tests that entering `kActorControlled` detaches active listeners in
+// JavaScript and suppresses in-flight form messages, and returning to
+// `kInactive` re-attaches them.
+TEST_F(AutofillBottomSheetTabHelperTest,
+       ActorControl_DetachesOnEnterAndReattachesOnExit) {
+  web::test::LoadHtml(@"<html><body></body></html>", web_state_.get());
+  web::WebFrame* main_frame =
+      AutofillBottomSheetJavaScriptFeature::GetInstance()
+          ->GetWebFramesManager(web_state_.get())
+          ->GetMainWebFrame();
+  ASSERT_NE(main_frame, nullptr);
+  const std::string frame_id = main_frame->GetFrameId();
+
+  FakeAutofillCommandsForBottomSheet* commands_handler =
+      [[FakeAutofillCommandsForBottomSheet alloc] init];
+  helper_->SetAutofillBottomSheetHandler(
+      (id<AutofillCommands>)commands_handler);
+
+  const autofill::FieldRendererId password_id(7);
+  helper_->AttachPasswordListeners({password_id}, frame_id);
+
+  InstallAttachListenersSpy();
+  InstallDetachListenersSpy();
+
+  ActorTabHelper* actor_tab_helper =
+      ActorTabHelper::FromWebState(web_state_.get());
+  ASSERT_NE(actor_tab_helper, nullptr);
+  actor_tab_helper->SetControlState(actor::ActorControlState::kActorControlled);
+
+  NSArray* expected_detach_calls = @[ @[ @[ @7 ], @NO ] ];
+  EXPECT_NSEQ(expected_detach_calls, GetDetachListenersCalls());
+
+  // An in-flight form message arriving during `kActorControlled` is ignored and
+  // does not consume the suspended listener.
+  helper_->OnFormMessageReceived(
+      ScriptMessageForForm(ValidPaymentsFormMessageBody(
+          frame_id, password_id, /*has_user_gesture=*/true)));
+  EXPECT_FALSE(commands_handler.showCredentialBottomSheetCalled);
+
+  // Returning to `kInactive` re-attaches the listener without autofocus.
+  actor_tab_helper->SetControlState(actor::ActorControlState::kInactive);
+  NSArray* expected_attach_calls = @[ @[ @[ @7 ], @NO ] ];
+  EXPECT_NSEQ(expected_attach_calls, GetAttachListenersCalls());
+
+  helper_->OnFormMessageReceived(
+      ScriptMessageForForm(ValidPaymentsFormMessageBody(
+          frame_id, password_id, /*has_user_gesture=*/true)));
+  EXPECT_TRUE(commands_handler.showCredentialBottomSheetCalled);
+}
+
+// Tests that listeners already detached after showing a bottom sheet are not
+// re-attached when actor control ends.
+TEST_F(AutofillBottomSheetTabHelperTest,
+       ActorControl_DoesNotReattachAlreadyDetachedListeners) {
+  web::test::LoadHtml(@"<html><body></body></html>", web_state_.get());
+  web::WebFrame* main_frame =
+      AutofillBottomSheetJavaScriptFeature::GetInstance()
+          ->GetWebFramesManager(web_state_.get())
+          ->GetMainWebFrame();
+  ASSERT_NE(main_frame, nullptr);
+  const std::string frame_id = main_frame->GetFrameId();
+
+  FakeAutofillCommandsForBottomSheet* commands_handler =
+      [[FakeAutofillCommandsForBottomSheet alloc] init];
+  helper_->SetAutofillBottomSheetHandler(
+      (id<AutofillCommands>)commands_handler);
+
+  const autofill::FieldRendererId password_id(15);
+  helper_->AttachPasswordListeners({password_id}, frame_id);
+
+  // Triggering the credential bottom sheet detaches its listeners permanently.
+  helper_->OnFormMessageReceived(
+      ScriptMessageForForm(ValidPaymentsFormMessageBody(
+          frame_id, password_id, /*has_user_gesture=*/true)));
+  ASSERT_TRUE(commands_handler.showCredentialBottomSheetCalled);
+
+  InstallAttachListenersSpy();
+  InstallDetachListenersSpy();
+
+  ActorTabHelper* actor_tab_helper =
+      ActorTabHelper::FromWebState(web_state_.get());
+  ASSERT_NE(actor_tab_helper, nullptr);
+  actor_tab_helper->SetControlState(actor::ActorControlState::kActorControlled);
+  actor_tab_helper->SetControlState(actor::ActorControlState::kInactive);
+
+  EXPECT_NSEQ(@[], GetDetachListenersCalls());
+  EXPECT_NSEQ(@[], GetAttachListenersCalls());
+}
+
+// Tests that transitioning between `kInactive` and `kUserControlled` does not
+// detach or suppress bottom sheet listeners.
+TEST_F(AutofillBottomSheetTabHelperTest,
+       ActorControl_UserControlledDoesNotDetachOrSuppress) {
+  web::test::LoadHtml(@"<html><body></body></html>", web_state_.get());
+  web::WebFrame* main_frame =
+      AutofillBottomSheetJavaScriptFeature::GetInstance()
+          ->GetWebFramesManager(web_state_.get())
+          ->GetMainWebFrame();
+  ASSERT_NE(main_frame, nullptr);
+  const std::string frame_id = main_frame->GetFrameId();
+
+  FakeAutofillCommandsForBottomSheet* commands_handler =
+      [[FakeAutofillCommandsForBottomSheet alloc] init];
+  helper_->SetAutofillBottomSheetHandler(
+      (id<AutofillCommands>)commands_handler);
+
+  const autofill::FieldRendererId password_id(21);
+  helper_->AttachPasswordListeners({password_id}, frame_id);
+
+  InstallDetachListenersSpy();
+
+  ActorTabHelper* actor_tab_helper =
+      ActorTabHelper::FromWebState(web_state_.get());
+  ASSERT_NE(actor_tab_helper, nullptr);
+  actor_tab_helper->SetControlState(actor::ActorControlState::kUserControlled);
+
+  EXPECT_NSEQ(@[], GetDetachListenersCalls());
+
+  helper_->OnFormMessageReceived(
+      ScriptMessageForForm(ValidPaymentsFormMessageBody(
+          frame_id, password_id, /*has_user_gesture=*/true)));
+  EXPECT_TRUE(commands_handler.showCredentialBottomSheetCalled);
 }

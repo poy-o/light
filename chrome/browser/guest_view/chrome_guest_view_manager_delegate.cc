@@ -4,20 +4,12 @@
 
 #include "chrome/browser/guest_view/chrome_guest_view_manager_delegate.h"
 
-#include "build/build_config.h"
 #include "build/buildflag.h"
-#include "chrome/browser/glic/host/guest_util.h"
 #include "chrome/browser/performance_manager/public/guest_view_policy.h"
 #include "chrome/browser/task_manager/web_contents_tags.h"
 #include "chrome/common/buildflags.h"
 #include "components/captive_portal/core/buildflags.h"
 #include "extensions/buildflags/buildflags.h"
-
-#if BUILDFLAG(IS_CHROMEOS)
-#include "chrome/browser/ash/app_mode/kiosk_chrome_app_manager.h"
-#include "chrome/browser/ash/app_mode/kiosk_controller.h"
-#include "chrome/browser/ash/app_mode/kiosk_system_session.h"
-#endif  // BUILDFLAG(IS_CHROMEOS)
 
 #if BUILDFLAG(ENABLE_CAPTIVE_PORTAL_DETECTION)
 #include "chrome/browser/captive_portal/captive_portal_service_factory.h"
@@ -40,14 +32,6 @@ void ChromeGuestViewManagerDelegate::OnGuestAdded(
   // `guest_web_contents` so that their corresponding tasks show up in the task
   // manager.
   task_manager::WebContentsTags::CreateForGuestContents(guest_web_contents);
-
-#if BUILDFLAG(IS_CHROMEOS)
-  // Notifies Kiosk controller about the added guest.
-  ash::KioskController::Get().OnGuestAdded(guest_web_contents);
-#endif
-
-  // Check if guest belongs to glic and apply specific customizations if so.
-  glic::OnGuestAdded(guest_web_contents);
 
   performance_manager::GuestViewAssociatedToWebContents(guest_web_contents);
 

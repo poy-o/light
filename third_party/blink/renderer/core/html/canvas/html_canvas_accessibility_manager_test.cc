@@ -4,11 +4,16 @@
 
 #include "third_party/blink/renderer/core/html/canvas/html_canvas_accessibility_manager.h"
 
-#include <string>
+#include <array>
+#include <cstddef>
+#include <memory>
+#include <string_view>
 
 #include "base/functional/callback_helpers.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/test/task_environment.h"
+#include "base/time/time.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/web/web_ax_object.h"
 #include "third_party/blink/public/web/web_node.h"
@@ -16,33 +21,45 @@
 #include "third_party/blink/renderer/core/accessibility/ax_context.h"
 #include "third_party/blink/renderer/core/accessibility/ax_object_cache.h"
 #include "third_party/blink/renderer/core/dom/document.h"
+#include "third_party/blink/renderer/core/dom/shadow_root.h"
+#include "third_party/blink/renderer/core/frame/local_dom_window.h"
+#include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/settings.h"
 #include "third_party/blink/renderer/core/html/canvas/canvas_context_creation_attributes_core.h"
 #include "third_party/blink/renderer/core/html/canvas/canvas_rendering_context.h"
 #include "third_party/blink/renderer/core/html/canvas/html_canvas_element.h"
 #include "third_party/blink/renderer/core/html/html_element.h"
+#include "third_party/blink/renderer/core/html/html_iframe_element.h"
 #include "third_party/blink/renderer/core/html_names.h"
 #include "third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.h"
+#include "third_party/blink/renderer/core/script/classic_script.h"
 #include "third_party/blink/renderer/core/testing/page_test_base.h"
+#include "third_party/blink/renderer/core/testing/sim/sim_request.h"
+#include "third_party/blink/renderer/core/testing/sim/sim_test.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
 #include "third_party/blink/renderer/platform/graphics/exported_canvas_resource.h"
 #include "third_party/blink/renderer/platform/graphics/flush_reason.h"
 #include "third_party/blink/renderer/platform/graphics/predefined_color_space.h"
 #include "third_party/blink/renderer/platform/graphics/skia/skia_utils.h"
 #include "third_party/blink/renderer/platform/graphics/test/test_webgraphics_shared_image_interface_provider.h"
+#include "third_party/blink/renderer/platform/wtf/text/strcat.h"
+#include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 #include "ui/accessibility/accessibility_features.h"
+#include "ui/gfx/geometry/rect_f.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/gfx/geometry/size_f.h"
 #include "ui/gfx/hdr_metadata.h"
 
 namespace blink {
 
+using HeuristicResult = HTMLCanvasAccessibilityManager::HeuristicResult;
+
 class HTMLCanvasAccessibilityManagerTest : public PageTestBase {
  public:
   HTMLCanvasAccessibilityManagerTest()
       : PageTestBase(base::test::TaskEnvironment::TimeSource::MOCK_TIME) {}
 
-  void SetUpCanvas(const char* html_content) {
+  void SetUpCanvas(const String& html_content) {
     GetDocument().GetSettings()->SetScriptEnabled(true);
     GetDocument().documentElement()->SetInnerHTMLWithoutTrustedTypes(
         html_content);
@@ -64,6 +81,12 @@ class HTMLCanvasAccessibilityManagerTest : public PageTestBase {
     cache->UpdateAXForAllDocuments();
     CHECK(!cache->IsDirty());
     return *cache;
+  }
+
+  void FlushLifecycleAndAX() {
+    UpdateAllLifecyclePhasesForTest();
+    FlushAXObjectCache();
+    FastForwardBy(base::Milliseconds(1));
   }
 
  protected:
@@ -190,6 +213,58 @@ TEST_F(HTMLCanvasAccessibilityManagerTest, NeedsA11ySupport) {
       "Accessibility.Canvas.HeuristicResult",
       HTMLCanvasAccessibilityManager::HeuristicResult::kNeedsA11ySupport, 1);
 }
+
+TEST_F(HTMLCanvasAccessibilityManagerTest,
+       TextRunsCountNotRecordedWhenSupportNotNeeded) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(::features::kAccessibilityCanvas);
+  base::HistogramTester histogram_tester;
+  SetUpCanvas(
+      "<body><canvas id='c' width=300 height=200 "
+      "aria-label='chart'></canvas></body>");
+  canvas_element_->OnAxObjectIgnoredStateChanged(/*is_ignored=*/false);
+  WaitForAccessibilityManagerUpdate();
+
+  histogram_tester.ExpectUniqueSample(
+      "Accessibility.Canvas.HeuristicResult",
+      HTMLCanvasAccessibilityManager::HeuristicResult::kHasAriaAttributes, 1);
+  histogram_tester.ExpectTotalCount("Accessibility.Canvas.2DTextRunsCount", 0);
+}
+
+namespace {
+
+class HTMLCanvasAccessibilityManagerTextRunsUmaTest
+    : public HTMLCanvasAccessibilityManagerTest,
+      public testing::WithParamInterface<size_t> {};
+
+TEST_P(HTMLCanvasAccessibilityManagerTextRunsUmaTest, RecordsSample) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(::features::kAccessibilityCanvas);
+  base::HistogramTester histogram_tester;
+  SetUpCanvas("<body><canvas id='c' width=300 height=200></canvas></body>");
+  canvas_element_->OnAxObjectIgnoredStateChanged(/*is_ignored=*/false);
+  HTMLCanvasAccessibilityManager* manager =
+      canvas_element_->GetAccessibilityManagerForTesting();
+  ASSERT_TRUE(manager);
+  for (size_t i = 0; i < GetParam(); ++i) {
+    manager->RecordRenderedText("Text", gfx::RectF(0, i * 25.0f, 50, 20),
+                                12.0f);
+  }
+  WaitForAccessibilityManagerUpdate();
+
+  histogram_tester.ExpectUniqueSample("Accessibility.Canvas.2DTextRunsCount",
+                                      GetParam(), 1);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    HTMLCanvasAccessibilityManagerTextRunsUmaTest,
+    testing::Values(0,
+                    1,
+                    HTMLCanvasAccessibilityManager::kMaxTextRuns,
+                    HTMLCanvasAccessibilityManager::kMaxTextRuns + 1));
+
+}  // namespace
 
 TEST_F(HTMLCanvasAccessibilityManagerTest, DynamicAriaAttributeAdded) {
   base::HistogramTester histogram_tester;
@@ -410,7 +485,7 @@ TEST_F(HTMLCanvasAccessibilityManagerTest,
   EXPECT_TRUE(canvas_element_->CanvasAnnotation().empty());
 }
 
-class HTMLCanvasAccessibilityManagerOCRTest
+class HTMLCanvasAccessibilityManagerAnnotationTest
     : public HTMLCanvasAccessibilityManagerTest {
  public:
   void SetUp() override {
@@ -471,25 +546,28 @@ class HTMLCanvasAccessibilityManagerOCRTest
   std::unique_ptr<TestWebGraphicsSharedImageInterfaceProvider> sii_provider_;
 };
 
-TEST_F(HTMLCanvasAccessibilityManagerOCRTest, OCRTriggerFromEmptyTextRuns) {
+TEST_F(HTMLCanvasAccessibilityManagerAnnotationTest,
+       AnnotationTriggerFromEmptyTextRuns) {
   // Initially, canvas_annotation_ is empty, which meets the "no text extracted"
-  // criteria for ShouldRunOCR(). So UpdateAnnotation() should start the OCR
-  // timer.
+  // criteria for ShouldRequestAnnotation(). So UpdateAnnotation() should start
+  // the annotation timer.
   manager_->UpdateAnnotation();
-  EXPECT_TRUE(manager_->IsOCRTimerActiveForTesting());
+  EXPECT_TRUE(manager_->IsAnnotationTimerActiveForTesting());
 }
 
-TEST_F(HTMLCanvasAccessibilityManagerOCRTest, OCRNoTriggerWithValidTextRuns) {
+TEST_F(HTMLCanvasAccessibilityManagerAnnotationTest,
+       AnnotationNoTriggerWithValidTextRuns) {
   // If we record some text runs that are valid and non-empty (so
-  // canvas_annotation_ is neither empty nor too long), ShouldRunOCR() should be
-  // false, and the timer should stop.
+  // canvas_annotation_ is neither empty nor too long),
+  // ShouldRequestAnnotation() should be false, and the timer should stop.
   manager_->RecordRenderedText("Hello", gfx::RectF(0, 0, 100, 20), 12.0f);
   manager_->UpdateAnnotation();
-  EXPECT_FALSE(manager_->IsOCRTimerActiveForTesting());
+  EXPECT_FALSE(manager_->IsAnnotationTimerActiveForTesting());
 }
 
-TEST_F(HTMLCanvasAccessibilityManagerOCRTest, OCRTriggerWithTooManyTextRuns) {
-  // If too much text is extracted (exceeds kMaxTextRuns), the OCR timer
+TEST_F(HTMLCanvasAccessibilityManagerAnnotationTest,
+       AnnotationTriggerWithTooManyTextRuns) {
+  // If too much text is extracted (exceeds kMaxTextRuns), the annotation timer
   // should be active again.
   for (size_t i = 0; i < HTMLCanvasAccessibilityManager::kMaxTextRuns + 1;
        ++i) {
@@ -497,237 +575,246 @@ TEST_F(HTMLCanvasAccessibilityManagerOCRTest, OCRTriggerWithTooManyTextRuns) {
         "A", gfx::RectF(0, static_cast<float>(i * 50), 100, 20), 12.0f);
   }
   manager_->UpdateAnnotation();
-  EXPECT_TRUE(manager_->IsOCRTimerActiveForTesting());
+  EXPECT_TRUE(manager_->IsAnnotationTimerActiveForTesting());
 }
 
-TEST_F(HTMLCanvasAccessibilityManagerOCRTest, OCRTriggerOnFirstCanvasDrawing) {
-  // OCR timer is active from initialization. Stop it by recording a valid text
-  // run.
+TEST_F(HTMLCanvasAccessibilityManagerAnnotationTest,
+       AnnotationTriggerOnFirstCanvasDrawing) {
+  // The annotation timer is active from initialization. Stop it by recording a
+  // valid text run.
   manager_->RecordRenderedText("Hello", gfx::RectF(0, 0, 100, 20), 12.0f);
   manager_->UpdateAnnotation();
-  ASSERT_FALSE(manager_->IsOCRTimerActiveForTesting());
+  ASSERT_FALSE(manager_->IsAnnotationTimerActiveForTesting());
 
   // Clear text runs (simulating canvas reset or redrawing).
   manager_->ClearRenderedText();
 
-  // First draw / frame finalization: triggers the OCR timer.
+  // First draw / frame finalization: triggers the annotation timer.
   canvas_element_->PostFinalizeFrame(FlushReason::kOther);
-  EXPECT_TRUE(manager_->IsOCRTimerActiveForTesting());
+  EXPECT_TRUE(manager_->IsAnnotationTimerActiveForTesting());
 }
 
-TEST_F(HTMLCanvasAccessibilityManagerOCRTest,
-       OCRRescheduleOnSubsequentCanvasDrawing) {
-  ASSERT_LT(HTMLCanvasAccessibilityManager::kOCRDelay,
-            HTMLCanvasAccessibilityManager::kMaxOCRDelay);
+TEST_F(HTMLCanvasAccessibilityManagerAnnotationTest,
+       AnnotationRescheduleOnSubsequentCanvasDrawing) {
+  ASSERT_LT(HTMLCanvasAccessibilityManager::kAnnotationDelay,
+            HTMLCanvasAccessibilityManager::kMaxAnnotationDelay);
 
-  // Trigger initial OCR timer scheduling.
+  // Trigger initial annotation timer scheduling.
   canvas_element_->PostFinalizeFrame(FlushReason::kOther);
-  ASSERT_TRUE(manager_->IsOCRTimerActiveForTesting());
+  ASSERT_TRUE(manager_->IsAnnotationTimerActiveForTesting());
 
   const base::TimeDelta kRescheduleDelay =
-      HTMLCanvasAccessibilityManager::kOCRDelay / 2;
+      HTMLCanvasAccessibilityManager::kAnnotationDelay / 2;
 
   // Fast forward by reschedule interval.
   FastForwardBy(kRescheduleDelay);
-  ASSERT_TRUE(manager_->IsOCRTimerActiveForTesting());
+  ASSERT_TRUE(manager_->IsAnnotationTimerActiveForTesting());
 
   // Second draw reschedules the timer.
   canvas_element_->PostFinalizeFrame(FlushReason::kOther);
-  EXPECT_TRUE(manager_->IsOCRTimerActiveForTesting());
+  EXPECT_TRUE(manager_->IsAnnotationTimerActiveForTesting());
 
-  // Fast forward a little before another complete OCR delay.
-  FastForwardBy(HTMLCanvasAccessibilityManager::kOCRDelay -
-                HTMLCanvasAccessibilityManager::kOCRDelay / 10);
-  EXPECT_TRUE(manager_->IsOCRTimerActiveForTesting());
+  // Fast forward a little before another complete annotation delay.
+  FastForwardBy(HTMLCanvasAccessibilityManager::kAnnotationDelay -
+                HTMLCanvasAccessibilityManager::kAnnotationDelay / 10);
+  EXPECT_TRUE(manager_->IsAnnotationTimerActiveForTesting());
 }
 
-TEST_F(HTMLCanvasAccessibilityManagerOCRTest, OCRFiresAfterCanvasDrawingDelay) {
-  // Trigger initial OCR timer scheduling.
+TEST_F(HTMLCanvasAccessibilityManagerAnnotationTest,
+       AnnotationFiresAfterCanvasDrawingDelay) {
+  // Trigger initial annotation timer scheduling.
   canvas_element_->PostFinalizeFrame(FlushReason::kOther);
-  ASSERT_TRUE(manager_->IsOCRTimerActiveForTesting());
+  ASSERT_TRUE(manager_->IsAnnotationTimerActiveForTesting());
 
-  // Fast forward past the OCR delay.
-  FastForwardBy(HTMLCanvasAccessibilityManager::kOCRDelay +
-                HTMLCanvasAccessibilityManager::kOCRDelay / 10);
+  // Fast forward past the annotation delay.
+  FastForwardBy(HTMLCanvasAccessibilityManager::kAnnotationDelay +
+                HTMLCanvasAccessibilityManager::kAnnotationDelay / 10);
 
   // The timer must have fired and become inactive.
-  EXPECT_FALSE(manager_->IsOCRTimerActiveForTesting());
+  EXPECT_FALSE(manager_->IsAnnotationTimerActiveForTesting());
 }
 
-TEST_F(HTMLCanvasAccessibilityManagerOCRTest,
-       OCRTriggerFromContinuousCanvasDrawing) {
+TEST_F(HTMLCanvasAccessibilityManagerAnnotationTest,
+       AnnotationTriggerFromContinuousCanvasDrawing) {
   // First draw / frame finalization.
   canvas_element_->PostFinalizeFrame(FlushReason::kOther);
-  EXPECT_TRUE(manager_->IsOCRTimerActiveForTesting());
+  EXPECT_TRUE(manager_->IsAnnotationTimerActiveForTesting());
 
   const base::TimeDelta kDrawInterval =
-      HTMLCanvasAccessibilityManager::kOCRDelay / 10;
+      HTMLCanvasAccessibilityManager::kAnnotationDelay / 10;
   base::TimeDelta total_draw_time = base::TimeDelta();
 
-  // Continuously draw at small intervals and check that OCR is still scheduled
-  // until the total drawn time is above the threshold.
-  while (total_draw_time < HTMLCanvasAccessibilityManager::kMaxOCRDelay) {
+  // Continuously draw at small intervals and check that annotation stays
+  // scheduled until the total drawn time is above the threshold.
+  while (total_draw_time <
+         HTMLCanvasAccessibilityManager::kMaxAnnotationDelay) {
     FastForwardBy(kDrawInterval);
     canvas_element_->PostFinalizeFrame(FlushReason::kOther);
-    EXPECT_TRUE(manager_->IsOCRTimerActiveForTesting());
+    EXPECT_TRUE(manager_->IsAnnotationTimerActiveForTesting());
     total_draw_time += kDrawInterval;
   }
 
-  // At this point, total_draw_time is >= kMaxOCRDelay.
+  // At this point, total_draw_time is >= kMaxAnnotationDelay.
   // The last slot where we rescheduled was at (total_draw_time -
   // kDrawInterval). So the timer is scheduled to run at: (total_draw_time -
-  // kDrawInterval) + HTMLCanvasAccessibilityManager::kOCRDelay
+  // kDrawInterval) + HTMLCanvasAccessibilityManager::kAnnotationDelay
   //
   // Since we are currently at total_draw_time, the remaining time until the
-  // timer fires is exactly: HTMLCanvasAccessibilityManager::kOCRDelay -
+  // timer fires is exactly: HTMLCanvasAccessibilityManager::kAnnotationDelay -
   // kDrawInterval
   //
   // For safety, fast forward by a duration slightly less than this remaining
   // time and check that the timer is still active.
   const base::TimeDelta time_before_fire =
-      HTMLCanvasAccessibilityManager::kOCRDelay - kDrawInterval - kDrawInterval;
+      HTMLCanvasAccessibilityManager::kAnnotationDelay - kDrawInterval -
+      kDrawInterval;
   FastForwardBy(time_before_fire);
-  EXPECT_TRUE(manager_->IsOCRTimerActiveForTesting());
+  EXPECT_TRUE(manager_->IsAnnotationTimerActiveForTesting());
 
   // Fast forward past the fire time and check that it has fired (inactive).
   FastForwardBy(kDrawInterval * 2);
-  EXPECT_FALSE(manager_->IsOCRTimerActiveForTesting());
+  EXPECT_FALSE(manager_->IsAnnotationTimerActiveForTesting());
 }
 
-TEST_F(HTMLCanvasAccessibilityManagerOCRTest, OCRNeededSignalPropagation) {
-  // Verify that canvas_element_->HasRequestedOCR() is initially false.
-  EXPECT_FALSE(canvas_element_->HasRequestedOCR());
+TEST_F(HTMLCanvasAccessibilityManagerAnnotationTest,
+       AnnotationNeededSignalPropagation) {
+  // Verify that canvas_element_->HasRequestedAnnotation() is initially false.
+  EXPECT_FALSE(canvas_element_->HasRequestedAnnotation());
 
-  // Call PostFinalizeFrame to trigger ocr_timer_ scheduling (since text_runs_
-  // is empty).
+  // Call PostFinalizeFrame to trigger `annotation_timer_` scheduling (since
+  // `text_runs_` is empty).
   canvas_element_->PostFinalizeFrame(FlushReason::kOther);
-  EXPECT_TRUE(manager_->IsOCRTimerActiveForTesting());
-  EXPECT_FALSE(canvas_element_->HasRequestedOCR());
+  EXPECT_TRUE(manager_->IsAnnotationTimerActiveForTesting());
+  EXPECT_FALSE(canvas_element_->HasRequestedAnnotation());
 
-  // Fast forward by the OCR delay to let the timer fire.
-  FastForwardBy(HTMLCanvasAccessibilityManager::kOCRDelay);
-  EXPECT_FALSE(manager_->IsOCRTimerActiveForTesting());
+  // Fast forward by the annotation delay to let the timer fire.
+  FastForwardBy(HTMLCanvasAccessibilityManager::kAnnotationDelay);
+  EXPECT_FALSE(manager_->IsAnnotationTimerActiveForTesting());
 
-  // Verify that canvas_element_->HasRequestedOCR() becomes true.
-  EXPECT_TRUE(canvas_element_->HasRequestedOCR());
+  // Verify that canvas_element_->HasRequestedAnnotation() becomes true.
+  EXPECT_TRUE(canvas_element_->HasRequestedAnnotation());
 
   // Access the WebAXObject for the canvas element.
   WebAXObject web_ax_object = WebAXObject::FromWebNode(canvas_element_.Get());
   ASSERT_FALSE(web_ax_object.IsNull());
 
-  // Verify web_ax_object.HasRequestedOCR() is true.
-  EXPECT_TRUE(web_ax_object.HasRequestedOCR());
+  // Verify web_ax_object.HasRequestedAnnotation() is true.
+  EXPECT_TRUE(web_ax_object.HasRequestedAnnotation());
 
-  // Reset it back to false by calling web_ax_object.ClearHasRequestedOCR().
-  web_ax_object.ClearHasRequestedOCR();
-  EXPECT_FALSE(web_ax_object.HasRequestedOCR());
-  EXPECT_FALSE(canvas_element_->HasRequestedOCR());
+  // Reset it back to false by calling
+  // web_ax_object.ClearHasRequestedAnnotation().
+  web_ax_object.ClearHasRequestedAnnotation();
+  EXPECT_FALSE(web_ax_object.HasRequestedAnnotation());
+  EXPECT_FALSE(canvas_element_->HasRequestedAnnotation());
 }
 
-TEST_F(HTMLCanvasAccessibilityManagerOCRTest,
-       TaintedCanvasDoesNotScheduleOrRequestOCR) {
+TEST_F(HTMLCanvasAccessibilityManagerAnnotationTest,
+       TaintedCanvasDoesNotScheduleOrRequestAnnotation) {
   AXObjectCache& cache = FlushAXObjectCache();
-  EXPECT_TRUE(manager_->IsOCRTimerActiveForTesting());
+  EXPECT_TRUE(manager_->IsAnnotationTimerActiveForTesting());
 
-  // Transitioning from clean to origin-tainted cancels the pending OCR timer
-  // and marks the canvas element dirty once so AXCanvasAnnotator can drop any
-  // cached OCR state.
+  // Transitioning from clean to origin-tainted cancels the pending annotation
+  // timer and marks the canvas element dirty once so AXCanvasAnnotator can drop
+  // any cached annotation state.
   canvas_element_->SetOriginTainted();
-  EXPECT_FALSE(manager_->IsOCRTimerActiveForTesting());
-  EXPECT_FALSE(canvas_element_->HasRequestedOCR());
+  EXPECT_FALSE(manager_->IsAnnotationTimerActiveForTesting());
+  EXPECT_FALSE(canvas_element_->HasRequestedAnnotation());
   EXPECT_TRUE(cache.IsDirty());
 
-  // Subsequent frames on an already-tainted canvas must neither schedule OCR
+  // Subsequent frames on an already-tainted canvas must neither schedule
+  // annotation
   // nor redundantly re-dirty the accessibility tree on every frame.
   FlushAXObjectCache();
   canvas_element_->SetOriginTainted();
   canvas_element_->PostFinalizeFrame(FlushReason::kOther);
-  EXPECT_FALSE(manager_->IsOCRTimerActiveForTesting());
+  EXPECT_FALSE(manager_->IsAnnotationTimerActiveForTesting());
   EXPECT_FALSE(cache.IsDirty());
 
-  FastForwardBy(HTMLCanvasAccessibilityManager::kOCRDelay);
-  EXPECT_FALSE(canvas_element_->HasRequestedOCR());
+  FastForwardBy(HTMLCanvasAccessibilityManager::kAnnotationDelay);
+  EXPECT_FALSE(canvas_element_->HasRequestedAnnotation());
 
   WebAXObject web_ax_object = WebAXObject::FromWebNode(canvas_element_.Get());
   ASSERT_FALSE(web_ax_object.IsNull());
-  EXPECT_FALSE(web_ax_object.HasRequestedOCR());
+  EXPECT_FALSE(web_ax_object.HasRequestedAnnotation());
 }
 
-TEST_F(HTMLCanvasAccessibilityManagerOCRTest,
-       TaintedCanvasCapturesRenderedTextWithoutSchedulingOCR) {
+TEST_F(HTMLCanvasAccessibilityManagerAnnotationTest,
+       TaintedCanvasCapturesRenderedTextWithoutSchedulingAnnotation) {
   canvas_element_->SetOriginTainted();
   canvas_element_->PostFinalizeFrame(FlushReason::kOther);
-  ASSERT_FALSE(manager_->IsOCRTimerActiveForTesting());
+  ASSERT_FALSE(manager_->IsAnnotationTimerActiveForTesting());
 
   // Same-origin Basic Mode text drawn via fillText/strokeText remains
-  // functional on a tainted canvas without scheduling OCR.
+  // functional on a tainted canvas without scheduling annotation.
   manager_->RecordRenderedText("Label", gfx::RectF(0, 0, 100, 20), 12.0f);
   manager_->UpdateAnnotation();
   EXPECT_EQ(manager_->CanvasAnnotation(), "Label");
-  EXPECT_FALSE(manager_->IsOCRTimerActiveForTesting());
+  EXPECT_FALSE(manager_->IsAnnotationTimerActiveForTesting());
 }
 
-TEST_F(HTMLCanvasAccessibilityManagerOCRTest,
-       TaintedAfterOCRRequestedClearsRequestAndMarksDirty) {
-  FastForwardBy(HTMLCanvasAccessibilityManager::kOCRDelay);
+TEST_F(HTMLCanvasAccessibilityManagerAnnotationTest,
+       TaintedAfterAnnotationRequestedClearsRequestAndMarksDirty) {
+  FastForwardBy(HTMLCanvasAccessibilityManager::kAnnotationDelay);
   WebAXObject web_ax_object = WebAXObject::FromWebNode(canvas_element_.Get());
   ASSERT_FALSE(web_ax_object.IsNull());
   AXObjectCache& cache = FlushAXObjectCache();
-  ASSERT_TRUE(web_ax_object.HasRequestedOCR());
+  ASSERT_TRUE(web_ax_object.HasRequestedAnnotation());
 
-  // Tainting before serialization consumes the request clears HasRequestedOCR
-  // and marks the element dirty so stale OCR state can be flushed.
+  // Tainting before serialization consumes the request clears
+  // `HasRequestedAnnotation()` and marks the element dirty so stale
+  // annotation state can be flushed.
   canvas_element_->SetOriginTainted();
-  EXPECT_FALSE(canvas_element_->HasRequestedOCR());
-  EXPECT_FALSE(web_ax_object.HasRequestedOCR());
+  EXPECT_FALSE(canvas_element_->HasRequestedAnnotation());
+  EXPECT_FALSE(web_ax_object.HasRequestedAnnotation());
   EXPECT_TRUE(cache.IsDirty());
 }
 
-TEST_F(HTMLCanvasAccessibilityManagerOCRTest,
-       HeuristicExitClearsOCRRequestAndSubsequentTaintMarksDirty) {
-  FastForwardBy(HTMLCanvasAccessibilityManager::kOCRDelay);
-  ASSERT_TRUE(canvas_element_->HasRequestedOCR());
+TEST_F(HTMLCanvasAccessibilityManagerAnnotationTest,
+       HeuristicExitClearsAnnotationRequestAndSubsequentTaintMarksDirty) {
+  FastForwardBy(HTMLCanvasAccessibilityManager::kAnnotationDelay);
+  ASSERT_TRUE(canvas_element_->HasRequestedAnnotation());
 
   // Adding an aria-label transitions out of kNeedsA11ySupport and clears the
-  // pending OCR request.
+  // pending annotation request.
   canvas_element_->setAttribute(html_names::kAriaLabelAttr,
                                 AtomicString("Chart"));
   UpdateAllLifecyclePhasesForTest();
   ASSERT_FALSE(manager_->NeedsA11ySupport());
-  EXPECT_FALSE(canvas_element_->HasRequestedOCR());
+  EXPECT_FALSE(canvas_element_->HasRequestedAnnotation());
 
   // Tainting after exiting kNeedsA11ySupport still marks the element dirty so
-  // cached pre-taint OCR text is purged.
+  // cached pre-taint annotation text is purged.
   AXObjectCache& cache = FlushAXObjectCache();
   canvas_element_->SetOriginTainted();
   EXPECT_TRUE(cache.IsDirty());
 }
 
-TEST_F(HTMLCanvasAccessibilityManagerOCRTest,
-       TaintedOffscreenCanvasFrameCancelsOCRAndMarksDirtyOnce) {
-  // Deliver an origin-clean OffscreenCanvas frame and let the OCR timer fire.
+TEST_F(HTMLCanvasAccessibilityManagerAnnotationTest,
+       TaintedOffscreenCanvasFrameCancelsAnnotationAndMarksDirtyOnce) {
+  // Deliver an origin-clean OffscreenCanvas frame and let the annotation timer
+  // fire.
   DeliverOffscreenFrame(/*origin_clean=*/true);
-  FastForwardBy(HTMLCanvasAccessibilityManager::kOCRDelay);
-  ASSERT_TRUE(canvas_element_->HasRequestedOCR());
+  FastForwardBy(HTMLCanvasAccessibilityManager::kAnnotationDelay);
+  ASSERT_TRUE(canvas_element_->HasRequestedAnnotation());
   AXObjectCache& cache = FlushAXObjectCache();
 
-  // Delivering a tainted OffscreenCanvas frame clears the pending OCR request
-  // and marks the placeholder dirty once even though SetOriginTainted() is not
-  // invoked on HTMLCanvasElement.
+  // Delivering a tainted OffscreenCanvas frame clears the pending annotation
+  // request and marks the placeholder dirty once even though
+  // SetOriginTainted() is not invoked on HTMLCanvasElement.
   DeliverOffscreenFrame(/*origin_clean=*/false);
-  EXPECT_FALSE(manager_->IsOCRTimerActiveForTesting());
-  EXPECT_FALSE(canvas_element_->HasRequestedOCR());
+  EXPECT_FALSE(manager_->IsAnnotationTimerActiveForTesting());
+  EXPECT_FALSE(canvas_element_->HasRequestedAnnotation());
   EXPECT_TRUE(cache.IsDirty());
 
   // Subsequent tainted OffscreenCanvas frames do not redundantly re-dirty the
   // accessibility cache.
   FlushAXObjectCache();
   DeliverOffscreenFrame(/*origin_clean=*/false);
-  EXPECT_FALSE(manager_->IsOCRTimerActiveForTesting());
+  EXPECT_FALSE(manager_->IsAnnotationTimerActiveForTesting());
   EXPECT_FALSE(cache.IsDirty());
 }
 
-TEST_F(HTMLCanvasAccessibilityManagerOCRTest,
+TEST_F(HTMLCanvasAccessibilityManagerAnnotationTest,
        TaintedBeforeUnignoredPostTaskDrainsMarksDirty) {
   // Hide the canvas via CSS visibility and drain the posted
   // NotifyCanvasIgnoredStateChanged(true) task.
@@ -753,7 +840,7 @@ TEST_F(HTMLCanvasAccessibilityManagerOCRTest,
   EXPECT_TRUE(cache.IsDirty());
 }
 
-TEST_F(HTMLCanvasAccessibilityManagerOCRTest,
+TEST_F(HTMLCanvasAccessibilityManagerAnnotationTest,
        TaintingWhenCanvasReadingDisabledDoesNotMarkDirty) {
   GetDocument().GetSettings()->SetDisableReadingFromCanvas(true);
   AXObjectCache& cache = FlushAXObjectCache();
@@ -764,8 +851,8 @@ TEST_F(HTMLCanvasAccessibilityManagerOCRTest,
   EXPECT_FALSE(cache.IsDirty());
 }
 
-TEST_F(HTMLCanvasAccessibilityManagerOCRTest,
-       ClearingTaintedCanvasReenablesOCR) {
+TEST_F(HTMLCanvasAccessibilityManagerAnnotationTest,
+       ClearingTaintedCanvasReenablesAnnotation) {
   // Attach a 2D context so resetting width clears the canvas and resets its
   // origin-clean flag per the HTML specification.
   CanvasContextCreationAttributesCore attributes;
@@ -774,23 +861,24 @@ TEST_F(HTMLCanvasAccessibilityManagerOCRTest,
             nullptr);
 
   canvas_element_->SetOriginTainted();
-  ASSERT_FALSE(manager_->IsOCRTimerActiveForTesting());
+  ASSERT_FALSE(manager_->IsAnnotationTimerActiveForTesting());
 
   // Resetting width clears the 2D canvas and transitions it back to
-  // origin-clean, allowing subsequent draws to schedule and request OCR again.
+  // origin-clean, allowing subsequent draws to schedule and request annotation
+  // again.
   canvas_element_->setWidth(canvas_element_->width(),
                             IGNORE_EXCEPTION_FOR_TESTING);
   AXObjectCache& cache = FlushAXObjectCache();
   canvas_element_->PostFinalizeFrame(FlushReason::kOther);
-  EXPECT_TRUE(manager_->IsOCRTimerActiveForTesting());
+  EXPECT_TRUE(manager_->IsAnnotationTimerActiveForTesting());
 
-  FastForwardBy(HTMLCanvasAccessibilityManager::kOCRDelay);
-  EXPECT_TRUE(canvas_element_->HasRequestedOCR());
+  FastForwardBy(HTMLCanvasAccessibilityManager::kAnnotationDelay);
+  EXPECT_TRUE(canvas_element_->HasRequestedAnnotation());
   EXPECT_TRUE(cache.IsDirty());
 }
 
 TEST_F(HTMLCanvasAccessibilityManagerTest,
-       OCRTriggeredOnAccessibilityEnabledLater) {
+       AnnotationTriggeredOnAccessibilityEnabledLater) {
   base::test::ScopedFeatureList feature_list;
   feature_list.InitAndEnableFeatureWithParameters(
       ::features::kAccessibilityCanvas,
@@ -812,9 +900,10 @@ TEST_F(HTMLCanvasAccessibilityManagerTest,
   ASSERT_TRUE(manager);
   EXPECT_TRUE(manager->NeedsA11ySupport());
 
-  // Since accessibility was enabled later, the manager should schedule OCR
+  // Since accessibility was enabled later, the manager should schedule
+  // annotation
   // immediately.
-  EXPECT_TRUE(manager->IsOCRTimerActiveForTesting());
+  EXPECT_TRUE(manager->IsAnnotationTimerActiveForTesting());
 }
 
 TEST_F(HTMLCanvasAccessibilityManagerTest,
@@ -837,7 +926,7 @@ TEST_F(HTMLCanvasAccessibilityManagerTest,
 
   // When AXObject subsequently reports `is_ignored = false`, `SetIsIgnored`
   // must initialize full AX annotation (starting `uma_timer_` and scheduling
-  // OCR).
+  // the annotation request).
   canvas_element_->OnAxObjectIgnoredStateChanged(/*is_ignored=*/false);
   WaitForAccessibilityManagerUpdate();
 
@@ -1051,6 +1140,7 @@ TEST_F(HTMLCanvasAccessibilityManagerTest,
   histogram_tester.ExpectUniqueSample(
       "Accessibility.Canvas.HeuristicResult",
       HTMLCanvasAccessibilityManager::HeuristicResult::kNeedsA11ySupport, 1);
+  histogram_tester.ExpectTotalCount("Accessibility.Canvas.2DTextRunsCount", 0);
 
   // Text capture and frame-end annotation updates must be suppressed when the
   // feature flag is disabled.
@@ -1069,7 +1159,7 @@ TEST_F(HTMLCanvasAccessibilityManagerCaptureTest,
   AXObjectCache& cache = FlushAXObjectCache();
 
   canvas_element_->SetOriginTainted();
-  EXPECT_FALSE(manager_->IsOCRTimerActiveForTesting());
+  EXPECT_FALSE(manager_->IsAnnotationTimerActiveForTesting());
   EXPECT_FALSE(cache.IsDirty());
 }
 
@@ -1107,6 +1197,465 @@ TEST_F(HTMLCanvasAccessibilityManagerCaptureTest,
   manager_->UpdateAnnotation();
   EXPECT_TRUE(manager_->CanvasAnnotation().empty());
   EXPECT_TRUE(cache->IsDirty());
+}
+
+TEST_F(HTMLCanvasAccessibilityManagerTest, HasAriaDetailsAndRoleDescription) {
+  constexpr auto kHtmlCases = std::to_array<std::string_view>({
+      "<body><canvas id='c' width=300 height=200 "
+      "aria-details='d'></canvas><div id='d'>Details</div></body>",
+      "<body><canvas id='c' width=300 height=200 "
+      "aria-roledescription='diagram'></canvas></body>",
+  });
+  for (std::string_view html : kHtmlCases) {
+    SCOPED_TRACE(html);
+    base::HistogramTester histogram_tester;
+    SetUpCanvas(String::FromUtf8(html));
+    canvas_element_->OnAxObjectIgnoredStateChanged(/*is_ignored=*/false);
+    WaitForAccessibilityManagerUpdate();
+
+    histogram_tester.ExpectUniqueSample(
+        "Accessibility.Canvas.HeuristicResult",
+        HTMLCanvasAccessibilityManager::HeuristicResult::kHasAriaAttributes, 1);
+  }
+}
+
+TEST_F(HTMLCanvasAccessibilityManagerTest,
+       ReverseAriaRelationsSuppressSupport) {
+  AXContext ax_context(GetDocument(), ui::kAXModeComplete);
+  constexpr auto kAttrs = std::to_array<std::string_view>(
+      {"aria-owns", "aria-controls", "aria-details", "aria-labeledby",
+       "aria-labelledby", "aria-describedby"});
+  for (std::string_view attr : kAttrs) {
+    SCOPED_TRACE(attr);
+    String html =
+        StrCat({"<body><div id='src' ", String::FromUtf8(attr),
+                "='c'>Source</div>"
+                "<canvas id='c' width=300 height=200></canvas></body>"});
+    SetUpCanvas(html);
+    FlushAXObjectCache();
+
+    EXPECT_EQ(
+        HTMLCanvasAccessibilityManager::ComputeHeuristicResult(
+            *canvas_element_, /*is_ignored=*/false),
+        HTMLCanvasAccessibilityManager::HeuristicResult::kHasAriaAttributes);
+  }
+}
+
+TEST_F(HTMLCanvasAccessibilityManagerTest,
+       ReverseAriaElementReflectionSuppressesSupport) {
+  AXContext ax_context(GetDocument(), ui::kAXModeComplete);
+  SetUpCanvas(
+      "<body><div id='src'>Source</div>"
+      "<canvas width=300 height=200></canvas></body>");
+  auto* canvas = To<HTMLCanvasElement>(QuerySelector("canvas"));
+  ASSERT_TRUE(canvas);
+  FlushAXObjectCache();
+  ASSERT_EQ(HTMLCanvasAccessibilityManager::ComputeHeuristicResult(
+                *canvas, /*is_ignored=*/false),
+            HTMLCanvasAccessibilityManager::HeuristicResult::kNeedsA11ySupport);
+  GetDocument().GetSettings()->SetScriptEnabled(true);
+  ClassicScript::CreateUnspecifiedScript(
+      "document.getElementById('src').ariaControlsElements = "
+      "[document.querySelector('canvas')];")
+      ->RunScript(GetDocument().domWindow());
+  FlushAXObjectCache();
+
+  EXPECT_EQ(
+      HTMLCanvasAccessibilityManager::ComputeHeuristicResult(
+          *canvas, /*is_ignored=*/false),
+      HTMLCanvasAccessibilityManager::HeuristicResult::kHasAriaAttributes);
+}
+
+TEST_F(HTMLCanvasAccessibilityManagerTest,
+       ReverseAriaRelationsNegativeAndStaleAndShadowDom) {
+  AXContext ax_context(GetDocument(), ui::kAXModeComplete);
+
+  // Unrelated ID does not match.
+  SetUpCanvas(
+      "<body><div id='src' aria-controls='other'>Source</div>"
+      "<div id='other'>Other</div>"
+      "<canvas id='c' width=300 height=200></canvas></body>");
+  FlushAXObjectCache();
+  EXPECT_EQ(HTMLCanvasAccessibilityManager::ComputeHeuristicResult(
+                *canvas_element_, /*is_ignored=*/false),
+            HTMLCanvasAccessibilityManager::HeuristicResult::kNeedsA11ySupport);
+
+  // Adding and then removing aria-controls clears the relation even if
+  // AXRelationCache retains stale entries.
+  Element* src = GetElementById("src");
+  ASSERT_TRUE(src);
+  src->setAttribute(html_names::kAriaControlsAttr, AtomicString("c"));
+  FlushAXObjectCache();
+  EXPECT_EQ(
+      HTMLCanvasAccessibilityManager::ComputeHeuristicResult(
+          *canvas_element_, /*is_ignored=*/false),
+      HTMLCanvasAccessibilityManager::HeuristicResult::kHasAriaAttributes);
+
+  src->removeAttribute(html_names::kAriaControlsAttr);
+  FlushAXObjectCache();
+  EXPECT_EQ(HTMLCanvasAccessibilityManager::ComputeHeuristicResult(
+                *canvas_element_, /*is_ignored=*/false),
+            HTMLCanvasAccessibilityManager::HeuristicResult::kNeedsA11ySupport);
+
+  // Cross-ShadowDOM TreeScope isolation: aria-controls inside a shadow root
+  // does not match a light-DOM canvas with the same id.
+  SetUpCanvas(
+      "<body><div id='host'></div>"
+      "<canvas id='c' width=300 height=200></canvas></body>");
+  ShadowRoot& shadow =
+      GetElementById("host")->AttachShadowRootForTesting(ShadowRootMode::kOpen);
+  shadow.SetInnerHTMLWithoutTrustedTypes("<div aria-controls='c'></div>");
+  UpdateAllLifecyclePhasesForTest();
+  FlushAXObjectCache();
+  EXPECT_EQ(HTMLCanvasAccessibilityManager::ComputeHeuristicResult(
+                *canvas_element_, /*is_ignored=*/false),
+            HTMLCanvasAccessibilityManager::HeuristicResult::kNeedsA11ySupport);
+}
+
+TEST_F(HTMLCanvasAccessibilityManagerTest, ManagedByApplicationPositive) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(::features::kAccessibilityCanvas);
+  AXContext ax_context(GetDocument(), ui::kAXModeComplete);
+
+  // Case 1: role="application" ancestor + offscreen aria-live + offscreen
+  // role="textbox" proxy.
+  SetUpCanvas(R"(
+      <body role='application'>
+        <div aria-live='polite'
+             style='position:absolute; left:-9999px; width:1px; height:1px;'>
+        </div>
+        <div role='textbox' contenteditable='true'
+             style='position:absolute; left:-9999px; width:1px; height:1px;'>
+        </div>
+        <canvas id='c' width=300 height=200></canvas>
+      </body>)");
+  FlushAXObjectCache();
+  FastForwardBy(base::Milliseconds(1));
+
+  HTMLCanvasAccessibilityManager* manager =
+      canvas_element_->GetAccessibilityManagerForTesting();
+  ASSERT_TRUE(manager);
+  EXPECT_EQ(manager->GetHeuristicResultForTesting(),
+            HeuristicResult::kManagedByApplication);
+  EXPECT_FALSE(manager->NeedsA11ySupport());
+
+  // Case 2: non-focusable pointer-events:none canvas + offscreen aria-live +
+  // focused role="textbox" proxy (without role="application" ancestor).
+  SetUpCanvas(R"(
+      <body>
+        <div aria-live='assertive' style='opacity:0; width:1px; height:1px;'>
+        </div>
+        <div id='tb' role='textbox' tabindex='0'></div>
+        <canvas id='c' width=300 height=200
+                style='pointer-events:none;'></canvas>
+      </body>)");
+  GetElementById("tb")->Focus();
+  FlushLifecycleAndAX();
+
+  manager = canvas_element_->GetAccessibilityManagerForTesting();
+  ASSERT_TRUE(manager);
+  EXPECT_EQ(manager->GetHeuristicResultForTesting(),
+            HeuristicResult::kManagedByApplication);
+  EXPECT_FALSE(manager->NeedsA11ySupport());
+}
+
+namespace {
+
+struct ManagedByApplicationNegativeTestCase {
+  const char* name;
+  const char* html;
+};
+
+class HTMLCanvasAccessibilityManagerManagedByApplicationNegativeTest
+    : public HTMLCanvasAccessibilityManagerTest,
+      public testing::WithParamInterface<ManagedByApplicationNegativeTestCase> {
+};
+
+TEST_P(HTMLCanvasAccessibilityManagerManagedByApplicationNegativeTest,
+       NeedsA11ySupport) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(::features::kAccessibilityCanvas);
+  AXContext ax_context(GetDocument(), ui::kAXModeComplete);
+
+  SetUpCanvas(GetParam().html);
+  FlushAXObjectCache();
+  EXPECT_EQ(HTMLCanvasAccessibilityManager::ComputeHeuristicResult(
+                *canvas_element_, /*is_ignored=*/false),
+            HeuristicResult::kNeedsA11ySupport);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    HTMLCanvasAccessibilityManagerManagedByApplicationNegativeTest,
+    testing::Values(
+        ManagedByApplicationNegativeTestCase{
+            "ApplicationAlone",
+            R"(<body role='application'>
+                 <canvas id='c' width=300 height=200></canvas>
+               </body>)",
+        },
+        ManagedByApplicationNegativeTestCase{
+            "LiveRegionWithoutTextbox",
+            R"(<body role='application'>
+                 <div aria-live='polite'
+                      style='position:absolute; left:-9999px; width:1px; height:1px;'>
+                 </div>
+                 <canvas id='c' width=300 height=200></canvas>
+               </body>)",
+        },
+        ManagedByApplicationNegativeTestCase{
+            "TextboxWithoutLiveRegion",
+            R"(<body role='application'>
+                 <div role='textbox' contenteditable='true'
+                      style='position:absolute; left:-9999px; width:1px; height:1px;'>
+                 </div>
+                 <canvas id='c' width=300 height=200></canvas>
+               </body>)",
+        },
+        ManagedByApplicationNegativeTestCase{
+            "NonAncestorApplication",
+            R"(<body>
+                 <div role='application'></div>
+                 <div aria-live='polite'
+                      style='position:absolute; left:-9999px; width:1px; height:1px;'>
+                 </div>
+                 <div role='textbox' contenteditable='true'
+                      style='position:absolute; left:-9999px; width:1px; height:1px;'>
+                 </div>
+                 <canvas id='c' width=300 height=200></canvas>
+               </body>)",
+        },
+        ManagedByApplicationNegativeTestCase{
+            "VisibleLiveRegion",
+            R"(<body role='application'>
+                 <div aria-live='polite' style='width:200px; height:50px;'>
+                   Status
+                 </div>
+                 <div role='textbox' contenteditable='true'
+                      style='position:absolute; left:-9999px; width:1px; height:1px;'>
+                 </div>
+                 <canvas id='c' width=300 height=200></canvas>
+               </body>)",
+        },
+        ManagedByApplicationNegativeTestCase{
+            "UnclippedEmptyLiveRegion",
+            R"(<body role='application' style='margin:0;'>
+                 <div aria-live='polite'></div>
+                 <div role='textbox' contenteditable='true'
+                      style='position:absolute; left:-9999px; width:1px; height:1px;'>
+                 </div>
+                 <canvas id='c' width=300 height=200></canvas>
+               </body>)",
+        },
+        ManagedByApplicationNegativeTestCase{
+            "BelowTheFoldVisibleElements",
+            R"(<body role='application'>
+                 <canvas id='c' width=300 height=200></canvas>
+                 <div aria-live='polite'
+                      style='margin-top:2000px; width:200px; height:50px;'>
+                   Status
+                 </div>
+                 <div role='textbox' contenteditable='true'
+                      style='width:200px; height:20px;'></div>
+               </body>)",
+        }),
+    [](const testing::TestParamInfo<ManagedByApplicationNegativeTestCase>&
+           info) { return info.param.name; });
+
+}  // namespace
+
+TEST_F(HTMLCanvasAccessibilityManagerTest,
+       ManagedByApplicationDynamicMechanismUpdate) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(::features::kAccessibilityCanvas);
+  AXContext ax_context(GetDocument(), ui::kAXModeComplete);
+
+  SetUpCanvas(R"(
+      <body role='application'>
+        <canvas id='c' width=300 height=200></canvas>
+      </body>)");
+  FlushAXObjectCache();
+  FastForwardBy(base::Milliseconds(1));
+
+  HTMLCanvasAccessibilityManager* manager =
+      canvas_element_->GetAccessibilityManagerForTesting();
+  ASSERT_TRUE(manager);
+  EXPECT_EQ(manager->GetHeuristicResultForTesting(),
+            HeuristicResult::kNeedsA11ySupport);
+  EXPECT_TRUE(manager->NeedsA11ySupport());
+
+  // Dynamically add an offscreen live region and offscreen textbox proxy.
+  Element* live = GetDocument().CreateRawElement(html_names::kDivTag);
+  live->setAttribute(html_names::kAriaLiveAttr, AtomicString("polite"));
+  live->setAttribute(
+      html_names::kStyleAttr,
+      AtomicString("position:absolute; left:-9999px; width:1px; height:1px;"));
+  GetDocument().body()->AppendChild(live);
+
+  Element* textbox = GetDocument().CreateRawElement(html_names::kDivTag);
+  textbox->setAttribute(html_names::kRoleAttr, AtomicString("textbox"));
+  textbox->setAttribute(html_names::kContenteditableAttr, AtomicString("true"));
+  textbox->setAttribute(
+      html_names::kStyleAttr,
+      AtomicString("position:absolute; left:-9999px; width:1px; height:1px;"));
+  GetDocument().body()->AppendChild(textbox);
+  FlushLifecycleAndAX();
+
+  EXPECT_EQ(manager->GetHeuristicResultForTesting(),
+            HeuristicResult::kManagedByApplication);
+  EXPECT_FALSE(manager->NeedsA11ySupport());
+
+  // Setting aria-hidden="true" on the live region transitions back to
+  // kNeedsA11ySupport; removing aria-hidden restores kManagedByApplication.
+  live->setAttribute(html_names::kAriaHiddenAttr, AtomicString("true"));
+  FlushLifecycleAndAX();
+  EXPECT_EQ(manager->GetHeuristicResultForTesting(),
+            HeuristicResult::kNeedsA11ySupport);
+  EXPECT_TRUE(manager->NeedsA11ySupport());
+
+  live->removeAttribute(html_names::kAriaHiddenAttr);
+  FlushLifecycleAndAX();
+  EXPECT_EQ(manager->GetHeuristicResultForTesting(),
+            HeuristicResult::kManagedByApplication);
+
+  // Removing aria-live clears tracking and transitions back to
+  // kNeedsA11ySupport; restoring it and detaching textbox also clears tracking.
+  live->removeAttribute(html_names::kAriaLiveAttr);
+  FlushLifecycleAndAX();
+  EXPECT_EQ(manager->GetHeuristicResultForTesting(),
+            HeuristicResult::kNeedsA11ySupport);
+
+  live->setAttribute(html_names::kAriaLiveAttr, AtomicString("polite"));
+  FlushLifecycleAndAX();
+  EXPECT_EQ(manager->GetHeuristicResultForTesting(),
+            HeuristicResult::kManagedByApplication);
+
+  textbox->remove();
+  FlushLifecycleAndAX();
+  EXPECT_EQ(manager->GetHeuristicResultForTesting(),
+            HeuristicResult::kNeedsA11ySupport);
+
+  // Dynamically adding role="application" to an ancestor re-evaluates the
+  // canvas heuristic when the custom-app mechanism is present.
+  GetDocument().body()->removeAttribute(html_names::kRoleAttr);
+  GetDocument().body()->AppendChild(textbox);
+  FlushLifecycleAndAX();
+  EXPECT_EQ(manager->GetHeuristicResultForTesting(),
+            HeuristicResult::kNeedsA11ySupport);
+
+  GetDocument().body()->setAttribute(html_names::kRoleAttr,
+                                     AtomicString("application"));
+  FlushLifecycleAndAX();
+  EXPECT_EQ(manager->GetHeuristicResultForTesting(),
+            HeuristicResult::kManagedByApplication);
+}
+
+class HTMLCanvasAccessibilityManagerSimTest : public SimTest {
+ public:
+  HTMLCanvasAccessibilityManagerSimTest()
+      : SimTest(base::test::TaskEnvironment::TimeSource::MOCK_TIME) {}
+
+ protected:
+  HTMLCanvasElement* SetUpIframeWithTextboxProxy(const StringView& iframe_url) {
+    feature_list_.InitAndEnableFeature(::features::kAccessibilityCanvas);
+    SimRequest main_resource("https://example.com/index.html", "text/html");
+    SimRequest iframe_resource(iframe_url.ToString(), "text/html");
+    LoadURL("https://example.com/index.html");
+    String html = StrCat(
+        {"<body role='application'>"
+         "<div aria-live='polite' "
+         "style='position:absolute; left:-9999px; width:1px; height:1px;'>"
+         "</div>"
+         "<iframe src='",
+         iframe_url,
+         "' style='width:1px; height:1px; border:0;'></iframe>"
+         "<canvas id='c' width=300 height=200></canvas>"
+         "</body>"});
+    main_resource.Complete(html);
+    iframe_resource.Complete(
+        "<body><div role='textbox' contenteditable='true'></div></body>");
+
+    main_ax_context_ =
+        std::make_unique<AXContext>(GetDocument(), ui::kAXModeComplete);
+    auto* iframe = To<HTMLIFrameElement>(
+        GetDocument().QuerySelector(AtomicString("iframe")));
+    if (!iframe) {
+      return nullptr;
+    }
+    auto* child_frame = DynamicTo<LocalFrame>(iframe->ContentFrame());
+    Document* child_doc = child_frame ? child_frame->GetDocument() : nullptr;
+    if (!child_doc) {
+      return nullptr;
+    }
+    child_ax_context_ =
+        std::make_unique<AXContext>(*child_doc, ui::kAXModeComplete);
+
+    Compositor().BeginFrame();
+    AXObjectCache* main_cache = GetDocument().ExistingAXObjectCache();
+    AXObjectCache* child_cache = child_doc->ExistingAXObjectCache();
+    if (!main_cache || !child_cache) {
+      return nullptr;
+    }
+    main_cache->UpdateAXForAllDocuments();
+    child_cache->UpdateAXForAllDocuments();
+
+    return To<HTMLCanvasElement>(
+        GetDocument().getElementById(AtomicString("c")));
+  }
+
+  base::test::ScopedFeatureList feature_list_;
+  std::unique_ptr<AXContext> main_ax_context_;
+  std::unique_ptr<AXContext> child_ax_context_;
+};
+
+TEST_F(HTMLCanvasAccessibilityManagerSimTest,
+       ManagedByApplicationIframeTextboxProxy) {
+  HTMLCanvasElement* canvas =
+      SetUpIframeWithTextboxProxy("https://example.com/frame.html");
+  ASSERT_TRUE(canvas);
+  AXObjectCache* main_cache = GetDocument().ExistingAXObjectCache();
+  ASSERT_TRUE(main_cache);
+  EXPECT_TRUE(main_cache->HasCustomAppA11yMechanism());
+  EXPECT_EQ(HTMLCanvasAccessibilityManager::ComputeHeuristicResult(
+                *canvas, /*is_ignored=*/false),
+            HeuristicResult::kManagedByApplication);
+}
+
+TEST_F(HTMLCanvasAccessibilityManagerSimTest,
+       CrossOriginIframeTextboxProxyIgnored) {
+  HTMLCanvasElement* canvas =
+      SetUpIframeWithTextboxProxy("https://other.com/frame.html");
+  ASSERT_TRUE(canvas);
+  AXObjectCache* main_cache = GetDocument().ExistingAXObjectCache();
+  ASSERT_TRUE(main_cache);
+  EXPECT_FALSE(main_cache->HasCustomAppA11yMechanism());
+  EXPECT_EQ(HTMLCanvasAccessibilityManager::ComputeHeuristicResult(
+                *canvas, /*is_ignored=*/false),
+            HeuristicResult::kNeedsA11ySupport);
+}
+
+TEST_F(HTMLCanvasAccessibilityManagerTest,
+       DisabledFeatureSkipsCustomAppA11yTracking) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatures(
+      {}, {::features::kAccessibilityCanvas,
+           ::features::kEnableCollectAccessibilityHeuristicInCanvasUkm});
+  AXContext ax_context(GetDocument(), ui::kAXModeComplete);
+
+  SetUpCanvas(R"(
+      <body role='application'>
+        <div aria-live='polite'
+             style='position:absolute; left:-9999px; width:1px; height:1px;'>
+        </div>
+        <div role='textbox' contenteditable='true'
+             style='position:absolute; left:-9999px; width:1px; height:1px;'>
+        </div>
+        <canvas id='c' width=300 height=200></canvas>
+      </body>)");
+  FlushAXObjectCache();
+  AXObjectCache* cache = GetDocument().ExistingAXObjectCache();
+  ASSERT_TRUE(cache);
+  EXPECT_FALSE(cache->HasCustomAppA11yMechanism());
 }
 
 }  // namespace blink

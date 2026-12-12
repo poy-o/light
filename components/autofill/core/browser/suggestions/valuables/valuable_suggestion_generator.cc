@@ -175,23 +175,25 @@ std::vector<Suggestion> GetSuggestionsForLoyaltyCards(
 
 std::vector<Suggestion> CreateLoyaltyCardSuggestionsForMerge(
     const ValuablesDataManager& valuables_manager,
-    const GURL& main_frame_url,
+    const url::Origin& main_frame_origin,
     const url::Origin& trigger_field_origin) {
-  if (url::Origin::Create(main_frame_url) != trigger_field_origin) {
+  if (!main_frame_origin.IsSameOriginWith(trigger_field_origin)) {
     return {};
   }
   std::vector<LoyaltyCard> all_loyalty_cards =
-      valuables_manager.GetLoyaltyCardsToSuggest();
+      valuables_manager.GetLoyaltyCardsToSuggestForUrl(
+          main_frame_origin.GetURL());
   if (all_loyalty_cards.empty()) {
     return {};
   }
 
   std::vector<LoyaltyCard> affiliated_cards;
-  std::ranges::copy_if(all_loyalty_cards, std::back_inserter(affiliated_cards),
-                       [&](const LoyaltyCard& card) {
-                         return card.GetAffiliationCategory(main_frame_url) ==
-                                LoyaltyCard::AffiliationCategory::kAffiliated;
-                       });
+  std::ranges::copy_if(
+      all_loyalty_cards, std::back_inserter(affiliated_cards),
+      [&](const LoyaltyCard& card) {
+        return card.GetAffiliationCategory(main_frame_origin) ==
+               LoyaltyCard::AffiliationCategory::kAffiliated;
+      });
   if (affiliated_cards.empty()) {
     return {};
   }
@@ -265,13 +267,6 @@ void LoyaltyCardSuggestionGenerator::GenerateSuggestions(
     const AutofillField* trigger_autofill_field,
     AutofillClient& client,
     base::FunctionRef<void(ReturnedSuggestions)> callback) {
-  if (client.IsAutofillTypeBlockedByPolicy(
-          client.GetLastCommittedPrimaryMainFrameURL(),
-          AutofillClient::AutofillPolicyDataCategory::kPayments)) {
-    callback({SuggestionDataSource::kLoyaltyCard, {}});
-    return;
-  }
-
   if (!trigger_autofill_field || !client.GetValuablesDataManager() ||
       trigger_autofill_field->Type().GetTypes().contains_none(
           {LOYALTY_MEMBERSHIP_ID, EMAIL_OR_LOYALTY_MEMBERSHIP_ID})) {
@@ -286,7 +281,8 @@ void LoyaltyCardSuggestionGenerator::GenerateSuggestions(
   }
 
   std::vector<LoyaltyCard> all_loyalty_cards =
-      client.GetValuablesDataManager()->GetLoyaltyCardsToSuggest();
+      client.GetValuablesDataManager()->GetLoyaltyCardsToSuggestForUrl(
+          client.GetLastCommittedPrimaryMainFrameURL());
 
   if (all_loyalty_cards.empty()) {
     callback({SuggestionDataSource::kLoyaltyCard, {}});
@@ -296,7 +292,7 @@ void LoyaltyCardSuggestionGenerator::GenerateSuggestions(
   auto non_affiliated_cards = std::ranges::stable_partition(
       all_loyalty_cards, [&](const LoyaltyCard& card) {
         return card.GetAffiliationCategory(
-                   client.GetLastCommittedPrimaryMainFrameURL()) ==
+                   client.GetLastCommittedPrimaryMainFrameOrigin()) ==
                    LoyaltyCard::AffiliationCategory::kAffiliated &&
                client.GetLastCommittedPrimaryMainFrameOrigin() ==
                    trigger_field.origin();
@@ -307,19 +303,9 @@ void LoyaltyCardSuggestionGenerator::GenerateSuggestions(
           .first(base::checked_cast<size_t>(std::distance(
               all_loyalty_cards.begin(), non_affiliated_cards.begin())));
 
-  const bool autofill_non_affiliated_cards_enabled =
-      base::FeatureList::IsEnabled(
-          features::kAutofillEnableNonAffiliatedLoyaltyCardsFilling);
-
-  // Show suggestions only in case there is a card that matches current domain.
-  if (affiliated_cards.empty() && !autofill_non_affiliated_cards_enabled) {
-    callback({SuggestionDataSource::kLoyaltyCard, {}});
-    return;
-  }
-
   // If only non-affiliated cards are available, make sure those are never shown
   // on a password-related form.
-  if (affiliated_cards.empty() && autofill_non_affiliated_cards_enabled &&
+  if (affiliated_cards.empty() &&
       password_form_classification_.type !=
           PasswordFormClassification::Type::kNoPasswordForm) {
     callback({SuggestionDataSource::kLoyaltyCard, {}});
@@ -328,7 +314,7 @@ void LoyaltyCardSuggestionGenerator::GenerateSuggestions(
 
   // If no submenu is needed.
 #if BUILDFLAG(IS_ANDROID)
-  if (affiliated_cards.empty() && autofill_non_affiliated_cards_enabled) {
+  if (affiliated_cards.empty()) {
     Suggestion all_loyalty_cards_entry(
         l10n_util::GetStringUTF16(
             IDS_AUTOFILL_LOYALTY_CARDS_ALL_YOUR_CARDS_SUGGESTION),
@@ -372,7 +358,8 @@ void LoyaltyCardSuggestionGenerator::GenerateSuggestions(
   submenu_suggestion.icon = Suggestion::Icon::kGoogleWalletMonochrome;
 #endif
   submenu_suggestion.children = CreateSuggestionsFromLoyaltyCards(
-      client.GetValuablesDataManager()->GetLoyaltyCardsToSuggest(),
+      client.GetValuablesDataManager()->GetLoyaltyCardsToSuggestForUrl(
+          client.GetLastCommittedPrimaryMainFrameURL()),
       *client.GetValuablesDataManager());
   base::Extend(suggestions,
                GetLoyaltyCardsFooterSuggestions(*trigger_autofill_field));

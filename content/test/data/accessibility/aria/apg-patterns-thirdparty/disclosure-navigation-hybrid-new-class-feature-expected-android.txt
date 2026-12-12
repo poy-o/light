@@ -1,6 +1,6 @@
 android.webkit.WebView focusable focused interesting name='Example Disclosure Navigation Menu with Top-Level Links'
 ++android.view.View
-++++android.accessibility.role.Banner
+++++android.accessibility.role.Banner role_description='banner'
 ++++++android.widget.TextView interesting name='Mythical University'
 ++++++android.widget.TextView interesting name='Using a disclosure + link pattern for navigation'
 ++++com.google.android.material.navigation.NavigationView role_description='navigation' container_title='Mythical University'
@@ -20,4 +20,4 @@ android.webkit.WebView focusable focused interesting name='Example Disclosure Na
 ++++android.view.View role_description='region' focusable interesting container_title='Home'
 ++++++android.widget.TextView role_description='heading 3' heading interesting name='Home'
 ++++++android.widget.TextView interesting name='Sample content section. Activating a link above will update and navigate to this region.'
-++++android.accessibility.role.ContentInfo interesting name='Mythical University footer information'
+++++android.accessibility.role.ContentInfo role_description='footer' interesting name='Mythical University footer information'

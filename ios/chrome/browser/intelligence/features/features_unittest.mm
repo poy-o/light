@@ -4,6 +4,12 @@
 
 #import "ios/chrome/browser/intelligence/features/features.h"
 
+#import <memory>
+#import <optional>
+#import <string_view>
+#import <utility>
+
+#import "base/feature_list.h"
 #import "base/i18n/language_tag.h"
 #import "base/i18n/tag_converters.h"
 #import "base/ios/ios_util.h"
@@ -23,21 +29,38 @@
 #import "testing/platform_test.h"
 #import "ui/base/device_form_factor.h"
 
-namespace {
-
-// Returns true when running on a form factor where Gemini Actor is unsupported
-// (tablet or iPhone Duo).
-bool IsUnsupportedGeminiActorFormFactor() {
-  return ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_TABLET ||
-         IsDuoDevice();
-}
-
-}  // namespace
-
 class ActorFeaturesTest : public PlatformTest {
  protected:
+  void TearDown() override {
+    if (original_locale_.has_value()) {
+      TestingApplicationContext::GetGlobal()
+          ->GetApplicationLocaleStorage()
+          ->SetTag(*original_locale_);
+    }
+    PlatformTest::TearDown();
+  }
+
+  // Configures `base::FeatureList`'s startup variation country and the
+  // application locale, restoring the original locale in `TearDown()`.
+  void SetVariationCountryAndLocale(std::string_view country,
+                                    base::i18n::LanguageTag locale) {
+    auto feature_list = std::make_unique<base::FeatureList>();
+    feature_list->SetVariationCountry(country);
+    variation_country_feature_list_.InitWithFeatureList(
+        std::move(feature_list));
+
+    ApplicationLocaleStorage* locale_storage =
+        TestingApplicationContext::GetGlobal()->GetApplicationLocaleStorage();
+    if (!original_locale_.has_value()) {
+      original_locale_ = locale_storage->GetTag();
+    }
+    locale_storage->SetTag(locale);
+  }
+
+  base::test::ScopedFeatureList variation_country_feature_list_;
   base::test::TaskEnvironment task_environment_;
   IOSChromeScopedTestingLocalState scoped_testing_local_state_;
+  std::optional<base::i18n::LanguageTag> original_locale_;
 };
 
 TEST_F(ActorFeaturesTest, IsActorEnabledDefault) {
@@ -109,6 +132,31 @@ TEST_F(ActorFeaturesTest, ActorDisablesInputDuringActuation_DisabledViaParam) {
   EXPECT_FALSE(ActorDisablesInputDuringActuation());
 }
 
+// Tests that `IsActorTimeOfUseValidationEnabled()` returns false when
+// `kActorTools` is disabled.
+TEST_F(ActorFeaturesTest, IsActorTimeOfUseValidationEnabled_ActorDisabled) {
+  EXPECT_FALSE(IsActorTimeOfUseValidationEnabled());
+}
+
+// Tests that `IsActorTimeOfUseValidationEnabled()` returns true by default when
+// `kActorTools` is enabled.
+TEST_F(ActorFeaturesTest, IsActorTimeOfUseValidationEnabled_Default) {
+  base::test::ScopedFeatureList scoped_feature_list;
+
+  scoped_feature_list.InitAndEnableFeature(kActorTools);
+  EXPECT_TRUE(IsActorTimeOfUseValidationEnabled());
+}
+
+// Tests that `IsActorTimeOfUseValidationEnabled()` returns false when
+// `kActorToolsTimeOfUseValidationParam` is set to "false".
+TEST_F(ActorFeaturesTest, IsActorTimeOfUseValidationEnabled_DisabledViaParam) {
+  base::test::ScopedFeatureList scoped_feature_list;
+
+  scoped_feature_list.InitAndEnableFeatureWithParameters(
+      kActorTools, {{kActorToolsTimeOfUseValidationParam, "false"}});
+  EXPECT_FALSE(IsActorTimeOfUseValidationEnabled());
+}
+
 TEST_F(ActorFeaturesTest, IsPageActionMenuEnabled_Default) {
   EXPECT_FALSE(IsPageActionMenuEnabled());
 }
@@ -126,34 +174,92 @@ TEST_F(ActorFeaturesTest, IsPageActionMenuEnabled_KillSwitchEnabled) {
   EXPECT_FALSE(IsPageActionMenuEnabled());
 }
 
+// Tests that `IsPageActionMenuEnabled()` returns true for a launched variation
+// country and launched application locale.
 TEST_F(ActorFeaturesTest, IsPageActionMenuEnabled_EnabledLocale) {
-  IOSChromeScopedTestingVariationsService scoped_variations_service;
-  scoped_variations_service.Get()->OverrideStoredPermanentCountry("ca");
-
-  ApplicationLocaleStorage* locale_storage =
-      TestingApplicationContext::GetGlobal()->GetApplicationLocaleStorage();
-  base::i18n::LanguageTag original_locale = locale_storage->GetTag();
-  locale_storage->SetTag(base::i18n::GetKnownLanguageTag("zh-TW"));
-
+  SetVariationCountryAndLocale("ca", base::i18n::GetKnownLanguageTag("zh-TW"));
   EXPECT_TRUE(IsPageActionMenuEnabled());
-
-  // Restore locale.
-  locale_storage->SetTag(original_locale);
 }
 
+// Tests that `IsPageActionMenuEnabled()` returns false for a launched variation
+// country when the application locale is unlaunched.
 TEST_F(ActorFeaturesTest, IsPageActionMenuEnabled_DisabledLocale) {
-  IOSChromeScopedTestingVariationsService scoped_variations_service;
-  scoped_variations_service.Get()->OverrideStoredPermanentCountry("us");
+  SetVariationCountryAndLocale(
+      "us", base::i18n::GetLanguageTagFromString("xx-XX").value());
+  EXPECT_FALSE(IsPageActionMenuEnabled());
+}
 
-  ApplicationLocaleStorage* locale_storage =
-      TestingApplicationContext::GetGlobal()->GetApplicationLocaleStorage();
-  base::i18n::LanguageTag original_locale = locale_storage->GetTag();
-  locale_storage->SetTag(base::i18n::GetLanguageTagFromString("xx-XX").value());
+// Tests that `IsPageActionMenuEnabled()` returns false for an unlaunched
+// variation country even when the application locale is launched.
+TEST_F(ActorFeaturesTest, IsPageActionMenuEnabled_UnlaunchedCountry) {
+  SetVariationCountryAndLocale("fr", base::i18n::GetKnownLanguageTag("en-US"));
+  EXPECT_FALSE(IsPageActionMenuEnabled());
+}
+
+// Tests that explicitly disabling `kPageActionMenu` overrides default
+// enablement for a launched variation country and locale.
+TEST_F(ActorFeaturesTest,
+       IsPageActionMenuEnabled_ExplicitDisableOverridesLaunchedCountry) {
+  SetVariationCountryAndLocale("us", base::i18n::GetKnownLanguageTag("en-US"));
+  ASSERT_TRUE(IsPageActionMenuEnabled());
+
+  base::test::ScopedFeatureList override_feature_list;
+  override_feature_list.InitAndDisableFeature(kPageActionMenu);
 
   EXPECT_FALSE(IsPageActionMenuEnabled());
+}
 
-  // Restore locale.
-  locale_storage->SetTag(original_locale);
+// Tests that explicitly enabling `kPageActionMenu` overrides both an unlaunched
+// variation country and an unlaunched application locale.
+TEST_F(ActorFeaturesTest,
+       IsPageActionMenuEnabled_ExplicitEnableOverridesUnlaunchedCountryLocale) {
+  SetVariationCountryAndLocale(
+      "fr", base::i18n::GetLanguageTagFromString("xx-XX").value());
+  ASSERT_FALSE(IsPageActionMenuEnabled());
+
+  base::test::ScopedFeatureList override_feature_list;
+  override_feature_list.InitAndEnableFeature(kPageActionMenu);
+
+  EXPECT_TRUE(IsPageActionMenuEnabled());
+}
+
+// Tests that enabling `kGeminiKillSwitch` disables `IsPageActionMenuEnabled()`
+// even for a launched variation country and locale.
+TEST_F(ActorFeaturesTest,
+       IsPageActionMenuEnabled_KillSwitchOverridesLaunchedCountry) {
+  SetVariationCountryAndLocale("us", base::i18n::GetKnownLanguageTag("en-US"));
+  ASSERT_TRUE(IsPageActionMenuEnabled());
+
+  base::test::ScopedFeatureList kill_switch_feature_list;
+  kill_switch_feature_list.InitAndEnableFeature(kGeminiKillSwitch);
+
+  EXPECT_FALSE(IsPageActionMenuEnabled());
+}
+
+// Tests that when no variation country is known at startup, a mid-session
+// `VariationsService` update to a launched country does not flip
+// `IsPageActionMenuEnabled()` to true.
+TEST_F(ActorFeaturesTest,
+       IsPageActionMenuEnabled_MidSessionCountryUpdateDoesNotEnable) {
+  SetVariationCountryAndLocale("", base::i18n::GetKnownLanguageTag("en-US"));
+  ASSERT_FALSE(IsPageActionMenuEnabled());
+
+  IOSChromeScopedTestingVariationsService scoped_variations_service;
+  scoped_variations_service.Get()->OverrideStoredPermanentCountry("us");
+  EXPECT_FALSE(IsPageActionMenuEnabled());
+}
+
+// Tests that when a launched variation country is known at startup, a
+// mid-session `VariationsService` update to an unlaunched country does not flip
+// `IsPageActionMenuEnabled()` to false.
+TEST_F(ActorFeaturesTest,
+       IsPageActionMenuEnabled_MidSessionCountryUpdateDoesNotDisable) {
+  SetVariationCountryAndLocale("us", base::i18n::GetKnownLanguageTag("en-US"));
+  ASSERT_TRUE(IsPageActionMenuEnabled());
+
+  IOSChromeScopedTestingVariationsService scoped_variations_service;
+  scoped_variations_service.Get()->OverrideStoredPermanentCountry("fr");
+  EXPECT_TRUE(IsPageActionMenuEnabled());
 }
 
 // Test that zero-state suggestions are disabled by default when PageActionMenu
@@ -193,68 +299,6 @@ TEST_F(ActorFeaturesTest, IsGeminiLuminousEnabled_FeatureFlagDisabled) {
   base::test::ScopedFeatureList scoped_feature_list;
   scoped_feature_list.InitWithFeatures({kPageActionMenu}, {kGeminiLuminous});
   EXPECT_FALSE(IsGeminiLuminousEnabled());
-}
-
-TEST_F(ActorFeaturesTest, GeminiFREExperimentVariants) {
-  // Enabled by default with Lightweight.
-  EXPECT_TRUE(IsGeminiFREExperimentEnabled());
-  EXPECT_FALSE(IsGeminiVisualRichFREEnabled());
-  EXPECT_TRUE(IsGeminiLightweightFREEnabled());
-
-  // Explicitly disabled.
-  {
-    base::test::ScopedFeatureList scoped_feature_list;
-    scoped_feature_list.InitAndDisableFeature(kGeminiFREExperiment);
-    EXPECT_FALSE(IsGeminiFREExperimentEnabled());
-    EXPECT_FALSE(IsGeminiVisualRichFREEnabled());
-    EXPECT_FALSE(IsGeminiLightweightFREEnabled());
-  }
-
-  // Enabled with no parameters defaults to Lightweight.
-  {
-    base::test::ScopedFeatureList scoped_feature_list;
-    scoped_feature_list.InitAndEnableFeature(kGeminiFREExperiment);
-    EXPECT_TRUE(IsGeminiFREExperimentEnabled());
-    EXPECT_FALSE(IsGeminiVisualRichFREEnabled());
-    EXPECT_TRUE(IsGeminiLightweightFREEnabled());
-  }
-
-  // Enabled with explicit "visual-rich" parameter.
-  {
-    base::test::ScopedFeatureList scoped_feature_list;
-    base::FieldTrialParams params;
-    params[kGeminiFREExperimentParam] = kGeminiFREExperimentParamVisualRich;
-    scoped_feature_list.InitAndEnableFeatureWithParameters(kGeminiFREExperiment,
-                                                           params);
-    EXPECT_TRUE(IsGeminiFREExperimentEnabled());
-    EXPECT_TRUE(IsGeminiVisualRichFREEnabled());
-    EXPECT_FALSE(IsGeminiLightweightFREEnabled());
-  }
-
-  // Enabled with "lightweight-convenience" parameter.
-  {
-    base::test::ScopedFeatureList scoped_feature_list;
-    base::FieldTrialParams params;
-    params[kGeminiFREExperimentParam] =
-        kGeminiFREExperimentParamLightweightConvenience;
-    scoped_feature_list.InitAndEnableFeatureWithParameters(kGeminiFREExperiment,
-                                                           params);
-    EXPECT_TRUE(IsGeminiFREExperimentEnabled());
-    EXPECT_FALSE(IsGeminiVisualRichFREEnabled());
-    EXPECT_TRUE(IsGeminiLightweightFREEnabled());
-  }
-
-  // Enabled with an unrecognized/legacy parameter defaults to Lightweight.
-  {
-    base::test::ScopedFeatureList scoped_feature_list;
-    base::FieldTrialParams params;
-    params[kGeminiFREExperimentParam] = "unknown-variant";
-    scoped_feature_list.InitAndEnableFeatureWithParameters(kGeminiFREExperiment,
-                                                           params);
-    EXPECT_TRUE(IsGeminiFREExperimentEnabled());
-    EXPECT_FALSE(IsGeminiVisualRichFREEnabled());
-    EXPECT_TRUE(IsGeminiLightweightFREEnabled());
-  }
 }
 
 TEST_F(ActorFeaturesTest, IsGeminiExperimentalGuidedOnboardingEnabled) {
@@ -300,10 +344,36 @@ TEST_F(ActorFeaturesTest, GeminiActorEnabledOnlyOnNonDuoPhone) {
   scoped_feature_list.InitWithFeatures(
       {kPageActionMenu, kActorTools, kGeminiActor}, {});
 
-  if (IsUnsupportedGeminiActorFormFactor()) {
-    EXPECT_FALSE(IsGeminiActorEnabled());
-  } else {
-    EXPECT_TRUE(IsGeminiActorEnabled());
+  // Spelled out rather than calling `IsGeminiActorFormFactorSupported()`, so
+  // that it is verified against an independent expectation.
+  const bool is_supported_form_factor =
+      ui::GetDeviceFormFactor() != ui::DEVICE_FORM_FACTOR_TABLET &&
+      !IsDuoDevice();
+  EXPECT_EQ(is_supported_form_factor, IsGeminiActorFormFactorSupported());
+  EXPECT_EQ(is_supported_form_factor, IsGeminiActorEnabled());
+}
+
+// Tests that Gemini Actor FRE is disabled by default even when Gemini Actor is
+// enabled, and requires both `kGeminiActor` and `kGeminiActorFRE` on supported
+// form factors.
+TEST_F(ActorFeaturesTest, GeminiActorFREEnabledOnlyWhenActorAndFREEnabled) {
+  {
+    base::test::ScopedFeatureList scoped_feature_list;
+    scoped_feature_list.InitWithFeatures(
+        {kPageActionMenu, kActorTools, kGeminiActor}, {});
+    EXPECT_FALSE(IsGeminiActorFREEnabled());
+  }
+  {
+    base::test::ScopedFeatureList scoped_feature_list;
+    scoped_feature_list.InitWithFeatures(
+        {kPageActionMenu, kActorTools, kGeminiActorFRE}, {kGeminiActor});
+    EXPECT_FALSE(IsGeminiActorFREEnabled());
+  }
+  {
+    base::test::ScopedFeatureList scoped_feature_list;
+    scoped_feature_list.InitWithFeatures(
+        {kPageActionMenu, kActorTools, kGeminiActor, kGeminiActorFRE}, {});
+    EXPECT_EQ(IsGeminiActorFormFactorSupported(), IsGeminiActorFREEnabled());
   }
 }
 
@@ -319,7 +389,7 @@ TEST_F(ActorFeaturesTest, TestGeminiActorBackgroundingEnabled) {
 
   const bool is_unsupported_environment =
       !base::ios::IsRunningOnIOS27OrLater() ||
-      IsUnsupportedGeminiActorFormFactor();
+      !IsGeminiActorFormFactorSupported();
   if (is_unsupported_environment) {
     EXPECT_FALSE(IsGeminiActorBackgroundingEnabled());
   } else {
@@ -367,7 +437,7 @@ TEST_F(ActorFeaturesTest,
 
   const bool is_unsupported_environment =
       !base::ios::IsRunningOnIOS27OrLater() ||
-      IsUnsupportedGeminiActorFormFactor();
+      !IsGeminiActorFormFactorSupported();
   if (is_unsupported_environment) {
     EXPECT_FALSE(base::FieldTrialList::IsTrialActive(
         page_action_menu_trial->trial_name()));
@@ -501,34 +571,33 @@ TEST_F(ActorFeaturesTest,
   EXPECT_FALSE(IsGeminiLiveEnabled());
 }
 
-// Tests that `IsActorBackgroundedSceneRenderingModeEnabled()` is false by
+// Tests that `IsActorSustainedPageModeEnabled()` is false by
 // default, even when `kActorTools` is enabled.
-TEST_F(ActorFeaturesTest, BackgroundedSceneRenderingModeDisabledByDefault) {
-  EXPECT_FALSE(IsActorBackgroundedSceneRenderingModeEnabled());
+TEST_F(ActorFeaturesTest, SustainedPageModeDisabledByDefault) {
+  EXPECT_FALSE(IsActorSustainedPageModeEnabled());
 
   base::test::ScopedFeatureList scoped_feature_list;
   scoped_feature_list.InitAndEnableFeature(kActorTools);
-  EXPECT_FALSE(IsActorBackgroundedSceneRenderingModeEnabled());
+  EXPECT_FALSE(IsActorSustainedPageModeEnabled());
 }
 
-// Tests that `IsActorBackgroundedSceneRenderingModeEnabled()` returns false
-// when `kActorBackgroundedSceneRenderingMode` is enabled without `kActorTools`.
-TEST_F(ActorFeaturesTest, BackgroundedSceneRenderingModeRequiresActorTools) {
+// Tests that `IsActorSustainedPageModeEnabled()` returns false
+// when `kActorSustainedPageMode` is enabled without `kActorTools`.
+TEST_F(ActorFeaturesTest, SustainedPageModeRequiresActorTools) {
   base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitWithFeatures({kActorBackgroundedSceneRenderingMode},
+  scoped_feature_list.InitWithFeatures({kActorSustainedPageMode},
                                        {kActorTools});
-  EXPECT_FALSE(IsActorBackgroundedSceneRenderingModeEnabled());
+  EXPECT_FALSE(IsActorSustainedPageModeEnabled());
 }
 
-// Tests that `IsActorBackgroundedSceneRenderingModeEnabled()` returns true when
-// `kActorTools` and `kActorBackgroundedSceneRenderingMode` are enabled, even
+// Tests that `IsActorSustainedPageModeEnabled()` returns true when
+// `kActorTools` and `kActorSustainedPageMode` are enabled, even
 // when `kPageActionMenu`, `kGeminiActor`, and
 // `kEnableBackgroundContinuedProcessing` are disabled.
-TEST_F(ActorFeaturesTest,
-       BackgroundedSceneRenderingModeIgnoresProviderSpecificFlags) {
+TEST_F(ActorFeaturesTest, SustainedPageModeIgnoresProviderSpecificFlags) {
   base::test::ScopedFeatureList scoped_feature_list;
   scoped_feature_list.InitWithFeatures(
-      {kActorTools, kActorBackgroundedSceneRenderingMode},
+      {kActorTools, kActorSustainedPageMode},
       {kPageActionMenu, kGeminiActor, kEnableBackgroundContinuedProcessing});
-  EXPECT_TRUE(IsActorBackgroundedSceneRenderingModeEnabled());
+  EXPECT_TRUE(IsActorSustainedPageModeEnabled());
 }

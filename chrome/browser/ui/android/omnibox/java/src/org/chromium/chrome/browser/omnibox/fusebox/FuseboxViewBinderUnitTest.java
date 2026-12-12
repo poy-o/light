@@ -9,24 +9,33 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.app.Activity;
+import android.content.pm.ApplicationInfo;
 import android.content.res.ColorStateList;
 import android.content.res.Resources;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.text.TextUtils;
+import android.text.TextUtils.TruncateAt;
 import android.view.LayoutInflater;
 import android.view.View;
+import android.view.View.MeasureSpec;
 import android.view.ViewGroup;
+import android.view.ViewGroup.MarginLayoutParams;
 import android.widget.ImageView;
 import android.widget.TextView;
 
@@ -35,6 +44,7 @@ import androidx.annotation.IntDef;
 import androidx.constraintlayout.widget.ConstraintLayout;
 import androidx.constraintlayout.widget.ConstraintSet;
 
+import org.jni_zero.JniUniquePtr;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
@@ -47,6 +57,7 @@ import org.mockito.quality.Strictness;
 import org.robolectric.Robolectric;
 import org.robolectric.Shadows;
 import org.robolectric.android.controller.ActivityController;
+import org.robolectric.annotation.Config;
 
 import org.chromium.base.Callback;
 import org.chromium.base.test.BaseRobolectricTestRunner;
@@ -69,6 +80,10 @@ import org.chromium.components.omnibox.AutocompleteRequestType;
 import org.chromium.components.omnibox.IconResourceIdsProtoIntDef.IconResourceIds;
 import org.chromium.components.omnibox.OmniboxFeatureList;
 import org.chromium.components.omnibox.OmniboxFeatures;
+import org.chromium.components.omnibox.OmniboxIconBridge;
+import org.chromium.components.omnibox.OmniboxIconBridge.NativeOmniboxIconBridge;
+import org.chromium.components.omnibox.OmniboxIconBridge.RenderedIcon;
+import org.chromium.components.omnibox.OmniboxIconBridgeJni;
 import org.chromium.ui.KeyboardVisibilityDelegate;
 import org.chromium.ui.UiUtils;
 import org.chromium.ui.base.TestActivity;
@@ -95,6 +110,9 @@ public class FuseboxViewBinderUnitTest {
         int COMPACT = 1;
     }
 
+    private static final String LONG_REQUEST_TYPE_LABEL =
+            "A very long localized AI Mode request type label ".repeat(5);
+
     @Rule
     public final MockitoRule mMockitoRule = MockitoJUnit.rule().strictness(Strictness.STRICT_STUBS);
 
@@ -105,6 +123,8 @@ public class FuseboxViewBinderUnitTest {
     @Mock private Runnable mRunnable;
     @Mock private Callback<PopupButtonData> mOnClickCallback;
     @Mock private SimpleRecyclerViewAdapter mSimpleRecyclerViewAdapter;
+    @Mock private OmniboxIconBridge.Natives mIconBridgeJni;
+    @Mock private JniUniquePtr<NativeOmniboxIconBridge> mNativeIconBridge;
 
     private final PropertyModel mModel = new PropertyModel(FuseboxProperties.ALL_KEYS);
 
@@ -113,11 +133,16 @@ public class FuseboxViewBinderUnitTest {
     private FuseboxPopup mPopup;
     private FuseboxViewBinder mBinder;
     private OmniboxResourceProvider mResourceProvider;
+    private final Bitmap mNativeIconBitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
 
     @Before
     public void setUp() {
+        OmniboxIconBridgeJni.setInstanceForTesting(mIconBridgeJni);
+        lenient().doReturn(mNativeIconBridge).when(mIconBridgeJni).init(any());
         mActivityController = Robolectric.buildActivity(TestActivity.class).setup();
         Activity activity = mActivityController.get();
+        // Views resolve LAYOUT_DIRECTION_RTL only when the application declares RTL support.
+        activity.getApplicationInfo().flags |= ApplicationInfo.FLAG_SUPPORTS_RTL;
 
         // Initialize location bar layout.
         ConstraintLayout parent = new ConstraintLayout(activity);
@@ -160,11 +185,77 @@ public class FuseboxViewBinderUnitTest {
         mResourceProvider = new OmniboxResourceProvider(activity, BrandedColorScheme.APP_DEFAULT);
         mBinder = new FuseboxViewBinder(mResourceProvider);
         PropertyModelChangeProcessor.create(mModel, mViewHolder, mBinder::bind);
+        // Drop drawables cached during setUp() so Robolectric's createdFromResId is preserved.
+        mResourceProvider.getDrawableCacheForTesting().clear();
     }
 
     @After
     public void tearDown() {
         mActivityController.close();
+    }
+
+    /**
+     * Shows the request-type chip with {@code requestTypeLabel}, configures bottom-row end button
+     * visibility, and measures and lays out {@code parent} at an exact {@code widthPx} and {@code
+     * AT_MOST} 400px height.
+     */
+    private static void layoutLocationBar(
+            ConstraintLayout parent,
+            int widthPx,
+            int layoutDirection,
+            String requestTypeLabel,
+            int micVisibility,
+            int lensVisibility,
+            int navigateVisibility) {
+        TextView requestType = parent.findViewById(R.id.fusebox_request_type);
+        requestType.setText(requestTypeLabel);
+        requestType.setVisibility(View.VISIBLE);
+        parent.findViewById(R.id.fusebox_plus_button).setVisibility(View.VISIBLE);
+        parent.findViewById(R.id.mic_button).setVisibility(micVisibility);
+        parent.findViewById(R.id.lens_camera_button).setVisibility(lensVisibility);
+        parent.findViewById(R.id.navigate_button).setVisibility(navigateVisibility);
+        parent.setLayoutDirection(layoutDirection);
+        int widthSpec = MeasureSpec.makeMeasureSpec(widthPx, MeasureSpec.EXACTLY);
+        int heightSpec = MeasureSpec.makeMeasureSpec(400, MeasureSpec.AT_MOST);
+        parent.measure(widthSpec, heightSpec);
+        parent.layout(0, 0, widthPx, parent.getMeasuredHeight());
+    }
+
+    private void layoutFusebox(
+            int widthPx,
+            int layoutDirection,
+            String requestTypeLabel,
+            int micVisibility,
+            int navigateVisibility) {
+        layoutLocationBar(
+                mViewHolder.parentView,
+                widthPx,
+                layoutDirection,
+                requestTypeLabel,
+                micVisibility,
+                View.GONE,
+                navigateVisibility);
+    }
+
+    private int getRequestTypeEndMargin() {
+        return ((MarginLayoutParams) mViewHolder.requestType.getLayoutParams()).getMarginEnd();
+    }
+
+    /** Inflates a desktop-density location bar and binds {@link AnchoringMode#POPOVER}. */
+    private ConstraintLayout createDesktopTabletPopoverLocationBar() {
+        Activity activity = mActivityController.get();
+        activity.getTheme()
+                .applyStyle(R.style.ThemeOverlay_BrowserUI_DesktopDensity, /* force= */ true);
+        activity.getTheme()
+                .applyStyle(
+                        R.style.ThemeOverlay_BrowserUI_DesktopDensity_TabStrip, /* force= */ true);
+        ConstraintLayout parent = new ConstraintLayout(activity);
+        parent.setId(R.id.location_bar);
+        LayoutInflater.from(activity).inflate(R.layout.location_bar, parent);
+        FuseboxViewHolder desktopHolder = new FuseboxViewHolder(parent, mPopup);
+        mModel.set(FuseboxProperties.ANCHORING_MODE, AnchoringMode.POPOVER);
+        mBinder.bind(mModel, desktopHolder, FuseboxProperties.ANCHORING_MODE);
+        return parent;
     }
 
     private View getDynamicButton(FuseboxPopup popup, int index) {
@@ -283,6 +374,33 @@ public class FuseboxViewBinderUnitTest {
         ViewGroup.LayoutParams params = button.findViewById(R.id.start_icon).getLayoutParams();
         assertEquals(expectedSizePx, params.width);
         assertEquals(expectedSizePx, params.height);
+    }
+
+    /**
+     * Initializes native icons and makes the native icon source return the same icon for every icon
+     * id and size.
+     */
+    private void stubNativeIcon(boolean isMultiColor) {
+        mResourceProvider.onNativeInitialized();
+        doReturn(new RenderedIcon(mNativeIconBitmap, isMultiColor))
+                .when(mIconBridgeJni)
+                .getIcon(any(), anyInt(), anyInt());
+    }
+
+    /** Shows a single tool button with {@code iconId} and returns its icon view. */
+    private ImageView showToolButton(@IconResourceIds int iconId) {
+        PopupButtonData buttonData =
+                new PopupButtonData.Builder()
+                        .setType(PopupButtonType.TOOL)
+                        .setIconId(iconId)
+                        .build();
+        mModel.set(FuseboxProperties.POPUP_TOOL_BUTTON_DATA_LIST, List.of(buttonData));
+        return getDynamicToolButton(0).findViewById(R.id.start_icon);
+    }
+
+    private void assertShowsNativeIcon(Drawable drawable) {
+        assertNotNull(drawable);
+        assertEquals(mNativeIconBitmap, ((BitmapDrawable) drawable).getBitmap());
     }
 
     private static void assertVerticalMargins(View row, int expectedMarginPx) {
@@ -564,7 +682,8 @@ public class FuseboxViewBinderUnitTest {
         mModel.set(FuseboxProperties.POPUP_ATTACH_CURRENT_TAB_FAVICON, favicon);
         Drawable faviconDrawable =
                 ((ImageView) mPopup.mAddCurrentTab.findViewById(R.id.start_icon)).getDrawable();
-        assertNotNull(faviconDrawable);
+        assertTrue(faviconDrawable instanceof BitmapDrawable);
+        assertSame(favicon, ((BitmapDrawable) faviconDrawable).getBitmap());
 
         mModel.set(FuseboxProperties.POPUP_ATTACH_CURRENT_TAB_FAVICON, null);
         Drawable fallbackDrawable =
@@ -650,7 +769,10 @@ public class FuseboxViewBinderUnitTest {
         mModel.set(FuseboxProperties.REQUEST_TYPE_BUTTON_ICON_ID, IconResourceIds.BANANA);
         assertStartDrawable(R.drawable.create_image_24dp);
         assertNull(mViewHolder.requestType.getCompoundDrawablesRelative()[1]);
-        assertNotNull(mViewHolder.requestType.getCompoundDrawablesRelative()[2]);
+        Drawable endDrawable = mViewHolder.requestType.getCompoundDrawablesRelative()[2];
+        assertNotNull(endDrawable);
+        assertEquals(
+                R.drawable.material_ic_close_24dp, shadowOf(endDrawable).getCreatedFromResId());
         assertNull(mViewHolder.requestType.getCompoundDrawablesRelative()[3]);
 
         mModel.set(FuseboxProperties.REQUEST_TYPE_BUTTON_ICON_ID, IconResourceIds.IMAGE_CREATE);
@@ -675,7 +797,9 @@ public class FuseboxViewBinderUnitTest {
         assertStartDrawable(R.drawable.draft_spark_24dp);
         assertNotNull(mViewHolder.requestType.getCompoundDrawablesRelative()[2]);
 
-        mModel.set(FuseboxProperties.REQUEST_TYPE_BUTTON_ICON_ID, IconResourceIds.PLACE_WHITE);
+        mModel.set(
+                FuseboxProperties.REQUEST_TYPE_BUTTON_ICON_ID,
+                FuseboxIconUtils.UNSPECIFIED_ICON_RESOURCE_ID);
         assertNull(mViewHolder.requestType.getCompoundDrawablesRelative()[0]);
         assertNotNull(mViewHolder.requestType.getCompoundDrawablesRelative()[2]);
     }
@@ -951,6 +1075,96 @@ public class FuseboxViewBinderUnitTest {
         mModel.set(FuseboxProperties.POPUP_MODEL_BUTTON_DATA_LIST, List.of(buttonData));
         assertNotNull(
                 ((ImageView) getDynamicButton(0).findViewById(R.id.start_icon)).getDrawable());
+    }
+
+    @Test
+    @EnableFeatures(OmniboxFeatureList.OMNIBOX_FUSEBOX_NATIVE_ICONS)
+    public void toolButtonIcon_multiColorNativeIcon_isNotTinted() {
+        stubNativeIcon(/* isMultiColor= */ true);
+
+        ImageView icon = showToolButton(IconResourceIds.TRAVEL_EXPLORE);
+
+        assertShowsNativeIcon(icon.getDrawable());
+        assertNull(icon.getImageTintList());
+        assertFalse(mPopup.mDynamicThemedButtons.contains(getDynamicToolButton(0)));
+    }
+
+    @Test
+    @EnableFeatures(OmniboxFeatureList.OMNIBOX_FUSEBOX_NATIVE_ICONS)
+    public void toolButtonIcon_monochromeNativeIcon_isTinted() {
+        stubNativeIcon(/* isMultiColor= */ false);
+
+        // The native icon's color mode wins over the one of the built-in drawable.
+        ImageView icon = showToolButton(IconResourceIds.BANANA);
+
+        assertShowsNativeIcon(icon.getDrawable());
+        assertNotNull(icon.getImageTintList());
+        assertTrue(mPopup.mDynamicThemedButtons.contains(getDynamicToolButton(0)));
+    }
+
+    @Test
+    @EnableFeatures(OmniboxFeatureList.OMNIBOX_FUSEBOX_NATIVE_ICONS)
+    public void requestTypeDrawable_usesNativeIcon() {
+        stubNativeIcon(/* isMultiColor= */ false);
+
+        mModel.set(FuseboxProperties.REQUEST_TYPE_BUTTON_ICON_ID, IconResourceIds.BANANA);
+
+        Drawable startDrawable = mViewHolder.requestType.getCompoundDrawablesRelative()[0];
+        assertShowsNativeIcon(startDrawable);
+        Resources res = mViewHolder.parentView.getResources();
+        int sizePx = res.getDimensionPixelSize(R.dimen.fusebox_button_icon_size);
+        assertEquals(new Rect(0, 0, sizePx, sizePx), startDrawable.getBounds());
+        verify(mIconBridgeJni).getIcon(any(), eq(IconResourceIds.BANANA), eq(sizePx));
+    }
+
+    @Test
+    @DisableFeatures(OmniboxFeatureList.OMNIBOX_FUSEBOX_NATIVE_ICONS)
+    public void toolButtonIcon_flagOff_usesBundledDrawable() {
+        mResourceProvider.onNativeInitialized();
+
+        ImageView icon = showToolButton(IconResourceIds.TRAVEL_EXPLORE);
+
+        assertEquals(
+                R.drawable.travel_explore_24dp, shadowOf(icon.getDrawable()).getCreatedFromResId());
+        verify(mIconBridgeJni, never()).getIcon(any(), anyInt(), anyInt());
+    }
+
+    @Test
+    @EnableFeatures(OmniboxFeatureList.OMNIBOX_FUSEBOX_NATIVE_ICONS)
+    public void toolButtonIcon_flagOn_nativeMissFallsBackToBundledDrawable() {
+        mResourceProvider.onNativeInitialized();
+
+        ImageView icon = showToolButton(IconResourceIds.TRAVEL_EXPLORE);
+
+        assertEquals(
+                R.drawable.travel_explore_24dp, shadowOf(icon.getDrawable()).getCreatedFromResId());
+        verify(mIconBridgeJni).getIcon(any(), eq(IconResourceIds.TRAVEL_EXPLORE), anyInt());
+    }
+
+    @Test
+    @EnableFeatures(OmniboxFeatureList.OMNIBOX_FUSEBOX_NATIVE_ICONS)
+    public void requestTypeDrawable_refreshesWhenShownAfterNativeIconsLoad() {
+        mModel.set(FuseboxProperties.REQUEST_TYPE_BUTTON_ICON_ID, IconResourceIds.BANANA);
+        assertStartDrawable(R.drawable.create_image_24dp);
+
+        stubNativeIcon(/* isMultiColor= */ false);
+        mModel.set(FuseboxProperties.REQUEST_TYPE_BUTTON_VISIBLE, true);
+
+        assertShowsNativeIcon(mViewHolder.requestType.getCompoundDrawablesRelative()[0]);
+    }
+
+    @Test
+    @EnableFeatures(OmniboxFeatureList.OMNIBOX_FUSEBOX_NATIVE_ICONS)
+    public void requestTypeDrawable_unspecifiedIconId_skipsNativeIcons() {
+        mModel.set(FuseboxProperties.REQUEST_TYPE_BUTTON_ICON_ID, IconResourceIds.BANANA);
+        mResourceProvider.onNativeInitialized();
+
+        mModel.set(
+                FuseboxProperties.REQUEST_TYPE_BUTTON_ICON_ID,
+                FuseboxIconUtils.UNSPECIFIED_ICON_RESOURCE_ID);
+
+        assertNull(mViewHolder.requestType.getCompoundDrawablesRelative()[0]);
+        verify(mIconBridgeJni, never()).getIcon(any(), anyInt(), anyInt());
     }
 
     @Test
@@ -1358,14 +1572,14 @@ public class FuseboxViewBinderUnitTest {
 
     @Test
     @EnableFeatures(OmniboxFeatureList.OMNIBOX_FUSEBOX_POPUP_VARIATIONS)
-    public void currentTabFavicon_variationsEnabled_inCarousel_scaledToCarouselSize() {
+    public void currentTabFavicon_variationsEnabled_inCarousel_iconSizedToCarousel() {
         PropertyModel model = createBottomSheetModel();
         FuseboxViewHolder viewHolder = createBottomSheetViewHolder();
         assertTrue(viewHolder.popup.mCarouselTiles.contains(viewHolder.popup.mAddCurrentTab));
 
-        model.set(
-                FuseboxProperties.POPUP_ATTACH_CURRENT_TAB_FAVICON,
-                UiUtils.createBitmap(/* size= */ 1, Color.RED));
+        Bitmap favicon = UiUtils.createBitmap(/* size= */ 1, Color.RED);
+        model.set(FuseboxProperties.POPUP_ATTACH_CURRENT_TAB_FAVICON, favicon);
+        mBinder.bind(model, viewHolder, FuseboxProperties.COLOR_SCHEME);
         mBinder.bind(model, viewHolder, FuseboxProperties.POPUP_ATTACH_CURRENT_TAB_FAVICON);
 
         ImageView icon = viewHolder.popup.mAddCurrentTab.findViewById(R.id.start_icon);
@@ -1374,8 +1588,8 @@ public class FuseboxViewBinderUnitTest {
                         .get()
                         .getResources()
                         .getDimensionPixelSize(R.dimen.fusebox_carousel_item_large_icon_size);
-        assertEquals(
-                expectedTileSize, ((BitmapDrawable) icon.getDrawable()).getBitmap().getWidth());
+        assertEquals(expectedTileSize, icon.getLayoutParams().width);
+        assertSame(favicon, ((BitmapDrawable) icon.getDrawable()).getBitmap());
     }
 
     @Test
@@ -1597,5 +1811,188 @@ public class FuseboxViewBinderUnitTest {
     public void popupState_floatingPopup_doesNotHideKeyboard() {
         mModel.set(FuseboxProperties.POPUP_STATE, PopupState.FLOATING);
         verify(mKeyboardVisibilityDelegate, never()).hideKeyboard(any());
+    }
+
+    @Test
+    public void requestTypeLayout_narrowWidth_doesNotOverlapNavigateButton() {
+        layoutFusebox(
+                /* widthPx= */ 200,
+                View.LAYOUT_DIRECTION_LTR,
+                LONG_REQUEST_TYPE_LABEL,
+                View.GONE,
+                View.VISIBLE);
+
+        assertEquals(TruncateAt.END, mViewHolder.requestType.getEllipsize());
+        assertTrue(mViewHolder.requestType.getWidth() > 0);
+        assertEquals(mViewHolder.plusButton.getRight(), mViewHolder.requestType.getLeft());
+        assertEquals(
+                mViewHolder.navigateButton.getLeft(),
+                mViewHolder.requestType.getRight() + getRequestTypeEndMargin());
+    }
+
+    @Test
+    public void requestTypeLayout_narrowWidth_doesNotOverlapMicButtonWhenNavigateGone() {
+        layoutFusebox(
+                /* widthPx= */ 200,
+                View.LAYOUT_DIRECTION_LTR,
+                LONG_REQUEST_TYPE_LABEL,
+                View.VISIBLE,
+                View.GONE);
+
+        View micButton = mViewHolder.parentView.findViewById(R.id.mic_button);
+        assertTrue(mViewHolder.requestType.getWidth() > 0);
+        assertEquals(
+                micButton.getLeft(),
+                mViewHolder.requestType.getRight() + getRequestTypeEndMargin());
+    }
+
+    @Test
+    public void requestTypeLayout_narrowWidth_doesNotOverlapLensButtonWhenMicGone() {
+        layoutLocationBar(
+                mViewHolder.parentView,
+                /* widthPx= */ 200,
+                View.LAYOUT_DIRECTION_LTR,
+                LONG_REQUEST_TYPE_LABEL,
+                View.GONE,
+                View.VISIBLE,
+                View.GONE);
+
+        View lensButton = mViewHolder.parentView.findViewById(R.id.lens_camera_button);
+        assertTrue(mViewHolder.requestType.getWidth() > 0);
+        assertEquals(
+                lensButton.getLeft(),
+                mViewHolder.requestType.getRight() + getRequestTypeEndMargin());
+    }
+
+    @Test
+    public void requestTypeLayout_narrowWidth_doesNotOverlapMicWhenBothMicAndNavigateVisible() {
+        layoutFusebox(
+                /* widthPx= */ 240,
+                View.LAYOUT_DIRECTION_LTR,
+                LONG_REQUEST_TYPE_LABEL,
+                View.VISIBLE,
+                View.VISIBLE);
+
+        View micButton = mViewHolder.parentView.findViewById(R.id.mic_button);
+        assertTrue(mViewHolder.requestType.getWidth() > 0);
+        assertEquals(
+                micButton.getLeft(),
+                mViewHolder.requestType.getRight() + getRequestTypeEndMargin());
+        assertEquals(mViewHolder.navigateButton.getLeft(), micButton.getRight());
+    }
+
+    @Test
+    public void requestTypeLayout_allEndButtonsGone_expandsUpToParentEnd() {
+        layoutFusebox(
+                /* widthPx= */ 200,
+                View.LAYOUT_DIRECTION_LTR,
+                LONG_REQUEST_TYPE_LABEL,
+                View.GONE,
+                View.VISIBLE);
+        int widthWithNavigate = mViewHolder.requestType.getWidth();
+
+        layoutFusebox(
+                /* widthPx= */ 200,
+                View.LAYOUT_DIRECTION_LTR,
+                LONG_REQUEST_TYPE_LABEL,
+                View.GONE,
+                View.GONE);
+        assertTrue(mViewHolder.requestType.getWidth() > widthWithNavigate);
+        assertEquals(
+                mViewHolder.parentView.getWidth(),
+                mViewHolder.requestType.getRight() + getRequestTypeEndMargin());
+    }
+
+    @Test
+    public void requestTypeLayout_wideWidth_wrapsContentAlignedToPlusButton() {
+        layoutFusebox(
+                /* widthPx= */ 600, View.LAYOUT_DIRECTION_LTR, "AI Mode", View.GONE, View.VISIBLE);
+
+        assertEquals(mViewHolder.plusButton.getRight(), mViewHolder.requestType.getLeft());
+        assertTrue(
+                mViewHolder.requestType.getRight() + getRequestTypeEndMargin()
+                        < mViewHolder.navigateButton.getLeft());
+    }
+
+    @Test
+    public void requestTypeLayout_rtl_alignsToPlusButtonAndDoesNotOverlapNavigateButton() {
+        layoutFusebox(
+                /* widthPx= */ 600, View.LAYOUT_DIRECTION_RTL, "AI Mode", View.GONE, View.VISIBLE);
+        assertEquals(mViewHolder.plusButton.getLeft(), mViewHolder.requestType.getRight());
+
+        layoutFusebox(
+                /* widthPx= */ 200,
+                View.LAYOUT_DIRECTION_RTL,
+                LONG_REQUEST_TYPE_LABEL,
+                View.GONE,
+                View.VISIBLE);
+        assertTrue(mViewHolder.requestType.getWidth() > 0);
+        assertEquals(mViewHolder.plusButton.getLeft(), mViewHolder.requestType.getRight());
+        assertEquals(
+                mViewHolder.navigateButton.getRight(),
+                mViewHolder.requestType.getLeft() - getRequestTypeEndMargin());
+    }
+
+    @Test
+    @Config(qualifiers = "sw600dp")
+    public void requestTypeLayout_tabletDesktopDensityPopover_collapsesGoneMargins() {
+        ConstraintLayout parent = createDesktopTabletPopoverLocationBar();
+        View micButton = parent.findViewById(R.id.mic_button);
+        View navigateButton = parent.findViewById(R.id.navigate_button);
+        View requestType = parent.findViewById(R.id.fusebox_request_type);
+        int endMargin = ((MarginLayoutParams) requestType.getLayoutParams()).getMarginEnd();
+        assertTrue(((MarginLayoutParams) micButton.getLayoutParams()).getMarginStart() > 0);
+
+        // Gone desktop mic/lens margins (6dp) must collapse to 0px against navigate_button.
+        layoutLocationBar(
+                parent,
+                /* widthPx= */ 240,
+                View.LAYOUT_DIRECTION_LTR,
+                LONG_REQUEST_TYPE_LABEL,
+                View.GONE,
+                View.GONE,
+                View.VISIBLE);
+        assertEquals(navigateButton.getLeft(), requestType.getRight() + endMargin);
+
+        // All end buttons gone: zero phantom margin leak from gone buttons.
+        layoutLocationBar(
+                parent,
+                /* widthPx= */ 240,
+                View.LAYOUT_DIRECTION_LTR,
+                LONG_REQUEST_TYPE_LABEL,
+                View.GONE,
+                View.GONE,
+                View.GONE);
+        assertEquals(parent.getWidth(), requestType.getRight() + endMargin);
+    }
+
+    @Test
+    @Config(qualifiers = "sw600dp")
+    public void requestTypeLayout_tabletDesktopDensityPopover_respectsMicButton() {
+        ConstraintLayout parent = createDesktopTabletPopoverLocationBar();
+        View micButton = parent.findViewById(R.id.mic_button);
+        View requestType = parent.findViewById(R.id.fusebox_request_type);
+        int endMargin = ((MarginLayoutParams) requestType.getLayoutParams()).getMarginEnd();
+
+        // Popover AIM tool mode with mic visible (both with and without navigate_button).
+        layoutLocationBar(
+                parent,
+                /* widthPx= */ 240,
+                View.LAYOUT_DIRECTION_LTR,
+                LONG_REQUEST_TYPE_LABEL,
+                View.VISIBLE,
+                View.GONE,
+                View.VISIBLE);
+        assertEquals(micButton.getLeft(), requestType.getRight() + endMargin);
+
+        layoutLocationBar(
+                parent,
+                /* widthPx= */ 240,
+                View.LAYOUT_DIRECTION_LTR,
+                LONG_REQUEST_TYPE_LABEL,
+                View.VISIBLE,
+                View.GONE,
+                View.GONE);
+        assertEquals(micButton.getLeft(), requestType.getRight() + endMargin);
     }
 }

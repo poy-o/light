@@ -5,14 +5,19 @@
 #ifndef CHROME_BROWSER_UI_VIEWS_TABS_COMMON_TAB_STRIP_VIEW_H_
 #define CHROME_BROWSER_UI_VIEWS_TABS_COMMON_TAB_STRIP_VIEW_H_
 
+#include <memory>
+
 #include "base/memory/raw_ptr.h"
 #include "base/memory/raw_ref.h"
 #include "base/scoped_observation.h"
+#include "base/timer/timer.h"
+#include "chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.h"
 #include "chrome/browser/ui/views/tabs/shared/tab_strip_types.h"
 #include "components/prefs/pref_change_registrar.h"
 #include "components/tabs/public/tab_collection.h"
 #include "components/tabs/public/tab_interface.h"
 #include "ui/base/metadata/metadata_header_macros.h"
+#include "ui/views/focus/focus_manager.h"
 #include "ui/views/view.h"
 #include "ui/views/widget/widget_observer.h"
 
@@ -23,6 +28,10 @@ class TabCollectionNode;
 class PinnedTabContainerView;
 class UnpinnedTabContainerView;
 class TabScrollButtonContainer;
+
+namespace gfx {
+class Insets;
+}  // namespace gfx
 
 namespace tabs {
 class UnpinnedTabScrollTypeRecorder;
@@ -39,7 +48,8 @@ class Separator;
 // scrolling to the active tab view when the active tab changes.
 // Layout is managed by `TabStripViewLayout`.
 class TabStripView final : public views::View,
-                           public views::WidgetObserver {
+                           public views::WidgetObserver,
+                           public views::FocusChangeListener {
   METADATA_HEADER(TabStripView, views::View)
 
  public:
@@ -69,12 +79,13 @@ class TabStripView final : public views::View,
   }
 
   // Returns `scroll_view`'s local bounds (mirrored for RTL) inset by any
-  // active horizontal overflow indicator overlaps or seam padding.
+  // active horizontal overflow indicator overlaps.
   gfx::Rect GetScrollViewUnmaskedBounds(
       const views::ScrollView* scroll_view) const;
 
   void SetCollapsedState(bool is_collapsed);
   void SetIsAnimatingSize(bool is_animating);
+  void InvalidateZOrder();
 
   bool IsPositionInWindowCaption(const gfx::Point& point);
 
@@ -85,15 +96,23 @@ class TabStripView final : public views::View,
   void RemovedFromWidget() override;
   void OnMouseEntered(const ui::MouseEvent& event) override;
   void OnMouseExited(const ui::MouseEvent& event) override;
+  void OnBoundsChanged(const gfx::Rect& previous_bounds) override;
 
   // views::WidgetObserver:
   void OnWidgetActivationChanged(views::Widget* widget, bool active) override;
   void OnWidgetVisibilityChanged(views::Widget* widget, bool visible) override;
+  void OnWidgetBoundsChanged(views::Widget* widget,
+                             const gfx::Rect& new_bounds) override;
+
+  // views::FocusChangeListener:
+  void OnDidChangeFocus(views::View* focused_before,
+                        views::View* focused_now) override;
 
   void OnChildrenAdded(const tabs::TabCollectionNodes& handles);
   void OnChildrenRemoved();
   void OnChildMoved(TabCollectionNode* moved_node);
   void OnActiveTabChanged(const tabs::TabInterface* active_tab);
+  void OnTabDragEnded();
 
   void RecordMousePressedInTab();
   bool IsFocusInTabStrip();
@@ -121,6 +140,9 @@ class TabStripView final : public views::View,
   tabs::UnpinnedTabScrollableStateRecorder*
   unpinned_tab_scrollable_state_recorder_for_testing() {
     return unpinned_tab_scrollable_state_recorder_.get();
+  }
+  base::OneShotTimer& scroll_hover_refresh_timer_for_testing() {
+    return scroll_hover_refresh_timer_;
   }
 
  private:
@@ -163,18 +185,28 @@ class TabStripView final : public views::View,
                                           views::ScrollView* scroll_view);
   gfx::Rect GetUnmirroredScrollViewUnmaskedBounds(
       const views::ScrollView* scroll_view) const;
+  const HorizontalTabStripOverflowIndicatorView* GetLeftIndicator(
+      const views::ScrollView* scroll_view) const;
+  const HorizontalTabStripOverflowIndicatorView* GetRightIndicator(
+      const views::ScrollView* scroll_view) const;
+  gfx::Insets GetHorizontalOverflowIndicatorInsets(
+      const views::ScrollView* scroll_view) const;
   void UpdateScrollViewViewportClip(views::ScrollView* scroll_view);
   gfx::Rect GetOpaqueVisibleRectForScrollTarget(
       views::ScrollView* scroll_view,
       const gfx::Rect& target_bounds) const;
 
+  int GetSeamContainerOverlap() const;
   bool ShouldDrawPinnedAboveUnpinned() const;
 
   // Updates overflow indicator overlaps, viewport layer clips, and layer
   // z-order for the pinned and unpinned scroll views.
   void UpdateScrollViewLayers();
   void OnContentsScrolled();
-  void HideHoverCardOnScroll();
+  void ScheduleHoverStateRefreshAfterScroll();
+  void RefreshHoverStateAfterScroll();
+  void HideHoverCard(HoverCardUpdateType update_type);
+  void OnLayoutAnimationStateChanged(bool is_animating);
   void OnScrollButtonsVisibilityChanged();
   bool ShouldHideSeparators() const;
   void UpdateSeparatorVisibility();
@@ -206,6 +238,10 @@ class TabStripView final : public views::View,
   bool is_collapsed_ = false;
   bool are_separators_hidden_ = false;
   bool is_drawing_pinned_above_unpinned_ = false;
+  // Prevents overflow indicator visibility and scroll callbacks triggered
+  // mid-layout from running UpdateScrollViewLayers() with stale bounds before
+  // TabStripView::Layout() runs its final post-layout update.
+  bool is_in_layout_ = false;
   int leading_overlap_ = 0;
   int trailing_overlap_ = 0;
 
@@ -223,10 +259,17 @@ class TabStripView final : public views::View,
   std::unique_ptr<tabs::UnpinnedTabScrollableStateRecorder>
       unpinned_tab_scrollable_state_recorder_;
 
+  // Declared before `callback_subscriptions_` so the animation state callback
+  // unsubscribes before releasing the hide lock during destruction.
+  std::unique_ptr<TabHoverCardController::ScopedHideHoverCardLock>
+      layout_animation_hover_card_lock_;
+
   base::CallbackListSubscription node_destroyed_subscription_;
   base::CallbackListSubscription
       unpinned_leading_edge_paint_scheduled_subscription_;
   std::vector<base::CallbackListSubscription> callback_subscriptions_;
+
+  base::OneShotTimer scroll_hover_refresh_timer_;
 
   base::ScopedObservation<views::Widget, views::WidgetObserver>
       widget_observation_{this};

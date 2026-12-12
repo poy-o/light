@@ -146,9 +146,16 @@ class VIZ_SERVICE_EXPORT FrameSinkManagerImpl
       mojom::FrameSinkManagerClient* client,
       scoped_refptr<base::SingleThreadTaskRunner> ui_task_runner = nullptr);
 
-  // mojom::FrameSinkManager implementation:
+  // Same as the mojom::FrameSinkManager method below, without an unbounded
+  // owner.
   void RegisterFrameSinkId(const FrameSinkId& frame_sink_id,
-                           bool report_activation) override;
+                           bool report_activation);
+
+  // mojom::FrameSinkManager implementation:
+  void RegisterFrameSinkId(
+      const FrameSinkId& frame_sink_id,
+      bool report_activation,
+      const std::optional<FrameSinkId>& unbounded_owner_frame_sink_id) override;
   void InvalidateFrameSinkId(const FrameSinkId& frame_sink_id,
                              InvalidateFrameSinkIdCallback callback) override;
   void RequestNonEmptyFrameNotification(
@@ -185,12 +192,12 @@ class VIZ_SERVICE_EXPORT FrameSinkManagerImpl
   void UnregisterFrameSinkHierarchy(
       const FrameSinkId& parent_frame_sink_id,
       const FrameSinkId& child_frame_sink_id) override;
-  // Returns true if `unbounded_frame_sink_id` is a valid target for an
-  // unbounded surface under `parent_frame_sink_id`. The ID must be one the
-  // browser process allocated, and be a registered descendant of
-  // `parent_frame_sink_id` or of its display root in the frame sink hierarchy.
+  // Returns true if the LayerContext of the CompositorFrameSink for
+  // `owner_frame_sink_id` may use `unbounded_frame_sink_id` for an unbounded
+  // surface, i.e. if the browser process reported `owner_frame_sink_id` as its
+  // owner when registering it.
   bool IsValidUnboundedFrameSinkId(
-      const FrameSinkId& parent_frame_sink_id,
+      const FrameSinkId& owner_frame_sink_id,
       const FrameSinkId& unbounded_frame_sink_id) const;
   void AddVideoDetectorObserver(
       mojo::PendingRemote<mojom::VideoDetectorObserver> observer) override;
@@ -485,7 +492,8 @@ class VIZ_SERVICE_EXPORT FrameSinkManagerImpl
 
   // Metadata for a CompositorFrameSink.
   struct FrameSinkData {
-    explicit FrameSinkData(bool report_activation);
+    FrameSinkData(bool report_activation,
+                  std::optional<FrameSinkId> unbounded_owner_frame_sink_id);
 
     FrameSinkData(const FrameSinkData&) = delete;
     FrameSinkData& operator=(const FrameSinkData&) = delete;
@@ -501,6 +509,10 @@ class VIZ_SERVICE_EXPORT FrameSinkManagerImpl
     // Indicates whether the client wishes to receive FirstSurfaceActivation
     // notification.
     bool report_activation;
+
+    // The FrameSinkId of the CompositorFrameSink whose LayerContext may use
+    // this frame sink for its unbounded element, if any.
+    std::optional<FrameSinkId> unbounded_owner_frame_sink_id;
   };
 
   // BeginFrameSource routing information for a FrameSinkId.
@@ -560,9 +572,15 @@ class VIZ_SERVICE_EXPORT FrameSinkManagerImpl
   void ApplyThrottlingRules(const base::flat_set<FrameSinkId>& throttled_roots,
                             const base::flat_set<FrameSinkId>& captured_roots);
 
-  // Check to see if |throttle_interval_| has any effect. For example if
-  // |global_throttle_interval_| is longer then |throttle_interval| it will
-  // never do anything, because the longer interval wins
+  // Returns true if a hierarchy change can affect throttling: a per-frame-sink
+  // throttle has effect, or a frame sink is being captured. Global-only
+  // throttling is already applied to every frame sink independently of
+  // hierarchy.
+  bool HasThrottlingState() const;
+
+  // Check to see if |throttle_interval_| has any effect. It has none if there
+  // are no frame sinks to apply it to, or if |global_throttle_interval_| is
+  // longer, because the longer interval wins.
   bool ThrottleIntervalHasEffect() const;
 
   // Clears HitTestQuery stored for |frame_sink_id| in
@@ -632,7 +650,7 @@ class VIZ_SERVICE_EXPORT FrameSinkManagerImpl
   // Set of BeginFrameSource along with associated FrameSinkIds. Any child
   // that is implicitly using this frame sink must be reachable by the
   // parent in the dag.
-  base::flat_map<BeginFrameSource*, FrameSinkId> registered_sources_;
+  base::flat_map<raw_ptr<BeginFrameSource>, FrameSinkId> registered_sources_;
 
   // Store the BeginFrameSource of root compositor frame sink.
   raw_ptr<BeginFrameSource> root_begin_frame_source_ = nullptr;

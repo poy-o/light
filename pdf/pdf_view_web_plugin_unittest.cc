@@ -16,6 +16,7 @@
 
 #include "base/containers/span.h"
 #include "base/i18n/language_tag.h"
+#include "base/i18n/string_search.h"
 #include "base/location.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
@@ -58,6 +59,7 @@
 #include "services/screen_ai/buildflags/buildflags.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/blink/public/common/dom/dom_node_id.h"
 #include "third_party/blink/public/common/input/web_coalesced_input_event.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/blink/public/common/input/web_keyboard_event.h"
@@ -1180,6 +1182,20 @@ TEST_F(PdfViewWebPluginTest, GetImageBitmap) {
   EXPECT_EQ(36, result.height());
 }
 
+TEST_F(PdfViewWebPluginTest, SetBlockHighlight) {
+  constexpr PageCharacterIndex kStart = {.page_index = 0, .char_index = 2};
+  constexpr PageCharacterIndex kEnd = {.page_index = 1, .char_index = 5};
+  EXPECT_CALL(*engine_ptr_, SetBlockHighlight(kStart, kEnd));
+
+  plugin_->SetBlockHighlight(kStart, kEnd);
+}
+
+TEST_F(PdfViewWebPluginTest, ClearBlockHighlight) {
+  EXPECT_CALL(*engine_ptr_, ClearBlockHighlight);
+
+  plugin_->ClearBlockHighlight();
+}
+
 TEST_F(PdfViewWebPluginTest, GetAccessibilityDocInfoWithCopyAccessibleAllowed) {
   EXPECT_CALL(*engine_ptr_, HasPermission).WillRepeatedly(Return(false));
   EXPECT_CALL(*engine_ptr_, HasPermission(DocumentPermission::kCopyAccessible))
@@ -1251,12 +1267,12 @@ TEST_F(PdfViewWebPluginTest, GetWordAtPosition) {
   UpdatePluginGeometry(/*device_scale=*/2.0f, gfx::Rect(0, 0, 200, 200));
 
   EXPECT_CALL(*engine_ptr_, GetWordAtPoint(gfx::PointF(30, 40)))
-      .WillOnce(Return(
-          PDFiumEngine::WordInfo{.text = u"word",
-                                 .font_name = "Helvetica",
-                                 .font_size = 24.0f,
-                                 .baseline_origin = gfx::PointF(20, 50)}));
-  std::optional<blink::WebPlugin::WordAtPosition> word =
+      .WillOnce(Return(PDFiumEngine::TextInfo{
+          .text = u"word",
+          .placement = {.font_name = "Helvetica",
+                        .font_size = 24.0f,
+                        .baseline_origin = gfx::PointF(20, 50)}}));
+  std::optional<blink::WebPlugin::TextForLookup> word =
       plugin_->GetWordAtPosition(gfx::PointF(130, 40));
   ASSERT_TRUE(word);
   EXPECT_EQ("word", word->text.Utf8());
@@ -1267,6 +1283,36 @@ TEST_F(PdfViewWebPluginTest, GetWordAtPosition) {
   EXPECT_CALL(*engine_ptr_, GetWordAtPoint(gfx::PointF(-99, 2)))
       .WillOnce(Return(std::nullopt));
   EXPECT_FALSE(plugin_->GetWordAtPosition(gfx::PointF(1, 2)));
+}
+
+TEST_F(PdfViewWebPluginTest, GetSelectedTextForLookup) {
+  // As in GetWordAtPosition, the available area starts at x = 100.
+  UpdatePluginGeometry(/*device_scale=*/2.0f, gfx::Rect(0, 0, 200, 200));
+
+  // Nothing is selected.
+  EXPECT_CALL(*engine_ptr_, GetSelectionPlacement).Times(0);
+  EXPECT_FALSE(plugin_->GetSelectedTextForLookup());
+  testing::Mock::VerifyAndClearExpectations(engine_ptr_);
+
+  plugin_->SetSelectedText("some text");
+  EXPECT_CALL(*engine_ptr_, GetSelectionPlacement)
+      .WillOnce(Return(
+          PDFiumEngine::TextPlacement{.font_name = "Helvetica",
+                                      .font_size = 24.0f,
+                                      .baseline_origin = gfx::PointF(20, 50)}));
+  std::optional<blink::WebPlugin::TextForLookup> selection =
+      plugin_->GetSelectedTextForLookup();
+  ASSERT_TRUE(selection);
+  // The text is the one the plugin reported as selected.
+  EXPECT_EQ("some text", selection->text.Utf8());
+  EXPECT_EQ("Helvetica", selection->font_name.Utf8());
+  EXPECT_EQ(24.0f, selection->font_size);
+  EXPECT_EQ(gfx::PointF(120, 50), selection->baseline_origin);
+
+  // The engine can't tell where the selection is.
+  EXPECT_CALL(*engine_ptr_, GetSelectionPlacement)
+      .WillOnce(Return(std::nullopt));
+  EXPECT_FALSE(plugin_->GetSelectedTextForLookup());
 }
 
 TEST_F(PdfViewWebPluginTest, UpdateGeometrySetsPluginRect) {
@@ -1662,6 +1708,7 @@ TEST_F(PdfViewWebPluginTest, HandleSetPresentationModeMessage) {
   EXPECT_FALSE(engine_ptr_->IsReadOnly());
   plugin_->set_cursor_type_for_testing(ui::mojom::CursorType::kIBeam);
 
+  EXPECT_CALL(*engine_ptr_, ClearBlockHighlight());
   auto message = base::DictValue()
                      .Set("type", "setPresentationMode")
                      .Set("enablePresentationMode", true);
@@ -1672,6 +1719,11 @@ TEST_F(PdfViewWebPluginTest, HandleSetPresentationModeMessage) {
   EXPECT_TRUE(engine_ptr_->IsReadOnly());
   EXPECT_EQ(ui::mojom::CursorType::kPointer,
             plugin_->cursor_for_testing().type());
+
+  // Block highlights are ignored while in presentation (read-only) mode.
+  EXPECT_CALL(*engine_ptr_, SetBlockHighlight).Times(0);
+  plugin_->SetBlockHighlight({.page_index = 0, .char_index = 0},
+                             {.page_index = 0, .char_index = 3});
 
   message.Set("enablePresentationMode", false);
   plugin_->OnMessage(message);
@@ -1961,15 +2013,49 @@ TEST_F(PdfViewWebPluginTest, SearchString) {
     static constexpr PDFiumEngineClient::SearchStringResult kExpectation[] = {
         {16, 3}};
     EXPECT_THAT(
-        plugin_->SearchString(kNeedle, kHaystack, /*case_sensitive=*/true),
+        plugin_->SearchString(
+            kNeedle, kHaystack,
+            base::i18n::StringSearchSensitivity::kCaseAndAccentSensitive),
         Pointwise(SearchStringResultEq(), kExpectation));
   }
   {
     static constexpr PDFiumEngineClient::SearchStringResult kExpectation[] = {
         {16, 3}, {41, 3}};
-    EXPECT_THAT(
-        plugin_->SearchString(kNeedle, kHaystack, /*case_sensitive=*/false),
-        Pointwise(SearchStringResultEq(), kExpectation));
+    EXPECT_THAT(plugin_->SearchString(kNeedle, kHaystack,
+                                      base::i18n::StringSearchSensitivity::
+                                          kCaseInsensitiveAsymmetricAccents),
+                Pointwise(SearchStringResultEq(), kExpectation));
+  }
+}
+
+TEST_F(PdfViewWebPluginTest, SearchStringDiacritics) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      base::i18n::kAsymmetricDiacriticStringSearch);
+  static constexpr char16_t kHaystack[] = u"cafe caf\u00e9 CAF\u00c9 caf\u00e8";
+
+  {
+    static constexpr PDFiumEngineClient::SearchStringResult kExpectation[] = {
+        {0, 4}, {5, 4}, {10, 4}, {15, 4}};
+    EXPECT_THAT(plugin_->SearchString(u"cafe", kHaystack,
+                                      base::i18n::StringSearchSensitivity::
+                                          kCaseInsensitiveAsymmetricAccents),
+                Pointwise(SearchStringResultEq(), kExpectation));
+  }
+  {
+    static constexpr PDFiumEngineClient::SearchStringResult kExpectation[] = {
+        {5, 4}, {10, 4}};
+    EXPECT_THAT(plugin_->SearchString(u"caf\u00e9", kHaystack,
+                                      base::i18n::StringSearchSensitivity::
+                                          kCaseInsensitiveAsymmetricAccents),
+                Pointwise(SearchStringResultEq(), kExpectation));
+  }
+  {
+    static constexpr PDFiumEngineClient::SearchStringResult kExpectation[] = {
+        {0, 4}, {5, 4}, {10, 4}, {15, 4}};
+    EXPECT_THAT(plugin_->SearchString(
+                    u"caf\u00e9", kHaystack,
+                    base::i18n::StringSearchSensitivity::kIgnoreCaseAndAccents),
+                Pointwise(SearchStringResultEq(), kExpectation));
   }
 }
 
@@ -2459,7 +2545,7 @@ class PdfViewWebPluginSaveTest : public PdfViewWebPluginTest {
     // Ignore non-"saveData" `PdfViewWebPlugin::Client::PostMessage()` calls.
     EXPECT_CALL(*client_ptr_, PostMessage)
         .WillRepeatedly([](const base::DictValue& message) {
-          EXPECT_NE("saveData", *message.FindString("type"));
+          EXPECT_THAT(message.FindStr("type"), Optional(Not(Eq("saveData"))));
         });
   }
 };
@@ -2612,7 +2698,8 @@ class PdfViewWebPluginSaveInBlocksTest : public PdfViewWebPluginTest {
     // calls.
     EXPECT_CALL(*client_ptr_, PostMessage)
         .WillRepeatedly([](const base::DictValue& message) {
-          EXPECT_NE("saveDataBlock", *message.FindString("type"));
+          EXPECT_THAT(message.FindStr("type"),
+                      Optional(Not(Eq("saveDataBlock"))));
         });
   }
 };
@@ -3393,6 +3480,15 @@ TEST_F(PdfViewWebPluginPrintPreviewTest, DocumentLoadComplete) {
   pdf_receiver_.FlushForTesting();
 }
 
+TEST_F(PdfViewWebPluginPrintPreviewTest, BlockHighlightIgnored) {
+  EXPECT_CALL(*engine_ptr_, SetBlockHighlight).Times(0);
+  EXPECT_CALL(*engine_ptr_, ClearBlockHighlight).Times(0);
+
+  plugin_->SetBlockHighlight({.page_index = 0, .char_index = 0},
+                             {.page_index = 0, .char_index = 5});
+  plugin_->ClearBlockHighlight();
+}
+
 TEST_F(PdfViewWebPluginPrintPreviewTest,
        AccessibilityReloadedAfterResetPrintPreviewModeMessage) {
   plugin_->EnableAccessibility();
@@ -3990,10 +4086,16 @@ TEST_P(PdfViewWebPluginInkTest, OnTextOrLinkAreaClick) {
 TEST_P(PdfViewWebPluginInkTest, AnnotationModeSetsFormAndClearsText) {
   EXPECT_CALL(*engine_ptr_, SetFormHighlight(false));
   EXPECT_CALL(*engine_ptr_, ClearTextSelection());
+  EXPECT_CALL(*engine_ptr_, ClearBlockHighlight());
 
   plugin_->OnMessage(
       CreateSetAnnotationModeMessageForTesting(InkAnnotationMode::kDraw));
   EXPECT_TRUE(plugin_->IsInAnnotationMode());
+
+  // Block highlights are ignored while in annotation mode.
+  EXPECT_CALL(*engine_ptr_, SetBlockHighlight).Times(0);
+  plugin_->SetBlockHighlight({.page_index = 0, .char_index = 0},
+                             {.page_index = 0, .char_index = 3});
 
   EXPECT_CALL(*engine_ptr_, SetFormHighlight(true));
 
@@ -4658,7 +4760,7 @@ TEST_F(PdfViewWebPluginAnnotationAgentContainerTest, EmptySelector) {
 TEST_F(PdfViewWebPluginAnnotationAgentContainerTest, NodeSelector) {
   EXPECT_CALL(*engine_ptr_, FindAndHighlightTextFragments).Times(0);
   EXPECT_CALL(*engine_ptr_, ScrollToFirstTextFragment).Times(0);
-  CreateAgent(blink::mojom::Selector::NewNodeId(1));
+  CreateAgent(blink::mojom::Selector::NewNodeId(blink::DOMNodeIdType(1)));
 }
 
 TEST_F(PdfViewWebPluginAnnotationAgentContainerTest,

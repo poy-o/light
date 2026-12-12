@@ -15,12 +15,12 @@
 #include "build/build_config.h"
 #include "device/fido/authenticator_get_assertion_response.h"
 #include "device/fido/device_operation.h"
+#include "device/fido/device_response_converter.h"
 #include "device/fido/fido_authenticator.h"
 #include "device/fido/fido_request_handler_base.h"
 #include "device/fido/large_blob.h"
 #include "device/fido/pin.h"
 #include "device/fido/public/fido_constants.h"
-#include "mojo/public/cpp/base/big_buffer.h"
 #include "services/data_decoder/public/cpp/data_decoder.h"
 
 namespace device {
@@ -159,7 +159,7 @@ class COMPONENT_EXPORT(DEVICE_FIDO) FidoDeviceAuthenticator
       CtapGetAssertionOptions options,
       CtapGetAssertionCallback callback,
       size_t original_size,
-      base::expected<mojo_base::BigBuffer, std::string> result);
+      std::optional<std::vector<uint8_t>> result);
   void MaybeGetEphemeralKeyForMakeCredential(
       CtapMakeCredentialRequest request,
       MakeCredentialOptions options,
@@ -228,7 +228,7 @@ class COMPONENT_EXPORT(DEVICE_FIDO) FidoDeviceAuthenticator
 
   // Attempts to read large blobs from the credential encrypted with
   // |large_blob_keys|. Returns a map of keys to their blobs.
-  void ReadLargeBlob(const std::vector<LargeBlobKey>& large_blob_keys,
+  void ReadLargeBlob(std::vector<LargeBlobKey> large_blob_keys,
                      LargeBlobReadCallback callback);
 
   void FetchLargeBlobArray(
@@ -261,16 +261,20 @@ class COMPONENT_EXPORT(DEVICE_FIDO) FidoDeviceAuthenticator
       CtapGetAssertionCallback callback,
       CtapDeviceResponseCode status,
       std::optional<std::vector<std::pair<LargeBlobKey, LargeBlob>>> blobs);
+  void InflateNextLargeBlobWithDataDecoder(
+      std::vector<AuthenticatorGetAssertionResponse> responses,
+      std::vector<std::pair<LargeBlobKey, LargeBlob>> blobs,
+      CtapGetAssertionCallback callback);
   void OnBlobUncompressed(
       std::vector<AuthenticatorGetAssertionResponse> responses,
       std::vector<std::pair<LargeBlobKey, LargeBlob>> blobs,
       LargeBlobKey uncompressed_key,
       CtapGetAssertionCallback callback,
-      base::expected<mojo_base::BigBuffer, std::string> result);
+      std::optional<std::vector<uint8_t>> result);
   void OnLargeBlobExtensionUncompressed(
       std::vector<AuthenticatorGetAssertionResponse> responses,
       CtapGetAssertionCallback callback,
-      base::expected<mojo_base::BigBuffer, std::string> result);
+      std::optional<std::vector<uint8_t>> result);
   void OnCredentialsEnumeratedForGarbageCollect(
       const pin::TokenResponse& pin_uv_auth_token,
       base::OnceCallback<void(CtapDeviceResponseCode)> callback,
@@ -284,7 +288,7 @@ class COMPONENT_EXPORT(DEVICE_FIDO) FidoDeviceAuthenticator
       CtapDeviceResponseCode status,
       std::optional<LargeBlobArrayReader> large_blob_array_reader);
   void OnHaveLargeBlobArrayForRead(
-      const std::vector<LargeBlobKey>& large_blob_keys,
+      std::vector<LargeBlobKey> large_blob_keys,
       LargeBlobReadCallback callback,
       CtapDeviceResponseCode status,
       std::optional<LargeBlobArrayReader> large_blob_array_reader);
@@ -310,8 +314,7 @@ class COMPONENT_EXPORT(DEVICE_FIDO) FidoDeviceAuthenticator
                                             std::optional<Response>)> callback,
                     base::OnceCallback<std::optional<Response>(
                         const std::optional<cbor::Value>&)> parser,
-                    bool (*string_fixup_predicate)(
-                        const std::vector<const cbor::Value*>&) = nullptr);
+                    CBORPathPredicate string_fixup_predicate = nullptr);
 
   struct EnumerateCredentialsState;
   void OnEnumerateRPsDone(EnumerateCredentialsState state,

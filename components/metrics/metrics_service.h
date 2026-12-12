@@ -244,6 +244,12 @@ class MetricsService {
   // Clears the stability metrics that are saved in local state.
   void ClearSavedStabilityMetrics();
 
+  // Clears the persisted log record ID, finalized log record ID, and session ID
+  // prefs so a subsequent opt-in or client ID reset starts fresh from session 0
+  // and record ID 1.
+  static void ClearLogRecordAndSessionIdPrefs(PrefService* local_state);
+  void ClearLogRecordAndSessionIdPrefs();
+
   // Marks current histograms as reported by snapshotting them, without
   // actually saving the deltas. At a higher level, this is used to throw
   // away new histogram samples (since the last log) so that they will not
@@ -344,6 +350,13 @@ class MetricsService {
     return logs_event_observer_.get();
   }
 
+  // Returns whether debug data (e.g. for chrome://metrics-internals) is allowed
+  // to be exposed.
+  bool IsDebugDataAllowed() const;
+
+  // Notifies log event observers that logs have been cleared.
+  void NotifyLogsCleared();
+
   MetricsReportingService* reporting_service() { return &reporting_service_; }
 
   // Creates a new MetricsLog instance with the given |log_type|.
@@ -374,9 +387,14 @@ class MetricsService {
 
   // Records the current environment (system profile) in |log|, persists the
   // results in prefs and GlobalPersistentSystemProfile, and notifies the client
-  // with UMA client and session identifiers stripped.
+  // with UMA client and session identifiers stripped. If
+  // `flush_persistent_system_profile` is true and
+  // `features::kFlushPersistentSystemProfileOnWrite` is enabled, schedules a
+  // background flush of the persistent memory allocator.
   // Exposed for testing.
-  void RecordCurrentEnvironment(MetricsLog* log, bool complete);
+  void RecordCurrentEnvironment(MetricsLog* log,
+                                bool complete,
+                                bool flush_persistent_system_profile = true);
 
   // The MetricsService has a lifecycle that is stored as a state.
   // See metrics_service.cc for description of this lifecycle.
@@ -676,9 +694,6 @@ class MetricsService {
   // Whether the MetricsService object has received any notifications since
   // the last time a transmission was sent.
   bool idle_since_last_transmission_;
-
-  // A number that identifies the how many times the app has been launched.
-  int session_id_;
 
   // The scheduler for determining when log rotations should happen.
   std::unique_ptr<MetricsRotationScheduler> rotation_scheduler_;

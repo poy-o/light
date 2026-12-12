@@ -28,8 +28,11 @@ import androidx.fragment.app.FragmentManager;
 import androidx.preference.Preference;
 import androidx.preference.PreferenceFragmentCompat;
 import androidx.preference.PreferenceHeaderFragmentCompat;
+import androidx.preference.PreferenceScreen;
 import androidx.slidingpanelayout.widget.SlidingPaneLayout;
 
+import org.chromium.base.IntentUtils;
+import org.chromium.base.Log;
 import org.chromium.base.ObserverList;
 import org.chromium.base.supplier.MonotonicObservableSupplier;
 import org.chromium.build.BuildConfig;
@@ -58,6 +61,7 @@ import java.util.function.Supplier;
 @NullMarked
 public class MultiColumnSettings extends PreferenceHeaderFragmentCompat
         implements ProfileDependentSetting {
+    private static final String TAG = "MultiColumnSettings";
 
     public interface Observer {
         /** Called when detailed pane title is updated. */
@@ -103,6 +107,12 @@ public class MultiColumnSettings extends PreferenceHeaderFragmentCompat
     private @Nullable Runnable mOnCreateViewRunnable;
 
     private @Nullable Intent mPendingFragmentIntent;
+
+    /**
+     * Whether {@link #mPendingFragmentIntent} was built by {@link #showDetailFragment} to defer a
+     * fragment that was already instantiated in this process.
+     */
+    private boolean mPendingFragmentIsDeferred;
 
     private final ObserverList<Observer> mObservers = new ObserverList<>();
 
@@ -397,8 +407,17 @@ public class MultiColumnSettings extends PreferenceHeaderFragmentCompat
         }
     }
 
+    /**
+     * Sets the intent whose extras name the page to show in the detail pane.
+     *
+     * <p>An intent that came from outside this process, such as {@code Activity#getIntent()} of an
+     * exported activity, must be validated before it is passed here, for example with {@link
+     * SettingsIntentUtil#isTrustedSettingsIntent}. An intent built in this process needs no
+     * validation.
+     */
     void setPendingFragmentIntent(Intent intent) {
         mPendingFragmentIntent = intent;
+        mPendingFragmentIsDeferred = false;
     }
 
     void setOnCreateViewRunnable(@Nullable Runnable runnable) {
@@ -530,7 +549,10 @@ public class MultiColumnSettings extends PreferenceHeaderFragmentCompat
             if (tag != null) {
                 intent.putExtra(SettingsIntentUtil.EXTRA_FRAGMENT_TAG, tag);
             }
-            setPendingFragmentIntent(intent);
+            // Marked as deferred so that onResume() shows any fragment this method was given, as
+            // the code below does when it is not deferred.
+            mPendingFragmentIntent = intent;
+            mPendingFragmentIsDeferred = true;
             return;
         }
 
@@ -686,22 +708,28 @@ public class MultiColumnSettings extends PreferenceHeaderFragmentCompat
             return null;
         }
         Intent intent = mPendingFragmentIntent;
+        boolean isDeferredFragment = mPendingFragmentIsDeferred;
         mPendingFragmentIntent = null;
+        mPendingFragmentIsDeferred = false;
 
         // The logic here should be conceptually consistent with
         // SettingsActivity.instantiateMainFragment.
-        String fragmentName = intent.getStringExtra(SettingsIntentUtil.EXTRA_SHOW_FRAGMENT);
-        Bundle arguments = intent.getBundleExtra(SettingsIntentUtil.EXTRA_SHOW_FRAGMENT_ARGUMENTS);
+        String fragmentName =
+                IntentUtils.safeGetStringExtra(intent, SettingsIntentUtil.EXTRA_SHOW_FRAGMENT);
+        Bundle arguments =
+                IntentUtils.safeGetBundleExtra(
+                        intent, SettingsIntentUtil.EXTRA_SHOW_FRAGMENT_ARGUMENTS);
         boolean addToBackStack =
-                intent.getBooleanExtra(SettingsIntentUtil.EXTRA_ADD_TO_BACK_STACK, false);
-        String tag = intent.getStringExtra(SettingsIntentUtil.EXTRA_FRAGMENT_TAG);
+                IntentUtils.safeGetBooleanExtra(
+                        intent, SettingsIntentUtil.EXTRA_ADD_TO_BACK_STACK, false);
+        String tag = IntentUtils.safeGetStringExtra(intent, SettingsIntentUtil.EXTRA_FRAGMENT_TAG);
 
         // Consume the "show fragment" extras so future launches of settings go to the main pane.
         // This is simpler than trying to keep track of whether an intent was processed.
-        intent.removeExtra(SettingsIntentUtil.EXTRA_SHOW_FRAGMENT);
-        intent.removeExtra(SettingsIntentUtil.EXTRA_SHOW_FRAGMENT_ARGUMENTS);
-        intent.removeExtra(SettingsIntentUtil.EXTRA_ADD_TO_BACK_STACK);
-        intent.removeExtra(SettingsIntentUtil.EXTRA_FRAGMENT_TAG);
+        IntentUtils.safeRemoveExtra(intent, SettingsIntentUtil.EXTRA_SHOW_FRAGMENT);
+        IntentUtils.safeRemoveExtra(intent, SettingsIntentUtil.EXTRA_SHOW_FRAGMENT_ARGUMENTS);
+        IntentUtils.safeRemoveExtra(intent, SettingsIntentUtil.EXTRA_ADD_TO_BACK_STACK);
+        IntentUtils.safeRemoveExtra(intent, SettingsIntentUtil.EXTRA_FRAGMENT_TAG);
 
         // If there's no fragment to show, bail out.
         if (fragmentName == null) {
@@ -726,12 +754,40 @@ public class MultiColumnSettings extends PreferenceHeaderFragmentCompat
                     : "SettingsActivity was given an intent naming MainSettings.";
             return null;
         }
+        // Only allow Fragment subclasses that implement EmbeddableSettingsPage to be instantiated
+        // from an intent. Standalone settings fragments are handled by SettingsActivity directly,
+        // and arbitrary Fragment classes must not be instantiated via reflection. A fragment that
+        // showDetailFragment() deferred is exempt, because it was instantiated in this process.
+        // https://crbug.com/592298349
+        if (!isDeferredFragment && !isValidDetailFragment(requireContext(), fragmentName)) {
+            return null;
+        }
         // Use requireContext() instead of requireActivity() to include themed contexts used by
         // SettingsInTab.
         return new FragmentData(
                 Fragment.instantiate(requireContext(), fragmentName, arguments),
                 addToBackStack,
                 tag);
+    }
+
+    /**
+     * Returns whether {@code fragmentName} names a {@link Fragment} that implements {@link
+     * EmbeddableSettingsPage} and is therefore allowed in the detail pane.
+     */
+    static boolean isValidDetailFragment(Context context, String fragmentName) {
+        Class<?> fragmentClass;
+        try {
+            fragmentClass = context.getClassLoader().loadClass(fragmentName);
+        } catch (ClassNotFoundException e) {
+            Log.e(TAG, "Detail fragment class not found: %s", fragmentName, e);
+            return false;
+        }
+        if (!Fragment.class.isAssignableFrom(fragmentClass)
+                || !EmbeddableSettingsPage.class.isAssignableFrom(fragmentClass)) {
+            Log.e(TAG, "Detail fragment is not an EmbeddableSettingsPage: %s", fragmentName);
+            return false;
+        }
+        return true;
     }
 
     @Override
@@ -843,6 +899,55 @@ public class MultiColumnSettings extends PreferenceHeaderFragmentCompat
 
         return indexData.getBreadcrumbEntries(
                 fragment.getClass().getName(), fragment.getArguments());
+    }
+
+    /**
+     * Returns whether the detail pane shows a sub-page that URL navigation put there, e.g. "Theme"
+     * opened from "Appearance", as opposed to the page of a main menu row.
+     *
+     * <p>Under SettingsInTabUrlNav a sub-page replaces the detail fragment instead of being pushed
+     * onto the fragment back stack. Its title is therefore the only one tracked, exactly as for a
+     * top-level page, so the two have to be told apart some other way. https://crbug.com/596046011
+     */
+    boolean isShowingUrlNavSubPage() {
+        if (!mShownInTab || !ChromeFeatureList.sSettingsInTabUrlNav.isEnabled() || !isAdded()) {
+            return false;
+        }
+
+        // Pages on the fragment back stack, e.g. those opened from search, did not come from URL
+        // navigation. They have a previous title to go back to instead.
+        FragmentManager fragmentManager = getChildFragmentManager();
+        if (fragmentManager.getBackStackEntryCount() > 0 || isSettingsSearchOpen()) return false;
+
+        Fragment detail = fragmentManager.findFragmentById(R.id.preferences_detail);
+        if (detail == null
+                || !(fragmentManager.findFragmentById(R.id.preferences_header)
+                        instanceof MainSettings mainSettings)) {
+            return false;
+        }
+
+        // The page that a main menu row opens is a top-level page. Ask the menu rather than the
+        // page, because rows such as "Homepage" move under another page depending on the device
+        // or on an experiment.
+        PreferenceScreen rows = mainSettings.getPreferenceScreen();
+        String pageClassName = detail.getClass().getName();
+        for (int i = 0; i < rows.getPreferenceCount(); i++) {
+            Preference row = rows.getPreference(i);
+            if (row.isVisible() && pageClassName.equals(row.getFragment())) return false;
+        }
+        return true;
+    }
+
+    /**
+     * Leaves the sub-page reported by {@link #isShowingUrlNavSubPage}: goes back to the settings
+     * page it was opened from or, if it was not opened from one, to main settings.
+     */
+    void navigateUpFromUrlNavSubPage() {
+        if (isAdded()
+                && SettingsNavigationFactory.createSettingsNavigation(requireContext())
+                        instanceof SettingsInTabNavigationDelegate delegate) {
+            delegate.navigateUp();
+        }
     }
 
     // Replaces the detailed pane added in super.onCreateView with a new one that displays

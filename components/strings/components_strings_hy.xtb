@@ -138,7 +138,6 @@
 <translation id="1227224963052638717">Անհայտ կանոն:</translation>
 <translation id="1227677022489889280">Նշեք տեղափոխման պատճառը (պարտադիր է)</translation>
 <translation id="1228893227497259893">Առարկայի սխալ նույնացուցիչ</translation>
-<translation id="122989279399348496">Երբ մուտք եք գործել հաշիվ, <ph name="DOMAIN" /> կայքը կարող է հաստատել <ph name="EMAIL" /> հասցեն աջակցվող կայքերում, այնպես որ ձեզ հարկավոր չի լինի ստուգել ձեր էլփոստը</translation>
 <translation id="1230244617745022071"><ph name="SOURCE" /> (ավտոմատ հայտնաբերված)</translation>
 <translation id="1232569758102978740">Անանուն</translation>
 <translation id="1234539281285007945">Լրացրեք «<ph name="FIELD_1" />» դաշտը</translation>
@@ -204,7 +203,6 @@
           <ph name="LIST_ITEM" />ինտերնետային ծառայությունների մատուցողին։
         <ph name="END_LIST" /></translation>
 <translation id="133753543318803399">Թողարկող երկիր</translation>
-<translation id="1337692097987160377">Կիսվել</translation>
 <translation id="1339601241726513588">Տիրույթի գրանցում`</translation>
 <translation id="1340482604681802745">Ստացման հասցեն</translation>
 <translation id="1343830902827845050">Մուտք գործեք Chrome</translation>
@@ -547,7 +545,6 @@
 <translation id="1919367280705858090">Որոշակի սխալների վերացման օգնություն</translation>
 <translation id="1919526244108283799">400 x 600 մմ</translation>
 <translation id="192020519938775529">{COUNT,plural, =0{Ոչինչ չկա}=1{1 կայք}one{# կայք}other{# կայք}}</translation>
-<translation id="192095259937375524">«Կիսվել այս ներդիրով» կոճակ․ ակտիվացրեք, որպեսզի կիսվեք այս ներդիրով՝ ուղարկելով հղում կամ ստեղծելով QR կոդ, հեռարձակում և այլն</translation>
 <translation id="1924727005275031552">Նոր</translation>
 <translation id="1927930548546198515">Chrome-ը գրանցում է, թե ինչպես եք օգտագործում գործառույթը, օրինակ՝ ձեր հարցումները և գործողությունները, երբ ընդունում կամ անտեսում եք առաջարկները</translation>
 <translation id="1932098463447129402">Ոչ շուտ</translation>
@@ -861,6 +858,7 @@
 <translation id="2413528052993050574">Այս սերվերը չի կարող ապացուցել, որ <ph name="DOMAIN" /> է: Դրա անվտանգության վկայականը, հավանաբար, հետ է կանչվել: Պատճառը կարող է լինել սխալ կազմաձևումը կամ կապակցման խափանումը հարձակվողի կողմից:</translation>
 <translation id="2414676293664737497">Markdown</translation>
 <translation id="2414886740292270097">Մուգ</translation>
+<translation id="2425492359998362660">Չստորագրված</translation>
 <translation id="2429702686644080813">Մուտք գործեք՝ ձեր տեսանյութը պահելու համար</translation>
 <translation id="2429716554270894715">Գործվածք (ջրակայուն)</translation>
 <translation id="2436186046335138073">Թույլատրե՞լ <ph name="HANDLER_HOSTNAME" />-ին բացել <ph name="PROTOCOL" /> հաղորդակարգի բոլոր հղումները:</translation>
@@ -1024,6 +1022,7 @@
 <translation id="2679659833697380">Տեղեկությունները պահվում են ձեր սարքում</translation>
 <translation id="2683195745483370038">Այլ արդյունքներ</translation>
 <translation id="2686919536310834199">Կարծիք ուղարկեք «Օգնիր ինձ գրել» գործառույթի մասին</translation>
+<translation id="2687416458665007743">Իմանալ ավելին և կառավարել կարգավորումներում</translation>
 <translation id="2687555958734450033">Լավագույն տարբերակ</translation>
 <translation id="2688186765492306706">500 x 760 մմ</translation>
 <translation id="2688969097326701645">Այո, շարունակել</translation>
@@ -1174,6 +1173,7 @@
 <translation id="2962073860865348475">12 x 18 դյույմ</translation>
 <translation id="2965779286557330949">Մի քանի վայրկյան էլ սպասեք...</translation>
 <translation id="2967098518029543669">պահեք այն ձեր Google հաշվում</translation>
+<translation id="2970246374182665350">Երբ մուտք եք գործել հաշիվ, <ph name="DOMAIN" /> կայքը կարող է հաստատել <ph name="EMAIL" /> հասցեն աջակցվող կայքերում, այնպես որ ձեզ հարկավոր չի լինի ստուգել ձեր էլփոստը։ <ph name="SETTINGS_LINK" /></translation>
 <translation id="2972581237482394796">&amp;Վերարկել</translation>
 <translation id="2974468223369775963">Չհաջողվեց պահել IBAN համարը ձեր Google հաշվում։ Փոխարենը այն պահվել է Chrome-ում՝ այս սարքում։ Chrome-ը կառաջարկի կրկնել փորձը, երբ դուք նորից օգտագործեք այս IBAN համարը։</translation>
 <translation id="297667759942911166">Համագործակցեք ներդիրների խմբերում</translation>
@@ -1312,7 +1312,6 @@
 <translation id="3196374699162453920">Ամրագրման կոդ</translation>
 <translation id="3196902089458890316">Միշտ կիսվե՞լ համապատասխան ներդիրներով՝ ավելի լավ պատասխաններ ստանալու համար</translation>
 <translation id="3197136577151645743">Կարող է հայցել թույլտվություն՝ տեղեկանալու, երբ դուք ակտիվորեն օգտագործում եք ձեր սարքը</translation>
-<translation id="3201749168732432347">Առաջարկներ և մշտական հաճախորդի քարտեր</translation>
 <translation id="3202497928925179914"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />։ Համաժամացվող տեղեկությունները Chrome-ի կարգավորումներում կառավարելու համար սեղմեք Tab, ապա՝ Enter։</translation>
 <translation id="3203025201812691413">URL-ը չի կարող դատարկ լինել</translation>
 <translation id="320323717674993345">Չեղարկել վճարումը</translation>
@@ -1503,6 +1502,7 @@
 <translation id="3525435918300186947">Թույլատրե՞լ MIDI սարքերի կառավարումը և վերահսկումը</translation>
 <translation id="3527624163937328588">Հեռացնել առդիրը</translation>
 <translation id="3528171143076753409">Սերվերի վկայագիրը վստահելի չէ:</translation>
+<translation id="3530523231174451299">Ներառում է այնպիսի տեղեկություններ, ինչպիսիք են պրոմոկոդերը և մշտական հաճախորդի քարտերը</translation>
 <translation id="3530944546672790857">{COUNT,plural, =0{Առնվազն 1 տարր համաժամացված սարքերում}=1{1 տարր (և ավելին համաժամացված սարքերում)}one{# տարր (և ավելին համաժամացված սարքերում)}other{# տարր (և ավելին համաժամացված սարքերում)}}</translation>
 <translation id="3531366304259615706">Օգտագործել էկրանի կողպումը</translation>
 <translation id="3531780078352352885">Առաջադրանքի թերթեր</translation>
@@ -2913,6 +2913,7 @@
 <translation id="5841007907672481419">Աղբյուրը՝ <ph name="TYPE_1" /></translation>
 <translation id="5843987376989109187">Այս լեզուն դեռ չի աջակցվում։
     <ph name="BEGIN_LINK" />Իմանալ ավելին<ph name="END_LINK" /></translation>
+<translation id="5847430652732393677">Ձեր կազմակերպությունը վերահսկում է ցանցի թրաֆիկը</translation>
 <translation id="5848445080378515710">Ձեր պատվերը ստուգելուց հետո դուք պետք է մուտք գործեք <ph name="BNPL_ISSUER_NAME" /> հաշիվ կամ ստեղծեք նորը։ Այս հաշիվն ավտոմատ կկապվի Google Wallet-ում։</translation>
 <translation id="5848916806551637625">Pix հաշիվը կկապվի <ph name="ACCOUNT_EMAIL" /> հաշվի հետ։ Pix կոդի հայտնաբերումն անջատելու համար անցեք <ph name="BEGIN_LINK1" />Chrome-ի կարգավորումներ<ph name="END_LINK1" />։</translation>
 <translation id="5851548754964597211">Ներդիրների ցանկ</translation>
@@ -3341,6 +3342,7 @@
 <translation id="654687379535971584"><ph name="ORIGIN" /> – <ph name="DESTINATION" /></translation>
 <translation id="6547208576736763147">Երկու անցք ձախ կողմում</translation>
 <translation id="6550245281449521513">Մկնիկի կողպումը չի թույլատրվում</translation>
+<translation id="6550289909915742225">Հատուկ առաջարկներ և բոնուսներ</translation>
 <translation id="6551737294564628267"><ph name="ATTRIBUTE_NAME" />, նորույթ</translation>
 <translation id="6552244083450538912">Ձեր գործողությունները կարող են տեսանելի լինել այցելած կայքերին, գործատուին կամ ուսումնական հաստատությանը և ինտերնետ պրովայդերին</translation>
 <translation id="6552566579578780089">Վճարումներ</translation>
@@ -3828,7 +3830,6 @@
 <translation id="7399616692258236448">Տեղադրության հարցումները ավտոմատ արգելափակվում են բոլոր կայքերի համար՝ բացի ձեր նշած կայքերից:</translation>
 <translation id="7400418766976504921">URL</translation>
 <translation id="7402375256128852434">Ավելացնել վերջին ներդիրները</translation>
-<translation id="7403392780200267761">Կիսվել այս ներդիրով՝ ուղարկելով հղում կամ ստեղծելով QR կոդ, հեռարձակում և այլն</translation>
 <translation id="7403591733719184120">Ձեր <ph name="DEVICE_NAME" /> սարքը կառավարվում է</translation>
 <translation id="7404785524901232736">{NUM_SOURCES,plural, =1{Առաջարկը հեռացվեց։ Սկզբնական աղբյուրը չի ջնջվի։}one{Առաջարկը հեռացվեց։ Սկզբնական աղբյուրը չի ջնջվի։}other{Առաջարկը հեռացվեց։ Սկզբնական աղբյուրները չեն ջնջվի։}}</translation>
 <translation id="7405878640835614059">Այս կայքը (<ph name="ENROLLMENT_DOMAIN" />) լրացուցիչ գործառույթների համար հավելվածներ է տեղադրել։ Ձեր տվյալների մի մասը հասանելի է այդ հավելվածներին։</translation>
@@ -4631,6 +4632,7 @@
 <translation id="8755125092386286553">A4x9</translation>
 <translation id="875657606603537618">զետեղված բովանդակություն</translation>
 <translation id="8757526089434340176">Հասանելի է Google Pay-ի առաջարկ</translation>
+<translation id="8757610766390556726">Լրացնել հատուկ առաջարկներն ու բոնուսները</translation>
 <translation id="8758529215314160755">Դուք կարող եք փոփոխել ձեր անունը <ph name="ACCOUNT" /> <ph name="BEGIN_LINK" />Google հաշվում<ph name="END_LINK" /></translation>
 <translation id="8759274551635299824">Քարտի ժամկետը սպառվել է</translation>
 <translation id="87601671197631245">Այս կայքն օգտագործում է անվտանգության հնացած կազմաձևում, ինչի հետևանքով ձեր տեղեկությունները (օր.` գաղտնաբառերը, հաղորդագրությունները կամ վարկային քարտի տվյալները) այս կայքում լրացնելիս կարող են բացահայտվել։</translation>
@@ -4781,7 +4783,6 @@
 <translation id="901834265349196618">էլփոստ</translation>
 <translation id="90196294733273307">Ցուցադրվեց վարկային քարտի տվյալներով պատուհան</translation>
 <translation id="9020742383383852663">A8</translation>
-<translation id="9021429684248523859"><ph name="SHARE_THIS_PAGE_FOCUSED_FRIENDLY_MATCH_TEXT" />։ Սեղմեք Tab, ապա՝ Enter, որպեսզի կիսվեք այս ներդիրով՝ ուղարկելով հղում կամ ստեղծելով QR կոդ, հեռարձակում և այլն։</translation>
 <translation id="902590795160480390">PDF ֆայլի բեռնում</translation>
 <translation id="9026253329950610248">Google Կայքեր</translation>
 <translation id="9027020981272345766">Փորձել Chrome Enterprise Core-ը</translation>

@@ -7,7 +7,6 @@
 
 #include <stdint.h>
 
-#include <tuple>
 #include <vector>
 
 #include "base/memory/raw_ptr.h"
@@ -97,10 +96,7 @@ class AddressTranslator {
                                  : fake_offset_begin + rva;
     }
     bool HasDanglingRva() const { return rva_size > offset_size; }
-    friend bool operator==(const Unit& a, const Unit& b) {
-      return std::tie(a.offset_begin, a.offset_size, a.rva_begin, a.rva_size) ==
-             std::tie(b.offset_begin, b.offset_size, b.rva_begin, b.rva_size);
-    }
+    friend bool operator==(const Unit&, const Unit&) = default;
 
     offset_t offset_begin;
     offset_t offset_size;
@@ -116,7 +112,7 @@ class AddressTranslator {
     // lifetime.
     explicit OffsetToRvaCache(const AddressTranslator& translator);
     OffsetToRvaCache(const OffsetToRvaCache&) = delete;
-    const OffsetToRvaCache& operator=(const OffsetToRvaCache&) = delete;
+    OffsetToRvaCache& operator=(const OffsetToRvaCache&) = delete;
 
     rva_t Convert(offset_t offset) const;
 
@@ -133,7 +129,7 @@ class AddressTranslator {
     // lifetime.
     explicit RvaToOffsetCache(const AddressTranslator& translator);
     RvaToOffsetCache(const RvaToOffsetCache&) = delete;
-    const RvaToOffsetCache& operator=(const RvaToOffsetCache&) = delete;
+    RvaToOffsetCache& operator=(const RvaToOffsetCache&) = delete;
 
     bool IsValid(rva_t rva) const;
 
@@ -154,13 +150,14 @@ class AddressTranslator {
 
   AddressTranslator();
   AddressTranslator(AddressTranslator&&);
+  AddressTranslator& operator=(AddressTranslator&&);
   AddressTranslator(const AddressTranslator&) = delete;
-  const AddressTranslator& operator=(const AddressTranslator&) = delete;
+  AddressTranslator& operator=(const AddressTranslator&) = delete;
   ~AddressTranslator();
 
   // Consumes |units| to populate data in this class. Performs consistency
   // checks and overlapping Units. Returns Status to indicate success.
-  Status Initialize(std::vector<Unit>&& units);
+  Status Initialize(std::vector<Unit> units);
 
   // Returns the (possibly dangling) RVA corresponding to |offset|, or
   // kInvalidRva if not found.

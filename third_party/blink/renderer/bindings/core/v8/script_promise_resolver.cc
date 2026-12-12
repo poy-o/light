@@ -88,28 +88,38 @@ void ScriptPromiseResolverBase::Reject(bool value) {
 void ScriptPromiseResolverBase::RejectWithDOMException(
     DOMExceptionCode exception_code,
     const String& message) {
+  if (!PrepareToResolveOrReject<kRejecting>()) {
+    return;
+  }
   ScriptState::Scope scope(script_state_.Get());
   v8::Isolate* isolate = script_state_->GetIsolate();
   auto exception =
-      V8ThrowDOMException::CreateOrDie(isolate, exception_code, message);
+      V8ThrowDOMException::CreateOrEmpty(isolate, exception_code, message);
+  CHECK(!exception.IsEmpty());
   ApplyContextToException(
       script_state_, exception, exception_context_.GetType(),
       exception_context_.GetClassName(), exception_context_.GetPropertyName());
-  Reject(exception);
+  value_.Reset(isolate, exception);
+  NotifyResolveOrReject();
 }
 
 void ScriptPromiseResolverBase::RejectWithSecurityError(
     const String& sanitized_message,
     const String& unsanitized_message) {
+  if (!PrepareToResolveOrReject<kRejecting>()) {
+    return;
+  }
   ScriptState::Scope scope(script_state_.Get());
   v8::Isolate* isolate = script_state_->GetIsolate();
-  auto exception = V8ThrowDOMException::CreateOrDie(
+  auto exception = V8ThrowDOMException::CreateOrEmpty(
       isolate, DOMExceptionCode::kSecurityError, sanitized_message,
       unsanitized_message);
+  CHECK(!exception.IsEmpty());
   ApplyContextToException(
       script_state_, exception, exception_context_.GetType(),
       exception_context_.GetClassName(), exception_context_.GetPropertyName());
-  Reject(exception);
+  value_.Reset(isolate, exception);
+  NotifyResolveOrReject();
 }
 
 String AddContext(const ExceptionContext& context, const String& message) {
@@ -119,15 +129,25 @@ String AddContext(const ExceptionContext& context, const String& message) {
 }
 
 void ScriptPromiseResolverBase::RejectWithTypeError(const String& message) {
+  if (!PrepareToResolveOrReject<kRejecting>()) {
+    return;
+  }
   ScriptState::Scope scope(script_state_.Get());
-  Reject(V8ThrowException::CreateTypeError(
-      script_state_->GetIsolate(), AddContext(exception_context_, message)));
+  v8::Isolate* isolate = script_state_->GetIsolate();
+  value_.Reset(isolate, V8ThrowException::CreateTypeError(
+                            isolate, AddContext(exception_context_, message)));
+  NotifyResolveOrReject();
 }
 
 void ScriptPromiseResolverBase::RejectWithRangeError(const String& message) {
+  if (!PrepareToResolveOrReject<kRejecting>()) {
+    return;
+  }
   ScriptState::Scope scope(script_state_.Get());
-  Reject(V8ThrowException::CreateRangeError(
-      script_state_->GetIsolate(), AddContext(exception_context_, message)));
+  v8::Isolate* isolate = script_state_->GetIsolate();
+  value_.Reset(isolate, V8ThrowException::CreateRangeError(
+                            isolate, AddContext(exception_context_, message)));
+  NotifyResolveOrReject();
 }
 
 void ScriptPromiseResolverBase::Detach() {
@@ -141,10 +161,11 @@ void ScriptPromiseResolverBase::Detach() {
 
 void ScriptPromiseResolverBase::NotifyResolveOrReject() {
   ExecutionContext* execution_context = GetExecutionContext();
-  if (!execution_context) {
+  if (!execution_context ||
+      script_state_->GetIsolate()->IsExecutionTerminating()) {
     // Cross-world serialization when setting `value_` in `ResolveOrReject`
-    // may invoke getters that synchronously detach the context. Keep
-    // `resolver_` intact so `Promise()` still works.
+    // may invoke getters that synchronously detach the context or trigger
+    // termination. Keep `resolver_` intact so `Promise()` still works.
     state_ = kDone;
     value_.Reset();
     return;
@@ -203,7 +224,10 @@ void ScriptPromiseResolverBase::ScheduleResolveOrReject() {
 
 void ScriptPromiseResolverBase::ResolveOrRejectDeferred() {
   DCHECK(state_ == kResolving || state_ == kRejecting);
-  if (!GetExecutionContext()) {
+  if (!GetExecutionContext() ||
+      script_state_->GetIsolate()->IsExecutionTerminating()) {
+    state_ = kDone;
+    value_.Reset();
     return;
   }
 

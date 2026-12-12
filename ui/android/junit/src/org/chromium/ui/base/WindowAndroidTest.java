@@ -23,14 +23,18 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import android.app.Activity;
 import android.content.ComponentCallbacks;
 import android.content.Context;
+import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Rect;
 import android.os.Build;
+import android.view.View;
 import android.view.WindowManager;
 import android.view.WindowMetrics;
 
@@ -47,6 +51,7 @@ import org.robolectric.annotation.GraphicsMode;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowSystemClock;
 
+import org.chromium.base.ContextUtils;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
@@ -652,6 +657,59 @@ public class WindowAndroidTest {
             activityWindow.destroy();
             assertNotSame(
                     activityWindow.getKeyboardDelegate(), KeyboardVisibilityDelegate.getInstance());
+        } finally {
+            KeyboardVisibilityDelegate.setInstance(initialDelegate);
+        }
+    }
+
+    @Test
+    public void testRemoveIntentCallback() {
+        IntentRequestTracker.Delegate delegate = mock(IntentRequestTracker.Delegate.class);
+        when(delegate.startActivityForResult(any(), anyInt())).thenReturn(true);
+        IntentRequestTracker tracker = IntentRequestTracker.createFromDelegate(delegate);
+        WindowAndroid window = new WindowAndroid(mContext, false, tracker, mInsetObserver, true);
+        try {
+            WindowAndroid.IntentCallback callback = mock(WindowAndroid.IntentCallback.class);
+            int requestCode =
+                    window.showCancelableIntent(new Intent(), callback, android.R.string.cancel);
+            assertTrue(requestCode >= 0);
+
+            assertTrue(window.removeIntentCallback(callback));
+            assertFalse(window.removeIntentCallback(callback));
+
+            assertFalse(tracker.onActivityResult(requestCode, Activity.RESULT_OK, null));
+            verify(callback, never()).onIntentCompleted(anyInt(), any());
+            verify(delegate, never()).onCallbackNotFoundError(any());
+        } finally {
+            window.destroy();
+        }
+    }
+
+    @Test
+    public void testIsSoftKeyboardVisibleDelegatesToKeyboardDelegate() {
+        KeyboardVisibilityDelegate initialDelegate = KeyboardVisibilityDelegate.getInstance();
+        try {
+            KeyboardVisibilityDelegate delegate = mock(KeyboardVisibilityDelegate.class);
+            KeyboardVisibilityDelegate globalDelegate = mock(KeyboardVisibilityDelegate.class);
+            View view = new View(ContextUtils.getApplicationContext());
+            mWindowAndroid.setKeyboardDelegate(delegate);
+            // Replace the global singleton with a distinct mock so the test verifies
+            // per-window delegation rather than `KeyboardVisibilityDelegate.getInstance()`.
+            KeyboardVisibilityDelegate.setInstance(globalDelegate);
+
+            when(delegate.isKeyboardVisible(view)).thenReturn(false);
+            when(globalDelegate.isKeyboardVisible(view)).thenReturn(true);
+            assertFalse(mWindowAndroid.isSoftKeyboardVisible(view));
+            verify(delegate).isKeyboardVisible(view);
+            verifyNoMoreInteractions(delegate);
+
+            clearInvocations(delegate);
+            when(delegate.isKeyboardVisible(view)).thenReturn(true);
+            when(globalDelegate.isKeyboardVisible(view)).thenReturn(false);
+            assertTrue(mWindowAndroid.isSoftKeyboardVisible(view));
+            verify(delegate).isKeyboardVisible(view);
+            verifyNoMoreInteractions(delegate);
+            verifyNoInteractions(globalDelegate);
         } finally {
             KeyboardVisibilityDelegate.setInstance(initialDelegate);
         }

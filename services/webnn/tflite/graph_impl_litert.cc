@@ -7,11 +7,13 @@
 #include "base/command_line.h"
 #include "base/containers/flat_map.h"
 #include "base/containers/to_vector.h"
+#include "base/feature_list.h"
 #include "base/files/file_util.h"
 #include "base/location.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/metrics/histogram_macros.h"
 #include "base/notimplemented.h"
 #include "base/notreached.h"
 #include "base/strings/strcat.h"
@@ -36,6 +38,7 @@
 #include "services/webnn/webnn_constant_operand.h"
 #include "services/webnn/webnn_graph_impl.h"
 #include "services/webnn/webnn_switches.h"
+#include "services/webnn/webnn_utils.h"
 #include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
 #include "third_party/dawn/include/dawn/native/DawnNative.h"
 #include "third_party/dawn/include/dawn/webgpu.h"
@@ -400,6 +403,8 @@ class GraphImplLiteRt::ComputeResources {
       const base::flat_map<std::string, scoped_refptr<WebNNTensorImpl>>&
           named_outputs,
       ScopedTrace& scoped_trace) {
+    SCOPED_UMA_HISTOGRAM_TIMER("WebNN.LiteRT.TimingMs.Inference");
+
     scoped_trace.AddStep("Set up input and output buffers");
 
     // The caller guarantees that all expected tensors have been provided.
@@ -508,6 +513,11 @@ class GraphImplLiteRt::ComputeResources {
       // single-subgraph models so it's not necessary. This avoids some
       // shared-weight path bugs in ML Drift.
       gpu_options->EnableConstantTensorSharing(false);
+      // Explicitly select ML Drift's IrModel vs legacy GraphFloat32 pipeline so
+      // behavior stays controlled by `kWebNNLiteRTUseIrModel` regardless of
+      // upstream LiteRT defaults.
+      gpu_options->SetUseIrModel(
+          base::FeatureList::IsEnabled(kWebNNLiteRTUseIrModel));
     }
 #if BUILDFLAG(BUILD_LITERT_WITH_XNNPACK)
     accelerators |= ::litert::HwAccelerators::kCpu;
@@ -627,6 +637,8 @@ GraphImplLiteRt::BuildGraphOnBackgroundThread(
     base::flat_map<OperandId, OperationId> operand_to_producing_operation,
     base::File weights_file,
     mojo::SharedRemote<mojom::WeightsFileSession> shared_session) {
+  SCOPED_UMA_HISTOGRAM_TIMER("WebNN.LiteRT.TimingMs.GraphBuild");
+
   ASSIGN_OR_RETURN(tflite::GraphBuilderTflite::Result result,
                    tflite::GraphBuilderTflite::CreateAndBuild(
                        context_properties, context_device, *graph_info,
@@ -753,6 +765,8 @@ GraphImplLiteRt::CreateComputeResources(
     bool is_xnnpack_enabled,
     scoped_refptr<SharedWebGpuResources> webgpu_resources,
     tflite::GraphBuilderTflite::Result result) {
+  SCOPED_UMA_HISTOGRAM_TIMER("WebNN.LiteRT.TimingMs.ModelLoad");
+
   ASSIGN_OR_RETURN(
       std::unique_ptr<ComputeResources> compute_resources,
       ComputeResources::Create(context_device, is_xnnpack_enabled,

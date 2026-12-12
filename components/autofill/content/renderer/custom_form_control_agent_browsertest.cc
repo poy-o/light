@@ -22,6 +22,7 @@
 #include "components/autofill/core/common/autofill_features.h"
 #include "components/autofill/core/common/form_data.h"
 #include "components/autofill/core/common/form_field_data.h"
+#include "components/autofill/core/common/mojom/autofill_types.mojom-shared.h"
 #include "components/autofill/core/common/unique_ids.h"
 #include "content/public/renderer/render_frame.h"
 #include "mojo/public/cpp/bindings/associated_remote.h"
@@ -41,6 +42,7 @@ namespace {
 using ::testing::_;
 using ::testing::ElementsAre;
 using ::testing::Property;
+using Result = mojom::CustomFormControlOperationResult;
 
 // A minimal script that returns an empty manager.
 constexpr char kValidScript[] =
@@ -162,10 +164,10 @@ class CustomFormControlAgentTest : public test::AutofillRendererTest {
   [[nodiscard]] bool Bind(Remote& remote) { return Bind(remote, registry_); }
 
   // Loads `script` for `document` through `remote` and returns the reply.
-  bool LoadUnsafeScript(Remote& remote,
-                        const blink::DocumentToken& document,
-                        const std::string& script) {
-    base::test::TestFuture<bool> loaded;
+  Result LoadUnsafeScript(Remote& remote,
+                          const blink::DocumentToken& document,
+                          const std::string& script) {
+    base::test::TestFuture<Result> loaded;
     remote->LoadUnsafeScript(document, script, loaded.GetCallback());
     return loaded.Get();
   }
@@ -193,29 +195,29 @@ class CustomFormControlAgentTest : public test::AutofillRendererTest {
     return extracted.Take();
   }
 
-  // Closes the popover of `field` in `document` through `remote`, and waits
-  // for the reply.
-  void ClosePopover(Remote& remote,
-                    const blink::DocumentToken& document,
-                    FieldRendererId field) {
-    base::test::TestFuture<void> closed;
+  // Closes the popover of `field` in `document` through `remote` and returns
+  // the reply.
+  Result ClosePopover(Remote& remote,
+                      const blink::DocumentToken& document,
+                      FieldRendererId field) {
+    base::test::TestFuture<Result> closed;
     remote->ClosePopover(document, field, closed.GetCallback());
-    EXPECT_TRUE(closed.Wait());
+    return closed.Get();
   }
 
   // Selects the option with `value` and `text` in `field` of `document`
-  // through `remote`, and waits for the reply.
-  void SetValue(Remote& remote,
-                const blink::DocumentToken& document,
-                FieldRendererId field,
-                std::u16string value,
-                std::u16string text) {
-    base::test::TestFuture<void> set;
+  // through `remote` and returns the reply.
+  Result SetValue(Remote& remote,
+                  const blink::DocumentToken& document,
+                  FieldRendererId field,
+                  std::u16string value,
+                  std::u16string text) {
+    base::test::TestFuture<Result> set;
     remote->SetValue(
         document, field,
         mojom::SelectOption::New(std::move(value), std::move(text)),
         set.GetCallback());
-    EXPECT_TRUE(set.Wait());
+    return set.Get();
   }
 
   // Returns the text content of the element with the id `id`.
@@ -255,7 +257,7 @@ class CustomFormControlAgentTest : public test::AutofillRendererTest {
         ->EnableCustomFormControlScripts(child_registry);
     const blink::DocumentToken document = child_frame->GetDocument().Token();
     if (!Bind(remote, child_registry) ||
-        !LoadUnsafeScript(remote, document, script)) {
+        LoadUnsafeScript(remote, document, script) != Result::kSuccess) {
       return std::nullopt;
     }
     return document;
@@ -298,11 +300,12 @@ class CustomFormControlAgentTest : public test::AutofillRendererTest {
 TEST_F(CustomFormControlAgentTest, LoadsScripts) {
   Remote remote;
   ASSERT_TRUE(Bind(remote));
-  EXPECT_TRUE(LoadUnsafeScript(remote, GetDocumentToken(), kValidScript));
+  EXPECT_EQ(LoadUnsafeScript(remote, GetDocumentToken(), kValidScript),
+            Result::kSuccess);
   EXPECT_TRUE(executor().has_manager());
 
-  EXPECT_FALSE(
-      LoadUnsafeScript(remote, GetDocumentToken(), "throw new Error();"));
+  EXPECT_EQ(LoadUnsafeScript(remote, GetDocumentToken(), "throw new Error();"),
+            Result::kScriptError);
   EXPECT_FALSE(executor().has_manager());
 }
 
@@ -315,10 +318,12 @@ TEST_F(CustomFormControlAgentTest, IgnoresScriptForPreviousDocument) {
   LoadHTML("<div>New document</div>");
   ASSERT_NE(GetDocumentToken(), previous_document);
 
-  EXPECT_FALSE(LoadUnsafeScript(remote, previous_document, kValidScript));
+  EXPECT_EQ(LoadUnsafeScript(remote, previous_document, kValidScript),
+            Result::kDocumentGone);
   EXPECT_FALSE(executor().has_manager());
   // The connection still works for the current document.
-  EXPECT_TRUE(LoadUnsafeScript(remote, GetDocumentToken(), kValidScript));
+  EXPECT_EQ(LoadUnsafeScript(remote, GetDocumentToken(), kValidScript),
+            Result::kSuccess);
 }
 
 // Tests that binding the interface again replaces the previous connection.
@@ -330,7 +335,8 @@ TEST_F(CustomFormControlAgentTest, RebindReplacesConnection) {
   Remote second;
   ASSERT_TRUE(Bind(second));
   EXPECT_TRUE(disconnected.Wait());
-  EXPECT_TRUE(LoadUnsafeScript(second, GetDocumentToken(), kValidScript));
+  EXPECT_EQ(LoadUnsafeScript(second, GetDocumentToken(), kValidScript),
+            Result::kSuccess);
 }
 
 // Tests that loading a valid script triggers form re-extraction when
@@ -351,7 +357,7 @@ TEST_F(CustomFormControlAgentTest, TriggersFormExtraction) {
               ElementsAre(Property(&FormFieldData::id_attribute, u"custom"),
                           Property(&FormFieldData::id_attribute, u"input")))),
           _));
-  EXPECT_TRUE(LoadUnsafeScript(remote, GetDocumentToken(), R"(
+  EXPECT_EQ(LoadUnsafeScript(remote, GetDocumentToken(), R"(
     function createCustomFormControlManager() {
       return {
         detectCustomFormControls: () => [{
@@ -361,7 +367,8 @@ TEST_F(CustomFormControlAgentTest, TriggersFormExtraction) {
         }],
       };
     }
-  )"));
+  )"),
+            Result::kSuccess);
   WaitForFormsSeen();
 }
 
@@ -389,7 +396,7 @@ TEST_F(CustomFormControlAgentTest, DropsReplyIfScriptDetachesFrame) {
   )";
   base::test::TestFuture<void> disconnected;
   remote.set_disconnect_handler(disconnected.GetCallback());
-  base::test::TestFuture<bool> loaded;
+  base::test::TestFuture<Result> loaded;
   remote->LoadUnsafeScript(child_frame->GetDocument().Token(), kDetachingScript,
                            loaded.GetCallback());
   ASSERT_TRUE(disconnected.Wait());
@@ -403,7 +410,8 @@ TEST_F(CustomFormControlAgentTest, DetectsCustomFormControls) {
   ASSERT_TRUE(Bind(remote));
   // Nothing is detected without a script.
   EXPECT_TRUE(DetectCustomFormControls(remote, GetDocumentToken()).empty());
-  ASSERT_TRUE(LoadUnsafeScript(remote, GetDocumentToken(), kDetectingScript));
+  ASSERT_EQ(LoadUnsafeScript(remote, GetDocumentToken(), kDetectingScript),
+            Result::kSuccess);
 
   std::vector<mojom::DetectedCustomFormControlPtr> controls =
       DetectCustomFormControls(remote, GetDocumentToken());
@@ -421,7 +429,7 @@ TEST_F(CustomFormControlAgentTest, SendsEachElementOnce) {
   LoadHTML("<div id=state></div><div id=city></div>");
   Remote remote;
   ASSERT_TRUE(Bind(remote));
-  ASSERT_TRUE(LoadUnsafeScript(remote, GetDocumentToken(), R"(
+  ASSERT_EQ(LoadUnsafeScript(remote, GetDocumentToken(), R"(
     function createCustomFormControlManager() {
       const entry = (id, fieldType) => ({
         canonicalDomNode: document.getElementById(id),
@@ -436,7 +444,8 @@ TEST_F(CustomFormControlAgentTest, SendsEachElementOnce) {
         ],
       };
     }
-  )"));
+  )"),
+            Result::kSuccess);
 
   std::vector<mojom::DetectedCustomFormControlPtr> controls =
       DetectCustomFormControls(remote, GetDocumentToken());
@@ -457,7 +466,7 @@ TEST_F(CustomFormControlAgentTest, LimitsNumberOfDetectedControls) {
   LoadHTML(html.c_str());
   Remote remote;
   ASSERT_TRUE(Bind(remote));
-  ASSERT_TRUE(LoadUnsafeScript(remote, GetDocumentToken(), R"(
+  ASSERT_EQ(LoadUnsafeScript(remote, GetDocumentToken(), R"(
     function createCustomFormControlManager() {
       return {
         detectCustomFormControls: () =>
@@ -468,7 +477,8 @@ TEST_F(CustomFormControlAgentTest, LimitsNumberOfDetectedControls) {
             })),
       };
     }
-  )"));
+  )"),
+            Result::kSuccess);
   EXPECT_EQ(DetectCustomFormControls(remote, GetDocumentToken()).size(),
             kMaxExtractableFields);
 }
@@ -507,8 +517,9 @@ TEST_F(CustomFormControlAgentTest, DropsDetectReplyIfScriptDetachesFrame) {
       };
     }
   )";
-  ASSERT_TRUE(LoadUnsafeScript(remote, child_frame->GetDocument().Token(),
-                               kDetachingScript));
+  ASSERT_EQ(LoadUnsafeScript(remote, child_frame->GetDocument().Token(),
+                             kDetachingScript),
+            Result::kSuccess);
 
   base::test::TestFuture<void> disconnected;
   remote.set_disconnect_handler(disconnected.GetCallback());
@@ -529,7 +540,8 @@ TEST_F(CustomFormControlAgentTest,
   const blink::DocumentToken previous_document = GetDocumentToken();
   LoadHTML("<div id=state></div><div id=country></div>");
   ASSERT_NE(GetDocumentToken(), previous_document);
-  ASSERT_TRUE(LoadUnsafeScript(remote, GetDocumentToken(), kDetectingScript));
+  ASSERT_EQ(LoadUnsafeScript(remote, GetDocumentToken(), kDetectingScript),
+            Result::kSuccess);
 
   EXPECT_TRUE(DetectCustomFormControls(remote, previous_document).empty());
   // Detection works for the current document.
@@ -542,7 +554,8 @@ TEST_F(CustomFormControlAgentTest, ExtractsCustomFormControlOptions) {
   LoadHTML("<div id=state></div>");
   Remote remote;
   ASSERT_TRUE(Bind(remote));
-  ASSERT_TRUE(LoadUnsafeScript(remote, GetDocumentToken(), kFillingScript));
+  ASSERT_EQ(LoadUnsafeScript(remote, GetDocumentToken(), kFillingScript),
+            Result::kSuccess);
 
   mojom::ExtractedCustomFormControlOptionsPtr extracted =
       ExtractOptions(remote, GetDocumentToken(), GetFieldRendererIdOf("state"));
@@ -562,7 +575,7 @@ TEST_F(CustomFormControlAgentTest, DropsInvalidOptions) {
   LoadHTML("<div id=state></div>");
   Remote remote;
   ASSERT_TRUE(Bind(remote));
-  ASSERT_TRUE(LoadUnsafeScript(remote, GetDocumentToken(), R"(
+  ASSERT_EQ(LoadUnsafeScript(remote, GetDocumentToken(), R"(
     function createCustomFormControlManager() {
       return {
         async extractOptions(node) {
@@ -570,7 +583,8 @@ TEST_F(CustomFormControlAgentTest, DropsInvalidOptions) {
         },
       };
     }
-  )"));
+  )"),
+            Result::kSuccess);
   EXPECT_FALSE(ExtractOptions(remote, GetDocumentToken(),
                               GetFieldRendererIdOf("state")));
 }
@@ -581,9 +595,12 @@ TEST_F(CustomFormControlAgentTest, ClosesCustomFormControlPopover) {
   LoadHTML("<div id=state></div>");
   Remote remote;
   ASSERT_TRUE(Bind(remote));
-  ASSERT_TRUE(LoadUnsafeScript(remote, GetDocumentToken(), kFillingScript));
+  ASSERT_EQ(LoadUnsafeScript(remote, GetDocumentToken(), kFillingScript),
+            Result::kSuccess);
 
-  ClosePopover(remote, GetDocumentToken(), GetFieldRendererIdOf("state"));
+  EXPECT_EQ(
+      ClosePopover(remote, GetDocumentToken(), GetFieldRendererIdOf("state")),
+      Result::kSuccess);
   EXPECT_EQ(GetAttributeOf("state", "data-popover"), "closed");
 }
 
@@ -593,15 +610,39 @@ TEST_F(CustomFormControlAgentTest, SetsCustomFormControlValue) {
   LoadHTML("<div id=state></div>");
   Remote remote;
   ASSERT_TRUE(Bind(remote));
-  ASSERT_TRUE(LoadUnsafeScript(remote, GetDocumentToken(), kFillingScript));
+  ASSERT_EQ(LoadUnsafeScript(remote, GetDocumentToken(), kFillingScript),
+            Result::kSuccess);
   const FieldRendererId state = GetFieldRendererIdOf("state");
 
-  SetValue(remote, GetDocumentToken(), state, u"BY", u"Bavaria");
+  EXPECT_EQ(SetValue(remote, GetDocumentToken(), state, u"BY", u"Bavaria"),
+            Result::kSuccess);
   EXPECT_EQ(GetAttributeOf("state", "data-popover"), "closed");
   EXPECT_EQ(GetTextOf("state"), "BY:Bavaria");
   // A missing option doesn't change the value.
-  SetValue(remote, GetDocumentToken(), state, u"missing", u"Missing");
+  EXPECT_EQ(SetValue(remote, GetDocumentToken(), state, u"missing", u"Missing"),
+            Result::kOptionNotFound);
   EXPECT_EQ(GetTextOf("state"), "BY:Bavaria");
+}
+
+// Tests that `ClosePopover()` and `SetValue()` report script errors.
+TEST_F(CustomFormControlAgentTest, FillMethodsReportScriptErrors) {
+  LoadHTML("<div id=state></div>");
+  Remote remote;
+  ASSERT_TRUE(Bind(remote));
+  ASSERT_EQ(LoadUnsafeScript(remote, GetDocumentToken(), R"(
+    function createCustomFormControlManager() {
+      return {
+        async closePopover(node) { throw new Error(); },
+        async setValue(node, value, text) { throw new Error(); },
+      };
+    }
+  )"),
+            Result::kSuccess);
+  const FieldRendererId state = GetFieldRendererIdOf("state");
+  EXPECT_EQ(ClosePopover(remote, GetDocumentToken(), state),
+            Result::kScriptError);
+  EXPECT_EQ(SetValue(remote, GetDocumentToken(), state, u"BY", u"Bavaria"),
+            Result::kScriptError);
 }
 
 // Tests that the fill methods fail if they don't name an element of the current
@@ -614,7 +655,8 @@ TEST_F(CustomFormControlAgentTest, FillMethodsFailForInvalidTargets) {
       "<div id=state></div><div id=removed></div>"
       "<iframe srcdoc='<div id=child></div>'>");
   ASSERT_NE(GetDocumentToken(), previous_document);
-  ASSERT_TRUE(LoadUnsafeScript(remote, GetDocumentToken(), kFillingScript));
+  ASSERT_EQ(LoadUnsafeScript(remote, GetDocumentToken(), kFillingScript),
+            Result::kSuccess);
   const FieldRendererId state = GetFieldRendererIdOf("state");
   const FieldRendererId child = GetChildFieldRendererIdOf("child");
   ASSERT_TRUE(child);
@@ -622,23 +664,28 @@ TEST_F(CustomFormControlAgentTest, FillMethodsFailForInvalidTargets) {
   ExecuteJavaScriptForTests("document.getElementById('removed').remove();");
 
   auto expect_fill_methods_fail = [this, &remote](blink::DocumentToken document,
-                                                  FieldRendererId field) {
+                                                  FieldRendererId field,
+                                                  Result expected_result) {
     EXPECT_FALSE(ExtractOptions(remote, document, field));
-    ClosePopover(remote, document, field);
-    SetValue(remote, document, field, u"BY", u"Bavaria");
+    EXPECT_EQ(ClosePopover(remote, document, field), expected_result);
+    EXPECT_EQ(SetValue(remote, document, field, u"BY", u"Bavaria"),
+              expected_result);
   };
   // The previous document, which the browser may name if it sends a call
   // before it learns that the frame committed a new one.
-  expect_fill_methods_fail(previous_document, state);
+  expect_fill_methods_fail(previous_document, state, Result::kDocumentGone);
   // A null renderer id.
-  expect_fill_methods_fail(GetDocumentToken(), FieldRendererId());
+  expect_fill_methods_fail(GetDocumentToken(), FieldRendererId(),
+                           Result::kElementNotFound);
   // A renderer id that no element has.
-  expect_fill_methods_fail(GetDocumentToken(), FieldRendererId(*state + 1000));
+  expect_fill_methods_fail(GetDocumentToken(), FieldRendererId(*state + 1000),
+                           Result::kElementNotFound);
   // An element of another document (here, of a child frame).
-  expect_fill_methods_fail(GetDocumentToken(), child);
+  expect_fill_methods_fail(GetDocumentToken(), child, Result::kElementNotFound);
   // An element that was removed from the document, so scripts can't access it
   // (see `form_util::IsAccessible()`).
-  expect_fill_methods_fail(GetDocumentToken(), removed);
+  expect_fill_methods_fail(GetDocumentToken(), removed,
+                           Result::kElementNotFound);
   // Nothing was opened, closed or set.
   EXPECT_EQ(GetAttributeOf("state", "data-popover"), "");
   EXPECT_EQ(GetTextOf("state"), "");
@@ -677,7 +724,7 @@ TEST_F(CustomFormControlAgentTest,
 
   base::test::TestFuture<void> disconnected;
   remote.set_disconnect_handler(disconnected.GetCallback());
-  base::test::TestFuture<void> closed;
+  base::test::TestFuture<Result> closed;
   remote->ClosePopover(*document, GetChildFieldRendererIdOf("state"),
                        closed.GetCallback());
   ASSERT_TRUE(disconnected.Wait());
@@ -696,7 +743,7 @@ TEST_F(CustomFormControlAgentTest, DropsSetValueReplyIfScriptDetachesFrame) {
 
   base::test::TestFuture<void> disconnected;
   remote.set_disconnect_handler(disconnected.GetCallback());
-  base::test::TestFuture<void> result;
+  base::test::TestFuture<Result> result;
   remote->SetValue(*document, GetChildFieldRendererIdOf("state"),
                    mojom::SelectOption::New(u"BY", u"Bavaria"),
                    result.GetCallback());
@@ -738,7 +785,7 @@ TEST_F(CustomFormControlAgentTest, DetectToleratesDocumentRewrite) {
 
   Remote remote;
   ASSERT_TRUE(Bind(remote));
-  ASSERT_TRUE(LoadUnsafeScript(remote, GetDocumentToken(), R"(
+  ASSERT_EQ(LoadUnsafeScript(remote, GetDocumentToken(), R"(
     function createCustomFormControlManager() {
       let did_rewrite = false;
       return {
@@ -753,7 +800,8 @@ TEST_F(CustomFormControlAgentTest, DetectToleratesDocumentRewrite) {
         },
       };
     }
-  )"));
+  )"),
+            Result::kSuccess);
   WaitForFormsSeen();
 
   EXPECT_FALSE(
@@ -772,11 +820,12 @@ TEST_F(CustomFormControlAgentTest, ExtractionToleratesPageRewritingDocument) {
 
   Remote remote;
   ASSERT_TRUE(Bind(remote));
-  ASSERT_TRUE(LoadUnsafeScript(remote, GetDocumentToken(), R"(
+  ASSERT_EQ(LoadUnsafeScript(remote, GetDocumentToken(), R"(
     function createCustomFormControlManager() {
       return {detectCustomFormControls: () => []};
     }
-  )"));
+  )"),
+            Result::kSuccess);
   WaitForFormsSeen();
 
   ExecuteJavaScriptForTests(R"(

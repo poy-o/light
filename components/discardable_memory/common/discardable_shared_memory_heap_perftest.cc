@@ -6,12 +6,13 @@
 
 #include <stddef.h>
 
-#include <algorithm>
 #include <array>
 #include <cmath>
 #include <memory>
 #include <utility>
+#include <vector>
 
+#include "base/byte_size.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/discardable_shared_memory.h"
@@ -34,7 +35,8 @@ TEST(DiscardableSharedMemoryHeapTest, SearchFreeLists) {
 
   const size_t kBlocks = 4096;
   const size_t kSegments = 16;
-  size_t segment_size = base::GetPageSize() * kBlocks;
+  const base::ByteSize segment_size =
+      base::ByteSize(base::GetPageSize()) * kBlocks;
   int next_discardable_shared_memory_id = 0;
 
   for (size_t i = 0; i < kSegments; ++i) {

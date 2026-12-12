@@ -16,7 +16,6 @@ if (is_chrome_branded) {
       "encrypted.svg",
       "lens.svg",
       "search.svg",
-      "stars.svg",
       "text.svg",
       "translate.svg",
     ]
@@ -29,8 +28,6 @@ build_webui("build_overlay") {
   grd_prefix = "lens_untrusted"
 
   static_files = [
-    "arrow_right.svg",
-    "arrow_right_old.svg",
     "feedback.svg",
     "feedback_old.svg",
     "icon_clear.svg",
@@ -48,28 +45,30 @@ build_webui("build_overlay") {
   }
 
   web_component_files = [
-    "cursor_tooltip.ts",
-    "initial_gradient.ts",
     "lens_overlay_app.ts",
-    "object_layer.ts",
     "overlay_shimmer_canvas.ts",
     "post_selection_renderer.ts",
     "region_selection.ts",
     "selection_overlay.ts",
     "side_panel/side_panel_app.ts",
     "text_layer.ts",
-    "translate_button.ts",
   ]
 
   ts_files = [
     "browser_proxy.ts",
     "color_utils.ts",
     "cubic_bezier.ts",
+    "cursor_tooltip.html.ts",
+    "cursor_tooltip.ts",
     "find_words_in_region.ts",
     "help_bubble_mixin.ts",
     "hit.ts",
-    "language_browser_proxy.ts",
+    "i18n_mixin.ts",
+    "initial_gradient.html.ts",
+    "initial_gradient.ts",
     "metrics_utils.ts",
+    "object_layer.html.ts",
+    "object_layer.ts",
     "overlay_border_glow.html.ts",
     "overlay_border_glow.ts",
     "performance_tracker.ts",
@@ -98,8 +97,12 @@ build_webui("build_overlay") {
   ]
 
   css_files = [
+    "cursor_tooltip.css",
+    "initial_gradient.css",
+    "object_layer.css",
     "overlay_border_glow.css",
     "side_panel/feedback_toast.css",
+    "side_panel/side_panel_app.css",
     "side_panel/side_panel_error_page.css",
     "side_panel/side_panel_ghost_loader.css",
     "simplified_text_layer.css",
@@ -122,7 +125,6 @@ build_webui("build_overlay") {
 
   ts_definitions = [
     "//tools/typescript/definitions/chrome_event.d.ts",
-    "//tools/typescript/definitions/language_settings_private.d.ts",
     "//tools/typescript/definitions/metrics_private.d.ts",
     "paint_api.d.ts",
   ]

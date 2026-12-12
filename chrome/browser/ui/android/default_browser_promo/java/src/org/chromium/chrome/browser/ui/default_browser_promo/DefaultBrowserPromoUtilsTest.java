@@ -30,24 +30,20 @@ import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
-import org.robolectric.ParameterizedRobolectricTestRunner;
-import org.robolectric.ParameterizedRobolectricTestRunner.Parameter;
-import org.robolectric.ParameterizedRobolectricTestRunner.Parameters;
 import org.robolectric.Robolectric;
 import org.robolectric.shadows.ShadowRoleManager;
 
 import org.chromium.base.Callback;
 import org.chromium.base.ContextUtils;
 import org.chromium.base.FakeTimeTestRule;
-import org.chromium.base.FeatureOverrides;
-import org.chromium.base.test.BaseRobolectricTestRule;
-import org.chromium.base.test.util.Features.EnableFeatures;
+import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
+import org.chromium.chrome.browser.preferences.Pref;
+import org.chromium.chrome.browser.prefs.LocalStatePrefs;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.ui.default_browser_promo.DefaultBrowserPromoMetrics.DefaultBrowserPromoSourceType;
 import org.chromium.chrome.browser.ui.default_browser_promo.DefaultBrowserPromoUtils.DefaultBrowserPromoTriggerStateListener;
@@ -59,6 +55,7 @@ import org.chromium.components.messages.ManagedMessageDispatcher;
 import org.chromium.components.messages.MessageBannerProperties;
 import org.chromium.components.messages.MessageIdentifier;
 import org.chromium.components.messages.MessagesFactory;
+import org.chromium.components.prefs.PrefService;
 import org.chromium.components.search_engines.SearchEngineChoiceService;
 import org.chromium.ui.base.ActivityWindowAndroid;
 import org.chromium.ui.base.IntentRequestTracker;
@@ -67,11 +64,9 @@ import org.chromium.ui.insets.InsetObserver;
 import org.chromium.ui.modelutil.PropertyModel;
 
 import java.time.Duration;
-import java.util.Arrays;
-import java.util.Collection;
 
 /** Unit test for {@link DefaultBrowserPromoUtils}. */
-@RunWith(ParameterizedRobolectricTestRunner.class)
+@RunWith(BaseRobolectricTestRunner.class)
 public class DefaultBrowserPromoUtilsTest {
     @Mock private DefaultBrowserPromoImpressionCounter mCounter;
     @Mock private DefaultBrowserStateProvider mProvider;
@@ -80,12 +75,10 @@ public class DefaultBrowserPromoUtilsTest {
     @Mock private ManagedMessageDispatcher mMockMessageDispatcher;
     @Mock private SearchEngineChoiceService mMockSearchEngineChoiceService;
     @Mock private InsetObserver mInsetObserver;
+    @Mock private PrefService mLocalState;
 
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
     @Rule public FakeTimeTestRule mFakeTimeTestRule = new FakeTimeTestRule();
-
-    @Rule(order = -2)
-    public BaseRobolectricTestRule mBaseRule = new BaseRobolectricTestRule();
 
     private Activity mActivity;
     private WindowAndroid mWindowAndroid;
@@ -93,14 +86,6 @@ public class DefaultBrowserPromoUtilsTest {
     private ShadowRoleManager mShadowRoleManager;
 
     DefaultBrowserPromoUtils mUtils;
-
-    @Parameter(0)
-    public boolean mFlagEnabled;
-
-    @Parameters
-    public static Collection<Object[]> data() {
-        return Arrays.asList(new Object[][] {{true}, {false}});
-    }
 
     private static class TestingDefaultBrowserPromoUtils extends DefaultBrowserPromoUtils {
 
@@ -135,15 +120,13 @@ public class DefaultBrowserPromoUtilsTest {
         TrackerFactory.setTrackerForTests(mMockTracker);
         MessagesFactory.attachMessageDispatcher(mWindowAndroid, mMockMessageDispatcher);
         SearchEngineChoiceService.setInstanceForTests(mMockSearchEngineChoiceService);
+        LocalStatePrefs.setPrefServiceForTesting(mLocalState);
 
         mShadowRoleManager = shadowOf(mActivity.getSystemService(RoleManager.class));
         mShadowRoleManager.addAvailableRole(RoleManager.ROLE_BROWSER);
 
         mUtils = new DefaultBrowserPromoUtils(mCounter, mProvider);
         setDepsMockWithDefaultValues();
-        FeatureOverrides.newBuilder()
-                .flag(ChromeFeatureList.DEFAULT_BROWSER_PROMO_ENTRY_POINT, mFlagEnabled)
-                .apply();
     }
 
     @After
@@ -396,9 +379,6 @@ public class DefaultBrowserPromoUtilsTest {
     }
 
     @Test
-    @EnableFeatures({
-        ChromeFeatureList.DEFAULT_BROWSER_PROMO_ENTRY_POINT + ":show_app_menu_item/true"
-    })
     public void testOnAppMenuItemClick_ShowRoleManager() {
         // Promo (Role Manager Dialog) has never been shown. mShadowRoleManger is set up so that the
         // role is available but not held (Chrome is not set to default).
@@ -450,9 +430,6 @@ public class DefaultBrowserPromoUtilsTest {
     }
 
     @Test
-    @EnableFeatures({
-        ChromeFeatureList.DEFAULT_BROWSER_PROMO_ENTRY_POINT + ":show_app_menu_item/true"
-    })
     public void testOnMenuItemClick_FallbackToSettings_RoleHeld() {
         // Promo (Role Manager Dialog) has never been shown.
         when(mCounter.getPromoCount()).thenReturn(0);
@@ -482,9 +459,6 @@ public class DefaultBrowserPromoUtilsTest {
     }
 
     @Test
-    @EnableFeatures({
-        ChromeFeatureList.DEFAULT_BROWSER_PROMO_ENTRY_POINT + ":show_app_menu_item/true"
-    })
     public void testOnMenuItemClick_FallbackToSettings_PromoShownBefore() {
         // Promo Count > 0 (Already shown once). Chrome is not set to default.
         when(mCounter.getPromoCount()).thenReturn(1);
@@ -520,9 +494,6 @@ public class DefaultBrowserPromoUtilsTest {
     }
 
     @Test
-    @EnableFeatures({
-        ChromeFeatureList.DEFAULT_BROWSER_PROMO_ENTRY_POINT + ":show_app_menu_item/true"
-    })
     public void testOnMenuItemClick_FallbackToSettings_NullWindow() {
         // Promo never shown. Chrome is not set to default.
         when(mCounter.getPromoCount()).thenReturn(0);
@@ -562,6 +533,138 @@ public class DefaultBrowserPromoUtilsTest {
         watcher.assertExpected();
     }
 
+    @Test
+    public void testPolicyUnset_allowsAllEntryPoints() {
+        Assert.assertFalse(DefaultBrowserPromoUtils.isDefaultBrowserPolicyManaged());
+        Assert.assertFalse(DefaultBrowserPromoUtils.isDefaultBrowserDisabledByPolicy());
+        Assert.assertTrue(
+                mUtils.shouldShowRoleManagerPromo(
+                        mActivity,
+                        DefaultBrowserPromoUtils.DefaultBrowserPromoEntryPoint.CHROME_STARTUP));
+        Assert.assertTrue(
+                mUtils.shouldShowRoleManagerPromo(
+                        mActivity,
+                        DefaultBrowserPromoUtils.DefaultBrowserPromoEntryPoint.APP_MENU));
+        Assert.assertTrue(
+                mUtils.shouldShowRoleManagerPromo(
+                        mActivity,
+                        DefaultBrowserPromoUtils.DefaultBrowserPromoEntryPoint.SETTINGS));
+        Assert.assertTrue(mUtils.shouldShowRoleManagerPromoForFre(mActivity));
+        Assert.assertTrue(mUtils.shouldShowAppMenuItemEntryPoint());
+    }
+
+    @Test
+    public void testPolicyEnabled_suppressesOnlyPassivePromos() {
+        setDefaultBrowserSettingEnabledPolicy(true);
+
+        Assert.assertTrue(DefaultBrowserPromoUtils.isDefaultBrowserPolicyManaged());
+        Assert.assertFalse(DefaultBrowserPromoUtils.isDefaultBrowserDisabledByPolicy());
+        Assert.assertFalse(
+                mUtils.shouldShowRoleManagerPromo(
+                        mActivity,
+                        DefaultBrowserPromoUtils.DefaultBrowserPromoEntryPoint.CHROME_STARTUP));
+        Assert.assertFalse(mUtils.shouldShowNonRoleManagerPromo(mActivity));
+        Assert.assertTrue(
+                mUtils.shouldShowRoleManagerPromo(
+                        mActivity,
+                        DefaultBrowserPromoUtils.DefaultBrowserPromoEntryPoint.APP_MENU));
+        Assert.assertTrue(
+                mUtils.shouldShowRoleManagerPromo(
+                        mActivity,
+                        DefaultBrowserPromoUtils.DefaultBrowserPromoEntryPoint.SETTINGS));
+        Assert.assertTrue(mUtils.shouldShowRoleManagerPromoForFre(mActivity));
+        Assert.assertTrue(mUtils.shouldShowAppMenuItemEntryPoint());
+    }
+
+    @Test
+    public void testPolicyDisabled_suppressesAllEntryPoints() {
+        setDefaultBrowserSettingEnabledPolicy(false);
+
+        Assert.assertTrue(DefaultBrowserPromoUtils.isDefaultBrowserPolicyManaged());
+        Assert.assertTrue(DefaultBrowserPromoUtils.isDefaultBrowserDisabledByPolicy());
+        Assert.assertFalse(
+                mUtils.shouldShowRoleManagerPromo(
+                        mActivity,
+                        DefaultBrowserPromoUtils.DefaultBrowserPromoEntryPoint.CHROME_STARTUP));
+        Assert.assertFalse(mUtils.shouldShowNonRoleManagerPromo(mActivity));
+        Assert.assertFalse(
+                mUtils.shouldShowRoleManagerPromo(
+                        mActivity,
+                        DefaultBrowserPromoUtils.DefaultBrowserPromoEntryPoint.APP_MENU));
+        Assert.assertFalse(
+                mUtils.shouldShowRoleManagerPromo(
+                        mActivity,
+                        DefaultBrowserPromoUtils.DefaultBrowserPromoEntryPoint.SETTINGS));
+        Assert.assertFalse(mUtils.shouldShowRoleManagerPromoForFre(mActivity));
+        Assert.assertFalse(mUtils.shouldShowAppMenuItemEntryPoint());
+    }
+
+    @Test
+    public void testPolicyManaged_suppressesNonRoleManagerPromo() {
+        // Without the Role Manager promo, the message promo would otherwise be shown.
+        mShadowRoleManager.removeAvailableRole(RoleManager.ROLE_BROWSER);
+        Assert.assertTrue(mUtils.shouldShowNonRoleManagerPromo(mActivity));
+
+        setDefaultBrowserSettingEnabledPolicy(true);
+        Assert.assertFalse(mUtils.shouldShowNonRoleManagerPromo(mActivity));
+
+        setDefaultBrowserSettingEnabledPolicy(false);
+        Assert.assertFalse(mUtils.shouldShowNonRoleManagerPromo(mActivity));
+    }
+
+    @Test
+    public void testOnMenuItemClick_PolicyEnabled_ShowsRoleManager() {
+        setDefaultBrowserSettingEnabledPolicy(true);
+        reCreateUtilsWithTestInfo(createNoDefaultInfo());
+
+        mUtils.onMenuItemClick(
+                mActivity,
+                mWindowAndroid,
+                DefaultBrowserPromoUtils.DefaultBrowserPromoEntryPoint.APP_MENU);
+
+        verify(mCounter).onPromoShown();
+        Intent intent = shadowOf(mActivity).getNextStartedActivity();
+        Assert.assertNotNull("Should have launched an Intent", intent);
+        Assert.assertEquals(
+                "Should launch Role Manager Intent",
+                "android.app.role.action.REQUEST_ROLE",
+                intent.getAction());
+    }
+
+    @Test
+    public void testOnMenuItemClick_PolicyDisabled_DoesNothing() {
+        setDefaultBrowserSettingEnabledPolicy(false);
+        reCreateUtilsWithTestInfo(createNoDefaultInfo());
+
+        mUtils.onMenuItemClick(
+                mActivity,
+                mWindowAndroid,
+                DefaultBrowserPromoUtils.DefaultBrowserPromoEntryPoint.APP_MENU);
+        mUtils.onMenuItemClick(
+                mActivity, null, DefaultBrowserPromoUtils.DefaultBrowserPromoEntryPoint.SETTINGS);
+
+        verify(mCounter, never()).onPromoShown();
+        Assert.assertNull(
+                "Should not launch any Intent", shadowOf(mActivity).getNextStartedActivity());
+    }
+
+    private void setDefaultBrowserSettingEnabledPolicy(boolean enabled) {
+        when(mLocalState.isManagedPreference(Pref.DEFAULT_BROWSER_SETTING_ENABLED))
+                .thenReturn(true);
+        when(mLocalState.getBoolean(Pref.DEFAULT_BROWSER_SETTING_ENABLED)).thenReturn(enabled);
+    }
+
+    private DefaultBrowserInfo.DefaultInfo createNoDefaultInfo() {
+        return new DefaultBrowserInfo.DefaultInfo(
+                /* defaultBrowserState= */ DefaultBrowserState.NO_DEFAULT,
+                /* isChromeSystem= */ false,
+                /* isDefaultSystem= */ false,
+                /* browserCount= */ 1,
+                /* systemCount= */ 0,
+                /* isChromePreStableInstalled= */ false,
+                /* defaultBrowserResolveInfo= */ null);
+    }
+
     private void verifyOSSettingsFallbackIntentLaunched() {
         // Should fallback to System Settings Intent.
         Intent intent = shadowOf(mActivity).getNextStartedActivity();
@@ -594,8 +697,7 @@ public class DefaultBrowserPromoUtilsTest {
         when(mProvider.getDefaultWebBrowserActivityResolveInfo())
                 .thenReturn(createResolveInfo("android", 0));
         when(mProvider.getCurrentDefaultBrowserState()).thenCallRealMethod();
-        when(mProvider.getCurrentDefaultBrowserState(anyBoolean())).thenCallRealMethod();
-        when(mProvider.getCurrentDefaultBrowserState(any(), anyBoolean())).thenCallRealMethod();
+        when(mProvider.getCurrentDefaultBrowserState(any())).thenCallRealMethod();
 
         when(mProfile.isOffTheRecord()).thenReturn(false);
     }

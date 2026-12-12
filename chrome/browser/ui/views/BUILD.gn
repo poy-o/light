@@ -1115,6 +1115,7 @@ source_set("certificate_selector") {
   sources = [ "certificate_selector.cc" ]
   public_deps = [
     "//base",
+    "//content/public/browser",
     "//net",
     "//ui/base/mojom:ui_base_types",
     "//ui/views",
@@ -1130,7 +1131,6 @@ source_set("certificate_selector") {
     "//components/constrained_window",
     "//components/strings:components_strings",
     "//components/web_modal",
-    "//content/public/browser",
     "//extensions/browser",
     "//ui/base",
     "//ui/base/metadata",
@@ -1708,6 +1708,7 @@ source_set("tab_search_bubble_host") {
     "//chrome/browser/ui:ui_features",
     "//chrome/browser/ui:view_ids",
     "//chrome/browser/ui/browser_window",
+    "//chrome/browser/ui/fullscreen",
     "//chrome/browser/ui/tabs:tab_group",
     "//chrome/browser/ui/tabs:tab_strip",
     "//chrome/browser/ui/tabs/organizer",
@@ -1861,11 +1862,8 @@ source_set("browser_tests") {
       # Tooltip accessibility event tests rely on Aura APIs
       # (EventGenerator, TooltipControllerTestHelper).
       "tooltip/tooltip_dump_accessibility_events_browsertest.cc",
-      "uninstall_view_browsertest.cc",
     ]
     deps += [
-      ":uninstall_browser_prompt",
-      "//chrome/browser/ui:uninstall_browser_prompt",
       "//chrome/browser/ui/views/accessibility:dump_accessibility_events_views_browsertest_base",
       "//chrome/browser/ui/webui/signin:inline_login",
       "//chrome/browser/ui/webui/signin:test_support_ui",

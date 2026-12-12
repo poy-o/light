@@ -8,16 +8,18 @@
 #include <utility>
 
 #include "base/containers/to_vector.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/uuid.h"
 #include "crypto/hash.h"
+#include "device/fido/large_blob_compression.h"
+#include "device/fido/public/features.h"
 #include "device/fido/public/fido_constants.h"
 #include "device/fido/public/public_key_credential_rp_entity.h"
 #include "device/fido/public/public_key_credential_user_entity.h"
 #include "device/fido/virtual_ctap2_device.h"
 #include "device/fido/virtual_u2f_device.h"
-#include "mojo/public/cpp/base/big_buffer.h"
 
 namespace content {
 
@@ -55,6 +57,16 @@ VirtualAuthenticator::~VirtualAuthenticator() {
   }
 }
 
+std::vector<device::VirtualFidoDevice::Credential>
+VirtualAuthenticator::GetRegistrations() {
+  return state_->GetAllRegistrations();
+}
+
+device::VirtualFidoDevice::RegistrationData*
+VirtualAuthenticator::FindRegistration(base::span<const uint8_t> key_handle) {
+  return state_->FindRegistration(key_handle);
+}
+
 bool VirtualAuthenticator::AddRegistration(
     std::vector<uint8_t> key_handle,
     const std::string& rp_id,
@@ -70,9 +82,7 @@ bool VirtualAuthenticator::AddRegistration(
   device::VirtualFidoDevice::RegistrationData registration(
       std::move(*fido_private_key), crypto::hash::Sha256(rp_id), counter);
   registration.rp = device::PublicKeyCredentialRpEntity(rp_id);
-  return state_->registrations
-      .emplace(std::move(key_handle), std::move(registration))
-      .second;
+  return state_->InjectRegistration(key_handle, std::move(registration));
 }
 
 bool VirtualAuthenticator::AddResidentRegistration(
@@ -100,16 +110,19 @@ bool VirtualAuthenticator::AddResidentRegistration(
 }
 
 void VirtualAuthenticator::ClearRegistrations() {
-  device::VirtualFidoDevice::State::RegistrationsMap erased;
-  state_->registrations.swap(erased);
-  for (const auto& registration : erased) {
-    state_->NotifyCredentialDeleted(registration.first);
+  std::vector<std::vector<uint8_t>> erased_ids;
+  for (const auto& [cred_id, registration] : state_->GetAllRegistrations()) {
+    erased_ids.push_back(base::ToVector(cred_id));
+  }
+  state_->ClearRegistrations();
+  for (const auto& cred_id : erased_ids) {
+    state_->NotifyCredentialDeleted(cred_id);
   }
 }
 
 bool VirtualAuthenticator::RemoveRegistration(
     const std::vector<uint8_t>& key_handle) {
-  bool removed = state_->registrations.erase(key_handle) != 0;
+  bool removed = state_->EraseRegistration(key_handle);
   if (removed) {
     state_->NotifyCredentialDeleted(key_handle);
   }
@@ -120,14 +133,13 @@ void VirtualAuthenticator::UpdateUserDetails(std::string_view relying_party_id,
                                              base::span<const uint8_t> user_id,
                                              std::string_view name,
                                              std::string_view display_name) {
-  for (auto& registration : state_->registrations) {
-    if (registration.second.user && registration.second.rp &&
-        registration.second.rp->id == relying_party_id &&
-        registration.second.user->id == user_id) {
-      registration.second.user->name = name;
-      registration.second.user->display_name = display_name;
-      state_->NotifyCredentialUpdated(
-          std::make_pair(registration.first, &registration.second));
+  for (auto& [cred_id, registration] : state_->GetAllRegistrations()) {
+    if (registration->user && registration->rp &&
+        registration->rp->id == relying_party_id &&
+        registration->user->id == user_id) {
+      registration->user->name = name;
+      registration->user->display_name = display_name;
+      state_->NotifyCredentialUpdated(std::make_pair(cred_id, registration));
     }
   }
 }
@@ -144,9 +156,9 @@ void VirtualAuthenticator::SetUserPresence(bool is_user_present) {
 void VirtualAuthenticator::SetSignatureCounter(
     base::span<const uint8_t> key_handle,
     std::optional<uint32_t> counter) {
-  auto it = state_->registrations.find(key_handle);
-  if (it != state_->registrations.end()) {
-    it->second.counter = counter;
+  if (device::VirtualFidoDevice::RegistrationData* registration =
+          state_->FindRegistration(key_handle)) {
+    registration->counter = counter;
   }
 }
 
@@ -205,6 +217,7 @@ VirtualAuthenticator::ConstructDevice() {
       config.advertised_algorithms = {
           device::CoseAlgorithmIdentifier::kEdDSA,
           device::CoseAlgorithmIdentifier::kEs256,
+          device::CoseAlgorithmIdentifier::kEs384,
           device::CoseAlgorithmIdentifier::kMlDsa44,
           device::CoseAlgorithmIdentifier::kMlDsa65,
           device::CoseAlgorithmIdentifier::kMlDsa87,
@@ -232,41 +245,49 @@ bool VirtualAuthenticator::HasObserversForTest() {
 void VirtualAuthenticator::SetBackupEligibility(
     const std::vector<uint8_t>& key_handle,
     bool backup_eligibility) {
-  state_->registrations.at(key_handle).backup_eligible = backup_eligibility;
+  state_->FindRegistration(key_handle)->backup_eligible = backup_eligibility;
 }
 
 void VirtualAuthenticator::SetBackupState(
     const std::vector<uint8_t>& key_handle,
     bool backup_state) {
-  state_->registrations.at(key_handle).backup_state = backup_state;
+  state_->FindRegistration(key_handle)->backup_state = backup_state;
 }
 
 void VirtualAuthenticator::GetLargeBlob(const std::vector<uint8_t>& key_handle,
                                         GetLargeBlobCallback callback) {
-  auto registration = state_->registrations.find(key_handle);
-  if (registration == state_->registrations.end()) {
+  device::VirtualFidoDevice::RegistrationData* registration =
+      state_->FindRegistration(key_handle);
+  if (!registration) {
     std::move(callback).Run(std::nullopt);
     return;
   }
-  std::optional<device::LargeBlob> blob =
-      state_->GetLargeBlob(registration->second);
-  if (!blob) {
+  std::optional<device::LargeBlob> blob = state_->GetLargeBlob(*registration);
+  if (!blob || blob->original_size > device::kMaxLargeBlobReadSize) {
     std::move(callback).Run(std::nullopt);
     return;
   }
-  data_decoder_.Inflate(
-      std::move(blob->compressed_data), blob->original_size,
-      base::BindOnce(&VirtualAuthenticator::OnLargeBlobUncompressed,
-                     weak_factory_.GetWeakPtr(), std::move(callback)));
+  if (base::FeatureList::IsEnabled(device::kWebAuthnLargeBlobRustCompression)) {
+    std::move(callback).Run(device::InflateLargeBlobSync(*blob));
+    return;
+  }
+  device::InflateLargeBlobWithDataDecoder(*blob, data_decoder_,
+                                          std::move(callback));
 }
 
 void VirtualAuthenticator::SetLargeBlob(const std::vector<uint8_t>& key_handle,
                                         const std::vector<uint8_t>& blob,
                                         SetLargeBlobCallback callback) {
-  data_decoder_.Deflate(
-      blob, base::BindOnce(&VirtualAuthenticator::OnLargeBlobCompressed,
-                           weak_factory_.GetWeakPtr(), key_handle, blob.size(),
-                           std::move(callback)));
+  if (base::FeatureList::IsEnabled(device::kWebAuthnLargeBlobRustCompression)) {
+    OnLargeBlobCompressed(key_handle, blob.size(), std::move(callback),
+                          device::DeflateLargeBlobSync(blob));
+    return;
+  }
+  device::DeflateLargeBlobWithDataDecoder(
+      blob, data_decoder_,
+      base::BindOnce(&VirtualAuthenticator::OnLargeBlobCompressed,
+                     weak_factory_.GetWeakPtr(), key_handle, blob.size(),
+                     std::move(callback)));
 }
 
 void VirtualAuthenticator::OnCredentialCreated(
@@ -297,68 +318,62 @@ void VirtualAuthenticator::OnAssertion(
   }
 }
 
-void VirtualAuthenticator::OnLargeBlobUncompressed(
-    GetLargeBlobCallback callback,
-    base::expected<mojo_base::BigBuffer, std::string> result) {
-  std::optional<mojo_base::BigBuffer> value;
-  if (result.has_value())
-    value = std::move(*result);
-
-  std::move(callback).Run(value ? std::make_optional(base::ToVector(*value))
-                                : std::nullopt);
-}
-
 void VirtualAuthenticator::OnLargeBlobCompressed(
     base::span<const uint8_t> key_handle,
     uint64_t original_size,
     SetLargeBlobCallback callback,
-    base::expected<mojo_base::BigBuffer, std::string> result) {
-  auto registration = state_->registrations.find(key_handle);
-  if (registration == state_->registrations.end()) {
+    std::optional<std::vector<uint8_t>> result) {
+  device::VirtualFidoDevice::RegistrationData* registration =
+      state_->FindRegistration(key_handle);
+  if (!registration) {
     std::move(callback).Run(false);
     return;
   }
   if (result.has_value()) {
     state_->InjectLargeBlob(
-        &registration->second,
-        device::LargeBlob(base::ToVector(*result), original_size));
+        registration, device::LargeBlob(*std::move(result), original_size));
+    std::move(callback).Run(true);
+  } else {
+    std::move(callback).Run(false);
   }
-  std::move(callback).Run(result.has_value());
 }
 
 bool VirtualAuthenticator::AddCmtgKey(
     base::span<const uint8_t> key_handle,
     std::unique_ptr<device::VirtualFidoDevice::PrivateKey> cmtg_key) {
-  auto registration = state_->registrations.find(key_handle);
-  if (registration == state_->registrations.end()) {
+  device::VirtualFidoDevice::RegistrationData* registration =
+      state_->FindRegistration(key_handle);
+  if (!registration) {
     return false;
   }
   if (!cmtg_key) {
     return false;
   }
-  registration->second.cmtg_keys.push_back(std::move(cmtg_key));
+  registration->cmtg_keys.push_back(std::move(cmtg_key));
   return true;
 }
 
 bool VirtualAuthenticator::SetSelectedCmtgKeyIndex(
     base::span<const uint8_t> key_handle,
     size_t index) {
-  auto registration = state_->registrations.find(key_handle);
-  if (registration == state_->registrations.end()) {
+  device::VirtualFidoDevice::RegistrationData* registration =
+      state_->FindRegistration(key_handle);
+  if (!registration) {
     return false;
   }
-  registration->second.selected_cmtg_key_index = index;
+  registration->selected_cmtg_key_index = index;
   return true;
 }
 
 bool VirtualAuthenticator::SetGenerateCmtgKeyOnNextOperation(
     base::span<const uint8_t> key_handle,
     bool generate) {
-  auto registration = state_->registrations.find(key_handle);
-  if (registration == state_->registrations.end()) {
+  device::VirtualFidoDevice::RegistrationData* registration =
+      state_->FindRegistration(key_handle);
+  if (!registration) {
     return false;
   }
-  registration->second.generate_cmtg_key_on_next_operation = generate;
+  registration->generate_cmtg_key_on_next_operation = generate;
   return true;
 }
 

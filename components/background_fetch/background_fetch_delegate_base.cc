@@ -6,18 +6,19 @@
 
 #include <algorithm>
 #include <utility>
+#include <vector>
 
 #include "base/check_op.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/memory/ref_counted_memory.h"
 #include "base/notreached.h"
 #include "base/task/sequenced_task_runner.h"
 #include "build/build_config.h"
 #include "components/background_fetch/job_details.h"
 #include "components/content_settings/core/common/content_settings_types.h"
 #include "components/download/public/background_service/background_download_service.h"
-#include "components/download/public/background_service/blob_context_getter_factory.h"
 #include "components/download/public/background_service/download_params.h"
 #include "components/download/public/background_service/features.h"
 #include "content/public/browser/background_fetch_description.h"
@@ -248,13 +249,22 @@ void BackgroundFetchDelegateBase::Abort(const std::string& job_id) {
     return;
   }
 
+  // Cancelling a download can synchronously call back into this class and
+  // free `job_details`, or whatever owns `job_id`. Copy what is needed first.
+  const std::string unique_id = job_id;
   job_details->job_state = JobDetails::State::kCancelled;
 
+  std::vector<std::string> download_guids;
   for (const auto& download_guid_pair : job_details->current_fetch_guids) {
-    GetDownloadService()->CancelDownload(download_guid_pair.first);
-    download_job_id_map_.erase(download_guid_pair.first);
+    download_guids.push_back(download_guid_pair.first);
   }
-  DoUpdateUi(job_id);
+  for (const std::string& download_guid : download_guids) {
+    download_job_id_map_.erase(download_guid);
+  }
+  for (const std::string& download_guid : download_guids) {
+    GetDownloadService()->CancelDownload(download_guid);
+  }
+  DoUpdateUi(unique_id);
 }
 
 void BackgroundFetchDelegateBase::MarkJobComplete(const std::string& job_id) {
@@ -384,7 +394,7 @@ void BackgroundFetchDelegateBase::OnDownloadSucceeded(
   job_details->UpdateJobOnDownloadComplete(download_guid);
 
   job_details->fetch_description->downloaded_bytes +=
-      context_->IsOffTheRecord() ? result->blob_handle->size().value()
+      context_->IsOffTheRecord() ? result->in_memory_data->size()
                                  : result->file_size;
 
   DoUpdateUi(job_id);

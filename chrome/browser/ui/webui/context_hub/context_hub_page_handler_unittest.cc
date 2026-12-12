@@ -37,13 +37,13 @@
 #include "base/types/expected.h"
 #include "base/values.h"
 #include "chrome/browser/context_hub/auto_todos/auto_todo_entry.h"
-#include "chrome/browser/context_hub/auto_todos/in_memory_auto_todos_store.h"
 #include "chrome/browser/context_hub/context_hub_service.h"
 #include "chrome/browser/context_hub/context_hub_service_factory.h"
 #include "chrome/browser/context_hub/features.h"
 #include "chrome/browser/context_hub/memory_bank/database_memory_bank.h"
 #include "chrome/browser/context_hub/memory_bank/memory_bank_chat_types.h"
 #include "chrome/browser/context_hub/prefs.h"
+#include "chrome/browser/context_hub/project_resume/in_memory_project_resume_store.h"
 #include "chrome/browser/context_hub/storage/context_hub_backend_impl.h"
 #include "chrome/browser/context_hub/tab_group_store/in_memory_tab_group_store.h"
 #include "chrome/browser/context_hub/topics/topics_feedback_exporter.h"
@@ -76,11 +76,12 @@
 #include "components/optimization_guide/core/model_execution/optimization_guide_model_execution_error.h"
 #include "components/optimization_guide/core/optimization_guide_features.h"
 #include "components/optimization_guide/proto/features/context_hub.pb.h"
+#include "components/optimization_guide/proto/features/record_replay.pb.h"
 #include "components/passage_embeddings/core/passage_embeddings_test_util.h"
 #include "components/personal_context/core/mock_personal_context_service.h"
 #include "components/personal_context/core/personal_context_service.h"
-#include "components/personal_context/proto/features/auto_todos.pb.h"
 #include "components/personal_context/proto/features/common_data.pb.h"
+#include "components/personal_context/proto/features/project_resume.pb.h"
 #include "components/personal_context/proto/features/smart_search.pb.h"
 #include "components/saved_tab_groups/public/saved_tab_group.h"
 #include "components/saved_tab_groups/public/tab_group_sync_service.h"
@@ -267,18 +268,6 @@ class MockPage : public browser::context_hub::mojom::Page {
   void Flush() { receiver_.FlushForTesting(); }
 
   MOCK_METHOD(void,
-              OnAutoTodosChanged,
-              (const std::vector<context_hub::AutoTodoEntry>&),
-              (override));
-  MOCK_METHOD(void,
-              OnFirstPartyAutoTodosGenerationStateChanged,
-              (bool),
-              (override));
-  MOCK_METHOD(void,
-              OnThirdPartyAutoTodosGenerationStateChanged,
-              (bool),
-              (override));
-  MOCK_METHOD(void,
               OnMemoryBankEntryAdded,
               (const context_hub::MemoryBankEntry&),
               (override));
@@ -327,10 +316,6 @@ class ContextHubPageHandlerTest : public testing::Test {
 
   void OnWillCreateBrowserContextKeyedServices(
       content::BrowserContext* browser_context) {
-    Profile* profile = Profile::FromBrowserContext(browser_context);
-    profile->GetPrefs()->SetTime(prefs::kContextHubLastAutoTodosGenerationTime,
-                                 base::Time::Now());
-
     tab_groups::TabGroupSyncServiceFactory::GetInstance()->SetTestingFactory(
         browser_context,
         base::BindRepeating([](content::BrowserContext* context)
@@ -370,8 +355,9 @@ class ContextHubPageHandlerTest : public testing::Test {
                   GetForProfile(profile),
               &embedder_, &embedder_metadata_provider_, std::move(memory_bank),
               std::make_unique<InMemoryTabGroupStore>(), std::move(backend),
-              std::make_unique<InMemoryAutoTodosStore>(),
-              /*model_broker_client=*/nullptr);
+              /*auto_todos_store=*/nullptr,
+              /*model_broker_client=*/nullptr,
+              std::make_unique<InMemoryProjectResumeStore>());
         }));
 #if !BUILDFLAG(IS_ANDROID)
 #if BUILDFLAG(IS_CHROMEOS)
@@ -388,9 +374,6 @@ class ContextHubPageHandlerTest : public testing::Test {
 
   void SetUp() override {
     testing::Test::SetUp();
-
-    profile_.GetPrefs()->SetTime(prefs::kContextHubLastAutoTodosGenerationTime,
-                                 base::Time::Now());
 
 #if !BUILDFLAG(IS_ANDROID)
     ui::TestClipboard::CreateForCurrentThread();
@@ -433,6 +416,7 @@ class ContextHubPageHandlerTest : public testing::Test {
         {features::kContextHub, features::kMemoryBanks,
          browser::context_hub::mojom::kAutoTabGroups,
          browser::context_hub::mojom::kAutoTodos,
+         browser::context_hub::mojom::kProjectResume,
          browser::context_hub::mojom::kSmartSearch,
          browser::context_hub::mojom::kTopics,
 #if !BUILDFLAG(IS_ANDROID)
@@ -482,224 +466,6 @@ class ContextHubPageHandlerTest : public testing::Test {
   MockPage mock_page_;
   std::unique_ptr<ContextHubPageHandler> handler_;
 };
-
-TEST_F(ContextHubPageHandlerTest, GenerateFirstPartyAutoTodos_Success) {
-  personal_context::proto::AutoTodosResponse response;
-  personal_context::proto::AutoTodoItem* todo = response.add_todos();
-  todo->set_title("Test Title");
-  todo->set_description("Test Description");
-  todo->set_actionable_url("https://example.com/action");
-  todo->set_importance_score(0.85f);
-
-  personal_context::proto::Any any_response;
-  response.SerializeToString(any_response.mutable_value());
-
-  EXPECT_CALL(
-      *GetMockService(),
-      FetchContext(personal_context::proto::CONTEXT_MEMORY_FEATURE_AUTO_TODOS,
-                   _, _, _))
-      .WillOnce(RunOnceCallback<3>(personal_context::FetchContextResult(
-          base::ok(std::move(any_response)))));
-
-  EXPECT_CALL(mock_page_, OnFirstPartyAutoTodosGenerationStateChanged(true));
-  // Notification after adding the todos.
-  EXPECT_CALL(mock_page_, OnAutoTodosChanged(Not(IsEmpty())))
-      .WillOnce([](const std::vector<context_hub::AutoTodoEntry>& todos) {
-        ASSERT_EQ(todos.size(), 1u);
-        EXPECT_EQ(todos[0].title, "Test Title");
-        EXPECT_EQ(todos[0].description, "Test Description");
-        EXPECT_FLOAT_EQ(todos[0].importance_score, 0.85f);
-        ASSERT_TRUE(todos[0].is_first_party());
-        const auto& first_party =
-            std::get<context_hub::FirstPartyData>(todos[0].data);
-        EXPECT_EQ(first_party.actionable_url,
-                  GURL("https://example.com/action"));
-        EXPECT_TRUE(first_party.source_references.empty());
-      });
-  EXPECT_CALL(mock_page_, OnFirstPartyAutoTodosGenerationStateChanged(false));
-
-  base::test::TestFuture<bool> future;
-  handler_->GenerateFirstPartyAutoTodos(future.GetCallback());
-  EXPECT_TRUE(future.Get());
-  mock_page_.Flush();
-}
-
-TEST_F(ContextHubPageHandlerTest,
-       GenerateFirstPartyAutoTodos_WithSourceReferences) {
-  personal_context::proto::AutoTodosResponse response;
-  personal_context::proto::AutoTodoItem* todo = response.add_todos();
-  todo->set_title("Test Title");
-  todo->set_description("Test Description");
-  todo->set_actionable_url("https://example.com/action2");
-
-  personal_context::proto::SourceReference* ref_gmail1 =
-      todo->add_source_references();
-  ref_gmail1->mutable_gmail()->set_message_url(
-      "https://mail.google.com/mail/u/0/#inbox/123");
-  ref_gmail1->mutable_gmail()->set_subject("Subject 1");
-
-  personal_context::proto::SourceReference* ref_gmail2 =
-      todo->add_source_references();
-  ref_gmail2->mutable_gmail()->set_message_url(
-      "https://mail.google.com/mail/u/0/#inbox/456");
-  ref_gmail2->mutable_gmail()->set_subject("Subject 2");
-
-  personal_context::proto::Any any_response;
-  response.SerializeToString(any_response.mutable_value());
-
-  EXPECT_CALL(
-      *GetMockService(),
-      FetchContext(personal_context::proto::CONTEXT_MEMORY_FEATURE_AUTO_TODOS,
-                   _, _, _))
-      .WillOnce(RunOnceCallback<3>(personal_context::FetchContextResult(
-          base::ok(std::move(any_response)))));
-
-  EXPECT_CALL(mock_page_, OnFirstPartyAutoTodosGenerationStateChanged(true));
-  // Notification after adding the todos.
-  EXPECT_CALL(mock_page_, OnAutoTodosChanged(Not(IsEmpty())))
-      .WillOnce([](const std::vector<context_hub::AutoTodoEntry>& todos) {
-        ASSERT_EQ(todos.size(), 1u);
-        EXPECT_EQ(todos[0].title, "Test Title");
-        EXPECT_EQ(todos[0].description, "Test Description");
-        ASSERT_TRUE(todos[0].is_first_party());
-        const auto& first_party =
-            std::get<context_hub::FirstPartyData>(todos[0].data);
-        EXPECT_EQ(first_party.actionable_url,
-                  GURL("https://example.com/action2"));
-        ASSERT_EQ(first_party.source_references.size(), 2u);
-        EXPECT_THAT(first_party.source_references[0],
-                    ::testing::VariantWith<GmailReference>(::testing::FieldsAre(
-                        GURL("https://mail.google.com/mail/u/0/#inbox/123"),
-                        "Subject 1")));
-        EXPECT_THAT(first_party.source_references[1],
-                    ::testing::VariantWith<GmailReference>(::testing::FieldsAre(
-                        GURL("https://mail.google.com/mail/u/0/#inbox/456"),
-                        "Subject 2")));
-      });
-  EXPECT_CALL(mock_page_, OnFirstPartyAutoTodosGenerationStateChanged(false));
-
-  base::test::TestFuture<bool> future;
-  handler_->GenerateFirstPartyAutoTodos(future.GetCallback());
-  EXPECT_TRUE(future.Get());
-  mock_page_.Flush();
-}
-
-TEST_F(ContextHubPageHandlerTest, GenerateFirstPartyAutoTodos_Failure) {
-  EXPECT_CALL(
-      *GetMockService(),
-      FetchContext(personal_context::proto::CONTEXT_MEMORY_FEATURE_AUTO_TODOS,
-                   _, _, _))
-      .WillOnce(RunOnceCallback<3>(
-          personal_context::FetchContextResult(base::unexpected(
-              personal_context::ContextMemoryError::FromExecutionError(
-                  personal_context::ContextMemoryError::ExecutionError::
-                      kUnknown)))));
-
-  EXPECT_CALL(mock_page_, OnFirstPartyAutoTodosGenerationStateChanged(true));
-  EXPECT_CALL(mock_page_, OnAutoTodosChanged(_)).Times(0);
-  EXPECT_CALL(mock_page_, OnFirstPartyAutoTodosGenerationStateChanged(false));
-
-  base::test::TestFuture<bool> future;
-  handler_->GenerateFirstPartyAutoTodos(future.GetCallback());
-  EXPECT_FALSE(future.Get());
-  mock_page_.Flush();
-}
-
-TEST_F(ContextHubPageHandlerTest, GenerateFirstPartyAutoTodos_Empty) {
-  personal_context::proto::AutoTodosResponse response;
-
-  personal_context::proto::Any any_response;
-  response.SerializeToString(any_response.mutable_value());
-
-  EXPECT_CALL(
-      *GetMockService(),
-      FetchContext(personal_context::proto::CONTEXT_MEMORY_FEATURE_AUTO_TODOS,
-                   _, _, _))
-      .WillOnce(RunOnceCallback<3>(personal_context::FetchContextResult(
-          base::ok(std::move(any_response)))));
-
-  EXPECT_CALL(mock_page_, OnFirstPartyAutoTodosGenerationStateChanged(true));
-  EXPECT_CALL(mock_page_, OnAutoTodosChanged(IsEmpty()));
-  EXPECT_CALL(mock_page_, OnFirstPartyAutoTodosGenerationStateChanged(false));
-
-  base::test::TestFuture<bool> future;
-  handler_->GenerateFirstPartyAutoTodos(future.GetCallback());
-  EXPECT_TRUE(future.Get());
-  mock_page_.Flush();
-}
-
-TEST_F(ContextHubPageHandlerTest, InitialStatePushedIfGenerationInFlight) {
-  ContextHubService* service =
-      ContextHubServiceFactory::GetForProfile(&profile_);
-  ASSERT_TRUE(service);
-
-  EXPECT_CALL(mock_page_, OnFirstPartyAutoTodosGenerationStateChanged(true));
-  personal_context::FetchContextCallback saved_callback;
-  EXPECT_CALL(
-      *GetMockService(),
-      FetchContext(personal_context::proto::CONTEXT_MEMORY_FEATURE_AUTO_TODOS,
-                   _, _, _))
-      .WillOnce([&](personal_context::proto::ContextMemoryFeature,
-                    const google::protobuf::MessageLite&,
-                    const personal_context::ContextMemoryRequestOptions&,
-                    personal_context::FetchContextCallback callback) {
-        saved_callback = std::move(callback);
-      });
-
-  // Start generation in the background service directly.
-  service->GenerateFirstPartyAutoTodos(base::DoNothing());
-  EXPECT_TRUE(service->IsGeneratingFirstPartyAutoTodos());
-
-  // Create a new handler as if opening a new WebUI tab while generation is in
-  // flight.
-  MockPage new_mock_page;
-  EXPECT_CALL(new_mock_page, OnFirstPartyAutoTodosGenerationStateChanged(true));
-
-  auto new_handler = std::make_unique<ContextHubPageHandler>(
-      new_mock_page.BindAndGetRemote(),
-      mojo::PendingReceiver<browser::context_hub::mojom::PageHandler>(),
-      &profile_, nullptr, nullptr);
-  new_mock_page.Flush();
-
-  // Complete generation to ensure all observers receive the false event and
-  // state is cleaned up.
-  EXPECT_CALL(mock_page_, OnFirstPartyAutoTodosGenerationStateChanged(false));
-  EXPECT_CALL(new_mock_page,
-              OnFirstPartyAutoTodosGenerationStateChanged(false));
-  std::move(saved_callback)
-      .Run(personal_context::FetchContextResult(base::unexpected(
-          personal_context::ContextMemoryError::FromExecutionError(
-              personal_context::ContextMemoryError::ExecutionError::
-                  kUnknown))));
-  mock_page_.Flush();
-  new_mock_page.Flush();
-}
-
-TEST(ContextHubMojomTraitsTest, StatusSerialization) {
-  for (auto status : {context_hub::AutoTodoEntry::Status::kActive,
-                      context_hub::AutoTodoEntry::Status::kCompleted,
-                      context_hub::AutoTodoEntry::Status::kDismissed}) {
-    context_hub::AutoTodoEntry::Status output;
-    ASSERT_TRUE(mojo::test::SerializeAndDeserialize<
-                browser::context_hub::mojom::AutoTodoStatus>(status, output));
-    EXPECT_EQ(output, status);
-  }
-}
-
-TEST(ContextHubMojomTraitsTest, GroupTypeSerialization) {
-  for (auto group_type :
-       {context_hub::ThirdPartyData::GroupType::kNoMatch,
-        context_hub::ThirdPartyData::GroupType::kNudgeToClose,
-        context_hub::ThirdPartyData::GroupType::kReadingList,
-        context_hub::ThirdPartyData::GroupType::kUnfinishedAction,
-        context_hub::ThirdPartyData::GroupType::kShoppingCart}) {
-    context_hub::ThirdPartyData::GroupType output;
-    ASSERT_TRUE(
-        mojo::test::SerializeAndDeserialize<
-            browser::context_hub::mojom::AutoTodoGroup>(group_type, output));
-    EXPECT_EQ(output, group_type);
-  }
-}
 
 TEST(ContextHubMojomTraitsTest, GmailReferenceSerialization) {
   context_hub::GmailReference input{
@@ -812,8 +578,9 @@ TEST(ContextHubMojomTraitsTest, SmartSearchResultSerialization_GmailAndPhotos) {
             "https://docs.google.com/document/d/123");
 
   EXPECT_TRUE(output.source_references(1).has_gmail());
-  EXPECT_EQ(output.source_references(1).gmail().message_url(),
-            "https://mail.google.com/mail/u/0/#inbox/456");
+  EXPECT_EQ(
+      output.source_references(1).gmail().message_urls().desktop_web_url(),
+      "https://mail.google.com/mail/u/0/#inbox/456");
   EXPECT_EQ(output.source_references(1).gmail().subject(),
             "Project Discussion");
 
@@ -896,187 +663,6 @@ TEST(ContextHubMojomTraitsTest,
             "renew passport online");
   // A null base::Time round-trips as an unset proto timestamp.
   EXPECT_FALSE(output.source_references(0).search_query().has_timestamp());
-}
-
-TEST(ContextHubMojomTraitsTest, FirstPartyDataSerialization) {
-  context_hub::FirstPartyData input;
-  input.actionable_url = GURL("https://docs.google.com/doc/123");
-  input.source_references.push_back(context_hub::GmailReference{
-      GURL("https://mail.google.com/mail/u/0/#inbox/123"), "Email Subject 1"});
-  input.source_references.push_back(context_hub::GmailReference{
-      GURL("https://mail.google.com/mail/u/0/#inbox/456"), "Email Subject 2"});
-
-  context_hub::FirstPartyData output;
-  ASSERT_TRUE(mojo::test::SerializeAndDeserialize<
-              browser::context_hub::mojom::FirstPartyData>(input, output));
-
-  EXPECT_EQ(output.actionable_url, GURL("https://docs.google.com/doc/123"));
-  ASSERT_EQ(output.source_references.size(), 2u);
-  EXPECT_THAT(output.source_references[0],
-              ::testing::VariantWith<GmailReference>(::testing::FieldsAre(
-                  GURL("https://mail.google.com/mail/u/0/#inbox/123"),
-                  "Email Subject 1")));
-  EXPECT_THAT(output.source_references[1],
-              ::testing::VariantWith<GmailReference>(::testing::FieldsAre(
-                  GURL("https://mail.google.com/mail/u/0/#inbox/456"),
-                  "Email Subject 2")));
-}
-
-TEST(ContextHubMojomTraitsTest, FirstPartyDataSerialization_NullActionableUrl) {
-  const base::Time visit_time =
-      base::Time::FromMillisecondsSinceUnixEpoch(1700000000000);
-  context_hub::FirstPartyData input;
-  input.source_references.push_back(context_hub::ChromeHistoryEntry{
-      .url = GURL("https://example.com/history"),
-      .title = "History Page Title",
-      .visit_timestamp = visit_time,
-  });
-
-  context_hub::FirstPartyData output;
-  ASSERT_TRUE(mojo::test::SerializeAndDeserialize<
-              browser::context_hub::mojom::FirstPartyData>(input, output));
-
-  EXPECT_FALSE(output.actionable_url.has_value());
-  ASSERT_EQ(output.source_references.size(), 1u);
-  EXPECT_THAT(output.source_references[0],
-              ::testing::VariantWith<ChromeHistoryEntry>(
-                  ::testing::FieldsAre(GURL("https://example.com/history"),
-                                       "History Page Title", visit_time)));
-}
-
-TEST(ContextHubMojomTraitsTest, ThirdPartyDataSerialization) {
-  context_hub::ThirdPartyData input;
-  input.tab_id = 98765;
-  input.last_active_timestamp =
-      base::Time::FromMillisecondsSinceUnixEpoch(1700000000000);
-  input.group_type = context_hub::ThirdPartyData::GroupType::kNudgeToClose;
-
-  context_hub::ThirdPartyData output;
-  ASSERT_TRUE(mojo::test::SerializeAndDeserialize<
-              browser::context_hub::mojom::ThirdPartyData>(input, output));
-
-  EXPECT_EQ(output.tab_id, 98765);
-  EXPECT_EQ(output.last_active_timestamp,
-            base::Time::FromMillisecondsSinceUnixEpoch(1700000000000));
-  EXPECT_EQ(output.group_type,
-            context_hub::ThirdPartyData::GroupType::kNudgeToClose);
-}
-
-TEST(ContextHubMojomTraitsTest, AutoTodoDataSerialization_FirstParty) {
-  context_hub::FirstPartyData first_party;
-  first_party.actionable_url = GURL("https://docs.google.com/doc/123");
-  first_party.source_references.push_back(context_hub::GmailReference{
-      GURL("https://mail.google.com/mail/u/0/#inbox/123"), "Email Subject"});
-  std::variant<context_hub::FirstPartyData, context_hub::ThirdPartyData> input =
-      std::move(first_party);
-
-  std::variant<context_hub::FirstPartyData, context_hub::ThirdPartyData> output;
-  ASSERT_TRUE(mojo::test::SerializeAndDeserialize<
-              browser::context_hub::mojom::AutoTodoData>(input, output));
-
-  ASSERT_TRUE(std::holds_alternative<context_hub::FirstPartyData>(output));
-  const auto& out_first_party = std::get<context_hub::FirstPartyData>(output);
-  EXPECT_EQ(out_first_party.actionable_url,
-            GURL("https://docs.google.com/doc/123"));
-  ASSERT_EQ(out_first_party.source_references.size(), 1u);
-  EXPECT_THAT(out_first_party.source_references[0],
-              ::testing::VariantWith<GmailReference>(::testing::FieldsAre(
-                  GURL("https://mail.google.com/mail/u/0/#inbox/123"),
-                  "Email Subject")));
-}
-
-TEST(ContextHubMojomTraitsTest, AutoTodoDataSerialization_ThirdParty) {
-  context_hub::ThirdPartyData third_party;
-  third_party.tab_id = 54321;
-  third_party.last_active_timestamp =
-      base::Time::FromMillisecondsSinceUnixEpoch(1700000000000);
-  third_party.group_type = context_hub::ThirdPartyData::GroupType::kReadingList;
-  std::variant<context_hub::FirstPartyData, context_hub::ThirdPartyData> input =
-      std::move(third_party);
-
-  std::variant<context_hub::FirstPartyData, context_hub::ThirdPartyData> output;
-  ASSERT_TRUE(mojo::test::SerializeAndDeserialize<
-              browser::context_hub::mojom::AutoTodoData>(input, output));
-
-  ASSERT_TRUE(std::holds_alternative<context_hub::ThirdPartyData>(output));
-  const auto& out_third_party = std::get<context_hub::ThirdPartyData>(output);
-  EXPECT_EQ(out_third_party.tab_id, 54321);
-  EXPECT_EQ(out_third_party.last_active_timestamp,
-            base::Time::FromMillisecondsSinceUnixEpoch(1700000000000));
-  EXPECT_EQ(out_third_party.group_type,
-            context_hub::ThirdPartyData::GroupType::kReadingList);
-}
-
-TEST(ContextHubMojomTraitsTest, AutoTodoItemSerialization_FirstPartyData) {
-  context_hub::AutoTodoEntry input;
-  input.id = "todo_1";
-  input.title = "Review Document";
-  input.description = "Review the quarterly report";
-  input.importance_score = 0.95f;
-  input.status = context_hub::AutoTodoEntry::Status::kActive;
-
-  context_hub::FirstPartyData first_party;
-  first_party.actionable_url = GURL("https://docs.google.com/doc/123");
-  first_party.source_references.push_back(context_hub::GmailReference{
-      GURL("https://mail.google.com/mail/u/0/#inbox/123"), "Review Request"});
-  input.data = std::move(first_party);
-
-  context_hub::AutoTodoEntry output;
-  ASSERT_TRUE(mojo::test::SerializeAndDeserialize<
-              browser::context_hub::mojom::AutoTodoItem>(input, output));
-
-  EXPECT_EQ(output.id, input.id);
-  EXPECT_EQ(output.title, input.title);
-  EXPECT_EQ(output.description, input.description);
-  EXPECT_EQ(output.status, context_hub::AutoTodoEntry::Status::kActive);
-  EXPECT_FLOAT_EQ(output.importance_score, 0.95f);
-  ASSERT_TRUE(output.is_first_party());
-  EXPECT_EQ(std::get<context_hub::FirstPartyData>(output.data).actionable_url,
-            GURL("https://docs.google.com/doc/123"));
-  ASSERT_EQ(std::get<context_hub::FirstPartyData>(output.data)
-                .source_references.size(),
-            1u);
-  EXPECT_THAT(
-      std::get<context_hub::FirstPartyData>(output.data).source_references[0],
-      ::testing::VariantWith<GmailReference>(::testing::FieldsAre(
-          GURL("https://mail.google.com/mail/u/0/#inbox/123"),
-          "Review Request")));
-}
-
-TEST(ContextHubMojomTraitsTest, AutoTodoItemSerialization_ThirdPartyData) {
-  context_hub::AutoTodoEntry input;
-  input.id = "todo_2";
-  input.title = "Tab Todo";
-  input.description = "Resume working on tab";
-  input.importance_score = 0.75f;
-  input.status = context_hub::AutoTodoEntry::Status::kCompleted;
-
-  context_hub::ThirdPartyData third_party;
-  third_party.tab_id = 12345;
-  third_party.last_active_timestamp =
-      base::Time::FromMillisecondsSinceUnixEpoch(1700000000000);
-  third_party.group_type =
-      context_hub::ThirdPartyData::GroupType::kUnfinishedAction;
-  input.data = std::move(third_party);
-
-  context_hub::AutoTodoEntry output;
-  ASSERT_TRUE(mojo::test::SerializeAndDeserialize<
-              browser::context_hub::mojom::AutoTodoItem>(input, output));
-
-  EXPECT_EQ(output.id, input.id);
-  EXPECT_EQ(output.title, input.title);
-  EXPECT_EQ(output.description, input.description);
-  EXPECT_EQ(output.status, context_hub::AutoTodoEntry::Status::kCompleted);
-  EXPECT_FLOAT_EQ(output.importance_score, 0.75f);
-  ASSERT_TRUE(output.is_third_party());
-  EXPECT_EQ(output.tab_id(), 12345);
-  EXPECT_EQ(output.group_type(),
-            context_hub::ThirdPartyData::GroupType::kUnfinishedAction);
-  EXPECT_EQ(
-      std::get<context_hub::ThirdPartyData>(output.data).last_active_timestamp,
-      base::Time::FromMillisecondsSinceUnixEpoch(1700000000000));
-  EXPECT_EQ(std::get<context_hub::ThirdPartyData>(output.data).group_type,
-            context_hub::ThirdPartyData::GroupType::kUnfinishedAction);
 }
 
 TEST(ContextHubMojomTraitsTest, EntryTypeSerialization) {
@@ -1199,658 +785,6 @@ TEST(ContextHubMojomTraitsTest, MemoryBankChatMessageSerialization) {
   ASSERT_EQ(assistant_output.citations.size(), 1u);
   EXPECT_EQ(assistant_output.citations[0].title, "Article 1");
   EXPECT_EQ(assistant_output.citations[0].url, GURL("https://example.com/1"));
-}
-
-TEST_F(ContextHubPageHandlerTest, GetAutoTodos_Empty) {
-  base::test::TestFuture<const std::vector<context_hub::AutoTodoEntry>&,
-                         const std::vector<context_hub::AutoTodoEntry>&,
-                         const context_hub::AutoTodosGenerationMetadata&,
-                         const context_hub::AutoTodosGenerationMetadata&>
-      future;
-  handler_->GetAutoTodos(future.GetCallback());
-
-  auto [first_party, third_party, first_party_metadata, third_party_metadata] =
-      future.Take();
-  EXPECT_TRUE(first_party.empty());
-  EXPECT_TRUE(third_party.empty());
-  EXPECT_TRUE(first_party_metadata.last_generation_time.is_null());
-  EXPECT_FALSE(first_party_metadata.has_error);
-  EXPECT_TRUE(third_party_metadata.last_generation_time.is_null());
-  EXPECT_FALSE(third_party_metadata.has_error);
-}
-
-TEST_F(ContextHubPageHandlerTest, GetAutoTodos_WithTodos) {
-  ContextHubService* service =
-      ContextHubServiceFactory::GetForProfile(&profile_);
-  ASSERT_TRUE(service);
-
-  AutoTodoEntry fp_entry;
-  fp_entry.id = "fp_1";
-  fp_entry.title = "First Party Todo";
-  fp_entry.description = "FP Description";
-  fp_entry.importance_score = 0.9f;
-  FirstPartyData fp_data;
-  fp_data.actionable_url = GURL("https://example.com/action");
-  fp_data.source_references = {
-      GmailReference{GURL("https://mail.google.com/123"), "Email Subject 1"}};
-  fp_entry.data = std::move(fp_data);
-
-  base::test::TestFuture<bool> fp_future;
-  service->UpdateAutoTodo(std::move(fp_entry), fp_future.GetCallback());
-  ASSERT_TRUE(fp_future.Get());
-
-  AutoTodoEntry tp_entry;
-  tp_entry.id = "tp_1";
-  tp_entry.title = "Third Party Todo";
-  tp_entry.description = "TP Description";
-  tp_entry.importance_score = 0.5f;
-  tp_entry.data = ThirdPartyData{
-      .tab_id = 42,
-      .group_type = ThirdPartyData::GroupType::kNudgeToClose,
-  };
-
-  base::test::TestFuture<bool> tp_future;
-  service->UpdateAutoTodo(std::move(tp_entry), tp_future.GetCallback());
-  ASSERT_TRUE(tp_future.Get());
-
-  base::test::TestFuture<const std::vector<context_hub::AutoTodoEntry>&,
-                         const std::vector<context_hub::AutoTodoEntry>&,
-                         const context_hub::AutoTodosGenerationMetadata&,
-                         const context_hub::AutoTodosGenerationMetadata&>
-      get_future;
-  handler_->GetAutoTodos(get_future.GetCallback());
-
-  auto [first_party, third_party, first_party_metadata, third_party_metadata] =
-      get_future.Take();
-  ASSERT_EQ(first_party.size(), 1u);
-  EXPECT_EQ(first_party.at(0).id, "fp_1");
-  EXPECT_EQ(first_party.at(0).title, "First Party Todo");
-  EXPECT_EQ(first_party.at(0).description, "FP Description");
-  EXPECT_EQ(first_party.at(0).importance_score, 0.9f);
-  EXPECT_TRUE(first_party.at(0).is_first_party());
-  const auto& fp_res_data = std::get<FirstPartyData>(first_party.at(0).data);
-  EXPECT_EQ(fp_res_data.actionable_url, GURL("https://example.com/action"));
-  ASSERT_EQ(fp_res_data.source_references.size(), 1u);
-  EXPECT_THAT(fp_res_data.source_references[0],
-              ::testing::VariantWith<GmailReference>(::testing::FieldsAre(
-                  GURL("https://mail.google.com/123"), "Email Subject 1")));
-
-  ASSERT_EQ(third_party.size(), 1u);
-  EXPECT_EQ(third_party.at(0).id, "tp_1");
-  EXPECT_EQ(third_party.at(0).title, "Third Party Todo");
-  EXPECT_EQ(third_party.at(0).description, "TP Description");
-  EXPECT_EQ(third_party.at(0).importance_score, 0.5f);
-  EXPECT_TRUE(third_party.at(0).is_third_party());
-  EXPECT_EQ(third_party.at(0).tab_id(), 42);
-  EXPECT_EQ(third_party.at(0).group_type(),
-            ThirdPartyData::GroupType::kNudgeToClose);
-  EXPECT_TRUE(first_party_metadata.last_generation_time.is_null());
-  EXPECT_FALSE(first_party_metadata.has_error);
-  EXPECT_TRUE(third_party_metadata.last_generation_time.is_null());
-  EXPECT_FALSE(third_party_metadata.has_error);
-}
-
-TEST_F(ContextHubPageHandlerTest, GetAutoTodos_ReturnsLastGenerationTimes) {
-  // Before generation, last generation times are null.
-  base::test::TestFuture<const std::vector<context_hub::AutoTodoEntry>&,
-                         const std::vector<context_hub::AutoTodoEntry>&,
-                         const context_hub::AutoTodosGenerationMetadata&,
-                         const context_hub::AutoTodosGenerationMetadata&>
-      initial_future;
-  handler_->GetAutoTodos(initial_future.GetCallback());
-  auto [initial_fp, initial_tp, initial_fp_metadata, initial_tp_metadata] =
-      initial_future.Take();
-  EXPECT_TRUE(initial_fp_metadata.last_generation_time.is_null());
-  EXPECT_FALSE(initial_fp_metadata.has_error);
-  EXPECT_TRUE(initial_tp_metadata.last_generation_time.is_null());
-  EXPECT_FALSE(initial_tp_metadata.has_error);
-
-  // 1. Generate First-Party Auto Todos via ContextHubService.
-  personal_context::proto::AutoTodosResponse response;
-  personal_context::proto::AutoTodoItem* todo = response.add_todos();
-  todo->set_title("Generated Todo");
-  todo->set_description("Generated Description");
-  todo->set_actionable_url("https://example.com/action");
-  todo->set_importance_score(0.85f);
-
-  personal_context::proto::Any any_response;
-  response.SerializeToString(any_response.mutable_value());
-
-  EXPECT_CALL(
-      *GetMockService(),
-      FetchContext(personal_context::proto::CONTEXT_MEMORY_FEATURE_AUTO_TODOS,
-                   _, _, _))
-      .WillOnce(RunOnceCallback<3>(personal_context::FetchContextResult(
-          base::ok(std::move(any_response)))));
-  base::Time fp_generation_time = base::Time::Now();
-  base::test::TestFuture<bool> fp_gen_future;
-  handler_->GenerateFirstPartyAutoTodos(fp_gen_future.GetCallback());
-  EXPECT_TRUE(fp_gen_future.Get());
-
-  // Verify GetAutoTodos returns the updated 1P timestamp and 3P is still null.
-  base::test::TestFuture<const std::vector<context_hub::AutoTodoEntry>&,
-                         const std::vector<context_hub::AutoTodoEntry>&,
-                         const context_hub::AutoTodosGenerationMetadata&,
-                         const context_hub::AutoTodosGenerationMetadata&>
-      after_fp_future;
-  handler_->GetAutoTodos(after_fp_future.GetCallback());
-  auto [after_fp, after_tp, after_fp_metadata, after_tp_metadata] =
-      after_fp_future.Take();
-  EXPECT_EQ(after_fp_metadata.last_generation_time, fp_generation_time);
-  EXPECT_FALSE(after_fp_metadata.has_error);
-  EXPECT_TRUE(after_tp_metadata.last_generation_time.is_null());
-  EXPECT_FALSE(after_tp_metadata.has_error);
-  ASSERT_EQ(after_fp.size(), 1u);
-  EXPECT_EQ(after_fp[0].title, "Generated Todo");
-
-#if !BUILDFLAG(IS_ANDROID)
-  // 2. Generate Third-Party Auto Todos via ContextHubService.
-  EXPECT_CALL(*mock_tab_provider_, GetTabs())
-      .WillOnce(testing::Return(std::vector<content::WebContents*>{}));
-
-  // Fast-forward mock time before 3P generation.
-  task_environment_.FastForwardBy(base::Hours(2));
-  base::Time tp_generation_time = base::Time::Now();
-
-  base::test::TestFuture<bool> tp_gen_future;
-  handler_->GenerateTabBasedTodos(tp_gen_future.GetCallback());
-  EXPECT_TRUE(tp_gen_future.Get());
-
-  // Verify GetAutoTodos returns both updated timestamps.
-  base::test::TestFuture<const std::vector<context_hub::AutoTodoEntry>&,
-                         const std::vector<context_hub::AutoTodoEntry>&,
-                         const context_hub::AutoTodosGenerationMetadata&,
-                         const context_hub::AutoTodosGenerationMetadata&>
-      after_tp_future;
-  handler_->GetAutoTodos(after_tp_future.GetCallback());
-  auto [final_fp, final_tp, final_fp_metadata, final_tp_metadata] =
-      after_tp_future.Take();
-  EXPECT_EQ(final_fp_metadata.last_generation_time, fp_generation_time);
-  EXPECT_FALSE(final_fp_metadata.has_error);
-  EXPECT_EQ(final_tp_metadata.last_generation_time, tp_generation_time);
-  EXPECT_FALSE(final_tp_metadata.has_error);
-#endif
-}
-
-TEST_F(ContextHubPageHandlerTest, GetAutoTodos_ReturnsGenerationErrors) {
-  // 1. Initial error states are false.
-  base::test::TestFuture<const std::vector<context_hub::AutoTodoEntry>&,
-                         const std::vector<context_hub::AutoTodoEntry>&,
-                         const context_hub::AutoTodosGenerationMetadata&,
-                         const context_hub::AutoTodosGenerationMetadata&>
-      initial_future;
-  handler_->GetAutoTodos(initial_future.GetCallback());
-  auto [initial_fp, initial_tp, initial_fp_metadata, initial_tp_metadata] =
-      initial_future.Take();
-  EXPECT_FALSE(initial_fp_metadata.has_error);
-  EXPECT_FALSE(initial_tp_metadata.has_error);
-
-  // 2. Simulate 1P generation failure.
-  personal_context::ContextMemoryError error =
-      personal_context::ContextMemoryError::FromExecutionError(
-          personal_context::ContextMemoryError::ExecutionError::
-              kPermissionDenied);
-  EXPECT_CALL(
-      *GetMockService(),
-      FetchContext(personal_context::proto::CONTEXT_MEMORY_FEATURE_AUTO_TODOS,
-                   _, _, _))
-      .WillOnce(RunOnceCallback<3>(
-          personal_context::FetchContextResult(base::unexpected(error))));
-
-  base::test::TestFuture<bool> fp_gen_future;
-  handler_->GenerateFirstPartyAutoTodos(fp_gen_future.GetCallback());
-  EXPECT_FALSE(fp_gen_future.Get());
-
-  // Verify GetAutoTodos returns has_error = true.
-  base::test::TestFuture<const std::vector<context_hub::AutoTodoEntry>&,
-                         const std::vector<context_hub::AutoTodoEntry>&,
-                         const context_hub::AutoTodosGenerationMetadata&,
-                         const context_hub::AutoTodosGenerationMetadata&>
-      error_future;
-  handler_->GetAutoTodos(error_future.GetCallback());
-  auto [err_fp, err_tp, err_fp_metadata, err_tp_metadata] = error_future.Take();
-  EXPECT_TRUE(err_fp_metadata.has_error);
-  EXPECT_FALSE(err_tp_metadata.has_error);
-
-  // 3. Clear First Party Auto Todos should clear the error.
-  base::test::TestFuture<bool> clear_future;
-  handler_->ClearFirstPartyAutoTodos(clear_future.GetCallback());
-  EXPECT_TRUE(clear_future.Get());
-
-  base::test::TestFuture<const std::vector<context_hub::AutoTodoEntry>&,
-                         const std::vector<context_hub::AutoTodoEntry>&,
-                         const context_hub::AutoTodosGenerationMetadata&,
-                         const context_hub::AutoTodosGenerationMetadata&>
-      after_clear_future;
-  handler_->GetAutoTodos(after_clear_future.GetCallback());
-  auto [cleared_fp, cleared_tp, cleared_fp_metadata, cleared_tp_metadata] =
-      after_clear_future.Take();
-  EXPECT_FALSE(cleared_fp_metadata.has_error);
-  EXPECT_FALSE(cleared_tp_metadata.has_error);
-
-  // 4. Simulate failure again, then successful generation recovers the error
-  // state.
-  EXPECT_CALL(
-      *GetMockService(),
-      FetchContext(personal_context::proto::CONTEXT_MEMORY_FEATURE_AUTO_TODOS,
-                   _, _, _))
-      .WillOnce(RunOnceCallback<3>(
-          personal_context::FetchContextResult(base::unexpected(error))));
-  base::test::TestFuture<bool> fp_fail_future;
-  handler_->GenerateFirstPartyAutoTodos(fp_fail_future.GetCallback());
-  EXPECT_FALSE(fp_fail_future.Get());
-
-  base::test::TestFuture<const std::vector<context_hub::AutoTodoEntry>&,
-                         const std::vector<context_hub::AutoTodoEntry>&,
-                         const context_hub::AutoTodosGenerationMetadata&,
-                         const context_hub::AutoTodosGenerationMetadata&>
-      error2_future;
-  handler_->GetAutoTodos(error2_future.GetCallback());
-  EXPECT_TRUE(std::get<2>(error2_future.Take()).has_error);
-
-  personal_context::proto::AutoTodosResponse response;
-  personal_context::proto::AutoTodoItem* todo = response.add_todos();
-  todo->set_title("Recovered Todo");
-  todo->set_description("Description");
-  todo->set_actionable_url("https://example.com/action");
-  todo->set_importance_score(0.85f);
-  personal_context::proto::Any any_response;
-  response.SerializeToString(any_response.mutable_value());
-
-  EXPECT_CALL(
-      *GetMockService(),
-      FetchContext(personal_context::proto::CONTEXT_MEMORY_FEATURE_AUTO_TODOS,
-                   _, _, _))
-      .WillOnce(RunOnceCallback<3>(personal_context::FetchContextResult(
-          base::ok(std::move(any_response)))));
-  base::test::TestFuture<bool> fp_success_future;
-  handler_->GenerateFirstPartyAutoTodos(fp_success_future.GetCallback());
-  EXPECT_TRUE(fp_success_future.Get());
-
-  base::test::TestFuture<const std::vector<context_hub::AutoTodoEntry>&,
-                         const std::vector<context_hub::AutoTodoEntry>&,
-                         const context_hub::AutoTodosGenerationMetadata&,
-                         const context_hub::AutoTodosGenerationMetadata&>
-      recovered_future;
-  handler_->GetAutoTodos(recovered_future.GetCallback());
-  auto [rec_fp, rec_tp, rec_fp_metadata, rec_tp_metadata] =
-      recovered_future.Take();
-  EXPECT_FALSE(rec_fp_metadata.has_error);
-  EXPECT_FALSE(rec_tp_metadata.has_error);
-}
-
-TEST_F(ContextHubPageHandlerTest, UpdateAutoTodo_Success) {
-  ContextHubService* service =
-      ContextHubServiceFactory::GetForProfile(&profile_);
-  ASSERT_TRUE(service);
-
-  AutoTodoEntry todo;
-  todo.id = "todo_1";
-  todo.title = "Updated Title";
-  todo.description = "Updated Description";
-  todo.importance_score = 0.75f;
-  FirstPartyData fp_data;
-  fp_data.actionable_url = GURL("https://example.com/start");
-  fp_data.source_references = {GmailReference{
-      GURL("https://mail.google.com/mail/u/0/#inbox/abc"), "ABC Subject"}};
-  todo.data = std::move(fp_data);
-
-  base::test::TestFuture<bool> replace_future;
-  handler_->UpdateAutoTodo(std::move(todo), replace_future.GetCallback());
-  EXPECT_TRUE(replace_future.Get());
-
-  base::test::TestFuture<std::vector<AutoTodoEntry>> get_future;
-  service->GetAutoTodos(get_future.GetCallback());
-  auto entries = get_future.Get();
-  ASSERT_EQ(entries.size(), 1u);
-  EXPECT_EQ(entries[0].id, "todo_1");
-  EXPECT_EQ(entries[0].title, "Updated Title");
-  EXPECT_EQ(entries[0].description, "Updated Description");
-  EXPECT_EQ(entries[0].importance_score, 0.75f);
-  EXPECT_TRUE(entries[0].is_first_party());
-  const auto& stored_fp_data = std::get<FirstPartyData>(entries[0].data);
-  EXPECT_EQ(stored_fp_data.actionable_url, GURL("https://example.com/start"));
-  ASSERT_EQ(stored_fp_data.source_references.size(), 1u);
-  EXPECT_THAT(
-      stored_fp_data.source_references[0],
-      ::testing::VariantWith<GmailReference>(::testing::FieldsAre(
-          GURL("https://mail.google.com/mail/u/0/#inbox/abc"), "ABC Subject")));
-}
-
-TEST_F(ContextHubPageHandlerTest, UpdateAutoTodo_ThirdParty_Success) {
-  ContextHubService* service =
-      ContextHubServiceFactory::GetForProfile(&profile_);
-  ASSERT_TRUE(service);
-
-  AutoTodoEntry todo;
-  todo.id = "tp_todo_1";
-  todo.title = "Updated Tab Title";
-  todo.description = "Updated Tab Description";
-  todo.importance_score = 0.85f;
-  ThirdPartyData tp_data;
-  tp_data.tab_id = 999;
-  tp_data.last_active_timestamp =
-      base::Time::FromMillisecondsSinceUnixEpoch(1700000000000);
-  tp_data.group_type = ThirdPartyData::GroupType::kUnfinishedAction;
-  todo.data = std::move(tp_data);
-
-  base::test::TestFuture<bool> replace_future;
-  handler_->UpdateAutoTodo(std::move(todo), replace_future.GetCallback());
-  EXPECT_TRUE(replace_future.Get());
-
-  base::test::TestFuture<std::vector<AutoTodoEntry>> get_future;
-  service->GetAutoTodos(get_future.GetCallback());
-  auto entries = get_future.Get();
-  ASSERT_EQ(entries.size(), 1u);
-  EXPECT_EQ(entries[0].id, "tp_todo_1");
-  EXPECT_EQ(entries[0].title, "Updated Tab Title");
-  EXPECT_EQ(entries[0].description, "Updated Tab Description");
-  EXPECT_EQ(entries[0].importance_score, 0.85f);
-  EXPECT_TRUE(entries[0].is_third_party());
-  EXPECT_EQ(entries[0].tab_id(), 999);
-  EXPECT_EQ(entries[0].group_type(),
-            ThirdPartyData::GroupType::kUnfinishedAction);
-}
-
-TEST_F(ContextHubPageHandlerTest, ClearFirstPartyAutoTodos) {
-  ContextHubService* service =
-      ContextHubServiceFactory::GetForProfile(&profile_);
-  ASSERT_TRUE(service);
-
-  AutoTodoEntry fp_entry;
-  fp_entry.id = "fp_1";
-  fp_entry.title = "Workspace Todo";
-  fp_entry.data = FirstPartyData{};
-
-  AutoTodoEntry tp_entry;
-  tp_entry.id = "tp_1";
-  tp_entry.title = "Browser Todo";
-  tp_entry.data = ThirdPartyData{.tab_id = 123};
-
-  base::test::TestFuture<bool> add_future1, add_future2;
-  service->UpdateAutoTodo(std::move(fp_entry), add_future1.GetCallback());
-  EXPECT_TRUE(add_future1.Get());
-  service->UpdateAutoTodo(std::move(tp_entry), add_future2.GetCallback());
-  EXPECT_TRUE(add_future2.Get());
-
-  base::test::TestFuture<bool> clear_future;
-  handler_->ClearFirstPartyAutoTodos(clear_future.GetCallback());
-  EXPECT_TRUE(clear_future.Get());
-
-  base::test::TestFuture<std::vector<AutoTodoEntry>> get_future;
-  service->GetAutoTodos(get_future.GetCallback());
-  auto entries = get_future.Get();
-  ASSERT_EQ(entries.size(), 1u);
-  EXPECT_EQ(entries[0].id, "tp_1");
-}
-
-TEST_F(ContextHubPageHandlerTest, ClearThirdPartyAutoTodos) {
-  ContextHubService* service =
-      ContextHubServiceFactory::GetForProfile(&profile_);
-  ASSERT_TRUE(service);
-
-  AutoTodoEntry fp_entry;
-  fp_entry.id = "fp_1";
-  fp_entry.title = "Workspace Todo";
-  fp_entry.data = FirstPartyData{};
-
-  AutoTodoEntry tp_entry;
-  tp_entry.id = "tp_1";
-  tp_entry.title = "Browser Todo";
-  tp_entry.data = ThirdPartyData{.tab_id = 123};
-
-  base::test::TestFuture<bool> add_future1, add_future2;
-  service->UpdateAutoTodo(std::move(fp_entry), add_future1.GetCallback());
-  EXPECT_TRUE(add_future1.Get());
-  service->UpdateAutoTodo(std::move(tp_entry), add_future2.GetCallback());
-  EXPECT_TRUE(add_future2.Get());
-
-  base::test::TestFuture<bool> clear_future;
-  handler_->ClearThirdPartyAutoTodos(clear_future.GetCallback());
-  EXPECT_TRUE(clear_future.Get());
-
-  base::test::TestFuture<std::vector<AutoTodoEntry>> get_future;
-  service->GetAutoTodos(get_future.GetCallback());
-  auto entries = get_future.Get();
-  ASSERT_EQ(entries.size(), 1u);
-  EXPECT_EQ(entries[0].id, "fp_1");
-}
-
-TEST_F(ContextHubPageHandlerTest, OnAutoTodosChanged) {
-  ContextHubService* service =
-      ContextHubServiceFactory::GetForProfile(&profile_);
-  ASSERT_TRUE(service);
-
-  AutoTodoEntry entry;
-  entry.id = "todo_1";
-  entry.title = "Test Title";
-  entry.description = "Test Description";
-  entry.importance_score = 0.8f;
-
-  base::test::TestFuture<std::vector<AutoTodoEntry>> future;
-  EXPECT_CALL(mock_page_, OnAutoTodosChanged(_))
-      .WillOnce([&future](const std::vector<AutoTodoEntry>& todos) {
-        future.SetValue(todos);
-      });
-
-  service->UpdateAutoTodo(std::move(entry), base::DoNothing());
-
-  auto todos = future.Take();
-  ASSERT_EQ(todos.size(), 1u);
-  EXPECT_EQ(todos[0].id, "todo_1");
-  EXPECT_EQ(todos[0].title, "Test Title");
-  EXPECT_EQ(todos[0].description, "Test Description");
-  EXPECT_EQ(todos[0].importance_score, 0.8f);
-}
-
-TEST_F(ContextHubPageHandlerTest, GetAutoTodos_IncludesDismissedTodos) {
-  ContextHubService* service =
-      ContextHubServiceFactory::GetForProfile(&profile_);
-  ASSERT_TRUE(service);
-
-  AutoTodoEntry active_entry;
-  active_entry.id = "active_1";
-  active_entry.status = AutoTodoEntry::Status::kActive;
-  active_entry.data = FirstPartyData{
-      .actionable_url = GURL("https://example.com/action"),
-  };
-
-  AutoTodoEntry dismissed_entry;
-  dismissed_entry.id = "dismissed_1";
-  dismissed_entry.status = AutoTodoEntry::Status::kDismissed;
-  dismissed_entry.data = FirstPartyData{
-      .actionable_url = GURL("https://example.com/action2"),
-  };
-
-  AutoTodoEntry completed_entry;
-  completed_entry.id = "completed_1";
-  completed_entry.status = AutoTodoEntry::Status::kCompleted;
-  completed_entry.data = ThirdPartyData{
-      .tab_id = 12345,
-  };
-
-  // Add Todos to the store.
-  base::test::TestFuture<bool> active_future;
-  service->UpdateAutoTodo(std::move(active_entry), active_future.GetCallback());
-  ASSERT_TRUE(active_future.Get());
-
-  base::test::TestFuture<bool> dismissed_future;
-  service->UpdateAutoTodo(std::move(dismissed_entry),
-                          dismissed_future.GetCallback());
-  ASSERT_TRUE(dismissed_future.Get());
-
-  base::test::TestFuture<bool> completed_future;
-  service->UpdateAutoTodo(std::move(completed_entry),
-                          completed_future.GetCallback());
-  ASSERT_TRUE(completed_future.Get());
-
-  // Verify that GetAutoTodos returns both active and dismissed todos to WebUI.
-  base::test::TestFuture<const std::vector<context_hub::AutoTodoEntry>&,
-                         const std::vector<context_hub::AutoTodoEntry>&,
-                         const context_hub::AutoTodosGenerationMetadata&,
-                         const context_hub::AutoTodosGenerationMetadata&>
-      get_future;
-  handler_->GetAutoTodos(get_future.GetCallback());
-
-  auto [first_party, third_party, first_party_metadata, third_party_metadata] =
-      get_future.Take();
-  ASSERT_EQ(first_party.size(), 2u);
-  std::vector<std::string> first_party_ids = {first_party.at(0).id,
-                                              first_party.at(1).id};
-  EXPECT_THAT(first_party_ids,
-              testing::UnorderedElementsAre("active_1", "dismissed_1"));
-  ASSERT_EQ(third_party.size(), 1u);
-  EXPECT_EQ(third_party.at(0).id, "completed_1");
-  EXPECT_TRUE(first_party_metadata.last_generation_time.is_null());
-  EXPECT_FALSE(first_party_metadata.has_error);
-  EXPECT_TRUE(third_party_metadata.last_generation_time.is_null());
-  EXPECT_FALSE(third_party_metadata.has_error);
-
-  // Verify that the dismissed item is still in the cache/store.
-  base::test::TestFuture<std::vector<AutoTodoEntry>> service_get_future;
-  service->GetAutoTodos(service_get_future.GetCallback());
-  auto all_cached_entries = service_get_future.Get();
-  EXPECT_EQ(all_cached_entries.size(), 3u);
-}
-
-TEST_F(ContextHubPageHandlerTest, OnAutoTodosChanged_IncludesDismissedTodos) {
-  ContextHubService* service =
-      ContextHubServiceFactory::GetForProfile(&profile_);
-  ASSERT_TRUE(service);
-
-  // Updating the todo to dismissed should notify the page with the dismissed
-  // todo.
-  AutoTodoEntry dismissed_entry;
-  dismissed_entry.id = "todo_1";
-  dismissed_entry.status = AutoTodoEntry::Status::kDismissed;
-  dismissed_entry.data = FirstPartyData{
-      .actionable_url = GURL("https://example.com/action"),
-  };
-
-  base::test::TestFuture<std::vector<AutoTodoEntry>> dismissed_notify_future;
-  EXPECT_CALL(mock_page_, OnAutoTodosChanged(_))
-      .WillOnce([&dismissed_notify_future](
-                    const std::vector<AutoTodoEntry>& updated_todos) {
-        dismissed_notify_future.SetValue(updated_todos);
-      });
-
-  base::test::TestFuture<bool> replace_future;
-  handler_->UpdateAutoTodo(std::move(dismissed_entry),
-                           replace_future.GetCallback());
-  EXPECT_TRUE(replace_future.Get());
-
-  auto updated_todos = dismissed_notify_future.Take();
-  ASSERT_EQ(updated_todos.size(), 1u);
-  EXPECT_EQ(updated_todos[0].id, "todo_1");
-  EXPECT_EQ(updated_todos[0].status, AutoTodoEntry::Status::kDismissed);
-
-  // Verify that the dismissed item is in the cache.
-  base::test::TestFuture<std::vector<AutoTodoEntry>> cache_future;
-  service->GetAutoTodos(cache_future.GetCallback());
-  auto cached_items = cache_future.Get();
-  ASSERT_EQ(cached_items.size(), 1u);
-  EXPECT_EQ(cached_items[0].id, "todo_1");
-  EXPECT_EQ(cached_items[0].status, AutoTodoEntry::Status::kDismissed);
-}
-
-TEST_F(ContextHubPageHandlerTest, GetAutoTodos_IncludesChromeHistoryTodos) {
-  ContextHubService* service =
-      ContextHubServiceFactory::GetForProfile(&profile_);
-  ASSERT_TRUE(service);
-
-  AutoTodoEntry gmail_entry;
-  gmail_entry.id = "gmail_1";
-  gmail_entry.title = "Gmail Todo";
-  gmail_entry.data = FirstPartyData{
-      .source_references = {GmailReference{
-          GURL("https://mail.google.com/mail/u/0/#inbox/123"), "Subject"}},
-      .actionable_url = GURL("https://example.com/action"),
-  };
-
-  AutoTodoEntry history_entry;
-  history_entry.id = "history_1";
-  history_entry.title = "History Todo";
-  history_entry.data = FirstPartyData{
-      .source_references = {ChromeHistoryEntry{
-          GURL("https://example.com/history"), "History Title",
-          base::Time::FromMillisecondsSinceUnixEpoch(1700000000000)}},
-  };
-
-  base::test::TestFuture<bool> gmail_future;
-  service->UpdateAutoTodo(std::move(gmail_entry), gmail_future.GetCallback());
-  ASSERT_TRUE(gmail_future.Get());
-
-  base::test::TestFuture<bool> history_future;
-  service->UpdateAutoTodo(std::move(history_entry),
-                          history_future.GetCallback());
-  ASSERT_TRUE(history_future.Get());
-
-  // Verify that `GetAutoTodos()` returns both Gmail and Chrome history todos.
-  base::test::TestFuture<const std::vector<context_hub::AutoTodoEntry>&,
-                         const std::vector<context_hub::AutoTodoEntry>&,
-                         const context_hub::AutoTodosGenerationMetadata&,
-                         const context_hub::AutoTodosGenerationMetadata&>
-      get_future;
-  handler_->GetAutoTodos(get_future.GetCallback());
-
-  auto [first_party, third_party, first_party_metadata, third_party_metadata] =
-      get_future.Take();
-  ASSERT_EQ(first_party.size(), 2u);
-  std::vector<std::string> first_party_ids = {first_party.at(0).id,
-                                              first_party.at(1).id};
-  EXPECT_THAT(first_party_ids,
-              testing::UnorderedElementsAre("gmail_1", "history_1"));
-  EXPECT_TRUE(third_party.empty());
-}
-
-TEST_F(ContextHubPageHandlerTest,
-       OnAutoTodosChanged_IncludesChromeHistoryTodos) {
-  personal_context::proto::AutoTodosResponse response;
-
-  personal_context::proto::AutoTodoItem* gmail_todo = response.add_todos();
-  gmail_todo->set_title("Gmail Todo");
-  gmail_todo->set_actionable_url("https://example.com/action");
-  personal_context::proto::SourceReference* gmail_ref =
-      gmail_todo->add_source_references();
-  gmail_ref->mutable_gmail()->set_message_url(
-      "https://mail.google.com/mail/u/0/#inbox/123");
-  gmail_ref->mutable_gmail()->set_subject("Subject");
-
-  personal_context::proto::AutoTodoItem* history_todo = response.add_todos();
-  history_todo->set_title("History Todo");
-  personal_context::proto::SourceReference* history_ref =
-      history_todo->add_source_references();
-  history_ref->mutable_chrome_history_entry()->set_url(
-      "https://example.com/history");
-  history_ref->mutable_chrome_history_entry()->set_title("History Page");
-  history_ref->mutable_chrome_history_entry()
-      ->mutable_visit_timestamp()
-      ->set_seconds(1700000000);
-
-  personal_context::proto::Any any_response;
-  response.SerializeToString(any_response.mutable_value());
-
-  EXPECT_CALL(
-      *GetMockService(),
-      FetchContext(personal_context::proto::CONTEXT_MEMORY_FEATURE_AUTO_TODOS,
-                   _, _, _))
-      .WillOnce(RunOnceCallback<3>(personal_context::FetchContextResult(
-          base::ok(std::move(any_response)))));
-
-  EXPECT_CALL(mock_page_, OnFirstPartyAutoTodosGenerationStateChanged(true));
-  EXPECT_CALL(mock_page_, OnAutoTodosChanged(Not(IsEmpty())))
-      .WillOnce([](const std::vector<context_hub::AutoTodoEntry>& todos) {
-        ASSERT_EQ(todos.size(), 2u);
-        std::vector<std::string> titles = {todos[0].title, todos[1].title};
-        EXPECT_THAT(titles, testing::UnorderedElementsAre("Gmail Todo",
-                                                          "History Todo"));
-      });
-  EXPECT_CALL(mock_page_, OnFirstPartyAutoTodosGenerationStateChanged(false));
-
-  base::test::TestFuture<bool> future;
-  handler_->GenerateFirstPartyAutoTodos(future.GetCallback());
-  EXPECT_TRUE(future.Get());
-  mock_page_.Flush();
 }
 
 TEST_F(ContextHubPageHandlerTest, GetAllMemoryBankEntries_Empty) {
@@ -2144,42 +1078,9 @@ TEST_F(ContextHubPageHandlerTest, SwitchToTab) {
 }
 
 TEST_F(ContextHubPageHandlerTest, CloseTab) {
-  ContextHubService* service =
-      ContextHubServiceFactory::GetForProfile(&profile_);
-  ASSERT_TRUE(service);
-
-  AutoTodoEntry entry;
-  entry.id = "tp_1";
-  entry.title = "Tab Todo";
-  entry.status = AutoTodoEntry::Status::kActive;
-  entry.data = ThirdPartyData{
-      .tab_id = 42,
-      .group_type = ThirdPartyData::GroupType::kNudgeToClose,
-  };
-
-  // Add the auto todo entry to cache.
-  base::test::TestFuture<bool> bool_future;
-  service->UpdateAutoTodo(std::move(entry), bool_future.GetCallback());
-  ASSERT_TRUE(bool_future.Get());
-  mock_page_.Flush();
-
   EXPECT_CALL(*mock_tab_provider_, CloseTab(42)).Times(1);
 
-  base::test::TestFuture<std::vector<AutoTodoEntry>> notify_future;
-  EXPECT_CALL(mock_page_, OnAutoTodosChanged(_))
-      .WillOnce([&notify_future](const std::vector<AutoTodoEntry>& todos) {
-        notify_future.SetValue(todos);
-      });
-
   handler_->CloseTab(42);
-
-  // Verify that the WebUI is notified with an empty list.
-  auto updated_todos = notify_future.Take();
-  EXPECT_TRUE(updated_todos.empty());
-
-  base::test::TestFuture<std::vector<AutoTodoEntry>> get_future;
-  service->GetAutoTodos(get_future.GetCallback());
-  EXPECT_TRUE(get_future.Get().empty());
 }
 
 TEST_F(ContextHubPageHandlerTest, GetTabs_NoTabs) {
@@ -2526,28 +1427,6 @@ TEST_F(ContextHubPageHandlerTest, ReplaceTabGroups_EmptyClearsStore) {
   service->GetTabGroups(stored_future.GetCallback());
   EXPECT_THAT(stored_future.Get(), IsEmpty());
 }
-
-TEST_F(ContextHubPageHandlerTest, GenerateTabBasedTodos) {
-  std::vector<std::unique_ptr<content::WebContents>> test_tabs;
-  std::vector<content::WebContents*> raw_test_tabs;
-  auto tab =
-      content::WebContentsTester::CreateTestWebContents(&profile_, nullptr);
-  sessions::SessionTabHelper::CreateForWebContents(
-      tab.get(), sessions::SessionTabHelper::DelegateLookup());
-  raw_test_tabs.push_back(tab.get());
-  test_tabs.push_back(std::move(tab));
-
-  EXPECT_CALL(*mock_tab_provider_, GetTabs())
-      .WillOnce(testing::Return(raw_test_tabs));
-
-  EXPECT_CALL(mock_page_, OnAutoTodosChanged(_)).Times(0);
-  EXPECT_CALL(mock_page_, OnThirdPartyAutoTodosGenerationStateChanged(_))
-      .Times(0);
-
-  base::test::TestFuture<bool> future;
-  handler_->GenerateTabBasedTodos(future.GetCallback());
-  EXPECT_TRUE(future.Get());
-}
 #endif
 
 TEST_F(ContextHubPageHandlerTest, ClearTabGroupChatHistory) {
@@ -2727,6 +1606,70 @@ TEST_F(ContextHubPageHandlerTest, GetAndClearMemoryBankChatHistory) {
   handler_->ClearMemoryBankChatHistory(clear_future.GetCallback());
   EXPECT_TRUE(clear_future.Wait());
   EXPECT_TRUE(service->GetMemoryBankChatHistory().empty());
+}
+
+TEST_F(ContextHubPageHandlerTest, ClearTodoFeedbacks) {
+  ContextHubService* service =
+      ContextHubServiceFactory::GetForProfile(&profile_);
+  ASSERT_TRUE(service);
+
+  // Add a feedback item.
+  auto feedback = browser::context_hub::mojom::AutoTodoItemFeedback::New();
+  feedback->todo_id = "todo_1";
+  feedback->liked = true;
+
+  base::test::TestFuture<void> set_future;
+  handler_->SetTodoFeedback(std::move(feedback), set_future.GetCallback());
+  EXPECT_TRUE(set_future.Wait());
+  // Verify that the feedback item was added.
+  EXPECT_EQ(1u, service->GetTodoFeedbacks().size());
+
+  base::test::TestFuture<void> clear_future;
+  handler_->ClearTodoFeedbacks(clear_future.GetCallback());
+  EXPECT_TRUE(clear_future.Wait());
+  // Verify that the feedback item was cleared.
+  EXPECT_TRUE(service->GetTodoFeedbacks().empty());
+}
+
+TEST_F(ContextHubPageHandlerTest, DeleteTodoFeedback) {
+  ContextHubService* service =
+      ContextHubServiceFactory::GetForProfile(&profile_);
+  ASSERT_TRUE(service);
+
+  auto feedback1 = browser::context_hub::mojom::AutoTodoItemFeedback::New();
+  feedback1->todo_id = "todo_1";
+  feedback1->liked = true;
+
+  auto feedback2 = browser::context_hub::mojom::AutoTodoItemFeedback::New();
+  feedback2->todo_id = "todo_2";
+  feedback2->liked = false;
+
+  // Add two feedback items.
+  base::test::TestFuture<void> set_future1;
+  handler_->SetTodoFeedback(std::move(feedback1), set_future1.GetCallback());
+  EXPECT_TRUE(set_future1.Wait());
+
+  base::test::TestFuture<void> set_future2;
+  handler_->SetTodoFeedback(std::move(feedback2), set_future2.GetCallback());
+  EXPECT_TRUE(set_future2.Wait());
+
+  // Verify that the feedback items were added.
+  EXPECT_EQ(2u, service->GetTodoFeedbacks().size());
+
+  base::test::TestFuture<void> clear_future;
+  handler_->DeleteTodoFeedback("todo_1", clear_future.GetCallback());
+  EXPECT_TRUE(clear_future.Wait());
+
+  // Verify that the feedback item for todo_1 was cleared.
+  base::test::TestFuture<
+      std::vector<browser::context_hub::mojom::AutoTodoItemFeedbackPtr>>
+      get_future;
+  handler_->GetTodoFeedbacks(get_future.GetCallback());
+  std::vector<browser::context_hub::mojom::AutoTodoItemFeedbackPtr> feedbacks =
+      get_future.Take();
+  ASSERT_EQ(1u, feedbacks.size());
+  EXPECT_EQ("todo_2", feedbacks[0]->todo_id);
+  EXPECT_FALSE(feedbacks[0]->liked);
 }
 
 TEST_F(ContextHubPageHandlerTest, ClearTabGroups) {
@@ -2949,70 +1892,6 @@ TEST_F(ContextHubPageHandlerTest, AskGeminiWithContext_WithImageEntry) {
   EXPECT_EQ(response.citations[0].image_url,
             GURL("https://example.com/diagram.png"));
   EXPECT_TRUE(service->GetMemoryBankChatHistory().empty());
-}
-
-TEST_F(ContextHubPageHandlerTest, ClearTodoFeedbacks) {
-  ContextHubService* service =
-      ContextHubServiceFactory::GetForProfile(&profile_);
-  ASSERT_TRUE(service);
-
-  // Add a feedback item.
-  auto feedback = browser::context_hub::mojom::AutoTodoItemFeedback::New();
-  feedback->todo_id = "todo_1";
-  feedback->liked = true;
-
-  base::test::TestFuture<void> set_future;
-  handler_->SetTodoFeedback(std::move(feedback), set_future.GetCallback());
-  EXPECT_TRUE(set_future.Wait());
-  // Verify that the feedback item was added.
-  EXPECT_EQ(1u, service->GetTodoFeedbacks().size());
-
-  base::test::TestFuture<void> clear_future;
-  handler_->ClearTodoFeedbacks(clear_future.GetCallback());
-  EXPECT_TRUE(clear_future.Wait());
-  // Verify that the feedback item was cleared.
-  EXPECT_TRUE(service->GetTodoFeedbacks().empty());
-}
-
-TEST_F(ContextHubPageHandlerTest, DeleteTodoFeedback) {
-  ContextHubService* service =
-      ContextHubServiceFactory::GetForProfile(&profile_);
-  ASSERT_TRUE(service);
-
-  auto feedback1 = browser::context_hub::mojom::AutoTodoItemFeedback::New();
-  feedback1->todo_id = "todo_1";
-  feedback1->liked = true;
-
-  auto feedback2 = browser::context_hub::mojom::AutoTodoItemFeedback::New();
-  feedback2->todo_id = "todo_2";
-  feedback2->liked = false;
-
-  // Add two feedback items.
-  base::test::TestFuture<void> set_future1;
-  handler_->SetTodoFeedback(std::move(feedback1), set_future1.GetCallback());
-  EXPECT_TRUE(set_future1.Wait());
-
-  base::test::TestFuture<void> set_future2;
-  handler_->SetTodoFeedback(std::move(feedback2), set_future2.GetCallback());
-  EXPECT_TRUE(set_future2.Wait());
-
-  // Verify that the feedback items were added.
-  EXPECT_EQ(2u, service->GetTodoFeedbacks().size());
-
-  base::test::TestFuture<void> clear_future;
-  handler_->DeleteTodoFeedback("todo_1", clear_future.GetCallback());
-  EXPECT_TRUE(clear_future.Wait());
-
-  // Verify that the feedback item for todo_1 was cleared.
-  base::test::TestFuture<
-      std::vector<browser::context_hub::mojom::AutoTodoItemFeedbackPtr>>
-      get_future;
-  handler_->GetTodoFeedbacks(get_future.GetCallback());
-  std::vector<browser::context_hub::mojom::AutoTodoItemFeedbackPtr> feedbacks =
-      get_future.Take();
-  ASSERT_EQ(1u, feedbacks.size());
-  EXPECT_EQ("todo_2", feedbacks[0]->todo_id);
-  EXPECT_FALSE(feedbacks[0]->liked);
 }
 
 namespace {
@@ -3637,6 +2516,229 @@ TEST_F(ContextHubPageHandlerTest, ExecuteSmartSearch_EmptyResults) {
   EXPECT_TRUE(results.empty());
 }
 
+TEST_F(ContextHubPageHandlerTest,
+       GetProjectResume_ReturnsCardsUsesCacheAndForceRefreshes) {
+  personal_context::proto::ProjectResumeResponse first_response;
+  personal_context::proto::ProjectCard* card = first_response.add_cards();
+  card->set_card_id("area_oncall");
+  card->set_title("  CMS Oncall  ");
+  card->set_kind(personal_context::proto::ProjectCard::KIND_AREA);
+  card->set_status(personal_context::proto::ProjectCard::STATUS_WAITING);
+  card->set_score(0.8f);
+  card->mutable_last_activity_date()->set_year(2026);
+  card->mutable_last_activity_date()->set_month(11);
+  card->mutable_last_activity_date()->set_day(18);
+
+  personal_context::proto::Any first_any;
+  first_response.SerializeToString(first_any.mutable_value());
+
+  personal_context::proto::ProjectResumeResponse refreshed_response;
+  refreshed_response.add_cards()->set_title("Refreshed");
+  personal_context::proto::Any refreshed_any;
+  refreshed_response.SerializeToString(refreshed_any.mutable_value());
+
+  EXPECT_CALL(
+      *GetMockService(),
+      FetchContext(
+          personal_context::proto::CONTEXT_MEMORY_FEATURE_PROJECT_RESUME, _, _,
+          _))
+      .WillOnce(RunOnceCallback<3>(
+          personal_context::FetchContextResult(base::ok(first_any))))
+      .WillOnce(RunOnceCallback<3>(
+          personal_context::FetchContextResult(base::ok(refreshed_any))));
+
+  base::test::TestFuture<browser::context_hub::mojom::ProjectResumeResultPtr>
+      first_future;
+  handler_->GetProjectResume(/*force_refresh=*/false,
+                             first_future.GetCallback());
+  browser::context_hub::mojom::ProjectResumeResultPtr first =
+      first_future.Take();
+  ASSERT_TRUE(first);
+  EXPECT_FALSE(first->has_error);
+  ASSERT_TRUE(first->last_updated_time.has_value());
+  EXPECT_FALSE(first->last_updated_time->is_null());
+  ASSERT_EQ(first->cards.size(), 1u);
+  EXPECT_EQ(first->cards[0].card_id(), "area_oncall");
+  EXPECT_EQ(first->cards[0].title(), "CMS Oncall");
+  EXPECT_EQ(first->cards[0].kind(),
+            personal_context::proto::ProjectCard::KIND_AREA);
+
+  // Second non-forced call is served from cache without another RPC.
+  base::test::TestFuture<browser::context_hub::mojom::ProjectResumeResultPtr>
+      cached_future;
+  handler_->GetProjectResume(/*force_refresh=*/false,
+                             cached_future.GetCallback());
+  browser::context_hub::mojom::ProjectResumeResultPtr cached =
+      cached_future.Take();
+  ASSERT_TRUE(cached);
+  ASSERT_EQ(cached->cards.size(), 1u);
+  EXPECT_EQ(cached->cards[0].title(), "CMS Oncall");
+
+  // Forced call hits the server again.
+  base::test::TestFuture<browser::context_hub::mojom::ProjectResumeResultPtr>
+      refreshed_future;
+  handler_->GetProjectResume(/*force_refresh=*/true,
+                             refreshed_future.GetCallback());
+  browser::context_hub::mojom::ProjectResumeResultPtr refreshed =
+      refreshed_future.Take();
+  ASSERT_TRUE(refreshed);
+  ASSERT_EQ(refreshed->cards.size(), 1u);
+  EXPECT_EQ(refreshed->cards[0].title(), "Refreshed");
+}
+
+TEST_F(ContextHubPageHandlerTest, GetProjectResume_ErrorReturnsHasError) {
+  EXPECT_CALL(
+      *GetMockService(),
+      FetchContext(
+          personal_context::proto::CONTEXT_MEMORY_FEATURE_PROJECT_RESUME, _, _,
+          _))
+      .WillOnce(RunOnceCallback<3>(
+          personal_context::FetchContextResult(base::unexpected(
+              personal_context::ContextMemoryError::FromExecutionError(
+                  personal_context::ContextMemoryError::ExecutionError::
+                      kGenericFailure)))));
+
+  base::test::TestFuture<browser::context_hub::mojom::ProjectResumeResultPtr>
+      future;
+  handler_->GetProjectResume(/*force_refresh=*/false, future.GetCallback());
+  browser::context_hub::mojom::ProjectResumeResultPtr result = future.Take();
+  ASSERT_TRUE(result);
+  EXPECT_TRUE(result->has_error);
+  EXPECT_TRUE(result->cards.empty());
+  EXPECT_FALSE(result->last_updated_time.has_value());
+}
+
+TEST_F(ContextHubPageHandlerTest, ProjectCardMojomTraitsRoundTrip) {
+  personal_context::proto::ProjectCard input;
+  input.set_card_id("proj_launch");
+  input.set_title("Project Resume");
+  input.set_summary("In review");
+  input.set_kind(personal_context::proto::ProjectCard::KIND_PROJECT);
+  input.set_status(personal_context::proto::ProjectCard::STATUS_ACTIVE);
+  input.set_score(0.75f);
+  input.set_user_focus("Client owner");
+  input.mutable_last_activity_date()->set_year(2026);
+  input.mutable_last_activity_date()->set_month(12);
+  input.mutable_last_activity_date()->set_day(4);
+
+  personal_context::proto::ProjectCard::PendingAction* action =
+      input.add_pending_actions();
+  action->set_text("Review CL");
+  action->set_type(
+      personal_context::proto::ProjectCard::PendingAction::TYPE_REVIEW);
+  personal_context::proto::DriveFile* drive =
+      action->add_source_references()->mutable_drive();
+  drive->set_name("Design Doc");
+  drive->set_url("https://docs.google.com/document/d/123");
+
+  personal_context::proto::ProjectCard::Highlight* highlight =
+      input.add_highlights();
+  highlight->set_text("Tests passed");
+  personal_context::proto::GmailReference* gmail =
+      highlight->add_source_references()->mutable_gmail();
+  gmail->set_subject("Re: Launch");
+  gmail->mutable_message_urls()->set_desktop_web_url(
+      "https://mail.google.com/mail/#all/abc");
+
+  personal_context::proto::ProjectCard::Resource* resource =
+      input.add_resources();
+  resource->set_reason("Main tracker");
+  personal_context::proto::ChromeHistoryEntry* history =
+      resource->mutable_source_reference()->mutable_chrome_history_entry();
+  history->set_title("Bug Tracker");
+  history->set_url("https://example.com/bug");
+
+  personal_context::proto::ProjectCard output;
+  ASSERT_TRUE(mojo::test::SerializeAndDeserialize<
+              browser::context_hub::mojom::ProjectCard>(input, output));
+
+  EXPECT_EQ(output.card_id(), "proj_launch");
+  EXPECT_EQ(output.title(), "Project Resume");
+  EXPECT_EQ(output.summary(), "In review");
+  EXPECT_EQ(output.kind(), personal_context::proto::ProjectCard::KIND_PROJECT);
+  EXPECT_EQ(output.status(),
+            personal_context::proto::ProjectCard::STATUS_ACTIVE);
+  EXPECT_FLOAT_EQ(output.score(), 0.75f);
+  EXPECT_EQ(output.user_focus(), "Client owner");
+  ASSERT_TRUE(output.has_last_activity_date());
+  EXPECT_EQ(output.last_activity_date().year(), 2026);
+  EXPECT_EQ(output.last_activity_date().month(), 12);
+  EXPECT_EQ(output.last_activity_date().day(), 4);
+
+  ASSERT_EQ(output.pending_actions_size(), 1);
+  EXPECT_EQ(output.pending_actions(0).text(), "Review CL");
+  EXPECT_EQ(output.pending_actions(0).type(),
+            personal_context::proto::ProjectCard::PendingAction::TYPE_REVIEW);
+  ASSERT_EQ(output.pending_actions(0).source_references_size(), 1);
+  EXPECT_EQ(output.pending_actions(0).source_references(0).drive().name(),
+            "Design Doc");
+  EXPECT_EQ(output.pending_actions(0).source_references(0).drive().url(),
+            "https://docs.google.com/document/d/123");
+
+  ASSERT_EQ(output.highlights_size(), 1);
+  EXPECT_EQ(output.highlights(0).text(), "Tests passed");
+  ASSERT_EQ(output.highlights(0).source_references_size(), 1);
+  EXPECT_EQ(output.highlights(0).source_references(0).gmail().subject(),
+            "Re: Launch");
+  EXPECT_EQ(output.highlights(0)
+                .source_references(0)
+                .gmail()
+                .message_urls()
+                .desktop_web_url(),
+            "https://mail.google.com/mail/#all/abc");
+
+  ASSERT_EQ(output.resources_size(), 1);
+  EXPECT_EQ(output.resources(0).reason(), "Main tracker");
+  EXPECT_EQ(output.resources(0).source_reference().chrome_history_entry().url(),
+            "https://example.com/bug");
+
+  // Also verify cards without `last_activity_date` and legacy `message_url`.
+  personal_context::proto::ProjectCard minimal;
+  minimal.set_card_id("card_2");
+  minimal.set_title("Minimal");
+  personal_context::proto::GmailReference* legacy_gmail =
+      minimal.add_source_references()->mutable_gmail();
+  legacy_gmail->set_subject("Legacy");
+  legacy_gmail->set_message_url("https://mail.google.com/mail/#all/legacy");
+
+  personal_context::proto::ProjectCard minimal_output;
+  ASSERT_TRUE(
+      mojo::test::SerializeAndDeserialize<
+          browser::context_hub::mojom::ProjectCard>(minimal, minimal_output));
+  EXPECT_FALSE(minimal_output.has_last_activity_date());
+  ASSERT_EQ(minimal_output.source_references_size(), 1);
+  EXPECT_EQ(minimal_output.source_references(0)
+                .gmail()
+                .message_urls()
+                .desktop_web_url(),
+            "https://mail.google.com/mail/#all/legacy");
+}
+
+TEST_F(ContextHubPageHandlerTest, CalendarDateMojomTraitsValidation) {
+  auto round_trip = [](int32_t year, int32_t month, int32_t day) {
+    personal_context::proto::Date input;
+    input.set_year(year);
+    input.set_month(month);
+    input.set_day(day);
+    personal_context::proto::Date output;
+    return mojo::test::SerializeAndDeserialize<
+        browser::context_hub::mojom::CalendarDate>(input, output);
+  };
+
+  EXPECT_TRUE(round_trip(1, 1, 1));
+  EXPECT_TRUE(round_trip(1800, 1, 1));
+  EXPECT_TRUE(round_trip(2024, 2, 29));
+  EXPECT_TRUE(round_trip(9999, 12, 31));
+
+  EXPECT_FALSE(round_trip(0, 1, 1));
+  EXPECT_FALSE(round_trip(10000, 1, 1));
+  EXPECT_FALSE(round_trip(2026, 0, 1));
+  EXPECT_FALSE(round_trip(2026, 13, 1));
+  EXPECT_FALSE(round_trip(2026, 2, 29));
+  EXPECT_FALSE(round_trip(1900, 2, 29));
+  EXPECT_FALSE(round_trip(2026, 4, 31));
+}
+
 TEST_F(ContextHubPageHandlerTest, GetTopics_MapsResolvedJourneys) {
   history::journeys::Journey journey(
       "test-topic-id", "Test Topic Title", base::Time::FromTimeT(1000),
@@ -4142,9 +3244,9 @@ TEST_F(ContextHubPageHandlerTest,
 TEST_F(ContextHubPageHandlerTest,
        OpenUrlsInTabGroup_FeaturesDisabled_ReportsBadMessage) {
   base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures({launchpad::features::kLaunchpad},
-                                {browser::context_hub::mojom::kAutoTodos,
-                                 browser::context_hub::mojom::kTopics,
+  feature_list.InitWithFeatures({browser::context_hub::mojom::kAutoTodos,
+                                 launchpad::features::kLaunchpad},
+                                {browser::context_hub::mojom::kTopics,
                                  browser::context_hub::mojom::kSmartSearch});
 
   EXPECT_CALL(*mock_tab_provider_, OpenUrlsInTabGroup(_, _)).Times(0);
@@ -4155,31 +3257,9 @@ TEST_F(ContextHubPageHandlerTest,
                                base::DoNothing());
 
   EXPECT_EQ(
-      "OpenUrlsInTabGroup cannot be called without AutoTodos, Topics, or "
-      "SmartSearch enabled.",
+      "OpenUrlsInTabGroup cannot be called without Topics or SmartSearch "
+      "enabled.",
       bad_message_observer.WaitForBadMessage());
-}
-
-TEST_F(ContextHubPageHandlerTest,
-       OpenUrlsInTabGroup_AutoTodosOnlyEnabled_Succeeds) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures({browser::context_hub::mojom::kAutoTodos},
-                                {browser::context_hub::mojom::kTopics,
-                                 browser::context_hub::mojom::kSmartSearch});
-
-  std::vector<GURL> opened_urls;
-  EXPECT_CALL(*mock_tab_provider_, OpenUrlsInTabGroup("History Todo", _))
-      .WillOnce([&](const std::string&, base::span<const GURL> urls) {
-        opened_urls.assign(urls.begin(), urls.end());
-        return true;
-      });
-
-  base::test::TestFuture<bool> future;
-  handler_->OpenUrlsInTabGroup("History Todo", {GURL("https://example.com/a")},
-                               future.GetCallback());
-
-  EXPECT_TRUE(future.Get());
-  EXPECT_THAT(opened_urls, testing::ElementsAre(GURL("https://example.com/a")));
 }
 
 TEST_F(ContextHubPageHandlerTest, OpenTopic_TopicId) {
@@ -4393,6 +3473,38 @@ class ContextHubPageHandlerGlicTest : public ChromeRenderViewHostTestHarness {
             optimization_guide::OptimizationGuideModelExecutionResult(
                 base::ok(optimization_guide::AnyWrapProto(response)), nullptr),
             nullptr));
+  }
+
+  std::string RunDedicatedMesSkillGeneration(
+      const optimization_guide::proto::RecordReplayResponse& response,
+      std::string_view expected_skill_markdown) {
+    base::test::ScopedFeatureList dedicated_mes_features;
+    dedicated_mes_features.InitAndEnableFeatureWithParameters(
+        browser::context_hub::mojom::kRecordReplay,
+        {{context_hub::features::kRecordReplayUseDedicatedMes.name, "true"}});
+
+    AttachWebContentsToTab();
+    ExpectInvokeCapturingOptions();
+    RecordSampleAction();
+
+    EXPECT_CALL(
+        *GetMockOptimizationGuideService(),
+        ExecuteModel(optimization_guide::ModelBasedCapabilityKey::kRecordReplay,
+                     _, _, _))
+        .WillOnce(RunOnceCallback<3>(
+            optimization_guide::OptimizationGuideModelExecutionResult(
+                base::ok(optimization_guide::AnyWrapProto(response)), nullptr),
+            nullptr));
+
+    base::test::TestFuture<const std::string&> future;
+    handler_->GenerateSkillFromRecording(future.GetCallback());
+    EXPECT_EQ(future.Get(), expected_skill_markdown);
+    if (!captured_options_.has_value() ||
+        captured_options_->prompts.size() != 1u) {
+      ADD_FAILURE() << "Expected a single captured Glic prompt";
+      return std::string();
+    }
+    return captured_options_->prompts[0];
   }
 
   base::test::ScopedFeatureList feature_list_;
@@ -5274,6 +4386,21 @@ TEST_F(ContextHubPageHandlerTest,
   EXPECT_EQ(written_content.size(), kTargetSize);
 }
 
+std::unique_ptr<page_content_annotations::FetchPageContextResult>
+CreateScreenshotFetchResult(std::vector<uint8_t> screenshot_data,
+                            std::string mime_type) {
+  auto result =
+      std::make_unique<page_content_annotations::FetchPageContextResult>();
+  result->annotated_page_content_result =
+      page_content_annotations::PageContentResultWithEndTime(
+          optimization_guide::AIPageContentResult());
+  result->screenshot_result =
+      page_content_annotations::ScreenshotResult(/*dimensions=*/{});
+  result->screenshot_result->screenshot_data = std::move(screenshot_data);
+  result->screenshot_result->mime_type = std::move(mime_type);
+  return result;
+}
+
 TEST_F(ContextHubPageHandlerTest, StartAndStopSkillRecording) {
   SkillRecordingService* service =
       SkillRecordingServiceFactory::GetForProfile(&profile_);
@@ -5286,14 +4413,8 @@ TEST_F(ContextHubPageHandlerTest, StartAndStopSkillRecording) {
   service->CaptureAction(
       browser::context_hub::mojom::SkillRecordingActionType::kLeftClick,
       "Mouse Clicked at X:10, Y:20");
-  auto valid_screenshot =
-      std::make_unique<page_content_annotations::FetchPageContextResult>();
-  valid_screenshot->screenshot_result =
-      page_content_annotations::ScreenshotResult(/*dimensions=*/{});
-  valid_screenshot->screenshot_result->screenshot_data = {1, 2, 3, 4};
-  valid_screenshot->screenshot_result->mime_type = "image/jpeg";
   service->BindScreenshotCapturedCallbackForTesting(0).Run(
-      base::ok(std::move(valid_screenshot)));
+      base::ok(CreateScreenshotFetchResult({1, 2, 3, 4}, "image/jpeg")));
 
   service->CaptureAction(
       browser::context_hub::mojom::SkillRecordingActionType::kLeftClick,
@@ -5302,15 +4423,9 @@ TEST_F(ContextHubPageHandlerTest, StartAndStopSkillRecording) {
   service->CaptureAction(
       browser::context_hub::mojom::SkillRecordingActionType::kLeftClick,
       "Mouse Clicked at X:50, Y:60");
-  auto oversized_screenshot =
-      std::make_unique<page_content_annotations::FetchPageContextResult>();
-  oversized_screenshot->screenshot_result =
-      page_content_annotations::ScreenshotResult(/*dimensions=*/{});
-  oversized_screenshot->screenshot_result->screenshot_data.assign(
-      url::kMaxURLChars, 1);
-  oversized_screenshot->screenshot_result->mime_type = "image/jpeg";
   service->BindScreenshotCapturedCallbackForTesting(2).Run(
-      base::ok(std::move(oversized_screenshot)));
+      base::ok(CreateScreenshotFetchResult(
+          std::vector<uint8_t>(url::kMaxURLChars, 1), "image/jpeg")));
 
   EXPECT_CALL(mock_page_,
               OnTranscriptUpdate("click", base::Milliseconds(100), false));
@@ -5429,12 +4544,6 @@ TEST_F(ContextHubPageHandlerTest,
 
   // Completing the screenshot capture emits an updated action carrying the
   // base64 JPEG data URL with `is_loading_screenshot == false`.
-  auto screenshot_fetch_result =
-      std::make_unique<page_content_annotations::FetchPageContextResult>();
-  screenshot_fetch_result->screenshot_result =
-      page_content_annotations::ScreenshotResult(/*dimensions=*/{});
-  screenshot_fetch_result->screenshot_result->screenshot_data = {1, 2, 3, 4};
-  screenshot_fetch_result->screenshot_result->mime_type = "image/jpeg";
   EXPECT_CALL(mock_page_, OnSkillRecordingActionUpdated(0u, _))
       .WillOnce(
           [](uint32_t index,
@@ -5445,7 +4554,7 @@ TEST_F(ContextHubPageHandlerTest,
                       GURL("data:image/jpeg;base64,AQIDBA=="));
           });
   service->BindScreenshotCapturedCallbackForTesting(0).Run(
-      base::ok(std::move(screenshot_fetch_result)));
+      base::ok(CreateScreenshotFetchResult({1, 2, 3, 4}, "image/jpeg")));
   mock_page_.Flush();
 
   // Connecting a second `ContextHubPageHandler` must not push snapshot events
@@ -5527,14 +4636,8 @@ TEST_F(ContextHubPageHandlerTest,
     service->CaptureAction(
         browser::context_hub::mojom::SkillRecordingActionType::kLeftClick,
         "Action " + base::NumberToString(i));
-    auto fetch_result =
-        std::make_unique<page_content_annotations::FetchPageContextResult>();
-    fetch_result->screenshot_result =
-        page_content_annotations::ScreenshotResult(/*dimensions=*/{});
-    fetch_result->screenshot_result->screenshot_data = jpeg_bytes;
-    fetch_result->screenshot_result->mime_type = "image/jpeg";
     service->BindScreenshotCapturedCallbackForTesting(i).Run(
-        base::ok(std::move(fetch_result)));
+        base::ok(CreateScreenshotFetchResult(jpeg_bytes, "image/jpeg")));
   }
 
   base::test::TestFuture<browser::context_hub::mojom::SkillRecordingStatePtr>
@@ -6077,6 +5180,129 @@ TEST_F(ContextHubPageHandlerGlicTest,
   handler_->GenerateSkillFromRecording(future.GetCallback());
   EXPECT_EQ(future.Get(), "");
 }
+
+TEST_F(ContextHubPageHandlerGlicTest,
+       GenerateSkillFromRecordingDedicatedMesIncludesParamsAndFollowups) {
+  optimization_guide::proto::RecordReplayResponse response;
+  auto* compiled_skill = response.mutable_compiled_skill();
+  compiled_skill->set_skill_markdown(
+      "# Book Movie\n1. Search for {{movie_title}}.");
+  auto* param1 = compiled_skill->add_parameters();
+  param1->set_name("movie_title");
+  param1->set_description("Movie to book");
+  param1->set_default_value("Inception");
+  auto* param2 = compiled_skill->add_parameters();
+  param2->set_name("theatre");
+  param2->set_default_value("XYZ Theatre");
+  auto* param3 = compiled_skill->add_parameters();
+  param3->set_name("seat_preference");
+  param3->set_description("Preferred seating section");
+  auto* param4 = compiled_skill->add_parameters();
+  param4->set_name("promo_code");
+
+  auto* followup1 = response.add_followup_questions();
+  followup1->set_question(
+      "Do you always want to book the movie at the XYZ theatre?");
+  followup1->add_options("Yes");
+  followup1->add_options("No, ask before booking");
+
+  auto* followup2 = response.add_followup_questions();
+  followup2->set_question("Do you always want to book for 2 people?");
+  followup2->add_options("Yes");
+  followup2->add_options("No, ask before booking");
+
+  auto* followup3 = response.add_followup_questions();
+  followup3->set_question("Any seating preference?");
+
+  EXPECT_EQ(
+      RunDedicatedMesSkillGeneration(
+          response, "# Book Movie\n1. Search for {{movie_title}}."),
+      "Help me create and save a Chrome skill given the below steps, "
+      "parameters, and follow-up questions:\n\n"
+      "# Book Movie\n1. Search for {{movie_title}}.\n\n"
+      "Parameters:\n"
+      "- movie_title: Movie to book (default: Inception)\n"
+      "- theatre (default: XYZ Theatre)\n"
+      "- seat_preference: Preferred seating section\n"
+      "- promo_code\n\n"
+      "Follow-up Questions:\n"
+      "1. Do you always want to book the movie at the XYZ theatre?\n"
+      "  - Yes\n"
+      "  - No, ask before booking\n"
+      "2. Do you always want to book for 2 people?\n"
+      "  - Yes\n"
+      "  - No, ask before booking\n"
+      "3. Any seating preference?\n\n"
+      "Before creating the skill, check with the user if the parameters "
+      "are correct and ask the follow-up questions listed above one by one "
+      "until they are sufficiently answered. Once done, modify the draft "
+      "steps and parameters if needed based on the user's responses and "
+      "then proceed to saving the final skill.");
+}
+
+TEST_F(ContextHubPageHandlerGlicTest,
+       GenerateSkillFromRecordingDedicatedMesWithOnlyParameters) {
+  optimization_guide::proto::RecordReplayResponse response;
+  auto* compiled_skill = response.mutable_compiled_skill();
+  compiled_skill->set_skill_markdown(
+      "# Book Movie\n1. Search for {{movie_title}}.");
+  auto* param = compiled_skill->add_parameters();
+  param->set_name("movie_title");
+  param->set_description("Movie to book");
+  param->set_default_value("Inception");
+
+  EXPECT_EQ(
+      RunDedicatedMesSkillGeneration(
+          response, "# Book Movie\n1. Search for {{movie_title}}."),
+      "Help me create and save a Chrome skill given the below steps and "
+      "parameters:\n\n"
+      "# Book Movie\n1. Search for {{movie_title}}.\n\n"
+      "Parameters:\n"
+      "- movie_title: Movie to book (default: Inception)\n\n"
+      "Before creating the skill, check with the user if the parameters "
+      "are correct. Once done, modify the draft steps and parameters if "
+      "needed based on the user's responses and then proceed to saving the "
+      "final skill.");
+}
+
+TEST_F(ContextHubPageHandlerGlicTest,
+       GenerateSkillFromRecordingDedicatedMesWithOnlyFollowups) {
+  optimization_guide::proto::RecordReplayResponse response;
+  response.mutable_compiled_skill()->set_skill_markdown(
+      "# Submit Form\n1. Click Submit.");
+  auto* followup = response.add_followup_questions();
+  followup->set_question("Always submit automatically?");
+  followup->add_options("Yes");
+  followup->add_options("No, ask first");
+
+  EXPECT_EQ(
+      RunDedicatedMesSkillGeneration(response,
+                                     "# Submit Form\n1. Click Submit."),
+      "Help me create and save a Chrome skill given the below steps and "
+      "follow-up questions:\n\n"
+      "# Submit Form\n1. Click Submit.\n\n"
+      "Follow-up Questions:\n"
+      "1. Always submit automatically?\n"
+      "  - Yes\n"
+      "  - No, ask first\n\n"
+      "Before creating the skill, ask the follow-up questions listed "
+      "above one by one until they are sufficiently answered. Once done, "
+      "modify the draft steps if needed based on the user's responses and "
+      "then proceed to saving the final skill.");
+}
+
+TEST_F(ContextHubPageHandlerGlicTest,
+       GenerateSkillFromRecordingDedicatedMesWithoutParamsOrFollowups) {
+  optimization_guide::proto::RecordReplayResponse response;
+  response.mutable_compiled_skill()->set_skill_markdown(
+      "# Submit Form\n1. Click Submit.");
+
+  EXPECT_EQ(RunDedicatedMesSkillGeneration(response,
+                                           "# Submit Form\n1. Click Submit."),
+            "Help me create and save a Chrome skill given the below "
+            "steps:\n\n"
+            "# Submit Form\n1. Click Submit.");
+}
 #endif  // !BUILDFLAG(IS_ANDROID)
 
 TEST(ContextHubUIConfigTest, IsWebUIEnabled) {
@@ -6114,6 +5340,8 @@ TEST(ContextHubUITest, BindsLaunchpadPageHandlerFactory) {
     }
     void OnTasksGenerationStateChanged(
         const launchpad::TasksGenerationMetadata&) override {}
+    void OnTaskFeedbacksChanged(
+        const std::vector<launchpad::TaskFeedback>&) override {}
     mojo::PendingRemote<launchpad::mojom::Page> BindAndGetRemote() {
       return receiver_.BindNewPipeAndPassRemote();
     }

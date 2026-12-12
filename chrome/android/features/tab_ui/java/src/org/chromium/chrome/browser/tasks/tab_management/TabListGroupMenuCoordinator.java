@@ -14,23 +14,25 @@ import android.view.View;
 import androidx.annotation.DrawableRes;
 import androidx.annotation.IdRes;
 import androidx.annotation.StringRes;
+import androidx.annotation.StyleRes;
 
 import org.chromium.base.Token;
+import org.chromium.base.metrics.RecordUserAction;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
-import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.tab_ui.R;
 import org.chromium.components.browser_ui.util.motion.MotionEventInfo;
 import org.chromium.components.browser_ui.widget.ListItemBuilder;
 import org.chromium.components.collaboration.CollaborationService;
 import org.chromium.components.data_sharing.member_role.MemberRole;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
-import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.modelutil.MVCListAdapter.ListItem;
 import org.chromium.ui.modelutil.MVCListAdapter.ModelList;
+import org.chromium.ui.widget.AnchoredPopupWindow.HorizontalOrientation;
+import org.chromium.ui.widget.RectProvider;
 import org.chromium.ui.widget.ViewRectProvider;
 
-import java.util.function.Supplier;
+import java.util.function.BooleanSupplier;
 
 /**
  * A coordinator for the menu on tab group cards in GTS. It is responsible for creating a list of
@@ -39,18 +41,19 @@ import java.util.function.Supplier;
 @NullMarked
 public class TabListGroupMenuCoordinator extends TabGroupOverflowMenuCoordinator {
     private final Activity mActivity;
+    private final BooleanSupplier mIsIncognitoSupplier;
     private boolean mIsMenuFocusableUponCreation;
 
     /**
      * @param onItemClicked A callback for listening to clicks.
-     * @param tabModelSupplier The supplier of the tab model.
+     * @param isIncognitoSupplier Supplies whether the tab list uses the incognito look.
      * @param tabGroupSyncService Used to checking if a group is shared or synced.
      * @param collaborationService Used to fetch collaboration and group data.
      * @param activity The {@link Context} that the coordinator resides in.
      */
     public TabListGroupMenuCoordinator(
             OnItemClickedCallback<Token> onItemClicked,
-            Supplier<TabModel> tabModelSupplier,
+            BooleanSupplier isIncognitoSupplier,
             @Nullable TabGroupSyncService tabGroupSyncService,
             CollaborationService collaborationService,
             Activity activity) {
@@ -58,12 +61,13 @@ public class TabListGroupMenuCoordinator extends TabGroupOverflowMenuCoordinator
                 R.layout.tab_switcher_action_menu_layout,
                 R.layout.tab_switcher_action_menu_layout,
                 onItemClicked,
-                tabModelSupplier,
+                /* tabModelSupplier= */ null,
                 /* multiInstanceManager= */ null,
                 tabGroupSyncService,
                 collaborationService,
                 activity);
         mActivity = activity;
+        mIsIncognitoSupplier = isIncognitoSupplier;
     }
 
     /**
@@ -76,9 +80,6 @@ public class TabListGroupMenuCoordinator extends TabGroupOverflowMenuCoordinator
         return new TabActionListener() {
             @Override
             public void run(View view, int tabId, @Nullable MotionEventInfo triggeringMotion) {
-                TabModel tabModel = getTabModel();
-                if (!tabModel.containsTabGroup(TabGroupId.fromOptionalToken(tabGroupId))) return;
-
                 mIsMenuFocusableUponCreation = true;
                 createAndShowMenu(
                         new ViewRectProvider(view),
@@ -88,7 +89,7 @@ public class TabListGroupMenuCoordinator extends TabGroupOverflowMenuCoordinator
                         /* animStyle= */ Resources.ID_NULL,
                         MAX_AVAILABLE_SPACE,
                         mActivity,
-                        /* isIncognito= */ tabModel.isIncognitoBranded());
+                        /* isIncognito= */ mIsIncognitoSupplier.getAsBoolean());
             }
 
             @Override
@@ -121,7 +122,31 @@ public class TabListGroupMenuCoordinator extends TabGroupOverflowMenuCoordinator
                 /* animStyle= */ Resources.ID_NULL,
                 MAX_AVAILABLE_SPACE,
                 mActivity,
-                mTabModelSupplier.get().isIncognitoBranded());
+                mIsIncognitoSupplier.getAsBoolean());
+    }
+
+    @Override
+    protected void createAndShowMenu(
+            RectProvider anchorViewRectProvider,
+            Token id,
+            boolean horizontalOverlapAnchor,
+            boolean verticalOverlapAnchor,
+            @StyleRes int animStyle,
+            @HorizontalOrientation int horizontalOrientation,
+            Activity activity,
+            boolean isIncognito) {
+        super.createAndShowMenu(
+                anchorViewRectProvider,
+                id,
+                horizontalOverlapAnchor,
+                verticalOverlapAnchor,
+                animStyle,
+                horizontalOrientation,
+                activity,
+                isIncognito);
+        if (isMenuShowing()) {
+            RecordUserAction.record("TabGroupItemMenu.Shown");
+        }
     }
 
     @Override
@@ -137,7 +162,7 @@ public class TabListGroupMenuCoordinator extends TabGroupOverflowMenuCoordinator
         boolean hasCollaborationData =
                 TabShareUtils.isCollaborationIdValid(collaborationId)
                         && mCollaborationService.getServiceStatus().isAllowedToJoin();
-        boolean isIncognito = mTabModelSupplier.get().isIncognitoBranded();
+        boolean isIncognito = mIsIncognitoSupplier.getAsBoolean();
 
         itemList.add(
                 buildListItem(
@@ -160,11 +185,21 @@ public class TabListGroupMenuCoordinator extends TabGroupOverflowMenuCoordinator
                             R.drawable.ic_ungroup_tabs_24dp,
                             isIncognito));
             if (!isIncognito && mCollaborationService.getServiceStatus().isAllowedToCreate()) {
-                itemList.add(buildShareMenuItem(R.string.share_tab_group_menu_item));
+                itemList.add(
+                        buildListItem(
+                                R.string.share_tab_group_menu_item,
+                                R.id.share_group,
+                                R.drawable.ic_group_24dp,
+                                /* isIncognito= */ false));
             }
         } else {
             assert !isIncognito;
-            itemList.add(buildShareMenuItem(R.string.tab_grid_manage_button_text));
+            itemList.add(
+                    buildListItem(
+                            R.string.tab_grid_manage_button_text,
+                            R.id.manage_sharing,
+                            R.drawable.ic_group_24dp,
+                            /* isIncognito= */ false));
         }
 
         // Delete does not make sense for incognito since the tab group is not saved to sync.
@@ -202,14 +237,6 @@ public class TabListGroupMenuCoordinator extends TabGroupOverflowMenuCoordinator
     @Override
     protected int getMenuWidth(int anchorViewWidthPx) {
         return getDimensionPixelSize(R.dimen.tab_group_menu_with_icons_width);
-    }
-
-    private ListItem buildShareMenuItem(@StringRes int stringId) {
-        return new ListItemBuilder()
-                .withTitleRes(stringId)
-                .withMenuId(R.id.share_group)
-                .withStartIconRes(R.drawable.ic_group_24dp)
-                .build();
     }
 
     private static ListItem buildListItem(

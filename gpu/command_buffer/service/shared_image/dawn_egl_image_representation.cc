@@ -4,11 +4,12 @@
 
 #include "gpu/command_buffer/service/shared_image/dawn_egl_image_representation.h"
 
+#include <dawn/native/DawnNative.h>
+#include <dawn/native/OpenGLBackend.h>
+
 #include "build/build_config.h"
 #include "gpu/command_buffer/service/shared_image/shared_image_format_service_utils.h"
 #include "gpu/command_buffer/service/texture_manager.h"
-
-#include <dawn/native/OpenGLBackend.h>
 
 namespace {
 GLenum ToSharedImageAccessGLMode(wgpu::TextureUsage usage) {
@@ -91,6 +92,9 @@ wgpu::Texture DawnEGLImageRepresentation::BeginAccess(
   externalImageDesc.isInitialized = IsCleared();
   texture_ = wgpu::Texture::Acquire(dawn::native::opengl::WrapExternalEGLImage(
       device_.Get(), &externalImageDesc));
+  if (!texture_) {
+    gl_representation_->EndAccess();
+  }
   return texture_;
 }
 
@@ -98,9 +102,16 @@ void DawnEGLImageRepresentation::EndAccess() {
   if (!texture_) {
     return;
   }
-  if (dawn::native::IsTextureSubresourceInitialized(texture_.Get(), 0, 1, 0,
-                                                    1)) {
-    SetCleared();
+  if (!IsCleared() && dawn::native::IsTextureSubresourceInitialized(
+                          texture_.Get(), 0, 1, 0, 1)) {
+    // TODO(crbug.com/495274002): Flushing with an empty Submit() is a temporary
+    // workaround accepted here until we migrate to SharedTextureMemory.
+    if (!dawn::native::IsDeviceLost(device_.Get())) {
+      device_.GetQueue().Submit(0, nullptr);
+    }
+    if (!dawn::native::IsDeviceLost(device_.Get())) {
+      SetCleared();
+    }
   }
   gl_representation_->EndAccess();
   // All further operations on the textures are errors (they would be racy

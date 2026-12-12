@@ -10,6 +10,7 @@
 
 #include "base/base64.h"
 #include "base/containers/to_vector.h"
+#include "base/feature_list.h"
 #include "base/functional/callback.h"
 #include "base/location.h"
 #include "base/logging.h"
@@ -18,9 +19,11 @@
 #include "base/notreached.h"
 #include "base/observer_list.h"
 #include "components/sync/base/custom_passphrase_bootstrap_token.h"
+#include "components/sync/base/features.h"
 #include "components/sync/base/passphrase_enums.h"
 #include "components/sync/base/time.h"
 #include "components/sync/model/crypto/key_derivation_params.h"
+#include "components/sync/nigori/cross_user_sharing_keys.h"
 #include "components/sync/nigori/cross_user_sharing_public_key.h"
 #include "components/sync/nigori/cryptographer_impl.h"
 #include "components/sync/nigori/keystore_keys_cryptographer.h"
@@ -252,6 +255,21 @@ bool IsValidEncryptedTypesTransition(bool old_encrypt_everything,
   return specifics.encrypt_everything() || !old_encrypt_everything;
 }
 
+bool IsUserEnteredPassphraseType(
+    NigoriSpecifics::PassphraseType passphrase_type) {
+  switch (passphrase_type) {
+    case NigoriSpecifics::UNKNOWN:
+    case NigoriSpecifics::KEYSTORE_PASSPHRASE:
+    case NigoriSpecifics::TRUSTED_VAULT_PASSPHRASE:
+      return false;
+    case NigoriSpecifics::IMPLICIT_PASSPHRASE:
+    case NigoriSpecifics::FROZEN_IMPLICIT_PASSPHRASE:
+    case NigoriSpecifics::CUSTOM_PASSPHRASE:
+      return true;
+  }
+  NOTREACHED();
+}
+
 bool IsValidLocalData(const sync_pb::NigoriLocalData& local_data) {
   if (local_data.data_type_state().initial_sync_state() !=
       sync_pb::DataTypeState_InitialSyncState_INITIAL_SYNC_DONE) {
@@ -277,8 +295,17 @@ bool IsValidLocalData(const sync_pb::NigoriLocalData& local_data) {
     case NigoriSpecifics::UNKNOWN:
       // The only legit way to persist UNKNOWN passphrase type is to not
       // complete keystore initialization upon initial sync, the keystore keys
-      // are supposed to be available - otherwise bridge issues ModelError.
-      return nigori_model.keystore_key_size() > 0;
+      // are supposed to be available (and no encryption keys should have been
+      // populated yet) - otherwise bridge issues ModelError.
+      return nigori_model.keystore_key_size() > 0 &&
+             nigori_model.cryptographer_data().key_bag().key_size() == 0 &&
+             !nigori_model.has_pending_keys();
+    case NigoriSpecifics::IMPLICIT_PASSPHRASE:
+      if (base::FeatureList::IsEnabled(kSyncDisallowImplicitPassphrase)) {
+        return false;
+      }
+      return nigori_model.cryptographer_data().key_bag().key_size() > 0 ||
+             nigori_model.has_pending_keys();
     case NigoriSpecifics::CUSTOM_PASSPHRASE:
       if (nigori_model.custom_passphrase_key_derivation_params()
               .custom_passphrase_key_derivation_method() ==
@@ -287,7 +314,6 @@ bool IsValidLocalData(const sync_pb::NigoriLocalData& local_data) {
         return false;
       }
       [[fallthrough]];
-    case NigoriSpecifics::IMPLICIT_PASSPHRASE:
     case NigoriSpecifics::FROZEN_IMPLICIT_PASSPHRASE:
     case NigoriSpecifics::TRUSTED_VAULT_PASSPHRASE:
     case NigoriSpecifics::KEYSTORE_PASSPHRASE:
@@ -471,6 +497,12 @@ void NigoriSyncBridgeImpl::SetDecryptionBootstrapToken(
   if (bootstrap_token.IsEmpty()) {
     return;
   }
+  if (state_.passphrase_type == NigoriSpecifics::IMPLICIT_PASSPHRASE) {
+    // Re-notify observers if `pending_keys` is still set, in case they
+    // optimistically cleared their pending-keys state before this call arrived.
+    MaybeNotifyOfPendingKeys();
+    return;
+  }
   NigoriKeyBag tmp_key_bag = NigoriKeyBag::CreateEmpty();
   tmp_key_bag.AddKeyFromProto(bootstrap_token.ToProto());
   SetExplicitPassphraseDecryptionKeyBag(tmp_key_bag);
@@ -479,7 +511,12 @@ void NigoriSyncBridgeImpl::SetDecryptionBootstrapToken(
 void NigoriSyncBridgeImpl::SetExplicitPassphraseDecryptionKeyBag(
     const NigoriKeyBag& key_bag) {
   if (!state_.pending_keys) {
-    DCHECK_EQ(state_.passphrase_type, NigoriSpecifics::KEYSTORE_PASSPHRASE);
+    return;
+  }
+  if (!IsUserEnteredPassphraseType(state_.passphrase_type)) {
+    // Re-notify observers in case they optimistically cleared their
+    // pending-keys state before this call arrived.
+    MaybeNotifyOfPendingKeys();
     return;
   }
 
@@ -490,10 +527,8 @@ void NigoriSyncBridgeImpl::SetExplicitPassphraseDecryptionKeyBag(
   }
 
   if (state_.pending_keys.has_value()) {
-    // `pending_keys` could be changed in between of OnPassphraseRequired()
-    // and SetExplicitPassphraseDecryptionKey() calls (remote update with
-    // different keystore Nigori or with transition from keystore to custom
-    // passphrase Nigori).
+    // `pending_keys` could have changed between `OnPassphraseRequired()` and
+    // `SetDecryptionPassphrase()` / `SetDecryptionBootstrapToken()`.
     MaybeNotifyOfPendingKeys();
     return;
   }
@@ -777,10 +812,11 @@ std::optional<ModelError> NigoriSyncBridgeImpl::UpdateLocalState(
   if (!state_.pending_keys.has_value() && had_pending_keys_before_update) {
     // Guaranteed by BuildDecryptionKeyBagForRemoteKeybag() logic.
     DCHECK_EQ(state_.passphrase_type, NigoriSpecifics::KEYSTORE_PASSPHRASE);
-    // Note that, for users in half-migrated state, OnPassphraseRequired() may
-    // have been notified instead of OnKeystoreKeysRequired(). Instead of trying
-    // to distinguish the two cases here too, this codepath issues
-    // OnKeystoreKeysAccepted() in all cases for simplicity.
+    // Note that `OnPassphraseRequired()` may have been notified prior to this
+    // update (e.g., if transitioning from `IMPLICIT_PASSPHRASE` to
+    // `KEYSTORE_PASSPHRASE`). Instead of trying to distinguish the cases here,
+    // this codepath issues `OnKeystoreKeysAccepted()` in all cases for
+    // simplicity.
     observer_list_.NotifyKeystoreKeysAccepted();
   }
 
@@ -873,16 +909,8 @@ std::optional<ModelError> NigoriSyncBridgeImpl::TryDecryptPendingKeysWith(
   }
 
   if (state_.cross_user_sharing_key_pair_version.has_value() &&
-      !new_cross_user_sharing_keys.HasKeyPair(
+      new_cross_user_sharing_keys.HasKeyPair(
           state_.cross_user_sharing_key_pair_version.value())) {
-    DLOG(ERROR) << "Received keybag is missing the last "
-                << "cross-user-sharing private key.";
-    // Reset keys so that on next startup they would be recreated and
-    // committed to the server.
-    // TODO(crbug.com/40070237): Clear obsolete key-pairs from cryptographer.
-    state_.cross_user_sharing_key_pair_version = std::nullopt;
-    state_.cross_user_sharing_public_key = std::nullopt;
-  } else if (state_.cross_user_sharing_key_pair_version.has_value()) {
     // Use the keys from the server and replace any pre-existing ones (so in
     // case of conflict the server wins). One of cases when this can happen is
     // when one of older clients is upgraded to a newer version and generated
@@ -891,6 +919,17 @@ std::optional<ModelError> NigoriSyncBridgeImpl::TryDecryptPendingKeysWith(
         std::move(new_cross_user_sharing_keys));
     state_.cryptographer->SelectPrimaryCrossUserSharingKey(
         state_.cross_user_sharing_key_pair_version.value());
+  } else {
+    if (state_.cross_user_sharing_key_pair_version.has_value()) {
+      DLOG(ERROR) << "Received keybag is missing the last "
+                  << "cross-user-sharing private key.";
+      // Reset keys so that on next startup they would be recreated and
+      // committed to the server.
+      state_.cross_user_sharing_key_pair_version = std::nullopt;
+      state_.cross_user_sharing_public_key = std::nullopt;
+    }
+    state_.cryptographer->ReplaceCrossUserSharingKeys(
+        CrossUserSharingKeys::CreateEmpty());
   }
 
   state_.pending_keys.reset();
@@ -978,7 +1017,7 @@ KeyDerivationParams NigoriSyncBridgeImpl::GetKeyDerivationParamsForPendingKeys()
     case NigoriSpecifics::TRUSTED_VAULT_PASSPHRASE:
       return KeyDerivationParams::CreateForPbkdf2();
     case NigoriSpecifics::CUSTOM_PASSPHRASE:
-      DCHECK(state_.custom_passphrase_key_derivation_params);
+      CHECK(state_.custom_passphrase_key_derivation_params);
       return *state_.custom_passphrase_key_derivation_params;
   }
 }
@@ -995,19 +1034,12 @@ void NigoriSyncBridgeImpl::MaybeNotifyOfPendingKeys() const {
     case NigoriSpecifics::CUSTOM_PASSPHRASE:
     case NigoriSpecifics::FROZEN_IMPLICIT_PASSPHRASE:
       observer_list_.NotifyPassphraseRequired(RequiredPassphraseVerifierImpl(
-          GetKeyDerivationParamsForPendingKeys(), *state_.pending_keys));
+          GetKeyDerivationParamsForPendingKeys(), *state_.pending_keys,
+          /*allow_bootstrap_token=*/state_.passphrase_type !=
+              NigoriSpecifics::IMPLICIT_PASSPHRASE));
       break;
     case NigoriSpecifics::KEYSTORE_PASSPHRASE:
-      if (state_.pending_keystore_decryptor_token.has_value() &&
-          state_.pending_keys->key_name() !=
-              state_.pending_keystore_decryptor_token->key_name()) {
-        // Half-migrated keystore state: the user may enter the implicit
-        // passphrase.
-        observer_list_.NotifyPassphraseRequired(RequiredPassphraseVerifierImpl(
-            GetKeyDerivationParamsForPendingKeys(), *state_.pending_keys));
-      } else {
-        observer_list_.NotifyKeystoreKeysRequired();
-      }
+      observer_list_.NotifyKeystoreKeysRequired();
       break;
     case NigoriSpecifics::TRUSTED_VAULT_PASSPHRASE:
       observer_list_.NotifyTrustedVaultKeyRequired();

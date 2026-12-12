@@ -4,7 +4,10 @@
 
 #include "components/infobars/core/infobar_manager.h"
 
+#include <stddef.h>
+
 #include <algorithm>
+#include <memory>
 #include <utility>
 
 #include "base/check_op.h"
@@ -13,8 +16,12 @@
 #include "build/branding_buildflags.h"
 #include "components/infobars/core/confirm_infobar_delegate.h"
 #include "components/infobars/core/infobar.h"
+#include "components/infobars/core/infobar_delegate.h"
 #include "components/infobars/core/infobars_switches.h"
+
+#if !BUILDFLAG(CHROME_FOR_TESTING)
 #include "ui/gfx/switches.h"
+#endif
 
 namespace infobars {
 
@@ -75,7 +82,8 @@ InfoBar* InfoBarManager::AddInfoBarInternal(
     observer.OnInfoBarAdded(infobar_ptr);
   }
 
-  return infobar_ptr;
+  // An observer can remove, and so delete, the infobar while it's shown.
+  return std::ranges::contains(infobars_, infobar_ptr) ? infobar_ptr : nullptr;
 }
 
 void InfoBarManager::RemoveInfoBar(InfoBar* infobar) {
@@ -115,7 +123,8 @@ InfoBar* InfoBarManager::ReplaceInfoBarInternal(
   }
 
   old_infobar->CloseSoon();
-  return new_infobar_ptr;
+  return std::ranges::contains(infobars_, new_infobar_ptr) ? new_infobar_ptr
+                                                           : nullptr;
 }
 
 void InfoBarManager::AddObserver(Observer* obs) {

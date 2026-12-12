@@ -41,7 +41,7 @@ class LoadAndExtractContentTool : public Tool {
 
   // actor::Tool:
   void Validate(DeprecatedToolCallback callback) override;
-  void Invoke(DeprecatedToolCallback callback) override;
+  void Invoke(ToolResultCallback callback) override;
   void Cancel() override;
   void UpdateTaskAfterInvoke(ActorTask& task,
                              ToolResult result,
@@ -58,6 +58,11 @@ class LoadAndExtractContentTool : public Tool {
   enum class PerTabResultCode;
   class TabObservationDelayer;
   friend class TabObservationDelayer;  // Allow access to PerTabResultCode.
+  friend class LoadAndExtractContentToolTest;
+
+  // Seeds a single opened tab surface and triggers observation after delay.
+  void RunFromDelayForTesting(ActorSurfaceHandle handle,
+                              ToolResultCallback callback);
 
   // Should be called once we no longer need to keep the tab open, i.e. it has
   // navigated and we've extracted the content (or encountered an error).
@@ -80,7 +85,7 @@ class LoadAndExtractContentTool : public Tool {
   mojom::ActionResultCode ToActionResultCode(
       LoadAndExtractContentTool::PerTabResultCode result_code);
 
-  DeprecatedToolCallback invoke_callback_;
+  ToolResultCallback invoke_callback_;
 
   SessionID window_id_;
 

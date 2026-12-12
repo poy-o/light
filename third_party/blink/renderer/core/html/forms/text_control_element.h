@@ -135,7 +135,7 @@ class CORE_EXPORT TextControlElement : public HTMLFormControlElementWithState {
 
   virtual String Value() const = 0;
   virtual void SetValue(
-      const String&,
+      const String,
       TextFieldEventBehavior = TextFieldEventBehavior::kDispatchNoEvent,
       TextControlSetValueSelection =
           TextControlSetValueSelection::kSetSelectionToEnd,
@@ -313,6 +313,11 @@ class CORE_EXPORT TextControlElement : public HTMLFormControlElementWithState {
   // Checks the current value and latches as a custom password field if it
   // matches JS masking heuristics (e.g. "••••a").
   void MaybeSetHasBeenHeuristicCustomPasswordJS();
+
+  bool HasSuggestedValueForCanvas() const final {
+    return !SuggestedValue().IsNull();
+  }
+  void ClearSuggestedValueForCanvas() final { SetSuggestedValue(String()); }
 
  private:
   // Used by ComputeSelection() to specify which values are needed.
@@ -495,6 +500,11 @@ struct DowncastTraits<TextControlElement> {
 TextControlElement* EnclosingTextControl(const Position&);
 TextControlElement* EnclosingTextControl(const PositionInFlatTree&);
 CORE_EXPORT TextControlElement* EnclosingTextControl(const Node*);
+
+// Returns true if |node| is a TextControlElement's inner editor element or a
+// descendant of it (the only nodes inside a user-agent shadow root that are
+// permitted to be editable).
+CORE_EXPORT bool IsInTextControlInnerEditor(const Node&);
 
 }  // namespace blink
 

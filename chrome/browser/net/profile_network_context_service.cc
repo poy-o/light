@@ -142,13 +142,10 @@
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
     BUILDFLAG(IS_ANDROID)
+#include "chrome/browser/enterprise/client_certificates/cert_utils.h"
 #include "chrome/browser/enterprise/client_certificates/certificate_provisioning_service_factory.h"
-#include "chrome/browser/policy/chrome_browser_policy_connector.h"
-#include "components/enterprise/browser/controller/chrome_browser_cloud_management_controller.h"
 #include "components/enterprise/client_certificates/core/certificate_provisioning_service.h"
 #include "components/enterprise/client_certificates/core/client_certificates_service.h"
-#include "components/enterprise/client_certificates/core/features.h"
-#include "components/policy/core/browser/browser_policy_connector.h"
 #endif
 
 #if BUILDFLAG(CHROME_ROOT_STORE_CERT_MANAGEMENT_UI)
@@ -331,10 +328,8 @@ std::unique_ptr<net::ClientCertStore> GetWrappedCertStore(
   }
 
   client_certificates::CertificateProvisioningService*
-      browser_provisioning_service =
-          g_browser_process->browser_policy_connector()
-              ->chrome_browser_cloud_management_controller()
-              ->GetCertificateProvisioningService();
+      browser_provisioning_service = client_certificates::
+          GetBrowserCertificateProvisioningServiceForProfile(profile);
 
   if (!browser_provisioning_service && !profile_provisioning_service) {
     return platform_store;
@@ -1587,6 +1582,11 @@ void ProfileNetworkContextService::ConfigureNetworkContextParamsInternal(
     if (uks) {
       network_context_params->bound_sessions_unexportable_key_service =
           std::move(uks_remote);
+    } else {
+      // Profiles without a browser-process key service should not enable DBSC
+      // (and on platforms without a supported key provider the network-service
+      // fallback would fail the same way), so disable it explicitly here.
+      network_context_params->device_bound_sessions_enabled = false;
     }
   }
 #endif

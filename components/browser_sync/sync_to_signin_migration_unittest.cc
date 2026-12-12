@@ -25,7 +25,6 @@
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/sync/base/data_type.h"
 #include "components/sync/base/data_type_histogram.h"
-#include "components/sync/base/features.h"
 #include "components/sync/base/pref_names.h"
 #include "components/sync/base/user_selectable_type.h"
 #include "components/sync/service/sync_feature_status_for_migrations_recorder.h"
@@ -586,7 +585,8 @@ TEST_P(SyncToSigninMigrationTest, SyncActive_KeepsOsTypes) {
                 {syncer::UserSelectableOsType::kOsWifiConfigurations}));
 }
 
-TEST_P(SyncToSigninMigrationTest, SyncDisabledViaDashboard_DisablesOsTypes) {
+TEST_P(SyncToSigninMigrationTest,
+       SyncDisabledViaDashboard_DisablesOsAndBrowserTypes) {
   // The user is signed in and opted in to Sync, but Sync-the-feature was reset
   // via the dashboard (with all browser and OS data types enabled by default).
   sync_service_.MimicDashboardClear();
@@ -600,13 +600,16 @@ TEST_P(SyncToSigninMigrationTest, SyncDisabledViaDashboard_DisablesOsTypes) {
   MaybeMigrateSyncingUserToSignedInWrapper(
       IsBlockingAllowed(), fake_profile_dir_.GetPath(), &pref_service_);
 
-  // The user should have been migrated, with all OS data types turned off while
-  // browser data types remain enabled and `disabled_via_dashboard` stays set.
+  // The user should have been migrated, with both OS and browser data types
+  // turned off (including global browser syncing prefs for rollback safety) and
+  // `disabled_via_dashboard` kept set.
   EXPECT_FALSE(pref_service_.GetBoolean(prefs::kGoogleServicesConsentedToSync));
   EXPECT_TRUE(sync_prefs_->IsSyncFeatureDisabledViaDashboard());
   EXPECT_FALSE(sync_prefs_->IsSyncAllOsTypesEnabled());
   EXPECT_TRUE(sync_prefs_->GetSelectedOsTypes().empty());
-  EXPECT_FALSE(sync_prefs_->GetSelectedTypesForAccount(gaia_id).empty());
+  EXPECT_TRUE(sync_prefs_->GetSelectedTypesForAccount(gaia_id).empty());
+  EXPECT_FALSE(sync_prefs_->HasKeepEverythingSynced());
+  EXPECT_TRUE(sync_prefs_->GetSelectedTypesForSyncingUser().empty());
 }
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
@@ -2624,15 +2627,11 @@ class SyncSetupIncompleteMigrationTest : public SyncToSigninMigrationTestBase,
   SyncSetupIncompleteMigrationTest()
       : SyncToSigninMigrationTestBase(
             /*migration_feature_enabled=*/false,
-            /*force_migration_feature_enabled=*/false) {
-    feature_list_.InitWithFeatures(
-        {syncer::kUnoPhase2FollowUp,
-         switches::kMigrateOutOfSyncSetupIncompleteState},
-        {});
-  }
+            /*force_migration_feature_enabled=*/false) {}
 
  private:
-  base::test::ScopedFeatureList feature_list_;
+  base::test::ScopedFeatureList feature_list_{
+      switches::kMigrateOutOfSyncSetupIncompleteState};
 };
 
 TEST_F(SyncSetupIncompleteMigrationTest, Migrate) {
@@ -2779,98 +2778,30 @@ TEST_F(SyncSetupIncompleteMigrationTest, ShouldNotMigrateIfFlagDisabled) {
   ASSERT_FALSE(sync_prefs_->IsInitialSyncFeatureSetupComplete());
 
   // Kill-switch active.
-  {
-    base::test::ScopedFeatureList feature_list;
-    feature_list.InitWithFeatures(
-        /*enabled_features=*/{syncer::kUnoPhase2FollowUp},
-        /*disabled_features=*/
-        {switches::kMigrateOutOfSyncSetupIncompleteState});
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      switches::kMigrateOutOfSyncSetupIncompleteState);
 
-    base::HistogramTester histogram_tester;
-    MaybeMigrateSyncingUserToSignedIn(fake_profile_dir_.GetPath(),
-                                      &pref_service_);
+  base::HistogramTester histogram_tester;
+  MaybeMigrateSyncingUserToSignedIn(fake_profile_dir_.GetPath(),
+                                    &pref_service_);
 
-    histogram_tester.ExpectUniqueSample(
-        "Sync.SyncSetupIncompleteMigrationDecision",
-        /*kDontMigrateFlagDisabled*/ 4, 1);
-    histogram_tester.ExpectUniqueSample(
-        "Sync.SyncToSigninMigrationDecision",
-        /*SyncToSigninMigrationDecision::kDontMigrateFlagDisabled*/ 5, 1);
+  histogram_tester.ExpectUniqueSample(
+      "Sync.SyncSetupIncompleteMigrationDecision",
+      /*kDontMigrateFlagDisabled*/ 4, 1);
+  histogram_tester.ExpectUniqueSample(
+      "Sync.SyncToSigninMigrationDecision",
+      /*SyncToSigninMigrationDecision::kDontMigrateFlagDisabled*/ 5, 1);
 
-    // Note that TestSyncService doesn't consume the prefs, so verify the prefs
-    // directly here.
-    EXPECT_EQ(pref_service_.GetString(prefs::kGoogleServicesAccountId),
-              gaia_id.ToString());
-    EXPECT_TRUE(
-        pref_service_.GetBoolean(prefs::kGoogleServicesConsentedToSync));
-    EXPECT_EQ(pref_service_.GetString(prefs::kGoogleServicesLastSyncingGaiaId),
-              gaia_id.ToString());
-    EXPECT_EQ(
-        pref_service_.GetString(prefs::kGoogleServicesLastSyncingUsername),
-        email);
-  }
-  // Fast-follows flag disabled.
-  {
-    base::test::ScopedFeatureList feature_list;
-    feature_list.InitWithFeatures(
-        /*enabled_features=*/{switches::kMigrateOutOfSyncSetupIncompleteState},
-        /*disabled_features=*/{syncer::kUnoPhase2FollowUp});
-
-    base::HistogramTester histogram_tester;
-    MaybeMigrateSyncingUserToSignedIn(fake_profile_dir_.GetPath(),
-                                      &pref_service_);
-
-    histogram_tester.ExpectUniqueSample(
-        "Sync.SyncSetupIncompleteMigrationDecision",
-        /*kDontMigrateFlagDisabled*/ 4, 1);
-    histogram_tester.ExpectUniqueSample(
-        "Sync.SyncToSigninMigrationDecision",
-        /*SyncToSigninMigrationDecision::kDontMigrateFlagDisabled*/ 5, 1);
-
-    // Note that TestSyncService doesn't consume the prefs, so verify the prefs
-    // directly here.
-    EXPECT_EQ(pref_service_.GetString(prefs::kGoogleServicesAccountId),
-              gaia_id.ToString());
-    EXPECT_TRUE(
-        pref_service_.GetBoolean(prefs::kGoogleServicesConsentedToSync));
-    EXPECT_EQ(pref_service_.GetString(prefs::kGoogleServicesLastSyncingGaiaId),
-              gaia_id.ToString());
-    EXPECT_EQ(
-        pref_service_.GetString(prefs::kGoogleServicesLastSyncingUsername),
-        email);
-  }
-  // Both flags enabled.
-  {
-    base::test::ScopedFeatureList feature_list;
-    feature_list.InitWithFeatures(
-        /*enabled_features=*/{syncer::kUnoPhase2FollowUp,
-                              switches::kMigrateOutOfSyncSetupIncompleteState},
-        /*disabled_features=*/{});
-
-    base::HistogramTester histogram_tester;
-    MaybeMigrateSyncingUserToSignedIn(fake_profile_dir_.GetPath(),
-                                      &pref_service_);
-
-    histogram_tester.ExpectUniqueSample(
-        "Sync.SyncSetupIncompleteMigrationDecision",
-        /*kMigrate*/ 0, 1);
-    histogram_tester.ExpectUniqueSample(
-        "Sync.SyncToSigninMigrationDecision",
-        /*SyncToSigninMigrationDecision::kDontMigrateNotSyncing*/ 2, 1);
-
-    // Note that TestSyncService doesn't consume the prefs, so verify the prefs
-    // directly here.
-    EXPECT_EQ(pref_service_.GetString(prefs::kGoogleServicesAccountId),
-              gaia_id.ToString());
-    EXPECT_FALSE(
-        pref_service_.GetBoolean(prefs::kGoogleServicesConsentedToSync));
-    EXPECT_FALSE(pref_service_.GetUserPrefValue(
-        prefs::kGoogleServicesLastSyncingGaiaId));
-    EXPECT_FALSE(pref_service_.GetUserPrefValue(
-        prefs::kGoogleServicesLastSyncingUsername));
-    EXPECT_FALSE(pref_service_.GetUserPrefValue(
-        syncer::prefs::internal::kSyncInitialSyncFeatureSetupComplete));
-  }
+  // Note that `TestSyncService` doesn't consume the prefs, so verify the prefs
+  // directly here.
+  EXPECT_EQ(pref_service_.GetString(prefs::kGoogleServicesAccountId),
+            gaia_id.ToString());
+  EXPECT_TRUE(pref_service_.GetBoolean(prefs::kGoogleServicesConsentedToSync));
+  EXPECT_EQ(pref_service_.GetString(prefs::kGoogleServicesLastSyncingGaiaId),
+            gaia_id.ToString());
+  EXPECT_EQ(pref_service_.GetString(prefs::kGoogleServicesLastSyncingUsername),
+            email);
 }
 #endif  // !BUILDFLAG(IS_CHROMEOS)
 

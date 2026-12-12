@@ -7,8 +7,10 @@
 #include <stdint.h>
 
 #include <algorithm>
+#include <deque>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "base/numerics/safe_conversions.h"
 #include "components/zucchini/address_translator.h"
@@ -323,8 +325,9 @@ TEST(Abs32UtilsTest, Win32Read64) {
 
   std::vector<Reference> refs;
   std::optional<Reference> ref;
-  for (ref = reader.GetNext(); ref.has_value(); ref = reader.GetNext())
+  for (ref = reader.GetNext(); ref.has_value(); ref = reader.GetNext()) {
     refs.push_back(ref.value());
+  }
   EXPECT_EQ(expected_refs, refs);
 }
 
@@ -336,7 +339,7 @@ TEST(Abs32UtilsTest, Win32ReadFail) {
   std::vector<uint8_t> data(32U, 0xFFU);
   ConstBufferView image(data.data(), data.size());
 
-  auto try_make = [&](std::deque<offset_t>&& abs32_locations, offset_t lo,
+  auto try_make = [&](const std::deque<offset_t>& abs32_locations, offset_t lo,
                       offset_t hi) {
     Abs32RvaExtractorWin32 extractor(image, {bitness, kImageBase},
                                      abs32_locations, lo, hi);
@@ -494,7 +497,7 @@ TEST(Abs32UtilsTest, RemoveOverlappingAbs32Locations) {
   uint32_t width = WidthOf(kBit32);
 
   auto run_test = [&width](const std::deque<offset_t>& expected_locations,
-                           std::deque<offset_t>&& locations) {
+                           std::deque<offset_t> locations) {
     ASSERT_TRUE(std::is_sorted(locations.begin(), locations.end()));
     size_t expected_removals = locations.size() - expected_locations.size();
     size_t removals = RemoveOverlappingAbs32Locations(width, &locations);

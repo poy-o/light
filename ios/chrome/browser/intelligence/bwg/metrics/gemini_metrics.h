@@ -76,11 +76,14 @@ extern const char kEntryPointDisabledByQuotaHistogram[];
 // UMA histogram key for IOS.Gemini.FRE.EntryPoint.
 extern const char kFirstRunEntryPointHistogram[];
 
-// UMA histogram key for IOS.Gemini.FRE.PromoAction.
-extern const char kFirstRunPromoActionHistogram[];
-
 // UMA histogram key for IOS.Gemini.FRE.ConsentAction.
 extern const char kFirstRunConsentActionHistogram[];
+
+// UMA histogram keys for IOS.Gemini.FRE.ConsentAction.{Accept, Dismiss,
+// LinkClick}, which record the entry point that triggered the FRE.
+extern const char kFirstRunConsentActionAcceptHistogram[];
+extern const char kFirstRunConsentActionDismissHistogram[];
+extern const char kFirstRunConsentActionLinkClickHistogram[];
 
 // UMA histogram key for IOS.Gemini.Session.PromptCount.
 extern const char kSessionPromptCountHistogram[];
@@ -109,8 +112,7 @@ extern const char kFloatyDismissedStateHistogram[];
 // UMA histogram key for IOS.Gemini.PageAvailability.
 extern const char kGeminiPageAvailabilityHistogram[];
 
-// Enum for the IOS.Gemini.FirstRun.PromoAction and
-// IOS.Gemini.FirstRun.ConsentAction histograms.
+// Enum for the IOS.Gemini.FRE.ConsentAction histogram.
 // LINT.IfChange(IOSGeminiFirstRunAction)
 enum class IOSGeminiFirstRunAction {
   kAccept = 0,
@@ -120,11 +122,10 @@ enum class IOSGeminiFirstRunAction {
 };
 // LINT.ThenChange(/tools/metrics/histograms/metadata/ios/enums.xml:IOSGeminiFirstRunAction)
 
-// Records the user action on the FRE Promo.
-void RecordFirstRunPromoAction(IOSGeminiFirstRunAction action);
-
-// Records the user action on the FRE Consent Screen.
-void RecordFirstRunConsentAction(IOSGeminiFirstRunAction action);
+// Records the user action on the FRE Consent Screen, and the `entry_point` that
+// triggered the FRE for that action.
+void RecordFirstRunConsentAction(IOSGeminiFirstRunAction action,
+                                 gemini::EntryPoint entry_point);
 
 // Enum for the IOS.Gemini.Live.FREOutcome histogram.
 // LINT.IfChange(IOSGeminiLiveFREOutcome)
@@ -578,14 +579,6 @@ void RecordPromptSubmissionMethod(IOSGeminiFirstPromptSubmissionMethod method);
 // indicating whether a generated image was included in the response.
 void RecordGeminiResponseReceived(bool generated_image_included);
 
-// Records that the user tapped the "Get Started" button on the Gemini FRE promo
-// screen.
-void RecordFirstRunPromoAccept();
-
-// Records that the user tapped the "Cancel" button on the Gemini FRE promo
-// screen.
-void RecordFirstRunPromoDismiss();
-
 // Records that the user accepted the Gemini FRE consent.
 void RecordFirstRunConsentAccept();
 
@@ -834,6 +827,9 @@ extern const char kContextualCueInteractionEducationHistogram[];
 // UMA histogram key for IOS.ContextualCueing.CueInteraction.Category.Shopping.
 extern const char kContextualCueInteractionShoppingHistogram[];
 
+// UMA histogram key for IOS.ContextualCueing.CueInteraction.Category.Travel.
+extern const char kContextualCueInteractionTravelHistogram[];
+
 // UMA histogram key for IOS.ContextualCueing.CueShownLatency.
 extern const char kContextualCueShownLatencyHistogram[];
 
@@ -846,7 +842,8 @@ enum class IOSContextualCueCategory {
   kUnknown = 0,
   kEducation = 1,
   kShopping = 2,
-  kMaxValue = kShopping,
+  kTravel = 3,
+  kMaxValue = kTravel,
 };
 // LINT.ThenChange(//tools/metrics/histograms/metadata/ios/enums.xml:IOSContextualCueCategory)
 

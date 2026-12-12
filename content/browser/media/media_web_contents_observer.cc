@@ -694,6 +694,13 @@ void MediaWebContentsObserver::MediaPlayerObserverHostImpl::
       ->OnVideoFrameAvailabilityChanged(media_player_id_, available);
 }
 
+void MediaWebContentsObserver::MediaPlayerObserverHostImpl::
+    OnHasHardwareSecureVideoChanged(bool has_hardware_secure_video) {
+  media_web_contents_observer_->session_controllers_manager()
+      ->OnHasHardwareSecureVideoChanged(media_player_id_,
+                                        has_hardware_secure_video);
+}
+
 bool MediaWebContentsObserver::IsMediaPlayerRemoteAvailable(
     const MediaPlayerId& player_id) {
   return media_player_remotes_.contains(player_id);
@@ -829,9 +836,9 @@ MediaWebContentsObserver::GetWeakPtrForFrame(
   if (iter != per_frame_factory_.end())
     return iter->second->GetWeakPtr();
 
-  auto result = per_frame_factory_.emplace(std::make_pair(
+  auto result = per_frame_factory_.emplace(
       render_frame_host,
-      std::make_unique<base::WeakPtrFactory<MediaWebContentsObserver>>(this)));
+      std::make_unique<base::WeakPtrFactory<MediaWebContentsObserver>>(this));
   return result.first->second->GetWeakPtr();
 }
 

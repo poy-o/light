@@ -6,6 +6,8 @@ package org.chromium.chrome.browser.ttc;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -18,9 +20,18 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import static org.chromium.chrome.browser.preferences.ChromePreferenceKeys.ADAPTIVE_TOOLBAR_CUSTOMIZATION_ENABLED;
+import static org.chromium.chrome.browser.preferences.ChromePreferenceKeys.ADAPTIVE_TOOLBAR_CUSTOMIZATION_SETTINGS;
+
 import android.Manifest;
 import android.app.Activity;
+import android.content.Context;
 import android.content.pm.PackageManager;
+import android.text.Spanned;
+import android.text.method.LinkMovementMethod;
+import android.view.ContextThemeWrapper;
+import android.view.View;
+import android.widget.TextView;
 
 import androidx.test.core.app.ApplicationProvider;
 
@@ -45,8 +56,15 @@ import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
 import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher.ActivityState;
+import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
 import org.chromium.chrome.browser.preferences.Pref;
 import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.settings.SettingsNavigationFactory;
+import org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarButtonVariant;
+import org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarPrefs;
+import org.chromium.components.browser_ui.settings.SettingsNavigation;
+import org.chromium.components.browser_ui.settings.SettingsNavigation.SettingsFragment;
+import org.chromium.components.browser_ui.util.CustomTabLauncher;
 import org.chromium.components.prefs.PrefService;
 import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.components.user_prefs.UserPrefsJni;
@@ -56,6 +74,7 @@ import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.ui.modaldialog.ModalDialogProperties;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.permissions.PermissionCallback;
+import org.chromium.ui.text.ChromeClickableSpan;
 
 import java.lang.ref.WeakReference;
 import java.util.List;
@@ -83,16 +102,21 @@ public class TtcSessionMediatorTest {
     @Mock private Profile mProfile;
     @Mock private Profile mIncognitoProfile;
     @Mock private WindowAndroid mWindowAndroid;
+    @Mock private WindowAndroid mOtherWindowAndroid;
     @Mock private ActivityLifecycleDispatcher mLifecycleDispatcher;
     @Mock private ActivityLifecycleDispatcher mOtherLifecycleDispatcher;
     @Mock private ModalDialogManager mModalDialogManager;
+    @Mock private SettingsNavigation mSettingsNavigation;
     @Mock private UserPrefs.Natives mUserPrefsJni;
     @Mock private PrefService mPrefService;
     @Mock private TtcShortcutHandler.Natives mShortcutHandlerJni;
+    @Mock private CustomTabLauncher mCustomTabLauncher;
 
     private PropertyModel mModel;
     private SettableMonotonicObservableSupplier<Profile> mProfileSupplier;
     private TtcEntryPoint mEntryPoint;
+    // Held here because WindowAndroid only keeps a weak reference to its context.
+    private Context mContext;
 
     @Before
     public void setUp() {
@@ -103,19 +127,28 @@ public class TtcSessionMediatorTest {
         // A session that becomes active starts out connecting, as the native one does.
         when(mService.getSessionLifecycle()).thenReturn(SessionLifecycle.INITIALIZING);
         // Matches the real service, which owns one tracker that ends its session.
-        TtcSessionWindowTracker windowTracker = new TtcSessionWindowTracker(mService::endSession);
+        TtcSessionWindowTracker windowTracker =
+                new TtcSessionWindowTracker(mService::endSession, () -> {});
         when(mService.getWindowTracker()).thenReturn(windowTracker);
         TtcKeyedServiceFactory.setForTesting(mService);
+        when(mService.shouldShowSessionUi(any())).thenReturn(true);
         when(mLifecycleDispatcher.getCurrentActivityState())
                 .thenReturn(ActivityState.RESUMED_WITH_NATIVE);
         when(mOtherLifecycleDispatcher.getCurrentActivityState())
                 .thenReturn(ActivityState.RESUMED_WITH_NATIVE);
-        when(mWindowAndroid.hasPermission(Manifest.permission.RECORD_AUDIO)).thenReturn(true);
-        when(mWindowAndroid.getModalDialogManager()).thenReturn(mModalDialogManager);
-        when(mWindowAndroid.getContext())
-                .thenReturn(new WeakReference<>(ApplicationProvider.getApplicationContext()));
-        when(mWindowAndroid.getActivity())
-                .thenReturn(new WeakReference<>(Robolectric.buildActivity(Activity.class).get()));
+        // The FRE dialog inflates a layout, which needs a themed context.
+        mContext =
+                new ContextThemeWrapper(
+                        ApplicationProvider.getApplicationContext(),
+                        R.style.Theme_BrowserUI_DayNight);
+        for (WindowAndroid window : List.of(mWindowAndroid, mOtherWindowAndroid)) {
+            when(window.hasPermission(Manifest.permission.RECORD_AUDIO)).thenReturn(true);
+            when(window.getModalDialogManager()).thenReturn(mModalDialogManager);
+            when(window.getContext()).thenReturn(new WeakReference<>(mContext));
+            when(window.getActivity())
+                    .thenReturn(
+                            new WeakReference<>(Robolectric.buildActivity(Activity.class).get()));
+        }
         UserPrefsJni.setInstanceForTesting(mUserPrefsJni);
         TtcShortcutHandlerJni.setInstanceForTesting(mShortcutHandlerJni);
         when(mShortcutHandlerJni.init(any(), any(), any())).thenReturn(1L);
@@ -129,7 +162,12 @@ public class TtcSessionMediatorTest {
     private TtcSessionMediator createMediator(boolean profileAvailable) {
         if (profileAvailable) mProfileSupplier.set(mProfile);
         return new TtcSessionMediator(
-                mModel, mWindowAndroid, mProfileSupplier, mLifecycleDispatcher, mEntryPoint);
+                mModel,
+                mWindowAndroid,
+                mProfileSupplier,
+                mLifecycleDispatcher,
+                mEntryPoint,
+                mCustomTabLauncher);
     }
 
     private TtcSessionMediator createMediator() {
@@ -145,10 +183,11 @@ public class TtcSessionMediatorTest {
         if (profileSupplier.get() == null) profileSupplier.set(mProfile);
         return new TtcSessionMediator(
                 model,
-                mWindowAndroid,
+                mOtherWindowAndroid,
                 profileSupplier,
                 mOtherLifecycleDispatcher,
-                new TtcEntryPoint());
+                new TtcEntryPoint(),
+                mCustomTabLauncher);
     }
 
     private TtcSessionMediator createOtherWindowMediator(
@@ -300,26 +339,57 @@ public class TtcSessionMediatorTest {
     }
 
     @Test
-    public void testHoldToSpeakStartsSessionUntilReleased() {
+    public void testHoldToSpeakWithoutSessionDoesNothing() {
         TtcSessionMediator mediator = createMediator();
 
-        mediator.onHoldToSpeakPressed();
-        verify(mService).startSession();
-
-        when(mService.isSessionActive()).thenReturn(true);
-        mediator.onHoldToSpeakReleased();
-        verify(mService).endSession();
+        mediator.onHoldToSpeakStarted();
+        mediator.onHoldToSpeakEnded();
+        verify(mService, never()).startSession();
+        verify(mService, never()).endSession();
+        verify(mService, never()).setMicMuted(anyBoolean());
     }
 
     @Test
-    public void testHoldToSpeakDuringSessionDoesNotEndIt() {
+    public void testHoldToSpeakUnmutesLiveSessionUntilReleased() {
+        when(mService.isSessionActive()).thenReturn(true);
+        when(mService.getSessionLifecycle()).thenReturn(SessionLifecycle.LIVE);
+        TtcSessionMediator mediator = createMediator();
+
+        mediator.onHoldToSpeakStarted();
+        verify(mService).setMicMuted(false);
+        verify(mService, never()).setMicMuted(true);
+
+        mediator.onHoldToSpeakEnded();
+        verify(mService).setMicMuted(true);
+        verify(mService, never()).startSession();
+        verify(mService, never()).endSession();
+    }
+
+    @Test
+    public void testHoldToSpeakBeforeSessionIsLiveDoesNothing() {
         when(mService.isSessionActive()).thenReturn(true);
         TtcSessionMediator mediator = createMediator();
 
-        mediator.onHoldToSpeakPressed();
-        mediator.onHoldToSpeakReleased();
-        verify(mService, never()).startSession();
+        mediator.onHoldToSpeakStarted();
+        // The session going live while the shortcut is held doesn't make its release mute it.
+        setSessionLifecycle(SessionLifecycle.LIVE, mediator);
+        mediator.onHoldToSpeakEnded();
+        verify(mService, never()).setMicMuted(anyBoolean());
         verify(mService, never()).endSession();
+    }
+
+    @Test
+    public void testDestroyWhileHoldingToSpeakMutesMicrophone() {
+        when(mService.isSessionActive()).thenReturn(true);
+        when(mService.getSessionLifecycle()).thenReturn(SessionLifecycle.LIVE);
+        TtcSessionMediator mediator = createMediator();
+
+        mediator.onHoldToSpeakStarted();
+        verify(mService).setMicMuted(false);
+
+        // E.g. the activity is recreating, and the session lives on in its replacement.
+        mediator.destroy();
+        verify(mService).setMicMuted(true);
     }
 
     @Test
@@ -329,6 +399,38 @@ public class TtcSessionMediatorTest {
 
         mModel.get(TtcSessionProperties.ON_CLICK_LISTENER).onClick(null);
         verify(mService).endSession();
+    }
+
+    @Test
+    public void testPinToToolbarOpensToolbarShortcutSettings() {
+        SettingsNavigationFactory.setInstanceForTesting(mSettingsNavigation);
+        createMediator();
+
+        View view = new View(ApplicationProvider.getApplicationContext());
+        mModel.get(TtcSessionProperties.ON_PIN_TO_TOOLBAR_CLICK_LISTENER).onClick(view);
+        verify(mSettingsNavigation)
+                .startSettings(view.getContext(), SettingsFragment.ADAPTIVE_TOOLBAR);
+    }
+
+    @Test
+    public void testPinnedToToolbarFollowsToolbarShortcut() {
+        ChromeSharedPreferences.getInstance().removeKey(ADAPTIVE_TOOLBAR_CUSTOMIZATION_ENABLED);
+        ChromeSharedPreferences.getInstance().removeKey(ADAPTIVE_TOOLBAR_CUSTOMIZATION_SETTINGS);
+        TtcSessionMediator mediator = createMediator();
+        assertFalse(mModel.get(TtcSessionProperties.PINNED_TO_TOOLBAR));
+
+        // Chosen as the toolbar shortcut in its settings, while the window is open.
+        AdaptiveToolbarPrefs.saveToolbarButtonManualOverride(AdaptiveToolbarButtonVariant.TTC);
+        assertTrue(mModel.get(TtcSessionProperties.PINNED_TO_TOOLBAR));
+
+        // The toolbar shortcut is turned off.
+        AdaptiveToolbarPrefs.saveToolbarSettingsToggleState(false);
+        assertFalse(mModel.get(TtcSessionProperties.PINNED_TO_TOOLBAR));
+
+        // A destroyed window stops following it.
+        mediator.destroy();
+        AdaptiveToolbarPrefs.saveToolbarSettingsToggleState(true);
+        assertFalse(mModel.get(TtcSessionProperties.PINNED_TO_TOOLBAR));
     }
 
     @Test
@@ -474,6 +576,11 @@ public class TtcSessionMediatorTest {
         controller.onDismiss(dialog, cause);
     }
 
+    /** Returns the text of the view with {@code id} in the FRE dialog's {@code content}. */
+    private static String getFreDialogText(View content, int id) {
+        return ((TextView) content.findViewById(id)).getText().toString();
+    }
+
     @Test
     @EnableFeatures(ChromeFeatureList.TTC_FRE)
     public void testFreDialogShownWhenFreNotCompleted() {
@@ -483,8 +590,43 @@ public class TtcSessionMediatorTest {
         mediator.toggleSession();
         verify(mService, never()).startSession();
         PropertyModel dialog = getShownFreDialog();
-        assertEquals("Placeholder", dialog.get(ModalDialogProperties.TITLE));
-        assertEquals("Enable TTC?", dialog.get(ModalDialogProperties.MESSAGE_PARAGRAPH_1));
+        View content = dialog.get(ModalDialogProperties.CUSTOM_VIEW);
+        // The custom view's title stands in for the dialog's own, so it is the heading.
+        assertTrue(content.findViewById(R.id.ttc_fre_dialog_title).isAccessibilityHeading());
+        assertEquals("[Placeholder]", getFreDialogText(content, R.id.ttc_fre_dialog_title));
+        assertEquals("[Placeholder]", getFreDialogText(content, R.id.ttc_fre_dialog_actions));
+        assertEquals("[Placeholder]", getFreDialogText(content, R.id.ttc_fre_dialog_data_sharing));
+        assertEquals("[Placeholder]", getFreDialogText(content, R.id.ttc_fre_dialog_microphone));
+        assertEquals(
+                "[Placeholder] Learn more",
+                getFreDialogText(content, R.id.ttc_fre_dialog_disclaimer));
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.TTC_FRE)
+    public void testFreDialogLearnMoreOpensHelpPageAndKeepsDialog() {
+        when(mPrefService.getBoolean(Pref.TTC_FRE_COMPLETED)).thenReturn(false);
+        TtcSessionMediator mediator = createMediator();
+
+        mediator.toggleSession();
+        View content = getShownFreDialog().get(ModalDialogProperties.CUSTOM_VIEW);
+        TextView disclaimer = content.findViewById(R.id.ttc_fre_dialog_disclaimer);
+        Spanned text = (Spanned) disclaimer.getText();
+        ChromeClickableSpan[] links = text.getSpans(0, text.length(), ChromeClickableSpan.class);
+        assertEquals(1, links.length);
+        assertEquals(
+                "Learn more",
+                text.subSequence(text.getSpanStart(links[0]), text.getSpanEnd(links[0]))
+                        .toString());
+        // Without a movement method the link would not respond to touch.
+        assertTrue(disclaimer.getMovementMethod() instanceof LinkMovementMethod);
+
+        links[0].onClick(disclaimer);
+        verify(mCustomTabLauncher).openUrlInCct(mContext, TtcSessionMediator.FRE_LEARN_MORE_URL);
+        // The dialog stays up, still waiting for an answer.
+        verify(mModalDialogManager, never()).dismissDialog(any(), anyInt());
+        verify(mPrefService, never()).setBoolean(eq(Pref.TTC_FRE_COMPLETED), anyBoolean());
+        verify(mService, never()).startSession();
     }
 
     @Test
@@ -744,10 +886,30 @@ public class TtcSessionMediatorTest {
                 incognitoWindowAndroid,
                 incognitoProfileSupplier,
                 mOtherLifecycleDispatcher,
-                new TtcEntryPoint());
+                new TtcEntryPoint(),
+                mCustomTabLauncher);
 
         mediator.onStopWithNative();
         verify(mService).endSession();
+    }
+
+    @Test
+    public void testShowsSessionOnlyInWindowsTheServiceSays() {
+        when(mService.isSessionActive()).thenReturn(true);
+        when(mService.shouldShowSessionUi(mOtherWindowAndroid)).thenReturn(false);
+        TtcSessionMediator mediator = createMediator();
+        PropertyModel otherModel = new PropertyModel(TtcSessionProperties.ALL_KEYS);
+        TtcSessionMediator otherMediator =
+                createOtherWindowMediator(otherModel, ObservableSuppliers.createMonotonic());
+        assertTrue(mModel.get(TtcSessionProperties.VISIBLE));
+        assertFalse(otherModel.get(TtcSessionProperties.VISIBLE));
+
+        when(mService.shouldShowSessionUi(mWindowAndroid)).thenReturn(false);
+        when(mService.shouldShowSessionUi(mOtherWindowAndroid)).thenReturn(true);
+        mediator.onSessionUiWindowChanged();
+        otherMediator.onSessionUiWindowChanged();
+        assertFalse(mModel.get(TtcSessionProperties.VISIBLE));
+        assertTrue(otherModel.get(TtcSessionProperties.VISIBLE));
     }
 
     @Test
@@ -823,7 +985,7 @@ public class TtcSessionMediatorTest {
         TestActivity replacement = Robolectric.buildActivity(TestActivity.class).create().get();
         ApplicationStatus.onStateChangeForTesting(
                 replacement, org.chromium.base.ActivityState.RESUMED);
-        when(mWindowAndroid.getActivity()).thenReturn(new WeakReference<>(replacement));
+        when(mOtherWindowAndroid.getActivity()).thenReturn(new WeakReference<>(replacement));
         ShadowLooper.idleMainLooper();
     }
 
@@ -993,11 +1155,11 @@ public class TtcSessionMediatorTest {
     }
 
     @Test
-    public void testFatalErrorStaysVisibleAfterSessionEnds() {
+    public void testErrorStaysVisibleAfterSessionEnds() {
         TtcSessionMediator mediator = createMediator();
         mediator.onServiceStateChanged(ServiceState.SESSION_ACTIVE);
 
-        // The native side ends the session right after reporting a fatal error.
+        // The native side ends the session right after reporting an error.
         mediator.onError(/* errorCode= */ 0);
         mediator.onServiceStateChanged(ServiceState.SESSION_INACTIVE);
         assertTrue(mModel.get(TtcSessionProperties.VISIBLE));
@@ -1006,23 +1168,6 @@ public class TtcSessionMediatorTest {
 
         ShadowLooper.idleMainLooper(TtcSessionMediator.ERROR_DISPLAY_MS, TimeUnit.MILLISECONDS);
         assertFalse(mModel.get(TtcSessionProperties.VISIBLE));
-    }
-
-    @Test
-    public void testNonFatalErrorReturnsToSessionStatus() {
-        when(mService.isSessionActive()).thenReturn(true);
-        TtcSessionMediator mediator = createMediator();
-        setSessionLifecycle(SessionLifecycle.LIVE, mediator);
-
-        mediator.onError(/* errorCode= */ 0);
-        assertEquals(
-                R.string.ttc_session_error, mModel.get(TtcSessionProperties.STATUS_TEXT_RES_ID));
-
-        ShadowLooper.idleMainLooper(TtcSessionMediator.ERROR_DISPLAY_MS, TimeUnit.MILLISECONDS);
-        assertTrue(mModel.get(TtcSessionProperties.VISIBLE));
-        assertEquals(
-                R.string.ttc_session_listening,
-                mModel.get(TtcSessionProperties.STATUS_TEXT_RES_ID));
     }
 
     @Test
@@ -1177,6 +1322,20 @@ public class TtcSessionMediatorTest {
 
         mediator.onServiceStateChanged(ServiceState.SESSION_INACTIVE);
         assertFalse(mModel.get(TtcSessionProperties.PAUSE_ENABLED));
+    }
+
+    @Test
+    public void testSaveTraceOnlyWhileTraceCanBeSaved() {
+        TtcSessionMediator mediator = createMediator();
+        mediator.onServiceStateChanged(ServiceState.SESSION_ACTIVE);
+        assertNull(mModel.get(TtcSessionProperties.ON_SAVE_TRACE_CLICK_LISTENER));
+
+        when(mService.canSaveDebugTrace()).thenReturn(true);
+        mediator.onServiceStateChanged(ServiceState.SESSION_ACTIVE);
+        assertNotNull(mModel.get(TtcSessionProperties.ON_SAVE_TRACE_CLICK_LISTENER));
+
+        mediator.onServiceStateChanged(ServiceState.SESSION_INACTIVE);
+        assertNull(mModel.get(TtcSessionProperties.ON_SAVE_TRACE_CLICK_LISTENER));
     }
 
     @Test

@@ -11,11 +11,11 @@
 #include "base/containers/flat_map.h"
 #include "base/functional/callback_forward.h"
 #include "base/memory/weak_ptr.h"
-#include "chrome/browser/actor/actor_surface_handle.h"
 #include "chrome/browser/actor/site_policy.h"
 #include "chrome/common/actor.mojom-forward.h"
 #include "chrome/common/actor_webui.mojom.h"
 #include "chrome/common/buildflags.h"
+#include "components/actor/core/actor_surface_handle.h"
 #include "components/actor/public/mojom/actor_types.mojom-forward.h"
 #include "components/autofill/core/browser/integrators/actor/actor_form_filling_types.h"
 #include "components/password_manager/core/browser/actor_login/actor_login_types.h"
@@ -139,8 +139,8 @@ class ToolDelegate {
       base::WeakPtr<AutofillSelectionDialogEventHandler> event_handler,
       AutofillSuggestionSelectedCallback callback) = 0;
 
-  using GmailOtpOptInCallback = base::OnceCallback<void(
-      webui::mojom::GmailOtpOptInResultPtr)>;
+  using GmailOtpOptInCallback =
+      base::OnceCallback<void(webui::mojom::GmailOtpOptInResultPtr)>;
   virtual void RequestToShowGmailOtpOptInDialog(
       GmailOtpOptInCallback callback) = 0;
 
@@ -150,6 +150,11 @@ class ToolDelegate {
       const std::string& verification_code,
       const std::string& sender_address,
       GmailOtpConfirmationCallback callback) = 0;
+
+  // Returns whether the task has a UI capable of prompting the user to focus a
+  // tab after `InterruptFromTool()`. When this returns false, tools should fail
+  // immediately instead of waiting indefinitely for focus.
+  virtual bool CanInterruptForFocus() const = 0;
 
   // During tool execution, the tool becomes blocked on the user's attention.
   // The task still has control of the tab.
@@ -180,10 +185,28 @@ class ToolDelegate {
   virtual base::WeakPtr<actor_login::ActionSequenceDelegate>
   GetActionSequenceDelegate() = 0;
 
+  // Callback invoked when an async operation associated with the currently
+  // executing tool action finishes (e.g. enterprise file-chooser content
+  // analysis). Passing a non-kOk code fails the tool action with that code;
+  // passing std::nullopt lets the action complete normally.
+  using DeferredActionCompletionCallback =
+      base::OnceCallback<void(std::optional<mojom::ActionResultCode>)>;
+  using BeginDeferredActionCompletionCallback =
+      base::RepeatingCallback<DeferredActionCompletionCallback()>;
+
+  // Returns a factory that tools can pass to interceptors to keep the
+  // currently executing tool action pending until an async check completes.
+  virtual BeginDeferredActionCompletionCallback
+  GetBeginDeferredActionCompletionCallback() = 0;
+
   // Called when a tool has resolved its target into `target_frame` and is about
   // to act on it. Must not block or alter the action.
   virtual void OnActionTargetFrameResolved(
       content::RenderFrameHost& target_frame) = 0;
+
+  // Returns true if the current platform and configuration support provisioning
+  // offscreen tabs when no visible browser activity is active.
+  virtual bool SupportsOffscreenTabCreation() const = 0;
 };
 
 }  // namespace actor

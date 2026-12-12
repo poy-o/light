@@ -131,7 +131,6 @@
 #include "components/password_manager/core/common/password_manager_pref_names.h"
 #include "components/prefs/pref_member.h"
 #include "components/prefs/pref_service.h"
-#include "components/profile_metrics/browser_profile_type.h"
 #include "components/saved_tab_groups/public/features.h"
 #include "components/send_tab_to_self/features.h"
 #include "components/signin/core/browser/account_list_utils.h"
@@ -232,6 +231,10 @@ DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(AppMenuModel,
                                       kAskGoogleAboutThisPageItem);
 DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(AppMenuModel,
                                       kContextualTasksSubmenuItem);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(AppMenuModel, kFindAndEditMenuItem);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(AppMenuModel, kCutMenuItem);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(AppMenuModel, kCopyMenuItem);
+DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(AppMenuModel, kPasteMenuItem);
 DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(AppMenuModel, kSaveAndShareMenuItem);
 DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(AppMenuModel, kCastTitleItem);
 DEFINE_CLASS_ELEMENT_IDENTIFIER_VALUE(AppMenuModel, kInstallAppItem);
@@ -801,9 +804,9 @@ PasswordsAndAutofillSubMenuModel::PasswordsAndAutofillSubMenuModel(
                          AppMenuModel::kTravelMenuItem);
   if (base::FeatureList::IsEnabled(
           autofill::features::kAutofillEnableOffersAndLoyaltyCardsSettings)) {
-    AddItemWithStringIdAndVectorIcon(
-        this, IDC_SHOW_OFFERS_AND_LOYALTY_CARDS,
-        IDS_OFFERS_AND_LOYALTY_CARDS_SUBMENU_OPTION, vector_icons::kSellIcon);
+    AddItemWithStringIdAndVectorIcon(this, IDC_SHOW_OFFERS_AND_LOYALTY_CARDS,
+                                     IDS_DEALS_AND_REWARDS_SUBMENU_OPTION,
+                                     vector_icons::kSellIcon);
     SetElementIdentifierAt(
         GetIndexOfCommandId(IDC_SHOW_OFFERS_AND_LOYALTY_CARDS).value(),
         AppMenuModel::kOffersAndLoyaltyCardsMenuItem);
@@ -836,6 +839,10 @@ FindAndEditSubMenuModel::FindAndEditSubMenuModel(
                                    features::IsRoundedIconsEnabled()
                                        ? kContentPasteIcon
                                        : kPasteMenuOldIcon);
+  SetElementIdentifierAt(GetIndexOfCommandId(IDC_CUT).value(),
+                         AppMenuModel::kCutMenuItem);
+  SetElementIdentifierAt(GetIndexOfCommandId(IDC_PASTE).value(),
+                         AppMenuModel::kPasteMenuItem);
 }
 
 class SaveAndShareSubMenuModel : public ui::SimpleMenuModel {
@@ -915,29 +922,20 @@ SaveAndShareSubMenuModel::SaveAndShareSubMenuModel(
       features::IsRoundedIconsEnabled() ? kDriveShortcutIcon
                                         : kDriveShortcutChromeRefreshOldIcon);
   SetElementIdentifierAt(GetItemCount() - 1, AppMenuModel::kCreateShortcutItem);
-  if (!sharing_hub::SharingIsDisabledByPolicy(browser->GetProfile()) ||
-      sharing_hub::DesktopScreenshotsFeatureEnabled(browser->GetProfile())) {
+  if (!sharing_hub::SharingIsDisabledByPolicy(browser->GetProfile())) {
     AddSeparator(ui::NORMAL_SEPARATOR);
     AddTitle(l10n_util::GetStringUTF16(IDS_SAVE_AND_SHARE_MENU_SHARE));
-    if (!sharing_hub::SharingIsDisabledByPolicy(browser->GetProfile())) {
-      AddItemWithStringIdAndVectorIcon(
-          this, IDC_COPY_URL, IDS_APP_MENU_COPY_LINK,
-          features::IsRoundedIconsEnabled() ? vector_icons::kLinkIcon
-                                            : kLinkChromeRefreshOldIcon);
+    AddItemWithStringIdAndVectorIcon(this, IDC_COPY_URL, IDS_APP_MENU_COPY_LINK,
+                                     features::IsRoundedIconsEnabled()
+                                         ? vector_icons::kLinkIcon
+                                         : kLinkChromeRefreshOldIcon);
 
-      BuildSendTabToSelfItem(browser);
+    BuildSendTabToSelfItem(browser);
 
-      AddItemWithStringIdAndVectorIcon(
-          this, IDC_QRCODE_GENERATOR, IDS_APP_MENU_CREATE_QR_CODE,
-          features::IsRoundedIconsEnabled() ? kQrCodeIcon
-                                            : kQrCodeChromeRefreshOldIcon);
-    }
-    if (sharing_hub::DesktopScreenshotsFeatureEnabled(browser->GetProfile())) {
-      AddItemWithStringIdAndVectorIcon(
-          this, IDC_SHARING_HUB_SCREENSHOT, IDS_SHARING_HUB_SCREENSHOT_LABEL,
-          features::IsRoundedIconsEnabled() ? kScreenshotRegionIcon
-                                            : kSharingHubScreenshotOldIcon);
-    }
+    AddItemWithStringIdAndVectorIcon(
+        this, IDC_QRCODE_GENERATOR, IDS_APP_MENU_CREATE_QR_CODE,
+        features::IsRoundedIconsEnabled() ? kQrCodeIcon
+                                          : kQrCodeChromeRefreshOldIcon);
   }
 }
 
@@ -1521,6 +1519,13 @@ void AppMenuModel::LogMenuMetrics(int command_id) {
       }
       LogMenuAction(MENU_ACTION_OTHER_DEVICE_TAB);
       break;
+    case IDC_OTHER_DEVICE_TABS_SYNC_HISTORY:
+      if (!uma_action_recorded_) {
+        base::UmaHistogramMediumTimes(
+            "WrenchMenu.TimeToAction.OtherDeviceTabsSyncHistory", delta);
+      }
+      LogMenuAction(MENU_ACTION_OTHER_DEVICE_TABS_SYNC_HISTORY);
+      break;
     case IDC_FIND:
       if (!uma_action_recorded_) {
         base::UmaHistogramMediumTimes("WrenchMenu.TimeToAction.Find", delta);
@@ -1761,9 +1766,6 @@ void AppMenuModel::LogMenuMetrics(int command_id) {
                                       delta);
       }
       LogMenuAction(MENU_ACTION_OPTIONS);
-      base::UmaHistogramEnumeration(
-          "Settings.OpenSettingsFromMenu.PerProfileType",
-          profile_metrics::GetBrowserProfileType(browser_->GetProfile()));
       break;
     case IDC_ABOUT:
       if (!uma_action_recorded_) {
@@ -2586,6 +2588,9 @@ void AppMenuModel::CreateFindAndEditSubMenu() {
       this, kFindAndEditMenuPlaceholder, IDS_FIND_AND_EDIT_MENU,
       sub_menus_.back().get(),
       features::IsRoundedIconsEnabled() ? kFindInPageIcon : kSearchMenuOldIcon);
+  SetElementIdentifierAt(
+      GetIndexOfCommandId(kFindAndEditMenuPlaceholder).value(),
+      kFindAndEditMenuItem);
 }
 
 void AppMenuModel::CreateZoomMenu() {

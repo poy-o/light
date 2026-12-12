@@ -282,6 +282,7 @@ template("generate_final_jni") {
       if (defined(_header_output)) {
         sources += [ _header_output ]
       }
+      deps = [ "//third_party/jni_zero" ]
       public_deps = [ ":$_target_name($default_toolchain)" ]
       public_configs =
           [ "//third_party/jni_zero:jni_include_dir($default_toolchain)" ]
@@ -817,6 +818,9 @@ template("shared_library_with_jni") {
           configs += [ "//third_party/jdk" ]
         }
         deps += [ ":${_final_jni_target_name}_source_set" ]
+      } else if (!(defined(invoker.collect_inputs_only) &&
+                   invoker.collect_inputs_only)) {
+        configs += [ "//third_party/jni_zero:jni_undefined_glob" ]
       }
       forward_variables_from(invoker, TESTONLY_AND_VISIBILITY)
       forward_variables_from(invoker,

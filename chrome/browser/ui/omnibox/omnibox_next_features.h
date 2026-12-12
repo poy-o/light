@@ -158,8 +158,6 @@ extern const base::FeatureParam<bool> kShowContextMenuTabPreviews;
 extern const base::FeatureParam<bool> kShowLensSearchChip;
 // Whether to show the smart compose in the composebox.
 extern const base::FeatureParam<bool> kShowSmartCompose;
-// Whether to show the tools and models in the composebox.
-extern const base::FeatureParam<bool> kShowToolsAndModels;
 // Whether to show section headers in the context menu.
 extern const base::FeatureParam<bool> kShowContextMenuHeaders;
 // Whether to use the grey oblong background for context menu entrypoint.
@@ -173,6 +171,11 @@ extern const base::FeatureParam<bool> kContextButtonShowSuggestionLabel;
 // toolbar with the Unbounded Element API.
 extern const base::FeatureParam<bool>
     kWebUIOmniboxFullPopupHostUnboundedInLocationBar;
+// For development only: also use the unbounded omnibox with the WebUI location
+// bar, which doesn't host the omnibox yet (crbug.com/584371333). Has no effect
+// unless `kWebUIOmniboxFullPopupHostUnboundedInLocationBar` is enabled too.
+extern const base::FeatureParam<bool>
+    kWebUIOmniboxFullPopupHostUnboundedInWebUILocationBar;
 extern const base::FeatureParam<bool> kWebUIOmniboxFullPopupMultiline;
 // If enabled, the Full WebUI Omnibox shows a button in the input that opens a
 // form to file dogfood feedback.
@@ -192,7 +195,9 @@ bool IsWebUIOmniboxPopupEnabled();
 bool ShouldUseWebUIOmniboxFullHandler();
 
 // Returns true if `kWebUIOmniboxFullPopupHostUnboundedInLocationBar` is
-// enabled and Blink's `kUnboundedElement` feature is on.
+// enabled, Blink's `kUnboundedElement` feature is on, and the WebUI location
+// bar is off (only `LocationBarView` can host the omnibox), unless
+// `kWebUIOmniboxFullPopupHostUnboundedInWebUILocationBar` is enabled.
 bool ShouldHostUnboundedOmniboxInLocationBar();
 
 // Returns true if `kWebUIOmniboxDynamicAiModeButton` is enabled and its
@@ -237,8 +242,8 @@ bool ShouldShowAimContextMenuOption(Profile* profile);
 bool ShouldCreateAimPopupPresenter(Profile* profile);
 
 // Returns true if the Omnibox Everywhere feature is eligible for the given
-// `profile`. This checks the base::Feature flag, that the profile is valid and
-// not off-the-record, and that Google is the default search provider.
+// `profile`. This checks the base::Feature flag and that the profile is valid
+// and not off-the-record.
 bool IsOmniboxEverywhereEligible(Profile* profile);
 
 // Returns true if the Omnibox Everywhere feature is fully enabled for the given
@@ -250,9 +255,6 @@ bool IsOmniboxEverywhereEnabled(Profile* profile);
 bool IsContentSharingEnabled(
     Profile* profile,
     contextual_search::ContextualSearchSessionHandle* session_handle);
-
-bool IsCreateImagesEnabled(Profile* profile);
-bool IsDeepSearchEnabled(Profile* profile);
 
 // Returns true on non-Android platforms if `profile` is non-null and
 // Contextual Tasks UI is enabled.

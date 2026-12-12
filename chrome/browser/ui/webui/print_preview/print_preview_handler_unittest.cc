@@ -6,6 +6,7 @@
 
 #include <array>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -22,21 +23,32 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted_memory.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/notreached.h"
 #include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_view_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/test/bind.h"
 #include "base/test/icu_test_util.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/test/test_future.h"
 #include "base/test/values_test_util.h"
 #include "base/unguessable_token.h"
 #include "base/values.h"
 #include "build/build_config.h"
+#include "chrome/browser/printing/print_attribution.h"
 #include "chrome/browser/printing/print_preview_dialog_controller.h"
 #include "chrome/browser/printing/print_test_utils.h"
 #include "chrome/browser/printing/print_view_manager.h"
+#include "chrome/browser/ui/browser_element_identifiers.h"
+#include "chrome/browser/ui/browser_window/test/mock_browser_window_interface.h"
+#include "chrome/browser/ui/interaction/browser_elements.h"
+#include "chrome/browser/ui/pdf/edit_pdf_cuj_controller.h"
+#include "chrome/browser/ui/tabs/tab_model.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/tabs/test_tab_strip_model_delegate.h"
 #include "chrome/browser/ui/webui/print_preview/fake_print_render_frame.h"
 #include "chrome/browser/ui/webui/print_preview/policy_settings.h"
 #include "chrome/browser/ui/webui/print_preview/print_preview_metrics.h"
@@ -49,6 +61,8 @@
 #include "components/enterprise/buildflags/buildflags.h"
 #include "components/prefs/pref_service.h"
 #include "components/sync_preferences/testing_pref_service_syncable.h"
+#include "components/tabs/public/mock_tab_interface.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui_controller.h"
@@ -62,6 +76,10 @@
 #include "printing/printing_features.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/base/interaction/element_test_util.h"
+#include "ui/base/interaction/element_tracker.h"
+#include "ui/base/unowned_user_data/unowned_user_data_host.h"
+#include "url/gurl.h"
 
 #if BUILDFLAG(ENABLE_OOP_PRINTING)
 #include "chrome/browser/printing/oop_features.h"
@@ -764,6 +782,25 @@ class PrintPreviewHandlerTest : public testing::Test {
         ->GetRemoteAssociatedInterfaces();
   }
 
+  // Requests a preview with headers and footers enabled and returns the footer
+  // URL that the handler sends to `print_render_frame`, or `std::nullopt` if
+  // the request did not finish or omitted `kSettingHeaderFooterURL`.
+  std::optional<std::string_view> GetPreviewFooterUrl(
+      TestPrintPreviewPrintRenderFrame& print_render_frame,
+      int request_id) {
+    base::test::TestFuture<void> future;
+    print_render_frame.SetCompletionClosure(future.GetCallback());
+    base::DictValue print_ticket = GetPrintPreviewTicket();
+    print_ticket.Set(kSettingHeaderFooterEnabled, true);
+    print_ticket.Set(kPreviewRequestID, request_id);
+    handler()->HandleGetPreview(ConstructPreviewArgs(
+        "test-callback-id-" + base::NumberToString(request_id), print_ticket));
+    if (!future.Wait()) {
+      return std::nullopt;
+    }
+    return print_render_frame.GetSettings().FindStr(kSettingHeaderFooterURL);
+  }
+
   sync_preferences::TestingPrefServiceSyncable* prefs() {
     return profile_.GetTestingPrefService();
   }
@@ -771,6 +808,9 @@ class PrintPreviewHandlerTest : public testing::Test {
   TestPrintPreviewHandler* handler() { return handler_; }
   TestingProfile* profile() { return &profile_; }
   TestPrinterHandler* printer_handler() { return printer_handler_; }
+  std::unique_ptr<content::WebContents>& initiator_web_contents() {
+    return initiator_web_contents_;
+  }
   std::vector<PrinterInfo>& printers() { return printers_; }
 #if BUILDFLAG(ENTERPRISE_CONTENT_ANALYSIS)
   TestingProfileManager* testing_profile_manager() {
@@ -1311,6 +1351,84 @@ TEST_F(PrintPreviewHandlerTest, CujOutcomePdfCancelAndRetry) {
       testing::ElementsAre(PrintPreviewUI::CujOutcome::kPrintInitiated));
 }
 
+namespace {
+
+class TestBrowserElements : public BrowserElements {
+ public:
+  DECLARE_SAFE_CAST_TARGET()
+  TestBrowserElements(BrowserWindowInterface& browser,
+                      ui::ElementContext element_context)
+      : BrowserElements(browser), element_context_(element_context) {}
+  ui::ElementContext GetContext() override { return element_context_; }
+
+ private:
+  const ui::ElementContext element_context_;
+};
+DEFINE_SAFE_CAST_TARGET(TestBrowserElements)
+
+}  // namespace
+
+TEST_F(PrintPreviewHandlerTest, EditPdfCujPrintCompletion) {
+  Initialize();
+
+  const tabs::TabModel::PreventFeatureInitializationForTesting prevent;
+  ui::UnownedUserDataHost user_data_host;
+  testing::NiceMock<MockBrowserWindowInterface> browser;
+  TestTabStripModelDelegate delegate;
+  TabStripModel model(&delegate, profile());
+  delegate.SetBrowserWindowInterface(&browser);
+  ON_CALL(browser, GetTabStripModel()).WillByDefault(testing::Return(&model));
+  ON_CALL(browser, GetUnownedUserDataHost())
+      .WillByDefault(testing::ReturnRef(user_data_host));
+  ON_CALL(browser, GetProfile()).WillByDefault(testing::Return(profile()));
+  ON_CALL(browser, GetType())
+      .WillByDefault(
+          testing::Return(BrowserWindowInterface::Type::TYPE_NORMAL));
+  ON_CALL(browser, IsDeleteScheduled()).WillByDefault(testing::Return(false));
+
+  const auto element_context =
+      ui::ElementContext::CreateFakeContextForTesting(&browser);
+  TestBrowserElements elements(browser, element_context);
+  ui::test::TestElement browser_view(kBrowserViewElementId, element_context);
+  browser_view.Show();
+
+  // Declared before `sub` so the subscription unregisters before
+  // `printed_count` is destroyed.
+  int printed_count = 0;
+  auto sub = ui::ElementTracker::GetElementTracker()->AddCustomEventCallback(
+      kEditPdfPrintedEventId, element_context,
+      base::BindLambdaForTesting(
+          [&](ui::TrackedElement*) { ++printed_count; }));
+
+  model.AppendWebContents(std::move(initiator_web_contents()),
+                          /*foreground=*/true);
+  content::WebContents* initiator = model.GetWebContentsAt(0);
+  pdf::EditPdfCujController::OnEnteredAnnotationMode(
+      initiator, pdf::EditPdfCujController::EntryMode::kDraw);
+
+  // Clean print does not complete Edit PDF CUJ.
+  DoPrint(mojom::PrinterType::kPdf);
+  EXPECT_EQ(printed_count, 0);
+
+  pdf::EditPdfCujController::OnDirtyStateChanged(initiator, true);
+
+  // Cancelled Save-as-PDF and Windows system-dialog fallback do not complete
+  // Edit PDF CUJ; a subsequent successful print does.
+  printer_handler()->SetStartPrintError(base::Value("PDFPrintCanceled"));
+  DoPrint(mojom::PrinterType::kPdf);
+  EXPECT_EQ(printed_count, 0);
+
+  printer_handler()->SetStartPrintError(base::Value());
+  DoPrint(mojom::PrinterType::kLocal, /*show_system_dialog=*/true);
+  EXPECT_EQ(printed_count, 0);
+
+  DoPrint(mojom::PrinterType::kPdf);
+  EXPECT_EQ(printed_count, 1);
+
+  initiator_web_contents() = model.DetachWebContentsAtForInsertion(0);
+  delegate.SetBrowserWindowInterface(nullptr);
+}
+
 TEST_F(PrintPreviewHandlerTest, CujOutcomeWindowsSystemDialogFallback) {
   Initialize();
   DoPrint(mojom::PrinterType::kLocal, /*show_system_dialog=*/true);
@@ -1372,6 +1490,39 @@ TEST_F(PrintPreviewHandlerTest, GetPreview) {
     EXPECT_EQ(*value_in, it.second);
   }
   EXPECT_TRUE(preview_id_found);
+}
+
+// The footer shows the attributed tab's URL, without credentials, when the
+// initiator is associated with a tab via `SetPrintAttributionTab()`, and an
+// empty URL if that tab is destroyed.
+TEST_F(PrintPreviewHandlerTest, GetPreviewFooterUrlForAttributedContents) {
+  Initialize();
+  content::WebContents* initiator = handler()->GetInitiator();
+  ASSERT_TRUE(initiator);
+
+  std::unique_ptr<content::WebContents> tab_contents =
+      content::WebContents::Create(
+          content::WebContents::CreateParams(profile()));
+  content::NavigationSimulator::NavigateAndCommitFromBrowser(
+      tab_contents.get(), GURL("https://user:pass@example.com/article?x=1"));
+  tabs::MockTabInterface mock_tab;
+  base::WeakPtrFactory<tabs::TabInterface> weak_factory(&mock_tab);
+  ON_CALL(mock_tab, GetWeakPtr()).WillByDefault([&]() {
+    return weak_factory.GetWeakPtr();
+  });
+  ON_CALL(mock_tab, GetContents())
+      .WillByDefault(testing::Return(tab_contents.get()));
+
+  TestPrintPreviewPrintRenderFrame print_render_frame(
+      GetInitiatorAssociatedInterfaceProvider());
+  EXPECT_EQ(GetPreviewFooterUrl(print_render_frame, 1), "about:blank");
+
+  SetPrintAttributionTab(*initiator, mock_tab);
+  EXPECT_EQ(GetPreviewFooterUrl(print_render_frame, 2),
+            "https://example.com/article?x=1");
+
+  weak_factory.InvalidateWeakPtrs();
+  EXPECT_EQ(GetPreviewFooterUrl(print_render_frame, 3), "");
 }
 
 TEST_F(PrintPreviewHandlerTest, SendPreviewUpdates) {

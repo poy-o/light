@@ -4,6 +4,8 @@
 
 #include "third_party/blink/renderer/core/paint/highlight_overlay.h"
 
+#include <ranges>
+
 #include "third_party/blink/renderer/core/css/properties/longhands.h"
 #include "third_party/blink/renderer/core/dom/text.h"
 #include "third_party/blink/renderer/core/editing/frame_selection.h"
@@ -62,7 +64,7 @@ String HighlightTypeToString(HighlightLayerType type) {
     default:
       NOTREACHED();
   }
-  return result.ToString();
+  return result.ReleaseString();
 }
 
 uint16_t HighlightLayerIndex(const HeapVector<HighlightLayer>& layers,
@@ -97,7 +99,7 @@ String HighlightLayer::ToString() const {
     result.Append(name);
     result.Append(")");
   }
-  return result.ToString();
+  return result.ReleaseString();
 }
 
 enum PseudoId HighlightLayer::PseudoId() const {
@@ -163,31 +165,19 @@ bool HighlightRange::operator==(const HighlightRange& other) const {
 }
 
 String HighlightRange::ToString() const {
-  StringBuilder result{};
-  result.Append("[");
-  result.AppendNumber(from);
-  result.Append(",");
-  result.AppendNumber(to);
-  result.Append(")");
-  return result.ToString();
+  return Format("[{},{})", from, to);
 }
 
 String HighlightEdge::ToString() const {
   StringBuilder result{};
   if (edge_type == HighlightEdgeType::kStart) {
-    result.Append("<");
-    result.AppendNumber(Offset());
-    result.Append(" ");
+    FormatTo(result, "<{} ", Offset());
   }
-  result.AppendNumber(layer_index);
-  result.Append(":");
-  result.Append(HighlightTypeToString(layer_type));
+  FormatTo(result, "{}:{}", layer_index, HighlightTypeToString(layer_type));
   if (edge_type == HighlightEdgeType::kEnd) {
-    result.Append(" ");
-    result.AppendNumber(Offset());
-    result.Append(">");
+    FormatTo(result, " {}>", Offset());
   }
-  return result.ToString();
+  return result.ReleaseString();
 }
 
 unsigned HighlightEdge::Offset() const {
@@ -233,13 +223,8 @@ HighlightDecoration::HighlightDecoration(HighlightLayerType type,
       highlight_override_color(override_color) {}
 
 String HighlightDecoration::ToString() const {
-  StringBuilder result{};
-  result.AppendNumber(layer_index);
-  result.Append(":");
-  result.Append(HighlightTypeToString(type));
-  result.Append(" ");
-  result.Append(range.ToString());
-  return result.ToString();
+  return Format("{}:{} {}", layer_index, HighlightTypeToString(type),
+                range.ToString());
 }
 
 bool HighlightDecoration::operator==(const HighlightDecoration& other) const {
@@ -248,13 +233,8 @@ bool HighlightDecoration::operator==(const HighlightDecoration& other) const {
 }
 
 String HighlightBackground::ToString() const {
-  StringBuilder result{};
-  result.AppendNumber(layer_index);
-  result.Append(":");
-  result.Append(HighlightTypeToString(type));
-  result.Append(" ");
-  result.Append(color.SerializeAsCSSColor());
-  return result.ToString();
+  return Format("{}:{} {}", layer_index, HighlightTypeToString(type),
+                color.SerializeAsCSSColor());
 }
 
 bool HighlightBackground::operator==(const HighlightBackground& other) const {
@@ -263,13 +243,8 @@ bool HighlightBackground::operator==(const HighlightBackground& other) const {
 }
 
 String HighlightTextShadow::ToString() const {
-  StringBuilder result{};
-  result.AppendNumber(layer_index);
-  result.Append(":");
-  result.Append(HighlightTypeToString(type));
-  result.Append(" ");
-  result.Append(current_color.SerializeAsCSSColor());
-  return result.ToString();
+  return Format("{}:{} {}", layer_index, HighlightTypeToString(type),
+                current_color.SerializeAsCSSColor());
 }
 
 bool HighlightTextShadow::operator==(const HighlightTextShadow& other) const {
@@ -344,7 +319,7 @@ String HighlightPart::ToString() const {
       result.Append(text_shadows[i].ToString());
     }
   }
-  return result.ToString();
+  return result.ReleaseString();
 }
 
 bool HighlightPart::operator==(const HighlightPart& other) const {
@@ -433,22 +408,21 @@ HeapVector<HighlightLayer> HighlightOverlay::ComputeLayers(
       originating_style.HasAppliedTextDecorations()
           ? originating_style.TextDecorationsInEffect()
           : TextDecorationLine::kNone;
-  for (wtf_size_t i = 1; i < layers.size(); i++) {
-    layers[i].style =
-        layers[i].type == HighlightLayerType::kSearchTextActiveMatch
+  for (auto [prev, curr] : std::views::pairwise(layers)) {
+    curr.style =
+        curr.type == HighlightLayerType::kSearchTextActiveMatch
             ? originating_style.HighlightData().SearchTextCurrent()
             : HighlightStyleUtils::HighlightPseudoStyle(
-                  originating_style, layers[i].PseudoId(),
-                  layers[i].PseudoArgument());
-    layers[i].text_style = HighlightStyleUtils::HighlightPaintingStyle(
-        document, originating_style, layers[i].style, node,
-        layers[i].PseudoId(), layers[i - 1].text_style.style, paint_info,
-        layers[i].type == HighlightLayerType::kSearchTextActiveMatch
+                  originating_style, curr.PseudoId(), curr.PseudoArgument());
+    curr.text_style = HighlightStyleUtils::HighlightPaintingStyle(
+        document, originating_style, curr.style, node, curr.PseudoId(),
+        prev.text_style.style, paint_info,
+        curr.type == HighlightLayerType::kSearchTextActiveMatch
             ? SearchTextIsActiveMatch::kYes
             : SearchTextIsActiveMatch::kNo);
-    layers[i].decorations_in_effect =
-        layers[i].style && layers[i].style->HasAppliedTextDecorations()
-            ? layers[i].style->TextDecorationsInEffect()
+    curr.decorations_in_effect =
+        curr.style && curr.style->HasAppliedTextDecorations()
+            ? curr.style->TextDecorationsInEffect()
             : TextDecorationLine::kNone;
   }
   return layers;

@@ -7,7 +7,7 @@
 
 #include <map>
 
-#include "base/functional/callback_forward.h"
+#include "base/functional/callback.h"
 #include "base/memory/raw_ref.h"
 #include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
@@ -33,6 +33,10 @@ class ModelBrokerImpl final : public mojom::ModelBroker {
   // completed.
   using EnsureInitCallback =
       base::RepeatingCallback<void(BrokerInit::TaskCallback)>;
+
+  // A function that refreshes cached availability state (e.g. disk space) if
+  // stale and runs the closure once updated.
+  using RefreshCallback = base::RepeatingCallback<void(base::OnceClosure)>;
 
   // A set of (references to) compatible, versioned dependencies that implement
   // an OnDeviceFeature.
@@ -90,7 +94,8 @@ class ModelBrokerImpl final : public mojom::ModelBroker {
   ModelBrokerImpl(UsageTracker& usage_tracker,
                   EnsureInitCallback ensure_init_callback,
                   AddDownloadProgressObserverCallback
-                      add_download_progress_observer_callback);
+                      add_download_progress_observer_callback,
+                  RefreshCallback refresh_callback = RefreshCallback());
   ~ModelBrokerImpl() override;
 
   void BindBroker(mojo::PendingReceiver<mojom::ModelBroker> receiver);
@@ -112,7 +117,8 @@ class ModelBrokerImpl final : public mojom::ModelBroker {
       mojo::PendingRemote<mojom::ModelSubscriber> subscriber) override;
   void GetConfig(mojom::OnDeviceFeature feature,
                  GetConfigCallback callback) override;
-  void RequestAssetsFor(const std::string& use_case) override;
+  void RequestAssetsFor(const std::string& use_case,
+                        mojom::AssetRequestPriority priority) override;
 
   void AddModelDownloadProgressObserver(
       const std::string& use_case,
@@ -131,9 +137,13 @@ class ModelBrokerImpl final : public mojom::ModelBroker {
                          mojo::PendingRemote<mojom::ModelSubscriber> subscriber,
                          mojo::ReportBadMessageCallback bad_message_callback,
                          const on_device_model::Capabilities& capabilities);
+  void FinishSubscribe(const std::string& use_case,
+                       mojo::PendingRemote<mojom::ModelSubscriber> subscriber,
+                       const on_device_model::Capabilities& capabilities);
   // Finishes `RequestAssetsFor` after initialization is finished.
   void RequestAssetsForInternal(
       const std::string& use_case,
+      mojom::AssetRequestPriority priority,
       mojo::ReportBadMessageCallback bad_message_callback,
       const on_device_model::Capabilities& capabilities);
 
@@ -145,6 +155,7 @@ class ModelBrokerImpl final : public mojom::ModelBroker {
   raw_ref<UsageTracker> usage_tracker_;
   EnsureInitCallback ensure_init_callback_;
   AddDownloadProgressObserverCallback add_download_progress_observer_callback_;
+  RefreshCallback refresh_callback_;
   base::flat_map<mojom::OnDeviceFeature, proto::Any> feature_configs_;
   std::map<std::string, SolutionProvider> solution_providers_;
   mojo::ReceiverSet<mojom::ModelBroker> receivers_;

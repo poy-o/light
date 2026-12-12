@@ -97,6 +97,7 @@
 #include "chrome/browser/ui/hats/survey_config.h"
 #include "chrome/browser/ui/profiles/profile_customization_util.h"
 #include "chrome/browser/ui/profiles/profile_picker.h"
+#include "chrome/browser/ui/profiles/profile_picker_flow_delegate.h"
 #include "chrome/browser/ui/profiles/profile_ui_test_utils.h"
 #include "chrome/browser/ui/signin/signin_view_controller.h"
 #include "chrome/browser/ui/startup/first_run_service.h"
@@ -117,7 +118,6 @@
 #include "chrome/browser/ui/webui/signin/profile_picker_ui.h"
 #include "chrome/browser/ui/webui/signin/signin_url_utils.h"
 #include "chrome/browser/ui/webui/signin/signin_utils.h"
-#include "chrome/common/chrome_features.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/common/url_constants.h"
@@ -147,6 +147,7 @@
 #include "components/signin/public/base/signin_buildflags.h"
 #include "components/signin/public/base/signin_metrics.h"
 #include "components/signin/public/base/signin_pref_names.h"
+#include "components/signin/public/base/signin_prefs.h"
 #include "components/signin/public/base/signin_switches.h"
 #include "components/signin/public/identity_manager/account_capabilities.h"
 #include "components/signin/public/identity_manager/account_capabilities_test_mutator.h"
@@ -160,6 +161,7 @@
 #include "components/supervised_user/core/common/pref_names.h"
 #include "components/supervised_user/core/common/supervised_user_constants.h"
 #include "components/sync/base/command_line_switches.h"
+#include "components/sync/base/features.h"
 #include "components/sync/base/pref_names.h"
 #include "components/sync/service/sync_service.h"
 #include "components/sync/service/sync_user_settings.h"
@@ -2247,16 +2249,45 @@ IN_PROC_BROWSER_TEST_F(ProfilePickerCreationFlowBrowserTest,
   const size_t profile_count_during_signin = storage.GetNumberOfProfiles();
 
   // Triggering signed-out creation while on the account selection step should
-  // be ignored and clean up the temporary ephemeral profile it created.
-  ProfileDeletionObserver deletion_observer;
+  // be ignored without creating a temporary ephemeral profile.
   ProfilePicker::SwitchToSignedOutPostIdentityFlow(std::nullopt);
-  deletion_observer.Wait();
 
   EXPECT_TRUE(ProfilePicker::IsOpen());
   EXPECT_EQ(GetSigninChromeSyncDiceUrl(),
             web_contents()->GetLastCommittedURL());
   EXPECT_EQ(1u, GlobalBrowserCollection::GetInstance()->GetSize());
   EXPECT_EQ(profile_count_during_signin, storage.GetNumberOfProfiles());
+}
+
+// Regression test for crbug.com/577950735.
+IN_PROC_BROWSER_TEST_F(ProfilePickerCreationFlowBrowserTest,
+                       SignedOutProfileDeletedIfStepChangesDuringCreation) {
+  ASSERT_EQ(GlobalBrowserCollection::GetInstance()->GetSize(), 1u);
+  ASSERT_EQ(g_browser_process->profile_manager()->GetNumberOfProfiles(), 1u);
+  ShowPickerAndWait();
+
+  ProfileDeletionObserver deletion_observer;
+  // Starts async local profile creation, then immediately transitions off
+  // `Step::kProfilePicker` before `OnLocalProfileInitialized()` runs.
+  ProfilePickerFlowDelegate* delegate =
+      ProfilePickerFlowDelegate::FromWebContents(web_contents());
+  ASSERT_NE(delegate, nullptr);
+  delegate->SwitchToSignedOutPostIdentityFlow(std::nullopt);
+
+  base::MockCallback<base::OnceCallback<void(bool)>> switch_finished_callback;
+  EXPECT_CALL(switch_finished_callback, Run(true));
+  delegate->SwitchToSignIn(kProfileColor, switch_finished_callback.Get());
+
+  // The aborted signed-out ephemeral profile must be deleted while the sign-in
+  // flow finishes loading normally.
+  deletion_observer.Wait();
+  WaitForLoadStop(GetSigninChromeSyncDiceUrl());
+
+  ASSERT_TRUE(ProfilePicker::IsOpen());
+  EXPECT_EQ(web_contents()->GetLastCommittedURL(),
+            GetSigninChromeSyncDiceUrl());
+  EXPECT_EQ(GlobalBrowserCollection::GetInstance()->GetSize(), 1u);
+  EXPECT_EQ(g_browser_process->profile_manager()->GetNumberOfProfiles(), 2u);
 }
 
 // Regression test for crbug.com/40802113.
@@ -2399,6 +2430,110 @@ IN_PROC_BROWSER_TEST_F(ProfilePickerCreationFlowBrowserTest,
   EXPECT_EQ(2u, g_browser_process->profile_manager()->GetNumberOfProfiles());
   EXPECT_EQ(GetSigninChromeSyncDiceUrl(),
             web_contents()->GetLastCommittedURL());
+}
+
+// Regression test for crbug.com/582877335.
+IN_PROC_BROWSER_TEST_F(ProfilePickerCreationFlowBrowserTest,
+                       ClassicOnlyWebUiMessagesIgnoredOnOmniboxEverywhereFlow) {
+  ASSERT_EQ(GlobalBrowserCollection::GetInstance()->GetSize(), 1u);
+  ASSERT_EQ(g_browser_process->profile_manager()->GetNumberOfProfiles(), 1u);
+
+  ProfilePicker::Show(
+      ProfilePicker::Params::ForOmniboxEverywhere(base::DoNothing()));
+  WaitForLoadStop(GURL("chrome://profile-picker/"));
+  ASSERT_TRUE(ProfilePicker::IsOpen());
+  ASSERT_NE(ProfilePickerFlowDelegate::FromWebContents(web_contents()),
+            nullptr);
+
+  // Classic-only WebUI actions must remain inert in the Omnibox Everywhere
+  // flow without crashing or creating a new profile.
+  ASSERT_TRUE(content::ExecJs(web_contents(),
+                              "chrome.send('selectNewAccount', [null]);"));
+  ASSERT_TRUE(content::ExecJs(
+      web_contents(), "chrome.send('continueWithoutAccount', [null]);"));
+  ASSERT_TRUE(
+      content::ExecJs(web_contents(), "chrome.send('cancelProfileSwitch');"));
+  ASSERT_TRUE(content::ExecJs(
+      web_contents(),
+      content::JsReplace("chrome.send('confirmProfileSwitch', [$1]);",
+                         browser()->GetProfile()->GetPath().AsUTF8Unsafe())));
+
+  ASSERT_TRUE(ProfilePicker::IsOpen());
+  EXPECT_EQ(web_contents()->GetLastCommittedURL(),
+            GURL("chrome://profile-picker/"));
+  EXPECT_EQ(g_browser_process->profile_manager()->GetNumberOfProfiles(), 1u);
+  EXPECT_EQ(GlobalBrowserCollection::GetInstance()->GetSize(), 1u);
+}
+
+// Regression test for crbug.com/582877335.
+IN_PROC_BROWSER_TEST_F(ProfilePickerCreationFlowBrowserTest,
+                       ClassicOnlyWebUiMessagesIgnoredOnGlicFlow) {
+  ASSERT_EQ(GlobalBrowserCollection::GetInstance()->GetSize(), 1u);
+  ASSERT_EQ(g_browser_process->profile_manager()->GetNumberOfProfiles(), 1u);
+
+  ProfilePicker::Show(ProfilePicker::Params::ForGlicManager(base::DoNothing()));
+  WaitForLoadStop(GURL("chrome://profile-picker/"));
+  ASSERT_TRUE(ProfilePicker::IsOpen());
+  ASSERT_NE(ProfilePickerFlowDelegate::FromWebContents(web_contents()),
+            nullptr);
+
+  ASSERT_TRUE(content::ExecJs(web_contents(),
+                              "chrome.send('selectNewAccount', [null]);"));
+  ASSERT_TRUE(content::ExecJs(
+      web_contents(), "chrome.send('continueWithoutAccount', [null]);"));
+  ASSERT_TRUE(
+      content::ExecJs(web_contents(), "chrome.send('cancelProfileSwitch');"));
+  ASSERT_TRUE(content::ExecJs(
+      web_contents(),
+      content::JsReplace("chrome.send('confirmProfileSwitch', [$1]);",
+                         browser()->GetProfile()->GetPath().AsUTF8Unsafe())));
+
+  ASSERT_TRUE(ProfilePicker::IsOpen());
+  EXPECT_EQ(web_contents()->GetLastCommittedURL(),
+            GURL("chrome://profile-picker/"));
+  EXPECT_EQ(g_browser_process->profile_manager()->GetNumberOfProfiles(), 1u);
+  EXPECT_EQ(GlobalBrowserCollection::GetInstance()->GetSize(), 1u);
+}
+
+// Regression test for crbug.com/582877335.
+IN_PROC_BROWSER_TEST_F(
+    ProfilePickerCreationFlowBrowserTest,
+    UnboundSystemProfileWebContentsDoesNotDriveOpenPickerWindow) {
+  ASSERT_EQ(GlobalBrowserCollection::GetInstance()->GetSize(), 1u);
+  ASSERT_EQ(g_browser_process->profile_manager()->GetNumberOfProfiles(), 1u);
+
+  // Open the real picker window.
+  ShowPickerAndWait(/*start_on_management_page=*/true);
+  ASSERT_TRUE(ProfilePicker::IsOpen());
+  ASSERT_NE(ProfilePickerFlowDelegate::FromWebContents(web_contents()),
+            nullptr);
+
+  // Also load `chrome://profile-picker` in a separate, unbound system-profile
+  // `WebContents`.
+  std::unique_ptr<content::WebContents> unbound_contents =
+      content::WebContents::Create(content::WebContents::CreateParams(
+          web_contents()->GetBrowserContext()));
+  content::NavigationController::LoadURLParams load_params{
+      GURL(chrome::kChromeUIProfilePickerUrl)};
+  unbound_contents->GetController().LoadURLWithParams(load_params);
+  ASSERT_TRUE(content::WaitForLoadStop(unbound_contents.get()));
+  ASSERT_EQ(unbound_contents->GetLastCommittedURL(),
+            GURL(chrome::kChromeUIProfilePickerUrl));
+  ASSERT_EQ(ProfilePickerFlowDelegate::FromWebContents(unbound_contents.get()),
+            nullptr);
+
+  // Flow actions sent from the unbound `WebContents` must not drive the open
+  // picker window.
+  ASSERT_TRUE(content::ExecJs(unbound_contents.get(),
+                              "chrome.send('selectNewAccount', [null]);"));
+  ASSERT_TRUE(
+      content::ExecJs(unbound_contents.get(),
+                      "chrome.send('continueWithoutAccount', [null]);"));
+
+  ASSERT_TRUE(ProfilePicker::IsOpen());
+  EXPECT_EQ(web_contents()->GetLastCommittedURL(),
+            GURL(chrome::kChromeUIProfilePickerUrl));
+  EXPECT_EQ(g_browser_process->profile_manager()->GetNumberOfProfiles(), 1u);
 }
 
 IN_PROC_BROWSER_TEST_F(ProfilePickerCreationFlowBrowserTest,
@@ -2850,8 +2985,7 @@ IN_PROC_BROWSER_TEST_F(ProfilePickerCreationFlowBrowserTest,
   auto process_dice_header_delegate_impl =
       ProcessDiceHeaderDelegateImpl::Create(web_contents());
   process_dice_header_delegate_impl->HandleTokenExchangeFailure(
-      "example@gmail.com",
-      GoogleServiceAuthError::FromServiceError("SomeError"));
+      "example@gmail.com", GoogleServiceAuthError::FromServiceUnavailable(""));
 }
 
 IN_PROC_BROWSER_TEST_F(ProfilePickerCreationFlowBrowserTest,
@@ -2987,26 +3121,73 @@ IN_PROC_BROWSER_TEST_F(ProfilePickerCreationFlowBrowserTest,
   EXPECT_EQ(new_browser->GetProfile()->GetPath(), other_path);
   WaitForPickerClosed();
 
-  if (base::FeatureList::IsEnabled(features::kWebUIReloadButton) &&
-      features::kWebUIReloadButtonDeferBrowserViewShow.Get()) {
-    // When kWebUIReloadButtonDeferBrowserViewShow is enabled, the browser
-    // window is intentionally hidden initially, which causes
-    // FirstWebContentsFinishReason to be kAbandonNoInitiallyVisibleContent and
-    // prevents FirstWebContentsNonEmptyPaint from being recorded.
-    histogram_tester.ExpectTotalCount(
-        "ProfilePicker.FirstProfileTime.FirstWebContentsNonEmptyPaint", 0);
-    histogram_tester.ExpectUniqueSample(
-        "ProfilePicker.FirstProfileTime.FirstWebContentsFinishReason",
-        metrics::StartupProfilingFinishReason::
-            kAbandonNoInitiallyVisibleContent,
-        1);
-  } else {
-    histogram_tester.ExpectTotalCount(
-        "ProfilePicker.FirstProfileTime.FirstWebContentsNonEmptyPaint", 1);
-    histogram_tester.ExpectUniqueSample(
-        "ProfilePicker.FirstProfileTime.FirstWebContentsFinishReason",
-        metrics::StartupProfilingFinishReason::kDone, 1);
-  }
+  histogram_tester.ExpectTotalCount(
+      "ProfilePicker.FirstProfileTime.FirstWebContentsNonEmptyPaint", 1);
+  histogram_tester.ExpectUniqueSample(
+      "ProfilePicker.FirstProfileTime.FirstWebContentsFinishReason",
+      metrics::StartupProfilingFinishReason::kDone, 1);
+}
+
+namespace {
+
+// Signs `profile` in to an account tagged `kSwitchedTo`.
+void SignInToSwitchedToAccount(Profile* profile) {
+  GaiaId gaia_id = signin::SetPrimaryAccount(
+                       IdentityManagerFactory::GetForProfile(profile),
+                       "target@gmail.com", signin::ConsentLevel::kSignin)
+                       .gaia;
+  SigninPrefs(*profile->GetPrefs())
+      .SetAccountSwitchingTag(gaia_id,
+                              SigninPrefs::AccountSwitchingTag::kSwitchedTo,
+                              base::Time::Now());
+}
+
+}  // namespace
+
+IN_PROC_BROWSER_TEST_F(ProfilePickerCreationFlowBrowserTest,
+                       OpenProfileRecordsAccountSwitchingTag) {
+  base::HistogramTester histogram_tester;
+  base::FilePath other_path = CreateNewProfileWithoutBrowser();
+  Profile* other_profile =
+      g_browser_process->profile_manager()->GetProfileByPath(other_path);
+  ASSERT_NE(other_profile, nullptr);
+  SignInToSwitchedToAccount(other_profile);
+
+  ProfilePicker::Show(ProfilePicker::Params::FromEntryPoint(
+      ProfilePicker::EntryPoint::kProfileMenuManageProfiles));
+  WaitForLoadStop(GURL("chrome://profile-picker"));
+  BrowserAddedWaiter browser_waiter(2u, BrowserAddedWaiter::ReturnMode::kNew);
+  OpenProfileFromPicker(other_path, /*open_edit_profile=*/false);
+  // Attempt to open the profile twice within the same picker (simulating a
+  // double click) to verify the `!HasFlowExited()` guard prevents duplicate
+  // samples.
+  OpenProfileFromPicker(other_path, /*open_edit_profile=*/false);
+  browser_waiter.Wait();
+  WaitForPickerClosed();
+  histogram_tester.ExpectUniqueSample(
+      "Signin.AccountSwitching.ProfilePickerSelection",
+      SigninPrefs::AccountSwitchingTag::kSwitchedTo, 1);
+}
+
+IN_PROC_BROWSER_TEST_F(ProfilePickerCreationFlowBrowserTest,
+                       OpenProfileRecordsAccountSwitchingTagForSettings) {
+  base::HistogramTester histogram_tester;
+  base::FilePath other_path = CreateNewProfileWithoutBrowser();
+  Profile* other_profile =
+      g_browser_process->profile_manager()->GetProfileByPath(other_path);
+  ASSERT_NE(other_profile, nullptr);
+  SignInToSwitchedToAccount(other_profile);
+
+  ProfilePicker::Show(ProfilePicker::Params::FromEntryPoint(
+      ProfilePicker::EntryPoint::kProfileMenuManageProfiles));
+  WaitForLoadStop(GURL("chrome://profile-picker"));
+  BrowserAddedWaiter browser_waiter(2u, BrowserAddedWaiter::ReturnMode::kNew);
+  OpenProfileFromPicker(other_path, /*open_edit_profile=*/true);
+  browser_waiter.Wait();
+  WaitForPickerClosed();
+  histogram_tester.ExpectUniqueSample(
+      "Signin.AccountSwitching.ProfilePickerSelection",
+      SigninPrefs::AccountSwitchingTag::kSwitchedTo, 1);
 }
 
 // The param is whether `kReplaceManageProfileWithDialog` is enabled.
@@ -4443,6 +4624,11 @@ INSTANTIATE_TEST_SUITE_P(,
 class ProfilePickerCreationFlowRoamingProfileBrowserTest
     : public ProfilePickerCreationFlowBrowserTest {
  public:
+  ProfilePickerCreationFlowRoamingProfileBrowserTest() {
+    scoped_feature_list_.InitAndDisableFeature(
+        syncer::kSyncDisableLocalSyncBackend);
+  }
+
   void SetUpCommandLine(base::CommandLine* command_line) override {
     ProfilePickerCreationFlowBrowserTest::SetUpCommandLine(command_line);
 
@@ -4460,6 +4646,7 @@ class ProfilePickerCreationFlowRoamingProfileBrowserTest
   }
 
  private:
+  base::test::ScopedFeatureList scoped_feature_list_;
   base::ScopedTempDir local_sync_backend_dir_;
 };
 
@@ -4522,7 +4709,8 @@ IN_PROC_BROWSER_TEST_F(SigninErrorProfilePickerBrowserTest,
 
   content::WebContents* signin_web_contents = web_contents();
   auto auth_error = GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
-      GoogleServiceAuthError::InvalidGaiaCredentialsReason::UNKNOWN);
+      GoogleServiceAuthError::InvalidGaiaCredentialsReason::
+          CREDENTIALS_REJECTED_BY_SERVER);
 
   {
     // Simulate Dice token exchange failure in a scope, to avoid having

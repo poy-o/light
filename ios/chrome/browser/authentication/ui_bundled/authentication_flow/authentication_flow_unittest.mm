@@ -45,7 +45,6 @@
 #import "ios/chrome/browser/policy/model/enterprise_policy_test_helper.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/browser/test/test_browser.h"
-#import "ios/chrome/browser/shared/model/prefs/browser_prefs.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_manager_ios.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
@@ -121,18 +120,7 @@ class AuthenticationFlowTest : public PlatformTest {
         AuthenticationServiceFactory::GetDefaultFactory());
     builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
                               base::BindOnce(&CreateTestSyncService));
-    builder.SetPrefService(CreatePrefService());
     return builder;
-  }
-
-  std::unique_ptr<sync_preferences::PrefServiceSyncable> CreatePrefService() {
-    sync_preferences::PrefServiceMockFactory factory;
-    scoped_refptr<user_prefs::PrefRegistrySyncable> registry(
-        new user_prefs::PrefRegistrySyncable);
-    std::unique_ptr<sync_preferences::PrefServiceSyncable> prefs =
-        factory.CreateSyncable(registry.get());
-    RegisterProfilePrefs(registry.get());
-    return prefs;
   }
 
   // Switches the primary account of the personal profile from `identity1_` to
@@ -963,6 +951,89 @@ TEST_F(AuthenticationFlowTest,
   EXPECT_TRUE(personal_profile_->GetPrefs()
                   ->GetDict(signin::kAccountSwitchingPromoStatePref)
                   .empty());
+}
+
+// Tests that interrupting the flow while an authentication error alert is being
+// displayed finishes the flow synchronously and releases the flow.
+TEST_F(AuthenticationFlowTest, TestInterruptWhileHandlingError) {
+  __weak AuthenticationFlow* weak_authentication_flow = nil;
+  @autoreleasepool {
+    CreateAuthenticationFlow(PostSignInActionSet(), identity1_,
+                             signin_metrics::AccessPoint::kStartPage,
+                             /*shouldHandOverToFlowInProfile=*/NO);
+    weak_authentication_flow = authentication_flow_;
+
+    NSError* error = [NSError errorWithDomain:@"foo" code:0 userInfo:nil];
+    OCMExpect([performer_mock_ fetchManagedStatus:personal_profile_.get()
+                                      forIdentity:identity1_])
+        .andDo(^(NSInvocation*) {
+          [authentication_flow_ authenticationFlowPerformer:performer_mock_
+                                  didFailFetchManagedStatus:error];
+        });
+
+    OCMExpect([performer_mock_ interrupt]);
+    OCMExpect([performer_mock_ showAuthenticationError:[OCMArg any]
+                                        withCompletion:[OCMArg any]
+                                        viewController:view_controller_mock_
+                                               browser:personal_browser_.get()])
+        .andDo(^(NSInvocation*) {
+          // Interrupt while the error alert is still displayed (without
+          // invoking the error alert completion block).
+          [authentication_flow_ interrupt];
+        });
+
+    [authentication_flow_ startSignIn];
+    CheckSignInCompletion(/*expected_signed_in=*/false);
+    EXPECT_EQ(signin_ui::CancelationReason::kFailed, cancelation_reason_);
+
+    // Release the mock so its recorded invocations and stub blocks do not keep
+    // `AuthenticationFlow` alive.
+    EXPECT_OCMOCK_VERIFY((id)performer_mock_);
+    [(id)performer_mock_ stopMocking];
+    performer_mock_ = nil;
+  }
+
+  // Drain the main queue so the async cleanup block clears `_selfRetainer`.
+  base::RunLoop cleanup_run_loop;
+  dispatch_async(dispatch_get_main_queue(),
+                 base::CallbackToBlock(cleanup_run_loop.QuitClosure()));
+  cleanup_run_loop.Run();
+  EXPECT_EQ(nil, weak_authentication_flow);
+}
+
+// Tests that interrupting an in-flight flow releases `_selfRetainer` and does
+// not dereference a destroyed browser when queued tasks drain.
+TEST_F(AuthenticationFlowTest, TestInterruptReleasesFlowAfterBrowserDestroyed) {
+  __weak AuthenticationFlow* weak_authentication_flow = nil;
+  @autoreleasepool {
+    CreateAuthenticationFlow(PostSignInActionSet(), identity1_,
+                             signin_metrics::AccessPoint::kStartPage,
+                             /*shouldHandOverToFlowInProfile=*/NO);
+    weak_authentication_flow = authentication_flow_;
+
+    OCMExpect([performer_mock_ interrupt]);
+    OCMExpect([performer_mock_ fetchManagedStatus:personal_profile_.get()
+                                      forIdentity:identity1_])
+        .andDo(^(NSInvocation*) {
+          [authentication_flow_ interrupt];
+          personal_browser_.reset();
+        });
+
+    [authentication_flow_ startSignIn];
+    CheckSignInCompletion(/*expected_signed_in=*/false);
+    EXPECT_EQ(signin_ui::CancelationReason::kFailed, cancelation_reason_);
+
+    EXPECT_OCMOCK_VERIFY((id)performer_mock_);
+    [(id)performer_mock_ stopMocking];
+    performer_mock_ = nil;
+  }
+
+  // Drain the main queue so the async cleanup block clears `_selfRetainer`.
+  base::RunLoop cleanup_run_loop;
+  dispatch_async(dispatch_get_main_queue(),
+                 base::CallbackToBlock(cleanup_run_loop.QuitClosure()));
+  cleanup_run_loop.Run();
+  EXPECT_EQ(nil, weak_authentication_flow);
 }
 
 }  // namespace

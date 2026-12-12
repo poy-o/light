@@ -3743,6 +3743,11 @@
     <variant value="25">CLIENT_LOAD_TIMEOUT_BEFORE_ONLOAD</variant>
     <variant value="26">CLIENT_LOAD_TIMEOUT_AFTER_ONLOAD</variant>
     <variant value="27">PROVIDER_SWITCH_NOTICE</variant>
+    <variant value="28">GUEST_ORIGIN_BLOCKED_GUEST_ORIGIN</variant>
+    <variant value="29">GUEST_ORIGIN_BLOCKED_NON_HTTP</variant>
+    <variant value="30">GUEST_ORIGIN_BLOCKED_GOOGLE_DOMAIN</variant>
+    <variant value="31">GUEST_ERROR_PAGE</variant>
+    <variant value="32">ASSISTANT_CHOICE_PROMPT</variant>
   </enum>
 
   <enum name="GlicEmbedderType">
@@ -4153,6 +4158,26 @@
         which distinguishes failures that happen immediately, such as an eligibility
         check, from ones that happen after a long wait, such as a load timeout.
         Absent when InvocationId is absent.
+      </summary>
+    </metric>
+    <metric name="NetError" type="int">
+      <summary>
+        Positive net::Error code (-navigation_handle->GetNetErrorCode(),
+        matching the NetErrorCodes enum) when a guest primary-main-frame
+        navigation committed an error page: always set for GUEST_LOAD_FAILED
+        and OFFLINE, and set (typically ERR_HTTP_RESPONSE_CODE_FAILURE) for
+        GUEST_HTTP_CLIENT_ERROR and GUEST_HTTP_SERVER_ERROR when an empty-body
+        HTTP error response committed an error page. Absent for non-error-page
+        HTTP responses and non-navigation load errors.
+      </summary>
+    </metric>
+    <metric name="HttpResponseCode" type="int">
+      <summary>
+        HTTP status code (navigation_handle->GetResponseHeaders()->response_code())
+        when a guest primary-main-frame navigation committed an HTTP 4xx or 5xx
+        response (GUEST_HTTP_CLIENT_ERROR or GUEST_HTTP_SERVER_ERROR), whether it
+        rendered a server document or an empty-body error page. Absent for other
+        load error reasons.
       </summary>
     </metric>
   </event>

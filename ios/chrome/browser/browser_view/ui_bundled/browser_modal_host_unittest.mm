@@ -11,6 +11,7 @@
 
 #import "base/apple/foundation_util.h"
 #import "base/functional/bind.h"
+#import "base/memory/raw_ptr.h"
 #import "base/test/metrics/histogram_tester.h"
 #import "base/test/scoped_feature_list.h"
 #import "base/test/test_future.h"
@@ -19,6 +20,8 @@
 #import "components/autofill/ios/form_util/form_activity_params.h"
 #import "components/collaboration/test_support/mock_collaboration_service.h"
 #import "components/data_sharing/public/group_data.h"
+#import "components/feature_engagement/public/feature_constants.h"
+#import "components/feature_engagement/test/mock_tracker.h"
 #import "components/keyed_service/core/keyed_service.h"
 #import "components/profile_metrics/browser_profile_type.h"
 #import "components/saved_tab_groups/public/saved_tab_group.h"
@@ -40,11 +43,16 @@
 #import "ios/chrome/browser/authentication/ui_bundled/enterprise/enterprise_prompt/enterprise_prompt_coordinator.h"
 #import "ios/chrome/browser/authentication/ui_bundled/enterprise/enterprise_prompt/enterprise_prompt_type.h"
 #import "ios/chrome/browser/collaboration/model/collaboration_service_factory.h"
+#import "ios/chrome/browser/default_browser/model/features.h"
+#import "ios/chrome/browser/default_browser/model/utils_test_support.h"
+#import "ios/chrome/browser/default_browser/promo/contextual/coordinator/contextual_default_browser_promo_coordinator.h"
+#import "ios/chrome/browser/default_browser/promo/contextual/public/contextual_default_browser_promo_constants.h"
 #import "ios/chrome/browser/default_browser/promo/generic/coordinator/default_browser_generic_promo_coordinator.h"
 #import "ios/chrome/browser/default_browser/promo/generic/public/default_browser_generic_promo_commands.h"
 #import "ios/chrome/browser/download/coordinator/download_list_coordinator.h"
 #import "ios/chrome/browser/download/coordinator/pass_kit_coordinator.h"
 #import "ios/chrome/browser/download/model/external_app_util.h"
+#import "ios/chrome/browser/feature_engagement/model/tracker_factory.h"
 #import "ios/chrome/browser/first_run/coordinator/deferred_first_run_coordinator.h"
 #import "ios/chrome/browser/fullscreen/public/fullscreen_metrics.h"
 #import "ios/chrome/browser/fullscreen/ui_bundled/test/test_fullscreen_controller.h"
@@ -54,6 +62,9 @@
 #import "ios/chrome/browser/picture_in_picture/coordinator/picture_in_picture_coordinator.h"
 #import "ios/chrome/browser/picture_in_picture/public/picture_in_picture_configuration.h"
 #import "ios/chrome/browser/promos_manager/coordinator/promos_manager_coordinator.h"
+#import "ios/chrome/browser/promos_manager/model/constants.h"
+#import "ios/chrome/browser/promos_manager/model/promos_manager.h"
+#import "ios/chrome/browser/promos_manager/model/promos_manager_factory.h"
 #import "ios/chrome/browser/push_notification/coordinator/notifications_opt_in_coordinator.h"
 #import "ios/chrome/browser/push_notification/model/constants.h"
 #import "ios/chrome/browser/save_to_photos/ui_bundled/save_to_photos_coordinator.h"
@@ -76,6 +87,7 @@
 #import "ios/chrome/browser/shared/public/commands/autofill_commands.h"
 #import "ios/chrome/browser/shared/public/commands/browser_coordinator_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
+#import "ios/chrome/browser/shared/public/commands/contextual_default_browser_promo_commands.h"
 #import "ios/chrome/browser/shared/public/commands/contextual_panel_entrypoint_iph_commands.h"
 #import "ios/chrome/browser/shared/public/commands/credential_bottom_sheet_commands.h"
 #import "ios/chrome/browser/shared/public/commands/credential_provider_promo_commands.h"
@@ -90,21 +102,26 @@
 #import "ios/chrome/browser/shared/public/commands/save_image_to_photos_command.h"
 #import "ios/chrome/browser/shared/public/commands/save_to_photos_commands.h"
 #import "ios/chrome/browser/shared/public/commands/scene_commands.h"
+#import "ios/chrome/browser/shared/public/commands/scene_sign_in_commands.h"
 #import "ios/chrome/browser/shared/public/commands/send_tab_to_self_commands.h"
 #import "ios/chrome/browser/shared/public/commands/shared_tab_group_last_tab_closed_alert_command.h"
 #import "ios/chrome/browser/shared/public/commands/shared_tab_group_last_tab_closed_alert_commands.h"
 #import "ios/chrome/browser/shared/public/commands/sync_presenter_commands.h"
 #import "ios/chrome/browser/shared/public/commands/tab_picker_commands.h"
 #import "ios/chrome/browser/shared/public/commands/web_content_commands.h"
+#import "ios/chrome/browser/shared/public/commands/whats_new_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/sharing/ui_bundled/sharing_coordinator.h"
+#import "ios/chrome/browser/sharing/ui_bundled/sharing_coordinator_delegate.h"
 #import "ios/chrome/browser/sharing/ui_bundled/sharing_params.h"
 #import "ios/chrome/browser/store_kit/model/store_kit_coordinator.h"
 #import "ios/chrome/browser/store_kit/model/store_kit_coordinator_delegate.h"
 #import "ios/chrome/browser/sync/model/sync_service_factory.h"
 #import "ios/chrome/browser/tab_picker/coordinator/tab_picker_coordinator.h"
 #import "ios/chrome/browser/tab_picker/public/tab_picker_snackbar_presenter.h"
+#import "ios/chrome/browser/whats_new/coordinator/whats_new_coordinator.h"
 #import "ios/chrome/grit/ios_strings.h"
+#import "ios/chrome/test/scoped_key_window.h"
 #import "ios/web/public/test/fakes/fake_web_state.h"
 #import "ios/web/public/test/web_task_environment.h"
 #import "ios/web/public/thread/web_task_traits.h"
@@ -241,6 +258,66 @@ class BrowserModalHostTest : public PlatformTest {
     return transitioning_view_controller;
   }
 
+  // Verifies that showing What's New starts a `WhatsNewCoordinator` with
+  // `displayedAsPromo` set to `displayed_as_promo`, and that
+  // `-dismissWhatsNew` stops it.
+  void VerifyWhatsNewCoordinatorLifecycle(bool displayed_as_promo) {
+    id class_mock = OCMStrictClassMock([WhatsNewCoordinator class]);
+    [class_mock setExpectationOrderMatters:YES];
+    WhatsNewCoordinator* mock_coordinator = class_mock;
+    OCMExpect([class_mock alloc]).andReturn(class_mock);
+    OCMExpect([mock_coordinator initWithBaseViewController:base_view_controller_
+                                                   browser:browser_.get()])
+        .andReturn(mock_coordinator);
+    OCMExpect(
+        [mock_coordinator setDisplayedAsPromo:displayed_as_promo ? YES : NO]);
+    OCMExpect([mock_coordinator start]);
+
+    id<WhatsNewCommands> handler =
+        HandlerForProtocol(browser_->GetCommandDispatcher(), WhatsNewCommands);
+    if (displayed_as_promo) {
+      [handler showWhatsNewPromo];
+    } else {
+      [handler showWhatsNew];
+    }
+    EXPECT_OCMOCK_VERIFY(class_mock);
+
+    OCMExpect([mock_coordinator stop]);
+    [handler dismissWhatsNew];
+    EXPECT_OCMOCK_VERIFY(class_mock);
+    [class_mock stopMocking];
+  }
+
+  // Triggers `-showFullscreenSigninPromo` while `current_promo` is displayed
+  // and returns the captured `SceneSignInCommands` completion callback.
+  SigninCoordinatorCompletionCallback
+  TriggerFullscreenSigninPromoWithCurrentPromo(
+      promos_manager::Promo current_promo) {
+    CommandDispatcher* dispatcher = browser_->GetCommandDispatcher();
+    id mock_scene_sign_in_handler =
+        OCMStrictProtocolMock(@protocol(SceneSignInCommands));
+    [dispatcher startDispatchingToTarget:mock_scene_sign_in_handler
+                             forProtocol:@protocol(SceneSignInCommands)];
+
+    __block SigninCoordinatorCompletionCallback completion_block = nil;
+    OCMExpect([mock_scene_sign_in_handler
+        showFullscreenSigninPromoWithCompletion:
+            [OCMArg checkWithBlock:^BOOL(
+                        SigninCoordinatorCompletionCallback callback) {
+              completion_block = callback;
+              return callback != nil;
+            }]]);
+
+    PromosManagerFactory::GetForProfile(profile_.get())
+        ->ForcedPromoWillBeDisplayed(current_promo);
+
+    id<PromosManagerCommands> promos_handler =
+        HandlerForProtocol(dispatcher, PromosManagerCommands);
+    [promos_handler showFullscreenSigninPromo];
+    EXPECT_OCMOCK_VERIFY(mock_scene_sign_in_handler);
+    return completion_block;
+  }
+
   web::WebTaskEnvironment task_environment_;
   std::unique_ptr<TestProfileIOS> profile_;
   SceneState* scene_state_;
@@ -329,6 +406,56 @@ TEST_F(BrowserModalHostTest, ShowShareSheet) {
   // Check that fullscreen is exited and `-start` has been called.
   EXPECT_OCMOCK_VERIFY(mock_fullscreen_handler);
   EXPECT_OCMOCK_VERIFY(classMock);
+}
+
+// Tests that `BrowserModalHost` stops and clears `SharingCoordinator` when the
+// coordinator requests teardown via its delegate.
+TEST_F(BrowserModalHostTest, ShowShareSheet_DelegateShouldStop) {
+  CommandDispatcher* dispatcher = browser_->GetCommandDispatcher();
+  id<FullscreenCommands> mock_fullscreen_handler =
+      OCMProtocolMock(@protocol(FullscreenCommands));
+  [dispatcher startDispatchingToTarget:mock_fullscreen_handler
+                           forProtocol:@protocol(FullscreenCommands)];
+
+  UIView* source = [[UIView alloc] init];
+
+  OCMockObject* class_mock = OCMClassMock([SharingCoordinator class]);
+  SharingCoordinator* mock_sharing_coordinator =
+      static_cast<SharingCoordinator*>(class_mock);
+  absl::Cleanup cleanup = [&] {
+    [modal_host_ clearPresentedState];
+    [class_mock stopMocking];
+  };
+
+  OCMExpect([static_cast<id>(class_mock) alloc])
+      .andReturn(mock_sharing_coordinator);
+  OCMExpect([mock_sharing_coordinator initWithBaseViewController:[OCMArg any]
+                                                         browser:browser_.get()
+                                                          params:[OCMArg any]
+                                                      sourceItem:source])
+      .ignoringNonObjectArgs()
+      .andReturn(mock_sharing_coordinator);
+  __block id<SharingCoordinatorDelegate> delegate = nil;
+  OCMExpect(
+      [mock_sharing_coordinator setDelegate:AssignValueToVariable(delegate)]);
+  OCMExpect([mock_sharing_coordinator start]);
+
+  id<ActivityServiceCommands> handler =
+      HandlerForProtocol(dispatcher, ActivityServiceCommands);
+  [handler showShareSheetFromShareButton:source];
+  ASSERT_EQ(static_cast<id>(delegate), modal_host_);
+  EXPECT_OCMOCK_VERIFY(class_mock);
+
+  OCMExpect([mock_sharing_coordinator setDelegate:nil]);
+  OCMExpect([mock_sharing_coordinator stop]);
+  [delegate sharingCoordinatorShouldStop:mock_sharing_coordinator];
+  EXPECT_OCMOCK_VERIFY(class_mock);
+
+  // Verify the coordinator reference was cleared so subsequent teardown does
+  // not stop it again.
+  OCMReject([mock_sharing_coordinator stop]);
+  [modal_host_ clearPresentedState];
+  EXPECT_OCMOCK_VERIFY(class_mock);
 }
 
 // Tests that `-showShareSheet` exits legacy `FullscreenController` fullscreen
@@ -1414,7 +1541,6 @@ TEST_F(BrowserModalHostTest, HidesDefaultBrowserPromo) {
                 initWithBaseViewController:base_view_controller_
                                    browser:browser_.get()])
       .andReturn(mockCoordinator);
-  OCMExpect([mockCoordinator setPromosUIHandler:[OCMArg any]]);
   OCMExpect([mockCoordinator
       setHandler:static_cast<id<DefaultBrowserGenericPromoCommands>>(
                      modal_host_)]);
@@ -1426,6 +1552,7 @@ TEST_F(BrowserModalHostTest, HidesDefaultBrowserPromo) {
   OCMExpect([mockCoordinator stop]);
   [defaultBrowserHandler hidePromo];
   EXPECT_OCMOCK_VERIFY(classMock);
+  [classMock stopMocking];
 }
 
 // Tests that `ActorOverlayCommands` starts `ActorOverlayCoordinator` with the
@@ -1473,7 +1600,6 @@ TEST_F(BrowserModalHostTest, StartsAndDismissesDeferredFirstRunCoordinator) {
                 initWithBaseViewController:base_view_controller_
                                    browser:browser_.get()])
       .andReturn(mock_coordinator);
-  OCMExpect([mock_coordinator setPromosUIHandler:[OCMArg any]]);
   OCMExpect([mock_coordinator start]);
 
   [promos_handler showDeferredFirstRunPromo];
@@ -1489,6 +1615,109 @@ TEST_F(BrowserModalHostTest, StartsAndDismissesDeferredFirstRunCoordinator) {
   [promos_handler hideDeferredFirstRunPromo];
   EXPECT_OCMOCK_VERIFY(class_mock);
   [class_mock stopMocking];
+}
+
+// Tests that the completion block of `-showFullscreenSigninPromo` reports the
+// dismissal to the Promos Manager when `FullscreenSignin` is the current promo.
+TEST_F(BrowserModalHostTest,
+       FullscreenSigninPromoCompletionReportsDismissalToPromosManager) {
+  SigninCoordinatorCompletionCallback completion_block =
+      TriggerFullscreenSigninPromoWithCurrentPromo(
+          promos_manager::Promo::FullscreenSignin);
+  ASSERT_TRUE(completion_block);
+
+  completion_block(nil,
+                   base::unexpected(SigninCoordinatorResultCanceledByUser));
+
+  EXPECT_FALSE(PromosManagerFactory::GetForProfile(profile_.get())
+                   ->CurrentPromo()
+                   .has_value());
+}
+
+// Tests that the completion block of `-showFullscreenSigninPromo` leaves
+// another active promo intact if `FullscreenSignin` was already replaced.
+TEST_F(BrowserModalHostTest,
+       FullscreenSigninPromoCompletionKeepsAnotherCurrentPromo) {
+  SigninCoordinatorCompletionCallback completion_block =
+      TriggerFullscreenSigninPromoWithCurrentPromo(
+          promos_manager::Promo::WhatsNew);
+  ASSERT_TRUE(completion_block);
+
+  completion_block(nil,
+                   base::unexpected(SigninCoordinatorResultCanceledByUser));
+
+  EXPECT_EQ(
+      promos_manager::Promo::WhatsNew,
+      PromosManagerFactory::GetForProfile(profile_.get())->CurrentPromo());
+}
+
+// Tests that the completion block of `-showFullscreenSigninPromo` safely does
+// nothing if it runs after the modal host has stopped hosting commands.
+TEST_F(BrowserModalHostTest,
+       FullscreenSigninPromoCompletionDoesNothingAfterHostStops) {
+  SigninCoordinatorCompletionCallback completion_block =
+      TriggerFullscreenSigninPromoWithCurrentPromo(
+          promos_manager::Promo::FullscreenSignin);
+  ASSERT_TRUE(completion_block);
+
+  // Keep the host alive while stopping it so the completion block exercises
+  // the null `_browser` guard rather than messaging a nil `weakSelf`.
+  __attribute__((objc_precise_lifetime)) BrowserModalHost* stopped_host =
+      modal_host_;
+  [stopped_host stopHostingCommandProtocols];
+  modal_host_ = nil;
+
+  completion_block(nil,
+                   base::unexpected(SigninCoordinatorResultCanceledByUser));
+
+  EXPECT_EQ(
+      promos_manager::Promo::FullscreenSignin,
+      PromosManagerFactory::GetForProfile(profile_.get())->CurrentPromo());
+}
+
+// Tests that `-showAccountSwitchingPromo` reports dismissal immediately when no
+// target identity is available and `AccountSwitching` is the current promo.
+TEST_F(BrowserModalHostTest,
+       AccountSwitchingPromoWithoutTargetIdentityReportsDismissal) {
+  PromosManager* promos_manager =
+      PromosManagerFactory::GetForProfile(profile_.get());
+  promos_manager->ForcedPromoWillBeDisplayed(
+      promos_manager::Promo::AccountSwitching);
+
+  id<PromosManagerCommands> promos_handler = HandlerForProtocol(
+      browser_->GetCommandDispatcher(), PromosManagerCommands);
+  [promos_handler showAccountSwitchingPromo];
+
+  EXPECT_FALSE(promos_manager->CurrentPromo().has_value());
+}
+
+// Tests that `-showAccountSwitchingPromo` without a target identity leaves
+// another active promo intact.
+TEST_F(BrowserModalHostTest,
+       AccountSwitchingPromoWithoutTargetIdentityKeepsAnotherCurrentPromo) {
+  PromosManager* promos_manager =
+      PromosManagerFactory::GetForProfile(profile_.get());
+  promos_manager->ForcedPromoWillBeDisplayed(promos_manager::Promo::WhatsNew);
+
+  id<PromosManagerCommands> promos_handler = HandlerForProtocol(
+      browser_->GetCommandDispatcher(), PromosManagerCommands);
+  [promos_handler showAccountSwitchingPromo];
+
+  EXPECT_EQ(promos_manager::Promo::WhatsNew, promos_manager->CurrentPromo());
+}
+
+// Tests that `-showWhatsNewPromo` starts `WhatsNewCoordinator` displayed as a
+// promo, and that `-dismissWhatsNew` stops it.
+TEST_F(BrowserModalHostTest,
+       StartsAndStopsWhatsNewCoordinatorDisplayedAsPromo) {
+  VerifyWhatsNewCoordinatorLifecycle(/*displayed_as_promo=*/true);
+}
+
+// Tests that `-showWhatsNew` starts `WhatsNewCoordinator` without displaying
+// it as a promo, and that `-dismissWhatsNew` stops it.
+TEST_F(BrowserModalHostTest,
+       StartsAndStopsWhatsNewCoordinatorNotDisplayedAsPromo) {
+  VerifyWhatsNewCoordinatorLifecycle(/*displayed_as_promo=*/false);
 }
 
 // Tests that `CredentialBottomSheetCommands` stops the active
@@ -2228,4 +2457,135 @@ TEST_F(BrowserModalHostMemberSharedGroupLastTabAlertTest, OffersToLeaveGroup) {
   ASSERT_GT(alert.actions.count, 0u);
   EXPECT_NSEQ(l10n_util::GetNSString(IDS_IOS_CONTENT_CONTEXT_LEAVESHAREDGROUP),
               alert.actions[0].title);
+}
+
+// Test fixture for the contextual default browser promo readiness checks in
+// `BrowserModalHost`.
+class BrowserModalHostContextualPromoTest : public PlatformTest {
+ protected:
+  BrowserModalHostContextualPromoTest() {
+    ClearDefaultBrowserPromoData();
+    TestProfileIOS::Builder builder;
+    builder.AddTestingFactory(
+        feature_engagement::TrackerFactory::GetInstance(),
+        base::BindOnce(
+            &std::make_unique<
+                testing::NiceMock<feature_engagement::test::MockTracker>>));
+    profile_ = std::move(builder).Build();
+    mock_tracker_ =
+        static_cast<testing::NiceMock<feature_engagement::test::MockTracker>*>(
+            feature_engagement::TrackerFactory::GetForProfile(profile_.get()));
+
+    scene_state_ = [[SceneState alloc] init];
+    browser_.emplace(profile_.get(), scene_state_);
+    modal_host_ = [[BrowserModalHost alloc] initWithBrowser:&browser_.value()];
+    SetBaseViewController([[UIViewController alloc] init]);
+    [modal_host_ startHostingCommandProtocols];
+    contextual_default_browser_promo_handler_ =
+        HandlerForProtocol(browser_->GetCommandDispatcher(),
+                           ContextualDefaultBrowserPromoCommands);
+  }
+
+  ~BrowserModalHostContextualPromoTest() override {
+    [modal_host_ stopHostingCommandProtocols];
+    ClearDefaultBrowserPromoData();
+  }
+
+  // Sets `view_controller` as the base view controller for modals and installs
+  // it in the key window so that it can present.
+  void SetBaseViewController(UIViewController* view_controller) {
+    base_view_controller_ = view_controller;
+    scoped_key_window_.Get().rootViewController = view_controller;
+    [modal_host_ setBaseViewControllerForModals:view_controller];
+  }
+
+  // Expects that the Feature Engagement Tracker is never asked to trigger the
+  // promo, i.e. no impression is consumed.
+  void ExpectNoPromoTrigger() {
+    EXPECT_CALL(*mock_tracker_, ShouldTriggerHelpUI(testing::_)).Times(0);
+  }
+
+  base::test::ScopedFeatureList feature_list_{
+      kIOSDefaultBrowserContextualPromo};
+  web::WebTaskEnvironment task_environment_;
+  std::unique_ptr<TestProfileIOS> profile_;
+  raw_ptr<testing::NiceMock<feature_engagement::test::MockTracker>>
+      mock_tracker_ = nullptr;
+  ScopedKeyWindow scoped_key_window_;
+  UIViewController* base_view_controller_ = nil;
+  SceneState* scene_state_ = nil;
+  std::optional<TestBrowser> browser_;
+  BrowserModalHost* modal_host_ = nil;
+  id<ContextualDefaultBrowserPromoCommands>
+      contextual_default_browser_promo_handler_ = nil;
+};
+
+// Tests that the promo is shown when the base view controller can present it.
+TEST_F(BrowserModalHostContextualPromoTest, ShowsPromoWhenPresentable) {
+  EXPECT_CALL(*mock_tracker_,
+              ShouldTriggerHelpUI(testing::Ref(
+                  feature_engagement::
+                      kIPHiOSPromoContextualDefaultBrowserGeminiFeature)))
+      .WillOnce(testing::Return(true));
+
+  id class_mock =
+      OCMClassMock([ContextualDefaultBrowserPromoCoordinator class]);
+  ContextualDefaultBrowserPromoCoordinator* mock_coordinator = class_mock;
+  OCMExpect([class_mock alloc]).andReturn(class_mock);
+  OCMExpect([class_mock
+                initWithBaseViewController:base_view_controller_
+                                   browser:&browser_.value()
+                                 promoType:ContextualDefaultBrowserPromoType::
+                                               kGemini])
+      .andReturn(mock_coordinator);
+  OCMExpect([mock_coordinator start]);
+
+  [contextual_default_browser_promo_handler_
+      maybeShowContextualDefaultBrowserPromo];
+
+  EXPECT_OCMOCK_VERIFY(class_mock);
+  OCMStub([mock_coordinator stop]);
+  [contextual_default_browser_promo_handler_ hideContextualDefaultBrowserPromo];
+  [class_mock stopMocking];
+}
+
+// Tests that no promo impression is consumed when the base view controller is
+// not in a window (e.g. the Tab Grid is visible).
+TEST_F(BrowserModalHostContextualPromoTest, SkipsPromoWhenNotInWindow) {
+  scoped_key_window_.Get().rootViewController = nil;
+  ASSERT_FALSE(base_view_controller_.viewIfLoaded.window);
+  ExpectNoPromoTrigger();
+
+  [contextual_default_browser_promo_handler_
+      maybeShowContextualDefaultBrowserPromo];
+}
+
+// Tests that no promo impression is consumed while the base view controller is
+// already presenting another view controller.
+TEST_F(BrowserModalHostContextualPromoTest, SkipsPromoWhenPresenting) {
+  ASSERT_TRUE(base_view_controller_.viewIfLoaded.window);
+  id mock_base_view_controller = OCMPartialMock(base_view_controller_);
+  OCMStub([mock_base_view_controller presentedViewController])
+      .andReturn([[UIViewController alloc] init]);
+  ExpectNoPromoTrigger();
+
+  [contextual_default_browser_promo_handler_
+      maybeShowContextualDefaultBrowserPromo];
+  [mock_base_view_controller stopMocking];
+}
+
+// Tests that no promo impression is consumed while an active transition is in
+// progress on the base view controller.
+TEST_F(BrowserModalHostContextualPromoTest, SkipsPromoDuringActiveTransition) {
+  FakeTransitioningViewController* transitioning_view_controller =
+      [[FakeTransitioningViewController alloc] init];
+  SetBaseViewController(transitioning_view_controller);
+  [transitioning_view_controller beginFakeTransition];
+  ASSERT_TRUE(transitioning_view_controller.viewIfLoaded.window);
+  ASSERT_TRUE(transitioning_view_controller.transitionCoordinator);
+  ExpectNoPromoTrigger();
+
+  [contextual_default_browser_promo_handler_
+      maybeShowContextualDefaultBrowserPromo];
+  EXPECT_EQ(0u, transitioning_view_controller.registeredCompletionCount);
 }

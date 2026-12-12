@@ -850,7 +850,10 @@ be describing additional metrics about the same event.
     Records metrics associated with a single ad frame for a page load. An ad
     frame includes itself and all of its child frames. Only recorded for frames
     with non-zero bytes. Recorded when a page is destroyed or when the app is
-    backgrounded on mobile.
+    backgrounded on mobile. For prerendered pages, this event is recorded only
+    if activated (frames deleted before activation are recorded on activation);
+    individual metrics include activity during prerendering unless noted
+    otherwise.
   </summary>
   <metric name="CpuTime.PeakWindowedPercent">
     <summary>
@@ -940,7 +943,8 @@ be describing additional metrics about the same event.
   <metric name="Timing.FirstContentfulPaint">
     <summary>
       Number of milliseconds before FirstContentfulpaint was reached in the
-      frame. This is relative to subframe navigation start.
+      frame. This is relative to subframe navigation start. Not recorded for
+      prerendered page loads.
     </summary>
   </metric>
   <metric name="Timing.Interactive">
@@ -975,7 +979,8 @@ be describing additional metrics about the same event.
   <owner>jkarlin@chromium.org</owner>
   <summary>
     Recorded when a page has loaded non-zero ad bytes, and the page is being
-    destroyed/navigated.
+    destroyed/navigated. For prerendered pages, this event is recorded only if
+    activated, including activity during prerendering.
   </summary>
   <metric name="AdBytes">
     <summary>
@@ -1104,7 +1109,8 @@ be describing additional metrics about the same event.
     event to allow it to be recorded on all pages (i.e. not only pages that have
     loaded non-zero ad byte), and to allow a potentially different sampling. For
     all metrics in this event: 1) all detected ad types (e.g., iframes, imgs)
-    are included, and 2) ads obscured by non-ad content are excluded.
+    are included, and 2) ads obscured by non-ad content are excluded. For
+    prerendered pages, this event is recorded only if activated.
   </summary>
   <metric name="AverageViewportAdCountX100">
     <summary>
@@ -4863,6 +4869,13 @@ be describing additional metrics about the same event.
       once per API call when the request is fulfilled (either resolved or
       rejected).
     </summary>
+    <aggregation>
+      <history>
+        <statistics>
+          <enumeration/>
+        </statistics>
+      </history>
+    </aggregation>
   </metric>
   <metric name="Status.SignInStateMatch" enum="FedCmSignInStateMatchStatus">
     <summary>
@@ -6996,12 +7009,14 @@ be describing additional metrics about the same event.
   <owner>shrekshao@google.com</owner>
   <summary>
     Metrics collecting types of rendering context created with
-    canvas/offscreencanvas. It also collects requests of GPU device via WebGPU
-    API.
+    canvas/offscreencanvas (recorded at most once per execution context per host
+    type and rendering API type). It also collects requests of GPU device via
+    WebGPU API.
   </summary>
   <metric name="Canvas.RenderingContext" enum="CanvasRenderingAPI">
     <summary>
-      Type of rendering contexts created for HTMLCanvasElement.
+      Type of rendering contexts created for HTMLCanvasElement. Recorded at most
+      once per execution context per rendering API type.
     </summary>
     <aggregation>
       <history>
@@ -7013,10 +7028,11 @@ be describing additional metrics about the same event.
   </metric>
   <metric name="Canvas.RenderingContextDrawnTo" enum="CanvasRenderingAPI">
     <summary>
-      Type of rendering contexts created for HTMLCanvasElement that something
-      has actually been drawn to. For WebGL 1 and 2 context this means there is
-      at least one draw call issued. For other context types we leave the
-      implementation blank at this moment.
+      Deprecated in favor of ClientRenderingAPI.DrawnTo. Type of rendering
+      contexts created for HTMLCanvasElement that something has actually been
+      drawn to. For WebGL 1 and 2 context this means there is at least one draw
+      call issued. For other context types we leave the implementation blank at
+      this moment.
     </summary>
     <aggregation>
       <history>
@@ -7033,7 +7049,53 @@ be describing additional metrics about the same event.
   </metric>
   <metric name="OffscreenCanvas.RenderingContext" enum="CanvasRenderingAPI">
     <summary>
-      Type of rendering contexts created for OffscreenCanvas.
+      Type of rendering contexts created for OffscreenCanvas. Recorded at most
+      once per execution context per rendering API type.
+    </summary>
+    <aggregation>
+      <history>
+        <statistics>
+          <enumeration/>
+        </statistics>
+      </history>
+    </aggregation>
+  </metric>
+  <metric name="OffscreenCanvas.RenderingContextDrawnTo"
+      enum="CanvasRenderingAPI">
+    <summary>
+      Deprecated in favor of ClientRenderingAPI.DrawnTo. Type of rendering
+      contexts created for OffscreenCanvas that something has actually been
+      drawn to. For WebGL 1 and 2 context this means there is at least one draw
+      call issued. For other context types we leave the implementation blank at
+      this moment.
+    </summary>
+    <aggregation>
+      <history>
+        <statistics>
+          <enumeration/>
+        </statistics>
+      </history>
+    </aggregation>
+  </metric>
+</event>
+
+<event name="ClientRenderingAPI.DrawnTo">
+  <owner>cwallez@chromium.org</owner>
+  <owner>kainino@chromium.org</owner>
+  <owner>kbr@chromium.org</owner>
+  <owner>shrekshao@google.com</owner>
+  <summary>
+    Metrics collecting types of rendering context created with
+    canvas/offscreencanvas that have actually been drawn to. Recorded at most
+    once per execution context per host type and rendering API type when a
+    context is first drawn to.
+  </summary>
+  <metric name="Canvas.RenderingContextDrawnTo" enum="CanvasRenderingAPI">
+    <summary>
+      Type of rendering contexts created for HTMLCanvasElement that something
+      has actually been drawn to. For WebGL 1 and 2 context this means there is
+      at least one draw call issued. For other context types we leave the
+      implementation blank at this moment.
     </summary>
     <aggregation>
       <history>
@@ -8654,6 +8716,24 @@ be describing additional metrics about the same event.
   </metric>
 </event>
 
+<event name="Extensions.ContentScript.UnbundledScriptExecution">
+  <owner>jkarlin@chromium.org</owner>
+  <owner>yaoxia@chromium.org</owner>
+  <owner>extensions-core@chromium.org</owner>
+  <summary>
+    Recorded when a Manifest V3 extension's injected script executes a
+    cross-site external HTTP(S) child script in a web page (excluding component
+    extensions, userScripts extensions, sandboxed/opaque-origin frames, and
+    scripts inside extension-created HTTP(S) iframes). Recorded at most once per
+    extension per primary main frame navigation.
+  </summary>
+  <metric name="Seen" enum="Boolean">
+    <summary>
+      Dummy Boolean as UKM does not support events with no metrics.
+    </summary>
+  </metric>
+</event>
+
 <event name="Extensions.DeclarativeNetRequest.DSERedirect">
   <owner>quarz@chromium.org</owner>
   <owner>extensions-core@chromium.org</owner>
@@ -10003,31 +10083,6 @@ be describing additional metrics about the same event.
       the user's home page URL. Not recorded on Android because home page is
       managed outside of Chrome.
     </summary>
-  </metric>
-</event>
-
-<event name="Glic.AutoOpen.Closed">
-  <owner>sanaakbani@google.com</owner>
-  <owner>iwells@google.com</owner>
-  <summary>
-    Recorded when an auto-opened Glic instance (such as for a PDF) is closed or
-    dismissed by the user or system. The source_id represents the URL of the tab
-    where auto-open was initially triggered. This metric is not recorded on tab
-    switches and is only recorded when the last side panel associated with the
-    auto-opened instance closes.
-  </summary>
-  <metric name="SessionDurationMs">
-    <summary>
-      The duration in milliseconds that the auto-opened Glic instance remained
-      open.
-    </summary>
-    <aggregation>
-      <history>
-        <statistics>
-          <quantiles type="std-percentiles"/>
-        </statistics>
-      </history>
-    </aggregation>
   </metric>
 </event>
 
@@ -12248,6 +12303,13 @@ be describing additional metrics about the same event.
       An enum for representing the different ways of user login to a site. At
       this moment only OAuth logins are recorded in UKM.
     </summary>
+    <aggregation>
+      <history>
+        <statistics>
+          <enumeration/>
+        </statistics>
+      </history>
+    </aggregation>
   </metric>
 </event>
 
@@ -14138,11 +14200,6 @@ be describing additional metrics about the same event.
   <metric name="Sync">
     <summary>
       Measure of memory used by Sync storage.
-    </summary>
-  </metric>
-  <metric name="TabRestore">
-    <summary>
-      Approximate measure of memory used by Tab restore service.
     </summary>
   </metric>
   <metric name="TimeSinceLastNavigation">
@@ -16483,6 +16540,16 @@ be describing additional metrics about the same event.
       where the noise is randomly applied to each individual bit.
     </summary>
   </metric>
+  <metric name="CategoryClassifier.TravelScore">
+    <summary>
+      Records a low entropy representation of the travel category score from the
+      output of a page classifier model. The raw score is between 0 and 1, which
+      is scaled to between 0 and 100, then placed into one of 16 linearly spaced
+      buckets by dividing the score by the bucket size and taking the floor. The
+      resulting bucket value has noise added with a probability of .5 where the
+      noise is randomly applied to each individual bit.
+    </summary>
+  </metric>
   <metric name="VisibilityScore">
     <summary>
       Records a low entropy respresentation of the visibility score output by a
@@ -17794,7 +17861,9 @@ be describing additional metrics about the same event.
   <summary>
     Metrics about the initiator context of a page load (e.g. whether certain
     condition was true and/or what triggered the page load). Recorded when a
-    page commits. The metrics are specific to ad related conditions or purposes.
+    page commits; for prerendered pages, this event is recorded on activation
+    instead (reflecting the activation navigation), and not recorded if never
+    activated. The metrics are specific to ad related conditions or purposes.
   </summary>
   <metric name="FromAdClick" enum="Boolean">
     <summary>
@@ -19652,13 +19721,6 @@ be describing additional metrics about the same event.
       a page that opened a popup is destroyed. Only emitted when at least one
       popup has been opened and the last committed page url is valid.
     </summary>
-    <aggregation>
-      <history>
-        <statistics>
-          <enumeration/>
-        </statistics>
-      </history>
-    </aggregation>
   </metric>
 </event>
 
@@ -20320,18 +20382,6 @@ be describing additional metrics about the same event.
       metric, we measure the latency of user interactions by
       Responsiveness.UserInteraction.MaxEventDuration.
     </summary>
-    <aggregation>
-      <history>
-        <index fields="profile.country"/>
-        <index fields="profile.country,profile.system_ram"/>
-        <index fields="profile.is_dominant_version"/>
-        <index fields="profile.is_latest_version"/>
-        <index fields="profile.system_ram"/>
-        <statistics>
-          <quantiles type="std-percentiles"/>
-        </statistics>
-      </history>
-    </aggregation>
   </metric>
   <metric name="InteractiveTiming.WorstUserInteractionLatency.MaxEventDuration">
     <summary>
@@ -20435,13 +20485,6 @@ be describing additional metrics about the same event.
       the time when the page first paints the largest content (text or image)
       within viewport, across all frames.
     </summary>
-    <aggregation>
-      <history>
-        <statistics>
-          <quantiles type="std-percentiles"/>
-        </statistics>
-      </history>
-    </aggregation>
   </metric>
   <metric name="Timing.NavigationToActivation">
     <summary>
@@ -26222,6 +26265,38 @@ be describing additional metrics about the same event.
   </metric>
 </event>
 
+<event name="WebAuthn.MakeCredential.RelyingPartySetsSupportedAlgorithms">
+  <owner>nsatragno@chromium.org</owner>
+  <owner>chrome-webauthn@google.com</owner>
+  <summary>
+    Recorded when a WebAuthn make credential request is initiated on a top-level
+    page, indicating whether the relying party explicitly specified
+    pubKeyCredParams or relied on the default algorithms.
+  </summary>
+  <metric name="SetsSupportedAlgorithms" enum="Boolean">
+    <summary>
+      True if the relying party specified a non-empty pubKeyCredParams list,
+      false if it passed an empty sequence to use the default algorithms.
+    </summary>
+  </metric>
+</event>
+
+<event name="WebAuthn.MakeCredential.RelyingPartySupportedAlgorithm">
+  <owner>nsatragno@chromium.org</owner>
+  <owner>chrome-webauthn@google.com</owner>
+  <summary>
+    Recorded when a WebAuthn make credential request is initiated on a top-level
+    page with explicit pubKeyCredParams. Emitted once per unique COSE algorithm
+    identifier specified by the relying party.
+  </summary>
+  <metric name="Algorithm">
+    <summary>
+      A COSE algorithm identifier (e.g. -7 for ES256, -48 for ML-DSA-44)
+      supported by the relying party.
+    </summary>
+  </metric>
+</event>
+
 <event name="WebAuthn.NonCanonicalRpId">
   <owner>nsatragno@chromium.org</owner>
   <owner>chrome-webauthn@google.com</owner>
@@ -26282,6 +26357,13 @@ be describing additional metrics about the same event.
       The outcome of the request, indicating whether it was successful, and the
       cause of failure if not successful.
     </summary>
+    <aggregation>
+      <history>
+        <statistics>
+          <enumeration/>
+        </statistics>
+      </history>
+    </aggregation>
   </metric>
 </event>
 

@@ -14,7 +14,6 @@
 
 #include "base/memory/weak_ptr.h"
 #include "base/types/strong_alias.h"
-#include "content/browser/webauth/authenticator_request_outcome_enums.h"
 #include "content/browser/webauth/client_data_json.h"
 #include "content/common/content_export.h"
 #include "content/public/browser/authenticator_common.h"
@@ -50,28 +49,6 @@ class WebAuthRequestSecurityCheckerImpl;
 
 enum class RequestExtension;
 enum class AttestationErasureOption;
-
-// https://w3c.github.io/webauthn/#enumdef-clientcapability
-namespace client_capabilities {
-
-// This is the subset of client capabilities computed by the browser. See also
-// //third_party/blink/renderer/modules/credentialmanagement/public_key_credential.cc.
-inline constexpr char kConditionalCreate[] = "conditionalCreate";
-inline constexpr char kConditionalGet[] = "conditionalGet";
-inline constexpr char kConditionalPassiveGet[] = "conditionalPassiveGet";
-inline constexpr char kHybridTransport[] = "hybridTransport";
-inline constexpr char kPasskeyPlatformAuthenticator[] =
-    "passkeyPlatformAuthenticator";
-inline constexpr char kUserVerifyingPlatformAuthenticator[] =
-    "userVerifyingPlatformAuthenticator";
-inline constexpr char kRelatedOrigins[] = "relatedOrigins";
-inline constexpr char kImmediateGet[] = "immediateGet";
-inline constexpr char kSignalAllAcceptedCredentials[] =
-    "signalAllAcceptedCredentials";
-inline constexpr char kSignalCurrentUserDetails[] = "signalCurrentUserDetails";
-inline constexpr char kSignalUnknownCredential[] = "signalUnknownCredential";
-
-}  // namespace client_capabilities
 
 // Common code for any WebAuthn Authenticator interfaces.
 class CONTENT_EXPORT AuthenticatorCommonImpl : public AuthenticatorCommon {

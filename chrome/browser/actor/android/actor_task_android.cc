@@ -8,9 +8,14 @@
 
 #include "base/android/jni_string.h"
 #include "base/strings/string_util.h"
+#include "chrome/browser/actor/actor_util.h"
 #include "chrome/browser/android/tab_android.h"
+#include "chrome/browser/glic/public/context/glic_sharing_manager.h"
+#include "chrome/browser/glic/public/glic_instance.h"
 #include "chrome/browser/profiles/profile.h"
+#include "components/actor/core/actor_surface_handle.h"
 #include "components/actor/core/task_source_info.h"
+#include "components/tabs/public/tab_interface.h"
 #include "third_party/jni_zero/default_conversions.h"
 
 // Must come after headers that provide symbols used by @JniType.
@@ -107,21 +112,45 @@ void ActorTaskAndroid::Resume() {
 }
 
 std::vector<int32_t> ActorTaskAndroid::GetTabs() {
-  auto tab_handles = task_->GetTabs();
   std::vector<int32_t> tab_ids;
-  for (const auto& handle : tab_handles) {
-    if (auto* tab_android = TabAndroid::FromTabHandle(handle)) {
+  for (const auto& actor_surface_handle : task_->GetActorSurfaces()) {
+    if (auto* tab_android =
+            TabAndroid::FromTabHandle(actor_surface_handle.GetTabHandle())) {
       tab_ids.push_back(tab_android->GetAndroidId());
     }
   }
   return tab_ids;
 }
 
-std::vector<int32_t> ActorTaskAndroid::GetLastActedTabs() {
-  auto tab_handles = task_->GetLastActedTabs();
+std::vector<int32_t> ActorTaskAndroid::GetGlicPinnedTabs() {
+  if (!task_) {
+    return {};
+  }
+  glic::GlicInstance* instance = GetGlicInstanceForTask(*task_);
+  if (!instance || !instance->GetSharingManager()) {
+    return {};
+  }
   std::vector<int32_t> tab_ids;
-  for (const auto& handle : tab_handles) {
-    if (auto* tab_android = TabAndroid::FromTabHandle(handle)) {
+  for (tabs::TabInterface* tab :
+       instance->GetSharingManager()->GetPinnedTabs()) {
+    if (!tab) {
+      continue;
+    }
+    if (auto* tab_android = TabAndroid::FromTabInterface(tab)) {
+      int32_t tab_id = tab_android->GetAndroidId();
+      if (tab_id != TabAndroid::kInvalidTabId) {
+        tab_ids.push_back(tab_id);
+      }
+    }
+  }
+  return tab_ids;
+}
+
+std::vector<int32_t> ActorTaskAndroid::GetLastActedTabs() {
+  std::vector<int32_t> tab_ids;
+  for (const auto& actor_surface_handle : task_->GetLastActedActorSurfaces()) {
+    if (auto* tab_android =
+            TabAndroid::FromTabHandle(actor_surface_handle.GetTabHandle())) {
       tab_ids.push_back(tab_android->GetAndroidId());
     }
   }
@@ -129,7 +158,7 @@ std::vector<int32_t> ActorTaskAndroid::GetLastActedTabs() {
 }
 
 int32_t ActorTaskAndroid::GetLastActuatedTabId() {
-  auto handle = task_->GetLastActuatedTabHandle();
+  auto handle = task_->GetLastActuatedActorSurface().GetTabHandle();
   auto* tab_android = TabAndroid::FromTabHandle(handle);
   return tab_android ? tab_android->GetAndroidId() : TabAndroid::kInvalidTabId;
 }
@@ -138,8 +167,9 @@ bool ActorTaskAndroid::IsActingOnTab(int32_t tab_id) {
   if (!task_->IsUnderActorControl()) {
     return false;
   }
-  for (const auto& handle : task_->GetTabs()) {
-    if (auto* tab_android = TabAndroid::FromTabHandle(handle)) {
+  for (const auto& actor_surface_handle : task_->GetActorSurfaces()) {
+    if (auto* tab_android =
+            TabAndroid::FromTabHandle(actor_surface_handle.GetTabHandle())) {
       if (tab_android->GetAndroidId() == tab_id) {
         return true;
       }

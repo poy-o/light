@@ -5,10 +5,14 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_ANNOTATION_ANNOTATION_AGENT_CONTAINER_IMPL_H_
 #define THIRD_PARTY_BLINK_RENDERER_CORE_ANNOTATION_ANNOTATION_AGENT_CONTAINER_IMPL_H_
 
+#include <optional>
+
 #include "base/types/pass_key.h"
 #include "components/shared_highlighting/core/common/shared_highlighting_metrics.h"
+#include "third_party/blink/public/common/dom/dom_node_id.h"
 #include "third_party/blink/public/mojom/annotation/annotation.mojom-blink-forward.h"
 #include "third_party/blink/public/mojom/annotation/annotation.mojom-blink.h"
+#include "third_party/blink/public/mojom/dom/dom_node_id.mojom-blink.h"
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_set.h"
@@ -96,7 +100,7 @@ class CORE_EXPORT AnnotationAgentContainerImpl final
   AnnotationAgentImpl* CreateUnboundAgent(
       mojom::blink::AnnotationType type,
       AnnotationSelector& selector,
-      std::optional<DOMNodeId> search_range_start_node_id = std::nullopt);
+      std::optional<DOMNodeIdType> search_range_start_node_id = std::nullopt);
 
   // mojom::blink::AnnotationAgentContainer
   void CreateAgent(
@@ -104,8 +108,7 @@ class CORE_EXPORT AnnotationAgentContainerImpl final
       mojo::PendingReceiver<mojom::blink::AnnotationAgent> agent_receiver,
       mojom::blink::AnnotationType type,
       mojom::blink::SelectorPtr selector,
-      std::optional<DOMNodeId> search_range_start_node_id =
-          std::nullopt) override;
+      mojom::blink::DOMNodeIdPtr search_range_start_node_id = nullptr) override;
   void CreateAgentFromSelection(
       mojom::blink::AnnotationType type,
       CreateAgentFromSelectionCallback callback) override;

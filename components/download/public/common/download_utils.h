@@ -197,6 +197,41 @@ COMPONENTS_DOWNLOAD_EXPORT bool TruncateDataUrlAtTheEndIfNeeded(GURL& url);
 COMPONENTS_DOWNLOAD_EXPORT bool TruncateDataUrlAtTheEndIfNeeded(
     std::vector<GURL>* url_chain);
 
+// Sanitizes a persisted `danger_type` loaded from `DOWNLOAD_DB` or History:
+// resets unknown/deprecated enum values (including out-of-range values) and
+// pre-validated danger types on incomplete downloads to
+// `DOWNLOAD_DANGER_TYPE_NOT_DANGEROUS`.
+COMPONENTS_DOWNLOAD_EXPORT DownloadDangerType
+SanitizePersistedDownloadDangerType(DownloadDangerType danger_type,
+                                    DownloadItem::DownloadState state);
+
+// Validates persisted `received_slices` for strictly positive, non-overlapping,
+// overflow-safe byte ranges summing to `received_bytes`.
+COMPONENTS_DOWNLOAD_EXPORT bool AreReceivedSlicesValid(
+    const std::vector<DownloadItem::ReceivedSlice>& slices,
+    int64_t received_bytes);
+
+// Returns true if a persisted `path` is safe to adopt for an incomplete
+// download. Empty paths and (on Android) content URIs are allowed. Otherwise
+// `path` must be absolute, contain no parent references or NULs, optionally end
+// in `.crdownload`, and when `allowed_dir` is provided, lie inside
+// `*allowed_dir` (failing closed if `*allowed_dir` is empty).
+COMPONENTS_DOWNLOAD_EXPORT bool IsValidPersistedDownloadPath(
+    const base::FilePath& path,
+    const std::optional<base::FilePath>& allowed_dir,
+    bool require_crdownload_extension);
+
+// Returns true if `candidate_headers` represents a compatible HTTP 206 partial
+// resume continuation (Content-Range starting after byte 0) of a 2xx
+// `initial_headers` response. Returns false if `initial_headers` is not 2xx,
+// `candidate_headers` is not a valid 206 continuation, `candidate_headers`
+// drops or changes Access-Control-Allow-Origin or
+// Access-Control-Allow-Credentials present on `initial_headers`, or presents a
+// conflicting ETag or Last-Modified validator.
+COMPONENTS_DOWNLOAD_EXPORT bool IsCompatiblePartialResumeContinuation(
+    const net::HttpResponseHeaders& initial_headers,
+    const net::HttpResponseHeaders& candidate_headers);
+
 }  // namespace download
 
 #endif  // COMPONENTS_DOWNLOAD_PUBLIC_COMMON_DOWNLOAD_UTILS_H_

@@ -5,12 +5,16 @@
 #ifndef CHROME_BROWSER_WEB_APPLICATIONS_OS_INTEGRATION_WEB_APP_SHORTCUT_LINUX_H_
 #define CHROME_BROWSER_WEB_APPLICATIONS_OS_INTEGRATION_WEB_APP_SHORTCUT_LINUX_H_
 
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include "base/auto_reset.h"
 #include "base/feature_list.h"
 #include "base/functional/callback.h"
+#include "base/types/expected.h"
+#include "build/config/linux/dbus/buildflags.h"
 #include "ui/gfx/image/image_family.h"
 #include "url/gurl.h"
 
@@ -19,15 +23,22 @@ class FilePath;
 class Environment;
 }  // namespace base
 
+#if BUILDFLAG(USE_DBUS)
+namespace dbus_utils {
+class Variant;
+}  // namespace dbus_utils
+#endif
+
 namespace web_app {
 
 BASE_DECLARE_FEATURE(kWebAppsUseDynamicLauncherPortal);
 
 // Returns whether web app launchers are installed through the XDG
 // DynamicLauncher portal. This requires kWebAppsUseDynamicLauncherPortal and
-// running in an app sandbox such as Flatpak or Snap.
+// running inside a Flatpak sandbox.
 bool ShouldUseDynamicLauncherPortal();
 
+enum class PrepareInstallError;
 struct ShortcutInfo;
 struct ShortcutLocations;
 
@@ -118,16 +129,35 @@ std::vector<base::FilePath> GetShortcutLocations(
 std::vector<uint8_t> GetShortcutIconBytes(const gfx::ImageFamily& icon_family);
 
 // Pre-flight XDG Dynamic Launcher portal installation check on the UI thread.
-// Prompts the OS dialog before DB commit. Returns std::nullopt if the user
-// cancels, or a token string on approval (or empty string if portal is
-// disabled/unavailable).
+// Prompts the OS dialog before DB commit. Runs `callback` with the portal
+// install token on approval, or a PrepareInstallError if the user cancelled or
+// the portal was unavailable or failed.
 void PreparePortalInstallOnUIThread(
     std::string display_name,
     std::vector<uint8_t> icon_bytes,
     GURL target_url,
-    base::OnceCallback<void(std::optional<std::string> token)> callback);
+    base::OnceCallback<void(base::expected<std::string, PrepareInstallError>)>
+        callback);
+
+// Runs `callback` on the calling sequence with whether shortcuts created on the
+// desktop are shown to the user. They aren't if the desktop directory doesn't
+// exist, on Pantheon, on GNOME Shell without a desktop icons extension, or in a
+// Flatpak. Must be called on the UI thread.
+void IsDesktopShortcutSupported(base::OnceCallback<void(bool)> callback);
+
+// Makes `IsDesktopShortcutSupported()` synchronously return `supported`.
+base::AutoReset<std::optional<bool>> SetDesktopShortcutSupportedForTesting(
+    bool supported);
 
 namespace internals {
+
+#if BUILDFLAG(USE_DBUS)
+// Returns whether `extensions`, the result of GNOME Shell's ListExtensions
+// D-Bus method, contains an active extension that shows desktop icons.
+bool HasActiveDesktopIconsExtension(
+    std::map<std::string, std::map<std::string, dbus_utils::Variant>>
+        extensions);
+#endif
 
 // Returns the shortcuts that match profile for |profile_path| and
 // web app with id |appid| using the default environment.

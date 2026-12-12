@@ -7,17 +7,28 @@
 #import "base/strings/string_util.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/strings/utf_string_conversions.h"
+#import "ios/web/common/features.h"
+#import "ios/web/js_messaging/web_frames_manager_tree_details.h"
+#import "ios/web/public/js_messaging/content_world.h"
 #import "ios/web/public/js_messaging/web_frame.h"
 
 namespace web {
 
 #pragma mark - WebFramesManagerImpl
 
-WebFramesManagerImpl::WebFramesManagerImpl() : weak_factory_(this) {}
+WebFramesManagerImpl::WebFramesManagerImpl(ContentWorld content_world)
+    : weak_factory_(this) {
+  if (content_world == ContentWorld::kIsolatedWorld &&
+      base::FeatureList::IsEnabled(web::features::kWebFrameTree)) {
+    frame_tree_details_ = std::make_unique<WebFramesManagerTreeDetails>(this);
+  }
+}
 
 WebFramesManagerImpl::~WebFramesManagerImpl() = default;
 
-bool WebFramesManagerImpl::AddFrame(std::unique_ptr<WebFrame> frame) {
+bool WebFramesManagerImpl::AddFrame(
+    std::unique_ptr<WebFrame> frame,
+    std::optional<std::string> parent_child_token) {
   DCHECK(frame);
   DCHECK(!frame->GetFrameId().empty());
   if (frame->IsMainFrame()) {
@@ -32,6 +43,14 @@ bool WebFramesManagerImpl::AddFrame(std::unique_ptr<WebFrame> frame) {
   std::string frame_id = frame->GetFrameId();
   WebFrame* added_frame = frame.get();
   web_frames_[frame_id] = std::move(frame);
+  if (frame_tree_details_) {
+    if (!added_frame->IsMainFrame() && parent_child_token &&
+        !parent_child_token->empty()) {
+      frame_tree_details_->ChildFrameWasCreatedWithToken(*parent_child_token,
+                                                         frame_id);
+    }
+    frame_tree_details_->OnFrameAdded(frame_id);
+  }
 
   for (auto& observer : observers_) {
     observer.WebFrameBecameAvailable(this, added_frame);
@@ -49,6 +68,12 @@ void WebFramesManagerImpl::RemoveFrameWithId(const std::string& frame_id) {
   DCHECK(web_frames_.count(frame_id) == 0 ||
          !web_frames_[frame_id]->IsMainFrame() ||
          main_web_frame_ == web_frames_[frame_id].get());
+  // Clean up pending tokens even if `frame_id` has not been added to
+  // `web_frames_` yet.
+  if (frame_tree_details_) {
+    frame_tree_details_->OnFrameRemoved(frame_id);
+  }
+
   if (web_frames_.count(frame_id) == 0) {
     return;
   }
@@ -65,6 +90,9 @@ void WebFramesManagerImpl::RemoveFrameWithId(const std::string& frame_id) {
 }
 
 void WebFramesManagerImpl::RemoveAllWebFrames() {
+  if (frame_tree_details_) {
+    frame_tree_details_->RemoveAllPendingTokens();
+  }
   std::set<std::string> frame_ids;
   for (const auto& it : web_frames_) {
     frame_ids.insert(it.first);
@@ -104,6 +132,10 @@ WebFrame* WebFramesManagerImpl::GetFrameWithId(const std::string& frame_id) {
   auto web_frames_it = web_frames_.find(base::ToLowerASCII(frame_id));
   return web_frames_it == web_frames_.end() ? nullptr
                                             : web_frames_it->second.get();
+}
+
+WebFramesManagerTreeDetails* WebFramesManagerImpl::GetFrameTreeDetails() {
+  return frame_tree_details_.get();
 }
 
 }  // namespace web

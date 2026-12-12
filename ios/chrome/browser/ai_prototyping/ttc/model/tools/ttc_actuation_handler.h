@@ -18,8 +18,10 @@
 #import "components/ttc/app/public/tool_types.h"
 #import "ios/chrome/browser/ai_prototyping/ttc/model/ttc_journal.h"
 #import "ios/chrome/browser/intelligence/actor/public/actor_types.h"
+#import "ios/chrome/browser/intelligence/actor/public/enterprise_policy_checker.h"
 
 class Browser;
+class GURL;
 @class TtcTaskInterventionHandler;
 
 namespace actor {
@@ -95,9 +97,10 @@ class TtcActuationHandler {
 
  private:
   // Lazily creates `task_id_` in `actor_service_` and attaches
-  // `intervention_delegate_` if no task is currently active. Returns `true` if
-  // `task_id_` is valid.
-  bool EnsureTaskCreated();
+  // `intervention_delegate_` if no task is currently active, invoking
+  // `callback` once creation finishes. `callback` must be null when a task is
+  // already active.
+  void EnsureTaskCreated(actor::CreateTaskCallback callback = {});
 
   // Executes the `close_session` tool and invokes `callback`.
   void CloseSession(ActuationCallback callback);
@@ -110,6 +113,22 @@ class TtcActuationHandler {
                        web::WebState* target_web_state,
                        Browser* browser,
                        ActuationCallback callback);
+
+  // Handles completion of task creation initiated by `OpenUrlInNewTab`.
+  void OnOpenUrlTaskCreated(base::WeakPtr<Browser> browser,
+                            base::WeakPtr<web::WebState> parent_web_state,
+                            const GURL& url,
+                            actor::ActorTaskId task_id,
+                            bool created);
+
+  // Inserts a new foreground tab for `url` into `browser`, registers it on
+  // `task_id_`, ends `async_entry`, and invokes `callback`.
+  void FinishOpenUrlInNewTab(
+      Browser* browser,
+      web::WebState* parent_web_state,
+      const GURL& url,
+      ActuationCallback callback,
+      std::unique_ptr<TTCJournal::PendingAsyncEntry> async_entry);
 
   // Handles completion of `ActorService::PerformActions`.
   void OnPerformActionsFinished(actor::ActorTaskId task_id,
@@ -134,6 +153,9 @@ class TtcActuationHandler {
 
   // The `ActorService` instance used to create tasks and perform actions.
   raw_ptr<actor::ActorService> actor_service_ = nullptr;
+
+  // Explicit opt-out policy checker for TTC actor tasks.
+  actor::NullEnterprisePolicyChecker policy_checker_;
 
   // The `ActorTaskId` owned by this handler for the current session, or a null
   // `ActorTaskId` when no task is active.

@@ -13,6 +13,7 @@ import org.chromium.base.Token;
 import org.chromium.base.metrics.RecordUserAction;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tabmodel.TabGroupUtils.TabGroupCreationCallback;
 import org.chromium.chrome.browser.tabmodel.TabGroupUtils.TabMovedCallback;
@@ -22,6 +23,7 @@ import org.chromium.chrome.browser.tasks.tab_management.TabGroupListBottomSheetC
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetContent;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.SheetState;
+import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.ShowContentResult;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.StateChangeReason;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetObserver;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
@@ -135,8 +137,13 @@ public class TabGroupListBottomSheetMediator {
         populateList(tabs);
         mBottomSheetController.addObserver(mBottomSheetObserver);
 
-        boolean requestSuccess = mDelegate.requestShowContent();
-        if (!requestSuccess) {
+        @ShowContentResult int showResult = mDelegate.requestShowContent();
+        if (showResult == ShowContentResult.QUEUED) {
+            // Retract the queued sheet before removing the observer so it is not left in the queue
+            // unobserved.
+            mDelegate.hide(StateChangeReason.NONE);
+        }
+        if (showResult != ShowContentResult.SHOWN) {
             mBottomSheetController.removeObserver(mBottomSheetObserver);
         }
     }
@@ -167,6 +174,10 @@ public class TabGroupListBottomSheetMediator {
     }
 
     private void populateTabGroups(List<Tab> tabs, @Nullable Token groupToFilter) {
+        Profile profile = mTabModel.getProfile();
+        if (profile == null) {
+            return;
+        }
         GroupWindowChecker windowChecker =
                 new GroupWindowChecker(mContext, mTabGroupSyncService, mTabModel);
         List<GroupWindowInfo> sortedTabGroups = windowChecker.getDefaultSortedGroupList();
@@ -176,7 +187,7 @@ public class TabGroupListBottomSheetMediator {
                 continue;
             }
             if (!TabGroupUiUtils.isValidDestination(
-                    tabGroup, mTabGroupSyncService, mTabGroupUiActionHandler)) {
+                    profile, tabGroup, mTabGroupSyncService, mTabGroupUiActionHandler)) {
                 continue;
             }
 

@@ -1,0 +1,15 @@
+Tests XHR breakpoints.
+
+Running test: testXHRBreakpoint
+Script execution paused.
+Call stack:
+    0) sendRequest (xhr-breakpoints.js:6)
+    1)  (:1)
+Script execution resumed.
+
+Running test: testPauseOnAnyXHR
+Script execution paused.
+Script execution resumed.
+Script execution paused.
+Script execution resumed.
+

@@ -30,6 +30,7 @@ import org.chromium.chrome.browser.signin.services.BadgeConfig;
 import org.chromium.chrome.browser.signin.services.DisplayableProfileData;
 import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
 import org.chromium.chrome.browser.signin.services.ProfileDataCache;
+import org.chromium.chrome.browser.signin.services.ProfileDataUtils;
 import org.chromium.chrome.browser.signin.services.SigninFlowTimestampsLogger;
 import org.chromium.chrome.browser.signin.services.SigninFlowTimestampsLogger.Event;
 import org.chromium.chrome.browser.signin.services.SigninFlowTimestampsLogger.FlowVariant;
@@ -44,6 +45,7 @@ import org.chromium.chrome.browser.ui.signin.ForcedSigninStatusProvider;
 import org.chromium.chrome.browser.ui.signin.R;
 import org.chromium.chrome.browser.ui.signin.SigninAndHistorySyncCoordinator.SigninFlow;
 import org.chromium.chrome.browser.ui.signin.SigninSurveyController;
+import org.chromium.chrome.browser.ui.signin.SigninUtils;
 import org.chromium.chrome.browser.ui.signin.account_picker.AccountPickerCoordinator;
 import org.chromium.chrome.browser.ui.signin.account_picker.AccountPickerDialogCoordinator;
 import org.chromium.chrome.browser.ui.signin.fullscreen_signin.FullscreenSigninCoordinator.Delegate;
@@ -352,14 +354,35 @@ class FullscreenSigninMediatorLegacy
             mAllowMetricsAndCrashUploading =
                     mPrivacyPreferencesManager.isUsageAndCrashReportingPermittedByPolicy();
             mIsSigninForcedByPolicy = ForcedSigninController.isForcedSigninPolicyEnabled();
-            mForcedSigninToken =
-                    mIsSigninForcedByPolicy
-                            ? mForcedSigninStatusProvider.showForcedSigninScreen()
-                            : TokenHolder.INVALID_TOKEN;
         } else {
             mAllowMetricsAndCrashUploading = true;
             mIsSigninForcedByPolicy = false;
         }
+
+        // With no accounts and no way to add one, the user can't sign in on this screen, so a
+        // flow that asks for it (the first run) shows its welcome screen without sign-in.
+        // canAddAccount() is last because it can enter the device into the field trial.
+        // TODO(crbug.com/579875669): Do the same in FullscreenSigninMediator.
+        if (mIsSigninSupported
+                && accounts.isEmpty()
+                && mDelegate.shouldShowWelcomeScreenWhenNoAccountCanBeAdded()
+                && !ForcedSigninController.isForcedSigninPolicyEnabled()
+                && !mSigninManager.canAddAccount()) {
+            mIsSigninSupported = false;
+        }
+
+        // The account of a sign-in deep link that isn't on the device would have to be added
+        // first. When the device doesn't allow that, this screen can't sign the user in.
+        final boolean isSelectedAccountMissing = isSelectedAccountMissing();
+        if (isSelectedAccountMissing && !mSigninManager.canAddAccount()) {
+            abortFlowBecauseAccountCantBeAdded();
+            return;
+        }
+
+        mForcedSigninToken =
+                mIsSigninForcedByPolicy
+                        ? mForcedSigninStatusProvider.showForcedSigninScreen()
+                        : TokenHolder.INVALID_TOKEN;
 
         // 2. Update the property model.
         mModel.set(FullscreenSigninProperties.IS_SIGNIN_SUPPORTED, mIsSigninSupported);
@@ -388,8 +411,23 @@ class FullscreenSigninMediatorLegacy
         logPromoShownFunnelEvent(/* isBackPress= */ false);
         // Directly start the flow to add a selected account if it is specified in the config for
         // signin and does not already exist on the device.
-        maybeStartAddingSelectedAccount();
+        if (isSelectedAccountMissing) {
+            mDelegate.addAccount(mConfig.selectedAccountEmail);
+        }
         mDelegate.onInitialLoadCompleted();
+    }
+
+    /**
+     * Ends the flow with a toast, because this screen would have to add an account and the device
+     * doesn't allow that.
+     */
+    private void abortFlowBecauseAccountCantBeAdded() {
+        // The loading spinner keeps covering the screen's content, so that nothing can be tapped
+        // while the screen fades out. It's set again here, because the model starts without it
+        // when the initial load was already complete when this mediator was created.
+        mModel.set(FullscreenSigninProperties.SHOW_INITIAL_LOAD_PROGRESS_SPINNER, true);
+        SigninUtils.showCantAddAccountToast(mContext);
+        mDelegate.abortFlow();
     }
 
     /**
@@ -505,9 +543,10 @@ class FullscreenSigninMediatorLegacy
                 mIsChild || mIsSigninForcedByPolicy || !mIsSigninSupported);
     }
 
-    private void maybeStartAddingSelectedAccount() {
+    /** Returns whether an account is selected in the config and isn't on the device. */
+    private boolean isSelectedAccountMissing() {
         if (mConfig.selectedAccountEmail == null) {
-            return;
+            return false;
         }
 
         if (!assumeNonNull(mContinueButtonProfileDataCache).getAccounts().isFulfilled()) {
@@ -518,14 +557,10 @@ class FullscreenSigninMediatorLegacy
         List<DisplayableProfileData> accounts =
                 mContinueButtonProfileDataCache.getAccounts().getResult();
 
-        for (DisplayableProfileData account : accounts) {
-            if (TextUtils.equals(account.getAccountEmail(), mConfig.selectedAccountEmail)) {
-                return;
-            }
-        }
-        String preselectedAccountEmail = getPreselectedAccountEmail();
-        if (preselectedAccountEmail == null) return;
-        mDelegate.addAccount(preselectedAccountEmail);
+        final DisplayableProfileData selectedProfileData =
+                ProfileDataUtils.findProfileDataByEmail(accounts, mConfig.selectedAccountEmail);
+        // An account that is on the device but hidden from the account list isn't missing.
+        return selectedProfileData == null && getPreselectedAccountEmail() != null;
     }
 
     @Override
@@ -662,7 +697,8 @@ class FullscreenSigninMediatorLegacy
                         this,
                         this::onAccountPickerDismissed,
                         mModalDialogManager,
-                        assertNonNull(identityManager));
+                        assertNonNull(identityManager),
+                        assertNonNull(mSigninManager));
         SigninMetricsUtils.logSigninFunnelEvent(
                 mAccessPoint, SigninFunnelEvent.ACCOUNT_PICKER_SHOWN);
     }

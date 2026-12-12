@@ -7,9 +7,11 @@
 #include <algorithm>
 #include <optional>
 
+#include "base/feature_list.h"
 #include "base/functional/callback_helpers.h"
 #include "base/strings/strcat.h"
 #include "base/task/bind_post_task.h"
+#include "components/trusted_vault/features.h"
 #include "components/trusted_vault/icloud_recovery_key_mac.h"
 #include "components/trusted_vault/proto/vault.pb.h"
 #include "components/trusted_vault/securebox.h"
@@ -167,6 +169,8 @@ void ICloudKeychainRecoveryFactor::OnICloudKeysRetrievedForRecovery(
       connection_->DownloadAuthenticationFactorsRegistrationState(
           primary_account_, security_domain_id,
           {trusted_vault_pb::SecurityDomainMember::MEMBER_TYPE_ICLOUD_KEYCHAIN},
+          /*force_strong_read=*/
+          base::FeatureList::IsEnabled(kTrustedVaultClearLocalStateOnReset),
           base::BindOnce(&ICloudKeychainRecoveryFactor::
                              OnRecoveryFactorStateDownloadedForRecovery,
                          // `this` outlives `ongoing_recovery->second.request`.
@@ -341,12 +345,8 @@ ICloudKeychainRecoveryFactor::MaybeRegister(SecurityDomainId security_domain_id,
         kRegistrationWithConstantKeyNotSupported;
   }
 
-  if (ongoing_registrations_.contains(security_domain_id)) {
-    // Cancel ongoing requests before starting a new one.
-    FulfillOngoingRegistrationWithFailure(
-        security_domain_id,
-        TrustedVaultRegistrationStatus::kRegistrationCancelled);
-  }
+  // Cancel ongoing requests before starting a new one.
+  CancelOngoingRegistrations(security_domain_id);
 
   auto [ongoing_registration, _] = ongoing_registrations_.insert_or_assign(
       security_domain_id, OngoingRegistration(this, std::move(cb)));
@@ -367,6 +367,15 @@ ICloudKeychainRecoveryFactor::MaybeRegister(SecurityDomainId security_domain_id,
   // here.
   return TrustedVaultRecoveryFactorRegistrationStateForUMA::
       kAttemptingRegistrationWithNewKeyPair;
+}
+
+void ICloudKeychainRecoveryFactor::CancelOngoingRegistrations(
+    SecurityDomainId security_domain_id) {
+  if (ongoing_registrations_.contains(security_domain_id)) {
+    FulfillOngoingRegistrationWithFailure(
+        security_domain_id,
+        TrustedVaultRegistrationStatus::kRegistrationCancelled);
+  }
 }
 
 void ICloudKeychainRecoveryFactor::OnICloudKeysRetrievedForRegistration(
@@ -391,6 +400,8 @@ void ICloudKeychainRecoveryFactor::OnICloudKeysRetrievedForRegistration(
       connection_->DownloadAuthenticationFactorsRegistrationState(
           primary_account_, security_domain_id,
           {trusted_vault_pb::SecurityDomainMember::MEMBER_TYPE_ICLOUD_KEYCHAIN},
+          /*force_strong_read=*/
+          base::FeatureList::IsEnabled(kTrustedVaultClearLocalStateOnReset),
           base::BindOnce(&ICloudKeychainRecoveryFactor::
                              OnRecoveryFactorStateDownloadedForRegistration,
                          // `this` outlives
@@ -424,6 +435,9 @@ void ICloudKeychainRecoveryFactor::
   }
 
   for (const VaultMember& recovery_icloud_key : result.icloud_keys) {
+    if (recovery_icloud_key.member_keys.empty()) {
+      continue;
+    }
     std::vector<uint8_t> public_key =
         recovery_icloud_key.public_key->ExportToBytes();
     const auto local_icloud_key_it = std::ranges::find_if(

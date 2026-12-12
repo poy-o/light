@@ -149,6 +149,12 @@ namespace actor::ui {
 class ActorUiTabControllerInterface;
 }  // namespace actor::ui
 
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+namespace agents {
+class AgentTabController;
+}  // namespace agents
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+
 namespace chrome_browser_net {
 class NetErrorTabHelper;
 }  // namespace chrome_browser_net
@@ -185,10 +191,6 @@ namespace contextual_cueing {
 class ContextualCueingController;
 class ContextualCueingWebContentsObserver;
 }  // namespace contextual_cueing
-
-namespace contextual_search {
-class ContextualSearchCueTabState;
-}  // namespace contextual_search
 
 namespace contextual_tasks {
 class ContextualTasksTabNavigationObserver;
@@ -319,12 +321,6 @@ class CollaborationMessagingTabData;
 namespace tasks {
 class TaskTabHelper;
 }  // namespace tasks
-
-#if !BUILDFLAG(IS_ANDROID)
-namespace record_replay {
-class RecordReplayClient;
-}  // namespace record_replay
-#endif
 
 namespace lens {
 class GoogleSearchSuggestionTool;
@@ -460,6 +456,10 @@ class TabFeatures {
                            content::WebContents* old_contents,
                            content::WebContents* new_contents);
 
+  // Creates or destroys the Glic selection sender and observer to match
+  // `GlicEnabling::IsEnabledForProfile(profile)`.
+  void UpdateGlicSelectionState(tabs::TabInterface* tab, Profile* profile);
+
   std::unique_ptr<TabUIHelper> tab_ui_helper_;
 
   std::unique_ptr<permissions::PermissionIndicatorsTabData>
@@ -516,7 +516,7 @@ class TabFeatures {
   std::unique_ptr<enterprise_net::EnterpriseProxyTabHelper>
       enterprise_proxy_tab_helper_;
 
-  // Holds subscriptions for TabInterface callbacks.
+  // Holds subscriptions for TabInterface and feature-lifecycle callbacks.
   std::vector<base::CallbackListSubscription> tab_subscriptions_;
 
   // Responsible for managing the "Intent Picker" page action.
@@ -615,10 +615,6 @@ class TabFeatures {
   // Per-tab eligibility state for the glic contextual cue.
   std::unique_ptr<glic::GlicCueTabState> glic_cue_tab_state_;
 
-  // Per-tab eligibility state for the contextual search contextual cue.
-  std::unique_ptr<contextual_search::ContextualSearchCueTabState>
-      contextual_search_cue_tab_state_;
-
   std::unique_ptr<memory_saver::MemorySaverChipController>
       memory_saver_chip_controller_;
 
@@ -712,10 +708,6 @@ class TabFeatures {
       ask_before_http_dialog_controller_;
 
   std::unique_ptr<actor::ActorSurfaceTabHelper> actor_surface_tab_helper_;
-
-#if !BUILDFLAG(IS_ANDROID)
-  std::unique_ptr<record_replay::RecordReplayClient> record_replay_client_;
-#endif
 
   std::unique_ptr<lens::TabContextualizationController>
       tab_contextualization_controller_;
@@ -817,6 +809,7 @@ class TabFeatures {
 #endif
 
 #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+  std::unique_ptr<agents::AgentTabController> agent_tab_controller_;
   std::unique_ptr<extensions::NavigationExtensionEnabler>
       navigation_extension_enabler_;
 #endif

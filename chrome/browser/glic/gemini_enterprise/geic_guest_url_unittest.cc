@@ -276,6 +276,43 @@ TEST(GeicGuestUrlTest, SwitchAllowAnyHttpUrl) {
             base::unexpected(GuestUrlError::kInvalid));
 }
 
+// The key drops `hl` and `idp`, and keeps params that may identify the
+// instance. More cases are in glic_provider_latch_unittest.cc, through
+// `GlicProviderSpec::GetGuestUrlKey()`.
+TEST(GeicGuestUrlTest, GetGuestUrlKey) {
+  base::expected<GeicGuestUrl, GuestUrlError> guest_url =
+      GeicGuestUrl::FromPolicy(
+          "https://business.gemini.google/side-panel?configId=abc&hl=en");
+  ASSERT_TRUE(guest_url.has_value());
+  EXPECT_EQ(guest_url->GetGuestUrlKey(),
+            "https://business.gemini.google/side-panel?configId=abc");
+
+  guest_url =
+      GeicGuestUrl::FromPolicy("https://business.gemini.google/side-panel");
+  ASSERT_TRUE(guest_url.has_value());
+  EXPECT_EQ(guest_url->GetGuestUrlKey(),
+            "https://business.gemini.google/side-panel");
+}
+
+// `jsmode` only picks the web app's JS build, so changing it keeps the key.
+// Other params like `mods` are kept since they may pick the GE backend.
+TEST(GeicGuestUrlTest, GetGuestUrlKeyIgnoresJsMode) {
+  base::expected<GeicGuestUrl, GuestUrlError> guest_url =
+      GeicGuestUrl::FromFinch(
+          "https://ucs-widget-autopush.corp.google.com/side-panel?configId=abc&"
+          "location=global&mods=widget_staging_api_mod&jsmode=o");
+  ASSERT_TRUE(guest_url.has_value());
+  EXPECT_EQ(guest_url->GetGuestUrlKey(),
+            "https://ucs-widget-autopush.corp.google.com/side-panel?"
+            "configId=abc&location=global&mods=widget_staging_api_mod");
+
+  guest_url = GeicGuestUrl::FromPolicy(
+      "https://business.gemini.google/side-panel?jsmode=du");
+  ASSERT_TRUE(guest_url.has_value());
+  EXPECT_EQ(guest_url->GetGuestUrlKey(),
+            "https://business.gemini.google/side-panel");
+}
+
 TEST(GeicGuestUrlTest, CanonicalizesHomeCidAndDerivesSkillsUrl) {
   base::expected<GeicGuestUrl, GuestUrlError> url =
       GeicGuestUrl::FromPolicy("https://business.gemini.google/home/cid/123");
@@ -474,6 +511,20 @@ TEST(GeicGuestUrlTest, CanonicalizeGuestUrlRewritesStandaloneLandingPaths) {
        "https://gemini.cloud.google/u/1/cid/abc123/side-panel"},
       {"https://gemini.cloud.google/us/cid/abc123",
        "https://gemini.cloud.google/us/cid/abc123/side-panel"},
+      {"https://enterprise.gemini.google.com/cid/abc123",
+       "https://enterprise.gemini.google.com/cid/abc123/side-panel"},
+      {"https://enterprise.gemini.google.com/cid/abc123/",
+       "https://enterprise.gemini.google.com/cid/abc123/side-panel"},
+      {"https://enterprise.gemini.google.com/cid/abc123/side-panel/",
+       "https://enterprise.gemini.google.com/cid/abc123/side-panel"},
+      {"https://enterprise.gemini.google.com/side-panel/",
+       "https://enterprise.gemini.google.com/side-panel"},
+      {"https://enterprise.gemini.cloud.google/cid/abc123/side-panel/",
+       "https://enterprise.gemini.cloud.google/cid/abc123/side-panel"},
+      {"https://business.gemini.google/work/cid/abc123/side-panel/?hl=en",
+       "https://business.gemini.google/work/cid/abc123/side-panel?hl=en"},
+      {"https://business.gemini.google/side-panel/?configId=abc123",
+       "https://business.gemini.google/side-panel?configId=abc123"},
   };
   for (const Case& test_case : kCases) {
     EXPECT_EQ(CanonicalizeGuestUrl(GURL(test_case.input)),
@@ -499,6 +550,9 @@ TEST(GeicGuestUrlTest,
       "https://business.gemini.google/work/cid/",
       "https://business.gemini.google/a/b/cid/abc123",
       "https://business.gemini.google/a/b/home/cid/abc123",
+      "https://enterprise.gemini.google.com/cid/abc123/side-panel",
+      "https://enterprise.gemini.google.com/cid/abc123/side-panel//",
+      "https://business.gemini.google/foo-side-panel/",
   };
   for (const char* spec : kUnchanged) {
     EXPECT_EQ(CanonicalizeGuestUrl(GURL(spec)), GURL(spec)) << spec;

@@ -11,12 +11,27 @@
 #include <vector>
 
 #include "base/containers/flat_map.h"
-#include "base/memory/raw_ptr.h"
+#include "base/feature_list.h"
+#include "base/time/time.h"
+#include "components/sync/base/features.h"
 #include "components/sync_sessions/session_sync_prefs.h"
 #include "components/sync_sessions/sync_sessions_client.h"
 #include "components/sync_sessions/synced_session_tracker.h"
 
 namespace sync_sessions {
+namespace {
+
+void EraseExpiredForeignSessions(std::vector<const SyncedSession*>& sessions) {
+  if (!base::FeatureList::IsEnabled(syncer::kSyncCrossDevice14DayExpiry)) {
+    return;
+  }
+  const base::Time now = base::Time::Now();
+  std::erase_if(sessions, [now](const SyncedSession* session) {
+    return now - session->GetModifiedTime() > base::Days(14);
+  });
+}
+
+}  // namespace
 
 OpenTabsUIDelegateImpl::OpenTabsUIDelegateImpl(
     SyncSessionsClient* sessions_client,
@@ -29,11 +44,12 @@ OpenTabsUIDelegateImpl::OpenTabsUIDelegateImpl(
 OpenTabsUIDelegateImpl::~OpenTabsUIDelegateImpl() = default;
 
 bool OpenTabsUIDelegateImpl::GetAllForeignSessions(
-    std::vector<raw_ptr<const SyncedSession, DanglingUntriaged>>* sessions,
+    std::vector<const SyncedSession*>* sessions,
     ForeignSessionFilter filter) {
   *sessions = session_tracker_->LookupAllForeignSessions(
       filter == ForeignSessionFilter::kAll ? SyncedSessionTracker::NAMED
                                            : SyncedSessionTracker::PRESENTABLE);
+  EraseExpiredForeignSessions(*sessions);
   std::ranges::sort(
       *sessions, std::greater(),
       [](const SyncedSession* session) { return session->GetModifiedTime(); });
@@ -52,9 +68,10 @@ bool OpenTabsUIDelegateImpl::GetAllForeignSessions(
 
 base::flat_map<std::string, base::Time>
 OpenTabsUIDelegateImpl::GetAllForeignSessionLastModifiedTimes() const {
-  std::vector<raw_ptr<const SyncedSession, DanglingUntriaged>> sessions =
+  std::vector<const SyncedSession*> sessions =
       session_tracker_->LookupAllForeignSessions(
           SyncedSessionTracker::PRESENTABLE);
+  EraseExpiredForeignSessions(sessions);
   std::vector<std::pair<std::string, base::Time>> timestamps;
   timestamps.reserve(sessions.size());
   for (const SyncedSession* session : sessions) {
@@ -66,12 +83,19 @@ OpenTabsUIDelegateImpl::GetAllForeignSessionLastModifiedTimes() const {
 
 std::vector<const sessions::SessionWindow*>
 OpenTabsUIDelegateImpl::GetForeignSession(const std::string& tag) {
+  if (session_tracker_->IsCurrentOrRecentLocalSession(tag)) {
+    return {};
+  }
   return session_tracker_->LookupSessionWindows(tag);
 }
 
 bool OpenTabsUIDelegateImpl::GetForeignTab(const std::string& tag,
                                            const SessionID tab_id,
                                            const sessions::SessionTab** tab) {
+  if (session_tracker_->IsCurrentOrRecentLocalSession(tag)) {
+    *tab = nullptr;
+    return false;
+  }
   *tab = session_tracker_->LookupSessionTab(tag, tab_id);
   return *tab != nullptr;
 }
@@ -79,8 +103,7 @@ bool OpenTabsUIDelegateImpl::GetForeignTab(const std::string& tag,
 bool OpenTabsUIDelegateImpl::GetForeignSessionTabs(
     const std::string& tag,
     std::vector<const sessions::SessionTab*>* tabs) {
-  std::vector<const sessions::SessionWindow*> windows =
-      session_tracker_->LookupSessionWindows(tag);
+  std::vector<const sessions::SessionWindow*> windows = GetForeignSession(tag);
   if (windows.empty()) {
     return false;
   }

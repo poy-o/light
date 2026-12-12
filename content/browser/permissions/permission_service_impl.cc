@@ -494,15 +494,14 @@ void PermissionServiceImpl::RequestPermissions(
           // PermissionStatusWithDetails is complete.
           [](std::vector<PermissionDescriptorPtr> permissions,
              const std::vector<PermissionResult>& results) {
-            std::vector<PermissionStatusWithDetailsPtr> statuses;
-            statuses.reserve(results.size());
             CHECK_EQ(permissions.size(), results.size());
-            for (auto&& [permission, result] :
-                 std::views::zip(permissions, results)) {
-              statuses.push_back(PermissionUtil::ToPermissionStatusWithDetails(
-                  permission->name, result));
-            }
-            return statuses;
+            return base::ToVector(std::views::zip_transform(
+                [](const PermissionDescriptorPtr& permission,
+                   const PermissionResult& result) {
+                  return PermissionUtil::ToPermissionStatusWithDetails(
+                      permission->name, result);
+                },
+                permissions, results));
           },
           std::move(permissions))
           .Then(std::move(callback)));
@@ -571,7 +570,14 @@ void PermissionServiceImpl::RevokePermission(
     return;
   }
 
+  // ResetPermissionStatus() synchronously notifies content setting observers,
+  // which may destroy the owning document / PermissionServiceContext and thus
+  // `this`.
+  base::WeakPtr<PermissionServiceImpl> weak_this = weak_factory_.GetWeakPtr();
   ResetPermissionStatus(*permission_type);
+  if (!weak_this) {
+    return;
+  }
 
   std::move(callback).Run(PermissionUtil::ToPermissionStatusWithDetails(
       permission->name, GetPermissionResultForCurrentContext(permission)));

@@ -6,10 +6,11 @@
 
 #include <mach/mach.h>
 #include <string.h>
-#include <sys/fileport.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <memory>
 #include <optional>
 #include <tuple>
@@ -33,6 +34,7 @@
 #include "base/metrics/histogram_macros.h"
 #include "base/numerics/byte_conversions.h"
 #include "base/rand_util.h"
+#include "base/synchronization/lock.h"
 #include "base/task/current_thread.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/thread_annotations.h"
@@ -108,15 +110,12 @@ class ChannelMac : public Channel,
                    public base::MessagePumpKqueue::MachPortWatcher {
  public:
   ChannelMac(Delegate* delegate,
-             ConnectionParams connection_params,
-             HandlePolicy handle_policy,
+             PlatformChannelEndpoint endpoint,
              scoped_refptr<base::SingleThreadTaskRunner> io_task_runner)
-      : Channel(delegate, handle_policy, DispatchBufferPolicy::kUnmanaged),
+      : Channel(delegate, DispatchBufferPolicy::kUnmanaged),
         self_(this),
-        io_task_runner_(io_task_runner),
+        io_task_runner_(std::move(io_task_runner)),
         watch_controller_(FROM_HERE) {
-    PlatformChannelEndpoint endpoint = connection_params.TakeEndpoint();
-
 #if BUILDFLAG(IS_MAC)
     // If the consumer attached a server process requirement, the peer
     // (server) must satisfy it before it is trusted. Attaching a requirement
@@ -204,53 +203,8 @@ class ChannelMac : public Channel,
     return (status.mps_flags & MACH_PORT_STATUS_FLAG_IMP_DONATION) != 0;
   }
 
-  bool GetReadPlatformHandles(const void* payload,
-                              size_t payload_size,
-                              size_t num_handles,
-                              const void* extra_header,
-                              size_t extra_header_size,
-                              std::vector<PlatformHandle>* handles) override {
-    // Validate the incoming handles. If validation fails, ensure they are
-    // destroyed.
-    std::vector<PlatformHandle> incoming_handles;
-    std::swap(incoming_handles, incoming_handles_);
-
-    if (extra_header_size <
-        sizeof(Message::MachPortsExtraHeader) +
-            (incoming_handles.size() * sizeof(Message::MachPortsEntry))) {
-      return false;
-    }
-
-    const auto* mach_ports_header =
-        reinterpret_cast<const Message::MachPortsExtraHeader*>(extra_header);
-    if (mach_ports_header->num_ports != incoming_handles.size()) {
-      return false;
-    }
-
-    for (uint16_t i = 0; i < mach_ports_header->num_ports; ++i) {
-      auto type = static_cast<PlatformHandle::Type>(
-          UNSAFE_TODO(mach_ports_header->entries[i]).type);
-      if (type == PlatformHandle::Type::kNone) {
-        return false;
-      } else if (type == PlatformHandle::Type::kFd &&
-                 incoming_handles[i].is_mach_send()) {
-        int fd = fileport_makefd(incoming_handles[i].GetMachSendRight().get());
-        if (fd < 0) {
-          return false;
-        }
-        incoming_handles[i] = PlatformHandle(base::ScopedFD(fd));
-      } else if (type != incoming_handles[i].type()) {
-        return false;
-      }
-    }
-
-    *handles = std::move(incoming_handles);
-    return true;
-  }
-
-  // Unlike GetReadPlatformHandles(), this does not validate the underlying
-  // PlatformHandle type here. Instead, ipcz does this in
-  // ipcz::Message::DeserializeFromTransport(), which is called by
+  // This does not validate the underlying PlatformHandle type. Instead, ipcz
+  // does this in ipcz::Message::DeserializeFromTransport(), which is called by
   // the AcceptParcel message deserializer (OnAcceptParcel).
   bool GetReadPlatformHandlesForIpcz(
       size_t num_handles,
@@ -268,6 +222,12 @@ class ChannelMac : public Channel,
   }
 
  private:
+  enum class ReceiveResult {
+    kHandled,
+    kTimedOut,
+    kError,
+  };
+
   struct PendingMessage {
     MessagePtr message;
     base::TimeTicks creation_time;
@@ -310,6 +270,7 @@ class ChannelMac : public Channel,
       SendHandshake();
     } else if (receive_port_ != MACH_PORT_NULL) {
       DCHECK(send_port_ == MACH_PORT_NULL);
+      CHECK(base::apple::CreateMachPort(&notification_port_, nullptr));
       // Wait for the handshake message via the MessageLoop, watching for peer
       // loss meanwhile.
       RequestNoSendersNotification();
@@ -336,6 +297,10 @@ class ChannelMac : public Channel,
     base::CurrentThread::Get()->AddDestructionObserver(this);
     base::CurrentIOThread::Get()->WatchMachReceivePort(
         receive_port_.get(), &watch_controller_, this);
+    if (notification_port_.is_valid()) {
+      base::CurrentIOThread::Get()->WatchMachReceivePort(
+          notification_port_.get(), &notification_watch_controller_, this);
+    }
 
 #if BUILDFLAG(IS_MAC)
     // If the peer must satisfy a process requirement, it has to authenticate
@@ -354,6 +319,7 @@ class ChannelMac : public Channel,
     base::CurrentThread::Get()->RemoveDestructionObserver(this);
 
     watch_controller_.StopWatchingMachPort();
+    notification_watch_controller_.StopWatchingMachPort();
 
     {
       base::AutoLock lock(write_lock_);
@@ -371,6 +337,7 @@ class ChannelMac : public Channel,
       receive_port_.reset();
       send_port_.reset();
     }
+    notification_port_.reset();
 
     voucher_release_callback_.Reset();
     voucher_release_pool_.reset();
@@ -379,14 +346,21 @@ class ChannelMac : public Channel,
     self_ = nullptr;
   }
 
-  // Requests that the kernel notify the |receive_port_| when the receive right
-  // connected to |send_port_| becomes a dead name. This should be called as
-  // soon as the Channel establishes both the send and receive ports.
+  // Returns the locally created port used to receive kernel notifications for
+  // this channel.
+  mach_port_t NotificationPort() const {
+    return notification_port_.is_valid() ? notification_port_.get()
+                                         : receive_port_.get();
+  }
+
+  // Requests that the kernel notify `NotificationPort()` when the receive
+  // right connected to `send_port_` becomes a dead name. This should be called
+  // as soon as the Channel establishes both the send and receive ports.
   bool RequestSendDeadNameNotification() {
     base::apple::ScopedMachSendRight previous;
     kern_return_t kr = mach_port_request_notification(
         mach_task_self(), send_port_.get(), MACH_NOTIFY_DEAD_NAME, 0,
-        receive_port_.get(), MACH_MSG_TYPE_MAKE_SEND_ONCE,
+        NotificationPort(), MACH_MSG_TYPE_MAKE_SEND_ONCE,
         base::apple::ScopedMachSendRight::Receiver(previous).get());
     if (kr != KERN_SUCCESS) {
       // If port is already a dead name (i.e. the receiver is already gone),
@@ -395,15 +369,17 @@ class ChannelMac : public Channel,
           << "mach_port_request_notification";
       return false;
     }
+    awaiting_dead_name_notification_ = true;
     return true;
   }
 
   // For a channel created with only a receive right, requests that the kernel
-  // notify `receive_port_` once no send rights to it exist anymore. Until the
-  // handshake provides `send_port_` for a dead-name notification, this is how
-  // the channel detects that its peer's send right was destroyed without ever
-  // sending a handshake (e.g., if a Mach message carrying the send right was
-  // destroyed undelivered, or its recipient dropped it).
+  // notify `notification_port_` once no send rights to `receive_port_` exist
+  // anymore. Until the handshake provides `send_port_` for a dead-name
+  // notification, this is how the channel detects that its peer's send right
+  // was destroyed without ever sending a handshake (e.g., if a Mach message
+  // carrying the send right was destroyed undelivered, or its recipient dropped
+  // it).
   //
   // This relies on the following Mach semantics:
   //  - The kernel's send-right count for a port includes send rights in transit
@@ -416,10 +392,11 @@ class ChannelMac : public Channel,
   //    were already gone before the channel started.
   void RequestNoSendersNotification() {
     DCHECK(send_port_ == MACH_PORT_NULL);
+    DCHECK(notification_port_.is_valid());
     base::apple::ScopedMachSendRight previous;
     kern_return_t kr = mach_port_request_notification(
         mach_task_self(), receive_port_.get(), MACH_NOTIFY_NO_SENDERS,
-        /*sync=*/0, receive_port_.get(), MACH_MSG_TYPE_MAKE_SEND_ONCE,
+        /*sync=*/0, notification_port_.get(), MACH_MSG_TYPE_MAKE_SEND_ONCE,
         base::apple::ScopedMachSendRight::Receiver(previous).get());
     if (kr != KERN_SUCCESS) {
       MACH_LOG(ERROR, kr) << "mach_port_request_notification NO_SENDERS";
@@ -487,39 +464,50 @@ class ChannelMac : public Channel,
     // notification on `send_port_` takes over peer-death detection.
     CancelNoSendersNotification();
 
-    auto* message = buffer.Object<mach_msg_header_t>();
-    if (message->msgh_id != kChannelMacHandshakeMsgId ||
-        message->msgh_local_port == MACH_PORT_NULL) {
-      OnError(Error::kConnectionFailed);
-      return false;
-    }
-
-    send_port_ = base::apple::ScopedMachSendRight(message->msgh_remote_port);
-
-    if (!RequestSendDeadNameNotification()) {
-      send_port_.reset();
+    auto* message = buffer.MutableObject<mach_msg_header_t>();
+    if (!message || message->msgh_id != kChannelMacHandshakeMsgId ||
+        message->msgh_size != sizeof(mach_msg_header_t) ||
+        (message->msgh_bits & MACH_MSGH_BITS_COMPLEX) != 0 ||
+        MACH_MSGH_BITS_REMOTE(message->msgh_bits) != MACH_MSG_TYPE_PORT_SEND ||
+        !MACH_PORT_VALID(message->msgh_remote_port)) {
       OnError(Error::kConnectionFailed);
       return false;
     }
 
     // Record the audit token of the sender. All messages received by the
     // channel must be from this same sender.
+    buffer.Seek(message->msgh_size);
     auto* trailer = buffer.Object<mach_msg_audit_trailer_t>();
+    if (!trailer) {
+      OnError(Error::kConnectionFailed);
+      return false;
+    }
     audit_token_t audit_token;
     UNSAFE_TODO(
         memcpy(&audit_token, &trailer->msgh_audit, sizeof(audit_token_t)));
 
 #if BUILDFLAG(IS_MAC)
     // If a requirement was supplied, the handshake sender is the peer that must
-    // satisfy it before any of its messages are trusted.
+    // satisfy it before any of its messages are trusted. Validate before taking
+    // `send_port_` or requesting a dead-name notification.
     if (peer_process_requirement_ &&
         !peer_process_requirement_->ValidateProcess(audit_token)) {
-      send_port_.reset();
       LOG(ERROR) << "Rejecting peer that does not meet the process requirement";
       OnError(Error::kConnectionFailed);
       return false;
     }
 #endif
+
+    send_port_ = base::apple::ScopedMachSendRight(message->msgh_remote_port);
+    // Clear the header field so `ScopedMachMsgDestroy` in the caller does not
+    // double-deallocate the right if `RequestSendDeadNameNotification()` fails.
+    message->msgh_remote_port = MACH_PORT_NULL;
+
+    if (!RequestSendDeadNameNotification()) {
+      send_port_.reset();
+      OnError(Error::kConnectionFailed);
+      return false;
+    }
 
     peer_audit_token_ = std::make_unique<audit_token_t>(audit_token);
 
@@ -596,7 +584,7 @@ class ChannelMac : public Channel,
     auto* header = buffer.MutableObject<mach_msg_header_t>();
     *header = mach_msg_header_t{};
 
-    std::vector<PlatformHandleInTransit> handles = message->TakeHandles();
+    std::vector<PlatformHandle> handles = message->TakeHandles();
 
     // Compute the total size of the message. If the message data are larger
     // than the allocated receive buffer, the data will be transferred out-of-
@@ -630,7 +618,7 @@ class ChannelMac : public Channel,
       descriptor->pad2 = 0;
       descriptor->type = MACH_MSG_PORT_DESCRIPTOR;
 
-      PlatformHandle handle = handles[i].TakeHandle();
+      PlatformHandle handle = std::move(handles[i]);
 
       switch (handle.type()) {
         case PlatformHandle::Type::kMachSend:
@@ -641,20 +629,6 @@ class ChannelMac : public Channel,
           descriptor->name = handle.ReleaseMachReceiveRight();
           descriptor->disposition = MACH_MSG_TYPE_MOVE_RECEIVE;
           break;
-        case PlatformHandle::Type::kFd: {
-          // After putting the FD in a fileport, the kernel will keep a
-          // reference to the opened file, and the local descriptor can be
-          // closed.
-          kern_return_t kr =
-              fileport_makeport(handle.GetFD().get(), &descriptor->name);
-          if (kr != KERN_SUCCESS) {
-            MACH_LOG(ERROR, kr) << "fileport_makeport";
-            OnWriteErrorLocked(Error::kDisconnected);
-            return false;
-          }
-          descriptor->disposition = MACH_MSG_TYPE_MOVE_SEND;
-          break;
-        }
         default:
           NOTREACHED() << "Unsupported handle type "
                        << static_cast<int>(handle.type());
@@ -774,12 +748,131 @@ class ChannelMac : public Channel,
 
   // base::MessagePumpKqueue::MachPortWatcher:
   void OnMachMessageReceived(mach_port_t port) override {
+    DCHECK(io_task_runner_->RunsTasksInCurrentSequence());
+
+    if (notification_port_.is_valid() && port == notification_port_.get()) {
+      OnNotificationMessageReceived();
+      return;
+    }
+
+    DCHECK(port == receive_port_.get());
+    ReceiveOneMessage();
+  }
+
+  // Releases the extra dead-name reference carried by a genuine
+  // MACH_NOTIFY_DEAD_NAME notification for `send_port_`. Returns true if the
+  // notification matched this channel's active request.
+  bool HandleDeadNameNotification(
+      const mach_dead_name_notification_t& notification) {
+    if (!awaiting_dead_name_notification_ || !send_port_.is_valid() ||
+        notification.not_port != send_port_.get()) {
+      return false;
+    }
+    awaiting_dead_name_notification_ = false;
+    // The DEAD_NAME notification adds a dead-name user reference that must be
+    // explicitly released, as it is not carried in a descriptor. Specify
+    // MACH_PORT_RIGHT_DEAD_NAME so a live send right can never be dropped.
+    kern_return_t kr = mach_port_mod_refs(mach_task_self(), send_port_.get(),
+                                          MACH_PORT_RIGHT_DEAD_NAME, -1);
+    MACH_LOG_IF(ERROR, kr != KERN_SUCCESS, kr)
+        << "mach_port_mod_refs MACH_PORT_RIGHT_DEAD_NAME";
+    return true;
+  }
+
+  // Drains messages already queued on `receive_port_` before reporting a
+  // disconnect observed on `notification_port_`, preserving ordering relative
+  // to messages sent before the peer closed. Bounded by the current queue depth
+  // so a peer that keeps sending after destroying its receive right cannot
+  // starve the IO thread. Returns false if an error was reported.
+  bool DrainReceivePort() {
+    DCHECK(io_task_runner_->RunsTasksInCurrentSequence());
+    if (!receive_buffer_.address() || !receive_port_.is_valid()) {
+      return false;
+    }
+    mach_port_status_t status = {};
+    mach_msg_type_number_t count = MACH_PORT_RECEIVE_STATUS_COUNT;
+    kern_return_t kr = mach_port_get_attributes(
+        mach_task_self(), receive_port_.get(), MACH_PORT_RECEIVE_STATUS,
+        reinterpret_cast<mach_port_info_t>(&status), &count);
+    const mach_port_msgcount_t max_messages =
+        kr == KERN_SUCCESS ? status.mps_msgcount : 0;
+    for (mach_port_msgcount_t i = 0; i < max_messages; ++i) {
+      switch (ReceiveOneMessage()) {
+        case ReceiveResult::kHandled:
+          continue;
+        case ReceiveResult::kTimedOut:
+          return true;
+        case ReceiveResult::kError:
+          return false;
+      }
+    }
+    return true;
+  }
+
+  void OnNotificationMessageReceived() {
+    DCHECK(io_task_runner_->RunsTasksInCurrentSequence());
+
+    if (!notification_port_.is_valid() || !receive_buffer_.address()) {
+      return;
+    }
+
+    alignas(std::max_align_t)
+        std::array<char, std::max(sizeof(mach_dead_name_notification_t),
+                                  sizeof(mach_no_senders_notification_t)) +
+                             sizeof(mach_msg_audit_trailer_t)>
+            raw_buffer{};
+    base::BufferIterator<char> buffer(raw_buffer);
+    auto* header = buffer.MutableObject<mach_msg_header_t>();
+    header->msgh_size = buffer.total_size();
+    header->msgh_local_port = notification_port_.get();
+
+    const mach_msg_option_t rcv_options =
+        MACH_RCV_MSG | MACH_RCV_TIMEOUT |
+        MACH_RCV_TRAILER_TYPE(MACH_MSG_TRAILER_FORMAT_0) |
+        MACH_RCV_TRAILER_ELEMENTS(MACH_RCV_TRAILER_AUDIT);
+    kern_return_t kr =
+        mach_msg(header, rcv_options, 0, header->msgh_size,
+                 notification_port_.get(), /*timeout=*/0, MACH_PORT_NULL);
+    if (kr != KERN_SUCCESS) {
+      if (kr == MACH_RCV_TIMED_OUT) {
+        return;
+      }
+      MACH_LOG(ERROR, kr) << "mach_msg receive notification";
+      OnError(Error::kDisconnected);
+      return;
+    }
+
+    base::ScopedMachMsgDestroy scoped_message(header);
+
+    if (header->msgh_id == MACH_NOTIFY_DEAD_NAME &&
+        IsMessageFromKernel(buffer, *header)) {
+      buffer.Seek(0);
+      auto* notification = buffer.Object<mach_dead_name_notification_t>();
+      if (notification && HandleDeadNameNotification(*notification) &&
+          DrainReceivePort()) {
+        OnError(Error::kDisconnected);
+      }
+    } else if (header->msgh_id == MACH_NOTIFY_NO_SENDERS &&
+               IsMessageFromKernel(buffer, *header)) {
+      // Ignored if `CancelNoSendersNotification()` has already been called, or
+      // runs while draining a queued handshake from `receive_port_`.
+      if (awaiting_no_senders_notification_ && DrainReceivePort() &&
+          awaiting_no_senders_notification_) {
+        awaiting_no_senders_notification_ = false;
+        OnError(Error::kDisconnected);
+      }
+    }
+    // MACH_NOTIFY_SEND_ONCE is sent when an extant notification send-once
+    // right is destroyed and requires no action.
+  }
+
+  ReceiveResult ReceiveOneMessage() {
     TRACE_EVENT(TRACE_DISABLED_BY_DEFAULT("toplevel.ipc"), "Mojo read message");
 
     DCHECK(io_task_runner_->RunsTasksInCurrentSequence());
 
     if (!receive_buffer_.address()) {
-      return;
+      return ReceiveResult::kError;
     }
 
     base::BufferIterator<char> UNSAFE_TODO(
@@ -800,11 +893,11 @@ class ChannelMac : public Channel,
                  /*timeout=*/0, MACH_PORT_NULL);
     if (kr != KERN_SUCCESS) {
       if (kr == MACH_RCV_TIMED_OUT) {
-        return;
+        return ReceiveResult::kTimedOut;
       }
       MACH_LOG(ERROR, kr) << "mach_msg receive";
       OnError(Error::kDisconnected);
-      return;
+      return ReceiveResult::kError;
     }
 
     scoped_refptr<ipcz_driver::Envelope> envelope;
@@ -827,42 +920,45 @@ class ChannelMac : public Channel,
       buffer.Seek(0);
       if (ReceiveHandshake(buffer)) {
         scoped_message.Disarm();
+        return ReceiveResult::kHandled;
       }
-      return;
+      return ReceiveResult::kError;
     }
 
     if (header->msgh_id == MACH_NOTIFY_DEAD_NAME &&
         IsMessageFromKernel(buffer, *header)) {
-      // The DEAD_NAME notification contains a port right that must be
-      // explicitly destroyed, as it is not carried in a descriptor.
-      buffer.Seek(0);
-      auto* notification = buffer.Object<mach_dead_name_notification_t>();
-      DCHECK(notification->not_port == send_port_);
-      // Release the notification's send right using this scoper.
-      base::apple::ScopedMachSendRight notify_port(notification->not_port);
-      OnError(Error::kDisconnected);
-      return;
+      // When `notification_port_` is in use, `receive_port_` was supplied
+      // externally and any kernel notification arriving on it was registered
+      // by a prior holder of that right (so `not_port` belongs to that task's
+      // IPC space); ignore it without releasing `not_port`.
+      if (!notification_port_.is_valid()) {
+        buffer.Seek(0);
+        auto* notification = buffer.Object<mach_dead_name_notification_t>();
+        if (notification && HandleDeadNameNotification(*notification)) {
+          OnError(Error::kDisconnected);
+          return ReceiveResult::kError;
+        }
+      }
+      return ReceiveResult::kHandled;
     } else if (header->msgh_id == MACH_NOTIFY_NO_SENDERS &&
                IsMessageFromKernel(buffer, *header)) {
-      // Ignored if `CancelNoSendersNotification()` has already been called.
-      // Non-kernel messages with this ID (or `MACH_NOTIFY_DEAD_NAME`) are not
-      // notifications and fall through to regular message handling below.
-      if (awaiting_no_senders_notification_) {
-        awaiting_no_senders_notification_ = false;
-        OnError(Error::kDisconnected);
-      }
-      return;
+      // NO_SENDERS is only requested on `notification_port_`, so any kernel
+      // NO_SENDERS arriving on `receive_port_` was registered by a prior
+      // holder and is ignored. Non-kernel messages with this ID (or
+      // `MACH_NOTIFY_DEAD_NAME`) are not notifications and fall through to
+      // regular message handling below.
+      return ReceiveResult::kHandled;
     } else if (header->msgh_id == MACH_NOTIFY_SEND_ONCE) {
       // Notification of an extant send-once right being destroyed. This is
       // sent for the rights allocated in RequestSendDeadNameNotification()
       // and RequestNoSendersNotification(), and no action needs to be taken.
       // Since it is ignored, the kernel audit token need not be checked.
-      return;
+      return ReceiveResult::kHandled;
     }
 
     if (header->msgh_size < sizeof(mach_msg_base_t)) {
       OnError(Error::kReceivedMalformedData);
-      return;
+      return ReceiveResult::kError;
     }
 
 #if BUILDFLAG(IS_MAC)
@@ -880,7 +976,7 @@ class ChannelMac : public Channel,
         LOG(ERROR)
             << "Rejecting server that does not meet the process requirement";
         OnError(Error::kConnectionFailed);
-        return;
+        return ReceiveResult::kError;
       }
       peer_audit_token_ = std::make_unique<audit_token_t>(audit_token);
       {
@@ -901,7 +997,7 @@ class ChannelMac : public Channel,
         // accessible via the bootstrap server, which means anyone could send
         // messages to it.
         LOG(ERROR) << "Rejecting message from unauthorized peer";
-        return;
+        return ReceiveResult::kHandled;
       }
       buffer.Seek(sizeof(*header));
     }
@@ -911,7 +1007,7 @@ class ChannelMac : public Channel,
         (body->msgh_descriptor_count > 0)) {
       LOG(ERROR) << "Message complex bit does not match descriptor count";
       OnError(Error::kReceivedMalformedData);
-      return;
+      return ReceiveResult::kError;
     }
 
     bool transfer_message_ool = false;
@@ -923,20 +1019,20 @@ class ChannelMac : public Channel,
       if (body->msgh_descriptor_count < 1) {
         LOG(ERROR) << "OOL message does not have descriptor";
         OnError(Error::kReceivedMalformedData);
-        return;
+        return ReceiveResult::kError;
       }
       --mojo_handle_count;
     } else if (header->msgh_id != kChannelMacInlineMsgId) {
       OnError(Error::kReceivedMalformedData);
-      return;
+      return ReceiveResult::kError;
     }
 
     incoming_handles_.clear();
     incoming_handles_.reserve(mojo_handle_count);
 
-    // Accept the descriptors into |incoming_handles_|. They will be validated
-    // in GetReadPlatformHandles(). If the handle is accepted, the name in the
-    // descriptor is cleared, so that it is not double-unrefed if the
+    // Accept the descriptors into |incoming_handles_|. They will be returned
+    // by GetReadPlatformHandlesForIpcz(). If the handle is accepted, the name
+    // in the descriptor is cleared, so that it is not double-unrefed if the
     // |scoped_message| destroys the message on error.
     auto descriptors =
         buffer.MutableSpan<mach_msg_port_descriptor_t>(mojo_handle_count);
@@ -944,7 +1040,7 @@ class ChannelMac : public Channel,
       if (descriptor.type != MACH_MSG_PORT_DESCRIPTOR) {
         LOG(ERROR) << "Incorrect descriptor type " << descriptor.type;
         OnError(Error::kReceivedMalformedData);
-        return;
+        return ReceiveResult::kError;
       }
       switch (descriptor.disposition) {
         case MACH_MSG_TYPE_MOVE_SEND:
@@ -961,7 +1057,7 @@ class ChannelMac : public Channel,
           DLOG(ERROR) << "Unhandled descriptor disposition "
                       << descriptor.disposition;
           OnError(Error::kReceivedMalformedData);
-          return;
+          return ReceiveResult::kError;
       }
     }
 
@@ -972,7 +1068,7 @@ class ChannelMac : public Channel,
       if (descriptor->type != MACH_MSG_OOL_DESCRIPTOR) {
         LOG(ERROR) << "Incorrect descriptor type " << descriptor->type;
         OnError(Error::kReceivedMalformedData);
-        return;
+        return ReceiveResult::kError;
       }
 
       payload = UNSAFE_TODO(base::span<const char>(
@@ -994,7 +1090,7 @@ class ChannelMac : public Channel,
 
     if (payload.empty()) {
       OnError(Error::kReceivedMalformedData);
-      return;
+      return ReceiveResult::kError;
     }
 
     scoped_message.Disarm();
@@ -1005,8 +1101,9 @@ class ChannelMac : public Channel,
                                                std::move(envelope), &ignored);
     if (result != DispatchResult::kOK) {
       OnError(Error::kReceivedMalformedData);
-      return;
+      return ReceiveResult::kError;
     }
+    return ReceiveResult::kHandled;
   }
 
   // Marks the channel as unaccepting of new messages and shuts it down.
@@ -1027,10 +1124,20 @@ class ChannelMac : public Channel,
   // Whether to leak the above Mach ports when the channel is shut down.
   bool leak_handles_ = false;
 
+  // Locally created port for receiving kernel notifications when
+  // `receive_port_` was supplied externally (and may have had notifications
+  // registered by a prior holder). Null when `receive_port_` was created by
+  // this channel. Only accessed on `io_task_runner_`.
+  base::apple::ScopedMachReceiveRight notification_port_;
+
   // Whether or not the channel-internal handshake, which establishes bi-
   // directional communication, is complete. If false, calls to Write() will
   // enqueue messages on |pending_messages_|.
   bool handshake_done_ = false;
+
+  // Whether a MACH_NOTIFY_DEAD_NAME notification for `send_port_` is active.
+  // Only accessed on `io_task_runner_`.
+  bool awaiting_dead_name_notification_ = false;
 
   // Whether a MACH_NOTIFY_NO_SENDERS notification for `receive_port_` is
   // active and should be reported as a disconnection if it arrives. Only
@@ -1053,13 +1160,17 @@ class ChannelMac : public Channel,
   // IO buffer for receiving Mach messages. Only accessed on |io_task_runner_|.
   base::apple::ScopedMachVM receive_buffer_;
 
-  // Handles that were received with a message that are validated and returned
-  // in GetReadPlatformHandles(). Only accessed on |io_task_runner_|.
+  // Handles that were received with a message, which are returned by
+  // GetReadPlatformHandlesForIpcz(). Only accessed on |io_task_runner_|.
   std::vector<PlatformHandle> incoming_handles_;
 
   // Watch controller for |receive_port_|, calls OnMachMessageReceived() when
   // new messages are available.
   base::MessagePumpForIO::MachPortWatchController watch_controller_;
+
+  // Watch controller for `notification_port_`, when used.
+  base::MessagePumpForIO::MachPortWatchController
+      notification_watch_controller_{FROM_HERE};
 
   // Periodically releases the vouchers from closed Envelopes. If this is
   // nullopt, vouchers are released immediately, which can cause congestion as
@@ -1111,11 +1222,10 @@ class ChannelMac : public Channel,
 MOJO_SYSTEM_IMPL_EXPORT
 scoped_refptr<Channel> Channel::Create(
     Channel::Delegate* delegate,
-    ConnectionParams connection_params,
-    Channel::HandlePolicy handle_policy,
+    PlatformChannelEndpoint endpoint,
     scoped_refptr<base::SingleThreadTaskRunner> io_task_runner) {
-  return new ChannelMac(delegate, std::move(connection_params), handle_policy,
-                        io_task_runner);
+  return new ChannelMac(delegate, std::move(endpoint),
+                        std::move(io_task_runner));
 }
 
 }  // namespace mojo::core

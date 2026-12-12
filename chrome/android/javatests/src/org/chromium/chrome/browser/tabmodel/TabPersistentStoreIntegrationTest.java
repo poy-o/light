@@ -14,6 +14,7 @@ import androidx.test.filters.MediumTest;
 import androidx.test.runner.lifecycle.Stage;
 
 import org.hamcrest.Matchers;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -21,6 +22,7 @@ import org.junit.runner.RunWith;
 
 import org.chromium.base.ContextUtils;
 import org.chromium.base.ThreadUtils;
+import org.chromium.base.lifetime.Destroyable;
 import org.chromium.base.test.util.ApplicationTestUtils;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CallbackHelper;
@@ -32,21 +34,27 @@ import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.MinAndroidSdkLevel;
 import org.chromium.base.test.util.RequiresRestart;
 import org.chromium.base.test.util.UrlUtils;
+import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.app.tabmodel.ArchivedTabModelOrchestrator;
+import org.chromium.chrome.browser.app.tabmodel.ArchivedTabModelOrchestrator.LeaseReason;
 import org.chromium.chrome.browser.app.tabmodel.TabModelOrchestrator;
 import org.chromium.chrome.browser.app.tabwindow.TabWindowManagerSingleton;
-import org.chromium.chrome.browser.crypto.CipherFactory;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.multiwindow.MultiWindowTestHelper;
 import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
 import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.session_crypto.SessionStateCryptor;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.chrome.browser.tab.TabSelectionType;
 import org.chromium.chrome.browser.tab.TabState;
+import org.chromium.chrome.browser.tab_ui.undo_tab_close_snackbar.UndoBarController;
 import org.chromium.chrome.browser.tabmodel.TabPersistentStore.TabPersistentStoreObserver;
 import org.chromium.chrome.browser.tabpersistence.TabStateFileManager;
+import org.chromium.chrome.browser.ui.messages.snackbar.Snackbar;
+import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
@@ -70,6 +78,7 @@ public class TabPersistentStoreIntegrationTest {
     public FreshCtaTransitTestRule mActivityTestRule =
             ChromeTransitTestRules.freshChromeTabbedActivityRule();
 
+    private @Nullable Destroyable mOrchestratorLease;
     private TabModelSelector mTabModelSelector;
     private TabPersistentStoreImpl mTabPersistentStore;
     private String mTestUrl;
@@ -88,8 +97,15 @@ public class TabPersistentStoreIntegrationTest {
                                     .get()
                                     .getOriginalProfile();
                     ArchivedTabModelOrchestrator orchestrator =
-                            ArchivedTabModelOrchestrator.getForProfile(profile);
-                    return orchestrator != null && orchestrator.isTabModelInitialized();
+                            ArchivedTabModelOrchestrator.getIfInstantiatedForProfile(profile);
+                    if (orchestrator == null || !orchestrator.isTabStateInitialized()) {
+                        return false;
+                    }
+                    mOrchestratorLease =
+                            ArchivedTabModelOrchestrator.acquireLease(
+                                    profile, LeaseReason.FOR_TESTING);
+                    assertNotNull(mOrchestratorLease);
+                    return true;
                 });
         mTabModelSelector = mActivityTestRule.getActivity().getTabModelSelector();
         mTabPersistentStore =
@@ -100,6 +116,17 @@ public class TabPersistentStoreIntegrationTest {
                                 .get()
                                 .getTabPersistentStore();
         mTestUrl = mActivityTestRule.getTestServer().getURL("/chrome/test/data/android/ok.txt");
+    }
+
+    @After
+    public void tearDown() {
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    if (mOrchestratorLease != null) {
+                        mOrchestratorLease.destroy();
+                        mOrchestratorLease = null;
+                    }
+                });
     }
 
     private void waitForFile(File file, boolean exists) {
@@ -131,6 +158,7 @@ public class TabPersistentStoreIntegrationTest {
     @Test
     @MediumTest
     @Feature({"TabPersistentStore"})
+    @DisableFeatures(ChromeFeatureList.UNDOABLE_TAB_CLOSURE_REWORK)
     public void testOpenAndCloseTabCreatesAndDeletesFile() throws Exception {
         final Tab tab = mActivityTestRule.loadUrlInNewTab(mTestUrl, false);
         final int tabId = tab.getId();
@@ -156,6 +184,29 @@ public class TabPersistentStoreIntegrationTest {
     @Test
     @MediumTest
     @Feature({"TabPersistentStore"})
+    @EnableFeatures(ChromeFeatureList.UNDOABLE_TAB_CLOSURE_REWORK)
+    public void testOpenAndCloseTabCreatesAndDeletesFile_Rework() throws Exception {
+        final Tab tab = mActivityTestRule.loadUrlInNewTab(mTestUrl, false);
+        final int tabId = tab.getId();
+
+        File tabStateFile = mTabPersistentStore.getTabStateFileForTesting(tabId, false);
+        waitForFile(tabStateFile, true);
+
+        final TabModel tabModel = mTabModelSelector.getModel(false);
+        ThreadUtils.runOnUiThreadBlocking(
+                () ->
+                        tabModel.getTabRemover()
+                                .closeTabs(
+                                        TabClosureParams.closeTab(tab).allowUndo(true).build(),
+                                        /* allowDialog= */ false));
+
+        waitForFile(tabStateFile, false);
+    }
+
+    @Test
+    @MediumTest
+    @Feature({"TabPersistentStore"})
+    @DisableFeatures(ChromeFeatureList.UNDOABLE_TAB_CLOSURE_REWORK)
     public void testUndoTabClosurePersistsState() throws Exception {
         final CallbackHelper onMetadataSaved = new CallbackHelper();
         int saveCount = onMetadataSaved.getCallCount();
@@ -179,6 +230,35 @@ public class TabPersistentStoreIntegrationTest {
 
         ThreadUtils.runOnUiThreadBlocking(() -> tabModel.cancelTabClosure(tabId));
         onMetadataSaved.waitForCallback(saveCount);
+    }
+
+    @Test
+    @MediumTest
+    @Feature({"TabPersistentStore"})
+    @EnableFeatures(ChromeFeatureList.UNDOABLE_TAB_CLOSURE_REWORK)
+    public void testUndoTabClosurePersistsState_Rework() throws Exception {
+        final CallbackHelper onMetadataSaved = new CallbackHelper();
+        int saveCount = onMetadataSaved.getCallCount();
+        observeOnMetadataSaved(onMetadataSaved);
+
+        TabModel tabModel = mTabModelSelector.getModel(false);
+        final Tab tab = mActivityTestRule.loadUrlInNewTab(mTestUrl, false);
+
+        onMetadataSaved.waitForCallback(saveCount);
+        saveCount = onMetadataSaved.getCallCount();
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () ->
+                        tabModel.getTabRemover()
+                                .closeTabs(
+                                        TabClosureParams.closeTab(tab).allowUndo(true).build(),
+                                        /* allowDialog= */ false));
+        onMetadataSaved.waitForCallback(saveCount);
+        saveCount = onMetadataSaved.getCallCount();
+
+        clickUndoSnackbar();
+        onMetadataSaved.waitForCallback(saveCount);
+        assertEquals(2, (int) ThreadUtils.runOnUiThreadBlocking(tabModel::getCount));
     }
 
     @Test
@@ -366,6 +446,7 @@ public class TabPersistentStoreIntegrationTest {
     @Test
     @MediumTest
     @Feature({"TabPersistentStore"})
+    @DisableFeatures(ChromeFeatureList.UNDOABLE_TAB_CLOSURE_REWORK)
     public void testUndoCloseAllTabsWritesTabListFile() throws Exception {
         // Create several tabs.
         mActivityTestRule.loadUrlInNewTab(mTestUrl, false);
@@ -395,7 +476,7 @@ public class TabPersistentStoreIntegrationTest {
 
         // Verify saved state.
         File dataDir = mTabPersistentStore.getStateDirectory();
-        final var cipherFactory = new CipherFactory();
+        final var sessionStateCryptor = new SessionStateCryptor();
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
@@ -405,7 +486,7 @@ public class TabPersistentStoreIntegrationTest {
                                 TabStateFileManager.restoreTabState(
                                         dataDir,
                                         tab.getId(),
-                                        cipherFactory,
+                                        sessionStateCryptor,
                                         /* useFlatBuffer= */ true);
                         assertNotNull(currentState);
                         String expectedUrl = tab.getUrl().getSpec();
@@ -450,6 +531,84 @@ public class TabPersistentStoreIntegrationTest {
                 });
         assertEquals(
                 tabCount, (int) ThreadUtils.runOnUiThreadBlocking(() -> regularModel.getCount()));
+    }
+
+    @Test
+    @MediumTest
+    @Feature({"TabPersistentStore"})
+    @EnableFeatures(ChromeFeatureList.UNDOABLE_TAB_CLOSURE_REWORK)
+    public void testUndoCloseAllTabsWritesTabListFile_Rework() throws Exception {
+        // Create several tabs.
+        mActivityTestRule.loadUrlInNewTab(mTestUrl, false);
+        mActivityTestRule.loadUrlInNewTab(mTestUrl, false);
+
+        TabModel regularModel = mTabModelSelector.getModel(false);
+        assertEquals(3, (int) ThreadUtils.runOnUiThreadBlocking(() -> regularModel.getCount()));
+
+        // Wait for saves to complete to avoid flakes.
+        final CallbackHelper onMetadataSaved = new CallbackHelper();
+        observeOnMetadataSaved(onMetadataSaved);
+        int saveCount = onMetadataSaved.getCallCount();
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    regularModel.setIndex(regularModel.getCount() - 1, TabSelectionType.FROM_USER);
+                });
+        onMetadataSaved.waitForCallback(saveCount);
+
+        // Close all tabs with undo enabled and undo via snackbar.
+        ThreadUtils.runOnUiThreadBlocking(
+                () ->
+                        regularModel
+                                .getTabRemover()
+                                .closeTabs(
+                                        TabClosureParams.closeAllTabs()
+                                                .tabClosingSource(
+                                                        TabClosingSource.GRID_TAB_SWITCHER)
+                                                .build(),
+                                        /* allowDialog= */ false));
+        assertEquals(0, (int) ThreadUtils.runOnUiThreadBlocking(regularModel::getCount));
+        clickUndoSnackbar();
+        assertEquals(3, (int) ThreadUtils.runOnUiThreadBlocking(regularModel::getCount));
+
+        // Synchronously save the data out to simulate minimizing Chrome.
+        ThreadUtils.runOnUiThreadBlocking(() -> mTabPersistentStore.saveState());
+
+        // Verify saved state.
+        File dataDir = mTabPersistentStore.getStateDirectory();
+        SessionStateCryptor sessionStateCryptor = new SessionStateCryptor();
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    for (int j = 0; j < regularModel.getCount(); j++) {
+                        Tab tab = regularModel.getTabAt(j);
+                        TabState currentState =
+                                TabStateFileManager.restoreTabState(
+                                        dataDir,
+                                        tab.getId(),
+                                        sessionStateCryptor,
+                                        /* useFlatBuffer= */ true);
+                        assertNotNull(currentState);
+                        String expectedUrl = tab.getUrl().getSpec();
+                        assertEquals(
+                                expectedUrl, currentState.contentsState.getVirtualUrlFromState());
+                    }
+                });
+    }
+
+    private void clickUndoSnackbar() {
+        ChromeTabbedActivity activity = mActivityTestRule.getActivity();
+        SnackbarManager snackbarManager = activity.getSnackbarManager();
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    Snackbar current = snackbarManager.getCurrentSnackbarForTesting();
+                    if (current == null
+                            || !(current.getController() instanceof UndoBarController)) {
+                        return false;
+                    }
+                    snackbarManager.onClick(activity.findViewById(R.id.snackbar_button));
+                    return true;
+                },
+                "Undo snackbar did not appear.");
     }
 
     @Test

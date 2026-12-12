@@ -18,6 +18,7 @@
 #include "base/strings/utf_string_conversions.h"
 #include "build/build_config.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/accessibility/ax_enums.mojom.h"
 #include "ui/base/models/combobox_model.h"
 #include "ui/base/models/simple_combobox_model.h"
 #include "ui/base/mojom/menu_source_type.mojom-forward.h"
@@ -580,8 +581,7 @@ TEST_F(EditableComboboxTest, CtrlLeftOrRightMovesToNextWords) {
                /*ctrl_cmd=*/true);
   SendKeyEvent(ui::VKEY_Y);
 #if BUILDFLAG(IS_WIN)
-  // Matches Windows-specific logic in
-  // RenderTextHarfBuzz::AdjacentWordSelectionModel.
+  // Matches Windows-specific logic in RenderText::AdjacentWordSelectionModel.
   EXPECT_EQ(u"foo xbar yfoobar", combobox_->GetText());
 #else
   EXPECT_EQ(u"foo xbary foobar", combobox_->GetText());
@@ -948,6 +948,7 @@ TEST_F(EditableComboboxTest, AccessibleValue) {
   // kValue should be empty when the combobox is empty.
   ui::AXNodeData data;
   combobox_->GetViewAccessibility().GetAccessibleNodeData(&data);
+  EXPECT_FALSE(data.HasState(ax::mojom::State::kProtected));
   EXPECT_EQ(data.GetString16Attribute(ax::mojom::StringAttribute::kValue), u"");
 
   FocusTextfield();
@@ -960,6 +961,7 @@ TEST_F(EditableComboboxTest, AccessibleValue) {
 
   data = ui::AXNodeData();
   combobox_->GetViewAccessibility().GetAccessibleNodeData(&data);
+  EXPECT_FALSE(data.HasState(ax::mojom::State::kProtected));
   ASSERT_TRUE(data.HasStringAttribute(ax::mojom::StringAttribute::kValue));
   std::u16string val =
       data.GetString16Attribute(ax::mojom::StringAttribute::kValue);

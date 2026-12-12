@@ -39,11 +39,9 @@ using QuickUnlockStorage = ash::quick_unlock::QuickUnlockStorage;
 // Read the salt from local state.
 std::string GetUserSalt(const AccountId& account_id) {
   user_manager::KnownUser known_user{g_browser_process->local_state()};
-  if (const std::string* salt = known_user.FindStringPath(
-          account_id, ash::prefs::kQuickUnlockPinSalt)) {
-    return *salt;
-  }
-  return {};
+  return std::string(
+      known_user.FindStringPath(account_id, ash::prefs::kQuickUnlockPinSalt)
+          .value_or(""));
 }
 
 QuickUnlockPrivateGetAuthTokenHelper::QuickUnlockPrivateGetAuthTokenHelper(
@@ -88,7 +86,9 @@ void QuickUnlockPrivateGetAuthTokenHelper::OnAuthSessionStarted(
     std::unique_ptr<ash::UserContext> user_context,
     std::optional<ash::AuthenticationError> error) {
   CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
-  CHECK(user_exists, base::NotFatalUntil::M161);
+  // TODO(crbug.com/590777399): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK(user_exists);
   if (error.has_value()) {
     LOG(ERROR) << "Failed to start auth session, code "
                << error->get_cryptohome_error();

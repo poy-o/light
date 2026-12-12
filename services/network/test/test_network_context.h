@@ -68,6 +68,9 @@ class TestNetworkContext : public mojom::NetworkContext {
   void CreateURLLoaderFactory(
       mojo::PendingReceiver<mojom::URLLoaderFactory> receiver,
       mojom::URLLoaderFactoryParamsPtr params) override {}
+  void CancelKeepaliveRequests(
+      const std::vector<base::UnguessableToken>& tokens,
+      CancelKeepaliveRequestsCallback callback) override {}
   void GetCookieManager(
       mojo::PendingReceiver<mojom::CookieManager> cookie_manager) override {}
   void GetRestrictedCookieManager(
@@ -170,10 +173,10 @@ class TestNetworkContext : public mojom::NetworkContext {
       const net::NetworkAnonymizationKey& network_anonymization_key) override {}
   void CloseAllConnections(CloseAllConnectionsCallback callback) override {}
   void CloseIdleConnections(CloseIdleConnectionsCallback callback) override {}
-  void SetNetworkConditions(
-      const base::UnguessableToken& throttling_profile_id,
-      const base::UnguessableToken& throttling_client_id,
-      std::vector<mojom::MatchedNetworkConditionsPtr>) override {}
+  void SetNetworkConditions(const base::UnguessableToken& throttling_profile_id,
+                            const base::UnguessableToken& throttling_client_id,
+                            std::vector<mojom::MatchedNetworkConditionsPtr>,
+                            bool block_p2p) override {}
   void SetSocketLayerNetworkConditions(
       const base::UnguessableToken& throttling_profile_id,
       const base::UnguessableToken& throttling_client_id,
@@ -341,6 +344,7 @@ class TestNetworkContext : public mojom::NetworkContext {
 #if BUILDFLAG(IS_P2P_ENABLED)
   void CreateP2PSocketManager(
       const net::NetworkAnonymizationKey& network_anonymization_key,
+      const std::optional<base::UnguessableToken>& devtools_token,
       mojo::PendingRemote<mojom::P2PTrustedSocketManagerClient> client,
       mojo::PendingReceiver<mojom::P2PTrustedSocketManager>
           trusted_socket_manager,
@@ -428,6 +432,10 @@ class TestNetworkContext : public mojom::NetworkContext {
   void FlushMatchingCachedClientCert(
       const scoped_refptr<net::X509Certificate>& certificate) override {}
   void FlushClientCertCache() override {}
+  void ClearClientCertCache(base::Time start_time,
+                            base::Time end_time,
+                            mojom::ClearDataFilterPtr filter,
+                            ClearClientCertCacheCallback callback) override {}
   void RestrictNetworkForIds(
       std::vector<mojom::IdAndAllowlistedPatternsPtr> ids_to_patternss,
       RestrictNetworkForIdsCallback callback) override {}

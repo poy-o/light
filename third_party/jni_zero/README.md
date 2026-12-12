@@ -92,8 +92,9 @@ To help with this, JNI Zero provides the following smart pointers:
 - `LeakedJavaGlobalRef<>` - For singletons (avoids having a destructor).
 - `JavaObjectWeakGlobalRef<>` - Weak reference (does not prevent garbage
   collection).
-- `JavaRef<>&` - Use to accept any of the above as a parameter to a function
-  without creating a redundant registration.
+- `JavaRef<>` - Non-owning parameter type that accepts any of the above without
+  creating a new JNI reference. Pass by value (`JavaRef<T>`). Do not store in
+  fields/containers or bind into async callbacks.
 
 `jni.h` provides a limited number of types to represent Java objects. E.g.:
 
@@ -115,7 +116,7 @@ and is aliased to the top-level scope on a first-come basis.
 Example usage:
 
 ```
-jni_zero::ScopedJavaLocalRef<JList> GetValues(const jni_zero::JavaRef<JMap>& map) {
+jni_zero::ScopedJavaLocalRef<JList> GetValues(jni_zero::JavaRef<JMap> map) {
     ...
 }
 ```
@@ -266,7 +267,7 @@ jni_zero::JniUniquePtr<MyClass> JNI_MyClass_Init(JNIEnv* env) {
 }
 
 // The JNIEnv* parameter is optional.
-void JNI_MyClass_Foo(JNIEnv* env, const jni_zero::JavaRef<JList>& list) {
+void JNI_MyClass_Foo(JNIEnv* env, jni_zero::JavaRef<JList> list) {
   ...
 }
 
@@ -366,7 +367,7 @@ class MyClass {
 **C++**
 
 ```c++
-void Example(JNIEnv* env, const jni_zero::JavaRef<JMyClass>& obj) {
+void Example(JNIEnv* env, jni_zero::JavaRef<JMyClass> obj) {
   MyClassJni::Set_sCount(env, MyClassJni::Get_sCount(env) + 1);
 
   std::string name = obj->Get_mName(env);
@@ -403,9 +404,9 @@ generated code will convert from the JNI type to the type listed inside the
 annotation.
 
 `@JniType` can be used to convert primitives to enums, or Java types to C++
-types, but **there can be only one conversion for each C++ type**. E.g. you
-cannot have a different conversion from `String <-> std::string` and
-`URI <-> std::string`.
+types. Conversions are keyed by both the Java type and C++ type (for example,
+`String <-> std::string` and `URI <-> std::string` can coexist as separate
+`ToJniTrait` / `FromJniTrait` specializations).
 
 Annotating your class with `@JNINamespace("foo")` will result in a
 `using namespace ::foo;` being added to the codegen, allowing for `@JniType`
@@ -445,7 +446,10 @@ void JNI_MyClass_Foo(JNIEnv* env,
 
 #### Built-in Conversions
 
-JNI Zero provides built-in conversions for several common C++ and Java types
+JNI Zero provides built-in conversions for several common C++ and Java types.
+Boxed-primitive traits (`Boolean`, `Integer`, `Long`, `Float`, `Double`) are
+provided by `third_party/jni_zero/common_apis.h` (included automatically via
+`third_party/jni_zero/jni_zero.h`). Container and `std::optional` traits live
 within `third_party/jni_zero/default_conversions.h`.
 
 | C++ Type           | Java Type          |
@@ -468,58 +472,45 @@ Note: When going from C++ -> Java, any collection-like container should work
 For Chromium-specific types (like `std::string` or `base::OnceClosure`), see
 [README.chromium.md](README.chromium.md).
 
-#### Implementing Conversion Functions
+#### Implementing Conversion Traits
 
-Conversion functions must exist for types that appear in `@JniType`. Forgetting
-to `#include` the header that defines it will will result in a compile error.
+Conversion traits must exist for types that appear in `@JniType`. Forgetting to
+`#include` the header that defines it will result in a compile error.
 
-```c++
-// The conversion function primary templates.
-template <typename O>
-O FromJniType(JNIEnv*, const JavaRef<jobject>&);
-template <typename O>
-ScopedJavaLocalRef<jobject> ToJniType(JNIEnv*, const O&);
-```
+Specialize `jni_zero::ToJniTrait<JType, CppType>` and
+`jni_zero::FromJniTrait<CppType, JType>` in `namespace jni_zero`
+(`third_party/jni_zero/type_conversions.h`).
 
-Example conversion function:
+Example conversion trait:
 
 ```c++
 #include "third_party/jni_zero/jni_zero.h"
+#include "path/to/MyClass_shared_jni.h"
 
 namespace jni_zero {
-template <>
-EXPORT std::string FromJniType<std::string>(
-    JNIEnv* env,
-    const JavaRef<jstring>& input) {
-  // Do the actual conversion to std::string.
-}
 
 template <>
-EXPORT ScopedJavaLocalRef<jstring> ToJniType<std::string>(
-    JNIEnv* env,
-    const std::string& input) {
-  // Do the actual conversion from std::string.
-}
+struct FromJniTrait<MyCppType, ::org::example::JMyClass> {
+  static MyCppType Convert(JNIEnv* env, JavaRef<::org::example::JMyClass> input) {
+    // JNIEnv* may be omitted if the conversion does not need it.
+  }
+};
+
+template <>
+struct ToJniTrait<::org::example::JMyClass, MyCppType> {
+  static ScopedJavaLocalRef<::org::example::JMyClass> Convert(
+      JNIEnv* env,
+      const MyCppType& input) {
+    // JNIEnv* may be omitted if the conversion does not need it.
+  }
+};
+
 }  // namespace jni_zero
 ```
 
-#### Array Conversion Functions
-
-Array conversion functions look different due to the partial specializations.
-The `ToJniType` direction also takes a `jclass` parameter which is the class of
-the array elements, because java requires it when creating a non-primitive
-array.
-
-```c++
-template <typename O>
-struct ConvertArray {
-  static O FromJniType(JNIEnv*, const JavaRef<jobjectArray>&);
-  static ScopedJavaLocalRef<jobjectArray> ToJniType(JNIEnv*, const O&, jclass);
-};
-```
-
-JniZero provides implementations for partial specializations to wrap and unwrap
-`std::vector` for object arrays and some primitive arrays.
+For built-in `std::optional<T>`, array, `JList`/`JCollection`/`JSet`, and `JMap`
+traits, include `third_party/jni_zero/default_conversions.h` (boxed-primitive
+traits are already included via `third_party/jni_zero/jni_zero.h`).
 
 #### Nullability
 

@@ -13,6 +13,7 @@
 
 #include "components/zucchini/encoded_view.h"
 #include "components/zucchini/image_index.h"
+#include "components/zucchini/image_utils.h"
 #include "components/zucchini/suffix_array.h"
 #include "components/zucchini/targets_affinity.h"
 #include "components/zucchini/test_disassembler.h"
@@ -31,12 +32,11 @@ constexpr offset_t kReferenceSize = 2;
 // The result is populated with |refs0| and |refs1|. |a| is expected to be a
 // string literal valid for the lifetime of the object.
 ImageIndex MakeImageIndexForTesting(const char* a,
-                                    std::vector<Reference>&& refs0,
-                                    std::vector<Reference>&& refs1) {
-  TestDisassembler disasm(
-      {kReferenceSize, TypeTag(0), PoolTag(0)}, std::move(refs0),
-      {kReferenceSize, TypeTag(1), PoolTag(0)}, std::move(refs1),
-      {kReferenceSize, TypeTag(2), PoolTag(1)}, {});
+                                    const std::vector<Reference>& refs0,
+                                    const std::vector<Reference>& refs1) {
+  TestDisassembler disasm({kReferenceSize, TypeTag(0), PoolTag(0)}, refs0,
+                          {kReferenceSize, TypeTag(1), PoolTag(0)}, refs1,
+                          {kReferenceSize, TypeTag(2), PoolTag(1)}, {});
 
   ImageIndex image_index(
       ConstBufferView(reinterpret_cast<const uint8_t*>(a), std::strlen(a)));
@@ -252,9 +252,9 @@ TEST(EquivalenceMapTest, ExtendEquivalenceBackward) {
 
 TEST(EquivalenceMapTest, PruneEquivalencesAndSortBySource) {
   auto PruneEquivalencesAndSortBySourceTest =
-      [](std::deque<Equivalence>&& equivalences) {
+      [](std::deque<Equivalence> equivalences) {
         OffsetMapper::PruneEquivalencesAndSortBySource(&equivalences);
-        return std::move(equivalences);
+        return equivalences;
       };
 
   EXPECT_EQ(std::deque<Equivalence>(),
@@ -296,8 +296,9 @@ TEST(EquivalenceMapTest, PruneEquivalencesAndSortBySource) {
             PruneEquivalencesAndSortBySourceTest([] {
               std::deque<Equivalence> equivalenses;
               equivalenses.push_back({0, 10, +300000});
-              for (offset_t i = 0; i < 100000; ++i)
+              for (offset_t i = 0; i < 100000; ++i) {
                 equivalenses.push_back({200000 + i, 20, +200000 - 2 * i});
+              }
               equivalenses.push_back({300000, 30, +300000});
               return equivalenses;
             }()));
@@ -441,7 +442,7 @@ TEST(EquivalenceMapTest, ExtendedForwardProjectEncoding) {
   // - '.' are "new" offsets that appear as output.
   // - '(' and ')' surround a single "new" location that are repeated as output.
   int case_no = 0;
-  auto run_test = [&case_no](std::deque<Equivalence>&& equivalences,
+  auto run_test = [&case_no](std::deque<Equivalence> equivalences,
                              const std::string& old_spec,
                              const std::string& new_spec) {
     const size_t old_size = old_spec.length();
@@ -450,10 +451,11 @@ TEST(EquivalenceMapTest, ExtendedForwardProjectEncoding) {
     offset_t cur_new_offset = 0;
     char state = ')';  // ')' = increase offset, '(' = stay.
     for (char ch : new_spec) {
-      if (ch == '(' || ch == ')')
+      if (ch == '(' || ch == ')') {
         state = ch;
-      else
+      } else {
         expected[ch].push_back(cur_new_offset);
+      }
       cur_new_offset += (state == ')') ? 1 : 0;
     }
     const size_t new_size = cur_new_offset;
@@ -473,8 +475,9 @@ TEST(EquivalenceMapTest, ExtendedForwardProjectEncoding) {
         ASSERT_FALSE(q.empty());
         EXPECT_EQ(q.front(), new_offset) << "in case " << case_no;
         q.pop_front();
-        if (q.empty())
+        if (q.empty()) {
           expected.erase(ch);
+        }
       }
     }
     // Clear useless '.', and ensure everything is consumed.

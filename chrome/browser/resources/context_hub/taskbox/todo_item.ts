@@ -4,6 +4,7 @@
 
 import '//resources/cr_elements/cr_action_menu/cr_action_menu.js';
 import '//resources/cr_elements/cr_button/cr_button.js';
+import '//resources/cr_elements/cr_collapse/cr_collapse.js';
 import '//resources/cr_elements/cr_icon/cr_icon.js';
 import '//resources/cr_elements/cr_icon_button/cr_icon_button.js';
 import '//resources/cr_elements/icons.html.js';
@@ -16,10 +17,9 @@ import {OpenWindowProxyImpl} from '//resources/js/open_window_proxy.js';
 import type {PropertyValues} from '//resources/lit/v3_0/lit.rollup.js';
 import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
 
-import {browserProxyFactory} from '../context_hub.mojom-webui.js';
 import {browserProxyFactory as launchpadBrowserProxyFactory, MAX_URLS_TO_OPEN_IN_TAB_GROUP} from '../launchpad.mojom-webui.js';
 import {TaskStatus} from '../launchpad_types.mojom-webui.js';
-import type {LaunchpadAction, SourceReference} from '../launchpad_types.mojom-webui.js';
+import type {LaunchpadTask, SourceReference} from '../launchpad_types.mojom-webui.js';
 
 import {getCss} from './todo_item.css.js';
 import {getHtml} from './todo_item.html.js';
@@ -46,6 +46,19 @@ function isWebUrl(url: string): boolean {
 interface SourceReferenceItem {
   label: string;
   url: string;
+}
+
+function areReferencesEqual(
+    a: SourceReferenceItem[], b: SourceReferenceItem[]): boolean {
+  if (a.length !== b.length) {
+    return false;
+  }
+  for (let i = 0; i < a.length; i++) {
+    if (a[i]!.url !== b[i]!.url || a[i]!.label !== b[i]!.label) {
+      return false;
+    }
+  }
+  return true;
 }
 
 type OpenTabAction =|{kind: 'url', label: string, url: string}|
@@ -94,40 +107,41 @@ export class TodoItemElement extends CrLitElement {
 
   static override get properties() {
     return {
-      id: {type: String},
-      heading: {type: String},
-      description: {type: String},
-      status: {type: Number},
-      actions: {type: Array},
-      sourceReferences: {type: Array},
-      score: {type: Number},
+      model: {type: Object},
       liked: {type: Boolean},
       feedbackMode: {type: Boolean},
       disable_state_mgmt: {type: Boolean},
       disableRunTask: {type: Boolean},
       disable_feedback: {type: Boolean},
       isRunningTask_: {type: Boolean},
+      isUpdatingStatus_: {type: Boolean},
+      isUpdatingFeedback_: {type: Boolean},
+      isReferencesExpanded_: {type: Boolean},
       references_: {type: Array},
       openTabAction_: {type: Object},
       browserTaskAction_: {type: Object},
     };
   }
 
-  override accessor id: string = '';
-  accessor heading: string = '';
-  accessor description: string = '';
-  accessor status: TaskStatus = TaskStatus.kActive;
-  accessor actions: LaunchpadAction[] = [];
-  accessor sourceReferences: SourceReference[] = [];
-  accessor score: number|null|undefined = null;
+  accessor model: LaunchpadTask = {
+    id: '',
+    title: '',
+    description: '',
+    status: TaskStatus.kActive,
+    score: 0,
+    sourceReferences: [],
+    actions: [],
+    deadlineLabel: '',
+  };
   accessor liked: boolean|null = null;
   accessor feedbackMode: boolean = false;
-  // TODO(b/586299803): Support task status updates for Launchpad tasks.
   accessor disable_state_mgmt: boolean = false;
   accessor disableRunTask: boolean = false;
-  // TODO(b/586300169): Support thumbs up/down feedback for Launchpad tasks.
   accessor disable_feedback: boolean = false;
   protected accessor isRunningTask_: boolean = false;
+  protected accessor isUpdatingStatus_: boolean = false;
+  private accessor isUpdatingFeedback_: boolean = false;
+  protected accessor isReferencesExpanded_: boolean = false;
   protected accessor references_: SourceReferenceItem[] = [];
   protected accessor openTabAction_: OpenTabAction|null = null;
   protected accessor browserTaskAction_: BrowserTaskActionItem|null = null;
@@ -138,20 +152,43 @@ export class TodoItemElement extends CrLitElement {
   private readonly canActOnWeb_: boolean = this.launchpadEnabled_ &&
       loadTimeData.valueExists('can_act_on_web') &&
       loadTimeData.getBoolean('can_act_on_web');
+  // Guards against stale feedback IPC settlement clearing locks or mutating
+  // state after the item's task `id` changes or the element disconnects.
+  private feedbackRequestEpoch_: number = 0;
+
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    this.feedbackRequestEpoch_++;
+    this.isUpdatingFeedback_ = false;
+  }
 
   override willUpdate(changedProperties: PropertyValues<this>) {
     super.willUpdate(changedProperties);
 
-    if (changedProperties.has('sourceReferences')) {
-      this.references_ = this.computeReferences_();
-    }
-    if (changedProperties.has('actions')) {
+    const modelChanged = changedProperties.has('model');
+    let referencesChanged = false;
+    if (modelChanged) {
+      const nextReferences = this.computeReferences_();
+      referencesChanged =
+          !areReferencesEqual(this.references_, nextReferences);
+      if (referencesChanged) {
+        this.references_ = nextReferences;
+      }
       this.updateActions_();
+    }
+    const previousModel = changedProperties.get('model');
+    const idChanged = modelChanged && previousModel?.id !== this.model.id;
+    if (idChanged) {
+      this.feedbackRequestEpoch_++;
+      this.isUpdatingFeedback_ = false;
+    }
+    if (idChanged || referencesChanged) {
+      this.isReferencesExpanded_ = false;
     }
   }
 
   protected getCheckCircleIcon_(): string {
-    return this.status === TaskStatus.kCompleted ?
+    return this.model.status === TaskStatus.kCompleted ?
         'cr:check-circle' :
         'context-hub:radio-button-unchecked';
   }
@@ -164,6 +201,14 @@ export class TodoItemElement extends CrLitElement {
     return this.liked === false ? 'cr:thumb-down-filled' : 'cr:thumb-down';
   }
 
+  isUpdatingFeedback(): boolean {
+    return this.isUpdatingFeedback_;
+  }
+
+  protected isFeedbackDisabled_(): boolean {
+    return this.disable_feedback || this.isUpdatingFeedback_;
+  }
+
   protected async onThumbsUpClick_(e: Event) {
     await this.onThumbClick_(e, true);
   }
@@ -172,88 +217,136 @@ export class TodoItemElement extends CrLitElement {
     await this.onThumbClick_(e, false);
   }
 
-  // TODO(crbug.com/587591147): Add Launchpad support. Currently unreachable.
   private async onThumbClick_(e: Event, like: boolean) {
     e.stopPropagation();
-    if (this.disable_feedback) {
-      return;
-    }
-    // If the thumb is already clicked, unselect it.
-    if (this.liked === like) {
-      this.liked = null;
-      try {
-        await browserProxyFactory.getInstance().handler.deleteTodoFeedback(
-            this.id);
-      } catch (err) {
-        console.error('Failed to delete todo feedback:', err);
-      }
-      this.fire('feedback-changed', {todoId: this.id, liked: null});
+    const taskId = this.model.id;
+    if (!this.launchpadEnabled_ || !taskId || this.isFeedbackDisabled_()) {
       return;
     }
 
-    this.liked = like;
+    const requestEpoch = ++this.feedbackRequestEpoch_;
+    const prevLiked = this.liked;
+    const nextLiked: boolean|null = prevLiked === like ? null : like;
+    this.liked = nextLiked;
+    // Notify parent synchronously before awaiting IPC so its feedback epoch
+    // immediately supersedes any in-flight `getTaskFeedbacks()` request.
+    this.fire('feedback-changed', {todoId: taskId, liked: nextLiked});
+    this.isUpdatingFeedback_ = true;
+    let succeeded = false;
     try {
-      await browserProxyFactory.getInstance().handler.setTodoFeedback({
-        todoId: this.id,
-        liked: like,
-      });
+      const {success} = nextLiked === null ?
+          await launchpadBrowserProxyFactory.getInstance()
+              .handler.deleteTaskFeedback(taskId) :
+          await launchpadBrowserProxyFactory.getInstance()
+              .handler.setTaskFeedback({
+                taskId,
+                liked: nextLiked,
+              });
+      if (!success && requestEpoch === this.feedbackRequestEpoch_) {
+        console.error(
+            nextLiked === null ? 'Failed to delete task feedback.' :
+                                 'Failed to set task feedback.');
+      }
+      succeeded = success;
     } catch (err) {
-      console.error('Failed to set todo feedback:', err);
+      if (requestEpoch === this.feedbackRequestEpoch_) {
+        console.error(
+            nextLiked === null ? 'Failed to delete task feedback:' :
+                                 'Failed to set task feedback:',
+            err);
+      }
+    } finally {
+      if (requestEpoch === this.feedbackRequestEpoch_) {
+        this.isUpdatingFeedback_ = false;
+      }
     }
-    this.fire('feedback-changed', {todoId: this.id, liked: like});
 
-    const scoreStr = this.score !== null && this.score !== undefined ?
-        this.score.toFixed(2) :
+    if (requestEpoch !== this.feedbackRequestEpoch_ || !this.isConnected ||
+        this.model.id !== taskId || this.liked !== nextLiked) {
+      return;
+    }
+
+    if (!succeeded) {
+      this.liked = prevLiked;
+      this.fire('feedback-changed', {todoId: taskId, liked: prevLiked});
+      return;
+    }
+
+    if (nextLiked === null) {
+      return;
+    }
+
+    const scoreStr =
+        this.model.score !== null && this.model.score !== undefined ?
+        this.model.score.toFixed(2) :
         '';
     const actionUrl =
         this.openTabAction_?.kind === 'url' ? this.openTabAction_.url : '';
     const details = [
-      this.heading,
-      this.description,
+      this.model.title,
+      this.model.description,
       actionUrl,
       scoreStr,
     ].join(' / ');
 
     const params = new URLSearchParams({
       'usp': 'pp_url',
-      [ENTRY_LIKED]: like ? 'Liked' : 'Disliked',
+      [ENTRY_LIKED]: nextLiked ? 'Liked' : 'Disliked',
       [ENTRY_DETAILS]: details,
     });
     window.open(`${FIRST_PARTY_FORM_URL}?${params.toString()}`, '_blank');
   }
 
-  protected onCheckCircleClick_(e: Event) {
+  protected async onCheckCircleClick_(e: Event) {
     e.stopPropagation();
-    if (this.disable_state_mgmt) {
-      return;
-    }
-    // TODO(b/586299803): Wire task completion status updates to
-    // LaunchpadService.
+    const nextStatus = this.model.status === TaskStatus.kCompleted ?
+        TaskStatus.kActive :
+        TaskStatus.kCompleted;
+    await this.updateTaskStatus_(nextStatus);
   }
 
-  protected onDismissButtonClick_(e: Event) {
+  protected async onDismissButtonClick_(e: Event) {
     e.stopPropagation();
     this.$.menu.close();
-    if (this.disable_state_mgmt) {
-      return;
-    }
-    // TODO(b/586299803): Wire task dismissal status updates to
-    // LaunchpadService.
+    await this.updateTaskStatus_(TaskStatus.kDismissed);
   }
 
-  protected onMenuMarkActiveButtonClick_(e: Event) {
+  protected async onMenuMarkActiveButtonClick_(e: Event) {
     e.stopPropagation();
     this.$.menu.close();
-    if (this.disable_state_mgmt) {
-      return;
-    }
-    // TODO(b/586299803): Wire task reactivation status updates to
-    // LaunchpadService.
+    await this.updateTaskStatus_(TaskStatus.kActive);
   }
 
   protected onMoreButtonClick_(e: Event) {
     e.stopPropagation();
+    if (this.disable_state_mgmt || this.isUpdatingStatus_) {
+      return;
+    }
     this.$.menu.showAt(e.currentTarget as HTMLElement);
+  }
+
+  protected onReferencesToggleClick_(e: Event) {
+    e.stopPropagation();
+    this.isReferencesExpanded_ = !this.isReferencesExpanded_;
+  }
+
+  private async updateTaskStatus_(status: TaskStatus) {
+    if (!this.launchpadEnabled_ || !this.model.id || this.disable_state_mgmt ||
+        this.isUpdatingStatus_) {
+      return;
+    }
+    this.isUpdatingStatus_ = true;
+    try {
+      const {success} = await launchpadBrowserProxyFactory.getInstance()
+                            .handler.updateTaskStatus(this.model.id, status);
+      if (!success) {
+        console.error('Failed to update task status.');
+      }
+    } catch (err) {
+      console.error('Failed to update task status:', err);
+    } finally {
+      this.isUpdatingStatus_ = false;
+    }
   }
 
   protected async onOpenTabClick_(e: Event) {
@@ -306,7 +399,7 @@ export class TodoItemElement extends CrLitElement {
     }
 
     if (this.launchpadEnabled_) {
-      const groupLabel = this.heading || 'Related Tabs';
+      const groupLabel = this.model.title || 'Related Tabs';
       try {
         const {success} = await launchpadBrowserProxyFactory.getInstance()
                               .handler.openUrlsInTabGroup(groupLabel, urls);
@@ -330,7 +423,7 @@ export class TodoItemElement extends CrLitElement {
 
     // The server emits at most one action per task, so only inspect the first
     // entry.
-    const action = this.actions?.[0];
+    const action = this.model.actions?.[0];
     if (action) {
       const label = action.label.trim();
       if (action.payload.humanAction) {
@@ -377,11 +470,11 @@ export class TodoItemElement extends CrLitElement {
   }
 
   private computeReferences_(): SourceReferenceItem[] {
-    if (!this.sourceReferences) {
+    if (!this.model.sourceReferences) {
       return [];
     }
     const references: SourceReferenceItem[] = [];
-    for (const item of this.sourceReferences) {
+    for (const item of this.model.sourceReferences) {
       let label = '';
       let url = '';
       if (item.gmail) {

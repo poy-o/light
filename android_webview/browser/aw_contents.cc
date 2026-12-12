@@ -5,8 +5,10 @@
 #include "android_webview/browser/aw_contents.h"
 
 #include <atomic>
+#include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -16,6 +18,7 @@
 #include "android_webview/browser/aw_browser_permission_request_delegate.h"
 #include "android_webview/browser/aw_contents_client_bridge.h"
 #include "android_webview/browser/aw_contents_io_thread_client.h"
+#include "android_webview/browser/aw_navigation_ui_data.h"
 #include "android_webview/browser/aw_pdf_exporter.h"
 #include "android_webview/browser/aw_render_process.h"
 #include "android_webview/browser/aw_render_process_keep_alive.h"
@@ -34,6 +37,7 @@
 #include "android_webview/browser/js_java_interaction/aw_web_message_host_factory.h"
 #include "android_webview/browser/lifecycle/aw_contents_lifecycle_notifier.h"
 #include "android_webview/browser/metrics/aw_metrics_service_client.h"
+#include "android_webview/browser/page_load_metrics/aw_navigation_initiator.h"
 #include "android_webview/browser/page_load_metrics/page_load_metrics_initialize.h"
 #include "android_webview/browser/permission/aw_permission_request.h"
 #include "android_webview/browser/permission/permission_callback.h"
@@ -71,7 +75,6 @@
 #include "base/notreached.h"
 #include "base/pickle.h"
 #include "base/supports_user_data.h"
-#include "base/task/single_thread_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/threading/thread_restrictions.h"
 #include "base/trace_event/trace_event.h"
@@ -89,6 +92,7 @@
 #include "components/js_injection/browser/js_communication_host.h"
 #include "components/js_injection/common/enum.mojom.h"
 #include "components/navigation_interception/intercept_navigation_delegate.h"
+#include "components/page_load_metrics/browser/navigation_initiator.h"
 #include "components/payments/content/web_payments_observer.h"
 #include "components/payments/core/features.h"
 #include "components/performance_manager/embedder/performance_manager_registry.h"
@@ -110,6 +114,7 @@
 #include "content/public/browser/favicon_status.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/navigation_ui_data.h"
 #include "content/public/browser/page.h"
 #include "content/public/browser/preload_pipeline_info.h"
 #include "content/public/browser/preloading.h"
@@ -146,11 +151,14 @@
 
 namespace jni_zero {
 template <>
-inline ScopedJavaLocalRef<jobject> ToJniType<base::i18n::LanguageTag>(
-    JNIEnv* env,
-    const base::i18n::LanguageTag& tag) {
-  return ToJniType(env, std::string(tag.tag_string()));
-}
+struct ToJniTrait<jstring, base::i18n::LanguageTag> {
+  static ScopedJavaLocalRef<jstring> Convert(
+      JNIEnv* env,
+      const base::i18n::LanguageTag& tag) {
+    return ToJniTrait<jstring, std::string_view>::Convert(env,
+                                                          tag.tag_string());
+  }
+};
 }  // namespace jni_zero
 
 // Must come after all headers that specialize FromJniType() / ToJniType().
@@ -603,6 +611,18 @@ static void JNI_AwContents_SetAwDrawSWFunctionTable(JNIEnv* env,
       reinterpret_cast<AwDrawSWFunctionTable*>(function_table));
 }
 
+static int64_t JNI_AwContents_CreateNavigationUIData(
+    JNIEnv* env,
+    int32_t navigation_initiator_id) {
+  std::optional<page_load_metrics::NavigationInitiator> navigation_initiator =
+      aw_navigation_initiator::FromId(navigation_initiator_id);
+  CHECK(navigation_initiator.has_value())
+      << "Unknown AwNavigationInitiator id: " << navigation_initiator_id;
+  std::unique_ptr<content::NavigationUIData> ui_data =
+      std::make_unique<AwNavigationUIData>(navigation_initiator);
+  return reinterpret_cast<intptr_t>(ui_data.release());
+}
+
 // static
 static int32_t JNI_AwContents_GetNativeInstanceCount(JNIEnv* env) {
   return g_instance_count.load(std::memory_order_relaxed);
@@ -979,13 +999,7 @@ FindHelper* AwContents::GetFindHelper() {
 bool AwContents::IsJavaScriptAllowed() {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
   AwSettings* aw_settings = AwSettings::FromWebContents(web_contents_.get());
-  return aw_settings->GetJavaScriptEnabled();
-}
-
-bool AwContents::AllowThirdPartyCookies() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  AwSettings* aw_settings = AwSettings::FromWebContents(web_contents_.get());
-  return aw_settings->GetAllowThirdPartyCookies();
+  return aw_settings && aw_settings->GetJavaScriptEnabled();
 }
 
 void AwContents::OnFindResultReceived(int active_ordinal,
@@ -1290,17 +1304,15 @@ bool AwContents::NeedToDrawBackgroundColor(JNIEnv* env) {
   return browser_view_renderer_.NeedToDrawBackgroundColor();
 }
 
+bool AwContents::HasPendingWebContentsForPopup() const {
+  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  return pending_contents_ != nullptr;
+}
+
 void AwContents::SetPendingWebContentsForPopup(
     std::unique_ptr<content::WebContents> pending) {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  if (pending_contents_.get()) {
-    // TODO(benm): Support holding multiple pop up window requests.
-    LOG(WARNING) << "Blocking popup window creation as an outstanding "
-                 << "popup window is still pending.";
-    base::SingleThreadTaskRunner::GetCurrentDefault()->DeleteSoon(
-        FROM_HERE, pending.release());
-    return;
-  }
+  CHECK(!pending_contents_);
   pending_contents_ = std::make_unique<AwContents>(std::move(pending));
   // Set dip_scale for pending contents, which is necessary for the later
   // SynchronousCompositor and InputHandler setup.
@@ -1469,10 +1481,11 @@ void AwContents::OnWebLayoutContentsSizeChanged(
       env, obj, contents_size_css.width(), contents_size_css.height());
 }
 
-int64_t AwContents::CapturePicture(JNIEnv* env, int width, int height) {
+jni_zero::JniUniquePtr<AwPicture> AwContents::CapturePicture(int width,
+                                                             int height) {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  return reinterpret_cast<intptr_t>(
-      new AwPicture(browser_view_renderer_.CapturePicture(width, height)));
+  return jni_zero::MakeUnique<AwPicture>(
+      browser_view_renderer_.CapturePicture(width, height));
 }
 
 void AwContents::EnableOnNewPicture(JNIEnv* env, bool enabled) {

@@ -8,6 +8,7 @@
 #include <memory>
 #include <vector>
 
+#include "base/callback_list.h"
 #include "base/containers/flat_map.h"
 #include "base/containers/flat_set.h"
 #include "base/functional/callback_forward.h"
@@ -52,6 +53,27 @@ class TabCollectionAnimatingLayoutManager : public views::LayoutManagerBase {
     // animation progress to the end state.
     void StopAllAnimationsForTesting();
 
+    // Cancels all running animations across all registered managers, clears
+    // layout caches and animation metadata, and removes pending-delete views
+    // without triggering layout recalculations.
+    void CancelAllAnimations();
+
+    // Schedules a single top-down layout invalidation across all registered
+    // managers (invalidating nested managers first without redundant target
+    // recalculations). Used when resuming layout after bulk suppression.
+    void InvalidateAllManagers();
+
+    using AnimationStateChangedCallback =
+        base::RepeatingCallback<void(bool is_animating)>;
+
+    // Registers a callback invoked with `is_animating` when the coordinator
+    // transitions between animating and idle states. `true` is dispatched
+    // immediately before `animation_.Show()` starts so reduced-motion
+    // transitions (which end synchronously inside `Show()`) emit `true` then
+    // `false` in order.
+    base::CallbackListSubscription RegisterOnAnimationStateChangedCallback(
+        AnimationStateChangedCallback callback);
+
     double current_offset() const { return current_offset_; }
     double starting_offset() const { return starting_offset_; }
     double GetCurrentProgress() const;
@@ -63,9 +85,15 @@ class TabCollectionAnimatingLayoutManager : public views::LayoutManagerBase {
 
    private:
     bool HasAnimatingManagers() const;
+    void NotifyAnimationStateChanged(bool is_animating);
 
     gfx::SlideAnimation animation_{this};
     std::vector<raw_ptr<TabCollectionAnimatingLayoutManager>> managers_;
+    base::RepeatingCallbackList<void(bool)>
+        on_animation_state_changed_callbacks_;
+    // Last animating state dispatched to callbacks, used to deduplicate
+    // mid-animation retargets.
+    bool last_notified_animating_state_ = false;
     // Where in the animation the last layout recalculation happened.
     double starting_offset_ = 0.0;
     // The current animation progress.
@@ -112,6 +140,8 @@ class TabCollectionAnimatingLayoutManager : public views::LayoutManagerBase {
     virtual bool IsDragging() const = 0;
     virtual bool IsViewDragging(const views::View& child_view) const = 0;
     virtual bool ShouldAnimateLayout() const = 0;
+    virtual bool ShouldSuppressLayout() const = 0;
+    virtual void InvalidateHoverState() = 0;
 
    protected:
     virtual ~Controller() = default;
@@ -269,6 +299,10 @@ class TabCollectionAnimatingLayoutManager : public views::LayoutManagerBase {
   // between independent TabCollectionNodes. Invoked after the current
   // `animation_coordinator_` animation has ended.
   void ClearViewAnimationMetadata();
+
+  // Clears cached layouts and lookup maps so removed views cannot leave
+  // dangling pointers or incur repeated pruning during fast removal.
+  void ClearLayoutCaches();
 
   // Start, target, and current offsets of `host_view()` in its parent's space.
   struct HostAnimationOffsets {

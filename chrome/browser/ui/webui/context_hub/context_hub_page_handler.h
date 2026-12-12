@@ -100,10 +100,6 @@ class ContextHubPageHandler
   ContextHubPageHandler& operator=(const ContextHubPageHandler&) = delete;
 
   // context_hub::ContextHubService::Observer:
-  void OnAutoTodosChanged(
-      base::span<const context_hub::AutoTodoEntry> entries) override;
-  void OnFirstPartyAutoTodosGenerationStateChanged(bool is_generating) override;
-  void OnThirdPartyAutoTodosGenerationStateChanged(bool is_generating) override;
   void OnMemoryBankEntryAdded(
       const context_hub::MemoryBankEntry& entry) override;
   void OnMemoryBankEntryUpdated(
@@ -117,16 +113,6 @@ class ContextHubPageHandler
       browser::context_hub::mojom::PreferencesChangeSource source) override;
 
   // browser::context_hub::mojom::PageHandler:
-  void GenerateFirstPartyAutoTodos(
-      GenerateFirstPartyAutoTodosCallback callback) override;
-  void GenerateTabBasedTodos(GenerateTabBasedTodosCallback callback) override;
-  void GetAutoTodos(GetAutoTodosCallback callback) override;
-  void UpdateAutoTodo(const context_hub::AutoTodoEntry& todo,
-                      UpdateAutoTodoCallback callback) override;
-  void ClearFirstPartyAutoTodos(
-      ClearFirstPartyAutoTodosCallback callback) override;
-  void ClearThirdPartyAutoTodos(
-      ClearThirdPartyAutoTodosCallback callback) override;
   void SetTodoFeedback(
       browser::context_hub::mojom::AutoTodoItemFeedbackPtr feedback,
       SetTodoFeedbackCallback callback) override;
@@ -194,6 +180,8 @@ class ContextHubPageHandler
       RemoveAllConfirmedTabGroupsCallback callback) override;
   void ExecuteSmartSearch(const std::string& query,
                           ExecuteSmartSearchCallback callback) override;
+  void GetProjectResume(bool force_refresh,
+                        GetProjectResumeCallback callback) override;
   void OpenUrlsInTabGroup(const std::string& group_label,
                           const std::vector<GURL>& urls,
                           OpenUrlsInTabGroupCallback callback) override;
@@ -273,12 +261,14 @@ class ContextHubPageHandler
       CopyAttachmentsToClipboardCallback callback,
       std::vector<std::pair<std::string, base::FilePath>> written_files);
 
-  // Resolves `callback` with `skill_instructions`, then closes the Record &
-  // Replay side panel (if showing) and opens the Glic side panel in a new
-  // conversation pre-populated with `skill_instructions` when Skills and Glic
-  // are enabled.
-  void OnSkillGeneratedForGlic(GenerateSkillFromRecordingCallback callback,
-                               std::optional<std::string> skill_instructions);
+  // Resolves `callback` with `generated_skill->skill_instructions`, then closes
+  // the Record & Replay side panel (if showing) and opens the Glic side panel
+  // in a new conversation pre-populated with the skill prompt (including any
+  // parsed parameters and follow-up questions) when Skills and Glic are
+  // enabled.
+  void OnSkillGeneratedForGlic(
+      GenerateSkillFromRecordingCallback callback,
+      std::optional<context_hub::GeneratedSkill> generated_skill);
 #endif
 
   mojo::Remote<browser::context_hub::mojom::Page> page_;

@@ -22,6 +22,7 @@
 #include "third_party/blink/renderer/core/css/css_font_selector.h"
 #include "third_party/blink/renderer/core/css/css_invalid_variable_value.h"
 #include "third_party/blink/renderer/core/css/css_markup.h"
+#include "third_party/blink/renderer/core/css/css_math_expression_node.h"
 #include "third_party/blink/renderer/core/css/css_math_function_value.h"
 #include "third_party/blink/renderer/core/css/css_numeric_literal_value.h"
 #include "third_party/blink/renderer/core/css/css_pending_substitution_value.h"
@@ -115,13 +116,6 @@ const CSSValue* ParseAsCSSWideKeyword(const CSSVariableData& data,
   stream.ConsumeWhitespace();
   CSSValue* value = css_parsing_utils::ConsumeCSSWideKeyword(stream, context);
   return stream.AtEnd() ? value : nullptr;
-}
-
-const CSSValue* Parse(const CSSProperty& property,
-                      CSSParserTokenStream& stream,
-                      const CSSParserContext* context) {
-  return CSSPropertyParser::ParseSingleValue(property.PropertyID(), stream,
-                                             context);
 }
 
 const CSSValue* ValueAt(const MatchResult& result,
@@ -1304,10 +1298,11 @@ StyleCascade::MakeFunctionContextFromMixinAndResolveSubstitutions(
         mixin_parameter_bindings->GetArgumentPrivateScope());
     ctx.initializing_parameter = &name;
     HeapHashMap<String, Member<CSSVariableData>> unresolved_defaults;
+    bool is_attr_tainted = false;
     ResolveFunctionParameter(
         name, binding.value, binding.default_value, binding.syntax, tree_scope,
         resolver, mixin_parameter_bindings->ArgumentContext(), function_context,
-        function_arguments, unresolved_defaults);
+        function_arguments, unresolved_defaults, is_attr_tainted);
     // @apply and @mixin can be in different stylesheets. Relative URLs use
     // the stylesheet where the argument or default was written.
     const CSSParserContext& context =
@@ -1317,7 +1312,7 @@ StyleCascade::MakeFunctionContextFromMixinAndResolveSubstitutions(
     if (!ResolveUnresolvedFunctionDefaults(
             unresolved_defaults, local_types, /*function=*/nullptr,
             /*tree_scope=*/nullptr, &ctx, resolver, &context,
-            function_arguments) ||
+            function_arguments, is_attr_tainted) ||
         resolver.InCycle()) {
       return CSSCyclicVariableValue::Create();
     }
@@ -1472,7 +1467,13 @@ const CSSValue* StyleCascade::ResolveVariableReference(
     // everything involving variable references twice.
     CSSParserTokenStream stream2(sequence.OriginalText(),
                                  sequence.GetAttrTaintedRanges());
-    if (const auto* parsed = Parse(property, stream2, context)) {
+    CSSPropertyName property_name = property.GetCSSPropertyName();
+    CSSParserLocalContext local_context(property_name, CSSPropertyID::kInvalid);
+    local_context.SetRandomValueCount(resolver.RandomValueCount());
+    const CSSValue* parsed = CSSPropertyParser::ParseSingleValue(
+        property.PropertyID(), stream2, context, local_context);
+    resolver.SetRandomValueCount(local_context.RandomValueCount());
+    if (parsed) {
       return parsed;
     }
   }
@@ -1741,6 +1742,11 @@ bool StyleCascade::ResolveTokensInto(CSSParserTokenStream& stream,
       CSSParserTokenStream::BlockGuard guard(stream);
       success &= ResolveIdentInto(stream, tree_scope, resolver, context,
                                   function_context, out);
+    } else if (token.FunctionId() == CSSValueID::kRandomItem &&
+               RuntimeEnabledFeatures::CSSRandomItemFunctionEnabled()) {
+      CSSParserTokenStream::BlockGuard guard(stream);
+      success &= ResolveRandomItemInto(stream, tree_scope, resolver, context,
+                                       function_context, out);
     } else if (token.GetType() == kFunctionToken &&
                CSSVariableParser::IsValidVariableName(token.Value()) &&
                RuntimeEnabledFeatures::CSSFunctionsEnabled()) {
@@ -1966,6 +1972,7 @@ bool StyleCascade::ResolveFunctionInto(StringView function_name,
   HeapHashMap<String, Member<CSSVariableData>> function_arguments;
   HeapHashMap<String, Member<CSSVariableData>> unresolved_defaults;
   HashMap<String, const CSSSyntaxDefinition*> local_types;
+  bool result_attr_tainted = false;
 
   HeapVector<String> arguments = CSSVariableParser::ConsumeFunctionArguments(
       stream, function->GetParameters().size());
@@ -1984,10 +1991,10 @@ bool StyleCascade::ResolveFunctionInto(StringView function_name,
           /*is_animation_tainted=*/false, /*is_attr_tainted=*/false,
           CSSVariableData::HasReferences(true));
 
-      ResolveFunctionParameter(parameter.name, argument_data,
-                               parameter.default_value, parameter.type,
-                               tree_scope, resolver, context, function_context,
-                               function_arguments, unresolved_defaults);
+      ResolveFunctionParameter(
+          parameter.name, argument_data, parameter.default_value,
+          parameter.type, tree_scope, resolver, context, function_context,
+          function_arguments, unresolved_defaults, result_attr_tainted);
     } else if (parameter.default_value) {
       unresolved_defaults.insert(parameter.name, parameter.default_value);
     } else {
@@ -2001,7 +2008,8 @@ bool StyleCascade::ResolveFunctionInto(StringView function_name,
 
   if (!ResolveUnresolvedFunctionDefaults(
           unresolved_defaults, local_types, function, function_tree_scope,
-          function_context, resolver, &context, function_arguments)) {
+          function_context, resolver, &context, function_arguments,
+          result_attr_tainted)) {
     return false;
   }
 
@@ -2026,7 +2034,8 @@ bool StyleCascade::ResolveFunctionInto(StringView function_name,
       .unresolved_locals = unresolved_locals,
       .local_types = local_types,
       .parent = function_context,
-      .invocation_count = invocation_count};
+      .invocation_count = invocation_count,
+      .is_attr_tainted = result_attr_tainted};
 
   ApplyLocalVariables(resolver, context, local_function_context);
 
@@ -2041,14 +2050,17 @@ bool StyleCascade::ResolveFunctionInto(StringView function_name,
       GetCSSParserLocalContext(&local_function_context, &context_property_name);
   CSSVariableData* ret_data = ResolveTypedExpression(
       *unresolved_result, function_tree_scope, &function->GetReturnType(),
-      resolver, context, &local_function_context, local_context);
+      resolver, context, &local_function_context, local_context,
+      local_function_context.is_attr_tainted);
   if (ret_data == nullptr) {
     return false;
   }
 
   DCHECK(!ret_data->NeedsVariableResolution());
-  return out.Append(ret_data, ret_data->IsAttrTainted(),
-                    CSSVariableData::kMaxVariableBytes);
+  return out.Append(
+      ret_data,
+      ret_data->IsAttrTainted() || local_function_context.is_attr_tainted,
+      CSSVariableData::kMaxVariableBytes);
 }
 
 void StyleCascade::ResolveFunctionParameter(
@@ -2061,7 +2073,8 @@ void StyleCascade::ResolveFunctionParameter(
     const CSSParserContext& context,
     FunctionContext* function_context,
     HeapHashMap<String, Member<CSSVariableData>>& function_arguments,
-    HeapHashMap<String, Member<CSSVariableData>>& unresolved_defaults) {
+    HeapHashMap<String, Member<CSSVariableData>>& unresolved_defaults,
+    bool& is_attr_tainted) {
   if (argument_data) {
     // We need to resolve the argument in the context of this function,
     // so that we can do type coercion on the resolved value before the
@@ -2077,9 +2090,9 @@ void StyleCascade::ResolveFunctionParameter(
     CSSPropertyName context_property_name((AtomicString(name)));
     CSSParserLocalContext local_context =
         GetCSSParserLocalContext(function_context, &context_property_name);
-    argument_data =
-        ResolveTypedExpression(*argument_data, tree_scope, &type, resolver,
-                               context, function_context, local_context);
+    argument_data = ResolveTypedExpression(*argument_data, tree_scope, &type,
+                                           resolver, context, function_context,
+                                           local_context, is_attr_tainted);
   }
 
   // An argument generally "captures" a failed resolution, without
@@ -2114,7 +2127,8 @@ bool StyleCascade::ResolveUnresolvedFunctionDefaults(
     FunctionContext* function_context,
     CascadeResolver& resolver,
     const CSSParserContext* context,
-    HeapHashMap<String, Member<CSSVariableData>>& function_arguments) {
+    HeapHashMap<String, Member<CSSVariableData>>& function_arguments,
+    bool& is_attr_tainted) {
   if (!unresolved_defaults.empty()) {
     FunctionContext default_context{
         .function = function,
@@ -2127,6 +2141,7 @@ bool StyleCascade::ResolveUnresolvedFunctionDefaults(
         .invocation_count = resolver.FunctionInvocationCount()};
 
     ApplyLocalVariables(resolver, *context, default_context);
+    is_attr_tainted |= default_context.is_attr_tainted;
 
     // Resolving a default may place this function in a cycle,
     // e.g. @function --f(--x:--f()).
@@ -2209,7 +2224,8 @@ CSSVariableData* StyleCascade::ResolveTypedExpression(
     CascadeResolver& resolver,
     const CSSParserContext& context,
     FunctionContext* function_context,
-    CSSParserLocalContext& local_context) {
+    CSSParserLocalContext& local_context,
+    bool& is_attr_tainted) {
   CSSVariableData* data = &unresolved;
   if (data->NeedsVariableResolution()) {
     data = ResolveVariableData(data, tree_scope, context, function_context,
@@ -2223,6 +2239,9 @@ CSSVariableData* StyleCascade::ResolveTypedExpression(
   // TODO(crbug.com/400340579): Universal syntax should allow CSS-wide keywords.
   if (!type || type->IsUniversal()) {
     return data;
+  }
+  if (data->IsAttrTainted()) {
+    is_attr_tainted = true;
   }
   local_context.SetRandomValueCount(resolver.RandomValueCount());
   const CSSValue* value =
@@ -2330,7 +2349,7 @@ CSSVariableData* StyleCascade::ResolveLocalVariable(
   // See comment about mixin_parameter_bindings in ResolveFunctionInto().
   CSSVariableData* resolved = ResolveTypedExpression(
       unresolved, function_context.tree_scope, type, resolver, context,
-      &function_context, local_context);
+      &function_context, local_context, function_context.is_attr_tainted);
 
   if (!resolved) {
     return nullptr;
@@ -2438,7 +2457,7 @@ bool StyleCascade::ResolveEnvInto(CSSParserTokenStream& stream,
   DCHECK(stream.AtEnd() || (stream.Peek().GetType() == kCommaToken));
 
   CSSVariableData* data =
-      GetEnvironmentVariable(variable_name, std::move(indices));
+      GetEnvironmentVariable(variable_name, std::move(indices), context);
 
   // Appending the fallback (if any) through the same path as var() gives it
   // the same treatment: the whitespace and comments surrounding it are not
@@ -2894,7 +2913,7 @@ KleeneValue StyleCascade::EvalIfStyleFeature(
         FindVariableType(property_name, function_context);
     computed_query_data = ResolveTypedExpression(
         *decl_value.VariableDataValue(), tree_scope, type, resolver, context,
-        function_context, local_context);
+        function_context, local_context, is_attr_tainted);
   }
 
   if (!computed_data || !computed_query_data) {
@@ -3086,6 +3105,122 @@ bool StyleCascade::ResolveIdentInto(CSSParserTokenStream& stream,
       resolved_args.IsAnimationTainted(), CSSVariableData::kMaxVariableBytes);
 }
 
+bool StyleCascade::ResolveRandomItemInto(CSSParserTokenStream& stream,
+                                         const TreeScope* tree_scope,
+                                         CascadeResolver& resolver,
+                                         const CSSParserContext& context,
+                                         FunctionContext* function_context,
+                                         TokenSequence& out) {
+  stream.ConsumeWhitespace();
+
+  // 1) Resolve the first argument (the <random-key> declaration-value) up to
+  // the first top-level comma. A {} wrapper is allowed, same as for items.
+  TokenSequence key_sequence;
+  if (stream.Peek().GetType() == kLeftBraceToken) {
+    CSSParserTokenStream::BlockGuard brace_guard(stream);
+    stream.ConsumeWhitespace();
+    if (!ResolveTokensInto(stream, tree_scope, resolver, context,
+                           function_context,
+                           /*stop_type=*/kEOFToken, key_sequence)) {
+      return false;
+    }
+  } else if (!ResolveTokensInto(stream, tree_scope, resolver, context,
+                                function_context,
+                                /*stop_type=*/kCommaToken, key_sequence)) {
+    return false;
+  }
+  stream.ConsumeWhitespace();
+  if (stream.Peek().GetType() != kCommaToken) {
+    return false;
+  }
+  stream.ConsumeIncludingWhitespace();
+
+  // 2) Parse the resolved first argument as <random-key>. Without a property
+  // context (e.g. inside @container style()) random-item() is IACVT, matching
+  // random()'s behavior so a random key cannot leak into non-element contexts.
+  const CSSProperty* current_property = resolver.CurrentProperty();
+  if (!current_property) {
+    return false;
+  }
+  CSSPropertyName current_property_name =
+      current_property->GetCSSPropertyName();
+  CSSParserLocalContext local_context =
+      GetCSSParserLocalContext(function_context, &current_property_name);
+  // Share the per-property random-value counter with random() so that
+  // auto / property-index-scoped random-item() and auto / property-index-
+  // scoped random() in the same declaration land in different buckets.
+  local_context.SetRandomValueCount(resolver.RandomValueCount());
+  CSSParserTokenStream key_stream(key_sequence.OriginalText());
+  key_stream.ConsumeWhitespace();
+  const RandomCacheKey* random_cache_key =
+      RandomCacheKey::Parse(key_stream, context, local_context);
+  key_stream.ConsumeWhitespace();
+  if (!random_cache_key || !key_stream.AtEnd()) {
+    return false;
+  }
+  resolver.SetRandomValueCount(local_context.RandomValueCount() + 1);
+  if (random_cache_key->IsElementScoped()) {
+    state_.StyleBuilder().SetHasElementDependentRandomFunctions();
+  }
+
+  // 3) Count the items (comma-separated, with {}-grouping and nested blocks
+  // transparent to the top-level comma count). An empty item is allowed and
+  // counts as one item.
+  auto savepoint = stream.Save();
+  wtf_size_t item_count = 1;
+  while (!stream.AtEnd()) {
+    stream.SkipUntilPeekedTypeIs<kCommaToken>();
+    if (stream.AtEnd()) {
+      break;
+    }
+    stream.ConsumeIncludingWhitespace();  // kCommaToken
+    ++item_count;
+  }
+  stream.Restore(savepoint);
+
+  // 4) Pick an item.
+  double base_value =
+      random_cache_key->ResolveBaseValue(state_.CssToLengthConversionData());
+  wtf_size_t index = static_cast<wtf_size_t>(
+      std::floor(base_value * static_cast<double>(item_count)));
+  if (index >= item_count) {
+    index = item_count - 1;
+  }
+
+  // 5) Advance past the first `index` items.
+  for (wtf_size_t i = 0; i < index; ++i) {
+    stream.SkipUntilPeekedTypeIs<kCommaToken>();
+    DCHECK_EQ(stream.Peek().GetType(), kCommaToken);
+    stream.ConsumeIncludingWhitespace();
+  }
+
+  // 6) Resolve the selected item into a temporary sequence so attr-taint and
+  // animation-taint from the key propagate to the whole substitution. A
+  // comma-containing item is wrapped in {}; strip the wrapper before
+  // resolution.
+  stream.ConsumeWhitespace();
+  TokenSequence item_sequence;
+  if (stream.Peek().GetType() == kLeftBraceToken) {
+    CSSParserTokenStream::BlockGuard brace_guard(stream);
+    stream.ConsumeWhitespace();
+    if (!ResolveTokensInto(stream, tree_scope, resolver, context,
+                           function_context,
+                           /*stop_type=*/kEOFToken, item_sequence)) {
+      return false;
+    }
+  } else if (!ResolveTokensInto(stream, tree_scope, resolver, context,
+                                function_context,
+                                /*stop_type=*/kCommaToken, item_sequence)) {
+    return false;
+  }
+  const bool is_attr_tainted = !key_sequence.GetAttrTaintedRanges()->empty() ||
+                               !item_sequence.GetAttrTaintedRanges()->empty();
+  const bool is_animation_tainted =
+      key_sequence.IsAnimationTainted() || item_sequence.IsAnimationTainted();
+  return out.Append(item_sequence.OriginalText(), is_attr_tainted,
+                    is_animation_tainted, CSSVariableData::kMaxVariableBytes);
+}
+
 CSSVariableData* StyleCascade::ResolveLikeVar(
     const AtomicString& property_name,
     CascadeResolver& resolver,
@@ -3117,16 +3252,19 @@ CSSVariableData* StyleCascade::GetVariableData(
 
 CSSVariableData* StyleCascade::GetEnvironmentVariable(
     const AtomicString& name,
-    Vector<unsigned> indices) const {
-  // If we are in a User Agent Shadow DOM then we should not record metrics.
+    Vector<unsigned> indices,
+    const CSSParserContext& context) const {
+  // Do not record metrics for User Agent Shadow DOM or parser modes with
+  // UseCounter disabled.
   ContainerNode& scope_root = state_.GetElement().GetTreeScope().RootNode();
   auto* shadow_root = DynamicTo<ShadowRoot>(&scope_root);
-  bool is_ua_scope = shadow_root && shadow_root->IsUserAgent();
+  bool record_metrics = IsUseCounterEnabledForMode(context.Mode()) &&
+                        !(shadow_root && shadow_root->IsUserAgent());
 
   return state_.GetDocument()
       .GetStyleEngine()
       .EnsureEnvironmentVariables()
-      .ResolveVariable(name, std::move(indices), !is_ua_scope);
+      .ResolveVariable(name, std::move(indices), record_metrics);
 }
 
 const CSSParserContext* StyleCascade::GetParserContext(

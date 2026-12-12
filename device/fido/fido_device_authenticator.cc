@@ -9,7 +9,8 @@
 #include <utility>
 #include <vector>
 
-#include "base/containers/to_vector.h"
+#include "base/check.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/metrics/histogram_functions.h"
@@ -24,9 +25,11 @@
 #include "device/fido/ctap_authenticator_selection_request.h"
 #include "device/fido/ctap_get_assertion_request.h"
 #include "device/fido/ctap_make_credential_request.h"
+#include "device/fido/device_response_converter.h"
 #include "device/fido/fido_device.h"
 #include "device/fido/get_assertion_task.h"
 #include "device/fido/large_blob.h"
+#include "device/fido/large_blob_compression.h"
 #include "device/fido/make_credential_task.h"
 #include "device/fido/pin.h"
 #include "device/fido/public/features.h"
@@ -289,16 +292,24 @@ void FidoDeviceAuthenticator::GetAssertion(CtapGetAssertionRequest request,
                      weak_factory_.GetWeakPtr(), std::move(callback));
 
   if (options.large_blob_write) {
-    // This copy is done because `options` is also moved in this call. While
-    // moving the object would hopefully not reallocate member buffers, that's
-    // not guaranteed and this is simpler than worrying about it.
-    const std::vector<uint8_t> large_blob_data = *options.large_blob_write;
-    data_decoder_.Deflate(
-        large_blob_data,
-        base::BindOnce(
-            &FidoDeviceAuthenticator::OnHaveCompressedLargeBlobForGetAssertion,
-            weak_factory_.GetWeakPtr(), std::move(request), std::move(options),
-            std::move(ctap_callback), large_blob_data.size()));
+    // Move `large_blob_write` out before moving `options` into the callback.
+    const std::vector<uint8_t> large_blob_data =
+        *std::move(options.large_blob_write);
+    options.large_blob_write.reset();
+    const size_t original_size = large_blob_data.size();
+    if (base::FeatureList::IsEnabled(kWebAuthnLargeBlobRustCompression)) {
+      OnHaveCompressedLargeBlobForGetAssertion(
+          std::move(request), std::move(options), std::move(ctap_callback),
+          original_size, DeflateLargeBlobSync(large_blob_data));
+    } else {
+      DeflateLargeBlobWithDataDecoder(
+          large_blob_data, data_decoder_,
+          base::BindOnce(&FidoDeviceAuthenticator::
+                             OnHaveCompressedLargeBlobForGetAssertion,
+                         weak_factory_.GetWeakPtr(), std::move(request),
+                         std::move(options), std::move(ctap_callback),
+                         original_size));
+    }
   } else {
     MaybeGetEphemeralKeyForGetAssertion(std::move(request), std::move(options),
                                         std::move(ctap_callback));
@@ -310,10 +321,8 @@ void FidoDeviceAuthenticator::OnHaveCompressedLargeBlobForGetAssertion(
     CtapGetAssertionOptions options,
     CtapGetAssertionCallback callback,
     size_t original_size,
-    base::expected<mojo_base::BigBuffer, std::string> result) {
-  if (!result.has_value()) {
-    FIDO_LOG(ERROR) << "Failed to compress large blob: " << result.error();
-  } else {
+    std::optional<std::vector<uint8_t>> result) {
+  if (result.has_value()) {
     // If the authenticator supports the largeBlob extension then the blob is
     // sent directly in the request. Otherwise it's saved in `large_blob_` to
     // be written after the request, using the result of the `largeBlobKey`
@@ -325,7 +334,7 @@ void FidoDeviceAuthenticator::OnHaveCompressedLargeBlobForGetAssertion(
       DCHECK(request.large_blob_key);
       destination = &large_blob_;
     }
-    destination->emplace(base::ToVector(result.value()), original_size);
+    destination->emplace(*std::move(result), original_size);
   }
 
   MaybeGetEphemeralKeyForGetAssertion(std::move(request), std::move(options),
@@ -457,8 +466,21 @@ void FidoDeviceAuthenticator::PerformGetAssertionLargeBlobOperation(
       return;
     }
     LargeBlob large_blob(std::move(*responses[0].large_blob_extension));
-    data_decoder_.Inflate(
-        std::move(large_blob.compressed_data), large_blob.original_size,
+    if (large_blob.original_size > kMaxLargeBlobReadSize) {
+      FIDO_LOG(ERROR) << "Large blob original size " << large_blob.original_size
+                      << " exceeds maximum allowed size";
+      std::move(callback).Run(CtapDeviceResponseCode::kSuccess,
+                              std::move(responses));
+      return;
+    }
+    if (base::FeatureList::IsEnabled(kWebAuthnLargeBlobRustCompression)) {
+      OnLargeBlobExtensionUncompressed(std::move(responses),
+                                       std::move(callback),
+                                       InflateLargeBlobSync(large_blob));
+      return;
+    }
+    InflateLargeBlobWithDataDecoder(
+        large_blob, data_decoder_,
         base::BindOnce(
             &FidoDeviceAuthenticator::OnLargeBlobExtensionUncompressed,
             weak_factory_.GetWeakPtr(), std::move(responses),
@@ -506,7 +528,7 @@ void FidoDeviceAuthenticator::PerformGetAssertionLargeBlobOperation(
       return;
     }
     ReadLargeBlob(
-        keys,
+        std::move(keys),
         base::BindOnce(&FidoDeviceAuthenticator::OnReadLargeBlobForGetAssertion,
                        weak_factory_.GetWeakPtr(), std::move(responses),
                        std::move(callback)));
@@ -903,7 +925,7 @@ void FidoDeviceAuthenticator::RunOperation(
         callback,
     base::OnceCallback<
         std::optional<Response>(const std::optional<cbor::Value>&)> parser,
-    bool (*string_fixup_predicate)(const std::vector<const cbor::Value*>&)) {
+    CBORPathPredicate string_fixup_predicate) {
   DCHECK(!task_);
   DCHECK(!operation_);
   DCHECK(initialized_);
@@ -1164,15 +1186,53 @@ void FidoDeviceAuthenticator::OnReadLargeBlobForGetAssertion(
     return;
   }
 
-  std::pair<LargeBlobKey, LargeBlob> next = std::move(blobs->back());
-  blobs->pop_back();
+  if (!base::FeatureList::IsEnabled(kWebAuthnLargeBlobRustCompression)) {
+    InflateNextLargeBlobWithDataDecoder(std::move(responses), *std::move(blobs),
+                                        std::move(callback));
+    return;
+  }
 
-  data_decoder_.Inflate(
-      std::move(next.second.compressed_data), next.second.original_size,
-      base::BindOnce(&FidoDeviceAuthenticator::OnBlobUncompressed,
-                     weak_factory_.GetWeakPtr(), std::move(responses),
-                     std::move(*blobs), std::move(next.first),
-                     std::move(callback)));
+  for (const auto& [key, blob] : *blobs) {
+    if (blob.original_size > kMaxLargeBlobReadSize) {
+      FIDO_LOG(ERROR) << "Large blob original size " << blob.original_size
+                      << " exceeds maximum allowed size";
+      continue;
+    }
+    if (std::optional<std::vector<uint8_t>> uncompressed =
+            InflateLargeBlobSync(blob)) {
+      auto it = std::ranges::find(
+          responses, key, &AuthenticatorGetAssertionResponse::large_blob_key);
+      CHECK(it != responses.end());
+      it->large_blob = *std::move(uncompressed);
+    }
+  }
+  std::move(callback).Run(CtapDeviceResponseCode::kSuccess,
+                          std::move(responses));
+}
+
+void FidoDeviceAuthenticator::InflateNextLargeBlobWithDataDecoder(
+    std::vector<AuthenticatorGetAssertionResponse> responses,
+    std::vector<std::pair<LargeBlobKey, LargeBlob>> blobs,
+    CtapGetAssertionCallback callback) {
+  while (!blobs.empty()) {
+    std::pair<LargeBlobKey, LargeBlob> next = std::move(blobs.back());
+    blobs.pop_back();
+    if (next.second.original_size > kMaxLargeBlobReadSize) {
+      FIDO_LOG(ERROR) << "Large blob original size "
+                      << next.second.original_size
+                      << " exceeds maximum allowed size";
+      continue;
+    }
+    InflateLargeBlobWithDataDecoder(
+        next.second, data_decoder_,
+        base::BindOnce(&FidoDeviceAuthenticator::OnBlobUncompressed,
+                       weak_factory_.GetWeakPtr(), std::move(responses),
+                       std::move(blobs), std::move(next.first),
+                       std::move(callback)));
+    return;
+  }
+  std::move(callback).Run(CtapDeviceResponseCode::kSuccess,
+                          std::move(responses));
 }
 
 void FidoDeviceAuthenticator::OnBlobUncompressed(
@@ -1180,57 +1240,42 @@ void FidoDeviceAuthenticator::OnBlobUncompressed(
     std::vector<std::pair<LargeBlobKey, LargeBlob>> blobs,
     LargeBlobKey uncompressed_key,
     CtapGetAssertionCallback callback,
-    base::expected<mojo_base::BigBuffer, std::string> result) {
+    std::optional<std::vector<uint8_t>> result) {
   if (result.has_value()) {
     bool set_blob = false;
     for (auto& response : responses) {
       if (response.large_blob_key == uncompressed_key) {
-        response.large_blob = base::ToVector(result.value());
+        response.large_blob = *std::move(result);
         set_blob = true;
         break;
       }
     }
     DCHECK(set_blob);
-  } else {
-    FIDO_LOG(ERROR) << "Could not uncompress blob: " << result.error();
   }
-  if (blobs.empty()) {
-    std::move(callback).Run(CtapDeviceResponseCode::kSuccess,
-                            std::move(responses));
-    return;
-  }
-  std::pair<LargeBlobKey, LargeBlob> next = std::move(blobs.back());
-  blobs.pop_back();
-  data_decoder_.Inflate(
-      std::move(next.second.compressed_data), next.second.original_size,
-      base::BindOnce(&FidoDeviceAuthenticator::OnBlobUncompressed,
-                     weak_factory_.GetWeakPtr(), std::move(responses),
-                     std::move(blobs), std::move(next.first),
-                     std::move(callback)));
+  InflateNextLargeBlobWithDataDecoder(std::move(responses), std::move(blobs),
+                                      std::move(callback));
 }
 
 void FidoDeviceAuthenticator::OnLargeBlobExtensionUncompressed(
     std::vector<AuthenticatorGetAssertionResponse> responses,
     CtapGetAssertionCallback callback,
-    base::expected<mojo_base::BigBuffer, std::string> result) {
+    std::optional<std::vector<uint8_t>> result) {
   DCHECK_EQ(responses.size(), 1u);
   if (result.has_value()) {
-    responses.at(0).large_blob = base::ToVector(result.value());
-  } else {
-    FIDO_LOG(ERROR) << "Could not uncompress blob: " << result.error();
+    responses.at(0).large_blob = *std::move(result);
   }
   std::move(callback).Run(CtapDeviceResponseCode::kSuccess,
                           std::move(responses));
 }
 
 void FidoDeviceAuthenticator::ReadLargeBlob(
-    const std::vector<LargeBlobKey>& large_blob_keys,
+    std::vector<LargeBlobKey> large_blob_keys,
     LargeBlobReadCallback callback) {
   DCHECK(!large_blob_keys.empty());
   FetchLargeBlobArray(
       LargeBlobArrayReader(),
       base::BindOnce(&FidoDeviceAuthenticator::OnHaveLargeBlobArrayForRead,
-                     weak_factory_.GetWeakPtr(), large_blob_keys,
+                     weak_factory_.GetWeakPtr(), std::move(large_blob_keys),
                      std::move(callback)));
 }
 
@@ -1375,7 +1420,7 @@ void FidoDeviceAuthenticator::OnWriteLargeBlobFragment(
 }
 
 void FidoDeviceAuthenticator::OnHaveLargeBlobArrayForRead(
-    const std::vector<LargeBlobKey>& large_blob_keys,
+    std::vector<LargeBlobKey> large_blob_keys,
     LargeBlobReadCallback callback,
     CtapDeviceResponseCode status,
     std::optional<LargeBlobArrayReader> large_blob_array_reader) {
@@ -1392,16 +1437,28 @@ void FidoDeviceAuthenticator::OnHaveLargeBlobArrayForRead(
     return;
   }
 
+  // Deduplicate keys and remove each on first match so duplicate entries for
+  // the same key cannot trigger repeated decryptions and inflations.
+  std::ranges::sort(large_blob_keys);
+  large_blob_keys.erase(std::ranges::unique(large_blob_keys).begin(),
+                        large_blob_keys.end());
   std::vector<std::pair<LargeBlobKey, LargeBlob>> result;
   for (const cbor::Value& blob_cbor : *large_blob_array) {
+    if (large_blob_keys.empty()) {
+      break;
+    }
     std::optional<LargeBlobData> blob = LargeBlobData::Parse(blob_cbor);
     if (!blob.has_value()) {
       continue;
     }
-    for (const LargeBlobKey& key : large_blob_keys) {
-      std::optional<LargeBlob> plaintext = blob->Decrypt(key);
-      if (plaintext) {
-        result.emplace_back(key, std::move(*plaintext));
+    for (LargeBlobKey& key : large_blob_keys) {
+      if (std::optional<LargeBlob> plaintext = blob->Decrypt(key)) {
+        result.emplace_back(key, *std::move(plaintext));
+        // Remove the matched key in O(1) via swap-and-pop since key order no
+        // longer matters (self-assignment is harmless if `key` is last). Break
+        // immediately because `pop_back()` invalidates the loop's iterators.
+        key = large_blob_keys.back();
+        large_blob_keys.pop_back();
         break;
       }
     }

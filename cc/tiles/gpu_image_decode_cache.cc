@@ -25,6 +25,7 @@
 #include "base/metrics/field_trial_params.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/notreached.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/numerics/safe_math.h"
 #include "base/strings/stringprintf.h"
 #include "base/synchronization/lock.h"
@@ -77,22 +78,6 @@ static const int kSuspendedMaxItemsInCacheForGpu = 0;
 // of small images simultaneously locked can lead to performance issues and
 // memory spikes.
 static const int kMaxItemsInWorkingSet = 256;
-
-// lock_count │ used  │ result state
-// ═══════════╪═══════╪══════════════════
-//  1         │ false │ WASTED_ONCE
-//  1         │ true  │ USED_ONCE
-//  >1        │ false │ WASTED_RELOCKED
-//  >1        │ true  │ USED_RELOCKED
-// Note that it's important not to reorder the following enum, since the
-// numerical values are used in the histogram code.
-enum ImageUsageState : int {
-  IMAGE_USAGE_STATE_WASTED_ONCE,
-  IMAGE_USAGE_STATE_USED_ONCE,
-  IMAGE_USAGE_STATE_WASTED_RELOCKED,
-  IMAGE_USAGE_STATE_USED_RELOCKED,
-  IMAGE_USAGE_STATE_COUNT
-};
 
 // Returns true if an image would not be drawn and should therefore be
 // skipped rather than decoded.
@@ -533,23 +518,6 @@ void GpuImageDecodeCache::ImageDataBase::OnUnlock() {
     usage_stats_.first_lock_wasted = !usage_stats_.used;
 }
 
-int GpuImageDecodeCache::ImageDataBase::UsageState() const {
-  ImageUsageState state = IMAGE_USAGE_STATE_WASTED_ONCE;
-  if (usage_stats_.lock_count == 1) {
-    if (usage_stats_.used)
-      state = IMAGE_USAGE_STATE_USED_ONCE;
-    else
-      state = IMAGE_USAGE_STATE_WASTED_ONCE;
-  } else {
-    if (usage_stats_.used)
-      state = IMAGE_USAGE_STATE_USED_RELOCKED;
-    else
-      state = IMAGE_USAGE_STATE_WASTED_RELOCKED;
-  }
-
-  return state;
-}
-
 ////////////////////////////////////////////////////////////////////////////////
 // GpuImageDecodeCache::DecodedAuxImageData
 
@@ -787,9 +755,6 @@ void GpuImageDecodeCache::UploadedImageData::Reset() {
 }
 
 void GpuImageDecodeCache::UploadedImageData::ReportUsageStats() const {
-  UMA_HISTOGRAM_ENUMERATION("Renderer4.GpuImageUploadState",
-                            static_cast<ImageUsageState>(UsageState()),
-                            IMAGE_USAGE_STATE_COUNT);
   UMA_HISTOGRAM_BOOLEAN("Renderer4.GpuImageUploadState.FirstLockWasted",
                         usage_stats_.first_lock_wasted);
 }
@@ -799,14 +764,21 @@ void GpuImageDecodeCache::UploadedImageData::ReportUsageStats() const {
 
 GpuImageDecodeCache::ImageInfo::ImageInfo() = default;
 
-GpuImageDecodeCache::ImageInfo::ImageInfo(const SkImageInfo& rgba)
-    : rgba(rgba), size(rgba.computeMinByteSize()) {
-  DCHECK(!SkImageInfo::ByteSizeOverflowed(size));
+GpuImageDecodeCache::ImageInfo::ImageInfo(const SkImageInfo& rgba) {
+  const size_t computed_size = rgba.computeMinByteSize();
+  if (computed_size != 0 && !SkImageInfo::ByteSizeOverflowed(computed_size)) {
+    this->rgba = rgba;
+    this->size = computed_size;
+  }
 }
 
-GpuImageDecodeCache::ImageInfo::ImageInfo(const SkYUVAPixmapInfo& yuva)
-    : yuva(yuva), size(yuva.computeTotalBytes()) {
-  DCHECK(!SkImageInfo::ByteSizeOverflowed(size));
+GpuImageDecodeCache::ImageInfo::ImageInfo(const SkYUVAPixmapInfo& yuva) {
+  const size_t computed_size = yuva.computeTotalBytes();
+  if (computed_size != 0 && !SkImageInfo::ByteSizeOverflowed(computed_size) &&
+      base::IsValueInRangeForNumericType<int64_t>(computed_size)) {
+    this->yuva = yuva;
+    this->size = computed_size;
+  }
 }
 
 GpuImageDecodeCache::ImageInfo::ImageInfo(const ImageInfo&) = default;
@@ -1984,6 +1956,10 @@ void GpuImageDecodeCache::DecodeImageIfNecessary(
       }
       const auto aux_image_index = AuxImageIndex(aux_image);
       const auto info = image_data->GetImageInfo(aux_image);
+      if (info.size == 0) {
+        DLOG(ERROR) << "Image byte size is zero or overflowed.";
+        break;
+      }
 
       // Allocate the backing memory for the decode.
       auto* allocator = base::DiscardableMemoryAllocator::GetInstance();

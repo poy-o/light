@@ -9,11 +9,20 @@
 
 #import <memory>
 
+#import "base/functional/bind.h"
+#import "base/functional/callback_helpers.h"
 #import "base/memory/raw_ptr.h"
+#import "base/scoped_observation.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/test/gtest_util.h"
+#import "components/search_engines/template_url.h"
+#import "components/search_engines/template_url_data.h"
+#import "components/search_engines/template_url_service.h"
+#import "components/search_engines/template_url_service_test_util.h"
+#import "ios/chrome/browser/crash_report/model/crash_reporter_url_observer.h"
 #import "ios/chrome/browser/ntp/model/new_tab_page_tab_helper.h"
 #import "ios/chrome/browser/ntp/model/new_tab_page_tab_helper_delegate.h"
+#import "ios/chrome/browser/search_engines/model/template_url_service_factory.h"
 #import "ios/chrome/browser/shared/model/browser/test/test_browser.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
@@ -25,6 +34,7 @@
 #import "ios/chrome/browser/url_loading/model/test_scene_url_loading_service.h"
 #import "ios/chrome/browser/url_loading/model/url_interceptor.h"
 #import "ios/chrome/browser/url_loading/model/url_loading_notifier_browser_agent.h"
+#import "ios/chrome/browser/url_loading/model/url_loading_observer.h"
 #import "ios/chrome/browser/url_loading/model/url_loading_params.h"
 #import "ios/chrome/browser/web_state_list/model/web_usage_enabler/web_usage_enabler_browser_agent.h"
 #import "ios/chrome/test/block_cleanup_test.h"
@@ -36,6 +46,7 @@
 #import "ios/web/public/test/fakes/fake_web_frames_manager.h"
 #import "ios/web/public/test/fakes/fake_web_state.h"
 #import "ios/web/public/test/web_task_environment.h"
+#import "net/base/url_util.h"
 #import "testing/gtest/include/gtest/gtest.h"
 #import "testing/gtest_mac.h"
 #import "third_party/ocmock/gtest_support.h"
@@ -69,10 +80,36 @@ class TestInterceptor : public URLInterceptor {
   bool should_succeed_ = true;
 };
 
+class TestUrlLoadingObserver : public UrlLoadingObserver {
+ public:
+  void TabFailedToLoadUrl(const GURL& url,
+                          ui::PageTransition transition_type,
+                          base::WeakPtr<web::WebState> web_state) override {
+    ++tab_failed_count_;
+  }
+
+  void TabDidLoadUrl(const GURL& url,
+                     ui::PageTransition transition_type,
+                     base::WeakPtr<web::WebState> web_state) override {
+    ++tab_did_load_count_;
+  }
+
+  int tab_failed_count() const { return tab_failed_count_; }
+  int tab_did_load_count() const { return tab_did_load_count_; }
+
+ private:
+  int tab_failed_count_ = 0;
+  int tab_did_load_count_ = 0;
+};
+
 class URLLoadingBrowserAgentTest : public BlockCleanupTest {
  public:
   URLLoadingBrowserAgentTest() {
-    profile_ = TestProfileIOS::Builder().Build();
+    TestProfileIOS::Builder builder;
+    builder.AddTestingFactory(
+        ios::TemplateURLServiceFactory::GetInstance(),
+        ios::TemplateURLServiceFactory::GetDefaultFactory());
+    profile_ = std::move(builder).Build();
     browser_ = std::make_unique<TestBrowser>(profile_.get());
     otr_profile_ = profile_->GetOffTheRecordProfile();
     url_loading_delegate_ = [[FakeURLLoadingDelegate alloc] init];
@@ -769,6 +806,147 @@ TEST_F(URLLoadingBrowserAgentTest, TestLoadJavaScriptURLBlocksOnMismatch) {
 TEST_F(URLLoadingBrowserAgentTest, TestLoadJavaScriptURLWithNoActiveWebState) {
   JavaScriptURLTarget target = loader_->CaptureJavaScriptURLTarget();
   loader_->LoadJavaScriptURL(GURL("javascript:void(0)"), target);
+}
+
+// Tests that `LoadURLForQuery()` with `is_voice_search=true` appends `inm=vs`
+// (and not `vse=1`) for Google DSE queries, preserves URL-like transcript
+// navigation, and leaves default `LoadURLForQuery()` calls untouched.
+TEST_F(URLLoadingBrowserAgentTest, TestLoadURLForVoiceSearchQuery) {
+  std::unique_ptr<web::FakeWebState> web_state = CreateFakeWebState();
+  web::FakeNavigationManager* navigation_manager =
+      static_cast<web::FakeNavigationManager*>(
+          web_state->GetNavigationManager());
+  browser_->GetWebStateList()->InsertWebState(
+      std::move(web_state),
+      WebStateList::InsertionParams::AtIndex(0).Activate());
+
+  TemplateURLService* template_url_service =
+      ios::TemplateURLServiceFactory::GetForProfile(profile_.get());
+  template_url_service->Load();
+  TemplateURLServiceLoadWaiter waiter;
+  waiter.WaitForLoadComplete(*template_url_service);
+
+  TemplateURLData google_data;
+  google_data.SetURL("https://www.google.com/search?q={searchTerms}");
+  google_data.safe_for_autoreplace = true;
+  google_data.prepopulate_id = 1;
+  TemplateURL* google_url =
+      template_url_service->Add(std::make_unique<TemplateURL>(google_data));
+  template_url_service->SetUserSelectedDefaultSearchProvider(google_url);
+
+  // 1. Voice Search query on Google DSE has `inm=vs` and no `vse=1`.
+  loader_->LoadURLForQuery(@"weather today", /*is_voice_search=*/true);
+  ASSERT_TRUE(navigation_manager->GetLastLoadURLWithParams().has_value());
+  GURL loaded_google_voice_url =
+      navigation_manager->GetLastLoadURLWithParams()->url;
+  std::string inm_value;
+  EXPECT_TRUE(
+      net::GetValueForKeyInQuery(loaded_google_voice_url, "inm", &inm_value));
+  EXPECT_EQ("vs", inm_value);
+  EXPECT_FALSE(
+      net::GetValueForKeyInQuery(loaded_google_voice_url, "vse", &inm_value));
+
+  // 2. Regular `LoadURLForQuery()` does not add `inm=vs`.
+  loader_->LoadURLForQuery(@"weather today");
+  ASSERT_TRUE(navigation_manager->GetLastLoadURLWithParams().has_value());
+  GURL loaded_google_regular_url =
+      navigation_manager->GetLastLoadURLWithParams()->url;
+  EXPECT_FALSE(
+      net::GetValueForKeyInQuery(loaded_google_regular_url, "inm", &inm_value));
+
+  // 3. URL-like transcript still navigates directly (without `inm=vs`).
+  loader_->LoadURLForQuery(@"https://example.com/page",
+                           /*is_voice_search=*/true);
+  ASSERT_TRUE(navigation_manager->GetLastLoadURLWithParams().has_value());
+  GURL loaded_direct_url = navigation_manager->GetLastLoadURLWithParams()->url;
+  EXPECT_EQ(GURL("https://example.com/page"), loaded_direct_url);
+  EXPECT_FALSE(
+      net::GetValueForKeyInQuery(loaded_direct_url, "inm", &inm_value));
+}
+
+// Tests that non-`chrome:` URLs with the browser crash host (including
+// `http`, `https`, and `file` schemes and `delay`/`leak` query variants)
+// load normally in the current tab without invoking the crash handler.
+TEST_F(URLLoadingBrowserAgentTest, NonChromeSchemeCrashHostLoadsNormally) {
+  const char* const kNonChromeCrashHostURLs[] = {
+      "http://inducebrowsercrashforrealz/",
+      "http://inducebrowsercrashforrealz/?delay=1",
+      "http://inducebrowsercrashforrealz/?leak=true",
+      "https://inducebrowsercrashforrealz/",
+      "https://inducebrowsercrashforrealz/?delay=1",
+      "https://inducebrowsercrashforrealz/?leak=true",
+      "file://inducebrowsercrashforrealz/",
+      "file://inducebrowsercrashforrealz/?delay=1",
+      "file://inducebrowsercrashforrealz/?leak=true",
+  };
+
+  WebStateList* web_state_list = browser_->GetWebStateList();
+  for (const char* url_spec : kNonChromeCrashHostURLs) {
+    SCOPED_TRACE(url_spec);
+
+    std::unique_ptr<web::FakeWebState> web_state = CreateFakeWebState();
+    web::FakeWebState* web_state_ptr = web_state.get();
+    web_state_list->InsertWebState(
+        std::move(web_state),
+        WebStateList::InsertionParams::Automatic().Activate());
+
+    TestUrlLoadingObserver observer;
+    base::ScopedObservation<UrlLoadingNotifierBrowserAgent, UrlLoadingObserver>
+        scoped_observation(&observer);
+    scoped_observation.Observe(
+        UrlLoadingNotifierBrowserAgent::FromBrowser(browser_.get()));
+
+    const GURL url(url_spec);
+    loader_->Load(UrlLoadParams::InCurrentTab(url));
+
+    web::FakeNavigationManager* navigation_manager =
+        static_cast<web::FakeNavigationManager*>(
+            web_state_ptr->GetNavigationManager());
+    EXPECT_TRUE(navigation_manager->LoadURLWithParamsWasCalled());
+    const std::optional<web::NavigationManager::WebLoadParams>& last_params =
+        navigation_manager->GetLastLoadURLWithParams();
+    ASSERT_TRUE(last_params.has_value());
+    EXPECT_EQ(url, last_params->url);
+    EXPECT_EQ(1, observer.tab_did_load_count());
+    EXPECT_EQ(0, observer.tab_failed_count());
+
+    CloseAllWebStates(*web_state_list, WebStateList::ClosingReason::kDefault);
+  }
+}
+
+// Tests that loading a `chrome://inducebrowsercrashforrealz/?crash=false`
+// URL in the current tab triggers the crash handler path and does not load
+// the URL in `NavigationManager`.
+TEST_F(URLLoadingBrowserAgentTest, ChromeSchemeCrashHostDoesNotLoadInTab) {
+  WebStateList* web_state_list = browser_->GetWebStateList();
+  CrashReporterURLObserver* crash_observer =
+      CrashReporterURLObserver::GetSharedInstance();
+  crash_observer->ObserveWebStateList(web_state_list);
+  base::ScopedClosureRunner stop_observing(
+      base::BindOnce(&CrashReporterURLObserver::StopObservingWebStateList,
+                     base::Unretained(crash_observer), web_state_list));
+
+  std::unique_ptr<web::FakeWebState> web_state = CreateFakeWebState();
+  web::FakeWebState* web_state_ptr = web_state.get();
+  web_state_list->InsertWebState(
+      std::move(web_state),
+      WebStateList::InsertionParams::Automatic().Activate());
+
+  TestUrlLoadingObserver observer;
+  base::ScopedObservation<UrlLoadingNotifierBrowserAgent, UrlLoadingObserver>
+      scoped_observation(&observer);
+  scoped_observation.Observe(
+      UrlLoadingNotifierBrowserAgent::FromBrowser(browser_.get()));
+
+  const GURL url("chrome://inducebrowsercrashforrealz/?crash=false");
+  loader_->Load(UrlLoadParams::InCurrentTab(url));
+
+  web::FakeNavigationManager* navigation_manager =
+      static_cast<web::FakeNavigationManager*>(
+          web_state_ptr->GetNavigationManager());
+  EXPECT_FALSE(navigation_manager->LoadURLWithParamsWasCalled());
+  EXPECT_EQ(1, observer.tab_failed_count());
+  EXPECT_EQ(0, observer.tab_did_load_count());
 }
 
 }  // namespace

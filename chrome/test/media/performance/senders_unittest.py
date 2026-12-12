@@ -372,6 +372,16 @@ class TerminateChromedriverTest(fakes.SenderTestCase):
                 _mac().terminate_chromedriver()
         self.assertEqual(self.ssh.remote_commands.count(_MAC_CHECK), 15)
 
+    def test_posix_kill_does_not_match_its_own_shell(self):
+        # `pkill -f chrome` matched the remote shell running the command and
+        # dropped the SSH session (rc=255) on the ChromeOS DUT.
+        for cls in (senders.LinuxSender, senders.CrosSender):
+            with self.subTest(cls=cls.__name__):
+                cmd = cls.TERMINATE_CHROMEDRIVER_CMD
+                self.assertNotIn('pkill -f', cmd)
+                self.assertIn('pkill -x chromedriver', cmd)
+                self.assertIn('pkill -x chrome ', cmd)
+
 
 class WaitForChromedriverTest(fakes.SenderTestCase):
     def test_ready(self):
@@ -944,7 +954,10 @@ class MonitoringTest(fakes.SenderTestCase):
         sender = _mac(sender_os='cros')
         sender.start_monitoring('/tmp/g.csv')
         self.assertIn('rm -f /tmp/cros_power.txt', self.ssh.remote_commands)
-        self.assertIn('power_now', self.popen.call_args[0][0][-1])
+        spawned = self.popen.call_args[0][0][-1]
+        # Battery current is 0 on AC, so the log uses the RAPL energy counter.
+        self.assertIn('/sys/class/powercap/intel-rapl:0/energy_uj', spawned)
+        self.assertNotIn('power_supply', spawned)
 
         self.ssh.remote_commands.clear()
         sender.stop_monitoring(None, '/tmp/g.csv', '/out/g.csv')

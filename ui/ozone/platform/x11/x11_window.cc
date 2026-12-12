@@ -785,11 +785,14 @@ void X11Window::SetFullscreen(bool fullscreen, int64_t target_display_id) {
   auto new_state = PlatformWindowState::kNormal;
   if (fullscreen) {
     new_state = PlatformWindowState::kFullScreen;
+  } else if (IsMinimized()) {
+    new_state = PlatformWindowState::kMinimized;
   } else if (IsMaximized()) {
     new_state = PlatformWindowState::kMaximized;
   }
 
   bool was_fullscreen = IsFullscreen();
+  is_browser_fullscreen_ = fullscreen;
   state_ = new_state;
   SetWMStateFullscreen(fullscreen);
 
@@ -1653,6 +1656,16 @@ void X11Window::UpdateDecorationInsets() {
     return;
   }
 
+  // While minimized, the compositor is hidden and keeps the last rendered
+  // frame, so leave _GTK_FRAME_EXTENTS unchanged. Deleting it makes Mutter
+  // shift and shrink the X11 window by the extents while hidden, causing a
+  // visible jump when unminimizing (https://crbug.com/40848605), while windows
+  // minimized from maximized or fullscreen keep empty extents
+  // (https://crbug.com/40811985).
+  if (GetPlatformWindowState() == PlatformWindowState::kMinimized) {
+    return;
+  }
+
   auto atom = connection_->GetAtom("_GTK_FRAME_EXTENTS");
   auto insets_dip =
       platform_window_delegate_->CalculateInsetsInDIP(GetPlatformWindowState());
@@ -1700,20 +1713,29 @@ void X11Window::OnXWindowStateChanged(bool was_fullscreen) {
   // decorations (e.g. borders) should be hidden, but the functionality of the
   // application should not change. Further details:
   // https://specifications.freedesktop.org/wm-spec/wm-spec-1.3.html
-  bool browser_fullscreen_mode = state_ == PlatformWindowState::kFullScreen;
-  bool window_fullscreen_mode = new_state == PlatformWindowState::kFullScreen;
-  // Ignore external fullscreen entry requests (when `new_state` is kFullScreen
-  // but `state_` is not) so the window occupies the entire screen without
-  // hiding browser UI. Also ignore non-fullscreen state updates while a
-  // browser-initiated fullscreen request is still awaiting
-  // _NET_WM_STATE_FULLSCREEN from the window manager (`!was_fullscreen`), or
-  // when a fullscreen window is minimized while retaining
-  // _NET_WM_STATE_FULLSCREEN (`IsFullscreen()`). However, when the window was
-  // in _NET_WM_STATE_FULLSCREEN and the window manager cleared it (e.g. via an
-  // OS shortcut), propagate the exit so the browser leaves fullscreen mode too.
-  if (window_fullscreen_mode != browser_fullscreen_mode &&
-      (!browser_fullscreen_mode || !was_fullscreen || IsFullscreen())) {
-    return;
+  if (new_state == PlatformWindowState::kFullScreen &&
+      !is_browser_fullscreen_) {
+    // External fullscreen request on a non-fullscreen window: keep the window
+    // out of browser fullscreen mode so it occupies the entire screen without
+    // hiding browser UI. If unminimizing from kMinimized while externally
+    // fullscreen, still leave kMinimized so the window is shown.
+    if (state_ != PlatformWindowState::kMinimized) {
+      return;
+    }
+    new_state = IsMaximized() ? PlatformWindowState::kMaximized
+                              : PlatformWindowState::kNormal;
+  } else if (is_browser_fullscreen_ && !IsFullscreen()) {
+    if (was_fullscreen) {
+      // The window manager cleared _NET_WM_STATE_FULLSCREEN (e.g. via an OS
+      // shortcut): propagate the exit so the browser leaves fullscreen mode.
+      is_browser_fullscreen_ = false;
+    } else {
+      // A browser-initiated SetFullscreen(true) is still awaiting
+      // _NET_WM_STATE_FULLSCREEN from the window manager: ignore non-fullscreen
+      // state updates (including _NET_WM_STATE_HIDDEN, which could otherwise
+      // leave `state_` stuck at kMinimized if fullscreen is never applied).
+      return;
+    }
   }
 
   if (!restored_bounds_in_pixels_.IsEmpty() && !IsMaximized() &&

@@ -22,6 +22,7 @@
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
+#include "base/supports_user_data.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
 #include "base/uuid.h"
@@ -93,6 +94,7 @@
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/site_instance.h"
+#include "content/public/browser/visibility.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui.h"
 #include "content/public/common/content_switches.h"
@@ -105,6 +107,7 @@
 #include "third_party/omnibox_proto/chrome_aim_entry_point.pb.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/base/page_transition_types.h"
+#include "ui/gfx/geometry/size.h"
 #include "url/origin.h"
 
 #if !BUILDFLAG(IS_ANDROID)
@@ -124,6 +127,54 @@ using sessions::SessionTabHelper;
 namespace contextual_tasks {
 
 namespace {
+
+const void* const kForcedEmbeddedPageParamsUserDataKey =
+    &kForcedEmbeddedPageParamsUserDataKey;
+
+class ForcedEmbeddedPageParamsUserData : public base::SupportsUserData::Data {
+ public:
+  explicit ForcedEmbeddedPageParamsUserData(
+      base::flat_map<std::string, std::string> params)
+      : params_(std::move(params)) {}
+  ~ForcedEmbeddedPageParamsUserData() override = default;
+
+  const base::flat_map<std::string, std::string>& params() const {
+    return params_;
+  }
+
+ private:
+  base::flat_map<std::string, std::string> params_;
+};
+
+bool CanUseProfileDebugOverride(const Profile* profile) {
+  return profile && !profile->IsOffTheRecord() && !profile->IsGuestSession();
+}
+
+const void* const kDebugUiBordersUserDataKey = &kDebugUiBordersUserDataKey;
+
+// Checks whether `url` already contains `key` with `value`, matching either the
+// GURL-canonicalized raw query value (needed for code points that
+// `base::UnescapeURLComponent()` leaves encoded, such as `\u00A0`) or the
+// unescaped value (so equivalent encodings like `%20` vs `+` match).
+bool HasForcedQueryParam(const GURL& url,
+                         std::string_view key,
+                         std::string_view value) {
+  const GURL expected_url = net::AppendOrReplaceQueryParameter(
+      GURL("https://example.invalid/"), key, value);
+  net::QueryIterator expected_it(expected_url);
+  if (expected_it.IsAtEnd()) {
+    return false;
+  }
+  const std::string_view expected_key = expected_it.GetKey();
+  const std::string_view expected_raw_value = expected_it.GetValue();
+  for (net::QueryIterator it(url); !it.IsAtEnd(); it.Advance()) {
+    if (it.GetKey() == expected_key) {
+      return it.GetValue() == expected_raw_value ||
+             it.GetUnescapedValue() == value;
+    }
+  }
+  return false;
+}
 
 // An allowlist of origins to allow account linking features to work with
 // Contextual Tasks. This list should only contain trusted domains, defined as:
@@ -223,6 +274,12 @@ bool IsSignInDomain(const GURL& url) {
   return false;
 }
 
+bool IsProtectedAuthUrl(const GURL& url) {
+  return IsSignInDomain(url) ||
+         GaiaUrls::GetInstance()->gaia_origin().IsSameOriginWith(url) ||
+         net::IsSubdomainOf(url.host(), "accounts.google.com");
+}
+
 // LINT.IfChange(EntrypointSource)
 
 enum class EntrypointSource {
@@ -246,7 +303,6 @@ EntrypointSource ConvertContextualSearchSourceToEntrypointSource(
       return EntrypointSource::kFromNewTabPage;
     case contextual_search::ContextualSearchSource::kLens:
       return EntrypointSource::kFromLens;
-    case contextual_search::ContextualSearchSource::kContextualCue:
     case contextual_search::ContextualSearchSource::kContextualTasks:
       // This shouldn't happen but is it does - just fall through to say it's
       // from web.
@@ -278,6 +334,30 @@ bool ShouldResetZeroStateForAskGoogleEntryPoint(
 
   return (is_omnibox_action || is_updated_entry_point) &&
          ContextualTasksUI::IsZeroState(url, service);
+}
+
+// Returns the content viewport size in DIPs for `source_contents`. For
+// non-tab `WebContents`, queries `ContextualTasksPanelController` first so
+// initial loads have dimensions before layout, then falls back to
+// `WebContents::GetSize()`.
+gfx::Size GetViewportSizeForCommonSearchParams(
+    content::WebContents* source_contents) {
+  if (!source_contents) {
+    return gfx::Size();
+  }
+  if (tabs::TabInterface::MaybeGetFromContents(source_contents) == nullptr) {
+    if (BrowserWindowInterface* browser_window =
+            webui::GetBrowserWindowInterface(source_contents)) {
+      if (auto* controller =
+              ContextualTasksPanelController::From(browser_window)) {
+        const gfx::Size panel_size = controller->GetContentViewportSize();
+        if (!panel_size.IsEmpty()) {
+          return panel_size;
+        }
+      }
+    }
+  }
+  return source_contents->GetSize();
 }
 
 void LoadUrlInSidePanel(content::WebContents* web_contents, const GURL& url) {
@@ -1494,6 +1574,12 @@ void ContextualTasksUiService::AddPendingSessionHandleForTesting(  // IN-TEST
   }
 }
 
+// static
+bool ContextualTasksUiService::IsAllowedWindowOpenTargetUrl(const GURL& url) {
+  return url.is_empty() || url.SchemeIsHTTPOrHTTPS() || url.IsAboutBlank() ||
+         url.SchemeIsBlob();
+}
+
 bool ContextualTasksUiService::HandleNavigation(
     content::OpenURLParams url_params,
     content::WebContents* source_contents,
@@ -1540,6 +1626,55 @@ bool ContextualTasksUiService::HandleNavigationImplPostRearchitecture(
   if (!IsWebContentsInSidePanel(source_contents)) {
     return false;
   }
+
+#if !BUILDFLAG(IS_ANDROID)
+  // TODO(crbug.com/595190491): Replace this short-term `window.open()` path
+  // with full opener-navigation hardening and `opener_suppressed` plumbing.
+  // Allow desktop rearchitected side-panel `CanCreateWindow` requests with a
+  // user gesture to create a `WebContents` natively so `window.open()` returns
+  // a valid `Window` handle and inserts it via
+  // `ContextualTasksWebView::AddNewContents`. Citation links continue through
+  // `HandleCitationClick`.
+  if (from_can_create_window &&
+      IsContextualTasksSidePanelAllowWindowOpenEnabled()) {
+    if (source_contents->GetVisibility() == content::Visibility::HIDDEN ||
+        url_params.disposition ==
+            ui::mojom::WindowOpenDisposition::kNewPictureInPicture ||
+        !IsAllowedWindowOpenTargetUrl(url_params.url) ||
+        !url_params.user_gesture) {
+      return true;
+    }
+    if (!ShouldHandleCitationClick(url_params.url, source_contents)) {
+      return false;
+    }
+  }
+
+  // Block cross-WebContents renderer-initiated navigations targeting the side
+  // panel (such as `window.opener.location = ...` from a child tab opened via
+  // `window.open()`). Fail closed if the initiator frame is gone and its
+  // origin differs from the side panel's committed origin (e.g.
+  // `window.opener.location = ...; window.close();`).
+  // TODO(crbug.com/595190491): Also block `about:blank` commit-without-loader
+  // opener navigations in the full hardening follow-up.
+  if (!from_can_create_window && url_params.is_renderer_initiated &&
+      IsContextualTasksSidePanelAllowWindowOpenEnabled() &&
+      initiator_frame_token.has_value()) {
+    if (content::RenderFrameHost* initiator_rfh =
+            content::RenderFrameHost::FromFrameToken(*initiator_frame_token)) {
+      content::WebContents* initiator_contents =
+          content::WebContents::FromRenderFrameHost(initiator_rfh);
+      if (initiator_contents &&
+          initiator_contents->GetResponsibleWebContents() != source_contents) {
+        return true;
+      }
+    } else if (!initiator_origin.has_value() ||
+               !initiator_origin->IsSameOriginWith(
+                   source_contents->GetPrimaryMainFrame()
+                       ->GetLastCommittedOrigin())) {
+      return true;
+    }
+  }
+#endif  // !BUILDFLAG(IS_ANDROID)
 
   // Check if the navigation originates from the side panel WebContents and
   // requires URL changes (e.g. forced host override, missing parameters) to be
@@ -1610,9 +1745,11 @@ bool ContextualTasksUiService::ShouldAddRequiredSidePanelUrlChanges(
     return false;
   }
 
+  const bool is_protected_auth_url = IsProtectedAuthUrl(url);
+
   // Check if host override is set and needs to be applied.
   std::optional<HostOverride> forced_host = GetForcedEmbeddedPageHost();
-  if (forced_host && !forced_host->Matches(url) && !IsSignInDomain(url)) {
+  if (forced_host && !forced_host->Matches(url) && !is_protected_auth_url) {
     OMNIBOX_LOG("nav_trace")
         << "ShouldAddRequiredSidePanelUrlChanges: host mismatch: "
         << std::string(url.host()) << " vs forced " << forced_host->ToString();
@@ -1621,15 +1758,15 @@ bool ContextualTasksUiService::ShouldAddRequiredSidePanelUrlChanges(
 
   // Check if any forced URL parameter override is missing or has a different
   // value.
-  const base::flat_map<std::string, std::string>& forced_params =
-      GetForcedEmbeddedPageParams();
-  if (!IsSignInDomain(url)) {
+  Profile* source_profile =
+      source_contents
+          ? Profile::FromBrowserContext(source_contents->GetBrowserContext())
+          : profile_.get();
+  const base::flat_map<std::string, std::string> forced_params =
+      GetForcedEmbeddedPageParamsForProfile(source_profile);
+  if (!is_protected_auth_url) {
     for (const auto& [key, value] : forced_params) {
-      std::string current_val;
-      if (!net::GetValueForKeyInQuery(
-              url, base::EscapeQueryParamValue(key, /*use_plus=*/true),
-              &current_val) ||
-          current_val != value) {
+      if (!HasForcedQueryParam(url, key, value)) {
         OMNIBOX_LOG("nav_trace")
             << "ShouldAddRequiredSidePanelUrlChanges: forced param mismatch "
             << key;
@@ -1681,6 +1818,9 @@ bool ContextualTasksUiService::AddRequiredSidePanelUrlChanges(
 
   GURL new_url =
       AddRequiredSidePanelUrlChanges(url_params.url, source_contents);
+  if (new_url == url_params.url) {
+    return false;
+  }
 
   OMNIBOX_LOG("nav_trace")
       << "AddRequiredSidePanelUrlChanges: loading parameterized URL: "
@@ -1710,10 +1850,8 @@ bool ContextualTasksUiService::AddRequiredSidePanelUrlChanges(
 GURL ContextualTasksUiService::AddRequiredSidePanelUrlChanges(
     const GURL& url,
     content::WebContents* source_contents) {
-  if (!source_contents || !url.SchemeIsHTTPOrHTTPS() || IsSignInDomain(url) ||
-      GaiaUrls::GetInstance()->gaia_origin().IsSameOriginWith(url) ||
-      net::IsSubdomainOf(url.host(), "accounts.google.com") ||
-      base::StartsWith(url.path(), "/sorry/")) {
+  if (!source_contents || !url.SchemeIsHTTPOrHTTPS() ||
+      IsProtectedAuthUrl(url) || base::StartsWith(url.path(), "/sorry/")) {
     return url;
   }
 
@@ -1740,16 +1878,76 @@ GURL ContextualTasksUiService::AddRequiredSidePanelUrlChanges(
     }
   }
 
-  for (const auto& [key, value] : GetForcedEmbeddedPageParams()) {
+  Profile* profile =
+      Profile::FromBrowserContext(source_contents->GetBrowserContext());
+  for (const auto& [key, value] :
+       GetForcedEmbeddedPageParamsForProfile(profile)) {
     new_url = net::AppendOrReplaceQueryParameter(new_url, key, value);
   }
 
   std::optional<HostOverride> forced_host = GetForcedEmbeddedPageHost();
-  if (forced_host && !IsSignInDomain(new_url)) {
+  if (forced_host && !IsProtectedAuthUrl(new_url)) {
     new_url = forced_host->ApplyToUrl(new_url);
   }
 
   return new_url;
+}
+
+// static
+base::flat_map<std::string, std::string>
+ContextualTasksUiService::GetForcedEmbeddedPageParamsForProfile(
+    const Profile* profile) {
+  if (CanUseProfileDebugOverride(profile)) {
+    if (auto* user_data = static_cast<ForcedEmbeddedPageParamsUserData*>(
+            profile->GetUserData(kForcedEmbeddedPageParamsUserDataKey))) {
+      return user_data->params();
+    }
+  }
+  return GetForcedEmbeddedPageParams();
+}
+
+// static
+void ContextualTasksUiService::SetForcedEmbeddedPageParamsOverrideForProfile(
+    Profile* profile,
+    std::optional<base::flat_map<std::string, std::string>> params) {
+  if (!CanUseProfileDebugOverride(profile)) {
+    return;
+  }
+  if (!params.has_value()) {
+    profile->RemoveUserData(kForcedEmbeddedPageParamsUserDataKey);
+    return;
+  }
+  base::flat_map<std::string, std::string> sanitized;
+  for (auto& [key, value] : *params) {
+    if (IsValidForcedEmbeddedPageParam(key, value)) {
+      sanitized.insert_or_assign(std::move(key), std::move(value));
+    }
+  }
+  profile->SetUserData(
+      kForcedEmbeddedPageParamsUserDataKey,
+      std::make_unique<ForcedEmbeddedPageParamsUserData>(std::move(sanitized)));
+}
+
+// static
+bool ContextualTasksUiService::IsDebugUiBordersEnabledForProfile(
+    const Profile* profile) {
+  return CanUseProfileDebugOverride(profile) &&
+         profile->GetUserData(kDebugUiBordersUserDataKey) != nullptr;
+}
+
+// static
+void ContextualTasksUiService::SetDebugUiBordersEnabledForProfile(
+    Profile* profile,
+    bool enabled) {
+  if (!CanUseProfileDebugOverride(profile)) {
+    return;
+  }
+  if (enabled) {
+    profile->SetUserData(kDebugUiBordersUserDataKey,
+                         std::make_unique<base::SupportsUserData::Data>());
+  } else {
+    profile->RemoveUserData(kDebugUiBordersUserDataKey);
+  }
 }
 
 bool ContextualTasksUiService::IsWebContentsInSidePanel(
@@ -2145,8 +2343,11 @@ ContextualTasksUiService::GetCommonSearchParamsMapForContextualTasks(
     country_code = "US";
   }
 
-  auto params = lens::GetCommonSearchParametersMap(country_code, is_dark_mode,
-                                                   is_side_panel);
+  const gfx::Size viewport_size =
+      is_side_panel ? GetViewportSizeForCommonSearchParams(source_contents)
+                    : gfx::Size();
+  auto params = lens::GetCommonSearchParametersMap(
+      country_code, is_dark_mode, is_side_panel, viewport_size);
   if (contextual_tasks::ShouldForceCountryCodeUS()) {
     params["gl"] = "us";
   }
@@ -4134,6 +4335,11 @@ bool ContextualTasksUiService::IsValidSearchResultsPage(const GURL& url) {
           !value.empty()) ||
          (net::GetValueForKeyInQuery(url, kLensModeKey, &value) &&
           !value.empty());
+}
+
+bool ContextualTasksUiService::CanUrlCommitInSidePanel(const GURL& url) {
+  return IsAllowedSidePanelUrl(url) &&
+         shared_highlighting::ExtractTextFragments(url.GetRef()).empty();
 }
 
 bool ContextualTasksUiService::IsRestorableSidePanelUrl(const GURL& url) {

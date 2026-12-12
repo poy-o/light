@@ -5,15 +5,20 @@
 package org.chromium.chrome.browser.autofill.email_verification;
 
 import android.content.Context;
+import android.text.SpannableString;
+import android.text.Spanned;
+
+import androidx.annotation.VisibleForTesting;
 
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.autofill.AutofillSheetUiController;
-import org.chromium.chrome.browser.autofill.AutofillSheetUiControllerFactory;
 import org.chromium.components.autofill.EmailVerificationPermissionUiStatus;
+import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.ShowContentResult;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.StateChangeReason;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetObserver;
 import org.chromium.ui.modelutil.PropertyModel;
+import org.chromium.ui.text.ChromeClickableSpan;
 
 /**
  * Mediator class for the email verification UI.
@@ -21,7 +26,8 @@ import org.chromium.ui.modelutil.PropertyModel;
  * <p>This component shows a bottom sheet to let the user confirm or decline automatic email
  * verification.
  *
- * <p>This mediator sends UI events (onUiShown, onUiAccepted, onUiDismissed) to the delegate.
+ * <p>This mediator sends UI events (onUiShown, onUiAccepted, onUiDismissed, onSettingsLinkClicked)
+ * to the delegate.
  */
 @NullMarked
 /*package*/ class EmailVerificationBottomSheetMediator implements BottomSheetObserver {
@@ -37,6 +43,9 @@ import org.chromium.ui.modelutil.PropertyModel;
      * @param context The context for this component.
      * @param title The title text of the bottom sheet.
      * @param description The description text of the bottom sheet.
+     * @param linkStart Start index (inclusive) of the clickable settings link in {@code
+     *     description}.
+     * @param linkEnd End index (exclusive) of the clickable settings link in {@code description}.
      * @param content The bottom sheet content to be shown.
      * @param uiController The controller to use for showing or hiding the content.
      * @param delegate The delegate to signal UI flow events to.
@@ -45,12 +54,24 @@ import org.chromium.ui.modelutil.PropertyModel;
             Context context,
             String title,
             String description,
+            int linkStart,
+            int linkEnd,
             EmailVerificationBottomSheetContent content,
             AutofillSheetUiController uiController,
             EmailVerificationBottomSheetCoordinator.Delegate delegate) {
         mContent = content;
         mUiController = uiController;
         mDelegate = delegate;
+
+        assert linkStart >= 0 && linkEnd > linkStart && linkEnd <= description.length();
+        SpannableString formattedDescription = new SpannableString(description);
+        if (linkStart >= 0 && linkEnd > linkStart && linkEnd <= description.length()) {
+            formattedDescription.setSpan(
+                    new ChromeClickableSpan(context, _ -> onSettingsLinkClicked()),
+                    linkStart,
+                    linkEnd,
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
 
         String confirmButtonLabel =
                 context.getString(R.string.autofill_email_verifier_prompt_verify);
@@ -60,17 +81,15 @@ import org.chromium.ui.modelutil.PropertyModel;
         mModel =
                 new PropertyModel.Builder(EmailVerificationBottomSheetProperties.ALL_KEYS)
                         .with(EmailVerificationBottomSheetProperties.TITLE, title)
-                        .with(EmailVerificationBottomSheetProperties.DESCRIPTION, description)
+                        .with(
+                                EmailVerificationBottomSheetProperties.DESCRIPTION,
+                                formattedDescription)
                         .with(
                                 EmailVerificationBottomSheetProperties.CONFIRM_BUTTON_LABEL,
                                 confirmButtonLabel)
                         .with(
                                 EmailVerificationBottomSheetProperties.CANCEL_BUTTON_LABEL,
                                 cancelButtonLabel)
-                        .with(
-                                EmailVerificationBottomSheetProperties.DRAG_HANDLE_VISIBLE,
-                                !AutofillSheetUiControllerFactory.shouldUseNonBlockingDialog(
-                                        context))
                         .with(
                                 EmailVerificationBottomSheetProperties.ON_CONFIRM_CLICKED,
                                 this::onAccepted)
@@ -87,16 +106,20 @@ import org.chromium.ui.modelutil.PropertyModel;
 
     /** Requests to show the bottom sheet content. */
     void requestShowContent() {
-        if (mUiController.requestShowContent(mContent, /* animate= */ true)) {
+        @ShowContentResult
+        int result = mUiController.requestShowContentWithResult(mContent, /* animate= */ true);
+        if (result == ShowContentResult.SHOWN) {
             mUiController.addObserver(this);
             mDelegate.onUiShown();
-        } else {
-            // The controller still enqueues the content when suppressed, so explicitly retract it
-            // from the queue before notifying dismissal.
+        } else if (result == ShowContentResult.QUEUED) {
+            // Retract queued content before notifying dismissal so it cannot remain in the
+            // controller's queue unobserved.
             hideContent(
                     /* animate= */ false,
                     StateChangeReason.NONE,
                     EmailVerificationPermissionUiStatus.OTHER);
+        } else {
+            notifyDismissed(EmailVerificationPermissionUiStatus.OTHER);
         }
     }
 
@@ -113,6 +136,12 @@ import org.chromium.ui.modelutil.PropertyModel;
                 /* animate= */ true,
                 StateChangeReason.INTERACTION_COMPLETE,
                 EmailVerificationPermissionUiStatus.DECLINED);
+    }
+
+    @VisibleForTesting
+    void onSettingsLinkClicked() {
+        if (mDismissed) return;
+        mDelegate.onSettingsLinkClicked();
     }
 
     @Override

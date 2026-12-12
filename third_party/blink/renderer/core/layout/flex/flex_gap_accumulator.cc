@@ -215,7 +215,7 @@ void FlexGapAccumulator::BuildGapsForCurrentItem(
       main_offset - (flex_line.effective_gap_between_items / 2);
 
   PopulateCrossGapForCurrentItem(
-      flex_line, global_line_index, fragment_relative_line_index, is_first_line,
+      global_line_index, fragment_relative_line_index, is_first_line,
       is_last_line, single_line, main_intersection_offset, line_cross_start);
   // Store this `CrossGap`'s index in the full gap-decoration value list.
   const GridTrackSizingDirection cross_direction =
@@ -299,7 +299,6 @@ void FlexGapAccumulator::HandleCrossGapRangesForCurrentItem(
 }
 
 void FlexGapAccumulator::PopulateCrossGapForCurrentItem(
-    const FlexLine& flex_line,
     wtf_size_t global_line_index,
     wtf_size_t fragment_relative_line_index,
     bool is_first_line,
@@ -387,30 +386,25 @@ void FlexGapAccumulator::CalculateColumnFlexLineRowGapStart(
     return;
   }
 
-  wtf_size_t previous_start;
-  wtf_size_t previous_gap_count = 0;
-
-  // For the first fragment, we get the `previous_start` and
-  // `previous_gap_count` using the number of items in the previous flex line.
-  if (!previous_gap_data) {
-    const wtf_size_t num_items_in_previous_line =
-        flex_lines[global_line_index - 1].item_count;
-    previous_start =
-        row_gap_break_token_data_[global_line_index - 1].first_row_gap_index;
-    if (num_items_in_previous_line > 1) {
-      previous_gap_count = num_items_in_previous_line - 1;
-    }
-  } else {
-    // For subsequent fragments, we get the `previous_start` and
-    // `previous_gap_count` from the previous fragment's row gaps info.
+  if (previous_gap_data) {
+    // For subsequent fragments, continue from the previous fragment's row-gap
+    // progress for this line.
     const Vector<FlexRowGapBreakTokenData>& previous_row_gap_data =
         previous_gap_data->gap_data_for_rows;
     DCHECK_LT(global_line_index, previous_row_gap_data.size());
-    previous_start =
-        previous_row_gap_data[global_line_index].first_row_gap_index;
-    previous_gap_count = previous_row_gap_data[global_line_index].row_gap_count;
+    row_gap_break_token_data_[global_line_index].first_row_gap_index =
+        previous_row_gap_data[global_line_index].NextRowGapIndex();
+    return;
   }
 
+  // For the first fragment, we get the `previous_start` and
+  // `previous_gap_count` using the number of items in the previous flex line.
+  const wtf_size_t num_items_in_previous_line =
+      flex_lines[global_line_index - 1].item_count;
+  const wtf_size_t previous_start =
+      row_gap_break_token_data_[global_line_index - 1].first_row_gap_index;
+  const wtf_size_t previous_gap_count =
+      num_items_in_previous_line > 1 ? num_items_in_previous_line - 1 : 0u;
   row_gap_break_token_data_[global_line_index].first_row_gap_index =
       previous_start + previous_gap_count;
 }

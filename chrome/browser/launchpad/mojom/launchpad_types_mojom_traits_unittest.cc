@@ -6,6 +6,7 @@
 
 #include <limits>
 #include <optional>
+#include <string>
 #include <utility>
 #include <variant>
 
@@ -448,15 +449,68 @@ TEST(LaunchpadTypesMojomTraitsTest, TasksGenerationMetadataRoundTrip) {
   EXPECT_TRUE(completed_output.has_error);
 }
 
-TEST(LaunchpadTypesMojomTraitsTest, RejectsNullLastGenerationTime) {
-  launchpad::TasksGenerationMetadata input;
-  input.is_generating = false;
-  input.last_generation_time = base::Time();
-  input.has_error = false;
+TEST(LaunchpadTypesMojomTraitsTest, RejectsInvalidLastGenerationTime) {
+  for (base::Time bad_time :
+       {base::Time(), base::Time() - base::Microseconds(1), base::Time::Min(),
+        base::Time::Max()}) {
+    launchpad::TasksGenerationMetadata input;
+    input.is_generating = false;
+    input.last_generation_time = bad_time;
+    input.has_error = false;
 
-  launchpad::TasksGenerationMetadata output;
-  EXPECT_FALSE(mojo::test::SerializeAndDeserialize<
-               launchpad::mojom::TasksGenerationMetadata>(input, output));
+    launchpad::TasksGenerationMetadata output;
+    EXPECT_FALSE(mojo::test::SerializeAndDeserialize<
+                 launchpad::mojom::TasksGenerationMetadata>(input, output));
+  }
+}
+
+TEST(LaunchpadTypesMojomTraitsTest, DeadlineLabelRoundTrip) {
+  // Empty deadline_label.
+  {
+    launchpad::LaunchpadTask input = MakeValidTask();
+    launchpad::LaunchpadTask output;
+    ASSERT_TRUE(
+        mojo::test::SerializeAndDeserialize<launchpad::mojom::LaunchpadTask>(
+            input, output));
+    EXPECT_EQ("", output.deadline_label);
+  }
+
+  // Set deadline_label.
+  {
+    launchpad::LaunchpadTask input = MakeValidTask();
+    input.deadline_label = "Due today";
+    launchpad::LaunchpadTask output;
+    ASSERT_TRUE(
+        mojo::test::SerializeAndDeserialize<launchpad::mojom::LaunchpadTask>(
+            input, output));
+    EXPECT_EQ("Due today", output.deadline_label);
+  }
+}
+
+TEST(LaunchpadTypesMojomTraitsTest, TaskFeedbackRoundTrip) {
+  for (bool liked : {true, false}) {
+    launchpad::TaskFeedback input{.task_id = "task_uuid_1", .liked = liked};
+    launchpad::TaskFeedback output;
+    ASSERT_TRUE(
+        mojo::test::SerializeAndDeserialize<launchpad::mojom::TaskFeedback>(
+            input, output));
+    EXPECT_EQ(input.task_id, output.task_id);
+    EXPECT_EQ(input.liked, output.liked);
+  }
+}
+
+TEST(LaunchpadTypesMojomTraitsTest, RejectsInvalidTaskFeedback) {
+  for (const std::string& bad_id : {
+           std::string(),
+           std::string(launchpad::kMaxTaskIdLength + 1, 'a'),
+           std::string("\xff\xfe"),
+       }) {
+    launchpad::TaskFeedback input{.task_id = bad_id, .liked = true};
+    launchpad::TaskFeedback output;
+    EXPECT_FALSE(
+        mojo::test::SerializeAndDeserialize<launchpad::mojom::TaskFeedback>(
+            input, output));
+  }
 }
 
 }  // namespace

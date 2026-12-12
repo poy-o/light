@@ -16,7 +16,7 @@ version = "0.1.0"
 [workspace]
 
 [dependencies]
-antlr4rust = "0.5.2"
+antlr4rust = "0.6"
 anyhow = "1.0.98"
 base64 = "0.23"
 bitflags = "2"
@@ -31,7 +31,7 @@ hex = "0.4"
 hmac-sha256 = "1.1.12"
 incremental-font-transfer = "0.11.0"
 indexmap = "2.12.1"
-itertools = "0.14.0"
+itertools = "0.15.0"
 jpeg-encoder = "=0.7.1"
 lazy_static = "1"
 libafl = "0.16.1"
@@ -135,6 +135,21 @@ features = ["all-simd"]
 [dependencies.jxl-gainmap]
 version = "0.8.0"
 
+[dependencies.libz-rs-sys]
+version = "0.6.9"
+default-features = false
+# `std` detects the SIMD features of the CPU at runtime, and `rust-allocator`
+# makes the crate allocate with the Rust global allocator (without
+# `c-allocator`, there is no second, unused allocator). `semver-prefix`
+# exports the C API with a `LIBZ_RS_SYS_v0_6_x_` prefix so that its symbols
+# don't collide with //third_party/zlib (`Cr_z_*`) or the system zlib, while
+# only relying on `CARGO_PKG_VERSION_*` env vars supported by Android Soong.
+features = [
+    "rust-allocator",
+    "semver-prefix",
+    "std",
+]
+
 [dependencies.llguidance]
 version = "1.0.0"
 default-features = false
@@ -146,15 +161,14 @@ version = "0.4"
 # when debug asserts are off, which is when DCHECK_IS_ON() is false.
 features = ["std", "release_max_level_info"]
 
-# TODO(https://crbug.com/591898817): Remove direct dependency on minijinja-v2
-# after migrating minijinja_template to minijinja-v3.
+[dependencies.lz4_flex]
+version = "0.14.2"
+default-features = false
+features = ["std", "safe-decode", "safe-encode"]
+
 [dependencies.minijinja]
 version = "3"
 features = ["preserve_order", "serde"]
-
-[dependencies.minijinja_v2]
-package = "minijinja"
-version = "2.14.0"
 
 [dependencies.moxcms]
 version = "0.8.1"

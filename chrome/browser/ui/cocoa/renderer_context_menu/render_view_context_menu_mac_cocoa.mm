@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "base/compiler_specific.h"
+#include "base/functional/callback_helpers.h"
 #include "base/mac/mac_util.h"
 #import "base/mac/scoped_sending_event.h"
 #include "base/memory/raw_ptr.h"
@@ -755,10 +756,21 @@ RenderViewContextMenuMacCocoa::~RenderViewContextMenuMacCocoa() {
 }
 
 void RenderViewContextMenuMacCocoa::Show() {
+  content::WebContents* web_contents = ResolveWebContents();
+  if (!web_contents) {
+    return;
+  }
   views::Widget* widget = views::Widget::GetTopLevelWidgetForNativeView(
-      source_web_contents_->GetNativeView());
+      web_contents->GetNativeView());
 
   if (!widget || headless::IsHeadlessMode()) {
+    return;
+  }
+
+  // AppKit's NSMenu layout and submenu placement are opaque before display, so
+  // suppress showing the context menu while a permission prompt is active.
+  if (HasActivePermissionPrompt()) {
+    web_contents->NotifyContextMenuClosed(params_.link_followed);
     return;
   }
 

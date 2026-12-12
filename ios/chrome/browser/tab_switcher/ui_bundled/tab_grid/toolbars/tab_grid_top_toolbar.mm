@@ -6,6 +6,8 @@
 
 #import <objc/runtime.h>
 
+#import <utility>
+
 #import "base/check_op.h"
 #import "base/feature_list.h"
 #import "base/ios/ios_util.h"
@@ -15,7 +17,6 @@
 #import "base/task/sequenced_task_runner.h"
 #import "ios/chrome/browser/intelligence/page_action_menu/ui/page_action_menu_entrypoint_view.h"
 #import "ios/chrome/browser/keyboard/ui_bundled/UIKeyCommand+Chrome.h"
-#import "ios/chrome/browser/menu/ui_bundled/action_factory.h"
 #import "ios/chrome/browser/shared/coordinator/layout_guide/layout_guide_util.h"
 #import "ios/chrome/browser/shared/coordinator/scene/state/scene_layout_state.h"
 #import "ios/chrome/browser/shared/public/commands/tab_groups_commands.h"
@@ -80,15 +81,12 @@ CGFloat HorizontalMargin() {
   NSLayoutConstraint* _searchRegularWidthConstraint;
   // Constraints for the positioning of the search button.
   NSLayoutConstraint* _searchFirstConstraint;
-  // Constraints for the positioning of the search button.
+  // Constraints for the positioning of the page action menu entrypoint.
   NSLayoutConstraint* _pageActionMenuEntrypointFirstConstraint;
   NSLayoutConstraint* _pageActionMenuEntrypointBeforeDoneConstraint;
-  NSLayoutConstraint* _searchAfterOverflowConstraint;
   // Constraints for the positioning of the overflow menu button.
   NSLayoutConstraint* _overflowMenuConstraint;
   NSLayoutConstraint* _overflowMenuBeforeDoneConstraint;
-
-  NSArray<UIView*>* _allViews;
 
   BOOL _selectTabsActionEnabled;
   BOOL _closeAllActionEnabled;
@@ -113,6 +111,9 @@ CGFloat HorizontalMargin() {
   NSLayoutConstraint* _containerLeadingConstraint;
   NSLayoutConstraint* _containerTrailingConstraint;
   NSLayoutConstraint* _containerTopConstraint;
+
+  // The view holding the toolbar's items.
+  UIView* _containerView;
 }
 
 - (instancetype)initWithLayoutGuideCenter:
@@ -180,6 +181,15 @@ CGFloat HorizontalMargin() {
     _selectedTabsLabel.text = l10n_util::GetPluralNSStringF(
         IDS_IOS_TAB_GRID_SELECTED_TABS_TITLE, _selectedTabsCount);
   }
+}
+
+- (void)setButtonsDelegate:(id<TabGridToolbarsGridDelegate>)buttonsDelegate {
+  if (_buttonsDelegate == buttonsDelegate) {
+    return;
+  }
+  _buttonsDelegate = buttonsDelegate;
+  // The menu's actions go to the delegate it was made with.
+  _overflowMenuButton.menu = [self createOverflowMenu];
 }
 
 - (void)setSearchBarDelegate:(id<UISearchBarDelegate>)delegate {
@@ -371,6 +381,12 @@ CGFloat HorizontalMargin() {
 
 #pragma mark - Private
 
+// Returns whether the page control is in the toolbar, rather than floating
+// outside of it.
+- (BOOL)isPageControlInToolbar {
+  return self.pageControl.superview == _containerView;
+}
+
 // Constraints for the selection mode.
 - (NSArray<NSLayoutConstraint*>*)constraintsForSelectionModeWithContainerView:
     (UIView*)containerView {
@@ -448,92 +464,55 @@ CGFloat HorizontalMargin() {
   _containerTrailingConstraint.constant = containerSideMargin;
   [self updateTopPaddingConstraints];
 
-  for (UIView* view in _allViews) {
-    // The visibility of `_pageActionMenuEntrypointView` is exclusively
-    // controlled by the active grid mediator. The
-    // `setButtonsForTraitCollection` method should not modify
-    // `_pageActionMenuEntrypointView.hidden` to avoid overriding the
-    // mediator's configuration settings.
-    if (view != _pageActionMenuEntrypointView) {
-      view.hidden = YES;
+  BOOL compact = [self shouldUseCompactLayout:traitCollection];
+  BOOL isNormal = (_mode == TabGridMode::kNormal);
+  BOOL isSearch = (_mode == TabGridMode::kSearch);
+  BOOL isSelection = (_mode == TabGridMode::kSelection);
+  BOOL appBarAvailable =
+      self.layoutState.appBarPosition != AppBarPosition::kNone;
+  // When the App Bar is available, there should not be a "Done" button to exit
+  // the Tab Grid. The grid is dismissed with the Tab Grid button in the App
+  // Bar.
+  BOOL showExitTabGridButton =
+      isNormal && !compact && !(IsChromeNextIaEnabled() && appBarAvailable);
+  BOOL showOverflowMenu = isNormal && self.page != TabGridPageTabGroups;
+
+  // Assign each view's target visibility directly to avoid toggling `hidden`
+  // from YES to NO on already-visible glass buttons (which tears down and
+  // rebuilds their material layers). `_pageActionMenuEntrypointView.hidden` is
+  // intentionally left untouched because the active grid mediator owns it.
+  _searchButton.hidden = isNormal ? _searchButtonHidden : YES;
+  _pageControl.hidden = !isNormal;
+  _overflowMenuButton.hidden = !showOverflowMenu;
+  _exitTabGridButton.hidden = !showExitTabGridButton;
+  _searchBar.hidden = !isSearch;
+  _cancelSearchButton.hidden = !isSearch;
+  _selectAllButton.hidden = !isSelection;
+  _selectedTabsLabel.hidden = !isSelection;
+  _exitSelectionButton.hidden = !isSelection;
+
+  // Trailing items are anchored before the "Done" button when it is shown, and
+  // to the container's trailing edge otherwise.
+  BOOL trailingAnchorAtContainer = isNormal && !showExitTabGridButton;
+  const std::pair<NSLayoutConstraint*, BOOL> targets[] = {
+      {_searchFirstConstraint, isNormal},
+      {_searchRegularWidthConstraint, isSearch && !compact},
+      {_pageActionMenuEntrypointFirstConstraint, trailingAnchorAtContainer},
+      {_pageActionMenuEntrypointBeforeDoneConstraint, showExitTabGridButton},
+      {_overflowMenuConstraint, showOverflowMenu && trailingAnchorAtContainer},
+      {_overflowMenuBeforeDoneConstraint,
+       showOverflowMenu && showExitTabGridButton},
+  };
+  NSMutableArray<NSLayoutConstraint*>* toDeactivate = [NSMutableArray array];
+  NSMutableArray<NSLayoutConstraint*>* toActivate = [NSMutableArray array];
+  for (const auto& [constraint, active] : targets) {
+    if (constraint.active != active) {
+      [(active ? toActivate : toDeactivate) addObject:constraint];
     }
   }
-  _searchFirstConstraint.active = NO;
-  _pageActionMenuEntrypointFirstConstraint.active = NO;
-  _pageActionMenuEntrypointBeforeDoneConstraint.active = NO;
-  _searchAfterOverflowConstraint.active = NO;
-  _overflowMenuConstraint.active = NO;
-  _overflowMenuBeforeDoneConstraint.active = NO;
-
-  _overflowMenuButton.hidden = NO;
-
-  if ([self shouldUseCompactLayout:traitCollection]) {
-    switch (_mode) {
-      case TabGridMode::kNormal:
-        _searchFirstConstraint.active = YES;
-        _pageActionMenuEntrypointFirstConstraint.active = YES;
-        _searchButton.hidden = _searchButtonHidden;
-        _pageControl.hidden = NO;
-        if (self.page == TabGridPageTabGroups) {
-          _overflowMenuButton.hidden = YES;
-        } else {
-          _overflowMenuConstraint.active = YES;
-        }
-        break;
-      case TabGridMode::kSearch:
-        _searchRegularWidthConstraint.active = NO;
-        _searchBar.hidden = NO;
-        _cancelSearchButton.hidden = NO;
-        _overflowMenuButton.hidden = YES;
-        break;
-      case TabGridMode::kSelection:
-        _selectAllButton.hidden = NO;
-        _selectedTabsLabel.hidden = NO;
-        _exitSelectionButton.hidden = NO;
-        _overflowMenuButton.hidden = YES;
-        break;
-    }
-  } else {
-    switch (_mode) {
-      case TabGridMode::kNormal: {
-        _searchFirstConstraint.active = YES;
-        if (self.page == TabGridPageTabGroups) {
-          _overflowMenuButton.hidden = YES;
-        } else {
-          _overflowMenuBeforeDoneConstraint.active = YES;
-        }
-        _pageActionMenuEntrypointBeforeDoneConstraint.active = YES;
-        _searchButton.hidden = _searchButtonHidden;
-        _pageControl.hidden = NO;
-        BOOL appBarAvailable =
-            self.layoutState.appBarPosition != AppBarPosition::kNone;
-        if (IsChromeNextIaEnabled() && appBarAvailable) {
-          // When the App Bar is available, there should not be a "Done" button
-          // to exit the Tab Grid. The grid is dismissed with the Tab Grid
-          // button in the App Bar.
-          _overflowMenuConstraint.active = YES;
-          _overflowMenuBeforeDoneConstraint.active = NO;
-          _pageActionMenuEntrypointFirstConstraint.active = YES;
-          _pageActionMenuEntrypointBeforeDoneConstraint.active = NO;
-        } else {
-          _exitTabGridButton.hidden = NO;
-        }
-        break;
-      }
-      case TabGridMode::kSearch:
-        _searchRegularWidthConstraint.active = YES;
-        _searchBar.hidden = NO;
-        _cancelSearchButton.hidden = NO;
-        _overflowMenuButton.hidden = YES;
-        break;
-      case TabGridMode::kSelection:
-        _selectAllButton.hidden = NO;
-        _selectedTabsLabel.hidden = NO;
-        _exitSelectionButton.hidden = NO;
-        _overflowMenuButton.hidden = YES;
-        break;
-    }
-  }
+  // Deactivate first so mutually exclusive anchors never conflict transiently.
+  [NSLayoutConstraint deactivateConstraints:toDeactivate];
+  [NSLayoutConstraint activateConstraints:toActivate];
 }
 
 // Creates and sets up the different views of the toolbar.
@@ -655,57 +634,9 @@ CGFloat HorizontalMargin() {
 
 // Configures and returns the overflow menu.
 - (UIMenu*)createOverflowMenu {
-  NSMutableArray<UIMenuElement*>* menuElements = [[NSMutableArray alloc] init];
-
-  ActionFactory* actionFactory = [[ActionFactory alloc]
-      initWithScenario:kMenuScenarioHistogramTabGridEdit];
-  __weak __typeof(self) weakSelf = self;
-
-  [menuElements addObject:[actionFactory actionToCreateEmptyTabGroupWithBlock:^{
-                  [weakSelf.buttonsDelegate createNewTabGroupButtonTapped:nil];
-                }]];
-
-  // Only display the Select Tabs action if there are tabs.
-  if (_selectTabsActionEnabled) {
-    [menuElements addObject:[actionFactory actionToSelectTabsWithBlock:^{
-                    [weakSelf.buttonsDelegate selectTabsButtonTapped:nil];
-                  }]];
-  }
-
-  // Only display the Close All Tabs button if there are open tabs or groups.
-  if (_closeAllActionEnabled) {
-    UIButton* currentOverflowMenuButton = _overflowMenuButton;
-    [menuElements addObject:[actionFactory actionToCloseAllTabsWithBlock:^{
-                    TabGridTopToolbar* strongSelf = weakSelf;
-                    if (!strongSelf) {
-                      return;
-                    }
-                    [strongSelf.buttonsDelegate
-                        closeAllButtonTapped:currentOverflowMenuButton];
-                  }]];
-  }
-
-  if (_closeOtherTabsEnabled) {
-    UIAction* closeOtherTabsAction =
-        [actionFactory actionToCloseAllOtherTabsWithBlock:^{
-          [weakSelf.buttonsDelegate closeOtherTabsButtonTapped:nil];
-        }];
-    UIMenu* closeOtherMenu = [UIMenu menuWithTitle:@""
-                                             image:nil
-                                        identifier:nil
-                                           options:UIMenuOptionsDisplayInline
-                                          children:@[ closeOtherTabsAction ]];
-    [menuElements addObject:closeOtherMenu];
-  }
-
-  if (_page == TabGridPageRegularTabs) {
-    [menuElements
-        addObject:[actionFactory actionToDeleteBrowsingDataWithBlock:^{
-          [weakSelf.buttonsDelegate deleteBrowsingDataButtonTapped:nil];
-        }]];
-  }
-
-  return [UIMenu menuWithChildren:menuElements];
+  return CreateTabGridOverflowMenu(
+      _overflowMenuButton, self.buttonsDelegate, self.page,
+      _selectTabsActionEnabled, _closeAllActionEnabled, _closeOtherTabsEnabled);
 }
 
 // Returns the horizontal side margin for the container view based on OS version
@@ -759,6 +690,7 @@ CGFloat HorizontalMargin() {
 
 // Adds the different views to the view hierarchy and setup their constraints.
 - (void)setUpConstraintsForContainerView:(UIView*)containerView {
+  _containerView = containerView;
   [self addSubview:containerView];
   UILayoutGuide* safeAreaLayoutGuide = self.safeAreaLayoutGuide;
   CGFloat containerSideMargin =
@@ -782,13 +714,13 @@ CGFloat HorizontalMargin() {
         constraintEqualToAnchor:safeAreaLayoutGuide.bottomAnchor],
   ]];
 
-  _allViews = @[
+  NSArray<UIView*>* allViews = @[
     _selectAllButton, _overflowMenuButton, _searchButton, _pageControl,
     _selectedTabsLabel, _searchBar, _cancelSearchButton, _exitTabGridButton,
     _exitSelectionButton, _pageActionMenuEntrypointView
   ];
 
-  for (UIView* view in _allViews) {
+  for (UIView* view in allViews) {
     [containerView addSubview:view];
     [view.centerYAnchor constraintEqualToAnchor:containerView.centerYAnchor]
         .active = YES;
@@ -903,6 +835,16 @@ CGFloat HorizontalMargin() {
                                  animated:animated];
 }
 
+- (void)restorePageControl {
+  if ([self isPageControlInToolbar]) {
+    return;
+  }
+  TabGridPageControl* pageControl = self.pageControl;
+  // Moving the page control out dropped its constraints to the toolbar.
+  [_containerView addSubview:pageControl];
+  AddSameCenterConstraints(_containerView, pageControl);
+}
+
 #pragma mark - UIResponder
 
 - (NSArray<UIKeyCommand*>*)keyCommands {
@@ -996,7 +938,8 @@ CGFloat HorizontalMargin() {
   if (_searchButton && !_searchButton.hidden) {
     [elements addObject:_searchButton];
   }
-  if (_pageControl && !_pageControl.hidden) {
+  // While floating outside the toolbar, the page control is accessed there.
+  if (_pageControl && !_pageControl.hidden && [self isPageControlInToolbar]) {
     [elements addObject:_pageControl];
   }
   if (_selectedTabsLabel && !_selectedTabsLabel.hidden) {

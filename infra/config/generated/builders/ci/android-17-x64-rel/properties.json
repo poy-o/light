@@ -15,6 +15,7 @@
             "builder_spec": {
               "builder_group": "chromium.android",
               "execution_mode": "COMPILE_AND_TEST",
+              "gn_check_generated": true,
               "legacy_android_config": {
                 "config": "base_config"
               },
@@ -49,6 +50,10 @@
         {
           "builder": "android-17-x64-rel",
           "group": "tryserver.chromium.android"
+        },
+        {
+          "builder": "android-x64-rel",
+          "group": "tryserver.chromium.android"
         }
       ],
       "retry_failed_shards": true,
@@ -63,7 +68,9 @@
     ],
     "enable_cloud_monitoring": true,
     "enable_cloud_trace": true,
-    "experiments": [],
+    "experiments": [
+      "auto-restat-content"
+    ],
     "output_local_strategy": "greedy",
     "profile_mode": "cloud",
     "project": "rbe-chromium-trusted",

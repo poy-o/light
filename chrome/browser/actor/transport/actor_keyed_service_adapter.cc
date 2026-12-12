@@ -4,33 +4,34 @@
 
 #include "chrome/browser/actor/transport/actor_keyed_service_adapter.h"
 
+#include <stdint.h>
+
 #include <optional>
 #include <string>
 #include <utility>
-#include <vector>
 
 #include "base/check.h"
+#include "base/check_deref.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
-#include "base/location.h"
-#include "base/task/sequenced_task_runner.h"
+#include "base/memory/weak_ptr.h"
+#include "base/types/expected.h"
 #include "base/types/optional_util.h"
 #include "chrome/browser/actor/actor_keyed_service.h"
-#include "chrome/browser/actor/actor_surface.h"
-#include "chrome/browser/actor/actor_surface_handle.h"
 #include "chrome/browser/actor/actor_surface_registry.h"
 #include "chrome/browser/actor/actor_task.h"
 #include "chrome/browser/actor/actor_task_options.h"
 #include "chrome/browser/actor/execution_engine.h"
+#include "chrome/browser/actor/transport/actuation_yield_coordinator.h"
 #include "chrome/browser/actor/ui/actor_ui_state_manager.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/common/actor/action_result.h"
 #include "chrome/common/actor_webui.mojom.h"
+#include "components/actor/core/actor_surface.h"
+#include "components/actor/core/actor_surface_handle.h"
 #include "components/actor/core/task_source_info.h"
 #include "components/actor/public/mojom/actor_types.mojom.h"
 #include "components/actor/transport/proto/actuation_transport.pb.h"
 #include "components/optimization_guide/proto/features/actions_data.pb.h"
-#include "components/tabs/public/tab_interface.h"
 
 namespace actor {
 namespace {
@@ -51,18 +52,6 @@ ActorTask::StoppedReason ToStoppedReason(
   }
 }
 
-bool IsPausedFromActor(proto::PauseTaskRequest::Reason reason) {
-  switch (reason) {
-    case proto::PauseTaskRequest::USER_REQUESTED:
-      return false;
-    case proto::PauseTaskRequest::REASON_UNSPECIFIED:
-    case proto::PauseTaskRequest::YIELD_TO_USER:
-    case proto::PauseTaskRequest::AWAITING_USER_CONFIRMATION:
-    default:
-      return true;
-  }
-}
-
 proto::PerformActionsResponse::Status ToPerformActionsStatus(
     int32_t action_result) {
   switch (static_cast<mojom::ActionResultCode>(action_result)) {
@@ -71,6 +60,9 @@ proto::PerformActionsResponse::Status ToPerformActionsStatus(
     case mojom::ActionResultCode::kActionsCancelled:
       return proto::PerformActionsResponse::STATUS_TASK_CANCELLED;
     case mojom::ActionResultCode::kTaskPaused:
+    // Returned by `ActorTask::Act()` when the task is `kWaitingOnUser` (such
+    // as during an `AWAITING_USER_CONFIRMATION` pause).
+    case mojom::ActionResultCode::kInvalidTaskStateForAct:
       return proto::PerformActionsResponse::STATUS_TASK_PAUSED_BY_USER;
     case mojom::ActionResultCode::kTaskWentAway:
     case mojom::ActionResultCode::kTabWentAway:
@@ -287,11 +279,19 @@ TaskSourceInfo BuildTaskSourceInfo(const proto::StartTaskRequest& request) {
 
 ActorKeyedServiceAdapter::ActorKeyedServiceAdapter(
     ActorKeyedService* actor_service,
-    const EnterprisePolicyChecker* enterprise_policy_checker)
-    : actor_service_(actor_service),
-      enterprise_policy_checker_(enterprise_policy_checker) {
-  CHECK(actor_service_);
+    const EnterprisePolicyChecker* enterprise_policy_checker,
+    std::string transport_session_id)
+    : actor_service_(&CHECK_DEREF(actor_service)),
+      enterprise_policy_checker_(enterprise_policy_checker),
+      transport_session_id_(std::move(transport_session_id)),
+      flow_delegate_(*actor_service_),
+      task_delegate_(actor_service_) {
   CHECK(enterprise_policy_checker_);
+  CHECK(!transport_session_id_.empty());
+  task_state_changed_subscription_ =
+      actor_service_->AddTaskStateChangedCallback(
+          base::BindRepeating(&ActorKeyedServiceAdapter::OnTaskStateChanged,
+                              base::Unretained(this)));
 }
 
 ActorKeyedServiceAdapter::~ActorKeyedServiceAdapter() = default;
@@ -328,7 +328,11 @@ void ActorKeyedServiceAdapter::StartTask(const proto::StartTaskRequest& request,
     }
   }
 
-  options.delegate = weak_ptr_factory_.GetWeakPtr();
+  options.delegate = task_delegate_.GetWeakPtr();
+  options.flow_delegate = flow_delegate_.GetWeakPtr();
+  // Transport tasks currently have no UI to prompt the user to focus a tab.
+  options.can_interrupt_for_focus = false;
+  options.transport_session_id = transport_session_id_;
   if (request.has_agent_container_config()) {
     options.agent_container_config = request.agent_container_config();
   }
@@ -381,14 +385,41 @@ void ActorKeyedServiceAdapter::StopTask(TaskId task_id,
 void ActorKeyedServiceAdapter::PauseTask(TaskId task_id,
                                          const proto::PauseTaskRequest& request,
                                          PauseTaskCallback callback) {
+  proto::PauseTaskResponse response;
   ActorTask* task = actor_service_->GetTask(task_id);
   if (!task || task->IsCompleted() || task->IsUnderUserControl()) {
-    std::move(callback).Run(false);
+    response.set_status(proto::PauseTaskResponse::STATUS_FAILED);
+    std::move(callback).Run(std::move(response));
     return;
   }
 
-  task->Pause(IsPausedFromActor(request.reason()));
-  std::move(callback).Run(true);
+  switch (request.reason()) {
+    case proto::PauseTaskRequest::USER_REQUESTED:
+      task->Pause(/*from_actor=*/false);
+      break;
+    case proto::PauseTaskRequest::AWAITING_USER_CONFIRMATION:
+      // Reject duplicate confirmation waits (or interrupting an already-waiting
+      // task), while still allowing other pause reasons such as
+      // `USER_REQUESTED` to pause a waiting task.
+      if (task->GetState() == ActorTask::State::kWaitingOnUser) {
+        response.set_status(proto::PauseTaskResponse::STATUS_FAILED);
+        std::move(callback).Run(std::move(response));
+        return;
+      }
+      // The server sends `AWAITING_USER_CONFIRMATION` between actions while
+      // waiting for a caller-collected confirmation; `Interrupt()` pauses
+      // rather than cancels any in-flight action.
+      task->Interrupt(/*retain_user_control=*/false,
+                      ActorTask::InterruptReason::kWaitingUserConfirmation);
+      break;
+    case proto::PauseTaskRequest::REASON_UNSPECIFIED:
+    case proto::PauseTaskRequest::YIELD_TO_USER:
+    default:
+      task->Pause(/*from_actor=*/true);
+      break;
+  }
+  response.set_status(proto::PauseTaskResponse::STATUS_OK);
+  std::move(callback).Run(std::move(response));
 }
 
 void ActorKeyedServiceAdapter::ResumeTask(
@@ -396,15 +427,31 @@ void ActorKeyedServiceAdapter::ResumeTask(
     const proto::ResumeTaskRequest& request,
     ResumeTaskCallback callback) {
   ActorTask* task = actor_service_->GetTask(task_id);
-  if (!task || !task->IsUnderUserControl()) {
+  const bool is_paused =
+      task && (task->GetState() == ActorTask::State::kPausedByActor ||
+               task->GetState() == ActorTask::State::kPausedByUser);
+  // Only uninterrupt confirmation waits; tool-initiated waits (such as login
+  // reauthentication, including those with `retain_user_control = true`) keep
+  // failing on a stray `ResumeTask()`.
+  const bool is_waiting_for_confirmation =
+      task && task->GetState() == ActorTask::State::kWaitingOnUser &&
+      task->GetInterruptReason() ==
+          ActorTask::InterruptReason::kWaitingUserConfirmation;
+  if (!task || (!is_paused && !is_waiting_for_confirmation)) {
     proto::ResumeTaskResponse response;
     response.set_status(proto::ResumeTaskResponse::STATUS_FAILED);
     std::move(callback).Run(std::move(response));
     return;
   }
 
-  task->Resume();
+  // Clear before resuming: state-change observers run synchronously inside
+  // `Uninterrupt()`/`Resume()` and may stop or destroy `task`.
   task->GetExecutionEngine().set_user_take_over_result(std::nullopt);
+  if (is_waiting_for_confirmation) {
+    task->Uninterrupt(std::nullopt);
+  } else {
+    task->Resume();
+  }
 
   std::optional<proto::ObservationConfig> observation_config;
   if (request.has_observation_config()) {
@@ -428,34 +475,67 @@ void ActorKeyedServiceAdapter::ResumeTask(
 void ActorKeyedServiceAdapter::Act(TaskId task_id,
                                    const proto::PerformActionsRequest& request,
                                    ActCallback callback) {
-  optimization_guide::proto::Actions actions =
-      BuildActionsProto(task_id, request);
-  std::optional<proto::ObservationConfig> observation_config;
-  if (request.has_observation_config()) {
-    observation_config = request.observation_config();
+  const proto::ObservationConfig* observation_config =
+      request.has_observation_config() ? &request.observation_config()
+                                       : nullptr;
+  base::expected<ActuationYieldCoordinator::StartedAct, ActCallback> started =
+      yield_coordinator_.TryStartAct(task_id, observation_config,
+                                     std::move(callback));
+  if (!started.has_value()) {
+    proto::PerformActionsResponse response;
+    response.set_status(proto::PerformActionsResponse::STATUS_ACTION_FAILED);
+    response.set_action_status_code(
+        static_cast<int32_t>(mojom::ActionResultCode::kInvalidTaskStateForAct));
+    std::move(started.error()).Run(std::move(response));
+    return;
   }
+
+  const uint64_t generation = started->generation();
+  auto post_action_observation_mode_callback = base::BindOnce(
+      [](base::WeakPtr<ActorKeyedServiceAdapter> self, TaskId id, uint64_t gen)
+          -> ActorKeyedServiceProtoWrapper::PostActionObservationMode {
+        using Mode = ActorKeyedServiceProtoWrapper::PostActionObservationMode;
+        if (!self) {
+          return Mode::kSkipAll;
+        }
+        ActuationYieldCoordinator::ObservationPolicy policy =
+            self->yield_coordinator_.GetObservationPolicyForAct(id, gen);
+        if (policy.skip_observations) {
+          return Mode::kSkipAll;
+        }
+        if (policy.config.has_value() &&
+            ShouldSkipAsyncObservationCollection(policy.config->level())) {
+          return Mode::kSkipAsync;
+        }
+        return Mode::kCollectAll;
+      },
+      weak_ptr_factory_.GetWeakPtr(), task_id, generation);
+
   actor_keyed_service_proto_wrapper_.PerformActions(
-      actions,
+      BuildActionsProto(task_id, request),
+      /*on_actions_accepted=*/base::OnceClosure(),
+      std::move(post_action_observation_mode_callback),
       base::BindOnce(
-          [](std::optional<proto::ObservationConfig> observation_config,
-             ActCallback callback,
+          [](base::WeakPtr<ActorKeyedServiceAdapter> self,
+             ActuationYieldCoordinator::StartedAct started_act,
              optimization_guide::proto::ActionsResult result) {
-            std::move(callback).Run(BuildPerformActionsResponse(
-                std::move(result), base::OptionalToPtr(observation_config)));
+            if (!self) {
+              return;
+            }
+            self->yield_coordinator_.CompleteAct(
+                std::move(started_act),
+                base::BindOnce(
+                    &ActorKeyedServiceAdapter::BuildPerformActionsResponse,
+                    std::move(result)));
           },
-          std::move(observation_config), std::move(callback)));
+          weak_ptr_factory_.GetWeakPtr(), std::move(*started)));
 }
 
 void ActorKeyedServiceAdapter::ResolveYield(
     TaskId task_id,
     const proto::ResolveYieldRequest& request,
     ResolveYieldCallback callback) {
-  // TODO(crbug.com/584863288): Match `request.yield_id()` against a pending
-  // yield for `task_id` and resume the paused action.
-  proto::ResolveYieldResponse response;
-  response.set_status(
-      proto::ResolveYieldResponse::STATUS_YIELD_NOT_FOUND_OR_EXPIRED);
-  std::move(callback).Run(std::move(response));
+  yield_coordinator_.ResolveYield(task_id, request, std::move(callback));
 }
 
 // static
@@ -465,11 +545,6 @@ optimization_guide::proto::Actions ActorKeyedServiceAdapter::BuildActionsProto(
   optimization_guide::proto::Actions actions;
   actions.set_task_id(task_id.value());
   *actions.mutable_actions() = request.actions();
-  if (request.has_observation_config() &&
-      ShouldSkipAsyncObservationCollection(
-          request.observation_config().level())) {
-    actions.set_skip_async_observation_collection(true);
-  }
   if (request.has_agent_container_config()) {
     *actions.mutable_task_metadata()
          ->mutable_security()
@@ -515,129 +590,12 @@ proto::ResumeTaskResponse ActorKeyedServiceAdapter::BuildResumeTaskResponse(
   return response;
 }
 
-void ActorKeyedServiceAdapter::OnTabAddedToTask(
-    TaskId task_id,
-    const tabs::TabInterface::Handle& tab_handle) {}
-
-void ActorKeyedServiceAdapter::OnTaskTabsVisibilityChanged(
-    TaskId task_id,
-    bool has_visible_tab) {}
-
-void ActorKeyedServiceAdapter::RequestToShowCredentialSelectionDialog(
-    TaskId task_id,
-    const base::flat_map<std::string, gfx::Image>& icons,
-    const std::vector<actor_login::Credential>& credentials,
-    CredentialSelectedCallback callback) {
-  // TODO(crbug.com/591850687): Forward credential selection request over
-  // transport instead of failing the task.
-  auto response = webui::mojom::SelectCredentialDialogResponse::New();
-  response->task_id = task_id.value();
-  FailTaskForUnsupportedRequest(
-      task_id, base::BindOnce(std::move(callback), std::move(response)));
-}
-
-void ActorKeyedServiceAdapter::RequestToShowUserConfirmationDialog(
-    TaskId task_id,
-    const url::Origin& navigation_origin,
-    bool for_blocklisted_origin,
-    UserConfirmationDialogCallback callback) {
-  // TODO(crbug.com/591851144): Forward user confirmation request over
-  // transport instead of failing the task.
-  FailTaskForUnsupportedRequest(
-      task_id,
-      base::BindOnce(
-          std::move(callback),
-          webui::mojom::UserConfirmationDialogResponse::New(
-              webui::mojom::ConfirmationRequestResult::NewPermissionGranted(
-                  false))));
-}
-
-void ActorKeyedServiceAdapter::RequestToConfirmNavigation(
-    TaskId task_id,
-    const url::Origin& navigation_origin,
-    NavigationConfirmationCallback callback) {
-  // TODO(crbug.com/591850700): Forward navigation confirmation request over
-  // transport. Until then, auto-approve without stopping the task so
-  // navigations can complete, and revisit the `Actor.NavigationGating` metrics
-  // this records. The response is posted so the requesting tool is never
-  // re-entered.
-  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE,
-      base::BindOnce(
-          std::move(callback),
-          webui::mojom::NavigationConfirmationResponse::New(
-              webui::mojom::ConfirmationRequestResult::NewPermissionGranted(
-                  true))));
-}
-
-void ActorKeyedServiceAdapter::RequestToShowAutofillSuggestionsDialog(
-    TaskId task_id,
-    std::vector<autofill::ActorFormFillingRequest> requests,
-    base::WeakPtr<AutofillSelectionDialogEventHandler> event_handler,
-    AutofillSuggestionSelectedCallback callback) {
-  // TODO(crbug.com/591851968): Forward autofill suggestions request over
-  // transport instead of failing the task.
-  FailTaskForUnsupportedRequest(
-      task_id,
-      base::BindOnce(
-          std::move(callback),
-          webui::mojom::SelectAutofillSuggestionsDialogResponse::New(
-              task_id.value(),
-              webui::mojom::SelectAutofillSuggestionsDialogResult::
-                  NewErrorReason(
-                      webui::mojom::SelectAutofillSuggestionsDialogErrorReason::
-                          kNoActorTaskDelegate))));
-}
-
-void ActorKeyedServiceAdapter::RequestToShowGmailOtpOptInDialog(
-    TaskId task_id,
-    GmailOtpOptInCallback callback) {
-  // TODO(crbug.com/591851224): Forward Gmail OTP opt-in request over transport
-  // instead of failing the task.
-  FailTaskForUnsupportedRequest(
-      task_id,
-      base::BindOnce(
-          std::move(callback),
-          webui::mojom::GmailOtpOptInResult::NewErrorReason(
-              webui::mojom::GmailOtpErrorReason::kRequestPromiseNoSubscriber)));
-}
-
-void ActorKeyedServiceAdapter::RequestToShowGmailOtpConfirmationDialog(
-    TaskId task_id,
-    const std::string& verification_code,
-    const std::string& sender_address,
-    GmailOtpConfirmationCallback callback) {
-  // TODO(crbug.com/591850809): Forward Gmail OTP confirmation request over
-  // transport instead of failing the task.
-  FailTaskForUnsupportedRequest(
-      task_id,
-      base::BindOnce(
-          std::move(callback),
-          webui::mojom::GmailOtpConfirmationResult::NewErrorReason(
-              webui::mojom::GmailOtpErrorReason::kRequestPromiseNoSubscriber)));
-}
-
-void ActorKeyedServiceAdapter::FailTaskForUnsupportedRequest(
-    TaskId task_id,
-    base::OnceClosure respond) {
-  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE, base::BindOnce(&ActorKeyedServiceAdapter::RespondAndStopTask,
-                                weak_ptr_factory_.GetWeakPtr(), task_id,
-                                std::move(respond)));
-}
-
-void ActorKeyedServiceAdapter::RespondAndStopTask(TaskId task_id,
-                                                  base::OnceClosure respond) {
-  std::move(respond).Run();
-  actor_service_->StopTask(task_id, ActorTask::StoppedReason::kChromeFailure);
-}
-
-void ActorKeyedServiceAdapter::DidToolValidation(
-    TaskId task_id,
-    const ToolRequest& request,
-    ToolValidationCallback callback) {
-  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE, base::BindOnce(std::move(callback), MakeOkResult()));
+void ActorKeyedServiceAdapter::OnTaskStateChanged(ActorTask& task) {
+  if (task.IsCompleted() ||
+      task.GetState() == ActorTask::State::kPausedByActor ||
+      task.GetState() == ActorTask::State::kPausedByUser) {
+    yield_coordinator_.InvalidatePendingYield(task.id());
+  }
 }
 
 }  // namespace actor

@@ -398,9 +398,8 @@ IN_PROC_BROWSER_TEST_F(PDFExtensionJSTest, ViewerFilePicker) {
   ASSERT_TRUE(temp_dir.CreateUniqueTempDir());
   base::FilePath save_path = temp_dir.GetPath().AppendASCII("saved.pdf");
 
-  ui::SelectFileDialog::SetFactory(
-      std::make_unique<content::FakeSelectFileDialogFactory>(
-          std::vector<base::FilePath>{save_path}));
+  content::ScopedSelectFileDialogFactory dialog_factory(
+      std::vector<base::FilePath>{save_path});
   RunTestsInJsModule("viewer_file_picker_test.js", "test.pdf");
 }
 
@@ -669,6 +668,10 @@ IN_PROC_BROWSER_TEST_F(PDFExtensionJSInk2Test, Ink2Manager) {
 
 IN_PROC_BROWSER_TEST_F(PDFExtensionJSMochaTest, UndoRedoStack) {
   RunMochaTest("undo_redo_stack_test.js", "test.pdf");
+}
+
+IN_PROC_BROWSER_TEST_F(PDFExtensionJSMochaTest, EditPdfCujTracker) {
+  RunMochaTest("edit_pdf_cuj_tracker_test.js", "test.pdf");
 }
 
 IN_PROC_BROWSER_TEST_F(PDFExtensionJSInk2Test, Ink2AnnotationBrushMixin) {

@@ -65,9 +65,9 @@ import org.chromium.chrome.browser.bookmarks.BookmarkPage;
 import org.chromium.chrome.browser.bookmarks.BookmarkToolbar;
 import org.chromium.chrome.browser.bookmarks.BookmarkUiPrefs.BookmarkRowDisplayPref;
 import org.chromium.chrome.browser.bookmarks.BookmarkUiState.BookmarkUiMode;
+import org.chromium.chrome.browser.bookmarks.BookmarkUtils;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.profiles.Profile;
-import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.ui.signin.signin_promo.SigninPromoCoordinator;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
@@ -128,7 +128,7 @@ public class ReadingListTest {
                 .getEmbeddedTestServerRule()
                 .setServerPort(TEST_PORT);
         mTestUrlA = new GURL("http://a.com");
-        mProfile = ThreadUtils.runOnUiThreadBlocking(ProfileManager::getLastUsedRegularProfile);
+        mProfile = mActivityTestRule.getProfile(false);
     }
 
     @After
@@ -143,8 +143,10 @@ public class ReadingListTest {
                         mBookmarkModel.removeAllUserBookmarks();
                     }
                     AccessibilityStateTestHelper.uninitializeForTesting();
+                    if (mProfile != null) {
+                        BookmarkUtils.clearLastUsedPrefs(mProfile);
+                    }
                 });
-        BookmarkModel.clearLastUsedParent();
     }
 
     private void openBookmarkManager() throws InterruptedException {
@@ -244,7 +246,8 @@ public class ReadingListTest {
         Assert.assertEquals(BookmarkUiMode.FOLDER, delegate.getCurrentUiMode());
         Assert.assertEquals(
                 "chrome-native://bookmarks/folder/0",
-                mBookmarkManagerOpener.getLastUsedUrl(mProfile));
+                ThreadUtils.runOnUiThreadBlocking(
+                        () -> mBookmarkManagerOpener.getLastUsedUrl(mProfile)));
         Assert.assertEquals("Bookmarks", toolbar.getTitle());
 
         // When opening "Mobile bookmarks", we should come back to it when within the same session.
@@ -265,7 +268,8 @@ public class ReadingListTest {
         Assert.assertEquals(BookmarkUiMode.FOLDER, delegate.getCurrentUiMode());
         Assert.assertEquals(
                 "chrome-native://bookmarks/folder/3",
-                mBookmarkManagerOpener.getLastUsedUrl(mProfile));
+                ThreadUtils.runOnUiThreadBlocking(
+                        () -> mBookmarkManagerOpener.getLastUsedUrl(mProfile)));
     }
 
     @Test

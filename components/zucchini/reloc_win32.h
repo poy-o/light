@@ -36,7 +36,8 @@ namespace zucchini {
 struct RelocUnitWin32 {
   RelocUnitWin32();
   RelocUnitWin32(uint8_t type_in, offset_t location_in, rva_t target_rva_in);
-  friend bool operator==(const RelocUnitWin32& a, const RelocUnitWin32& b);
+  friend bool operator==(const RelocUnitWin32&,
+                         const RelocUnitWin32&) = default;
 
   uint8_t type;
   offset_t location;
@@ -64,6 +65,7 @@ class RelocRvaReaderWin32 {
                       offset_t lo,
                       offset_t hi);
   RelocRvaReaderWin32(RelocRvaReaderWin32&&);
+  RelocRvaReaderWin32& operator=(RelocRvaReaderWin32&&) = delete;
   ~RelocRvaReaderWin32();
 
   // Successively visits and returns data for each reloc unit, or std::nullopt
@@ -96,10 +98,12 @@ class RelocReaderWin32 : public ReferenceReader {
   // Takes ownership of |reloc_rva_reader|. |offset_bound| specifies the
   // exclusive upper bound of reloc target offsets, taking account of widths of
   // targets (which are abs32 References).
-  RelocReaderWin32(RelocRvaReaderWin32&& reloc_rva_reader,
+  RelocReaderWin32(RelocRvaReaderWin32 reloc_rva_reader,
                    uint16_t reloc_type,
                    offset_t offset_bound,
                    const AddressTranslator& translator);
+  RelocReaderWin32(const RelocReaderWin32&) = delete;
+  RelocReaderWin32& operator=(const RelocReaderWin32&) = delete;
   ~RelocReaderWin32() override;
 
   // ReferenceReader:
@@ -123,6 +127,8 @@ class RelocWriterWin32 : public ReferenceWriter {
                    BufferRegion reloc_region,
                    const std::vector<offset_t>& reloc_block_offsets,
                    const AddressTranslator& translator);
+  RelocWriterWin32(const RelocWriterWin32&) = delete;
+  RelocWriterWin32& operator=(const RelocWriterWin32&) = delete;
   ~RelocWriterWin32() override;
 
   // ReferenceWriter:

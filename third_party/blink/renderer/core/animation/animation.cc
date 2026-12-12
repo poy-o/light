@@ -120,17 +120,6 @@ namespace {
 #define VERIFY_PAINT_CLEAN_LOG_ONCE()
 #endif
 
-// Ensure the time is bounded such that it can be resolved to microsecond
-// accuracy. Beyond this limit, we can effectively stall an animation when
-// ticking (i.e. b + delta == b for high enough floating point value of b).
-// Furthermore, we can encounter numeric overflows when converting to a
-// time format that is backed by a 64-bit integer.
-bool SupportedTimeValue(double time_in_ms) {
-  return std::abs(time_in_ms) < std::pow(std::numeric_limits<double>::radix,
-                                         std::numeric_limits<double>::digits) /
-                                    1000;
-}
-
 enum class PseudoPriority {
   kNone,
   kScrollMarkerGroupBefore,
@@ -901,22 +890,23 @@ bool Animation::PreCommit(
   // For example, a box with a background-color animation that is outside the
   // paint apron, might be still in the kNeedsRepaint state. Once painted, the
   // animation may be able to start on the compositor.
-  NativePaintWorkletReasons npw_reasons = GetNativePaintWorkletReasons();
-  if (!compositor_state_ &&
-      npw_reasons != NativePaintWorkletProperties::kNoPaintWorklet) {
+  DeferredCompositingReasons deferred_compositing_reasons =
+      GetDeferredCompositingReasons();
+  if (!compositor_state_ && deferred_compositing_reasons !=
+                                DeferredCompositingProperty::kNoPaintWorklet) {
     KeyframeEffect* keyframe_effect = DynamicTo<KeyframeEffect>(content_.Get());
     Element* target =
         keyframe_effect ? keyframe_effect->EffectTarget() : nullptr;
     ElementAnimations* element_animations =
         target ? target->GetElementAnimations() : nullptr;
     if (element_animations) {
-      if (NativePaintWorkletData* npw_data =
-              element_animations->GetBackgroundColorNpwData()) {
-        npw_data->NotifyNotComposited(this);
+      if (DeferredCompositingData* deferred_compositing_data =
+              element_animations->GetBackgroundColorDeferredCompositingData()) {
+        deferred_compositing_data->NotifyNotComposited(this);
       }
-      if (NativePaintWorkletData* npw_data =
-              element_animations->GetClipPathNpwData()) {
-        npw_data->NotifyNotComposited(this);
+      if (DeferredCompositingData* deferred_compositing_data =
+              element_animations->GetClipPathDeferredCompositingData()) {
+        deferred_compositing_data->NotifyNotComposited(this);
       }
     }
   }
@@ -1479,10 +1469,10 @@ void Animation::setEffect(AnimationEffect* new_effect) {
       old_target = keyframe_effect->target();
     }
     if (new_target != old_target &&
-        prior_native_paint_worklet_reasons_ != Animation::kNoPaintWorklet) {
+        prior_deferred_compositing_reasons_ != Animation::kNoPaintWorklet) {
       // Next call to UpdateCompositedPaintStatus will update the start of the
       // old target as well as the new.
-      prior_native_paint_worklet_target_ = old_target;
+      prior_deferred_compositing_target_ = old_target;
     }
   }
 
@@ -2529,8 +2519,8 @@ Animation::CheckCanStartAnimationOnCompositor(
     }
     compositing_decision_.disposition |=
         keyframe_effect->CheckCanStartAnimationOnCompositor(
-            paint_artifact_compositor, compositing_decision_, playback_rate_,
-            start_reason);
+            paint_artifact_compositor, compositing_decision_,
+            EffectivePlaybackRate(), start_reason);
   }
   return compositing_decision_.disposition;
 }
@@ -2555,12 +2545,23 @@ void Animation::CheckCanStartAnimationOnCompositorInternal() {
   }
 
   // Animation times with large magnitudes cannot be accurately reflected by
-  // TimeTicks. These animations will stall, be finished next frame, or
-  // stuck in the before phase. In any case, there will be no visible changes
-  // after the initial frame.
+  // TimeTicks / TimeDelta. These animations will stall, be finished next frame,
+  // or be stuck in the before phase. In any case, there will be no visible
+  // changes after the initial frame.
   std::optional<AnimationTimeDelta> current_time = CurrentTimeInternal();
-  if (current_time.has_value() &&
-      !SupportedTimeValue(current_time.value().InMillisecondsF())) {
+  if (current_time.has_value() && !CompositorAnimations::IsSupportedTimeValue(
+                                      current_time.value().InSecondsF())) {
+    compositing_decision_.disposition |=
+        CompositorAnimations::kEffectHasUnsupportedTimingParameters;
+  }
+
+  // Similarly, when starting on the compositor with an explicit start time,
+  // verify that the computed compositor start time fits within the supported
+  // range (including any negative playback rate offset).
+  if (ShouldSetCompositorStartTime() &&
+      !TimingCalculations::IsWithinAnimationTimeEpsilon(
+          0, EffectivePlaybackRate()) &&
+      !ComputeCompositorStartTime().has_value()) {
     compositing_decision_.disposition |=
         CompositorAnimations::kEffectHasUnsupportedTimingParameters;
   }
@@ -2639,6 +2640,29 @@ void Animation::OnActivePhaseStateChange(bool in_active_phase) {
   } else {
     SetCompositorPending(CompositorPendingReason::kPendingCancel);
   }
+}
+
+bool Animation::ShouldSetCompositorStartTime() const {
+  return timeline_ && start_time_ &&
+         (timeline_->IsScrollSnapshotTimeline() || !PendingInternal());
+}
+
+std::optional<base::TimeDelta> Animation::ComputeCompositorStartTime() const {
+  if (!ShouldSetCompositorStartTime()) {
+    return std::nullopt;
+  }
+  double playback_rate = EffectivePlaybackRate();
+  if (TimingCalculations::IsWithinAnimationTimeEpsilon(0, playback_rate)) {
+    return std::nullopt;
+  }
+  AnimationTimeDelta start_time = timeline_->ZeroTime() + start_time_.value();
+  if (playback_rate < 0) {
+    start_time = start_time - (EffectEnd() / std::abs(playback_rate));
+  }
+  if (!CompositorAnimations::IsSupportedTimeValue(start_time.InSecondsF())) {
+    return std::nullopt;
+  }
+  return base::Seconds(start_time.InSecondsF());
 }
 
 std::optional<base::TimeDelta> Animation::ComputeCompositorHoldTime() const {
@@ -2751,38 +2775,19 @@ void Animation::StartAnimationOnCompositor(
   DCHECK(!TimingCalculations::IsWithinAnimationTimeEpsilon(
       0, EffectivePlaybackRate()));
 
-  bool reversed = EffectivePlaybackRate() < 0;
-
-  std::optional<AnimationTimeDelta> start_time;
+  // Start the animation on the compositor with either an explicit start time or
+  // a hold time (see ShouldSetCompositorStartTime()).
+  std::optional<base::TimeDelta> start_time;
   std::optional<base::TimeDelta> hold_time;
-
-  // Start the animation on the compositor with either a start time or a
-  // hold time. The start time is used for synchronous updates where the
-  // compositor start time must be in precise alignment with the specified time
-  // (e.g. after calling setStartTime). Scroll-driven animations always use this
-  // mode even if it causes a discontinuity in the current time calculation.
-
-  // Asynchronous updates such as updating the playback rate preserve current
-  // time for a time-based animation even if the start time is set.
-  // Asynchronous updates have an associated pending play or pending pause
-  // task associated with them.
-  if (start_time_ &&
-      (timeline()->IsScrollSnapshotTimeline() || !PendingInternal())) {
-    start_time = timeline_->ZeroTime() + start_time_.value();
-    if (reversed) {
-      start_time =
-          start_time.value() - (EffectEnd() / fabs(EffectivePlaybackRate()));
-    }
+  if (ShouldSetCompositorStartTime()) {
+    start_time = ComputeCompositorStartTime();
+    CHECK(start_time.has_value());
   } else {
     hold_time = ComputeCompositorHoldTime();
   }
 
   DCHECK_NE(compositor_group_, PendingAnimations::kCompositorGroupAutoAssign);
   DCHECK(To<KeyframeEffect>(content_.Get()));
-  std::optional<double> start_time_s;
-  if (start_time) {
-    start_time_s = start_time.value().InSecondsF();
-  }
 
   const Timing::NormalizedTiming& timing = effect()->NormalizedTiming();
   bool boundary_aligned = EffectivePlaybackRate() >= 0
@@ -2791,17 +2796,17 @@ void Animation::StartAnimationOnCompositor(
 
   To<KeyframeEffect>(content_.Get())
       ->StartAnimationOnCompositor(
-          compositor_group_, start_time_s, hold_time, EffectivePlaybackRate(),
+          compositor_group_, start_time, hold_time, EffectivePlaybackRate(),
           /*compositor_animation=*/nullptr,
           timeline()->IsMonotonicallyIncreasing(), boundary_aligned);
 }
 
-Animation::NativePaintWorkletReasons Animation::GetNativePaintWorkletReasons()
+Animation::DeferredCompositingReasons Animation::GetDeferredCompositingReasons()
     const {
-  if (native_paint_worklet_reasons_) {
-    return native_paint_worklet_reasons_.value();
+  if (deferred_compositing_reasons_) {
+    return deferred_compositing_reasons_.value();
   }
-  NativePaintWorkletReasons reasons = kNoPaintWorklet;
+  DeferredCompositingReasons reasons = kNoPaintWorklet;
   if (const KeyframeEffect* keyframe_effect =
           DynamicTo<KeyframeEffect>(effect())) {
     // Suppress composited background color animations when in forced colors
@@ -2823,7 +2828,7 @@ Animation::NativePaintWorkletReasons Animation::GetNativePaintWorkletReasons()
       reasons |= kClipPathPaintWorklet;
     }
   }
-  native_paint_worklet_reasons_ = reasons;
+  deferred_compositing_reasons_ = reasons;
   return reasons;
 }
 
@@ -3413,8 +3418,8 @@ void Animation::UpdateIfNecessary() {
 }
 
 void Animation::EffectInvalidated() {
-  prior_native_paint_worklet_reasons_ = native_paint_worklet_reasons_;
-  native_paint_worklet_reasons_ = std::nullopt;
+  prior_deferred_compositing_reasons_ = deferred_compositing_reasons_;
+  deferred_compositing_reasons_ = std::nullopt;
 
   SetOutdated();
   UpdateFinishedState(UpdateType::kContinuous, NotificationType::kAsync);
@@ -3898,16 +3903,15 @@ V8ReplaceState Animation::replaceState() {
 
 // https://www.w3.org/TR/web-animations-1/#dom-animation-commitstyles
 void Animation::commitStyles(ExceptionState& exception_state) {
-  Element* target = content_ && content_->IsKeyframeEffect()
-                        ? To<KeyframeEffect>(effect())->target()
-                        : nullptr;
+  auto* keyframe_effect = DynamicTo<KeyframeEffect>(content_.Get());
+  Element* target = keyframe_effect ? keyframe_effect->target() : nullptr;
 
   // 1. If target is not an element capable of having a style attribute
   //    (for example, it is a pseudo-element or is an element in a document
   //    format for which style attributes are not defined) throw a
   //    "NoModificationAllowedError" DOMException and abort these steps.
   if (!target || !target->IsStyledElement() ||
-      !To<KeyframeEffect>(effect())->pseudoElement().empty()) {
+      target != keyframe_effect->EffectTarget()) {
     exception_state.ThrowDOMException(
         DOMExceptionCode::kNoModificationAllowedError,
         "Animation not associated with a styled element");
@@ -3999,26 +4003,26 @@ void Animation::UpdateCompositedPaintStatus(CompositorPendingReason reason) {
   // Calling Animation::setEffect can result in a change to the animation
   // effect target. In such cases, we need to update the composited paint
   // status on the old target.
-  if (prior_native_paint_worklet_target_) {
+  if (prior_deferred_compositing_target_) {
     ElementAnimations* element_animations =
-        prior_native_paint_worklet_target_->GetElementAnimations();
+        prior_deferred_compositing_target_->GetElementAnimations();
     if (element_animations) {
       // Possible to not have element animations on the old target if the
       // effect change introduced ahead of a style update.
       element_animations->RecalcCompositedStatus(
-          prior_native_paint_worklet_target_, reason);
+          prior_deferred_compositing_target_, reason);
     }
-    prior_native_paint_worklet_target_ = nullptr;
+    prior_deferred_compositing_target_ = nullptr;
   }
 
-  if (GetNativePaintWorkletReasons() == Animation::kNoPaintWorklet) {
-    if (!prior_native_paint_worklet_reasons_ ||
-        prior_native_paint_worklet_reasons_ == Animation::kNoPaintWorklet) {
+  if (GetDeferredCompositingReasons() == Animation::kNoPaintWorklet) {
+    if (!prior_deferred_compositing_reasons_ ||
+        prior_deferred_compositing_reasons_ == Animation::kNoPaintWorklet) {
       return;
     }
   }
 
-  prior_native_paint_worklet_reasons_ = GetNativePaintWorkletReasons();
+  prior_deferred_compositing_reasons_ = GetDeferredCompositingReasons();
 
   KeyframeEffect* keyframe_effect = DynamicTo<KeyframeEffect>(content_.Get());
   if (!keyframe_effect) {
@@ -4050,7 +4054,7 @@ void Animation::Trace(Visitor* visitor) const {
   visitor->Trace(compositor_animation_);
   visitor->Trace(style_dependent_range_start_);
   visitor->Trace(style_dependent_range_end_);
-  visitor->Trace(prior_native_paint_worklet_target_);
+  visitor->Trace(prior_deferred_compositing_target_);
   visitor->Trace(triggers_);
   visitor->Trace(compositing_decision_);
   EventTarget::Trace(visitor);

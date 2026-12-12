@@ -123,8 +123,6 @@
 #include "chrome/browser/ui/webui/ash/set_time/set_time_ui.h"
 #include "chrome/browser/ui/webui/ash/settings/os_settings_ui.h"
 #include "chrome/browser/ui/webui/ash/skyvault/local_files_migration_ui.h"
-#include "chrome/browser/ui/webui/ash/slow/slow_trace_ui.h"
-#include "chrome/browser/ui/webui/ash/slow/slow_ui.h"
 #include "chrome/browser/ui/webui/ash/smb_shares/smb_credentials_dialog.h"
 #include "chrome/browser/ui/webui/ash/smb_shares/smb_share_dialog.h"
 #include "chrome/browser/ui/webui/ash/sys_internals/sys_internals_ui.h"
@@ -352,8 +350,7 @@ std::unique_ptr<content::WebUIConfig> MakeOSFeedbackUIConfig(
          const GURL& url) -> std::unique_ptr<content::WebUIController> {
         auto delegate = std::make_unique<ChromeOsFeedbackDelegate>(web_ui);
         return std::make_unique<OSFeedbackUI>(
-            web_ui, std::move(delegate),
-            std::string(application_locale_storage->GetTag().tag_string()));
+            web_ui, std::move(delegate), application_locale_storage->GetTag());
       },
       base::Unretained(application_locale_storage));
 
@@ -624,9 +621,6 @@ void AshWebUIConfigManager::RegisterWebUIConfigs() {
                  /*is_stateful=*/true);
   AddWebUIConfig(std::make_unique<ShortcutCustomizationAppUIConfig>(),
                  /*is_stateful=*/false);
-  AddWebUIConfig(std::make_unique<SlowTraceControllerConfig>(),
-                 /*is_stateful=*/false);
-  AddWebUIConfig(std::make_unique<SlowUIConfig>(), /*is_stateful=*/false);
   AddWebUIConfig(std::make_unique<smb_dialog::SmbCredentialsDialogUIConfig>(),
                  /*is_stateful=*/false);
   AddWebUIConfig(std::make_unique<smb_dialog::SmbShareDialogUIConfig>(),

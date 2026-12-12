@@ -15,7 +15,9 @@
 #import "components/policy/core/browser/signin/profile_separation_policies.h"
 #import "components/policy/core/browser/signin/user_cloud_signin_restriction_policy_fetcher.h"
 #import "components/signin/public/identity_manager/identity_manager.h"
+#import "components/signin/public/identity_manager/tribool.h"
 #import "components/sync/service/sync_service.h"
+#import "google_apis/gaia/core_account_id.h"
 #import "google_apis/gaia/gaia_id.h"
 #import "ios/chrome/app/change_profile_commands.h"
 #import "ios/chrome/app/change_profile_continuation.h"
@@ -128,13 +130,15 @@ policy::ProfileSeparationPolicies GetFakePolicyResponseForTesting() {
 }
 
 - (void)interrupt {
+  _delegate = nil;
+  [super interrupt];
   [self stopAgeMismatchSignoutCoordinator];
   [self stopManagedConfirmation];
-  _delegate = nil;
-  [self stopWatchdogTimer];
+  [self stopLeavingPrimaryAccountConfirmationDialog];
   [self stopReauthCoordinator];
   [_canSignInToChromeCapabilitiesFetcher shutdown];
   _canSignInToChromeCapabilitiesFetcher = nil;
+  _accountLevelSigninRestrictionPolicyFetcher.reset();
 }
 
 - (void)reauthIdentity:(id<SystemIdentity>)identity
@@ -221,21 +225,22 @@ policy::ProfileSeparationPolicies GetFakePolicyResponseForTesting() {
 - (void)fetchCanSignInToChromeCapability:(id<SystemIdentity>)identity
                                  profile:(ProfileIOS*)profile {
   CHECK(!_canSignInToChromeCapabilitiesFetcher);
-  _canSignInToChromeCapabilitiesFetcher =
-      [[AgeMismatchCapabilitiesFetcher alloc]
-          initWithIdentityManager:IdentityManagerFactory::GetForProfile(
-                                      profile)];
-
   __weak __typeof(self) weakSelf = self;
   CoreAccountId accountId = CoreAccountId::FromGaiaId([identity gaiaId]);
+  _canSignInToChromeCapabilitiesFetcher =
+      [[AgeMismatchCapabilitiesFetcher alloc]
+          initWithIdentityManager:IdentityManagerFactory::GetForProfile(profile)
+                          account:accountId
+                         callback:base::BindOnce(
+                                      [](__typeof(self) strong_self,
+                                         signin::Tribool result) {
+                                        [strong_self
+                                            didFetchCanSignInToChromeCapability:
+                                                result];
+                                      },
+                                      weakSelf)];
   [_canSignInToChromeCapabilitiesFetcher
-      startFetchingCanSignInToChromeCapabilityWithCallback:
-          base::BindOnce(
-              [](__typeof(self) strong_self, signin::Tribool result) {
-                [strong_self didFetchCanSignInToChromeCapability:result];
-              },
-              weakSelf)
-                                                forAccount:accountId];
+      startFetchingCanSignInToChromeCapability];
 }
 
 - (void)fetchProfileSeparationPolicies:(ProfileIOS*)profile
@@ -411,10 +416,14 @@ policy::ProfileSeparationPolicies GetFakePolicyResponseForTesting() {
   _managedConfirmationScreenCoordinator = nil;
 }
 
-// Called when `_leavingPrimaryAccountConfirmationDialogCoordinator` is done.
-- (void)leavingPrimaryAccountConfirmationDone:(BOOL)continueFlow {
+- (void)stopLeavingPrimaryAccountConfirmationDialog {
   [_leavingPrimaryAccountConfirmationDialogCoordinator stop];
   _leavingPrimaryAccountConfirmationDialogCoordinator = nil;
+}
+
+// Called when `_leavingPrimaryAccountConfirmationDialogCoordinator` is done.
+- (void)leavingPrimaryAccountConfirmationDone:(BOOL)continueFlow {
+  [self stopLeavingPrimaryAccountConfirmationDialog];
   [_delegate authenticationFlowPerformer:self
           didAcceptToLeavePrimaryAccount:continueFlow];
 }

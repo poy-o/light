@@ -37,6 +37,8 @@ base::span<const std::string_view> GetChromeUrlsForTest() {
       "chrome://actor-internals",
       "chrome://actor-overlay",
       "chrome://actor-task-side-panel.top-chrome",
+      "chrome://agent-permission-prompt",
+      "chrome://agents-flyout.top-chrome",
       "chrome://autofill-ml-internals",
       "chrome://autofill-internals",
 
@@ -104,7 +106,6 @@ base::span<const std::string_view> GetChromeUrlsForTest() {
       "chrome://history",
       "chrome://history-clusters-internals",
       "chrome://history-clusters-side-panel.top-chrome",
-      "chrome://history-side-panel.top-chrome",
       "chrome://indexeddb-internals",
       "chrome://infobar-internals",
 #if !BUILDFLAG(IS_ANDROID)
@@ -260,7 +261,6 @@ base::span<const std::string_view> GetChromeUrlsForTest() {
       "chrome://set-time",
       "chrome://shimless-rma",
       "chrome://shortcut-customization",
-      "chrome://slow",
       "chrome://smb-credentials-dialog",
       "chrome://smb-share-dialog",
       "chrome://urgent-password-expiry-notification",
@@ -333,6 +333,7 @@ base::span<const std::string_view> GetUntestedChromeUrlsForTest() {
       "chrome://glic",
       "chrome://glic-fre",
       "chrome://glic-experimental-opt-in",
+      "chrome://glic-tab-picker",
       "chrome-untrusted://glic",
       "chrome://history-sync-optin",
       // Not a valid URL; only internals/session-service is valid.
@@ -443,7 +444,6 @@ base::span<const std::string_view> GetUntestedChromeUrlsForTest() {
       "chrome://sanitize",
       "chrome://security-curtain",
       "chrome://sensor-info",
-      "chrome://slow_trace",
       "chrome://status-area-internals",
       "chrome://vc-background",
       "chrome://vm",

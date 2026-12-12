@@ -5,6 +5,7 @@
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_coordinator.h"
 
 #import "base/callback_list.h"
+#import "base/check_op.h"
 #import "base/feature_list.h"
 #import "base/metrics/field_trial_params.h"
 #import "base/metrics/histogram_functions.h"
@@ -32,6 +33,7 @@
 #import "components/safety_check/safety_check_pref_names.h"
 #import "components/search/search.h"
 #import "components/search_engines/template_url_service.h"
+#import "components/segmentation_platform/embedder/home_modules/tips_manager/signal_constants.h"
 #import "components/signin/public/base/consent_level.h"
 #import "components/signin/public/base/signin_metrics.h"
 #import "components/signin/public/identity_manager/identity_manager.h"
@@ -76,7 +78,6 @@
 #import "ios/chrome/browser/content_suggestions/ui/content_suggestions_consumer.h"
 #import "ios/chrome/browser/content_suggestions/ui/content_suggestions_view_controller.h"
 #import "ios/chrome/browser/context_menu/ui_bundled/link_preview/link_preview_coordinator.h"
-#import "ios/chrome/browser/default_browser/model/utils.h"
 #import "ios/chrome/browser/discover_feed/model/discover_feed_observer_bridge.h"
 #import "ios/chrome/browser/discover_feed/model/discover_feed_service.h"
 #import "ios/chrome/browser/discover_feed/model/discover_feed_service_factory.h"
@@ -137,7 +138,6 @@
 #import "ios/chrome/browser/omnibox/model/placeholder_service/placeholder_service_factory.h"
 #import "ios/chrome/browser/overscroll_actions/ui_bundled/overscroll_actions_controller.h"
 #import "ios/chrome/browser/policy/model/policy_util.h"
-#import "ios/chrome/browser/popup_menu/overflow_menu/public/features.h"
 #import "ios/chrome/browser/safari_data_import/coordinator/safari_data_import_child_coordinator_delegate.h"
 #import "ios/chrome/browser/safari_data_import/coordinator/safari_data_import_export_coordinator.h"
 #import "ios/chrome/browser/search_engines/model/template_url_service_factory.h"
@@ -171,6 +171,7 @@
 #import "ios/chrome/browser/shared/ui/util/uikit_ui_util.h"
 #import "ios/chrome/browser/shared/ui/util/util_swift.h"
 #import "ios/chrome/browser/sharing/ui_bundled/sharing_coordinator.h"
+#import "ios/chrome/browser/sharing/ui_bundled/sharing_coordinator_delegate.h"
 #import "ios/chrome/browser/sharing/ui_bundled/sharing_params.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
@@ -182,6 +183,8 @@
 #import "ios/chrome/browser/signin/model/system_identity_manager.h"
 #import "ios/chrome/browser/supervised_user/model/family_link_user_capabilities_observer_bridge.h"
 #import "ios/chrome/browser/sync/model/sync_service_factory.h"
+#import "ios/chrome/browser/tips_manager/model/tips_manager_ios.h"
+#import "ios/chrome/browser/tips_manager/model/tips_manager_ios_factory.h"
 #import "ios/chrome/browser/toolbar/legacy/ui_bundled/public/fakebox_focuser.h"
 #import "ios/chrome/browser/toolbar/tab_group/coordinator/tab_group_indicator_coordinator.h"
 #import "ios/chrome/browser/url_loading/model/url_loading_browser_agent.h"
@@ -224,6 +227,7 @@
                                      ProfileStateObserver,
                                      SafariDataImportChildCoordinatorDelegate,
                                      SceneStateObserver,
+                                     SharingCoordinatorDelegate,
                                      TabGridStateObserving> {
   // Observes changes in the IdentityManager.
   std::unique_ptr<signin::IdentityManagerObserverBridge>
@@ -1288,7 +1292,6 @@
 }
 
 - (void)customizationMenuWasTapped:(UIView*)customizationMenu {
-  CHECK(!IsOverflowMenuHomeCustomizationEntrypointEnabled());
   if (_customizationCoordinator) {
     // The menu is already opened, so tapping an entrypoint again should close
     // it.
@@ -1298,21 +1301,6 @@
 
   // Hide the 'new' badge for the current session after being tapped.
   [self.headerView hideBadgeOnCustomizationMenu];
-
-  [self.NTPMetricsRecorder recordHomeCustomizationMenuOpenedFromEntrypoint:
-                               HomeCustomizationEntrypoint::kMain];
-  [self.contentSuggestionsCoordinator didOpenMainCustomizationMenu];
-  [self openCustomizationMenuAtPage:CustomizationMenuPage::kMain animated:YES];
-}
-
-- (void)customizationMenuWasTapped {
-  CHECK(IsOverflowMenuHomeCustomizationEntrypointEnabled());
-  if (_customizationCoordinator) {
-    // The menu is already opened, so tapping an entrypoint again should close
-    // it.
-    [self dismissCustomizationMenu];
-    return;
-  }
 
   [self.NTPMetricsRecorder recordHomeCustomizationMenuOpenedFromEntrypoint:
                                HomeCustomizationEntrypoint::kMain];
@@ -1461,12 +1449,13 @@
                                    title:title
                                 scenario:SharingScenario::MostVisitedEntry];
   UIViewController* baseVC = [self activeViewController];
-  [_sharingCoordinator stop];
+  [self stopSharingCoordinator];
   _sharingCoordinator =
       [[SharingCoordinator alloc] initWithBaseViewController:baseVC
                                                      browser:self.browser
                                                       params:params
                                                   sourceItem:view];
+  _sharingCoordinator.delegate = self;
   [_sharingCoordinator start];
 }
 
@@ -1816,6 +1805,7 @@
     RecordHomeAction(IOSHomeActionType::kAimInMostVisited,
                      [self isStartSurface]);
     [self.NTPMetricsRecorder recordAIMButtonTapped];
+    [self notifyAIModeUsedSignal];
   }
 }
 
@@ -1823,6 +1813,8 @@
   RecordHomeAction(IOSHomeActionType::kStandaloneAIMModule,
                    [self isStartSurface]);
   [self.NTPMetricsRecorder recordAIMButtonTapped];
+  [self notifyAIModeUsedSignal];
+  [self launchAIM];
 }
 
 - (void)shortcutTileOpened {
@@ -2038,7 +2030,29 @@
   [self stopAccountMenuCoordinator];
 }
 
+#pragma mark - SharingCoordinatorDelegate
+
+- (void)sharingCoordinatorShouldStop:(SharingCoordinator*)coordinator {
+  CHECK_EQ(_sharingCoordinator, coordinator);
+  [self stopSharingCoordinator];
+}
+
 #pragma mark - Private
+
+// Notifies `TipsManagerIOS` that the user engaged with AI Mode.
+- (void)notifyAIModeUsedSignal {
+  ProfileIOS* profile = self.profile;
+  if (!profile || profile->IsOffTheRecord()) {
+    return;
+  }
+  // `TipsManagerIOS` can be null in unit tests where its factory is not
+  // registered.
+  if (TipsManagerIOS* tipsManager =
+          TipsManagerIOSFactory::GetForProfile(profile)) {
+    tipsManager->NotifySignal(
+        segmentation_platform::tips_manager::signals::kAIModeUsed);
+  }
+}
 
 // Called when the browser view's visibility state changes.
 - (void)browserViewDidChangeToVisibilityState:
@@ -2056,8 +2070,15 @@
   }
 }
 
-// Evaluates and triggers a contextual default browser promo if eligible.
+// Notifies the presenter of a contextual default browser promo opportunity.
 - (void)maybeShowContextualDefaultBrowserPromo {
+  // Contextual default browser promos are only shown in regular browsers; the
+  // Feature Engagement Tracker is redirected to the regular profile in
+  // Incognito, so an Incognito NTP must not trigger or consume the promo.
+  if ([self isOffTheRecord]) {
+    return;
+  }
+
   CommandDispatcher* dispatcher = self.browser->GetCommandDispatcher();
   if (![dispatcher
           dispatchingForProtocol:@protocol(
@@ -2065,11 +2086,21 @@
     return;
   }
 
-  id<ContextualDefaultBrowserPromoCommands> promoHandler =
-      HandlerForProtocol(dispatcher, ContextualDefaultBrowserPromoCommands);
-  feature_engagement::Tracker* tracker =
-      feature_engagement::TrackerFactory::GetForProfile(self.profile);
-  MaybeShowContextualDefaultBrowserPromo(tracker, promoHandler);
+  [HandlerForProtocol(dispatcher, ContextualDefaultBrowserPromoCommands)
+      maybeShowContextualDefaultBrowserPromo];
+}
+
+// Opens the AIM experience via composebox if eligible, otherwise via web.
+- (void)launchAIM {
+  if ([self canFocusComposeboxForAIM]) {
+    ComposeboxFocusParams* params = [[ComposeboxFocusParams alloc]
+        initWithEntrypoint:ComposeboxEntrypoint::kNTPAIMButton];
+
+    ShowComposebox(self.browser, params);
+    return;
+  }
+
+  [self openAIMWeb];
 }
 
 // Opens the AIM web page.
@@ -2090,6 +2121,7 @@
 }
 
 - (void)stopSharingCoordinator {
+  _sharingCoordinator.delegate = nil;
   [_sharingCoordinator stop];
   _sharingCoordinator = nil;
 }
@@ -2678,16 +2710,8 @@
 - (void)openAIM {
   RecordHomeAction(IOSHomeActionType::kQuickActionAIM, [self isStartSurface]);
   [self.NTPMetricsRecorder recordAIMButtonTapped];
-
-  if ([self canFocusComposeboxForAIM]) {
-    ComposeboxFocusParams* params = [[ComposeboxFocusParams alloc]
-        initWithEntrypoint:ComposeboxEntrypoint::kNTPAIMButton];
-
-    ShowComposebox(self.browser, params);
-    return;
-  }
-
-  [self openAIMWeb];
+  [self notifyAIModeUsedSignal];
+  [self launchAIM];
 }
 
 - (void)openAIMImageGeneration {
@@ -2815,10 +2839,7 @@
   _safariDataImportExportCoordinator = nil;
 }
 
-- (void)showHomeBackgroundCustomizationPromoWithUIHandler:
-            (id<PromosManagerUIHandler>)uiHandler
-                                shouldAlertFETOfDismissal:
-                                    (BOOL)shouldAlertFETOfDismissal {
+- (void)showHomeBackgroundCustomizationPromo {
   // The promo includes an in-product help bubble for the menu button itself.
   if (self.browser) {
     [HandlerForProtocol(self.browser->GetCommandDispatcher(), HelpCommands)
@@ -2826,30 +2847,24 @@
                                          kHomeBackgroundCustomization];
   }
 
-  if (_customizationCoordinator) {
-    // Make sure to alert the coordinator if user education is active, so it
-    // can alert the Feature Engagement Tracker on dismissal.
-    _customizationCoordinator.openedForUserEducation =
-        shouldAlertFETOfDismissal;
-    _customizationCoordinator.promosManagerUIHandler = uiHandler;
-    return;
+  if (!_customizationCoordinator) {
+    // Hide the 'new' badge for the current session after being tapped.
+    [self.headerView hideBadgeOnCustomizationMenu];
+
+    [self.NTPMetricsRecorder recordHomeCustomizationMenuOpenedFromEntrypoint:
+                                 HomeCustomizationEntrypoint::kPromo];
+
+    // Apply and store the cached ephemeral theme if no custom background or
+    // color theme is currently set.
+    [self maybeApplyEphemeralTheme];
+
+    [self openCustomizationMenuAtPage:CustomizationMenuPage::kMain
+                             animated:YES];
   }
 
-  // Hide the 'new' badge for the current session after being tapped.
-  [self.headerView hideBadgeOnCustomizationMenu];
-
-  [self.NTPMetricsRecorder recordHomeCustomizationMenuOpenedFromEntrypoint:
-                               HomeCustomizationEntrypoint::kPromo];
-
-  // Apply and store the cached ephemeral theme if no custom background or
-  // color theme is currently set.
-  [self maybeApplyEphemeralTheme];
-
-  [self openCustomizationMenuAtPage:CustomizationMenuPage::kMain animated:YES];
-  // Make sure to alert the coordinator if user education is active, so it can
-  // alert the Feature Engagement Tracker on dismissal.
-  _customizationCoordinator.openedForUserEducation = shouldAlertFETOfDismissal;
-  _customizationCoordinator.promosManagerUIHandler = uiHandler;
+  // Make sure to alert the coordinator that user education is active, so it can
+  // report the dismissal of the promo to the Promos Manager.
+  _customizationCoordinator.openedForUserEducation = YES;
 }
 
 #pragma mark - ComposeboxPickerPresenterDelegate

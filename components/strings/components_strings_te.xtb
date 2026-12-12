@@ -138,7 +138,6 @@
 <translation id="1227224963052638717">తెలియని విధానం.</translation>
 <translation id="1227677022489889280">తరలించడానికి కారణాన్ని పేర్కొనండి (అవసరం)</translation>
 <translation id="1228893227497259893">ఎంటిటీ ఐడెంటిఫైయర్ చెల్లదు</translation>
-<translation id="122989279399348496">మీరు సైన్ ఇన్ చేసి ఉండగా, సపోర్ట్ ఉన్న సైట్‌లలో <ph name="DOMAIN" />, <ph name="EMAIL" />‌ను నిర్ధారించగలదు, కాబట్టి మీరు ఇన్‌బాక్స్‌ను చెక్ చేయాల్సిన అవసరం లేదు</translation>
 <translation id="1230244617745022071"><ph name="SOURCE" /> (ఆటోమేటిక్‌గా గుర్తించబడింది)</translation>
 <translation id="1232569758102978740">శీర్షికలేనిది</translation>
 <translation id="1234539281285007945"><ph name="FIELD_1" /> అవసరం</translation>
@@ -199,7 +198,6 @@
 <translation id="1333745675627230582">Chrome Dino గేమ్‌ను ఆడండి</translation>
 <translation id="1333989956347591814">మీ యాక్టివిటీ వీటికి లేదా వీరికి <ph name="BEGIN_EMPHASIS" />ఇప్పటికీ కనిపించవచ్చు<ph name="END_EMPHASIS" />: <ph name="BEGIN_LIST" /> <ph name="LIST_ITEM" />మీరు తెరిచే వెబ్‌సైట్‌లు<ph name="LIST_ITEM" />మీరు ఉద్యోగం చేస్తోన్న సంస్థ లేదా స్కూల్ అడ్మిన్<ph name="LIST_ITEM" />మీ ఇంటర్నెట్ సర్వీస్ ప్రొవైడర్<ph name="END_LIST" /></translation>
 <translation id="133753543318803399">జారీ చేసిన దేశం</translation>
-<translation id="1337692097987160377">ఈ ట్యాబ్‌ను షేర్ చేయి</translation>
 <translation id="1339601241726513588">నమోదిత డొమైన్:</translation>
 <translation id="1340482604681802745">పికప్ అడ్రస్‌</translation>
 <translation id="1343830902827845050">Chromeకు సైన్ ఇన్ చేయండి</translation>
@@ -542,7 +540,6 @@
 <translation id="1919367280705858090">నిర్దిష్ట ఎర్రర్ మెసేజ్‌కు సంబంధించిన సహాయం పొందండి</translation>
 <translation id="1919526244108283799">400 x 600 మి.మీ.</translation>
 <translation id="192020519938775529">{COUNT,plural, =0{ఏమీ లేవు}=1{1 సైట్}other{# సైట్‌లు}}</translation>
-<translation id="192095259937375524">'ఈ ట్యాబ్‌ను షేర్ చేయండి' బటన్, 'లింక్‌ను షేర్ చేయడం', 'QR కోడ్‌ను క్రియేట్ చేయడం', 'ప్రసారం చేయడం' ఇంకా మరెన్నో ఆప్షన్‌ల ద్వారా ఈ ట్యాబ్‌ను షేర్ చేయడానికి దీన్ని యాక్టివేట్ చేయండి</translation>
 <translation id="1924727005275031552">కొత్త</translation>
 <translation id="1927930548546198515">మీరు ఈ ఫీచర్‌ను ఉపయోగించే తీరును Chrome లాగ్ చేస్తుంది. ఇందులో మీ రిక్వెస్ట్‌లను, అలాగే సూచనలను అంగీకరించినప్పుడు లేదా విస్మరించినప్పుడు ప్రవర్తన వంటి వివరాలు ఉంటాయి</translation>
 <translation id="1932098463447129402">ముందు కాదు</translation>
@@ -856,6 +853,7 @@
 <translation id="2413528052993050574">ఈ సర్వర్ <ph name="DOMAIN" /> అని నిరూపించుకోలేకపోయింది; దీని భద్రతా ప్రమాణపత్రం ఉపసంహరించబడి ఉండవచ్చు. ఇది తప్పుగా కాన్ఫిగర్ చేయడం వలన లేదా దాడిచేసే వ్యక్తి మీ కనెక్షన్‌కు అంతరాయం కలిగించడం వలన జరిగి ఉండవచ్చు.</translation>
 <translation id="2414676293664737497">మార్క్‌డౌన్</translation>
 <translation id="2414886740292270097">ముదురు</translation>
+<translation id="2425492359998362660">సంతకం లేనిది</translation>
 <translation id="2429702686644080813">మీ వీడియోను సేవ్ చేయడానికి సైన్ ఇన్ చేయండి</translation>
 <translation id="2429716554270894715">ఫ్యాబ్రిక్ (వాటర్‌ప్రూఫ్)</translation>
 <translation id="2436186046335138073">అన్ని <ph name="PROTOCOL" /> లింక్‌లను తెరవడానికి <ph name="HANDLER_HOSTNAME" />ను అనుమతించాలా?</translation>
@@ -1019,6 +1017,7 @@
 <translation id="2679659833697380">మీ సమాచారాన్ని మీ డివైజ్‌లో సేవ్ చేశారు</translation>
 <translation id="2683195745483370038">ఇతర ఫలితాలు కనుగొనబడ్డాయి</translation>
 <translation id="2686919536310834199">ఫీడ్‌బ్యాక్‌ను పంపండి, రాయడంలో అది నాకు సహాయపడగలదు.</translation>
+<translation id="2687416458665007743">సెట్టింగ్‌లలో మరింత తెలుసుకోండి, మేనేజ్ చేయండి</translation>
 <translation id="2687555958734450033">సరిపోయేలా అమర్చు</translation>
 <translation id="2688186765492306706">500 x 760 మి.మీ.</translation>
 <translation id="2688969097326701645">అవును, కొనసాగించండి</translation>
@@ -1169,6 +1168,7 @@
 <translation id="2962073860865348475">12 x 18 అంగుళాలు</translation>
 <translation id="2965779286557330949">మరికొన్ని సెకన్లు మాత్రమే...</translation>
 <translation id="2967098518029543669">దీనిని మీ Google ఖాతాలో సేవ్ చేయండి</translation>
+<translation id="2970246374182665350">మీరు సైన్ ఇన్ చేసి ఉన్నప్పుడు, సపోర్ట్ ఉన్న సైట్‌లలో <ph name="DOMAIN" /> మీ <ph name="EMAIL" />‌ను నిర్ధారించగలదు, దీనివల్ల మీరు ఇన్‌బాక్స్‌ను చెక్ చేయాల్సిన అవసరం ఉండదు. <ph name="SETTINGS_LINK" /></translation>
 <translation id="2972581237482394796">&amp;పునరావృతం</translation>
 <translation id="2974468223369775963">ఈ IBANను మీ Google ఖాతాలో సేవ్ చేయడం సాధ్యం కాలేదు. బదులుగా, ఈ పరికరంలోని Chromeలో సేవ్ అయింది. తర్వాతిసారి మీరు IBANను ఉపయోగించేటప్పుడు Chrome మళ్లీ మిమ్మల్ని అడుగుతుంది.</translation>
 <translation id="297667759942911166">ట్యాబ్ గ్రూప్‌లలో సహకరించండి</translation>
@@ -1307,7 +1307,6 @@
 <translation id="3196374699162453920">బుకింగ్ కోడ్</translation>
 <translation id="3196902089458890316">మరింత మెరుగైన సమాధానాల కోసం, ఎల్లప్పుడూ రిలవెంట్ (సందర్భోచిత) ట్యాబ్‌లను షేర్ చేయాలా?</translation>
 <translation id="3197136577151645743">మీరు ఈ డివైజ్‌ను యాక్టివ్‌గా ఉపయోగించే సమయాలను తెలుసుకోవడానికి సైట్ అనుమతి అడగవచ్చు</translation>
-<translation id="3201749168732432347">ఆఫర్‌లు, లాయల్టీ కార్డ్‌లు</translation>
 <translation id="3202497928925179914"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />, Chrome సెట్టింగ్‌లలో మీరు ఏ సమాచారాన్ని సింక్ చేయాలనుకుంటున్నారో మేనేజ్ చేయడానికి 'Tab'ను నొక్కి, ఆపై 'Enter'ను నొక్కండి</translation>
 <translation id="3203025201812691413">URL ఖాళీగా ఉండకూడదు</translation>
 <translation id="320323717674993345">పేమెంట్‌ను రద్దు చేయండి</translation>
@@ -2099,7 +2098,6 @@
 <translation id="447665707681730621"><ph name="BUBBLE_MESSAGE" />. <ph name="LEARN_MORE_TEXT" /></translation>
 <translation id="4477350412780666475">తర్వాతి ట్రాక్</translation>
 <translation id="4480760608050410381">MP4 వీడియో</translation>
-<translation id="4487815908577379452">ఆఫర్లను, లాయల్టీ కార్డ్‌లను ఫిల్ చేయండి</translation>
 <translation id="4489023393592172404">ఎన్వలప్ కాకు 4</translation>
 <translation id="4489977488133295402">పేమెంట్ ఆప్షన్‌లను ఆటోఫిల్ చేయడానికి ఇది మీరేనని వెరిఫై చేయండి</translation>
 <translation id="4490717597759821841">A7</translation>
@@ -2911,6 +2909,7 @@
 <translation id="5841007907672481419"><ph name="TYPE_1" /> నుండి</translation>
 <translation id="5843987376989109187">ఈ భాషకు ఇంకా సపోర్ట్ లేదు.
     <ph name="BEGIN_LINK" />మరింత తెలుసుకోండి<ph name="END_LINK" /></translation>
+<translation id="5847430652732393677">మీ సంస్థ నెట్‌వర్క్ ట్రాఫిక్‌ను మానిటర్ చేస్తుంది</translation>
 <translation id="5848445080378515710">మీ ఆర్డర్‌ను రివ్యూ చేసిన తర్వాత, మీరు తప్పనిసరిగా సైన్ ఇన్ చేయాలి లేదా <ph name="BNPL_ISSUER_NAME" /> ఖాతాను క్రియేట్ చేయాలి. ఈ ఖాతా ఆటోమేటిక్‌గా Google Walletలో లింక్ అవుతుంది.</translation>
 <translation id="5848916806551637625">Pix ఖాతా <ph name="ACCOUNT_EMAIL" />‌కు లింక్ అవుతుంది. Pix కోడ్ డిటెక్షన్‌ను (గుర్తింపును) నిలిపివేయడానికి, <ph name="BEGIN_LINK1" />Chrome సెట్టింగ్స్‌<ph name="END_LINK1" />కు వెళ్లండి.</translation>
 <translation id="5851548754964597211">ట్యాబ్ లిస్ట్‌</translation>
@@ -3339,6 +3338,7 @@
 <translation id="654687379535971584"><ph name="ORIGIN" /> - <ph name="DESTINATION" /></translation>
 <translation id="6547208576736763147">ఎడమవైపు రెండు రంధ్రాలు</translation>
 <translation id="6550245281449521513">మౌస్ లాక్ అనుమతించబడదు</translation>
+<translation id="6550289909915742225">డీల్స్, రివార్డ్‌లు</translation>
 <translation id="6551737294564628267"><ph name="ATTRIBUTE_NAME" />, కొత్తది</translation>
 <translation id="6552244083450538912">మీ యాక్టివిటీ వీరికి కనిపించే అవకాశం ఉంది: మీరు సందర్శించే వెబ్‌సైట్‌లు, మీ ఎంప్లాయర్ లేదా స్కూల్, మీ ఇంటర్నెట్ సర్వీస్ ప్రొవైడర్</translation>
 <translation id="6552566579578780089">పేమెంట్‌లు</translation>
@@ -3827,7 +3827,6 @@
 <translation id="7399616692258236448">మీరు అనుమతించే సైట్‌లు మినహా అన్ని సైట్‌లకు లొకేషన్ రిక్వెస్ట్‌లు ఆటోమేటిక్‌గా బ్లాక్ చేయబడతాయి</translation>
 <translation id="7400418766976504921">URL</translation>
 <translation id="7402375256128852434">ఇటీవలి ట్యాబ్‌లను జోడించండి</translation>
-<translation id="7403392780200267761">'లింక్‌ను షేర్ చేయడం', 'QR కోడ్‌ను క్రియేట్ చేయడం', 'కాస్ట్ చేయడం' ఇంకా మరెన్నో ఆప్షన్‌ల ద్వారా ఈ ట్యాబ్‌ను షేర్ చేయండి</translation>
 <translation id="7403591733719184120">మీ <ph name="DEVICE_NAME" /> నిర్వహించబడుతోంది</translation>
 <translation id="7404785524901232736">{NUM_SOURCES,plural, =1{సూచనను తీసివేసాము. మీ ఒరిజినల్ సోర్స్ డిలీట్ అవ్వదు.}other{సూచనను తీసివేసాము. మీ ఒరిజినల్ సోర్స్‌లు డిలీట్ అవవు.}}</translation>
 <translation id="7405878640835614059">అదనపు ఫంక్షన్‌ల కోసం <ph name="ENROLLMENT_DOMAIN" /> అప్లికేషన్‌లను ఇన్‌స్టాల్ చేసింది. మీ డేటాలో కొంత భాగానికి ఎక్స్‌టెన్షన్‌లకు యాక్సెస్ ఉంటుంది.</translation>
@@ -4630,6 +4629,7 @@
 <translation id="8755125092386286553">A4x9</translation>
 <translation id="875657606603537618">పొందుపరచబడిన కంటెంట్</translation>
 <translation id="8757526089434340176">Google Pay ఆఫర్ అందుబాటులో ఉంది</translation>
+<translation id="8757610766390556726">డీల్స్, రివార్డ్‌లను ఫిల్ చేయండి</translation>
 <translation id="8758529215314160755">మీరు <ph name="BEGIN_LINK" />మీ Google ఖాతా<ph name="END_LINK" /> <ph name="ACCOUNT" />‌లో మీ పేరును ఎడిట్ చేయవచ్చు</translation>
 <translation id="8759274551635299824">ఈ కార్డ్ గడువు ముగిసింది</translation>
 <translation id="87601671197631245">ఈ సైట్ ఉపయోగిస్తున్న భద్రతా కాన్ఫిగరేషన్ గడువు ముగిసింది, దీని వలన మీరు మీ సమాచారాన్ని (ఉదాహరణకు, పాస్‌వర్డ్‌లు, మెసేజ్‌లు లేదా క్రెడిట్ కార్డ్‌లు) ఈ సైట్‌కు పంపించినప్పుడు అది బహిర్గతం అవ్వవచ్చు.</translation>
@@ -4780,7 +4780,6 @@
 <translation id="901834265349196618">ఈమెయిల్‌</translation>
 <translation id="90196294733273307">క్రెడిట్ కార్డ్ వివరాలతో కూడిన డైలాగ్ చూపబడింది</translation>
 <translation id="9020742383383852663">A8</translation>
-<translation id="9021429684248523859"><ph name="SHARE_THIS_PAGE_FOCUSED_FRIENDLY_MATCH_TEXT" />, 'లింక్‌ను షేర్ చేయడం', 'QR కోడ్‌ను క్రియేట్ చేయడం', 'కాస్ట్ చేయడం' ఇంకా మరెన్నో ఆప్షన్‌ల ద్వారా ఈ ట్యాబ్‌ను షేర్ చేయడానికి 'Tab'ను నొక్కి, ఆపై 'Enter'ను నొక్కండి</translation>
 <translation id="902590795160480390">PDFను లోడ్ చేస్తోంది</translation>
 <translation id="9026253329950610248">Google Sites</translation>
 <translation id="9027020981272345766">Chrome Enterprise Coreను ట్రై చేయండి</translation>

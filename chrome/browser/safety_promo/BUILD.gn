@@ -42,6 +42,10 @@ android_library("java") {
 
 android_resources("java_resources") {
   sources = [
+    "java/res/drawable-large/safety_promo_enhanced_safe_browsing_carousel_illustration.xml",
+    "java/res/drawable-large/safety_promo_history_quick_delete_carousel_illustration.xml",
+    "java/res/drawable-large/safety_promo_incognito_carousel_illustration.xml",
+    "java/res/drawable-large/safety_promo_password_manager_carousel_illustration.xml",
     "java/res/drawable/safety_promo_bottom_sheet_instructions_step_number_bg.xml",
     "java/res/drawable/safety_promo_carousel_illustration_bg.xml",
     "java/res/drawable/safety_promo_enhanced_safe_browsing_carousel_illustration.xml",
@@ -64,8 +68,11 @@ android_resources("java_resources") {
     "java/res/layout/safety_promo_fre_illustration_landscape_view.xml",
     "java/res/layout/safety_promo_fre_illustration_portrait_view.xml",
     "java/res/layout/safety_promo_show_me_how_bottom_sheet.xml",
+    "java/res/values-large/dimens.xml",
+    "java/res/values-large/integers.xml",
     "java/res/values-w600dp/dimens.xml",
     "java/res/values/dimens.xml",
+    "java/res/values/integers.xml",
   ]
   deps = [
     "//chrome/browser/ui/android/strings:ui_strings_grd",

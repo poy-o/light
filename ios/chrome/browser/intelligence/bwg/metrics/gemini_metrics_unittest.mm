@@ -636,8 +636,17 @@ TEST_F(GeminiMetricsTest, RecordContextualCueShown) {
       contextual_cueing::CueFormFactor::kAnchoredMessage, 2);
   histogram_tester_.ExpectBucketCount(kContextualCueShownCategoryHistogram,
                                       IOSContextualCueCategory::kUnknown, 1);
-  histogram_tester_.ExpectTotalCount(kContextualCueFormFactorShownHistogram, 3);
-  histogram_tester_.ExpectTotalCount(kContextualCueShownCategoryHistogram, 3);
+
+  RecordContextualCueShown(contextual_cueing::CueFormFactor::kChip,
+                           page_content_annotations::CategoryType::kTravel,
+                           std::nullopt);
+  histogram_tester_.ExpectBucketCount(kContextualCueFormFactorShownHistogram,
+                                      contextual_cueing::CueFormFactor::kChip,
+                                      2);
+  histogram_tester_.ExpectBucketCount(kContextualCueShownCategoryHistogram,
+                                      IOSContextualCueCategory::kTravel, 1);
+  histogram_tester_.ExpectTotalCount(kContextualCueFormFactorShownHistogram, 4);
+  histogram_tester_.ExpectTotalCount(kContextualCueShownCategoryHistogram, 4);
   histogram_tester_.ExpectTotalCount(kContextualCueShownLatencyHistogram, 1);
 }
 
@@ -688,13 +697,63 @@ TEST_F(GeminiMetricsTest, RecordContextualCueInteraction) {
   histogram_tester_.ExpectBucketCount(
       kContextualCueInteractionHistogram,
       contextual_cueing::ContextualCueingInteraction::kCueDismissed, 2);
-  histogram_tester_.ExpectTotalCount(kContextualCueInteractionHistogram, 4);
+
+  RecordContextualCueInteraction(
+      contextual_cueing::ContextualCueingInteraction::kCueClicked,
+      contextual_cueing::CueFormFactor::kChip,
+      page_content_annotations::CategoryType::kTravel);
+  histogram_tester_.ExpectBucketCount(
+      kContextualCueInteractionHistogram,
+      contextual_cueing::ContextualCueingInteraction::kCueClicked, 3);
+  histogram_tester_.ExpectBucketCount(
+      kContextualCueInteractionOmniboxChipHistogram,
+      contextual_cueing::ContextualCueingInteraction::kCueClicked, 2);
+  histogram_tester_.ExpectBucketCount(
+      kContextualCueInteractionTravelHistogram,
+      contextual_cueing::ContextualCueingInteraction::kCueClicked, 1);
+  histogram_tester_.ExpectTotalCount(kContextualCueInteractionHistogram, 5);
   histogram_tester_.ExpectTotalCount(kContextualCueInteractionInfobarHistogram,
                                      2);
   histogram_tester_.ExpectTotalCount(
-      kContextualCueInteractionOmniboxChipHistogram, 1);
+      kContextualCueInteractionOmniboxChipHistogram, 2);
   histogram_tester_.ExpectTotalCount(
       kContextualCueInteractionEducationHistogram, 1);
   histogram_tester_.ExpectTotalCount(kContextualCueInteractionShoppingHistogram,
                                      1);
+  histogram_tester_.ExpectTotalCount(kContextualCueInteractionTravelHistogram,
+                                     1);
+}
+
+// Tests that `RecordFirstRunConsentAction` records the user action, the
+// aggregate histogram, and the entry point in the per-action histogram.
+TEST_F(GeminiMetricsTest, RecordFirstRunConsentAction) {
+  RecordFirstRunConsentAction(IOSGeminiFirstRunAction::kAccept,
+                              gemini::EntryPoint::OverflowMenu);
+  RecordFirstRunConsentAction(IOSGeminiFirstRunAction::kDismiss,
+                              gemini::EntryPoint::ContextualCueChip);
+  RecordFirstRunConsentAction(IOSGeminiFirstRunAction::kLinkClick,
+                              gemini::EntryPoint::AIHub);
+
+  EXPECT_EQ(1,
+            user_action_tester_.GetActionCount("MobileGeminiFREConsentAccept"));
+  EXPECT_EQ(
+      1, user_action_tester_.GetActionCount("MobileGeminiFREConsentDismiss"));
+  EXPECT_EQ(
+      1, user_action_tester_.GetActionCount("MobileGeminiFREConsentLinkClick"));
+
+  histogram_tester_.ExpectBucketCount(kFirstRunConsentActionHistogram,
+                                      IOSGeminiFirstRunAction::kAccept, 1);
+  histogram_tester_.ExpectBucketCount(kFirstRunConsentActionHistogram,
+                                      IOSGeminiFirstRunAction::kDismiss, 1);
+  histogram_tester_.ExpectBucketCount(kFirstRunConsentActionHistogram,
+                                      IOSGeminiFirstRunAction::kLinkClick, 1);
+  histogram_tester_.ExpectTotalCount(kFirstRunConsentActionHistogram, 3);
+
+  histogram_tester_.ExpectUniqueSample(kFirstRunConsentActionAcceptHistogram,
+                                       gemini::EntryPoint::OverflowMenu, 1);
+  histogram_tester_.ExpectUniqueSample(kFirstRunConsentActionDismissHistogram,
+                                       gemini::EntryPoint::ContextualCueChip,
+                                       1);
+  histogram_tester_.ExpectUniqueSample(kFirstRunConsentActionLinkClickHistogram,
+                                       gemini::EntryPoint::AIHub, 1);
 }

@@ -21,6 +21,7 @@ import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.not;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.doNothing;
@@ -52,18 +53,22 @@ import org.mockito.junit.MockitoRule;
 
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.Token;
+import org.chromium.base.lifetime.Destroyable;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.Features.DisableFeatures;
+import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.base.test.util.Restriction;
 import org.chromium.base.test.util.UserActionTester;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.app.tabmodel.ArchivedTabModelOrchestrator;
+import org.chromium.chrome.browser.app.tabmodel.ArchivedTabModelOrchestrator.LeaseReason;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.layouts.LayoutTestUtils;
 import org.chromium.chrome.browser.profiles.Profile;
@@ -76,13 +81,13 @@ import org.chromium.chrome.browser.tabmodel.TabClosureParams;
 import org.chromium.chrome.browser.tabmodel.TabCreator;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tasks.tab_management.TabListEditorTestingRobot;
-import org.chromium.chrome.browser.tasks.tab_management.TabUiTestHelper;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
 import org.chromium.chrome.test.transit.hub.ArchivedTabsDialogStation;
 import org.chromium.chrome.test.transit.hub.RegularTabSwitcherStation;
+import org.chromium.chrome.test.transit.hub.UndoSnackbarFacility;
 import org.chromium.chrome.test.transit.page.WebPageStation;
 import org.chromium.chrome.test.util.ActivityTestUtils;
 import org.chromium.chrome.test.util.ChromeRenderTestRule;
@@ -139,6 +144,7 @@ public class ArchivedTabsDialogCoordinatorTest {
     private final TabListEditorTestingRobot mRobot = new TabListEditorTestingRobot();
 
     private Profile mProfile;
+    private @Nullable Destroyable mOrchestratorLease;
     private ArchivedTabModelOrchestrator mArchivedTabModelOrchestrator;
     private TabModel mArchivedTabModel;
     private TabCreator mRegularTabCreator;
@@ -179,12 +185,16 @@ public class ArchivedTabsDialogCoordinatorTest {
                     mProfile = cta.getProfileProviderSupplier().get().getOriginalProfile();
                     mRegularTabCreator = cta.getTabCreator(false);
                     mRegularTabModel = cta.getTabModelSelectorSupplier().get().getModel(false);
+                    mOrchestratorLease =
+                            ArchivedTabModelOrchestrator.acquireLease(
+                                    mProfile, LeaseReason.FOR_TESTING);
+                    assertNotNull(mOrchestratorLease);
                     mArchivedTabModelOrchestrator =
                             ArchivedTabModelOrchestrator.getForProfile(mProfile);
                     mTabArchiveSettings = mArchivedTabModelOrchestrator.getTabArchiveSettings();
                     mTabArchiveSettings.setShouldShowDialogIphForTesting(false);
                 });
-        waitForArchivedTabModelsToLoad(mArchivedTabModelOrchestrator);
+        CriteriaHelper.pollUiThread(() -> mArchivedTabModelOrchestrator.isTabStateInitialized());
         mArchivedTabModel = mArchivedTabModelOrchestrator.getTabModelSelector().getModel(false);
         mUserActionTester = new UserActionTester();
     }
@@ -206,6 +216,10 @@ public class ArchivedTabsDialogCoordinatorTest {
                     if (mTabArchiveSettings != null) {
                         mTabArchiveSettings.resetSettingsForTesting();
                     }
+                    if (mOrchestratorLease != null) {
+                        mOrchestratorLease.destroy();
+                        mOrchestratorLease = null;
+                    }
                 });
     }
 
@@ -225,6 +239,60 @@ public class ArchivedTabsDialogCoordinatorTest {
                 .verifyToolbarMenuItemState("Restore all", true)
                 .verifyToolbarMenuItemState("Select items", true)
                 .verifyToolbarMenuItemState("Settings", true);
+    }
+
+    @Test
+    @MediumTest
+    @EnableFeatures(ChromeFeatureList.ARCHIVED_TABS_TEARDOWN)
+    public void testOpenDialogAfterTeardown() {
+        addArchivedTab(new GURL("https://google.com"), "test 2");
+        CriteriaHelper.pollUiThread(() -> 1 == mTabArchiveSettings.getArchivedTabCount());
+        CriteriaHelper.pollUiThread(() -> mArchivedTabModelOrchestrator.isTabStateInitialized());
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    assertNotNull(mOrchestratorLease);
+                    mOrchestratorLease.destroy();
+                    mOrchestratorLease = null;
+                });
+
+        try {
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> {
+                        mArchivedTabModelOrchestrator.performTeardownForTesting();
+                        mArchivedTabModel = null;
+                    });
+            assertFalse(
+                    ThreadUtils.runOnUiThreadBlocking(
+                            () -> ArchivedTabModelOrchestrator.isInstantiatedForProfile(mProfile)));
+
+            RegularTabSwitcherStation tabSwitcherStation = mInitialPage.openRegularTabSwitcher();
+            assertFalse(
+                    ThreadUtils.runOnUiThreadBlocking(
+                            () -> ArchivedTabModelOrchestrator.isInstantiatedForProfile(mProfile)));
+
+            tabSwitcherStation.expectArchiveMessageCard().openArchivedTabsDialog();
+            onView(withText("1 inactive item")).check(matches(isDisplayed()));
+            mRobot.resultRobot.verifyTabListEditorIsVisible().verifyAdapterHasItemCount(1);
+        } finally {
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> {
+                        mOrchestratorLease =
+                                ArchivedTabModelOrchestrator.acquireLease(
+                                        mProfile, LeaseReason.FOR_TESTING);
+                        assertNotNull(mOrchestratorLease);
+                        mArchivedTabModelOrchestrator =
+                                ArchivedTabModelOrchestrator.getForProfile(mProfile);
+                    });
+            CriteriaHelper.pollUiThread(
+                    () -> mArchivedTabModelOrchestrator.isTabStateInitialized());
+            ThreadUtils.runOnUiThreadBlocking(
+                    () ->
+                            mArchivedTabModel =
+                                    mArchivedTabModelOrchestrator
+                                            .getTabModelSelector()
+                                            .getModel(false));
+        }
     }
 
     @Test
@@ -964,7 +1032,8 @@ public class ArchivedTabsDialogCoordinatorTest {
         addArchivedTab(new GURL("https://google.com"), "test 3");
 
         RegularTabSwitcherStation tabSwitcherStation = mInitialPage.openRegularTabSwitcher();
-        tabSwitcherStation.expectArchiveMessageCard().openArchivedTabsDialog();
+        ArchivedTabsDialogStation dialog =
+                tabSwitcherStation.expectArchiveMessageCard().openArchivedTabsDialog();
 
         assertEquals(1, getTabCountOnUiThread(mRegularTabModel));
         assertEquals(3, getTabCountOnUiThread(mArchivedTabModel));
@@ -989,9 +1058,10 @@ public class ArchivedTabsDialogCoordinatorTest {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> notifyTabGroupSyncObserversWithChangedGroup(savedTabGroup));
 
-        mRobot.resultRobot
-                .verifyAdapterHasItemCount(1)
-                .verifyUndoSnackbarWithTextIsShown("1 tab group, 2 tabs closed");
+        mRobot.resultRobot.verifyAdapterHasItemCount(1);
+        UndoSnackbarFacility<ArchivedTabsDialogStation> undoSnackbar =
+                dialog.noopTo()
+                        .enterFacility(new UndoSnackbarFacility<>("1 tab group, 2 tabs closed"));
         assertEquals(1, getTabCountOnUiThread(mRegularTabModel));
         assertEquals(1, getTabCountOnUiThread(mArchivedTabModel));
         histogramExpectation.assertExpected();
@@ -1001,7 +1071,7 @@ public class ArchivedTabsDialogCoordinatorTest {
         assertTrue(
                 snackbarManager.getCurrentSnackbarForTesting().getController()
                         instanceof SavedTabGroupUndoBarController);
-        CriteriaHelper.pollInstrumentationThread(TabUiTestHelper::verifyUndoBarShowingAndClickUndo);
+        undoSnackbar.pressUndo();
         CriteriaHelper.pollUiThread(() -> 3 == getTabCountOnUiThread(mArchivedTabModel));
         verify(mTabGroupSyncService).updateArchivalStatus(SYNC_GROUP_ID1, true);
         savedTabGroup.archivalTimeMs = System.currentTimeMillis();
@@ -1020,7 +1090,8 @@ public class ArchivedTabsDialogCoordinatorTest {
         addArchivedTab(new GURL("https://google.com"), "test 1");
 
         RegularTabSwitcherStation tabSwitcherStation = mInitialPage.openRegularTabSwitcher();
-        tabSwitcherStation.expectArchiveMessageCard().openArchivedTabsDialog();
+        ArchivedTabsDialogStation dialog =
+                tabSwitcherStation.expectArchiveMessageCard().openArchivedTabsDialog();
 
         assertEquals(1, getTabCountOnUiThread(mRegularTabModel));
         assertEquals(1, getTabCountOnUiThread(mArchivedTabModel));
@@ -1042,9 +1113,10 @@ public class ArchivedTabsDialogCoordinatorTest {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> notifyTabGroupSyncObserversWithChangedGroup(savedTabGroup));
 
-        mRobot.resultRobot
-                .verifyAdapterHasItemCount(1)
-                .verifyUndoSnackbarWithTextIsShown("My Group tab group closed");
+        mRobot.resultRobot.verifyAdapterHasItemCount(1);
+        UndoSnackbarFacility<ArchivedTabsDialogStation> undoSnackbar =
+                dialog.noopTo()
+                        .enterFacility(new UndoSnackbarFacility<>("My Group tab group closed"));
         assertEquals(1, getTabCountOnUiThread(mRegularTabModel));
         assertEquals(1, getTabCountOnUiThread(mArchivedTabModel));
         histogramExpectation.assertExpected();
@@ -1054,7 +1126,7 @@ public class ArchivedTabsDialogCoordinatorTest {
         assertTrue(
                 snackbarManager.getCurrentSnackbarForTesting().getController()
                         instanceof SavedTabGroupUndoBarController);
-        CriteriaHelper.pollInstrumentationThread(TabUiTestHelper::verifyUndoBarShowingAndClickUndo);
+        undoSnackbar.pressUndo();
         verify(mTabGroupSyncService).updateArchivalStatus(SYNC_GROUP_ID1, true);
         savedTabGroup.archivalTimeMs = System.currentTimeMillis();
         ThreadUtils.runOnUiThreadBlocking(
@@ -1075,7 +1147,8 @@ public class ArchivedTabsDialogCoordinatorTest {
         addArchivedTab(new GURL("https://google.com"), "test 1");
 
         RegularTabSwitcherStation tabSwitcherStation = mInitialPage.openRegularTabSwitcher();
-        tabSwitcherStation.expectArchiveMessageCard().openArchivedTabsDialog();
+        ArchivedTabsDialogStation dialog =
+                tabSwitcherStation.expectArchiveMessageCard().openArchivedTabsDialog();
 
         assertEquals(1, getTabCountOnUiThread(mRegularTabModel));
         assertEquals(1, getTabCountOnUiThread(mArchivedTabModel));
@@ -1103,9 +1176,9 @@ public class ArchivedTabsDialogCoordinatorTest {
                     notifyTabGroupSyncObserversWithChangedGroup(savedTabGroup2);
                 });
 
-        mRobot.resultRobot
-                .verifyAdapterHasItemCount(1)
-                .verifyUndoSnackbarWithTextIsShown("2 tab groups closed");
+        mRobot.resultRobot.verifyAdapterHasItemCount(1);
+        UndoSnackbarFacility<ArchivedTabsDialogStation> undoSnackbar =
+                dialog.noopTo().enterFacility(new UndoSnackbarFacility<>("2 tab groups closed"));
         assertEquals(1, getTabCountOnUiThread(mRegularTabModel));
         assertEquals(1, getTabCountOnUiThread(mArchivedTabModel));
         histogramExpectation.assertExpected();
@@ -1115,7 +1188,7 @@ public class ArchivedTabsDialogCoordinatorTest {
         assertTrue(
                 snackbarManager.getCurrentSnackbarForTesting().getController()
                         instanceof SavedTabGroupUndoBarController);
-        CriteriaHelper.pollInstrumentationThread(TabUiTestHelper::verifyUndoBarShowingAndClickUndo);
+        undoSnackbar.pressUndo();
         verify(mTabGroupSyncService).updateArchivalStatus(SYNC_GROUP_ID1, true);
         verify(mTabGroupSyncService).updateArchivalStatus(SYNC_GROUP_ID2, true);
         savedTabGroup1.archivalTimeMs = System.currentTimeMillis();
@@ -1465,11 +1538,6 @@ public class ArchivedTabsDialogCoordinatorTest {
         for (TabGroupSyncService.Observer obs : mTabGroupSyncServiceObserverCaptor.getAllValues()) {
             obs.onTabGroupRemoved(syncId, TriggerSource.REMOTE);
         }
-    }
-
-    private void waitForArchivedTabModelsToLoad(
-            ArchivedTabModelOrchestrator archivedTabModelOrchestrator) {
-        CriteriaHelper.pollUiThread(() -> archivedTabModelOrchestrator.isTabModelInitialized());
     }
 
     private void dismissIphMessage(int numOfArchivedTabs) {

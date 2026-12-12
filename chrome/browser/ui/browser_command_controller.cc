@@ -48,6 +48,7 @@
 #include "chrome/browser/ui/profiles/profile_view_utils.h"
 #include "chrome/browser/ui/side_panel/side_panel_entry_id.h"
 #include "chrome/browser/ui/side_panel/side_panel_ui.h"
+#include "chrome/browser/ui/tabs/organizer/organizer_panel_controller.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/toolbar/chrome_labs/chrome_labs_utils.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
@@ -1255,13 +1256,18 @@ void BrowserCommandController::UpdateCommandsForZoomState() {
     }
   }
 
-  if (!contents) {
+  // The zoom commands act on the focused side panel contents rather than on
+  // the active tab, so enable them according to what they would zoom. There
+  // can be side panel contents to zoom even when there is no active tab.
+  content::WebContents* const zoom_target = GetZoomTargetWebContents(browser_);
+  if (!zoom_target) {
     return;
   }
-  command_updater_->UpdateCommandEnabled(IDC_ZOOM_PLUS, CanZoomIn(contents));
+  command_updater_->UpdateCommandEnabled(IDC_ZOOM_PLUS, CanZoomIn(zoom_target));
   command_updater_->UpdateCommandEnabled(IDC_ZOOM_NORMAL,
-                                         CanResetZoom(contents));
-  command_updater_->UpdateCommandEnabled(IDC_ZOOM_MINUS, CanZoomOut(contents));
+                                         CanResetZoom(zoom_target));
+  command_updater_->UpdateCommandEnabled(IDC_ZOOM_MINUS,
+                                         CanZoomOut(zoom_target));
 
   if (zoom_controller) {
     if (auto* const zoom_action = FindAction(kActionZoomNormal, browser_)) {
@@ -1421,9 +1427,6 @@ void BrowserCommandController::UpdateCommandsForFullscreenMode() {
   command_updater_->UpdateCommandEnabled(IDC_CHROME_TIPS, show_main_ui);
   command_updater_->UpdateCommandEnabled(IDC_CHROME_WHATS_NEW, show_main_ui);
 #endif
-  command_updater_->UpdateCommandEnabled(IDC_SHARING_HUB, show_main_ui);
-  command_updater_->UpdateCommandEnabled(IDC_SHARING_HUB_SCREENSHOT,
-                                         show_main_ui);
   command_updater_->UpdateCommandEnabled(IDC_SHOW_APP_MENU, show_main_ui);
   command_updater_->UpdateCommandEnabled(IDC_SHOW_MANAGEMENT_PAGE, true);
 
@@ -1498,8 +1501,9 @@ void BrowserCommandController::UpdateCommandsForLockedFullscreenMode() {
   bool is_locked_fullscreen =
       platform_util::IsBrowserLockedFullscreen(browser_);
   // Sanity check to make sure this function is called only on state change.
-  CHECK_NE(is_locked_fullscreen, is_locked_fullscreen_,
-           base::NotFatalUntil::M162);
+  // TODO(crbug.com/587953336): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
+  DCHECK_NE(is_locked_fullscreen, is_locked_fullscreen_);
   if (is_locked_fullscreen == is_locked_fullscreen_) {
     return;
   }
@@ -1522,6 +1526,9 @@ void BrowserCommandController::UpdateCommandsForLockedFullscreenMode() {
     if (IsLockedForOnTask(browser_)) {
       UpdateTabSwitchingCommandState();
       UpdateCommandsForFind();
+    }
+    if (auto* browser_window = window()) {
+      browser_window->CloseTabSearchBubble();
     }
     if (auto* const action = FindAction(kActionSidePanelShowGlic, browser_)) {
       action->SetVisible(false);
@@ -1555,6 +1562,11 @@ void BrowserCommandController::UpdateCommandsForLockedFullscreenMode() {
     // other windows.
     if (auto* ttc_service = ttc::TtcKeyedService::Get(profile())) {
       ttc_service->EndSession();
+    }
+    if (auto* organizer_panel_controller =
+            OrganizerPanelController::From(browser_)) {
+      organizer_panel_controller->SetOrganizerVisible(false,
+                                                      /*immediate=*/true);
     }
   } else {
     // Do an init call to re-initialize command state after the

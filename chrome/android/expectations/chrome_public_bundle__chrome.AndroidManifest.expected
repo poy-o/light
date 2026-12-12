@@ -152,11 +152,13 @@
     </activity>  # DIFF-ANCHOR: 50c7105b
     <activity  # DIFF-ANCHOR: be2dce69
         android:name="org.chromium.chrome.browser.bookmarkswidget.BookmarkWidgetProxy"
+        android:configChanges="orientation|keyboardHidden|keyboard|screenSize|mcc|mnc|screenLayout|smallestScreenSize"
         android:excludeFromRecents="true"
         android:exported="false"
+        android:launchMode="singleTask"
         android:noHistory="true"
         android:taskAffinity=""
-        android:theme="@style/Theme.BrowserUI.NoDisplay">
+        android:theme="@style/Theme.BrowserUI.Translucent.NoTitleBar">
     </activity>  # DIFF-ANCHOR: be2dce69
     <activity  # DIFF-ANCHOR: 209b5ded
         android:name="org.chromium.chrome.browser.browserservices.ClearDataDialogActivity"
@@ -213,6 +215,13 @@
         <category android:name="com.google.intent.category.DAYDREAM"/>
       </intent-filter>  # DIFF-ANCHOR: dea53031
     </activity>  # DIFF-ANCHOR: 4d923622
+    <activity  # DIFF-ANCHOR: 19d8660f
+        android:name="org.chromium.chrome.browser.customtabs.apptabs.ui.CustomTabAppTabsActivity"
+        android:configChanges="orientation|keyboardHidden|keyboard|screenSize|mcc|mnc|screenLayout|smallestScreenSize|uiMode"
+        android:exported="false"
+        android:theme="@style/Theme.Chromium.Activity.Fullscreen"
+        android:windowSoftInputMode="stateAlwaysHidden|adjustResize">
+    </activity>  # DIFF-ANCHOR: 19d8660f
     <activity  # DIFF-ANCHOR: 6ad7b5dd
         android:name="org.chromium.chrome.browser.device_lock.DeviceLockActivity"
         android:configChanges="orientation|keyboardHidden|keyboard|screenSize|mcc|mnc|screenLayout|smallestScreenSize|uiMode"

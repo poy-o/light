@@ -1104,6 +1104,11 @@ interface NetworkContext {
   // Destroys all URLLoaderFactory bindings, which should then be regenerated.
   ResetURLLoaderFactories();
 
+  // Cancels any in-flight keepalive URLLoaders whose `keepalive_token` matches
+  // one of `tokens`, invoking the callback once cancellation has been
+  // processed in the network service.
+  CancelKeepaliveRequests(array<mojo_base.mojom.UnguessableToken> tokens) => ();
+
   // Uses Oblivious HTTP to indirectly perform the request. Specification at
   // https://ietf-wg-ohai.github.io/oblivious-http/draft-ietf-ohai-ohttp.html
   GetViaObliviousHttp(ObliviousHttpRequest request,
@@ -1498,7 +1503,8 @@ interface NetworkContext {
   // P2P sockets apply all of the conditions either way.
   SetNetworkConditions(mojo_base.mojom.UnguessableToken throttling_profile_id,
                        mojo_base.mojom.UnguessableToken throttling_client_id,
-                       array<MatchedNetworkConditions> conditions);
+                       array<MatchedNetworkConditions> conditions,
+                       bool block_p2p);
 
   // Applies network delay at the socket layer, for the
   // SocketLayerNetworkThrottling feature (see SetNetworkConditions). Unlike
@@ -1815,6 +1821,7 @@ interface NetworkContext {
   [EnableIf=is_p2p_enabled]
   CreateP2PSocketManager(
       NetworkAnonymizationKey network_anonymization_key,
+      mojo_base.mojom.UnguessableToken? devtools_token,
       pending_remote<P2PTrustedSocketManagerClient> client,
       pending_receiver<P2PTrustedSocketManager> trusted_socket_manager,
       pending_receiver<P2PSocketManager> socket_manager);
@@ -2038,6 +2045,22 @@ interface NetworkContext {
   // Flushes all cached client certificate decisions. Used when client cert
   // selection policy changes (e.g., AutoSelectCertificateForUrls).
   FlushClientCertCache();
+
+  // Clears cached client certificate decisions, including decisions to send no
+  // certificate, that were made between `start_time` (inclusive) and
+  // `end_time` (exclusive) for servers matching `filter`. Servers are matched
+  // as https://host:port URLs. If `filter` is null, decisions for all servers
+  // are cleared. Used when clearing browsing data, so that the selected time
+  // range and sites (e.g. for Clear-Site-Data) are honored, like
+  // `ClearHttpAuthCache()`.
+  //
+  // Like `FlushClientCertCache()`, this also flushes the TLS sessions of the
+  // affected servers and refreshes their connection pools; with an unbounded
+  // time range and a null `filter`, it has the same effect. Unlike
+  // `FlushClientCertCache()`, it replies once the decisions are cleared.
+  ClearClientCertCache(mojo_base.mojom.Time start_time,
+                       mojo_base.mojom.Time end_time,
+                       ClearDataFilter? filter) => ();
 
   // Clients should restrict network access for IDs using
   // `StoragePartitionImpl::RestrictNetworkForIdsInNetworkContext` instead of

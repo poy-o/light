@@ -32,6 +32,7 @@
 
 #if !BUILDFLAG(IS_ANDROID) || BUILDFLAG(ENABLE_DESKTOP_ANDROID_EXTENSIONS)
 #include "components/prefs/pref_registry_simple.h"
+#include "net/base/ip_address.h"
 #endif
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -51,6 +52,7 @@ BASE_FEATURE(kCastAllowAllIPsFeature,
 BASE_FEATURE(kAllowAllSitesToInitiateMirroring,
              base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kDelayMediaSinkDiscovery, base::FEATURE_ENABLED_BY_DEFAULT);
+BASE_FEATURE(kDelayBackgroundDialDiscovery, base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kShowCastPermissionRejectedError,
              base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE(kCastMessageLogging, base::FEATURE_DISABLED_BY_DEFAULT);
@@ -164,6 +166,27 @@ bool GetCastAllowAllIPsPref(PrefService* pref_service) {
   }
 
   return allow_all_ips;
+}
+
+bool IsCastDeviceIPAddressAllowed(const net::IPAddress& address,
+                                  bool allow_all_ips) {
+  if (!address.IsValid()) {
+    return false;
+  }
+  const net::IPAddress normalized =
+      address.IsIPv4MappedIPv6() ? net::ConvertIPv4MappedIPv6ToIPv4(address)
+                                 : address;
+  // 0.0.0.0/8 ("this network") and :: are not valid remote destinations. Some
+  // platforms route connections to them to the local host, so treat them like
+  // loopback addresses.
+  const bool is_local_host =
+      normalized.IsLoopback() || normalized.IsZero() ||
+      (normalized.IsIPv4() && normalized.bytes()[0] == 0);
+  if (is_local_host) {
+    return base::CommandLine::ForCurrentProcess()->HasSwitch(
+        kCastAllowLoopbackDevices);
+  }
+  return allow_all_ips || !normalized.IsPubliclyRoutable();
 }
 
 std::string GetReceiverIdHashToken(PrefService* pref_service) {

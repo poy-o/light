@@ -12,6 +12,8 @@ source_set("model") {
     "default_browser_api_call_tracker.h",
     "default_browser_api_call_tracker.mm",
     "default_browser_api_call_tracker_testing.h",
+    "default_browser_api_manager.h",
+    "default_browser_api_manager.mm",
     "default_browser_api_monitor.h",
     "default_browser_api_monitor.mm",
     "default_status_types.h",
@@ -27,14 +29,29 @@ source_set("model") {
   frameworks = [ "UIKit.framework" ]
 }
 
+source_set("test_support") {
+  testonly = true
+  sources = [
+    "fake_default_browser_system_call.h",
+    "fake_default_browser_system_call.mm",
+  ]
+  public_deps = [ ":model" ]
+  deps = [
+    "//base",
+    "//testing/gtest",
+  ]
+}
+
 source_set("unit_tests") {
   testonly = true
   sources = [
     "default_browser_api_call_tracker_unittest.mm",
+    "default_browser_api_manager_unittest.mm",
     "default_browser_api_monitor_unittest.mm",
   ]
   deps = [
     ":model",
+    ":test_support",
     "//base/test:test_support",
     "//components/prefs:test_support",
     "//ios/chrome/browser/default_browser/model:test_support",

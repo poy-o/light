@@ -500,9 +500,26 @@ void BrowsingDataRemoverImpl::RemoveImpl(
     }
   }
 
-  if ((remove_mask & DATA_TYPE_COOKIES) || (remove_mask & DATA_TYPE_CACHE)) {
-    storage_partition_remove_mask |=
-        StoragePartition::REMOVE_KEEPALIVE_LOADS_ATTEMPTING_RETRY;
+  // Abort keepalive loads when clearing cookies or cache so that delayed
+  // responses cannot persist cookies or cache entries after clearing completes.
+  // When `DATA_TYPE_AVOID_CLOSING_CONNECTIONS` is set (e.g. for Clear-Site-Data
+  // headers or BTM), avoid closing active network connections, but still clear
+  // inactive keepalive loads (deferred fetchLater and waiting-to-retry loads)
+  // that hold no active network connection. Skip cookie-triggered clearing when
+  // only deleting partitioned cookies or non-unprotected-web origins.
+  const bool clear_keepalive_for_cookies =
+      (remove_mask & DATA_TYPE_COOKIES) &&
+      (origin_type_mask_ & ORIGIN_TYPE_UNPROTECTED_WEB) &&
+      !filter_builder->PartitionedCookiesOnly();
+  const bool clear_keepalive_for_cache = (remove_mask & DATA_TYPE_CACHE) != 0;
+  if (clear_keepalive_for_cookies || clear_keepalive_for_cache) {
+    if (remove_mask & DATA_TYPE_AVOID_CLOSING_CONNECTIONS) {
+      storage_partition_remove_mask |=
+          StoragePartition::REMOVE_DATA_MASK_INACTIVE_KEEPALIVE_LOADS;
+    } else {
+      storage_partition_remove_mask |=
+          StoragePartition::REMOVE_DATA_MASK_KEEPALIVE_LOADS;
+    }
   }
 
   if (storage_partition_remove_mask) {
@@ -706,6 +723,22 @@ void BrowsingDataRemoverImpl::RemoveImpl(
         delete_end_.is_null() ? base::Time::Max() : delete_end_,
         filter_builder->BuildNetworkServiceFilter(),
         CreateTaskCompletionClosureForMojo(TracingDataType::kAuthCache));
+
+    // Also clear cached client certificate decisions, which a site could probe
+    // to re-identify the user. Like cookies, they aren't separated between
+    // UNPROTECTED_WEB and other origin types, and they aren't partitioned, so
+    // they are only cleared when unpartitioned UNPROTECTED_WEB cookies are.
+    if ((origin_type_mask_ & ORIGIN_TYPE_UNPROTECTED_WEB) &&
+        !filter_builder->PartitionedCookiesOnly() &&
+        base::FeatureList::IsEnabled(
+            features::kClearClientCertCacheWithCookies)) {
+      storage_partition->GetNetworkContext()->ClearClientCertCache(
+          delete_begin_.is_null() ? base::Time::Min() : delete_begin_,
+          delete_end_.is_null() ? base::Time::Max() : delete_end_,
+          filter_builder->BuildNetworkServiceFilter(),
+          CreateTaskCompletionClosureForMojo(
+              TracingDataType::kClientCertCache));
+    }
   }
 
   //////////////////////////////////////////////////////////////////////////////
@@ -971,6 +1004,8 @@ const char* BrowsingDataRemoverImpl::GetHistogramSuffix(TracingDataType task) {
       return "PrerenderCache";
     case TracingDataType::kDownloads:
       return "Downloads";
+    case TracingDataType::kClientCertCache:
+      return "ClientCertCache";
   }
 }
 

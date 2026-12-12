@@ -8,6 +8,8 @@
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 
+#import "url/gurl.h"
+
 namespace gemini {
 
 // The different entrypoints from which Gemini was opened.
@@ -48,6 +50,8 @@ enum class EntryPoint {
   ContextualCueInfobar = 16,
   // Gemini was opened via "Edit prompt" in the contextual cue settings sheet.
   ContextualCueEditPrompt = 17,
+  // Gemini was opened from the Magic Stack tip.
+  MagicStackTip = 18,
   // The entry point is unknown.
   Unknown = 100,
   kMaxValue = Unknown,
@@ -154,10 +158,7 @@ enum class GenAiDefaultSettingsPolicy {
 enum class FirstRunState {
   // Initial state, when the flow was never started by the user.
   kPending = 0,
-  // The First Run flow was shown to the user but they did not proceed til the
-  // end and
-  // give their explicit consent to Gemini usage.
-  kStarted = 1,
+  // kStarted = 1, // Deprecated, no longer used.
   // The user completed the First Run flow and gave their consent to Gemini
   // usage.
   kCompleted = 2,
@@ -243,6 +244,7 @@ enum class InputType {
 enum class GeminiFirstRunType {
   kNewUser,
   kLive,
+  kActor,
 };
 
 // Set of parameters for starting a Gemini session.
@@ -272,6 +274,10 @@ enum class GeminiFirstRunType {
 // account.
 @property(nonatomic, assign) BOOL isMismatchedAccount;
 
+// An optional HTTPS target URL to open in a new tab once account eligibility
+// passes. Empty by default so existing entry points act on the active tab.
+@property(nonatomic, assign) GURL targetURL;
+
 // Initializes with the given entry point.
 - (instancetype)initWithEntryPoint:(gemini::EntryPoint)entryPoint;
 
@@ -283,28 +289,14 @@ extern NSString* const kGeminiPromoConsentFullDetentIdentifier;
 // Gemini UI Lottie Animation name for First Run Banner.
 extern NSString* const kLottieAnimationFirstRunBannerName;
 
-// Lottie animation names for Gemini Visual Rich First Run carousel slides.
-extern NSString* const kLottieAnimationFRESummarizeSlideName;
-extern NSString* const kLottieAnimationFRESummarizeSlideRTLName;
-
-extern NSString* const kLottieAnimationFREShoppingSlideName;
-extern NSString* const kLottieAnimationFREShoppingSlideDarkName;
-extern NSString* const kLottieAnimationFREShoppingSlideRTLName;
-extern NSString* const kLottieAnimationFREShoppingSlideDarkRTLName;
-
-extern NSString* const kLottieAnimationFREPlanningSlideName;
-extern NSString* const kLottieAnimationFREPlanningSlideDarkName;
-extern NSString* const kLottieAnimationFREPlanningSlideRTLName;
-extern NSString* const kLottieAnimationFREPlanningSlideDarkRTLName;
-
 // Returns the color provider dictionary for the Summarize slide in light mode.
 NSDictionary<NSString*, UIColor*>* SummarizeSlideLightModeColorProvider();
 
 // Returns the color provider dictionary for the Summarize slide in dark mode.
 NSDictionary<NSString*, UIColor*>* SummarizeSlideDarkModeColorProvider();
 
-// Accessibility identifier for the Gemini Visual Rich FRE carousel scroll view.
-extern NSString* const kGeminiFRECarouselScrollViewAccessibilityIdentifier;
+// TODO(crbug.com/595649985): Use `inline constexpr` expressions according to
+// ios/prefer-inline-constexpr-for-header-constants.
 
 // Session map dictionary key for the last interaction timestamp.
 extern const char kLastInteractionTimestampDictKey[];
@@ -330,6 +322,12 @@ extern const char kLiveLearnMoreLinkURL[];
 extern const char kLivePrivacyPolicyLinkURL[];
 extern const char kLivePrivacyHubManagedLinkURL[];
 
+// Consent row links for Gemini Actor First Run.
+inline constexpr char kActorSafelyLinkURL[] =
+    "https://policies.google.com/terms/generative-ai/use-policy";
+inline constexpr char kActorUnexpectedResultsLinkURL[] =
+    "https://support.google.com/gemini?p=gic_unexpected_results";
+
 // Footnote links.
 extern const char kFirstFootnoteLinkURL[];
 extern const char kSecondFootnoteLinkURL[];
@@ -353,6 +351,10 @@ extern NSString* const kGeminiLivePrivacyNoticeLinkAction;
 extern NSString* const kGeminiLiveLearnMoreLinkAction;
 extern NSString* const kGeminiLivePrivacyPolicyLinkAction;
 extern NSString* const kGeminiLivePrivacyHubManagedLinkAction;
+
+// Action identifiers for links in the Gemini Actor First Run consent rows.
+extern NSString* const kGeminiActorSafelyLinkAction;
+extern NSString* const kGeminiActorUnexpectedResultsLinkAction;
 
 // Action identifier for links in the Gemini consent footnote.
 extern NSString* const kGeminiFirstFootnoteLinkAction;

@@ -5,7 +5,9 @@
 #include "chrome/browser/ui/views/tabs/common/unpinned_tab_container_view_horizontal_layout.h"
 
 #include <algorithm>
+#include <functional>
 #include <optional>
+#include <ranges>
 #include <vector>
 
 #include "base/functional/bind.h"
@@ -90,11 +92,9 @@ gfx::Size UnpinnedTabContainerViewHorizontalLayout::GetMinimumSize(
   if (visible_children.empty()) {
     return gfx::Size(0, TabStyle::Get()->GetStandardHeight());
   }
-  int overlap_total = 0;
-  for (size_t i = 0; i + 1 < visible_children.size(); ++i) {
-    overlap_total +=
-        GetChildOverlap(visible_children[i], visible_children[i + 1]);
-  }
+  const int overlap_total = std::ranges::fold_left(
+      std::views::pairwise_transform(visible_children, GetChildOverlap), 0,
+      std::plus());
   const int leading_padding = GetLeadingChildPadding(visible_children.front());
   const int trailing_padding = GetTrailingChildPadding(visible_children.back());
   min_width = std::max(
@@ -137,10 +137,11 @@ UnpinnedTabContainerViewHorizontalLayout::CalculateProposedLayout(
     if (!detached_range.is_empty()) {
       collection.leading_padding = detached_range.start();
       if (size_bounds.width().is_bounded()) {
-        collection.leading_padding = std::min(
-            collection.leading_padding,
-            std::max(0, size_bounds.width().value() -
-                            static_cast<int>(detached_range.length())));
+        collection.leading_padding =
+            std::min(collection.leading_padding,
+                     std::max(0, size_bounds.width().value() -
+                                     static_cast<int>(detached_range.length()) -
+                                     collection.trailing_padding));
       }
     }
 

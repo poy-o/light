@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <optional>
@@ -101,28 +102,16 @@ struct ObservedSelectionChange {
 
   explicit ObservedSelectionChange(
       const TabStripSelectionChange& selection_change) {
-    EXPECT_EQ(selection_change.old_state.active_tab_handle(),
-              selection_change.old_tab ? selection_change.old_tab->GetHandle()
-                                       : tabs::TabHandle::Null());
-    EXPECT_EQ(selection_change.new_state.active_tab_handle(),
-              selection_change.new_tab ? selection_change.new_tab->GetHandle()
-                                       : tabs::TabHandle::Null());
     old_tab = selection_change.old_state.active_tab_handle();
     new_tab = selection_change.new_state.active_tab_handle();
     old_state = selection_change.old_state;
     new_state = selection_change.new_state;
-
-    old_model = selection_change.old_model;
-    new_model = selection_change.new_model;
   }
 
   tabs::TabHandle old_tab = tabs::TabHandle::Null();
   tabs::TabHandle new_tab = tabs::TabHandle::Null();
   tabs::TabStripModelSelectionState old_state;
   tabs::TabStripModelSelectionState new_state;
-
-  ui::ListSelectionModel old_model;
-  ui::ListSelectionModel new_model;
 };
 
 class MockTabStripModelObserver : public TabStripModelObserver {
@@ -156,10 +145,13 @@ class MockTabStripModelObserver : public TabStripModelObserver {
     State(WebContents* dst_contents,
           std::optional<size_t> dst_index,
           TabStripModelObserverAction action)
-        : dst_contents(dst_contents), dst_index(dst_index), action(action) {}
+        : dst_contents(reinterpret_cast<uintptr_t>(dst_contents)),
+          dst_index(dst_index),
+          action(action) {}
 
-    raw_ptr<WebContents, DanglingUntriaged> src_contents = nullptr;
-    raw_ptr<WebContents, DanglingUntriaged> dst_contents;
+    // Stored as addresses since WebContents may be destroyed before assertions.
+    uintptr_t src_contents = 0;
+    uintptr_t dst_contents;
     std::optional<size_t> src_index;
     std::optional<size_t> dst_index;
     int change_reason = CHANGE_REASON_NONE;
@@ -239,21 +231,21 @@ class MockTabStripModelObserver : public TabStripModelObserver {
                          std::optional<size_t> index,
                          int reason) {
     State s(new_contents, index, ACTIVATE);
-    s.src_contents = old_contents;
+    s.src_contents = reinterpret_cast<uintptr_t>(old_contents);
     s.change_reason = reason;
     states_.push_back(s);
   }
 
   void PushDeactivateState(WebContents* contents,
-                           const ui::ListSelectionModel& old_model) {
-    states_.emplace_back(contents, old_model.active(), DEACTIVATE);
+                           std::optional<size_t> old_active_index) {
+    states_.emplace_back(contents, old_active_index, DEACTIVATE);
   }
 
   void PushSelectState(content::WebContents* new_contents,
-                       const ui::ListSelectionModel& old_model,
-                       const ui::ListSelectionModel& new_model) {
-    State s(new_contents, new_model.active(), SELECT);
-    s.src_index = old_model.active();
+                       std::optional<size_t> old_active_index,
+                       std::optional<size_t> new_active_index) {
+    State s(new_contents, new_active_index, SELECT);
+    s.src_index = old_active_index;
     states_.push_back(s);
   }
 
@@ -283,7 +275,7 @@ class MockTabStripModelObserver : public TabStripModelObserver {
                         WebContents* new_contents,
                         int index) {
     State s(new_contents, index, REPLACED);
-    s.src_contents = old_contents;
+    s.src_contents = reinterpret_cast<uintptr_t>(old_contents);
     states_.push_back(s);
   }
 
@@ -320,6 +312,7 @@ class MockTabStripModelObserver : public TabStripModelObserver {
     switch (change.type()) {
       case TabStripModelChange::kInserted: {
         for (const auto& contents : change.GetInsert()->contents) {
+          EXPECT_EQ(contents.handle, contents.tab->GetHandle());
           PushInsertState(contents.contents, contents.index,
                           new_contents == contents.contents);
         }
@@ -327,6 +320,7 @@ class MockTabStripModelObserver : public TabStripModelObserver {
       }
       case TabStripModelChange::kRemoved: {
         for (const auto& contents : change.GetRemove()->contents) {
+          EXPECT_EQ(contents.handle, contents.tab->GetHandle());
           switch (contents.remove_reason) {
             case TabRemovedReason::kDeleted:
             case TabRemovedReason::kDeletedAndExpandSidePanel:
@@ -343,12 +337,14 @@ class MockTabStripModelObserver : public TabStripModelObserver {
       }
       case TabStripModelChange::kReplaced: {
         auto* replace = change.GetReplace();
+        EXPECT_EQ(replace->handle, replace->tab->GetHandle());
         PushReplaceState(replace->old_contents, replace->new_contents,
                          replace->index);
         break;
       }
       case TabStripModelChange::kMoved: {
         auto* move = change.GetMove();
+        EXPECT_EQ(move->handle, move->tab->GetHandle());
         PushMoveState(move->contents, move->from_index, move->to_index);
         break;
       }
@@ -356,17 +352,70 @@ class MockTabStripModelObserver : public TabStripModelObserver {
         break;
     }
 
+    std::optional<size_t> old_active_index;
+    const tabs::TabHandle old_active_handle =
+        selection.old_state.active_tab_handle();
+    if (old_active_handle != tabs::TabHandle::Null()) {
+      int idx = tab_strip_model->GetIndexOfTab(old_active_handle);
+      if (change.type() == TabStripModelChange::kRemoved) {
+        if (idx == TabStripModel::kNoTab) {
+          for (const auto& removed : change.GetRemove()->contents) {
+            if (removed.tab->GetHandle() == old_active_handle) {
+              old_active_index = static_cast<size_t>(removed.index);
+              break;
+            }
+          }
+        } else {
+          std::vector<int> removed_indices;
+          for (const auto& removed : change.GetRemove()->contents) {
+            removed_indices.push_back(removed.index);
+          }
+          std::ranges::sort(removed_indices);
+          for (int removed_idx : removed_indices) {
+            if (removed_idx <= idx) {
+              ++idx;
+            }
+          }
+          old_active_index = static_cast<size_t>(idx);
+        }
+      } else if (idx != TabStripModel::kNoTab) {
+        if (change.type() == TabStripModelChange::kMoved) {
+          const auto* move = change.GetMove();
+          if (idx == move->to_index) {
+            idx = move->from_index;
+          } else if (move->from_index < move->to_index &&
+                     idx >= move->from_index && idx < move->to_index) {
+            ++idx;
+          } else if (move->to_index < move->from_index &&
+                     idx > move->to_index && idx <= move->from_index) {
+            --idx;
+          }
+        }
+        old_active_index = static_cast<size_t>(idx);
+      }
+    }
+
+    std::optional<size_t> new_active_index;
+    const tabs::TabHandle new_active_handle =
+        selection.new_state.active_tab_handle();
+    if (new_active_handle != tabs::TabHandle::Null()) {
+      const int idx = tab_strip_model->GetIndexOfTab(new_active_handle);
+      if (idx != TabStripModel::kNoTab) {
+        new_active_index = static_cast<size_t>(idx);
+      }
+    }
+
     if (selection.active_tab_changed()) {
       if (old_contents && selection.selection_changed()) {
-        PushDeactivateState(old_contents, selection.old_model);
+        PushDeactivateState(old_contents, old_active_index);
       }
 
-      PushActivateState(old_contents, new_contents,
-                        selection.new_model.active(), selection.reason);
+      PushActivateState(old_contents, new_contents, new_active_index,
+                        selection.reason);
     }
 
     if (selection.selection_changed()) {
-      PushSelectState(new_contents, selection.old_model, selection.new_model);
+      PushSelectState(new_contents, old_active_index, new_active_index);
     }
   }
 
@@ -715,7 +764,7 @@ TEST_F(TabStripModelTest, TestBasicAPI) {
     State s2(raw_contents1, 0, MockTabStripModelObserver::DEACTIVATE);
     observer()->ExpectStateEquals(1, s2);
     State s3(raw_contents2, 1, MockTabStripModelObserver::ACTIVATE);
-    s3.src_contents = raw_contents1;
+    s3.src_contents = reinterpret_cast<uintptr_t>(raw_contents1);
     observer()->ExpectStateEquals(2, s3);
     State s4(raw_contents2, 1, MockTabStripModelObserver::SELECT);
     s4.src_index = 0;
@@ -749,7 +798,7 @@ TEST_F(TabStripModelTest, TestBasicAPI) {
     State s1(raw_contents2, 1, MockTabStripModelObserver::DEACTIVATE);
     observer()->ExpectStateEquals(0, s1);
     State s2(raw_contents3, 2, MockTabStripModelObserver::ACTIVATE);
-    s2.src_contents = raw_contents2;
+    s2.src_contents = reinterpret_cast<uintptr_t>(raw_contents2);
     s2.change_reason = TabStripModelObserver::CHANGE_REASON_USER_GESTURE;
     observer()->ExpectStateEquals(1, s2);
     State s3(raw_contents3, 2, MockTabStripModelObserver::SELECT);
@@ -794,7 +843,7 @@ TEST_F(TabStripModelTest, TestBasicAPI) {
     State s3(raw_contents3, 2, MockTabStripModelObserver::DEACTIVATE);
     observer()->ExpectStateEquals(2, s3);
     State s4(raw_contents2, 1, MockTabStripModelObserver::ACTIVATE);
-    s4.src_contents = raw_contents3;
+    s4.src_contents = reinterpret_cast<uintptr_t>(raw_contents3);
     s4.change_reason = TabStripModelObserver::CHANGE_REASON_NONE;
     observer()->ExpectStateEquals(3, s4);
     State s5(raw_contents2, 1, MockTabStripModelObserver::SELECT);
@@ -808,7 +857,7 @@ TEST_F(TabStripModelTest, TestBasicAPI) {
   {
     tabstrip()->MoveWebContentsAt(1, 0, true);
 
-    EXPECT_EQ(2, observer()->GetStateCount());
+    EXPECT_EQ(1, observer()->GetStateCount());
     State s1(raw_contents2, 0, MockTabStripModelObserver::MOVE);
     s1.src_index = 1;
     observer()->ExpectStateEquals(0, s1);
@@ -820,7 +869,7 @@ TEST_F(TabStripModelTest, TestBasicAPI) {
   // Test MoveWebContentsAt, select_after_move == false
   {
     tabstrip()->MoveWebContentsAt(1, 0, false);
-    EXPECT_EQ(2, observer()->GetStateCount());
+    EXPECT_EQ(1, observer()->GetStateCount());
     State s1(raw_contents1, 0, MockTabStripModelObserver::MOVE);
     s1.src_index = 1;
     observer()->ExpectStateEquals(0, s1);
@@ -2916,6 +2965,7 @@ TEST_F(TabStripModelTest, NewBackgroundTabWithoutGroupPreservesFocus) {
 }
 
 TEST_F(TabStripModelTest, NewForegroundTabWithoutGroupUnsetsFocus) {
+  base::HistogramTester histogram_tester;
   PrepareTabs(tabstrip(), 4);
   tab_groups::TabGroupId group_id = tabstrip()->AddToNewGroup({1, 2});
   tabstrip()->EnterFocusMode(group_id);
@@ -2929,6 +2979,34 @@ TEST_F(TabStripModelTest, NewForegroundTabWithoutGroupUnsetsFocus) {
   // unsets focus mode.
   EXPECT_EQ(std::nullopt, tabstrip()->GetTabGroupForTab(4));
   EXPECT_EQ(std::nullopt, tabstrip()->GetFocusedGroup());
+  histogram_tester.ExpectUniqueSample(
+      "TabGroups.Focus.ExitReason",
+      TabGroupFocusExitReason::kTabOutsideGroupActivated, 1);
+}
+
+TEST_F(TabStripModelTest,
+       InsertActiveDetachedSplitOutsideFocusedGroupUnsetsFocus) {
+  base::HistogramTester histogram_tester;
+  PrepareTabs(tabstrip(), 4);
+  tabstrip()->ActivateTabAt(0);
+  split_tabs::SplitTabId split_id = tabstrip()->AddToNewSplit(
+      {1}, split_tabs::SplitTabVisualData(),
+      split_tabs::SplitTabCreatedSource::kToolbarButton);
+  std::unique_ptr<DetachedTabCollection> detached_split =
+      tabstrip()->DetachSplitTabForInsertion(split_id);
+
+  tab_groups::TabGroupId group_id = tabstrip()->AddToNewGroup({0, 1});
+  tabstrip()->EnterFocusMode(group_id);
+  ASSERT_EQ(group_id, tabstrip()->GetFocusedGroup());
+
+  // Reinsert the active split outside the focused group.
+  tabstrip()->InsertDetachedSplitTabAt(std::move(detached_split), 0,
+                                       /*pinned=*/false);
+
+  EXPECT_EQ(std::nullopt, tabstrip()->GetFocusedGroup());
+  histogram_tester.ExpectUniqueSample(
+      "TabGroups.Focus.ExitReason",
+      TabGroupFocusExitReason::kTabOutsideGroupActivated, 1);
 }
 
 TEST_F(TabStripModelTest, DeletingTabOutsideFocusedGroupPreservesFocus) {
@@ -3464,8 +3542,7 @@ TEST_F(TabStripModelTest, MovingEphemeralGroupToAnotherWindowRemovesIt) {
   EXPECT_EQ(std::nullopt, tabstrip()->GetFocusedGroup());
   EXPECT_FALSE(tabstrip()->group_model()->ContainsTabGroup(ephemeral_group));
   histogram_tester.ExpectUniqueSample(
-      "TabGroups.Focus.ExitReason",
-      TabGroupFocusExitReason::kActiveTabGroupOperation, 1);
+      "TabGroups.Focus.ExitReason", TabGroupFocusExitReason::kGroupDetached, 1);
 }
 
 TEST_F(TabStripModelTest, EnterFocusModeWithIndices_CreatesEphemeralGroup) {
@@ -5915,14 +5992,14 @@ TEST_F(TabStripModelTest, Pinning) {
     EXPECT_EQ(0, tabstrip()->SetTabPinned(2, true));
 
     // The pinning should have resulted in a move and a pinned notification.
-    ASSERT_EQ(3, observer()->GetStateCount());
+    ASSERT_EQ(2, observer()->GetStateCount());
     State state(raw_contents3, 0, MockTabStripModelObserver::MOVE);
     state.src_index = 2;
     observer()->ExpectStateEquals(0, state);
 
     state =
         State(raw_contents3, std::nullopt, MockTabStripModelObserver::PINNED);
-    observer()->ExpectStateEquals(2, state);
+    observer()->ExpectStateEquals(1, state);
 
     // And verify the state.
     EXPECT_EQ("3p 1 2", GetTabStripStateString(tabstrip()));
@@ -5962,14 +6039,14 @@ TEST_F(TabStripModelTest, Pinning) {
   {
     EXPECT_EQ(1, tabstrip()->SetTabPinned(0, false));
 
-    ASSERT_EQ(3, observer()->GetStateCount());
+    ASSERT_EQ(2, observer()->GetStateCount());
     State state(raw_contents3, 1, MockTabStripModelObserver::MOVE);
     state.src_index = 0;
     observer()->ExpectStateEquals(0, state);
 
     state =
         State(raw_contents3, std::nullopt, MockTabStripModelObserver::PINNED);
-    observer()->ExpectStateEquals(2, state);
+    observer()->ExpectStateEquals(1, state);
 
     // And verify the state.
     EXPECT_EQ("1p 3 2", GetTabStripStateString(tabstrip()));
@@ -6038,12 +6115,12 @@ TEST_F(TabStripModelTest, ReplaceSendsSelected) {
 
   // First event should be for replaced.
   State state(raw_new_contents, 0, MockTabStripModelObserver::REPLACED);
-  state.src_contents = raw_first_contents;
+  state.src_contents = reinterpret_cast<uintptr_t>(raw_first_contents);
   observer()->ExpectStateEquals(0, state);
 
   // And the second for selected.
   state = State(raw_new_contents, 0, MockTabStripModelObserver::ACTIVATE);
-  state.src_contents = raw_first_contents;
+  state.src_contents = reinterpret_cast<uintptr_t>(raw_first_contents);
   state.change_reason = TabStripModelObserver::CHANGE_REASON_REPLACED;
   observer()->ExpectStateEquals(1, state);
 
@@ -6064,7 +6141,7 @@ TEST_F(TabStripModelTest, ReplaceSendsSelected) {
   ASSERT_EQ(1, observer()->GetStateCount());
 
   state = State(raw_new_contents, 1, MockTabStripModelObserver::REPLACED);
-  state.src_contents = raw_third_contents;
+  state.src_contents = reinterpret_cast<uintptr_t>(raw_third_contents);
   observer()->ExpectStateEquals(0, state);
 
   observer()->ClearStates();
@@ -8633,26 +8710,26 @@ TEST_F(TabStripModelTest, SelectionChangedSingleOperationObserverTest) {
   // Active webcontents and selection list should not change.
   EXPECT_EQ(change.old_tab, tabstrip()->GetTabAtIndex(1)->GetHandle());
   EXPECT_EQ(change.new_tab, tabstrip()->GetTabAtIndex(1)->GetHandle());
-
-  EXPECT_EQ(change.old_model.active(), 1u);
-  EXPECT_EQ(change.old_model.size(), 1u);
-
-  EXPECT_EQ(change.new_model.active(), 1u);
-  EXPECT_EQ(change.new_model.size(), 1u);
+  EXPECT_EQ(change.old_state.selected_tabs(),
+            base::flat_set<tabs::TabHandle>{
+                tabstrip()->GetTabAtIndex(1)->GetHandle()});
+  EXPECT_EQ(change.new_state.selected_tabs(),
+            base::flat_set<tabs::TabHandle>{
+                tabstrip()->GetTabAtIndex(1)->GetHandle()});
 
   // Check selection change after move.
   tabstrip()->MoveWebContentsAt(0, 2, false);
   change = observer()->GetLatestSelectionChange();
 
-  // Active webcontents should not change but selection list changes.
+  // Active webcontents and selected tab handles should not change.
   EXPECT_EQ(change.old_tab, tabstrip()->GetTabAtIndex(0)->GetHandle());
   EXPECT_EQ(change.new_tab, tabstrip()->GetTabAtIndex(0)->GetHandle());
-
-  EXPECT_EQ(change.old_model.active(), 1u);
-  EXPECT_EQ(change.old_model.size(), 1u);
-
-  EXPECT_EQ(change.new_model.active(), 0u);
-  EXPECT_EQ(change.new_model.size(), 1u);
+  EXPECT_EQ(change.old_state.selected_tabs(),
+            base::flat_set<tabs::TabHandle>{
+                tabstrip()->GetTabAtIndex(0)->GetHandle()});
+  EXPECT_EQ(change.new_state.selected_tabs(),
+            base::flat_set<tabs::TabHandle>{
+                tabstrip()->GetTabAtIndex(0)->GetHandle()});
 
   // Check selection change after move with select_after_move as true.
   tabstrip()->MoveWebContentsAt(1, 0, true);
@@ -8660,12 +8737,12 @@ TEST_F(TabStripModelTest, SelectionChangedSingleOperationObserverTest) {
 
   EXPECT_EQ(change.old_tab, tabstrip()->GetTabAtIndex(1)->GetHandle());
   EXPECT_EQ(change.new_tab, tabstrip()->GetTabAtIndex(0)->GetHandle());
-
-  EXPECT_EQ(change.old_model.active(), 0u);
-  EXPECT_EQ(change.old_model.size(), 1u);
-
-  EXPECT_EQ(change.new_model.active(), 0u);
-  EXPECT_EQ(change.new_model.size(), 1u);
+  EXPECT_EQ(change.old_state.selected_tabs(),
+            base::flat_set<tabs::TabHandle>{
+                tabstrip()->GetTabAtIndex(1)->GetHandle()});
+  EXPECT_EQ(change.new_state.selected_tabs(),
+            base::flat_set<tabs::TabHandle>{
+                tabstrip()->GetTabAtIndex(0)->GetHandle()});
 
   observer()->ClearStates();
 }
@@ -8691,15 +8768,16 @@ TEST_F(TabStripModelTest, SelectionChangedForMoveGroupWithSelectedTab) {
   tabstrip()->MoveGroupTo(group, 2);
   ObservedSelectionChange change = observer()->GetLatestSelectionChange();
 
-  // Active webcontents should not change and selection model updates.
+  // Active webcontents and selected tab handles should not change.
   EXPECT_EQ(change.old_tab, tabstrip()->GetTabAtIndex(0)->GetHandle());
   EXPECT_EQ(change.new_tab, tabstrip()->GetTabAtIndex(0)->GetHandle());
 
-  EXPECT_EQ(change.old_model.size(), 2u);
-
-  EXPECT_EQ(change.new_model.active(), 0u);
-  EXPECT_TRUE(change.new_model.IsSelected(3));
-  EXPECT_EQ(change.new_model.size(), 2u);
+  const base::flat_set<tabs::TabHandle> expected_selected_tabs = {
+      tabstrip()->GetTabAtIndex(0)->GetHandle(),
+      tabstrip()->GetTabAtIndex(3)->GetHandle(),
+  };
+  EXPECT_EQ(change.old_state.selected_tabs(), expected_selected_tabs);
+  EXPECT_EQ(change.new_state.selected_tabs(), expected_selected_tabs);
 
   observer()->ClearStates();
 }
@@ -8727,17 +8805,17 @@ TEST_F(TabStripModelTest, SelectionChangedForMoveSelectedTabsTo) {
   tabstrip()->MoveSelectedTabsTo(3, std::nullopt);
   ObservedSelectionChange change = observer()->GetLatestSelectionChange();
 
-  // Active webcontents and selection model should update correctly.
+  // Active webcontents and selected tab handles should remain consistent.
   EXPECT_EQ(change.old_tab, tabstrip()->GetTabAtIndex(5)->GetHandle());
   EXPECT_EQ(change.new_tab, tabstrip()->GetTabAtIndex(5)->GetHandle());
 
-  EXPECT_EQ(change.old_model.size(), 3u);
-
-  EXPECT_EQ(change.new_model.active(), 5u);
-  EXPECT_TRUE(change.new_model.IsSelected(3));
-  EXPECT_TRUE(change.new_model.IsSelected(4));
-  EXPECT_TRUE(change.new_model.IsSelected(5));
-  EXPECT_EQ(change.new_model.size(), 3u);
+  const base::flat_set<tabs::TabHandle> expected_selected_tabs = {
+      tabstrip()->GetTabAtIndex(3)->GetHandle(),
+      tabstrip()->GetTabAtIndex(4)->GetHandle(),
+      tabstrip()->GetTabAtIndex(5)->GetHandle(),
+  };
+  EXPECT_EQ(change.old_state.selected_tabs(), expected_selected_tabs);
+  EXPECT_EQ(change.new_state.selected_tabs(), expected_selected_tabs);
 
   observer()->ClearStates();
 }

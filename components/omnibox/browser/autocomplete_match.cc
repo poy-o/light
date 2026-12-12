@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -551,12 +552,15 @@ const gfx::VectorIcon& AutocompleteMatch::GetVectorIcon(
   if (suggest_template.has_value() && suggest_template->has_type_icon()) {
     // Update this assertion and the switch below whenever values are added.
     static_assert(omnibox::SuggestTemplateInfo::IconType_MAX ==
-                  omnibox::SuggestTemplateInfo::PROMPT_SUGGESTION);
+                  omnibox::SuggestTemplateInfo::SCHEDULE_AUTO);
     switch (suggest_template->type_icon()) {
       case omnibox::SuggestTemplateInfo::ICON_TYPE_UNSPECIFIED:
         // When not specified, fall back on regular match icon logic below.
         break;
       case omnibox::SuggestTemplateInfo::HISTORY:
+      // `SCHEDULE_AUTO` (a history clock with a spark) is only shown on
+      // mobile, so desktop uses the history icon.
+      case omnibox::SuggestTemplateInfo::SCHEDULE_AUTO:
         return features::IsRoundedIconsEnabled()
                    ? vector_icons::kHistoryIcon
                    : vector_icons::kHistoryChromeRefreshOldIcon;
@@ -1380,8 +1384,9 @@ bool AutocompleteMatch::HasInstantKeyword(
 
 bool AutocompleteMatch::ShouldHideBasedOnStarterPack(
     const TemplateURLService* template_url_service) const {
-  return StarterPackId(template_url_service) ==
-         template_url_starter_pack_data::StarterPackId::kGemini;
+  return from_keyword &&
+         StarterPackId(template_url_service) ==
+             template_url_starter_pack_data::StarterPackId::kGemini;
 }
 
 void AutocompleteMatch::GetKeywordUiState(
@@ -1469,9 +1474,6 @@ const TemplateURL* AutocompleteMatch::GetTemplateURL(
 
 template_url_starter_pack_data::StarterPackId AutocompleteMatch::StarterPackId(
     const TemplateURLService* template_url_service) const {
-  if (!from_keyword) {
-    return template_url_starter_pack_data::StarterPackId::kNone;
-  }
   const TemplateURL* turl = GetTemplateURL(template_url_service);
   return turl ? turl->starter_pack_id()
               : template_url_starter_pack_data::StarterPackId::kNone;
@@ -1891,7 +1893,8 @@ bool AutocompleteMatch::IsSearchAimSuggestion() const {
   return GetSuggestTemplateUdm(suggest_template) == "50";
 }
 
-std::string AutocompleteMatch::GetSuggestTemplateBehaviorKey() const {
+std::string AutocompleteMatch::GetSuggestTemplateBehaviorKey(
+    bool ignore_aim_udm) const {
   if (!suggest_template) {
     return std::string();
   }
@@ -1899,8 +1902,8 @@ std::string AutocompleteMatch::GetSuggestTemplateBehaviorKey() const {
   // The search mode, e.g. AI Mode for udm=50. Other search parameters, e.g.
   // an entity's, don't change what the click does, so they're left out and an
   // entity still dedupes with a plain search for the same query.
-  if (std::string_view udm = GetSuggestTemplateUdm(suggest_template);
-      !udm.empty()) {
+  std::string_view udm = GetSuggestTemplateUdm(suggest_template);
+  if (!udm.empty() && (!ignore_aim_udm || udm != "50")) {
     base::StrAppend(&key, {"udm=", udm, ";"});
   }
   if (!suggest_template->has_fusebox_action()) {
@@ -2587,17 +2590,12 @@ void AutocompleteMatch::ValidateClassifications(
   DCHECK(!classifications.empty()) << " No classification;" << debug_string();
   DCHECK_EQ(0U, classifications[0].offset)
       << " Classification misses beginning;" << debug_string();
-  if (classifications.size() == 1)
-    return;
-
   // The classifications should always be sorted.
-  size_t last_offset = classifications[0].offset;
-  for (auto i(classifications.begin() + 1); i != classifications.end(); ++i) {
-    DCHECK_GT(i->offset, last_offset)
+  for (auto [prev, curr] : std::views::pairwise(classifications)) {
+    DCHECK_GT(curr.offset, prev.offset)
         << " Unsorted classification;" << debug_string();
-    DCHECK_LT(i->offset, text.length())
+    DCHECK_LT(curr.offset, text.length())
         << " Out of bounds classification;" << debug_string();
-    last_offset = i->offset;
   }
 #endif  // DCHECK_IS_ON()
 }

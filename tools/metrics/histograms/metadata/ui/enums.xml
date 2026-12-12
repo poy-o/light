@@ -239,6 +239,17 @@ chromium-metrics-reviews@google.com.
 
 <!-- LINT.ThenChange(//chrome/browser/dino/dino_metrics.h:DinoImpressionSource) -->
 
+<!-- LINT.IfChange(DinoVisitIphState) -->
+
+<enum name="DinoVisitIphState">
+  <int value="0" label="Not Shown"/>
+  <int value="1" label="Shown, No Action"/>
+  <int value="2" label="Dismissed"/>
+  <int value="3" label="Saved"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/dino/dino_metrics.h:DinoVisitIphState) -->
+
 <!-- LINT.IfChange(InitialWebUISurfaceSyncResult) -->
 
 <enum name="InitialWebUISurfaceSyncResult">
@@ -635,6 +646,7 @@ chromium-metrics-reviews@google.com.
   <int value="99"
       label="(Obsolete) UMA_IN_APP_UPDATE_DISCOVERY. Removed in 2026/11."/>
   <int value="100" label="UMA_IN_APP_UPDATE_RESTART"/>
+  <int value="101" label="UMA_HISTORY_GEMINI_CHAT_ERROR"/>
 </enum>
 
 <!-- LINT.ThenChange(//chrome/browser/ui/messages/android/java/src/org/chromium/chrome/browser/ui/messages/snackbar/Snackbar.java:SnackbarIdentifier) -->
@@ -1107,6 +1119,7 @@ chromium-metrics-reviews@google.com.
   <int value="459058510" label="chrome://status-area-internals/"/>
   <int value="460232055" label="chrome://lens-search-bubble/"/>
   <int value="461287992" label="chrome://help/"/>
+  <int value="467656052" label="chrome://glic-tab-picker/"/>
   <int value="483244151" label="chrome://notebooks-internals/"/>
   <int value="502364118" label="chrome://default-browser/"/>
   <int value="507734656" label="chrome://profile-customization/"/>
@@ -1114,6 +1127,7 @@ chromium-metrics-reviews@google.com.
       label="(Obsolete) chrome://personal-context-internals/"/>
   <int value="520299179" label="chrome://media-engagement/"/>
   <int value="543723090" label="chrome://traces-internals/"/>
+  <int value="553398897" label="chrome://agent-permission-prompt/"/>
   <int value="554090510" label="chrome://first-run/"/>
   <int value="581234974" label="chrome://tcmalloc/"/>
   <int value="584098160" label="chrome://profile-picker/"/>
@@ -1141,6 +1155,7 @@ chromium-metrics-reviews@google.com.
   <int value="762064551" label="chrome://graduation/"/>
   <int value="770641362" label="chrome://shortcut-customization/"/>
   <int value="784140714" label="chrome://predictors/"/>
+  <int value="805976384" label="chrome://agents-flyout.top-chrome/"/>
   <int value="806313658" label="chrome://browser-actuator-internals/"/>
   <int value="807323521" label="chrome://glic-fre/"/>
   <int value="812624791" label="chrome://dom-distiller/"/>
@@ -1397,7 +1412,7 @@ chromium-metrics-reviews@google.com.
   <int value="114" label="Show sync passphrase dialog"/>
   <int value="115" label="Show management page"/>
   <int value="116" label="Report unsafe site"/>
-  <int value="117" label="Sharing hub screenshot"/>
+  <int value="117" label="(Obsolete) Sharing hub screenshot"/>
   <int value="118" label="Take screenshot"/>
   <int value="119" label="Tab search"/>
   <int value="120" label="Toggle vertical tabs"/>
@@ -1411,9 +1426,12 @@ chromium-metrics-reviews@google.com.
   <int value="128" label="Offers and loyalty cards"/>
   <int value="129" label="Search in settings"/>
   <int value="130" label="Show passkey unlock"/>
+  <int value="131" label="Other device tabs sync history"/>
 </enum>
 
 <!-- LINT.ThenChange(/chrome/browser/ui/toolbar/app_menu_model.h:AppMenuAction) -->
+
+<!-- LINT.IfChange(WrenchMenuSearchClearMethod) -->
 
 <enum name="WrenchMenuSearchClearMethod">
   <summary>
@@ -1424,11 +1442,17 @@ chromium-metrics-reviews@google.com.
   <int value="2" label="BackspaceOrEdit"/>
 </enum>
 
+<!-- LINT.ThenChange(//chrome/browser/ui/views/app_menu/app_menu_search_bar_view.h:WrenchMenuSearchClearMethod) -->
+
+<!-- LINT.IfChange(WrenchMenuSearchFocusSource) -->
+
 <enum name="WrenchMenuSearchFocusSource">
   <summary>How focus entered the app menu search bar.</summary>
   <int value="0" label="MouseOrTouch"/>
   <int value="1" label="Keyboard"/>
 </enum>
+
+<!-- LINT.ThenChange(//chrome/browser/ui/views/app_menu/app_menu_search_bar_view.h:WrenchMenuSearchFocusSource) -->
 
 <enum name="WrenchMenuSearchResultCategory">
   <summary>Category of a selected result in app menu search.</summary>

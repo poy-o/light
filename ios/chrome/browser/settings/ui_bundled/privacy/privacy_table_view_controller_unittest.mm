@@ -35,7 +35,6 @@
 #import "ios/chrome/browser/settings/ui_bundled/settings_table_view_controller_constants.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/browser/test/test_browser.h"
-#import "ios/chrome/browser/shared/model/prefs/browser_prefs.h"
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
@@ -546,42 +545,6 @@ TEST_P(PrivacyTableViewControllerTest, TestUniversalOptOutErrorBadge) {
       universal_optout::prefs::kUniversalOptOutEnabled, false);
   EXPECT_TRUE(item.badgeType == BadgeType::kNone);
   EXPECT_NSEQ(item.detailText, l10n_util::GetNSString(IDS_IOS_SETTING_OFF));
-}
-
-// Tests that the Universal Opt-Out item is not displayed when the extension
-// service is in silent mode even if it reports a load error.
-TEST_P(PrivacyTableViewControllerTest,
-       TestUniversalOptOutSilentModeNoErrorBadge) {
-  if (!base::ios::IsRunningOnOrLater(18, 4, 0)) {
-    return;
-  }
-
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures(
-      /*enabled_features=*/
-      {universal_optout::features::kUniversalOptOut,
-       universal_optout::features::kUniversalOptOutExtension,
-       universal_optout::features::kUniversalOptOutExtensionSilent},
-      /*disabled_features=*/
-      {universal_optout::features::kUniversalOptOutSettings});
-
-  profile_->GetPrefs()->SetBoolean(
-      universal_optout::prefs::kUniversalOptOutEligible, true);
-  profile_->GetPrefs()->SetBoolean(
-      universal_optout::prefs::kUniversalOptOutEnabled, true);
-
-  CreateController();
-  CheckController();
-
-  FakeExtensionService* fake_service = static_cast<FakeExtensionService*>(
-      ExtensionServiceFactory::GetForProfile(profile_.get()));
-  ASSERT_TRUE(fake_service != nullptr);
-
-  EXPECT_FALSE(HasUniversalOptOutItem());
-
-  // Simulate load error in silent mode.
-  fake_service->SetHasGPCLoadError(true);
-  EXPECT_FALSE(HasUniversalOptOutItem());
 }
 
 // Tests that the Universal Opt-Out item is not displayed and does not show an

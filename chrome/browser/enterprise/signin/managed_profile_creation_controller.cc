@@ -15,7 +15,6 @@
 #include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profiles_state.h"
-#include "chrome/browser/search_engine_choice/search_engine_choice_dialog_service.h"
 #include "chrome/browser/signin/dice_intercepted_session_startup_helper.h"
 #include "chrome/browser/signin/dice_signed_in_profile_creator.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
@@ -322,6 +321,9 @@ void ManagedProfileCreationController::MoveAccountIntoNewProfile() {
   bool managed_profile_already_exists =
       switch_to_entry && switch_to_entry->UserAcceptedAccountManagement();
 
+  // TODO(crbug.com/593472468): Check whether to use a dedicated
+  // `signin_metrics::AccessPoint` instead of sharing
+  // `kSigninInterceptFirstRunExperience`.
   CHECK(!profile_creator_);
   if (managed_profile_already_exists) {
     profile_creator_ = std::make_unique<DiceSignedInProfileCreator>(
@@ -330,7 +332,8 @@ void ManagedProfileCreationController::MoveAccountIntoNewProfile() {
         base::BindOnce(
             &ManagedProfileCreationController::OnNewSignedInProfileCreated,
             weak_ptr_factory_.GetWeakPtr(),
-            /*is_new_profile=*/false));
+            /*is_new_profile=*/false),
+        signin_metrics::AccessPoint::kSigninInterceptFirstRunExperience);
 
     return;
   }
@@ -343,7 +346,8 @@ void ManagedProfileCreationController::MoveAccountIntoNewProfile() {
       base::BindOnce(
           &ManagedProfileCreationController::OnNewSignedInProfileCreated,
           weak_ptr_factory_.GetWeakPtr(),
-          /*is_new_profile=*/true));
+          /*is_new_profile=*/true),
+      signin_metrics::AccessPoint::kSigninInterceptFirstRunExperience);
 }
 
 void ManagedProfileCreationController::OnNewSignedInProfileCreated(
@@ -392,14 +396,6 @@ void ManagedProfileCreationController::OnNewSignedInProfileCreated(
       ->SetUserColorAndBrowserColorVariant(
           GenerateNewProfileColor(entry).color,
           ui::mojom::BrowserColorVariant::kTonalSpot);
-
-  if (source_profile_) {
-    // The new profile inherits the default search provider and the search
-    // engine choice timestamp from the previous profile.
-    SearchEngineChoiceDialogService::UpdateProfileFromChoiceData(
-        *new_profile, SearchEngineChoiceDialogService::GetChoiceDataFromProfile(
-                          *source_profile_));
-  }
 
   enterprise_util::SetUserAcceptedAccountManagement(new_profile, true);
   CHECK(enterprise_util::UserAcceptedAccountManagement(new_profile));

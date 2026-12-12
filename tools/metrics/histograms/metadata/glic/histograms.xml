@@ -96,6 +96,7 @@ chromium-metrics-reviews@google.com.
   <variant name="RecordSkillsWebClientEvent"/>
   <variant name="RefreshSignInCookies"/>
   <variant name="RegisterConversation"/>
+  <variant name="ReportScriptToolRejections"/>
   <variant name="ResizeWindow"/>
   <variant name="ResumeActorTask"/>
   <variant name="ScrollTo"/>
@@ -132,6 +133,7 @@ chromium-metrics-reviews@google.com.
   <variant name="UnpinTabs"/>
   <variant name="UnsubscribeFromZoomLevel"/>
   <variant name="UpdateActorTaskStepProgress"/>
+  <variant name="UpdateConversationStatus"/>
   <variant name="UpdateSkill"/>
   <variant name="WebClientCreated"/>
   <variant name="WebClientInitialized"/>
@@ -191,12 +193,12 @@ chromium-metrics-reviews@google.com.
 <variants name="GlicInvocationSource">
   <variant name="ActivityListBubble"/>
   <variant name="ActorTaskIcon"/>
+  <variant name="ActorTaskTabAdded"/>
   <variant name="ActorTool"/>
   <variant name="AfterSignIn"/>
   <variant name="AnchoredContextualCue"/>
   <variant name="Autofill"/>
   <variant name="AutoOpenedByContextualCue"/>
-  <variant name="AutoOpenedForPdf"/>
   <variant name="CaptureRegionHotkey"/>
   <variant name="ContextHubAutoTodos"/>
   <variant name="ContextHubRecordReplay"/>
@@ -397,7 +399,10 @@ chromium-metrics-reviews@google.com.
   <summary>
     Records the final computed enterprise policy state for Glic actuation.
     Emitted on every evaluation. Filter by &quot;Client Count&quot; to
-    deduplicate.
+    deduplicate. Note: Starting in M161, when kGlicActorCheckDeviceManagement is
+    enabled, the recorded population also includes clients detected as managed
+    solely via OS/platform device management (which typically have no Chrome
+    policies and record false).
   </summary>
 </histogram>
 
@@ -749,9 +754,12 @@ ApiRequestType variants; see go/geic-metrics-split. -->
   <owner>dewittj@chromium.org</owner>
   <owner>glic@google.com</owner>
   <summary>
-    Records the outcome of full turn response completion in Glic. Before M159, a
-    success that took longer than 60 s was recorded as Failed Latency; from M159
-    a slow success is Success (its duration is in the Latency histograms).
+    Records the outcome of full turn response completion in Glic. Unknown Cancel
+    is recorded when a new input is submitted before the previous turn got a
+    response (before M161 such a turn stayed pending and was recorded as
+    Abandoned when the panel was next hidden or closed). Before M159, a success
+    that took longer than 60 s was recorded as Failed Latency; from M159 a slow
+    success is Success (its duration is in the Latency histograms).
   </summary>
 </histogram>
 
@@ -777,7 +785,10 @@ ApiRequestType variants; see go/geic-metrics-split. -->
   <owner>dewittj@chromium.org</owner>
   <owner>glic@google.com</owner>
   <summary>
-    Records the outcome of submitting a query in Glic. Before M159, a success
+    Records the outcome of submitting a query in Glic. Unknown Cancel is
+    recorded when a new input is submitted before the previous one got a
+    response (before M161 such a query stayed pending and was recorded as
+    Abandoned when the panel was next hidden or closed). Before M159, a success
     that took longer than 60 s was recorded as Failed Latency; from M159 a slow
     success is Success (its duration is in the Latency histograms).
   </summary>
@@ -858,7 +869,7 @@ ApiRequestType variants; see go/geic-metrics-split. -->
 </histogram>
 
 <histogram name="Glic.EntryPoint.Status" enum="GlicEntryPointStatus"
-    expires_after="2027-04-04">
+    expires_after="2027-06-06">
   <owner>sanaakbani@google.com</owner>
   <owner>iwells@google.com</owner>
   <summary>
@@ -1008,12 +1019,13 @@ ApiRequestType variants; see go/geic-metrics-split. -->
   <owner>sauski@google.com</owner>
   <owner>perrier@chromium.org</owner>
   <summary>
-    Records the onboarding flow source where the user accepted Glic opt-in.
+    Records the onboarding flow source where the user accepted Glic opt-in. As
+    of M161, Glic FRE opt-ins are tracked per instance rather than per profile.
   </summary>
 </histogram>
 
 <histogram name="Glic.Fre.AcceptToChatActionable" units="ms"
-    expires_after="2027-04-01">
+    expires_after="2027-06-06">
 <!-- Allowed unsplittable: Cross-arm post-FRE metric; provider has not been selected yet. -->
 
   <owner>alexiswu@google.com</owner>
@@ -1030,7 +1042,9 @@ ApiRequestType variants; see go/geic-metrics-split. -->
   <owner>sauski@google.com</owner>
   <owner>perrier@chromium.org</owner>
   <summary>
-    Records the onboarding flow source where the user dismissed Glic opt-in.
+    Records the onboarding flow source where the user dismissed Glic opt-in. As
+    of M161, Glic FRE dismissals are tracked per instance rather than per
+    profile.
   </summary>
 </histogram>
 
@@ -1120,6 +1134,8 @@ ApiRequestType variants; see go/geic-metrics-split. -->
   <owner>perrier@chromium.org</owner>
   <summary>
     Records the onboarding flow source where the user was shown the Glic opt-in.
+    As of M161, Glic FRE displays are tracked per instance rather than per
+    profile.
   </summary>
 </histogram>
 
@@ -1171,23 +1187,19 @@ ApiRequestType variants; see go/geic-metrics-split. -->
 </histogram>
 
 <histogram name="Glic.Host.LoadingStageDuration.{LoadingStage}" units="ms"
-    expires_after="2027-04-04">
+    expires_after="2027-06-06">
   <owner>iwells@chromium.org</owner>
   <owner>harringtond@chromium.org</owner>
   <summary>
     Records the amount of time a particular loading step took to complete.
     {LoadingStage}
   </summary>
-<!-- LINT.IfChange(LoadingStage) -->
-
   <token key="LoadingStage">
     <variant name="AWAITING_COOKIE_SYNC"/>
     <variant name="AWAITING_NOTIFY_PANEL_WILL_OPEN"/>
     <variant name="AWAITING_PROFILE_READY"/>
     <variant name="LOADING_WEB_CLIENT"/>
   </token>
-<!-- LINT.ThenChange(//chrome/browser/resources/glic/glic_app_controller.ts:LoadingStage) -->
-
 </histogram>
 
 <histogram name="Glic.Host.LoadingTimedOut" enum="LoadingStage"
@@ -1419,24 +1431,6 @@ ApiRequestType variants; see go/geic-metrics-split. -->
     collected by glic, including any that was previously truncated for length
     restrictions.
   </summary>
-</histogram>
-
-<histogram name="Glic.NavigationCapture.{FeatureEnabledStatus}"
-    enum="GeminiNavigationCaptureResult" expires_after="2027-02-14">
-  <owner>andreaxg@google.com</owner>
-  <owner>basiaz@google.com</owner>
-  <summary>
-    Records the outcome of navigation capture attempts when
-    {FeatureEnabledStatus}. Logged when the NavigationThrottle evaluates a
-    redirection target. Logs the first failure reason in the order they're
-    checked.
-  </summary>
-  <token key="FeatureEnabledStatus">
-    <variant name="GlicWebContinuityFeatureDisabled"
-        summary="Web continuity is disabled or unavailable"/>
-    <variant name="GlicWebContinuityFeatureEnabled"
-        summary="Web continuity is enabled and available"/>
-  </token>
 </histogram>
 
 <histogram name="Glic.Onboarding.OptInImpression.FlowSource"
@@ -1683,16 +1677,6 @@ ApiRequestType variants; see go/geic-metrics-split. -->
   <token key="PdfType" variants="PdfType"/>
 </histogram>
 
-<histogram name="Glic.PanelWebUi.ElapsedTimeBetweenSessions" units="seconds"
-    expires_after="2027-04-11">
-  <owner>fsenra@google.com</owner>
-  <owner>dewittj@google.com</owner>
-  <summary>
-    Records the elapsed time between the current and last session. Recorded when
-    the Glic panel is opened.
-  </summary>
-</histogram>
-
 <histogram name="Glic.PanelWebUiState" enum="WebUiState"
     expires_after="2027-04-11">
   <owner>erikchen@chromium.org</owner>
@@ -1772,6 +1756,8 @@ ApiRequestType variants; see go/geic-metrics-split. -->
 
 <histogram name="Glic.Preferences.{Preference}" enum="BooleanEnabled"
     expires_after="2027-04-11">
+<!-- Allowed unsplittable: Browser/profile-wide Glic settings recorded once at profile initialization, independent of active provider. -->
+
   <owner>birnie@google.com</owner>
   <owner>perrier@google.com</owner>
   <summary>
@@ -1779,6 +1765,8 @@ ApiRequestType variants; see go/geic-metrics-split. -->
     per profile initialization. This logs whether the setting to {Preference} is
     enabled.
   </summary>
+<!-- LINT.IfChange(GlicProfilePreferences) -->
+
   <token key="Preference">
     <variant name="ActuationOnWeb" summary="let Chrome auto-browse"/>
     <variant name="DefaultTabContextEnabled"
@@ -1791,7 +1779,11 @@ ApiRequestType variants; see go/geic-metrics-split. -->
                  shortcut"/>
     <variant name="MicrophoneEnabled" summary="use the microphone"/>
     <variant name="PinnedToTabstrip" summary="show Glic in tab the strip"/>
+    <variant name="ShakeTriggerEnabled"
+        summary="shake the cursor to select from the screen"/>
   </token>
+<!-- LINT.ThenChange(//chrome/browser/glic/glic_profile_metrics.cc:GlicProfilePreferences) -->
+
 </histogram>
 
 <histogram name="Glic.PrewarmingFre.{PrewarmDisposition}PreloadFreForSource"
@@ -1930,7 +1922,7 @@ ApiRequestType variants; see go/geic-metrics-split. -->
 </histogram>
 
 <histogram name="Glic.TabContext.PdfContentsRequested" enum="PdfRequestStates"
-    expires_after="2027-04-04">
+    expires_after="2027-06-06">
   <owner>carlosk@chromium.org</owner>
   <owner>harringtond@chromium.org</owner>
   <summary>
@@ -1986,16 +1978,6 @@ ApiRequestType variants; see go/geic-metrics-split. -->
   </summary>
 </histogram>
 
-<histogram name="Glic.Usage.Hotkey" enum="GlicHotkeyUsage"
-    expires_after="2027-04-11">
-  <owner>erikchen@chromium.org</owner>
-  <owner>alimariam@google.com</owner>
-  <summary>
-    Records whether the user is using the default or custom hotkey. Recorded
-    when the user presses the hotkey.
-  </summary>
-</histogram>
-
 <histogram name="Glic.WarmingScheduler.SchedulingMethod"
     enum="GlicWarmingSchedulerSchedulingMethod" expires_after="2027-03-01">
   <owner>bryantchandler@chromium.org</owner>
@@ -2034,7 +2016,7 @@ ApiRequestType variants; see go/geic-metrics-split. -->
 </histogram>
 
 <histogram name="Glic.ZoomLevel.SteadyState" units="%"
-    expires_after="2027-04-04">
+    expires_after="2027-06-06">
   <owner>cuianthony@chromium.org</owner>
   <owner>glic-dev@google.com</owner>
   <summary>
@@ -2064,6 +2046,25 @@ ApiRequestType variants; see go/geic-metrics-split. -->
     Records whether uploading an RFC 8188 encrypted viewport screenshot from the
     Glic Web Client during actor actuation succeeded (valid file token returned)
     or failed (null or oversized token returned). Scope: {GlicProvider}.
+  </summary>
+  <token key="GlicProvider" variants="GlicProvider"/>
+</histogram>
+
+<histogram name="Glic{GlicProvider}.Actor.ManagedByDeviceOnly" enum="Boolean"
+    expires_after="2027-06-08">
+  <owner>sauski@google.com</owner>
+  <owner>rosiey@google.com</owner>
+  <summary>
+    Records whether a managed Glic Actor client was detected as managed solely
+    due to OS/platform device management (i.e. IsDeviceManaged() is true while
+    IsBrowserManaged() is false). Recorded for managed clients when computing
+    CanActOnWeb() (not GlicApiCanActOnWeb()) on policy-checker initialization
+    and on relevant policy/pref, account, or subscription changes, after
+    adult-capability, dogfood, and policy-control-exemption early returns. When
+    the kGlicActorCheckDeviceManagement killswitch is disabled, device-only
+    managed clients are treated as unmanaged and only false samples (from
+    browser-managed clients) are emitted. Filter by &quot;Client Count&quot; to
+    deduplicate. Scope: {GlicProvider}.
   </summary>
   <token key="GlicProvider" variants="GlicProvider"/>
 </histogram>
@@ -2455,13 +2456,14 @@ ApiRequestType variants; see go/geic-metrics-split. -->
   <summary>
     Records the invocation source used to trigger the opening of the glic panel
     that led to the user accepting the Trust-First Onboarding. Recorded when the
-    user accepts the Trust-First Onboarding. For Gemini Enterprise, this is the
-    Gemini Enterprise FRE. Scope: {GlicProvider}.
+    user accepts the Trust-First Onboarding. As of M161, tracked per instance
+    rather than per profile. For Gemini Enterprise, this is the Gemini
+    Enterprise FRE. Scope: {GlicProvider}.
   </summary>
   <token key="GlicProvider" variants="GlicProvider"/>
 </histogram>
 
-<histogram name="Glic{GlicProvider}.Fre.Android.SelectionOutcome"
+<histogram name="Glic{GlicProvider}.Fre.Android.SelectionOutcome2"
     enum="GlicNativeFreSelection" expires_after="2027-05-01">
   <owner>alexiswu@google.com</owner>
   <owner>ritikagup@google.com</owner>
@@ -2474,7 +2476,10 @@ ApiRequestType variants; see go/geic-metrics-split. -->
     new invocation (for example, on a tab switch). An invocation on a panel that
     is already open is recorded. Records if Chrome selected the native FRE, or
     the reason why it selected the web FRE. Recorded for all clients, in or out
-    of the GlicNativeFreAndroid experiment. Scope: {GlicProvider}.
+    of the GlicNativeFreAndroid experiment. Replaces
+    Glic{GlicProvider}.Fre.Android.SelectionOutcome in M161 to split not-ready
+    regular profiles (signed out, sign-in error, other) out of bucket 3. Scope:
+    {GlicProvider}.
   </summary>
   <token key="GlicProvider" variants="GlicProvider"/>
 </histogram>
@@ -2486,8 +2491,9 @@ ApiRequestType variants; see go/geic-metrics-split. -->
   <summary>
     Records the invocation source used to trigger the opening of the glic panel
     that led to the user dismissing the Trust-First Onboarding. Recorded when
-    the user dismisses the Trust-First Onboarding. For Gemini Enterprise, this
-    is the Gemini Enterprise FRE. Scope: {GlicProvider}.
+    the user dismisses the Trust-First Onboarding. As of M161, tracked per
+    instance rather than per profile. For Gemini Enterprise, this is the Gemini
+    Enterprise FRE. Scope: {GlicProvider}.
   </summary>
   <token key="GlicProvider" variants="GlicProvider"/>
 </histogram>
@@ -2499,8 +2505,9 @@ ApiRequestType variants; see go/geic-metrics-split. -->
   <summary>
     Records the invocation source used to trigger the opening of the glic panel
     when the Trust-First Onboarding is shown. Recorded when the Trust-First
-    Onboarding is shown. For Gemini Enterprise, this is the Gemini Enterprise
-    FRE. Scope: {GlicProvider}.
+    Onboarding is shown. As of M161, tracked per instance rather than per
+    profile. For Gemini Enterprise, this is the Gemini Enterprise FRE. Scope:
+    {GlicProvider}.
   </summary>
   <token key="GlicProvider" variants="GlicProvider"/>
 </histogram>
@@ -2511,8 +2518,9 @@ ApiRequestType variants; see go/geic-metrics-split. -->
   <owner>zalmashni@google.com</owner>
   <summary>
     Records the time elapsed from when the Trust-First Onboarding flow (side
-    panel) is first shown until the user accepts it (starts chat). For Gemini
-    Enterprise, this is the Gemini Enterprise FRE. Scope: {GlicProvider}.
+    panel) is first shown until the user accepts it (starts chat). As of M161,
+    tracked per instance rather than per profile. For Gemini Enterprise, this is
+    the Gemini Enterprise FRE. Scope: {GlicProvider}.
   </summary>
   <token key="GlicProvider" variants="GlicProvider"/>
 </histogram>
@@ -2524,8 +2532,8 @@ ApiRequestType variants; see go/geic-metrics-split. -->
   <summary>
     Records the time elapsed from when the Trust-First Onboarding flow (side
     panel) is first shown until it is dismissed by the user (e.g. closing the
-    side panel). For Gemini Enterprise, this is the Gemini Enterprise FRE.
-    Scope: {GlicProvider}.
+    side panel). As of M161, tracked per instance rather than per profile. For
+    Gemini Enterprise, this is the Gemini Enterprise FRE. Scope: {GlicProvider}.
   </summary>
   <token key="GlicProvider" variants="GlicProvider"/>
 </histogram>
@@ -2571,7 +2579,6 @@ ApiRequestType variants; see go/geic-metrics-split. -->
 
   <token key="Source">
     <variant name="ActorAddTab" summary="actor adding a new tab"/>
-    <variant name="AutoOpenPdf" summary="auto-opened for a PDF"/>
     <variant name="Bookmark" summary="opening a bookmark in a new tab"/>
     <variant name="GlicContents" summary="clicking a link in the Glic panel"/>
     <variant name="LastActiveInstance"
@@ -2580,7 +2587,8 @@ ApiRequestType variants; see go/geic-metrics-split. -->
     <variant name="NewTab" summary="clicking a link that opens a new tab"/>
     <variant name="TabContents" summary="clicking a link in the main tab"/>
     <variant name="WebHandoff"
-        summary="opened via navigation capture / web handoff"/>
+        summary="opened via navigation capture or Gemini Web continuity
+                 link-out"/>
   </token>
 <!-- LINT.ThenChange(//chrome/browser/glic/service/metrics/metrics_types.h:DaisyChainSource) -->
 
@@ -2850,7 +2858,7 @@ ApiRequestType variants; see go/geic-metrics-split. -->
 
 <histogram
     name="Glic{GlicProvider}.Instance.PanelPresentationTime.{EmbedderType}"
-    units="ms" expires_after="2027-04-04">
+    units="ms" expires_after="2027-06-06">
   <owner>birnie@google.com</owner>
   <owner>perrier@google.com</owner>
   <summary>
@@ -3608,6 +3616,70 @@ ApiRequestType variants; see go/geic-metrics-split. -->
   <token key="GlicProvider" variants="GlicProvider"/>
 </histogram>
 
+<histogram name="Glic{GlicProvider}.NetworkWarmup.DictionariesWarmed"
+    units="dictionaries" expires_after="2027-06-01">
+  <owner>harringtond@chromium.org</owner>
+  <owner>glic-dev@google.com</owner>
+  <summary>
+    Records the number of compression dictionaries (Link:
+    rel=compression-dictionary) successfully fetched during a GlicNetworkWarmer
+    run. Logged when the entry request succeeds and all subresource fetches
+    complete. Scope: {GlicProvider}.
+  </summary>
+  <token key="GlicProvider" variants="GlicProvider"/>
+</histogram>
+
+<histogram name="Glic{GlicProvider}.NetworkWarmup.Duration" units="ms"
+    expires_after="2027-06-01">
+  <owner>harringtond@chromium.org</owner>
+  <owner>glic-dev@google.com</owner>
+  <summary>
+    Records the end-to-end duration of a GlicNetworkWarmer run from starting the
+    entry Sec-Purpose: prefetch request until completion or failure. Scope:
+    {GlicProvider}.
+  </summary>
+  <token key="GlicProvider" variants="GlicProvider"/>
+</histogram>
+
+<histogram name="Glic{GlicProvider}.NetworkWarmup.Result"
+    enum="GlicNetworkWarmupResult" expires_after="2027-06-01">
+  <owner>harringtond@chromium.org</owner>
+  <owner>glic-dev@google.com</owner>
+  <summary>
+    Records the outcome of a GlicNetworkWarmer run (success, entry fetch
+    failure, cross-origin entry redirect, no subresources found, or all
+    subresources failed). Logged once per warmup attempt upon completion. Scope:
+    {GlicProvider}.
+  </summary>
+  <token key="GlicProvider" variants="GlicProvider"/>
+</histogram>
+
+<histogram name="Glic{GlicProvider}.NetworkWarmup.SubresourcesWarmed"
+    units="resources" expires_after="2027-06-01">
+  <owner>harringtond@chromium.org</owner>
+  <owner>glic-dev@google.com</owner>
+  <summary>
+    Records the total number of subresources (preload, modulepreload, and
+    compression-dictionary) successfully warmed during a GlicNetworkWarmer run.
+    Logged when the entry request succeeds and all subresource fetches complete.
+    Scope: {GlicProvider}.
+  </summary>
+  <token key="GlicProvider" variants="GlicProvider"/>
+</histogram>
+
+<histogram name="Glic{GlicProvider}.NetworkWarmup.TotalBytesFetched" units="KB"
+    expires_after="2027-06-01">
+  <owner>harringtond@chromium.org</owner>
+  <owner>glic-dev@google.com</owner>
+  <summary>
+    Records the total network bytes received (in KB, excluding HTTP cache hits,
+    bucketed from 1 to 10,000 KB) across the entry and subresource fetches
+    during a GlicNetworkWarmer run. Logged when the entry request succeeds and
+    all subresource fetches complete. Scope: {GlicProvider}.
+  </summary>
+  <token key="GlicProvider" variants="GlicProvider"/>
+</histogram>
+
 <histogram name="Glic{GlicProvider}.Onboarding.Invoked.Status"
     enum="GlicOnboardingStatus" expires_after="2027-06-01">
   <owner>perrier@chromium.org</owner>
@@ -3636,7 +3708,7 @@ ApiRequestType variants; see go/geic-metrics-split. -->
 </histogram>
 
 <histogram name="Glic{GlicProvider}.Overlay.DisplayDuration" units="ms"
-    expires_after="2027-04-01">
+    expires_after="2027-06-06">
   <owner>harringtond@chromium.org</owner>
   <owner>glic@google.com</owner>
   <summary>
@@ -3647,7 +3719,7 @@ ApiRequestType variants; see go/geic-metrics-split. -->
 </histogram>
 
 <histogram name="Glic{GlicProvider}.Overlay.DisplayDuration.{OverlayState}"
-    units="ms" expires_after="2027-04-01">
+    units="ms" expires_after="2027-06-06">
   <owner>harringtond@chromium.org</owner>
   <owner>glic@google.com</owner>
   <summary>
@@ -3655,6 +3727,8 @@ ApiRequestType variants; see go/geic-metrics-split. -->
     displayed to the user. Scope: {GlicProvider}.
   </summary>
   <token key="OverlayState">
+    <variant name="AssistantChoice"
+        summary="assistant choice (switch to Gemini Enterprise) panel"/>
     <variant name="DisabledByAdmin"
         summary="disabled by administrator error panel"/>
     <variant name="Error" summary="generic or timeout error panel"/>
@@ -3968,7 +4042,7 @@ ApiRequestType variants; see go/geic-metrics-split. -->
 </histogram>
 
 <histogram name="Glic{GlicProvider}.Skills.Invoke.Funnel"
-    enum="SkillsInvokeFunnel" expires_after="2027-04-04">
+    enum="SkillsInvokeFunnel" expires_after="2027-06-06">
   <owner>michelleabreo@google.com</owner>
   <owner>skills-eng@google.com</owner>
   <summary>
@@ -3997,7 +4071,7 @@ ApiRequestType variants; see go/geic-metrics-split. -->
 </histogram>
 
 <histogram name="Glic{GlicProvider}.Skills.WebClient.Event"
-    enum="SkillsWebClientEvent" expires_after="2027-04-04">
+    enum="SkillsWebClientEvent" expires_after="2027-06-06">
   <owner>michelleabreo@google.com</owner>
   <owner>skills-eng@google.com</owner>
   <summary>
@@ -4271,13 +4345,18 @@ ApiRequestType variants; see go/geic-metrics-split. -->
   <token key="GlicProvider" variants="GlicProvider"/>
 </histogram>
 
-<histogram name="Glic{GlicProvider}.Turn.InvocationSource"
+<histogram name="Glic{GlicProvider}.Turn.InvocationSource2"
     enum="GlicInvocationSource" expires_after="2027-04-18">
   <owner>birnie@google.com</owner>
   <owner>perrier@google.com</owner>
   <summary>
-    Records the last invocation source that was used to open the Glic panel for
-    a given turn. Recorded at the end of each turn. Scope: {GlicProvider}.
+    Records the invocation source that last opened the Glic panel as of when the
+    user submitted the input for a turn. Recorded when the response to that
+    input stops, together with Glic.Turn.ResponseStopTime. Not recorded for
+    responses that did not follow user input, such as actor steps. Replaces
+    Glic.Turn.InvocationSource (and its provider-scoped variants), which also
+    recorded those responses and reported the invocation source as of when the
+    response stopped. Scope: {GlicProvider}.
   </summary>
   <token key="GlicProvider" variants="GlicProvider"/>
 </histogram>
@@ -4407,14 +4486,31 @@ ApiRequestType variants; see go/geic-metrics-split. -->
   <token key="GlicProvider" variants="GlicProvider"/>
 </histogram>
 
-<histogram name="Glic{GlicProvider}.Turn.Source" enum="GlicTurnSource"
+<histogram name="Glic{GlicProvider}.Turn.Source2" enum="GlicTurnSource"
     expires_after="2027-04-18">
   <owner>birnie@google.com</owner>
   <owner>perrier@google.com</owner>
   <summary>
-    Records the source of the turn, including the UI mode (Side Panel or Floaty)
-    and the input mode (Text or Audio). Recorded at the end of each turn. Scope:
+    Records the source of the turn: the UI mode (Side Panel or Floaty) and the
+    input mode (Text or Audio) as of when the user submitted the input. Recorded
+    when the response to that input stops, together with
+    Glic.Turn.ResponseStopTime. Not recorded for responses that did not follow
+    user input, such as actor steps. Replaces Glic.Turn.Source (and its
+    provider-scoped variants), which also recorded those responses as Unknown
+    and attributed turns in a re-detached floating panel to Side Panel. Scope:
     {GlicProvider}.
+  </summary>
+  <token key="GlicProvider" variants="GlicProvider"/>
+</histogram>
+
+<histogram name="Glic{GlicProvider}.Usage.Hotkey" enum="GlicHotkeyUsage"
+    expires_after="2027-04-11">
+  <owner>andreaxg@google.com</owner>
+  <owner>erikchen@chromium.org</owner>
+  <owner>alimariam@google.com</owner>
+  <summary>
+    Records whether the user is using the default or custom hotkey. Recorded
+    when the user presses the hotkey. Scope: {GlicProvider}.
   </summary>
   <token key="GlicProvider" variants="GlicProvider"/>
 </histogram>
@@ -4522,10 +4618,11 @@ ApiRequestType variants; see go/geic-metrics-split. -->
     closing its tab) while kGlicAskGeminiWayfinding is enabled. Records whether
     the profile would get the Ask Gemini Wayfinding cue, or why not, including
     when a cue the caps allow is skipped because enterprise policy turns off
-    promotions, the Ask Gemini button isn't shown in the window, or another
-    promo is showing. Toggling Glic closed via the Ask Gemini button, closing
-    the browser window, and programmatic closes (e.g. a conversation switch or
-    side panel replacement) are not recorded. Scope: {GlicProvider}.
+    promotions, the Ask Gemini button isn't shown in the window or can't play
+    the cue, or another promo is showing. Toggling Glic closed via the Ask
+    Gemini button, closing the browser window, and programmatic closes (e.g. a
+    conversation switch or side panel replacement) are not recorded. Scope:
+    {GlicProvider}.
   </summary>
   <token key="GlicProvider" variants="GlicProvider"/>
 </histogram>
@@ -4654,7 +4751,7 @@ ApiRequestType variants; see go/geic-metrics-split. -->
 </histogram>
 
 <histogram name="Glic{GlicProvider}.ZoomLevel.OnOpen" units="%"
-    expires_after="2027-04-04">
+    expires_after="2027-06-06">
   <owner>cuianthony@chromium.org</owner>
   <owner>glic-dev@google.com</owner>
   <summary>

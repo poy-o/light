@@ -94,6 +94,7 @@ import org.chromium.base.RequiredCallback;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.TimeUtils;
 import org.chromium.base.TraceEvent;
+import org.chromium.base.lifetime.LifetimeAssert;
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.task.AsyncTask;
 import org.chromium.base.task.PostTask;
@@ -2405,12 +2406,19 @@ public class AwContents implements SmartClipProvider {
     public Picture capturePicture() {
         if (TRACE) Log.i(TAG, "%s capturePicture", this);
         if (isDestroyed(WARN)) return null;
-        return new AwPicture(
-                AwContentsJni.get()
-                        .capturePicture(
-                                mNativeAwContents,
-                                mScrollOffsetManager.computeHorizontalScrollRange(),
-                                mScrollOffsetManager.computeVerticalScrollRange()));
+        JniUniquePtr<AwPicture.NativeAwPicture> nativeAwPicture;
+        try (var ignored =
+                LifetimeAssert.scopedDisable(
+                        "AwPicture extends android.graphics.Picture which has no explicit"
+                                + " destroy() API and relies on CleanupReference/GC.")) {
+            nativeAwPicture =
+                    AwContentsJni.get()
+                            .capturePicture(
+                                    mNativeAwContents,
+                                    mScrollOffsetManager.computeHorizontalScrollRange(),
+                                    mScrollOffsetManager.computeVerticalScrollRange());
+        }
+        return new AwPicture(nativeAwPicture);
     }
 
     public void clearView() {
@@ -2524,7 +2532,7 @@ public class AwContents implements SmartClipProvider {
             params.setExtraHeaders(filteredHeaders);
         }
 
-        loadUrl(params);
+        loadUrl(params, AwNavigationInitiator.WEBVIEW_LOAD_URL);
     }
 
     /**
@@ -2684,6 +2692,11 @@ public class AwContents implements SmartClipProvider {
             loadUrlParams.setReferrer(new Referrer(params.referrer, ReferrerPolicy.DEFAULT));
         }
 
+        assert loadUrlParams.getNavigationUIDataSupplier() == null;
+        loadUrlParams.setNavigationUIDataSupplier(
+                () ->
+                        AwContentsJni.get()
+                                .createNavigationUIData(AwNavigationInitiator.WEBVIEW_NAVIGATE));
         NavigationResult result = mNavigationController.loadUrl(loadUrlParams);
         NavigationHandle handle = result.getNavigationHandle();
         if (handle == null) {
@@ -2752,7 +2765,7 @@ public class AwContents implements SmartClipProvider {
         Map<String, String> headers = new HashMap<String, String>();
         headers.put("Content-Type", "application/x-www-form-urlencoded");
         params.setExtraHeaders(headers);
-        loadUrl(params);
+        loadUrl(params, /* navigationInitiator= */ null);
     }
 
     private static String fixupMimeType(String mimeType) {
@@ -2789,7 +2802,8 @@ public class AwContents implements SmartClipProvider {
         }
         loadUrl(
                 LoadUrlParams.createLoadDataParams(
-                        fixupData(data), fixupMimeType(mimeType), isBase64Encoded(encoding)));
+                        fixupData(data), fixupMimeType(mimeType), isBase64Encoded(encoding)),
+                /* navigationInitiator= */ null);
     }
 
     /**
@@ -2895,10 +2909,12 @@ public class AwContents implements SmartClipProvider {
         // See http://crbug.com/781535.
         if (isSamsungMailApp() && SAMSUNG_WORKAROUND_BASE_URL.equals(loadUrlParams.getBaseUrl())) {
             PostTask.postDelayedTask(
-                    TaskTraits.UI_DEFAULT, () -> loadUrl(loadUrlParams), SAMSUNG_WORKAROUND_DELAY);
+                    TaskTraits.UI_DEFAULT,
+                    () -> loadUrl(loadUrlParams, /* navigationInitiator= */ null),
+                    SAMSUNG_WORKAROUND_DELAY);
             return;
         }
-        loadUrl(loadUrlParams);
+        loadUrl(loadUrlParams, /* navigationInitiator= */ null);
     }
 
     /**
@@ -2907,9 +2923,11 @@ public class AwContents implements SmartClipProvider {
      * during user input).
      *
      * @param params Parameters for this load.
+     * @param navigationInitiator Optional navigation initiator to attach to this load.
      */
     @VisibleForTesting
-    public void loadUrl(LoadUrlParams params) {
+    public void loadUrl(
+            LoadUrlParams params, @Nullable @AwNavigationInitiator Integer navigationInitiator) {
         // Drain any pending prefetch requests from the queue.
         // TODO (crbug.com/363939616) Clean this up once prefetch infra supports bg thread.
         mBrowserContext.getPrefetchManager().executeQueuedPrefetchRequests();
@@ -2928,6 +2946,11 @@ public class AwContents implements SmartClipProvider {
                 && params.getUrl().equals(mWebContents.getLastCommittedUrl().getSpec())
                 && params.getTransitionType() == PageTransition.TYPED) {
             params.setTransitionType(PageTransition.RELOAD);
+        } else if (navigationInitiator != null) {
+            assert params.getNavigationUIDataSupplier() == null;
+            @AwNavigationInitiator int initiatorId = navigationInitiator;
+            params.setNavigationUIDataSupplier(
+                    () -> AwContentsJni.get().createNavigationUIData(initiatorId));
         }
         params.setTransitionType(params.getTransitionType() | PageTransition.FROM_API);
 
@@ -4399,7 +4422,12 @@ public class AwContents implements SmartClipProvider {
                     assert false;
             }
         }
-        mWebContents.setPrimaryPageImportance(effectiveImportance, ChildProcessImportance.NORMAL);
+        @ChildProcessImportance
+        int subframeImportance =
+                AwFeatureMap.isEnabled(AwFeatures.WEBVIEW_SUBFRAME_IMPORTANCE)
+                        ? effectiveImportance
+                        : ChildProcessImportance.NORMAL;
+        mWebContents.setPrimaryPageImportance(effectiveImportance, subframeImportance);
     }
 
     @RendererPriority
@@ -5515,6 +5543,8 @@ public class AwContents implements SmartClipProvider {
 
         AwContents fromWebContents(WebContents webContents);
 
+        long createNavigationUIData(@AwNavigationInitiator int navigationInitiator);
+
         void setJavaPeers(
                 JniPtr<NativeAwContents> self,
                 AwContents awContents,
@@ -5637,7 +5667,8 @@ public class AwContents implements SmartClipProvider {
 
         void setBackgroundColor(JniPtr<NativeAwContents> self, int color);
 
-        long capturePicture(JniPtr<NativeAwContents> self, int width, int height);
+        JniUniquePtr<AwPicture.NativeAwPicture> capturePicture(
+                JniPtr<NativeAwContents> self, int width, int height);
 
         void enableOnNewPicture(JniPtr<NativeAwContents> self, boolean enabled);
 

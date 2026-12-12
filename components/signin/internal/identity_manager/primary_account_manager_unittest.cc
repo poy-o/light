@@ -4,22 +4,31 @@
 
 #include "components/signin/internal/identity_manager/primary_account_manager.h"
 
+#include <initializer_list>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "base/containers/to_vector.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
+#include "base/not_fatal_until.h"
 #include "base/run_loop.h"
+#include "base/test/bind.h"
+#include "base/test/gtest_util.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/scoped_command_line.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "components/image_fetcher/core/fake_image_decoder.h"
 #include "components/metrics/profile_metrics_service.h"
+#include "components/pref_registry/pref_registry_syncable.h"
+#include "components/prefs/pref_change_registrar.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
 #include "components/prefs/testing_pref_service.h"
@@ -53,7 +62,24 @@ struct ExpectedAccessPoints {
   std::optional<AccessPoint> sync_opt_in = std::nullopt;
   std::optional<ProfileSignout> sign_out = std::nullopt;
   std::optional<ProfileSignout> turn_off_sync = std::nullopt;
+  std::optional<AccessPoint> account_switch_sign_in = std::nullopt;
+  std::optional<ProfileSignout> account_switch_sign_out = std::nullopt;
 };
+
+// Returns the expected histogram buckets for `samples`, each recorded once.
+// Missing samples are ignored, and duplicate samples are merged into a single
+// bucket.
+template <typename T>
+std::vector<Bucket> ToBuckets(std::initializer_list<std::optional<T>> samples) {
+  std::map<T, int> counts;
+  for (const std::optional<T>& sample : samples) {
+    if (sample.has_value()) {
+      ++counts[*sample];
+    }
+  }
+  return base::ToVector(
+      counts, [](const auto& p) { return Bucket(p.first, p.second); });
+}
 }  // namespace
 
 class PrimaryAccountManagerTest : public testing::Test,
@@ -98,34 +124,35 @@ class PrimaryAccountManagerTest : public testing::Test,
   }
 
   void CheckSigninMetrics(ExpectedAccessPoints access_points) {
-    std::vector<Bucket> expected_sign_in_buckets;
-    if (access_points.sign_in.has_value()) {
-      expected_sign_in_buckets.emplace_back(*access_points.sign_in, 1);
-    }
-    EXPECT_THAT(histogram_tester_.GetAllSamples("Signin.SignIn.Completed"),
-                ElementsAreArray(expected_sign_in_buckets));
+    EXPECT_THAT(
+        histogram_tester_.GetAllSamples("Signin.SignIn.Completed"),
+        ElementsAreArray(ToBuckets<AccessPoint>(
+            {access_points.sign_in, access_points.account_switch_sign_in})));
+    EXPECT_THAT(
+        histogram_tester_.GetAllSamples("Signin.SignIn.Completed2"),
+        ElementsAreArray(ToBuckets<AccessPoint>({access_points.sign_in})));
+    EXPECT_THAT(histogram_tester_.GetAllSamples("Signin.SignIn.AccountSwitch"),
+                ElementsAreArray(ToBuckets<AccessPoint>(
+                    {access_points.account_switch_sign_in})));
 
-    std::vector<Bucket> expected_sync_opt_in_buckets;
-    if (access_points.sync_opt_in.has_value()) {
-      expected_sync_opt_in_buckets.emplace_back(*access_points.sync_opt_in, 1);
-    }
-    EXPECT_THAT(histogram_tester_.GetAllSamples("Signin.SyncOptIn.Completed"),
-                ElementsAreArray(expected_sync_opt_in_buckets));
+    EXPECT_THAT(
+        histogram_tester_.GetAllSamples("Signin.SyncOptIn.Completed"),
+        ElementsAreArray(ToBuckets<AccessPoint>({access_points.sync_opt_in})));
 
-    std::vector<Bucket> expected_sign_out_buckets;
-    if (access_points.sign_out.has_value()) {
-      expected_sign_out_buckets.emplace_back(*access_points.sign_out, 1);
-    }
-    EXPECT_THAT(histogram_tester_.GetAllSamples("Signin.SignOut.Completed"),
-                ElementsAreArray(expected_sign_out_buckets));
+    EXPECT_THAT(
+        histogram_tester_.GetAllSamples("Signin.SignOut.Completed"),
+        ElementsAreArray(ToBuckets<ProfileSignout>(
+            {access_points.sign_out, access_points.account_switch_sign_out})));
+    EXPECT_THAT(
+        histogram_tester_.GetAllSamples("Signin.SignOut.Completed2"),
+        ElementsAreArray(ToBuckets<ProfileSignout>({access_points.sign_out})));
+    EXPECT_THAT(histogram_tester_.GetAllSamples("Signin.SignOut.AccountSwitch"),
+                ElementsAreArray(ToBuckets<ProfileSignout>(
+                    {access_points.account_switch_sign_out})));
 
-    std::vector<Bucket> expected_turn_off_sync_buckets;
-    if (access_points.turn_off_sync.has_value()) {
-      expected_turn_off_sync_buckets.emplace_back(*access_points.turn_off_sync,
-                                                  1);
-    }
     EXPECT_THAT(histogram_tester_.GetAllSamples("Signin.SyncTurnOff.Completed"),
-                ElementsAreArray(expected_turn_off_sync_buckets));
+                ElementsAreArray(
+                    ToBuckets<ProfileSignout>({access_points.turn_off_sync})));
   }
 
   void CheckInitializeAccountInfoStateHistogram(
@@ -295,9 +322,10 @@ TEST_F(PrimaryAccountManagerTest, ChromeLastSigninTime) {
       SigninPrefs(*prefs()).GetChromeLastSigninTime(first_account_info.gaia),
       backdated_time);
 
-  // Switching directly to a second account at `ConsentLevel::kSignin` records
-  // `LastSigninTime` for the second account while leaving the first account
-  // timestamp intact.
+  // Switching to a second account at `ConsentLevel::kSignin` after signing out
+  // records `LastSigninTime` for the second account while leaving the first
+  // account timestamp intact.
+  manager_->ClearPrimaryAccount(ProfileSignout::kTest);
   CoreAccountId second_account_id =
       AddToAccountTracker(GaiaId("second_gaia"), "second@gmail.com");
   CoreAccountInfo second_account_info =
@@ -380,11 +408,13 @@ TEST_F(PrimaryAccountManagerTest, ChromeLastSigninTimeKillSwitchAndMigration) {
         account_tracker()
             ->GetAccountInfo(second_account_id)
             .GetCoreAccountInfo();
+    manager_->RemovePrimaryAccountButKeepTokens(ProfileSignout::kTest);
     manager_->SetPrimaryAccountInfo(second_account_info, ConsentLevel::kSignin,
                                     AccessPoint::kStartPage);
     ASSERT_TRUE(SigninPrefs(*prefs())
                     .GetChromeLastSigninTime(second_account_info.gaia)
                     .has_value());
+    manager_->RemovePrimaryAccountButKeepTokens(ProfileSignout::kTest);
     manager_->SetPrimaryAccountInfo(account_info, ConsentLevel::kSignin,
                                     AccessPoint::kStartPage);
     ShutDownManager();
@@ -506,7 +536,7 @@ TEST_F(PrimaryAccountManagerTest, UnconsentedSignOutWhileProhibited) {
 }
 
 #if BUILDFLAG(IS_IOS)
-// Tests `OnEndBatchOfPrimaryAccountChanges()` with
+// Tests `OnEndBatchOfPrimaryAccountChanges()` and account switch metrics with
 // `StartBatchOfPrimaryAccountChanges()`.
 TEST_F(PrimaryAccountManagerTest, BatchOfPrimaryAccountChanges) {
   CreatePrimaryAccountManager();
@@ -521,6 +551,7 @@ TEST_F(PrimaryAccountManagerTest, BatchOfPrimaryAccountChanges) {
   EXPECT_EQ(1, num_unconsented_account_changed_);
   EXPECT_EQ(1, num_end_batch_of_primary_account_changes_);
   EXPECT_FALSE(manager_->IsBatchOfPrimaryAccountChangesInProgress());
+  CheckSigninMetrics({.sign_in = AccessPoint::kStartPage});
 
   base::ScopedClosureRunner scoped_closure_runner =
       manager_->StartBatchOfPrimaryAccountChanges();
@@ -529,12 +560,19 @@ TEST_F(PrimaryAccountManagerTest, BatchOfPrimaryAccountChanges) {
   manager_->ClearPrimaryAccount(signin_metrics::ProfileSignout::kTest);
   EXPECT_EQ(2, num_unconsented_account_changed_);
   EXPECT_EQ(1, num_end_batch_of_primary_account_changes_);
+  CheckSigninMetrics(
+      {.sign_in = AccessPoint::kStartPage,
+       .account_switch_sign_out = signin_metrics::ProfileSignout::kTest});
 
   manager_->SetPrimaryAccountInfo(
       account_tracker()->GetAccountInfo(account_id2).GetCoreAccountInfo(),
-      ConsentLevel::kSignin, AccessPoint::kStartPage);
+      ConsentLevel::kSignin, AccessPoint::kSettings);
   EXPECT_EQ(3, num_unconsented_account_changed_);
   EXPECT_EQ(1, num_end_batch_of_primary_account_changes_);
+  CheckSigninMetrics(
+      {.sign_in = AccessPoint::kStartPage,
+       .account_switch_sign_in = AccessPoint::kSettings,
+       .account_switch_sign_out = signin_metrics::ProfileSignout::kTest});
 
   scoped_closure_runner.RunAndReset();
   EXPECT_FALSE(manager_->IsBatchOfPrimaryAccountChangesInProgress());
@@ -544,10 +582,16 @@ TEST_F(PrimaryAccountManagerTest, BatchOfPrimaryAccountChanges) {
   manager_->ClearPrimaryAccount(signin_metrics::ProfileSignout::kTest);
   EXPECT_EQ(4, num_unconsented_account_changed_);
   EXPECT_EQ(3, num_end_batch_of_primary_account_changes_);
+  CheckSigninMetrics(
+      {.sign_in = AccessPoint::kStartPage,
+       .sign_out = signin_metrics::ProfileSignout::kTest,
+       .account_switch_sign_in = AccessPoint::kSettings,
+       .account_switch_sign_out = signin_metrics::ProfileSignout::kTest});
 }
 #endif  // BUILDFLAG(IS_IOS)
 #endif
 
+#if !BUILDFLAG(IS_ANDROID)
 TEST_F(PrimaryAccountManagerTest, RevokeSyncConsentAllowedSignoutProhibited) {
   CreatePrimaryAccountManager();
   EXPECT_FALSE(manager_->HasPrimaryAccount(ConsentLevel::kSync));
@@ -608,6 +652,7 @@ TEST_F(PrimaryAccountManagerTest, NoopSignOutDoesNotNotifyObservers) {
   EXPECT_EQ(0, num_successful_signouts_);
   EXPECT_EQ(1, num_unconsented_account_changed_);
 }
+#endif  // !BUILDFLAG(IS_ANDROID)
 
 TEST_F(PrimaryAccountManagerTest, SignIn) {
   CreatePrimaryAccountManager();
@@ -845,6 +890,52 @@ TEST_F(PrimaryAccountManagerTest, SetPrimaryAccountInfoWithSigninConsent) {
   CheckSigninMetrics({.sign_in = AccessPoint::kSettings});
 }
 
+TEST_F(PrimaryAccountManagerTest,
+       SetPrimaryAccountInfo_SwitchingAccountNotAllowed) {
+  CreatePrimaryAccountManager();
+  CoreAccountId first_account_id =
+      AddToAccountTracker(GaiaId("first_gaia"), "first@gmail.com");
+  CoreAccountInfo first_account_info =
+      account_tracker()->GetAccountInfo(first_account_id).GetCoreAccountInfo();
+  CoreAccountId second_account_id =
+      AddToAccountTracker(GaiaId("second_gaia"), "second@gmail.com");
+  CoreAccountInfo second_account_info =
+      account_tracker()->GetAccountInfo(second_account_id).GetCoreAccountInfo();
+
+  manager_->SetPrimaryAccountInfo(first_account_info, ConsentLevel::kSignin,
+                                  AccessPoint::kSettings);
+  ASSERT_EQ(first_account_info,
+            manager_->GetPrimaryAccountInfo(ConsentLevel::kSignin));
+
+  EXPECT_CHECK_DEATH_WITH(
+      manager_->SetPrimaryAccountInfo(
+          second_account_info, ConsentLevel::kSignin, AccessPoint::kSettings),
+      "Changing the primary account without signing out first is not allowed.",
+      base::NotFatalUntil::M165, UNTIL_THEN({
+        manager_->SetPrimaryAccountInfo(
+            second_account_info, ConsentLevel::kSignin, AccessPoint::kSettings);
+        EXPECT_EQ(first_account_info,
+                  manager_->GetPrimaryAccountInfo(ConsentLevel::kSignin));
+        EXPECT_EQ(1, num_unconsented_account_changed_);
+        EXPECT_EQ(0, num_successful_signins_);
+      }));
+  EXPECT_CHECK_DEATH_WITH(
+      manager_->SetPrimaryAccountInfo(second_account_info, ConsentLevel::kSync,
+                                      AccessPoint::kSettings),
+      "Changing the primary account without signing out first is not allowed.",
+      base::NotFatalUntil::M165, UNTIL_THEN({
+        manager_->SetPrimaryAccountInfo(
+            second_account_info, ConsentLevel::kSync, AccessPoint::kSettings);
+        EXPECT_EQ(first_account_info,
+                  manager_->GetPrimaryAccountInfo(ConsentLevel::kSignin));
+        EXPECT_FALSE(manager_->HasPrimaryAccount(ConsentLevel::kSync));
+        EXPECT_EQ(1, num_unconsented_account_changed_);
+        EXPECT_EQ(0, num_successful_signins_);
+      }));
+  EXPECT_EQ(1, num_unconsented_account_changed_);
+  EXPECT_EQ(0, num_successful_signins_);
+}
+
 TEST_F(PrimaryAccountManagerTest, SetPrimaryAccountInfoWithSyncConsent) {
   CreatePrimaryAccountManager();
   EXPECT_EQ(CoreAccountInfo(),
@@ -913,6 +1004,7 @@ TEST_F(PrimaryAccountManagerTest, SetPrimaryAccountInfoWithSyncConsent) {
                       .sync_opt_in = AccessPoint::kSettings});
 }
 
+#if !BUILDFLAG(IS_ANDROID)
 TEST_F(PrimaryAccountManagerTest, RevokeSyncConsent) {
   CreatePrimaryAccountManager();
   CoreAccountId account_id =
@@ -929,6 +1021,7 @@ TEST_F(PrimaryAccountManagerTest, RevokeSyncConsent) {
   EXPECT_EQ(account_id,
             manager_->GetPrimaryAccountInfo(ConsentLevel::kSignin).account_id);
 }
+#endif  // !BUILDFLAG(IS_ANDROID)
 
 #if !BUILDFLAG(IS_CHROMEOS)
 TEST_F(PrimaryAccountManagerTest, ClearPrimaryAccount) {
@@ -1063,43 +1156,6 @@ TEST_F(PrimaryAccountManagerTest, ImplicitSigninDoesNotSetExplicitSigninPref) {
       account_tracker()->GetAccountInfo(account_id).GetCoreAccountInfo(),
       signin::ConsentLevel::kSignin, signin_metrics::AccessPoint::kWebSignin);
 
-  EXPECT_FALSE(prefs()->GetBoolean(prefs::kExplicitBrowserSignin));
-}
-
-TEST_F(PrimaryAccountManagerTest, ExplicitSigninFollowedByWebSignin) {
-  // Web signin can trigger automatic sign in if the user previously enabled
-  // automatic sign in. Signing in through WEB_SIGNIN should clear the
-  // `prefs::kExplicitBrowserSignin` pref anyway.
-
-  CreatePrimaryAccountManager();
-  CoreAccountId account_id =
-      AddToAccountTracker(GaiaId("account_id"), "user@gmail.com");
-
-  ASSERT_FALSE(prefs()->GetBoolean(prefs::kExplicitBrowserSignin));
-
-  // Simulate an explicit signin through the Chrome Signin Intercept bubble.
-  manager_->SetPrimaryAccountInfo(
-      account_tracker()->GetAccountInfo(account_id).GetCoreAccountInfo(),
-      signin::ConsentLevel::kSignin,
-      signin_metrics::AccessPoint::kChromeSigninInterceptBubble);
-
-#if BUILDFLAG(ENABLE_DICE_SUPPORT)
-  EXPECT_TRUE(prefs()->GetBoolean(prefs::kExplicitBrowserSignin));
-#else
-  EXPECT_FALSE(prefs()->GetBoolean(prefs::kExplicitBrowserSignin));
-#endif
-
-  // Creating a second account.
-  CoreAccountId account_id2 =
-      AddToAccountTracker(GaiaId("account_id2"), "user2@gmail.com");
-
-  // Simulating an sign in from a web signin access point without prior sign
-  // out.
-  manager_->SetPrimaryAccountInfo(
-      account_tracker()->GetAccountInfo(account_id2).GetCoreAccountInfo(),
-      signin::ConsentLevel::kSignin, signin_metrics::AccessPoint::kWebSignin);
-
-  // The explicit sign in pref should be reset.
   EXPECT_FALSE(prefs()->GetBoolean(prefs::kExplicitBrowserSignin));
 }
 
@@ -1522,3 +1578,203 @@ TEST_F(PrimaryAccountManagerTest, ExplicitSigninBookmarksPref_AlreadySyncing) {
       SigninPrefs(*prefs()).GetBookmarksExplicitBrowserSignin(gaia_id));
 }
 #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
+
+namespace {
+constexpr char kClearOnSignoutPref[] = "test.clear_on_signout";
+constexpr char kKeptOnSignoutPref[] = "test.kept_on_signout";
+constexpr char kTestPrefValue[] = "value";
+}  // namespace
+
+class PrimaryAccountManagerClearPrefsOnSignoutTest
+    : public PrimaryAccountManagerTest {
+ public:
+  PrimaryAccountManagerClearPrefsOnSignoutTest() {
+    user_prefs_.registry()->RegisterStringPref(
+        kClearOnSignoutPref, std::string(),
+        user_prefs::PrefRegistrySyncable::CLEAR_ON_SIGNOUT);
+    user_prefs_.registry()->RegisterStringPref(kKeptOnSignoutPref,
+                                               std::string());
+  }
+
+  // Gives both test prefs a user-set value.
+  void SetTestPrefs() {
+    user_prefs_.SetString(kClearOnSignoutPref, kTestPrefValue);
+    user_prefs_.SetString(kKeptOnSignoutPref, kTestPrefValue);
+  }
+
+  void SignIn(const GaiaId& gaia_id,
+              const std::string& email,
+              ConsentLevel consent_level) {
+    CoreAccountId account_id = AddToAccountTracker(gaia_id, email);
+    manager_->SetPrimaryAccountInfo(
+        account_tracker()->GetAccountInfo(account_id).GetCoreAccountInfo(),
+        consent_level, AccessPoint::kSettings);
+  }
+
+  // PrimaryAccountManagerTest:
+  void OnPrimaryAccountChanged(
+      const signin::PrimaryAccountChangeEvent& event_details) override {
+    pref_value_in_last_notification_ =
+        user_prefs_.GetString(kClearOnSignoutPref);
+    PrimaryAccountManagerTest::OnPrimaryAccountChanged(event_details);
+  }
+
+ protected:
+  // The value of `kClearOnSignoutPref` when observers were last notified of a
+  // primary account change.
+  std::optional<std::string> pref_value_in_last_notification_;
+};
+
+TEST_F(PrimaryAccountManagerClearPrefsOnSignoutTest,
+       ClearsPrefsWhenStoredAccountCannotBeRestored) {
+  CoreAccountId account_id = account_tracker()->PickAccountIdForAccount(
+      GaiaId("gaia_id"), "user@gmail.com");
+  ASSERT_TRUE(account_tracker()->GetAccountInfo(account_id).IsEmpty());
+  user_prefs_.SetString(prefs::kGoogleServicesAccountId, account_id.ToString());
+  user_prefs_.SetBoolean(prefs::kGoogleServicesConsentedToSync, false);
+  SetTestPrefs();
+
+  CreatePrimaryAccountManager();
+
+  ASSERT_FALSE(manager_->HasPrimaryAccount(ConsentLevel::kSignin));
+  EXPECT_FALSE(user_prefs_.HasPrefPath(kClearOnSignoutPref));
+  EXPECT_EQ(user_prefs_.GetString(kKeptOnSignoutPref), kTestPrefValue);
+}
+
+TEST_F(PrimaryAccountManagerClearPrefsOnSignoutTest,
+       ClearsPrefsWhenTokenServiceIsClearedAtStartup) {
+  CreatePrimaryAccountManager();
+  SignIn(GaiaId("gaia_id"), "user@gmail.com", ConsentLevel::kSignin);
+  SetTestPrefs();
+  ShutDownManager();
+  base::test::ScopedCommandLine command_line;
+  command_line.GetProcessCommandLine()->AppendSwitch(
+      switches::kClearTokenService);
+
+  CreatePrimaryAccountManager();
+
+  ASSERT_FALSE(manager_->HasPrimaryAccount(ConsentLevel::kSignin));
+  EXPECT_FALSE(user_prefs_.HasPrefPath(kClearOnSignoutPref));
+  EXPECT_EQ(user_prefs_.GetString(kKeptOnSignoutPref), kTestPrefValue);
+}
+
+TEST_F(PrimaryAccountManagerClearPrefsOnSignoutTest,
+       KeepsPrefsOnStartupWhileSignedOut) {
+  SetTestPrefs();
+
+  CreatePrimaryAccountManager();
+
+  ASSERT_FALSE(manager_->HasPrimaryAccount(ConsentLevel::kSignin));
+  EXPECT_EQ(user_prefs_.GetString(kClearOnSignoutPref), kTestPrefValue);
+}
+
+TEST_F(PrimaryAccountManagerClearPrefsOnSignoutTest,
+       KeepsPrefsOnStartupWhileSignedIn) {
+  CreatePrimaryAccountManager();
+  SignIn(GaiaId("gaia_id"), "user@gmail.com", ConsentLevel::kSignin);
+  SetTestPrefs();
+
+  ShutDownManager();
+  CreatePrimaryAccountManager();
+
+  ASSERT_TRUE(manager_->HasPrimaryAccount(ConsentLevel::kSignin));
+  EXPECT_EQ(user_prefs_.GetString(kClearOnSignoutPref), kTestPrefValue);
+}
+
+TEST_F(PrimaryAccountManagerClearPrefsOnSignoutTest, KeepsPrefsOnSignin) {
+  CreatePrimaryAccountManager();
+  SetTestPrefs();
+
+  SignIn(GaiaId("gaia_id"), "user@gmail.com", ConsentLevel::kSignin);
+
+  EXPECT_EQ(user_prefs_.GetString(kClearOnSignoutPref), kTestPrefValue);
+}
+
+#if !BUILDFLAG(IS_ANDROID)
+TEST_F(PrimaryAccountManagerClearPrefsOnSignoutTest,
+       KeepsPrefsOnRevokeSyncConsent) {
+  CreatePrimaryAccountManager();
+  SignIn(GaiaId("gaia_id"), "user@gmail.com", ConsentLevel::kSync);
+  SetTestPrefs();
+
+  manager_->RevokeSyncConsent(ProfileSignout::kTest);
+
+  ASSERT_TRUE(manager_->HasPrimaryAccount(ConsentLevel::kSignin));
+  EXPECT_EQ(user_prefs_.GetString(kClearOnSignoutPref), kTestPrefValue);
+}
+#endif  // !BUILDFLAG(IS_ANDROID)
+
+#if !BUILDFLAG(IS_CHROMEOS)
+TEST_F(PrimaryAccountManagerClearPrefsOnSignoutTest,
+       KeepsPrefsWhenFeatureDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(switches::kClearPrefsOnSignout);
+  CreatePrimaryAccountManager();
+  SignIn(GaiaId("gaia_id"), "user@gmail.com", ConsentLevel::kSignin);
+  SetTestPrefs();
+
+  manager_->ClearPrimaryAccount(ProfileSignout::kTest);
+
+  EXPECT_EQ(user_prefs_.GetString(kClearOnSignoutPref), kTestPrefValue);
+}
+
+TEST_F(PrimaryAccountManagerClearPrefsOnSignoutTest, ClearsPrefsOnSignout) {
+  CreatePrimaryAccountManager();
+  SignIn(GaiaId("gaia_id"), "user@gmail.com", ConsentLevel::kSignin);
+  SetTestPrefs();
+  pref_value_in_last_notification_.reset();
+
+  manager_->ClearPrimaryAccount(ProfileSignout::kTest);
+
+  EXPECT_FALSE(user_prefs_.HasPrefPath(kClearOnSignoutPref));
+  EXPECT_EQ(user_prefs_.GetString(kKeptOnSignoutPref), kTestPrefValue);
+  // Observers of the sign-out already see the cleared value.
+  EXPECT_THAT(pref_value_in_last_notification_,
+              testing::Optional(std::string()));
+}
+
+TEST_F(PrimaryAccountManagerClearPrefsOnSignoutTest,
+       PrefObserversSeeCompletedSignout) {
+  CreatePrimaryAccountManager();
+  CoreAccountId account_id =
+      AddToAccountTracker(GaiaId("gaia_id"), "user@gmail.com");
+  manager_->SetPrimaryAccountInfo(
+      account_tracker()->GetAccountInfo(account_id).GetCoreAccountInfo(),
+      ConsentLevel::kSignin, AccessPoint::kSettings);
+  token_service_->UpdateCredentials(account_id, "refresh_token");
+  SetTestPrefs();
+  std::optional<bool> signed_in_when_cleared;
+  std::optional<bool> had_refresh_token_when_cleared;
+  std::optional<bool> notifying_observers_when_cleared;
+  PrefChangeRegistrar registrar;
+  registrar.Init(&user_prefs_);
+  registrar.Add(kClearOnSignoutPref, base::BindLambdaForTesting([&] {
+                  signed_in_when_cleared =
+                      manager_->HasPrimaryAccount(ConsentLevel::kSignin);
+                  had_refresh_token_when_cleared =
+                      token_service_->RefreshTokenIsAvailable(account_id);
+                  notifying_observers_when_cleared =
+                      manager_->IsCallingPrimaryAccountObservers();
+                }));
+
+  manager_->ClearPrimaryAccount(ProfileSignout::kTest);
+
+  EXPECT_THAT(signed_in_when_cleared, testing::Optional(false));
+  EXPECT_THAT(had_refresh_token_when_cleared, testing::Optional(false));
+  // Pref observers can't change the primary account while it's being changed.
+  EXPECT_THAT(notifying_observers_when_cleared, testing::Optional(true));
+}
+
+TEST_F(PrimaryAccountManagerClearPrefsOnSignoutTest,
+       KeepsManagedValueOnSignout) {
+  CreatePrimaryAccountManager();
+  SignIn(GaiaId("gaia_id"), "user@gmail.com", ConsentLevel::kSignin);
+  SetTestPrefs();
+  user_prefs_.SetManagedPref(kClearOnSignoutPref, base::Value("managed"));
+
+  manager_->ClearPrimaryAccount(ProfileSignout::kTest);
+
+  EXPECT_FALSE(user_prefs_.GetUserPref(kClearOnSignoutPref));
+  EXPECT_EQ(user_prefs_.GetString(kClearOnSignoutPref), "managed");
+}
+#endif  // !BUILDFLAG(IS_CHROMEOS)

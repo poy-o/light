@@ -57,18 +57,6 @@ BASE_DECLARE_FEATURE(kSyncJourney);
 // Enables syncing entity suppression records for Autofill AI.
 BASE_DECLARE_FEATURE_WITH_COUNTRY_RESTRICTIONS(kSyncAutofillEntitySuppression);
 
-#if !BUILDFLAG(IS_CHROMEOS) && !BUILDFLAG(IS_IOS)
-// Flag that controls Uno fast-follow features which are:
-// On Android:
-// - Batch upload of left-behind bookmarks from the bookmark manager
-// - Turn on bookmarks and reading list when signing in from bookmark manager
-// - Confirmation dialog when turning off “Allow Chrome sign-in”
-// - Promo for signed-in users with bookmarks toggle off
-// On desktop:
-// Adding history sync opt-in entry points, and other Uno phase 2 follow-ups.
-BASE_DECLARE_FEATURE(kUnoPhase2FollowUp);
-#endif  // !BUILDFLAG(IS_CHROMEOS) && !BUILDFLAG(IS_IOS)
-
 #if BUILDFLAG(IS_CHROMEOS)
 // Do not use this flag directly. Use
 // IsContactInfoDataTypeForCustomPassphraseUsersEnabled() instead.
@@ -164,6 +152,15 @@ BASE_DECLARE_FEATURE(kSyncNigoriAuthenticateIV);
 // CUSTOM_PASSPHRASE (if encrypt_everything is true).
 BASE_DECLARE_FEATURE(kSyncMigrateFromImplicitPassphrase);
 
+// If enabled, treats the deprecated IMPLICIT_PASSPHRASE passphrase type as
+// invalid (unknown) when reading NigoriSpecifics, local Nigori storage, or
+// cached passphrase type prefs.
+BASE_DECLARE_FEATURE(kSyncDisallowImplicitPassphrase);
+
+// If enabled, replaces the cross-user sharing key pair when upgrading to a
+// custom passphrase or trusted vault passphrase.
+BASE_DECLARE_FEATURE(kSyncReplaceCrossUserSharingKeyOnPassphraseUpgrade);
+
 // When enabled, on-disk LoopbackServer state is migrated to use client tag
 // hash and deterministic server IDs for bookmarks.
 BASE_DECLARE_FEATURE(kSyncMigrateLoopbackServerBookmarksToClientTagHash);
@@ -197,6 +194,20 @@ BASE_DECLARE_FEATURE(kSyncRecordDeviceStatisticsMetrics);
 // If enabled, adds random jitter to the scheduled time for recording device
 // statistics metrics.
 BASE_DECLARE_FEATURE(kSyncRecordDeviceStatisticsMetricsJitter);
+
+// If enabled, converges Send Tab to Self (entries, target devices, Android
+// notifications and tab card data, and ChromeOS Birch), `DeviceInfoPrefs` local
+// cache GUID retention (shared across Sync consumers), and foreign sessions
+// returned by `OpenTabsUIDelegate::GetAllForeignSessions()` and
+// `GetAllForeignSessionLastModifiedTimes()` to a 14-day expiration threshold
+// instead of 10 and 28 days. `SessionSyncBridge` garbage collection remains at
+// 28 days so foreign session filtering stays client-local and non-destructive.
+BASE_DECLARE_FEATURE(kSyncCrossDevice14DayExpiry);
+
+// If enabled, disables the local sync backend (a.k.a. roaming profiles),
+// causing the RoamingProfileSupportEnabled enterprise policy and the
+// --enable-local-sync-backend command-line switch to be ignored.
+BASE_DECLARE_FEATURE(kSyncDisableLocalSyncBackend);
 
 }  // namespace syncer
 

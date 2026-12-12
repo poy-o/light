@@ -63,6 +63,7 @@
 #include "third_party/blink/public/mojom/webid/federated_request.mojom.h"
 #include "ui/base/page_transition_types.h"
 #include "url/gurl.h"
+#include "url/origin.h"
 
 namespace content::webid {
 
@@ -1587,7 +1588,10 @@ void RequestHandler::ShowModalDialog(DialogType dialog_type,
   auto create_registry_async = [](base::WeakPtr<RequestHandler> weak_this,
                                   const GURL& idp_config_url,
                                   WebContents* web_contents) {
-    if (web_contents && weak_this) {
+    // Don't tie a pop-up in another `BrowserContext` to this request.
+    if (web_contents && weak_this &&
+        web_contents->GetBrowserContext() ==
+            weak_this->render_frame_host().GetBrowserContext()) {
       IdentityRegistry::CreateForWebContents(web_contents, weak_this,
                                              idp_config_url);
     }
@@ -1712,9 +1716,17 @@ void RequestHandler::RedirectTo(const GURL& idp_config_url,
 
   NavigationController::LoadURLParams params(redirect_to);
   params.transition_type = ui::PAGE_TRANSITION_LINK;
+  // The IdP chose this URL, so the request must look like it came from the IdP,
+  // like the redirect or form post that the IdP's page sends without
+  // interception: the `Origin` header, `Sec-Fetch-Site` and which SameSite
+  // cookies are sent depend on the initiator origin. Unlike FedCM pop-ups,
+  // which use an opaque initiator origin, this uses the IdP's origin so that
+  // the RP gets the same headers and cookies as without interception. Keep the
+  // RP's frame, process, navigation state and `SiteInstance`, so the RP's
+  // policies, e.g. its Connection-Allowlist, still apply.
   params.initiator_frame_token = render_frame_host().GetFrameToken();
   params.initiator_process_id = render_frame_host().GetProcess()->GetID();
-  params.initiator_origin = origin();
+  params.initiator_origin = url::Origin::Create(idp_config_url);
   params.initiator_navigation_state =
       RenderFrameHostImpl::From(&render_frame_host())
           ->GetCurrentInitiatorNavigationState();

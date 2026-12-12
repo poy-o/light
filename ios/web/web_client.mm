@@ -141,7 +141,8 @@ bool WebClient::CanRunOpenPanel(web::WebState* web_state) const
 void WebClient::RunOpenPanel(
     web::WebState* web_state,
     WKOpenPanelParameters* parameters,
-    WKFrameInfo* frame,
+    const url::Origin& frame_origin,
+    bool is_main_frame,
     base::OnceCallback<void(NSArray<NSURL*>*)> completion) const
     API_AVAILABLE(ios(18.4)) {
   NOTIMPLEMENTED() << "WebClient::RunOpenPanel() is not implemented.\n"
@@ -173,7 +174,7 @@ UniversalOptOutState WebClient::GetUniversalOptOutState(
   return UniversalOptOutState::kNotEligible;
 }
 
-bool WebClient::ShouldBlockUniversalLinksForURL(BrowserState* browser_state,
+bool WebClient::ShouldBlockUniversalLinksForURL(WebState* web_state,
                                                 const GURL& url) const {
   return false;
 }

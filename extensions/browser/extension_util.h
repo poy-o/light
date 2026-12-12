@@ -5,11 +5,13 @@
 #ifndef EXTENSIONS_BROWSER_EXTENSION_UTIL_H_
 #define EXTENSIONS_BROWSER_EXTENSION_UTIL_H_
 
+#include <optional>
 #include <string>
 
 #include "content/public/common/child_process_id.h"
 #include "extensions/common/extension_id.h"
 #include "extensions/common/manifest.h"
+#include "url/origin.h"
 
 class GURL;
 
@@ -49,6 +51,10 @@ namespace util {
 // Returns true if the extension can be enabled in incognito mode.
 bool CanBeIncognitoEnabled(const Extension* extension);
 
+// Returns true if `extension` is unconditionally enabled in incognito mode (and
+// Enterprise Isolated Mode), regardless of user preferences or policy.
+bool IsAlwaysIncognitoEnabled(const Extension* extension);
+
 // Returns true if `extension_id` can run in an incognito window (or Enterprise
 // Isolated Mode window when it replaces Incognito).
 bool IsIncognitoEnabled(const ExtensionId& extension_id,
@@ -65,6 +71,10 @@ bool IsIncognitoEnabledForSync(const ExtensionId& extension_id,
 // Returns true if `extension` must remain enabled in Enterprise Isolated Mode.
 bool MustRemainIsolatedModeEnabled(const Extension* extension,
                                    content::BrowserContext* context);
+
+// Returns true if `extension` must remain disabled in Enterprise Isolated Mode.
+bool MustRemainIsolatedModeDisabled(const Extension* extension,
+                                    content::BrowserContext* context);
 
 // Returns the stored Enterprise Isolated Mode enabled preference for
 // `extension_id`, or the default enabled state if the preference is unset.
@@ -160,6 +170,21 @@ void InitializeFileSchemeAccessForExtension(
 const gfx::ImageSkia& GetDefaultExtensionIcon();
 const gfx::ImageSkia& GetDefaultAppIcon();
 
+// Returns true if `process_id` corresponds to a live dedicated PDF content
+// renderer process. Must be called on the UI thread when browser threads are
+// initialized. Returns false if `process_id` is null or the process is no
+// longer alive.
+bool IsPdfProcess(content::ChildProcessId process_id);
+
+// Returns a fresh opaque origin with no precursor if `initiator_origin` has an
+// extension scheme (directly or as an opaque origin's precursor), and otherwise
+// returns `initiator_origin` unchanged. Used when an unprivileged PDF content
+// process initiates a request or navigation so downstream checks (e.g.,
+// web_accessible_resources) do not treat it as acting on behalf of an
+// extension.
+std::optional<url::Origin> SanitizeInitiatorOriginForPdfProcess(
+    std::optional<url::Origin> initiator_origin);
+
 // Gets the ExtensionId associated with the given `site_instance`.  An empty
 // string is returned when `site_instance` is not associated with an extension.
 ExtensionId GetExtensionIdForSiteInstance(content::SiteInstance& site_instance);
@@ -174,6 +199,7 @@ std::string GetExtensionIdFromFrame(
 // *does* host this specific extension at this point in time.) `is_sandboxed`
 // specifies whether this is asking about a sandboxed extension document and is
 // needed to accurately compute the expected extension origin for that case.
+// Must be called on the UI thread when browser threads are initialized.
 bool CanRendererHostExtensionOrigin(int render_process_id,
                                     const ExtensionId& extension_id,
                                     bool is_sandboxed);

@@ -504,17 +504,6 @@ std::optional<FeatureConfig> GetCustomConfig(const base::Feature* feature) {
     // rules.
     config.groups.push_back(kiOSDefaultBrowserPromosGroup.name);
     return config;
-  } else if (kIPHiOSNewIAPromoFeature.name == feature->name) {
-    // Promo should show only once.
-    FeatureConfig config;
-    config.valid = true;
-    config.availability = kAlwaysAvailable;
-    config.session_rate = Comparator(EQUAL, 0);
-    config.used = EventConfig("new_ia_promo_used", kAlwaysTrue, 365, 365);
-    config.trigger =
-        EventConfig("new_ia_promo_trigger", Comparator(EQUAL, 0),
-                    /*window=*/kMaxWindowPeriod, /*storage=*/kMaxStoragePeriod);
-    return config;
   } else if (kIPHiOSDefaultBrowserOffCyclePromoFeature.name == feature->name) {
     // A config for a feature to handle the off-cycle generic default browser
     // promo.
@@ -772,6 +761,29 @@ std::optional<FeatureConfig> GetCustomConfig(const base::Feature* feature) {
     // Available 4 days after new user completes first run.
     config.event_configs.insert(EventConfig(
         events::kIOSFirstRunComplete, Comparator(LESS_THAN, 1), /*window=*/4,
+        /*storage=*/kMaxStoragePeriod));
+    return config;
+  } else if (kIPHiOSDeferredFirstRunFeature.name == feature->name) {
+    FeatureConfig config;
+    config.valid = true;
+    config.availability = kAlwaysAvailable;
+    config.session_rate = kNoRestrictions;
+    config.storage_type = StorageType::DEVICE;
+    config.groups.push_back(kiOSFullscreenPromosGroup.name);
+
+    // The IPH cannot be triggered once all deferred screens have been shown.
+    config.used = EventConfig(
+        events::kIOSDeferredFirstRunComplete, Comparator(LESS_THAN, 1),
+        /*window=*/kMaxWindowPeriod, /*storage=*/kMaxStoragePeriod);
+
+    // The IPH can be triggered unlimited times.
+    config.trigger =
+        EventConfig("deferred_first_run_promo_trigger", kAlwaysTrueRelaxed,
+                    /*window=*/kMaxWindowPeriod, /*storage=*/kMaxStoragePeriod);
+
+    // Available 7 days after user completes first run.
+    config.event_configs.insert(EventConfig(
+        events::kIOSFirstRunComplete, Comparator(LESS_THAN, 1), /*window=*/7,
         /*storage=*/kMaxStoragePeriod));
     return config;
   } else {

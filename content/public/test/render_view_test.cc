@@ -291,7 +291,7 @@ void RenderViewTest::CustomTaskEnvironment::SetUp(
       std::make_unique<RendererBlinkPlatformImplTestOverrideImpl>(
           main_thread_scheduler_.get(), std::move(io_thread_task_runner));
 
-  DeferredInitFromSubclass(nullptr);
+  DeferredInitFromSubclass();
 }
 
 void RenderViewTest::CustomTaskEnvironment::TearDown() {
@@ -518,6 +518,8 @@ void RenderViewTest::SetUp() {
   policy_container_host_ = std::make_unique<MockPolicyContainerHost>();
   main_frame_params->policy_container =
       policy_container_host_->CreatePolicyContainerForBlink();
+  main_frame_params->devtools_navigation_token =
+      base::UnguessableToken::Create();
   main_frame_params->initiator_state_token = blink::InitiatorStateToken();
 
   auto widget_params = mojom::CreateFrameWidgetParams::New();

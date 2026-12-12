@@ -4,16 +4,726 @@
 
 #include "chrome/browser/agents/agent_service.h"
 
+#include <algorithm>
+#include <memory>
+#include <string_view>
 #include <utility>
+#include <vector>
+
+#include "base/check.h"
+#include "base/containers/flat_map.h"
+#include "base/containers/flat_set.h"
+#include "base/containers/map_util.h"
+#include "base/feature_list.h"
+#include "base/functional/bind.h"
+#include "base/functional/callback.h"
+#include "base/location.h"
+#include "base/memory/scoped_refptr.h"
+#include "base/notreached.h"
+#include "base/strings/utf_string_conversions.h"
+#include "base/task/sequenced_task_runner.h"
+#include "base/time/time.h"
+#include "chrome/browser/agents/agent.h"
+#include "chrome/browser/agents/agent_permissions_manager.h"
+#include "chrome/browser/agents/agent_prefs.h"
+#include "chrome/browser/origin_gating/origin_gating_service_factory.h"
+#include "chrome/browser/profiles/profile.h"
+#include "chrome/common/chrome_features.h"
+#include "chrome/common/extensions/api/agent/agent_info.h"
+#include "components/origin_gating/core/decision.h"
+#include "components/origin_gating/core/decision_attribution.h"
+#include "components/origin_gating/core/decision_source.h"
+#include "components/origin_gating/core/gateable_event.h"
+#include "components/origin_gating/core/gating_decision.h"
+#include "components/origin_gating/core/origin_gating_configuration.h"
+#include "components/origin_gating/core/origin_gating_registration.h"
+#include "components/origin_gating/core/origin_gating_service.h"
+#include "components/prefs/pref_service.h"
+#include "components/tabs/public/tab_interface.h"
+#include "extensions/browser/image_loader.h"
+#include "extensions/common/constants.h"
+#include "extensions/common/extension.h"
+#include "extensions/common/extension_set.h"
+#include "extensions/common/manifest_handlers/manifest_url_handlers.h"
+#include "extensions/common/manifest_handlers/options_page_info.h"
+#include "ui/base/models/image_model.h"
+#include "ui/gfx/geometry/size.h"
+#include "ui/gfx/image/image.h"
+#include "url/gurl.h"
+#include "url/origin.h"
+
+namespace {
+
+enum class AgentCustomPredicate {
+  kTaskAllowedOrigins,
+};
+
+struct TabGatingContext : public origin_gating::GatingDecisionContext {
+  explicit TabGatingContext(tabs::TabHandle tab) : tab(tab) {}
+  tabs::TabHandle tab;
+};
+
+}  // namespace
+
+template <>
+const origin_gating::CustomPredicateDomain
+    origin_gating::CustomPredicateDomain::kInstance<AgentCustomPredicate>{};
 
 namespace agents {
 
-AgentService::AgentService() = default;
+namespace {
+
+// Matches the 16 dip size used by extension action icons in the toolbar.
+constexpr int kAgentIconSizeDip = extension_misc::EXTENSION_ICON_BITTY;
+
+Agent CreateAgent(const extensions::Extension& extension) {
+  Agent agent(extension.id());
+  agent.title = base::UTF8ToUTF16(extension.short_name());
+  // Resolve the website URL in order: agent.homepage_url, then top-level
+  // homepage_url, then options_page.
+  agent.website_url = extensions::AgentInfo::GetHomepageURL(extension);
+  if (!agent.website_url.is_valid()) {
+    agent.website_url =
+        extensions::ManifestURL::GetManifestHomePageURL(&extension);
+  }
+  if (!agent.website_url.is_valid()) {
+    agent.website_url = extensions::OptionsPageInfo::GetOptionsPage(&extension);
+  }
+  return agent;
+}
+
+// Higher values take precedence when aggregating states across active tasks.
+int TabActivityStatePriority(TabActivityState state) {
+  switch (state) {
+    case TabActivityState::kIdle:
+      return 0;
+    case TabActivityState::kPausedByAgent:
+      return 1;
+    case TabActivityState::kReading:
+      return 2;
+    case TabActivityState::kWorking:
+      return 3;
+    case TabActivityState::kPausedByUser:
+      return 4;
+  }
+}
+
+bool IsTabActivityPermitted(const Agent::Conversation::Permissions& permissions,
+                            tabs::TabHandle tab,
+                            Agent::Conversation::Task::TabState state) {
+  if (tab == tabs::TabHandle::Null()) {
+    return false;
+  }
+  switch (state) {
+    case Agent::Conversation::Task::TabState::kReading:
+      return permissions.allowed_read_tabs.contains(tab) ||
+             permissions.allowed_write_tabs.contains(tab);
+    case Agent::Conversation::Task::TabState::kWorking:
+    case Agent::Conversation::Task::TabState::kPaused:
+      return permissions.allowed_write_tabs.contains(tab);
+  }
+}
+
+void PruneTaskTabStates(Agent::Conversation::Task& task) {
+  base::EraseIf(task.tab_states, [&](const auto& entry) {
+    return !IsTabActivityPermitted(task.permissions, entry.first, entry.second);
+  });
+}
+
+}  // namespace
+
+AgentService::ConversationUpdate::ConversationUpdate() = default;
+AgentService::ConversationUpdate::ConversationUpdate(
+    const ConversationUpdate&) = default;
+AgentService::ConversationUpdate& AgentService::ConversationUpdate::operator=(
+    const ConversationUpdate&) = default;
+AgentService::ConversationUpdate::ConversationUpdate(ConversationUpdate&&) =
+    default;
+AgentService::ConversationUpdate& AgentService::ConversationUpdate::operator=(
+    ConversationUpdate&&) = default;
+AgentService::ConversationUpdate::~ConversationUpdate() = default;
+
+AgentService::AgentService(content::BrowserContext* context)
+    : context_(context) {
+  extensions::ExtensionRegistry* registry =
+      extensions::ExtensionRegistry::Get(context_);
+  registry_observation_.Observe(registry);
+  for (const scoped_refptr<const extensions::Extension>& extension :
+       registry->enabled_extensions()) {
+    if (extensions::AgentInfo::IsAgent(*extension)) {
+      AddAgent(*extension);
+    }
+  }
+
+  if (base::FeatureList::IsEnabled(features::kAgentsOriginGating)) {
+    origin_gating::OriginGatingService* origin_gating_service =
+        origin_gating::OriginGatingServiceFactory::GetForBrowserContext(
+            context_);
+    CHECK(origin_gating_service);
+    constexpr origin_gating::GateableEventSet kNavigationRequestOnly = {
+        origin_gating::GateableEvent::kNavigationRequest};
+    // No cache predicates are configured, so one stateless checker is shared
+    // across tasks in the profile and always evaluates live task permissions.
+    // `base::Unretained(this)` is safe because `origin_gating_registration_`
+    // unregisters and destroys the checker in `Shutdown()` and on destruction
+    // before `agents_` is cleared or destroyed.
+    origin_gating_registration_ =
+        origin_gating_service->CreateAndRegisterChecker(
+            weak_ptr_factory_.GetWeakPtr(),
+            origin_gating::OriginGatingConfiguration(
+                {
+                    {origin_gating::DecisionSource::kAllowAboutBlank,
+                     kNavigationRequestOnly},
+                    {origin_gating::DecisionSource::kRequireHttpsOrHttp,
+                     kNavigationRequestOnly},
+                    {origin_gating::DecisionSource::kAllowSameOrigin,
+                     kNavigationRequestOnly},
+                    {origin_gating::CustomPredicate(
+                         base::BindRepeating(
+                             &AgentService::EvaluateTaskAllowedOrigins,
+                             base::Unretained(this)),
+                         AgentCustomPredicate::kTaskAllowedOrigins),
+                     kNavigationRequestOnly},
+                },
+                origin_gating::OriginGatingConfiguration::CacheScope::kOrigin));
+  }
+}
 
 AgentService::~AgentService() = default;
 
-void AgentService::SetAgents(std::vector<Agent> agents) {
+const Agent* AgentService::GetAgent(
+    const extensions::ExtensionId& extension_id) const {
+  auto it = std::ranges::find(agents_, extension_id, &Agent::extension_id);
+  return it == agents_.end() ? nullptr : &*it;
+}
+
+AgentPermissionsManager* AgentService::GetPermissionsManager(
+    const extensions::ExtensionId& extension_id) {
+  return base::FindPtrOrNull(permissions_managers_, extension_id);
+}
+
+bool AgentService::SetConversations(
+    const extensions::ExtensionId& extension_id,
+    std::vector<Agent::Conversation> conversations) {
+  Agent* agent = GetMutableAgent(extension_id);
+  if (!agent) {
+    return false;
+  }
+  base::flat_map<std::string_view, const Agent::Conversation*> previous;
+  previous.reserve(agent->conversations.size());
+  for (const Agent::Conversation& existing : agent->conversations) {
+    previous.emplace(existing.id, &existing);
+  }
+  for (Agent::Conversation& conversation : conversations) {
+    auto it = previous.find(conversation.id);
+    if (!conversation.active_task && it != previous.end() &&
+        it->second->active_task) {
+      conversation.active_task = it->second->active_task;
+    }
+    if (conversation.active_task) {
+      PruneTaskTabStates(*conversation.active_task);
+    }
+    if (conversation.status != Agent::Conversation::Status::kFinished) {
+      conversation.unseen = false;
+      continue;
+    }
+    if (it != previous.end() &&
+        it->second->status == Agent::Conversation::Status::kFinished &&
+        it->second->last_activity_time == conversation.last_activity_time) {
+      conversation.unseen = it->second->unseen;
+    } else {
+      conversation.unseen = true;
+    }
+  }
+  if (agent->conversations != conversations) {
+    agent->conversations = std::move(conversations);
+    PrunePausedActuationTabs();
+    observers_.Notify(&Observer::OnAgentsChanged);
+  }
+  return true;
+}
+
+bool AgentService::UpdateConversation(
+    const extensions::ExtensionId& extension_id,
+    std::string_view conversation_id,
+    ConversationUpdate update) {
+  Agent::Conversation* conversation =
+      GetMutableConversation(extension_id, conversation_id);
+  if (!conversation) {
+    return false;
+  }
+  const Agent::Conversation::Status previous_status = conversation->status;
+  const base::Time previous_activity_time = conversation->last_activity_time;
+  bool changed = false;
+  if (update.title && conversation->title != *update.title) {
+    conversation->title = std::move(*update.title);
+    changed = true;
+  }
+  if (update.subtitle && conversation->subtitle != *update.subtitle) {
+    conversation->subtitle = std::move(*update.subtitle);
+    changed = true;
+  }
+  if (update.status && conversation->status != *update.status) {
+    conversation->status = *update.status;
+    changed = true;
+  }
+  if (update.last_activity_time &&
+      conversation->last_activity_time != *update.last_activity_time) {
+    conversation->last_activity_time = *update.last_activity_time;
+    changed = true;
+  }
+  bool new_unseen = conversation->unseen;
+  if (conversation->status != Agent::Conversation::Status::kFinished) {
+    new_unseen = false;
+  } else if (previous_status != Agent::Conversation::Status::kFinished ||
+             previous_activity_time != conversation->last_activity_time) {
+    new_unseen = true;
+  }
+  if (conversation->unseen != new_unseen) {
+    conversation->unseen = new_unseen;
+    changed = true;
+  }
+  if (changed) {
+    observers_.Notify(&Observer::OnAgentsChanged);
+  }
+  return true;
+}
+
+bool AgentService::MarkConversationsSeen(
+    const extensions::ExtensionId& extension_id) {
+  Agent* agent = GetMutableAgent(extension_id);
+  if (!agent) {
+    return false;
+  }
+  bool changed = false;
+  for (Agent::Conversation& conversation : agent->conversations) {
+    if (conversation.unseen) {
+      conversation.unseen = false;
+      changed = true;
+    }
+  }
+  if (changed) {
+    observers_.Notify(&Observer::OnAgentsChanged);
+  }
+  return true;
+}
+
+bool AgentService::StartTask(const extensions::ExtensionId& extension_id,
+                             std::string_view conversation_id,
+                             Agent::Conversation::Task task) {
+  Agent::Conversation* conversation =
+      GetMutableConversation(extension_id, conversation_id);
+  if (!conversation || conversation->active_task) {
+    return false;
+  }
+  task.tab_states.clear();
+  conversation->active_task = std::move(task);
+  observers_.Notify(&Observer::OnAgentsChanged);
+  return true;
+}
+
+bool AgentService::UpdateTaskPermissions(
+    const extensions::ExtensionId& extension_id,
+    std::string_view conversation_id,
+    Agent::Conversation::Permissions permissions) {
+  Agent::Conversation* conversation =
+      GetMutableConversation(extension_id, conversation_id);
+  if (!conversation || !conversation->active_task) {
+    return false;
+  }
+  if (conversation->active_task->permissions != permissions) {
+    conversation->active_task->permissions = std::move(permissions);
+    PruneTaskTabStates(*conversation->active_task);
+    PrunePausedActuationTabs();
+    observers_.Notify(&Observer::OnAgentsChanged);
+  }
+  return true;
+}
+
+bool AgentService::StopTask(const extensions::ExtensionId& extension_id,
+                            std::string_view conversation_id) {
+  Agent::Conversation* conversation =
+      GetMutableConversation(extension_id, conversation_id);
+  if (!conversation || !conversation->active_task) {
+    return false;
+  }
+  conversation->active_task.reset();
+  PrunePausedActuationTabs();
+  observers_.Notify(&Observer::OnAgentsChanged);
+  return true;
+}
+
+bool AgentService::SetTabStates(
+    const extensions::ExtensionId& extension_id,
+    std::string_view conversation_id,
+    base::flat_map<tabs::TabHandle, Agent::Conversation::Task::TabState>
+        tab_states) {
+  Agent::Conversation* conversation =
+      GetMutableConversation(extension_id, conversation_id);
+  if (!conversation || !conversation->active_task) {
+    return false;
+  }
+  for (const auto& [tab, state] : tab_states) {
+    if (!IsTabActivityPermitted(conversation->active_task->permissions, tab,
+                                state)) {
+      return false;
+    }
+  }
+  if (conversation->active_task->tab_states != tab_states) {
+    conversation->active_task->tab_states = std::move(tab_states);
+    observers_.Notify(&Observer::OnAgentsChanged);
+  }
+  return true;
+}
+
+TabActivityState AgentService::GetTabActivityState(tabs::TabHandle tab) const {
+  if (tab == tabs::TabHandle::Null()) {
+    return TabActivityState::kIdle;
+  }
+  // User takeover is tab-scoped across all agents and remains active until the
+  // user resumes or no active task retains write access to `tab`.
+  if (paused_actuation_tabs_.contains(tab)) {
+    return TabActivityState::kPausedByUser;
+  }
+  TabActivityState result = TabActivityState::kIdle;
+  auto consider = [&](TabActivityState candidate) {
+    if (TabActivityStatePriority(candidate) >
+        TabActivityStatePriority(result)) {
+      result = candidate;
+    }
+  };
+  for (const Agent& agent : agents_) {
+    for (const Agent::Conversation& conversation : agent.conversations) {
+      if (!conversation.active_task) {
+        continue;
+      }
+      const Agent::Conversation::Task& task = *conversation.active_task;
+      if (const Agent::Conversation::Task::TabState* state =
+              base::FindOrNull(task.tab_states, tab);
+          state && IsTabActivityPermitted(task.permissions, tab, *state)) {
+        switch (*state) {
+          case Agent::Conversation::Task::TabState::kReading:
+            consider(TabActivityState::kReading);
+            break;
+          case Agent::Conversation::Task::TabState::kWorking:
+            consider(TabActivityState::kWorking);
+            break;
+          case Agent::Conversation::Task::TabState::kPaused:
+            consider(TabActivityState::kPausedByAgent);
+            break;
+        }
+      } else if (task.permissions.allowed_write_tabs.contains(tab)) {
+        consider(TabActivityState::kWorking);
+      }
+    }
+  }
+  return result;
+}
+
+bool AgentService::PauseTabActuation(tabs::TabHandle tab) {
+  if (GetTabActivityState(tab) != TabActivityState::kWorking) {
+    return false;
+  }
+  paused_actuation_tabs_.insert(tab);
+  observers_.Notify(&Observer::OnAgentsChanged);
+  return true;
+}
+
+bool AgentService::ResumeTabActuation(tabs::TabHandle tab) {
+  if (GetTabActivityState(tab) != TabActivityState::kPausedByUser) {
+    return false;
+  }
+  paused_actuation_tabs_.erase(tab);
+  observers_.Notify(&Observer::OnAgentsChanged);
+  return true;
+}
+
+bool AgentService::SetShortcuts(const extensions::ExtensionId& extension_id,
+                                std::vector<Agent::Shortcut> shortcuts) {
+  Agent* agent = GetMutableAgent(extension_id);
+  if (!agent) {
+    return false;
+  }
+  if (agent->shortcuts != shortcuts) {
+    agent->shortcuts = std::move(shortcuts);
+    observers_.Notify(&Observer::OnAgentsChanged);
+  }
+  return true;
+}
+
+bool AgentService::NotifyFlyoutAction(
+    const extensions::ExtensionId& extension_id,
+    const FlyoutAction& action) {
+  Agent* agent = GetMutableAgent(extension_id);
+  if (!agent) {
+    return false;
+  }
+  // Only kChatAboutTab carries a tab.
+  if (action.tab_id && action.type != FlyoutAction::Type::kChatAboutTab) {
+    return false;
+  }
+  Agent::Conversation* opened_conversation = nullptr;
+  switch (action.type) {
+    case FlyoutAction::Type::kNewConversation:
+    case FlyoutAction::Type::kChatAboutTab:
+      // These don't name a conversation or shortcut. Observers forward a
+      // non-empty `id` to the agent, so don't let one through unvalidated.
+      if (!action.id.empty()) {
+        return false;
+      }
+      break;
+    case FlyoutAction::Type::kOpenConversation: {
+      auto it = std::ranges::find(agent->conversations, action.id,
+                                  &Agent::Conversation::id);
+      if (it == agent->conversations.end()) {
+        return false;
+      }
+      opened_conversation = &*it;
+      break;
+    }
+    case FlyoutAction::Type::kOpenShortcut:
+      if (!std::ranges::contains(agent->shortcuts, action.id,
+                                 &Agent::Shortcut::id)) {
+        return false;
+      }
+      break;
+  }
+  if (opened_conversation && opened_conversation->unseen) {
+    opened_conversation->unseen = false;
+    observers_.Notify(&Observer::OnAgentsChanged);
+  }
+  observers_.Notify(&Observer::OnFlyoutAction, extension_id, action);
+  return true;
+}
+
+bool AgentService::GetAutoApprovePermissions() const {
+  const Profile* profile = Profile::FromBrowserContext(context_);
+  const PrefService* pref_service = profile ? profile->GetPrefs() : nullptr;
+  return pref_service &&
+         pref_service->GetBoolean(prefs::kAgentsAutoApprovePermissions);
+}
+
+void AgentService::SetAutoApprovePermissions(bool auto_approve) {
+  Profile* profile = Profile::FromBrowserContext(context_);
+  if (PrefService* pref_service = profile ? profile->GetPrefs() : nullptr) {
+    pref_service->SetBoolean(prefs::kAgentsAutoApprovePermissions,
+                             auto_approve);
+  }
+}
+
+bool AgentService::IsTabInAnyActiveTaskWriteSet(tabs::TabHandle tab) const {
+  for (const Agent& agent : agents_) {
+    for (const Agent::Conversation& conversation : agent.conversations) {
+      if (conversation.active_task &&
+          conversation.active_task->permissions.allowed_write_tabs.contains(
+              tab)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+void AgentService::IsNavigationAllowed(
+    tabs::TabHandle tab,
+    const GURL& source,
+    const GURL& destination,
+    base::OnceCallback<void(bool)> callback) {
+  if (!origin_gating_registration_) {
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, base::BindOnce(std::move(callback), false));
+    return;
+  }
+  origin_gating::OriginGatingChecker* checker =
+      origin_gating_registration_->service().GetChecker(
+          origin_gating_registration_->id());
+  CHECK(checker);
+  checker->ComputeGatingDecision(
+      std::make_unique<TabGatingContext>(tab),
+      origin_gating::GateableEvent(origin_gating::NavigationRequestEvent{
+          .source = source, .destination = destination}),
+      base::BindOnce([](std::unique_ptr<origin_gating::GatingDecisionContext>,
+                        origin_gating::GatingDecision decision) {
+        return decision.is_allowed;
+      }).Then(std::move(callback)));
+}
+
+void AgentService::SetAgentsForTesting(std::vector<Agent> agents) {
+  std::ranges::sort(agents, {}, &Agent::extension_id);
   agents_ = std::move(agents);
+  base::EraseIf(permissions_managers_,
+                [this](const auto& entry) { return !GetAgent(entry.first); });
+  for (const Agent& agent : agents_) {
+    if (!permissions_managers_.contains(agent.extension_id)) {
+      permissions_managers_.emplace(
+          agent.extension_id, CreatePermissionsManager(agent.extension_id));
+    }
+  }
+  PrunePausedActuationTabs();
+  observers_.Notify(&Observer::OnAgentsChanged);
+}
+
+void AgentService::AddObserver(Observer* observer) {
+  observers_.AddObserver(observer);
+}
+
+void AgentService::RemoveObserver(Observer* observer) {
+  observers_.RemoveObserver(observer);
+}
+
+void AgentService::AddAgent(const extensions::Extension& extension) {
+  agents_.insert(std::ranges::lower_bound(agents_, extension.id(), {},
+                                          &Agent::extension_id),
+                 CreateAgent(extension));
+  auto [it, inserted] = permissions_managers_.emplace(
+      extension.id(), CreatePermissionsManager(extension.id()));
+  CHECK(inserted);
+
+  extensions::ImageLoader::Get(context_)->LoadImageAtEveryScaleFactorAsync(
+      &extension, gfx::Size(kAgentIconSizeDip, kAgentIconSizeDip),
+      base::BindOnce(&AgentService::OnIconLoaded,
+                     weak_ptr_factory_.GetWeakPtr(),
+                     base::WrapRefCounted(&extension)));
+}
+
+void AgentService::OnIconLoaded(
+    scoped_refptr<const extensions::Extension> extension,
+    const gfx::Image& image) {
+  if (image.IsEmpty()) {
+    return;
+  }
+  if (extensions::ExtensionRegistry::Get(context_)
+          ->enabled_extensions()
+          .GetByID(extension->id()) != extension.get()) {
+    return;
+  }
+  Agent* agent = GetMutableAgent(extension->id());
+  if (!agent) {
+    return;
+  }
+  agent->icon = ui::ImageModel::FromImage(image);
+  observers_.Notify(&Observer::OnAgentsChanged);
+}
+
+std::unique_ptr<AgentPermissionsManager> AgentService::CreatePermissionsManager(
+    const extensions::ExtensionId& extension_id) {
+  // `base::Unretained(this)` is safe because `AgentService` owns the manager,
+  // and the manager runs the lookup synchronously inside its own methods.
+  return std::make_unique<AgentPermissionsManager>(base::BindRepeating(
+      &AgentService::GetConversation, base::Unretained(this), extension_id));
+}
+
+Agent* AgentService::GetMutableAgent(
+    const extensions::ExtensionId& extension_id) {
+  return const_cast<Agent*>(GetAgent(extension_id));
+}
+
+const Agent::Conversation* AgentService::GetConversation(
+    const extensions::ExtensionId& extension_id,
+    std::string_view conversation_id) const {
+  const Agent* agent = GetAgent(extension_id);
+  if (!agent) {
+    return nullptr;
+  }
+  auto it = std::ranges::find(agent->conversations, conversation_id,
+                              &Agent::Conversation::id);
+  return it == agent->conversations.end() ? nullptr : &*it;
+}
+
+Agent::Conversation* AgentService::GetMutableConversation(
+    const extensions::ExtensionId& extension_id,
+    std::string_view conversation_id) {
+  return const_cast<Agent::Conversation*>(
+      GetConversation(extension_id, conversation_id));
+}
+
+origin_gating::Decision AgentService::EvaluateTaskAllowedOrigins(
+    origin_gating::GatingDecisionContext* context,
+    const origin_gating::GateableEvent& event) const {
+  CHECK(context);
+  const tabs::TabHandle tab = static_cast<TabGatingContext*>(context)->tab;
+  const url::Origin destination = url::Origin::Create(event.destination());
+  for (const Agent& agent : agents_) {
+    for (const Agent::Conversation& conversation : agent.conversations) {
+      if (!conversation.active_task) {
+        continue;
+      }
+      const Agent::Conversation::Permissions& permissions =
+          conversation.active_task->permissions;
+      if (permissions.allowed_write_tabs.contains(tab) &&
+          permissions.allowed_origins.contains(destination)) {
+        return origin_gating::Decision::kAllowed;
+      }
+    }
+  }
+  return origin_gating::Decision::kNoDecision;
+}
+
+void AgentService::PrunePausedActuationTabs() {
+  base::EraseIf(paused_actuation_tabs_, [this](tabs::TabHandle tab) {
+    return !IsTabInAnyActiveTaskWriteSet(tab);
+  });
+}
+
+void AgentService::Shutdown() {
+  registry_observation_.Reset();
+  weak_ptr_factory_.InvalidateWeakPtrs();
+  origin_gating_registration_.reset();
+  // Destroying the managers drops their pending `RequestAccess()` replies. The
+  // managers go first because their conversation lookup reads `agents_`.
+  permissions_managers_.clear();
+  paused_actuation_tabs_.clear();
+  agents_.clear();
+}
+
+void AgentService::OnExtensionLoaded(content::BrowserContext* browser_context,
+                                     const extensions::Extension* extension) {
+  if (!extensions::AgentInfo::IsAgent(*extension)) {
+    return;
+  }
+  // If the service is created lazily while ExtensionRegistry is notifying
+  // observers of this load, the constructor already added `extension` from
+  // `enabled_extensions()`.
+  if (GetAgent(extension->id())) {
+    return;
+  }
+  AddAgent(*extension);
+  observers_.Notify(&Observer::OnAgentsChanged);
+}
+
+void AgentService::OnExtensionUnloaded(
+    content::BrowserContext* browser_context,
+    const extensions::Extension* extension,
+    extensions::UnloadedExtensionReason reason) {
+  if (std::erase_if(agents_, [extension](const Agent& agent) {
+        return agent.extension_id == extension->id();
+      }) > 0) {
+    permissions_managers_.erase(extension->id());
+    PrunePausedActuationTabs();
+    observers_.Notify(&Observer::OnAgentsChanged);
+  }
+}
+
+void AgentService::DoesOriginRequireUserConfirmation(
+    origin_gating::GatingDecisionContext* context,
+    const origin_gating::GateableEvent& event,
+    DoesOriginRequireUserConfirmationCallback callback) const {
+  std::move(callback).Run(false);
+}
+
+void AgentService::EvaluateEnterprisePolicy(
+    const GURL& destination,
+    EvaluateEnterprisePolicyCallback callback) const {
+  NOTREACHED();
+}
+
+void AgentService::OnNoVerdict(
+    origin_gating::GatingDecisionContext* context,
+    const origin_gating::GateableEvent& event,
+    bool requires_user_confirmation,
+    base::OnceCallback<void(NoVerdictResult)> callback) {
+  std::move(callback).Run(
+      {.is_allowed = GetAutoApprovePermissions(), .did_prompt_user = false});
 }
 
 }  // namespace agents

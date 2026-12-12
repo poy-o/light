@@ -6,6 +6,7 @@
 
 #import <memory>
 #import <optional>
+#import <string>
 #import <utility>
 
 #import "base/apple/bundle_locations.h"
@@ -183,7 +184,7 @@
 #endif
 
 #if !BUILDFLAG(IS_IOS_MACCATALYST)
-#import "ios/chrome/browser/default_browser/default_status/model/default_browser_api_monitor.h"
+#import "ios/chrome/browser/default_browser/default_status/model/default_browser_api_manager.h"
 #endif  // !BUILDFLAG(IS_IOS_MACCATALYST)
 
 namespace {
@@ -684,9 +685,10 @@ std::string GetProfileNameForChoice(ProfileChoice choice,
 
   GetApplicationContext()->OnAppEnterForeground();
 
-  // Although this duplicates some metrics_service startup logic also in
-  // IOSChromeMain(), this call does additional work, checking for wifi-only
-  // and setting up the required support structures.
+  // IOSChromeMainParts has already asked MetricsServicesManager to start the
+  // metrics services. This call sets up the rest of the metrics and crash
+  // reporting state: the provider's metrics reporting state, crash report
+  // uploading, app group metrics and MetricKit.
   [_metricsMediator updateMetricsStateBasedOnPrefsUserTriggered:NO];
 
   // Crash the app during startup if requested but only after we have enabled
@@ -888,8 +890,10 @@ std::string GetProfileNameForChoice(ProfileChoice choice,
 
   GetApplicationContext()->OnAppEnterForeground();
 
-  // Update the state of metrics and crash reporting as the method of
-  // communication may have changed while the app was in the backgroumd.
+  // Refresh the provider's metrics reporting state, crash report uploading,
+  // app group metrics and MetricKit. The metrics services are not updated
+  // here: MetricsServicesManager is notified when the metrics reporting pref
+  // changes.
   [_metricsMediator updateMetricsStateBasedOnPrefsUserTriggered:NO];
   [MetricsMediator
       logLaunchMetricsWithStartupInformation:self
@@ -924,9 +928,10 @@ std::string GetProfileNameForChoice(ProfileChoice choice,
   // The documentation says that if the application is not running when the OS
   // decides to discard the sessions, then it will call this method the next
   // time the application starts up. As seen by crbug.com/1292641, this call
-  // happens before the first scene connects, which means that it can happen
-  // before Chrome has properly initialized. In that case, record the list of
-  // sessions to discard and clean them once Chrome is initialized.
+  // happens before -[UIApplicationDelegate sceneWillConnect:] which means
+  // that it can happen before Chrome has properly initialized. In that case,
+  // record the list of sessions to discard and clean them once Chrome is
+  // initialized.
   ApplicationContext* applicationContext = GetApplicationContext();
   if (!applicationContext) {
     if (!_sceneSessionsToDiscard) {
@@ -1751,6 +1756,8 @@ std::string GetProfileNameForChoice(ProfileChoice choice,
   // If the SceneState is not associated with the correct profile, then
   // perform the necessary work to switch the profile used for the scene.
   if (profileName != storage->GetProfileNameForSceneID(sceneStateID)) {
+    [self.appState recordProfileSwitch];
+
     // The UI has to be destroyed, start animating.
     [animator startAnimation];
 
@@ -1762,9 +1769,7 @@ std::string GetProfileNameForChoice(ProfileChoice choice,
     ChromeConnectionOptions* savedOptions = sceneState.connectionOptions;
     NSArray<TaskRequest*>* pendingTasks = sceneState.pendingTasks;
 
-    // Disconnect the old SceneState and reconnect the scene with
-    // the saved options. This will attach a profile based on the
-    // information stored in the ProfileAttributesStorageIOS.
+    // Destroy the old SceneState and recreate it.
     [sceneDelegate sceneDidDisconnect:scene];
     [sceneDelegate scene:scene
         willConnectToSession:scene.session
@@ -1772,6 +1777,12 @@ std::string GetProfileNameForChoice(ProfileChoice choice,
 
     sceneState = sceneDelegate.sceneState;
     DCHECK(sceneState);
+
+    // Reconnect the scene. This will attach a profile automatically based
+    // on the information stored in the ProfileAttributesStorageIOS.
+    [[NSNotificationCenter defaultCenter]
+        postNotificationName:UISceneWillConnectNotification
+                      object:scene];
     DCHECK(sceneState.profileState);
 
     for (TaskRequest* task in pendingTasks) {
@@ -1886,7 +1897,15 @@ std::string GetProfileNameForChoice(ProfileChoice choice,
 
   // If the mapping has changed, update the mapping so that it is accessible
   // the next time the window is open.
-  if (profileName != storage->GetProfileNameForSceneID(sceneStateID)) {
+  const std::string& previousProfileName =
+      storage->GetProfileNameForSceneID(sceneStateID);
+  if (profileName != previousProfileName) {
+    // A non-empty mapping is only overridden by `kProfileFromTask` (e.g. at
+    // cold start from a widget or the share extension), which switches the
+    // profile without `-changeProfile:forScene:reason:continuation:`.
+    if (!previousProfileName.empty()) {
+      [self.appState recordProfileSwitch];
+    }
     storage->SetProfileNameForSceneID(sceneStateID, profileName);
   }
 

@@ -107,21 +107,17 @@ enum class CloseRequestResult { kCanClose, kCannotClose };
 //  Widget is a platform-independent type that communicates with a platform or
 //  context specific NativeWidget implementation.
 //
-//  All widgets should use ownership = CLIENT_OWNS_WIDGET. The client code that
-//  creates the widget should hold onto a std::unique_ptr<Widget>. The proper
-//  way to close the Widget is to reset the unique_ptr.
+//  All widgets should use ownership = CLIENT_OWNS_WIDGET. Prefer
+//  views::ScopedWidget in ui/views/widget/scoped_widget.h over a raw
+//  std::unique_ptr<Widget>. ScopedWidget owns the widget and its delegate,
+//  destroys both when the window closes, and supports asynchronous dismissal
+//  via Close.
 //
-//  The Close() and CloseWithReason() methods are problematic because they
-//  asynchronously close the widget. This means that client code has to handle
-//  the edge case of: widget is closed, but not destroyed. Use
-//  MakeCloseSynchronous() to allow the client to intercept these calls
-//  and reset the unique_ptr. Note that the point of
-//  MakeCloseSynchronous() is to intercept calls to Close() from code in
-//  //ui that client code cannot control (such as DialogDelegate). This also
-//  allows client code to have a single destruction path for widgets, which
-//  simplifies logic for code that should be written exactly once, such as
-//  logging. If Client code does not rely on DialogDelegate or similar helpers
-//  that call Widget::Close(), then MakeCloseSynchronous is unnecessary.
+//  If holding a raw std::unique_ptr<Widget> directly, close the Widget by
+//  resetting the unique_ptr and use MakeCloseSynchronous to intercept calls
+//  to Close from code in //ui such as DialogDelegate. Omitting
+//  MakeCloseSynchronous leaves the C++ Widget alive as a zombie on
+//  widget-side close.
 //
 //  Aside 1: Clients are responsible for handling the case where the parent
 //  widget is destroyed. There are common helpers like TabDialogManager that
@@ -169,6 +165,7 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
   using Widgets = std::set<raw_ptr<Widget, DanglingUntriaged>>;
   using ShapeRects = std::vector<gfx::Rect>;
   using PaintAsActiveCallbackList = base::RepeatingClosureList;
+  using TreeActiveCallbackList = base::RepeatingClosureList;
 
   enum class ClosedReason;
   using ClosedCallback = base::OnceCallback<void(ClosedReason)>;
@@ -903,6 +900,9 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
   // code in //ui such as DialogDelegate. The callback is called when Close()
   // is called, or when the user clicks the close button.
   //
+  // Prefer `views::ScopedWidget`, which installs close interception and reaps
+  // the Widget automatically, instead of calling this manually.
+  //
   // Typically the client should reset the
   // unique_ptr<Widget> in the callback.
   //
@@ -981,6 +981,12 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
 
   // Returns whether the Widget is the currently active window.
   virtual bool IsActive() const;
+
+  // Returns whether the Widget or any other widget in its widget tree is
+  // currently active. Unlike ShouldPaintAsActive(), this reflects actual
+  // platform activation in the widget tree and is not affected by
+  // LockPaintAsActive().
+  bool IsTreeActive() const;
 
   // Returns true if views style follows the widget activation state. The
   // default implementation simply calls CanActivate().
@@ -1075,7 +1081,8 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
   // widget, will be `aspect_ratio`.
   //
   // Once set, some platforms ensure the content will only size to integer
-  // multiples of |aspect_ratio|.
+  // multiples of `aspect_ratio`. Passing an empty `aspect_ratio` resets the
+  // aspect ratio constraint.
   void SetAspectRatio(const gfx::SizeF& aspect_ratio);
 
   // Flashes the frame of the window to draw attention to it. Currently only
@@ -1363,6 +1370,10 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
   base::CallbackListSubscription RegisterPaintAsActiveChangedCallback(
       PaintAsActiveCallbackList::CallbackType callback);
 
+  // Registers `callback` to be called whenever IsTreeActive() changes.
+  base::CallbackListSubscription RegisterTreeActiveChangedCallback(
+      TreeActiveCallbackList::CallbackType callback);
+
   // Prevents the widget from being rendered as inactive during the lifetime of
   // the returned lock. Multiple locks can exist with disjoint lifetimes. The
   // returned lock can safely outlive the associated widget.
@@ -1616,12 +1627,15 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
   };
 
   class PaintAsActiveLockImpl;
+  class TreeActiveLock;
+  class TreeActiveLockImpl;
   class ParentThemeObserver;
   class ScopedCallStackLock;
 
   friend class ButtonTest;
   friend class ComboboxTest;
   friend class PaintAsActiveLockImpl;
+  friend class TreeActiveLockImpl;
   friend class TextfieldTest;
   friend class ui_devtools::BubbleLocking;
   friend void DisableActivationChangeHandlingForTests();
@@ -1653,6 +1667,12 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
   // NativeWidget layer. This just updates some book-keeping.
   void HandleNativeWidgetReparented(Widget* parent);
 
+  // Internal lock and notification helpers for IsTreeActive().
+  std::unique_ptr<TreeActiveLock> LockTreeActive();
+  void UnlockTreeActive();
+  void OnParentIsTreeActiveChanged();
+  void NotifyTreeActiveChanged();
+
   // Returns the bounds and "show" state from the delegate. Returns true if
   // the delegate wants to use a specified bounds.
   bool GetSavedWindowPlacement(gfx::Rect* bounds,
@@ -1660,8 +1680,8 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
 
   // Called when the focus manager will be destroyed, or detached.  If a
   // descendent of |root_view_| is focused, then clear the focus.  If this is a
-  // child widget, it will notify `WillClearFocusManager` as they will lose the
-  // access to focus manager during destruction.
+  // child widget, it will call `PropagateWillClearFocusManager()` as they will
+  // lose access to the focus manager during destruction.
   void ClearFocusManagerFromWidget();
 
   // Notifies the parent that a window-modal child's visibility changed.
@@ -1781,6 +1801,19 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
   // Subscription to parent's ShouldPaintAsActive() change.
   base::CallbackListSubscription parent_paint_as_active_subscription_;
 
+  // Count of tree-active locks on this widget from active child widgets.
+  size_t tree_active_refcount_ = 0;
+
+  // Callbacks to notify when IsTreeActive() changes.
+  TreeActiveCallbackList tree_active_callbacks_;
+
+  // Lock on the parent widget when this widget is active or has active
+  // children.
+  std::unique_ptr<TreeActiveLock> parent_tree_active_lock_;
+
+  // Subscription to parent's IsTreeActive() change.
+  base::CallbackListSubscription parent_tree_active_subscription_;
+
   // Set to true if the widget is in the process of closing.
   bool widget_closed_ = false;
 
@@ -1802,6 +1835,12 @@ class VIEWS_EXPORT Widget : public internal::NativeWidgetDelegate,
   // that explains why we save this.
   ui::mojom::WindowShowState saved_show_state_ =
       ui::mojom::WindowShowState::kDefault;
+
+#if BUILDFLAG(IS_WIN)
+  // The show state last seen in OnNativeWidgetSizeChanged().
+  ui::mojom::WindowShowState last_show_state_ =
+      ui::mojom::WindowShowState::kDefault;
+#endif
 
   // The restored bounds used for the initial show. This is only used if
   // |saved_show_state_| is maximized. initial_restored_bounds_ is in DIP units

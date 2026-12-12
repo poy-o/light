@@ -11,10 +11,12 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "base/compiler_specific.h"
 #include "base/containers/span.h"
 #include "base/i18n/streaming_utf8_validator.h"
+#include "base/memory/raw_ref.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
@@ -38,23 +40,21 @@ namespace {
 
 constexpr size_t kResponseCodeLength = 1;
 
-std::optional<CmtgKeyResponse> ParseCmtgKeyResponse(
-    const cbor::Value& signature_value,
+// Parses the `cmtgKeys` extension outputs. `signatures_value` is the unsigned
+// extension output and `auth_extensions` the extensions map of the
+// authenticator data, which holds the matching public keys.
+std::optional<std::vector<CmtgKeyResponse>> ParseCmtgKeyResponsesFromOutputs(
+    const cbor::Value& signatures_value,
     const std::optional<cbor::Value>& auth_extensions) {
-  if (!signature_value.is_bytestring()) {
-    return std::nullopt;
-  }
   if (!auth_extensions || !auth_extensions->is_map()) {
     return std::nullopt;
   }
   const auto& ext_map = auth_extensions->GetMap();
-  const auto public_key_it = ext_map.find(cbor::Value(kExtensionCmtgKey));
-  if (public_key_it == ext_map.end() ||
-      !public_key_it->second.is_bytestring()) {
+  const auto public_keys_it = ext_map.find(cbor::Value(kExtensionCmtgKeys));
+  if (public_keys_it == ext_map.end()) {
     return std::nullopt;
   }
-  return CmtgKeyResponse(public_key_it->second.GetBytestring(),
-                         signature_value.GetBytestring());
+  return ParseCmtgKeyResponses(public_keys_it->second, signatures_value);
 }
 
 ProtocolVersion ConvertStringToProtocolVersion(std::string_view version) {
@@ -219,11 +219,11 @@ ReadCTAPMakeCredentialResponse(FidoTransportProtocol transport_used,
             response.large_blob_type = LargeBlobSupportType::kExtension;
           }
         }
-      } else if (extension_name == device::kExtensionCmtgKey) {
-        response.cmtg_key = ParseCmtgKeyResponse(
+      } else if (extension_name == device::kExtensionCmtgKeys) {
+        response.cmtg_keys = ParseCmtgKeyResponsesFromOutputs(
             map_it.second,
             response.attestation_object.authenticator_data().extensions());
-        if (!response.cmtg_key) {
+        if (!response.cmtg_keys) {
           return std::nullopt;
         }
       }
@@ -367,10 +367,10 @@ std::optional<AuthenticatorGetAssertionResponse> ReadCTAPGetAssertionResponse(
           // No other pattern of members is allowed.
           return std::nullopt;
         }
-      } else if (extension_name == kExtensionCmtgKey) {
-        response.cmtg_key = ParseCmtgKeyResponse(
+      } else if (extension_name == kExtensionCmtgKeys) {
+        response.cmtg_keys = ParseCmtgKeyResponsesFromOutputs(
             map_it.second, response.authenticator_data.extensions());
-        if (!response.cmtg_key) {
+        if (!response.cmtg_keys) {
           return std::nullopt;
         }
       }
@@ -494,7 +494,7 @@ std::optional<AuthenticatorGetInfoResponse> ReadCTAPGetInfoResponse(
         options.large_blob_type = LargeBlobSupportType::kExtension;
       } else if (extension_str == kExtensionLargeBlobKey) {
         large_blob_key_extension_seen = true;
-      } else if (extension_str == kExtensionCmtgKey) {
+      } else if (extension_str == kExtensionCmtgKeys) {
         options.supports_cmtg_key = true;
       }
       extensions.push_back(extension_str);
@@ -914,8 +914,6 @@ static std::optional<std::string> FixInvalidUTF8String(
   }
 }
 
-typedef bool (*PathPredicate)(const std::vector<const cbor::Value*>&);
-
 // Recursively repairs truncated UTF-8 strings in `v` in-place at paths
 // permitted by `predicate`. Returns true if all `INVALID_UTF8` values in `v`
 // were successfully repaired (or none were present), and false if any
@@ -923,8 +921,8 @@ typedef bool (*PathPredicate)(const std::vector<const cbor::Value*>&);
 // `predicate`, or if an unsupported map key type was encountered.
 [[nodiscard]] static bool FixInvalidUTF8Value(
     cbor::Value& v,
-    std::vector<const cbor::Value*>& path,
-    PathPredicate predicate) {
+    std::vector<base::raw_ref<const cbor::Value>>& path,
+    CBORPathPredicate predicate) {
   switch (v.type()) {
     case cbor::Value::Type::INVALID_UTF8: {
       if (!predicate(path)) {
@@ -965,6 +963,7 @@ typedef bool (*PathPredicate)(const std::vector<const cbor::Value*>&);
 
           case cbor::Value::Type::UNSIGNED:
           case cbor::Value::Type::NEGATIVE:
+          case cbor::Value::Type::BYTE_STRING:
           case cbor::Value::Type::STRING:
             break;
 
@@ -973,7 +972,7 @@ typedef bool (*PathPredicate)(const std::vector<const cbor::Value*>&);
             return false;
         }
 
-        path.push_back(&key);
+        path.emplace_back(key);
         const bool ok = FixInvalidUTF8Value(value, path, predicate);
         path.pop_back();
         if (!ok) {
@@ -986,8 +985,8 @@ typedef bool (*PathPredicate)(const std::vector<const cbor::Value*>&);
   }
 }
 
-bool FixInvalidUTF8(cbor::Value& in, PathPredicate predicate) {
-  std::vector<const cbor::Value*> path;
+bool FixInvalidUTF8(cbor::Value& in, CBORPathPredicate predicate) {
+  std::vector<base::raw_ref<const cbor::Value>> path;
   return FixInvalidUTF8Value(in, path, predicate);
 }
 

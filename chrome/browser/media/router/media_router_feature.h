@@ -19,6 +19,10 @@ namespace content {
 class BrowserContext;
 }
 
+namespace net {
+class IPAddress;
+}
+
 namespace media_router {
 
 // Returns true if Media Router is enabled for |context|.
@@ -47,6 +51,11 @@ BASE_DECLARE_FEATURE(kAllowAllSitesToInitiateMirroring);
 // If enabled, the browser delays background discovery of Cast and DIAL devices
 // until explicit user interaction with the Cast feature.
 BASE_DECLARE_FEATURE(kDelayMediaSinkDiscovery);
+
+// If enabled on ChromeOS and Linux, non-DIAL MediaSinksObserver registrations
+// only start mDNS discovery, deferring DIAL discovery until a DIAL source
+// observer is registered or a user gesture occurs.
+BASE_DECLARE_FEATURE(kDelayBackgroundDialDiscovery);
 
 // If enabled, the Cast or Global Media Controls UI shows error messages when
 // Chrome doesn't have necessary permission for discovery devices connected to
@@ -85,9 +94,27 @@ void RegisterLocalStatePrefs(PrefRegistrySimple* registry);
 // Registers Media Router related preferences with per-profile pref |registry|.
 void RegisterProfilePrefs(PrefRegistrySimple* registry);
 
-// Returns true if CastMediaSinkService can connect to Cast devices on
-// all IPs, as determined by local state |pref_service| / feature flag.
+// Returns true if CastMediaSinkService can connect to Cast devices on publicly
+// routable IPs, as determined by local state |pref_service| / feature flag.
+// Loopback and unspecified IPs are still rejected; see
+// IsCastDeviceIPAddressAllowed().
 bool GetCastAllowAllIPsPref(PrefService* pref_service);
+
+// Developer-only command line switch that lets Chrome connect to Cast devices
+// on loopback addresses, such as a receiver running on the same machine. It
+// also allows unspecified addresses (0.0.0.0/8 and ::), which reach the local
+// host on some platforms.
+inline constexpr char kCastAllowLoopbackDevices[] =
+    "cast-allow-loopback-devices";
+
+// Returns true if Chrome may connect to a Cast device at |address|. Private
+// network addresses are always allowed. Publicly routable addresses are allowed
+// only if |allow_all_ips| is true (the CastAllowAllIPs policy or feature).
+// Loopback and unspecified addresses are allowed only if the
+// |kCastAllowLoopbackDevices| switch is set. IPv4-mapped IPv6 addresses are
+// checked as their IPv4 equivalent.
+bool IsCastDeviceIPAddressAllowed(const net::IPAddress& address,
+                                  bool allow_all_ips);
 
 // Returns the hash token to use for externalizing MediaSink IDs from
 // |pref_service|. If the token does not exist, the token will be created from a

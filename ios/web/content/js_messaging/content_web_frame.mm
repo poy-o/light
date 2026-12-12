@@ -79,8 +79,16 @@ GURL ContentWebFrame::GetUrl() const {
   return render_frame_host_->GetLastCommittedURL();
 }
 
+WebFrameTreeDetails* ContentWebFrame::GetFrameTreeDetails() {
+  return nullptr;
+}
+
 BrowserState* ContentWebFrame::GetBrowserState() {
   return content_web_state_->GetBrowserState();
+}
+
+WebFrame* ContentWebFrame::GetChildFrameWithToken(const std::string& token) {
+  return nullptr;
 }
 
 base::WeakPtr<WebFrame> ContentWebFrame::AsWeakPtr() {

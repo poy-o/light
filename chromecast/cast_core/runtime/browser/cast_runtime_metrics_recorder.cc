@@ -7,6 +7,7 @@
 #include <cfloat>
 #include <cmath>
 #include <optional>
+#include <string_view>
 
 #include "base/json/json_string_value_serializer.h"
 #include "base/logging.h"
@@ -14,8 +15,10 @@
 #include "base/metrics/sparse_histogram.h"
 #include "base/metrics/user_metrics.h"
 #include "base/notimplemented.h"
+#include "base/strings/strcat.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
+#include "base/types/expected_macros.h"
 #include "base/values.h"
 #include "chromecast/base/metrics/cast_histograms.h"
 #include "chromecast/base/metrics/cast_metrics_helper.h"
@@ -37,6 +40,12 @@ constexpr char kEventAuditReport[] = "audit_report";
 constexpr int64_t kInt64DoubleMax = 1LL << DBL_MANT_DIG;
 
 constexpr size_t kCastEventLimit = 1000000;
+
+bool IsValidInt64EventValue(double event_value) {
+  return std::isfinite(event_value) &&
+         event_value == std::nearbyint(event_value) &&
+         std::abs(event_value) <= kInt64DoubleMax;
+}
 
 void PopulateEventBuilder(CastEventBuilder* event_builder,
                           double event_time,
@@ -203,6 +212,14 @@ void CastRuntimeMetricsRecorder::RecordHistogramSparse(const std::string& name,
 void CastRuntimeMetricsRecorder::CastMetricsHelperRecordActionCallback(
     const std::string& action) {
   DVLOG(1) << "Record action via CastMetricsHelper: " << action;
+
+  // Tries to parse and record event string as JSON event first, so JSON
+  // payloads containing '#' delimiters are not misinterpreted as '#'-encoded
+  // actions.
+  if (RecordJsonCastEvent(action)) {
+    return;
+  }
+
   std::string action_name;
   std::string app_id;
   std::string session_id;
@@ -222,16 +239,15 @@ void CastRuntimeMetricsRecorder::CastMetricsHelperRecordActionCallback(
     return;
   }
 
-  // Tries to parse and record event string as JSON event.
-  if (RecordJsonCastEvent(action)) {
-    return;
-  }
-
   // This is normal non-JSON user action event.
   RecordCastEvent(CreateEventBuilder(action));
 }
 
 bool CastRuntimeMetricsRecorder::RecordJsonCastEvent(const std::string& event) {
+  if (!event.starts_with('{')) {
+    return false;
+  }
+
   std::unique_ptr<const base::Value> value(
       JSONStringValueDeserializer(event).Deserialize(nullptr, nullptr));
   if (!value) {
@@ -245,11 +261,10 @@ bool CastRuntimeMetricsRecorder::RecordJsonCastEvent(const std::string& event) {
   }
 
   const base::DictValue& value_dict = value->GetDict();
-  const std::string* name = value_dict.FindString(kEventName);
-  if (!name) {
+  ASSIGN_OR_RETURN(std::string_view name, value_dict.FindStr(kEventName), [] {
     LOG(ERROR) << "Missing field:" << kEventName;
     return false;
-  }
+  });
 
   // Gets event creation time. If unavailable use now.
   std::optional<double> maybe_event_time = value_dict.FindDouble(kEventTime);
@@ -260,43 +275,33 @@ bool CastRuntimeMetricsRecorder::RecordJsonCastEvent(const std::string& event) {
     event_time = (base::TimeTicks::Now() - base::TimeTicks()).InMicroseconds();
   }
   // Gets App Id.
-  const std::string* maybe_app_id = value_dict.FindString(kEventAppId);
-  std::string app_id;
-  if (maybe_app_id) {
-    app_id = *maybe_app_id;
-  }
+  std::string app_id(value_dict.FindStr(kEventAppId).value_or(""));
   // Gets session Id.
-  const std::string* maybe_session_id = value_dict.FindString(kEventSessionId);
-  std::string session_id;
-  if (maybe_session_id) {
-    session_id = *maybe_session_id;
-  }
+  std::string session_id(value_dict.FindStr(kEventSessionId).value_or(""));
   // Gets SDK version.
-  const std::string* maybe_sdk_version =
-      value_dict.FindString(kEventSdkVersion);
-  std::string sdk_version;
-  if (maybe_sdk_version) {
-    sdk_version = *maybe_sdk_version;
-  }
+  std::string sdk_version(value_dict.FindStr(kEventSdkVersion).value_or(""));
 
   const base::DictValue* multiple_events =
       value_dict.FindDict(kEventEventsPair);
   if (!multiple_events) {
-    std::unique_ptr<CastEventBuilder> event_builder(CreateEventBuilder(*name));
+    std::unique_ptr<CastEventBuilder> event_builder(
+        CreateEventBuilder(std::string(name)));
     PopulateEventBuilder(event_builder.get(), event_time, app_id, sdk_version,
                          session_id);
     std::optional<double> maybe_event_value =
         value_dict.FindDouble(kEventValue);
     if (maybe_event_value) {
       double event_value = maybe_event_value.value();
-      DCHECK_EQ(event_value, std::nearbyint(event_value));
-      DCHECK_LE(std::abs(event_value), kInt64DoubleMax);
+      if (!IsValidInt64EventValue(event_value)) {
+        LOG(ERROR) << "Invalid event value: " << event_value;
+        return false;
+      }
       event_builder->SetExtraValue(static_cast<int64_t>(event_value));
     }
 
-    const std::string* audit_report = value_dict.FindString(kEventAuditReport);
-    if (audit_report) {
-      event_builder->SetAuditReport(*audit_report);
+    if (std::optional<std::string_view> audit_report =
+            value_dict.FindStr(kEventAuditReport)) {
+      event_builder->SetAuditReport(std::string(*audit_report));
     }
 
     RecordCastEvent(std::move(event_builder));
@@ -310,11 +315,13 @@ bool CastRuntimeMetricsRecorder::RecordJsonCastEvent(const std::string& event) {
     }
 
     double event_value = maybe_event_value.value();
-    DCHECK_EQ(event_value, std::nearbyint(event_value));
-    DCHECK_LE(std::abs(event_value), kInt64DoubleMax);
+    if (!IsValidInt64EventValue(event_value)) {
+      LOG(ERROR) << "Invalid event value: " << event_value;
+      continue;
+    }
 
     std::unique_ptr<CastEventBuilder> event_builder(
-        CreateEventBuilder(*name + "." + kv.first));
+        CreateEventBuilder(base::StrCat({name, ".", kv.first})));
     event_builder->SetExtraValue(static_cast<int64_t>(event_value));
     PopulateEventBuilder(event_builder.get(), event_time, app_id, sdk_version,
                          session_id);

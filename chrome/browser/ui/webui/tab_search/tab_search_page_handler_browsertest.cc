@@ -35,10 +35,12 @@
 #include "chrome/browser/sessions/tab_restore_service_factory.h"
 #include "chrome/browser/tab_group_sync/tab_group_sync_service_factory.h"
 #include "chrome/browser/ui/browser_commands.h"
+#include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_ui_controller/browser_ui_controller.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+#include "chrome/browser/ui/interaction/browser_elements.h"
 #include "chrome/browser/ui/recently_audible_helper.h"
 #include "chrome/browser/ui/tab_ui_helper.h"
 #include "chrome/browser/ui/tabs/features.h"
@@ -63,6 +65,7 @@
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/browser_apis/tab_strip/types/node_id.h"
 #include "components/os_crypt/async/browser/test_utils.h"
+#include "components/sessions/core/session_id.h"
 #include "components/sessions/core/tab_restore_service_impl.h"
 #include "components/split_tabs/split_tab_id.h"
 #include "components/split_tabs/split_tab_visual_data.h"
@@ -80,10 +83,12 @@
 #include "content/public/test/test_web_ui.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "ui/base/base_window.h"
+#include "ui/base/interaction/element_tracker.h"
 #include "ui/base/unowned_user_data/unowned_user_data_host.h"
 #include "ui/base/unowned_user_data/user_data_factory.h"
 #include "ui/gfx/color_utils.h"
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
+#include "ui/views/test/views_test_utils.h"
 #include "ui/views/widget/widget.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -234,6 +239,57 @@ class TestTabSearchPageHandler : public TabSearchPageHandler {
   testing::NiceMock<MockMetricsReporter> metrics_reporter_;
 };
 
+// Counts Tab Search Critical User Journey (CUJ) custom events emitted on a
+// browser window.
+class TabSearchCujEventCounter {
+ public:
+  explicit TabSearchCujEventCounter(BrowserWindowInterface* browser) {
+    const ui::ElementContext context =
+        BrowserElements::From(browser)->GetContext();
+    action_subscription_ =
+        ui::ElementTracker::GetElementTracker()->AddCustomEventCallback(
+            kTabSearchActionTakenEventId, kBrowserViewElementId, context,
+            base::BindLambdaForTesting(
+                [this](ui::TrackedElement*) { ++action_count_; }));
+    no_action_subscription_ =
+        ui::ElementTracker::GetElementTracker()->AddCustomEventCallback(
+            kTabSearchClosedNoActionEventId, kBrowserViewElementId, context,
+            base::BindLambdaForTesting(
+                [this](ui::TrackedElement*) { ++no_action_count_; }));
+    pickup_subscription_ =
+        ui::ElementTracker::GetElementTracker()->AddCustomEventCallback(
+            kPickUpEnteredViaTabSearchEventId, kBrowserViewElementId, context,
+            base::BindLambdaForTesting(
+                [this](ui::TrackedElement*) { ++pickup_count_; }));
+  }
+  TabSearchCujEventCounter(const TabSearchCujEventCounter&) = delete;
+  TabSearchCujEventCounter& operator=(const TabSearchCujEventCounter&) = delete;
+
+  int action_count() const { return action_count_; }
+  int no_action_count() const { return no_action_count_; }
+  int pickup_count() const { return pickup_count_; }
+
+ private:
+  int action_count_ = 0;
+  int no_action_count_ = 0;
+  int pickup_count_ = 0;
+  ui::ElementTracker::Subscription action_subscription_;
+  ui::ElementTracker::Subscription no_action_subscription_;
+  ui::ElementTracker::Subscription pickup_subscription_;
+};
+
+// Calls `SwitchToTab()` on `handler` for the tab at `index` in `browser`.
+void SwitchToTabInBrowser(TabSearchPageHandler* handler,
+                          BrowserWindowInterface* browser,
+                          int index) {
+  auto switch_info = tab_search::mojom::SwitchToTabInfo::New();
+  switch_info->tab_id = browser->GetTabStripModel()
+                            ->GetTabAtIndex(index)
+                            ->GetHandle()
+                            .raw_value();
+  handler->SwitchToTab(std::move(switch_info), base::DoNothing());
+}
+
 class TabSearchPageHandlerTest : public InProcessBrowserTest,
                                  public testing::WithParamInterface<bool> {
  public:
@@ -350,6 +406,11 @@ class TabSearchPageHandlerTest : public InProcessBrowserTest,
 
   TestTabSearchPageHandler* handler() { return handler_.get(); }
   void reset_handler() { handler_.reset(); }
+
+  // Calls `SwitchToTab()` for the tab at `index` in `browser`.
+  void SwitchToTabAt(BrowserWindowInterface* browser, int index) {
+    SwitchToTabInBrowser(handler(), browser, index);
+  }
   void FireTimer() { handler_->mock_debounce_timer()->Fire(); }
   bool IsTimerRunning() { return handler_->mock_debounce_timer()->IsRunning(); }
 
@@ -1598,12 +1659,24 @@ IN_PROC_BROWSER_TEST_P(TabSearchPageHandlerTest, ReplaceActiveSplitTab) {
 
   EXPECT_FALSE(tab_strip_model->GetTabAtIndex(2)->IsSplit());
 
+  // Add a tab in another window to verify cross-window replacements are
+  // ignored.
+  AddTabWithTitle(browser2(), tab_url4_, kTabName4);
+  const int32_t other_window_tab_id =
+      browser2()->GetTabStripModel()->GetTabAtIndex(0)->GetHandle().raw_value();
+  const int32_t already_split_tab_id =
+      tabs_in_split[1]->GetHandle().raw_value();
+
   ClearSetupExpectations();
 
   EXPECT_CALL(page_, TabUpdated(_)).Times(0);
   EXPECT_CALL(page_, TabsRemoved(_)).Times(1);
 
+  // Invalid, already-split, and cross-window replacement tabs should be
+  // safely ignored without failing the CHECK.
   handler()->ReplaceActiveSplitTab(-1);
+  handler()->ReplaceActiveSplitTab(already_split_tab_id);
+  handler()->ReplaceActiveSplitTab(other_window_tab_id);
   const int32_t replacement_tab_id =
       tab_strip_model->GetTabAtIndex(2)->GetHandle().raw_value();
   handler()->ReplaceActiveSplitTab(replacement_tab_id);
@@ -1650,11 +1723,18 @@ class TabSearchPageHandlerSplitTest : public TabSearchPageHandlerTest {
         {1}, split_tabs::SplitTabVisualData(),
         split_tabs::SplitTabCreatedSource::kToolbarButton);
 
+    // Flush the scheduled layout from showing the secondary split pane so its
+    // NativeViewHost gets non-empty bounds and marks the WebContents visible.
+    views::test::RunScheduledLayout(views::Widget::GetWidgetForNativeWindow(
+        browser1()->GetWindow()->GetNativeWindow()));
+
     EXPECT_TRUE(ui_test_utils::NavigateToURL(browser1(), navigate_url));
 
     CreateHandlerForWebContents(tab_strip_model->GetActiveWebContents());
     BrowserUiController::From(browser1())->ProcessPendingUIUpdates();
     page_.receiver_.FlushForTesting();
+    EXPECT_TRUE(base::test::RunUntil(
+        [&]() { return handler()->IsWebContentsVisible(); }));
     return split_id;
   }
 };
@@ -1684,6 +1764,37 @@ IN_PROC_BROWSER_TEST_P(TabSearchPageHandlerSplitTest,
   EXPECT_CALL(page_, TabUnsplit()).WillOnce([&]() { run_loop.Quit(); });
   browser1()->tab_strip_model()->RemoveSplit(split_id);
   run_loop.Run();
+}
+
+IN_PROC_BROWSER_TEST_P(TabSearchPageHandlerSplitTest,
+                       SplitViewNtpDoesNotEmitTabSearchCujEvents) {
+  CreateSplitTabWithHandler(GURL(chrome::kChromeUISplitViewNewTabPageURL));
+  base::HistogramTester histogram_tester;
+  TabSearchCujEventCounter counter(browser1());
+
+  // Hiding without taking an action exercises `LogCloseMetrics()` with
+  // `kNoAction`.
+  handler()->OnVisibilityChanged(content::Visibility::HIDDEN);
+  EXPECT_EQ(0, counter.no_action_count());
+
+  // Re-showing must not re-arm a bubble session or emit a second close metric.
+  // Check the histogram before switching tabs, since switching away hides the
+  // real Split View NTP WebUI's own `TabSearchPageHandler`.
+  handler()->OnVisibilityChanged(content::Visibility::VISIBLE);
+  handler()->OnVisibilityChanged(content::Visibility::HIDDEN);
+  EXPECT_EQ(0, counter.action_count());
+  EXPECT_EQ(0, counter.no_action_count());
+  histogram_tester.ExpectUniqueSample("Tabs.TabSearch.CloseAction2",
+                                      TabSearchCloseAction::kNoAction, 1);
+
+  // Even when a session is explicitly armed, tab-hosted UIs must not emit on
+  // direct actions or destruction.
+  handler()->BeforeBubbleWidgetShowed();
+  // Index 0 is the unsplit background tab.
+  SwitchToTabAt(browser1(), 0);
+  reset_handler();
+  EXPECT_EQ(0, counter.action_count());
+  EXPECT_EQ(0, counter.no_action_count());
 }
 
 IN_PROC_BROWSER_TEST_P(TabSearchPageHandlerSplitTest,
@@ -2094,6 +2205,25 @@ IN_PROC_BROWSER_TEST_F(TabSearchPageHandlerOrganizerMetricsTest,
   histogram_tester.ExpectTotalCount("Tabs.TabSearch.CloseAction2", 0);
 }
 
+IN_PROC_BROWSER_TEST_F(TabSearchPageHandlerOrganizerMetricsTest,
+                       DoesNotEmitTabSearchCujEvents) {
+  ASSERT_TRUE(AddTabAtIndex(0, embedded_test_server()->GetURL("/title1.html?1"),
+                            ui::PAGE_TRANSITION_TYPED));
+  TabSearchCujEventCounter counter(browser());
+
+  // Session with an action.
+  handler()->BeforeBubbleWidgetShowed();
+  SwitchToTabInBrowser(handler(), browser(), 0);
+  handler()->OnVisibilityChanged(content::Visibility::HIDDEN);
+
+  // Session without an action.
+  handler()->BeforeBubbleWidgetShowed();
+  handler()->OnVisibilityChanged(content::Visibility::HIDDEN);
+
+  EXPECT_EQ(0, counter.action_count());
+  EXPECT_EQ(0, counter.no_action_count());
+}
+
 IN_PROC_BROWSER_TEST_P(TabSearchPageHandlerTest,
                        SwitchToDiscardedTabReloadsTab) {
   AddTabWithTitle(browser1(), tab_url2_, kTabName2);
@@ -2222,6 +2352,89 @@ IN_PROC_BROWSER_TEST_P(TabSearchPageHandlerTest,
   page_.receiver_.FlushForTesting();
 }
 
+IN_PROC_BROWSER_TEST_P(TabSearchPageHandlerTest,
+                       PickUpCujSwitchAndRecentlyClosed) {
+  AddTabWithTitle(browser1(), tab_url1_, kTabName1);
+  AddTabWithTitle(browser2(), tab_url2_, kTabName2);
+  AddTabWithTitle(browser2(), tab_url3_, kTabName3);
+
+  std::vector<ui::CustomElementEventType> window1_events;
+  std::vector<ui::CustomElementEventType> window2_events;
+  std::vector<ui::ElementTracker::Subscription> subscriptions;
+  auto subscribe = [&](BrowserWindowInterface* bwi,
+                       std::vector<ui::CustomElementEventType>& out) {
+    const ui::ElementContext context = BrowserElements::From(bwi)->GetContext();
+    for (ui::CustomElementEventType event_id :
+         {kPickUpEnteredViaTabSearchEventId,
+          kPickUpEnteredViaReopenClosedTabEventId}) {
+      subscriptions.push_back(
+          ui::ElementTracker::GetElementTracker()->AddCustomEventCallback(
+              event_id, context,
+              base::BindLambdaForTesting([&out, event_id](ui::TrackedElement*) {
+                out.push_back(event_id);
+              })));
+    }
+  };
+  subscribe(browser1(), window1_events);
+  subscribe(browser2(), window2_events);
+
+  // SwitchToTab targeting another window emits kTabSearch on the target window.
+  auto switch_info = tab_search::mojom::SwitchToTabInfo::New();
+  switch_info->tab_id =
+      browser2()->tab_strip_model()->GetTabAtIndex(0)->GetHandle().raw_value();
+  handler()->SwitchToTab(std::move(switch_info), base::DoNothing());
+  EXPECT_THAT(window1_events, testing::IsEmpty());
+  EXPECT_THAT(window2_events,
+              testing::ElementsAre(kPickUpEnteredViaTabSearchEventId));
+
+  // OpenRecentlyClosedEntry emits kTabSearch only (never kReopenClosedTab).
+  browser1()->tab_strip_model()->CloseWebContentsAt(
+      browser1()->tab_strip_model()->active_index(),
+      TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
+  sessions::TabRestoreService* const tab_restore_service =
+      TabRestoreServiceFactory::GetForProfile(browser1()->GetProfile());
+  ASSERT_TRUE(tab_restore_service);
+  ASSERT_FALSE(tab_restore_service->entries().empty());
+  handler()->OpenRecentlyClosedEntry(
+      tab_restore_service->entries().front()->id.id(), base::DoNothing());
+  EXPECT_THAT(window1_events,
+              testing::ElementsAre(kPickUpEnteredViaTabSearchEventId));
+}
+
+IN_PROC_BROWSER_TEST_P(TabSearchPageHandlerTest,
+                       SwitchToTabHandlesTabClosedDuringActivation) {
+  AddTabWithTitle(browser2(), tab_url2_, kTabName2);
+  AddTabWithTitle(browser2(), tab_url3_, kTabName3);
+
+  views::Widget* const browser2_widget =
+      views::Widget::GetWidgetForNativeWindow(
+          browser2()->GetWindow()->GetNativeWindow());
+  ASSERT_TRUE(browser2_widget);
+  browser2_widget->OnNativeWidgetActivationChanged(/*active=*/false);
+  ASSERT_FALSE(browser2()->IsActive());
+
+  const tabs::TabHandle target_handle =
+      browser2()->tab_strip_model()->GetTabAtIndex(0)->GetHandle();
+  bool closed_in_callback = false;
+  base::CallbackListSubscription activation_sub =
+      browser2()->RegisterDidBecomeActive(
+          base::BindLambdaForTesting([&](BrowserWindowInterface* bwi) {
+            const int index =
+                bwi->GetTabStripModel()->GetIndexOfTab(target_handle);
+            ASSERT_NE(TabStripModel::kNoTab, index);
+            bwi->GetTabStripModel()->CloseWebContentsAt(
+                index, TabCloseTypes::CLOSE_NONE);
+            closed_in_callback = true;
+          }));
+
+  auto switch_info = tab_search::mojom::SwitchToTabInfo::New();
+  switch_info->tab_id = target_handle.raw_value();
+  handler()->SwitchToTab(std::move(switch_info), base::DoNothing());
+
+  EXPECT_TRUE(closed_in_callback);
+  EXPECT_EQ(nullptr, target_handle.Get());
+}
+
 #if BUILDFLAG(IS_CHROMEOS)
 IN_PROC_BROWSER_TEST_P(TabSearchPageHandlerTest,
                        ReplaceActiveSplitTabBlockedInLockedFullscreen) {
@@ -2295,5 +2508,257 @@ IN_PROC_BROWSER_TEST_P(TabSearchPageHandlerSplitTest,
   ASSERT_NO_FATAL_FAILURE(SetLockedFullscreen(browser1(), false));
 }
 #endif  // BUILDFLAG(IS_CHROMEOS)
+
+IN_PROC_BROWSER_TEST_P(TabSearchPageHandlerTest,
+                       CujSwitchToTabEmitsActionOnHostBrowserOnly) {
+  AddTabWithTitle(browser1(), tab_url1_, kTabName1);
+  AddTabWithTitle(browser2(), tab_url2_, kTabName2);
+  TabSearchCujEventCounter counter1(browser1());
+  TabSearchCujEventCounter counter2(browser2());
+
+  // Same-window switch emits on `browser1()` only, and closing afterwards
+  // does not emit a duplicate action or a no-action event.
+  handler()->BeforeBubbleWidgetShowed();
+  SwitchToTabAt(browser1(), 0);
+  EXPECT_EQ(1, counter1.action_count());
+  EXPECT_EQ(0, counter2.action_count());
+  EXPECT_EQ(1, counter1.pickup_count());
+  EXPECT_EQ(0, counter2.pickup_count());
+  handler()->OnVisibilityChanged(content::Visibility::HIDDEN);
+  EXPECT_EQ(1, counter1.action_count());
+  EXPECT_EQ(0, counter1.no_action_count());
+
+  // Cross-window switch to `browser2()` still emits Tab Search CUJ on host
+  // `browser1()` while Pick Up CUJ emits on target `browser2()`.
+  handler()->BeforeBubbleWidgetShowed();
+  SwitchToTabAt(browser2(), 0);
+  EXPECT_EQ(2, counter1.action_count());
+  EXPECT_EQ(0, counter2.action_count());
+  EXPECT_EQ(1, counter1.pickup_count());
+  EXPECT_EQ(1, counter2.pickup_count());
+  handler()->OnVisibilityChanged(content::Visibility::HIDDEN);
+  EXPECT_EQ(2, counter1.action_count());
+  EXPECT_EQ(0, counter1.no_action_count());
+}
+
+IN_PROC_BROWSER_TEST_P(TabSearchPageHandlerTest,
+                       CujRepeatedActionsEmitOncePerSession) {
+  AddTabWithTitle(browser1(), tab_url1_, kTabName1);
+  TabSearchCujEventCounter counter(browser1());
+
+  handler()->BeforeBubbleWidgetShowed();
+  SwitchToTabAt(browser1(), 0);
+  SwitchToTabAt(browser1(), 0);
+  EXPECT_EQ(1, counter.action_count());
+  handler()->OnVisibilityChanged(content::Visibility::HIDDEN);
+  EXPECT_EQ(1, counter.action_count());
+  EXPECT_EQ(0, counter.no_action_count());
+}
+
+IN_PROC_BROWSER_TEST_P(TabSearchPageHandlerTest, CujCloseTabEmitsActionOnHide) {
+  AddTabWithTitle(browser1(), tab_url1_, kTabName1);
+  AddTabWithTitle(browser1(), tab_url2_, kTabName2);
+  AddTabWithTitle(browser1(), tab_url3_, kTabName3);
+  TabSearchCujEventCounter counter(browser1());
+  TabStripModel* tab_strip_model = browser1()->tab_strip_model();
+
+  // `CloseTab()` defers the action event until the bubble hides.
+  handler()->BeforeBubbleWidgetShowed();
+  handler()->CloseTab(
+      tab_strip_model->GetTabAtIndex(0)->GetHandle().raw_value());
+  EXPECT_EQ(0, counter.action_count());
+  handler()->OnVisibilityChanged(content::Visibility::HIDDEN);
+  EXPECT_EQ(1, counter.action_count());
+  EXPECT_EQ(0, counter.no_action_count());
+
+  // `CloseTabs()` follows the same path.
+  handler()->BeforeBubbleWidgetShowed();
+  handler()->CloseTabs(
+      {tab_strip_model->GetTabAtIndex(0)->GetHandle().raw_value(),
+       tab_strip_model->GetTabAtIndex(1)->GetHandle().raw_value()});
+  EXPECT_EQ(1, counter.action_count());
+  handler()->OnVisibilityChanged(content::Visibility::HIDDEN);
+  EXPECT_EQ(2, counter.action_count());
+  EXPECT_EQ(0, counter.no_action_count());
+}
+
+IN_PROC_BROWSER_TEST_P(TabSearchPageHandlerTest,
+                       CujOpenRecentlyClosedEntryEmitsAction) {
+  AddTabWithTitle(browser1(), tab_url1_, kTabName1);
+  AddTabWithTitle(browser1(), tab_url2_, kTabName2);
+  sessions::TabRestoreService* tab_restore_service =
+      TabRestoreServiceFactory::GetForProfile(profile1());
+  browser1()->tab_strip_model()->CloseWebContentsAt(
+      0, TabCloseTypes::CLOSE_CREATE_HISTORICAL_TAB);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return !tab_restore_service->entries().empty(); }));
+  TabSearchCujEventCounter counter(browser1());
+  const int tab_count = browser1()->tab_strip_model()->count();
+
+  handler()->BeforeBubbleWidgetShowed();
+  handler()->OpenRecentlyClosedEntry(
+      tab_restore_service->entries().front()->id.id(), base::DoNothing());
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return browser1()->tab_strip_model()->count() == tab_count + 1;
+  }));
+  EXPECT_EQ(1, counter.action_count());
+  EXPECT_EQ(1, counter.pickup_count());
+  handler()->OnVisibilityChanged(content::Visibility::HIDDEN);
+  EXPECT_EQ(1, counter.action_count());
+  EXPECT_EQ(0, counter.no_action_count());
+}
+
+IN_PROC_BROWSER_TEST_P(TabSearchPageHandlerTest,
+                       CujCloseWithoutActionEmitsNoActionOnce) {
+  TabSearchCujEventCounter counter(browser1());
+
+  handler()->BeforeBubbleWidgetShowed();
+  handler()->OnVisibilityChanged(content::Visibility::HIDDEN);
+  EXPECT_EQ(0, counter.action_count());
+  EXPECT_EQ(1, counter.no_action_count());
+
+  // A second HIDDEN while not showing does not emit again.
+  handler()->OnVisibilityChanged(content::Visibility::HIDDEN);
+  EXPECT_EQ(1, counter.no_action_count());
+}
+
+IN_PROC_BROWSER_TEST_P(TabSearchPageHandlerTest,
+                       CujDestructionWhileShowingEmitsNoAction) {
+  TabSearchCujEventCounter counter(browser1());
+
+  handler()->BeforeBubbleWidgetShowed();
+  reset_handler();
+  EXPECT_EQ(0, counter.action_count());
+  EXPECT_EQ(1, counter.no_action_count());
+}
+
+IN_PROC_BROWSER_TEST_P(TabSearchPageHandlerTest,
+                       CujVisibilityRearmsOnlyWhenFullyVisible) {
+  AddTabWithTitle(browser1(), tab_url1_, kTabName1);
+  // Leave `SetUpOnMainThread()`'s initial visible state before counting.
+  handler()->OnVisibilityChanged(content::Visibility::HIDDEN);
+  TabSearchCujEventCounter counter(browser1());
+
+  // OCCLUDED does not start a new session.
+  handler()->OnVisibilityChanged(content::Visibility::OCCLUDED);
+  handler()->OnVisibilityChanged(content::Visibility::HIDDEN);
+  EXPECT_EQ(0, counter.action_count());
+  EXPECT_EQ(0, counter.no_action_count());
+
+  // VISIBLE starts a session without `BeforeBubbleWidgetShowed()`.
+  handler()->OnVisibilityChanged(content::Visibility::VISIBLE);
+  handler()->OnVisibilityChanged(content::Visibility::HIDDEN);
+  EXPECT_EQ(0, counter.action_count());
+  EXPECT_EQ(1, counter.no_action_count());
+
+  handler()->OnVisibilityChanged(content::Visibility::VISIBLE);
+  SwitchToTabAt(browser1(), 0);
+  handler()->OnVisibilityChanged(content::Visibility::HIDDEN);
+  EXPECT_EQ(1, counter.action_count());
+  EXPECT_EQ(1, counter.no_action_count());
+}
+
+IN_PROC_BROWSER_TEST_P(TabSearchPageHandlerTest,
+                       CujOpenRecentlyClosedInvalidIdDoesNotEmitAction) {
+  AddTabWithTitle(browser1(), tab_url1_, kTabName1);
+  base::HistogramTester histogram_tester;
+  TabSearchCujEventCounter counter(browser1());
+  // Use a valid unused SessionID rather than -1 (`SessionID::InvalidValue()`),
+  // which matches newly closed entries whose `original_id` is invalid.
+  const int32_t missing_session_id = SessionID::NewUnique().id();
+
+  handler()->BeforeBubbleWidgetShowed();
+  handler()->OpenRecentlyClosedEntry(missing_session_id, base::DoNothing());
+  EXPECT_EQ(0, counter.action_count());
+  handler()->OnVisibilityChanged(content::Visibility::HIDDEN);
+  EXPECT_EQ(0, counter.action_count());
+  EXPECT_EQ(1, counter.no_action_count());
+
+  // A failed restore after closing a tab preserves the prior `kCloseTab`
+  // action when the session ends.
+  handler()->BeforeBubbleWidgetShowed();
+  handler()->CloseTab(
+      browser1()->tab_strip_model()->GetTabAtIndex(0)->GetHandle().raw_value());
+  handler()->OpenRecentlyClosedEntry(missing_session_id, base::DoNothing());
+  EXPECT_EQ(0, counter.action_count());
+  handler()->OnVisibilityChanged(content::Visibility::HIDDEN);
+  EXPECT_EQ(1, counter.action_count());
+  EXPECT_EQ(1, counter.no_action_count());
+  histogram_tester.ExpectBucketCount("Tabs.TabSearch.CloseAction2",
+                                     TabSearchCloseAction::kCloseTab, 1);
+}
+
+IN_PROC_BROWSER_TEST_P(TabSearchPageHandlerTest,
+                       CujLateActionAfterHideDoesNotEmit) {
+  AddTabWithTitle(browser1(), tab_url1_, kTabName1);
+  TabSearchCujEventCounter counter(browser1());
+
+  handler()->BeforeBubbleWidgetShowed();
+  handler()->OnVisibilityChanged(content::Visibility::HIDDEN);
+  EXPECT_EQ(0, counter.action_count());
+  EXPECT_EQ(1, counter.no_action_count());
+
+  // An in-flight action arriving after hide does not emit on the closed
+  // session.
+  SwitchToTabAt(browser1(), 0);
+  EXPECT_EQ(0, counter.action_count());
+  EXPECT_EQ(1, counter.no_action_count());
+}
+
+IN_PROC_BROWSER_TEST_P(
+    TabSearchPageHandlerTest,
+    CujSwitchToTabHandlesHandlerDestructionDuringActivation) {
+  AddTabWithTitle(browser2(), tab_url2_, kTabName2);
+  AddTabWithTitle(browser2(), tab_url3_, kTabName3);
+
+  views::Widget* const browser2_widget =
+      views::Widget::GetWidgetForNativeWindow(
+          browser2()->GetWindow()->GetNativeWindow());
+  ASSERT_TRUE(browser2_widget);
+  browser2_widget->OnNativeWidgetActivationChanged(/*active=*/false);
+  ASSERT_FALSE(browser2()->IsActive());
+
+  TabSearchCujEventCounter counter(browser1());
+  bool destroyed_in_callback = false;
+  base::CallbackListSubscription activation_sub =
+      browser2()->RegisterDidBecomeActive(
+          base::BindLambdaForTesting([&](BrowserWindowInterface*) {
+            reset_handler();
+            destroyed_in_callback = true;
+          }));
+
+  handler()->BeforeBubbleWidgetShowed();
+  SwitchToTabAt(browser2(), 0);
+
+  EXPECT_TRUE(destroyed_in_callback);
+  EXPECT_EQ(nullptr, handler());
+  EXPECT_EQ(1, counter.action_count());
+  EXPECT_EQ(0, counter.no_action_count());
+}
+
+IN_PROC_BROWSER_TEST_P(TabSearchPageHandlerTest,
+                       CujHideHandlesHandlerDestructionDuringNoActionEmit) {
+  base::HistogramTester histogram_tester;
+  TabSearchCujEventCounter counter(browser1());
+  bool destroyed_in_callback = false;
+  auto destroy_sub =
+      ui::ElementTracker::GetElementTracker()->AddCustomEventCallback(
+          kTabSearchClosedNoActionEventId, kBrowserViewElementId,
+          BrowserElements::From(browser1())->GetContext(),
+          base::BindLambdaForTesting([&](ui::TrackedElement*) {
+            reset_handler();
+            destroyed_in_callback = true;
+          }));
+
+  handler()->BeforeBubbleWidgetShowed();
+  handler()->OnVisibilityChanged(content::Visibility::HIDDEN);
+
+  EXPECT_TRUE(destroyed_in_callback);
+  EXPECT_EQ(nullptr, handler());
+  EXPECT_EQ(0, counter.action_count());
+  EXPECT_EQ(1, counter.no_action_count());
+  histogram_tester.ExpectUniqueSample("Tabs.TabSearch.CloseAction2",
+                                      TabSearchCloseAction::kNoAction, 1);
+}
 
 }  // namespace

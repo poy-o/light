@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "base/command_line.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/metrics/histogram_functions.h"
@@ -69,7 +70,6 @@
 #endif
 
 #if BUILDFLAG(IS_WIN)
-#include "base/feature_list.h"
 #include "content/public/browser/desktop_capture.h"
 #include "content/public/browser/desktop_capture_pip_utils.h"
 #include "media/capture/capture_switches.h"
@@ -82,6 +82,9 @@
 using ::blink::mojom::MediaStreamRequestResult;
 using ::content::DesktopMediaID;
 using RequestSource = ::DesktopMediaPicker::Params::RequestSource;
+
+BASE_FEATURE(kDesktopMediaPickerTopLevelWidget,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 const DesktopMediaSourceViewStyle& GetGenericScreenStyle() {
   static const DesktopMediaSourceViewStyle style(
@@ -100,6 +103,8 @@ const DesktopMediaSourceViewStyle& GetSingleScreenStyle() {
 }
 
 namespace {
+
+constexpr int kDialogViewWidth = 600;
 
 // These values are persisted to logs. Entries should not be renumbered and
 // numeric values should never be reused.
@@ -308,23 +313,6 @@ int GetHintId(bool is_system_audio_offered, bool is_window_audio_offered) {
 
   // The check must fail to get here.
   return IDS_DESKTOP_MEDIA_PICKER_AUDIO_SHARE_HINT_TAB;
-}
-
-int GetLabelForShareSystemAudioToggle(bool suppress_local_audio_playback,
-                                      bool restrict_own_audio) {
-  if (suppress_local_audio_playback) {
-    return IDS_DESKTOP_MEDIA_PICKER_AUDIO_SHARE_SCREEN_WITH_MUTE_WARNING;
-  }
-#if BUILDFLAG(IS_WIN)
-  // Due to an API limitation on Windows we must share all output audio
-  // devices when restrict_own_audio is used. We use another string for that
-  // scenario.
-  return restrict_own_audio
-             ? IDS_DESKTOP_MEDIA_PICKER_ALSO_SHARE_ALL_AUDIO_OUTPUT
-             : IDS_DESKTOP_MEDIA_PICKER_ALSO_SHARE_SYSTEM_AUDIO;
-#else
-  return IDS_DESKTOP_MEDIA_PICKER_ALSO_SHARE_SYSTEM_AUDIO;
-#endif
 }
 
 // Returns the audio type for the window capture by taking into consideration
@@ -669,6 +657,19 @@ DesktopMediaPickerDialogView::DesktopMediaPickerDialogView(
   ConfigureUIForNewPane(previously_selected_category_);
 
   bool modal_dialog = MediaPickerCanShowAsWebModal(params.web_contents);
+  // Host the picker in its own top-level widget (DesktopNativeWidgetAura on
+  // Windows/Linux, sibling Ash window on ChromeOS) so it sits outside the
+  // browser window's Aura/layer tree and cannot be captured by an active window
+  // capture of the requesting browser window (crbug.com/587032957).
+  const bool force_top_level =
+      base::FeatureList::IsEnabled(kDesktopMediaPickerTopLevelWidget);
+  set_force_top_level_for_child_modal(force_top_level);
+  if (modal_dialog && force_top_level &&
+      !constrained_window::SupportsGlobalScreenCoordinates()) {
+    // On platforms without global screen coordinates (e.g. Wayland), a
+    // top-level picker cannot be positioned over the tab, so allow dragging.
+    set_draggable(true);
+  }
   // Pass `params.context` or fallback to `params.parent` (which Mac callers
   // often set instead of `context`) so that `CreateMediaPickerDialogWidget` can
   // identify the target display and parent window.
@@ -685,8 +686,11 @@ DesktopMediaPickerDialogView::DesktopMediaPickerDialogView(
 #if BUILDFLAG(IS_MAC)
   // On Mac, even modals are shown using separate native windows.
   bool is_separate_native_window = true;
+#elif BUILDFLAG(IS_CHROMEOS)
+  bool is_separate_native_window = !modal_dialog || widget->is_top_level();
 #else
-  bool is_separate_native_window = !modal_dialog;
+  bool is_separate_native_window =
+      !modal_dialog || widget->GetIsDesktopWidget();
 #endif
 
   // If the picker is a separate native window, it should not be shown in the
@@ -850,6 +854,27 @@ void DesktopMediaPickerDialogView::MaybeCreateReselectButtonForPane(
   reselect_button_ = SetExtraView(std::move(reselect_button));
 }
 
+int DesktopMediaPickerDialogView::GetLabelForShareSystemAudioToggle() const {
+  if (IsAudioSelectionFeatureEnabled()) {
+    return suppress_local_audio_playback_
+               ? IDS_DISPLAY_MEDIA_PICKER_SHARE_SYSTEM_AUDIO_WITH_MUTE_WARNING_CHECKBOX
+               : IDS_DISPLAY_MEDIA_PICKER_SHARE_SYSTEM_AUDIO_CHECKBOX;
+  }
+  if (suppress_local_audio_playback_) {
+    return IDS_DESKTOP_MEDIA_PICKER_AUDIO_SHARE_SCREEN_WITH_MUTE_WARNING;
+  }
+#if BUILDFLAG(IS_WIN)
+  // Due to an API limitation on Windows we must share all output audio
+  // devices when restrict_own_audio_ is used. We use another string for that
+  // scenario.
+  return restrict_own_audio_
+             ? IDS_DESKTOP_MEDIA_PICKER_ALSO_SHARE_ALL_AUDIO_OUTPUT
+             : IDS_DESKTOP_MEDIA_PICKER_ALSO_SHARE_SYSTEM_AUDIO;
+#else
+  return IDS_DESKTOP_MEDIA_PICKER_ALSO_SHARE_SYSTEM_AUDIO;
+#endif
+}
+
 int DesktopMediaPickerDialogView::GetLabelForWindowPaneAudioToggle() const {
   switch (window_audio_type_offered_) {
     case DesktopMediaID::AudioType::kNone:
@@ -858,8 +883,7 @@ int DesktopMediaPickerDialogView::GetLabelForWindowPaneAudioToggle() const {
     case DesktopMediaID::AudioType::kApplication:
       return IDS_DESKTOP_MEDIA_PICKER_ALSO_SHARE_APPLICATION_AUDIO;
     case DesktopMediaID::AudioType::kSystem:
-      return GetLabelForShareSystemAudioToggle(suppress_local_audio_playback_,
-                                               restrict_own_audio_);
+      return GetLabelForShareSystemAudioToggle();
   }
   NOTREACHED();
 }
@@ -876,31 +900,18 @@ std::u16string DesktopMediaPickerDialogView::GetLabelForAudioToggle(
         GetHintId(is_screen_audio_offered_, IsWindowAudioOffered()));
   }
 
-  if (IsAudioSelectionFeatureEnabled()) {
-    if (category.type == DesktopMediaList::Type::kScreen ||
-        (category.type == DesktopMediaList::Type::kWindow &&
-         window_audio_type_offered_ ==
-             content::DesktopMediaID::AudioType::kSystem)) {
-      return l10n_util::GetStringUTF16(
-          IDS_DISPLAY_MEDIA_PICKER_SHARE_SYSTEM_AUDIO_CHECKBOX);
-    } else if (category.type == DesktopMediaList::Type::kWebContents) {
-      return l10n_util::GetStringUTF16(
-          IDS_DISPLAY_MEDIA_PICKER_SHARE_TAB_AUDIO_CHECKBOX);
-    }
-  }
-
   switch (category.type) {
-    case DesktopMediaList::Type::kScreen: {
-      return l10n_util::GetStringUTF16(GetLabelForShareSystemAudioToggle(
-          suppress_local_audio_playback_, restrict_own_audio_));
-    }
+    case DesktopMediaList::Type::kScreen:
+      return l10n_util::GetStringUTF16(GetLabelForShareSystemAudioToggle());
     case DesktopMediaList::Type::kWindow:
       // Check windowAudio preference, as we can select either window or system
       // audio
       return l10n_util::GetStringUTF16(GetLabelForWindowPaneAudioToggle());
     case DesktopMediaList::Type::kWebContents:
       return l10n_util::GetStringUTF16(
-          IDS_DESKTOP_MEDIA_PICKER_ALSO_SHARE_TAB_AUDIO);
+          IsAudioSelectionFeatureEnabled()
+              ? IDS_DISPLAY_MEDIA_PICKER_SHARE_TAB_AUDIO_CHECKBOX
+              : IDS_DESKTOP_MEDIA_PICKER_ALSO_SHARE_TAB_AUDIO);
     case DesktopMediaList::Type::kNone:
     case DesktopMediaList::Type::kCurrentTab:
       break;
@@ -1187,10 +1198,19 @@ void DesktopMediaPickerDialogView::DetachParent() {
 
 gfx::Size DesktopMediaPickerDialogView::CalculatePreferredSize(
     const views::SizeBounds& /*available_size*/) const {
-  static constexpr size_t kDialogViewWidth = 600;
   return gfx::Size(
       kDialogViewWidth,
       GetLayoutManager()->GetPreferredHeightForWidth(this, kDialogViewWidth));
+}
+
+gfx::Size DesktopMediaPickerDialogView::GetMinimumSize() const {
+  // Keep the minimum width at kDialogViewWidth so BubbleFrameView measures
+  // its multiline title at the same width as CalculatePreferredSize()
+  // (avoiding narrow title wrapping that would make min_height > max_height
+  // on Wayland xdg_toplevel), while leaving height unclamped so
+  // UpdateWebContentsModalDialogPosition() can fit the dialog to smaller
+  // hosts and displays.
+  return gfx::Size(kDialogViewWidth, 0);
 }
 
 void DesktopMediaPickerDialogView::AddedToWidget() {
@@ -1202,9 +1222,8 @@ void DesktopMediaPickerDialogView::AddedToWidget() {
   //
   // TODO(420734141): Make DesktopMediaPickerDialogView always have a
   // BubbleFrameView.
-  views::BubbleFrameView* bubble_frame_view = GetBubbleFrameView();
-  if (bubble_frame_view) {
-    bubble_frame_view->SetTitleView(CreateTitleOriginLabel(GetWindowTitle()));
+  if (GetBubbleFrameView()) {
+    SetTitleView(CreateTitleOriginLabel(GetWindowTitle()));
   }
 }
 

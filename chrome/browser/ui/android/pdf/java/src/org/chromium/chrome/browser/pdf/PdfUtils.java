@@ -150,14 +150,15 @@ public class PdfUtils {
     @IntDef({
         PdfHyperlinkClickResult.SUCCESS_LOAD_INITIATED,
         PdfHyperlinkClickResult.BLOCKED_INVALID_SCHEME,
-        PdfHyperlinkClickResult.IGNORED_V2_DISABLED,
+        PdfHyperlinkClickResult.DEPRECATED_IGNORED_V2_DISABLED,
         PdfHyperlinkClickResult.NUM_ENTRIES
     })
     @Retention(RetentionPolicy.SOURCE)
     public @interface PdfHyperlinkClickResult {
         int SUCCESS_LOAD_INITIATED = 0;
         int BLOCKED_INVALID_SCHEME = 1;
-        int IGNORED_V2_DISABLED = 2;
+        // Deprecated in M155 when link handling became ungated (https://crrev.com/c/8324527).
+        int DEPRECATED_IGNORED_V2_DISABLED = 2;
 
         int NUM_ENTRIES = 3;
     }
@@ -286,12 +287,25 @@ public class PdfUtils {
                                     : PackageManager.COMPONENT_ENABLED_STATE_DISABLED;
 
                     try {
-                        if (packageManager.getComponentEnabledSetting(pdfComponentName)
-                                != newState) {
-                            packageManager.setComponentEnabledSetting(
-                                    pdfComponentName, newState, PackageManager.DONT_KILL_APP);
+                        int currentState =
+                                packageManager.getComponentEnabledSetting(pdfComponentName);
+                        boolean isCurrentlyEnabled;
+                        if (currentState == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT) {
+                            isCurrentlyEnabled =
+                                    packageManager.getActivityInfo(
+                                                    pdfComponentName,
+                                                    PackageManager.MATCH_DISABLED_COMPONENTS)
+                                            .enabled;
+                        } else {
+                            isCurrentlyEnabled =
+                                    currentState == PackageManager.COMPONENT_ENABLED_STATE_ENABLED;
                         }
-                    } catch (IllegalArgumentException e) {
+                        if (isCurrentlyEnabled == isEnabled) {
+                            return;
+                        }
+                        packageManager.setComponentEnabledSetting(
+                                pdfComponentName, newState, PackageManager.DONT_KILL_APP);
+                    } catch (IllegalArgumentException | PackageManager.NameNotFoundException e) {
                         // The component might not be present in some test APKs.
                     }
                 });
@@ -535,7 +549,7 @@ public class PdfUtils {
         // download url.
         int pageNumber = parsePageNumberFromFragment(url);
         if (pageNumber == 0) {
-            String decodedUrl = decodePdfPageUrl(url);
+            String decodedUrl = decodePdfPageUrlInternal(url);
             if (decodedUrl != null) {
                 pageNumber = parsePageNumberFromFragment(decodedUrl);
             }
@@ -662,6 +676,9 @@ public class PdfUtils {
     public static boolean isPdfUrlMatch(@Nullable String url1, @Nullable String url2) {
         if (url1 == null || url2 == null) {
             return false;
+        }
+        if (TextUtils.equals(url1, url2)) {
+            return true;
         }
 
         String decodedUrl1 = decodePdfPageUrlInternal(url1);

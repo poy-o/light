@@ -15,9 +15,14 @@ import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.notNull;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -29,12 +34,14 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 import org.junit.runner.RunWith;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
 import org.chromium.base.Promise;
 import org.chromium.base.StreamUtil;
+import org.chromium.base.UserDataHost;
 import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.OneshotSupplierImpl;
 import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
@@ -42,20 +49,24 @@ import org.chromium.base.task.PostTask;
 import org.chromium.base.task.TaskTraits;
 import org.chromium.base.test.RobolectricUtil;
 import org.chromium.base.test.util.Features.DisableFeatures;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.ChromeRobolectricTestRunner;
 import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider;
-import org.chromium.chrome.browser.crypto.CipherFactory;
 import org.chromium.chrome.browser.customtabs.CustomTabActivity;
 import org.chromium.chrome.browser.customtabs.CustomTabDelegateFactory;
 import org.chromium.chrome.browser.customtabs.CustomTabTabPersistencePolicy;
+import org.chromium.chrome.browser.customtabs.CustomTabsConnection;
+import org.chromium.chrome.browser.customtabs.apptabs.AppTabsPlaceholder;
 import org.chromium.chrome.browser.customtabs.content.CustomTabActivityNavigationController;
 import org.chromium.chrome.browser.customtabs.content.CustomTabActivityNavigationController.FinishReason;
+import org.chromium.chrome.browser.customtabs.content.CustomTabActivityTabController;
 import org.chromium.chrome.browser.customtabs.content.CustomTabActivityTabFactory;
 import org.chromium.chrome.browser.flags.ActivityType;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.flags.CustomTabProfileType;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileProvider;
+import org.chromium.chrome.browser.session_crypto.SessionStateCryptor;
 import org.chromium.chrome.browser.tab.MockTab;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.WebContentsState;
@@ -110,7 +121,7 @@ public class CustomTabAppTabModelOrchestratorUnitTest {
     @Mock private CustomTabDelegateFactory mDelegateFactory;
     @Mock private BrowserServicesIntentDataProvider mIntentDataProvider;
     @Mock private TabCreatorManager mTabCreatorManager;
-    @Mock private CipherFactory mCipherFactory;
+    @Mock private SessionStateCryptor mSessionStateCryptor;
 
     private TestCustomTabActivity mActivity1;
     private TestCustomTabActivity mActivity2;
@@ -122,6 +133,10 @@ public class CustomTabAppTabModelOrchestratorUnitTest {
         private final int mTaskId;
         private final CustomTabTabPersistencePolicy mPolicy;
         private final CustomTabActivityNavigationController mNavController;
+        private final CustomTabActivityTabController mTabController =
+                mock(CustomTabActivityTabController.class);
+        private @Nullable CustomTabAppTabModelOrchestrator mAppTabModelOrchestrator;
+        private boolean mIsFinishing;
 
         TestCustomTabActivity(
                 int taskId,
@@ -130,6 +145,28 @@ public class CustomTabAppTabModelOrchestratorUnitTest {
             mTaskId = taskId;
             mPolicy = policy;
             mNavController = navController;
+        }
+
+        void setIsFinishingForTesting(boolean isFinishing) {
+            mIsFinishing = isFinishing;
+        }
+
+        void setAppTabModelOrchestratorForTesting(
+                @Nullable CustomTabAppTabModelOrchestrator orchestrator) {
+            mAppTabModelOrchestrator = orchestrator;
+        }
+
+        @Override
+        public void releaseAppTabModelOrchestrator() {
+            if (mAppTabModelOrchestrator != null) {
+                mAppTabModelOrchestrator.releaseActivity(this);
+                mAppTabModelOrchestrator = null;
+            }
+        }
+
+        @Override
+        public boolean isFinishing() {
+            return mIsFinishing || super.isFinishing();
         }
 
         @Override
@@ -145,6 +182,11 @@ public class CustomTabAppTabModelOrchestratorUnitTest {
         @Override
         public CustomTabActivityNavigationController getCustomTabActivityNavigationController() {
             return mNavController;
+        }
+
+        @Override
+        public CustomTabActivityTabController getCustomTabActivityTabController() {
+            return mTabController;
         }
     }
 
@@ -188,7 +230,7 @@ public class CustomTabAppTabModelOrchestratorUnitTest {
                         mTabCreatorManager,
                         () -> null,
                         () -> null,
-                        mCipherFactory);
+                        mSessionStateCryptor);
         factory.setActivityType(ActivityType.CUSTOM_TAB);
         return factory;
     }
@@ -243,6 +285,47 @@ public class CustomTabAppTabModelOrchestratorUnitTest {
         return ids;
     }
 
+    private static CustomTabAppTabModelOrchestrator getOrCreateAndBind(
+            TestCustomTabActivity activity, String clientPackage, @Nullable String accountId) {
+        CustomTabAppTabModelOrchestrator orchestrator =
+                CustomTabAppTabModelOrchestrator.getOrCreate(activity, clientPackage, accountId);
+        activity.setAppTabModelOrchestratorForTesting(orchestrator);
+        return orchestrator;
+    }
+
+    private TabModelOrchestrator attachMockRegularModel(
+            TestCustomTabActivity activity,
+            CustomTabActivityTabFactory factory,
+            TabModelJniBridge normalModel,
+            List<Tab> tabs,
+            boolean markInitialized) {
+        TabModelOrchestrator rawOrchestrator = factory.createTabModelOrchestrator();
+        factory.createTabModels();
+        TabModelOrchestrator spyOrchestrator = spy(rawOrchestrator);
+        activity.setTabModelOrchestratorForTesting(spyOrchestrator);
+
+        TabModelSelectorImpl selector =
+                (TabModelSelectorImpl) spyOrchestrator.getTabModelSelector();
+        IncognitoTabModelInternal incogModel = mock(IncognitoTabModelInternal.class);
+        when(normalModel.getCurrentTabSupplier()).thenReturn(ObservableSuppliers.alwaysNull());
+        when(normalModel.getTabCountSupplier())
+                .thenReturn(ObservableSuppliers.createNonNull(tabs.size()));
+        when(normalModel.iterator()).thenAnswer(inv -> tabs.iterator());
+        when(incogModel.isIncognito()).thenReturn(true);
+        when(incogModel.iterator()).thenAnswer(inv -> Collections.emptyIterator());
+        selector.initializeForTesting(normalModel, incogModel);
+        if (markInitialized) {
+            selector.markTabStateInitialized();
+        }
+        return spyOrchestrator;
+    }
+
+    private static Tab createMockTab() {
+        Tab tab = mock(Tab.class);
+        when(tab.getUserDataHost()).thenReturn(new UserDataHost());
+        return tab;
+    }
+
     @Test
     public void testPerActivityOrchestratorsAndSharedAppSingletonForSameAppAndAccount() {
         CustomTabActivityTabFactory factory1 =
@@ -295,8 +378,7 @@ public class CustomTabAppTabModelOrchestratorUnitTest {
         assertEquals(1, appOrch1.getActiveActivityCountForTesting());
         assertEquals(List.of(selector2), appOrch1.getActivityTabModelSelectors());
         assertSame(
-                appOrch1,
-                CustomTabAppTabModelOrchestrator.getInstanceForPackageForTesting(CLIENT_PACKAGE));
+                appOrch1, CustomTabAppTabModelOrchestrator.getInstanceForPackage(CLIENT_PACKAGE));
 
         // Destroying the last activity destroys and unregisters the app orchestrator.
         appOrch1.releaseActivity(mActivity2);
@@ -305,8 +387,22 @@ public class CustomTabAppTabModelOrchestratorUnitTest {
         assertTrue(appOrch1.isDestroyedForTesting());
         assertEquals(0, appOrch1.getActiveActivityCountForTesting());
         assertTrue(appOrch1.getActivityTabModelSelectors().isEmpty());
+        assertNull(CustomTabAppTabModelOrchestrator.getInstanceForPackage(CLIENT_PACKAGE));
+    }
+
+    @Test
+    public void testGetInstanceForPackageAndAccount() {
+        CustomTabAppTabModelOrchestrator orchestrator =
+                CustomTabAppTabModelOrchestrator.getOrCreate(mActivity1, CLIENT_PACKAGE, ACCOUNT_A);
+
+        assertSame(
+                orchestrator,
+                CustomTabAppTabModelOrchestrator.getInstanceForPackage(CLIENT_PACKAGE, ACCOUNT_A));
         assertNull(
-                CustomTabAppTabModelOrchestrator.getInstanceForPackageForTesting(CLIENT_PACKAGE));
+                CustomTabAppTabModelOrchestrator.getInstanceForPackage(CLIENT_PACKAGE, ACCOUNT_B));
+        assertNull(
+                CustomTabAppTabModelOrchestrator.getInstanceForPackage(
+                        "com.example.other", ACCOUNT_A));
     }
 
     @Test
@@ -442,8 +538,7 @@ public class CustomTabAppTabModelOrchestratorUnitTest {
         assertTrue(appOrchA.isDestroyedForTesting());
         assertEquals(ACCOUNT_B, appOrchB.getAccountId());
         assertSame(
-                appOrchB,
-                CustomTabAppTabModelOrchestrator.getInstanceForPackageForTesting(CLIENT_PACKAGE));
+                appOrchB, CustomTabAppTabModelOrchestrator.getInstanceForPackage(CLIENT_PACKAGE));
 
         // Verify Account A's active metadata was saved and retired for initialized activities only,
         // its CCTs were finished, and its live tabs were closed.
@@ -496,7 +591,7 @@ public class CustomTabAppTabModelOrchestratorUnitTest {
                         mTabCreatorManager,
                         () -> null,
                         () -> null,
-                        mCipherFactory);
+                        mSessionStateCryptor);
         factoryA.setActivityType(ActivityType.CUSTOM_TAB);
 
         TabModelOrchestrator activityOrchA = factoryA.createTabModelOrchestrator();
@@ -524,6 +619,20 @@ public class CustomTabAppTabModelOrchestratorUnitTest {
         assertTrue(appMetadataFile.exists());
         assertEquals(List.of(301), readTabIdsFromMetadataFile(appMetadataFile));
         factoryA.destroyTabModelOrchestrator();
+    }
+
+    @Test
+    public void testAccountSwitchCancelsStaleHiddenTabSpeculation() {
+        CustomTabsConnection connection = mock(CustomTabsConnection.class);
+        CustomTabsConnection.setInstanceForTesting(connection);
+
+        CustomTabAppTabModelOrchestrator.getOrCreate(mActivity1, CLIENT_PACKAGE, ACCOUNT_A);
+        CustomTabAppTabModelOrchestrator.getOrCreate(mActivity2, CLIENT_PACKAGE, ACCOUNT_A);
+        verify(connection, never()).cancelSpeculationIfAccountMismatch(any(), any());
+
+        CustomTabAppTabModelOrchestrator.getOrCreate(mActivityAccountB, CLIENT_PACKAGE, ACCOUNT_B);
+
+        verify(connection).cancelSpeculationIfAccountMismatch(CLIENT_PACKAGE, ACCOUNT_B);
     }
 
     @Test
@@ -691,13 +800,13 @@ public class CustomTabAppTabModelOrchestratorUnitTest {
         assertTrue(model2.isDestroyed());
         assertFalse(model1.isDestroyed());
 
-        // Sorted descending by tab ID: retired tab 705, liveTab1 (701), tab 700.
+        // Sorted ascending by tab ID: tab 700, liveTab1 (701), retired tab 705.
         assertEquals(3, model1.getCount());
-        Tab ownedTab705 = model1.getTabAt(0);
-        Tab ownedTab700 = model1.getTabAt(2);
-        assertEquals(705, ownedTab705.getId());
-        assertSame(liveTab1, model1.getTabAt(1));
+        Tab ownedTab700 = model1.getTabAt(0);
+        Tab ownedTab705 = model1.getTabAt(2);
         assertEquals(700, ownedTab700.getId());
+        assertSame(liveTab1, model1.getTabAt(1));
+        assertEquals(705, ownedTab705.getId());
         assertNull(model1.getTabById(702));
         assertNull(model1.getTabById(799));
 
@@ -772,11 +881,14 @@ public class CustomTabAppTabModelOrchestratorUnitTest {
         assertEquals(List.of(selector1), appOrch.getActivityTabModelSelectors());
         int observersBeforeInit = selector2Observers.size();
 
-        // Only initialized selector1 is included initially.
-        CustomTabAppTabModel model1 = awaitTabModel(appOrch.createTabModel());
+        // Only initialized selector1 is included initially. Passing liveTab1's ID highlights it.
+        CustomTabAppTabModel model1 =
+                awaitTabModel(appOrch.createTabModel(() -> false, liveTab1.getId()));
         assertEquals(2, model1.getCount());
-        assertSame(liveTab1, model1.getTabAt(0));
-        assertEquals(700, model1.getTabAt(1).getId());
+        assertEquals(700, model1.getTabAt(0).getId());
+        assertSame(liveTab1, model1.getTabAt(1));
+        assertSame(liveTab1, model1.getCurrentTabSupplier().get());
+        assertEquals(1, model1.index());
         model1.destroy();
 
         // Mark selector2 initialized (regular tab 703 at t=5000L).
@@ -804,9 +916,10 @@ public class CustomTabAppTabModelOrchestratorUnitTest {
 
         CustomTabAppTabModel model2 = awaitTabModel(appOrch.createTabModel());
         assertEquals(3, model2.getCount());
-        assertSame(liveTab2, model2.getTabAt(0));
+        assertEquals(700, model2.getTabAt(0).getId());
         assertSame(liveTab1, model2.getTabAt(1));
-        assertEquals(700, model2.getTabAt(2).getId());
+        assertSame(liveTab2, model2.getTabAt(2));
+        assertNull(model2.getCurrentTabSupplier().get());
         model2.destroy();
 
         // Releasing mActivity1 schedules a merge; createTabModel() serializes behind it and
@@ -814,9 +927,9 @@ public class CustomTabAppTabModelOrchestratorUnitTest {
         appOrch.releaseActivity(mActivity1);
         CustomTabAppTabModel model3 = awaitTabModel(appOrch.createTabModel());
         assertEquals(2, model3.getCount());
-        assertSame(liveTab2, model3.getTabAt(0));
-        Tab ownedTab3 = model3.getTabAt(1);
+        Tab ownedTab3 = model3.getTabAt(0);
         assertEquals(700, ownedTab3.getId());
+        assertSame(liveTab2, model3.getTabAt(1));
 
         // Releasing the last activity destroys the orchestrator while caller retains model3 until
         // model3.destroy().
@@ -1046,9 +1159,10 @@ public class CustomTabAppTabModelOrchestratorUnitTest {
                 new int[] {702},
                 new String[] {"https://retired702.example.com/"});
 
-        // Start createTabModel() and let its initial background read complete (before activity2
-        // retires) while the UI post-back is still queued.
-        Promise<CustomTabAppTabModel> promise = appOrch.createTabModel();
+        // Start createTabModel() with tab 702 as the active tab and let its initial background
+        // read complete (before activity2 retires) while the UI post-back is still queued.
+        Promise<CustomTabAppTabModel> promise =
+                appOrch.createTabModel(() -> false, liveTab2.getId());
         assertTrue(promise.isPending());
         RobolectricUtil.runOneBackgroundTask();
         assertTrue(promise.isPending());
@@ -1058,14 +1172,17 @@ public class CustomTabAppTabModelOrchestratorUnitTest {
         appOrch.releaseActivity(activity2);
 
         // The UI post-back detects the generation change and re-reads after the queued retire +
-        // merge complete so tab 702 is not missed.
+        // merge complete so tab 702 is not missed. activeTabId is forwarded across the retry, so
+        // the retired (now frozen) tab 702 is still exposed as the current tab.
         CustomTabAppTabModel model = awaitTabModel(promise);
         assertEquals(2, model.getCount());
-        Tab retiredTab702 = model.getTabAt(0);
+        assertSame(liveTab1, model.getTabAt(0));
+        Tab retiredTab702 = model.getTabAt(1);
         assertEquals(702, retiredTab702.getId());
         assertEquals("Retired 702", retiredTab702.getTitle());
         assertTrue(retiredTab702.isFrozen());
-        assertSame(liveTab1, model.getTabAt(1));
+        assertSame(retiredTab702, model.getCurrentTabSupplier().get());
+        assertEquals(1, model.index());
 
         model.destroy();
         appOrch.releaseActivity(mActivity1);
@@ -1097,7 +1214,8 @@ public class CustomTabAppTabModelOrchestratorUnitTest {
 
         // Already canceled before starting: immediately returns a destroyed empty model without
         // needing an initialized selector or instantiating frozen tabs.
-        Promise<CustomTabAppTabModel> preCanceled = appOrch.createTabModel(() -> true);
+        Promise<CustomTabAppTabModel> preCanceled =
+                appOrch.createTabModel(() -> true, Tab.INVALID_TAB_ID);
         assertTrue(preCanceled.isFulfilled());
         assertTrue(preCanceled.getResult().isDestroyed());
         assertEquals(0, preCanceled.getResult().getCount());
@@ -1113,7 +1231,8 @@ public class CustomTabAppTabModelOrchestratorUnitTest {
         // Canceled while the background read is in flight: skips frozen Tab instantiation on UI
         // post-back and fulfills with a destroyed empty model.
         AtomicBoolean canceled = new AtomicBoolean(false);
-        Promise<CustomTabAppTabModel> inFlight = appOrch.createTabModel(canceled::get);
+        Promise<CustomTabAppTabModel> inFlight =
+                appOrch.createTabModel(canceled::get, Tab.INVALID_TAB_ID);
         assertTrue(inFlight.isPending());
         RobolectricUtil.runOneBackgroundTask();
         assertTrue(inFlight.isPending());
@@ -1172,6 +1291,514 @@ public class CustomTabAppTabModelOrchestratorUnitTest {
         verify(webContentsStateJni, never()).getMetadata(any(), anyInt());
 
         appOrch.releaseActivity(mActivity1);
+        RobolectricUtil.runAllBackgroundAndUi();
+    }
+
+    @Test
+    public void testSwitchToTab_InCurrentActivity_SelectsTabInForeground() {
+        CustomTabActivityTabFactory factory1 =
+                createTabFactory(mActivity1, mPolicy1, "tab_state_active_77_uuid1");
+        TabModelJniBridge normalModel1 = mock(TabModelJniBridge.class);
+        Tab tab10 = createMockTab();
+        when(normalModel1.getTabById(10)).thenReturn(tab10);
+        TabModelOrchestrator activityOrch1 =
+                attachMockRegularModel(
+                        mActivity1,
+                        factory1,
+                        normalModel1,
+                        List.of(tab10),
+                        /* markInitialized= */ true);
+
+        CustomTabAppTabModelOrchestrator appOrch =
+                getOrCreateAndBind(mActivity1, CLIENT_PACKAGE, ACCOUNT_A);
+        publishSelectorToActivity(mActivity1, activityOrch1.getTabModelSelector());
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        assertTrue(appOrch.switchToTab(mActivity1, 10));
+        verify(mActivity1.getCustomTabActivityTabController()).selectTab(tab10);
+        verify(mNavigationController1, never()).finish(anyInt());
+
+        appOrch.releaseActivity(mActivity1);
+        factory1.destroyTabModelOrchestrator();
+        RobolectricUtil.runAllBackgroundAndUi();
+    }
+
+    @Test
+    public void testSwitchToTab_InOtherActivitySingleTab_MovesTabAndClosesOtherActivity() {
+        CustomTabActivityTabFactory factory1 =
+                createTabFactory(mActivity1, mPolicy1, "tab_state_active_77_uuid1");
+        CustomTabActivityTabFactory factory2 =
+                createTabFactory(mActivity2, mPolicy2, "tab_state_active_77_uuid2");
+        TabModelJniBridge normalModel1 = mock(TabModelJniBridge.class);
+        Tab tab10 = createMockTab();
+        when(normalModel1.getTabById(20)).thenReturn(null);
+        TabModelOrchestrator activityOrch1 =
+                attachMockRegularModel(
+                        mActivity1,
+                        factory1,
+                        normalModel1,
+                        List.of(tab10),
+                        /* markInitialized= */ true);
+
+        TabModelJniBridge normalModel2 = mock(TabModelJniBridge.class);
+        Tab tab20 = createMockTab();
+        when(normalModel2.getTabById(20)).thenReturn(tab20);
+        TabModelOrchestrator activityOrch2 =
+                attachMockRegularModel(
+                        mActivity2,
+                        factory2,
+                        normalModel2,
+                        List.of(tab20),
+                        /* markInitialized= */ true);
+
+        CustomTabAppTabModelOrchestrator appOrch =
+                getOrCreateAndBind(mActivity1, CLIENT_PACKAGE, ACCOUNT_A);
+        getOrCreateAndBind(mActivity2, CLIENT_PACKAGE, ACCOUNT_A);
+        publishSelectorToActivity(mActivity1, activityOrch1.getTabModelSelector());
+        publishSelectorToActivity(mActivity2, activityOrch2.getTabModelSelector());
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        assertTrue(appOrch.switchToTab(mActivity1, 20));
+
+        // Finish with REPARENTING before detaching so onAllTabsClosed() cannot overwrite it.
+        InOrder finishBeforeDetach =
+                inOrder(
+                        mActivity2.getCustomTabActivityNavigationController(),
+                        mActivity2.getCustomTabActivityTabController());
+        finishBeforeDetach
+                .verify(mActivity2.getCustomTabActivityNavigationController())
+                .finish(FinishReason.REPARENTING);
+        finishBeforeDetach
+                .verify(mActivity2.getCustomTabActivityTabController())
+                .detachTabsForMove(List.of(tab20));
+
+        // Tear down the source store before adopting so background saves cannot race with target.
+        InOrder destroyBeforeAdopt =
+                inOrder(activityOrch2, mActivity1.getCustomTabActivityTabController());
+        destroyBeforeAdopt.verify(activityOrch2).destroyTabPersistentStore();
+        destroyBeforeAdopt
+                .verify(mActivity1.getCustomTabActivityTabController())
+                .adoptReparentedTabs(List.of(tab20), tab20);
+
+        verify(activityOrch2).clearCurrentWindow();
+        verify(mPolicy2).deleteMetadataStateFileAsync();
+        verify(mPolicy2, never()).retireMetadataStateFileAsync();
+        assertEquals(1, appOrch.getActiveActivityCountForTesting());
+
+        appOrch.releaseActivity(mActivity1);
+        factory1.destroyTabModelOrchestrator();
+        factory2.destroyTabModelOrchestrator();
+        RobolectricUtil.runAllBackgroundAndUi();
+    }
+
+    @Test
+    public void testSwitchToTab_InOtherActivityMultipleTabs_MovesEntireTabModelAndClosesOther() {
+        CustomTabActivityTabFactory factory1 =
+                createTabFactory(mActivity1, mPolicy1, "tab_state_active_77_uuid1");
+        CustomTabActivityTabFactory factory2 =
+                createTabFactory(mActivity2, mPolicy2, "tab_state_active_77_uuid2");
+        TabModelJniBridge normalModel1 = mock(TabModelJniBridge.class);
+        Tab tab10 = createMockTab();
+        when(normalModel1.getTabById(21)).thenReturn(null);
+        TabModelOrchestrator activityOrch1 =
+                attachMockRegularModel(
+                        mActivity1,
+                        factory1,
+                        normalModel1,
+                        List.of(tab10),
+                        /* markInitialized= */ true);
+
+        TabModelJniBridge normalModel2 = mock(TabModelJniBridge.class);
+        Tab openerTab20 = createMockTab();
+        Tab selectedTab21 = createMockTab();
+        Tab closingTab22 = createMockTab();
+        Tab placeholderTab23 = createMockTab();
+        when(closingTab22.isClosing()).thenReturn(true);
+        AppTabsPlaceholder.mark(placeholderTab23);
+        when(normalModel2.getTabById(21)).thenReturn(selectedTab21);
+        TabModelOrchestrator activityOrch2 =
+                attachMockRegularModel(
+                        mActivity2,
+                        factory2,
+                        normalModel2,
+                        List.of(openerTab20, selectedTab21, closingTab22, placeholderTab23),
+                        /* markInitialized= */ true);
+
+        CustomTabAppTabModelOrchestrator appOrch =
+                getOrCreateAndBind(mActivity1, CLIENT_PACKAGE, ACCOUNT_A);
+        getOrCreateAndBind(mActivity2, CLIENT_PACKAGE, ACCOUNT_A);
+        publishSelectorToActivity(mActivity1, activityOrch1.getTabModelSelector());
+        publishSelectorToActivity(mActivity2, activityOrch2.getTabModelSelector());
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        assertTrue(appOrch.switchToTab(mActivity1, 21));
+
+        List<Tab> expectedMovedTabs = List.of(openerTab20, selectedTab21);
+        InOrder finishBeforeDetach =
+                inOrder(
+                        mActivity2.getCustomTabActivityNavigationController(),
+                        mActivity2.getCustomTabActivityTabController());
+        finishBeforeDetach
+                .verify(mActivity2.getCustomTabActivityNavigationController())
+                .finish(FinishReason.REPARENTING);
+        finishBeforeDetach
+                .verify(mActivity2.getCustomTabActivityTabController())
+                .detachTabsForMove(expectedMovedTabs);
+
+        InOrder destroyBeforeAdopt =
+                inOrder(activityOrch2, mActivity1.getCustomTabActivityTabController());
+        destroyBeforeAdopt.verify(activityOrch2).destroyTabPersistentStore();
+        destroyBeforeAdopt
+                .verify(mActivity1.getCustomTabActivityTabController())
+                .adoptReparentedTabs(expectedMovedTabs, selectedTab21);
+
+        verify(activityOrch2).clearCurrentWindow();
+        verify(activityOrch2, never()).saveState();
+        verify(mPolicy2).deleteMetadataStateFileAsync();
+        verify(mPolicy2, never()).retireMetadataStateFileAsync();
+        assertEquals(1, appOrch.getActiveActivityCountForTesting());
+
+        appOrch.releaseActivity(mActivity1);
+        factory1.destroyTabModelOrchestrator();
+        factory2.destroyTabModelOrchestrator();
+        RobolectricUtil.runAllBackgroundAndUi();
+    }
+
+    @Test
+    public void testSwitchToTab_ReturnsFalseWhenTornDownOrTargetInvalid() {
+        CustomTabAppTabModelOrchestrator appOrch =
+                getOrCreateAndBind(mActivity1, CLIENT_PACKAGE, ACCOUNT_A);
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        // Target activity whose TabModels are not initialized yet returns false.
+        assertFalse(appOrch.switchToTab(mActivity1, 10));
+
+        CustomTabActivityTabFactory factory1 =
+                createTabFactory(mActivity1, mPolicy1, "tab_state_active_77_uuid1");
+        TabModelJniBridge normalModel1 = mock(TabModelJniBridge.class);
+        Tab tab10 = createMockTab();
+        Tab closingTab11 = createMockTab();
+        Tab destroyedTab12 = createMockTab();
+        Tab placeholderTab13 = createMockTab();
+        when(closingTab11.isClosing()).thenReturn(true);
+        when(destroyedTab12.isDestroyed()).thenReturn(true);
+        AppTabsPlaceholder.mark(placeholderTab13);
+        when(normalModel1.getTabById(10)).thenReturn(tab10);
+        when(normalModel1.getTabById(11)).thenReturn(closingTab11);
+        when(normalModel1.getTabById(12)).thenReturn(destroyedTab12);
+        when(normalModel1.getTabById(13)).thenReturn(placeholderTab13);
+        TabModelOrchestrator activityOrch1 =
+                attachMockRegularModel(
+                        mActivity1,
+                        factory1,
+                        normalModel1,
+                        List.of(tab10, closingTab11, destroyedTab12, placeholderTab13),
+                        /* markInitialized= */ false);
+        TabModelSelectorImpl selector1 = (TabModelSelectorImpl) activityOrch1.getTabModelSelector();
+        publishSelectorToActivity(mActivity1, selector1);
+
+        // Target activity whose TabModelSelector has not finished restoring state returns false.
+        assertFalse(appOrch.switchToTab(mActivity1, 10));
+        selector1.markTabStateInitialized();
+
+        // Unregistered target activity returns false.
+        assertFalse(appOrch.switchToTab(mActivity2, 10));
+
+        // Finishing target activity returns false.
+        mActivity1.setIsFinishingForTesting(true);
+        assertFalse(appOrch.switchToTab(mActivity1, 10));
+        mActivity1.setIsFinishingForTesting(false);
+
+        // INVALID_TAB_ID returns false.
+        assertFalse(appOrch.switchToTab(mActivity1, Tab.INVALID_TAB_ID));
+
+        // Closing, destroyed, or placeholder tabs in target activity return false.
+        assertFalse(appOrch.switchToTab(mActivity1, 11));
+        assertFalse(appOrch.switchToTab(mActivity1, 12));
+        assertFalse(appOrch.switchToTab(mActivity1, 13));
+
+        // Non-existent tab ID returns false.
+        assertFalse(appOrch.switchToTab(mActivity1, 999));
+
+        // Torn-down orchestrator returns false.
+        appOrch.destroy();
+        assertFalse(appOrch.switchToTab(mActivity1, 10));
+
+        factory1.destroyTabModelOrchestrator();
+        RobolectricUtil.runAllBackgroundAndUi();
+    }
+
+    @Test
+    public void testSwitchToTab_SkipsUninitializedFinishingAndClosingSourceTabs() {
+        CustomTabActivityTabFactory factory1 =
+                createTabFactory(mActivity1, mPolicy1, "tab_state_active_77_uuid1");
+        CustomTabActivityTabFactory factory2 =
+                createTabFactory(mActivity2, mPolicy2, "tab_state_active_77_uuid2");
+        TabModelJniBridge normalModel1 = mock(TabModelJniBridge.class);
+        Tab tab10 = createMockTab();
+        when(normalModel1.getTabById(anyInt())).thenReturn(null);
+        TabModelOrchestrator activityOrch1 =
+                attachMockRegularModel(
+                        mActivity1,
+                        factory1,
+                        normalModel1,
+                        List.of(tab10),
+                        /* markInitialized= */ true);
+
+        TabModelJniBridge normalModel2 = mock(TabModelJniBridge.class);
+        Tab tab20 = createMockTab();
+        Tab closingTab21 = createMockTab();
+        Tab destroyedTab22 = createMockTab();
+        Tab placeholderTab23 = createMockTab();
+        when(closingTab21.isClosing()).thenReturn(true);
+        when(destroyedTab22.isDestroyed()).thenReturn(true);
+        AppTabsPlaceholder.mark(placeholderTab23);
+        when(normalModel2.getTabById(20)).thenReturn(tab20);
+        when(normalModel2.getTabById(21)).thenReturn(closingTab21);
+        when(normalModel2.getTabById(22)).thenReturn(destroyedTab22);
+        when(normalModel2.getTabById(23)).thenReturn(placeholderTab23);
+        TabModelOrchestrator activityOrch2 =
+                attachMockRegularModel(
+                        mActivity2,
+                        factory2,
+                        normalModel2,
+                        List.of(tab20, closingTab21, destroyedTab22, placeholderTab23),
+                        /* markInitialized= */ false);
+        TabModelSelectorImpl selector2 = (TabModelSelectorImpl) activityOrch2.getTabModelSelector();
+
+        CustomTabAppTabModelOrchestrator appOrch =
+                getOrCreateAndBind(mActivity1, CLIENT_PACKAGE, ACCOUNT_A);
+        getOrCreateAndBind(mActivity2, CLIENT_PACKAGE, ACCOUNT_A);
+        publishSelectorToActivity(mActivity1, activityOrch1.getTabModelSelector());
+        publishSelectorToActivity(mActivity2, selector2);
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        // Source activity whose TabModelSelector has not finished restoring state is skipped.
+        assertFalse(appOrch.switchToTab(mActivity1, 20));
+        verify(mActivity1.getCustomTabActivityTabController(), never())
+                .adoptReparentedTabs(any(), any());
+
+        // Once tab state is initialized, closing, destroyed, and placeholder source tabs are
+        // skipped.
+        selector2.markTabStateInitialized();
+        assertFalse(appOrch.switchToTab(mActivity1, 21));
+        assertFalse(appOrch.switchToTab(mActivity1, 22));
+        assertFalse(appOrch.switchToTab(mActivity1, 23));
+        verify(mActivity1.getCustomTabActivityTabController(), never())
+                .adoptReparentedTabs(any(), any());
+
+        // A finishing source activity is also skipped.
+        mActivity2.setIsFinishingForTesting(true);
+        assertFalse(appOrch.switchToTab(mActivity1, 20));
+        verify(mActivity1.getCustomTabActivityTabController(), never())
+                .adoptReparentedTabs(any(), any());
+
+        appOrch.releaseActivity(mActivity1);
+        appOrch.releaseActivity(mActivity2);
+        factory1.destroyTabModelOrchestrator();
+        factory2.destroyTabModelOrchestrator();
+        RobolectricUtil.runAllBackgroundAndUi();
+    }
+
+    @Test
+    public void testSwitchToTab_FrozenTabInAppMetadata_RestoresAndRemovesFromAppMetadata()
+            throws Exception {
+        CustomTabAppTabModelUnitTest.setUpFrozenTabMocks();
+        Profile regularProfile = mock(Profile.class);
+        when(regularProfile.isOffTheRecord()).thenReturn(false);
+
+        File stateDir =
+                TabStateDirectory.getOrCreateCustomTabAppStateDirectory(CLIENT_PACKAGE, ACCOUNT_A);
+        CustomTabAppTabModelUnitTest.writeTabStateFile(
+                stateDir, 800, "Saved 800", "https://saved800.example.com/", 3000L);
+        File appMetadataFile =
+                new File(stateDir, CustomTabTabPersistencePolicy.APP_METADATA_FILE_NAME);
+        writeMetadataFile(
+                appMetadataFile,
+                new int[] {800, 801},
+                new String[] {"https://saved800.example.com/", "https://saved801.example.com/"});
+
+        CustomTabActivityTabFactory factory1 =
+                createTabFactory(mActivity1, mPolicy1, "tab_state_active_77_uuid1");
+        TabModelJniBridge normalModel1 = mock(TabModelJniBridge.class);
+        Tab liveTab10 = createMockTab();
+        when(liveTab10.getId()).thenReturn(10);
+        when(normalModel1.getProfile()).thenReturn(regularProfile);
+        when(normalModel1.getTabById(anyInt())).thenReturn(null);
+        when(normalModel1.getTabById(10)).thenReturn(liveTab10);
+        TabModelOrchestrator activityOrch1 =
+                attachMockRegularModel(
+                        mActivity1,
+                        factory1,
+                        normalModel1,
+                        List.of(liveTab10),
+                        /* markInitialized= */ true);
+
+        Tab restored800 = createMockTab();
+        Tab restored801 = createMockTab();
+        when(mActivity1
+                        .getCustomTabActivityTabController()
+                        .restoreFrozenAppTab(
+                                eq(800),
+                                notNull(),
+                                eq("https://saved800.example.com/"),
+                                eq(CLIENT_PACKAGE)))
+                .thenReturn(restored800);
+        when(mActivity1
+                        .getCustomTabActivityTabController()
+                        .restoreFrozenAppTab(
+                                eq(801),
+                                isNull(),
+                                eq("https://saved801.example.com/"),
+                                eq(CLIENT_PACKAGE)))
+                .thenReturn(restored801);
+
+        CustomTabAppTabModelOrchestrator appOrch =
+                getOrCreateAndBind(mActivity1, CLIENT_PACKAGE, ACCOUNT_A);
+        publishSelectorToActivity(mActivity1, activityOrch1.getTabModelSelector());
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        // Before createTabModel() populates cached persisted tabs, switchToTab() returns false.
+        assertFalse(appOrch.switchToTab(mActivity1, 800));
+
+        // Switching to a live tab clears cached persisted tabs so buffers are not retained.
+        CustomTabAppTabModel beforeLiveSwitch = awaitTabModel(appOrch.createTabModel());
+        beforeLiveSwitch.destroy();
+        assertTrue(appOrch.switchToTab(mActivity1, 10));
+        assertFalse(appOrch.switchToTab(mActivity1, 800));
+
+        // Load persisted tabs via createTabModel() and destroy the snapshot model before switching.
+        CustomTabAppTabModel initialModel = awaitTabModel(appOrch.createTabModel());
+        assertNotNull(initialModel.getTabById(800));
+        assertNotNull(initialModel.getTabById(801));
+        initialModel.destroy();
+
+        // Restore first frozen tab 800 synchronously -> removed from tab_state_app, leaving 801.
+        assertTrue(appOrch.switchToTab(mActivity1, 800));
+
+        // createTabModel() serializes behind the removal task on the sequenced task runner.
+        CustomTabAppTabModel modelAfterFirstRestore = awaitTabModel(appOrch.createTabModel());
+        assertNull(modelAfterFirstRestore.getTabById(800));
+        assertNotNull(modelAfterFirstRestore.getTabById(801));
+        modelAfterFirstRestore.destroy();
+
+        assertTrue(appMetadataFile.exists());
+        assertEquals(List.of(801), readTabIdsFromMetadataFile(appMetadataFile));
+
+        // Restore last frozen tab 801 (metadata-only fallback) -> tab_state_app deleted once empty.
+        assertTrue(appOrch.switchToTab(mActivity1, 801));
+        RobolectricUtil.runAllBackgroundAndUi();
+        assertFalse(appMetadataFile.exists());
+
+        // Already-restored tab 801 is evicted from the cache and not resurrected if no longer live.
+        assertFalse(appOrch.switchToTab(mActivity1, 801));
+
+        // Non-existent tab ID returns false.
+        assertFalse(appOrch.switchToTab(mActivity1, 999));
+
+        appOrch.releaseActivity(mActivity1);
+        factory1.destroyTabModelOrchestrator();
+        RobolectricUtil.runAllBackgroundAndUi();
+    }
+
+    @Test
+    public void testSwitchToTab_FrozenTabRestoreFails_ReturnsFalseAndKeepsAppMetadata()
+            throws Exception {
+        CustomTabAppTabModelUnitTest.setUpFrozenTabMocks();
+        Profile regularProfile = mock(Profile.class);
+        when(regularProfile.isOffTheRecord()).thenReturn(false);
+
+        File stateDir =
+                TabStateDirectory.getOrCreateCustomTabAppStateDirectory(CLIENT_PACKAGE, ACCOUNT_A);
+        File appMetadataFile =
+                new File(stateDir, CustomTabTabPersistencePolicy.APP_METADATA_FILE_NAME);
+        writeMetadataFile(
+                appMetadataFile, new int[] {804}, new String[] {"https://saved804.example.com/"});
+
+        CustomTabActivityTabFactory factory1 =
+                createTabFactory(mActivity1, mPolicy1, "tab_state_active_77_uuid1");
+        TabModelJniBridge normalModel1 = mock(TabModelJniBridge.class);
+        when(normalModel1.getProfile()).thenReturn(regularProfile);
+        when(normalModel1.getTabById(anyInt())).thenReturn(null);
+        TabModelOrchestrator activityOrch1 =
+                attachMockRegularModel(
+                        mActivity1,
+                        factory1,
+                        normalModel1,
+                        Collections.emptyList(),
+                        /* markInitialized= */ true);
+
+        when(mActivity1
+                        .getCustomTabActivityTabController()
+                        .restoreFrozenAppTab(
+                                eq(804),
+                                isNull(),
+                                eq("https://saved804.example.com/"),
+                                eq(CLIENT_PACKAGE)))
+                .thenReturn(null);
+
+        CustomTabAppTabModelOrchestrator appOrch =
+                getOrCreateAndBind(mActivity1, CLIENT_PACKAGE, ACCOUNT_A);
+        publishSelectorToActivity(mActivity1, activityOrch1.getTabModelSelector());
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        CustomTabAppTabModel model = awaitTabModel(appOrch.createTabModel());
+        model.destroy();
+
+        assertFalse(appOrch.switchToTab(mActivity1, 804));
+        RobolectricUtil.runAllBackgroundAndUi();
+        assertEquals(List.of(804), readTabIdsFromMetadataFile(appMetadataFile));
+
+        appOrch.releaseActivity(mActivity1);
+        factory1.destroyTabModelOrchestrator();
+        RobolectricUtil.runAllBackgroundAndUi();
+    }
+
+    @Test
+    public void testSwitchToTab_SkipsPersistedTabAlreadyLiveInTabModel() {
+        CustomTabAppTabModelUnitTest.setUpFrozenTabMocks();
+        Profile regularProfile = mock(Profile.class);
+        when(regularProfile.isOffTheRecord()).thenReturn(false);
+
+        File stateDir =
+                TabStateDirectory.getOrCreateCustomTabAppStateDirectory(CLIENT_PACKAGE, ACCOUNT_A);
+        File appMetadataFile =
+                new File(stateDir, CustomTabTabPersistencePolicy.APP_METADATA_FILE_NAME);
+        writeMetadataFile(
+                appMetadataFile, new int[] {10}, new String[] {"https://stale10.example.com/"});
+
+        CustomTabActivityTabFactory factory1 =
+                createTabFactory(mActivity1, mPolicy1, "tab_state_active_77_uuid1");
+        TabModelJniBridge normalModel1 = mock(TabModelJniBridge.class);
+        Tab liveTab10 = createMockTab();
+        when(liveTab10.getId()).thenReturn(10);
+        when(normalModel1.getProfile()).thenReturn(regularProfile);
+        when(normalModel1.getTabById(10)).thenReturn(liveTab10);
+        TabModelOrchestrator activityOrch1 =
+                attachMockRegularModel(
+                        mActivity1,
+                        factory1,
+                        normalModel1,
+                        List.of(liveTab10),
+                        /* markInitialized= */ true);
+
+        CustomTabAppTabModelOrchestrator appOrch =
+                getOrCreateAndBind(mActivity1, CLIENT_PACKAGE, ACCOUNT_A);
+        publishSelectorToActivity(mActivity1, activityOrch1.getTabModelSelector());
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        CustomTabAppTabModel model = awaitTabModel(appOrch.createTabModel());
+        model.destroy();
+
+        // Simulate tab 10 closing after createTabModel() ran: because tab 10 was already live, its
+        // stale tab_state_app entry must not have been cached in mPersistedTabs.
+        when(normalModel1.getTabById(10)).thenReturn(null);
+        assertFalse(appOrch.switchToTab(mActivity1, 10));
+        verify(mActivity1.getCustomTabActivityTabController(), never())
+                .restoreFrozenAppTab(anyInt(), any(), any(), any());
+
+        appOrch.releaseActivity(mActivity1);
+        factory1.destroyTabModelOrchestrator();
         RobolectricUtil.runAllBackgroundAndUi();
     }
 }

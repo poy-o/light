@@ -218,6 +218,10 @@ ReadAnythingUntrustedUI::ReadAnythingUntrustedUI(content::WebUI* web_ui)
       {"aiPlaybackTurnOn", IDS_READING_MODE_AI_PLAYBACK_TURN_ON},
       {"aiPlaybackTurnOff", IDS_READING_MODE_AI_PLAYBACK_TURN_OFF},
       {"aiPlaybackHeaderTitle", IDS_READING_MODE_AI_PLAYBACK_HEADER_TITLE},
+      {"aiPlaybackFeedbackUseful",
+       IDS_READING_MODE_AI_PLAYBACK_FEEDBACK_USEFUL},
+      {"aiPlaybackFeedbackNotUseful",
+       IDS_READING_MODE_AI_PLAYBACK_FEEDBACK_NOT_USEFUL},
       {"aiPlaybackFeedbackDialogTitle",
        IDS_READING_MODE_AI_PLAYBACK_FEEDBACK_DIALOG_TITLE},
       {"aiPlaybackFeedbackDialogSubtitle",
@@ -298,6 +302,12 @@ ReadAnythingUntrustedUI::ReadAnythingUntrustedUI(content::WebUI* web_ui)
       "polymer-template-event-attribute-policy;");
   raw_ptr<Profile> profile = Profile::FromWebUI(web_ui);
   source->AddBoolean("canShowFeedback", chrome::CanShowFeedback(profile));
+
+  // Inline AI feedback submits silently and rejects OTR profiles. Evaluated at
+  // load time like `canShowFeedback`; the page handler enforces live changes.
+  source->AddBoolean(
+      "aiPlaybackFeedbackAllowed",
+      !profile->IsOffTheRecord() && chrome::CanSubmitFeedback(profile));
 
   // If the ThemeSource isn't added here, since Read Anything is
   // chrome-untrusted, it will be unable to load stylesheets until a new tab

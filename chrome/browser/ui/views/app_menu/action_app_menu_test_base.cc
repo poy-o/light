@@ -123,6 +123,7 @@ void ActionAppMenuTestBase::SetUp() {
   add_action(kActionShowPasskeyUnlock, u"Verify it's you");
   add_action(kActionShowSigninWhenPaused, u"Sign in again");
   add_action(kActionUpgradeDialog, u"Update Chrome");
+  add_action(kActionUpgradeSubmenu, u"Update Chrome");
   add_action(kActionScheduledRestartDialog, u"Relaunch later...");
   add_action(kActionGlobalError, u"Global error");
   add_action(kActionOpenSafetyHub, u"Safety Hub");
@@ -135,10 +136,12 @@ void ActionAppMenuTestBase::SetUp() {
   add_action(kActionShowContactInfo, u"Addresses and more");
   add_action(kActionShowIdentityDocs, u"Identity docs");
   add_action(kActionShowTravel, u"Travel");
-  add_action(kActionShowOffersAndLoyaltyCards, u"Offers and loyalty cards");
+  add_action(kActionShowOffersAndLoyaltyCards, u"Deals and rewards");
   add_action(kActionShowHistory, u"History");
   add_action(kActionRecentTabsSubmenu, u"Recent Tabs");
   add_action(kActionOtherDeviceTabsSubmenu, u"Other device tabs");
+  add_action(kActionOtherDeviceTabsSyncHistory,
+             u"Sync history to see other device tabs");
   add_action(kActionShowDownloadsPage, u"Downloads");
   add_action(kActionBookmarksSubmenu, u"Bookmarks and Lists");
   add_action(kActionBookmarkThisTab, u"Bookmark This Tab");
@@ -189,7 +192,6 @@ void ActionAppMenuTestBase::SetUp() {
   add_action(kActionCopyUrl, u"Copy link");
   add_action(kActionSendTabToSelf, u"Send to your devices");
   add_action(kActionQrCodeGenerator, u"Create QR Code");
-  add_action(kActionSharingHubScreenshot, u"Screenshot");
   add_action(kActionToggleRequestTabletSite, u"Request mobile site");
   add_action(kActionDeveloperSubmenu, u"More tools");
   add_action(kActionTakeScreenshot, u"Take screenshot");
@@ -205,7 +207,6 @@ void ActionAppMenuTestBase::SetUp() {
   add_action(kActionShowChromeLabs, u"Chrome Labs");
   add_action(kActionRecentTabsSeeDeviceTabs, u"See Device Tabs");
   add_action(kActionSidePanelShowHistoryCluster, u"History Clusters");
-  add_action(kActionSidePanelShowHistory, u"History");
   add_action(kActionSidePanelShowTabsFromOtherDevices,
              u"Tabs from Other Devices");
   add_action(kActionOptions, u"Settings");

@@ -12,6 +12,7 @@
 #include "base/command_line.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
+#include "base/i18n/language_tag.h"
 #include "base/json/json_reader.h"
 #include "base/strings/escape.h"
 #include "base/strings/string_util.h"
@@ -191,8 +192,6 @@ OneGoogleBarLoaderImpl::AuthenticatedURLLoader::AuthenticatedURLLoader(
 
 void OneGoogleBarLoaderImpl::AuthenticatedURLLoader::SetRequestHeaders(
     network::ResourceRequest* request) const {
-  variations::AppendVariationsHeaderUnknownSignedIn(
-      api_url_, variations::InIncognito::kNo, request);
 #if BUILDFLAG(IS_CHROMEOS)
   signin::ChromeConnectedHeaderHelper chrome_connected_header_helper(
       account_consistency_mirror_required_
@@ -259,8 +258,11 @@ void OneGoogleBarLoaderImpl::AuthenticatedURLLoader::Start() {
   // Adds cookies even if 3P cookies are blocked. See b/297160590.
   resource_request->site_for_cookies = net::SiteForCookies::FromUrl(api_url_);
 
-  simple_loader_ = network::SimpleURLLoader::Create(std::move(resource_request),
-                                                    traffic_annotation);
+  // OneGoogleBarLoaderImpl is only instantiated for regular (non-OTR)
+  // profiles.
+  simple_loader_ = variations::CreateSimpleURLLoaderWithVariationsHeader(
+      std::move(resource_request), variations::InIncognito::kNo,
+      variations::SignedIn::kUnknown, traffic_annotation);
   simple_loader_->DownloadToString(
       url_loader_factory_.get(),
       base::BindOnce(
@@ -276,7 +278,7 @@ void OneGoogleBarLoaderImpl::AuthenticatedURLLoader::OnURLLoaderComplete(
 
 OneGoogleBarLoaderImpl::OneGoogleBarLoaderImpl(
     scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory,
-    const std::string& application_locale,
+    const base::i18n::LanguageTag& application_locale,
     bool account_consistency_mirror_required)
     : url_loader_factory_(url_loader_factory),
       application_locale_(application_locale),
@@ -324,7 +326,8 @@ GURL OneGoogleBarLoaderImpl::GetApiUrl() const {
 
   // Add the "hl=" parameter.
   if (additional_query_params_.find("hl") == additional_query_params_.end()) {
-    api_url = net::AppendQueryParameter(api_url, "hl", application_locale_);
+    api_url = net::AppendQueryParameter(api_url, "hl",
+                                        application_locale_.tag_string());
   }
 
   for (const auto& param_pair : additional_query_params_) {

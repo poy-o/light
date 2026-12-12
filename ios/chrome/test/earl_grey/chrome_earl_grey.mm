@@ -415,6 +415,10 @@ id<GREYAction> grey_longPressWithDuration(base::TimeDelta duration) {
   return [ChromeEarlGreyAppInterface isDuoSimulator];
 }
 
+- (BOOL)isDuoFoldedLayout {
+  return [ChromeEarlGreyAppInterface isDuoFoldedLayout];
+}
+
 - (void)setSimulatedDuoHingeStatus:(UIHingeStatus)hingeStatus {
   double angleInDegrees = SimulatedDuoHingeAngleForStatus(hingeStatus);
   if (![ChromeEarlGreyAppInterface
@@ -438,6 +442,15 @@ id<GREYAction> grey_longPressWithDuration(base::TimeDelta duration) {
         isSimulatedDuoHingePostureSettled:angleInDegrees];
   });
   EG_TEST_HELPER_ASSERT_TRUE(settled, settleDescription);
+}
+
+- (void)unfoldDuoIfNeeded {
+  if (![self isDuoSimulator]) {
+    return;
+  }
+  if (@available(iOS 27.1, *)) {
+    [self setSimulatedDuoHingeStatus:UIHingeStatusFullyOpen];
+  }
 }
 
 - (void)setSimulatedDuoOrientation:(UIDeviceOrientation)orientation {
@@ -896,11 +909,7 @@ id<GREYAction> grey_longPressWithDuration(base::TimeDelta duration) {
 }
 
 - (void)hideTabSwitcher {
-  if ([ChromeEarlGrey isChromeNextEnabled] && ![ChromeEarlGrey isIPadIdiom]) {
-    [ChromeEarlGrey waitForAndTapButton:chrome_test_util::ShowTabsButton()];
-  } else {
-    [ChromeEarlGrey waitForAndTapButton:chrome_test_util::TabGridDoneButton()];
-  }
+  [ChromeEarlGrey waitForAndTapButton:chrome_test_util::TabGridDoneButton()];
 }
 
 #pragma mark - Cookie Utilities (EG2)
@@ -1798,11 +1807,6 @@ id<GREYAction> grey_longPressWithDuration(base::TimeDelta duration) {
   return [ChromeEarlGreyAppInterface isTestFeatureEnabled];
 }
 
-- (BOOL)isOverflowMenuHomeCustomizationEntrypointEnabled {
-  return [ChromeEarlGreyAppInterface
-      isOverflowMenuHomeCustomizationEntrypointEnabled];
-}
-
 - (BOOL)isFullscreenSmoothScrollingSupported {
   return [ChromeEarlGreyAppInterface isFullscreenSmoothScrollingSupported];
 }
@@ -1852,6 +1856,19 @@ id<GREYAction> grey_longPressWithDuration(base::TimeDelta duration) {
 
 - (BOOL)isFiveButtonAppBarLayoutEnabled {
   return [ChromeEarlGreyAppInterface isFiveButtonAppBarLayoutEnabled];
+}
+
+- (BOOL)isForwardButtonHiddenWhenDisabled {
+  // The 5-button App Bar and the vertical sidebar (iPhone Duo folded) always
+  // show their forward button, as does the old design's iPad toolbar.
+  return [self isChromeNextEnabled] &&
+         ![self isFiveButtonAppBarLayoutEnabled] && ![self isDuoFoldedLayout] &&
+         (![self isNextOldDesignEnabled] || ![self isIPadIdiom]);
+}
+
+- (BOOL)isAppBarLayout {
+  return [self isChromeNextEnabled] && ![self isRegularXRegularSizeClass] &&
+         ![self isDuoFoldedLayout];
 }
 
 - (BOOL)isOverflowMenuNTPRefactorEnabled {

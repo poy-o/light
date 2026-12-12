@@ -14,8 +14,6 @@ const char kShowWhatsNewAction[] = "MobileNTPShowWhatsNew";
 const char kShowMostVisitedAction[] = "MobileNTPShowMostVisited";
 const char kMostVisitedAction[] = "MobileNTPMostVisited";
 const char kMostVisitedUrlBlacklistedAction[] = "MostVisited_UrlBlacklisted";
-const char kShowReturnToRecentTabTileAction[] =
-    "IOS.StartSurface.ShowReturnToRecentTabTile";
 const char kOpenMostRecentTabAction[] = "IOS.StartSurface.OpenMostRecentTab";
 const char kShopCardWithPriceTrackingImpression[] =
     "IOS.MagicStack.ShopCard.PriceTracking.Impression";
@@ -42,7 +40,6 @@ const char kContentNotificationSnackbarAction[] =
 
 #pragma mark - Histograms
 
-const char kTrendingQueriesHistogram[] = "IOS.TrendingQueries";
 const char kMagicStackModuleEngagementHistogram[] =
     "IOS.MagicStack.Module.Click";
 const char kMagicStackModuleEngagementMostVisitedIndexHistogram[] =

@@ -5,6 +5,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "base/test/scoped_feature_list.h"
 #include "base/uuid.h"
@@ -196,7 +197,7 @@ class SavedTabGroupBarComponentBrowserTest : public InProcessBrowserTest {
   void UpdateTitle(const SavedTabGroup& group, const std::u16string& title) {
     TabGroupVisualData new_visual_data{title, group.color()};
     service()->UpdateVisualData(group.local_group_id().value(),
-                                &new_visual_data);
+                                new_visual_data);
   }
 
  protected:
@@ -290,9 +291,9 @@ IN_PROC_BROWSER_TEST_F(SavedTabGroupBarComponentBrowserTest,
 
   // Update the visual_data and expect the first button to be updated and the
   // second button to stay the same.
-  service()->UpdateVisualData(pinned_local_id, &saved_tab_group_visual_data);
+  service()->UpdateVisualData(pinned_local_id, saved_tab_group_visual_data);
   Wait();
-  service()->UpdateVisualData(unpinned_local_id, &saved_tab_group_visual_data);
+  service()->UpdateVisualData(unpinned_local_id, saved_tab_group_visual_data);
   Wait();
 
   SavedTabGroupButton* new_button_1 = views::AsViewClass<SavedTabGroupButton>(
@@ -585,6 +586,27 @@ IN_PROC_BROWSER_TEST_F(SavedTabGroupBarComponentBrowserTest,
             views::AsViewClass<SavedTabGroupButton>(children[1])->guid());
   EXPECT_EQ(uuid1,
             views::AsViewClass<SavedTabGroupButton>(children[2])->guid());
+}
+
+IN_PROC_BROWSER_TEST_F(SavedTabGroupBarComponentBrowserTest,
+                       PreferredSizeMatchesAfterLoadFromModel) {
+  base::Uuid short_id = AddGroupFromLocal();
+  service()->UpdateVisualData(LocalIDFromSyncID(short_id),
+                              TabGroupVisualData(u"RV", kNewColor));
+  base::Uuid long_id = AddGroupFromLocal();
+  service()->UpdateVisualData(
+      LocalIDFromSyncID(long_id),
+      TabGroupVisualData(std::u16string(50, u'M'), kNewColor));
+  Wait();
+
+  // Simulates a new window loading already-named saved tab groups.
+  auto new_bar = std::make_unique<SavedTabGroupBar>(browser(), false);
+  std::vector<SavedTabGroupButton*> buttons =
+      new_bar->GetSavedTabGroupButtons();
+  ASSERT_EQ(2u, buttons.size());
+  for (SavedTabGroupButton* button : buttons) {
+    EXPECT_EQ(button->GetPreferredSize(), button->CalculatePreferredSize({}));
+  }
 }
 
 }  // namespace tab_groups

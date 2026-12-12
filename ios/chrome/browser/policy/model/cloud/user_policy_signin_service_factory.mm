@@ -44,13 +44,11 @@ UserPolicySigninServiceFactory::BuildServiceInstanceFor(
   DCHECK(connector);
 
   DeviceManagementService* device_management_service =
-      connector->GetTestDeviceManagementService()
-          ? connector->GetTestDeviceManagementService()
-          : connector->device_management_service();
+      connector->device_management_service();
   DCHECK(device_management_service);
 
   return std::make_unique<UserPolicySigninService>(
-      profile.GetPrefs(), GetApplicationContext()->GetLocalState(),
+      profile.GetPrefs(),
       enterprise::ProfileIdServiceFactoryIOS::GetForProfile(profile),
       device_management_service, profile.GetUserCloudPolicyManager(),
       IdentityManagerFactory::GetForProfile(profile),

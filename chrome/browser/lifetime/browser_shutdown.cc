@@ -9,6 +9,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "base/auto_reset.h"
 #include "base/clang_profiling_buildflags.h"
@@ -42,6 +43,7 @@
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/tracing_controller.h"
+#include "content/public/common/child_process_id.h"
 #include "content/public/common/content_switches.h"
 #include "printing/buildflags/buildflags.h"
 #include "rlz/buildflags/buildflags.h"
@@ -61,12 +63,19 @@
 #endif
 
 #if BUILDFLAG(IS_CHROMEOS)
+#include "ash/constants/ash_features.h"
+#include "base/sanitizer_buildflags.h"
 #include "chrome/browser/ash/boot_times_recorder/boot_times_recorder.h"
 #include "chrome/browser/lifetime/application_lifetime_chromeos.h"
 #include "chrome/browser/lifetime/termination_notification.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"  // nogncheck
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"  // nogncheck
 #include "chrome/browser/ui/tabs/tab_strip_model.h"  // nogncheck
+#include "content/public/common/result_codes.h"
+#include "partition_alloc/buildflags.h"
+#if PA_BUILDFLAG(ENABLE_DANGLING_RAW_PTR_CHECKS)
+#include "base/allocator/partition_alloc_features.h"
+#endif  // PA_BUILDFLAG(ENABLE_DANGLING_RAW_PTR_CHECKS)
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
 #if BUILDFLAG(ENABLE_BACKGROUND_MODE)
@@ -270,10 +279,20 @@ void OnShutdownStarting(ShutdownType type) {
     int renderer_count = 0;
 #endif  // BUILDFLAG(IS_CHROMEOS)
     const bool fast_shutdown = ShouldFastShutdownRenderers();
+    // `FastShutdownIfPossible()` runs observers synchronously, which may
+    // create new RenderProcessHosts. Since that isn't allowed while iterating
+    // over all hosts, collect their IDs first.
+    std::vector<content::ChildProcessId> process_ids;
     for (content::RenderProcessHost::iterator i(
              content::RenderProcessHost::AllHostsIterator());
          !i.IsAtEnd(); i.Advance()) {
-      content::RenderProcessHost* rph = i.GetCurrentValue();
+      process_ids.push_back(i.GetCurrentValue()->GetID());
+    }
+    for (content::ChildProcessId id : process_ids) {
+      content::RenderProcessHost* rph = content::RenderProcessHost::FromID(id);
+      if (!rph) {
+        continue;
+      }
 #if BUILDFLAG(IS_CHROMEOS)
       if (rph->IsInitializedAndNotDead()) {
         ++renderer_count;
@@ -517,6 +536,32 @@ void SetShutdownTrigger(ShutdownTrigger trigger) {
 ShutdownTrigger GetShutdownTriggerForTesting() {
   CheckAccessedOnCorrectThread();
   return g_shutdown_trigger;
+}
+
+bool ShouldTerminateAtShutdownDone(bool is_integration_test,
+                                   int result_code,
+                                   const base::CommandLine& command_line) {
+  CheckAccessedOnCorrectThread();
+  if constexpr (BUILDFLAG(USING_SANITIZER) || BUILDFLAG(USE_CLANG_COVERAGE)) {
+    return false;
+  }
+  // Check `--test-type` in addition to `is_integration_test` because spawned
+  // browser-test child processes pass `--test-type` with
+  // `is_integration_test == false`.
+  if (is_integration_test || command_line.HasSwitch(switches::kTestType) ||
+      result_code != content::RESULT_CODE_NORMAL_EXIT ||
+      !HasShutdownStarted()) {
+    return false;
+  }
+#if PA_BUILDFLAG(ENABLE_DANGLING_RAW_PTR_CHECKS)
+  // Stand down when DanglingPointerDetector is active so `AtExitManager` still
+  // runs `CheckDanglingRawPtrBufferEmpty` (mirroring `MakeFreeNoOp()`).
+  if (base::FeatureList::IsEnabled(
+          base::features::kPartitionAllocDanglingPtr)) {
+    return false;
+  }
+#endif  // PA_BUILDFLAG(ENABLE_DANGLING_RAW_PTR_CHECKS)
+  return base::FeatureList::IsEnabled(ash::features::kExitAtShutdownDone);
 }
 #endif  // BUILDFLAG(IS_CHROMEOS)
 

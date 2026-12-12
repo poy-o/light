@@ -13,10 +13,6 @@
 
 namespace lens::features {
 
-// Enables context menu search by image sending to the Lens homepage.
-COMPONENT_EXPORT(LENS_FEATURES)
-BASE_DECLARE_FEATURE(kLensStandalone);
-
 // Enables Lens icons in fallback context menu cases.
 COMPONENT_EXPORT(LENS_FEATURES)
 BASE_DECLARE_FEATURE(kShowContextualTasksMenuIcon);
@@ -28,10 +24,6 @@ BASE_DECLARE_FEATURE(kLensOverlay);
 // Enables the Lens overlay on Android.
 COMPONENT_EXPORT(LENS_FEATURES)
 BASE_DECLARE_FEATURE(kLensOverlayAndroid);
-
-// Enables the Lens overlay translate button.
-COMPONENT_EXPORT(LENS_FEATURES)
-BASE_DECLARE_FEATURE(kLensOverlayTranslateButton);
 
 // Enables the Lens overlay translate button.
 COMPONENT_EXPORT(LENS_FEATURES)
@@ -73,6 +65,11 @@ BASE_DECLARE_FEATURE(kLensOverlayUploadChunking);
 // Enables bypassing image compression for C2PA uploads in the Composebox.
 COMPONENT_EXPORT(LENS_FEATURES)
 BASE_DECLARE_FEATURE(kLensBypassCompressionForC2pa);
+
+// Enables the updated image downscaling and JPEG quality params for Desktop
+// image uploads, to align with the params used on web and mobile.
+COMPONENT_EXPORT(LENS_FEATURES)
+BASE_DECLARE_FEATURE(kLensDesktopImageUploadParams);
 
 // Enables a new feedback entrypoint in the Lens side panel.
 COMPONENT_EXPORT(LENS_FEATURES)
@@ -204,9 +201,9 @@ BASE_DECLARE_FEATURE(
 
 // Enables temporarily marking a hidden tab as visible to its renderer while
 // extracting its annotated page content. Hidden pages may be frozen by the
-// renderer scheduler (e.g. after being backgrounded for a while on Android), in
+// renderer scheduler (e.g. after being backgrounded on Android or Desktop), in
 // which case extraction would otherwise stall until it times out. Enabled by
-// default only on Android, where background page freezing is on by default.
+// default on all platforms.
 COMPONENT_EXPORT(LENS_FEATURES)
 BASE_DECLARE_FEATURE(kLensWakeHiddenTabForPageContentExtraction);
 
@@ -222,14 +219,6 @@ COMPONENT_EXPORT(LENS_FEATURES)
 extern const char kLensOverlayAndroidImplWebUI[];
 COMPONENT_EXPORT(LENS_FEATURES)
 extern const base::FeatureParam<std::string> kLensOverlayAndroidImplType;
-
-// The base URL for Lens.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern const base::FeatureParam<std::string> kHomepageURLForLens;
-
-// Enable Lens HTML redirect fix.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern const base::FeatureParam<bool> kEnableLensHtmlRedirectFix;
 
 // Whether the EDU action chip should be disabled by glic.
 COMPONENT_EXPORT(LENS_FEATURES)
@@ -248,29 +237,6 @@ extern const base::FeatureParam<bool>
 COMPONENT_EXPORT(LENS_FEATURES)
 extern const base::FeatureParam<int>
     kLensOverlayNonBlockingPrivacyNoticeImpressionCap;
-
-// The URL for the Lens home page.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern std::string GetHomepageURLForLens();
-
-// Returns whether to apply fix for HTML redirects.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern bool GetEnableLensHtmlRedirectFix();
-
-// Returns whether to issue Lens preconnect requests when the
-// context menu item is shown.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern bool GetShouldIssuePreconnectForLens();
-
-// Returns the preconnect url to use for when the context menu item
-// is shown.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern std::string GetPreconnectKeyForLens();
-
-// Returns whether to start a Spare Render process when the context menu item
-// is shown.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern bool GetShouldIssueProcessPrewarmingForLens();
 
 // Returns whether the kLensOverlay Feature is enabled.
 COMPONENT_EXPORT(LENS_FEATURES)
@@ -293,10 +259,44 @@ extern int GetLensOverlayMinRamMb();
 COMPONENT_EXPORT(LENS_FEATURES)
 extern std::string GetLensOverlayResultsSearchURL();
 
-// Returns the finch configured image compression quality for the Lens overlay
-// feature.
+// Returns whether the updated Desktop image upload params are enabled.
 COMPONENT_EXPORT(LENS_FEATURES)
-extern int GetLensOverlayImageCompressionQuality();
+extern bool IsLensDesktopImageUploadParamsEnabled();
+
+// Returns the JPEG quality (0-100) to use for Desktop image uploads. This is
+// the finch configured value when `kLensDesktopImageUploadParams` is enabled,
+// and the legacy quality of 40 otherwise.
+COMPONENT_EXPORT(LENS_FEATURES)
+extern int GetLensDesktopImageUploadJpegQuality();
+
+// Returns the finch configured max image area, in pixels, to use for the NTP
+// Lens upload dialog when `kLensDesktopImageUploadParams` is enabled.
+COMPONENT_EXPORT(LENS_FEATURES)
+extern int GetLensDesktopNtpImageUploadMaxArea();
+
+// Returns the max image area, in pixels, to use for Desktop image uploads
+// outside of the NTP Lens upload dialog. This is finch configurable through
+// `kLensDesktopImageUploadParams`, and is the default value when that feature
+// is disabled. Images are only downscaled if they exceed this area and one of
+// the max width or max height.
+COMPONENT_EXPORT(LENS_FEATURES)
+extern int GetLensDesktopImageUploadMaxArea();
+
+// Returns the max image height, in pixels, to use for Desktop image uploads
+// outside of the NTP Lens upload dialog. This is finch configurable through
+// `kLensDesktopImageUploadParams`, and is the default value when that feature
+// is disabled. This is also the height used for Tier 1.5 of the Lens overlay
+// tiered downscaling approach; see go/lens-overlay-tiered-downscaling.
+COMPONENT_EXPORT(LENS_FEATURES)
+extern int GetLensDesktopImageUploadMaxHeight();
+
+// Returns the max image width, in pixels, to use for Desktop image uploads
+// outside of the NTP Lens upload dialog. This is finch configurable through
+// `kLensDesktopImageUploadParams`, and is the default value when that feature
+// is disabled. This is also the width used for Tier 1.5 of the Lens overlay
+// tiered downscaling approach; see go/lens-overlay-tiered-downscaling.
+COMPONENT_EXPORT(LENS_FEATURES)
+extern int GetLensDesktopImageUploadMaxWidth();
 
 // Returns the finch configured image compression quality for the full
 // screenshot being used for the lens overlay feature. This is different than
@@ -321,28 +321,6 @@ extern bool GetLensOverlaySendTaskCompletionGen204();
 // Returns whether or not to send semantic event pings.
 COMPONENT_EXPORT(LENS_FEATURES)
 extern bool GetLensOverlaySendSemanticEventGen204();
-
-// Returns the finch configured max image height for the Lens overlay feature
-// when tiered downscaling approach is disabled.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern int GetLensOverlayImageMaxArea();
-
-// Returns the finch configured max image height for the Lens overlay feature
-// between Tiers 1 and 2. With the UI scaling, there is a possibility the image
-// needs to be downscaled, but doesn't fit in a specific tier, which is when the
-// image gets downscaled to this value. Corresponds to Tier 1.5 in
-// go/lens-overlay-tiered-downscaling. This is also the value used if tier
-// downscaling approach is disabled.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern int GetLensOverlayImageMaxHeight();
-
-// Returns the finch configured max image width for the Lens overlay feature
-// between Tiers 1 and 2. With the UI scaling, there is a possibility the image
-// needs to be downscaled, but doesn't fit in a specific tier, which is when the
-// image gets downscaled to this value. Corresponds to Tier 1.5 in
-// go/lens-overlay-tiered-downscaling.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern int GetLensOverlayImageMaxWidth();
 
 // Returns the finch configured max image area for the Lens overlay feature at
 // Tier 1. Tier 1 is the lower resolution we downscale to.
@@ -609,11 +587,6 @@ extern bool GetLensOverlayEnableInFullscreen();
 // The corner radius in pixels for the vertex corners of the segmentation mask.
 COMPONENT_EXPORT(LENS_FEATURES)
 extern int GetLensOverlaySegmentationMaskCornerRadius();
-
-// Whether to show the translate button in the Lens Overlay to allow translation
-// of the screenshot of the page.
-COMPONENT_EXPORT(LENS_FEATURES)
-extern bool IsLensOverlayTranslateButtonEnabled();
 
 // Whether to enable the "open in new tab" option in the side panel.
 COMPONENT_EXPORT(LENS_FEATURES)

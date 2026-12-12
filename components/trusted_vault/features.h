@@ -12,9 +12,14 @@
 namespace trusted_vault {
 
 BASE_DECLARE_FEATURE(kTrustedVaultSharedRecoveryFactorsAndEncryption);
+BASE_DECLARE_FEATURE(kTrustedVaultClearLocalStateOnReset);
 
 #if BUILDFLAG(IS_ANDROID)
 BASE_DECLARE_FEATURE(kTrustedVaultRefreshStalePreEnrollmentKey);
+#endif
+
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+BASE_DECLARE_FEATURE(kTrustedVaultValidateDownloadedKeyChain);
 #endif
 
 }  // namespace trusted_vault

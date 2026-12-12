@@ -7,38 +7,12 @@
 #include <stdint.h>
 
 #include <array>
-#include <functional>
 #include <memory>
 
 #include "base/memory/raw_ptr.h"
+#include "base/not_fatal_until.h"
 #include "base/test/gtest_util.h"
 #include "testing/gtest/include/gtest/gtest.h"
-
-namespace base::test::id_map {
-struct RepeatingKeyType {
-  explicit RepeatingKeyType(int i) : i(i) {}
-
-  constexpr void operator++() {}
-  constexpr RepeatingKeyType& operator++(int) { return *this; }
-
-  constexpr bool operator==(const RepeatingKeyType& o) const {
-    return i == o.i;
-  }
-  constexpr bool operator<(const RepeatingKeyType& o) const { return i < o.i; }
-
-  int i = 0;
-};
-}  // namespace base::test::id_map
-
-namespace std {
-template <>
-struct hash<::base::test::id_map::RepeatingKeyType> {
-  size_t operator()(
-      const ::base::test::id_map::RepeatingKeyType& k) const noexcept {
-    return std::hash<int>()(k.i);
-  }
-};
-}  // namespace std
 
 namespace base {
 
@@ -209,6 +183,55 @@ TEST(IDMapTest, CopyIterator) {
   EXPECT_EQ(0, map.iteration_depth());
 }
 
+TEST(IDMapTest, CopyIteratorOnRemovedEntry) {
+  using Iterator = IDMap<std::unique_ptr<DestructorCounter>>::const_iterator;
+
+  int destruction_count = 0;
+  IDMap<std::unique_ptr<DestructorCounter>> map;
+  map.Add(std::make_unique<DestructorCounter>(&destruction_count));
+  map.Add(std::make_unique<DestructorCounter>(&destruction_count));
+
+  {
+    auto iter1 = std::make_unique<Iterator>(&map);
+
+    const int32_t removed_key = iter1->GetCurrentKey();
+    map.Remove(removed_key);
+    EXPECT_EQ(removed_key, iter1->GetCurrentKey());
+    EXPECT_EQ(nullptr, iter1->GetCurrentValue());
+
+    // Copying an iterator preserves its position rather than advancing over
+    // the removed entry.
+    Iterator iter2(*iter1);
+    EXPECT_FALSE(iter2.IsAtEnd());
+    EXPECT_EQ(removed_key, iter2.GetCurrentKey());
+    EXPECT_EQ(nullptr, iter2.GetCurrentValue());
+
+    // A freshly constructed iterator still skips entries already queued for
+    // removal.
+    {
+      Iterator fresh(&map);
+      EXPECT_FALSE(fresh.IsAtEnd());
+      EXPECT_NE(removed_key, fresh.GetCurrentKey());
+      EXPECT_NE(nullptr, fresh.GetCurrentValue());
+    }
+
+    // Destroying the original leaves the entry uncompacted while `iter2` is
+    // still alive.
+    iter1.reset();
+    EXPECT_EQ(0, destruction_count);
+    EXPECT_FALSE(iter2.IsAtEnd());
+    EXPECT_EQ(removed_key, iter2.GetCurrentKey());
+    EXPECT_EQ(nullptr, iter2.GetCurrentValue());
+
+    iter2.Advance();
+    EXPECT_FALSE(iter2.IsAtEnd());
+    EXPECT_NE(removed_key, iter2.GetCurrentKey());
+    EXPECT_NE(nullptr, iter2.GetCurrentValue());
+  }
+
+  EXPECT_EQ(1, destruction_count);
+}
+
 TEST(IDMapTest, AssignIterator) {
   IDMap<TestObject*> map;
 
@@ -226,17 +249,101 @@ TEST(IDMapTest, AssignIterator) {
     IDMap<TestObject*>::const_iterator iter1(&map);
     EXPECT_EQ(1, map.iteration_depth());
 
-    IDMap<TestObject*>::const_iterator iter2(&map);
-    EXPECT_EQ(2, map.iteration_depth());
+    {
+      IDMap<TestObject*>::const_iterator iter2(&map);
+      EXPECT_EQ(2, map.iteration_depth());
 
-    // Make sure that assigning the iterator correctly updates
-    // map's iteration depth (-1 for destruction, +1 for assignment).
-    EXPECT_EQ(2, map.iteration_depth());
+      iter2.Advance();
+      ASSERT_NE(iter1.GetCurrentKey(), iter2.GetCurrentKey());
+
+      // Assigning between two iterators on the same map leaves the map's
+      // iteration depth unchanged.
+      iter1 = iter2;
+      EXPECT_EQ(2, map.iteration_depth());
+      EXPECT_EQ(iter2.GetCurrentKey(), iter1.GetCurrentKey());
+      EXPECT_EQ(iter2.GetCurrentValue(), iter1.GetCurrentValue());
+    }
+
+    EXPECT_EQ(1, map.iteration_depth());
   }
 
   // Make sure after destroying all iterators the map's iteration depth
   // returns to initial state.
   EXPECT_EQ(0, map.iteration_depth());
+}
+
+TEST(IDMapTest, AssignIteratorDifferentMap) {
+  using Iterator = IDMap<std::unique_ptr<DestructorCounter>>::const_iterator;
+
+  int destruction_count1 = 0;
+  int destruction_count2 = 0;
+  IDMap<std::unique_ptr<DestructorCounter>> map1;
+  IDMap<std::unique_ptr<DestructorCounter>> map2;
+  const int32_t id1 =
+      map1.Add(std::make_unique<DestructorCounter>(&destruction_count1));
+  auto obj2 = std::make_unique<DestructorCounter>(&destruction_count2);
+  const DestructorCounter* obj2_ptr = obj2.get();
+  const int32_t id2 = map2.Add(std::move(obj2));
+
+  {
+    Iterator iter1(&map1);
+    EXPECT_EQ(1, map1.iteration_depth());
+
+    // Defer deletion in `map1` while `iter1` is alive.
+    map1.Remove(id1);
+    EXPECT_EQ(0, destruction_count1);
+
+    {
+      Iterator iter2(&map2);
+      EXPECT_EQ(1, map2.iteration_depth());
+
+      // Reassigning `iter1` to `map2` should decrement `map1`'s depth to 0
+      // (triggering compaction) and increment `map2`'s depth.
+      iter1 = iter2;
+      EXPECT_EQ(0, map1.iteration_depth());
+      EXPECT_EQ(1, destruction_count1);
+      EXPECT_EQ(2, map2.iteration_depth());
+      EXPECT_EQ(id2, iter1.GetCurrentKey());
+      EXPECT_EQ(obj2_ptr, iter1.GetCurrentValue());
+    }
+
+    EXPECT_EQ(1, map2.iteration_depth());
+  }
+
+  EXPECT_EQ(0, map2.iteration_depth());
+  EXPECT_EQ(0, destruction_count2);
+}
+
+TEST(IDMapTest, SelfAssignIterator) {
+  using Iterator = IDMap<std::unique_ptr<DestructorCounter>>::const_iterator;
+
+  int destruction_count = 0;
+  IDMap<std::unique_ptr<DestructorCounter>> map;
+  map.Add(std::make_unique<DestructorCounter>(&destruction_count));
+  map.Add(std::make_unique<DestructorCounter>(&destruction_count));
+
+  {
+    Iterator iter(&map);
+    EXPECT_EQ(1, map.iteration_depth());
+
+    const int32_t removed_key = iter.GetCurrentKey();
+    map.Remove(removed_key);
+    EXPECT_EQ(0, destruction_count);
+
+    // Self-assignment must not drop `iteration_depth_` to 0 (which would
+    // compact `map` and invalidate `iter`) or leak depth.
+    // Assign through a reference to avoid -Wself-assign-overloaded.
+    auto& iter_ref = iter;
+    iter = iter_ref;
+    EXPECT_EQ(1, map.iteration_depth());
+    EXPECT_EQ(0, destruction_count);
+    EXPECT_FALSE(iter.IsAtEnd());
+    EXPECT_EQ(removed_key, iter.GetCurrentKey());
+    EXPECT_EQ(nullptr, iter.GetCurrentValue());
+  }
+
+  EXPECT_EQ(0, map.iteration_depth());
+  EXPECT_EQ(1, destruction_count);
 }
 
 TEST(IDMapTest, IteratorRemainsValidWhenClearing) {
@@ -408,10 +515,10 @@ TEST(IDMapTest, Int64KeyType) {
 
 TEST(IDMapTest, RemovedValueHandling) {
   TestObject obj;
-  {
-    IDMap<TestObject*> map;
-    int key = map.Add(&obj);
+  IDMap<TestObject*> map;
+  int key = map.Add(&obj);
 
+  {
     IDMap<TestObject*>::iterator itr(&map);
     // Queues the `key` for removal.
     map.Clear();
@@ -425,27 +532,61 @@ TEST(IDMapTest, RemovedValueHandling) {
     EXPECT_FALSE(itr.GetCurrentValue());
 
     EXPECT_TRUE(map.IsEmpty());
-    // Replaces the element that's queued for removal when `itr` is destroyed.
-    map.AddWithID(&obj, key);
-    EXPECT_EQ(1u, map.size());
+    // Adding while an iterator is alive is not allowed, even for a key queued
+    // for removal.
+    EXPECT_CHECK_DEATH(map.AddWithID(&obj, key), base::NotFatalUntil::M163);
+    EXPECT_CHECK_DEATH(map.Add(&obj), base::NotFatalUntil::M163);
   }
+
+  // Once the iterator is destroyed, the queued removal is compacted and the
+  // key can be added again.
+  map.AddWithID(&obj, key);
+  EXPECT_EQ(1u, map.size());
+  EXPECT_EQ(&obj, map.Lookup(key));
+}
+
+TEST(IDMapTest, AddDuringIterationCheckFails) {
+  TestObject obj1;
+  TestObject obj2;
+  IDMap<TestObject*> map;
+  map.Add(&obj1);
 
   {
-    using base::test::id_map::RepeatingKeyType;
+    IDMap<TestObject*>::const_iterator iter(&map);
+    EXPECT_CHECK_DEATH(map.Add(&obj2), base::NotFatalUntil::M163);
 
-    IDMap<TestObject*, RepeatingKeyType> map;
-    RepeatingKeyType key = map.Add(&obj);
-    IDMap<TestObject*, RepeatingKeyType>::iterator itr(&map);
-    map.Remove(key);  // Queues it for removal.
-
-    // The RepeatingKeyType's operator++ does not always return a unique id. The
-    // Add() method does not make extra assumptions about this, and can replace
-    // a queued-for-removal item just like AddWithID().
-
-    // Replaces the element that's queued for removal when `itr` is destroyed.
-    RepeatingKeyType key2 = map.Add(&obj);
-    EXPECT_EQ(key, key2);
+    // Still disallowed even after advancing to the end while the iterator is
+    // alive.
+    iter.Advance();
+    ASSERT_TRUE(iter.IsAtEnd());
+    EXPECT_CHECK_DEATH(map.Add(&obj2), base::NotFatalUntil::M163);
   }
+
+  // Allowed again once all iterators have been destroyed.
+  map.Add(&obj2);
+  EXPECT_EQ(2u, map.size());
+}
+
+TEST(IDMapTest, AddWithIDDuringIterationCheckFails) {
+  TestObject obj1;
+  TestObject obj2;
+  IDMap<TestObject*> map;
+  map.AddWithID(&obj1, 1);
+
+  {
+    IDMap<TestObject*>::const_iterator iter(&map);
+    EXPECT_CHECK_DEATH(map.AddWithID(&obj2, 2), base::NotFatalUntil::M163);
+
+    // Still disallowed even after advancing to the end while the iterator is
+    // alive.
+    iter.Advance();
+    ASSERT_TRUE(iter.IsAtEnd());
+    EXPECT_CHECK_DEATH(map.AddWithID(&obj2, 2), base::NotFatalUntil::M163);
+  }
+
+  // Allowed again once all iterators have been destroyed.
+  map.AddWithID(&obj2, 2);
+  EXPECT_EQ(2u, map.size());
 }
 
 }  // namespace base

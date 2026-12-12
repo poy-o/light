@@ -8,6 +8,10 @@
 
 #import "base/apple/foundation_util.h"
 #import "base/test/ios/wait_util.h"
+#import "base/test/task_environment.h"
+#import "base/test/tracing/test_trace_processor.h"
+#import "base/test/tracing/trace_test_utils.h"
+#import "base/types/expected.h"
 #import "base/values.h"
 #import "ios/web/public/test/fakes/crw_fake_script_message_handler.h"
 #import "ios/web/public/test/js_test_util.h"
@@ -15,6 +19,8 @@
 #import "testing/gtest_mac.h"
 #import "testing/platform_test.h"
 #import "third_party/abseil-cpp/absl/cleanup/cleanup.h"
+#import "third_party/abseil-cpp/absl/status/status.h"
+#import "third_party/ocmock/OCMock/OCMock.h"
 
 using base::test::ios::kWaitForJSCompletionTimeout;
 using base::test::ios::WaitUntilConditionOrTimeout;
@@ -57,6 +63,13 @@ WKFrameInfo* GetMainFrameWKFrameInfo(WKWebView* web_view) {
   }));
 
   return script_message_handler.lastReceivedScriptMessage.frameInfo;
+}
+
+// Returns a mocked `WKFrameInfo` for tests that only need a non-nil argument
+// without spinning up a `WKWebView` (avoiding `[[WKFrameInfo alloc] init]`,
+// which leaves WebKit's internal C++ storage uninitialized).
+WKFrameInfo* CreateMockWKFrameInfo() {
+  return OCMClassMock([WKFrameInfo class]);
 }
 
 // Returns the number of times that the mock of the getExistingFrames function
@@ -342,16 +355,14 @@ TEST_F(WebViewJsUtilsTest, NSDictionaryFromValue) {
   inner_test_dict.Set("Key3", 42);
   test_dict.Set("Key2", std::move(inner_test_dict));
 
-  id wk_result = web::NSDictionaryFromValue(test_dict);
-  EXPECT_TRUE(wk_result);
-  EXPECT_TRUE([wk_result isKindOfClass:[NSDictionary class]]);
+  NSDictionary<NSString*, id>* result = web::NSDictionaryFromValue(test_dict);
+  ASSERT_TRUE(result);
+  EXPECT_TRUE([result isKindOfClass:[NSDictionary class]]);
+  EXPECT_NSEQ(@"Value1", result[@"Key1"]);
 
-  NSDictionary* wk_result_dictionary =
-      base::apple::ObjCCastStrict<NSDictionary>(wk_result);
-  EXPECT_NSEQ(@"Value1", wk_result_dictionary[@"Key1"]);
-
-  NSDictionary* inner_dictionary = wk_result_dictionary[@"Key2"];
-  EXPECT_TRUE(inner_dictionary);
+  NSDictionary* inner_dictionary =
+      base::apple::ObjCCast<NSDictionary>(result[@"Key2"]);
+  ASSERT_TRUE(inner_dictionary);
   EXPECT_NSEQ(@(42), inner_dictionary[@"Key3"]);
 }
 
@@ -359,10 +370,10 @@ TEST_F(WebViewJsUtilsTest, NSDictionaryFromValue) {
 // NSDictionary.
 TEST_F(WebViewJsUtilsTest, NSDictionaryFromEmptyValue) {
   base::DictValue empty_dict;
-  id wk_result = web::NSDictionaryFromValue(empty_dict);
-  EXPECT_TRUE(wk_result);
-  EXPECT_TRUE([wk_result isKindOfClass:[NSDictionary class]]);
-  EXPECT_NSEQ(@{}, wk_result);
+  NSDictionary<NSString*, id>* result = web::NSDictionaryFromValue(empty_dict);
+  ASSERT_TRUE(result);
+  EXPECT_TRUE([result isKindOfClass:[NSDictionary class]]);
+  EXPECT_NSEQ(@{}, result);
 }
 
 // Tests that NSObjectFromValueResult converts Value::Type::LIST to NSArray.
@@ -611,6 +622,59 @@ TEST_F(WebViewJsUtilsTest, RegisterExistingFrames) {
                                                 WKContentWorld.pageWorld));
   EXPECT_EQ(1, GetExistingFramesScriptCallCount(
                    web_view, frame_info, WKContentWorld.defaultClientWorld));
+}
+
+// Tests that `ExecuteAsyncJavaScript` returns an error if there is no web view.
+TEST_F(WebViewJsUtilsTest, ExecuteAsyncJavaScriptNoWebView) {
+  __block bool complete = false;
+  __block id block_result = nil;
+  __block NSError* block_error = nil;
+  web::ExecuteAsyncJavaScript(
+      /*web_view=*/nil, WKContentWorld.pageWorld, CreateMockWKFrameInfo(),
+      @"return true;", /*arguments=*/nil, ^(id result, NSError* error) {
+        block_result = [result copy];
+        block_error = [error copy];
+        complete = true;
+      });
+
+  ASSERT_TRUE(WaitUntilConditionOrTimeout(kWaitForJSCompletionTimeout, ^{
+    return complete;
+  }));
+
+  EXPECT_FALSE(block_result);
+  ASSERT_TRUE(block_error);
+  EXPECT_NSEQ(kJSEvaluationErrorDomain, block_error.domain);
+  EXPECT_EQ(JS_EVALUATION_ERROR_CODE_NO_WEB_VIEW, block_error.code);
+}
+
+// Tests that `ExecuteAsyncJavaScript` emits no trace events when both
+// `web_view` and `completion_handler` are nil.
+TEST_F(WebViewJsUtilsTest, ExecuteAsyncJavaScriptNoWebViewNoCompletionHandler) {
+  base::test::TaskEnvironment task_environment;
+  base::test::TracingEnvironment tracing_environment;
+  base::test::TestTraceProcessor test_trace_processor;
+
+  test_trace_processor.StartTrace("webkit");
+
+  web::ExecuteAsyncJavaScript(/*web_view=*/nil, WKContentWorld.pageWorld,
+                              CreateMockWKFrameInfo(), @"return true;",
+                              /*arguments=*/nil, /*completion_handler=*/nil);
+
+  absl::Status status = test_trace_processor.StopAndParseTrace();
+  ASSERT_TRUE(status.ok()) << status.message();
+
+  using QueryResult = base::test::TestTraceProcessor::QueryResult;
+  base::expected<QueryResult, std::string> result =
+      test_trace_processor.RunQuery(R"(
+    SELECT name
+    FROM slice
+    WHERE category = 'webkit'
+  )");
+  ASSERT_TRUE(result.has_value()) << result.error();
+
+  // Row 0 is the SQL column header; no data rows means no slices were emitted.
+  const QueryResult expected = {{"name"}};
+  EXPECT_EQ(result.value(), expected);
 }
 
 // Tests that ExecuteAsyncJavaScript waits for a Promise to resolve.

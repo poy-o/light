@@ -191,14 +191,22 @@ class IdentityManager : public KeyedService,
   void RemoveObserver(Observer* observer);
 
 #if BUILDFLAG(IS_IOS)
-  // Whether a batch of primary account changes is in progress. See
+  // Returns whether a batch of primary account changes is in progress.
+  // Note: Primary account change batching is intended to be used for account
+  // switching only (a sign-out followed by a sign-in to a different account),
+  // and metrics recording relies on this assumption.
+  // See `StartBatchOfPrimaryAccountChanges()` and
   // `OnEndBatchOfPrimaryAccountChanges()`.
   bool IsBatchOfPrimaryAccountChangesInProgress() const;
 
-  // Starts a batch of primary account changes (e.g. when switching from one
-  // primary account to another). `OnEndBatchOfPrimaryAccountChanges()` is not
-  // sent on `OnPrimaryAccountChanged()` while the batch is running, and is sent
-  // when the returned `ScopedClosureRunner` is destructed.
+  // Starts a batch of primary account changes.
+  // `OnEndBatchOfPrimaryAccountChanges()` is not sent on
+  // `OnPrimaryAccountChanged()` while the batch is running, and is sent when
+  // the returned `ScopedClosureRunner` is destructed.
+  // Note: This method is intended to be used for account switching only (a
+  // sign-out followed by a sign-in to a different account). Metrics recording
+  // relies on this assumption, so do not use it for other purposes without
+  // updating metrics recording (e.g. by passing a batching reason).
   // See `OnEndBatchOfPrimaryAccountChanges()`.
   base::ScopedClosureRunner StartBatchOfPrimaryAccountChanges();
 #endif  // BUILDFLAG(IS_IOS)
@@ -588,7 +596,9 @@ class IdentityManager : public KeyedService,
       IdentityManager* identity_manager);
   friend void RemoveRefreshTokenForPrimaryAccount(
       IdentityManager* identity_manager);
+#if !BUILDFLAG(IS_CHROMEOS) && !BUILDFLAG(IS_ANDROID)
   friend void RevokeSyncConsent(IdentityManager* identity_manager);
+#endif  // !BUILDFLAG(IS_CHROMEOS) && !BUILDFLAG(IS_ANDROID)
   friend void ClearPrimaryAccount(IdentityManager* identity_manager);
   friend AccountInfo MakeAccountAvailable(
       IdentityManager* identity_manager,

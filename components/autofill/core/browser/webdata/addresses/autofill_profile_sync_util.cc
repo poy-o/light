@@ -349,7 +349,7 @@ AutofillProfile CreateAutofillProfileFromValidSpecifics(
   std::u16string country_name_or_code =
       base::ASCIIToUTF16(specifics.address_home_country());
   std::string country_code =
-      CountryNames::GetInstance()->GetCountryCode(country_name_or_code);
+      CountryNames::GetInstance().GetCountryCode(country_name_or_code);
 
   AutofillProfile profile(specifics.guid(),
                           AutofillProfile::RecordType::kLocalOrSyncable,
@@ -649,7 +649,7 @@ AutofillProfile CreateAutofillProfileFromValidSpecifics(
   // When adding field types, ensure that they don't need to be added here and
   // update the last checked value.
   // TODO(crbug.com/359768803): Handle alternative names here.
-  static_assert(FieldType::MAX_VALID_FIELD_TYPE == 221,
+  static_assert(FieldType::MAX_VALID_FIELD_TYPE == 222,
                 "New field type needs to be reviewed for inclusion in sync");
 
   // The profile may be in a legacy state. By calling |FinalizeAfterImport()|

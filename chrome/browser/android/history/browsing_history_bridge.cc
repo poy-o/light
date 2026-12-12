@@ -59,19 +59,6 @@ int64_t TimeToJavaMs(base::Time time) {
 }  // namespace
 
 namespace jni_zero {
-template <>
-inline std::vector<int64_t> FromJniType<std::vector<int64_t>>(
-    JNIEnv* env,
-    const JavaRef<jobject>& j_object) {
-  return FromJniArray<std::vector<int64_t>>(env, j_object);
-}
-
-template <>
-inline ScopedJavaLocalRef<jobject> ToJniType<std::vector<int64_t>>(
-    JNIEnv* env,
-    const std::vector<int64_t>& vec) {
-  return ScopedJavaLocalRef<jobject>(ToJniArray(env, vec));
-}
 
 // Declared before `BrowsingHistoryBridge_jni.h`, which instantiates them, and
 // defined after it because the implementations call
@@ -166,7 +153,12 @@ void BrowsingHistoryBridge::QueryHistory(
   history::QueryOptions options;
   options.max_count = kMaxQueryCount;
   options.policy_for_404_visits = history::VisitQuery404sPolicy::kExclude404s;
-  options.duplicate_policy = history::QueryOptions::REMOVE_DUPLICATES_PER_DAY;
+  // `BrowsingHistoryService` merges same-day visits and keeps each app's visits
+  // separate. Deduplicating in the database would ignore app_id and drop the
+  // visit IDs of the merged visits.
+  // TODO(crbug.com/594396315): Removing the Chrome entry (no app_id) of a
+  // URL-day also deletes other apps' visits to that URL on that day.
+  options.duplicate_policy = history::QueryOptions::KEEP_ALL_DUPLICATES;
   options.include_user_visits = include_user_visits;
   options.include_actor_visits = include_actor_visits;
   options.app_id = app_id;

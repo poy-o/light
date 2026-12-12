@@ -30,6 +30,7 @@
 #include "ui/chromeos/styles/cros_tokens_color_mappings.h"
 #include "ui/compositor/layer.h"
 #include "ui/compositor/layer_type.h"
+#include "ui/display/screen.h"
 #include "ui/gfx/geometry/rounded_corners_f.h"
 #include "ui/views/background.h"
 #include "ui/views/controls/button/image_button.h"
@@ -40,7 +41,6 @@
 #include "ui/views/controls/menu/menu_item_view.h"
 #include "ui/views/controls/menu/menu_model_adapter.h"
 #include "ui/views/controls/menu/menu_types.h"
-#include "ui/views/highlight_border.h"
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/layout/box_layout_view.h"
 #include "ui/views/layout/fill_layout.h"
@@ -48,6 +48,7 @@
 #include "ui/views/metadata/view_factory.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/view_utils.h"
+#include "ui/wm/core/shadow_types.h"
 #include "ui/wm/core/window_animations.h"
 
 namespace ash {
@@ -105,12 +106,6 @@ InformedRestoreContentsView::InformedRestoreContentsView() :
 
   CreateChildViews();
   views::InstallCircleHighlightPathGenerator(settings_button_);
-
-  // Add a highlight border to match the Quick Settings menu, i.e.,
-  // `TrayBubbleView`.
-  SetBorder(std::make_unique<views::HighlightBorder>(
-      kContentsRounding,
-      views::HighlightBorder::Type::kHighlightBorderOnShadow));
 }
 
 InformedRestoreContentsView::~InformedRestoreContentsView() {
@@ -137,6 +132,9 @@ std::unique_ptr<views::Widget> InformedRestoreContentsView::Create(
   params.bounds = contents_bounds;
   params.init_properties_container.SetProperty(kHideInDeskMiniViewKey, true);
   params.init_properties_container.SetProperty(kOverviewUiKey, true);
+  params.init_properties_container.SetProperty(
+      wm::kWindowHighlightBorderKey, wm::HighlightBorderType::kInside);
+  params.rounded_corners = gfx::RoundedCornersF(kContentsRounding);
   params.name = "InformedRestoreWidget";
   params.parent = desks_util::GetActiveDeskContainerForRoot(root);
 
@@ -186,6 +184,8 @@ void InformedRestoreContentsView::UpdateContents() {
     icon_row_container_->RemoveChildViewT(screenshot_icon_row_view_);
     screenshot_icon_row_view_ = icon_row_container_->AddChildView(
         std::make_unique<InformedRestoreScreenshotIconRowView>(apps_infos));
+    screenshot_icon_row_view_->SetPaintToLayer();
+    screenshot_icon_row_view_->layer()->SetFillsBoundsOpaquely(false);
     UpdateIconRowClipArea();
   }
 }
@@ -412,7 +412,7 @@ void InformedRestoreContentsView::CreateChildViews() {
             .AddChildren(
                 views::Builder<views::BoxLayoutView>()
                     .CopyAddressTo(&icon_row_container_)
-                    .SetPaintToLayer()
+                    .SetPaintToLayer(ui::LAYER_NOT_DRAWN)
                     .SetOrientation(views::BoxLayout::Orientation::kVertical)
                     .AddChildren(views::Builder<views::View>().CopyAddressTo(
                         &icon_row_spacer)),
@@ -425,12 +425,13 @@ void InformedRestoreContentsView::CreateChildViews() {
 
     icon_row_container_->layer()->SetName(
         "InformedRestoreContentsView:IconRowContainer");
-    icon_row_container_->layer()->SetFillsBoundsOpaquely(false);
     icon_row_container_->layer()->SetRoundedCornerRadius(
         gfx::RoundedCornersF(informed_restore::kPreviewContainerRadius));
     screenshot_icon_row_view_ = icon_row_container_->AddChildView(
         std::make_unique<InformedRestoreScreenshotIconRowView>(
             contents_data->apps_infos));
+    screenshot_icon_row_view_->SetPaintToLayer();
+    screenshot_icon_row_view_->layer()->SetFillsBoundsOpaquely(false);
     icon_row_container_->SetFlexForView(icon_row_spacer, 1);
   }
 

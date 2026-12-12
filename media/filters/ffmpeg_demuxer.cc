@@ -516,9 +516,11 @@ void FFmpegDemuxerStream::EnqueuePacket(ScopedAVPacket packet) {
   // Treat durations under 1ms as not having duration, later stages of the
   // pipeline will then use the timestamps to estimate duration. Incorrect
   // duration information can lead to stuttering effects during seeking. See
-  // https://crbug.com/397343886.
+  // https://crbug.com/397343886. Malformed files can also produce durations
+  // that overflow to kInfiniteDuration, which are likewise ignored.
   auto d = ConvertStreamTimestamp(stream_time_base_, packet->duration);
-  buffer->set_duration(d <= base::Milliseconds(1) ? kNoTimestamp : d);
+  buffer->set_duration(
+      d <= base::Milliseconds(1) || d == kInfiniteDuration ? kNoTimestamp : d);
 
   // Note: If pts is kNoFFmpegTimestamp, stream_timestamp will be kNoTimestamp.
   const base::TimeDelta stream_timestamp =
@@ -551,6 +553,16 @@ void FFmpegDemuxerStream::EnqueuePacket(ScopedAVPacket packet) {
   }
 
   if (discard_padding) {
+    // Only keep finite front discard padding on the first packet after a start
+    // or seek; whole-packet (`kInfiniteDuration`) discards are still allowed
+    // anywhere. FFmpeg only emits finite front skip samples for the first MP4
+    // edit list (later edits use `AV_PKT_FLAG_DISCARD`). Mid-stream finite
+    // values come from negative Matroska DiscardPadding (not honored by Firefox
+    // or Safari) or chained Ogg Opus.
+    if (is_audio && last_packet_timestamp_ != kNoTimestamp &&
+        discard_padding->first != kInfiniteDuration) {
+      discard_padding->first = base::TimeDelta();
+    }
     buffer->set_discard_padding(*discard_padding);
   }
 
@@ -1908,11 +1920,23 @@ bool FFmpegDemuxer::CacheMetadataPacket(const AVPacket& packet) {
     return false;
   }
 
-  // Create a DecoderBuffer for the packet.
+  // Skip packets whose time range is unusable. A non-positive duration gives
+  // an empty interval that MetadataTrack ignores anyway, and an infinite
+  // timestamp or duration would overflow when computing the interval end.
   const AVRational& time_base = metadata_tracks_it->second.time_base;
+  const base::TimeDelta timestamp =
+      ConvertStreamTimestamp(time_base, packet.pts);
+  const base::TimeDelta duration =
+      ConvertStreamTimestamp(time_base, packet.duration);
+  if (timestamp == kNoTimestamp || timestamp == kInfiniteDuration ||
+      !duration.is_positive() || duration == kInfiniteDuration) {
+    return false;
+  }
+
+  // Create a DecoderBuffer for the packet.
   auto buffer = DecoderBuffer::CopyFrom(AVPacketData(packet));
-  buffer->set_timestamp(ConvertStreamTimestamp(time_base, packet.pts));
-  buffer->set_duration(ConvertStreamTimestamp(time_base, packet.duration));
+  buffer->set_timestamp(timestamp);
+  buffer->set_duration(duration);
 
   // Cache the metadata buffer.
   metadata_tracks_it->second.track->InsertMetadataBuffer(*buffer);

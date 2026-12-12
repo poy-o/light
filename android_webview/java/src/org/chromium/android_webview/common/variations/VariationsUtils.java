@@ -139,20 +139,34 @@ public class VariationsUtils {
     }
 
     /**
+     * Returns whether the seed file at {@code inFile} contains a legacy limited entropy
+     * randomization source. Seed files written by older Android WebView versions included this
+     * value, which is no longer written.
+     */
+    @SuppressWarnings("deprecation") // Detects a legacy limited entropy randomization source.
+    public static boolean seedFileHasLegacyLimitedEntropyRandomizationSource(File inFile) {
+        if (!inFile.exists()) return false;
+        FileInputStream in = null;
+        try {
+            in = new FileInputStream(inFile);
+            return AwVariationsSeed.parseFrom(in).hasLimitedEntropyRandomizationSource();
+        } catch (Exception e) {
+            // Could be IOException, InvalidProtocolBufferException or InvalidStateException.
+            return false;
+        } finally {
+            closeSafely(in);
+        }
+    }
+
+    /**
      * Returns true on success. {@code out} will always be closed, regardless of success.
      *
      * @param out The stream to write the seed to.
      * @param info The {@link SeedInfo} to write.
      * @param lowEntropySource The low entropy source value to embed in the seed. If -1, the field
      *     will be omitted.
-     * @param limitedEntropyRandomizationSource The limited entropy randomization source value to
-     *     embed in the seed. If null, the field will be omitted.
      */
-    public static boolean writeSeed(
-            FileOutputStream out,
-            SeedInfo info,
-            int lowEntropySource,
-            @Nullable String limitedEntropyRandomizationSource) {
+    public static boolean writeSeed(FileOutputStream out, SeedInfo info, int lowEntropySource) {
         try {
             AwVariationsSeed.Builder builder =
                     AwVariationsSeed.newBuilder()
@@ -164,9 +178,6 @@ public class VariationsUtils {
 
             if (lowEntropySource != -1) {
                 builder.setLowEntropySource(lowEntropySource);
-            }
-            if (limitedEntropyRandomizationSource != null) {
-                builder.setLimitedEntropyRandomizationSource(limitedEntropyRandomizationSource);
             }
             builder.build().writeTo(out);
             return true;

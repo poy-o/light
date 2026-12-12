@@ -50,6 +50,7 @@ class Tracker;
 @class GeminiScrollObserver;
 @class GeminiSessionMetricsManager;
 @class TabGridStateObserverBridge;
+@protocol BWGLinkOpeningDelegate;
 
 // A browser agent responsible for presenting the floaty and managing
 // its protocol handlers.
@@ -77,6 +78,9 @@ class GeminiBrowserAgent : public BrowserUserData<GeminiBrowserAgent>,
   GeminiBrowserAgent& operator=(const GeminiBrowserAgent&) = delete;
 
   ~GeminiBrowserAgent() override;
+
+  // Returns a weak pointer to this browser agent.
+  base::WeakPtr<GeminiBrowserAgent> AsWeakPtr();
 
   // Adds/removes an observer.
   void AddObserver(Observer* observer);
@@ -172,6 +176,9 @@ class GeminiBrowserAgent : public BrowserUserData<GeminiBrowserAgent>,
 
   // Returns the manager for shared tabs in the Gemini session.
   GeminiSharedTabsManager* GetSharedTabsManager();
+
+  // Returns the handler that opens links shown in Gemini.
+  id<BWGLinkOpeningDelegate> GetLinkOpeningHandler();
 
   // Called when the scene activation level changes.
   void OnSceneActivationLevelChanged(SceneActivationLevel level);

@@ -675,7 +675,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="ContextualTasks.Navigation.HttpResponseCode.ExcludeZeroStateLoads"
-    enum="HttpResponseCode" expires_after="2027-03-21">
+    enum="HttpResponseCode" expires_after="2027-06-06">
   <owner>hujasonx@google.com</owner>
   <owner>chrome-contextual-tasks-eng@google.com</owner>
   <summary>
@@ -686,7 +686,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="ContextualTasks.Navigation.NetErrorCode" enum="NetErrorCodes"
-    expires_after="2027-03-21">
+    expires_after="2027-06-06">
   <owner>hujasonx@google.com</owner>
   <owner>chrome-contextual-tasks-eng@google.com</owner>
   <summary>
@@ -1093,6 +1093,23 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="ContextualTasks.SearchJourney.EndReason.{JourneyType}"
+    enum="SearchJourneyEndReason" expires_after="2027-06-18">
+  <owner>juanmojica@google.com</owner>
+  <owner>chrome-contextual-tasks-eng@google.com</owner>
+  <summary>
+    Recorded once when an armed ABA search journey ends, for {JourneyType}.
+    Records why the journey ended (restored, expired, source tab navigated or
+    closed, replaced by a new search, intermediate tab, state cleared, cue
+    dismissed, or cue settings opened). CopyMatch and ContextMenuSearch are
+    recorded for all armed journeys, whereas query-hint slices (EduConceptual,
+    EduHomework, HowToWebApp, and NoQueryHint) are only recorded once the search
+    results page has registered restore parameters. A journey labeled with
+    several hints is recorded once for each.
+  </summary>
+  <token key="JourneyType" variants="AbaSearchJourneyType"/>
+</histogram>
+
 <histogram name="ContextualTasks.Session.Completed" enum="Boolean"
     expires_after="2027-05-09">
   <owner>sophiechang@chromium.org</owner>
@@ -1106,6 +1123,21 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="ContextualTasks.Session.Duration" units="ms"
+    expires_after="2027-12-03">
+  <owner>nguyenbryan@google.com</owner>
+  <owner>chrome-contextual-tasks-eng@google.com</owner>
+  <summary>
+    Recorded when a contextual tasks side panel session ends (when the side
+    panel is closed, expanded to a full tab, suppressed by another side panel on
+    tab switch, its associated tabs are closed or expire from the cache, or the
+    browser window is closed), across all entry points. Measures the time
+    elapsed (capped at 1 hour) from when the side panel was opened until the
+    session ended. Not recorded for sessions restored without an explicit open
+    (e.g. tab restore) or split from an already-open panel.
+  </summary>
+</histogram>
+
 <histogram name="ContextualTasks.Session.Duration.AbaOnRamp" units="ms"
     expires_after="2027-06-18">
   <owner>juanmojica@google.com</owner>
@@ -1114,6 +1146,20 @@ chromium-metrics-reviews@google.com.
     Recorded when a cobrowsing session opened via the ABA search journey
     contextual cue is closed or ended. Measures the time elapsed from when the
     side panel was opened until it was closed.
+  </summary>
+</histogram>
+
+<histogram name="ContextualTasks.Session.Duration.AiModeLinkClick" units="ms"
+    expires_after="2027-12-03">
+  <owner>nguyenbryan@google.com</owner>
+  <owner>chrome-contextual-tasks-eng@google.com</owner>
+  <summary>
+    Recorded when a contextual tasks side panel session entered via a link click
+    from AI Mode ends (when the side panel is closed, expanded to a full tab,
+    suppressed by another side panel on tab switch, its associated tabs are
+    closed or expire from the cache, or the browser window is closed). Measures
+    the time elapsed (capped at 1 hour) from when the side panel was opened
+    until the session ended.
   </summary>
 </histogram>
 
@@ -1129,6 +1175,20 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="ContextualTasks.Session.Duration.AskGoogle" units="ms"
+    expires_after="2027-12-03">
+  <owner>nguyenbryan@google.com</owner>
+  <owner>chrome-contextual-tasks-eng@google.com</owner>
+  <summary>
+    Recorded when a contextual tasks side panel session entered via an Ask
+    Google entry point ends (when the side panel is closed, expanded to a full
+    tab, suppressed by another side panel on tab switch, its associated tabs are
+    closed or expire from the cache, or the browser window is closed). Measures
+    the time elapsed (capped at 1 hour) from when the side panel was opened
+    until the session ended.
+  </summary>
+</histogram>
+
 <histogram name="ContextualTasks.Session.Duration.EphemeralToolbarButton"
     units="ms" expires_after="2027-04-15">
   <owner>dianaou@chromium.org</owner>
@@ -1138,6 +1198,36 @@ chromium-metrics-reviews@google.com.
     (unpinned) toolbar button is closed or ended. Measures the time elapsed from
     when the side panel was opened via the ephemeral toolbar button until it was
     closed.
+  </summary>
+</histogram>
+
+<histogram name="ContextualTasks.Session.Duration.LensOverlay" units="ms"
+    expires_after="2027-12-03">
+  <owner>nguyenbryan@google.com</owner>
+  <owner>chrome-contextual-tasks-eng@google.com</owner>
+  <summary>
+    Recorded when a contextual tasks side panel session entered via Lens Overlay
+    ends (when the side panel is closed, expanded to a full tab, suppressed by
+    another side panel on tab switch, its associated tabs are closed or expire
+    from the cache, or the browser window is closed). Measures the time elapsed
+    (capped at 1 hour) from when the side panel was opened until the session
+    ended.
+  </summary>
+</histogram>
+
+<histogram name="ContextualTasks.Session.Duration.Other" units="ms"
+    expires_after="2027-12-03">
+  <owner>nguyenbryan@google.com</owner>
+  <owner>chrome-contextual-tasks-eng@google.com</owner>
+  <summary>
+    Recorded when a contextual tasks side panel session whose entry source is
+    not covered by another dedicated entry-point duration histogram (including
+    sessions opened via the permanent toolbar button when Pinning v2 is
+    disabled) ends (when the side panel is closed, expanded to a full tab,
+    suppressed by another side panel on tab switch, its associated tabs are
+    closed or expire from the cache, or the browser window is closed). Measures
+    the time elapsed (capped at 1 hour) from when the side panel was opened
+    until the session ended.
   </summary>
 </histogram>
 
@@ -1177,6 +1267,59 @@ chromium-metrics-reviews@google.com.
     panel composebox during that open session. The restored AI Overview turn
     isn't a submitted query, so 0 means the side panel was closed without a
     follow-up query.
+  </summary>
+</histogram>
+
+<histogram name="ContextualTasks.SidePanel.ShownDuration.{EntryPoint}"
+    units="ms" expires_after="2027-12-10">
+  <owner>dianaou@chromium.org</owner>
+  <owner>chrome-contextual-tasks-eng@google.com</owner>
+  <summary>
+    Measures how long the contextual tasks side panel was visible (capped at 1
+    hour), for panels opened via {EntryPoint}. Timing starts when the side panel
+    becomes visible and the sample is recorded when it stops being visible, e.g.
+    when it is closed, replaced by another side panel, or hidden by switching to
+    a tab that doesn't show it. A sample is also recorded, and timing restarts,
+    when the visible side panel switches to a different task (e.g. on switching
+    to a tab with another task) or is shown again from a different entry point,
+    so one continuous side panel showing can produce several samples. Unlike
+    ContextualTasks.Session.Duration, time that the panel spends hidden in the
+    background is not counted. Uses the same bucketing as
+    SidePanel.ContextualTasks.ShownDuration and, like that histogram, is not
+    recorded when the browser window is closed while the side panel is visible.
+  </summary>
+  <token key="EntryPoint">
+    <variant name="AbaOnRamp" summary="the ABA search journey contextual cue"/>
+    <variant name="AiModeLinkClick"
+        summary="a link click from full tab AI Mode"/>
+    <variant name="AioToCobr" summary="an AI Overview link"/>
+    <variant name="AskGoogle"
+        summary="an Ask Google entry point (page context menu, app menu or
+                 homework action chip)"/>
+    <variant name="ContextualCue" summary="a contextual cue"/>
+    <variant name="EphemeralToolbarButton"
+        summary="the ephemeral (unpinned) toolbar button"/>
+    <variant name="LensOverlay" summary="the Lens overlay"/>
+    <variant name="Omnibox" summary="an omnibox entry point"/>
+    <variant name="Other"
+        summary="an entry point without a dedicated variant, or an unknown
+                 entry point (e.g. a panel restored with its tab)"/>
+    <variant name="PermanentToolbarButton"
+        summary="the permanent (pinned) toolbar button"/>
+  </token>
+</histogram>
+
+<histogram name="ContextualTasks.SidePanel.TimeFromLastLinkClickToClose"
+    units="ms" expires_after="2027-06-18">
+  <owner>nguyenbryan@google.com</owner>
+  <owner>chrome-contextual-tasks-eng@google.com</owner>
+  <summary>
+    Recorded when the user closes the contextual tasks side panel during an open
+    session in which at least one link was clicked inside the side panel.
+    Measures the elapsed wall-clock time from the most recent link click inside
+    the side panel until the user initiated closing the side panel. Not recorded
+    when no links were clicked during the session, when the side panel is hidden
+    due to a tab switch, or on non-user-initiated closes.
   </summary>
 </histogram>
 

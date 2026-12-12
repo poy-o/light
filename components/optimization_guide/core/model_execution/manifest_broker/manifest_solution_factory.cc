@@ -445,6 +445,13 @@ void ManifestSolutionFactory::OnAssetStateUpdated(bool is_initial_state) {
   }
 }
 
+bool ManifestSolutionFactory::IsAssetInitialized(
+    const std::string& asset_id) const {
+  auto it = assets_.find(asset_id);
+  return it != assets_.end() &&
+         it->second != base::unexpected(AssetUnavailableReason::kUninitialized);
+}
+
 void ManifestSolutionFactory::UnloadAsset(const std::string& asset_id) {
   // Reset all objects that depend on the asset.
   for (const auto& [model_id, recipe] : manifest_.GetRecipes().base_models()) {
@@ -622,6 +629,24 @@ ManifestSolutionFactory::GetBrokerModels() const {
   return result;
 }
 
+bool ManifestSolutionFactory::HasLoadedModel() const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  const auto is_remote_loaded = [](const auto& remote) {
+    return remote.is_bound() && remote.is_connected();
+  };
+  const auto is_model_loaded = [&](const auto& entry) {
+    return is_remote_loaded(entry.second.remote_);
+  };
+  return std::ranges::any_of(
+             base_models_,
+             [&](const auto& entry) {
+               return is_remote_loaded(entry.second.remote_) ||
+                      is_remote_loaded(entry.second.decision_remote_);
+             }) ||
+         std::ranges::any_of(adaptations_, is_model_loaded) ||
+         std::ranges::any_of(postprocessed_models_, is_model_loaded);
+}
+
 std::optional<base::FilePath> ManifestSolutionFactory::ResolveFile(
     const proto::FileReference& file) const {
   auto it = assets_.find(file.asset_id());
@@ -724,8 +749,17 @@ ManifestSolutionFactory::CreateSolutionForUseCase(
     return base::unexpected(
         OnDeviceModelEligibilityReason::kFeatureExecutionNotEnabled);
   }
+  const proto::UseCaseConfig& use_case =
+      manifest_.GetDeviceCategoryConfig().use_cases().at(use_case_name);
+  const std::string& solution_id = use_case.solution_recipe_id();
+  if (manifest_.IsSolutionQuarantined(solution_id)) {
+    return base::unexpected(
+        OnDeviceModelEligibilityReason::kFeatureExecutionNotEnabled);
+  }
   // Check that all assets are available.
   bool has_unavailable_asset = false;
+  bool has_insufficient_disk_space_asset = false;
+  bool has_metered_network_asset = false;
   for (const auto& asset : *required_assets) {
     const AssetState& state = assets_.at(asset);
     if (state.has_value()) {
@@ -735,12 +769,23 @@ ManifestSolutionFactory::CreateSolutionForUseCase(
       return base::unexpected(
           OnDeviceModelEligibilityReason::kModelAdaptationNotAvailable);
     }
+    if (state.error() == AssetUnavailableReason::kInsufficientDiskSpace) {
+      has_insufficient_disk_space_asset = true;
+    }
+    if (state.error() == AssetUnavailableReason::kMeteredNetwork) {
+      has_metered_network_asset = true;
+    }
     has_unavailable_asset = true;
   }
-  const proto::UseCaseConfig& use_case =
-      manifest_.GetDeviceCategoryConfig().use_cases().at(use_case_name);
 
   if (has_unavailable_asset) {
+    if (has_insufficient_disk_space_asset) {
+      return base::unexpected(
+          OnDeviceModelEligibilityReason::kInsufficientDiskSpace);
+    }
+    if (has_metered_network_asset) {
+      return base::unexpected(OnDeviceModelEligibilityReason::kMeteredNetwork);
+    }
     if (usage_tracker_->GetPriority(use_case_name) <
         UsageTracker::Priority::kBestEffort) {
       return base::unexpected(
@@ -749,7 +794,6 @@ ManifestSolutionFactory::CreateSolutionForUseCase(
     return base::unexpected(
         OnDeviceModelEligibilityReason::kModelToBeInstalled);
   }
-  const std::string& solution_id = use_case.solution_recipe_id();
   switch (solutions_.at(solution_id).status_) {
     case SolutionState::kNotLoaded:
     case SolutionState::kLoading:

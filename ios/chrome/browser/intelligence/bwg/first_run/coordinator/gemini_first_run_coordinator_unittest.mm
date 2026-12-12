@@ -22,7 +22,6 @@
 #import "ios/chrome/browser/intelligence/bwg/first_run/ui/gemini_consent_view_controller.h"
 #import "ios/chrome/browser/intelligence/bwg/first_run/ui/gemini_first_run_page_view_controller.h"
 #import "ios/chrome/browser/intelligence/bwg/first_run/ui/gemini_lightweight_view_controller.h"
-#import "ios/chrome/browser/intelligence/bwg/first_run/ui/gemini_visual_rich_view_controller.h"
 #import "ios/chrome/browser/intelligence/bwg/metrics/gemini_metrics.h"
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_browser_agent.h"
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_capabilities_manager_factory.h"
@@ -61,6 +60,7 @@ constexpr char kGeminiLiveFREOutcomeHistogram[] = "IOS.Gemini.Live.FREOutcome";
 class GeminiFirstRunCoordinatorTest : public PlatformTest {
  public:
   GeminiFirstRunCoordinatorTest() {
+    page_action_menu_feature_list_.InitAndEnableFeature(kPageActionMenu);
     TestProfileIOS::Builder builder;
     builder.AddTestingFactory(
         AuthenticationServiceFactory::GetInstance(),
@@ -124,10 +124,11 @@ class GeminiFirstRunCoordinatorTest : public PlatformTest {
   }
 
  protected:
+  base::test::ScopedFeatureList page_action_menu_feature_list_;
+  base::test::ScopedFeatureList feature_list_;
   web::WebTaskEnvironment task_environment_;
   IOSChromeScopedTestingLocalState scoped_testing_local_state_;
   IOSChromeScopedTestingVariationsService scoped_variations_service_;
-  base::test::ScopedFeatureList feature_list_;
   TestProfileManagerIOS profile_manager_;
   std::unique_ptr<Browser> browser_;
   raw_ptr<BrowserList> browser_list_;
@@ -203,7 +204,7 @@ TEST_F(GeminiFirstRunCoordinatorTest, ExternalAppStoreEventIPHWasTriggered) {
 
 // Tests that starting the coordinator with kLive starts the Live FRE, showing
 // only the consent step.
-TEST_F(GeminiFirstRunCoordinatorTest, TestLiveFirstRunStarts_RefactorEnabled) {
+TEST_F(GeminiFirstRunCoordinatorTest, TestLiveFirstRunStarts) {
   base_view_controller_ = [[UIViewController alloc] init];
   scoped_window_ = std::make_unique<ScopedKeyWindow>();
   [scoped_window_->Get() setRootViewController:base_view_controller_];
@@ -231,31 +232,9 @@ TEST_F(GeminiFirstRunCoordinatorTest, TestLiveFirstRunStarts_RefactorEnabled) {
   [coordinator_ stop];
 }
 
-// Tests that starting the coordinator with VisualRich experiment enabled
-// creates a GeminiVisualRichViewController step.
-TEST_F(GeminiFirstRunCoordinatorTest,
-       TestVisualRichFirstRunStarts_RefactorEnabled) {
-  feature_list_.InitAndEnableFeatureWithParameters(
-      kGeminiFREExperiment,
-      {{kGeminiFREExperimentParam, kGeminiFREExperimentParamVisualRich}});
-
-  StartCoordinatorWithEntryPoint(gemini::EntryPoint::AIHub);
-
-  GeminiFirstRunPageViewController* pageVC =
-      base::apple::ObjCCast<GeminiFirstRunPageViewController>(
-          base_view_controller_.presentedViewController);
-  ASSERT_NE(pageVC, nil);
-  ASSERT_EQ(1u, pageVC.childViewControllers.count);
-  EXPECT_TRUE([pageVC.childViewControllers.firstObject
-      isKindOfClass:[GeminiVisualRichViewController class]]);
-
-  [coordinator_ stop];
-}
-
 // Tests that starting the coordinator with default NewUser configuration
 // creates a GeminiLightweightViewController step.
-TEST_F(GeminiFirstRunCoordinatorTest,
-       TestLightweightFirstRunStarts_RefactorEnabled) {
+TEST_F(GeminiFirstRunCoordinatorTest, TestLightweightFirstRunStarts) {
   StartCoordinatorWithEntryPoint(gemini::EntryPoint::AIHub);
 
   GeminiFirstRunPageViewController* pageVC =

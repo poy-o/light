@@ -61,6 +61,20 @@ VP9 Video with Opus Audio.
 #### bear-opus.webm
 Opus Audio only WebM file.
 
+#### vorbis-midstream-discard-padding.webm
+0.3 second, 48kHz mono Vorbis-only WebM (CodecDelay 128 frames) whose 8th and
+9th blocks are BlockGroups with negative DiscardPadding of -21354167ns (1025
+frames, one more than the block) and -20833ns (1 frame). Used to verify that
+mid-stream front discard padding doesn't crash or mute playback
+(https://crbug.com/573668356). Created with:
+```
+ffmpeg -f lavfi -i "sine=frequency=440:sample_rate=48000:duration=0.3" \
+  -c:a libvorbis -b:a 64k base.webm
+```
+followed by a small EBML rewrite that turns those two SimpleBlocks into
+BlockGroup { Block, DiscardPadding } (Block flags masked to the lacing bits)
+and drops SeekHead, Cues and Void elements, since element offsets change.
+
 #### bear-vp8-webvtt.webm
 WebM VP8 video with WebVTT subtitle track.
 
@@ -117,6 +131,13 @@ ffmpeg -i bars.mp4 -ss 10 -copyts -c copy -movflags +faststart -y bars2.mp4
 #### tiny-clip.mp4
 AAC audio in MP4 container, encoded with Apple's `afconvert` in TVBR mode. It has a 2112 sample priming gap and a 644 sample remainder gap. The target audio duration is 30011 samples, but the last packet duration is not shortened in the sample table (`stts`), relying on the edit list (`elst`) for trimming. Used to test AAC end trimming.
 Source: https://jakearchibald.github.io/aac-decode-bug/tiny-clip.mp4
+
+#### infinite-packet-duration.mka
+Hand-made 100 ms, 48 kHz mono 16-bit PCM Matroska file with a 1 us timecode
+scale. The audio track sets `DefaultDuration` to 2^64 - 1000 ns and each block
+holds 2 fixed-size laces, so FFmpeg reports a packet duration of INT64_MAX.
+Used to test that invalid packet durations do not crash `AudioFileReader`
+(https://crbug.com/588533912).
 
 ### FLAC
 

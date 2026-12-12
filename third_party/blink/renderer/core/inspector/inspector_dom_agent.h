@@ -87,6 +87,7 @@ class CORE_EXPORT InspectorDOMAgent final
 
   static protocol::Response ToResponse(DummyExceptionStateForTesting&);
   static protocol::DOM::PseudoType ProtocolPseudoElementType(PseudoId);
+  // Returns kPseudoIdInvalid for unknown protocol pseudo types.
   static PseudoId ProtocolPseudoTypeToPseudoId(protocol::DOM::PseudoType);
   static protocol::DOM::ShadowRootType GetShadowRootType(ShadowRoot*);
   static protocol::DOM::CompatibilityMode GetDocumentCompatibilityMode(
@@ -370,6 +371,9 @@ class CORE_EXPORT InspectorDOMAgent final
                            base::RepeatingCallback<bool(Node*)>,
                            HeapVector<Member<Node>>* result);
 
+  // Checks that the agent is enabled and has a document, which is required
+  // by commands that operate on |document_| or use |dom_editor_|.
+  protocol::Response AssertEnabledWithDocument() const;
   protocol::Response AssertNode(int node_id, Node*&);
   protocol::Response AssertNode(const std::optional<int>& node_id,
                                 const std::optional<int>& backend_node_id,

@@ -5,6 +5,7 @@
 #ifndef COMPONENTS_PASSWORD_MANAGER_CORE_BROWSER_SHARING_PASSWORD_RECEIVER_SERVICE_IMPL_H_
 #define COMPONENTS_PASSWORD_MANAGER_CORE_BROWSER_SHARING_PASSWORD_RECEIVER_SERVICE_IMPL_H_
 
+#include <cstddef>
 #include <memory>
 #include <vector>
 
@@ -21,6 +22,10 @@
 #include "components/sync/service/sync_service_observer.h"
 
 namespace password_manager {
+
+// Maximum number of credential elements accepted in a single incoming password
+// sharing invitation.
+inline constexpr size_t kMaxSharedCredentialsPerInvitation = 100;
 
 class PasswordStoreInterface;
 class IncomingPasswordSharingInvitationSyncBridge;
@@ -51,6 +56,10 @@ class ProcessIncomingSharingInvitationTask : public PasswordStoreConsumer {
       PasswordStoreInterface* store,
       base::expected<std::vector<StoredCredential>, PasswordStoreBackendError>
           results_or_error) override;
+
+  // Invokes `done_processing_invitation_callback_` when the store write
+  // finishes.
+  void OnPasswordStoreWriteCompleted();
 
   // The incoming credentials that are being processed by this task.
   PasswordForm incoming_credentials_;
@@ -107,6 +116,8 @@ class PasswordReceiverServiceImpl : public PasswordReceiverService,
   // the vector and the corresponding task object is destroyed.
   std::vector<std::unique_ptr<ProcessIncomingSharingInvitationTask>>
       process_invitations_tasks_;
+
+  base::WeakPtrFactory<PasswordReceiverServiceImpl> weak_ptr_factory_{this};
 };
 
 }  // namespace password_manager

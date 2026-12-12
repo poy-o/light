@@ -314,6 +314,12 @@ class CORE_EXPORT DisplayLockUtilities {
   static void ElementLostFocus(Element*);
   static void ElementGainedFocus(Element*);
 
+  // Inserts inclusive ancestor display-lock contexts of `node` into
+  // `out_contexts` without clearing existing elements.
+  static void CollectInclusiveAncestorDisplayLocks(
+      const Node& node,
+      HeapHashSet<Member<DisplayLockContext>>& out_contexts);
+
   // Returns true if the selection changed functions need to be called.
   static bool NeedsSelectionChangedUpdate(const Document& document);
   static void SelectionChanged(const EphemeralRangeInFlatTree& old_selection,
@@ -346,6 +352,11 @@ class CORE_EXPORT DisplayLockUtilities {
   //
   // See StyleEngine::style_recalc_root_.
   static bool IsPotentialStyleRecalcRoot(const Node& node);
+
+  // Notifies inclusive display-lock ancestors that a size container skipped
+  // style recalc and therefore requires layout to reach it in order to resume
+  // style.
+  static void NotifyStyleWasSkippedForContainer(const Node& node);
 
  private:
   static bool IsDisplayLockedPreventingPaintUnmemoized(const Node& node,

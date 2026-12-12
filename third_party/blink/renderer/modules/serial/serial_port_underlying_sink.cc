@@ -5,11 +5,14 @@
 #include "third_party/blink/renderer/modules/serial/serial_port_underlying_sink.h"
 
 #include "base/numerics/safe_conversions.h"
+#include "base/task/single_thread_task_runner.h"
+#include "third_party/blink/public/platform/task_type.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
 #include "third_party/blink/renderer/bindings/core/v8/to_v8_traits.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_throw_dom_exception.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_union_arraybuffer_arraybufferview.h"
 #include "third_party/blink/renderer/core/dom/abort_signal.h"
+#include "third_party/blink/renderer/core/execution_context/execution_context.h"
 #include "third_party/blink/renderer/core/streams/writable_stream_default_controller.h"
 #include "third_party/blink/renderer/core/typed_arrays/dom_array_buffer_util.h"
 #include "third_party/blink/renderer/modules/serial/serial_port.h"
@@ -26,7 +29,10 @@ SerialPortUnderlyingSink::SerialPortUnderlyingSink(
     SerialPort* serial_port,
     mojo::ScopedDataPipeProducerHandle handle)
     : data_pipe_(std::move(handle)),
-      watcher_(FROM_HERE, mojo::SimpleWatcher::ArmingPolicy::MANUAL),
+      watcher_(FROM_HERE,
+               mojo::SimpleWatcher::ArmingPolicy::MANUAL,
+               serial_port->GetExecutionContext()->GetTaskRunner(
+                   TaskType::kMiscPlatformAPI)),
       serial_port_(serial_port) {
   watcher_.Watch(data_pipe_.get(), MOJO_HANDLE_SIGNAL_WRITABLE,
                  MOJO_TRIGGER_CONDITION_SIGNALS_SATISFIED,
@@ -139,33 +145,32 @@ void SerialPortUnderlyingSink::SignalError(SerialSendError error) {
   data_pipe_.reset();
   abort_handle_.Clear();
 
-  ScriptState* script_state = pending_operation_
-                                  ? pending_operation_->GetScriptState()
-                                  : script_state_.Get();
-  ScriptState::Scope script_state_scope(script_state_);
-
-  v8::Isolate* isolate = script_state->GetIsolate();
-  v8::Local<v8::Value> exception;
+  DOMExceptionCode code;
+  const char* message;
   switch (error) {
     case SerialSendError::NONE:
       NOTREACHED();
     case SerialSendError::DISCONNECTED:
-      exception = V8ThrowDOMException::CreateOrDie(
-          isolate, DOMExceptionCode::kNetworkError,
-          "The device has been lost.");
+      code = DOMExceptionCode::kNetworkError;
+      message = "The device has been lost.";
       break;
     case SerialSendError::SYSTEM_ERROR:
-      exception = V8ThrowDOMException::CreateOrDie(
-          isolate, DOMExceptionCode::kUnknownError,
-          "An unknown system error has occurred.");
+      code = DOMExceptionCode::kUnknownError;
+      message = "An unknown system error has occurred.";
       break;
   }
 
   if (pending_operation_) {
-    pending_operation_->Reject(exception);
+    pending_operation_->RejectWithDOMException(code, message);
     pending_operation_ = nullptr;
   } else {
-    controller_->error(script_state_, ScriptValue(isolate, exception));
+    ScriptState::Scope script_state_scope(script_state_);
+    v8::Isolate* isolate = script_state_->GetIsolate();
+    v8::Local<v8::Value> exception =
+        V8ThrowDOMException::CreateOrEmpty(isolate, code, message);
+    if (!exception.IsEmpty()) {
+      controller_->error(script_state_, ScriptValue(isolate, exception));
+    }
   }
 
   serial_port_->UnderlyingSinkClosed();

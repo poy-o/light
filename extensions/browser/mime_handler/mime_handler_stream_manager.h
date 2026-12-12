@@ -280,6 +280,11 @@ class MimeHandlerStreamManager
   // predicate.
   std::optional<ExtensionId> GetTopLevelHandlerExtensionId() const;
 
+  // Returns true while `render_frame_host`, or an embedder frame that contains
+  // it, reloads because the handler extension of its stream has unloaded.
+  bool IsReloadingForUnloadedHandler(
+      const content::RenderFrameHost* render_frame_host) const;
+
   // Returns whether there's an unclaimed stream info with the default embedder
   // host info.
   bool ContainsUnclaimedStreamInfo(
@@ -306,11 +311,6 @@ class MimeHandlerStreamManager
   void OnExtensionUnloaded(content::BrowserContext* browser_context,
                            const Extension* extension,
                            UnloadedExtensionReason reason) override;
-
-  // For testing only. Mark an unclaimed stream info with the same frame tree
-  // node ID as `embedder_host` as claimed by `embedder_host`. Callers must
-  // ensure such a stream info exists before calling this.
-  void ClaimStreamInfoForTesting(content::RenderFrameHost* embedder_host);
 
   // For testing only. Returns a pointer to the StreamInfo claimed by
   // `embedder_host`, or nullptr if there is no claimed stream.
@@ -386,7 +386,8 @@ class MimeHandlerStreamManager
     // document up.
     kNativeOnly,
     // Any handler, picked as for a new navigation, because the handler
-    // extension unloaded.
+    // extension unloaded. The viewer's beforeunload prompt is skipped, see
+    // `IsReloadingForUnloadedHandler()`.
     kAny,
   };
 
@@ -399,6 +400,9 @@ class MimeHandlerStreamManager
     // The only navigation allowed to take `response` and clear the
     // registration. Unset until the fallback navigation is started.
     std::optional<int64_t> navigation_id;
+    // Tracks whether the fallback navigation is still alive, since a navigation
+    // canceled at a beforeunload prompt never fires `DidFinishNavigation()`.
+    base::WeakPtr<content::NavigationHandle> navigation;
     AllowedHandlers allowed_handlers = AllowedHandlers::kNativeOnly;
   };
 
@@ -417,13 +421,6 @@ class MimeHandlerStreamManager
    private:
     const base::WeakPtr<MimeHandlerStreamManager> manager_;
   };
-
-  // Mark an unclaimed stream info with the same frame tree node ID as
-  // `embedder_host` as claimed by `embedder_host`. Returns a pointer to the
-  // claimed stream info. Callers must ensure such a stream info exists with
-  // `ContainsUnclaimedStreamInfo()` before calling this.
-  extensions::StreamInfo* ClaimStreamInfo(
-      content::RenderFrameHost* embedder_host);
 
   // Deletes the claimed stream info associated with `embedder_host`, and
   // deletes `this` if there are no remaining stream infos.

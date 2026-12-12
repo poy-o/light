@@ -6,6 +6,7 @@
 #define CHROME_BROWSER_UI_LENS_LENS_OVERLAY_CONTROLLER_H_
 
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -614,6 +615,7 @@ class LensOverlayController : public OverlayBaseController,
   bool IsSelectedRegionOnlyMode();
 
   // OverlayBaseController overrides:
+  std::unique_ptr<content::WebContents> CreateOverlayWebContents() override;
   void RequestSyncClose(DismissalSource source) override;
   GURL GetInitialURL() override;
   void NotifyIsOverlayShowing(bool is_showing) override;
@@ -668,11 +670,6 @@ class LensOverlayController : public OverlayBaseController,
   // Gets the ui scale factor of the page.
   float GetUiScaleFactor();
 
-  // Suggest a name for the save as image feature incorporating the hostname of
-  // the page. Protocol, TLD, etc are not taken into consideration. Duplicate
-  // names get automatic suffixes.
-  static const std::u16string GetFilenameForURL(const GURL& url);
-
   // lens::mojom::LensPageHandler overrides.
   void ActivityRequestedByOverlay(
       ui::mojom::ClickModifiersPtr click_modifiers) override;
@@ -714,7 +711,6 @@ class LensOverlayController : public OverlayBaseController,
       lens::mojom::UserAction user_action) override;
   void RecordLensOverlaySemanticEvent(
       lens::mojom::SemanticEvent event) override;
-  void SaveAsImage(lens::mojom::CenterRotatedBoxPtr region) override;
   void FetchSupportedLanguages(
       FetchSupportedLanguagesCallback callback) override;
   void FinishReshowOverlay() override;

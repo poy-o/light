@@ -31,6 +31,7 @@
 #include "base/values.h"
 #import "chrome/browser/enterprise/platform_auth/extensible_enterprise_sso_entra.h"
 #include "chrome/browser/enterprise/platform_auth/extensible_enterprise_sso_metadata.h"
+#import "chrome/browser/enterprise/platform_auth/extensible_enterprise_sso_ping.h"
 #include "chrome/browser/enterprise/platform_auth/extensible_enterprise_sso_prefs_handler.h"
 #include "chrome/browser/enterprise/platform_auth/platform_auth_features.h"
 #include "chrome/browser/enterprise/platform_auth/platform_auth_provider_manager.h"
@@ -78,6 +79,38 @@
 
 @end
 
+// Test subclass of `SSOServicePingAuthControllerDelegate` that completes
+// synchronously on the main thread without creating a real
+// `ASAuthorizationController`.
+@interface ExtensibleEnterpriseSSOTestPingDelegate
+    : SSOServicePingAuthControllerDelegate
+@property(nonatomic, strong) ASAuthorization* authorization;
+@property(nonatomic, strong) NSError* error;
+@property(nonatomic, assign, readonly) BOOL performedRequest;
+@end
+
+@implementation ExtensibleEnterpriseSSOTestPingDelegate
+
+@synthesize authorization = _authorization;
+@synthesize error = _error;
+@synthesize performedRequest = _performedRequest;
+
+- (void)performRequest {
+  _performedRequest = YES;
+  EXPECT_TRUE(NSThread.isMainThread);
+  ASAuthorizationController* no_controller = nil;
+  if (self.authorization) {
+    [self authorizationController:no_controller
+        didCompleteWithAuthorization:self.authorization];
+  } else {
+    NSError* error = self.error;
+    ASSERT_TRUE(error);
+    [self authorizationController:no_controller didCompleteWithError:error];
+  }
+}
+
+@end
+
 namespace enterprise_auth {
 
 namespace {
@@ -93,6 +126,18 @@ constexpr char kSupportedSuccessDurationHistogram[] =
     "Enterprise.ExtensibleEnterpriseSSO.Supported.Success.Duration";
 constexpr char kSupportedFailureDurationHistogram[] =
     "Enterprise.ExtensibleEnterpriseSSO.Supported.Failure.Duration";
+constexpr char kEntraResultHistogram[] =
+    "Enterprise.ExtensibleEnterpriseSSO.Entra.Result";
+constexpr char kEntraSuccessDurationHistogram[] =
+    "Enterprise.ExtensibleEnterpriseSSO.Entra.Success.Duration";
+constexpr char kEntraFailureDurationHistogram[] =
+    "Enterprise.ExtensibleEnterpriseSSO.Entra.Failure.Duration";
+constexpr char kPingResultHistogram[] =
+    "Enterprise.ExtensibleEnterpriseSSO.Ping.Result";
+constexpr char kPingSuccessDurationHistogram[] =
+    "Enterprise.ExtensibleEnterpriseSSO.Ping.Success.Duration";
+constexpr char kPingFailureDurationHistogram[] =
+    "Enterprise.ExtensibleEnterpriseSSO.Ping.Failure.Duration";
 constexpr char kFailureReasonHistogram[] =
     "Enterprise.ExtensibleEnterpriseSSO.Failure.Reason";
 
@@ -208,6 +253,38 @@ class ExtensibleEnterpriseSSOProviderMacTest : public testing::Test {
                 initWithAuthorizationSingleSignOnProvider:[OCMArg any]])
         .andReturn(delegate);
     return delegate;
+  }
+
+  // Makes the provider's `[[SSOServicePingAuthControllerDelegate alloc]
+  // initWithAuthorizationSingleSignOnProvider:]` return the returned delegate,
+  // which fails its request unless an `authorization` is set on it.
+  ExtensibleEnterpriseSSOTestPingDelegate* StubPingDelegate() {
+    ExtensibleEnterpriseSSOTestPingDelegate* delegate =
+        [[ExtensibleEnterpriseSSOTestPingDelegate alloc]
+            initWithAuthorizationSingleSignOnProvider:mock_provider_class_];
+    delegate.error = [NSError errorWithDomain:@"domain" code:0 userInfo:@{}];
+    id mock_delegate_class =
+        ClassMock([SSOServicePingAuthControllerDelegate class]);
+    OCMStub([mock_delegate_class alloc]).andReturn(mock_delegate_class);
+    OCMStub([mock_delegate_class
+                initWithAuthorizationSingleSignOnProvider:[OCMArg any]])
+        .andReturn(delegate);
+    return delegate;
+  }
+
+  // Returns an authorization whose credential's response has `header_fields`.
+  ASAuthorization* MockAuthorization(NSDictionary* header_fields) {
+    NSHTTPURLResponse* response = [[NSHTTPURLResponse alloc]
+         initWithURL:[NSURL URLWithString:@"https://www.example.com/"]
+          statusCode:200
+         HTTPVersion:@"HTTP/1.1"
+        headerFields:header_fields];
+    id mock_credential =
+        ClassMock([ASAuthorizationSingleSignOnCredential class]);
+    OCMStub([mock_credential authenticatedResponse]).andReturn(response);
+    id mock_authorization = ClassMock([ASAuthorization class]);
+    OCMStub([mock_authorization credential]).andReturn(mock_credential);
+    return mock_authorization;
   }
 
   id ClassMock(Class cls) {
@@ -473,6 +550,10 @@ TEST_F(ExtensibleEnterpriseSSOProviderMacTest,
   histogram_tester_.ExpectTotalCount(kSupportedSuccessDurationHistogram, 1);
   histogram_tester_.ExpectTotalCount(kSupportedFailureDurationHistogram, 0);
   histogram_tester_.ExpectUniqueSample(kSupportedResultHistogram, true, 1);
+  histogram_tester_.ExpectUniqueSample(kEntraResultHistogram, true, 1);
+  histogram_tester_.ExpectTotalCount(kEntraSuccessDurationHistogram, 1);
+  histogram_tester_.ExpectTotalCount(kEntraFailureDurationHistogram, 0);
+  histogram_tester_.ExpectTotalCount(kPingResultHistogram, 0);
 }
 
 TEST_F(ExtensibleEnterpriseSSOProviderMacTest,
@@ -704,6 +785,10 @@ TEST_F(ExtensibleEnterpriseSSOProviderMacPingSsoTest,
   EXPECT_TRUE(delegate.performedRequest);
   histogram_tester_.ExpectTotalCount(kFailureReasonHistogram, 0);
   histogram_tester_.ExpectUniqueSample(kSupportedResultHistogram, false, 1);
+  histogram_tester_.ExpectUniqueSample(kEntraResultHistogram, false, 1);
+  histogram_tester_.ExpectTotalCount(kEntraFailureDurationHistogram, 1);
+  histogram_tester_.ExpectTotalCount(kEntraSuccessDurationHistogram, 0);
+  histogram_tester_.ExpectTotalCount(kPingResultHistogram, 0);
 }
 
 TEST_F(ExtensibleEnterpriseSSOProviderMacPingSsoTest,
@@ -724,16 +809,44 @@ TEST_F(ExtensibleEnterpriseSSOProviderMacPingSsoTest,
   EXPECT_FALSE(delegate.performedRequest);
   histogram_tester_.ExpectTotalCount(kFailureReasonHistogram, 0);
   histogram_tester_.ExpectUniqueSample(kSupportedResultHistogram, false, 1);
+  histogram_tester_.ExpectTotalCount(kEntraResultHistogram, 0);
+  histogram_tester_.ExpectTotalCount(kPingResultHistogram, 0);
 }
 
 TEST_F(ExtensibleEnterpriseSSOProviderMacPingSsoTest,
-       PingMdmConfigDoesNotInvokeEntraDelegate) {
+       PingMdmConfigInvokesPingDelegateOnly) {
   SetConfiguredMdmConfig(kPingSsoTeamId, kPingSsoExtensionId, {kExampleUrl});
   SetEnabledIdps({kPingIdentityProvider, kMicrosoftIdentityProvider});
   StubCanPerformAuthorization(/*result=*/YES,
                               /*fail_on_main_thread=*/true,
                               /*wait_for_allow_check=*/false);
-  ExtensibleEnterpriseSSOTestEntraDelegate* delegate = StubEntraDelegate();
+  ExtensibleEnterpriseSSOTestEntraDelegate* entra_delegate =
+      StubEntraDelegate();
+  ExtensibleEnterpriseSSOTestPingDelegate* ping_delegate = StubPingDelegate();
+
+  ExtensibleEnterpriseSSOProvider provider;
+  base::test::TestFuture<net::HttpRequestHeaders> headers_future;
+  provider.GetData(GURL(kExampleUrl), headers_future.GetCallback());
+
+  EXPECT_TRUE(headers_future.Get().IsEmpty());
+  EXPECT_FALSE(entra_delegate.performedRequest);
+  EXPECT_TRUE(ping_delegate.performedRequest);
+  histogram_tester_.ExpectTotalCount(kFailureReasonHistogram, 0);
+  histogram_tester_.ExpectUniqueSample(kSupportedResultHistogram, false, 1);
+  histogram_tester_.ExpectUniqueSample(kPingResultHistogram, false, 1);
+  histogram_tester_.ExpectTotalCount(kPingFailureDurationHistogram, 1);
+  histogram_tester_.ExpectTotalCount(kPingSuccessDurationHistogram, 0);
+  histogram_tester_.ExpectTotalCount(kEntraResultHistogram, 0);
+}
+
+TEST_F(ExtensibleEnterpriseSSOProviderMacPingSsoTest,
+       PingMdmConfigBlockedByPolicySkipsDelegate) {
+  SetConfiguredMdmConfig(kPingSsoTeamId, kPingSsoExtensionId, {kExampleUrl});
+  SetEnabledIdps({kMicrosoftIdentityProvider});
+  StubCanPerformAuthorization(/*result=*/YES,
+                              /*fail_on_main_thread=*/true,
+                              /*wait_for_allow_check=*/false);
+  ExtensibleEnterpriseSSOTestPingDelegate* delegate = StubPingDelegate();
 
   ExtensibleEnterpriseSSOProvider provider;
   base::test::TestFuture<net::HttpRequestHeaders> headers_future;
@@ -741,8 +854,65 @@ TEST_F(ExtensibleEnterpriseSSOProviderMacPingSsoTest,
 
   EXPECT_TRUE(headers_future.Get().IsEmpty());
   EXPECT_FALSE(delegate.performedRequest);
-  histogram_tester_.ExpectTotalCount(kFailureReasonHistogram, 0);
   histogram_tester_.ExpectUniqueSample(kSupportedResultHistogram, false, 1);
+  histogram_tester_.ExpectTotalCount(kPingResultHistogram, 0);
+  histogram_tester_.ExpectTotalCount(kEntraResultHistogram, 0);
+}
+
+TEST_F(ExtensibleEnterpriseSSOProviderMacPingSsoTest,
+       PingResponseHeadersAreReturned) {
+  SetConfiguredMdmConfig(kPingSsoTeamId, kPingSsoExtensionId, {kExampleUrl});
+  SetEnabledIdps({kPingIdentityProvider});
+  StubCanPerformAuthorization(/*result=*/YES,
+                              /*fail_on_main_thread=*/true,
+                              /*wait_for_allow_check=*/false);
+  ExtensibleEnterpriseSSOTestPingDelegate* delegate = StubPingDelegate();
+  delegate.authorization = MockAuthorization(@{
+    @"chrome_sso_protocol_ver" : @"1",
+    @"chrome_sso_auth_headers" : @"{\"x-auth-header\": \"auth_header_value\"}",
+  });
+
+  ExtensibleEnterpriseSSOProvider provider;
+  base::test::TestFuture<net::HttpRequestHeaders> headers_future;
+  provider.GetData(GURL(kExampleUrl), headers_future.GetCallback());
+
+  const net::HttpRequestHeaders& headers = headers_future.Get();
+  EXPECT_EQ(headers.GetHeaderVector().size(), 1u);
+  EXPECT_EQ(headers.GetHeader("x-auth-header"), "auth_header_value");
+  histogram_tester_.ExpectTotalCount(kFailureReasonHistogram, 0);
+  histogram_tester_.ExpectUniqueSample(kSupportedResultHistogram, true, 1);
+  histogram_tester_.ExpectTotalCount(kSupportedSuccessDurationHistogram, 1);
+  histogram_tester_.ExpectUniqueSample(kPingResultHistogram, true, 1);
+  histogram_tester_.ExpectTotalCount(kPingSuccessDurationHistogram, 1);
+  histogram_tester_.ExpectTotalCount(kPingFailureDurationHistogram, 0);
+  histogram_tester_.ExpectTotalCount(kEntraResultHistogram, 0);
+}
+
+TEST_F(ExtensibleEnterpriseSSOProviderMacPingSsoTest,
+       PingResponseWithErrorIsRecordedAsFailure) {
+  SetConfiguredMdmConfig(kPingSsoTeamId, kPingSsoExtensionId, {kExampleUrl});
+  SetEnabledIdps({kPingIdentityProvider});
+  StubCanPerformAuthorization(/*result=*/YES,
+                              /*fail_on_main_thread=*/true,
+                              /*wait_for_allow_check=*/false);
+  ExtensibleEnterpriseSSOTestPingDelegate* delegate = StubPingDelegate();
+  delegate.authorization = MockAuthorization(@{
+    @"chrome_sso_protocol_ver" : @"1",
+    @"chrome_sso_auth_headers" : @"{\"x-auth-header\": \"auth_header_value\"}",
+    @"chrome_sso_error" : @"error_message",
+  });
+
+  ExtensibleEnterpriseSSOProvider provider;
+  base::test::TestFuture<net::HttpRequestHeaders> headers_future;
+  provider.GetData(GURL(kExampleUrl), headers_future.GetCallback());
+
+  EXPECT_TRUE(headers_future.Get().IsEmpty());
+  EXPECT_TRUE(delegate.performedRequest);
+  histogram_tester_.ExpectUniqueSample(kSupportedResultHistogram, false, 1);
+  histogram_tester_.ExpectTotalCount(kSupportedFailureDurationHistogram, 1);
+  histogram_tester_.ExpectUniqueSample(kPingResultHistogram, false, 1);
+  histogram_tester_.ExpectTotalCount(kPingFailureDurationHistogram, 1);
+  histogram_tester_.ExpectTotalCount(kPingSuccessDurationHistogram, 0);
 }
 
 TEST_F(ExtensibleEnterpriseSSOProviderMacPingSsoTest,
@@ -762,6 +932,8 @@ TEST_F(ExtensibleEnterpriseSSOProviderMacPingSsoTest,
   EXPECT_FALSE(delegate.performedRequest);
   histogram_tester_.ExpectTotalCount(kFailureReasonHistogram, 0);
   histogram_tester_.ExpectUniqueSample(kSupportedResultHistogram, false, 1);
+  histogram_tester_.ExpectTotalCount(kEntraResultHistogram, 0);
+  histogram_tester_.ExpectTotalCount(kPingResultHistogram, 0);
 }
 
 TEST_F(ExtensibleEnterpriseSSOProviderMacPingSsoTest,

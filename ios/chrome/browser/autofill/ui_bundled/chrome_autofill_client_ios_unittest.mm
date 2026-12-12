@@ -47,6 +47,7 @@
 #import "components/infobars/core/infobar_manager.h"
 #import "components/optimization_guide/proto/features/common_quality_data.pb.h"
 #import "components/personal_context/core/mock_personal_context_eligibility_service.h"
+#import "components/security_state/core/security_state.h"
 #import "components/signin/public/identity_manager/account_capabilities_test_mutator.h"
 #import "components/signin/public/identity_manager/identity_manager.h"
 #import "components/signin/public/identity_manager/identity_test_utils.h"
@@ -60,7 +61,6 @@
 #import "ios/chrome/browser/intelligence/actor/public/actor_control_state.h"
 #import "ios/chrome/browser/intelligence/bwg/model/fake_gemini_service.h"
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_service_factory.h"
-#import "ios/chrome/browser/intelligence/bwg/utils/gemini_prefs.h"
 #import "ios/chrome/browser/intelligence/features/features.h"
 #import "ios/chrome/browser/intelligence/proto_wrappers/page_context_extractor_java_script_feature.h"
 #import "ios/chrome/browser/personal_context/model/ios_personal_context_eligibility_service_factory.h"
@@ -85,6 +85,10 @@
 #import "ios/chrome/test/ios_chrome_scoped_testing_local_state.h"
 #import "ios/web/public/js_messaging/content_world.h"
 #import "ios/web/public/js_messaging/web_frames_manager.h"
+#import "ios/web/public/navigation/navigation_item.h"
+#import "ios/web/public/security/security_style.h"
+#import "ios/web/public/security/ssl_status.h"
+#import "ios/web/public/test/fakes/fake_navigation_manager.h"
 #import "ios/web/public/test/fakes/fake_web_frame.h"
 #import "ios/web/public/test/fakes/fake_web_frames_manager.h"
 #import "ios/web/public/test/fakes/fake_web_state.h"
@@ -164,8 +168,8 @@ class ChromeAutofillClientIOSTest : public PlatformTest {
           auto service = std::make_unique<
               testing::NiceMock<MockPersonalContextEligibilityService>>();
           ON_CALL(*service, GetEligibilityState())
-              .WillByDefault(
-                  testing::Return(PersonalContextEligibilityState::kEligible));
+              .WillByDefault(testing::Return(
+                  PersonalContextEligibilityState::kDisabledNotEligible));
           return service;
         }));
     profile_ = profile_manager_.AddProfileWithBuilder(std::move(builder));
@@ -1026,19 +1030,23 @@ TEST_F(ChromeAutofillClientIOSTest,
   EXPECT_OCMOCK_VERIFY(mock_form_input_accessory_handler);
 }
 
-// Test that `GetPersonalContextEligibilityState` requires Gemini consent.
-TEST_F(ChromeAutofillClientIOSTest,
-       GetPersonalContextEligibilityStateRequiresConsent) {
+// Test that `GetPersonalContextEligibilityState` delegates to
+// `PersonalContextEligibilityService`.
+TEST_F(ChromeAutofillClientIOSTest, GetPersonalContextEligibilityState) {
+  auto* mock_eligibility_service =
+      static_cast<MockPersonalContextEligibilityService*>(
+          IOSPersonalContextEligibilityServiceFactory::GetForProfile(
+              profile()));
+  ASSERT_TRUE(mock_eligibility_service);
+
   EXPECT_EQ(client().GetPersonalContextEligibilityState(),
             PersonalContextEligibilityState::kDisabledNotEligible);
 
-  gemini::UpdateUserConsentPrefs(true, profile()->GetPrefs());
+  ON_CALL(*mock_eligibility_service, GetEligibilityState())
+      .WillByDefault(
+          testing::Return(PersonalContextEligibilityState::kEligible));
   EXPECT_EQ(client().GetPersonalContextEligibilityState(),
             PersonalContextEligibilityState::kEligible);
-
-  gemini::UpdateUserConsentPrefs(false, profile()->GetPrefs());
-  EXPECT_EQ(client().GetPersonalContextEligibilityState(),
-            PersonalContextEligibilityState::kDisabledNotEligible);
 }
 
 // Tests that `ShowAutofillSuggestions`, `UpdateAutofillSuggestions`, and
@@ -1239,6 +1247,43 @@ TEST_F(ChromeAutofillClientIOSTest,
   client().HideSuggestions(SuggestionHidingReason::kUserAborted,
                            FillingProduct::kAddress);
   EXPECT_FALSE(client().suggestion_controller().is_showing());
+}
+
+// Tests that `GetSecurityLevelForUmaHistograms()` uses the committed item
+// rather than the visible item.
+TEST_F(ChromeAutofillClientIOSTest,
+       GetSecurityLevelForUmaHistogramsUsesCommittedItem) {
+  // Declared before `fake_web_state` so items outlive `FakeNavigationManager`.
+  auto http_item = web::NavigationItem::Create();
+  http_item->SetURL(GURL("http://example.test"));
+  http_item->GetSSL().security_style = web::SECURITY_STYLE_UNAUTHENTICATED;
+  auto blank_item = web::NavigationItem::Create();
+
+  web::FakeWebState fake_web_state;
+  fake_web_state.SetBrowserState(profile());
+  for (auto content_world : {web::ContentWorld::kIsolatedWorld,
+                             web::ContentWorld::kPageContentWorld}) {
+    fake_web_state.SetWebFramesManager(
+        content_world, std::make_unique<web::FakeWebFramesManager>());
+  }
+  auto navigation_manager = std::make_unique<web::FakeNavigationManager>();
+  web::FakeNavigationManager* navigation_manager_ptr = navigation_manager.get();
+  fake_web_state.SetNavigationManager(std::move(navigation_manager));
+  InfoBarManagerImpl::CreateForWebState(&fake_web_state);
+
+  WithFakedFromWebState<ChromeAutofillClientIOS> fake_client(
+      profile(), &fake_web_state,
+      InfoBarManagerImpl::FromWebState(&fake_web_state), /*bridge=*/nil);
+
+  navigation_manager_ptr->SetLastCommittedItem(http_item.get());
+  navigation_manager_ptr->SetVisibleItem(blank_item.get());
+  EXPECT_EQ(fake_client.GetSecurityLevelForUmaHistograms(),
+            security_state::WARNING);
+
+  navigation_manager_ptr->SetLastCommittedItem(blank_item.get());
+  navigation_manager_ptr->SetVisibleItem(http_item.get());
+  EXPECT_EQ(fake_client.GetSecurityLevelForUmaHistograms(),
+            security_state::NONE);
 }
 
 class ChromeAutofillClientIOSPrivatePassRecordTypeTest

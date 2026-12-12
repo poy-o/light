@@ -5,6 +5,7 @@
 #include "chrome/browser/glic/host/glic_annotation_manager.h"
 
 #include <memory>
+#include <optional>
 
 #include "base/callback_list.h"
 #include "base/notreached.h"
@@ -15,7 +16,6 @@
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/time/time.h"
-#include "chrome/browser/glic/glic_metrics.h"
 #include "chrome/browser/glic/host/context/glic_focused_browser_manager_impl.h"
 #include "chrome/browser/glic/host/context/glic_page_context_fetcher.h"
 #include "chrome/browser/glic/host/glic.mojom-shared.h"
@@ -37,6 +37,7 @@
 #include "mojo/public/cpp/system/message_pipe.h"
 #include "pdf/buildflags.h"
 #include "services/service_manager/public/cpp/interface_provider.h"
+#include "third_party/blink/public/common/dom/dom_node_id.h"
 #include "third_party/blink/public/mojom/annotation/annotation.mojom-test-utils.h"
 #include "ui/base/interaction/element_identifier.h"
 #include "ui/base/interaction/element_tracker.h"
@@ -121,7 +122,8 @@ class FakeAnnotationAgentContainer
       mojo::PendingReceiver<blink::mojom::AnnotationAgent> agent_receiver,
       blink::mojom::AnnotationType type,
       const blink::mojom::SelectorPtr selector,
-      std::optional<int> search_range_start_node_id) override {
+      const std::optional<blink::DOMNodeIdType>& search_range_start_node_id)
+      override {
     if (agent_receiver_.is_bound()) {
       agent_disconnected_ = false;
       agent_receiver_.reset();
@@ -243,7 +245,8 @@ class GlicAnnotationManagerUiTestBase : public InteractiveGlicTest {
                 run_loop.Quit();
               }),
           /*progress_listener=*/nullptr,
-          /*is_screenshot_annotated=*/false);
+          /*is_screenshot_annotated=*/false,
+          UrlChangePolicy::kAllowSameDocument);
 
       run_loop.Run();
     }));
@@ -728,13 +731,10 @@ class MAYBE_GlicAnnotationManagerUiTest
   }
   ~MAYBE_GlicAnnotationManagerUiTest() override = default;
 
-  // Mirrors the metrics calls made by GlicWebClientHandler.
+  // Reports submitted user input to the instance metrics.
   void OnUserInputSubmitted(
       mojom::WebClientMode mode,
       mojom::PromptType prompt_type = mojom::PromptType::kUnspecified) {
-    GlicKeyedServiceFactory::GetGlicKeyedService(browser()->GetProfile())
-        ->metrics()
-        ->OnUserInputSubmitted();
     GetGlicInstanceImpl()->instance_metrics().OnUserInputSubmitted(mode,
                                                                    prompt_type);
   }
@@ -1320,13 +1320,6 @@ IN_PROC_BROWSER_TEST_F(
       CheckResult(
           [&]() {
             content::RenderFrameHost* frame = FindGlicGuestMainFrame();
-            if (!frame && GetHost() && GetHost()->webui_contents() &&
-                !GetHost()->webui_contents()->GetInnerWebContents().empty()) {
-              frame = GetHost()
-                          ->webui_contents()
-                          ->GetInnerWebContents()[0]
-                          ->GetPrimaryMainFrame();
-            }
             CHECK(frame);
             return content::EvalJs(frame,
                                    R"js(
@@ -1663,7 +1656,7 @@ class MAYBE_GlicAnnotationManagerTestForPDF
 
   auto InjectEmbeddedPDF(const GURL& pdf_url) {
     return Do([this, pdf_url = GURL(pdf_url)]() {
-      constexpr char kAddIFrame[] = R"({
+      constexpr char kAddIFrame[] = R"js({
           (()=>{
               return new Promise((resolve) => {
                 const frame = document.createElement('embed');
@@ -1673,7 +1666,7 @@ class MAYBE_GlicAnnotationManagerTestForPDF
                 document.body.appendChild(frame);
               });
           })();
-        })";
+        })js";
       content::WebContents* web_contents =
           browser()->tab_strip_model()->GetActiveWebContents();
       ASSERT_TRUE(web_contents);

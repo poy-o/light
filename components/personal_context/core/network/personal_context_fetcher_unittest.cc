@@ -21,6 +21,7 @@
 #include "components/personal_context/core/context_memory_error.h"
 #include "components/personal_context/core/personal_context_features.h"
 #include "components/personal_context/proto/context_memory_service.pb.h"
+#include "components/signin/public/base/oauth_consumer.h"
 #include "components/signin/public/identity_manager/identity_test_environment.h"
 #include "components/variations/net/variations_http_headers.h"
 #include "components/variations/scoped_variations_ids_provider.h"
@@ -53,8 +54,6 @@ constexpr char kTestMutateEndpointUrl[] =
 class PersonalContextFetcherTest : public testing::Test {
  public:
   PersonalContextFetcherTest() {
-    scoped_feature_list_.InitAndEnableFeature(features::kPersonalContext);
-
     shared_url_loader_factory_ =
         base::MakeRefCounted<network::WeakWrapperSharedURLLoaderFactory>(
             &test_url_loader_factory_);
@@ -77,7 +76,6 @@ class PersonalContextFetcherTest : public testing::Test {
       base::test::TaskEnvironment::TimeSource::MOCK_TIME};
   variations::test::ScopedVariationsIdsProvider scoped_variations_ids_provider_{
       variations::VariationsIdsProvider::Mode::kUseSignedInState};
-  base::test::ScopedFeatureList scoped_feature_list_;
   signin::IdentityTestEnvironment identity_test_env_;
   network::TestURLLoaderFactory test_url_loader_factory_;
   scoped_refptr<network::SharedURLLoaderFactory> shared_url_loader_factory_;
@@ -627,6 +625,56 @@ TEST_F(PersonalContextFetcherTest, MutateConcurrentRequestRejection) {
   const MutateContextExpected& response1 = future1.Get();
   ASSERT_TRUE(response1.has_value());
   EXPECT_EQ(response1->server_request_id(), "req_1");
+}
+
+TEST_F(PersonalContextFetcherTest, FetchRequestsDefaultScopesByDefault) {
+  base::test::TestMessage request_metadata;
+  base::test::TestFuture<
+      base::expected<const proto::FetchContextResponse, ContextMemoryError>>
+      future;
+  fetcher_->FetchContext(request_metadata, std::nullopt, future.GetCallback());
+
+  identity_test_env_
+      .WaitForAccessTokenRequestIfNecessaryAndRespondWithTokenForScopes(
+          "access_token", base::Time::Now() + base::Hours(1),
+          /*id_token=*/std::string(),
+          signin::ScopeSet{
+              "https://www.googleapis.com/auth/chrome-context-memory",
+              "https://www.googleapis.com/auth/webhistory"});
+
+  ASSERT_EQ(test_url_loader_factory_.NumPending(), 1);
+  proto::FetchContextResponse fetch_response;
+  test_url_loader_factory_.SimulateResponseForPendingRequest(
+      kTestEndpointUrl, fetch_response.SerializeAsString());
+  ASSERT_TRUE(future.Get().has_value());
+}
+
+TEST_F(PersonalContextFetcherTest,
+       FetchRequestsWorkspaceScopesWhenFeatureEnabled) {
+  base::test::ScopedFeatureList workspace_scopes_feature(
+      features::kPersonalContextWorkspaceScopes);
+
+  base::test::TestMessage request_metadata;
+  base::test::TestFuture<
+      base::expected<const proto::FetchContextResponse, ContextMemoryError>>
+      future;
+  fetcher_->FetchContext(request_metadata, std::nullopt, future.GetCallback());
+
+  identity_test_env_
+      .WaitForAccessTokenRequestIfNecessaryAndRespondWithTokenForScopes(
+          "access_token", base::Time::Now() + base::Hours(1),
+          /*id_token=*/std::string(),
+          signin::ScopeSet{
+              "https://www.googleapis.com/auth/calendar.readonly",
+              "https://www.googleapis.com/auth/chrome-context-memory",
+              "https://www.googleapis.com/auth/drive.readonly",
+              "https://www.googleapis.com/auth/webhistory"});
+
+  ASSERT_EQ(test_url_loader_factory_.NumPending(), 1);
+  proto::FetchContextResponse fetch_response;
+  test_url_loader_factory_.SimulateResponseForPendingRequest(
+      kTestEndpointUrl, fetch_response.SerializeAsString());
+  ASSERT_TRUE(future.Get().has_value());
 }
 
 }  // namespace

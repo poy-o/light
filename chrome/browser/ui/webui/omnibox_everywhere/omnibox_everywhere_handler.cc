@@ -25,10 +25,10 @@
 #include "chrome/browser/ui/omnibox/omnibox_everywhere/omnibox_everywhere_prefs.h"
 #include "chrome/browser/ui/omnibox/omnibox_everywhere_service.h"
 #include "chrome/browser/ui/webui/cr_components/searchbox/searchbox_omnibox_client.h"
+#include "chrome/browser/ui/webui/cr_components/searchbox/searchbox_utils.h"
 #include "chrome/browser/ui/webui/metrics_reporter/metrics_reporter.h"
 #include "chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_hotkey_bubble_view.h"
 #include "chrome/browser/ui/webui/omnibox_everywhere/omnibox_everywhere_ui.h"
-#include "chrome/browser/ui/webui/omnibox_popup/omnibox_popup_handler.h"
 #include "chrome/browser/ui/webui/webui_embedding_context.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/grit/generated_resources.h"
@@ -192,6 +192,7 @@ OmniboxEverywhereHandler::OmniboxEverywhereHandler(
   }
   PushFreState();
   PushSearchEngineInfo();
+  PushProfileInfo();
 
   // Explicitly initialize the `InputStateModel` for the standalone Omnibox
   // Everywhere searchbox. This ensures that dynamic context menu items and
@@ -461,6 +462,10 @@ void OmniboxEverywhereHandler::PushFreState() {
           ? service_->fre_controller()->GetCurrentStage()
           : omnibox_everywhere::FreStage::kNone;
   state->stage = FreStageToMojoFreStage(current_stage);
+  state->is_google_dse =
+      (service_ && service_->fre_controller())
+          ? service_->fre_controller()->IsDefaultSearchProviderGoogle()
+          : true;
   if (omnibox_everywhere::prefs::HasOmniboxEverywhereHotkey(local_state)) {
     ui::Accelerator current_accelerator =
         omnibox_everywhere::prefs::GetOmniboxEverywhereHotkey(local_state);
@@ -483,10 +488,35 @@ void OmniboxEverywhereHandler::OnEscapePressed() {
   }
 }
 
+void OmniboxEverywhereHandler::PushOtherEligibleProfilesForSwitch() {
+  if (auto* omnibox_everywhere_ui =
+          OmniboxContextMenuController::GetOmniboxEverywhereUI(web_contents_)) {
+    omnibox_everywhere_ui->PushOtherEligibleProfilesForSwitch();
+  }
+}
+
+void OmniboxEverywhereHandler::OnProfileAdded(
+    const base::FilePath& profile_path) {
+  PushOtherEligibleProfilesForSwitch();
+}
+
+void OmniboxEverywhereHandler::OnProfileWasRemoved(
+    const base::FilePath& profile_path,
+    const std::u16string& profile_name) {
+  PushOtherEligibleProfilesForSwitch();
+}
+
+void OmniboxEverywhereHandler::OnProfileIsOmittedChanged(
+    const base::FilePath& profile_path) {
+  PushOtherEligibleProfilesForSwitch();
+}
+
 void OmniboxEverywhereHandler::OnProfileAvatarChanged(
     const base::FilePath& profile_path) {
   if (profile_ && profile_->GetPath() == profile_path) {
     PushProfileInfo();
+  } else {
+    PushOtherEligibleProfilesForSwitch();
   }
 }
 
@@ -494,6 +524,8 @@ void OmniboxEverywhereHandler::OnProfileHighResAvatarLoaded(
     const base::FilePath& profile_path) {
   if (profile_ && profile_->GetPath() == profile_path) {
     PushProfileInfo();
+  } else {
+    PushOtherEligibleProfilesForSwitch();
   }
 }
 
@@ -502,7 +534,13 @@ void OmniboxEverywhereHandler::OnProfileNameChanged(
     const std::u16string& old_profile_name) {
   if (profile_ && profile_->GetPath() == profile_path) {
     PushProfileInfo();
+  } else {
+    PushOtherEligibleProfilesForSwitch();
   }
+}
+
+void OmniboxEverywhereHandler::OnProfilesOrderChanged() {
+  PushOtherEligibleProfilesForSwitch();
 }
 
 void OmniboxEverywhereHandler::PushProfileInfo() {
@@ -525,15 +563,8 @@ void OmniboxEverywhereHandler::PushProfileInfo() {
       OmniboxEverywhereUI::kProfileAvatarSizePx);
   std::string profile_avatar_url = webui::GetBitmapDataUrl(icon.AsBitmap());
 
-  std::u16string gaia_name = entry->GetGAIAName();
-  std::u16string profile_name = entry->GetName();
-  std::u16string display_name = profile_name;
-  if (!gaia_name.empty() && gaia_name != profile_name) {
-    display_name = gaia_name + u" • " + profile_name;
-  }
-
   page()->UpdateProfileInfo(GURL(profile_avatar_url),
-                            base::UTF16ToUTF8(display_name),
+                            base::UTF16ToUTF8(entry->GetName()),
                             base::UTF16ToUTF8(entry->GetUserName()));
 }
 
@@ -550,8 +581,6 @@ OmniboxEverywhereHandler::GetSearchEngineInfo(
   auto info = searchbox::mojom::SearchEngineInfo::New();
   info->placeholder_text = l10n_util::GetStringFUTF8(
       IDS_OMNIBOX_PLACEHOLDER_TEXT, default_provider->short_name());
-  // TODO(crbug.com/588549745): Move GetDefaultSearchProviderIcon() to a shared
-  // component so omnibox_everywhere does not depend on omnibox_popup.
   info->icon_path = GetDefaultSearchProviderIcon(template_url_service,
                                                  /*is_dark_mode=*/false);
   info->dark_mode_icon_path =

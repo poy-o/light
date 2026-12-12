@@ -29,7 +29,7 @@
 #include "chrome/browser/ui/views/tabs/common/tab_view.h"
 #include "chrome/browser/ui/views/tabs/common/unpinned_tab_container_view.h"
 #include "chrome/browser/ui/views/tabs/shared/tab_strip_types.h"
-#include "chrome/browser/ui/views/test/vertical_tabs_browser_test_mixin.h"
+#include "chrome/browser/ui/views/test/tab_strip_browser_test_mixin.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "components/split_tabs/split_tab_id.h"
 #include "components/tab_groups/tab_group_id.h"
@@ -47,30 +47,18 @@
 #include "ui/views/view_utils.h"
 
 class TabCollectionNodeBrowserTest
-    : public VerticalTabsBrowserTestMixin<InProcessBrowserTest>,
+    : public TabStripBrowserTestMixin<InProcessBrowserTest>,
       public testing::WithParamInterface<TabStripOrientation> {
  public:
   TabCollectionNodeBrowserTest() = default;
   ~TabCollectionNodeBrowserTest() override = default;
 
+  TabStripOrientation GetInitialOrientation() const override {
+    return GetParam();
+  }
   TabStripOrientation orientation() const { return GetParam(); }
   bool is_horizontal() const {
     return orientation() == TabStripOrientation::kHorizontal;
-  }
-
-  void SetUpOnMainThread() override {
-    VerticalTabsBrowserTestMixin<InProcessBrowserTest>::SetUpOnMainThread();
-    if (is_horizontal()) {
-      ExitVerticalTabsMode();
-    }
-  }
-
-  const std::vector<base::test::FeatureRefAndParams> GetEnabledFeatures()
-      override {
-    auto enabled = VerticalTabsBrowserTestMixin<
-        InProcessBrowserTest>::GetEnabledFeatures();
-    enabled.push_back({tabs::kTabStripUnification, {}});
-    return enabled;
   }
 
  protected:
@@ -1121,16 +1109,61 @@ IN_PROC_BROWSER_TEST_P(TabCollectionNodeBrowserTest,
   }
 }
 
-INSTANTIATE_TEST_SUITE_P(
-    All,
-    TabCollectionNodeBrowserTest,
-    testing::Values(TabStripOrientation::kVertical,
-                    TabStripOrientation::kHorizontal),
-    [](const testing::TestParamInfo<TabStripOrientation>& info) {
-      switch (info.param) {
-        case TabStripOrientation::kVertical:
-          return "Vertical";
-        case TabStripOrientation::kHorizontal:
-          return "Horizontal";
-      }
-    });
+IN_PROC_BROWSER_TEST_P(TabCollectionNodeBrowserTest,
+                       CloseAllTabsCanceledRestoresStateAndAnimations) {
+  const gfx::AnimationTestApi::RenderModeResetter enable_rich_animations =
+      gfx::AnimationTestApi::SetRichAnimationRenderMode(
+          gfx::Animation::RichAnimationRenderMode::FORCE_ENABLED);
+  const gfx::ScopedAnimationDurationScaleMode duration_scale_mode(
+      gfx::ScopedAnimationDurationScaleMode::NON_ZERO_DURATION);
+
+  content::WebContents* tab_to_close = AppendTab();
+  AppendTab();
+  BrowserView::GetBrowserViewForBrowser(browser())
+      ->GetWidget()
+      ->LayoutRootViewIfNecessary();
+  TabStripCollectionController* controller = root_node()->GetController();
+  controller->animation_coordinator().StopAllAnimationsForTesting();
+  BrowserView::GetBrowserViewForBrowser(browser())
+      ->GetWidget()
+      ->LayoutRootViewIfNecessary();
+
+  auto* observer = static_cast<TabStripModelObserver*>(root_node());
+  observer->WillCloseAllTabs(GetTabStripModel());
+  EXPECT_TRUE(controller->IsClosingAllTabs());
+  EXPECT_TRUE(controller->ShouldSuppressLayout());
+  EXPECT_TRUE(controller->ShouldSuppressZOrderUpdates());
+  EXPECT_FALSE(controller->ShouldAnimateLayout());
+
+  const int close_index =
+      GetTabStripModel()->GetIndexOfWebContents(tab_to_close);
+  ASSERT_NE(close_index, TabStripModel::kNoTab);
+  views::View* tab_view =
+      root_node()
+          ->GetNodeForHandle(
+              GetTabStripModel()->GetTabAtIndex(close_index)->GetHandle())
+          ->view();
+  views::ViewTracker tracker(tab_view);
+  GetTabStripModel()->CloseWebContentsAt(close_index,
+                                         TabCloseTypes::CLOSE_NONE);
+  EXPECT_EQ(tracker.view(), nullptr);
+  EXPECT_FALSE(TabCollectionAnimatingLayoutManager::IsViewAnimating(
+      unpinned_collection_node()->view()));
+
+  observer->CloseAllTabsStopped(GetTabStripModel(),
+                                TabStripModelObserver::kCloseAllCanceled);
+  EXPECT_FALSE(controller->IsClosingAllTabs());
+  EXPECT_FALSE(controller->ShouldSuppressLayout());
+  EXPECT_FALSE(controller->ShouldSuppressZOrderUpdates());
+
+  // Adding a tab after close-all is canceled still animates normally.
+  AppendTab();
+  EXPECT_TRUE(TabCollectionAnimatingLayoutManager::IsViewAnimating(
+      unpinned_collection_node()->view()));
+}
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         TabCollectionNodeBrowserTest,
+                         testing::Values(TabStripOrientation::kVertical,
+                                         TabStripOrientation::kHorizontal),
+                         &TabStripOrientationToString);

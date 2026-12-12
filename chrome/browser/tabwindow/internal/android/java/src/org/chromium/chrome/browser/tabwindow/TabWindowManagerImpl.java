@@ -53,10 +53,13 @@ import org.chromium.components.tab_group_sync.TabGroupSyncService;
 import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 
+import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
+import java.lang.annotation.Target;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -118,6 +121,27 @@ public class TabWindowManagerImpl implements TabWindowManager {
         int INITIALIZED = 2;
     }
 
+    // LINT.IfChange(ArchivedTabCleanupGate)
+    // These values are persisted to logs. Entries should not be renumbered and numeric values
+    // should never be reused.
+    @Retention(RetentionPolicy.SOURCE)
+    @Target(ElementType.TYPE_USE)
+    @IntDef({
+        ArchivedTabCleanupGate.LIVE_SELECTOR,
+        ArchivedTabCleanupGate.SNAPSHOT,
+        ArchivedTabCleanupGate.UNKNOWN_ABORTED,
+        ArchivedTabCleanupGate.INCOGNITO_EXEMPT,
+    })
+    @interface ArchivedTabCleanupGate {
+        int LIVE_SELECTOR = 0;
+        int SNAPSHOT = 1;
+        int UNKNOWN_ABORTED = 2;
+        int INCOGNITO_EXEMPT = 3;
+        int NUM_ENTRIES = 4;
+    }
+
+    // LINT.ThenChange(//tools/metrics/histograms/metadata/tab/enums.xml:ArchivedTabCleanupGate)
+
     private final Map<@WindowId Integer, TabModelSelector> mWindowIdToSelectors = new HashMap<>();
     private final Map<TabModelSelector, @WindowId Integer> mSelectorsToWindowId = new HashMap<>();
     private final ObserverList<Observer> mObservers = new ObserverList<>();
@@ -157,6 +181,7 @@ public class TabWindowManagerImpl implements TabWindowManager {
     private final Set<Activity> mRecreatingActivities = new HashSet<>();
 
     private @Nullable TabModelSelector mArchivedTabModelSelector;
+    private @Nullable Set<@TabId Integer> mArchivedTabIdSnapshot;
     private @Nullable Profile mKeepAllTabModelsLoadedProfile;
     private @Nullable Runnable mPendingRestoreCompleteTask;
     private @AllTabState int mAllTabState = AllTabState.UNINITIALIZED;
@@ -553,17 +578,7 @@ public class TabWindowManagerImpl implements TabWindowManager {
 
     @Override
     public @Nullable Tab getTabById(@TabId int tabId) {
-        for (TabModelSelector selector : getAllTabModelSelectors()) {
-            @Nullable final Tab tab = getTabFromTabModelSelector(selector, tabId);
-            if (tab != null) return tab;
-        }
-
-        for (TabModelSelector selector : getCustomTabsTabModelSelectors()) {
-            @Nullable final Tab tab = getTabFromTabModelSelector(selector, tabId);
-            if (tab != null) return tab;
-        }
-
-        return getTabFromOtherSource(tabId);
+        return getTabByIdInternal(tabId);
     }
 
     @Override
@@ -669,6 +684,7 @@ public class TabWindowManagerImpl implements TabWindowManager {
 
     @Override
     public void setArchivedTabModelSelector(@Nullable TabModelSelector archivedTabModelSelector) {
+        mArchivedTabIdSnapshot = null;
         mArchivedTabModelSelector = archivedTabModelSelector;
         if (archivedTabModelSelector != null) {
             if (!archivedTabModelSelector.isTabStateInitialized()
@@ -684,23 +700,68 @@ public class TabWindowManagerImpl implements TabWindowManager {
     }
 
     @Override
-    public boolean canTabStateBeDeleted(@TabId int tabId) {
-        boolean isPossiblyAnArchivedTab = isPossiblyAnArchivedTab();
-        RecordHistogram.recordBooleanHistogram(
-                "Tabs.TabStateCleanupAbortedByArchive", isPossiblyAnArchivedTab);
-        return !isPossiblyAnArchivedTab
+    public void onArchivedTabModelSelectorDestroyed(
+            TabModelSelector selector, @Nullable Set<@TabId Integer> archivedTabIdSnapshot) {
+        if (mArchivedTabModelSelector != selector) return;
+        mArchivedTabModelSelector = null;
+        mArchivedTabIdSnapshot =
+                archivedTabIdSnapshot == null
+                        ? null
+                        : Collections.unmodifiableSet(new HashSet<>(archivedTabIdSnapshot));
+        if (mAllTabState == AllTabState.PENDING_RELOAD) {
+            maybeMarkAllModelStateInitialized();
+        }
+    }
+
+    @Override
+    public @Nullable Set<@TabId Integer> getArchivedTabIdSnapshot() {
+        return mArchivedTabIdSnapshot;
+    }
+
+    private @ArchivedTabCleanupGate int getArchivedCleanupGate() {
+        if (mArchivedTabModelSelector != null
+                && mArchivedTabModelSelector.isTabStateInitialized()) {
+            return ArchivedTabCleanupGate.LIVE_SELECTOR;
+        }
+        if (mArchivedTabIdSnapshot != null) {
+            return ArchivedTabCleanupGate.SNAPSHOT;
+        }
+        return ArchivedTabCleanupGate.UNKNOWN_ABORTED;
+    }
+
+    private boolean canTabArtifactBeDeleted(@TabId int tabId, String abortedHistogramName) {
+        @ArchivedTabCleanupGate int gate = getArchivedCleanupGate();
+        RecordHistogram.recordEnumeratedHistogram(
+                "Tabs.ArchivedTabCleanupGate", gate, ArchivedTabCleanupGate.NUM_ENTRIES);
+        boolean aborted = gate == ArchivedTabCleanupGate.UNKNOWN_ABORTED;
+        RecordHistogram.recordBooleanHistogram(abortedHistogramName, aborted);
+        return !aborted
                 && !hasPendingWindowRecreationOrReload()
-                && getTabById(tabId) == null;
+                && (mArchivedTabIdSnapshot == null || !mArchivedTabIdSnapshot.contains(tabId))
+                && getTabByIdInternal(tabId) == null;
+    }
+
+    @Override
+    public boolean canTabStateBeDeleted(@TabId int tabId, boolean isIncognito) {
+        if (isIncognito) {
+            RecordHistogram.recordEnumeratedHistogram(
+                    "Tabs.ArchivedTabCleanupGate",
+                    ArchivedTabCleanupGate.INCOGNITO_EXEMPT,
+                    ArchivedTabCleanupGate.NUM_ENTRIES);
+            return !hasPendingWindowRecreationOrReload() && getTabByIdInternal(tabId) == null;
+        }
+        return canTabArtifactBeDeleted(tabId, "Tabs.TabStateCleanupAbortedByArchive2");
     }
 
     @Override
     public boolean canTabThumbnailBeDeleted(@TabId int tabId) {
-        boolean isPossiblyAnArchivedTab = isPossiblyAnArchivedTab();
-        RecordHistogram.recordBooleanHistogram(
-                "Tabs.TabThumbnailCleanupAbortedByArchive", isPossiblyAnArchivedTab);
-        return !isPossiblyAnArchivedTab
-                && !hasPendingWindowRecreationOrReload()
-                && getTabById(tabId) == null;
+        return canTabArtifactBeDeleted(tabId, "Tabs.TabThumbnailCleanupAbortedByArchive2");
+    }
+
+    @Override
+    public boolean isCleanupReady() {
+        return getArchivedCleanupGate() != ArchivedTabCleanupGate.UNKNOWN_ABORTED
+                && !hasPendingWindowRecreationOrReload();
     }
 
     @Override
@@ -798,13 +859,14 @@ public class TabWindowManagerImpl implements TabWindowManager {
     }
 
     private void maybeMarkAllModelStateInitialized() {
-        // During initial startup (UNINITIALIZED), conservatively wait while the archived selector
-        // may not yet be attached. During a subsequent reload (PENDING_RELOAD), the archived
-        // selector may legitimately remain null (e.g., idle teardown or archived tabs disabled), so
-        // only wait when a non-null archived selector has not finished initializing.
+        // During initial startup (UNINITIALIZED), conservatively wait while archived tab state is
+        // unknown (neither an initialized archived selector nor a teardown snapshot is present).
+        // During a subsequent reload (PENDING_RELOAD), the archived selector may legitimately
+        // remain null (e.g., idle teardown or archived tabs disabled), so only wait when a
+        // non-null archived selector has not finished initializing.
         boolean waitingForArchived =
                 mAllTabState == AllTabState.UNINITIALIZED
-                        ? isPossiblyAnArchivedTab()
+                        ? getArchivedCleanupGate() == ArchivedTabCleanupGate.UNKNOWN_ABORTED
                         : (mArchivedTabModelSelector != null
                                 && !mArchivedTabModelSelector.isTabStateInitialized());
         if (!mTabStateInitialized
@@ -998,6 +1060,7 @@ public class TabWindowManagerImpl implements TabWindowManager {
         mTabStateInitialized = false;
         if (clearArchivedSelector) {
             mArchivedTabModelSelector = null;
+            mArchivedTabIdSnapshot = null;
             for (Observer observer : mObservers) {
                 observer.onAllWindowsDestroyed();
             }
@@ -1045,9 +1108,23 @@ public class TabWindowManagerImpl implements TabWindowManager {
                 : null;
     }
 
-    private boolean isPossiblyAnArchivedTab() {
-        return mArchivedTabModelSelector == null
-                || !mArchivedTabModelSelector.isTabStateInitialized();
+    @Nullable Tab getAsyncTabById(@TabId int tabId) {
+        AsyncTabParams asyncTabParams = mAsyncTabParamsManager.getAsyncTabParams().get(tabId);
+        return asyncTabParams != null ? asyncTabParams.getTabToReparent() : null;
+    }
+
+    private @Nullable Tab getTabByIdInternal(@TabId int tabId) {
+        for (TabModelSelector selector : getAllTabModelSelectors()) {
+            @Nullable final Tab tab = getTabFromTabModelSelector(selector, tabId);
+            if (tab != null) return tab;
+        }
+
+        for (TabModelSelector selector : getCustomTabsTabModelSelectors()) {
+            @Nullable final Tab tab = getTabFromTabModelSelector(selector, tabId);
+            if (tab != null) return tab;
+        }
+
+        return getTabFromOtherSource(tabId);
     }
 
     private @Nullable Tab getTabFromTabModelSelector(
@@ -1057,16 +1134,9 @@ public class TabWindowManagerImpl implements TabWindowManager {
     }
 
     private @Nullable Tab getTabFromOtherSource(@TabId int tabId) {
-        AsyncTabParams asyncTabParams = mAsyncTabParamsManager.getAsyncTabParams().get(tabId);
-        if (asyncTabParams != null) {
-            return asyncTabParams.getTabToReparent();
-        }
-
-        if (mArchivedTabModelSelector != null) {
-            return mArchivedTabModelSelector.getTabById(tabId);
-        }
-
-        return null;
+        Tab asyncTab = getAsyncTabById(tabId);
+        if (asyncTab != null) return asyncTab;
+        return getTabFromTabModelSelector(mArchivedTabModelSelector, tabId);
     }
 
     private @WindowId int getWindowIdForSelectorChecked(@Nullable TabModelSelector selector) {

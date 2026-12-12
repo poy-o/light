@@ -19,13 +19,13 @@
 #include "base/thread_annotations.h"
 #include "base/timer/timer.h"
 #include "remoting/host/linux/capture_stream.h"
-#include "third_party/webrtc/api/scoped_refptr.h"
 #include "third_party/webrtc/modules/desktop_capture/desktop_capture_types.h"
 #include "third_party/webrtc/modules/desktop_capture/desktop_capturer.h"
 #include "third_party/webrtc/modules/desktop_capture/desktop_frame.h"
 #include "third_party/webrtc/modules/desktop_capture/desktop_geometry.h"
 #include "third_party/webrtc/modules/desktop_capture/linux/wayland/shared_screencast_stream.h"
 #include "third_party/webrtc/modules/desktop_capture/mouse_cursor.h"
+#include "third_party/webrtc/modules/portal/pipewire_utils.h"
 
 namespace remoting {
 
@@ -33,8 +33,47 @@ namespace remoting {
 // be provided by the GNOME, Portal, and similar remote desktop APIs.
 class PipewireCaptureStream : public CaptureStream {
  public:
+  // Thin virtual seam around `webrtc::SharedScreenCastStream` so unit tests can
+  // exercise PipewireCaptureStream without a live PipeWire daemon.
+  class ScreenCastStream {
+   public:
+    ScreenCastStream(const ScreenCastStream&) = delete;
+    ScreenCastStream& operator=(const ScreenCastStream&) = delete;
+    virtual ~ScreenCastStream();
+
+    // Starts the underlying PipeWire stream. `callback` must be non-null and
+    // outlive active capture (until `StopScreenCastStream()` or destruction).
+    virtual bool StartScreenCastStream(
+        uint32_t stream_node_id,
+        int fd,
+        uint32_t width,
+        uint32_t height,
+        bool is_cursor_embedded,
+        webrtc::DesktopCapturer::Callback* callback) = 0;
+    virtual void StopScreenCastStream() = 0;
+    virtual void UpdateScreenCastStreamResolution(uint32_t width,
+                                                  uint32_t height) = 0;
+    virtual void UpdateScreenCastStreamFrameRate(uint32_t frame_rate) = 0;
+    virtual void SetUseDamageRegion(bool use_damage_region) = 0;
+    // Retains `observer` for subsequent cursor/format notifications until
+    // replaced or cleared; pass `nullptr` to clear during teardown.
+    virtual void SetObserver(
+        webrtc::SharedScreenCastStream::Observer* observer) = 0;
+    virtual void SetSharedMemoryFactory(
+        std::unique_ptr<webrtc::SharedMemoryFactory> shared_memory_factory) = 0;
+    virtual std::unique_ptr<webrtc::DesktopFrame> CaptureFrame() = 0;
+    virtual std::unique_ptr<webrtc::MouseCursor> CaptureCursor() = 0;
+    virtual std::optional<webrtc::DesktopVector> CaptureCursorPosition() = 0;
+
+   protected:
+    ScreenCastStream();
+  };
+
   // Inherit overloads from the base class.
   using CaptureStream::SetPipeWireStream;
+
+  static std::unique_ptr<PipewireCaptureStream> CreateForTesting(
+      std::unique_ptr<ScreenCastStream> stream);
 
   PipewireCaptureStream();
   PipewireCaptureStream(const PipewireCaptureStream&) = delete;
@@ -72,10 +111,14 @@ class PipewireCaptureStream : public CaptureStream {
 
  private:
   class CallbackProxy;
+
+  explicit PipewireCaptureStream(std::unique_ptr<ScreenCastStream> stream);
   // Recaptures (i.e. invokes `callback_` again with) the latest available frame
-  // in the current call stack, with the entire frame marked as dirty, if no
-  // frame is currently being captured. If capturing is in progress, a flag will
-  // be set to mark the next captured frame as dirty.
+  // in the current call stack, with the entire frame marked as dirty, if video
+  // capture is started, `callback_` is set, and no frame is currently being
+  // captured. If video capture is started and capturing is in progress, a flag
+  // will be set to mark the next captured frame as dirty. No-op while video
+  // capture is stopped or `callback_` is null.
   // This is useful to supply the first frame when `callback_` is set, or when
   // the `use_damage_region` flag has changed.
   // Note: Do not access class members after this method is called, since `this`
@@ -85,15 +128,18 @@ class PipewireCaptureStream : public CaptureStream {
   void OnIdleFrameTimer();
 
   // Called by the callback proxy.
-  void OnFrameCaptureStart(int capture_session_token);
+  void OnFrameCaptureStart(int capture_session_token,
+                           int callback_session_token);
   void OnCaptureResult(int capture_session_token,
+                       int callback_session_token,
                        webrtc::DesktopCapturer::Result result,
                        std::unique_ptr<webrtc::DesktopFrame> frame);
   void OnCursorPositionChanged(int capture_session_token);
   void OnCursorShapeChanged(int capture_session_token);
 
-  int pipewire_fd_ GUARDED_BY_CONTEXT(sequence_checker_);
-  std::uint32_t pipewire_node_ GUARDED_BY_CONTEXT(sequence_checker_);
+  int pipewire_fd_ GUARDED_BY_CONTEXT(sequence_checker_) =
+      webrtc::kInvalidPipeWireFd;
+  std::uint32_t pipewire_node_ GUARDED_BY_CONTEXT(sequence_checker_) = 0;
 
   webrtc::DesktopSize resolution_ GUARDED_BY_CONTEXT(sequence_checker_);
   bool video_capture_started_ GUARDED_BY_CONTEXT(sequence_checker_) = false;
@@ -118,12 +164,18 @@ class PipewireCaptureStream : public CaptureStream {
   base::RetainingOneShotTimer idle_frame_timer_
       GUARDED_BY_CONTEXT(sequence_checker_);
 
-  // Tracks the current active video capture session. Incremented on every
-  // StartVideoCapture() call. This serves as a token to invalidate stale,
-  // in-flight frame-capturing tasks that are already posted to the
-  // `callback_sequence_` task runner but should be discarded across stream
-  // restarts (e.g. after resizing or memory factory reconfiguration).
+  // Tracks the current active video capture session. Incremented on capture
+  // start, stop, and start failure so stale, in-flight callbacks already
+  // posted to the `callback_sequence_` task runner are discarded when a stream
+  // stops, fails to start, or restarts (e.g. after resizing or memory factory
+  // reconfiguration).
   int capture_session_token_ GUARDED_BY_CONTEXT(sequence_checker_) = 0;
+
+  // Tracks the active frame callback attachment. Incremented on every
+  // SetCallback() call so stale, in-flight frame callbacks already posted to
+  // `callback_sequence_` are discarded across callback detach/reattach cycles
+  // without invalidating stream-level observer notifications.
+  int callback_session_token_ GUARDED_BY_CONTEXT(sequence_checker_) = 0;
 
   std::string mapping_id_ GUARDED_BY_CONTEXT(sequence_checker_);
   webrtc::ScreenId screen_id_ GUARDED_BY_CONTEXT(sequence_checker_) = -1;
@@ -131,9 +183,8 @@ class PipewireCaptureStream : public CaptureStream {
       GUARDED_BY_CONTEXT(sequence_checker_);
   std::unique_ptr<CallbackProxy> callback_proxy_
       GUARDED_BY_CONTEXT(sequence_checker_);
-  webrtc::scoped_refptr<webrtc::SharedScreenCastStream> stream_
-      GUARDED_BY_CONTEXT(sequence_checker_) =
-          webrtc::SharedScreenCastStream::CreateDefault();
+  std::unique_ptr<ScreenCastStream> stream_
+      GUARDED_BY_CONTEXT(sequence_checker_);
   base::ObserverList<CaptureStream::CursorObserver> cursor_observers_
       GUARDED_BY_CONTEXT(sequence_checker_);
   bool is_capturing_frame_ GUARDED_BY_CONTEXT(sequence_checker_) = false;

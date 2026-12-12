@@ -64,7 +64,6 @@ static_library("core") {
     deps = [
       "//components/enterprise/browser/identifiers",
       "//components/error_page/common",
-      "//components/language/core/browser",
       "//components/policy:generated",
       "//components/policy/core/common",
       "//components/signin/public/identity_manager",
@@ -90,6 +89,7 @@ source_set("unit_tests") {
       "provisioning_domain_client_unittest.cc",
       "provisioning_domain_fetcher_unittest.cc",
       "proxy_bypass_url_loader_factory_unittest.cc",
+      "proxy_policy_utils_unittest.cc",
       "proxy_provisioning_domain_manager_unittest.cc",
       "proxy_provisioning_domains_policy_handler_unittest.cc",
       "timer_utils_unittest.cc",

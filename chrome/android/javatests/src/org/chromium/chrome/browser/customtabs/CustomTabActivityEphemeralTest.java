@@ -71,7 +71,6 @@ import org.chromium.chrome.browser.incognito.reauth.IncognitoReauthSettingUtils;
 import org.chromium.chrome.browser.lifecycle.StartStopWithNativeObserver;
 import org.chromium.chrome.browser.preferences.Pref;
 import org.chromium.chrome.browser.profiles.Profile;
-import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.browser.toolbar.ToolbarDataProvider;
 import org.chromium.chrome.browser.ui.appmenu.AppMenuCoordinator;
 import org.chromium.chrome.browser.ui.appmenu.AppMenuHandler;
@@ -85,7 +84,7 @@ import org.chromium.components.browser_ui.styles.ChromeColors;
 import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.content_public.browser.test.transit.HtmlElement;
-import org.chromium.content_public.browser.test.transit.WebPageFacility;
+import org.chromium.content_public.browser.test.transit.WebPage;
 import org.chromium.net.test.EmbeddedTestServerRule;
 
 import java.util.concurrent.TimeoutException;
@@ -107,7 +106,7 @@ public class CustomTabActivityEphemeralTest {
     @Rule
     public OverrideContextWrapperTestRule mAutomotiveRule = new OverrideContextWrapperTestRule();
 
-    private static class PopupOnClickPageFacility extends WebPageFacility {
+    private static class PopupOnClickPage extends WebPage {
         public final HtmlElement linkWithBounds = declareHtmlElement("#link_with_bounds");
     }
 
@@ -350,7 +349,10 @@ public class CustomTabActivityEphemeralTest {
 
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    UserPrefs.get(ProfileManager.getLastUsedRegularProfile())
+                    UserPrefs.get(
+                                    mCustomTabActivityTestRule
+                                            .getActivityTestRule()
+                                            .getProfile(/* incognito= */ false))
                             .setBoolean(Pref.INCOGNITO_REAUTHENTICATION_FOR_ANDROID, true);
                     IncognitoReauthController incognitoReauthController =
                             customTabActivity
@@ -372,7 +374,10 @@ public class CustomTabActivityEphemeralTest {
                             "Re-auth screen should not be shown.",
                             incognitoReauthController.isReauthPageShowing());
 
-                    UserPrefs.get(ProfileManager.getLastUsedRegularProfile())
+                    UserPrefs.get(
+                                    mCustomTabActivityTestRule
+                                            .getActivityTestRule()
+                                            .getProfile(/* incognito= */ false))
                             .setBoolean(Pref.INCOGNITO_REAUTHENTICATION_FOR_ANDROID, false);
                 });
 
@@ -403,11 +408,11 @@ public class CustomTabActivityEphemeralTest {
                 createMinimalCustomTabIntent(
                                 ApplicationProvider.getApplicationContext(), popupPageUrl)
                         .putExtra(EXTRA_ENABLE_EPHEMERAL_BROWSING, true);
-        PopupOnClickPageFacility popupPage = new PopupOnClickPageFacility();
+        PopupOnClickPage popupPage = new PopupOnClickPage();
         CctPageStation cctPage =
                 mCustomTabActivityTestRule.startCustomTabActivityWithIntent(
                         intent,
-                        CctPageStation.newBuilder().withIncognito(true).withFacility(popupPage));
+                        CctPageStation.newBuilder().withIncognito(true).withState(popupPage));
         CustomTabActivity activity = cctPage.getActivity();
         Profile ephemeralProfile =
                 ThreadUtils.runOnUiThreadBlocking(() -> cctPage.getTab().getProfile());

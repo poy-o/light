@@ -37,11 +37,9 @@ namespace base {
 class FilePath;
 }
 
-namespace bssl {
-namespace der {
+namespace bssl::der {
 class Input;
-}  // namespace der
-}  // namespace bssl
+}
 
 namespace chrome_root_store {
 class MtcAnchorData;
@@ -65,7 +63,8 @@ class CertBuilder {
     SctConfig();
     SctConfig(std::string log_id,
               bssl::UniquePtr<EVP_PKEY> log_key,
-              base::Time timestamp);
+              base::Time timestamp,
+              std::string extensions = std::string());
     SctConfig(const SctConfig&);
     SctConfig(SctConfig&&);
     ~SctConfig();
@@ -76,6 +75,9 @@ class CertBuilder {
     // Only EC keys are supported currently.
     bssl::UniquePtr<EVP_PKEY> log_key;
     base::Time timestamp;
+    // The serialized CtExtensions of the SCT, without the length prefix. This
+    // is covered by the SCT signature. Empty by default.
+    std::string extensions;
   };
 
   // Initializes the CertBuilder, if |orig_cert| is non-null it will be used as
@@ -350,6 +352,7 @@ class CertBuilder {
 
   // Sets the private key to be |key|.
   void SetKey(bssl::UniquePtr<EVP_PKEY> key);
+  void SetKey(crypto::keypair::PrivateKey key);
 
   // Returns the CertBuilder that issues this certificate. (Will be |this| if
   // certificate is self-signed.)
@@ -617,6 +620,13 @@ class MtcLogBuilder {
   bssl::UniquePtr<CRYPTO_BUFFER> CreateStandaloneCertificateBuffer(
       LogIndex index,
       std::vector<Cosigner*> cosigners);
+
+  // Creates an unsigned (RFC 9925) MTC CA certificate for this log's CA ID.
+  // If `ca_cosigner` is non-null, its signature algorithm and public key are
+  // encoded in the certificate (and its `id` must match `ca_id()`); otherwise,
+  // a fresh ML-DSA-44 key is generated.
+  bssl::UniquePtr<CRYPTO_BUFFER> CreateMtcCaCertificateBuffer(
+      const Cosigner* ca_cosigner = nullptr) const;
 
 #if BUILDFLAG(CHROME_ROOT_STORE_SUPPORTED)
   // Helper to fill a MtcAnchorData protobuf object with the information from

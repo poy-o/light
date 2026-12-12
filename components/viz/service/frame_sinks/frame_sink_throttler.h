@@ -26,6 +26,10 @@ class VIZ_SERVICE_EXPORT FrameSinkThrottler {
   // previously set interval is cleared. Note that the frame sink may still be
   // throttled by other signals (e.g. cadence) unless SetAllowThrottling(false)
   // is called.
+  //
+  // BeginFrames are only sent on a vsync, so once the vsync interval is known
+  // begin_frame_interval() is |interval| rounded to the whole number of vsyncs
+  // it is delivered at.
   void SetThrottleInterval(base::TimeDelta interval);
 
   // Disabling throttling will force the begin frame interval to be
@@ -42,8 +46,7 @@ class VIZ_SERVICE_EXPORT FrameSinkThrottler {
   void SetCadenceThrottleInterval(base::TimeDelta interval);
 
   // Sets the last known vsync interval, used to calculate simple cadence.
-  void SetLastKnownVsync(base::TimeDelta interval,
-                         base::TimeDelta unthrottled_interval);
+  void SetLastKnownVsync(base::TimeDelta interval);
 
   // Returns the calculated begin frame interval.
   base::TimeDelta begin_frame_interval() const { return begin_frame_interval_; }
@@ -59,8 +62,18 @@ class VIZ_SERVICE_EXPORT FrameSinkThrottler {
   // multiple of the display refresh rate.
   bool IsThrottledBySimpleCadence() const;
 
-  // Explicitly-set throttle_interval, used unless the interaction throttling
-  // results in a larger value or cadence throttling is possible.
+  // Returns true if throttling content at |cadence_throttle_interval_| to
+  // |interval| drops its frames evenly: |interval| is longer and a whole
+  // multiple of it.
+  bool ThrottleKeepsCadence(base::TimeDelta interval) const;
+
+  // Returns the interval that BeginFrames throttled to |interval| are sent at:
+  // a whole number of vsyncs. Returns |interval| if the vsync interval is not
+  // known.
+  base::TimeDelta SnapToVsync(base::TimeDelta interval) const;
+
+  // Explicitly-set throttle_interval, used unless cadence throttling is
+  // possible and this interval would break the cadence.
   base::TimeDelta throttle_interval_;
 
   // If false, the begin frame interval will be base::TimeDelta() regardless of
@@ -83,10 +96,6 @@ class VIZ_SERVICE_EXPORT FrameSinkThrottler {
 
   // The interval of the last vsync. If unknown, the value is 0.
   base::TimeDelta last_known_vsync_interval_;
-
-  // The unthrottled interval of the last vsync, which is the shortest
-  // interval possible for the current display.
-  base::TimeDelta last_known_vsync_unthrottled_interval_;
 };
 
 }  // namespace viz

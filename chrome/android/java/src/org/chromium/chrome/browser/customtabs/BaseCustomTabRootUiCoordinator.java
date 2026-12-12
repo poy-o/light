@@ -1062,6 +1062,9 @@ public class BaseCustomTabRootUiCoordinator extends RootUiCoordinator {
      * @param finishRunnable Runnable finishing the activity after the animation.
      */
     void handleCloseAnimation(Runnable finishRunnable) {
+        if (mBrandingController != null) {
+            mBrandingController.suppressToast();
+        }
         assumeNonNull(mCustomTabHeightStrategy);
         mCustomTabHeightStrategy.handleCloseAnimation(finishRunnable);
     }
@@ -1126,6 +1129,12 @@ public class BaseCustomTabRootUiCoordinator extends RootUiCoordinator {
     @VisibleForTesting
     public @Nullable WebAppHeaderLayoutCoordinator getWebAppHeaderLayoutCoordinator() {
         return mWebAppHeaderLayoutCoordinator;
+    }
+
+    /** Returns whether the Tab Switcher button is currently visible on the toolbar. */
+    public boolean isTabSwitcherToolbarButtonVisible() {
+        return mToolbarButtonsCoordinator != null
+                && mToolbarButtonsCoordinator.isTabSwitcherButtonVisible();
     }
 
     @Override

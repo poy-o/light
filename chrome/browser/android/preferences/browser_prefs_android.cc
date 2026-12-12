@@ -4,18 +4,46 @@
 
 #include "chrome/browser/android/preferences/browser_prefs_android.h"
 
+#include <string>
+
+#include "build/android_buildflags.h"
 #include "chrome/browser/android/preferences/clipboard_android.h"
 #include "chrome/browser/android/preferences/pref_names.h"
 #include "chrome/browser/android/preferences/shared_preferences_migrator_android.h"
 #include "chrome/browser/android/search_permissions/search_permissions_service.h"
+#include "chrome/browser/glic/glic_pref_names.h"
+#include "chrome/browser/new_tab_page/prefs/ntp_pref_names.h"
 #include "chrome/browser/notifications/notification_platform_bridge_android.h"
 #include "chrome/browser/readaloud/android/prefs.h"
 #include "chrome/browser/webauthn/android/cable_module_android.h"
+#include "components/bookmarks/common/bookmark_bar_visibility_state.h"
+#include "components/bookmarks/common/bookmark_pref_names.h"
+#include "components/commerce/core/pref_names.h"
 #include "components/content_settings/core/common/pref_names.h"
+#include "components/feed/core/common/pref_names.h"
 #include "components/pref_registry/pref_registry_syncable.h"
 #include "components/prefs/pref_registry_simple.h"
+#include "components/safety_check/safety_check_pref_names.h"
 
 namespace android {
+
+namespace {
+
+// Defaults of BookmarkUiPrefs.java: BookmarkRowSortOrder.MANUAL, and
+// BookmarkRowDisplayPref.COMPACT on desktop Android or VISUAL otherwise.
+// LINT.IfChange(BookmarkUiPrefsDefaults)
+constexpr int kDefaultBookmarkRowSortOrder = 5;
+#if BUILDFLAG(IS_DESKTOP_ANDROID)
+constexpr int kDefaultBookmarkRowDisplay = 0;
+#else
+constexpr int kDefaultBookmarkRowDisplay = 1;
+#endif
+// LINT.ThenChange(
+//     //chrome/browser/bookmarks/android/java/src/org/chromium/chrome/browser/bookmarks/BookmarkUiPrefs.java:BookmarkRowDisplayPref,
+//     //chrome/browser/bookmarks/android/java/src/org/chromium/chrome/browser/bookmarks/BookmarkUiPrefs.java:BookmarkRowSortOrder,
+// )
+
+}  // namespace
 
 void RegisterPrefs(PrefRegistrySimple* registry) {
   RegisterClipboardAndroidPrefs(registry);
@@ -25,22 +53,236 @@ void RegisterPrefs(PrefRegistrySimple* registry) {
 
 void RegisterUserProfilePrefs(user_prefs::PrefRegistrySyncable* registry) {
   NotificationPlatformBridgeAndroid::RegisterProfilePrefs(registry);
+  // Keep sorted by pref name, so that CLs adding prefs rarely conflict.
+  // Device (tablet) bookmark bar prefs, deliberately not synced. Defaults match
+  // BookmarkBarUtils.java.
+  registry->RegisterBooleanPref(
+      bookmarks::prefs::kBookmarkBarDeviceShowBookmarkBar, false);
+  registry->RegisterIntegerPref(
+      bookmarks::prefs::kBookmarkBarDeviceVisibilityState,
+      static_cast<int>(bookmarks::BookmarkBarVisibilityState::kAlwaysHide));
+  registry->RegisterStringPref(bookmarks::prefs::kBookmarksLastUsedParentFolder,
+                               std::string());
+  registry->RegisterStringPref(bookmarks::prefs::kBookmarksLastUsedUrl,
+                               std::string());
+  registry->RegisterIntegerPref(bookmarks::prefs::kBookmarksRowDisplay,
+                                kDefaultBookmarkRowDisplay);
+  registry->RegisterIntegerPref(bookmarks::prefs::kBookmarksRowSortOrder,
+                                kDefaultBookmarkRowSortOrder);
+  registry->RegisterBooleanPref(glic::prefs::kBottomBarGlicButtonEnabled, true);
+  registry->RegisterBooleanPref(
+      prefs::kClearBrowsingDataOtherFormsOfHistoryDialogShown, false);
+  registry->RegisterInt64Pref(
+      commerce::kCommerceSubscriptionsChromeManagedTimestamp, -1);
+  registry->RegisterBooleanPref(ntp_prefs::kContentSuggestionsShown, false);
+  registry->RegisterBooleanPref(
+      prefs::kContextMenuSearchTabWithGoogleLensClicked, false);
+  registry->RegisterIntegerPref(prefs::kContextualSearchTapTriggeredPromoCount,
+                                0);
+  registry->RegisterBooleanPref(prefs::kCrossDeviceImportFinishedAllSettings,
+                                true);
+  registry->RegisterBooleanPref(prefs::kCrossDeviceImportFinishedNonNtpSettings,
+                                false);
+  registry->RegisterBooleanPref(prefs::kDesktopSiteGlobalSettingDefaultEnabled,
+                                false);
   registry->RegisterBooleanPref(prefs::kDesktopSiteWindowSettingEnabled, false);
-  registry->RegisterBooleanPref(prefs::kHistoryHomeShowInfo, true);
+  registry->RegisterBooleanPref(feed::prefs::kFeedPreviousWidescreenState,
+                                false);
+  registry->RegisterBooleanPref(glic::prefs::kGlicPromoAccepted, false);
   registry->RegisterBooleanPref(prefs::kHistoryAppSpecificInfoSeen, false);
+  registry->RegisterBooleanPref(prefs::kHistoryHomeShowInfo, true);
+  registry->RegisterBooleanPref(prefs::kImageDescriptionsDontAskAgain, false);
+  registry->RegisterIntegerPref(prefs::kImageDescriptionsJustOnceCount, 0);
+  registry->RegisterBooleanPref(prefs::kIncognitoReauthPromoCardEnabled, true);
+  registry->RegisterIntegerPref(prefs::kIncognitoReauthPromoShowCount, 0);
+  registry->RegisterBooleanPref(ntp_prefs::kNtpCustomizationThemeSnackbarShown,
+                                false);
+  registry->RegisterInt64Pref(
+      ntp_prefs::kNtpCustomizationThemeTipBottomSheetShownTimestamp, 0);
+  registry->RegisterIntegerPref(ntp_prefs::kNtpMvtAiModeTileIndex, 0);
+  registry->RegisterStringPref(
+      commerce::kPriceTrackingChromeManagedNotificationsTimestamps,
+      std::string());
+  registry->RegisterBooleanPref(
+      commerce::kPriceTrackingPriceWelcomeMessageCardEnabled, true);
+  registry->RegisterIntegerPref(
+      commerce::kPriceTrackingPriceWelcomeMessageCardShowCount, 0);
+  registry->RegisterStringPref(commerce::kPriceTrackingTabIdsWithPriceDrop,
+                               std::string());
+  registry->RegisterBooleanPref(commerce::kPriceTrackingTrackPricesOnTabs,
+                                true);
+  registry->RegisterStringPref(
+      commerce::kPriceTrackingUserManagedNotificationsTimestamps,
+      std::string());
+  registry->RegisterInt64Pref(prefs::kReaderModeActionFirstShownTimestamp, -1);
+  registry->RegisterIntegerPref(prefs::kReaderModeActionShowCount, 0);
+  registry->RegisterIntegerPref(prefs::kReaderModeActionSuppressionCount, 0);
+  registry->RegisterInt64Pref(prefs::kReaderModeActionSuppressionEndTimestamp,
+                              -1);
+  registry->RegisterInt64Pref(safety_check::prefs::kSafetyCheckLastRunTimestamp,
+                              0);
+  registry->RegisterStringPref(prefs::kSettingsSearchRecentEntries,
+                               std::string());
+  registry->RegisterStringPref(prefs::kSharingLastSharedComponentName,
+                               std::string());
+  registry->RegisterInt64Pref(prefs::kSyncErrorMessageShownAtTime, 0);
+}
+
+base::span<const MigratedPref> GetMigratedPrefs() {
+  using enum shared_preferences::SharedPreferenceType;
+  // Keep sorted by SharedPreferences key, so that CLs adding keys rarely
+  // conflict. Mark each entry with the date it was added, and remove it after
+  // about a year.
+  static constexpr MigratedPref kMigratedPrefs[] = {
+      // Added 12/2026. Also copy values equal to the default: an explicit
+      // choice of the default takes precedence over a recommended policy and
+      // stops the bookmark bar IPH, and readers use HasPrefPath() to detect it.
+      {"Chrome.BookmarkBar.BookmarkBarVisibilityState",
+       bookmarks::prefs::kBookmarkBarDeviceVisibilityState, kInt,
+       /*copy_default_value=*/true},
+      // Added 12/2026. Copies default values, see above.
+      {"Chrome.BookmarkBar.ShowBookmarkBar",
+       bookmarks::prefs::kBookmarkBarDeviceShowBookmarkBar, kBoolean,
+       /*copy_default_value=*/true},
+      // Added 12/2026.
+      {"Chrome.Bookmarks.BookmarkRowDisplay",
+       bookmarks::prefs::kBookmarksRowDisplay, kInt},
+      // Added 12/2026.
+      {"Chrome.Bookmarks.BookmarkRowSortOrder",
+       bookmarks::prefs::kBookmarksRowSortOrder, kInt},
+      // Added 12/2026.
+      {"Chrome.BottomBar.GlicButtonEnabled",
+       glic::prefs::kBottomBarGlicButtonEnabled, kBoolean},
+      // Added 12/2026.
+      {"Chrome.CommerceSubscriptions.ChromeManagedTimestamp",
+       commerce::kCommerceSubscriptionsChromeManagedTimestamp, kLong},
+      // Added 12/2026.
+      {"Chrome.ContextMenu.SearchTabWithGoogleLensClicked",
+       prefs::kContextMenuSearchTabWithGoogleLensClicked, kBoolean},
+      // Added 12/2026.
+      {"Chrome.CrossDeviceImport.FinishedAllSettings",
+       prefs::kCrossDeviceImportFinishedAllSettings, kBoolean},
+      // Added 12/2026. Only copied if "FinishedNonNtpSettings" is unset, see
+      // MigrateSharedPreferencesToProfilePrefs().
+      {"Chrome.CrossDeviceImport.FinishedBottomOmnibox",
+       prefs::kCrossDeviceImportFinishedNonNtpSettings, kBoolean},
+      // Added 12/2026.
+      {"Chrome.CrossDeviceImport.FinishedNonNtpSettings",
+       prefs::kCrossDeviceImportFinishedNonNtpSettings, kBoolean},
+      // Added 12/2026.
+      {"Chrome.Feed.PreviousWidescreenState",
+       feed::prefs::kFeedPreviousWidescreenState, kBoolean},
+      // Added 12/2026.
+      {"Chrome.Glic.PromoAccepted", glic::prefs::kGlicPromoAccepted, kBoolean,
+       /*copy_default_value=*/true},
+      // Added 12/2026.
+      {"Chrome.History.AppSpecificInfoSeen", prefs::kHistoryAppSpecificInfoSeen,
+       kBoolean},
+      // Added 12/2026.
+      {"Chrome.ImageDescriptions.DontAskAgain",
+       prefs::kImageDescriptionsDontAskAgain, kBoolean},
+      // Added 12/2026.
+      {"Chrome.ImageDescriptions.JustOnceCount",
+       prefs::kImageDescriptionsJustOnceCount, kInt},
+      // Added 12/2026.
+      {"Chrome.IncognitoReauth.PromoCardEnabled",
+       prefs::kIncognitoReauthPromoCardEnabled, kBoolean},
+      // Added 12/2026.
+      {"Chrome.IncognitoReauth.PromoShowCount",
+       prefs::kIncognitoReauthPromoShowCount, kInt},
+      // Added 12/2026.
+      {"Chrome.NtpAurora.AiModeTileIndex", ntp_prefs::kNtpMvtAiModeTileIndex,
+       kInt},
+      // Added 12/2026.
+      {"Chrome.NtpCustomization.ThemeIsSnackbarShown",
+       ntp_prefs::kNtpCustomizationThemeSnackbarShown, kBoolean},
+      // Added 12/2026.
+      {"Chrome.NtpCustomization.ThemeTipBottomSheetShownTimestampMs",
+       ntp_prefs::kNtpCustomizationThemeTipBottomSheetShownTimestamp, kLong},
+      // Added 12/2026.
+      {"Chrome.PriceTracking.ChromeManagedNotificationsTimestamps",
+       commerce::kPriceTrackingChromeManagedNotificationsTimestamps, kString},
+      // Added 12/2026.
+      {"Chrome.PriceTracking.PriceWelcome",
+       commerce::kPriceTrackingPriceWelcomeMessageCardEnabled, kBoolean},
+      // Added 12/2026.
+      {"Chrome.PriceTracking.PriceWelcomeShowCount",
+       commerce::kPriceTrackingPriceWelcomeMessageCardShowCount, kInt},
+      // Added 12/2026.
+      {"Chrome.PriceTracking.TrackPricesOnTabs",
+       commerce::kPriceTrackingTrackPricesOnTabs, kBoolean},
+      // Added 12/2026.
+      {"Chrome.PriceTracking.UserManagedNotificationsTimestamps",
+       commerce::kPriceTrackingUserManagedNotificationsTimestamps, kString},
+      // Added 12/2026.
+      {"Chrome.ReaderMode.ActionFirstShownTimestamp",
+       prefs::kReaderModeActionFirstShownTimestamp, kLong},
+      // Added 12/2026.
+      {"Chrome.ReaderMode.ActionShowCount", prefs::kReaderModeActionShowCount,
+       kInt},
+      // Added 12/2026.
+      {"Chrome.ReaderMode.ActionSuppressionCount",
+       prefs::kReaderModeActionSuppressionCount, kInt},
+      // Added 12/2026.
+      {"Chrome.ReaderMode.ActionSuppressionEndTimestamp",
+       prefs::kReaderModeActionSuppressionEndTimestamp, kLong},
+      // Added 12/2026.
+      {"Chrome.RequestDesktopSiteGlobalSetting.DefaultEnabled",
+       prefs::kDesktopSiteGlobalSettingDefaultEnabled, kBoolean},
+      // Added 12/2026.
+      {"Chrome.SafetyCheck.LastRunTimestamp",
+       safety_check::prefs::kSafetyCheckLastRunTimestamp, kLong},
+      // Added 12/2026.
+      {"Chrome.Settings.RecentSearchEntries",
+       prefs::kSettingsSearchRecentEntries, kString},
+      // Added 12/2026.
+      {"Chrome.Sharing.LastSharedComponentName",
+       prefs::kSharingLastSharedComponentName, kString},
+      // Added 12/2026.
+      {"content_suggestions_shown", ntp_prefs::kContentSuggestionsShown,
+       kBoolean},
+      // Added 12/2026.
+      {"contextual_search_tap_triggered_promo_count",
+       prefs::kContextualSearchTapTriggeredPromoCount, kInt},
+      // Added 12/2026.
+      {"enhanced_bookmark_last_used_parent_folder",
+       bookmarks::prefs::kBookmarksLastUsedParentFolder, kString},
+      // Added 12/2026.
+      {"enhanced_bookmark_last_used_url",
+       bookmarks::prefs::kBookmarksLastUsedUrl, kString},
+      // Added 12/2026.
+      {"history_home_show_info", prefs::kHistoryHomeShowInfo, kBoolean},
+      // Added 12/2026.
+      {"org.chromium.chrome.browser.settings.privacy."
+       "PREF_OTHER_FORMS_OF_HISTORY_DIALOG_SHOWN",
+       prefs::kClearBrowsingDataOtherFormsOfHistoryDialogShown, kBoolean},
+      // Added 12/2026.
+      {"sync_error_infobar_shown_shown_at_time",
+       prefs::kSyncErrorMessageShownAtTime, kLong},
+  };
+  return kMigratedPrefs;
 }
 
 void MigrateSharedPreferencesToProfilePrefs(
     PrefService* profile_prefs,
     const base::FilePath& profile_path) {
+  // Added 12/2026. The deprecated "FinishedBottomOmnibox" key was only read as
+  // the fallback for an unset "FinishedNonNtpSettings" key, so it is dropped if
+  // that key is set. This checks the key rather than the pref, since the
+  // migration doesn't copy a value equal to the pref's default. Dropping the
+  // key from any profile is fine since its value is unused.
+  if (shared_preferences::ContainsKey(
+          "Chrome.CrossDeviceImport.FinishedNonNtpSettings")) {
+    shared_preferences::ClearKey(
+        "Chrome.CrossDeviceImport.FinishedBottomOmnibox");
+  }
+
   shared_preferences::SharedPreferencesMigrator migrator(profile_prefs,
                                                          profile_path);
-  // Added 12/2026.
-  migrator.Migrate("history_home_show_info", prefs::kHistoryHomeShowInfo,
-                   shared_preferences::SharedPreferenceType::kBoolean);
-  migrator.Migrate("Chrome.History.AppSpecificInfoSeen",
-                   prefs::kHistoryAppSpecificInfoSeen,
-                   shared_preferences::SharedPreferenceType::kBoolean);
+  for (const MigratedPref& pref : GetMigratedPrefs()) {
+    migrator.Migrate(pref.shared_preference_key, pref.pref_name, pref.type,
+                     pref.copy_default_value, pref.overwrite_existing);
+  }
 }
 
 }  // namespace android

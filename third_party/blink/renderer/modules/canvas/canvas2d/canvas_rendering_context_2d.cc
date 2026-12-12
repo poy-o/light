@@ -86,6 +86,7 @@
 #include "third_party/blink/renderer/core/layout/layout_replaced.h"
 #include "third_party/blink/renderer/core/layout/layout_theme.h"
 #include "third_party/blink/renderer/core/layout/map_coordinates_flags.h"
+#include "third_party/blink/renderer/core/page/page.h"
 #include "third_party/blink/renderer/core/paint/paint_layer.h"
 #include "third_party/blink/renderer/core/scroll/scroll_alignment.h"
 #include "third_party/blink/renderer/core/scroll/scroll_into_view_util.h"
@@ -149,16 +150,6 @@ class ImageDataSettings;
 class MemoryManagedPaintCanvas;
 class SVGResource;
 
-static mojom::blink::ColorScheme GetColorSchemeFromCanvas(
-    HTMLCanvasElement* canvas) {
-  if (canvas && canvas->isConnected()) {
-    if (auto* style = canvas->GetComputedStyle()) {
-      return style->UsedColorScheme();
-    }
-  }
-  return mojom::blink::ColorScheme::kLight;
-}
-
 CanvasRenderingContext* CanvasRenderingContext2D::Factory::Create(
     ExecutionContext* execution_context,
     CanvasRenderingContextHost* host,
@@ -201,6 +192,7 @@ CanvasRenderingContext2D::CanvasRenderingContext2D(
   if (canvas->GetDocument().GetSettings() &&
       canvas->GetDocument().GetSettings()->GetAntialiasedClips2dCanvasEnabled())
     clip_antialiasing_ = kAntiAliased;
+  ColorSchemeMayHaveChanged();
 }
 
 V8RenderingContext* CanvasRenderingContext2D::AsV8RenderingContext() {
@@ -222,8 +214,8 @@ bool CanvasRenderingContext2D::IsComposited() const {
   // The following case is necessary for handling the special case of canvases
   // in the dev tools overlay.
   const HTMLCanvasElement* const element = canvas();
-  auto* settings = element->GetDocument().GetSettings();
-  if (settings && !settings->GetAcceleratedCompositingEnabled()) {
+  if (auto* page = element->GetDocument().GetPage();
+      page && !page->DoesComposite()) {
     return false;
   }
   if (IsHibernating()) {
@@ -922,7 +914,9 @@ bool CanvasRenderingContext2D::ShouldDisableAccelerationBecauseOfReadback()
 }
 
 void CanvasRenderingContext2D::ColorSchemeMayHaveChanged() {
-  SetColorScheme(GetColorSchemeFromCanvas(canvas()));
+  const ComputedStyle* style =
+      canvas()->isConnected() ? canvas()->GetComputedStyle() : nullptr;
+  SetColorThemeInfo(style);
 }
 
 RespectImageOrientationEnum CanvasRenderingContext2D::RespectImageOrientation()
@@ -938,7 +932,12 @@ HTMLCanvasElement* CanvasRenderingContext2D::HostAsHTMLCanvasElement() const {
 }
 
 void CanvasRenderingContext2D::Reshape(gfx::Size old_size, gfx::Size new_size) {
-  if (old_size == new_size) {
+  // Only reuse the backing when the canvas is already origin-clean. When
+  // resetting a tainted canvas (which restores `origin_clean_ = true` in
+  // HTMLCanvasElement::OnWidthOrHeightAssigned()), fall through to
+  // ResetBacking() so cross-origin pixel data cannot survive in a reused
+  // SharedImage backing.
+  if (old_size == new_size && OriginClean()) {
     ResetInternal();
     return;
   }

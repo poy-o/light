@@ -56,6 +56,7 @@
 #if BUILDFLAG(ENABLE_DEVICE_BOUND_SESSIONS)
 #include "chrome/browser/navigation_predictor/navigation_predictor_features.h"
 #include "chrome/browser/preloading/preloading_prefs.h"
+#include "crypto/scoped_fake_unexportable_key_provider.h"
 #include "services/network/test/mock_device_bound_session_manager.h"
 #endif  // BUILDFLAG(ENABLE_DEVICE_BOUND_SESSIONS)
 
@@ -443,11 +444,6 @@ IN_PROC_BROWSER_TEST_P(SearchEnginePreconnectorForegroundBrowserTest,
                                              GetTestURL(kSearchURLWithQuery)));
   }
 
-  // We start recording the histogram here since the KeyedService may already
-  // spawn the preconnector and the histogram may already have some entries
-  // prior to this `StartPreconnect`. By placing the HistogramTester here, we
-  // will can ensure we only record the histogram for this test.
-  base::HistogramTester histogram_tester;
   GetSearchEnginePreconnector()->StartPreconnecting(
       /*with_startup_delay=*/false);
 
@@ -459,10 +455,6 @@ IN_PROC_BROWSER_TEST_P(SearchEnginePreconnectorForegroundBrowserTest,
   // foreground, then no preconnect should happen.
   EXPECT_EQ(skip_in_background() && !load_page() ? 0 : 1,
             preresolve_counts_[fake_search_url]);
-  histogram_tester.ExpectUniqueSample(
-      "NavigationPredictor.SearchEnginePreconnector."
-      "IsBrowserAppLikelyInForeground",
-      !!load_page(), 1);
   EXPECT_EQ(load_page() ? 1 : 0,
             preresolve_counts_[GetTestURL("/").DeprecatedGetOriginAsURL()]);
 }
@@ -1871,6 +1863,33 @@ IN_PROC_BROWSER_TEST_F(SearchEnginePreconnectorDeviceBoundSessionBrowserTest,
   EXPECT_FALSE(preconnector->HasDeviceBoundSessionPrewarmerForTesting());
 }
 
+std::string ModeToString(features::DsePrewarmerLifetime mode) {
+  switch (mode) {
+    case features::DsePrewarmerLifetime::kFollowPreconnector:
+      return "follow-preconnector";
+    case features::DsePrewarmerLifetime::kStickyRespectingPrefs:
+      return "sticky-respecting-prefs";
+    case features::DsePrewarmerLifetime::kSticky:
+      return "sticky";
+  }
+}
+
+void InitDeviceBoundSessionPrewarmerFeatureList(
+    base::test::ScopedFeatureList& feature_list,
+    features::DsePrewarmerLifetime mode) {
+  feature_list.InitWithFeaturesAndParameters(
+      /*enabled_features=*/
+      {{features::kDeviceBoundSessionsDsePrewarmer,
+        {{features::kDeviceBoundSessionsDsePrewarmerMode.name,
+          ModeToString(mode)}}},
+       {features::kPreconnectToSearch,
+        {{"skip_in_background", "false"},
+         // Keep the startup timer from firing during the test.
+         {"startup_delay_ms", "3600000"}}},
+       {net::features::kDeviceBoundSessions, {}}},
+      /*disabled_features=*/{});
+}
+
 // Parameterized over the DSE prewarmer mode.
 class SearchEnginePreconnectorDeviceBoundSessionModeBrowserTest
     : public SearchEnginePreconnectorBrowserTest,
@@ -1878,27 +1897,8 @@ class SearchEnginePreconnectorDeviceBoundSessionModeBrowserTest
  public:
   using Mode = features::DsePrewarmerLifetime;
 
-  static std::string ModeToString(Mode mode) {
-    switch (mode) {
-      case Mode::kFollowPreconnector:
-        return "follow-preconnector";
-      case Mode::kStickyRespectingPrefs:
-        return "sticky-respecting-prefs";
-      case Mode::kSticky:
-        return "sticky";
-    }
-  }
-
   SearchEnginePreconnectorDeviceBoundSessionModeBrowserTest() {
-    feature_list_.InitWithFeaturesAndParameters(
-        {{features::kDeviceBoundSessionsDsePrewarmer,
-          {{features::kDeviceBoundSessionsDsePrewarmerMode.name,
-            ModeToString(GetParam())}}},
-         {features::kPreconnectToSearch,
-          {{"skip_in_background", "false"},
-           // Keep the startup timer from firing during the test.
-           {"startup_delay_ms", "3600000"}}}},
-        {});
+    InitDeviceBoundSessionPrewarmerFeatureList(feature_list_, GetParam());
   }
 
   bool IsSticky() const { return GetParam() != Mode::kFollowPreconnector; }
@@ -1906,6 +1906,7 @@ class SearchEnginePreconnectorDeviceBoundSessionModeBrowserTest
 
  private:
   base::test::ScopedFeatureList feature_list_;
+  crypto::ScopedFakeUnexportableKeyProvider scoped_key_provider_;
 };
 
 INSTANTIATE_TEST_SUITE_P(
@@ -2033,6 +2034,33 @@ IN_PROC_BROWSER_TEST_P(
   preconnector->StartPreconnecting(/*with_startup_delay=*/false);
   EXPECT_EQ(new_url,
             preconnector->GetDeviceBoundSessionPrewarmerUrlForTesting());
+}
+
+class SearchEnginePreconnectorDeviceBoundSessionUnavailableBrowserTest
+    : public SearchEnginePreconnectorBrowserTest {
+ public:
+  SearchEnginePreconnectorDeviceBoundSessionUnavailableBrowserTest() {
+    InitDeviceBoundSessionPrewarmerFeatureList(
+        feature_list_, features::DsePrewarmerLifetime::kSticky);
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+  crypto::ScopedNullUnexportableKeyProvider scoped_key_provider_;
+};
+
+IN_PROC_BROWSER_TEST_F(
+    SearchEnginePreconnectorDeviceBoundSessionUnavailableBrowserTest,
+    DoesNotCreatePrewarmerWhenSessionManagerUnavailable) {
+  ASSERT_EQ(browser()
+                ->GetProfile()
+                ->GetDefaultStoragePartition()
+                ->GetDeviceBoundSessionManager(),
+            nullptr);
+
+  SearchEnginePreconnector preconnector(browser()->GetProfile());
+  preconnector.StartPreconnecting(/*with_startup_delay=*/false);
+  EXPECT_FALSE(preconnector.HasDeviceBoundSessionPrewarmerForTesting());
 }
 #endif  // BUILDFLAG(ENABLE_DEVICE_BOUND_SESSIONS)
 

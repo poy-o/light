@@ -8,6 +8,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
@@ -27,10 +28,10 @@ import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
-import org.chromium.base.Token;
 import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabCreationState;
@@ -74,12 +75,12 @@ public class UndoGroupSnackbarControllerUnitTest {
     private UndoGroupSnackbarController mController;
     private TabGroupObserver mTabGroupObserver;
     private TabModelObserver mTabModelObserver;
-    private Token mTabGroupId;
+    private TabGroupId mTabGroupId;
 
     @Before
     public void setUp() {
         mContext = spy(ApplicationProvider.getApplicationContext());
-        mTabGroupId = new Token(1L, 2L);
+        mTabGroupId = TabGroupId.generateNew();
 
         when(mTabModelSelector.getModel(/* incognito= */ false)).thenReturn(mTabModel);
         when(mTabModelSelector.getModel(/* incognito= */ true)).thenReturn(mIncognitoTabModel);
@@ -89,8 +90,7 @@ public class UndoGroupSnackbarControllerUnitTest {
         when(mUndoGroupMetadata.getTabGroupId()).thenReturn(mTabGroupId);
         when(mSecondUndoGroupMetadata.isIncognito()).thenReturn(false);
         when(mSecondUndoGroupMetadata.getTabGroupId()).thenReturn(mTabGroupId);
-        when(mTabModel.getTabCountForGroup(TabGroupId.fromOptionalToken(mTabGroupId)))
-                .thenReturn(2);
+        when(mTabModel.getTabCountForGroup(mTabGroupId)).thenReturn(2);
         mCurrentTabModelSupplier.set(mTabModel);
 
         mController =
@@ -105,8 +105,7 @@ public class UndoGroupSnackbarControllerUnitTest {
 
     @Test
     public void testShowUndoGroupSnackbar_SingleTabGroup_ShowsSingleTabTemplateText() {
-        when(mTabModel.getTabCountForGroup(TabGroupId.fromOptionalToken(mTabGroupId)))
-                .thenReturn(1);
+        when(mTabModel.getTabCountForGroup(mTabGroupId)).thenReturn(1);
 
         mTabGroupObserver.showUndoGroupSnackbar(mUndoGroupMetadata);
 
@@ -116,8 +115,7 @@ public class UndoGroupSnackbarControllerUnitTest {
 
     @Test
     public void testShowUndoGroupSnackbar_MultipleTabsGroup_ShowsMultipleTabsTemplateText() {
-        when(mTabModel.getTabCountForGroup(TabGroupId.fromOptionalToken(mTabGroupId)))
-                .thenReturn(3);
+        when(mTabModel.getTabCountForGroup(mTabGroupId)).thenReturn(3);
 
         mTabGroupObserver.showUndoGroupSnackbar(mUndoGroupMetadata);
 
@@ -183,14 +181,38 @@ public class UndoGroupSnackbarControllerUnitTest {
 
     @Test
     public void testOnAction_CallsPerformUndoGroupOperation() {
-        mController.onAction(mUndoGroupMetadata);
+        try (HistogramWatcher watcher =
+                HistogramWatcher.newSingleRecordWatcher(
+                        "TabGroups.ManualCreationUndoBar.Undone", true)) {
+            doAnswer(
+                            _ -> {
+                                watcher.assertExpected();
+                                return null;
+                            })
+                    .when(mTabModel)
+                    .performUndoGroupOperation(mUndoGroupMetadata);
+
+            mController.onAction(mUndoGroupMetadata);
+        }
 
         verify(mTabModel).performUndoGroupOperation(mUndoGroupMetadata);
     }
 
     @Test
     public void testOnDismissNoAction_CallsUndoGroupOperationExpired() {
-        mController.onDismissNoAction(mUndoGroupMetadata);
+        try (HistogramWatcher watcher =
+                HistogramWatcher.newSingleRecordWatcher(
+                        "TabGroups.ManualCreationUndoBar.Undone", false)) {
+            doAnswer(
+                            _ -> {
+                                watcher.assertExpected();
+                                return null;
+                            })
+                    .when(mTabModel)
+                    .undoGroupOperationExpired(mUndoGroupMetadata);
+
+            mController.onDismissNoAction(mUndoGroupMetadata);
+        }
 
         verify(mTabModel).undoGroupOperationExpired(mUndoGroupMetadata);
     }
@@ -224,12 +246,11 @@ public class UndoGroupSnackbarControllerUnitTest {
     @Test
     public void testShowUndoGroupSnackbar_Incognito_UsesIncognitoTabModel() {
         when(mUndoGroupMetadata.isIncognito()).thenReturn(true);
-        when(mIncognitoTabModel.getTabCountForGroup(TabGroupId.fromOptionalToken(mTabGroupId)))
-                .thenReturn(2);
+        when(mIncognitoTabModel.getTabCountForGroup(mTabGroupId)).thenReturn(2);
 
         mTabGroupObserver.showUndoGroupSnackbar(mUndoGroupMetadata);
 
-        verify(mIncognitoTabModel).getTabCountForGroup(TabGroupId.fromOptionalToken(mTabGroupId));
+        verify(mIncognitoTabModel).getTabCountForGroup(mTabGroupId);
         verify(mSnackbarManager).showSnackbar(any());
     }
 

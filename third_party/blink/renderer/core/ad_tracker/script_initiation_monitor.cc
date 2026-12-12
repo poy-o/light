@@ -10,11 +10,30 @@
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/loader/document_loader.h"
 #include "third_party/blink/renderer/core/probe/core_probes.h"
+#include "third_party/blink/renderer/platform/bindings/script_state.h"
 #include "third_party/blink/renderer/platform/loader/fetch/fetch_initiator_info.h"
 #include "third_party/blink/renderer/platform/weborigin/kurl.h"
 #include "v8/include/v8.h"
 
 namespace blink {
+
+// static
+void ScriptInitiationMonitor::Init() {
+  CallbackScriptAncestry::SetCaptureFunction(&CaptureCallbackScriptAncestry);
+}
+
+// static
+ScriptAncestryData ScriptInitiationMonitor::CaptureCallbackScriptAncestry(
+    ScriptState& incumbent_script_state) {
+  ExecutionContext* execution_context =
+      ExecutionContext::From(&incumbent_script_state);
+  ScriptInitiationMonitor* monitor =
+      ScriptInitiationMonitor::FromExecutionContext(execution_context);
+  if (!monitor) {
+    return ScriptAncestryData();
+  }
+  return monitor->CaptureCallbackAncestry();
+}
 
 // static
 ScriptInitiationMonitor* ScriptInitiationMonitor::FromExecutionContext(
@@ -41,6 +60,8 @@ void ScriptInitiationMonitor::Shutdown() {
     return;
   }
   local_root_->GetProbeSink()->RemoveScriptInitiationMonitor(this);
+  active_native_apis_.Clear();
+  saved_active_native_apis_.clear();
   local_root_ = nullptr;
 }
 
@@ -69,9 +90,18 @@ void ScriptInitiationMonitor::Will(const probe::ExecuteScript& probe) {
                                   stack_trace);
     }
   }
+  // Suspend any active native API scopes while the script body itself executes
+  // so that operations performed by a synchronously executing script (e.g.,
+  // setTimeout, fetch) are not treated as part of the outer native API call.
+  saved_active_native_apis_.push_back(active_native_apis_);
+  active_native_apis_.Clear();
 }
 
 void ScriptInitiationMonitor::Did(const probe::ExecuteScript& probe) {
+  if (!saved_active_native_apis_.empty()) {
+    active_native_apis_ = saved_active_native_apis_.back();
+    saved_active_native_apis_.pop_back();
+  }
   V8ScriptId script_id(probe.script_id);
   for (auto& observer : observers_) {
     if (observer) {
@@ -94,9 +124,16 @@ void ScriptInitiationMonitor::Will(const probe::CallFunction& probe) {
                                  stack_trace);
     }
   }
+  // Suspend any active native API scopes while the JS callback runs.
+  saved_active_native_apis_.push_back(active_native_apis_);
+  active_native_apis_.Clear();
 }
 
 void ScriptInitiationMonitor::Did(const probe::CallFunction& probe) {
+  if (!saved_active_native_apis_.empty()) {
+    active_native_apis_ = saved_active_native_apis_.back();
+    saved_active_native_apis_.pop_back();
+  }
   v8::Isolate* isolate = GetIsolate();
   V8ScriptId script_id;
   if (isolate && !probe.function.IsEmpty()) {
@@ -123,18 +160,29 @@ void ScriptInitiationMonitor::DidCreateAsyncTask(
 
 void ScriptInitiationMonitor::DidStartAsyncTask(
     probe::AsyncTaskContext* task_context) {
-  for (auto& observer : observers_) {
-    if (observer) {
-      observer->DidStartAsyncTask(task_context);
-    }
-  }
+  CHECK(task_context);
+  DidStartAsyncTask(task_context->script_ancestry());
 }
 
 void ScriptInitiationMonitor::DidFinishAsyncTask(
     probe::AsyncTaskContext* task_context) {
+  CHECK(task_context);
+  DidFinishAsyncTask();
+}
+
+void ScriptInitiationMonitor::DidStartAsyncTask(
+    const ScriptAncestryData& ancestry) {
   for (auto& observer : observers_) {
     if (observer) {
-      observer->DidFinishAsyncTask(task_context);
+      observer->DidStartAsyncTask(ancestry);
+    }
+  }
+}
+
+void ScriptInitiationMonitor::DidFinishAsyncTask() {
+  for (auto& observer : observers_) {
+    if (observer) {
+      observer->DidFinishAsyncTask();
     }
   }
 }
@@ -182,6 +230,35 @@ void ScriptInitiationMonitor::DidSwapLocalFrame(LocalFrame* old_frame,
       observer->DidSwapFrame(old_frame, new_frame);
     }
   }
+}
+
+ScriptAncestryData ScriptInitiationMonitor::CaptureCallbackAncestry() {
+  ScriptAncestryData ancestry;
+  if (observers_.empty()) {
+    return ancestry;
+  }
+  v8::Isolate* isolate = GetIsolate();
+  LazyStackTrace stack_trace(isolate);
+  for (auto& observer : observers_) {
+    if (observer) {
+      observer->DidCreateCallback(ancestry, stack_trace);
+    }
+  }
+  return ancestry;
+}
+
+void ScriptInitiationMonitor::ScopedCallbackScriptAncestry::Enter(
+    ExecutionContext* execution_context,
+    const ScriptAncestryData& ancestry) {
+  monitor_ = ScriptInitiationMonitor::FromExecutionContext(execution_context);
+  if (!monitor_) {
+    return;
+  }
+  monitor_->DidStartAsyncTask(ancestry);
+}
+
+void ScriptInitiationMonitor::ScopedCallbackScriptAncestry::Exit() {
+  monitor_->DidFinishAsyncTask();
 }
 
 void ScriptInitiationMonitor::Trace(Visitor* visitor) const {

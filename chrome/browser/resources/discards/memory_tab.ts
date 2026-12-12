@@ -4,11 +4,11 @@
 
 import 'chrome://resources/cr_elements/cr_button/cr_button.js';
 
+import type {DetailsProviderRemote, ProcessDescription} from 'chrome/browser/ui/webui/discards/discards.mojom-webui.js';
 import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
+import type {ProcessMemoryDump} from 'services/resource_coordinator/public/mojom/memory_instrumentation/memory_instrumentation.mojom-webui.js';
 
 import {getOrCreateDetailsProvider} from './discards.js';
-import type {DetailsProviderRemote, ProcessDescription} from './discards.mojom-webui.js';
-import type {ProcessMemoryDump} from './memory_instrumentation.mojom-webui.js';
 import type {MetricDef} from './memory_section_defs.js';
 import {SECTION_DEFS} from './memory_section_defs.js';
 import {getCss} from './memory_tab.css.js';
@@ -646,9 +646,10 @@ export class MemoryTabElement extends MemoryTabElementBase {
                 }
               }
 
-              dynamicRows.sort(
-                  (a, b) => b.currentVal - a.currentVal ||
-                      a.row.label.localeCompare(b.row.label));
+              dynamicRows.sort((a, b) => {
+                return b.currentVal - a.currentVal ||
+                    a.row.label.localeCompare(b.row.label);
+              });
               for (const item of dynamicRows) {
                 subMetrics.push(item.row);
               }

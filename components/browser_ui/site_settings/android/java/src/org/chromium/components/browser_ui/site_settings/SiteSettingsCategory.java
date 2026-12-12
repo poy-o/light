@@ -458,7 +458,9 @@ public class SiteSettingsCategory {
                 || mCategory == Type.BACKGROUND_SYNC
                 || mCategory == Type.JAVASCRIPT
                 || mCategory == Type.POPUPS
-                || mCategory == Type.JAVASCRIPT_OPTIMIZER) {
+                || mCategory == Type.JAVASCRIPT_OPTIMIZER
+                || mCategory == Type.FILE_EDITING
+                || mCategory == Type.WINDOW_MANAGEMENT) {
             return WebsitePreferenceBridge.isContentSettingManaged(
                     getBrowserContextHandle(), getContentSettingsType());
         } else if (mCategory == Type.DEVICE_LOCATION

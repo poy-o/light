@@ -64,7 +64,6 @@ import org.chromium.components.sync.protocol.SyncEnums;
 import org.chromium.ui.test.util.DeviceRestriction;
 import org.chromium.ui.test.util.NightModeTestUtils;
 import org.chromium.ui.test.util.RenderTestRule;
-import org.chromium.ui.test.util.ViewUtils;
 
 import java.io.IOException;
 import java.util.concurrent.atomic.AtomicReference;
@@ -178,6 +177,7 @@ public class AccountPickerBottomSheetRenderTest {
                 .when(mSigninManagerMock)
                 .signin(any(), anyInt(), any());
         when(mSigninManagerMock.isSigninAllowed()).thenReturn(true);
+        when(mSigninManagerMock.canAddAccount()).thenReturn(true);
         when(mSigninManagerMock.extractDomainName(any()))
                 .thenReturn(TestAccounts.ACCOUNT1.getEmail());
         when(mAccountPreviewDataServiceMock.getPreferredAccountForSignin()).thenReturn(null);
@@ -331,6 +331,22 @@ public class AccountPickerBottomSheetRenderTest {
     @Feature("RenderTest")
     @Features.EnableFeatures(SigninFeatures.SMART_EMAIL_LINE_BREAKING)
     @UseMethodParameter(NightModeTestUtils.NightModeParams.class)
+    public void testExpandedSheetViewWithAddAccountBlocked(boolean nightModeEnabled)
+            throws IOException {
+        when(mSigninManagerMock.canAddAccount()).thenReturn(false);
+        mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT1);
+        mAccountManagerTestRule.addAccount(TestAccounts.ACCOUNT2);
+        buildAndShowCollapsedBottomSheet();
+        expandBottomSheet();
+        mRenderTestRule.render(
+                mCoordinator.getBottomSheetViewForTesting(), "expanded_sheet_add_account_blocked");
+    }
+
+    @Test
+    @MediumTest
+    @Feature("RenderTest")
+    @Features.EnableFeatures(SigninFeatures.SMART_EMAIL_LINE_BREAKING)
+    @UseMethodParameter(NightModeTestUtils.NightModeParams.class)
     public void testExpandedSheetViewForSendTabToSelfEntryPoint(boolean nightModeEnabled)
             throws IOException {
         mSigninAccessPoint = SigninAccessPoint.SEND_TAB_TO_SELF_PROMO;
@@ -467,12 +483,9 @@ public class AccountPickerBottomSheetRenderTest {
                             .findViewById(R.id.account_picker_continue_as_button)
                             .performClick();
                 });
-        CriteriaHelper.pollUiThread(
-                bottomSheetView.findViewById(R.id.account_picker_signin_spinner_view)::isShown);
-
-        // Wait for the end of layout updates, since the progress view height can change after the
-        // view is shown.
-        ViewUtils.waitForStableView(bottomSheetView);
+        // Wait for the spinner and layout updates, since the progress view height can change after
+        // the view is shown.
+        waitForView(withId(R.id.account_picker_signin_spinner_view));
 
         // Currently the ProgressBar animation cannot be disabled with animations disabled.
         // Hide the ProgressBar manually here to enable checks of other elements on the screen.

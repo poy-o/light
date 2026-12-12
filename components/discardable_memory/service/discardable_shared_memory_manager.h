@@ -5,7 +5,6 @@
 #ifndef COMPONENTS_DISCARDABLE_MEMORY_SERVICE_DISCARDABLE_SHARED_MEMORY_MANAGER_H_
 #define COMPONENTS_DISCARDABLE_MEMORY_SERVICE_DISCARDABLE_SHARED_MEMORY_MANAGER_H_
 
-#include <stddef.h>
 #include <stdint.h>
 
 #include <memory>
@@ -14,7 +13,6 @@
 #include <vector>
 
 #include "base/byte_size.h"
-#include "base/format_macros.h"
 #include "base/functional/callback.h"
 #include "base/memory/discardable_memory_allocator.h"
 #include "base/memory/discardable_shared_memory.h"
@@ -22,7 +20,6 @@
 #include "base/memory/unsafe_shared_memory_region.h"
 #include "base/memory/weak_ptr.h"
 #include "base/memory_coordinator/memory_consumer.h"
-#include "base/process/process_handle.h"
 #include "base/synchronization/lock.h"
 #include "base/task/current_thread.h"
 #include "base/task/sequenced_task_runner.h"
@@ -84,7 +81,7 @@ class DISCARDABLE_MEMORY_EXPORT DiscardableSharedMemoryManager
   // A valid shared memory region is returned on success.
   void AllocateLockedDiscardableSharedMemoryForClient(
       int client_id,
-      size_t size,
+      base::ByteSize size,
       int32_t id,
       base::UnsafeSharedMemoryRegion* shared_memory_region);
 
@@ -149,7 +146,7 @@ class DISCARDABLE_MEMORY_EXPORT DiscardableSharedMemoryManager
 
   void AllocateLockedDiscardableSharedMemory(
       int client_id,
-      size_t size,
+      base::ByteSize size,
       int32_t id,
       base::UnsafeSharedMemoryRegion* shared_memory_region);
   void DeletedDiscardableSharedMemory(int32_t id, int client_id);

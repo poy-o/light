@@ -194,8 +194,20 @@ struct CriticalAction {
   // whether chat linkouts, action-level chat linkouts or Glic are enabled;
   // callers must gate any UI on those separately.
   bool can_open_chat;
-};
 
+  // TODO(crbug.com/595528329): Remove `visit_time` and `is_first_in_visit`
+  // once separate visits are no longer merged into one entry.
+  //
+  // Time of the visit during which this action was performed. Not the action's
+  // own time, which can be later.
+  mojo_base.mojom.JSTime visit_time;
+
+  // True iff this action is the first in its visit group within
+  // `HistoryEntry.critical_actions` (always true for index 0). Used by the UI
+  // to insert visit-group separators and show `visit_time` once per visit
+  // without exposing raw database visit IDs.
+  bool is_first_in_visit;
+};
 
 // Hold info about query as well as array of returned entries.
 struct QueryResult {
@@ -341,9 +353,6 @@ interface PageHandler {
   // revisiting the history page.
   SetLastSelectedTab(int32 last_tab);
 
-  // Notify the backend that the side panel UI is ready to be shown.
-  ShowSidePanelUI();
-
   // Requests the signed in user's account info and notifies the browser process
   // that the UI is ready to receive account info updates.
   RequestAccountInfo() => (AccountInfo account_info);
@@ -367,6 +376,12 @@ interface PageHandler {
   NavigateToUrl(url.mojom.Url url,
                 bool open_in_new_tab,
                 ui.mojom.ClickModifiers modifiers);
+
+  // Navigates to a clicked history entry URL on behalf of the WebUI using
+  // `modifiers` to compute the window open disposition, and starts Pick Up
+  // revisit dwell tracking on the navigated foreground tab.
+  [EnableIfNot=is_android]
+  OpenHistoryEntry(url.mojom.Url url, ui.mojom.ClickModifiers modifiers);
 
   // Opens the conversation associated with the given critical action in
   // split view. `source` identifies the requesting surface. With

@@ -62,7 +62,6 @@ enum ContextMenuType {
   kPinnedActionShowAiOverlayDialog,
   kPinnedActionTtcToolbar,
   kPinnedActionGlicSmartSelection,
-  kPinnedActionSidePanelShowHistory,
   kPinnedActionShowChromeLabs,
   kPinnedActionSidePanelShowGlic,
   // App Menu Button
@@ -203,9 +202,11 @@ union OmniboxAction {
   OmniboxActionDropFile drop_file;
   // Notifies the browser the user started dragging text out of the omnibox.
   mojo_base.mojom.Empty drag_start;
-
   // Notifies the browser that given tab switch got rendered into the DOM.
   uint32 tab_switch_painted;
+  // Notifies the browser the user copied or cut all text from the omnibox,
+  // carrying the `browser_version` rendered when the copy occurred.
+  uint32 copy_or_cut_all;
 };
 
 struct ReloadControlState {
@@ -233,6 +234,7 @@ struct SplitTabsControlState {
   // Corresponds to `OverflowableButtonState.shouldBeShown`.
   bool should_be_shown;
   bool is_context_menu_visible;
+  bool is_action_menu_visible;
 
   // The value of the `show_menu_token` from the most recent
   // ShowContextMenu() call made for one of the split-tabs menus. 0 if no
@@ -422,6 +424,10 @@ enum AvatarToolbarButtonState {
 struct AvatarControlState {
   AvatarToolbarButtonState state;
   IconHandle icon;
+  // Hovered/active icon used in forced-colors mode when `icon` is a
+  // pre-rasterized placeholder silhouette that cannot be recolored via CSS.
+  // Null when not applicable.
+  IconHandle hovered_icon;
   mojo_base.mojom.String16 text;
   mojo_base.mojom.String16 tooltip;
   mojo_base.mojom.String16 accessibility_name;
@@ -571,6 +577,27 @@ enum PageActionTrigger {
   kMouse = 0,
   kKeyboard = 1,
   kGesture = 2,
+};
+
+// Reason for updating the extension action hover card from WebUI. Maps to the
+// subset of ToolbarActionHoverCardUpdateType values triggered by user input.
+enum ExtensionHoverCardUpdateType {
+  // Pointer hover entered or exited an extension action button (`mouseenter` /
+  // `mouseleave`). Showing is delayed by a short trigger timer (unless another
+  // hover card was recently visible), and hiding (`extension_id` is null) is
+  // delayed so the user can move the pointer onto the card or another button.
+  kHover = 0,
+
+  // Keyboard focus entered or exited an extension action button (`focusin` with
+  // `:focus-visible` / `focusout`). Shows and hides the hover card immediately
+  // without the hover trigger delay, and updates the container's tracked focus
+  // state.
+  kFocus = 1,
+
+  // A user interaction event occurred (e.g. `pointerdown` on an extension
+  // action button) that should immediately dismiss any visible hover card
+  // without waiting for the hover hide delay. Sent with a null `extension_id`.
+  kEvent = 2,
 };
 
 // Dictates the animation style used when expanding, collapsing,
@@ -790,7 +817,6 @@ enum PinnedToolbarAction {
   kShowAiOverlayDialog,
   kTtcToolbar,
   kGlicSmartSelectionToolbar,
-  kSidePanelShowHistory,
   kShowChromeLabs,
   kSidePanelShowGlic,
   kDivider,  // A divider; not a clickable action.
@@ -846,6 +872,10 @@ struct PinnedToolbarActionState {
 
   // Should this button appear enabled?
   bool enabled;
+
+  // Whether this button can be reordered by drag or keyboard. False for
+  // popped-out actions and in non-regular profiles (e.g. Incognito).
+  bool reorderable = false;
 
   // Should this button appear activated?
   bool activated;
@@ -1096,4 +1126,10 @@ enum FocusRequestTarget {
 
   // Focus the app menu button.
   kAppMenu,
+
+  // Focus the permission request chip in the location bar.
+  kPermissionRequestChip,
+
+  // Focus the permission indicator chip in the location bar.
+  kPermissionIndicatorChip,
 };

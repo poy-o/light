@@ -6,41 +6,28 @@
 
 #import <memory>
 
+#import "base/check.h"
 #import "base/metrics/histogram_functions.h"
+#import "base/not_fatal_until.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/strings/utf_string_conversions.h"
 #import "base/time/time.h"
-#import "components/feature_engagement/public/event_constants.h"
 #import "components/feature_engagement/public/tracker.h"
 #import "components/prefs/pref_service.h"
-#import "components/signin/public/identity_manager/identity_manager.h"
 #import "components/variations/service/variations_service.h"
 #import "ios/chrome/browser/feature_engagement/model/tracker_factory.h"
 #import "ios/chrome/browser/intelligence/bwg/first_run/coordinator/gemini_first_run_mediator_delegate.h"
 #import "ios/chrome/browser/intelligence/bwg/first_run/ui/gemini_consent_configuration.h"
+#import "ios/chrome/browser/intelligence/bwg/first_run/ui/gemini_consent_configuration_factory.h"
 #import "ios/chrome/browser/intelligence/bwg/metrics/gemini_metrics.h"
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_service.h"
-#import "ios/chrome/browser/intelligence/bwg/model/gemini_tab_helper.h"
-#import "ios/chrome/browser/intelligence/bwg/utils/gemini_feature_availability.h"
 #import "ios/chrome/browser/intelligence/bwg/utils/gemini_prefs.h"
-#import "ios/chrome/browser/intelligence/features/features.h"
-#import "ios/chrome/browser/shared/model/application_context/application_context.h"
-#import "ios/chrome/browser/shared/model/prefs/pref_names.h"
-#import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
 #import "ios/chrome/browser/shared/public/commands/open_new_tab_command.h"
 #import "ios/chrome/browser/shared/public/commands/scene_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/public/provider/chrome/browser/bwg/gemini_api.h"
-#import "ios/web/public/web_state.h"
 #import "url/gurl.h"
-
-namespace {
-
-// The max number of times the promo page should be shown.
-const CGFloat kPromoMaxImpressionCount = 3;
-
-}  // namespace
 
 @interface GeminiFirstRunMediator ()
 
@@ -50,9 +37,6 @@ const CGFloat kPromoMaxImpressionCount = 3;
 @end
 
 @implementation GeminiFirstRunMediator {
-  // The current web state list.
-  raw_ptr<WebStateList> _webStateList;
-
   // Pref service to check if user flows were previously triggered.
   raw_ptr<PrefService> _prefService;
 
@@ -65,11 +49,11 @@ const CGFloat kPromoMaxImpressionCount = 3;
   // The feature engagement tracker.
   raw_ptr<feature_engagement::Tracker> _tracker;
 
+  // The variations service.
+  raw_ptr<variations::VariationsService> _variationsService;
+
   // Completion block for the FRE flow.
   void (^_FRECompletion)(BOOL success);
-
-  // The identity manager.
-  raw_ptr<signin::IdentityManager> _identityManager;
 
   // The authentication service.
   raw_ptr<AuthenticationService> _authService;
@@ -82,29 +66,35 @@ const CGFloat kPromoMaxImpressionCount = 3;
 }
 
 - (instancetype)initWithPrefService:(PrefService*)prefService
-                       webStateList:(WebStateList*)webStateList
                  baseViewController:(UIViewController*)baseViewController
                       geminiService:(GeminiService*)geminiService
               authenticationService:(AuthenticationService*)authService
-                    identityManager:(signin::IdentityManager*)identityManager
                             tracker:(feature_engagement::Tracker*)tracker
+                  variationsService:
+                      (variations::VariationsService*)variationsService
                          entryPoint:(gemini::EntryPoint)entryPoint
                        firstRunType:(GeminiFirstRunType)firstRunType
                   completionHandler:(void (^)(BOOL success))completion {
   self = [super init];
   if (self) {
     _prefService = prefService;
-    _webStateList = webStateList;
     _geminiService = geminiService;
     _authService = authService;
     _tracker = tracker;
+    _variationsService = variationsService;
     _entryPoint = entryPoint;
     _firstRunType = firstRunType;
     _FRECompletion = completion;
-    _identityManager = identityManager;
     _geminiOverlayPreparationStartTime = base::TimeTicks::Now();
   }
   return self;
+}
+
+- (void)dealloc {
+  // Make sure the completion handler has already been executed.
+  // TODO(crbug.com/595801365): Uncomment the next line once Live FRE teardown
+  // properly disconnects the mediator.
+  // CHECK(!_FRECompletion, base::NotFatalUntil::M166);
 }
 
 - (void)disconnect {
@@ -114,88 +104,56 @@ const CGFloat kPromoMaxImpressionCount = 3;
     completion(NO);
   }
   _prefService = nullptr;
-  _webStateList = nullptr;
   _geminiService = nullptr;
   _tracker = nullptr;
-  _identityManager = nullptr;
+  _variationsService = nullptr;
   _authService = nullptr;
 }
 
 - (GeminiConsentConfiguration*)consentConfigurationForFirstRunType:
     (GeminiFirstRunType)firstRunType {
-  variations::VariationsService* variationsService =
-      GetApplicationContext()->GetVariationsService();
-  std::string country =
-      variationsService
-          ? base::ToLowerASCII(variationsService->GetStoredPermanentCountry())
-          : "";
-  NSString* nsCountry = base::SysUTF8ToNSString(country);
-
   BOOL isManagedAccount =
       _authService && _authService->HasPrimaryIdentityManaged();
-  return [GeminiConsentConfiguration
-      configurationForManaged:isManagedAccount
-                       strict:[self useStrictLegalConsent]
-                         type:firstRunType
-                      country:nsCountry];
-}
-
-- (BOOL)shouldShowPromoForFirstRunType:(GeminiFirstRunType)firstRunType {
-  if (firstRunType == GeminiFirstRunType::kLive) {
-    return NO;
+  switch (firstRunType) {
+    case GeminiFirstRunType::kActor:
+      return [GeminiConsentConfigurationFactory actorConfiguration];
+    case GeminiFirstRunType::kLive:
+      return [GeminiConsentConfigurationFactory
+          liveConfigurationForManaged:isManagedAccount];
+    case GeminiFirstRunType::kNewUser: {
+      std::string country =
+          _variationsService
+              ? base::ToLowerASCII(
+                    _variationsService->GetStoredPermanentCountry())
+              : "";
+      NSString* nsCountry = base::SysUTF8ToNSString(country);
+      return [GeminiConsentConfigurationFactory
+          newUserConfigurationForManaged:isManagedAccount
+                                  strict:[self useStrictLegalConsent]
+                                 country:nsCountry];
+    }
   }
-
-  BOOL promoImpressionsExhausted =
-      _prefService->GetInteger(prefs::kIOSBWGPromoImpressionCount) >=
-      kPromoMaxImpressionCount;
-
-  return ShouldForceBWGPromo() || !promoImpressionsExhausted;
 }
 
 - (BOOL)shouldShowBrandingHeaderForFirstRunType:
     (GeminiFirstRunType)firstRunType {
-  return !IsGeminiVisualRichFREEnabled() &&
-         firstRunType != GeminiFirstRunType::kLive;
+  return firstRunType == GeminiFirstRunType::kNewUser;
 }
 
 - (std::vector<GeminiFirstRunStepIdentifier>)stepsForFirstRunType:
     (GeminiFirstRunType)firstRunType {
-  // Visual rich and Lightweight first run experiment variants are single-step
-  // onboarding flows that are not used for the live entry point.
-  if (firstRunType != GeminiFirstRunType::kLive) {
-    if (IsGeminiVisualRichFREEnabled()) {
-      return {GeminiFirstRunStepIdentifier::kVisualRich};
-    }
-    if (IsGeminiLightweightFREEnabled()) {
+  switch (firstRunType) {
+    case GeminiFirstRunType::kNewUser:
+      // Lightweight first run is a single-step onboarding flow that is only
+      // used for new users.
       return {GeminiFirstRunStepIdentifier::kLightweight};
-    }
+    case GeminiFirstRunType::kLive:
+    case GeminiFirstRunType::kActor:
+      return {GeminiFirstRunStepIdentifier::kConsent};
   }
-  // Using std::vector to avoid boxing C++ enum class values into NSNumber.
-  std::vector<GeminiFirstRunStepIdentifier> steps;
-  if ([self shouldShowPromoForFirstRunType:firstRunType]) {
-    steps.push_back(GeminiFirstRunStepIdentifier::kPromo);
-  }
-  steps.push_back(GeminiFirstRunStepIdentifier::kConsent);
-  return steps;
 }
 
 #pragma mark - Private
-
-- (void)logPromoShown {
-  int impressionCount =
-      _prefService->GetInteger(prefs::kIOSBWGPromoImpressionCount) + 1;
-  _prefService->SetInteger(prefs::kIOSBWGPromoImpressionCount, impressionCount);
-
-  if (impressionCount == 1) {
-    _tracker->NotifyEvent(
-        feature_engagement::events::kIOSGeminiPromoFirstCompletion);
-    GeminiTabHelper* geminiTabHelper = [self activeWebStateGeminiTabHelper];
-    if (geminiTabHelper) {
-      geminiTabHelper->SetPreventContextualPanelEntryPoint(
-          [self shouldShowAIHubIPH]);
-    }
-  }
-}
 
 // Returns whether to show AI Hub IPH.
 - (BOOL)shouldShowAIHubIPH {
@@ -203,12 +161,9 @@ const CGFloat kPromoMaxImpressionCount = 3;
     return NO;
   }
 
-  BOOL wouldTriggerIPH =
-      _tracker->WouldTriggerHelpUI(feature_engagement::kIPHIOSPageActionMenu);
-
   return _entryPoint != gemini::EntryPoint::AIHub &&
-         [self shouldShowPromoForFirstRunType:GeminiFirstRunType::kNewUser] &&
-         wouldTriggerIPH;
+         _tracker->WouldTriggerHelpUI(
+             feature_engagement::kIPHIOSPageActionMenu);
 }
 
 // Returns whether the UI must enforce strict legal consent requirements.
@@ -218,49 +173,54 @@ const CGFloat kPromoMaxImpressionCount = 3;
 
 #pragma mark - GeminiFirstRunMutator
 
-- (BOOL)shouldShowImageRemixRow {
-  return gemini::IsFeatureAvailable(gemini::Feature::kImageRemix,
-                                    _identityManager);
+- (void)didAcceptConsent {
+  switch (_firstRunType) {
+    case GeminiFirstRunType::kNewUser:
+      RecordFirstRunConsentAction(IOSGeminiFirstRunAction::kAccept,
+                                  _entryPoint);
+      gemini::UpdateUserConsentPrefs(YES, _prefService);
+      [self handleFRECompletion:YES];
+      break;
+    case GeminiFirstRunType::kLive: {
+      gemini::UpdateUserConsentToLivePrefs(YES, _prefService);
+      __weak __typeof(self) weakSelf = self;
+      [_delegate dismissGeminiConsentUIWithCompletion:^{
+        [weakSelf handleFRECompletion:YES];
+      }];
+      break;
+    }
+    case GeminiFirstRunType::kActor: {
+      gemini::UpdateUserConsentToActorPrefs(YES, _prefService);
+      // TODO(crbug.com/532195928): Prompt for OS notification permission
+      // if not yet enabled, without blocking task creation on denial. Also,
+      // show the one-time "You can keep browsing other tabs" message notice
+      // when the first task starts.
+      __weak __typeof(self) weakSelf = self;
+      [_delegate dismissGeminiConsentUIWithCompletion:^{
+        [weakSelf handleFRECompletion:YES];
+      }];
+      break;
+    }
+  }
 }
 
-// Did consent to Gemini.
-- (void)didConsentGemini {
-  gemini::UpdateUserConsentPrefs(YES, _prefService);
-  [self handleFRECompletion:YES];
-}
-
-// Did consent to Live Gemini.
-- (void)didConsentToLiveGemini {
-  gemini::UpdateUserConsentToLivePrefs(YES, _prefService);
-  __weak __typeof(self) weakSelf = self;
-  [_delegate dismissGeminiConsentUIWithCompletion:^{
-    [weakSelf handleFRECompletion:YES];
-  }];
-}
-
-// Did refuse Gemini consent.
-- (void)didRefuseGeminiConsent {
-  gemini::UpdateUserConsentPrefs(NO, _prefService);
-  [self handleFRECompletion:NO];
-}
-
-// Did close Gemini Promo UI.
-- (void)didCloseGeminiPromo {
-  [self handleFRECompletion:NO];
-}
-
-// Did refuse Live onboarding.
-- (void)didRefuseLiveOnboarding {
-  // Retain self to survive synchronous teardown from the delegate.
-  __strong __typeof(self) strongSelf = self;
-  [_delegate dismissGeminiConsentUIWithCompletion:^{
-    [strongSelf handleFRECompletion:NO];
-  }];
-}
-
-// Promo was shown.
-- (void)didShowGeminiPromo {
-  [self logPromoShown];
+- (void)didDeclineConsent {
+  switch (_firstRunType) {
+    case GeminiFirstRunType::kNewUser:
+      RecordFirstRunConsentAction(IOSGeminiFirstRunAction::kDismiss,
+                                  _entryPoint);
+      gemini::UpdateUserConsentPrefs(NO, _prefService);
+      [self handleFRECompletion:NO];
+      break;
+    case GeminiFirstRunType::kLive:
+    case GeminiFirstRunType::kActor: {
+      __weak __typeof(self) weakSelf = self;
+      [_delegate dismissGeminiConsentUIWithCompletion:^{
+        [weakSelf handleFRECompletion:NO];
+      }];
+      break;
+    }
+  }
 }
 
 - (void)handleFRECompletion:(BOOL)success {
@@ -273,11 +233,19 @@ const CGFloat kPromoMaxImpressionCount = 3;
 
 // Handles tap on a consent link action.
 - (void)didTapConsentLinkWithAction:(NSString*)actionString {
-  if (_firstRunType == GeminiFirstRunType::kLive) {
-    RecordLiveFREConsentLinkClick();
-  } else {
-    RecordFirstRunConsentAction(IOSGeminiFirstRunAction::kLinkClick);
+  switch (_firstRunType) {
+    case GeminiFirstRunType::kLive:
+      RecordLiveFREConsentLinkClick();
+      break;
+    case GeminiFirstRunType::kActor:
+      // TODO(crbug.com/532195928): Record.
+      break;
+    case GeminiFirstRunType::kNewUser:
+      RecordFirstRunConsentAction(IOSGeminiFirstRunAction::kLinkClick,
+                                  _entryPoint);
+      break;
   }
+
   if ([actionString isEqualToString:kGeminiFirstFootnoteLinkAction]) {
     [self openNewTabWithURL:GURL(kFirstFootnoteLinkURL)];
   } else if ([actionString isEqualToString:kGeminiSecondFootnoteLinkAction]) {
@@ -319,6 +287,11 @@ const CGFloat kPromoMaxImpressionCount = 3;
     [self openNewTabWithURL:GURL(kImproveSettingLinkURL)];
   } else if ([actionString isEqualToString:kGeminiTrainingSettingLinkAction]) {
     [self openNewTabWithURL:GURL(kTrainingSettingLinkURL)];
+  } else if ([actionString isEqualToString:kGeminiActorSafelyLinkAction]) {
+    [self openNewTabWithURL:GURL(kActorSafelyLinkURL)];
+  } else if ([actionString
+                 isEqualToString:kGeminiActorUnexpectedResultsLinkAction]) {
+    [self openNewTabWithURL:GURL(kActorUnexpectedResultsLinkURL)];
   }
 }
 
@@ -327,16 +300,6 @@ const CGFloat kPromoMaxImpressionCount = 3;
   [_delegate dismissGeminiFlowForLinkClick];
   OpenNewTabCommand* command = [OpenNewTabCommand commandWithURLFromChrome:URL];
   [self.sceneHandler openURLInNewTab:command];
-}
-
-// Returns the currently active WebState's Gemini tab helper.
-- (GeminiTabHelper*)activeWebStateGeminiTabHelper {
-  web::WebState* activeWebState = _webStateList->GetActiveWebState();
-  if (!activeWebState) {
-    return nil;
-  }
-
-  return GeminiTabHelper::FromWebState(activeWebState);
 }
 
 @end

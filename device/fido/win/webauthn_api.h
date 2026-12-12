@@ -54,10 +54,13 @@ class COMPONENT_EXPORT(DEVICE_FIDO) WinWebAuthnApi {
   // Creates a new, unbound instance backed by webauthn.dll. If non-null,
   // `before_bind_lock` runs after the fast-path check and before acquiring the
   // bind lock, allowing tests to synchronize callers. `before_version_lookup`
-  // runs during the first bind, just before the API version is read.
+  // runs just before the API version is read. If non-null, `get_proc_address`
+  // replaces GetProcAddress to simulate missing DLL exports.
   static std::unique_ptr<WinWebAuthnApi> CreateForTesting(
       base::RepeatingClosure before_bind_lock,
-      base::RepeatingClosure before_version_lookup);
+      base::RepeatingClosure before_version_lookup,
+      base::RepeatingCallback<FARPROC(HMODULE, const char*)> get_proc_address =
+          {});
 
   virtual ~WinWebAuthnApi();
 

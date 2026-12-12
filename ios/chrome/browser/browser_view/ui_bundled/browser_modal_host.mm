@@ -8,6 +8,7 @@
 
 #import "base/check.h"
 #import "base/check_deref.h"
+#import "base/check_op.h"
 #import "base/feature_list.h"
 #import "base/memory/raw_ptr.h"
 #import "base/metrics/histogram_functions.h"
@@ -94,6 +95,9 @@
 #import "ios/chrome/browser/price_notifications/ui_bundled/price_notifications_view_coordinator.h"
 #import "ios/chrome/browser/promos_manager/coordinator/promos_manager_coordinator.h"
 #import "ios/chrome/browser/promos_manager/model/app_store_review_swift.h"
+#import "ios/chrome/browser/promos_manager/model/constants.h"
+#import "ios/chrome/browser/promos_manager/model/promos_manager.h"
+#import "ios/chrome/browser/promos_manager/model/promos_manager_factory.h"
 #import "ios/chrome/browser/push_notification/coordinator/notifications_opt_in_coordinator.h"
 #import "ios/chrome/browser/reader_mode/model/reader_mode_web_state_utils.h"
 #import "ios/chrome/browser/reminder_notifications/coordinator/reminder_notifications_coordinator.h"
@@ -146,7 +150,6 @@
 #import "ios/chrome/browser/shared/public/commands/help_commands.h"
 #import "ios/chrome/browser/shared/public/commands/level_up_commands.h"
 #import "ios/chrome/browser/shared/public/commands/mini_map_commands.h"
-#import "ios/chrome/browser/shared/public/commands/new_tab_page_commands.h"
 #import "ios/chrome/browser/shared/public/commands/non_modal_signin_promo_commands.h"
 #import "ios/chrome/browser/shared/public/commands/notifications_opt_in_commands.h"
 #import "ios/chrome/browser/shared/public/commands/open_new_tab_command.h"
@@ -186,6 +189,7 @@
 #import "ios/chrome/browser/shared/ui/util/top_view_controller.h"
 #import "ios/chrome/browser/shared/ui/util/uikit_ui_util.h"
 #import "ios/chrome/browser/sharing/ui_bundled/sharing_coordinator.h"
+#import "ios/chrome/browser/sharing/ui_bundled/sharing_coordinator_delegate.h"
 #import "ios/chrome/browser/sharing/ui_bundled/sharing_params.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
@@ -272,6 +276,7 @@ const char kOpenDownloadsPerProfileTypeHistogram[] =
                                 SendTabToSelfCommands,
                                 SendTabToSelfCoordinatorDelegate,
                                 SharedTabGroupLastTabAlertCommands,
+                                SharingCoordinatorDelegate,
                                 StoreKitCoordinatorDelegate,
                                 SyncPresenterCommands,
                                 SyncedSetUpCommands,
@@ -507,6 +512,7 @@ const char kOpenDownloadsPerProfileTypeHistogram[] =
 
 // Stops the sharing sheet.
 - (void)stopSharingSheet {
+  _sharingCoordinator.delegate = nil;
   [_sharingCoordinator stop];
   _sharingCoordinator = nil;
 }
@@ -693,6 +699,31 @@ const char kOpenDownloadsPerProfileTypeHistogram[] =
   }
 }
 
+// Shows What's New, stopping any existing What's New coordinator first.
+// `displayedAsPromo` is whether it is displayed as a promo by the Promos
+// Manager.
+- (void)showWhatsNewDisplayedAsPromo:(BOOL)displayedAsPromo {
+  [_whatsNewCoordinator stop];
+  _whatsNewCoordinator = [[WhatsNewCoordinator alloc]
+      initWithBaseViewController:_baseViewController
+                         browser:_browser];
+  _whatsNewCoordinator.displayedAsPromo = displayedAsPromo;
+  [_whatsNewCoordinator start];
+}
+
+// Reports to the Promos Manager that `promo` was dismissed, if it is still the
+// promo currently displayed.
+- (void)reportPromoDismissed:(promos_manager::Promo)promo {
+  if (!_browser) {
+    return;
+  }
+  PromosManager* promosManager =
+      PromosManagerFactory::GetForProfile(_browser->GetProfile());
+  if (promosManager->CurrentPromo() == promo) {
+    promosManager->PromoWasDismissed();
+  }
+}
+
 // Handles cleanup and metric logging when the Contextual Panel Entrypoint IPH
 // is dismissed.
 // TODO(crbug.com/555640717): Investigate if this can be moved to an
@@ -827,12 +858,13 @@ const char kOpenDownloadsPerProfileTypeHistogram[] =
         referencedViewUnderName:kShareButtonGuide];
   }
 
-  [_sharingCoordinator stop];
+  [self stopSharingSheet];
   _sharingCoordinator =
       [[SharingCoordinator alloc] initWithBaseViewController:_baseViewController
                                                      browser:_browser
                                                       params:params
                                                   sourceItem:shareButton];
+  _sharingCoordinator.delegate = self;
   [_sharingCoordinator start];
 }
 
@@ -865,12 +897,13 @@ const char kOpenDownloadsPerProfileTypeHistogram[] =
 
   UIView* originView = [LayoutGuideCenterForBrowser(_browser)
       referencedViewUnderName:kToolsMenuGuide];
-  [_sharingCoordinator stop];
+  [self stopSharingSheet];
   _sharingCoordinator =
       [[SharingCoordinator alloc] initWithBaseViewController:_baseViewController
                                                      browser:_browser
                                                       params:params
                                                   sourceItem:originView];
+  _sharingCoordinator.delegate = self;
   [_sharingCoordinator start];
 }
 
@@ -882,13 +915,14 @@ const char kOpenDownloadsPerProfileTypeHistogram[] =
                           additionalText:command.selectedText
                                 scenario:SharingScenario::SharedHighlight];
 
-  [_sharingCoordinator stop];
+  [self stopSharingSheet];
   _sharingCoordinator = [[SharingCoordinator alloc]
       initWithBaseViewController:_baseViewController
                          browser:_browser
                           params:params
                       sourceView:command.sourceView
                       sourceRect:command.sourceRect];
+  _sharingCoordinator.delegate = self;
   [_sharingCoordinator start];
 }
 
@@ -898,14 +932,22 @@ const char kOpenDownloadsPerProfileTypeHistogram[] =
             title:command.title
          scenario:SharingScenario::ShareInWebContextMenu];
 
-  [_sharingCoordinator stop];
+  [self stopSharingSheet];
   _sharingCoordinator = [[SharingCoordinator alloc]
       initWithBaseViewController:_baseViewController
                          browser:_browser
                           params:params
                       sourceView:command.sourceView
                       sourceRect:command.sourceRect];
+  _sharingCoordinator.delegate = self;
   [_sharingCoordinator start];
+}
+
+#pragma mark - SharingCoordinatorDelegate
+
+- (void)sharingCoordinatorShouldStop:(SharingCoordinator*)coordinator {
+  CHECK_EQ(_sharingCoordinator, coordinator);
+  [self stopSharingSheet];
 }
 
 #pragma mark - ActorOverlayCommands
@@ -1512,8 +1554,28 @@ const char kOpenDownloadsPerProfileTypeHistogram[] =
 
 #pragma mark - ContextualDefaultBrowserPromoCommands
 
+- (void)maybeShowContextualDefaultBrowserPromo {
+  ProfileIOS* profile = _browser->GetProfile();
+  // Contextual default browser promos are restricted to regular browsers
+  // because their Feature Engagement Tracker redirects in Incognito and their
+  // primary action uses regular-only Picture-in-Picture commands.
+  CHECK(!profile->IsOffTheRecord());
+  // Check presentation readiness before
+  // `MaybeShowContextualDefaultBrowserPromo()` to avoid consuming a Feature
+  // Engagement impression for a presentation UIKit would drop (e.g. when the
+  // Tab Grid is visible or a transition is in progress).
+  if (!_baseViewController.viewIfLoaded.window ||
+      _baseViewController.presentedViewController ||
+      _baseViewController.transitionCoordinator) {
+    return;
+  }
+  MaybeShowContextualDefaultBrowserPromo(
+      feature_engagement::TrackerFactory::GetForProfile(profile), self);
+}
+
 - (void)showContextualDefaultBrowserPromoWithType:
     (ContextualDefaultBrowserPromoType)promoType {
+  CHECK(!_browser->GetProfile()->IsOffTheRecord());
   [_contextualDefaultBrowserPromoCoordinator stop];
   _contextualDefaultBrowserPromoCoordinator =
       [[ContextualDefaultBrowserPromoCoordinator alloc]
@@ -1549,13 +1611,11 @@ const char kOpenDownloadsPerProfileTypeHistogram[] =
 
 #pragma mark - DockingPromoCommands
 
-- (void)showDockingPromoWithPromosUIHandler:
-    (id<PromosManagerUIHandler>)promosUIHandler {
+- (void)showDockingPromo {
   [_dockingPromoCoordinator stop];
   _dockingPromoCoordinator = [[DockingPromoCoordinator alloc]
       initWithBaseViewController:_baseViewController
                          browser:_browser];
-  _dockingPromoCoordinator.promosUIHandler = promosUIHandler;
   [_dockingPromoCoordinator start];
 }
 
@@ -1602,19 +1662,22 @@ const char kOpenDownloadsPerProfileTypeHistogram[] =
   if (!tab_helper || !tab_helper->IsChoosingFiles()) {
     return;
   }
-  if (!(base::FeatureList::IsEnabled(kIOSChooseFromDriveSignedOut) ||
-        AuthenticationServiceFactory::GetForProfile(_browser->GetProfile())
-            ->HasPrimaryIdentity())) {
-    // Drive can be accessed if either:
-    //   - The user has a primary identity, or
-    //   - The kIOSChooseFromDriveSignedOut flag is enabled.
-    // Since neither of these are true, the file picker is not presented.
-    tab_helper->SetIsPresentingFilePicker(false);
-    return;
-  }
   // The user should not have been offered to use the drive if they are in
   // incognito.
   CHECK_EQ(_browser->type(), Browser::Type::kRegular);
+  AuthenticationService* authenticationService =
+      AuthenticationServiceFactory::GetForProfile(_browser->GetProfile());
+  // Drive can be accessed if sign-in is enabled and either the user has a
+  // primary identity or `kIOSChooseFromDriveSignedOut` is enabled.
+  const bool signedIn = authenticationService->HasPrimaryIdentity();
+  const bool signedOutEnabled =
+      base::FeatureList::IsEnabled(kIOSChooseFromDriveSignedOut);
+  const bool canAccessDrive =
+      authenticationService->SigninEnabled() && (signedIn || signedOutEnabled);
+  if (!canAccessDrive) {
+    tab_helper->SetIsPresentingFilePicker(false);
+    return;
+  }
   _driveFilePickerCoordinator = [[RootDriveFilePickerCoordinator alloc]
       initWithBaseViewController:_baseViewController
                          browser:_browser
@@ -1641,16 +1704,23 @@ const char kOpenDownloadsPerProfileTypeHistogram[] =
                         maxAttachmentCount:(NSUInteger)maxAttachmentCount
                          snackbarPresenter:
                              (ComposeboxSnackbarPresenter*)snackbarPresenter {
-  // In the context of the compose box the user should not have been offered to
-  // use the drive if they are not signed-in.
-  CHECK(AuthenticationServiceFactory::GetForProfile(_browser->GetProfile())
-            ->HasPrimaryIdentity());
   // The user should not have been offered to use the drive if they are in
   // incognito.
   CHECK_EQ(_browser->type(), Browser::Type::kRegular);
+  AuthenticationService* authenticationService =
+      AuthenticationServiceFactory::GetForProfile(_browser->GetProfile());
+  // In the context of the compose box the user should not have been offered to
+  // use the drive if they are not signed-in.
+  CHECK(authenticationService->HasPrimaryIdentity());
 
   // If there is a coordinator, stop it before showing it again.
   [self hideDriveFilePicker];
+  // Sign-in can be disabled by policy/settings before the asynchronous sign-out
+  // completes while UI is presented, so `HasPrimaryIdentity()` may still be
+  // true even though `SigninEnabled()` is already false.
+  if (!authenticationService->SigninEnabled()) {
+    return;
+  }
   web::WebState* activeWebState = self.activeWebState;
   if (!activeWebState || activeWebState->IsBeingDestroyed()) {
     return;
@@ -1868,9 +1938,9 @@ const char kOpenDownloadsPerProfileTypeHistogram[] =
 }
 
 - (void)showCredentialProviderPromoOnPasskeyCreated {
-  id<PromosManagerCommands> promosManagerHandler =
-      HandlerForProtocol(self.dispatcher, PromosManagerCommands);
-  [promosManagerHandler
+  id<CredentialProviderPromoCommands> credentialProviderPromoHandler =
+      HandlerForProtocol(self.dispatcher, CredentialProviderPromoCommands);
+  [credentialProviderPromoHandler
       showCredentialProviderPromoWithTrigger:CredentialProviderPromoTrigger::
                                                  SuccessfulPasskeyCreation];
 }
@@ -2267,23 +2337,15 @@ const char kOpenDownloadsPerProfileTypeHistogram[] =
         requestReviewInScene:_browser->GetSceneState().scene];
 
     // Apple doesn't tell whether the app store review window will show or
-    // provide a callback for when it is dismissed, so alert the coordinator
-    // here so it can do any necessary cleanup.
-    [_promosManagerCoordinator promoWasDismissed];
+    // provide a callback for when it is dismissed, so report the dismissal
+    // here so the Promos Manager can do any necessary cleanup.
+    [self reportPromoDismissed:promos_manager::Promo::AppStoreRating];
   }
 }
 
 - (void)dismissCurrentPromo {
   [_promosManagerCoordinator stop];
   _promosManagerCoordinator = nil;
-}
-
-- (void)showWhatsNewPromo {
-  id<WhatsNewCommands> whatsNewHandler =
-      HandlerForProtocol(_browser->GetCommandDispatcher(), WhatsNewCommands);
-  // TODO(crbug.com/557066085): Do not pass the promosUIHandler and directly
-  // call the command.
-  [whatsNewHandler showWhatsNewWithPromosUIHandler:_promosManagerCoordinator];
 }
 
 - (void)showDefaultBrowserPromo {
@@ -2298,8 +2360,6 @@ const char kOpenDownloadsPerProfileTypeHistogram[] =
       [[DefaultBrowserGenericPromoCoordinator alloc]
           initWithBaseViewController:_baseViewController
                              browser:_browser];
-  _defaultBrowserGenericPromoCoordinator.promosUIHandler =
-      _promosManagerCoordinator;
   // TODO(crbug.com/557067296): Do not pass self as handler here.
   _defaultBrowserGenericPromoCoordinator.handler = self;
 
@@ -2322,8 +2382,6 @@ const char kOpenDownloadsPerProfileTypeHistogram[] =
       [[DefaultBrowserGenericPromoCoordinator alloc]
           initWithBaseViewController:_baseViewController
                              browser:_browser];
-  _defaultBrowserGenericPromoCoordinator.promosUIHandler =
-      _promosManagerCoordinator;
   // TODO(crbug.com/557067296): Do not pass self as handler here.
   _defaultBrowserGenericPromoCoordinator.handler = self;
   _defaultBrowserGenericPromoCoordinator.promoWasFromRemindMeLater = YES;
@@ -2331,13 +2389,12 @@ const char kOpenDownloadsPerProfileTypeHistogram[] =
 }
 
 - (void)showFullscreenSigninPromo {
-  __weak __typeof(_promosManagerCoordinator) weakPromosManagerCoordinator =
-      _promosManagerCoordinator;
+  __weak __typeof(self) weakSelf = self;
   [HandlerForProtocol(self.dispatcher, SceneSignInCommands)
       showFullscreenSigninPromoWithCompletion:^(
           SigninCoordinator* coordinator,
           SigninCoordinatorResultOrIdentity result) {
-        [weakPromosManagerCoordinator promoWasDismissed];
+        [weakSelf reportPromoDismissed:promos_manager::Promo::FullscreenSignin];
       }];
 }
 
@@ -2347,47 +2404,20 @@ const char kOpenDownloadsPerProfileTypeHistogram[] =
           agentFromProfile:_browser->GetSceneState().profileState]
           .targetIdentity;
   if (!targetIdentity) {
-    [_promosManagerCoordinator promoWasDismissed];
+    [self reportPromoDismissed:promos_manager::Promo::AccountSwitching];
     return;
   }
 
-  __weak __typeof(_promosManagerCoordinator) weakPromosManagerCoordinator =
-      _promosManagerCoordinator;
+  __weak __typeof(self) weakSelf = self;
   [HandlerForProtocol(self.dispatcher, SceneSignInCommands)
       showAccountSwitchingPromoWithIdentity:targetIdentity
                                  completion:^(
                                      SigninCoordinator* coordinator,
                                      SigninCoordinatorResultOrIdentity result) {
-                                   [weakPromosManagerCoordinator
-                                       promoWasDismissed];
+                                   [weakSelf reportPromoDismissed:
+                                                 promos_manager::Promo::
+                                                     AccountSwitching];
                                  }];
-}
-
-- (void)showHomeBackgroundCustomizationPromo {
-  // TODO(crbug.com/557066085): Do not pass the promosUIHandler and directly
-  // call the command.
-  [HandlerForProtocol(self.dispatcher, NewTabPageCommands)
-      showHomeBackgroundCustomizationPromoWithUIHandler:
-          _promosManagerCoordinator
-                              shouldAlertFETOfDismissal:YES];
-}
-
-- (void)showDockingPromo {
-  // TODO(crbug.com/557066085): Do not pass the promosUIHandler and directly
-  // call the command.
-  [HandlerForProtocol(self.dispatcher, DockingPromoCommands)
-      showDockingPromoWithPromosUIHandler:_promosManagerCoordinator];
-}
-
-- (void)showCredentialProviderPromoWithTrigger:
-    (CredentialProviderPromoTrigger)trigger {
-  id<CredentialProviderPromoCommands> credentialProviderPromoHandler =
-      HandlerForProtocol(self.dispatcher, CredentialProviderPromoCommands);
-  // TODO(crbug.com/557066085): Do not pass the promosUIHandler and directly
-  // call the command.
-  [credentialProviderPromoHandler
-      showCredentialProviderPromoWithTrigger:trigger
-                             promosUIHandler:_promosManagerCoordinator];
 }
 
 - (void)showDeferredFirstRunPromo {
@@ -2398,7 +2428,6 @@ const char kOpenDownloadsPerProfileTypeHistogram[] =
   _deferredFirstRunCoordinator = [[DeferredFirstRunCoordinator alloc]
       initWithBaseViewController:_baseViewController
                          browser:_browser];
-  _deferredFirstRunCoordinator.promosUIHandler = _promosManagerCoordinator;
   [_deferredFirstRunCoordinator start];
 }
 
@@ -2997,17 +3026,11 @@ const char kOpenDownloadsPerProfileTypeHistogram[] =
 #pragma mark - WhatsNewCommands
 
 - (void)showWhatsNew {
-  [_whatsNewCoordinator stop];
-  _whatsNewCoordinator = [[WhatsNewCoordinator alloc]
-      initWithBaseViewController:_baseViewController
-                         browser:_browser];
-  [_whatsNewCoordinator start];
+  [self showWhatsNewDisplayedAsPromo:NO];
 }
 
-- (void)showWhatsNewWithPromosUIHandler:
-    (id<PromosManagerUIHandler>)promosUIHandler {
-  [self showWhatsNew];
-  [_whatsNewCoordinator setShouldShowPromoOnDismissWithHandler:promosUIHandler];
+- (void)showWhatsNewPromo {
+  [self showWhatsNewDisplayedAsPromo:YES];
 }
 
 - (void)dismissWhatsNew {

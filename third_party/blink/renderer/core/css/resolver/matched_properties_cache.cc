@@ -35,6 +35,7 @@
 #include <ranges>
 #include <utility>
 
+#include "base/check_deref.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/rand_util.h"
 #include "third_party/blink/renderer/core/css/css_private_bindings.h"
@@ -43,17 +44,12 @@
 #include "third_party/blink/renderer/core/css/resolver/style_resolver_state.h"
 #include "third_party/blink/renderer/core/dom/shadow_root.h"
 #include "third_party/blink/renderer/core/style/computed_style.h"
+#include "third_party/blink/renderer/platform/heap/thread_state.h"
+#include "third_party/blink/renderer/platform/heap/thread_state_scopes.h"
 #include "third_party/blink/renderer/platform/heap/visitor.h"
 #include "third_party/blink/renderer/platform/wtf/hash_functions_memory.h"
 
 namespace blink {
-
-namespace {
-
-// Subsampling rate for recording MPC collision metrics (1%).
-constexpr double kCollisionSamplingRate = 0.01;
-
-}  // namespace
 
 static uint32_t ComputeMatchedPropertiesHash(const MatchResult& result,
                                              uint32_t additional_hash) {
@@ -103,14 +99,19 @@ MatchedPropertiesCache::Key::Key(const MatchResult& result,
 MatchedPropertiesCache::Key::Key(const MatchResult& result, unsigned hash)
     : result_(result), hash_(hash) {}
 
-const CachedMatchedProperties::Entry* MatchedPropertiesCache::Find(
+MatchedPropertiesCache::FindResult MatchedPropertiesCache::Find(
     const Key& key,
     StyleAdjuster::ElementTypeForCache element_type,
     PseudoId style_type,
     const StyleResolverState& style_resolver_state) {
+  // GC must not happen while we're holding iterators into the cache,
+  // since our custom weakness callback can rewrite the data we're
+  // looking at.
+  ThreadState::GCForbiddenScope gc_forbidden(ThreadState::Current());
+
   Cache::iterator it = cache_.find(key.hash_);
   if (it == cache_.end()) {
-    return nullptr;
+    return {};
   }
   CachedMatchedProperties* cache_item = it->value.Get();
   if (!cache_item->CorrespondsTo(key.result_.GetMatchedProperties())) {
@@ -122,7 +123,7 @@ const CachedMatchedProperties::Entry* MatchedPropertiesCache::Find(
       cache_entries_ -= it->value->entries.size();
     }
     cache_.erase(it);
-    return nullptr;
+    return {};
   }
 
   // Scanning backwards to find the most recent entries first
@@ -176,17 +177,9 @@ const CachedMatchedProperties::Entry* MatchedPropertiesCache::Find(
         continue;
       }
     } else {
-      if (style_resolver_state.ParentStyle() != entry.parent_computed_style &&
-          !style_resolver_state.ParentStyle()
+      if (!style_resolver_state.ParentStyle()
                ->InheritedEqualIncludingInheritedVariables(
                    *entry.parent_computed_style)) {
-        if (base::ShouldRecordSubsampledMetric(kCollisionSamplingRate)) {
-          base::UmaHistogramSparse(
-              "Blink.Style.MatchedPropertiesCache.InheritedCollisionReason",
-              static_cast<int>(style_resolver_state.ParentStyle()
-                                   ->FirstDifferingInheritedProperty(
-                                       *entry.parent_computed_style)));
-        }
         continue;
       }
       if (entry.HasRunStyleAdjuster() &&
@@ -207,13 +200,6 @@ const CachedMatchedProperties::Entry* MatchedPropertiesCache::Find(
           style_resolver_state.ParentStyle() != entry.parent_computed_style &&
           !style_resolver_state.ParentStyle()->NonInheritedEqual(
               *entry.parent_computed_style)) {
-        if (base::ShouldRecordSubsampledMetric(kCollisionSamplingRate)) {
-          base::UmaHistogramSparse(
-              "Blink.Style.MatchedPropertiesCache.NonInheritedCollisionReason",
-              static_cast<int>(style_resolver_state.ParentStyle()
-                                   ->FirstDifferingNonInheritedProperty(
-                                       *entry.parent_computed_style)));
-        }
         continue;
       }
     }
@@ -226,6 +212,16 @@ const CachedMatchedProperties::Entry* MatchedPropertiesCache::Find(
       // element not at a shadow boundary, the cached computed style will not
       // have that reset, and we cannot use it as a cache hit unless the parent
       // UserModify() is the initial value.
+      continue;
+    }
+    if (entry.HasRunStyleAdjuster() &&
+        entry.computed_style->UserModify() !=
+            ComputedStyleInitialValues::InitialUserModify() &&
+        style_resolver_state.GetElement().IsInUserAgentShadowRoot()) {
+      // Elements in a user-agent shadow root force UserModify() to kReadOnly
+      // outside a text control's inner editor in StyleAdjuster. Do not reuse a
+      // style-adjusted cache entry with non-initial UserModify() for a UA
+      // shadow element.
       continue;
     }
     if (entry.parent_computed_style->IsEnsuredInDisplayNone() &&
@@ -251,9 +247,9 @@ const CachedMatchedProperties::Entry* MatchedPropertiesCache::Find(
     // live forever in the cache.
     cache_item->RefreshKey(key.result_.GetMatchedProperties());
 
-    return &entry;
+    return {entry.computed_style, entry.HasRunStyleAdjuster()};
   }
-  return nullptr;
+  return {};
 }
 
 bool CachedMatchedProperties::CorrespondsTo(
@@ -312,6 +308,9 @@ void MatchedPropertiesCache::Add(
     const ComputedStyle* parent_style,
     const ComputedStyle* layout_parent_style,
     const ComputedStyle* originating_element_style) {
+  // See comment in `MatchedPropertiesCache::Find()`.
+  ThreadState::GCForbiddenScope gc_forbidden(ThreadState::Current());
+
   Member<CachedMatchedProperties>& cache_item =
       cache_.insert(key.hash_, nullptr).stored_value->value;
 
@@ -336,6 +335,11 @@ void MatchedPropertiesCache::Add(
 }
 
 void MatchedPropertiesCache::Clear() {
+  // See comment in `MatchedPropertiesCache::Find()`.
+  //
+  // The scope may not be strictly needed here, but it's added defensively
+  // everywhere we access the cache.
+  ThreadState::GCForbiddenScope gc_forbidden(ThreadState::Current());
   // MatchedPropertiesCache must be cleared promptly because some
   // destructors in the properties (e.g., ~FontFallbackList) expect that
   // the destructors are called promptly without relying on a GC timing.
@@ -349,6 +353,11 @@ void MatchedPropertiesCache::Clear() {
 }
 
 void MatchedPropertiesCache::ClearViewportDependent() {
+  // See comment in `MatchedPropertiesCache::Find()`.
+  //
+  // The scope may not be strictly needed here, but it's added defensively
+  // everywhere we access the cache.
+  ThreadState::GCForbiddenScope gc_forbidden(ThreadState::Current());
   EraseEntriesIf([](const CachedMatchedProperties::Entry& entry) {
     return entry.computed_style->HasViewportUnits();
   });
@@ -429,6 +438,10 @@ bool MatchedPropertiesCache::IsCacheable(const StyleResolverState& state) {
     return false;
   }
 
+  if (state.HadUAShadowUserModifyClamped()) {
+    return false;
+  }
+
   if (!state.GetElement().GetCascadeFilter().IsEmpty()) {
     // The result of applying properties with the same matching declarations can
     // be different if the cascade filter is different.
@@ -465,11 +478,10 @@ template <class Predicate>
 void MatchedPropertiesCache::EraseEntriesIf(Predicate&& pred) {
   cache_.erase_if([inner_pred{std::forward<Predicate>(pred)},
                    this](const auto& entry_pair) {
-    if (!entry_pair.value) {
-      return false;
-    }
+    // Values start out as `nullptr` in `MatchedPropertiesCache::Add()`,
+    // but we should never observe those due to `GCForbiddenScope`.
     HeapVector<CachedMatchedProperties::Entry, 4>& entries =
-        entry_pair.value->entries;
+        CHECK_DEREF(entry_pair.value).entries;
     auto new_end = std::remove_if(entries.begin(), entries.end(), inner_pred);
     cache_entries_ -= entries.end() - new_end;
     if (new_end == entries.begin()) {
@@ -489,13 +501,9 @@ void MatchedPropertiesCache::CleanMatchedPropertiesCache(
   if (cache_entries_ <= kCacheLimit) {
     // Fast path with no LRU pruning.
     cache_.erase_if([&info, this](const auto& entry_pair) {
-      // A nullptr value indicates that the entry is currently being
-      // created; see |MatchedPropertiesCache::Add|. Keep such entries.
-      if (!entry_pair.value) {
-        return false;
-      }
-      if (ShouldRemoveMPCEntry(*entry_pair.value, info)) {
-        cache_entries_ -= entry_pair.value->entries.size();
+      CachedMatchedProperties& value = CHECK_DEREF(entry_pair.value);
+      if (ShouldRemoveMPCEntry(value, info)) {
+        cache_entries_ -= value.entries.size();
         return true;
       }
       return false;
@@ -518,14 +526,12 @@ void MatchedPropertiesCache::CleanMatchedPropertiesCache(
   Vector<unsigned> live_entries;
   live_entries.ReserveInitialCapacity(cache_entries_);
   cache_.erase_if([&info, &live_entries, this](const auto& entry_pair) {
-    if (!entry_pair.value) {
-      return false;
-    }
-    if (ShouldRemoveMPCEntry(*entry_pair.value, info)) {
-      cache_entries_ -= entry_pair.value->entries.size();
+    CachedMatchedProperties& value = CHECK_DEREF(entry_pair.value);
+    if (ShouldRemoveMPCEntry(value, info)) {
+      cache_entries_ -= value.entries.size();
       return true;
     } else {
-      for (const auto& entry : entry_pair.value->entries) {
+      for (const auto& entry : value.entries) {
         live_entries.emplace_back(entry.last_used);
       }
       return false;

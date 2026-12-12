@@ -5,9 +5,12 @@
 #ifndef CHROME_BROWSER_ACTOR_ACTOR_TASK_OPTIONS_H_
 #define CHROME_BROWSER_ACTOR_ACTOR_TASK_OPTIONS_H_
 
+#include <cstdint>
 #include <optional>
+#include <string>
 
 #include "base/memory/weak_ptr.h"
+#include "chrome/browser/actor/actuation_flow_logger.h"
 #include "chrome/browser/actor/execution_engine.h"
 #include "chrome/common/actor_webui.mojom-forward.h"
 #include "chrome/common/glic_enums.mojom.h"
@@ -16,6 +19,7 @@
 
 namespace actor {
 
+class ActorFlowDelegate;
 class ActorTaskDelegate;
 
 // Options for creating an ActorTask.
@@ -33,6 +37,9 @@ struct ActorTaskOptions {
 
   // Optional delegate for handling user interventions and task events.
   base::WeakPtr<ActorTaskDelegate> delegate;
+
+  // Decides which UI the task shows. Uses default ActorTaskUiOptions if null.
+  base::WeakPtr<ActorFlowDelegate> flow_delegate;
 
   // Invocation source that first opened the Glic instance this task was
   // created from. std::nullopt for tasks not created via Glic.
@@ -62,6 +69,27 @@ struct ActorTaskOptions {
   // cancels the call. A surface added outside Act() stays until then. Only for
   // clients that do not read tab observations after acting.
   bool retain_tabs_after_act = true;
+
+  // Whether tools may interrupt the task to prompt the user to focus a tab
+  // (for example, to satisfy a device reauth prompt). Tasks without a UI
+  // capable of prompting for focus should set this to false so tools fail
+  // immediately instead of waiting indefinitely.
+  bool can_interrupt_for_focus = true;
+
+  // ID of the browser actuator transport session that started the task. Set
+  // only for tasks created through the transport layer. Frontend logs for the
+  // task are uploaded against this session.
+  std::optional<std::string> transport_session_id;
+
+  // Browser actuator flow telemetry. Session-scoped turn index of the turn
+  // that created the task, and the sink receiving flushed flow batches.
+  //
+  // `~ActuationFlowLogger()` flushes open steps to `flow_log_sink`, so the sink
+  // can run during `ActorTask` teardown and during profile service shutdown.
+  // Callers must bind the sink safely, for example with a `base::WeakPtr` or
+  // with a keyed service factory `DependsOn()` that keeps the receiver alive.
+  std::optional<int32_t> initial_flow_turn_index;
+  ActuationFlowLogger::FlowSink flow_log_sink;
 };
 
 }  // namespace actor

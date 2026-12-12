@@ -29,23 +29,6 @@ inline constexpr base::FeatureParam<base::TimeDelta>
     kPlaybackStatusReportInterval{&kTtc, "playback_status_report_interval",
                                   base::Milliseconds(200)};
 
-enum class TtcPageContentMode {
-  kDefault,
-  kActionable,
-};
-
-// "default" here refers to APC default. Actionable is the Ttc's default fetch
-// mode.
-inline constexpr base::FeatureParam<TtcPageContentMode>::Option
-    kTtcPageContentModeOptions[] = {
-        {TtcPageContentMode::kDefault, "default"},
-        {TtcPageContentMode::kActionable, "actionable"},
-};
-
-inline constexpr base::FeatureParam<TtcPageContentMode> kTtcPageContentMode{
-    &kTtc, "apc_mode", TtcPageContentMode::kActionable,
-    &kTtcPageContentModeOptions};
-
 // Enables the first run experience feature for TTC. While FRE is under
 // development, this is used to hide the unfinished FRE. Once FRE is complete,
 // this can be used to suppress the feature in tests.
@@ -61,7 +44,7 @@ BASE_DECLARE_FEATURE(kTtcDebugTools);
 BASE_DECLARE_FEATURE(kTtcInMemoryJournal);
 
 // Enables Human-on-the-Loop (HOTL) local user confirmation before executing
-// click_element tool actions.
+// click tool actions.
 BASE_DECLARE_FEATURE(kTtcHotlClickConfirmation);
 
 // Finch-configurable timeout waiting for the user to respond to a HOTL
@@ -69,15 +52,36 @@ BASE_DECLARE_FEATURE(kTtcHotlClickConfirmation);
 inline constexpr base::FeatureParam<base::TimeDelta> kHotlConfirmationTimeout{
     &kTtcHotlClickConfirmation, "confirmation_timeout", base::Seconds(10)};
 
+// Finch-configurable maximum time to let already-queued model playback finish
+// draining before flushing it and routing microphone audio to the HOTL speech
+// recognizer.
+inline constexpr base::FeatureParam<base::TimeDelta> kHotlPlaybackDrainTimeout{
+    &kTtcHotlClickConfirmation, "playback_drain_timeout", base::Seconds(2)};
+
+// Finch-configurable delay after queued playback drains or flushes before
+// routing microphone frames to the HOTL speech recognizer, covering output
+// latency and in-flight capture chunks.
+inline constexpr base::FeatureParam<base::TimeDelta>
+    kHotlPlaybackDrainTailGuard{&kTtcHotlClickConfirmation,
+                                "playback_drain_tail_guard",
+                                base::Milliseconds(250)};
+
 // Warns the user with a toast when the system output is muted or very quiet,
 // so that they know why they don't hear the model. Only ChromeOS reads the
 // output volume so far; other platforms never warn.
 BASE_DECLARE_FEATURE(kTtcSpeakerVolumeWarning);
 
-// Output volume percent [0, 100] below which the volume counts as low. The low
-// volume toast shows at most once per session, when the model speaks.
+// Output volume percent [0, 100] at or below which the volume counts as low.
+// Values <= 0 disable the low-volume warning.
 inline constexpr base::FeatureParam<int> kTtcSpeakerVolumeMinPercent{
     &kTtcSpeakerVolumeWarning, "min_volume_percent", 20};
+
+// Extra percentage points above `min_volume_percent` that volume must exceed
+// before the low-volume warning re-arms, suppressing jitter around the
+// threshold. Negative values are clamped to 0.
+inline constexpr base::FeatureParam<int>
+    kTtcSpeakerVolumeResetHysteresisPercent{&kTtcSpeakerVolumeWarning,
+                                            "reset_hysteresis_percent", 5};
 
 // Enables a hold-to-speak shortcut during TTC sessions (see
 // prefs::kTtcHoldToSpeakShortcut): holding it turns the microphone on, and
@@ -86,12 +90,18 @@ BASE_DECLARE_FEATURE(kTtcHoldToSpeak);
 
 // Finch-configurable time the hold-to-speak shortcut must be held before the
 // microphone turns on, so that brief or accidental presses are ignored.
+// Desktop only: on Android the shortcut is push to talk, and turns the
+// microphone on as soon as it is pressed.
 inline constexpr base::FeatureParam<base::TimeDelta> kTtcHoldToSpeakThreshold{
     &kTtcHoldToSpeak, "hold_threshold", base::Milliseconds(250)};
 
 // Validates model-supplied URLs in ToolController::OpenUrl to block data
 // exfiltration and top-domain impersonation.
 BASE_DECLARE_FEATURE(kTtcOpenUrlValidation);
+
+// Enables the `get_screenshot` tool for TTC.
+// TODO(b/592436054): Re-enable by default once follow-up work lands.
+BASE_DECLARE_FEATURE(kTtcGetScreenshot);
 
 }  // namespace ttc
 

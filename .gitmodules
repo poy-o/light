@@ -237,8 +237,8 @@
 	path = third_party/instrumented_libs
 	url = https://chromium.googlesource.com/chromium/third_party/instrumented_libraries
 	gclient-condition = checkout_instrumented_libraries
-[submodule "third_party/emoji-segmenter/src"]
-	path = third_party/emoji-segmenter/src
+[submodule "third_party/emoji-segmenter/upstream"]
+	path = third_party/emoji-segmenter/upstream
 	url = https://chromium.googlesource.com/external/github.com/google/emoji-segmenter
 [submodule "third_party/oak/src"]
 	path = third_party/oak/src
@@ -447,10 +447,6 @@
 [submodule "third_party/neon_2_sse/src"]
 	path = third_party/neon_2_sse/src
 	url = https://chromium.googlesource.com/external/github.com/intel/ARM_NEON_2_x86_SSE
-[submodule "third_party/netty4/src"]
-	path = third_party/netty4/src
-	url = https://chromium.googlesource.com/external/netty4
-	gclient-condition = checkout_android
 [submodule "third_party/openh264/src"]
 	path = third_party/openh264/src
 	url = https://chromium.googlesource.com/external/github.com/cisco/openh264

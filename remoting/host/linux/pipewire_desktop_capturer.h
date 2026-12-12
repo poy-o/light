@@ -44,6 +44,7 @@ class PipewireDesktopCapturer : public DesktopCapturer,
   void Pause(bool pause) override;
   void BoostCaptureRate(base::TimeDelta capture_interval,
                         base::TimeDelta duration) override;
+  uint64_t GetLastFrameTraceId() const override;
 
  private:
   // webrtc::DesktopCapturer::Callback implementation.
@@ -57,7 +58,9 @@ class PipewireDesktopCapturer : public DesktopCapturer,
   // valid until this is destroyed.
   raw_ptr<Callback> callback_ = nullptr;
 
-  uint32_t last_frame_rate_ GUARDED_BY_CONTEXT(sequence_checker_) = 60;
+  bool paused_ GUARDED_BY_CONTEXT(sequence_checker_) = false;
+  uint64_t last_frame_trace_id_ GUARDED_BY_CONTEXT(sequence_checker_) = 0;
+  bool has_in_flight_trace_id_ GUARDED_BY_CONTEXT(sequence_checker_) = false;
 
   SEQUENCE_CHECKER(sequence_checker_);
 

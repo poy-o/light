@@ -49,6 +49,7 @@
 #include "content/browser/renderer_host/frame_tree.h"
 #include "content/browser/renderer_host/frame_tree_node.h"
 #include "content/browser/renderer_host/navigation_request.h"
+#include "content/browser/renderer_host/render_widget_host_impl.h"
 #include "content/browser/screen_orientation/screen_orientation_provider.h"
 #include "content/browser/security/cpsp/child_process_security_policy_impl.h"
 #include "content/browser/web_contents/web_contents_impl.h"
@@ -308,9 +309,21 @@ void ApplyWebTestDefaultPreferences(blink::web_pref::WebPreferences* prefs) {
   prefs->standard_font_family_map[blink::web_pref::kCommonScript] = u"Times";
   prefs->fixed_font_family_map[blink::web_pref::kCommonScript] = u"Menlo";
 #else
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+  // third_party/test_fonts has no cursive, fantasy or math font, and Skia does
+  // not substitute other fonts for missing families, so map these generic
+  // families to Tinos ("times new roman") like the standard font.
+  prefs->cursive_font_family_map[blink::web_pref::kCommonScript] =
+      u"times new roman";
+  prefs->fantasy_font_family_map[blink::web_pref::kCommonScript] =
+      u"times new roman";
+  prefs->math_font_family_map[blink::web_pref::kCommonScript] =
+      u"times new roman";
+#else
   prefs->cursive_font_family_map[blink::web_pref::kCommonScript] =
       u"Comic Sans MS";
   prefs->fantasy_font_family_map[blink::web_pref::kCommonScript] = u"Impact";
+#endif
   prefs->serif_font_family_map[blink::web_pref::kCommonScript] =
       u"times new roman";
   prefs->standard_font_family_map[blink::web_pref::kCommonScript] =
@@ -783,7 +796,7 @@ void WebTestControlHost::ResetBrowserAfterWebTest() {
   }
 
   select_file_dialog_automation_receivers_.Clear();
-  fake_file_dialog_factory_.reset();
+  fake_file_dialog_factory_.emplace();
   {
     base::ScopedAllowBlockingForTesting allow_blocking;
     if (writable_directory_for_tests_.IsValid()) {
@@ -1340,7 +1353,7 @@ void WebTestControlHost::OnTestFinished() {
       // These flags are designed for explicit user actions in settings.
       content::StoragePartition::REMOVE_DATA_MASK_INTEREST_GROUPS_USER_CLEAR |
       // This is a transient network state, not persistent storage.
-      content::StoragePartition::REMOVE_KEEPALIVE_LOADS_ATTEMPTING_RETRY |
+      content::StoragePartition::REMOVE_DATA_MASK_KEEPALIVE_LOADS |
       // Device-bound sessions are security/session-related and should persist.
       content::StoragePartition::REMOVE_DATA_MASK_DEVICE_BOUND_SESSIONS;
 
@@ -1846,6 +1859,19 @@ void WebTestControlHost::ResetClipboardReadTracking() {
       WebTestContentBrowserClient::Get()->GetMockClipboardHost();
   if (mock) {
     mock->ResetReadTracking();
+  }
+}
+
+void WebTestControlHost::AddExpectedUserActivationNotification(
+    const blink::LocalFrameToken& frame_token) {
+  const ChildProcessId render_process_id(receiver_bindings_.current_context());
+  auto* rfh =
+      RenderFrameHostImpl::FromFrameToken(render_process_id, frame_token);
+  if (!rfh) {
+    return;
+  }
+  if (auto* rwh = rfh->GetRenderWidgetHost()) {
+    rwh->AddExpectedUserActivationNotificationForTesting();
   }
 }
 

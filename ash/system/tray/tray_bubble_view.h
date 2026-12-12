@@ -221,14 +221,12 @@ class ASH_EXPORT TrayBubbleView : public views::BubbleDialogDelegateView,
   bool is_gesture_dragging() const { return is_gesture_dragging_; }
 
   // views::WidgetDelegate:
-  std::unique_ptr<views::FrameView> CreateFrameView(
-      views::Widget* widget) override;
   bool WidgetHasHitTestMask() const override;
   void GetWidgetHitTestMask(SkPath* mask) const override;
   std::u16string GetAccessibleWindowTitle() const override;
 
   // views::BubbleDialogDelegateView:
-  void OnWidgetClosing(views::Widget* widget) override;
+  void OnBubbleWidgetClosing() override;
   void OnWidgetActivationChanged(views::Widget* widget, bool active) override;
   void OnWidgetBoundsChanged(views::Widget* widget,
                              const gfx::Rect& bounds) override;
@@ -262,12 +260,9 @@ class ASH_EXPORT TrayBubbleView : public views::BubbleDialogDelegateView,
   // should call this method.
   void NotifyTrayBubbleOpen();
 
-  // Notify tray bubble's observers and `StatusAreaWidget` that this tray is
-  // being closed (only applicable to bubble that is anchored to status area).
-  // This function is automatically called during `TrayBubbleView`'s
-  // `OnWidgetClosing()`. However, if a class is closing/hiding the bubble
-  // without triggering `OnWidgetClosing()` of `TrayBubbleView`, it should call
-  // this method.
+  // Notifies observers and `StatusAreaWidget` that this status-area bubble is
+  // closing. Called by `OnBubbleWidgetClosing()`. Callers hiding without
+  // closing the widget must call this directly.
   void NotifyTrayBubbleClosed();
 
   void CloseBubbleView();

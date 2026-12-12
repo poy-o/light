@@ -99,6 +99,7 @@ class AutofillDriverIOS final : public AutofillDriver,
   LocalFrameToken GetFrameToken() const override;
   std::optional<LocalFrameToken> Resolve(FrameToken query) override;
   AutofillDriverIOS* GetParent() override;
+  bool IsMain() const override;
   bool IsActive() const override;
   bool IsEmbedded() const override;
   AutofillClient& GetAutofillClient() override;
@@ -171,7 +172,8 @@ class AutofillDriverIOS final : public AutofillDriver,
   void ScrollFieldIntoView(FieldGlobalId field_id) override;
   void LoadCustomFormControlScript(
       const std::string& script,
-      base::OnceCallback<void(bool success)> callback) override;
+      base::OnceCallback<void(mojom::CustomFormControlOperationResult)>
+          callback) override;
 
   bool is_processed() const { return processed_; }
   void set_processed(bool processed) { processed_ = processed; }
@@ -202,6 +204,8 @@ class AutofillDriverIOS final : public AutofillDriver,
   void TextFieldValueChanged(const FormData& form,
                              const FieldGlobalId& field_id,
                              base::TimeTicks timestamp);
+  void SelectControlSelectionChanged(const FormData& form,
+                                     const FieldGlobalId& field_id);
 
   // AutofillDriverIOS:
 
@@ -301,6 +305,9 @@ class AutofillDriverIOS final : public AutofillDriver,
   // The id of the WebFrame with which this object is associated.
   // "" if frame messaging is disabled.
   std::string web_frame_id_;
+
+  // Whether the associated `WebFrame` is the main frame.
+  const bool is_main_frame_;
 
   // A LocalFrameToken containing a value equivalent to `web_frame_id_` if that
   // string is populated with a valid 128-bit hex value, or empty otherwise.

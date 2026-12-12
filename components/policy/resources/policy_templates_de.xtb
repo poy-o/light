@@ -96,6 +96,22 @@ Ist die Richtlinie deaktiviert, ist keine Autokorrektur bei Nutzung der physisch
       Ist diese Richtlinie einmal in Kraft, kann der Nutzer sie weder ändern noch überschreiben.</translation>
 <translation id="1053981429146436598">Eine Gruppe von Richtlinien zu den Einstellungen für Anfragen an private Netzwerke.  Siehe https://wicg.github.io/private-network-access/.</translation>
 <translation id="1055159224864957792">Lokales Passwort</translation>
+<translation id="1055940369648449713">Eine Liste von Ursprüngen von Remote-Desktop-Client-Apps, die WebAuthn API-Anfragen ausführen können, die aus einer Browsersitzung auf einem Remote-Host stammen.
+
+Jeder in dieser Richtlinie konfigurierte Ursprung kann WebAuthn-Anfragen für Relying-Party-IDs (RP-IDs) stellen, die normalerweise nicht zulässig wären.
+
+Nur gültige HTTPS-Ursprünge sind zulässig. Platzhalter werden nicht unterstützt.
+Ungültige Einträge werden ignoriert.
+
+Wenn diese Richtlinie nicht festgelegt oder auf eine leere Liste gesetzt ist, darf kein Ursprung diese Anfragen stellen.
+
+Unter <ph name="MS_WIN_NAME" />, <ph name="MAC_OS_NAME" />, <ph name="LINUX_OS_NAME" /> und <ph name="ANDROID_NAME" /> wird diese Richtlinie ignoriert, wenn sie mit einem verwalteten Konto festgelegt wurde, das nicht zugehörig ist.
+
+Unter <ph name="PRODUCT_OS_NAME" /> gilt diese Richtlinie nur für verknüpfte Nutzer und in Kiosksitzungen.
+
+Unter <ph name="MS_WIN_NAME" /> steht diese Richtlinie nur bei Instanzen zur Verfügung, die Teil einer <ph name="MS_AD_NAME" />-Domain oder von <ph name="MS_AAD_NAME" /> sind oder die in <ph name="CHROME_ENTERPRISE_CORE_NAME" /> angemeldet sind.
+
+Unter <ph name="MAC_OS_NAME" /> steht diese Richtlinie nur bei Instanzen zur Verfügung, die über die Mobilgeräteverwaltung verwaltet werden, die über MCX Teil einer Domain sind oder die in <ph name="CHROME_ENTERPRISE_CORE_NAME" /> angemeldet sind.</translation>
 <translation id="1059069692400941670">Import der Standardsuchmaschine bei der ersten Ausführung deaktivieren</translation>
 <translation id="1060020040574767394">Benutzerdefinierte Einstellungen des Wasserzeichens konfigurieren</translation>
 <translation id="1062011392452772310">Remote-Bescheinigung (Remote Attestation) für das Gerät aktivieren</translation>
@@ -139,6 +155,13 @@ Ausführliche Informationen zu gültigen URL‑Mustern findest du unter https://
 <translation id="1087187152710800704">Die Berechtigung für die Fensterverwaltung wird standardmäßig auf allen Websites verweigert</translation>
 <translation id="1087437665304381368">Mit dieser Richtlinie wird nur der <ph name="PRODUCT_OS_NAME" />-Entwicklermodus gesteuert. Wenn du den Zugriff auf Android-Entwickleroptionen verhindern möchtest, musst du die Richtlinie "<ph name="DEVELOPER_TOOLS_DISABLED_POLICY_NAME" />" konfigurieren.</translation>
 <translation id="1087707496788636333">Die Adresse der Chrome Enterprise-Richtlinienliste wird geändert. Bitte ändere sie in deinen Lesezeichen zu <ph name="POLICY_DOCUMENTATION_URL" />.</translation>
+<translation id="1089035308341363573">Diese Richtlinie wurde eingestellt. Verwende stattdessen „<ph name="WINDOW_MANAGEMENT_ALLOWED_FOR_URLS_POLICY_NAME" />“. Wenn <ph name="WINDOW_MANAGEMENT_ALLOWED_FOR_URLS_POLICY_NAME" /> festgelegt ist, wird diese Richtlinie ignoriert.
+
+Mit dieser Richtlinie kannst du eine Liste mit URL‑Mustern festlegen, durch die angegeben wird, auf welchen Websites die Berechtigung zur Fensterpositionierung automatisch gewährt wird. Dadurch können Websites Informationen zu Bildschirmen des Geräts abrufen und nutzen, um Fenster zu öffnen und zu platzieren oder auf bestimmten Bildschirmen den Vollbildmodus anzufordern.
+
+Ausführliche Informationen zu gültigen Website-URL‑Mustern findest du unter https://chromeenterprise.google/policies/url-patterns. Platzhalter wie <ph name="WILDCARD_VALUE" /> sind zulässig. Diese Richtlinie gleicht nur anhand des Ursprungs ab, daher werden alle Pfade des URL-Musters ignoriert.
+
+Wenn die Richtlinie für eine Website nicht konfiguriert ist, gilt die Richtlinie aus „<ph name="DEFAULT_WINDOW_MANAGEMENT_SETTING_POLICY_NAME" />“ (oder die verworfene Richtlinie „<ph name="DEFAULT_WINDOW_PLACEMENT_SETTING_POLICY_NAME" />“, wenn „<ph name="DEFAULT_WINDOW_MANAGEMENT_SETTING_POLICY_NAME" />“ nicht konfiguriert ist) für die Website, falls konfiguriert. Andernfalls werden die Standardeinstellungen des Browsers verwendet und Nutzer können auswählen, für welche Websites sie die Berechtigung gewähren möchten.</translation>
 <translation id="1089150222292592899">Nutzername auf der SAML-IdP-Seite automatisch einfügen</translation>
 <translation id="1090430607214486535">Eingeschränkt</translation>
 <translation id="1091765729282771296">Websites dürfen den Nutzer um Zugriff auf HID-Geräte bitten</translation>
@@ -334,6 +357,11 @@ Die Muster für diese Richtlinie dürfen allerdings keine „/path“- oder „@
       <ph name="IMAGE_SEARCH_SOURCE" />,
       <ph name="IMAGE_THUMBNAIL" />,
       <ph name="IMAGE_THUMBNAIL_BASE64" />.</translation>
+<translation id="1233881218673732153">Wenn die Richtlinie auf "True" gesetzt oder nicht konfiguriert ist, steht Nutzern, Apps und Erweiterungen mit entsprechenden Berechtigungen der Vollbildmodus (in dem nur Webinhalte angezeigt werden) zur Verfügung.
+
+      Ist sie auf "False" gesetzt, können Nutzer, Apps und Erweiterungen nicht in den Vollbildmodus wechseln.
+
+      Unter Android steuert diese Richtlinie den Vollbildmodus für Webinhalte (wie die Fullscreen API und die Videowiedergabe im Vollbild) und wirkt sich nicht auf den immersiven Modus für installierte Web-Apps (WebAPKs/PWAs im Vollbild-Anzeigemodus) oder Trusted Web Activities (TWAs) aus.</translation>
 <translation id="1238071290662886238">Steuert den automatischen Neustart im Hintergrund, wenn alle Browserfenster geschlossen sind</translation>
 <translation id="1238150413700645698">Geschützte Inhalte</translation>
 <translation id="1238868319430505522">Konfiguration des <ph name="CLOUD_UPLOAD_NAME" />-Ablaufs für <ph name="GOOGLE_DRIVE_NAME" /> und <ph name="GOOGLE_WORKSPACE_NAME" /></translation>
@@ -391,15 +419,6 @@ Die Muster für diese Richtlinie dürfen allerdings keine „/path“- oder „@
 <translation id="1272798957154751008">Migration von Chromad-Geräten zur Cloud-Verwaltung aktivieren</translation>
 <translation id="1274997165432133392">Cookies und andere Websitedaten</translation>
 <translation id="1277411517984768103">Ausführung von <ph name="BOREALIS_NAME" /> für einen Nutzer zulassen</translation>
-<translation id="1281420319219324116">Mit dieser Richtlinie wird das verwaltete Clientzertifikat konfiguriert, das bereitgestellt wird, wenn „<ph name="PROVISION_MANAGED_CLIENT_CERTIFICATE_FOR_BROWSER_POLICY_NAME" />“ aktiviert ist.
-
-Das Feld „<ph name="COMMON_NAME_SOURCE_FIELD" />“ gibt die Quelle des Common Name (CN) des Eigentümers an:
-
-– Wenn es nicht konfiguriert oder auf „<ph name="DEVICE_ID_VALUE" />“ gesetzt ist, wird als Common Name des Eigentümers die ID des virtuellen Geräts des verwalteten Browsers festgelegt.
-
-– Wenn als Wert „<ph name="COMPUTER_NAME_VALUE" />“ festgelegt ist, wird als Common Name des Eigentümers der Hostname des Computers verwendet.
-
-Diese Richtlinie hat keine Auswirkungen, wenn „<ph name="PROVISION_MANAGED_CLIENT_CERTIFICATE_FOR_BROWSER_POLICY_NAME" />“ deaktiviert oder nicht konfiguriert ist.</translation>
 <translation id="1285819498003746288">Die Event.path API ist nicht verfügbar.</translation>
 <translation id="1290722184971934486">Wenn die Richtlinie auf <ph name="BLOCK_WINDOW_MANAGEMENT_POLICY_NAME" /> (Wert 2) gesetzt ist, wird die Berechtigung für die Fensterverwaltung automatisch auf allen Websites verweigert. Dadurch wird die Fähigkeit von Websites eingeschränkt, Informationen zum Bildschirm des Geräts abzurufen und zu nutzen, um Fenster zu öffnen und zu platzieren oder auf bestimmten Bildschirmen den Vollbildmodus anzufordern.
 
@@ -490,10 +509,6 @@ Die Richtlinie sollte nur deaktiviert werden, wenn Kompatibilitätsprobleme mit 
 Wenn „PromptInTab“ festgelegt ist und die Authentifizierung des Nutzers abläuft, wird sofort ein neuer Tab mit der Google-Anmeldeseite geöffnet. Dies geschieht nur bei Verwendung von <ph name="CHROME_SYNC_NAME" />.</translation>
 <translation id="1384040387986918863">Füllungsdeckkraft des Texts auf dem Wasserzeichen von 0 (durchsichtig) bis 100 (undurchsichtig).</translation>
 <translation id="1384459581748403878">Referenz: <ph name="REFERENCE_URL" /></translation>
-<translation id="1384594066274112751">Mit dieser Richtlinie wird jede URL, die mit einem oder mehreren der angegebenen Muster (im <ph name="URL_BLOCKLIST_POLICY_NAME" />-Filterformat) übereinstimmt, nie vom Browser verworfen.
-      Dies gilt für das Verwerfen bei hoher Speicherauslastung und bei der Verwendung des Modus für hohe Effizienz.
-      Verworfene Seiten werden entfernt und die zugehörigen Ressourcen vollständig freigegeben. Der Tab, mit dem sie verknüpft sind, bleibt im Tabstreifen. Wird er jedoch sichtbar, wird eine vollständige Aktualisierung ausgelöst.
-      </translation>
 <translation id="1386369130542976774">Legt wöchentliche Intervalle fest, in denen ChromeOS‑Geräte nicht verwendet werden können</translation>
 <translation id="138847842893090358">Update-Status des Betriebssystems melden</translation>
 <translation id="1389138080311956934">Maximale Arbeitsspeichereinsparungen.</translation>
@@ -690,11 +705,6 @@ Wenn du diese Richtlinie deaktivierst, wird das Scrollen zu bestimmten Textfragm
 <translation id="1479427764273213107">Wenn diese Richtlinie konfiguriert ist, kannst du eine Liste der USB-Geräte definieren, die vom jeweiligen Kerneltreiber getrennt werden können, um über die chrome.usb API direkt in einer Webanwendung eingesetzt zu werden. Die Einträge bestehen aus der ID des USB-Herstellers und der Produkt-ID, über die die Hardware identifiziert werden kann.
 
       Ist diese Richtlinie nicht konfiguriert, ist die Liste der trennbaren USB-Geräte leer.</translation>
-<translation id="1481508277421549404">Wenn die Richtlinie auf "True" gesetzt ist, können Erweiterungen, die über die Unternehmensrichtlinie installiert wurden, die Enterprise Hardware Platform API verwenden.
-
-      Wenn die Richtlinie auf "False" gesetzt oder nicht konfiguriert ist, können Erweiterungen diese API nicht verwenden.
-
-      Hinweis: Diese Richtlinie gilt auch für Komponentenerweiterungen, zum Beispiel die Hangout Services-Erweiterung.</translation>
 <translation id="148194404518916594">Zulassen, dass Nutzer „Zum Suchen antippen“ verwenden</translation>
 <translation id="1484190167468437592">Mono-Audio deaktivieren</translation>
 <translation id="1484391060024155139">Diese Richtlinie konfiguriert <ph name="PRODUCT_NAME" /> so, dass die bevorzugten Verschlüsselungschiffren in TLS 1.3 so angeordnet werden, dass nach einer bestimmten Compliance-Regelung genehmigte Algorithmen bevorzugt werden.
@@ -783,6 +793,13 @@ Wenn die Richtlinie nicht konfiguriert ist, wird das Verhalten der Funktion durc
       Ausführliche Informationen zu gültigen <ph name="URL_LABEL" />‑Mustern findest du unter https://chromeenterprise.google/policies/url-patterns. Platzhalter wie „<ph name="WILDCARD_VALUE" />“ sind zulässig.</translation>
 <translation id="1539343118617844331">Schule</translation>
 <translation id="154021430160122148">URL der <ph name="GEMINI_ENTERPRISE_PRODUCT_NAME" />-Webanwendung konfigurieren (BETA)</translation>
+<translation id="1541482833074577368">Diese Richtlinie wurde in M156 eingestellt. Bitte verwende stattdessen „<ph name="AUTOFILL_SETTINGS_POLICY_NAME" />“.
+
+Wenn du das aktuelle Verhalten, bei dem „<ph name="AUTOFILL_CREDIT_CARD_ENABLED_POLICY_NAME" />“ deaktiviert ist, beibehalten möchtest, konfiguriere „<ph name="AUTOFILL_SETTINGS_POLICY_NAME" />“ so, dass „url_pattern“ auf „*“ und „blocked_types“ auf [„payments“, „deals_and_rewards“] festgelegt ist. „deals_and_rewards“ wird ab Chrome 161 unterstützt. In Chrome 157 bis 160 wird sie ignoriert, aber in Chrome 154 bis 156 wird die gesamte Richtlinie abgelehnt, wenn sie vorhanden ist. Verwende daher für diese Versionen [„payments“].
+
+Wenn die Richtlinie auf „True“ gesetzt oder nicht konfiguriert ist, können Nutzer die Autofill-Vorschläge für Kreditkarten in der UI steuern.
+
+Ist sie auf „False“ gesetzt, schlägt Autofill keine Kreditkartendaten vor und füllt entsprechende Felder auch nicht automatisch aus. Außerdem werden keine zusätzlichen Kreditkartendaten gespeichert, die Nutzer beim Surfen im Internet eventuell senden.</translation>
 <translation id="1542491165152947087">Nutzer dürfen die <ph name="PRIVACY_SANDBOX_NAME" />-Einstellung für Anzeigenthemen auf ihrem Gerät aktivieren oder deaktivieren.</translation>
 <translation id="1542958897137600427">Bereitstellung von Clientzertifikaten aktivieren</translation>
 <translation id="1550295162561011575">Mit dieser Richtlinie können Administratoren eine Automatisierung für das Starten von Apps auf <ph name="PRODUCT_NAME" />-Geräten konfigurieren. Diese Apps können bei der Nutzeranmeldung oder gemeinsam von Nutzern über den Launcher gestartet werden.</translation>
@@ -951,6 +968,11 @@ Wenn die Richtlinie auf "True" gesetzt oder nicht konfiguriert ist, können Nutz
 Ist die Richtlinie auf "False" gesetzt, können Nutzer keine eigenen Drucker hinzufügen oder konfigurieren. Sie können auch keine zuvor konfigurierten Drucker verwenden.
       </translation>
 <translation id="1613327425322354195">Sicherheitsstatus des Geräts melden</translation>
+<translation id="1613552398317518165">Diese Richtlinie ist veraltet und hat keine Auswirkungen. Standardsuchanfragen werden immer über die GET-Methode gesendet, sodass die in dieser Richtlinie festgelegten Parameter nie angewendet werden. Verwende stattdessen <ph name="DEFAULT_SEARCH_PROVIDER_SEARCH_URL_POLICY_NAME" />, um die Such-URL einschließlich des Platzhalters <ph name="SEARCH_TERM_MARKER" /> zu konfigurieren.
+
+POST-Parameter werden nur für die Bildersuche über <ph name="DEFAULT_SEARCH_PROVIDER_IMAGE_URL_POST_PARMS_POLICY_NAME" /> unterstützt.
+
+Wenn <ph name="DEFAULT_SEARCH_PROVIDER_ENABLED_POLICY_NAME" /> aktiviert war, diente die Konfiguration von <ph name="DEFAULT_SEARCH_PROVIDER_SEARCH_URL_POST_PARAMS_POLICY_NAME" /> dazu, die Parameter für eine URL-Suche per POST als kommagetrennte Name-Wert-Paare festzulegen.</translation>
 <translation id="1615221548356595305">Zusammenführen von HTTP/2-Verbindungen für diese Hosts zulassen, auch wenn Clientzertifikate verwendet werden</translation>
 <translation id="1616280227447957376">Fortfahren von SSL-Warnseiten für bestimmte Quellen erlauben</translation>
 <translation id="1617235075406854669">Löschen des Browserverlaufs und des Downloadverlaufs aktivieren</translation>
@@ -1381,15 +1403,6 @@ Dies wirkt sich auf die Einstellungen von „<ph name="MAX_CONNECTIONS_PER_PROXY
 Anstatt dass die Obergrenze durch diese Einstellungen festgelegt wird, beträgt sie das Zweifache ihrer Werte (auch wenn der tatsächliche Wert in der Praxis eher dem 1,2-Fachen entspricht).
 
 Dies ist standardmäßig für alle Pools aktiviert, aber mit dieser Richtlinie kann die Funktion speziell für Proxy-Pools deaktiviert werden.</translation>
-<translation id="1862891578460546154">Mit dieser Richtlinie wird das verwaltete Clientzertifikat konfiguriert, das bereitgestellt wird, wenn „<ph name="PROVISION_MANAGED_CLIENT_CERTIFICATE_FOR_USER_POLICY_NAME" />“ aktiviert ist.
-
-Das Feld „<ph name="COMMON_NAME_SOURCE_FIELD" />“ gibt die Quelle des Common Name (CN) des Eigentümers an:
-
-– Wenn es nicht konfiguriert oder auf „<ph name="PROFILE_ID_VALUE" />“ gesetzt ist, wird als Common Name des Eigentümers die Browserprofil-ID festgelegt.
-
-– Wenn als Wert „<ph name="COMPUTER_NAME_VALUE" />“ festgelegt ist, wird als Common Name des Eigentümers der Hostname des Computers verwendet, sofern der Nutzer der Freigabe von Gerätesignalen zugestimmt hat oder mit dem verwalteten Browser verknüpft ist. Andernfalls wird auf die Browserprofil-ID (<ph name="PROFILE_ID_VALUE" />) zurückgegriffen. Hinweis: Wird dieser Wert auf „<ph name="COMPUTER_NAME_VALUE" />“ festgelegt, wird ein Attribut auf Geräteebene in einem Zertifikat auf Profilebene verwendet. Dies hat Auswirkungen auf den Datenschutz auf nicht verwalteten oder gemeinsam genutzten Geräten, da der Hostname des Computers im Zertifikat enthalten ist.
-
-Diese Richtlinie hat keine Auswirkungen, wenn „<ph name="PROVISION_MANAGED_CLIENT_CERTIFICATE_FOR_USER_POLICY_NAME" />“ deaktiviert oder nicht konfiguriert ist.</translation>
 <translation id="1865417998205858223">Hauptberechtigungen</translation>
 <translation id="1865867000796030567">Wenn die Richtlinie aktiviert ist, wird der Wert des Manifestschlüssels „<ph name="REQUIRED_PLATFORM_VERSION" />“ der automatisch verzögerungsfrei gestarteten Kiosk-App beim automatischen Update als Zielversionspräfix verwendet.
 
@@ -1876,11 +1889,6 @@ Wenn diese Richtlinie nicht konfiguriert ist, werden für verwaltete Geräte kei
 Ist die Richtlinie deaktiviert, werden diese Dokumente stattdessen automatisch im <ph name="BASIC_EDITOR_NAME" /> geöffnet.
 
 Wird diese Richtlinie nicht konfiguriert, entspricht dies für normale Nutzer einer Aktivierung (d. h. Dateien werden heruntergeladen), für Unternehmensnutzer hingegen einer Deaktivierung (d. h. Dateien werden im <ph name="BASIC_EDITOR_NAME" /> geöffnet).</translation>
-<translation id="2160336427036785721">Diese Richtlinie legt fest, wie viel Arbeitsspeicher eine einzelne Instanz von <ph name="PRODUCT_NAME" /> verbrauchen darf, bevor Tabs verworfen werden, um Arbeitsspeicher zu leeren. Der vom jeweiligen Tab verbrauchte Arbeitsspeicher wird freigegeben und der Tab muss neu geladen werden, wenn er wieder aufgerufen wird.
-
-      Wenn diese Richtlinie konfiguriert wird, verwirft der Browser Tabs, um Arbeitsspeicher zu leeren, sobald das Limit überschritten wird. Es gibt jedoch keine Garantie dafür, dass der Browser immer unterhalb des Limits bleibt. Jeder Wert unter 1024 wird auf 1024 aufgerundet.
-
-      Wenn diese Richtlinie nicht konfiguriert ist, wird der Browser versuchen, Arbeitsspeicher zu leeren, wenn der verfügbare Arbeitsspeicher auf dem jeweiligen Gerät gering ist.</translation>
 <translation id="2161348910646846717">Nutzern erlauben, die Release-Version zu ändern</translation>
 <translation id="2162703823039992020">Kontextbezogene Integrationen von Google-Diensten in <ph name="PRODUCT_OS_NAME" /></translation>
 <translation id="2166155400701622446">Es gibt eine in <ph name="PRODUCT_NAME" /> integrierte Liste beschränkter Ports. Verbindungen zu diesen Ports schlagen fehl. Mit dieser Einstellung wird das Umgehen dieser Liste erlaubt. Der Wert ist eine durch Kommas getrennte Liste von null oder mehr Ports, an denen ausgehende Verbindungen erlaubt werden.
@@ -3262,15 +3270,6 @@ Ist diese Richtlinie aktiviert oder nicht konfiguriert, können SharedWorker ein
 Ist diese Richtlinie deaktiviert, können SharedWorker keine verlängerte Lebensdauer haben, selbst wenn die Option auf „true“ gesetzt ist.
 
 Diese Richtlinie ist vorübergehend und wird zukünftig entfernt.</translation>
-<translation id="2974937054630672445">Mit dieser Richtlinie wird gesteuert, wie sich Nutzer im Browser anmelden. Du kannst damit festlegen, ob sich Nutzer mit ihrem Konto in <ph name="PRODUCT_NAME" /> anmelden und Kontodienste wie die <ph name="PRODUCT_NAME" />-Synchronisierung verwenden können.
-
-      Wenn die Richtlinie auf „Browseranmeldung deaktivieren“ gesetzt ist, können sich Nutzer nicht im Browser anmelden und keine Kontodienste nutzen. Funktionen auf Browserebene wie die <ph name="PRODUCT_NAME" />-Synchronisierung können dann nicht verwendet werden und sind auch nicht verfügbar. Unter <ph name="IOS_NAME" /> gilt: Falls Nutzer bereits angemeldet sind und die Richtlinie auf „Deaktiviert“ gesetzt wird, werden sie sofort abgemeldet. Bei anderen Plattformen werden Nutzer automatisch abgemeldet, wenn sie <ph name="PRODUCT_NAME" /> das nächste Mal verwendet. Bei allen Plattformen bleiben lokale Profildaten wie z. B. Lesezeichen und Passwörter jedoch erhalten. Nutzer können sich auch weiterhin in Google-Webdiensten wie Gmail anmelden und diese verwenden.
-
-      Wenn die Richtlinie auf „Browseranmeldung aktivieren“ gesetzt ist, können sich Nutzer im Browser anmelden. Bei allen Plattformen außer <ph name="IOS_NAME" /> werden Nutzer automatisch im Browser angemeldet, wenn sie in Google-Webdiensten wie Gmail angemeldet sind. Solange sie im Browser angemeldet sind, werden ihre Kontoinformationen dort gespeichert. Das bedeutet aber nicht, dass die <ph name="PRODUCT_NAME" />-Synchronisierung standardmäßig aktiviert wird. Nutzer müssen diese Funktion separat aktivieren. Wird diese Richtlinie aktiviert, können Nutzer die Einstellung für die Browseranmeldung nicht mehr deaktivieren. Die Verfügbarkeit der <ph name="PRODUCT_NAME" />-Synchronisierung lässt sich mithilfe der Richtlinie „<ph name="SYNC_POLICY_NAME" />“ steuern.
-
-      Wenn die Richtlinie auf „Erzwingen, dass Nutzer sich im Browser anmelden müssen“ gesetzt ist, wird Nutzern ein Dialogfeld zur Kontoauswahl angezeigt. Sie müssen dann ein Konto auswählen und sich anmelden, um den Browser verwenden zu können. Dadurch wird bei verwalteten Konten sichergestellt, dass die entsprechenden Richtlinien erzwungen und angewendet werden. Unter <ph name="MS_WIN_NAME" />, <ph name="MAC_OS_NAME" /> und <ph name="LINUX_OS_NAME" /> wird der Standardwert für „<ph name="GUEST_MODE_POLICY_NAME" />“ auf „deaktiviert“ gesetzt. Nach dem Aktivieren dieser Richtlinie sind Profile ohne angemeldeten Nutzer gesperrt und nicht mehr zugänglich. Weitere Informationen findest du im Hilfeartikel unter https://support.google.com/chrome/?p=force_browser_signin. Unter <ph name="ANDROID_NAME" /> wird diese Option ab Version 153 unterstützt. Bei früheren Versionen wird „Browseranmeldung aktivieren“ verwendet.
-
-      Wenn diese Richtlinie nicht konfiguriert ist, können Nutzer selbst entscheiden, ob sie die Option zur Browseranmeldung in den <ph name="PRODUCT_NAME" />-Einstellungen aktivieren und verwenden möchten.</translation>
 <translation id="2976033779241323433">Touch-Bildschirmtastatur basierend auf der standardmäßigen Systemheuristik aktivieren</translation>
 <translation id="2976429807269247880">Einstellungen für das Verhalten des alten „<ph name="ATTRIBUTE_SAMESITE_NAME" />“-Cookies</translation>
 <translation id="2979696534869541158">Alte Implementierung erzwingen</translation>
@@ -3287,6 +3286,13 @@ Für Cookies in Domains, die diesen Mustern nicht entsprechen, oder für alle Co
 
 Diese Richtlinie wird in Zukunft entfernt.</translation>
 <translation id="2989404644164421834">Seiten neu laden</translation>
+<translation id="2990959334161447095">Wenn diese Richtlinie aktiviert ist, steht die Benutzeroberfläche mit Elementen zur Steuerung der Medienwiedergabe für <ph name="PRODUCT_NAME" />-Sitzungen, die von anderen Geräten im lokalen Netzwerk gestartet wurden, zur Verfügung.
+
+      Wenn sie deaktiviert ist, steht die Benutzeroberfläche mit Elementen zur Steuerung der Medienwiedergabe für <ph name="PRODUCT_NAME" />-Sitzungen, die von anderen Geräten im lokalen Netzwerk gestartet wurden, nicht zur Verfügung.
+
+      Ist die Richtlinie nicht konfiguriert, steht die Benutzeroberfläche mit Elementen zur Steuerung der Medienwiedergabe standardmäßig für <ph name="PRODUCT_NAME" />-Sitzungen, die von anderen Geräten im lokalen Netzwerk gestartet wurden, zur Verfügung. Eine Ausnahme bilden Unternehmensnutzer unter <ph name="PRODUCT_OS_NAME" />, bei denen die Richtlinie standardmäßig deaktiviert ist.
+
+      Wenn die Richtlinie „<ph name="ENABLE_MEDIA_ROUTER_POLICY_NAME" />“ deaktiviert ist, hat der Wert dieser Richtlinie keine Auswirkungen, da die gesamte <ph name="PRODUCT_NAME" />-Funktion deaktiviert ist.</translation>
 <translation id="299127280603727143">Eine Gruppe von Richtlinien zu den Einstellungen für den Zugriff auf das lokale Netzwerk.  Siehe https://developer.chrome.com/blog/local-network-access</translation>
 <translation id="2994453006332740426">Mit dieser Richtlinie wird festgelegt, ob Nutzer Web-Apps über den Browser installieren können.
 Wenn du diese Richtlinie aktivierst oder nicht konfigurierst, können Nutzer Web-Apps über den Browser installieren.
@@ -3561,6 +3567,22 @@ Ist diese Richtlinie deaktiviert oder nicht konfiguriert, wird das unverankerte 
 Wenn diese Richtlinie auf „1“ festgelegt ist, werden die Richtlinien „<ph name="PROXY_OVERRIDE_RULES_POLICY_NAME" />“ und „<ph name="PROXY_PROVISIONING_DOMAINS_POLICY_NAME" />“ auf Nutzerebene angewendet, auch wenn der Nutzer nicht mit einer Organisation verknüpft ist.</translation>
 <translation id="3152135410085709340">Lokalen Dateizugriff auf „file://“-URLs auf diesen Websites im PDF-Viewer zulassen</translation>
 <translation id="3152425128389603870">Unified Desktop verfügbar machen und standardmäßig aktivieren</translation>
+<translation id="3153127294947769660">Über diese Richtlinie wird der Zeitraum in Millisekunden festgelegt, in dem Nutzerrichtlinieninformationen vom Geräteverwaltungsdienst abgefragt werden. Gültige Werte für diese Richtlinie liegen im Bereich zwischen 1.800.000 (30 Minuten) und 86.400.000 (1 Tag). Werte außerhalb dieses Bereichs werden an die jeweilige Grenze angeglichen, mit Ausnahme von Android und iOS, wo Werte über diesem Bereich an 604.800.000 (1 Woche) angeglichen werden.
+
+      Ist diese Richtlinie nicht konfiguriert, wird der Standardwert von 3 Stunden verwendet, unter Android und iOS 1 Tag.
+
+      Hinweis: Richtlinienbenachrichtigungen erzwingen eine Aktualisierung, wenn sich die Richtlinie ändert. Häufige Aktualisierungen sind also nicht nötig. Wenn die Plattform Richtlinienbenachrichtigungen unterstützt, wird daher für die Verzögerung der Aktualisierung 24 Stunden festgelegt und alle Standardwerte der Richtlinie werden ignoriert.
+
+      Diese Richtlinie kann auf Computerebene und auf Nutzerebene festgelegt werden. Wenn sie auf Nutzerebene festgelegt ist, steuert sie die Aktualisierungsrate für die Richtlinien dieses Nutzerprofils. Sie wirkt sich nicht auf die browserweiten Geräterichtlinien aus – diese werden über den Wert auf Computerebene gesteuert (oder über <ph name="DEVICE_POLICY_REFRESH_RATE_POLICY_NAME" /> für ChromeOS-Geräterichtlinien). Wenn diese Richtlinie sowohl auf Computer- als auch auf Nutzerebene festgelegt ist, gilt der Wert auf Computerebene, es sei denn, die Rangfolge der Richtlinien wurde durch die Richtlinie „<ph name="CLOUD_USER_POLICY_OVERRIDES_CLOUD_MACHINE_POLICY_POLICY_NAME" />“ geändert.</translation>
+<translation id="3159066598097162633">Mit dieser Richtlinie wird das verwaltete Clientzertifikat konfiguriert, das bereitgestellt wird, wenn „<ph name="PROVISION_MANAGED_CLIENT_CERTIFICATE_FOR_BROWSER_POLICY_NAME" />“ aktiviert ist.
+
+Das Feld „<ph name="COMMON_NAME_SOURCE_FIELD" />“ gibt die Quelle des Common Name (CN) des Eigentümers an:
+
+– Wenn es nicht konfiguriert oder auf „<ph name="DEVICE_ID_VALUE" />“ gesetzt ist, wird als Common Name des Eigentümers die ID des virtuellen Geräts des verwalteten Browsers festgelegt.
+
+– Wenn als Wert „<ph name="COMPUTER_NAME_VALUE" />“ festgelegt ist, wird als Common Name des Eigentümers der Hostname des Computers verwendet. Unter „<ph name="ANDROID_NAME" />“ verwendet „<ph name="COMPUTER_NAME_VALUE" />“ den Gerätenamen (wenn dieser nicht festgelegt ist, wird auf das Hardwaremodell zurückgegriffen, oder auf „<ph name="DEVICE_ID_VALUE" />“, falls nicht verfügbar). Unter „<ph name="IOS_NAME" />“ verwendet „<ph name="COMPUTER_NAME_VALUE" />“ den Schlüssel „<ph name="DEVICE_NAME_KEY" />“ der MDM-Konfiguration für verwaltete Apps (wenn nicht festgelegt oder leer, wird auf „<ph name="DEVICE_ID_VALUE" />“ zurückgegriffen).
+
+Diese Richtlinie hat keine Auswirkungen, wenn „<ph name="PROVISION_MANAGED_CLIENT_CERTIFICATE_FOR_BROWSER_POLICY_NAME" />“ deaktiviert oder nicht konfiguriert ist.</translation>
 <translation id="3159375329008977062">Nutzer darf Crostini-Container über die Benutzeroberfläche exportieren/importieren</translation>
 <translation id="3163880369487075383">Mit dieser Richtlinie wird festgelegt, ob „window.name“ für websiteübergreifende Seitenaufrufe auf oberster Ebene, die dazu führen, dass eine neue Gruppe für den Browserkontext erstellt wird, gelöscht werden kann, wenn die Variante „ClearCrossSiteCrossBrowsingContextGroupWindowName“ aktiviert ist.
 
@@ -3832,23 +3854,6 @@ Diese Richtlinie hat keine Auswirkungen auf Versionen von <ph name="PRODUCT_NAME
       Ist diese Richtlinie nicht konfiguriert, ist der System-Proxy-Dienst nicht verfügbar.</translation>
 <translation id="3341649870321644698">Konzentrationsmodus mit „nur Sounds für mehr Konzentration“ aktivieren.</translation>
 <translation id="334231891933432876">Nutzer wird abgemeldet, sobald sein Konto nicht mehr authentifiziert ist</translation>
-<translation id="3344546660724331957">Mit dieser Richtlinie wird festgelegt, ob per Richtlinie installierte Erweiterungen (mit erzwungener Installation oder als Empfehlung), die die Einstellungen für die standardmäßige Suchmaschine oder Seite „Neuer Tab“ überschreiben, in wenig vertrauenswürdigen Umgebungen zulässig sind.
-
-Diese Richtlinie gilt nur für wenig vertrauenswürdige Umgebungen (z. B. Geräte, auf denen Richtlinien lokal ohne Domain- oder Cloudverwaltung konfiguriert sind). Umgebungen mit hoher Vertrauenswürdigkeit sind nicht betroffen:
-
-Unter <ph name="MS_WIN_NAME" /> steht diese Richtlinie nur bei Instanzen zur Verfügung, die Teil einer <ph name="MS_AD_NAME" />-Domain oder von <ph name="MS_AAD_NAME" /> sind oder die in <ph name="CHROME_BROWSER_CLOUD_MANAGEMENT_NAME" /> angemeldet sind.
-
-Unter <ph name="MAC_OS_NAME" /> steht diese Richtlinie nicht bei Instanzen zur Verfügung, die über die Mobilgeräteverwaltung verwaltet werden, die über MCX Teil einer Domain sind oder die in <ph name="CHROME_BROWSER_CLOUD_MANAGEMENT_NAME" /> angemeldet sind.
-
-Per Richtlinie installierte Erweiterungen, die die Einstellungen für die standardmäßige Suchmaschine oder Seite „Neuer Tab“ überschreiben, bleiben in diesen Umgebungen mit hoher Vertrauenswürdigkeit aktiviert.
-
-Wenn diese Richtlinie aktiviert ist, können in <ph name="PRODUCT_NAME" /> per Richtlinie installierte Erweiterungen, die die Einstellungen für die standardmäßige Suchmaschine oder Seite „Neuer Tab“ überschreiben, in wenig vertrauenswürdigen Umgebungen installiert und aktiviert bleiben.
-
-Wenn die Richtlinie deaktiviert oder nicht konfiguriert ist, verhindert <ph name="PRODUCT_NAME" />, dass per Richtlinie installierte Erweiterungen, die die Einstellungen für die standardmäßige Suchmaschine oder Seite „Neuer Tab“ überschreiben, in wenig vertrauenswürdigen Umgebungen installiert werden. Wenn sie bereits installiert sind, werden sie entfernt.
-
-Wenn eine betroffene Erweiterung dahingehend aktualisiert wird, dass diese Einstellungen nicht mehr überschrieben werden, wird sie von <ph name="PRODUCT_NAME" /> innerhalb von 7 Tagen automatisch installiert.
-
-Diese Richtlinie ist vorübergehend verfügbar und wird in einer zukünftigen Version entfernt.</translation>
 <translation id="3345323903592385588">Die Reihenfolge, in der die VM-Konfigurationen im Installationsprogramm angezeigt werden. Wenn du mehrere VM-Konfigurationen angegeben hast, wird oben in der Liste die mit dem niedrigsten „display_order“-Wert angezeigt. Der Standardwert ist null.</translation>
 <translation id="3349823333182687926">Wenn diese Richtlinie konfiguriert ist, kannst du eine Liste mit URL-Mustern erstellen, die die Fenster- und Tabaufnahme verwenden können.
 
@@ -4187,6 +4192,15 @@ Wenn die Richtlinie für eine Website nicht konfiguriert ist, gilt die Richtlini
 
 Diese Richtlinie ersetzt die nicht mehr unterstützte Richtlinie „<ph name="WINDOW_PLACEMENT_ALLOWED_FOR_URLS_POLICY_NAME" />“.</translation>
 <translation id="3568762199045490351">JavaScript-Funktion setTimeout() mit einem Zeitlimit von 0 ms wird auf 1 ms aufgerundet.</translation>
+<translation id="3571041729497998928">Mit dieser Richtlinie wird das verwaltete Clientzertifikat konfiguriert, das bereitgestellt wird, wenn „<ph name="PROVISION_MANAGED_CLIENT_CERTIFICATE_FOR_USER_POLICY_NAME" />“ aktiviert ist.
+
+Das Feld „<ph name="COMMON_NAME_SOURCE_FIELD" />“ gibt die Quelle des Common Name (CN) des Eigentümers an:
+
+– Wenn es nicht konfiguriert oder auf „<ph name="PROFILE_ID_VALUE" />“ gesetzt ist, wird als Common Name des Eigentümers die Browserprofil-ID festgelegt.
+
+– Wenn als Wert „<ph name="COMPUTER_NAME_VALUE" />“ festgelegt ist, wird als Common Name des Eigentümers der Hostname des Computers verwendet, sofern der Nutzer der Freigabe von Gerätesignalen zugestimmt hat oder mit dem verwalteten Browser verknüpft ist. Andernfalls wird auf die Browserprofil-ID („<ph name="PROFILE_ID_VALUE" />“) zurückgegriffen. Unter „<ph name="ANDROID_NAME" />“ verwendet „<ph name="COMPUTER_NAME_VALUE" />“ den Gerätenamen (wenn nicht festgelegt, wird auf das Hardwaremodell zurückgegriffen, oder auf „<ph name="PROFILE_ID_VALUE" />“, falls nicht verfügbar), sofern zulässig. Unter „<ph name="IOS_NAME" />“ verwendet „<ph name="COMPUTER_NAME_VALUE" />“ den MDM-Schlüssel „Managed App Configuration“ „<ph name="DEVICE_NAME_KEY" />“ (wenn nicht festgelegt oder leer, wird auf „<ph name="PROFILE_ID_VALUE" />“ zurückgegriffen). Hinweis: Wenn du diesen Wert auf „<ph name="COMPUTER_NAME_VALUE" />“ festlegst, wird ein Attribut auf Geräteebene in einem Zertifikat auf Profilebene verwendet. Dies hat Auswirkungen auf den Datenschutz auf nicht verwalteten oder gemeinsam genutzten Geräten, da der Hostname des Computers (oder der Gerätename auf „<ph name="ANDROID_NAME" />“ oder der MDM-Gerätename unter „<ph name="IOS_NAME" />“) im Zertifikat enthalten ist.
+
+Diese Richtlinie hat keine Auswirkungen, wenn „<ph name="PROVISION_MANAGED_CLIENT_CERTIFICATE_FOR_USER_POLICY_NAME" />“ deaktiviert oder nicht konfiguriert ist.</translation>
 <translation id="3574450691573438824">Upload des Gerätesystemprotokolls deaktivieren</translation>
 <translation id="357461884473178606">Liste der Proxyserver, für die alle HTTP-Authentifizierungsschemas zulässig sind</translation>
 <translation id="3575011234198230041">HTTP-Authentifizierung</translation>
@@ -4378,21 +4392,6 @@ Die Datenübertragung mit Datenexport muss ebenfalls aktiviert sein, damit die A
 <translation id="370314752761795411"><ph name="PRODUCT_NAME" /> mit <ph name="MS_WIN_NAME" /> starten</translation>
 <translation id="3711895659073496551">Suspend-Modus</translation>
 <translation id="3712861436661566358">Profiltrennung erzwingen</translation>
-<translation id="3715589988915487768">Konfiguriert eine Liste von Bereitstellungsdomains (Provisioning Domains, PvDs), die <ph name="PRODUCT_NAME" /> zum dynamischen Abrufen von Proxykonfigurationen verwendet.
-
-Mit dieser Richtlinie kann eine Liste von Domainnamen oder Ressourcen-URIs angegeben werden, die Bereitstellungsdomains gemäß RFC 8801 („Discovering Provisioning Domain Names and Data“) darstellen. Für jede PvD löst der Browser die entsprechende JSON-Konfiguration auf, indem er eine HTTPS-Anfrage an den bekannten Endpunktpfad „https://[<ph name="PROXY_PROVISIONING_DOMAINS_PVD_ID" />]/.well-known/pvd“ sendet.
-
-Jeder Eintrag in der Liste gibt Folgendes an:
-
-* <ph name="PROXY_PROVISIONING_DOMAINS_PVD_ID" />: Die Kennung der Bereitstellungsdomain (ein Domainname).
-
-* <ph name="PROXY_PROVISIONING_DOMAINS_AUTH_CONFIG" />: Die optionale Authentifizierungskonfiguration. Wenn sie nicht konfiguriert oder auf „none“ gesetzt ist, wird keine Authentifizierung durchgeführt. Wenn die Einstellung „profile_bearer_token“ lautet, weist sie den Browser an, ein OAuth2-Zugriffstoken mit dem angegebenen Bereich für das angemeldete primäre Konto abzurufen und es im „Authorization“-Header als „Bearer“-Token anzuhängen.
-
-* <ph name="PROXY_PROVISIONING_DOMAINS_EXTRA_HEADERS" />: Eine optionale Liste benutzerdefinierter HTTP-Header, die beim Abfragen des PvD-Endpunkts enthalten sein sollen. Dynamische Werte können eingefügt werden, z. B. „profile_id“ (steht für eine stabile, eindeutige Kennung des Browserprofils auf dem Gerät, die Targeting nach Profilkonfiguration ermöglicht) oder „accept_language“ (steht für die bevorzugten Sprachen des Browsers).
-
-Die abgerufenen Konfigurationen werden gemäß dem RFC 8801-Schema geparst. Es werden nur Routingregeln und Proxys aus der JSON-Nutzlast der PvD angewendet, die sich auf die Proxykonfiguration beziehen. Wenn diese Richtlinie nicht konfiguriert ist, werden keine Bereitstellungsdomains abgefragt oder zum Abrufen von Proxykonfigurationen verwendet.
-
-Diese Richtlinie kann nur dann auf Nutzerebene festgelegt werden, wenn der Nutzer mit dem Browser verknüpft ist, der Browser nicht verwaltet wird oder die Richtlinie „<ph name="ENABLE_PROXY_OVERRIDE_RULES_FOR_ALL_USERS_POLICY_NAME" />“ auf „1“ festgelegt ist.</translation>
 <translation id="3719826155360621982">Startseite</translation>
 <translation id="3724039569609354541">Standardverhalten anwenden, wenn festgelegt wird, ob Websites Anfragen an Netzwerkendpunkte senden können</translation>
 <translation id="3726715125055227414">Diese Richtlinie konfiguriert <ph name="PRODUCT_OS_NAME" /> so, dass bei Netzwerkanfragen vom Anmeldebildschirm aus die bevorzugten Algorithmen für Schlüsselvereinbarungen (unterstützte Gruppen) für TLS 1.3 so angeordnet werden, dass Algorithmen Vorrang erhalten, die von einer bestimmten Compliance-Regelung zugelassen sind.
@@ -4470,6 +4469,11 @@ Diese Richtlinie wird ab Version 144 von <ph name="PRODUCT_NAME" /> mit der Ein
 <translation id="3762520180381586267">Wenn die Richtlinie aktiviert ist, löst <ph name="PRODUCT_OS_NAME" /> einen Neustart aus, wenn der Nutzer das Gerät herunterfährt. <ph name="PRODUCT_OS_NAME" /> ersetzt alle Buttons zum Herunterfahren in der Benutzeroberfläche durch Buttons zum Neustarten. Wenn der Nutzer das Gerät über die Ein-/Aus-Taste herunterfährt, wird es nicht automatisch neu gestartet, auch wenn die Richtlinie aktiviert ist.
 
       Wenn diese Richtlinie deaktiviert oder nicht konfiguriert ist, erlaubt <ph name="PRODUCT_OS_NAME" /> dem Nutzer, das Gerät herunterzufahren.</translation>
+<translation id="3762607777646064718">Wenn die Richtlinie auf „True“ gesetzt ist, können Erweiterungen, die über die Unternehmensrichtlinie installiert wurden, die Enterprise Hardware Platform API verwenden.
+
+      Wenn sie auf „False“ gesetzt oder nicht konfiguriert ist, können Erweiterungen diese API nicht verwenden.
+
+      Hinweis: Diese Richtlinie gilt auch für Komponentenerweiterungen.</translation>
 <translation id="376375951585423504">Persistentes Kontingent deaktivieren.</translation>
 <translation id="3765260570442823273">Dauer der Warnmeldung zur Abmeldung bei Inaktivität</translation>
 <translation id="3766695867369523703">Drittanbieter-Speicherpartitionierung standardmäßig zulassen.</translation>
@@ -5172,6 +5176,9 @@ Wenn „<ph name="DOH_TEMPLATES_POLICY_NAME" />“ ebenfalls konfiguriert ist, w
 Die Domains sollten in Form eines voll qualifizierten Domainnamens (FQDN) oder als Domain-Suffixe mit einem speziellen Platzhalterpräfix „*“ angegeben werden.
 
 Falsch formatierte Domains werden ignoriert.</translation>
+<translation id="4238444187386513363">Wenn die Richtlinie auf „All“ (0) gesetzt oder nicht konfiguriert ist, können Nutzer mit dem Zertifikatmanager Vertrauenseinstellungen und Einschränkungen der von ihnen importierten CA-Zertifikate importieren, entfernen und bearbeiten. Die Vertrauenseinstellungen von integrierten Zertifikaten (Chrome Root Store) können von Nutzern nicht geändert werden. Ist die Richtlinie auf „None“ (2) gesetzt, können Nutzer CA-Zertifikate ansehen, aber nicht verwalten.
+
+Die Option „UserOnly“ (1) wurde eingestellt und verhält sich wie „All“ (0).</translation>
 <translation id="4238777612788632629">Schnell neu starten, wenn veraltet</translation>
 <translation id="4239692047060622956">Mit dieser Richtlinie wird festgelegt, ob die Funktion „Zwischenablagenverlauf“ von <ph name="PRODUCT_OS_NAME" /> aktiviert ist.
 
@@ -5527,6 +5534,28 @@ Jetzt führen diese Zeichen dazu, dass der gesamte Cookie-String ignoriert wird.
 Wenn diese Richtlinie auf „true“ gesetzt ist (Standardeinstellung), ist das neue Verhalten aktiviert.
 
 Wenn diese Richtlinie auf „false“ gesetzt ist, ist das alte Verhalten aktiviert.</translation>
+<translation id="4489261656264197196">Wenn du diese Richtlinie konfigurierst, kannst du angeben, welche Autofill-Datentypen für bestimmte URL-Muster blockiert werden.
+
+Die Richtlinie ist als Liste von Wörterbüchern strukturiert. Jedes Wörterbuch muss Folgendes enthalten:
+* „url_pattern“: Ein URL-Muster für die Inhaltseinstellungen des Hauptframes (z. B. „https://[*.]beispiel.de“).
+* „blocked_types“: Eine Liste von Strings, die die Kategorien von Autofill-Daten darstellen, die blockiert werden sollen.
+
+Die unterstützten Werte für „blocked_types“ sind:
+* „contact_info“: Das Ausfüllen und Speichern von Kontaktdaten wird blockiert.
+* „payments“: Das Ausfüllen und Speichern von Kreditkarten und Zahlungsmethoden wird blockiert.
+* „identity_docs“: Das Ausfüllen und Speichern von Identitätsdokumenten (z. B. Reisepass, Führerschein, Personalausweis) wird blockiert.
+* „travel“: Das Ausfüllen und Speichern von Reiseinformationen (z. B. Flugreservierungen, Fahrzeugkennzeichen) wird blockiert.
+* „shopping“: Das Ausfüllen und Speichern von Shopping-Informationen (z. B. Onlinebestellungen, Sendungen) wird blockiert.
+* „deals_and_rewards“: Blockiert das Ausfüllen von Google Wallet-Angeboten (z. B. Gutscheincodes) und Kundenkarten (unterstützt ab Chrome 161 unter Windows, macOS, Linux und ChromeOS, aber noch nicht unter Android oder iOS).
+* „all“: Das Ausfüllen und Speichern aller Autofill-Datentypen wird blockiert.
+
+Wenn ein Datentyp für eine Website blockiert ist, sind sowohl das Erstellen von Vorschlägen als auch die Aufforderung zum Speichern/Importieren neuer Daten dieses Typs auf dieser Website deaktiviert.
+
+Wenn eine URL mit mehreren Mustereinträgen in der Liste übereinstimmt, werden die blockierten Typen aus allen übereinstimmenden Einträgen zusammengeführt. Ungültige URL-Muster in der Liste werden ignoriert.
+
+Wenn diese Richtlinie nicht konfiguriert ist, werden keine Autofill-Datentypen nach Domain blockiert.
+
+Ausführliche Informationen zu gültigen URL‑Mustern findest du unter https://chromeenterprise.google/policies/url-patterns. Der Platzhalter * wird unterstützt. Dieses Muster entspricht jeder URL mit beliebigem Schema, Port und Pfad.</translation>
 <translation id="4491607814095953976">Du kannst festlegen, ob die <ph name="PRIVACY_SANDBOX_NAME" />-Einstellung für die Anzeigenanalyse deaktiviert werden kann</translation>
 <translation id="4492287494009043413">Aufnahme von Screenshots deaktivieren</translation>
 <translation id="4494132853995232608">Wilco DTC</translation>
@@ -5742,15 +5771,6 @@ Bei nicht verwalteten Geräten gilt diese Richtlinie nicht und Nutzer können da
 <translation id="4593391169954484940">SHA-256-Hash der Datei.</translation>
 <translation id="4594027034164195984">Zulassen, dass in Bildern von Drittanbietern eine Authentifizierungsaufforderung angezeigt wird</translation>
 <translation id="4594087525776615883">Paketverfolgung in Chrome zulassen</translation>
-<translation id="4594467366027975448">Hiermit wird das Verzeichnis konfiguriert, in dem <ph name="PRODUCT_NAME" /> die Roaming-Kopie der Profile speichert.
-
-      Wenn du diese Richtlinie konfigurierst, nutzt <ph name="PRODUCT_NAME" /> das angegebene Verzeichnis, um die Roaming-Kopie der Profile darin zu speichern, sofern die Richtlinie „<ph name="ROAMING_PROFILE_SUPPORT_ENABLED_POLICY_NAME" />“ aktiviert wurde. Ist die Richtlinie „<ph name="ROAMING_PROFILE_SUPPORT_ENABLED_POLICY_NAME" />“ deaktiviert oder nicht konfiguriert, wird der in dieser Richtlinie gespeicherte Wert nicht verwendet.
-
-      Unter https://www.chromium.org/administrators/policy-list-3/user-data-directory-variables findest du eine Liste mit Variablen, aus denen du wählen kannst.
-
-      Auf Nicht-Windows-Plattformen muss diese Richtlinie konfiguriert sein, damit Roaming-Profile funktionieren.
-
-      Wenn diese Richtlinie auf Windows nicht konfiguriert ist, wird der Standardpfad für Roaming-Profile verwendet.</translation>
 <translation id="4596517047440640833">Entsperrung mit PIN</translation>
 <translation id="4596742680861734343">Diese Einstellung erlaubt die Fehlerbehebung von Netzwerkpaketaufnahmen auf dem Gerät.
 
@@ -5791,6 +5811,7 @@ Altes Verhalten: Wenn in „beforeunload“ ein Aufruf von „event.preventDefau
 <translation id="46321462262887935">Tasten der obersten Reihe als Funktionstasten nutzen (Nutzer kann dies ändern)</translation>
 <translation id="4635757219046879316">Mindestens den moderaten eingeschränkten Modus in <ph name="YOUTUBE_PRODUCT_NAME" /> erzwingen</translation>
 <translation id="4636354638176939375">Erstellung von betreuten Nutzern deaktivieren</translation>
+<translation id="4638220930074097125">Clientzertifikate für Systemnetzwerkanfragen automatisch auswählen</translation>
 <translation id="46383668315040154">Gibt die Release-Version an, an die dieses Gerät gebunden werden soll.
 
 Die Einstellung <ph name="CHROME_OS_RELEASE_CHANNEL_POLICY_NAME" /> ist nur wirksam, wenn <ph name="CHROME_OS_RELEASE_CHANNEL_DELEGATED_POLICY_NAME" /> auf „False“ gesetzt ist.</translation>
@@ -5878,17 +5899,6 @@ Diese Richtlinie ist auf 1.000 Einträge beschränkt.</translation>
       Wenn diese Richtlinie nicht konfiguriert ist, werden keine Filter angewendet und alle Druckserver berücksichtigt.
 
       Diese Richtlinie wurde eingestellt. Bitte verwende stattdessen <ph name="EXTERNAL_PRINT_SERVERS_ALLOWLIST" />.</translation>
-<translation id="4667462525936265103">Mit dieser Richtlinie wird festgelegt, ob Nutzer vorhandene Browserdaten in ein verwaltetes Profil importieren dürfen, das nach der Anmeldung mit einem verwalteten Konto im Inhaltsbereich erstellt wurde.
-
-Wenn diese Richtlinie nicht konfiguriert oder auf „<ph name="USER_OPTIN_DATA_ENUM_NAME" />“ (Wert 1) gesetzt ist, kann der Nutzer auswählen, ob vorhandene Browserdaten in das verwaltete Profil übernommen werden sollen. Das entsprechende Kästchen im Dialogfeld zur Profilerstellung ist standardmäßig sichtbar und nicht markiert.
-
-Ist diese Richtlinie auf „<ph name="USER_OPTOUT_DATA_ENUM_NAME" />“ (Wert 2) gesetzt, kann der Nutzer auswählen, ob vorhandene Browserdaten in das verwaltete Profil übernommen werden sollen. Das entsprechende Kästchen im Dialogfeld zur Profilerstellung ist standardmäßig sichtbar und markiert. Diese Option ist nur auf verwalteten Geräten zulässig.
-
-Ist diese Richtlinie auf „<ph name="USER_ALWAYS_SEPARATE_DATA_ENUM_NAME" />“ (Wert 3) gesetzt, kann der Nutzer keine vorhandenen Browserdaten in das verwaltete Profil importieren. Das entsprechende Kästchen im Dialogfeld zur Profilerstellung ist dann nicht sichtbar.
-
-Wenn Nutzer vorhandene Browserdaten in das verwaltete Profil importieren, wird das aktuelle Profil zu einem verwalteten Profil. Es wird dann kein neues Profil erstellt.
-
-Wenn vorhandene Browserdaten nicht in das verwaltete Profil übernommen werden, wird ein neues Profil erstellt. Die vorhandenen Browserdaten verbleiben in einem nicht verwalteten Profil, auf das der Nutzer weiterhin über die Profilauswahl zugreifen kann.</translation>
 <translation id="4668325077104657568">Standardeinstellung für Bilder</translation>
 <translation id="4669292863736266737">Wenn die Einstellung „<ph name="GLS_ENABLED" />“ gewählt und die Richtlinie „<ph name="DEFAULT_GEOLOCATION_SETTING_POLICY_NAME" />“ nicht auf „<ph name="BLOCK_GEOLOCATION_SETTING" />“ gesetzt ist, sind die Standortdienste von Google während der Ersteinrichtung aktiviert. Wenn die Richtlinie auf „<ph name="GLS_DISABLED" />“ gesetzt ist oder keine Einstellung gewählt wird, sind die Standortdienste während der Einrichtung deaktiviert.
 
@@ -5982,6 +5992,11 @@ Diese Richtlinie wird nicht angewendet, wenn die Richtlinie <ph name="DEVICE_SCR
 <translation id="4725801978265372736">Verlangen, dass der Name des lokalen Nutzers und des Host-Inhabers des Remotezugriffs übereinstimmen</translation>
 <translation id="4726228171190098009">Powerwash-Anfrage durch Gerät nicht zulassen</translation>
 <translation id="4726895359147376813">Zuordnung von persistenten IDs zu VM-Konfigurationen</translation>
+<translation id="473189306848333308">Diese Richtlinie ist veraltet und hat keine Auswirkungen. Vorschlagsanfragen werden immer mit der GET-Methode gesendet, sodass die durch in dieser Richtlinie festgelegten Parameter nie angewendet werden. Verwende stattdessen <ph name="DEFAULT_SEARCH_PROVIDER_SUGGEST_URL_POLICY_NAME" />, um die URL für Vorschläge einschließlich des Platzhalters <ph name="SEARCH_TERM_MARKER" /> zu konfigurieren.
+
+POST-Parameter werden nur für die Bildersuche über <ph name="DEFAULT_SEARCH_PROVIDER_IMAGE_URL_POST_PARMS_POLICY_NAME" /> unterstützt.
+
+Wenn <ph name="DEFAULT_SEARCH_PROVIDER_ENABLED_POLICY_NAME" /> aktiviert war, diente die Konfiguration von <ph name="DEFAULT_SEARCH_PROVIDER_SUGGEST_URL_POST_PARAMS_POLICY_NAME" /> dazu, die Parameter für die Suche nach Vorschlägen per POST als kommagetrennte Name-Wert-Paare festzulegen.</translation>
 <translation id="4732069502693984686">Ermöglicht die automatische Bildschirmaufnahme für mehrere Bildschirme</translation>
 <translation id="4733471537137819387">Strategien im Hinblick auf die integrierte HTTP-Authentifizierung</translation>
 <translation id="4737832614429402441">Standardwert für den Post-Quanten-Algorithmus für Schlüsselvereinbarungen mit TLS verwenden</translation>
@@ -6087,6 +6102,17 @@ Weitere Informationen findest du im Hilfeartikel unter https://support.google.co
 <translation id="4804828344300125154">Nach Nutzerabmeldung immer neu starten.</translation>
 <translation id="4807950475297505572">Die am längsten nicht verwendeten Nutzer werden entfernt, bis genügend freier Speicherplatz vorhanden ist.</translation>
 <translation id="4808129082654355104">Bestimmte Algorithmen für Verschlüsselungschiffren für TLS für den Anmeldebildschirm des Geräts bevorzugen</translation>
+<translation id="4809022804442831955">Diese Richtlinie wird in <ph name="PRODUCT_NAME" /> Version 160 nicht mehr unterstützt und kann bis zum Ende von Version 166 verwendet werden. Danach wird die Unterstützung für die Richtlinie und die nicht partitionierte Implementierung entfernt.
+
+Mit dieser Richtlinie wird festgelegt, ob Blob-URLs beim Abrufen und Navigieren partitioniert werden.
+Wenn die Richtlinie aktiviert oder nicht konfiguriert ist, werden Blob-URLs partitioniert.
+Ist die Richtlinie deaktiviert, werden Blob-URLs nicht partitioniert.
+
+Falls du die Richtlinie verwenden musst, melde auf <ph name="BUG_URL" /> einen Fehler unter Angabe deines Anwendungsfalls.
+
+HINWEIS: Während der Browser ausgeführt wird, werden Änderungen an dieser Richtlinie nur für neu gestartete Rendererprozesse übernommen.
+
+Ausführliche Informationen zur Drittanbieter-Speicherpartitionierung findest du unter https://developers.google.com/privacy-sandbox/cookies/storage-partitioning.</translation>
 <translation id="4812270373673968774">Wenn die Richtlinie auf "Always" gesetzt ist, wird die Ablage von <ph name="PRODUCT_OS_NAME" /> automatisch ausgeblendet. Ist sie auf "Never" gesetzt, wird die Ablage nie automatisch ausgeblendet.
 
       Wenn du diese Richtlinie konfigurierst, kann sie von Nutzern nicht geändert werden. Falls die Richtlinie nicht konfiguriert ist, können Nutzer selbst entscheiden, ob die Ablage automatisch ausgeblendet werden soll.</translation>
@@ -6693,6 +6719,13 @@ Wenn du diese Richtlinie aktivierst oder nicht konfigurierst, wird die Funktion 
 
 Wenn du diese Richtlinie deaktivierst, wird die Funktion „QR‑Code‑Generator“ deaktiviert.</translation>
 <translation id="5170018694841697392">Verwendung von SafeSearch in der Google Suche nicht erzwingen</translation>
+<translation id="5171392554778260359">Mit dieser Richtlinie können Administratoren die Farbe des Designs von <ph name="PRODUCT_NAME" /> konfigurieren. Der Eingabestring muss ein gültiger Hex-Farbcode mit dem Format „#RRGGBB“ sein.
+
+      Wenn für die Richtlinie ein gültiger Hex-Farbcode festgelegt ist, wird automatisch ein entsprechendes Design erstellt und auf den Browser angewendet. Nutzer können das Design, das durch diese Richtlinie festgelegt ist, nicht ändern.
+
+      Wird die Richtlinie nicht konfiguriert, können Nutzer das Design nach Belieben ändern.
+
+      Hinweis: Unter Android wird die Richtlinie erst nach dem Neustart auf den Browser angewendet.</translation>
 <translation id="5172109919208094208">Mit dieser Richtlinie wird eine Liste von Websites bereitgestellt, auf denen Nutzer mithilfe von Kürzeln in der Adressleiste schnell suchen können. Nutzer können eine Suche starten, indem sie das Kürzel oder @Kürzel (z. B. @Arbeit), gefolgt von einem Leerzeichen oder Tabulatorzeichen, in die Adressleiste eingeben.
 
 Die folgenden Felder sind für jede Website Pflichtfelder: „<ph name="NAME_SITE_SEARCH_SETTINGS_FIELD" />“, „<ph name="SHORTCUT_SITE_SEARCH_SETTINGS_FIELD" />“ und „<ph name="URL_SITE_SEARCH_SETTINGS_FIELD" />“.
@@ -7202,6 +7235,7 @@ Wenn die in der Richtlinie <ph name="DEVICE_MINIMUM_VERSION_POLICY_NAME" /> ange
 
       Wenn diese Richtlinie nicht konfiguriert oder eine leere Liste festgelegt ist, wird Nutzern in beiden oben genannten Fällen die Standardmeldung zum Ablaufdatum für die automatische Aktualisierung angezeigt.
       Die Meldung zum Ablaufdatum für die automatische Aktualisierung muss als unformatierter Text verfasst sein. Es ist kein Markup möglich.</translation>
+<translation id="5446194691429257819">Nutzern erlauben, Nutzerzertifikate zu verwalten (eingestellt)</translation>
 <translation id="544654037134815017">Diese Richtlinie legt die Sichtbarkeit von Karten auf der „Neuer Tab“-Seite fest. Karten bringen Zugangspunkte hervor, die allgemeine Nutzerabläufe starten, abhängig vom Browserverhalten des Nutzers.
 
       Wenn die Richtlinie aktiviert ist, zeigt die „Neuer Tab“-Seite Karten an, sofern Inhalte vorhanden sind.
@@ -7376,27 +7410,6 @@ Weitere Informationen findest du auch unter https://wiki.samba.org/index.php/Sam
 
       Diese Richtlinie wurde eingestellt. Verwende stattdessen „<ph name="PROMOTIONS_ENABLED_POLICY_NAME" />“.</translation>
 <translation id="5556607617517096419">Borealis</translation>
-<translation id="5556933299171172140">Wenn du diese Richtlinie konfigurierst, kannst du angeben, welche Autofill-Datentypen für bestimmte URL-Muster blockiert werden.
-
-Die Richtlinie ist als Liste von Wörterbüchern strukturiert. Jedes Wörterbuch muss Folgendes enthalten:
-* „url_pattern“: Ein URL-Muster für die Inhaltseinstellungen des Hauptframes (z. B. „https://[*.]beispiel.de“).
-* „blocked_types“: Eine Liste von Strings, die die Kategorien von Autofill-Daten darstellen, die blockiert werden sollen.
-
-Die unterstützten Werte für „blocked_types“ sind:
-* „contact_info“: Das Ausfüllen und Speichern von Kontaktdaten wird blockiert.
-* „payments“: Das Ausfüllen und Speichern von Kreditkarten und Zahlungsmethoden wird blockiert.
-* „identity_docs“: Das Ausfüllen und Speichern von Identitätsdokumenten (z. B. Reisepass, Führerschein, Personalausweis) wird blockiert.
-* „travel“: Das Ausfüllen und Speichern von Reiseinformationen (z. B. Flugreservierungen, Fahrzeugkennzeichen) wird blockiert.
-* „shopping“: Das Ausfüllen und Speichern von Shopping-Informationen (z. B. Onlinebestellungen, Sendungen) wird blockiert.
-* „all“: Das Ausfüllen und Speichern aller Autofill-Datentypen wird blockiert.
-
-Wenn ein Datentyp für eine Website blockiert ist, sind sowohl das Erstellen von Vorschlägen als auch die Aufforderung zum Speichern/Importieren neuer Daten dieses Typs auf dieser Website deaktiviert.
-
-Wenn eine URL mit mehreren Mustereinträgen in der Liste übereinstimmt, werden die blockierten Typen aus allen übereinstimmenden Einträgen zusammengeführt. Ungültige URL-Muster in der Liste werden ignoriert.
-
-Wenn diese Richtlinie nicht konfiguriert ist, werden keine Autofill-Datentypen nach Domain blockiert.
-
-Ausführliche Informationen zu gültigen URL-Mustern findest du unter https://chromeenterprise.google/policies/url-patterns. Der Platzhalter * wird unterstützt. Dieses Muster entspricht jeder URL mit beliebigem Schema, Port und Pfad.</translation>
 <translation id="5557753512027261467"><ph name="GOOGLE_DRIVE_NAME" /> als Option anzeigen.</translation>
 <translation id="5558394213067608844">Wilco Diagnostics and Telemetry Controller (DTC) aktivieren</translation>
 <translation id="5559079916187891399">Diese Richtlinie hat keine Auswirkung auf Android-Apps.</translation>
@@ -7867,11 +7880,6 @@ Wenn der Wert für <ph name="CHROMEOS_VERSION_PROPERTY_NAME" /> bei keinem Eintr
 <translation id="5882345429632338713">Verzögerung vor dem Starten eines alternativen Browsers (Millisekunden)</translation>
 <translation id="5883015257301027298">Standardeinstellungen für Cookies</translation>
 <translation id="5883631290631802010">Live-Übersetzung aktivieren</translation>
-<translation id="5883955715467031292">Der Wert des Headers, der Platzhalter enthalten kann, die der Browser dynamisch erweitert:
-
-* „${profile_id}“: Wird zu einer stabilen, eindeutigen Kennung erweitert, die das jeweilige Browserprofil auf dem Gerät darstellt (wie vom Browser-Profil-ID-Dienst generiert).
-
-* „${accept_language}“: Wird zu den aktuellen bevorzugten Sprachen des Browsers erweitert.</translation>
 <translation id="5886280631293123880">Diese Richtlinie bietet die Möglichkeit, eine bereits eingestellte und entfernte Reihe von Plattformereignissen namens Mutationsereignisse vorübergehend wieder zu aktivieren.
 Wenn diese Richtlinie aktiviert ist, werden Mutationsereignisse weiterhin ausgelöst, selbst wenn sie für normale Webnutzer standardmäßig deaktiviert wurden. Ist die Richtlinie deaktiviert oder nicht konfiguriert, werden diese Ereignisse möglicherweise nicht ausgelöst.
 Diese Richtlinie ist eine vorübergehende Behelfslösung und wird in M137 nicht mehr funktionieren.</translation>
@@ -8672,25 +8680,6 @@ Weitere Informationen zur Datenverarbeitung bei auf generativer KI basierenden 
 <translation id="6383774771168138899">Konfiguration des <ph name="CLOUD_UPLOAD_NAME" />-Ablaufs für <ph name="MICROSOFT_ONE_DRIVE_NAME" /> und <ph name="MICROSOFT_365_NAME" /></translation>
 <translation id="6384542789059421431">Dadurch werden die Suchergebnisseiten der Standardsuchmaschine in der Seitenleiste des Browsers angezeigt.</translation>
 <translation id="6389240462871677239">Ursprüngen isolierter Web-Apps erlauben, Controlled Frame zu verwenden</translation>
-<translation id="6393598243777822017">Mit dieser Richtlinie wird die Verwendung der Funktion „Intelligente Tabfreigabe“ des <ph name="GOOGLE_AI_MODE_PRODUCT_NAME" /> über die Seitenleiste oder die Tabs in <ph name="PRODUCT_NAME" /> gesteuert.
-
-Diese Richtlinie wirkt sich nicht auf die Webversion von <ph name="GOOGLE_AI_MODE_PRODUCT_NAME" /> aus. Sie legt nur fest, wie Nutzer Informationen teilen können, wenn sie <ph name="PRODUCT_NAME" /> verwenden.
-
-0 = Nutzer können Seiten- oder Dateiinhalte mit <ph name="GOOGLE_AI_MODE_PRODUCT_NAME" /> teilen.
-
-1 = Nutzer können keine Seiten- oder Dateiinhalte mit <ph name="GOOGLE_AI_MODE_PRODUCT_NAME" /> teilen. Die Zugangspunkte zum Teilen von Kontext und die Seitenleiste werden deaktiviert oder ausgeblendet.
-
-Diese Richtlinie wird ignoriert, wenn <ph name="GOOGLE_SEARCH_PRODUCT_NAME" /> nicht die Standardsuchmaschine der Nutzer ist, da die Funktion deaktiviert ist.
-
-Diese Richtlinie ist unabhängig von der Richtlinie „<ph name="AI_MODE_SETTINGS_POLICY_NAME" />“. Die Richtlinie „<ph name="AI_MODE_SETTINGS_POLICY_NAME" />“ steuert nur Zugangspunkte in der Omnibox oder im Suchfeld auf der Seite „Neuer Tab“, während diese Richtlinie das Teilen von Kontext über die Seitenleiste oder Tabs steuert.
-
-Diese Richtlinie steuert auch nicht die <ph name="GOOGLE_GEMINI_PRODUCT_NAME" />-Integration, die von <ph name="GEMINI_SETTINGS_POLICY_NAME" /> deaktiviert werden kann.
-
-Wenn „<ph name="SEARCH_CONTENT_SHARING_SETTINGS_POLICY_NAME" />“ deaktiviert ist, wird diese Richtlinie ignoriert.
-
-Wenn diese Richtlinie nicht konfiguriert ist, wird das Verhalten der Funktion durch die Richtlinie „<ph name="GEN_AI_DEFAULT_SETTINGS_POLICY_NAME" />“ bestimmt.
-
-Weitere Informationen zur Datenverarbeitung bei auf generativer KI basierenden Funktionen findest du unter https://support.google.com/chrome/a?p=generative_ai_settings.</translation>
 <translation id="6394350458541421998">Diese Richtlinie ist ab <ph name="PRODUCT_OS_NAME" />-Version 29 nicht mehr vorhanden. Verwende stattdessen die Richtlinie "PresentationScreenDimDelayScale".</translation>
 <translation id="6397588391180665797">Mit dieser Richtlinie wird festgelegt, ob die Netzwerkkonfiguration von Nutzern auf angemeldeten Geräten ausgegeben wird.
 
@@ -9167,6 +9156,11 @@ Weitere Informationen zu dieser Funktion findest du unter https://github.com/exp
 HINWEIS: Während der Browser ausgeführt wird, werden Änderungen an dieser Richtlinie nur für neu gestartete Rendererprozesse übernommen.</translation>
 <translation id="6665670272107384733">Festlegen, wie oft der Nutzer das Passwort eingeben muss, um das schnelle Entsperren zu verwenden</translation>
 <translation id="6667586534922258705">Button zum Anzeigen des Passworts auf dem Start- oder Sperrbildschirm anzeigen</translation>
+<translation id="666806063660570600">Wenn die Richtlinie auf „1“ gesetzt ist, dürfen alle Websites Cookies setzen. Wenn die Richtlinie auf „2“ gesetzt ist, können Websites keine Cookies setzen. Wenn die Richtlinie auf „4“ gesetzt ist, werden Cookies für die Dauer der Sitzung gespeichert. Beachte, dass die Sitzung im Hintergrundmodus möglicherweise nicht beendet wird, wenn das letzte Fenster geschlossen wird. Weitere Informationen findest du unter <ph name="BACKGROUND_MODE_ENABLED_POLICY_NAME" />.
+
+Wenn die Richtlinie nicht konfiguriert ist, sind Cookies zulässig und Nutzer können diese Einstellung ändern.
+
+Ausnahmen für bestimmte URL-Muster können mit <ph name="COOKIES_ALLOWED_FOR_URLS_POLICY_NAME" />, <ph name="COOKIES_BLOCKED_FOR_URLS_POLICY_NAME" /> und <ph name="COOKIES_SESSION_ONLY_FOR_URLS_POLICY_NAME" /> konfiguriert werden.</translation>
 <translation id="6669244130218275293">Festlegen, ob die <ph name="PRIVACY_SANDBOX_NAME" />-Funktion „Fingerprinting-Schutz“ im Inkognitomodus aktiviert werden soll.</translation>
 <translation id="6669691206059842248">Zusätzliche OAuth-Weiterleitungs-URLs pro Erweiterung konfigurieren</translation>
 <translation id="6669700740683748046">Durch diese Funktion wird die vollständige URL in der Adressleiste angezeigt.
@@ -9637,7 +9631,6 @@ Wenn die Richtlinie auf „<ph name="DISALLOWED_NAME" />“ gesetzt ist, kann de
 Wenn die Richtlinie auf „<ph name="AUTOMATED_NAME" />“ gesetzt ist, wird der <ph name="CLOUD_UPLOAD_NAME" />-Ablauf für <ph name="MICROSOFT_ONE_DRIVE_NAME" /> und <ph name="MICROSOFT_365_NAME" /> automatisch so eingerichtet, dass Dateien mit passenden Dateiformaten standardmäßig in <ph name="MICROSOFT_ONE_DRIVE_NAME" /> verschoben und in der <ph name="MICROSOFT_365_NAME" />-App verarbeitet werden, wenn der Nutzer versucht, sie zu öffnen.
 
 Ist die Richtlinie nicht konfiguriert, entspricht dies der Einstellung „<ph name="ALLOWED_NAME" />“ für normale Nutzer. Für Unternehmensnutzer gilt bei nicht konfigurierter Richtlinie die Einstellung „<ph name="DISALLOWED_NAME" />“.</translation>
-<translation id="6995141039241855398">Die PvD-ID der Bereitstellungsdomain. Die vollständige URL des PvD lautet https://[PvD-ID]/.well-known/pvd.</translation>
 <translation id="6999948519306285655">Diese Richtlinie wurde eingestellt. Bitte verwende stattdessen die Richtlinie "<ph name="PROXY_SETTINGS_POLICY_NAME" />".
 
        Durch Festlegen der Richtlinie kannst du die URL zu einer PAC-Proxydatei angeben. Diese Richtlinie ist nur dann wirksam, wenn die Richtlinie "<ph name="PROXY_SETTINGS_POLICY_NAME" />" nicht konfiguriert ist und du "<ph name="PROXY_MODE_ENUM_PAC_SCRIPT" />" mit "<ph name="PROXY_MODE_POLICY_NAME" />" ausgewählt hast.
@@ -9682,6 +9675,25 @@ Ausführliche Informationen zu gültigen URL-Mustern findest du unter https://ch
 Wenn diese Richtlinie auf „<ph name="PROVISION_MANAGED_CLIENT_CERTIFICATE_FOR_USER_DISABLED" />“ (Wert 0) gesetzt ist, kann der Browser das Clientzertifikat nicht anfordern. Wenn das Clientzertifikat eines verwalteten Profils bereits zur Verfügung gestellt wurde, weil diese Richtlinie zuvor aktiviert war, wird es nicht gelöscht, aber es ist nicht für mTLS-Verbindungen verfügbar und wird nach Ablauf nicht verlängert.</translation>
 <translation id="7013484314513229844">Starten bei anliegender Netzspannung aktivieren</translation>
 <translation id="7014427417852575165">Nutzer, die am erweiterten Sicherheitsprogramm teilnehmen, werden durch zusätzliche Funktionen geschützt</translation>
+<translation id="7015932415645227254">Mit dieser Richtlinie kannst du eine Liste von URL-Mustern und Zertifikatsfiltern festlegen, für die <ph name="PRODUCT_OS_NAME" /> bei Systemnetzwerkanfragen (z. B. bei der Authentifizierung bei einem mTLS-HTTPS-Proxy während Systemdienstanfragen) automatisch ein geräteweites Clientzertifikat auswählt, wenn der Server oder Proxy ein Clientzertifikat anfordert.
+
+Diese Richtlinie wird während Gastsitzungen für Privatnutzer und Sitzungen von nicht verbundenen Nutzern unterdrückt. Unabhängig vom konfigurierten Filter werden nur geräteweite Clientzertifikate ausgewählt, die mit der Zertifikatsanfrage des Servers oder Proxys übereinstimmen. Verwende keine allgemeinen Platzhaltermuster wie <ph name="WILDCARD_VALUE" />, da dadurch Clientzertifikate von Geräten für nicht autorisierte Server in öffentlichen oder nicht vertrauenswürdigen Netzwerken offengelegt werden könnten. Beschränke die Muster auf bestimmte vertrauenswürdige Hosts wie deinen Unternehmensproxy.
+
+Beispiele für die Verwendung des Wörterbuchs <ph name="FILTER_PLACEHOLDER" />:
+
+* Wenn für <ph name="FILTER_PLACEHOLDER" /> „<ph name="AUTO_SELECT_CERTIFICATE_FOR_URLS_FILTER_EXAMPLE" />“ festgelegt ist, werden nur Clientzertifikate ausgewählt, die über ein Zertifikat mit dem CommonName <ph name="ISSUER_CN_PLACEHOLDER" /> ausgestellt wurden.
+
+* Wenn <ph name="FILTER_PLACEHOLDER" /> sowohl den Abschnitt <ph name="ISSUER_STRING_VALUE" /> als auch den Abschnitt <ph name="SUBJECT_STRING_VALUE" /> enthält, werden nur Clientzertifikate ausgewählt, die beide Bedingungen erfüllen.
+
+* Wenn <ph name="FILTER_PLACEHOLDER" /> einen <ph name="SUBJECT_STRING_VALUE" />-Abschnitt mit dem Wert <ph name="FILTER_STRING_ORGANIZATION" /> enthält, muss ein Zertifikat mindestens eine Organisation haben, die mit dem angegebenen Wert übereinstimmt, um ausgewählt zu werden.
+
+* Wenn <ph name="FILTER_PLACEHOLDER" /> einen <ph name="SUBJECT_STRING_VALUE" />-Abschnitt mit einem <ph name="FILTER_STRING_ORGANIZATIONAL_UNIT" />-Wert enthält, muss ein Zertifikat mindestens eine Organisationseinheit haben, die mit dem angegebenen Wert übereinstimmt, um ausgewählt zu werden.
+
+* Wenn für <ph name="FILTER_PLACEHOLDER" /> <ph name="EMPTY_DICTIONARY" /> festgelegt ist, wird die Auswahl der Clientzertifikate nicht zusätzlich über die Zertifikatsanfrage des Servers oder Proxys hinaus eingeschränkt.
+
+Wenn diese Richtlinie nicht konfiguriert oder auf eine leere Liste gesetzt ist, werden für Systemnetzwerkanfragen keine Clientzertifikate automatisch ausgewählt.
+
+Ausführliche Informationen zu gültigen URL-Mustern findest du unter https://chromeenterprise.google/policies/url-patterns/.</translation>
 <translation id="7016587686120059767">Gastmodus deaktivieren</translation>
 <translation id="7019805045859631636">Schnell</translation>
 <translation id="7021590945154530517">Überwachung des Gerätestatus aktivieren</translation>
@@ -9751,6 +9763,13 @@ Diese Richtlinie wird nur auf verwaltete Browser angewendet. Sie hat also keine 
 Unter <ph name="MS_WIN_NAME" /> steht diese Richtlinie nur bei Instanzen zur Verfügung, die Teil einer <ph name="MS_AD_NAME" />-Domain oder von <ph name="MS_AAD_NAME" /> sind oder die in <ph name="CHROME_ENTERPRISE_CORE_NAME" /> angemeldet sind.
 
 Unter <ph name="MAC_OS_NAME" /> steht diese Richtlinie nur bei Instanzen zur Verfügung, die über die Mobilgeräteverwaltung verwaltet werden, die über MCX Teil einer Domain sind oder die in <ph name="CHROME_ENTERPRISE_CORE_NAME" /> angemeldet sind.</translation>
+<translation id="7054215949625146346">Diese Richtlinie wurde eingestellt. Verwende stattdessen „<ph name="WINDOW_MANAGEMENT_BLOCKED_FOR_URLS_POLICY_NAME" />“. Wenn <ph name="WINDOW_MANAGEMENT_BLOCKED_FOR_URLS_POLICY_NAME" /> festgelegt ist, wird diese Richtlinie ignoriert.
+
+Mit dieser Richtlinie kannst du eine Liste mit URL‑Mustern festlegen, durch die angegeben wird, auf welchen Websites die Berechtigung zur Fensterpositionierung automatisch verweigert wird. Dadurch wird die Fähigkeit von Websites eingeschränkt, Informationen zum Bildschirm des Geräts abzurufen und zu nutzen, um Fenster zu öffnen und zu platzieren oder auf bestimmten Bildschirmen den Vollbildmodus anzufordern.
+
+Ausführliche Informationen zu gültigen Website-URL‑Mustern findest du unter https://chromeenterprise.google/policies/url-patterns. Platzhalter wie <ph name="WILDCARD_VALUE" /> sind zulässig. Diese Richtlinie gleicht nur anhand des Ursprungs ab, daher werden alle Pfade des URL-Musters ignoriert.
+
+Wenn die Richtlinie für eine Website nicht konfiguriert ist, gilt die Richtlinie aus „<ph name="DEFAULT_WINDOW_MANAGEMENT_SETTING_POLICY_NAME" />“ (oder die verworfene Richtlinie „<ph name="DEFAULT_WINDOW_PLACEMENT_SETTING_POLICY_NAME" />“, wenn „<ph name="DEFAULT_WINDOW_MANAGEMENT_SETTING_POLICY_NAME" />“ nicht konfiguriert ist) für die Website, falls konfiguriert. Andernfalls werden die Standardeinstellungen des Browsers verwendet und Nutzer können auswählen, für welche Websites sie die Berechtigung gewähren möchten.</translation>
 <translation id="7054840304131108563">Bedienungshilfen für Renderer deaktivieren</translation>
 <translation id="7055022222176591388">Veraltete <ph name="FLASH_PLUGIN_NAME" />-Plug-ins nicht zulassen</translation>
 <translation id="7056040036973126753">Abhängig von der Richtlinie für Chrome-Nutzermesswerte werden möglicherweise Daten zur Domainzuverlässigkeit an Google gesendet</translation>
@@ -10038,9 +10057,6 @@ Die Richtlinie kann folgendermaßen konfiguriert werden:
 Ist diese Richtlinie nicht konfiguriert oder auf „Keine“ oder „Nutzer entscheiden lassen“ gesetzt, können Nutzer die automatische Zeitzonenerkennung über die normalen Steuerelemente unter <ph name="OS_SETTINGS_URL" /> verwalten.
 
 Hinweis: Wenn du diese Richtlinie verwendest, um die Zeitzone automatisch zu ermitteln, denke daran, die Richtlinie „<ph name="CROS_GLS_POLICY_NAME" />“ auf „<ph name="GLS_ALLOWED" />“ oder „<ph name="GLS_ONLY_ALLOWED_FOR_SYSTEM" />“ zu setzen.</translation>
-<translation id="7179187054027029272">Wenn die Richtlinie auf "True" gesetzt oder nicht konfiguriert ist, steht Nutzern, Apps und Erweiterungen mit entsprechenden Berechtigungen der Vollbildmodus (in dem nur Webinhalte angezeigt werden) zur Verfügung.
-
-      Ist sie auf "False" gesetzt, können Nutzer, Apps und Erweiterungen nicht in den Vollbildmodus wechseln.</translation>
 <translation id="7180529638251181928">Eingeschränkten Modus in <ph name="YOUTUBE_PRODUCT_NAME" /> nicht erzwingen</translation>
 <translation id="718126088895133062">Mit dieser Richtlinie wird die Nutzer-ID zur <ph name="PLUGIN_VM_NAME" />-Lizenzierung für dieses Gerät angegeben.</translation>
 <translation id="7182622189057326705">Diese Richtlinie wird nicht mehr unterstützt und hat keine Auswirkungen, da die Funktion „Geteilte Zwischenablage“ aus Chrome entfernt wurde.
@@ -10940,6 +10956,11 @@ Weitere Informationen zur Richtlinie <ph name="IEEM_SITELIST_POLICY" /> von Inte
       Hinweis: Wenn du konfigurieren möchtest, welche Websites <ph name="FLASH_PLUGIN_NAME" /> ausführen dürfen, findest du unter den folgenden Richtlinien weitere Informationen: <ph name="DEFAULT_PLUGINS_SETTING_POLICY_NAME" />, <ph name="PLUGINS_ALLOWED_FOR_URLS_POLICY_NAME" /> und <ph name="PLUGINS_BLOCKED_FOR_URLS_POLICY_NAME" />.</translation>
 <translation id="7801163363326128751">Einsparungen im Arbeitsspeicher-Sparmodus ändern</translation>
 <translation id="7802903687499576891">Back-Forward-Cache für WebSockets zulassen (Verbindung trennen, wenn eine Seite im Cache gespeichert wird).</translation>
+<translation id="7803746915083973120">Mit dieser Richtlinie wird jede URL, die mit einem oder mehreren der angegebenen Muster (im <ph name="URL_BLOCKLIST_POLICY_NAME" />-Filterformat) übereinstimmt, nie vom Browser verworfen.
+      Dies gilt für das Verwerfen bei hoher Speicherauslastung und bei der Verwendung des Modus für hohe Effizienz.
+      Verworfene Seiten werden entfernt und die zugehörigen Ressourcen vollständig freigegeben. Der Tab, mit dem sie verknüpft sind, bleibt im Tabstreifen. Wird er jedoch sichtbar, wird eine vollständige Aktualisierung ausgelöst.
+      Unter Android kann das Betriebssystem den Prozess einer übereinstimmenden Seite trotzdem beenden, wenn auf dem Gerät nur noch wenig Arbeitsspeicher verfügbar ist. Diese Richtlinie verhindert, dass der Browser übereinstimmende Seiten verwirft, und erhöht die Priorität ihrer Hintergrundprozesse. Änderungen an dieser Richtlinie werden sofort auf vom Browser initiierte Vorgänge zum Verwerfen angewendet. Die Priorität von Hintergrundprozessen für bereits geöffnete Tabs wird erst angewendet, wenn ein Tab angezeigt, aufgerufen oder neu geladen wird oder wenn der Browser neu gestartet wird.
+      </translation>
 <translation id="7804859754080118507">Ereignisse zu Netzwerkverbindung und Signalstärke auf registrierten Geräten melden.
 
       Wenn die Richtlinie auf „false“ gesetzt oder nicht konfiguriert ist, werden keine Informationen ausgegeben.
@@ -11246,11 +11267,6 @@ Diese Richtlinie überschreibt das Verhalten von „<ph name="DEFAULT_SUB_APPS_W
           Der Wert für die Richtlinie muss in Millisekunden angegeben werden. Werte müssen kleiner oder gleich dem Wert für die Inaktivitätsverzögerung sein.</translation>
 <translation id="7992613144342460685">Berechtigung für die Fensterpositionierung auf diesen Websites zulassen</translation>
 <translation id="7995610550667275367">Scannen (wird seit Version 87 unterstützt)</translation>
-<translation id="7997288303774758253">Wenn die Richtlinie konfiguriert ist, wird der Zeitraum in Millisekunden angegeben, in dem Nutzerrichtlinieninformationen vom Geräteverwaltungsdienst abgefragt werden. Gültige Werte für diese Richtlinie liegen im Bereich zwischen 1.800.000 (30 Minuten) und 86.400.000 (1 Tag). Werte außerhalb dieses Bereichs werden an die jeweilige Grenze angeglichen, mit Ausnahme von Android und iOS, wo Werte über diesem Bereich an 604.800.000 (1 Woche) angeglichen werden.
-
-      Ist diese Richtlinie nicht konfiguriert, wird der Standardwert von 3 Stunden verwendet, unter Android und iOS 1 Tag.
-
-      Hinweis: Richtlinienbenachrichtigungen erzwingen eine Aktualisierung, wenn sich die Richtlinie ändert. Häufige Aktualisierungen sind also nicht nötig. Wenn die Plattform Richtlinienbenachrichtigungen unterstützt, wird daher für die Verzögerung der Aktualisierung 24 Stunden festgelegt und alle Standardwerte der Richtlinie werden ignoriert.</translation>
 <translation id="7999023147219236247">Richtlinie für die Gewährung von Berechtigungen für Apps. PERMISSION_POLICY_UNSPECIFIED: Die Richtlinie ist nicht konfiguriert. Wenn für eine Berechtigung auf keiner Ebene eine Richtlinie konfiguriert ist, wird standardmäßig das Verhalten „PROMPT“ verwendet. PROMPT: Der Nutzer wird aufgefordert, eine Berechtigung zu gewähren. GRANT: Die Berechtigung wird automatisch gewährt. DENY: Die Berechtigung wird automatisch verweigert.</translation>
 <translation id="7999336306414770162">Melden der VPD-Informationen auf Geräten deaktivieren</translation>
 <translation id="7999818120028621358">Berichte zur Verhinderung von Datenlecks aktivieren</translation>
@@ -11302,6 +11318,25 @@ Wenn man <ph name="LACROS_SELECTION_USER_CHOICE_VALUE" /> oder <ph name="LACROS_
 <translation id="8028814157747157754">Den Standardsuchanbieter aktivieren und zulassen, dass Nutzer die Liste der Suchanbieter ändern</translation>
 <translation id="8029201909194194377">Maximal zulässige Sitzungsdauer für Verbindungen per Remote-Zugriff</translation>
 <translation id="8030228699677851043">Verhalten der SharedWorker-Blob-URL an die Vorgaben anpassen</translation>
+<translation id="8031430905328161822">Mit dieser Richtlinie wird die Verwendung der Funktion „Intelligente Tabfreigabe“ des <ph name="GOOGLE_AI_MODE_PRODUCT_NAME" /> über die Seitenleiste oder die Tabs in <ph name="PRODUCT_NAME" /> gesteuert.
+
+Diese Richtlinie wirkt sich nicht auf die Webversion von <ph name="GOOGLE_AI_MODE_PRODUCT_NAME" /> aus. Sie legt nur fest, wie Nutzer Informationen teilen können, wenn sie <ph name="PRODUCT_NAME" /> verwenden.
+
+0 = Nutzer können Seiten- oder Dateiinhalte mit <ph name="GOOGLE_AI_MODE_PRODUCT_NAME" /> teilen.
+
+1 = Nutzer können keine Seiten- oder Dateiinhalte mit <ph name="GOOGLE_AI_MODE_PRODUCT_NAME" /> teilen. Die Zugangspunkte zum Teilen von Kontext und die Seitenleiste werden deaktiviert oder ausgeblendet.
+
+Diese Richtlinie wird ignoriert, wenn <ph name="GOOGLE_SEARCH_PRODUCT_NAME" /> nicht die Standardsuchmaschine der Nutzer ist, da die Funktion deaktiviert ist.
+
+Diese Richtlinie ist unabhängig von der Richtlinie „<ph name="AI_MODE_SETTINGS_POLICY_NAME" />“. Die Richtlinie „<ph name="AI_MODE_SETTINGS_POLICY_NAME" />“ steuert nur Zugangspunkte in der Omnibox oder im Suchfeld auf der Seite „Neuer Tab“, während diese Richtlinie das Teilen von Kontext über die Seitenleiste oder Tabs steuert.
+
+Diese Richtlinie steuert auch nicht die <ph name="GOOGLE_GEMINI_PRODUCT_NAME" />-Integration, die von <ph name="GEMINI_SETTINGS_POLICY_NAME" /> deaktiviert werden kann.
+
+Wenn „<ph name="SEARCH_CONTENT_SHARING_SETTINGS_POLICY_NAME" />“ deaktiviert ist, wird diese Richtlinie ignoriert.
+
+Wenn diese Richtlinie nicht konfiguriert ist, ist die Funktion aktiviert (vorbehaltlich <ph name="SEARCH_CONTENT_SHARING_SETTINGS_POLICY_NAME" />).
+
+Weitere Informationen zur Datenverarbeitung bei auf generativer KI basierenden Funktionen findest du unter https://support.google.com/chrome/a?p=generative_ai_settings.</translation>
 <translation id="8031651557770840616">Hintergrund basierend auf generativer KI nicht zulassen</translation>
 <translation id="8035570672225663428">Adaptives Lademodell aktivieren, um den Ladevorgang anzuhalten und die Akkulaufzeit zu verlängern</translation>
 <translation id="8038007682032315784"><ph name="SEARCH_SIDE_PANEL_FEATURE_NAME" /> auf allen Webseiten deaktivieren</translation>
@@ -11742,6 +11777,19 @@ Ist die Richtlinie nicht konfiguriert, ist die Mimik-Steuerung anfangs deaktivie
 <translation id="8339420913453596618">Zweiter Authentifizierungsfaktor deaktiviert</translation>
 <translation id="8341175887542205077">Sichern und Wiederherstellen von virtuellen Maschinen mit Linux deaktivieren</translation>
 <translation id="8344454543174932833">Lesezeichen bei erster Ausführung aus Standardbrowser importieren</translation>
+<translation id="8346800453980727307">Legt fest, ob eine Seite, für die Legacy-Technologien verwendet werden, basierend auf ihrer URL gemeldet wird.
+
+Wenn die Richtlinie konfiguriert ist, werden URLs, deren Präfix mit einem Eintrag auf der Zulassungsliste übereinstimmt, dazu verwendet, einen Bericht zu erstellen und hochzuladen. Nicht übereinstimmende URLs werden ignoriert.
+Wenn die Richtlinie nicht konfiguriert oder auf eine leere Liste festgelegt ist, wird kein Bericht erstellt.
+
+Es werden ähnliche URL-Muster wie in der Richtlinie <ph name="URL_BLOCKLIST_POLICY_NAME" /> verwendet. Sie sind unter https://support.google.com/chrome/a?p=url_blocklist_filter_format beschrieben. Es gibt ein paar Ausnahmen:
+ * Platzhalter „*“ wird nicht unterstützt.
+ * Schema, Port und Abfrage werden ignoriert.
+ * Die Zulassungsliste kann maximal 1.000 URLs enthalten.
+
+Sie wird für <ph name="PRODUCT_NAME" /> nur angewendet, wenn das Gerät mit <ph name="CLOUD_MANAGEMENT_ENROLLMENT_TOKEN" /> registriert ist.
+
+Weitere Informationen zu Legacy-Technologien findest du unter https://chromestatus.com/features.</translation>
 <translation id="8347993687936322631">Diese Richtlinie ist veraltet und wird in Version 85 von <ph name="PRODUCT_OS_NAME" /> entfernt. Bitte verwende stattdessen die Richtlinie "<ph name="POWER_MANAGEMENT_IDLE_SETTINGS_POLICY_NAME" />".
 
           Diese Richtlinie bietet einen Ersatzwert für die spezifischeren Richtlinien "<ph name="IDLE_ACTION_AC_POLICY_NAME" />" und "<ph name="IDLE_ACTION_BATTERY_POLICY_NAME" />". Wenn die Richtlinie konfiguriert ist, wird ihr Wert verwendet, sofern die jeweilige spezifischere Richtlinie nicht festgelegt ist.
@@ -11804,9 +11852,6 @@ Wenn diese Richtlinie nicht konfiguriert war, waren Vorschläge für neue Inhalt
 <translation id="8399825694820904218">Wenn für die Richtlinie eine Zahl festgelegt ist, zeigt <ph name="PRODUCT_NAME" /> für genau diese Anzahl von Millisekunden eine Nachricht an und öffnet dann den alternativen Browser.
 
 Ist die Richtlinie nicht konfiguriert oder auf 0 gesetzt, wird eine bestimmte aufgerufene URL sofort in einem alternativen Browser geöffnet.</translation>
-<translation id="8400225642589806131">Wenn diese Richtlinie auf „<ph name="PROVISION_MANAGED_CLIENT_CERTIFICATE_FOR_BROWSER_ENABLED" />“ (Wert 1) gesetzt ist, fordert <ph name="PRODUCT_NAME" /> für eine verwaltete Browsersitzung ein Clientzertifikat vom Geräteverwaltungsserver an. Dieses Zertifikat wird z. B. für mTLS-Verbindungen zur Verfügung gestellt.
-
-Wenn diese Richtlinie auf „<ph name="PROVISION_MANAGED_CLIENT_CERTIFICATE_FOR_BROWSER_DISABLED" />“ (Wert 0) gesetzt ist oder nicht konfiguriert wird, kann <ph name="PRODUCT_NAME" /> das Clientzertifikat nicht anfordern. Wenn das Clientzertifikat eines verwalteten Browsers bereits zur Verfügung gestellt wurde, weil diese Richtlinie zuvor aktiviert war, wird es nicht gelöscht, aber es ist nicht für mTLS-Verbindungen verfügbar und wird nach seinem Ablauf nicht verlängert.</translation>
 <translation id="8401567123761348600">Wenn diese Richtlinie konfiguriert ist, kannst du eine Liste mit URL-Mustern erstellen, durch die angegeben wird, welche Websites auf Sensoren wie Bewegungs- und Lichtsensoren zugreifen dürfen.
 
       Wenn die Richtlinie nicht konfiguriert ist, gilt „<ph name="DEFAULT_SENSORS_SETTING_POLICY_NAME" />“ für alle Websites, sofern konfiguriert. Falls nicht, wird die persönliche Einstellung des Nutzers verwendet.
@@ -11840,9 +11885,6 @@ Wenn diese Richtlinie auf „<ph name="PROVISION_MANAGED_CLIENT_CERTIFICATE_FOR_
 
       Die Richtlinie wird nach Chrome 115 entfernt.</translation>
 <translation id="841395160262233331">Das Verhalten von Funktionstasten kann nicht mit der Launcher- bzw. Suchtaste geändert werden und Nutzer können diese Einstellung nicht ändern.</translation>
-<translation id="8415953438346821074">Wenn du diese Einstellung aktivierst, werden die in <ph name="PRODUCT_NAME" />-Profilen gespeicherten Einstellungen, etwa Lesezeichen, Autofill-Daten und Passwörter, zusätzlich in eine Datei geschrieben, die im Roaming-Nutzerprofilordner oder an einem vom Administrator über die Richtlinie <ph name="ROAMING_PROFILE_LOCATION_POLICY_NAME" /> festgelegten Ort gespeichert wird. Durch die Aktivierung dieser Richtlinie wird die Cloudsynchronisierung deaktiviert.
-
-Wenn diese Richtlinie deaktiviert oder nicht konfiguriert ist, werden nur die regulären lokalen Profile verwendet.</translation>
 <translation id="841729187602695836">Mit dieser Richtlinie kannst du eine Liste mit URL‑Mustern festlegen, durch die angegeben wird, welche Websites die Idle Detection API verwenden dürfen, ohne den Nutzer vorher fragen zu müssen. Einträge auf der Sperrliste haben eine höhere Priorität als Einträge auf der Zulassungsliste, die wiederum eine höhere Priorität als der konfigurierte Standardwert haben.
 
 Ausführliche Informationen zu gültigen Website-URL‑Mustern findest du unter https://chromeenterprise.google/policies/url-patterns. Platzhalter wie „<ph name="WILDCARD_VALUE" />“ sind zulässig. Diese Richtlinie gleicht nur anhand des Ursprungs ab, daher werden alle Pfade des URL‑Musters ignoriert.
@@ -11875,11 +11917,6 @@ Weitere Informationen zu gültigen URL-Mustern findest du unter https://support.
 <translation id="8433186206711564395">Netzwerkeinstellungen</translation>
 <translation id="8433769814000220721">Vorschläge zur Entdeckung neuer Inhalte aktivieren</translation>
 <translation id="8435304381855818385">Standardeinstellungen für dynamischen Code</translation>
-<translation id="843609873781525167">Wenn die Richtlinie auf "True" gesetzt ist, prüft <ph name="PRODUCT_NAME" /> beim Start immer, ob es der Standardbrowser ist. Nach Möglichkeit legt sich die Anwendung dann automatisch als Standard fest. Ist die Richtlinie auf "False" gesetzt, prüft <ph name="PRODUCT_NAME" /> nie, ob es der Standardbrowser ist. Außerdem werden alle Nutzersteuerelemente zum Einstellen dieser Option deaktiviert.
-
-      Wenn die Richtlinie nicht konfiguriert ist, kann der Nutzer festlegen, ob <ph name="PRODUCT_NAME" /> der Standardbrowser ist und ob (falls nicht) entsprechende Benachrichtigungen angezeigt werden sollen.
-
-      Hinweis für <ph name="MS_WIN_NAME" />-Administratoren: Diese Einstellung funktioniert nur auf Computern mit Windows 7. Bei neueren Versionen musst du eine Datei mit "Standardanwendungszuordnungen" angeben, die <ph name="PRODUCT_NAME" /> zum Handler für die <ph name="HTTPS_PROTOCOL" />- und <ph name="HTTP_PROTOCOL" />-Protokolle sowie optional für das <ph name="FTP_PROTOCOL" />-Protokoll und weitere Dateiformate macht. Weitere Informationen findest du in der Chrome-Hilfe (https://support.google.com/chrome?p=make_chrome_default_win).</translation>
 <translation id="8437147918598002525">Nur-HTTPS-Modus im strikten Modus aktivieren</translation>
 <translation id="8441105784056442638">Funktion zur vollständigen Wiederherstellung aktivieren</translation>
 <translation id="844322176712318428">Translator API zulassen</translation>
@@ -12143,6 +12180,17 @@ Diese Richtlinie wird ab <ph name="PRODUCT_NAME" /> 147 nicht mehr unterstützt
 <translation id="8598252733604444967">Ausführung von vom Administrator installierten Chrome-Apps zulassen.</translation>
 <translation id="859937827887158048">Keine Peer-to-Peer-Downloads von automatischen Updates zulassen</translation>
 <translation id="8600280933078435582">Linux-Apps</translation>
+<translation id="8602170250942247815">Mit dieser Richtlinie kann das alte Verhalten für den Cookie-Bereich wiederhergestellt werden.
+
+Das bedeutet, dass auf Cookies, die über ein bestimmtes Protokoll (z. B. HTTPS) oder einen bestimmten Port festgelegt wurden, über ein anderes Protokoll oder einen anderen Port zugegriffen werden kann.
+
+Wenn die Richtlinie auf 1 gesetzt ist, sind Cookies nicht an ihr ursprüngliches Schema und ihren ursprünglichen Port gebunden.
+
+Wenn die Richtlinie auf 0 gesetzt oder nicht konfiguriert ist, verhalten sich Cookies entsprechend dem ursprungsgebundenen Bereich.
+
+Diese Konfiguration gilt nur für Top-Level-Domains (z. B. beispiel.de) und nicht für Subdomains (z. B. sub.beispiel.de).
+
+Diese Richtlinie wird in Zukunft entfernt.</translation>
 <translation id="8603454805657060638">Wenn die Richtlinie konfiguriert ist, kann der Administrator beim Verbinden eines Geräts mit dem Dock die MAC (Media Access Control)-Adresse ändern. Beim Verbinden bestimmter Gerätemodelle mit einem Dock wird standardmäßig die eingetragene Dock-MAC-Adresse des Geräts zur Identifikation des Geräts im Ethernet-Netzwerk verwendet.
 
       Wenn „DeviceDockMacAddress“ ausgewählt ist oder die Richtlinie nicht festgelegt wurde, wird die eingetragene Dock-MAC-Adresse des Geräts verwendet.
@@ -12205,6 +12253,23 @@ Wenn die Richtlinie konfiguriert ist, wird durch sie die Anzahl der Stunden zwis
 <translation id="8637566476051166626">Ausdrücklich erlaubte Netzwerkports</translation>
 <translation id="8643838501942693770">Drittanbieter-Cookies zulassen, aber Nutzern ermöglichen, diese Einstellung zu ändern</translation>
 <translation id="864611373241249369">Wenn <ph name="LACROS_NAME" /> deaktiviert wurde, versuchen wir, alle Daten zu migrieren.</translation>
+<translation id="864871124205426504">Mit dieser Richtlinie wird festgelegt, ob per Richtlinie installierte Erweiterungen (mit erzwungener Installation oder als Empfehlung), die die Einstellungen für die standardmäßige Suchmaschine oder Seite „Neuer Tab“ überschreiben, in wenig vertrauenswürdigen Umgebungen zulässig sind.
+
+Diese Richtlinie gilt nur für wenig vertrauenswürdige Umgebungen (z. B. Geräte, auf denen Richtlinien lokal ohne Domain- oder Cloudverwaltung konfiguriert sind). Umgebungen mit hoher Vertrauenswürdigkeit sind nicht betroffen:
+
+Unter <ph name="MS_WIN_NAME" /> steht diese Richtlinie nur bei Instanzen zur Verfügung, die Teil einer <ph name="MS_AD_NAME" />-Domain oder von <ph name="MS_AAD_NAME" /> sind oder die in <ph name="CHROME_BROWSER_CLOUD_MANAGEMENT_NAME" /> angemeldet sind.
+
+Unter <ph name="MAC_OS_NAME" /> steht diese Richtlinie nicht bei Instanzen zur Verfügung, die über die Mobilgeräteverwaltung verwaltet werden, die über MCX Teil einer Domain sind oder die in <ph name="CHROME_BROWSER_CLOUD_MANAGEMENT_NAME" /> angemeldet sind.
+
+Per Richtlinie installierte Erweiterungen, die die Einstellungen für die standardmäßige Suchmaschine oder Seite „Neuer Tab“ überschreiben, bleiben in diesen Umgebungen mit hoher Vertrauenswürdigkeit aktiviert.
+
+Wenn diese Richtlinie aktiviert ist, können in <ph name="PRODUCT_NAME" /> per Richtlinie installierte Erweiterungen, die die Einstellungen für die standardmäßige Suchmaschine oder Seite „Neuer Tab“ überschreiben, in wenig vertrauenswürdigen Umgebungen installiert und aktiviert bleiben.
+
+Wenn die Richtlinie deaktiviert oder nicht konfiguriert ist, verhindert <ph name="PRODUCT_NAME" />, dass per Richtlinie installierte Erweiterungen, die die Einstellungen für die standardmäßige Suchmaschine oder Seite „Neuer Tab“ überschreiben, in wenig vertrauenswürdigen Umgebungen installiert werden. Wenn sie bereits installiert sind, werden sie entfernt.
+
+Wenn eine betroffene Erweiterung dahingehend aktualisiert wird, dass diese Einstellungen nicht mehr überschrieben werden, wird sie von <ph name="PRODUCT_NAME" /> innerhalb von 7 Tagen automatisch installiert.
+
+Diese Richtlinie wurde in M161 entfernt. Ab dieser Version werden über Richtlinien installierte Erweiterungen, die die Einstellungen für die Standardsuchmaschine oder die Seite „Neuer Tab“ überschreiben, in wenig vertrauenswürdigen Umgebungen blockiert und entfernt.</translation>
 <translation id="8648844602494595665">Mit dieser Richtlinie legst du fest, wie das Schloss-Symbol in der Omnibox gehandhabt wird.
        Ab Chrome M93 gibt es ein neues Omnibox-Symbol für verschlüsselte Verbindungen.
        Wenn die Richtlinie aktiviert ist, verwendet Chrome das bestehende Schloss-Symbol für verschlüsselte Verbindungen.
@@ -12373,14 +12438,6 @@ Diese Richtlinie wird ab Version 144 von <ph name="PRODUCT_NAME" /> mit der Ein
 Wenn diese Richtlinie aktiviert oder nicht konfiguriert ist, sehen Nutzer möglicherweise native Einstiegspunkte, um berechtigte Erweiterungen in der Symbolleiste, in Kontextmenüs und auf der Seite zur Verwaltung von Erweiterungen (chrome://extensions) zu rezensieren und zu bewerten.
 
 Wenn diese Richtlinie deaktiviert ist, werden alle nativen Rezensionsaufforderungen und alle Bewertungslinks unterdrückt und sind nicht verfügbar.</translation>
-<translation id="8762128467207353085">Eine Liste von Ursprüngen von Remote-Desktop-Client-Apps, die WebAuthn API-Anfragen ausführen können, die aus einer Browsersitzung auf einem Remote-Host stammen.
-
-Jeder in dieser Richtlinie konfigurierte Ursprung kann WebAuthn-Anfragen für Relying-Party-IDs (RP-IDs) stellen, die normalerweise nicht zulässig wären.
-
-Nur gültige HTTPS-Ursprünge sind zulässig. Platzhalter werden nicht unterstützt.
-Ungültige Einträge werden ignoriert.
-
-Diese Richtlinie gilt nur für verknüpfte Nutzer.</translation>
 <translation id="8765401957266318536">Aktiviert die Integration von Lens in der Gallery App unter <ph name="PRODUCT_OS_NAME" /></translation>
 <translation id="8766308369516978190">Wenn diese Richtlinie aktiviert ist, können Nutzer <ph name="ASSISTANT_PRODUCT_NAME" /> im Web verwenden, z. B. für schnelleres Bezahlen und schnellere Passwortänderungen. Für die Verwendung von <ph name="ASSISTANT_PRODUCT_NAME" /> ist eine zusätzliche Nutzereinwilligung erforderlich. <ph name="ASSISTANT_PRODUCT_NAME" /> wird nur dann ausgeführt, wenn Nutzer einwilligen, selbst wenn die Richtlinie aktiviert ist.
 
@@ -12811,6 +12868,25 @@ Diese Richtlinie ist eine vorübergehende Maßnahme und wird in M176 entfernt.</
 <translation id="904090524252041302">Durch diese Richtlinie wird festgelegt, ob die Barrierefreiheits-Engine einen Filter für den Baum für Barrierefreiheit in <ph name="PRODUCT_NAME" /> dynamisch berechnen darf, um so die Leistung zu optimieren.
 Wenn die Richtlinie aktiviert oder nicht konfiguriert ist, darf die Barrierefreiheits-Engine Filtermodi für den Baum für Barrierefreiheit in <ph name="PRODUCT_NAME" /> dynamisch berechnen. Das kann zu einer Leistungsverbesserung führen.
 Ist die Richtlinie deaktiviert, darf die Barrierefreiheits-Engine Filtermodi für den Baum für Barrierefreiheit nicht dynamisch berechnen.</translation>
+<translation id="9045831045345316780">Wenn die Richtlinie auf 0 gesetzt ist (Standardeinstellung), kannst du auf die <ph name="CHROME_DEVTOOLS_NAME" /> und die JavaScript-Konsole zugreifen. Für Erweiterungen, die über die Unternehmensrichtlinie installiert wurden, oder ab Version 114 für Erweiterungen, die in den Browser eines verwalteten Nutzers eingebunden sind, ist der Zugriff aber nicht möglich. Ist die Richtlinie auf 1 gesetzt, kannst du die <ph name="CHROME_DEVTOOLS_NAME" /> und die JavaScript-Konsole in allen Kontexten aufrufen, also auch bei Erweiterungen, die über die Unternehmensrichtlinie installiert wurden. Wenn die Richtlinie auf 2 gesetzt ist, kann nicht auf die <ph name="CHROME_DEVTOOLS_NAME" /> zugegriffen werden und Websiteelemente können nicht geprüft werden.
+
+Alle Tastenkombinationen und Einträge im Menü oder Kontextmenü, mit denen die <ph name="CHROME_DEVTOOLS_NAME" /> oder die JavaScript-Konsole aufgerufen werden, werden deaktiviert.
+
+Seit Version 99 von <ph name="PRODUCT_NAME" /> werden durch diese Einstellung auch Einstiegspunkte für die Funktion „Seiten-Quelltext anzeigen“ bestimmt. Wenn diese Richtlinie auf DeveloperToolsDisallowed (Wert 2) festgelegt ist, können Nutzer sich den Quelltext nicht über Tastenkombinationen oder das Kontextmenü anzeigen lassen. Soll die Anzeige des Quelltexts komplett blockiert werden, der Richtlinie <ph name="URL_BLOCKLIST_POLICY_NAME" /> auch „view-source:*“ hinzufügen.
+
+Ab Version 119 von <ph name="PRODUCT_NAME" /> wird durch diese Einstellung außerdem bestimmt, ob der Entwicklermodus für isolierte Web-Apps aktiviert und verwendet werden kann.
+
+Ab Version 128 von <ph name="PRODUCT_NAME" /> wird durch diese Einstellung der Entwicklermodus auf der Seite „Erweiterungen“ nicht mehr gesteuert, wenn die Richtlinie „<ph name="EXTENSION_DEVELOPER_MODE_SETTINGS_POLICY_NAME" />“ konfiguriert ist.
+
+Diese Richtlinie wirkt sich auf die <ph name="CHROME_DEVTOOLS_NAME" />, den direkten Zugriff auf das Chrome-Entwicklertools-Protokoll (Chrome DevTools Protocol, CDP), z. B. beim Starten mit „--remote-debugging-port“ oder „--remote-debugging-pipe“, und den Zugriff auf das CDP über chrome.debugger-APIs aus. Sowohl diese Richtlinie als auch die Richtlinie „<ph name="REMOTE_DEBUGGING_ALLOWED_POLICY_NAME" />“ gelten: „<ph name="REMOTE_DEBUGGING_ALLOWED_POLICY_NAME" />“ bestimmt, ob das Remote-Debugging gestartet werden kann, während diese Richtlinie einschränkt, ob einzelne Ziele auch dann geprüft werden können, wenn das Remote-Debugging ausgeführt wird.
+
+Die Richtlinien „<ph name="DEVELOPER_TOOLS_AVAILABILITY_ALLOWLIST_POLICY_NAME" />“ und „<ph name="DEVELOPER_TOOLS_AVAILABILITY_BLOCKLIST_POLICY_NAME" />“ haben Vorrang vor dieser Richtlinie. Die Verfügbarkeit der <ph name="CHROME_DEVTOOLS_NAME" /> wird in der folgenden Rangfolge bestimmt:
+1. Wenn eine URL mit einem Muster in der Richtlinie „<ph name="DEVELOPER_TOOLS_AVAILABILITY_ALLOWLIST_POLICY_NAME" />“ übereinstimmt, sind die <ph name="CHROME_DEVTOOLS_NAME" /> zulässig.
+2. Wenn die Richtlinie „<ph name="DEVELOPER_TOOLS_AVAILABILITY_ALLOWLIST_POLICY_NAME" />“ konfiguriert ist und „<ph name="DEVELOPER_TOOLS_AVAILABILITY_BLOCKLIST_POLICY_NAME" />“ nicht, wird jede URL blockiert, die nicht auf der Zulassungsliste steht.
+3. Wenn eine URL mit einem Muster in der Richtlinie „<ph name="DEVELOPER_TOOLS_AVAILABILITY_BLOCKLIST_POLICY_NAME" />“ übereinstimmt, werden die <ph name="CHROME_DEVTOOLS_NAME" /> blockiert.
+4. Wenn keine der beiden Richtlinien konfiguriert ist oder eine URL mit keiner der beiden Listen übereinstimmt, wird diese Richtlinie (<ph name="DEVELOPER_TOOLS_AVAILABILITY_POLICY_NAME" />) als Fallback-Mechanismus verwendet.
+
+Wenn diese Richtlinie unter <ph name="IOS_NAME" /> auf „2“ gesetzt ist, wird die Einstellung „Web Inspector“ deaktiviert und es ist nicht möglich, Webseiten von einem verbundenen Computer aus zu prüfen. Wenn diese Richtlinie auf „0“ oder „1“ gesetzt oder nicht konfiguriert ist, können Nutzer die Einstellung für den Web-Inspektor in den Inhaltseinstellungen steuern (standardmäßig deaktiviert). Eine Änderung dieser Richtlinie gilt für Tabs, die nach dem Inkrafttreten der Änderung geöffnet werden. Bereits geöffnete Webseiten behalten ihren aktuellen Web Inspector-Status bei, bis der Tab wieder geöffnet oder der Browser neu gestartet wird.</translation>
 <translation id="9046248916118130378">Wenn diese Richtlinie aktiviert ist, darf <ph name="PRODUCT_NAME" /> WebRTC-Textprotokolle aus Google-Diensten wie Google Meet speichern und bei Google hochladen. Diese Protokolle enthalten Diagnoseinformationen, die für die Fehlerbehebung bei Audioanrufen oder Videokonferenzen in <ph name="PRODUCT_NAME" /> hilfreich sein können. Dazu zählen Textmetadaten, die eingehende und ausgehende WebRTC-Streams beschreiben, WebRTC-spezifische Protokolleinträge und zusätzliche Systeminformationen. Audio- oder Videoinhalte von Anrufen bzw. Konferenzen gehören nicht dazu.
 Ist die Richtlinie deaktiviert, werden solche Protokolle nicht bei Google hochgeladen. Die Protokolle werden dann lokal auf dem Gerät des Nutzers gesammelt.
 Wenn die Richtlinie nicht konfiguriert ist, kann <ph name="PRODUCT_NAME" /> diese Protokolle standardmäßig erfassen und hochladen.</translation>
@@ -13078,13 +13154,6 @@ Mit dieser Richtlinie wird festgelegt, ob ein Nutzer den Gerätehostnamen konfig
       Wenn diese Richtlinie auf „false“ gesetzt ist, können sich nur in <ph name="DEVICE_USER_ALLOWLIST_POLICY_NAME" /> enthaltene Nutzer anmelden.
 
       Wenn die Richtlinie auf „true“ gesetzt oder nicht konfiguriert ist, können sich alle Nutzer anmelden.</translation>
-<translation id="963342674988073839">Diese Richtlinie wurde in M156 eingestellt. Bitte verwende stattdessen „<ph name="AUTOFILL_SETTINGS_POLICY_NAME" />“.
-
-Wenn du das aktuelle Verhalten, bei dem „<ph name="AUTOFILL_CREDIT_CARD_ENABLED_POLICY_NAME" />“ deaktiviert ist, beibehalten möchtest, konfiguriere „<ph name="AUTOFILL_SETTINGS_POLICY_NAME" />“ so, dass „url_pattern“ auf „*“ und „blocked_types“ auf [„payments“] festgelegt ist.
-
-Wenn die Richtlinie auf „True“ gesetzt oder nicht konfiguriert ist, können Nutzer die Autofill-Vorschläge für Kreditkarten in der UI steuern.
-
-Ist sie auf „False“ gesetzt, schlägt Autofill keine Kreditkartendaten vor und füllt entsprechende Felder auch nicht automatisch aus. Außerdem werden keine zusätzlichen Kreditkartendaten gespeichert, die Nutzer beim Surfen im Internet eventuell senden.</translation>
 <translation id="963375545567956229">Diese Richtlinie ist veraltet und hat ab M145 keine Auswirkungen mehr. Die erweiterte Berichterstellung zu Safe Browsing wurde aus <ph name="PRODUCT_NAME" /> entfernt. Daher sendet <ph name="PRODUCT_NAME" /> diese Berichte nicht mehr – unabhängig davon, wie diese Richtlinie konfiguriert ist. Die entsprechende Einstellung wird Nutzern nicht mehr angezeigt.
 
       Wenn du möchtest, dass <ph name="PRODUCT_NAME" /> zusätzliche Informationen sendet, um Safe Browsing zu verbessern, aktiviere stattdessen den erweiterten Schutz mit der Richtlinie „<ph name="SAFE_BROWSING_PROTECTION_LEVEL_POLICY_NAME" />“.

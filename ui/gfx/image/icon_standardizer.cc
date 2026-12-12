@@ -4,9 +4,13 @@
 
 #include "ui/gfx/image/icon_standardizer.h"
 
-#include "base/compiler_specific.h"
+#include <cstdint>
+
+#include "base/check_op.h"
+#include "base/containers/span.h"
 #include "base/trace_event/trace_event.h"
 #include "skia/ext/image_operations.h"
+#include "skia/ext/skia_utils_base.h"
 #include "third_party/skia/include/core/SkCanvas.h"
 #include "third_party/skia/include/core/SkMaskFilter.h"
 #include "ui/gfx/geometry/point_f.h"
@@ -47,7 +51,8 @@ float GetFarthestVisiblePointFromCenter(const SkBitmap& bitmap) {
   int height = bitmap.height();
 
   const SkPixmap pixmap = bitmap.pixmap();
-  bool const nativeColorType = pixmap.colorType() == kN32_SkColorType;
+  const bool native_color_type =
+      pixmap.colorType() == kN32_SkColorType && pixmap.addr();
 
   gfx::PointF center_point((width - 1) / 2.0f, (height - 1) / 2.0f);
   float max_distance = -1.0f;
@@ -56,16 +61,21 @@ float GetFarthestVisiblePointFromCenter(const SkBitmap& bitmap) {
   // at a time and for each row find the first and the last non-transparent
   // pixel and calculate its distance from the center.
   for (int y = 0; y < height; y++) {
-    const SkColor* nativeRow =
-        nativeColorType
-            ? reinterpret_cast<const SkColor*>(bitmap.getAddr32(0, y))
-            : nullptr;
+    const base::span<const uint32_t> native_row =
+        native_color_type ? skia::SkPixmapRow32(pixmap, y)
+                          : base::span<const uint32_t>();
+
+    auto is_visible = [&](int x) {
+      return SkColorGetA(!native_row.empty()
+                             ? native_row[x]
+                             : pixmap.getColor(x, y)) > kMinimumVisibleAlpha;
+    };
+
     bool does_row_have_visible_pixels = false;
 
+    // Scan left-to-right for the leftmost visible pixel on this row.
     for (int x = 0; x < width; x++) {
-      if (UNSAFE_TODO(
-              SkColorGetA(nativeRow ? nativeRow[x] : pixmap.getColor(x, y))) >
-          kMinimumVisibleAlpha) {
+      if (is_visible(x)) {
         gfx::PointF current_point(x, y);
         max_distance =
             std::max(GetDistanceBetweenPoints(current_point, center_point),
@@ -81,10 +91,10 @@ float GetFarthestVisiblePointFromCenter(const SkBitmap& bitmap) {
       continue;
     }
 
+    // Scan right-to-left for the rightmost visible pixel on this row. Stop at
+    // `x > 0` since `x == 0` was already checked by the left-to-right scan.
     for (int x = width - 1; x > 0; x--) {
-      if (UNSAFE_TODO(
-              SkColorGetA(nativeRow ? nativeRow[x] : pixmap.getColor(x, y))) >
-          kMinimumVisibleAlpha) {
+      if (is_visible(x)) {
         gfx::PointF current_point(x, y);
         max_distance =
             std::max(GetDistanceBetweenPoints(current_point, center_point),
@@ -100,6 +110,11 @@ float GetFarthestVisiblePointFromCenter(const SkBitmap& bitmap) {
 bool IsIconRepCircleShaped(const gfx::ImageSkiaRep& rep) {
   TRACE_EVENT0("ui", "gfx::IsIconRepCircleShaped");
   SkBitmap bitmap(rep.GetBitmap());
+  if (bitmap.drawsNothing()) {
+    return false;
+  }
+  CHECK_EQ(bitmap.colorType(), kN32_SkColorType);
+
   int width = bitmap.width();
   int height = bitmap.height();
 
@@ -107,23 +122,19 @@ bool IsIconRepCircleShaped(const gfx::ImageSkiaRep& rep) {
   preview.allocN32Pixels(width, height);
   preview.eraseColor(SK_ColorTRANSPARENT);
 
+  const SkPixmap src_pixmap = bitmap.pixmap();
+  const SkPixmap preview_pixmap = preview.pixmap();
+
   // |preview| will be the original icon with all visible pixels colored red.
   for (int y = 0; y < height; y++) {
-    const SkColor* src_color =
-        reinterpret_cast<SkColor*>(bitmap.getAddr32(0, y));
-    SkColor* preview_color =
-        reinterpret_cast<SkColor*>(preview.getAddr32(0, y));
+    const base::span<const uint32_t> src_row =
+        skia::SkPixmapRow32(src_pixmap, y);
+    const base::span<uint32_t> preview_row =
+        skia::SkPixmapWritableRow32(preview_pixmap, y);
 
     for (int x = 0; x < width; x++) {
-      SkColor target_color;
-
-      if (UNSAFE_TODO(SkColorGetA(src_color[x])) < 1) {
-        target_color = SK_ColorTRANSPARENT;
-      } else {
-        target_color = SK_ColorRED;
-      }
-
-      UNSAFE_TODO(preview_color[x]) = target_color;
+      preview_row[x] =
+          (SkColorGetA(src_row[x]) < 1) ? SK_ColorTRANSPARENT : SK_ColorRED;
     }
   }
 
@@ -174,9 +185,8 @@ bool IsIconRepCircleShaped(const gfx::ImageSkiaRep& rep) {
   // original icon.
   int total_pixel_difference = 0;
   for (int y = 0; y < preview.height(); ++y) {
-    SkColor* src_color = reinterpret_cast<SkColor*>(preview.getAddr32(0, y));
-    for (int x = 0; x < preview.width(); ++x) {
-      if (UNSAFE_TODO(SkColorGetA(src_color[x])) >= kMinimumVisibleAlpha) {
+    for (uint32_t pixel : skia::SkPixmapRow32(preview_pixmap, y)) {
+      if (SkColorGetA(pixel) >= kMinimumVisibleAlpha) {
         total_pixel_difference++;
       }
     }

@@ -30,6 +30,7 @@
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/printing/background_printing_manager.h"
 #include "chrome/browser/printing/prefs_util.h"
+#include "chrome/browser/printing/print_attribution.h"
 #include "chrome/browser/printing/print_error_dialog.h"
 #include "chrome/browser/printing/print_job_manager.h"
 #include "chrome/browser/printing/print_preview_dialog_controller.h"
@@ -39,6 +40,7 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/chrome_pages.h"
+#include "chrome/browser/ui/pdf/edit_pdf_cuj_controller.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/webui/print_preview/pdf_printer_handler.h"
 #include "chrome/browser/ui/webui/print_preview/policy_settings.h"
@@ -645,13 +647,19 @@ void PrintPreviewHandler::HandleGetPreview(const base::ListValue& args) {
   if (display_header_footer_opt.value_or(false)) {
     settings.Set(kSettingHeaderFooterTitle, initiator->GetTitle());
 
-    GURL::Replacements url_sanitizer;
-    url_sanitizer.ClearUsername();
-    url_sanitizer.ClearPassword();
-    const GURL& initiator_url = initiator->GetLastCommittedURL();
-    settings.Set(kSettingHeaderFooterURL,
-                 url_formatter::FormatUrl(
-                     initiator_url.ReplaceComponents(url_sanitizer)));
+    // Use the attributed tab's URL when printing a non-tab `WebContents`
+    // associated with a tab; leave the URL empty if the attributed tab is gone.
+    std::u16string footer_url;
+    if (WebContents* attribution_contents =
+            GetPrintAttributionContents(*initiator)) {
+      GURL::Replacements url_sanitizer;
+      url_sanitizer.ClearUsername();
+      url_sanitizer.ClearPassword();
+      footer_url = url_formatter::FormatUrl(
+          attribution_contents->GetLastCommittedURL().ReplaceComponents(
+              url_sanitizer));
+    }
+    settings.Set(kSettingHeaderFooterURL, std::move(footer_url));
   }
 
   VLOG(1) << "Print preview request start";
@@ -1214,6 +1222,7 @@ void PrintPreviewHandler::OnPrintResult(const std::string& callback_id,
     // `HandleDoPrint()` runs before async enterprise DLP scanning and the
     // Save-as-PDF file picker, both of which can reject or cancel printing.
     if (IsPrintInitiatedUserAction(user_action)) {
+      pdf::EditPdfCujController::OnPrintSucceeded(GetInitiator());
       print_preview_ui()->RecordCujOutcome(
           PrintPreviewUI::CujOutcome::kPrintInitiated);
     }

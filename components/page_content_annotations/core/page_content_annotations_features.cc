@@ -132,7 +132,12 @@ const base::FeatureParam<size_t> kMaxPDFTextExtractionByteSizeParam{
     &kAnnotatedPageContentPDFTextExtraction, "max_text_byte_size",
     1048576};  // 1MB
 
+BASE_FEATURE(kPageContentExtractionCompressCache,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
 BASE_FEATURE(kOnDeviceCategoryClassifier, enabled_by_default_desktop_only);
+
+BASE_FEATURE(kOnDeviceTravelClassifier, base::FEATURE_DISABLED_BY_DEFAULT);
 
 BASE_FEATURE(kPageContentCache, enabled_by_default_ios_only);
 

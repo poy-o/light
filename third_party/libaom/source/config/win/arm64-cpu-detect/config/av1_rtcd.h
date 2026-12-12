@@ -27,6 +27,7 @@
 #include "aom_dsp/odintrin.h"
 #include "aom_dsp/txfm_common.h"
 #include "av1/common/av1_txfm.h"
+#include "av1/common/cdef_block.h"
 #include "av1/common/common.h"
 #include "av1/common/convolve.h"
 #include "av1/common/enums.h"
@@ -37,8 +38,10 @@
 struct macroblockd;
 
 /* Encoder forward decls */
+struct cfl_ctx;
 struct macroblock;
 struct txfm_param;
+struct OptimizeTxb2dParams;
 struct aom_variance_vtable;
 struct search_site_config;
 struct yv12_buffer_config;
@@ -148,6 +151,9 @@ void av1_calc_indices_dim2_c(const int16_t *data, const int16_t *centroids, uint
 void av1_calc_indices_dim2_neon(const int16_t *data, const int16_t *centroids, uint8_t *indices, int64_t *total_dist, int n, int k);
 #define av1_calc_indices_dim2 av1_calc_indices_dim2_neon
 
+void av1_cdef_mse_calc_block_lvl4_c(const uint16_t *in, const uint8_t *ref_buffer, int ref_stride, int row, int col, const cdef_list *dlist, int cdef_count, int dir[CDEF_NBLOCKS][CDEF_NBLOCKS], int var[CDEF_NBLOCKS][CDEF_NBLOCKS], int damping, int pli, int xdec, uint64_t mse[4]);
+#define av1_cdef_mse_calc_block_lvl4 av1_cdef_mse_calc_block_lvl4_c
+
 void av1_combine_block_hashes_c(void *crc_calculator, const uint32_t *top, const uint32_t *bottom, uint32_t *dst, int width, int sub_size);
 void av1_combine_block_hashes_arm_crc32(void *crc_calculator, const uint32_t *top, const uint32_t *bottom, uint32_t *dst, int width, int sub_size);
 RTCD_EXTERN void (*av1_combine_block_hashes)(void *crc_calculator, const uint32_t *top, const uint32_t *bottom, uint32_t *dst, int width, int sub_size);
@@ -192,11 +198,20 @@ void av1_convolve_y_sr_intrabc_c(const uint8_t *src, int src_stride, uint8_t *ds
 void av1_convolve_y_sr_intrabc_neon(const uint8_t *src, int src_stride, uint8_t *dst, int dst_stride, int w, int h, const InterpFilterParams *filter_params_y, const int subpel_y_qn);
 #define av1_convolve_y_sr_intrabc av1_convolve_y_sr_intrabc_neon
 
+int av1_cost_coeffs_txb_2d_c(const tran_low_t *const qcoeff, const int16_t *const scan, const int16_t *const iscan, const int eob, const TX_SIZE tx_size, const int dc_sign_ctx, const int base_cost[][8], const int base_eob_cost[][4], const int lps_cost[][16], const int dc_sign_cost[][2]);
+#define av1_cost_coeffs_txb_2d av1_cost_coeffs_txb_2d_c
+
 void av1_cost_tokens_from_cdf_2_batch_c(int *costs, int costs_stride, const uint16_t *cdf, int cdf_stride, int n);
 #define av1_cost_tokens_from_cdf_2_batch av1_cost_tokens_from_cdf_2_batch_c
 
 void av1_cost_tokens_from_cdf_4_batch_c(int *costs, int costs_stride, const uint16_t *cdf, int cdf_stride, int n);
 #define av1_cost_tokens_from_cdf_4_batch av1_cost_tokens_from_cdf_4_batch_c
+
+void av1_cost_tokens_from_cdf_batch_c(int *costs, int costs_stride, const uint16_t *cdf, int cdf_stride, int nsyms, int n);
+#define av1_cost_tokens_from_cdf_batch av1_cost_tokens_from_cdf_batch_c
+
+void av1_cost_tokens_from_cdf_inv_batch_c(int *costs, int costs_stride, const uint16_t *cdf, int cdf_stride, const int *inv_map, int nsyms, int n);
+#define av1_cost_tokens_from_cdf_inv_batch av1_cost_tokens_from_cdf_inv_batch_c
 
 void av1_dist_wtd_convolve_2d_c(const uint8_t *src, int src_stride, uint8_t *dst, int dst_stride, int w, int h, const InterpFilterParams *filter_params_x, const InterpFilterParams *filter_params_y, const int subpel_x_qn, const int subpel_y_qn, ConvolveParams *conv_params);
 void av1_dist_wtd_convolve_2d_neon(const uint8_t *src, int src_stride, uint8_t *dst, int dst_stride, int w, int h, const InterpFilterParams *filter_params_x, const InterpFilterParams *filter_params_y, const int subpel_x_qn, const int subpel_y_qn, ConvolveParams *conv_params);
@@ -238,6 +253,9 @@ void av1_fdwt8x8_uint8_input_c(const uint8_t *input, tran_low_t *output, int str
 void av1_filter_intra_edge_c(uint8_t *p, int sz, int strength);
 void av1_filter_intra_edge_neon(uint8_t *p, int sz, int strength);
 #define av1_filter_intra_edge av1_filter_intra_edge_neon
+
+void av1_filter_intra_edge_from_c(uint8_t *dst, const uint8_t *src, uint8_t corner, int len, int strength);
+#define av1_filter_intra_edge_from av1_filter_intra_edge_from_c
 
 void av1_filter_intra_predictor_c(uint8_t *dst, ptrdiff_t stride, TX_SIZE tx_size, const uint8_t *above, const uint8_t *left, int mode);
 void av1_filter_intra_predictor_neon(uint8_t *dst, ptrdiff_t stride, TX_SIZE tx_size, const uint8_t *above, const uint8_t *left, int mode);
@@ -319,6 +337,22 @@ void av1_get_horver_correlation_full_neon(const int16_t *diff, int stride, int w
 void av1_get_nz_map_contexts_c(const uint8_t *const levels, const int16_t *const scan, const int eob, const TX_SIZE tx_size, const TX_CLASS tx_class, int8_t *const coeff_contexts);
 void av1_get_nz_map_contexts_neon(const uint8_t *const levels, const int16_t *const scan, const int eob, const TX_SIZE tx_size, const TX_CLASS tx_class, int8_t *const coeff_contexts);
 #define av1_get_nz_map_contexts av1_get_nz_map_contexts_neon
+
+int av1_hadamard_satd_16x16_sub_c(const uint8_t *src, ptrdiff_t src_stride, const uint8_t *pred, ptrdiff_t pred_stride);
+int av1_hadamard_satd_16x16_sub_neon(const uint8_t *src, ptrdiff_t src_stride, const uint8_t *pred, ptrdiff_t pred_stride);
+#define av1_hadamard_satd_16x16_sub av1_hadamard_satd_16x16_sub_neon
+
+int av1_hadamard_satd_32x32_sub_c(const uint8_t *src, ptrdiff_t src_stride, const uint8_t *pred, ptrdiff_t pred_stride);
+int av1_hadamard_satd_32x32_sub_neon(const uint8_t *src, ptrdiff_t src_stride, const uint8_t *pred, ptrdiff_t pred_stride);
+#define av1_hadamard_satd_32x32_sub av1_hadamard_satd_32x32_sub_neon
+
+int av1_hadamard_satd_4x4_sub_c(const uint8_t *src, ptrdiff_t src_stride, const uint8_t *pred, ptrdiff_t pred_stride);
+int av1_hadamard_satd_4x4_sub_neon(const uint8_t *src, ptrdiff_t src_stride, const uint8_t *pred, ptrdiff_t pred_stride);
+#define av1_hadamard_satd_4x4_sub av1_hadamard_satd_4x4_sub_neon
+
+int av1_hadamard_satd_8x8_sub_c(const uint8_t *src, ptrdiff_t src_stride, const uint8_t *pred, ptrdiff_t pred_stride);
+int av1_hadamard_satd_8x8_sub_neon(const uint8_t *src, ptrdiff_t src_stride, const uint8_t *pred, ptrdiff_t pred_stride);
+#define av1_hadamard_satd_8x8_sub av1_hadamard_satd_8x8_sub_neon
 
 void av1_highbd_inv_txfm_add_c(const tran_low_t *input, uint8_t *dest, int stride, const TxfmParam *txfm_param);
 void av1_highbd_inv_txfm_add_neon(const tran_low_t *input, uint8_t *dest, int stride, const TxfmParam *txfm_param);
@@ -432,6 +466,9 @@ void av1_nn_predict_c(const float *input_nodes, const NN_CONFIG *const nn_config
 void av1_nn_predict_neon(const float *input_nodes, const NN_CONFIG *const nn_config, int reduce_prec, float *const output);
 #define av1_nn_predict av1_nn_predict_neon
 
+int av1_optimize_txb_2d_c(int eob, int64_t rdmult, tran_low_t *const qcoeff, tran_low_t *const dqcoeff, struct OptimizeTxb2dParams *const params, TX_SIZE tx_size);
+#define av1_optimize_txb_2d av1_optimize_txb_2d_c
+
 void av1_predict_dc_block_lbd_c(const uint8_t *ref, int ref_stride, uint8_t *dst, int dst_stride, TX_SIZE tx_size, int txwpx, int txhpx, int n_top_px, int n_left_px);
 #define av1_predict_dc_block_lbd av1_predict_dc_block_lbd_c
 
@@ -478,6 +515,9 @@ void av1_round_shift_array_c(int32_t *arr, int size, int bit);
 void av1_round_shift_array_neon(int32_t *arr, int size, int bit);
 #define av1_round_shift_array av1_round_shift_array_neon
 
+uint64_t av1_sub_sum_sse_lbd_c(const uint8_t *src, int src_stride, const uint8_t *dst, int dst_stride, int16_t *diff, int diff_stride, int width, int height, int *sum);
+#define av1_sub_sum_sse_lbd av1_sub_sum_sse_lbd_c
+
 void av1_txb_init_levels_c(const tran_low_t *const coeff, const int width, const int height, uint8_t *const levels);
 void av1_txb_init_levels_neon(const tran_low_t *const coeff, const int width, const int height, uint8_t *const levels);
 #define av1_txb_init_levels av1_txb_init_levels_neon
@@ -485,6 +525,9 @@ void av1_txb_init_levels_neon(const tran_low_t *const coeff, const int width, co
 void av1_upsample_intra_edge_c(uint8_t *p, int sz);
 void av1_upsample_intra_edge_neon(uint8_t *p, int sz);
 #define av1_upsample_intra_edge av1_upsample_intra_edge_neon
+
+void av1_upsample_intra_edge_from_c(uint8_t *dst, const uint8_t *src, uint8_t corner, int sz);
+#define av1_upsample_intra_edge_from av1_upsample_intra_edge_from_c
 
 void av1_wedge_compute_delta_squares_c(int16_t *d, const int16_t *a, const int16_t *b, int N);
 void av1_wedge_compute_delta_squares_neon(int16_t *d, const int16_t *a, const int16_t *b, int N);

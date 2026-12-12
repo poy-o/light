@@ -12,6 +12,8 @@
 
 #include "base/apple/bridging.h"
 #include "base/apple/foundation_util.h"
+#include "base/metrics/histogram_functions.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/sys_string_conversions.h"
@@ -278,6 +280,30 @@ namespace content {
 
 namespace {
 
+// Sentinel values recorded to
+// `Media.ScreenCaptureKit.SCContentSharingPicker.StartCaptureResult` when
+// `startCaptureWithCompletionHandler:` succeeds or fails with an error outside
+// `SCStreamErrorDomain`. `SCStreamErrorCode` values are negative (-3801 and
+// below), so 0 and 1 do not collide with them.
+// These values are persisted to logs. Entries should not be renumbered and
+// numeric values should never be reused.
+// LINT.IfChange(ScreenCaptureKitStartCaptureResult)
+constexpr int kStartCaptureResultSuccess = 0;
+constexpr int kStartCaptureResultNonSCStreamErrorDomain = 1;
+// LINT.ThenChange(//tools/metrics/histograms/metadata/media/enums.xml:ScreenCaptureKitStartCaptureResult)
+
+void RecordStartCaptureResultUma(NSError* _Nullable error) {
+  int sample = kStartCaptureResultSuccess;
+  if (error) {
+    sample = [[error domain] isEqualToString:SCStreamErrorDomain]
+                 ? base::saturated_cast<int>([error code])
+                 : kStartCaptureResultNonSCStreamErrorDomain;
+  }
+  base::UmaHistogramSparse(
+      "Media.ScreenCaptureKit.SCContentSharingPicker.StartCaptureResult",
+      sample);
+}
+
 BASE_FEATURE(kScreenCaptureKitFullDesktopFallback,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
@@ -296,7 +322,8 @@ class ScreenCaptureKitDeviceMac
       StreamCallback stream_created_callback,
       std::unique_ptr<content::PipScreenCaptureCoordinatorProxy>
           pip_screen_capture_coordinator_proxy,
-      base::OnceClosure stop_callback)
+      base::OnceClosure stop_callback,
+      base::OnceClosure teardown_callback)
       : source_(source),
         is_native_picker_session_(is_native_picker),
         filter_(filter),
@@ -304,7 +331,8 @@ class ScreenCaptureKitDeviceMac
         device_task_runner_(base::SingleThreadTaskRunner::GetCurrentDefault()),
         pip_screen_capture_coordinator_proxy_(
             std::move(pip_screen_capture_coordinator_proxy)),
-        stop_callback_(std::move(stop_callback)) {
+        stop_callback_(std::move(stop_callback)),
+        teardown_callback_(std::move(teardown_callback)) {
     SampleCallback sample_callback = base::BindPostTask(
         device_task_runner_,
         base::BindRepeating(&ScreenCaptureKitDeviceMac::OnStreamSample,
@@ -467,6 +495,10 @@ class ScreenCaptureKitDeviceMac
   void OnStreamStarted(NSError* _Nullable error) {
     CHECK(device_task_runner_->RunsTasksInCurrentSequence(),
           base::NotFatalUntil::M160);
+
+    if (is_native_picker_session_) {
+      RecordStartCaptureResultUma(error);
+    }
 
     if (error) {
       std::string error_string = base::StrCat(
@@ -749,11 +781,17 @@ class ScreenCaptureKitDeviceMac
   void OnStop() override {
     CHECK(device_task_runner_->RunsTasksInCurrentSequence(),
           base::NotFatalUntil::M160);
+    if (is_stopped_) {
+      return;
+    }
+    is_stopped_ = true;
 
     // Invalidate existing weak pointers to cancel any in-flight callbacks
     // (e.g., OnStreamSample) before binding a new weak pointer for
     // OnStreamStopped below.
     weak_factory_.InvalidateWeakPtrs();
+
+    base::OnceClosure stop_callback;
     if (stream_) {
       auto stream_stopped_callback = base::BindPostTask(
           device_task_runner_,
@@ -773,8 +811,20 @@ class ScreenCaptureKitDeviceMac
         DLOG(ERROR) << "Failed removeStreamOutput";
       }
       stream_ = nil;
-    } else if (stop_callback_) {
-      std::move(stop_callback_).Run();
+    } else {
+      stop_callback = std::move(stop_callback_);
+    }
+
+    // Post teardown after initiating stream stop so callers cannot re-enter or
+    // destroy `this` before OnStop() (or OnSystemSleepOrTerminate()) finishes.
+    // This does not wait for the asynchronous stop to complete because the
+    // device may be destroyed before that happens.
+    if (teardown_callback_) {
+      device_task_runner_->PostTask(FROM_HERE, std::move(teardown_callback_));
+    }
+
+    if (stop_callback) {
+      std::move(stop_callback).Run();
     }
   }
 
@@ -834,11 +884,14 @@ class ScreenCaptureKitDeviceMac
   std::unique_ptr<PipScreenCaptureCoordinatorProxy>
       pip_screen_capture_coordinator_proxy_;
   bool is_resetting_ = false;
+  bool is_stopped_ = false;
 
   // The stream that does the capturing.
   SCStream* __strong stream_;
 
   base::OnceClosure stop_callback_;
+  // Posted once from OnStop() (which ~ScreenCaptureKitDeviceMac() also calls).
+  base::OnceClosure teardown_callback_;
   base::WeakPtrFactory<ScreenCaptureKitDeviceMac> weak_factory_{this};
 };
 
@@ -854,7 +907,8 @@ std::unique_ptr<media::VideoCaptureDevice> CreateScreenCaptureKitDeviceMac(
     ScreenCaptureKitDeviceMac::StreamCallback callback,
     std::unique_ptr<content::PipScreenCaptureCoordinatorProxy>
         pip_screen_capture_coordinator_proxy,
-    base::OnceClosure stop_callback) {
+    base::OnceClosure stop_callback,
+    base::OnceClosure teardown_callback) {
   switch (source.type) {
     case DesktopMediaID::TYPE_SCREEN:
       // ScreenCaptureKitDeviceMac only supports a single display at a time.
@@ -885,8 +939,8 @@ std::unique_ptr<media::VideoCaptureDevice> CreateScreenCaptureKitDeviceMac(
 
   return std::make_unique<ScreenCaptureKitDeviceMac>(
       source, is_native_picker, filter, std::move(callback),
-      std::move(pip_screen_capture_coordinator_proxy),
-      std::move(stop_callback));
+      std::move(pip_screen_capture_coordinator_proxy), std::move(stop_callback),
+      std::move(teardown_callback));
 }
 
 }  // namespace content

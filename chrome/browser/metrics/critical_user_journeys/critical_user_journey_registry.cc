@@ -15,6 +15,7 @@
 #include "chrome/browser/ui/toolbar/app_menu_model.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/webui/settings/settings_element_ids.h"
+#include "pdf/buildflags.h"
 #include "printing/buildflags/buildflags.h"
 #include "ui/base/interaction/interaction_sequence.h"
 
@@ -56,6 +57,9 @@ void CriticalUserJourneyRegistry::AddJourneys() {
   HatsParams focus_mode_hats_params;
   focus_mode_hats_params.trigger = metrics::kHatsSurveyTriggerFocusModeJourney;
 
+  HatsParams pick_up_hats_params;
+  pick_up_hats_params.trigger = metrics::kHatsSurveyTriggerPickUpJourney;
+
   // ---------------------------------------------------------------------------
   // Existing Browser Journeys
   // ---------------------------------------------------------------------------
@@ -94,9 +98,9 @@ void CriticalUserJourneyRegistry::AddJourneys() {
 
   AddJourney(
       metrics::CriticalUserJourney::Builder(&kPinExtensionJourney)
-          .AddStep(kExtensionsMenuButtonElementId,
-                   ui::InteractionSequence::StepType::kActivated,
-                   PinExtensionJourneySteps::kExtensionsMenuButtonClicked)
+          .AddStep(kExtensionsMenuBubbleElementId,
+                   ui::InteractionSequence::StepType::kShown,
+                   PinExtensionJourneySteps::kExtensionsMenuShown)
           .AddAnyOf(
               {Branch(kExtensionsMenuPinExtensionsEventId,
                       PinExtensionJourneySteps::kPinExtensionsViaMenuItem),
@@ -108,15 +112,6 @@ void CriticalUserJourneyRegistry::AddJourneys() {
 
   AddJourney(
       CriticalUserJourney::Builder(&kClearBrowsingHistoryJourney)
-          .AddAnyOf(
-              {Branch(browsing_data_important_sites_util::
-                          kOpenClearBrowsingDataDialogViaAcceleratorEventId,
-                      ClearBrowsingHistoryJourneySteps::
-                          kOpenClearBrowsingDataDialogViaAccelerator),
-               Branch(
-                   kToolbarAppMenuButtonElementId,
-                   ui::InteractionSequence::StepType::kActivated,
-                   ClearBrowsingHistoryJourneySteps::kActivateAppMenuButton)})
           .AddStep(browsing_data_important_sites_util::
                        kShowClearBrowsingDataDialogEventId,
                    ui::InteractionSequence::StepType::kCustomEvent,
@@ -230,12 +225,39 @@ void CriticalUserJourneyRegistry::AddJourneys() {
           .LaunchHatsSurveyOnCompletion(split_view_hats_params)
           .Build());
 
+#if BUILDFLAG(ENABLE_PDF)
+  // Edit PDF
+  HatsParams edit_pdf_hats_params;
+  edit_pdf_hats_params.trigger = metrics::kHatsSurveyTriggerEditPdfJourney;
+  AddJourney(
+      CriticalUserJourney::Builder(&kEditPdfJourney)
+          .AddAnyOf({Branch(kEditPdfEnteredDrawModeEventId,
+                            EditPdfJourneySteps::kEnteredDrawMode)
+                         .SetHatsEntryPoint("draw button"),
+                     Branch(kEditPdfEnteredTextModeEventId,
+                            EditPdfJourneySteps::kEnteredTextMode)
+                         .SetHatsEntryPoint("text button")})
+          .SetStepTimeout(base::Minutes(30))
+          .AddAnyOf(
+              {Branch(kEditPdfSavedEventId, EditPdfJourneySteps::kSaved,
+                      ui::InteractionSequence::ContextMode::kAny),
+               Branch(kEditPdfPrintedEventId, EditPdfJourneySteps::kPrinted,
+                      ui::InteractionSequence::ContextMode::kAny),
+               Branch(kEditPdfExitedDirtyEventId,
+                      EditPdfJourneySteps::kExitedDirty,
+                      ui::InteractionSequence::ContextMode::kAny)
+                   .SetExitBranch(),
+               Branch(kEditPdfExitedCleanEventId,
+                      EditPdfJourneySteps::kExitedClean,
+                      ui::InteractionSequence::ContextMode::kAny)
+                   .SetExitBranch(/*min_dwell=*/base::Seconds(2))})
+          .LaunchHatsSurveyOnCompletion(edit_pdf_hats_params)
+          .Build());
+#endif  // BUILDFLAG(ENABLE_PDF)
+
   // Tab Search
   AddJourney(
       CriticalUserJourney::Builder(&kTabSearchJourney)
-          .AddStep(kTabSearchButtonElementId,
-                   ui::InteractionSequence::StepType::kActivated,
-                   TabSearchJourneySteps::kOpenTabSearch)
           .AddStep(kTabSearchBubbleElementId,
                    ui::InteractionSequence::StepType::kShown,
                    TabSearchJourneySteps::kTabSearchBubbleShown)
@@ -304,6 +326,41 @@ void CriticalUserJourneyRegistry::AddJourneys() {
                             FocusModeJourneySteps::kExitedEarly)
                          .SetExitBranch(base::Seconds(2))})
           .LaunchHatsSurveyOnCompletion(focus_mode_hats_params)
+          .Build());
+
+  // Pick Up Where I Left Off
+  AddJourney(
+      CriticalUserJourney::Builder(&kPickUpJourney)
+          .AddAnyOf({Branch(kPickUpEnteredViaBookmarkEventId,
+                            PickUpJourneySteps::kEnteredViaBookmark)
+                         .SetHatsEntryPoint("bookmark"),
+                     Branch(kPickUpEnteredViaHistoryEventId,
+                            PickUpJourneySteps::kEnteredViaHistory)
+                         .SetHatsEntryPoint("history"),
+                     Branch(kPickUpEnteredViaNtpShortcutEventId,
+                            PickUpJourneySteps::kEnteredViaNtpShortcut)
+                         .SetHatsEntryPoint("new tab shortcut"),
+                     Branch(kPickUpEnteredViaOmniboxHistoryEventId,
+                            PickUpJourneySteps::kEnteredViaOmniboxHistory)
+                         .SetHatsEntryPoint("omnibox history"),
+                     Branch(kPickUpEnteredViaReopenClosedTabEventId,
+                            PickUpJourneySteps::kEnteredViaReopenClosedTab)
+                         .SetHatsEntryPoint("reopen closed tab"),
+                     Branch(kPickUpEnteredViaRecentTabsEventId,
+                            PickUpJourneySteps::kEnteredViaRecentTabs)
+                         .SetHatsEntryPoint("recent tabs"),
+                     Branch(kPickUpEnteredViaTabSearchEventId,
+                            PickUpJourneySteps::kEnteredViaTabSearch)
+                         .SetHatsEntryPoint("tab search"),
+                     Branch(kPickUpEnteredViaSavedTabGroupEventId,
+                            PickUpJourneySteps::kEnteredViaSavedTabGroup)
+                         .SetHatsEntryPoint("saved tab group")})
+          .AddAnyOf(
+              {Branch(kPickUpCompletedEventId, PickUpJourneySteps::kCompleted),
+               Branch(kPickUpExitedQuickBounceEventId,
+                      PickUpJourneySteps::kExitedQuickBounce)
+                   .SetExitBranch()})
+          .LaunchHatsSurveyOnCompletion(pick_up_hats_params)
           .Build());
 
   // ---------------------------------------------------------------------------

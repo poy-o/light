@@ -9,6 +9,7 @@
 #import "ios/chrome/browser/intelligence/features/features.h"
 #import "ios/chrome/browser/shared/public/commands/popup_menu_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
+#import "ios/chrome/browser/shared/ui/elements/vertical_sidebar_view.h"
 #import "ios/chrome/browser/shared/ui/util/disabled_buttons_tap_gesture_recognizer.h"
 #import "ios/chrome/browser/shared/ui/util/layout_guide_names.h"
 #import "ios/chrome/browser/shared/ui/util/util_swift.h"
@@ -18,11 +19,13 @@
 #import "ios/chrome/browser/toolbar/ui/buttons/toolbar_tab_grid_badge_button.h"
 #import "ios/chrome/browser/toolbar/ui/toolbar_buttons_mutator.h"
 #import "ios/chrome/browser/toolbar/ui/toolbar_constants.h"
+#import "ios/chrome/grit/ios_strings.h"
 #import "ios/chrome/test/app/uikit_test_util.h"
 #import "testing/gtest_mac.h"
 #import "testing/platform_test.h"
 #import "third_party/ocmock/OCMock/OCMock.h"
 #import "third_party/ocmock/gtest_support.h"
+#import "ui/base/l10n/l10n_util_mac.h"
 
 namespace {
 
@@ -39,16 +42,23 @@ class VerticalSidebarViewControllerTest : public PlatformTest {
   VerticalSidebarViewControllerTest() {
     mutator_ = OCMProtocolMock(@protocol(ToolbarButtonsMutator));
     popup_menu_handler_ = OCMProtocolMock(@protocol(PopupMenuCommands));
-    // `view_controller_` keeps the actions.
-    ToolbarButtonActions* actions = [[ToolbarButtonActions alloc] init];
-    actions.mutator = mutator_;
-    actions.popupMenuHandler = popup_menu_handler_;
+    actions_ = [[ToolbarButtonActions alloc] init];
+    actions_.mutator = mutator_;
+    actions_.popupMenuHandler = popup_menu_handler_;
     layout_guide_center_ = [[LayoutGuideCenter alloc] init];
-    view_controller_ = [[VerticalSidebarViewController alloc]
+    view_controller_ = CreateViewController(/*shows_assistant_button=*/true);
+  }
+
+  // Returns a sidebar view controller, with the assistant button if
+  // `shows_assistant_button`.
+  VerticalSidebarViewController* CreateViewController(
+      bool shows_assistant_button) {
+    return [[VerticalSidebarViewController alloc]
         initWithButtonFactory:[[ToolbarButtonFactory alloc]
                                   initWithIncognito:NO]
-                      actions:actions
-            layoutGuideCenter:layout_guide_center_];
+                      actions:actions_
+            layoutGuideCenter:layout_guide_center_
+         showsAssistantButton:shows_assistant_button];
   }
 
   ~VerticalSidebarViewControllerTest() override {
@@ -93,17 +103,21 @@ class VerticalSidebarViewControllerTest : public PlatformTest {
 
   id mutator_;
   id popup_menu_handler_;
+  ToolbarButtonActions* actions_;
   LayoutGuideCenter* layout_guide_center_;
   VerticalSidebarViewController* view_controller_;
   UIWindow* window_;
 };
 
 // Tests that the sidebar shows its five buttons, visible whatever the size
-// class.
+// class, and takes all touches, as it covers the browser content.
 TEST_F(VerticalSidebarViewControllerTest, ShowsButtons) {
   ShowInCompactHeightWindow();
   EXPECT_NSEQ(kVerticalSidebarIdentifier,
               view_controller_.view.accessibilityIdentifier);
+  EXPECT_TRUE(
+      base::apple::ObjCCastStrict<VerticalSidebarView>(view_controller_.view)
+          .takesAllTouches);
   for (NSString* identifier in @[
          kToolbarBackButtonIdentifier, kToolbarForwardButtonIdentifier,
          kToolbarOpenNewTabButtonIdentifier, kToolbarTabGridButtonIdentifier,
@@ -255,11 +269,12 @@ TEST_F(VerticalSidebarViewControllerTest,
 TEST_F(VerticalSidebarViewControllerTest, ButtonsHaveNoShadowAfterStyleChange) {
   base::test::ScopedFeatureList feature_list;
   feature_list.InitWithFeatures({kChromeNextIa, kNextOldDesign}, {});
+  [view_controller_ setAssistantButtonVisible:YES enabled:YES invoked:NO];
   ShowInCompactHeightWindow();
   for (NSString* identifier in @[
          kToolbarBackButtonIdentifier, kToolbarForwardButtonIdentifier,
-         kToolbarOpenNewTabButtonIdentifier, kToolbarTabGridButtonIdentifier,
-         kToolbarToolsMenuButtonIdentifier
+         kToolbarAssistantButtonIdentifier, kToolbarOpenNewTabButtonIdentifier,
+         kToolbarTabGridButtonIdentifier, kToolbarToolsMenuButtonIdentifier
        ]) {
     ToolbarButton* button = Button(identifier);
     ASSERT_TRUE(button) << identifier.UTF8String;
@@ -275,4 +290,117 @@ TEST_F(VerticalSidebarViewControllerTest, ButtonsHaveNoShadowAfterStyleChange) {
         << identifier.UTF8String;
     EXPECT_EQ(0, button.layer.shadowOpacity) << identifier.UTF8String;
   }
+}
+
+// Tests that the assistant button is only in the sidebar while it's visible,
+// above the new tab button in the same pill, and that it leaves no gap when
+// it isn't.
+TEST_F(VerticalSidebarViewControllerTest, ShowsAssistantButtonWhileVisible) {
+  ShowInCompactHeightWindow();
+  ToolbarButton* new_tab = Button(kToolbarOpenNewTabButtonIdentifier);
+  ASSERT_TRUE(new_tab);
+  const CGRect new_tab_frame = [new_tab convertRect:new_tab.bounds
+                                             toView:view_controller_.view];
+  EXPECT_FALSE(Button(kToolbarAssistantButtonIdentifier));
+
+  [view_controller_ setAssistantButtonVisible:YES enabled:NO invoked:NO];
+  [window_ layoutIfNeeded];
+  ToolbarButton* assistant = Button(kToolbarAssistantButtonIdentifier);
+  ASSERT_TRUE(assistant);
+  EXPECT_FALSE(assistant.hidden);
+  EXPECT_FALSE(assistant.enabled);
+  EXPECT_FALSE(assistant.showsActiveHighlight);
+  EXPECT_NSEQ(assistant.accessibilityLabel,
+              l10n_util::GetNSString(IDS_IOS_APP_BAR_ASK_GEMINI));
+  EXPECT_LT(CGRectGetMaxY([assistant convertRect:assistant.bounds
+                                          toView:view_controller_.view]),
+            CGRectGetMinY([new_tab convertRect:new_tab.bounds
+                                        toView:view_controller_.view]));
+
+  [view_controller_ setAssistantButtonVisible:YES enabled:YES invoked:YES];
+  EXPECT_TRUE(assistant.enabled);
+  EXPECT_TRUE(assistant.showsActiveHighlight);
+  EXPECT_NSEQ(assistant.accessibilityLabel,
+              l10n_util::GetNSString(IDS_IOS_APP_BAR_CLOSE_GEMINI));
+
+  [view_controller_ setAssistantButtonVisible:NO enabled:NO invoked:NO];
+  [window_ layoutIfNeeded];
+  EXPECT_FALSE(assistant.showsActiveHighlight);
+  EXPECT_NSEQ(assistant.accessibilityLabel,
+              l10n_util::GetNSString(IDS_IOS_APP_BAR_ASK_GEMINI));
+  EXPECT_FALSE(Button(kToolbarAssistantButtonIdentifier));
+  EXPECT_TRUE(CGRectEqualToRect(new_tab_frame,
+                                [new_tab convertRect:new_tab.bounds
+                                              toView:view_controller_.view]));
+}
+
+// Tests that the assistant button state set before the view is loaded applies
+// once it is.
+TEST_F(VerticalSidebarViewControllerTest, AppliesAssistantButtonStateOnLoad) {
+  [view_controller_ setAssistantButtonVisible:YES enabled:NO invoked:YES];
+  [view_controller_ loadViewIfNeeded];
+  ToolbarButton* assistant = Button(kToolbarAssistantButtonIdentifier);
+  ASSERT_TRUE(assistant);
+  EXPECT_FALSE(assistant.enabled);
+  EXPECT_TRUE(assistant.showsActiveHighlight);
+  EXPECT_NSEQ(assistant.accessibilityLabel,
+              l10n_util::GetNSString(IDS_IOS_APP_BAR_CLOSE_GEMINI));
+}
+
+// Tests that the assistant button's taps go through the actions.
+TEST_F(VerticalSidebarViewControllerTest,
+       AssistantButtonTapGoesThroughActions) {
+  [view_controller_ setAssistantButtonVisible:YES enabled:YES invoked:NO];
+  [view_controller_ loadViewIfNeeded];
+
+  OCMExpect(
+      [mutator_ recordUserActionsForButtonTapped:ToolbarButtonTypeAssistant]);
+  OCMExpect([mutator_ assistantButtonTapped]);
+  [Button(kToolbarAssistantButtonIdentifier)
+      sendActionsForControlEvents:UIControlEventTouchUpInside];
+  EXPECT_OCMOCK_VERIFY(mutator_);
+}
+
+// Tests that the assistant button owns its guide only while the sidebar is
+// active and the button is shown, and releases it only if it owns it.
+TEST_F(VerticalSidebarViewControllerTest, AssistantButtonOwnsGuideWhileShown) {
+  view_controller_.active = YES;
+  EXPECT_FALSE([layout_guide_center_
+      referencedViewUnderName:kAppBarAssistantButtonGuide]);
+
+  [view_controller_ setAssistantButtonVisible:YES enabled:YES invoked:NO];
+  ToolbarButton* assistant = Button(kToolbarAssistantButtonIdentifier);
+  ASSERT_TRUE(assistant);
+  EXPECT_EQ(assistant,
+            [layout_guide_center_
+                referencedViewUnderName:kAppBarAssistantButtonGuide]);
+
+  [view_controller_ setAssistantButtonVisible:NO enabled:NO invoked:NO];
+  EXPECT_FALSE([layout_guide_center_
+      referencedViewUnderName:kAppBarAssistantButtonGuide]);
+
+  [view_controller_ setAssistantButtonVisible:YES enabled:YES invoked:NO];
+  EXPECT_EQ(assistant,
+            [layout_guide_center_
+                referencedViewUnderName:kAppBarAssistantButtonGuide]);
+
+  // Another view took the guide meanwhile.
+  UIView* other_view = [[UIView alloc] init];
+  [layout_guide_center_ referenceView:other_view
+                            underName:kAppBarAssistantButtonGuide];
+  view_controller_.active = NO;
+  EXPECT_EQ(other_view,
+            [layout_guide_center_
+                referencedViewUnderName:kAppBarAssistantButtonGuide]);
+}
+
+// Tests that a sidebar without the assistant button (Legacy IA) never shows
+// one, nor takes its guide.
+TEST_F(VerticalSidebarViewControllerTest, NoAssistantButtonWithoutIt) {
+  view_controller_ = CreateViewController(/*shows_assistant_button=*/false);
+  view_controller_.active = YES;
+  [view_controller_ setAssistantButtonVisible:YES enabled:YES invoked:NO];
+  EXPECT_FALSE(Button(kToolbarAssistantButtonIdentifier));
+  EXPECT_FALSE([layout_guide_center_
+      referencedViewUnderName:kAppBarAssistantButtonGuide]);
 }

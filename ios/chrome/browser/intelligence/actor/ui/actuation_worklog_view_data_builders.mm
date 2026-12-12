@@ -38,6 +38,17 @@ IntelligenceHeaderItem* PauseHeaderItem() {
           kActuationHeaderPauseButtonAccessibilityIdentifier];
 }
 
+// Returns the header button revealing the pending intervention, which is hidden
+// while the header is minimized.
+IntelligenceHeaderItem* ViewHeaderItem() {
+  return [IntelligenceHeaderItem
+      callToActionWithIdentifier:kActuationHeaderViewItemIdentifier
+                           title:l10n_util::GetNSString(
+                                     IDS_IOS_ACTOR_HEADER_VIEW_BUTTON)
+         accessibilityIdentifier:
+             kActuationHeaderViewButtonAccessibilityIdentifier];
+}
+
 // Returns the primary header button for `task_state`: a pausable task shows
 // pause, and any other task shows stop.
 IntelligenceHeaderItem* PrimaryHeaderItem(actor::ActorTaskState task_state) {
@@ -56,15 +67,18 @@ IntelligenceHeaderItem* PrimaryHeaderItem(actor::ActorTaskState task_state) {
   }
 }
 
-// Returns header content with a status message above `task_title`.
+// Returns header content with a status message above `task_title`, and
+// optional `secondary_items` before `primary_item`.
 ActuationHeaderContent* ContentWithStatus(
     int message_id,
     NSString* task_title,
-    IntelligenceHeaderItem* primary_item) {
+    IntelligenceHeaderItem* primary_item,
+    NSArray<IntelligenceHeaderItem*>* secondary_items = nil) {
   return [[ActuationHeaderContent alloc]
-      initWithTitle:l10n_util::GetNSString(message_id)
-           subtitle:task_title
-        primaryItem:primary_item];
+       initWithTitle:l10n_util::GetNSString(message_id)
+            subtitle:task_title
+         primaryItem:primary_item
+      secondaryItems:secondary_items];
 }
 
 // Returns the header content for the minimized display mode.
@@ -86,13 +100,12 @@ ActuationHeaderContent* MinimizedHeaderContent(
                                                primaryItem:primary_item];
     case actor::ActorTaskState::kWaitingOnUser:
       return ContentWithStatus(IDS_IOS_ACTOR_HEADER_INPUT_NEEDED, task_title,
-                               primary_item);
+                               primary_item, @[ ViewHeaderItem() ]);
     case actor::ActorTaskState::kFinished:
       return ContentWithStatus(IDS_IOS_ACTOR_HEADER_TASK_DONE, task_title,
                                primary_item);
-    // `kCancelled` is meant to only represent user cancellations. Other stop
-    // reasons are expected to map to `kFinished` or `kFailed` once
-    // crbug.com/532978481 is fixed.
+    // `kCancelled` covers stops without a completion or failure outcome, e.g.
+    // by the user.
     case actor::ActorTaskState::kCancelled:
       return ContentWithStatus(IDS_IOS_ACTOR_HEADER_TASK_STOPPED, task_title,
                                primary_item);
@@ -186,6 +199,16 @@ ActuationHeaderContentVariants* ActuationHeaderContentVariantsForTask(
                expandedContent:default_content];
 }
 
+ActuationWorklogItem* ActuationWorklogItemForClarification(NSString* title,
+                                                           NSString* question) {
+  CHECK(question.length);
+  return [ActuationWorklogItem
+      labeledFreeformItemWithTitle:title
+                              text:question
+                              icon:SymbolWithPointSize(SymbolExclamationMark,
+                                                       kIconSize)];
+}
+
 ActuationWorklogItem* ActuationWorklogItemForUserResponse(NSString* response) {
   CHECK(response.length);
   return [ActuationWorklogItem
@@ -212,4 +235,22 @@ ActuationWorklogItem* ActuationWorklogItemForTaskEnded() {
                                IDS_IOS_ACTOR_WORKLOG_TASK_ENDED)
                   subtitle:nil
                       icon:SymbolWithPointSize(SymbolStopFill, kIconSize)];
+}
+
+ActuationWorklogItem* ActuationWorklogItemForTaskDone() {
+  return [ActuationWorklogItem
+      labeledItemWithTitle:l10n_util::GetNSString(
+                               IDS_IOS_ACTOR_WORKLOG_TASK_DONE)
+                  subtitle:nil
+                      icon:SymbolWithPointSize(SymbolCheckmark, kIconSize)];
+}
+
+ActuationWorklogItem* ActuationWorklogItemForTaskFailed(NSString* explanation) {
+  CHECK(explanation.length);
+  return [ActuationWorklogItem
+      labeledItemWithTitle:l10n_util::GetNSString(
+                               IDS_IOS_ACTOR_WORKLOG_TASK_FAILED_TITLE)
+                  subtitle:explanation
+                      icon:SymbolWithPointSize(SymbolExclamationMark,
+                                               kIconSize)];
 }

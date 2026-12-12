@@ -11,10 +11,12 @@ import("//build/config/cronet/config.gni")
 import("//build/config/gclient_args.gni")
 import("//build/config/python.gni")
 import("//build/config/zip.gni")
+import("//build/rust/crubit/assert_no_deps_on_rust_api_from_cpp.gni")
 import("//build/util/lastchange.gni")
 import("//build/util/process_version.gni")
 import("//chrome/version.gni")
 import("//components/cronet/android/cronet_test_templates.gni")
+import("//components/metrics/generate_expired_histograms_array.gni")
 import("//testing/test.gni")
 import("//third_party/jni_zero/jni_zero.gni")
 import("//third_party/protobuf/proto_library.gni")
@@ -168,7 +170,7 @@ static_library("cronet_base_feature") {
   ]
 }
 
-static_library("cronet_base_feature_unittest") {
+source_set("cronet_base_feature_unittest") {
   testonly = true
   sources = [ "cronet_base_feature_unittest.cc" ]
   deps = [
@@ -179,10 +181,26 @@ static_library("cronet_base_feature_unittest") {
   ]
 }
 
+generate_expired_histograms_array("cronet_expired_histograms_array") {
+  namespace = "cronet"
+  header_filename = "cronet_expired_histograms_array.h"
+  major_branch_date_filepath = "//chrome/MAJOR_BRANCH_DATE"
+  milestone_filepath = "//chrome/VERSION"
+  inputs = [
+    "//tools/metrics/histograms/metadata/cookie/histograms.xml",
+    "//tools/metrics/histograms/metadata/disk/histograms.xml",
+    "//tools/metrics/histograms/metadata/net/histograms.xml",
+    "//tools/metrics/histograms/metadata/others/histograms.xml",
+    "//tools/metrics/histograms/metadata/scheduler/histograms.xml",
+    "//tools/metrics/histograms/variants.xml",
+  ]
+}
+
 source_set("cronet_static") {
   deps = [
     ":base_feature_overrides_proto",
     ":cronet_base_feature",
+    ":cronet_expired_histograms_array",
     ":cronet_final_jni_source_set",
     ":cronet_jni_headers",
     "//base",
@@ -190,6 +208,7 @@ source_set("cronet_static") {
     "//components/cronet:cronet_version_header",
     "//components/cronet:metrics_util",
     "//components/cronet:request_context_config_proto",
+    "//components/metrics:expired_histograms_checker",
     "//components/prefs",
     "//net",
     "//third_party/boringssl",
@@ -1585,7 +1604,10 @@ shared_library("cronet_tests") {
   include_dirs = [ _cronet_version_header_include_dir ]
 
   configs -= [ "//build/config/android:hide_all_but_jni_onload" ]
-  configs += [ "//build/config/android:hide_all_but_jni" ]
+  configs += [
+    "//build/config/android:hide_all_but_jni",
+    "//third_party/jni_zero:jni_undefined_glob",
+  ]
 
   # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
   # enable the diagnostic by removing this line.
@@ -1595,6 +1617,8 @@ shared_library("cronet_tests") {
 android_resources("cronet_test_apk_resources") {
   testonly = true
   sources = [
+    "test/res/raw/quic_root_additional.pem",
+
     # TODO(crbug.com/40283951): Modify quicroot.pem to become a build time copy
     # of
     # net/data/ssl/certificates/cronet-quic-chain.pem.
@@ -1838,7 +1862,9 @@ android_library("cronet_javatests") {
     "test/javatests/src/org/chromium/net/impl/CronetLoggerTest.java",
     "test/javatests/src/org/chromium/net/impl/CronetManifestTest.java",
     "test/javatests/src/org/chromium/net/impl/CronetPccAuditLoggerTest.java",
+    "test/javatests/src/org/chromium/net/impl/DebugFlagsTest.java",
     "test/javatests/src/org/chromium/net/impl/NativeCronetProviderTest.java",
+    "test/javatests/src/org/chromium/net/impl/QuicLocalTrustAnchorsTest.java",
     "test/javatests/src/org/chromium/net/impl/UserAgentIntegrationTest.java",
     "test/javatests/src/org/chromium/net/impl/UserAgentTest.java",
     "test/javatests/src/org/chromium/net/impl/UserAgentTestUtil.java",
@@ -2419,6 +2445,9 @@ group("gn2bp_production_targets") {
     ":cronet_impl_native_java",
     ":httpengine_combine_proguard_flags",
   ]
+
+  # See //build/rust/crubit/assert_no_deps_on_rust_api_from_cpp.gni.
+  assert_no_deps = assert_no_deps_on_rust_api_from_cpp
 }
 
 group("gn2bp_test_targets") {
@@ -2435,6 +2464,9 @@ group("gn2bp_test_targets") {
     "//build/rust/tests/test_rust_static_library",
     "//net:net_unittests",
   ]
+
+  # See //build/rust/crubit/assert_no_deps_on_rust_api_from_cpp.gni.
+  assert_no_deps = assert_no_deps_on_rust_api_from_cpp
 }
 
 action("cronet_gn2bp_aosp_feedback_loop") {

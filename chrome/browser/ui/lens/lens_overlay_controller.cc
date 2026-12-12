@@ -26,6 +26,7 @@
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "build/branding_buildflags.h"
+#include "build/build_config.h"
 #include "chrome/browser/contextual_tasks/contextual_tasks_utils.h"
 #include "chrome/browser/lens/core/mojom/geometry.mojom.h"
 #include "chrome/browser/lens/core/mojom/lens_side_panel.mojom.h"
@@ -94,8 +95,6 @@
 #include "components/vector_icons/vector_icons.h"
 #include "components/viz/common/frame_timing_details.h"
 #include "components/zoom/zoom_controller.h"
-#include "content/public/browser/download_manager.h"
-#include "content/public/browser/download_request_utils.h"
 #include "content/public/browser/media_session.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
@@ -117,7 +116,6 @@
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/base/ui_base_features.h"
-#include "ui/base/webui/web_ui_util.h"
 #include "ui/base/window_open_disposition_utils.h"
 #include "ui/compositor/compositor.h"
 #include "ui/compositor/layer.h"
@@ -132,6 +130,10 @@
 #include "components/pdf/browser/pdf_document_helper.h"
 #include "pdf/mojom/pdf.mojom.h"
 #endif  // BUILDFLAG(ENABLE_PDF)
+
+#if BUILDFLAG(IS_MAC)
+#include "chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate_options.h"
+#endif  // BUILDFLAG(IS_MAC)
 
 namespace {
 
@@ -283,15 +285,6 @@ void LensOverlayController::CloseUI() {
             kClosedWithoutAccepting,
         invocation_source_);
   }
-}
-
-// static
-const std::u16string LensOverlayController::GetFilenameForURL(const GURL& url) {
-  if (!url.has_host() || url.HostIsIPAddress()) {
-    return u"screenshot.png";
-  }
-
-  return base::ASCIIToUTF16(base::StrCat({"screenshot_", url.host(), ".png"}));
 }
 
 void LensOverlayController::BindOverlay(
@@ -566,59 +559,6 @@ void LensOverlayController::RecordUkmAndTaskCompletionForLensOverlayInteraction(
 void LensOverlayController::RecordLensOverlaySemanticEvent(
     lens::mojom::SemanticEvent event) {
   GetLensQueryFlowRouter()->SendSemanticEventGen204IfEnabled(event);
-}
-
-void LensOverlayController::SaveAsImage(
-    lens::mojom::CenterRotatedBoxPtr region) {
-  if (!tab_->IsActivated()) {
-    return;
-  }
-  if (!initialization_data_ ||
-      initialization_data_->initial_screenshot_.drawsNothing()) {
-    return;
-  }
-  SkBitmap cropped = lens::CropBitmapToRegion(
-      initialization_data_->initial_screenshot_, std::move(region));
-  const GURL data_url = GURL(webui::GetBitmapDataUrl(cropped));
-  content::DownloadManager* download_manager =
-      tab_->GetBrowserWindowInterface()->GetProfile()->GetDownloadManager();
-  net::NetworkTrafficAnnotationTag traffic_annotation =
-      net::DefineNetworkTrafficAnnotation("lens_overlay_save", R"(
-      semantics {
-        sender: "Lens Overlay"
-        description:
-          "The user may capture a selection of the current screenshot in the "
-          "Lens overlay via a button in the overlay. The resulting image is "
-          "saved from a data URL to the disk on the local client."
-        trigger: "User clicks 'Save as image' in the Lens Overlay after "
-           "activating the Lens Overlay and making a selection on the "
-           "screenshot."
-        data: "A capture of a portion of a screenshot of the current page."
-        destination: LOCAL
-        last_reviewed: "2024-08-23"
-        user_data {
-          type: WEB_CONTENT
-        }
-        internal {
-          contacts {
-            owners: "//chrome/browser/ui/lens/OWNERS"
-          }
-        }
-      }
-      policy {
-        cookies_allowed: NO
-        setting:
-          "No user-visible setting for this feature. Configured via Finch."
-        policy_exception_justification:
-          "This is not a network request."
-      })");
-  std::unique_ptr<download::DownloadUrlParameters> params =
-      content::DownloadRequestUtils::CreateDownloadForWebContentsMainFrame(
-          overlay_web_view_->GetWebContents(), data_url, traffic_annotation);
-  params->set_prompt(true);
-  params->set_suggested_name(
-      GetFilenameForURL(tab_->GetContents()->GetLastCommittedURL()));
-  download_manager->DownloadUrl(std::move(params));
 }
 
 void LensOverlayController::FetchSupportedLanguages(
@@ -1362,6 +1302,20 @@ bool LensOverlayController::IsSelectedRegionOnlyMode() {
   return GetLensQueryFlowRouter() &&
          GetLensQueryFlowRouter()->context_upload_mode() ==
              lens::LensQueryFlowRouter::ContextUploadMode::kSelectedRegionOnly;
+}
+
+std::unique_ptr<content::WebContents>
+LensOverlayController::CreateOverlayWebContents() {
+  std::unique_ptr<content::WebContents> contents =
+      OverlayBaseController::CreateOverlayWebContents();
+#if BUILDFLAG(IS_MAC)
+  // TODO(crbug.com/399119513): Move to `OverlayBaseController` once
+  // `glic::SelectionOverlayController` is verified with `BrowserUIDefaults()`.
+  ChromeRenderWidgetHostViewMacDelegateOptions::Set(
+      contents.get(),
+      ChromeRenderWidgetHostViewMacDelegateOptions::BrowserUIDefaults());
+#endif  // BUILDFLAG(IS_MAC)
+  return contents;
 }
 
 GURL LensOverlayController::GetInitialURL() {

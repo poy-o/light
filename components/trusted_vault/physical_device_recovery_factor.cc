@@ -8,6 +8,7 @@
 #include "components/trusted_vault/proto_string_bytes_conversion.h"
 #include "components/trusted_vault/securebox.h"
 #include "components/trusted_vault/trusted_vault_connection.h"
+#include "components/trusted_vault/trusted_vault_key_and_version.h"
 
 namespace trusted_vault {
 
@@ -146,7 +147,7 @@ void PhysicalDeviceRecoveryFactor::AttemptRecovery(
   std::unique_ptr<TrustedVaultConnection::Request> request =
       connection_->DownloadNewKeys(
           primary_account_, security_domain_id,
-          TrustedVaultKeyAndVersion(vault_keys.back(), last_vault_key_version),
+          GetTrustedVaultKeysWithVersions(vault_keys, last_vault_key_version),
           std::move(key_pair),
           // `this` outlives `ongoing_recoveries_`.
           base::BindOnce(&PhysicalDeviceRecoveryFactor::OnKeysDownloaded,
@@ -239,12 +240,8 @@ PhysicalDeviceRecoveryFactor::MaybeRegister(SecurityDomainId security_domain_id,
         });
   }
 
-  if (ongoing_registrations_.contains(security_domain_id)) {
-    // Cancel ongoing request before starting a new one.
-    FulfillOngoingRegistrationWithFailure(
-        security_domain_id,
-        TrustedVaultRegistrationStatus::kRegistrationCancelled);
-  }
+  // Cancel ongoing request before starting a new one.
+  CancelOngoingRegistrations(security_domain_id);
 
   std::vector<std::vector<uint8_t>> vault_keys =
       key_storage_->GetVaultKeys(primary_account_.gaia, security_domain_id);
@@ -278,6 +275,15 @@ PhysicalDeviceRecoveryFactor::MaybeRegister(SecurityDomainId security_domain_id,
                    kAttemptingRegistrationWithExistingKeyPair
              : TrustedVaultRecoveryFactorRegistrationStateForUMA::
                    kAttemptingRegistrationWithNewKeyPair;
+}
+
+void PhysicalDeviceRecoveryFactor::CancelOngoingRegistrations(
+    SecurityDomainId security_domain_id) {
+  if (ongoing_registrations_.contains(security_domain_id)) {
+    FulfillOngoingRegistrationWithFailure(
+        security_domain_id,
+        TrustedVaultRegistrationStatus::kRegistrationCancelled);
+  }
 }
 
 void PhysicalDeviceRecoveryFactor::OnKeysDownloaded(

@@ -1294,6 +1294,8 @@ data/accessibility/aria/aria-activedescendant-reference-target.html
 data/accessibility/aria/aria-activedescendant-target-id-change-expected-blink.txt
 data/accessibility/aria/aria-activedescendant-target-id-change.html
 data/accessibility/aria/aria-activedescendant.html
+data/accessibility/aria/aria-alert-empty-expected-mac.txt
+data/accessibility/aria/aria-alert-empty.html
 data/accessibility/aria/aria-alert-expected-android-assist-data.txt
 data/accessibility/aria/aria-alert-expected-android-external.txt
 data/accessibility/aria/aria-alert-expected-android.txt
@@ -2204,6 +2206,14 @@ data/accessibility/aria/aria-option-expected-auralinux.txt
 data/accessibility/aria/aria-option-expected-blink.txt
 data/accessibility/aria/aria-option-expected-mac.txt
 data/accessibility/aria/aria-option-expected-win.txt
+data/accessibility/aria/aria-option-with-aria-checked-expected-android-external.txt
+data/accessibility/aria/aria-option-with-aria-checked-expected-android.txt
+data/accessibility/aria/aria-option-with-aria-checked-expected-auralinux.txt
+data/accessibility/aria/aria-option-with-aria-checked-expected-blink.txt
+data/accessibility/aria/aria-option-with-aria-checked-expected-mac.txt
+data/accessibility/aria/aria-option-with-aria-checked-expected-uia-win.txt
+data/accessibility/aria/aria-option-with-aria-checked-expected-win.txt
+data/accessibility/aria/aria-option-with-aria-checked.html
 data/accessibility/aria/aria-option.html
 data/accessibility/aria/aria-orientation-expected-android-assist-data.txt
 data/accessibility/aria/aria-orientation-expected-android-external.txt
@@ -3310,6 +3320,8 @@ data/accessibility/event/aria-checked-changed-expected-android.txt
 data/accessibility/event/aria-checked-changed-expected-auralinux.txt
 data/accessibility/event/aria-checked-changed-expected-uia-win.txt
 data/accessibility/event/aria-checked-changed-expected-win.txt
+data/accessibility/event/aria-checked-changed-on-option-expected-mac.txt
+data/accessibility/event/aria-checked-changed-on-option.html
 data/accessibility/event/aria-checked-changed.html
 data/accessibility/event/aria-combo-box-autocomplete-both-expected-android.txt
 data/accessibility/event/aria-combo-box-autocomplete-both.html
@@ -7371,6 +7383,8 @@ data/accessibility/mac/text-operation/ax-text-operation-select-expected.txt
 data/accessibility/mac/text-operation/ax-text-operation-select.html
 data/accessibility/mac/text-operation/ax-text-operation-uppercase-expected.txt
 data/accessibility/mac/text-operation/ax-text-operation-uppercase.html
+data/accessibility/mac/textmarker/ax-index-for-text-marker-expected.txt
+data/accessibility/mac/textmarker/ax-index-for-text-marker.html
 data/accessibility/mac/textmarker/ax-line-text-marker-range-for-text-marker-expected.txt
 data/accessibility/mac/textmarker/ax-line-text-marker-range-for-text-marker.html
 data/accessibility/mac/textmarker/ax-next-word-end-text-marker-for-text-marker-expected.txt
@@ -8837,7 +8851,6 @@ data/media/canplaytype_test.html
 data/media/canplaytype_test.js
 data/media/canvas_capture.html
 data/media/canvas_capture_color.html
-data/media/datachannel_test.html
 data/media/frame_size_change-av-enc-v.webm
 data/media/fullscreen.html
 data/media/getusermedia-real-webcam.html
@@ -8931,6 +8944,7 @@ data/navigation_controller/beforeunload_replacestate_2.html
 data/navigation_controller/client_redirect.html
 data/navigation_controller/client_redirect_fragment.html
 data/navigation_controller/client_redirect_server.html
+data/navigation_controller/cross_site_srcdoc_and_nocontent_iframes.html
 data/navigation_controller/dynamic_iframe.html
 data/navigation_controller/form.html
 data/navigation_controller/hash_anchor_with_iframe.html

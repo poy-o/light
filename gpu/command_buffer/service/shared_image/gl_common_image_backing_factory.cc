@@ -120,7 +120,6 @@ GLCommonImageBackingFactory::GLCommonImageBackingFactory(
   texture_usage_angle_ = feature_info->feature_flags().angle_texture_usage;
   bool enable_texture_storage =
       feature_info->feature_flags().ext_texture_storage;
-  const gles2::Validators* validators = feature_info->validators();
   for (auto format : viz::SinglePlaneFormat::kAll) {
     // BG5_565 is not supported for historical reasons.
     if (format == viz::SinglePlaneFormat::kBGR_565) {
@@ -148,20 +147,24 @@ GLCommonImageBackingFactory::GLCommonImageBackingFactory(
                           gl_format_caps_.ext_texture_rg()));
     const bool supports_data_type =
         (gl_type == GL_HALF_FLOAT && at_least_es3) ||
-        validators->pixel_type.IsValid(gl_type);
+        std::ranges::contains(gl_format_caps_.valid_pixel_types(), gl_type);
     const bool supports_internal_format =
         es3_half_float_available ||
-        validators->texture_internal_format.IsValid(image_internal_format);
+        std::ranges::contains(gl_format_caps_.valid_texture_internal_formats(),
+                              image_internal_format);
     const bool supports_storage_internal_format =
         es3_half_float_available ||
-        validators->texture_internal_format_storage.IsValid(
+        std::ranges::contains(
+            gl_format_caps_.valid_texture_storage_internal_formats(),
             format_desc.storage_internal_format);
 
     const bool uncompressed_format_valid =
         supports_internal_format &&
-        validators->texture_format.IsValid(gl_format);
-    const bool compressed_format_valid =
-        validators->compressed_texture_format.IsValid(image_internal_format);
+        std::ranges::contains(gl_format_caps_.valid_texture_formats(),
+                              gl_format);
+    const bool compressed_format_valid = std::ranges::contains(
+        gl_format_caps_.valid_compressed_texture_formats(),
+        image_internal_format);
 
     if (!(uncompressed_format_valid || compressed_format_valid) ||
         !supports_data_type) {
@@ -170,22 +173,11 @@ GLCommonImageBackingFactory::GLCommonImageBackingFactory(
 
     FormatInfo& info = supported_formats_[format];
     info.is_compressed = compressed_format_valid;
-    info.gl_format = gl_format;
-    info.gl_type = gl_type;
-    info.swizzle =
-        gles2::TextureManager::GetCompatibilitySwizzle(feature_info, gl_format);
-    info.image_internal_format = gles2::TextureManager::AdjustTexInternalFormat(
-        feature_info, image_internal_format, gl_type);
-    info.storage_internal_format = format_desc.storage_internal_format;
-    info.adjusted_format =
-        gles2::TextureManager::AdjustTexFormat(feature_info, gl_format);
+    info.desc = format_desc;
 
     if (enable_texture_storage && !info.is_compressed &&
         supports_storage_internal_format) {
       info.supports_storage = true;
-      info.adjusted_storage_internal_format =
-          gles2::TextureManager::AdjustTexStorageFormat(
-              feature_info, info.storage_internal_format);
     }
   }
 }
@@ -231,7 +223,7 @@ bool GLCommonImageBackingFactory::CanCreateTexture(
     const char* error_message = "unspecified";
     if (!gles2::ValidateCompressedTexDimensions(
             target, /*level=*/0, size.width(), size.height(), /*depth=*/1,
-            format_info.image_internal_format, &error_message)) {
+            format_info.desc.image_internal_format, &error_message)) {
       DVLOG(2) << "CreateSharedImage: "
                   "ValidateCompressedTexDimensionsFailed with error: "
                << error_message;
@@ -241,7 +233,8 @@ bool GLCommonImageBackingFactory::CanCreateTexture(
     GLsizei bytes_required = 0;
     if (!gles2::GetCompressedTexSizeInBytes(
             /*function_name=*/nullptr, size.width(), size.height(),
-            /*depth=*/1, format_info.image_internal_format, &bytes_required,
+            /*depth=*/1, format_info.desc.image_internal_format,
+            &bytes_required,
             /*error_state=*/nullptr)) {
       DVLOG(2) << "CreateSharedImage: Unable to compute required size for "
                   "initial texture upload.";
@@ -264,9 +257,10 @@ bool GLCommonImageBackingFactory::CanCreateTexture(
     uint32_t unpadded_row_size = 0u;
     uint32_t padded_row_size = 0u;
     if (!gles2::GLES2Util::ComputeImageDataSizes(
-            size.width(), size.height(), /*depth=*/1, format_info.gl_format,
-            format_info.gl_type, /*alignment=*/4, &bytes_required,
-            &unpadded_row_size, &padded_row_size)) {
+            size.width(), size.height(), /*depth=*/1,
+            format_info.desc.data_format, format_info.desc.data_type,
+            /*alignment=*/4, &bytes_required, &unpadded_row_size,
+            &padded_row_size)) {
       LOG(ERROR) << "CreateSharedImage: Unable to compute required size for "
                     "initial texture upload.";
       return false;

@@ -20,11 +20,11 @@
 #include "base/timer/timer.h"
 #include "build/build_config.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/screen_ai/ocr_service_handler.h"
-#include "chrome/browser/screen_ai/ocr_service_handler_factory.h"
 #include "chrome/browser/screen_ai/screen_ai_install_state.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/test/base/in_process_browser_test.h"
+#include "components/accessibility/ocr/ocr_service_handler.h"
+#include "components/accessibility/ocr/ocr_service_handler_factory.h"
 #include "components/metrics/content/subprocess_metrics_provider.h"
 #include "content/public/test/browser_test.h"
 #include "services/screen_ai/buildflags/buildflags.h"
@@ -63,7 +63,7 @@ constexpr base::TimeDelta kServiceIdleCheckingDelay = base::Seconds(3);
 #if ENABLE_SCREEN_AI_LIBRARY_BROWSERTESTS && !BUILDFLAG(USE_FAKE_SCREEN_AI)
 // LINT.IfChange(kResourceMeasurementInterval)
 constexpr base::TimeDelta kResourceMeasurementInterval = base::Seconds(1);
-// LINT.ThenChange(//chrome/browser/screen_ai/resource_monitor.cc:kSampleInterval)
+// LINT.ThenChange(//components/accessibility/screen_ai/resource_monitor.cc:kSampleInterval)
 #endif
 
 using ::testing::ElementsAre;

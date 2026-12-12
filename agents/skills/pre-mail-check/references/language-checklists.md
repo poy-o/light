@@ -13,8 +13,9 @@ Load only the sections matching files touched by the diff.
   math (`base::CheckedNumeric`).
 - **Concurrency:** Check `SEQUENCE_CHECKER`, `base::BindOnce` / `Unretained`
   lifetimes, and task runner affinity.
-- **Style:** Follow `//styleguide/c++/c++.md` (`const`, `std::string_view`,
-  early returns, `#include` what you use).
+- **Style:** Follow `//styleguide/c++/c++.md` and
+  `//styleguide/c++/c++-dos-and-donts.md` (`const`, `std::string_view`, early
+  returns, `#include` what you use).
 
 ## Mojo IPC (`*.mojom`, `*_mojom_traits.*`)
 
@@ -29,9 +30,10 @@ Load only the sections matching files touched by the diff.
 
 ## TypeScript & WebUI (`*.ts`, `*.html`, `*.css`, `*.js`)
 
-- Prefer TypeScript and Lit (`//docs/webui/webui_using_lit.md`) over legacy raw
-  JS or Polymer for new code; check strict nullability, Trusted Types / XSS
-  sinks, and WebUI Mocha test coverage.
+- Prefer TypeScript and Lit (`//docs/webui/webui_lit_style_guide.md`,
+  `//docs/webui/webui_using_lit.md`) over legacy raw JS or Polymer for new code;
+  check strict nullability, Trusted Types / XSS sinks, and WebUI Mocha test
+  coverage.
 
 ## Rust (`*.rs`)
 

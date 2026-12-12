@@ -42,6 +42,7 @@ component("bindings_base") {
   sources = [
     "array_data_view.h",
     "array_traits.h",
+    "array_traits_enum_set.h",
     "array_traits_span.h",
     "array_traits_stl.h",
     "associated_group.h",
@@ -133,6 +134,7 @@ component("bindings_base") {
     "struct_traits.h",
     "type_converter.h",
     "union_traits.h",
+    "unverified.h",
     "urgent_message_scope.cc",
     "urgent_message_scope.h",
   ]
@@ -157,7 +159,8 @@ component("bindings_base") {
   }
 }
 
-component("bindings") {
+component("bindings_impl") {
+  output_name = "bindings"
   sources = [
     "associated_interface_ptr_info.h",
     "associated_receiver.h",
@@ -286,7 +289,20 @@ component("bindings") {
     "//mojo/core/embedder",
   ]
 
+  visibility = [ ":bindings" ]
+
   defines = [ "IS_MOJO_CPP_BINDINGS_IMPL" ]
+}
+
+group("bindings") {
+  # Re-export everything that should be accessible to all mojom targets.
+  public_deps = [
+    ":bindings_base",
+    ":bindings_impl",
+    ":struct_traits",
+    "//mojo/public/cpp/system",
+    "//mojo/public/interfaces/bindings",
+  ]
 }
 
 source_set("struct_traits") {

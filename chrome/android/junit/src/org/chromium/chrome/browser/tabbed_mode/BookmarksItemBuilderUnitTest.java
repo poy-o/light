@@ -33,9 +33,9 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
-import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
+import org.mockito.quality.Strictness;
 
 import org.chromium.base.Callback;
 import org.chromium.base.ContextUtils;
@@ -49,7 +49,6 @@ import org.chromium.chrome.browser.app.appmenu.AppMenuItemTheme;
 import org.chromium.chrome.browser.bookmarks.BookmarkImageFetcher;
 import org.chromium.chrome.browser.bookmarks.BookmarkUtils;
 import org.chromium.chrome.browser.bookmarks.FakeBookmarkModel;
-import org.chromium.chrome.browser.bookmarks.bar.BookmarkBarConstants;
 import org.chromium.chrome.browser.bookmarks.bar.BookmarkBarUtils;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.preferences.Pref;
@@ -65,7 +64,6 @@ import org.chromium.components.bookmarks.BookmarkId;
 import org.chromium.components.bookmarks.BookmarkItem;
 import org.chromium.components.prefs.PrefService;
 import org.chromium.components.user_prefs.UserPrefs;
-import org.chromium.components.user_prefs.UserPrefsJni;
 import org.chromium.ui.modelutil.MVCListAdapter.ListItem;
 import org.chromium.url.JUnitTestGURLs;
 
@@ -76,24 +74,20 @@ import java.util.List;
 @RunWith(BaseRobolectricTestRunner.class)
 @EnableFeatures({ChromeFeatureList.SUBMENUS_IN_APP_MENU})
 public class BookmarksItemBuilderUnitTest {
-    @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
+    @Rule
+    public final MockitoRule mMockitoRule = MockitoJUnit.rule().strictness(Strictness.STRICT_STUBS);
 
     private Context mContext;
     @Mock private AppMenuItemTheme mAppMenuItemTheme;
     @Mock private TabModelSelector mTabModelSelector;
+    @Mock private TabModel mTabModel;
     @Mock private Profile mProfile;
     private FakeBookmarkModel mBookmarkModel;
     @Mock private Tab mTab;
 
     @Mock private BookmarkImageFetcher mBookmarkImageFetcher;
 
-    @Mock
-    @SuppressWarnings("MockNotUsedInProduction")
-    private PrefService mPrefService;
-
-    @Mock
-    @SuppressWarnings("MockNotUsedInProduction")
-    private UserPrefs.Natives mUserPrefsNatives;
+    private final PrefService mPrefService = PrefService.createForTesting();
 
     private BookmarksItemBuilder mBookmarksItemBuilder;
 
@@ -103,12 +97,7 @@ public class BookmarksItemBuilderUnitTest {
                 new ContextThemeWrapper(
                         ContextUtils.getApplicationContext(), R.style.Theme_BrowserUI_DayNight);
 
-        TabModel tabModel = Mockito.mock(TabModel.class);
-        when(mTabModelSelector.getCurrentModel()).thenReturn(tabModel);
-        when(mTabModelSelector.getModel(false)).thenReturn(tabModel);
-        when(tabModel.getProfile()).thenReturn(mProfile);
-        when(mTabModelSelector.isTabStateInitialized()).thenReturn(true);
-        when(mProfile.getOriginalProfile()).thenReturn(mProfile);
+        when(mTabModel.getProfile()).thenReturn(mProfile);
 
         mBookmarkModel = FakeBookmarkModel.createModel();
         mBookmarkModel.setEditBookmarksEnabled(true);
@@ -121,8 +110,7 @@ public class BookmarksItemBuilderUnitTest {
         mBookmarkModel.addBookmark(folderId, 0, "Bookmark in folder 1", JUnitTestGURLs.URL_3);
         mBookmarkModel.addBookmark(folderId, 1, "Bookmark in folder 2", JUnitTestGURLs.SEARCH_URL);
 
-        UserPrefsJni.setInstanceForTesting(mUserPrefsNatives);
-        when(mUserPrefsNatives.get(mProfile)).thenReturn(mPrefService);
+        UserPrefs.setPrefServiceForTesting(mProfile, mPrefService);
 
         mBookmarksItemBuilder =
                 new BookmarksItemBuilder(
@@ -141,6 +129,11 @@ public class BookmarksItemBuilderUnitTest {
         DeviceInfo.setIsDesktopForTesting(true);
     }
 
+    private void setUpCurrentModelProfile() {
+        when(mTabModelSelector.getCurrentModel()).thenReturn(mTabModel);
+        when(mProfile.getOriginalProfile()).thenReturn(mProfile);
+    }
+
     private void verifyToggleItemTitle(int expectedTitleResId) {
         ListItem bookmarksParent = mBookmarksItemBuilder.buildBookmarksParentItem(mTab);
         assertNotNull(bookmarksParent);
@@ -156,48 +149,41 @@ public class BookmarksItemBuilderUnitTest {
     @Test
     @EnableFeatures({ChromeFeatureList.SUBMENUS_IN_APP_MENU})
     public void testToggleBookmarksBarMenuItemString_Desktop() {
+        setUpCurrentModelProfile();
         when(mTab.getUrl()).thenReturn(JUnitTestGURLs.EXAMPLE_URL);
 
         DeviceInfo.setIsDesktopForTesting(true);
 
         // Bookmark bar is visible.
-        when(mPrefService.getBoolean(Pref.SHOW_BOOKMARK_BAR)).thenReturn(true);
+        mPrefService.setBoolean(Pref.SHOW_BOOKMARK_BAR, true);
         verifyToggleItemTitle(R.string.menu_hide_bookmarks_bar);
 
         // Bookmark bar is hidden.
-        when(mPrefService.getBoolean(Pref.SHOW_BOOKMARK_BAR)).thenReturn(false);
+        mPrefService.setBoolean(Pref.SHOW_BOOKMARK_BAR, false);
         verifyToggleItemTitle(R.string.menu_show_bookmarks_bar);
     }
 
     @Test
     @EnableFeatures({ChromeFeatureList.SUBMENUS_IN_APP_MENU})
     public void testToggleBookmarksBarMenuItemString_NonDesktop() {
+        setUpCurrentModelProfile();
         when(mTab.getUrl()).thenReturn(JUnitTestGURLs.EXAMPLE_URL);
 
         DeviceInfo.setIsDesktopForTesting(false);
 
-        // Ensure no policy overrides.
-        when(mPrefService.isManagedPreference(Pref.SHOW_BOOKMARK_BAR)).thenReturn(false);
-        when(mPrefService.hasRecommendation(Pref.SHOW_BOOKMARK_BAR)).thenReturn(false);
-
-        // Bookmark bar is visible (via SharedPreferences).
-        ContextUtils.getAppSharedPreferences()
-                .edit()
-                .putBoolean(BookmarkBarConstants.BOOKMARK_BAR_SHOW_BOOKMARK_BAR, true)
-                .apply();
+        // Bookmark bar is visible (via the device pref).
+        mPrefService.setBoolean(Pref.BOOKMARK_BAR_DEVICE_SHOW_BOOKMARK_BAR, true);
         verifyToggleItemTitle(R.string.menu_hide_bookmarks_bar);
 
-        // Bookmark bar is hidden (via SharedPreferences).
-        ContextUtils.getAppSharedPreferences()
-                .edit()
-                .putBoolean(BookmarkBarConstants.BOOKMARK_BAR_SHOW_BOOKMARK_BAR, false)
-                .apply();
+        // Bookmark bar is hidden (via the device pref).
+        mPrefService.setBoolean(Pref.BOOKMARK_BAR_DEVICE_SHOW_BOOKMARK_BAR, false);
         verifyToggleItemTitle(R.string.menu_show_bookmarks_bar);
     }
 
     @Test
     @EnableFeatures({ChromeFeatureList.SUBMENUS_IN_APP_MENU})
     public void testBookmarkMenu_NoBookmarks() {
+        setUpCurrentModelProfile();
         mBookmarkModel.removeAllUserBookmarks();
         when(mTab.getUrl()).thenReturn(JUnitTestGURLs.EXAMPLE_URL);
 
@@ -229,6 +215,7 @@ public class BookmarksItemBuilderUnitTest {
     @Test
     @EnableFeatures({ChromeFeatureList.SUBMENUS_IN_APP_MENU})
     public void testBookmarkMenu_NestedFolders() {
+        setUpCurrentModelProfile();
         BookmarkId folderId =
                 mBookmarkModel.addFolder(mBookmarkModel.getDesktopFolderId(), 0, "Folder 2");
         mBookmarkModel.addBookmark(folderId, 0, "Bookmark 1", JUnitTestGURLs.URL_1);
@@ -308,6 +295,7 @@ public class BookmarksItemBuilderUnitTest {
     @Test
     @EnableFeatures({ChromeFeatureList.SUBMENUS_IN_APP_MENU})
     public void testBookmarkMenu_EmptyFolder() {
+        setUpCurrentModelProfile();
         mBookmarkModel.addFolder(mBookmarkModel.getDesktopFolderId(), 0, "Empty Folder");
 
         when(mTab.getUrl()).thenReturn(JUnitTestGURLs.EXAMPLE_URL);
@@ -350,6 +338,7 @@ public class BookmarksItemBuilderUnitTest {
     @EnableFeatures({ChromeFeatureList.SUBMENUS_IN_APP_MENU})
     @SuppressWarnings("unchecked")
     public void testBookmarkMenu_Favicons() {
+        setUpCurrentModelProfile();
         BookmarkId bookmarkId = mBookmarkModel.getChildAt(mBookmarkModel.getDesktopFolderId(), 0);
         BookmarkItem bookmarkItem = mBookmarkModel.getBookmarkById(bookmarkId);
 
@@ -388,6 +377,7 @@ public class BookmarksItemBuilderUnitTest {
 
     @Test
     public void testReadingListMenuItem_Supported() {
+        setUpCurrentModelProfile();
         BookmarkUtils.setReadingListSupportedForTesting(true);
         when(mTab.getUrl()).thenReturn(JUnitTestGURLs.EXAMPLE_URL);
 
@@ -407,6 +397,7 @@ public class BookmarksItemBuilderUnitTest {
 
     @Test
     public void testReadingListMenuItem_NotSupported() {
+        setUpCurrentModelProfile();
         BookmarkUtils.setReadingListSupportedForTesting(false);
         when(mTab.getUrl()).thenReturn(JUnitTestGURLs.EXAMPLE_URL);
 
@@ -427,6 +418,7 @@ public class BookmarksItemBuilderUnitTest {
     @Test
     @EnableFeatures({ChromeFeatureList.SUBMENUS_IN_APP_MENU, ChromeFeatureList.BOOKMARKS_BAR_NTP})
     public void testBookmarkBarVisibilityParentItem() {
+        when(mTabModelSelector.getModel(false)).thenReturn(mTabModel);
         when(mTab.getUrl()).thenReturn(JUnitTestGURLs.EXAMPLE_URL);
 
         // 1. When bookmark bar is set to hidden: "Always hide" has checkmark, "Always show" has

@@ -298,6 +298,11 @@ TEST(GlicInvokeMetricsTest, InvokeTerminatedHasClientLoadErrorReason) {
       {ClientLoadErrorReason::kClientLoadTimeoutBeforeOnload, 25},
       {ClientLoadErrorReason::kClientLoadTimeoutAfterOnload, 26},
       {ClientLoadErrorReason::kProviderSwitchNotice, 27},
+      {ClientLoadErrorReason::kGuestOriginBlockedGuestOrigin, 28},
+      {ClientLoadErrorReason::kGuestOriginBlockedNonHttp, 29},
+      {ClientLoadErrorReason::kGuestOriginBlockedGoogleDomain, 30},
+      {ClientLoadErrorReason::kGuestErrorPage, 31},
+      {ClientLoadErrorReason::kAssistantChoicePrompt, 32},
   };
   static_assert(std::size(kCases) ==
                 static_cast<size_t>(ClientLoadErrorReason::kMaxValue) + 1);
@@ -680,6 +685,7 @@ TEST_F(GlicInvokeMetricsCuiTrackerTest, ErrorsResolveTheMappedOutcome) {
       {GlicInvokeError::kInstanceDestroyedBlankInstanceClosed,
        GlicCuiOutcome::kAbandoned},
       {GlicInvokeError::kSignInRequired, GlicCuiOutcome::kAbandoned},
+      {GlicInvokeError::kInstanceHibernated, GlicCuiOutcome::kUnknownCancel},
       {GlicInvokeError::kClientLoadError, GlicCuiOutcome::kFailed},
       {GlicInvokeError::kProfileNotEnabled, GlicCuiOutcome::kFailed},
   };

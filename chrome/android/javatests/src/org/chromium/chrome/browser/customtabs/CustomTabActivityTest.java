@@ -54,8 +54,10 @@ import android.provider.Browser;
 import android.util.DisplayMetrics;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.view.WindowManager;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.ImageButton;
 import android.widget.RemoteViews;
 import android.widget.TextView;
@@ -116,7 +118,6 @@ import org.chromium.base.test.util.CriteriaNotSatisfiedException;
 import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Feature;
-import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.base.test.util.MinAndroidSdkLevel;
@@ -126,11 +127,13 @@ import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.IntentHandler;
 import org.chromium.chrome.browser.WarmupManager;
+import org.chromium.chrome.browser.app.tab_activity_glue.ReparentingTask;
 import org.chromium.chrome.browser.browserservices.SessionDataHolder;
 import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider;
 import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider.CustomTabsUiType;
 import org.chromium.chrome.browser.browserservices.intents.SessionHolder;
 import org.chromium.chrome.browser.browserservices.verification.ChromeOriginVerifier;
+import org.chromium.chrome.browser.compositor.CompositorViewHolder;
 import org.chromium.chrome.browser.compositor.layouts.Layout;
 import org.chromium.chrome.browser.contextmenu.ContextMenuCoordinator;
 import org.chromium.chrome.browser.customtabs.CustomTabActivityLifecycleUmaTracker.ClientIdentifierType;
@@ -163,6 +166,7 @@ import org.chromium.chrome.browser.tab.TabCreationState;
 import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.chrome.browser.tab.TabObserver;
 import org.chromium.chrome.browser.tab.TabTestUtils;
+import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelObserver;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.test.ScreenShooter;
@@ -180,6 +184,7 @@ import org.chromium.chrome.test.transit.page.CctPageStation;
 import org.chromium.chrome.test.transit.page.ReferrerCondition;
 import org.chromium.chrome.test.util.ActivityTestUtils;
 import org.chromium.chrome.test.util.ChromeTabUtils;
+import org.chromium.chrome.test.util.EdgeToEdgeTestUtils;
 import org.chromium.chrome.test.util.browser.contextmenu.ContextMenuUtils;
 import org.chromium.components.browser_ui.widget.CoordinatorLayoutForPointer;
 import org.chromium.components.browser_ui.widget.TintedDrawable;
@@ -187,6 +192,7 @@ import org.chromium.components.browser_ui.widget.gesture.BackPressHandler;
 import org.chromium.components.browser_ui.widget.gesture.OnSystemNavigationObserver;
 import org.chromium.components.content_settings.CookieControlsMode;
 import org.chromium.components.embedder_support.util.Origin;
+import org.chromium.components.externalauth.ExternalAuthUtils;
 import org.chromium.components.page_info.PageInfoController;
 import org.chromium.components.prefs.PrefService;
 import org.chromium.components.user_prefs.UserPrefs;
@@ -505,12 +511,6 @@ public class CustomTabActivityTest {
     @Test
     @SmallTest
     @Feature({"StatusBar"})
-    // TODO(crbug.com/428281172): Do not read color from system window bars on B+.
-    @DisableIf.Build(
-            sdk_is_greater_than = Build.VERSION_CODES.VANILLA_ICE_CREAM,
-            message = "crbug.com/428281172")
-    // TODO(crbug.com/428281172): Reads color from the window; does not work with e2e everywhere.
-    @DisableFeatures(ChromeFeatureList.EDGE_TO_EDGE_EVERYWHERE)
     public void testToolbarColor() {
         Intent intent = createMinimalCustomTabIntent();
         final int expectedColor = Color.RED;
@@ -530,9 +530,8 @@ public class CustomTabActivityTest {
                         .shouldEmphasizeHttpsScheme());
         // Status bar color is constantly black on automotive. See b/285208454.
         int expectedStatusBarColor = DeviceInfo.isAutomotive() ? Color.BLACK : expectedColor;
-        assertEquals(
-                expectedStatusBarColor,
-                mCustomTabActivityTestRule.getActivity().getWindow().getStatusBarColor());
+        EdgeToEdgeTestUtils.assertStatusBarColor(
+                mCustomTabActivityTestRule.getActivity(), expectedStatusBarColor);
         // TODO(crbug.com/40588353): Use helper class to determine whether dark status icons
         // are supported.
 
@@ -558,7 +557,6 @@ public class CustomTabActivityTest {
     @Test
     @SmallTest
     @EnableFeatures({ChromeFeatureList.ENABLE_DISCOUNT_INFO_API})
-    @DisableIf.Device(DeviceFormFactor.DESKTOP) // TODO(crbug.com/572881868): Re-enable.
     public void testOptionalButton_SupportedTypes() {
         Intent intent = createMinimalCustomTabIntent();
         mCustomTabActivityTestRule.startCustomTabActivityWithIntent(intent);
@@ -689,22 +687,12 @@ public class CustomTabActivityTest {
         Assert.assertTrue(IntentHandler.wasIntentSenderChrome(intent));
 
         ArrayList<Bundle> toolbarItems = new ArrayList<>(2);
-        final PendingIntent pi1 =
-                PendingIntent.getBroadcast(
-                        ApplicationProvider.getApplicationContext(),
-                        0,
-                        new Intent(),
-                        IntentUtils.getPendingIntentMutabilityFlag(true));
+        final PendingIntent pi1 = CustomTabsIntentTestUtils.createMutableBroadcastPendingIntent(0);
         final OnFinishedForTest onFinished1 = new OnFinishedForTest(pi1);
         toolbarItems.add(
                 CustomTabsIntentTestUtils.makeToolbarItemBundle(
                         expectedIcon1, "Good test", pi1, sIdToIncrement++));
-        final PendingIntent pi2 =
-                PendingIntent.getBroadcast(
-                        ApplicationProvider.getApplicationContext(),
-                        1,
-                        new Intent(),
-                        IntentUtils.getPendingIntentMutabilityFlag(true));
+        final PendingIntent pi2 = CustomTabsIntentTestUtils.createMutableBroadcastPendingIntent(1);
         assertThat(pi2, not(equalTo(pi1)));
         final OnFinishedForTest onFinished2 = new OnFinishedForTest(pi2);
         toolbarItems.add(
@@ -776,9 +764,6 @@ public class CustomTabActivityTest {
      */
     @Test
     @SmallTest
-    @DisableIf.Build(
-            sdk_is_greater_than = Build.VERSION_CODES.TIRAMISU,
-            message = "crbug.com/350394860")
     public void testActionButtonBadRatio() {
         Bitmap expectedIcon = createTestBitmap(60, 20);
         Intent intent = createMinimalCustomTabIntent();
@@ -801,9 +786,6 @@ public class CustomTabActivityTest {
 
     @Test
     @SmallTest
-    @DisableIf.Build(
-            sdk_is_greater_than = Build.VERSION_CODES.TIRAMISU,
-            message = "crbug.com/350394860")
     public void testBottomBar() {
         final int numItems = 3;
         final Bitmap expectedIcon = createTestBitmap(48, 24);
@@ -896,9 +878,6 @@ public class CustomTabActivityTest {
     @Test
     @SmallTest
     @Feature({"UiCatalogue"})
-    @DisableIf.Build(
-            sdk_is_greater_than = Build.VERSION_CODES.TIRAMISU,
-            message = "crbug.com/350394860")
     public void testRemoteViews() {
         Intent intent = createMinimalCustomTabIntent();
 
@@ -918,12 +897,7 @@ public class CustomTabActivityTest {
         remoteViews.setImageViewResource(R.id.icon, R.drawable.ic_email_googblue_36dp);
         intent.putExtra(CustomTabsIntent.EXTRA_REMOTEVIEWS, remoteViews);
         intent.putExtra(CustomTabsIntent.EXTRA_REMOTEVIEWS_VIEW_IDS, new int[] {R.id.icon});
-        PendingIntent pi2 =
-                PendingIntent.getBroadcast(
-                        ApplicationProvider.getApplicationContext(),
-                        0,
-                        new Intent(),
-                        IntentUtils.getPendingIntentMutabilityFlag(true));
+        PendingIntent pi2 = CustomTabsIntentTestUtils.createMutableBroadcastPendingIntent(0);
         intent.putExtra(CustomTabsIntent.EXTRA_REMOTEVIEWS_PENDINGINTENT, pi2);
         mCustomTabActivityTestRule.startCustomTabActivityWithIntent(intent);
         mScreenShooter.shoot("Remote Views");
@@ -1486,6 +1460,79 @@ public class CustomTabActivityTest {
         mCustomTabActivityTestRule.launchActivity(intent);
 
         helper.waitForNext();
+    }
+
+    /**
+     * Regression test for b/595475709: when an early-created Custom Tab is reparented to another
+     * activity before {@code finishNativeInitialization()} runs, {@code CustomTabActivity} must
+     * finish cleanly without re-inserting the reparented tab into its {@code TabModel}.
+     */
+    @Test
+    @SmallTest
+    public void testEarlyTabReparentedBeforeFinishNativeInit() {
+        mChromeTabbedActivityTestRule.startOnBlankPage();
+        ChromeTabbedActivity cta = mChromeTabbedActivityTestRule.getActivity();
+
+        AtomicReference<Tab> reparentedTabRef = new AtomicReference<>();
+        ActivityStateListener listener =
+                (activity, state) -> {
+                    if (!(activity instanceof CustomTabActivity cctActivity)) return;
+                    if (state != ActivityState.CREATED) return;
+                    cctActivity
+                            .getLifecycleDispatcher()
+                            .register(
+                                    new InflationObserver() {
+                                        @Override
+                                        public void onPreInflationStartup() {}
+
+                                        @Override
+                                        public void onPostInflationStartup() {
+                                            Tab earlyCreatedTab = cctActivity.getActivityTab();
+                                            assertNotNull(earlyCreatedTab);
+                                            assertFalse(
+                                                    cctActivity.didFinishNativeInitialization());
+                                            ReparentingTask.from(earlyCreatedTab).detach();
+                                            ReparentingTask.from(earlyCreatedTab)
+                                                    .finish(
+                                                            cta.getCompositorViewHolderForTesting(),
+                                                            cta.getWindowAndroid(),
+                                                            cta.getTabCreator(false)
+                                                                    .createDefaultTabDelegateFactory(),
+                                                            /* finalizeCallback= */ null);
+                                            cta.getTabModelSelector()
+                                                    .getModel(false)
+                                                    .addTab(
+                                                            earlyCreatedTab,
+                                                            TabModel.INVALID_TAB_INDEX,
+                                                            TabLaunchType.FROM_REPARENTING,
+                                                            TabCreationState.LIVE_IN_FOREGROUND);
+                                            reparentedTabRef.set(earlyCreatedTab);
+                                        }
+                                    });
+                };
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> ApplicationStatus.registerStateListenerForAllActivities(listener));
+        try {
+            CustomTabActivity cctActivity =
+                    mCustomTabActivityTestRule.launchActivity(createMinimalCustomTabIntent());
+            ApplicationTestUtils.waitForActivityState(cctActivity, Stage.DESTROYED);
+
+            Tab reparentedTab = reparentedTabRef.get();
+            assertNotNull(reparentedTab);
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> {
+                        assertFalse(reparentedTab.isDestroyed());
+                        assertEquals(
+                                reparentedTab,
+                                cta.getTabModelSelector()
+                                        .getModel(false)
+                                        .getTabById(reparentedTab.getId()));
+                    });
+        } finally {
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> ApplicationStatus.unregisterActivityStateListener(listener));
+        }
     }
 
     /** Tests that calling warmup() is optional without prerendering. */
@@ -2227,6 +2274,12 @@ public class CustomTabActivityTest {
         "enable-features=ExternalExperimentAllowlist:101/x",
     })
     public void testExperimentIds() throws Exception {
+        ExternalAuthUtils externalAuthUtils = Mockito.spy(ExternalAuthUtils.getInstance());
+        doReturn(true)
+                .when(externalAuthUtils)
+                .isGoogleSigned("com.google.android.googlequicksearchbox");
+        ExternalAuthUtils.setInstanceForTesting(externalAuthUtils);
+
         Context context = getInstrumentation().getTargetContext().getApplicationContext();
         Intent intent = CustomTabsIntentTestUtils.createMinimalCustomTabIntent(context, mTestPage);
         intent.setData(Uri.parse(mTestPage));
@@ -2251,6 +2304,12 @@ public class CustomTabActivityTest {
         "enable-features=ExternalExperimentAllowlist:101/x",
     })
     public void testExperimentIdsFromMayLaunchUrl() throws Exception {
+        ExternalAuthUtils externalAuthUtils = Mockito.spy(ExternalAuthUtils.getInstance());
+        doReturn(true)
+                .when(externalAuthUtils)
+                .isGoogleSigned("com.google.android.googlequicksearchbox");
+        ExternalAuthUtils.setInstanceForTesting(externalAuthUtils);
+
         CallbackHelper warmupHelper = new CallbackHelper();
         CustomTabsSession session =
                 CustomTabsTestUtils.bindWithCallback(
@@ -2343,8 +2402,7 @@ public class CustomTabActivityTest {
     @SmallTest
     @Restriction(DeviceRestriction.RESTRICTION_TYPE_NON_AUTO)
     @EnableFeatures({ChromeFeatureList.CCT_RESIZABLE_FOR_THIRD_PARTIES})
-    // TODO(crbug.com/428281172): Test assume view hierarchy, does not work with e2e everywhere.
-    @DisableFeatures(ChromeFeatureList.EDGE_TO_EDGE_EVERYWHERE)
+    // TODO(crbug.com/428281172): Fails on Android 17 Desktop (window height is MATCH_PARENT).
     @DisableIf.Build(
             sdk_is_greater_than = Build.VERSION_CODES.VANILLA_ICE_CREAM,
             message = "crbug.com/428281172")
@@ -2385,16 +2443,7 @@ public class CustomTabActivityTest {
                             .addSyncObserverAndPostIfNonNull(
                                     cvh -> {
                                         if (cvh == null) return;
-                                        assertTrue(
-                                                "CoordinatorLayoutForPointer should be the parent"
-                                                        + " of CompositorViewHolder",
-                                                cvh.getParent()
-                                                        instanceof CoordinatorLayoutForPointer);
-                                        assertTrue(
-                                                "ContentFrameLayout should be the parent of"
-                                                        + " CoodinatorLayoutForPointer",
-                                                cvh.getParent().getParent()
-                                                        instanceof ContentFrameLayout);
+                                        assertPartialCustomTabViewHierarchy(cvh);
                                         assertNotEquals(
                                                 "The window should have non-zero y", 0, attrs.y);
                                         eventHelper.notifyCalled();
@@ -3214,5 +3263,25 @@ public class CustomTabActivityTest {
                             assertEquals(Color.BLUE, toolbarBg.getColor());
                         });
         waitForView(withId(R.id.title_bar));
+    }
+
+    private static void assertPartialCustomTabViewHierarchy(CompositorViewHolder cvh) {
+        ViewParent parent = cvh.getParent();
+        assertTrue(
+                "CoordinatorLayoutForPointer should be the parent of CompositorViewHolder",
+                parent instanceof CoordinatorLayoutForPointer);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            parent = parent.getParent();
+            assertTrue(
+                    "FrameLayout should be the parent of CoordinatorLayoutForPointer",
+                    parent instanceof FrameLayout);
+        }
+        parent = parent.getParent();
+        assertTrue(
+                "ContentFrameLayout should be the parent of"
+                        + (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                                ? " FrameLayout"
+                                : " CoordinatorLayoutForPointer"),
+                parent instanceof ContentFrameLayout);
     }
 }

@@ -18,6 +18,7 @@
 #include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/run_until.h"
 #include "base/test/task_environment.h"
 #include "base/test/test_message_loop.h"
 #include "base/time/time.h"
@@ -728,9 +729,7 @@ TEST_F(WatchTimeRecorderTest, TestFinalizeNoDuplication) {
   ExpectZeroRebuffers({});
   ExpectNoUkmWatchTime();
 
-  const auto& empty_entries =
-      test_recorder_->GetEntriesByName(UkmEntry::kEntryName);
-  EXPECT_EQ(0u, empty_entries.size());
+  EXPECT_EQ(0u, test_recorder_->GetEntriesByName(UkmEntry::kEntryName).size());
 
   // Verify UKM is logged at destruction time.
   ResetMetricRecorders();
@@ -813,9 +812,7 @@ TEST_F(WatchTimeRecorderTest, FinalizeWithoutWatchTime) {
   ExpectZeroRebuffers({});
   ExpectNoUkmWatchTime();
 
-  const auto& empty_entries =
-      test_recorder_->GetEntriesByName(UkmEntry::kEntryName);
-  EXPECT_EQ(0u, empty_entries.size());
+  EXPECT_EQ(0u, test_recorder_->GetEntriesByName(UkmEntry::kEntryName).size());
 
   // Destructing the recorder should generate a UKM report though.
   ResetMetricRecorders();
@@ -1309,14 +1306,16 @@ TEST_F(WatchTimeRecorderTest, BasicUkmMediaStreamType) {
     wtr_.reset();
     base::RunLoop().RunUntilIdle();
 
-    const auto& entries =
-        test_recorder_->GetEntriesByName(UkmEntry::kEntryName);
-    ASSERT_EQ(1u, entries.size());
+    {
+      const auto& entries =
+          test_recorder_->GetEntriesByName(UkmEntry::kEntryName);
+      ASSERT_EQ(1u, entries.size());
 
-    // Check that the media stream type is set correctly.
-    for (const ukm::mojom::UkmEntry* entry : entries) {
-      EXPECT_UKM(UkmEntry::kMediaStreamTypeName,
-                 static_cast<int64_t>(media_stream_type));
+      // Check that the media stream type is set correctly.
+      for (const ukm::mojom::UkmEntry* entry : entries) {
+        EXPECT_UKM(UkmEntry::kMediaStreamTypeName,
+                   static_cast<int64_t>(media_stream_type));
+      }
     }
     ResetMetricRecorders();
   }
@@ -2543,6 +2542,57 @@ TEST_F(WatchTimeRecorderTest, RejectsDecreasingAutoPipWatchTime) {
   entry = entries[1].get();
   EXPECT_UKM(UkmEntry::kWatchTime_DisplayPictureInPictureName, 0);
   EXPECT_UKM(UkmEntry::kWatchTime_AutoPipName, 0);
+}
+
+TEST_F(WatchTimeRecorderTest, RejectsInvalidUnderflowDuration) {
+  Initialize(true, true, false, DemuxerType::kChunkDemuxer);
+  auto props1 = CreateSecondaryProperties();
+  auto props2 = CreateSecondaryProperties();
+  props2->natural_size = gfx::Size(1280, 720);
+
+  wtr_->UpdateSecondaryProperties(std::move(props1));
+  {
+    mojo::test::BadMessageObserver observer;
+    wtr_->UpdateUnderflowDuration(1, base::Seconds(-1));
+    EXPECT_EQ(observer.WaitForBadMessage(),
+              "Underflow duration must be non-negative and finite.");
+  }
+  {
+    mojo::test::BadMessageObserver observer;
+    wtr_->UpdateUnderflowDuration(1, kInfiniteDuration);
+    EXPECT_EQ(observer.WaitForBadMessage(),
+              "Underflow duration must be non-negative and finite.");
+  }
+  {
+    mojo::test::BadMessageObserver observer;
+    wtr_->UpdateUnderflowDuration(1, kNoTimestamp);
+    EXPECT_EQ(observer.WaitForBadMessage(),
+              "Underflow duration must be non-negative and finite.");
+  }
+
+  constexpr base::TimeDelta kUnderflowDuration = base::Milliseconds(500);
+  wtr_->UpdateUnderflowDuration(1, kUnderflowDuration);
+  wtr_->UpdateSecondaryProperties(std::move(props2));
+  {
+    mojo::test::BadMessageObserver observer;
+    wtr_->UpdateUnderflowDuration(2, base::Milliseconds(250));
+    EXPECT_EQ(observer.WaitForBadMessage(),
+              "Underflow duration must not decrease before finalization.");
+  }
+
+  wtr_.reset();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return test_recorder_->entries_count() == 2u; }));
+
+  const auto& entries = test_recorder_->GetEntriesByName(UkmEntry::kEntryName);
+  ASSERT_EQ(2u, entries.size());
+  const ukm::mojom::UkmEntry* entry = entries[0].get();
+  EXPECT_UKM(UkmEntry::kCompletedRebuffersCountName, 1);
+  EXPECT_UKM(UkmEntry::kCompletedRebuffersDurationName,
+             kUnderflowDuration.InMilliseconds());
+  entry = entries[1].get();
+  EXPECT_UKM(UkmEntry::kCompletedRebuffersCountName, 0);
+  EXPECT_UKM(UkmEntry::kCompletedRebuffersDurationName, 0);
 }
 
 #undef EXPECT_UKM

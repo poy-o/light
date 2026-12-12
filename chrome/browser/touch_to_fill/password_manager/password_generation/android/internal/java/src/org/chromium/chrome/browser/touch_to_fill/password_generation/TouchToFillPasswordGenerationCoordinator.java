@@ -21,6 +21,7 @@ import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.preferences.Pref;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
+import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.ShowContentResult;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.StateChangeReason;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetObserver;
 import org.chromium.components.prefs.PrefService;
@@ -103,6 +104,10 @@ class TouchToFillPasswordGenerationCoordinator {
             new BottomSheetObserver() {
                 @Override
                 public void onSheetClosed(@StateChangeReason int reason) {
+                    if (mBottomSheetController.getCurrentSheetContent()
+                            != mTouchToFillPasswordGenerationView) {
+                        return;
+                    }
                     // This is only called when the user swipes or touches the area outside the
                     // sheet to dismiss it. When the user clicks on one of the button inside the
                     // sheet, this observer is removed before the sheet is actually dismissed.
@@ -115,7 +120,7 @@ class TouchToFillPasswordGenerationCoordinator {
                 LayoutInflater.from(context)
                         .inflate(R.layout.touch_to_fill_password_generation, null);
         return new TouchToFillPasswordGenerationView(
-                context, mTouchToFillPasswordGenerationContent);
+                context, mTouchToFillPasswordGenerationContent, this::onViewDestroyed);
     }
 
     @VisibleForTesting
@@ -145,34 +150,57 @@ class TouchToFillPasswordGenerationCoordinator {
         setUpModelChangeProcessors(model, mTouchToFillPasswordGenerationView);
 
         mBottomSheetController.addObserver(mBottomSheetObserver);
-        if (mBottomSheetController.requestShowContent(mTouchToFillPasswordGenerationView, true)) {
+        @ShowContentResult
+        int result =
+                mBottomSheetController.requestShowContentWithResult(
+                        mTouchToFillPasswordGenerationView, /* animate= */ true);
+        if (result == ShowContentResult.SHOWN) {
             hideKeyboard();
             return true;
         }
-        mBottomSheetController.removeObserver(mBottomSheetObserver);
+        TouchToFillPasswordGenerationView view = detachView();
+        if (result == ShowContentResult.QUEUED && view != null) {
+            // Retract the queued sheet so it does not remain in the controller's queue after
+            // aborting show().
+            mBottomSheetController.hideContent(view, /* animate= */ false);
+        }
         return false;
     }
 
     void hideFromNative() {
-        hideBottomSheet(InteractionResult.DISMISSED_FROM_NATIVE);
+        hideBottomSheet(InteractionResult.DISMISSED_FROM_NATIVE, /* animate= */ false);
     }
 
     private void onDismissed(@InteractionResult int interactionResult) {
-        hideBottomSheet(interactionResult);
+        hideBottomSheet(interactionResult, /* animate= */ true);
         mTouchToFillPasswordGenerationDelegate.onDismissed(
                 interactionResult == InteractionResult.ACCEPTED_VIA_PASSWORD_VIEW
                         || interactionResult == InteractionResult.ACCEPTED_VIA_ACCEPT_BUTTON);
     }
 
-    private void hideBottomSheet(@InteractionResult int interactionResult) {
-        // It's important to remove the observer before the `mBottomSheetController.hideContent`
-        // call to avoid calling `onDismissed` twice.
-        mBottomSheetController.removeObserver(mBottomSheetObserver);
-        mBottomSheetController.hideContent(mTouchToFillPasswordGenerationView, true);
+    private void hideBottomSheet(@InteractionResult int interactionResult, boolean animate) {
+        TouchToFillPasswordGenerationView view = detachView();
+        if (view == null) return;
+        mBottomSheetController.hideContent(view, animate);
 
         setPasswordGenerationBottomSheetDismissCount(interactionResult);
         RecordHistogram.recordEnumeratedHistogram(
                 INTERACTION_RESULT_HISTOGRAM, interactionResult, InteractionResult.COUNT);
+    }
+
+    private void onViewDestroyed() {
+        if (detachView() == null) return;
+        mTouchToFillPasswordGenerationDelegate.onDismissed(/* passwordAccepted= */ false);
+    }
+
+    private @Nullable TouchToFillPasswordGenerationView detachView() {
+        TouchToFillPasswordGenerationView view = mTouchToFillPasswordGenerationView;
+        if (view == null) return null;
+        mTouchToFillPasswordGenerationView = null;
+        // It's important to remove the observer before any `hideContent` call
+        // to avoid calling `onDismissed` twice.
+        mBottomSheetController.removeObserver(mBottomSheetObserver);
+        return view;
     }
 
     private void onGeneratedPasswordAccepted(

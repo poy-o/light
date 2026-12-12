@@ -140,6 +140,55 @@ TEST_F(ActuationWorklogViewDataBuildersTest, TestHeaderContentShowsStatus) {
   }
 }
 
+// Tests that only the minimized header of a task waiting on the user shows the
+// button revealing the intervention.
+TEST_F(ActuationWorklogViewDataBuildersTest,
+       TestViewButtonOnlyInMinimizedWaitingOnUser) {
+  ActuationHeaderContentVariants* waiting_variants =
+      ActuationHeaderContentVariantsForTask(kTaskTitle, kWaitingOnUser,
+                                            kCurrentStep);
+  ActuationHeaderContent* minimized = [waiting_variants
+      contentForDisplayMode:ActuationWorklogDisplayModeMinimized];
+  ASSERT_EQ(minimized.secondaryItems.count, 1u);
+  IntelligenceHeaderItem* view_item = minimized.secondaryItems.firstObject;
+  EXPECT_NSEQ(view_item.identifier, kActuationHeaderViewItemIdentifier);
+  EXPECT_NSEQ(view_item.accessibilityIdentifier,
+              kActuationHeaderViewButtonAccessibilityIdentifier);
+  EXPECT_EQ(view_item.style, IntelligenceHeaderItemStyle::kCallToAction);
+  EXPECT_NSEQ(view_item.title,
+              l10n_util::GetNSString(IDS_IOS_ACTOR_HEADER_VIEW_BUTTON));
+  for (ActuationWorklogDisplayMode mode :
+       {ActuationWorklogDisplayModeCompact,
+        ActuationWorklogDisplayModeExpanded}) {
+    SCOPED_TRACE(mode);
+    EXPECT_EQ(
+        [waiting_variants contentForDisplayMode:mode].secondaryItems.count, 0u);
+  }
+
+  for (actor::ActorTaskState state :
+       {kInit, kActing, kReflecting, kPausedByActor, kPausedByUser, kCancelled,
+        kFinished, kFailed}) {
+    SCOPED_TRACE(static_cast<int>(state));
+    ActuationHeaderContentVariants* variants =
+        ActuationHeaderContentVariantsForTask(kTaskTitle, state, kCurrentStep);
+    EXPECT_EQ(
+        [variants contentForDisplayMode:ActuationWorklogDisplayModeMinimized]
+            .secondaryItems.count,
+        0u);
+  }
+}
+
+// Tests that the clarification item shows the title above the question.
+TEST_F(ActuationWorklogViewDataBuildersTest, TestItemForClarification) {
+  ActuationWorklogItem* item =
+      ActuationWorklogItemForClarification(@"Help needed", @"Which size?");
+
+  EXPECT_EQ(item.style, ActuationWorklogItemStyle::kLabeledFreeform);
+  EXPECT_NSEQ(item.title, @"Help needed");
+  EXPECT_NSEQ(item.subtitle, @"Which size?");
+  EXPECT_TRUE(item.icon);
+}
+
 // Tests that the user response item quotes the response.
 TEST_F(ActuationWorklogViewDataBuildersTest, TestItemForUserResponse) {
   ActuationWorklogItem* item = ActuationWorklogItemForUserResponse(@"Allow");
@@ -169,6 +218,27 @@ TEST_F(ActuationWorklogViewDataBuildersTest, TestItemForTaskEnded) {
   EXPECT_NSEQ(item.title,
               l10n_util::GetNSString(IDS_IOS_ACTOR_WORKLOG_TASK_ENDED));
   EXPECT_FALSE(item.subtitle);
+  EXPECT_TRUE(item.icon);
+}
+
+// Tests the content of the task done item.
+TEST_F(ActuationWorklogViewDataBuildersTest, TestItemForTaskDone) {
+  ActuationWorklogItem* item = ActuationWorklogItemForTaskDone();
+
+  EXPECT_NSEQ(item.title,
+              l10n_util::GetNSString(IDS_IOS_ACTOR_WORKLOG_TASK_DONE));
+  EXPECT_FALSE(item.subtitle);
+  EXPECT_TRUE(item.icon);
+}
+
+// Tests that the task failed item shows the provider's explanation below its
+// title.
+TEST_F(ActuationWorklogViewDataBuildersTest, TestItemForTaskFailed) {
+  ActuationWorklogItem* item = ActuationWorklogItemForTaskFailed(@"Try later");
+
+  EXPECT_NSEQ(item.title,
+              l10n_util::GetNSString(IDS_IOS_ACTOR_WORKLOG_TASK_FAILED_TITLE));
+  EXPECT_NSEQ(item.subtitle, @"Try later");
   EXPECT_TRUE(item.icon);
 }
 

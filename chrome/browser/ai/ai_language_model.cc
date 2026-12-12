@@ -5,11 +5,13 @@
 #include "chrome/browser/ai/ai_language_model.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <iterator>
 #include <memory>
 #include <optional>
 #include <sstream>
+#include <string_view>
 
 #include "base/check.h"
 #include "base/check_op.h"
@@ -37,6 +39,7 @@
 #include "components/optimization_guide/core/model_execution/on_device_capability.h"
 #include "components/optimization_guide/core/model_execution/on_device_telemetry_logger.h"
 #include "components/optimization_guide/core/model_execution/optimization_guide_model_execution_error.h"
+#include "components/optimization_guide/core/model_execution/repetition_checker.h"
 #include "components/optimization_guide/core/model_execution/session_impl.h"
 #include "components/optimization_guide/core/model_execution/substitution.h"
 #include "components/optimization_guide/core/optimization_guide_features.h"
@@ -48,6 +51,7 @@
 #include "mojo/public/cpp/bindings/message.h"
 #include "services/on_device_model/public/cpp/capabilities.h"
 #include "services/on_device_model/public/cpp/features.h"
+#include "services/on_device_model/public/cpp/tool_validation.h"
 #include "third_party/blink/public/common/features_generated.h"
 #include "third_party/blink/public/mojom/ai/ai_common.mojom-shared.h"
 #include "third_party/blink/public/mojom/ai/ai_language_model.mojom-shared.h"
@@ -340,6 +344,9 @@ ConvertToOnDeviceExecutionResult(
       // output limit.
       return optimization_guide::OnDeviceRequestTelemetryLogger::Result::
           kUsedOnDevice;
+    case blink::mojom::ModelStreamingResponseStatus::kErrorResponseLowQuality:
+      return optimization_guide::OnDeviceRequestTelemetryLogger::Result::
+          kResponseHadRepeats;
     case blink::mojom::ModelStreamingResponseStatus::kErrorSessionDestroyed:
     case blink::mojom::ModelStreamingResponseStatus::kErrorFailedToCountTokens:
     case blink::mojom::ModelStreamingResponseStatus::kErrorUnknown:
@@ -348,6 +355,53 @@ ConvertToOnDeviceExecutionResult(
     default:
       NOTREACHED();
   }
+}
+
+// Bounds the trailing UTF-8 byte window checked by `HasRepeatingSuffix()` so
+// per-chunk repetition checks stay fast on long responses.
+constexpr size_t kRepetitionGuardMaxWindowBytes = 2048;
+
+struct RepetitionGuardConfig {
+  int min_repeat_bytes = 0;
+  int min_consecutive_repeats = 0;
+  bool halt = false;
+};
+
+std::optional<RepetitionGuardConfig> GetRepetitionGuardConfig() {
+  if (!base::FeatureList::IsEnabled(
+          features::kAILanguageModelRepetitionGuard)) {
+    return std::nullopt;
+  }
+  const int min_repeat_bytes =
+      features::kAILanguageModelRepetitionGuardMinRepeatBytes.Get();
+  const int min_consecutive_repeats =
+      features::kAILanguageModelRepetitionGuardMinConsecutiveRepeats.Get();
+  if (min_repeat_bytes <= 0 || min_consecutive_repeats <= 1 ||
+      static_cast<size_t>(min_repeat_bytes) >
+          kRepetitionGuardMaxWindowBytes /
+              static_cast<size_t>(min_consecutive_repeats)) {
+    return std::nullopt;
+  }
+  return RepetitionGuardConfig{
+      .min_repeat_bytes = min_repeat_bytes,
+      .min_consecutive_repeats = min_consecutive_repeats,
+      .halt = features::kAILanguageModelRepetitionGuardHalt.Get(),
+  };
+}
+
+bool HasRepeatingResponseSuffix(const RepetitionGuardConfig& config,
+                                std::string_view text) {
+  if (text.size() > kRepetitionGuardMaxWindowBytes) {
+    text.remove_prefix(text.size() - kRepetitionGuardMaxWindowBytes);
+  }
+  return optimization_guide::HasRepeatingSuffix(
+      config.min_repeat_bytes, config.min_consecutive_repeats, text);
+}
+
+void LogRepetitionGuardOutcome(
+    AILanguageModel::RepetitionGuardOutcome outcome) {
+  base::UmaHistogramEnumeration(
+      "AI.Session.LanguageModel.RepetitionGuardOutcome", outcome);
 }
 
 }  // namespace
@@ -386,6 +440,12 @@ class AILanguageModel::PromptState
         telemetry_logger_(std::move(telemetry_logger)) {
     CHECK(telemetry_logger_);
     if (mode_ == Mode::kAppendAndGenerate) {
+      // TODO(crbug.com/593082605): Follow up with detection-only metrics for
+      // constrained responses (bucketed separately), since constrained decoding
+      // can loop too.
+      if (!constraint_) {
+        repetition_guard_config_ = GetRepetitionGuardConfig();
+      }
       // `kUsedOnDevice` represents a completed generation and will be
       // overwritten in `OnError()` if execution fails or is cancelled.
       telemetry_logger_->set_result(
@@ -450,6 +510,13 @@ class AILanguageModel::PromptState
     if (mode_ == Mode::kAppendAndGenerate) {
       base::UmaHistogramEnumeration("AI.Session.LanguageModel.ThinkingEffort",
                                     thinking_effort_);
+      // `Context::ReserveSpace()` only evicts enough oldest turns to fit the
+      // incoming prompt, not the thinking budget. Once a long session hovers
+      // near its context limit, `available_context_tokens` can stay small and
+      // clamp thinking down (potentially to 0) on subsequent turns.
+      // TODO(crbug.com/546151578): Consider clamping against
+      // `max_output_tokens_` alone (which includes the output buffer) if
+      // steady-state clamping near overflow proves too aggressive.
       const uint32_t thinking_token_budget = ResolveThinkingBudget(
           thinking_effort_,
           std::min(available_context_tokens, max_output_tokens_), model_client);
@@ -622,6 +689,27 @@ class AILanguageModel::PromptState
     }
     output_tokens_++;
     full_response_ += chunk->text;
+    if (repetition_guard_config_ && !has_repeats_detected_ &&
+        !chunk->text.empty() &&
+        HasRepeatingResponseSuffix(*repetition_guard_config_, full_response_)) {
+      has_repeats_detected_ = true;
+      if (logger_ && logger_->ShouldEnableDebugLogs()) {
+        OPTIMIZATION_GUIDE_LOGGER(
+            optimization_guide_common::mojom::LogSource::MODEL_EXECUTION,
+            logger_.get())
+            << (repetition_guard_config_->halt
+                    ? "Halting PromptApi response due to repeating suffix:\n"
+                    : "Detected repeating suffix in PromptApi response:\n")
+            << full_response_;
+      }
+      if (repetition_guard_config_->halt) {
+        LogRepetitionGuardOutcome(
+            AILanguageModel::RepetitionGuardOutcome::kHalted);
+        OnError(blink::mojom::ModelStreamingResponseStatus::
+                    kErrorResponseLowQuality);
+        return;
+      }
+    }
     responder_->OnStreaming(chunk->text);
   }
 
@@ -654,7 +742,17 @@ class AILanguageModel::PromptState
     uint64_t total_generated_tokens =
         uint64_t{summary->output_token_count} + thought_chunks_ +
         (thought_chunks_ > 0 ? kTruncationTokenSlack : 0u);
-    if (total_generated_tokens >= max_output_tokens_) {
+    const bool truncated = total_generated_tokens >= max_output_tokens_;
+    if (repetition_guard_config_) {
+      LogRepetitionGuardOutcome(
+          !has_repeats_detected_
+              ? AILanguageModel::RepetitionGuardOutcome::kNoRepeats
+              : (truncated ? AILanguageModel::RepetitionGuardOutcome::
+                                 kRepeatsTruncated
+                           : AILanguageModel::RepetitionGuardOutcome::
+                                 kRepeatsCompleted));
+    }
+    if (truncated) {
       OnError(blink::mojom::ModelStreamingResponseStatus::
                   kErrorResponseExceedsMaxTokens);
       return;
@@ -747,6 +845,8 @@ class AILanguageModel::PromptState
   std::vector<on_device_model::mojom::ToolCallPtr> tool_calls_;
 
   base::WeakPtr<OptimizationGuideLogger> logger_;
+  std::optional<RepetitionGuardConfig> repetition_guard_config_;
+  bool has_repeats_detected_ = false;
   // The maximum number of tokens allowed for output.
   uint32_t max_output_tokens_ = 0;
   Mode mode_;
@@ -894,6 +994,38 @@ std::optional<std::string_view> AILanguageModel::GetInvalidToolRoleError(
   return std::nullopt;
 }
 
+// static
+std::optional<std::string> AILanguageModel::GetInvalidToolsError(
+    base::span<const blink::mojom::AILanguageModelToolDeclarationPtr> tools) {
+  if (tools.empty()) {
+    return std::nullopt;
+  }
+  if (tools.size() > on_device_model::kMaxToolCount) {
+    return base::StrCat({"Tool count exceeds maximum of ",
+                         base::NumberToString(on_device_model::kMaxToolCount),
+                         "."});
+  }
+  on_device_model::ToolDeclarationValidator validator;
+  for (const auto& tool : tools) {
+    if (!tool) {
+      return "Tool declaration must not be null.";
+    }
+    if (tool->description.empty()) {
+      return "Tool description cannot be empty.";
+    }
+    const std::string* type = tool->input_schema.FindString("type");
+    if (!type || *type != "object") {
+      return "Tool inputSchema 'type' must be 'object'.";
+    }
+    auto result =
+        validator.Add(tool->name, tool->description, tool->input_schema);
+    if (!result.has_value()) {
+      return std::move(result).error();
+    }
+  }
+  return std::nullopt;
+}
+
 AILanguageModel::AILanguageModel(
     AIContextBoundObjectSet& context_bound_object_set,
     on_device_model::mojom::SessionParamsPtr session_params,
@@ -956,6 +1088,15 @@ void AILanguageModel::Initialize(
     bool include_thoughts,
     mojo::PendingRemote<blink::mojom::AIManagerCreateLanguageModelClient>
         create_client) {
+  if (GetInvalidToolsError(tools).has_value()) {
+    mojo::Remote<blink::mojom::AIManagerCreateLanguageModelClient>
+        client_remote(std::move(create_client));
+    on_device_ai::SendClientRemoteError(
+        client_remote,
+        blink::mojom::AIManagerCreateClientError::kUnableToCreateSession);
+    return;
+  }
+
   tools_ = std::move(tools);
   thinking_effort_ = thinking_effort;
   include_thoughts_ = include_thoughts;
@@ -1232,6 +1373,7 @@ void AILanguageModel::ForkInternal(
       *context_bound_object_set_, session_params_.Clone(), model_client_,
       std::move(session), logger_);
   clone->context_ = std::make_unique<Context>(*context_);
+  clone->initial_input_ = initial_input_.Clone();
 
   clone->tools_ = mojo::Clone(tools_);
   clone->thinking_effort_ = thinking_effort_;

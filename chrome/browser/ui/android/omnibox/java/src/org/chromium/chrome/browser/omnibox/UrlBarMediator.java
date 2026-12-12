@@ -44,8 +44,6 @@ import java.util.Objects;
 /** Handles collecting and pushing state information to the UrlBar model. */
 @NullMarked
 class UrlBarMediator implements UrlBarTextContextMenuDelegate {
-    private static final String TAG = "UrlBarMediator";
-
     private final Context mContext;
     private final PropertyModel mModel;
 
@@ -596,6 +594,11 @@ class UrlBarMediator implements UrlBarTextContextMenuDelegate {
 
     void setUseSmallText(boolean useSmallText) {
         mModel.set(UrlBarProperties.USE_SMALL_TEXT, useSmallText);
+    }
+
+    /** Sets the fallback hint text for accessibility services when the visual hint is hidden. */
+    void setAccessibilityHintText(@Nullable CharSequence accessibilityHintText) {
+        mModel.set(UrlBarProperties.ACCESSIBILITY_HINT_TEXT, accessibilityHintText);
     }
 
     /** Sets the accessibility warning text. */

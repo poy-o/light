@@ -979,7 +979,7 @@ TEST_P(PreFreezeSelfCompactionTestWithParam, Cancel) {
   ASSERT_EQ(state->regions_.size(), 4u);
 
   {
-    base::AutoLock locker(PreFreezeBackgroundMemoryTrimmer::lock());
+    base::AutoLock locker(SelfCompactionManager::lock());
     SelfCompactionManager::Instance().compaction_last_triggered_ = triggered_at;
   }
   SelfCompactionManager::Instance().StartCompaction(std::move(state));
@@ -1049,7 +1049,7 @@ TEST_P(PreFreezeSelfCompactionTestWithParam, TimeoutCancel) {
   ASSERT_EQ(state->regions_.size(), 4u);
 
   {
-    base::AutoLock locker(PreFreezeBackgroundMemoryTrimmer::lock());
+    base::AutoLock locker(SelfCompactionManager::lock());
     SelfCompactionManager::Instance().compaction_last_triggered_ = triggered_at;
   }
   SelfCompactionManager::Instance().StartCompaction(std::move(state));
@@ -1161,20 +1161,21 @@ TEST_F(PreFreezeSelfCompactionTest, NotCanceled) {
   // were recorded.
   EXPECT_EQ(histograms.GetTotalCountsForPrefix(GetMetricName("")).size(), 47);
 
+  // Do not assert CountResidentPagesInRange() == 0 here: madvise(MADV_PAGEOUT)
+  // only drains the current CPU's per-CPU LRU folio_batch (lru_add_drain()), so
+  // CPU migration between Map() and CompactionTask can leave freshly faulted
+  // pages non-LRU and silently skipped. The loop above already verifies that
+  // CompactRegion() processed each of the 4 regions (one per task), and
+  // MADV_PAGEOUT itself is tested in Simple, File, and Locked.
   for (size_t i = 1; i < 5; i++) {
-    size_t len = i * base::GetPageSize();
-    EXPECT_EQ(CountResidentPagesInRange(addrs[i], len), 0);
-    Unmap(addrs[i], len);
+    Unmap(addrs[i], i * base::GetPageSize());
   }
 }
 
 TEST_F(PreFreezeSelfCompactionTest, OnSelfFreezeCancel) {
   auto state = SelfCompactionManager::GetSelfCompactionStateForTesting(
       task_environment_.GetMainThreadTaskRunner(), TimeTicks::Now());
-  {
-    base::AutoLock locker(SelfCompactionManager::lock());
-    SelfCompactionManager::Instance().OnTriggerCompact(std::move(state));
-  }
+  SelfCompactionManager::Instance().OnTriggerCompact(std::move(state));
   EXPECT_EQ(task_environment_.GetPendingMainThreadTaskCount(), 1u);
 
   // We advance here because |MaybeCancelCompaction| relies on the current

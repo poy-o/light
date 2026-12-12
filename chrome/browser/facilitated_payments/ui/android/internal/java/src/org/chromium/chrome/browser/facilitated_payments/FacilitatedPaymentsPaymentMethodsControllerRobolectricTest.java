@@ -18,7 +18,10 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -82,6 +85,8 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnit;
@@ -116,6 +121,8 @@ import org.chromium.components.autofill.payments.PaymentInstrument;
 import org.chromium.components.autofill.payments.PaymentRail;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetContent;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
+import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.ShowContentResult;
+import org.chromium.components.browser_ui.bottomsheet.BottomSheetObserver;
 import org.chromium.components.browser_ui.settings.SettingsNavigation;
 import org.chromium.components.facilitated_payments.core.metrics.AccountLinkingPromptUserAction;
 import org.chromium.components.facilitated_payments.core.metrics.FacilitatedPaymentsType;
@@ -246,9 +253,9 @@ public class FacilitatedPaymentsPaymentMethodsControllerRobolectricTest {
     @Before
     public void setUp() {
         Mockito.when(
-                        mBottomSheetController.requestShowContent(
+                        mBottomSheetController.requestShowContentWithResult(
                                 any(BottomSheetContent.class), anyBoolean()))
-                .thenReturn(true);
+                .thenReturn(ShowContentResult.SHOWN);
         ProfileManager.setLastUsedProfileForTesting(mProfile);
         AutofillImageFetcherFactory.setInstanceForTesting(mAutofillImageFetcher);
         IdentityServicesProvider.setIdentityManagerForTesting(mIdentityManagerMock);
@@ -564,21 +571,66 @@ public class FacilitatedPaymentsPaymentMethodsControllerRobolectricTest {
 
     @Test
     public void testShowFopSelector_SuccessfullyShown_UiEventRelayed() {
+        clearInvocations(mBottomSheetController);
+
         mCoordinator.showSheetForPix(List.of(BANK_ACCOUNT_1));
 
+        verify(mBottomSheetController).addObserver(any(BottomSheetObserver.class));
+        verify(mBottomSheetController)
+                .requestShowContentWithResult(any(BottomSheetContent.class), eq(true));
+        verify(mBottomSheetController, never()).removeObserver(any());
+        verify(mBottomSheetController, never()).hideContent(any(), anyBoolean());
+        verify(mBottomSheetController, never()).hideContent(any(), anyBoolean(), anyInt());
         verify(mDelegateMock).onUiEvent(UiEvent.NEW_SCREEN_SHOWN);
+        verify(mDelegateMock, never()).onUiEvent(UiEvent.SCREEN_COULD_NOT_BE_SHOWN);
+    }
+
+    @Test
+    public void testShowFopSelector_QueuedToShow_RetractsContentAndRelaysUiEvent() {
+        clearInvocations(mBottomSheetController);
+        Mockito.when(
+                        mBottomSheetController.requestShowContentWithResult(
+                                any(BottomSheetContent.class), anyBoolean()))
+                .thenReturn(ShowContentResult.QUEUED);
+
+        mCoordinator.showSheetForPix(List.of(BANK_ACCOUNT_1));
+
+        ArgumentCaptor<BottomSheetObserver> observerCaptor =
+                ArgumentCaptor.forClass(BottomSheetObserver.class);
+        ArgumentCaptor<BottomSheetContent> contentCaptor =
+                ArgumentCaptor.forClass(BottomSheetContent.class);
+        InOrder inOrder = inOrder(mBottomSheetController, mDelegateMock);
+        inOrder.verify(mBottomSheetController).addObserver(observerCaptor.capture());
+        inOrder.verify(mBottomSheetController)
+                .requestShowContentWithResult(contentCaptor.capture(), eq(true));
+        inOrder.verify(mBottomSheetController).removeObserver(observerCaptor.getValue());
+        inOrder.verify(mBottomSheetController)
+                .hideContent(contentCaptor.getValue(), /* animate= */ false);
+        inOrder.verify(mDelegateMock).onUiEvent(UiEvent.SCREEN_COULD_NOT_BE_SHOWN);
+        verify(mDelegateMock, never()).onUiEvent(UiEvent.NEW_SCREEN_SHOWN);
     }
 
     @Test
     public void testShowFopSelector_FailedToShow_UiEventRelayed() {
+        clearInvocations(mBottomSheetController);
         Mockito.when(
-                        mBottomSheetController.requestShowContent(
+                        mBottomSheetController.requestShowContentWithResult(
                                 any(BottomSheetContent.class), anyBoolean()))
-                .thenReturn(false);
+                .thenReturn(ShowContentResult.FAILED);
 
         mCoordinator.showSheetForPix(List.of(BANK_ACCOUNT_1));
 
-        verify(mDelegateMock).onUiEvent(UiEvent.SCREEN_COULD_NOT_BE_SHOWN);
+        ArgumentCaptor<BottomSheetObserver> observerCaptor =
+                ArgumentCaptor.forClass(BottomSheetObserver.class);
+        InOrder inOrder = inOrder(mBottomSheetController, mDelegateMock);
+        inOrder.verify(mBottomSheetController).addObserver(observerCaptor.capture());
+        inOrder.verify(mBottomSheetController)
+                .requestShowContentWithResult(any(BottomSheetContent.class), eq(true));
+        inOrder.verify(mBottomSheetController).removeObserver(observerCaptor.getValue());
+        inOrder.verify(mDelegateMock).onUiEvent(UiEvent.SCREEN_COULD_NOT_BE_SHOWN);
+        verify(mBottomSheetController, never()).hideContent(any(), anyBoolean());
+        verify(mBottomSheetController, never()).hideContent(any(), anyBoolean(), anyInt());
+        verify(mDelegateMock, never()).onUiEvent(UiEvent.NEW_SCREEN_SHOWN);
     }
 
     @Test
@@ -591,9 +643,9 @@ public class FacilitatedPaymentsPaymentMethodsControllerRobolectricTest {
     @Test
     public void testShowErrorScreen_FailedToShow_UiEventRelayed() {
         Mockito.when(
-                        mBottomSheetController.requestShowContent(
+                        mBottomSheetController.requestShowContentWithResult(
                                 any(BottomSheetContent.class), anyBoolean()))
-                .thenReturn(false);
+                .thenReturn(ShowContentResult.FAILED);
 
         mCoordinator.showErrorScreen();
 
@@ -1389,12 +1441,52 @@ public class FacilitatedPaymentsPaymentMethodsControllerRobolectricTest {
 
     @Test
     @EnableFeatures({ChromeFeatureList.ENABLE_PIX_ACCOUNT_LINKING_NATIVE})
-    public void testPixAccountLinkingPrompt_DefaultPromptNotOverriddenWithVideoLink() {
+    public void testPixAccountLinkingPrompt_DefaultPromptShowsVariantBWithVideoLink() {
         mCoordinator.showPixAccountLinkingPrompt(0, TestAccounts.ACCOUNT1.getEmail());
 
         org.mockito.ArgumentCaptor<BottomSheetContent> contentCaptor =
                 org.mockito.ArgumentCaptor.forClass(BottomSheetContent.class);
-        verify(mBottomSheetController).requestShowContent(contentCaptor.capture(), anyBoolean());
+        verify(mBottomSheetController)
+                .requestShowContentWithResult(contentCaptor.capture(), anyBoolean());
+        android.view.View contentView = contentCaptor.getValue().getContentView();
+
+        org.chromium.ui.widget.TextViewWithClickableSpans promptBValueProp1 =
+                contentView.findViewById(
+                        org.chromium.chrome.browser.facilitated_payments.R.id
+                                .prompt_b_value_prop_message_1);
+        assertNotNull(promptBValueProp1);
+        assertThat(
+                promptBValueProp1.getText().toString(),
+                is("Pay without copying and pasting Pix code. See how it works"));
+        assertThat(promptBValueProp1.getClickableSpans().length, is(1));
+        assertThat(
+                promptBValueProp1.getClickableSpans()[0].getClass(),
+                is((Object) org.chromium.ui.text.ChromeClickableSpan.class));
+        assertNull(
+                contentView.findViewById(
+                        org.chromium.chrome.browser.facilitated_payments.R.id
+                                .value_prop_message_1));
+
+        org.chromium.ui.widget.TextViewWithClickableSpans settingsLink =
+                contentView.findViewById(
+                        org.chromium.chrome.browser.facilitated_payments.R.id
+                                .pix_code_detection_settings_link);
+        assertNotNull(settingsLink);
+        assertThat(settingsLink.getClickableSpans().length, is(1));
+        assertThat(
+                settingsLink.getClickableSpans()[0].getClass(),
+                is((Object) org.chromium.ui.text.ChromeClickableSpan.class));
+    }
+
+    @Test
+    @EnableFeatures({"EnablePixAccountLinkingNative:prompt_variant/VariationA"})
+    public void testPixAccountLinkingPrompt_VariantADoesNotShowVideoLink() {
+        mCoordinator.showPixAccountLinkingPrompt(0, TestAccounts.ACCOUNT1.getEmail());
+
+        org.mockito.ArgumentCaptor<BottomSheetContent> contentCaptor =
+                org.mockito.ArgumentCaptor.forClass(BottomSheetContent.class);
+        verify(mBottomSheetController)
+                .requestShowContentWithResult(contentCaptor.capture(), anyBoolean());
         android.view.View contentView = contentCaptor.getValue().getContentView();
 
         android.widget.TextView valueProp1 =
@@ -1427,7 +1519,8 @@ public class FacilitatedPaymentsPaymentMethodsControllerRobolectricTest {
 
         org.mockito.ArgumentCaptor<BottomSheetContent> contentCaptor =
                 org.mockito.ArgumentCaptor.forClass(BottomSheetContent.class);
-        verify(mBottomSheetController).requestShowContent(contentCaptor.capture(), anyBoolean());
+        verify(mBottomSheetController)
+                .requestShowContentWithResult(contentCaptor.capture(), anyBoolean());
         android.view.View contentView = contentCaptor.getValue().getContentView();
 
         org.chromium.ui.widget.TextViewWithClickableSpans promptBValueProp1 =
@@ -1465,7 +1558,8 @@ public class FacilitatedPaymentsPaymentMethodsControllerRobolectricTest {
 
         org.mockito.ArgumentCaptor<BottomSheetContent> contentCaptor =
                 org.mockito.ArgumentCaptor.forClass(BottomSheetContent.class);
-        verify(mBottomSheetController).requestShowContent(contentCaptor.capture(), anyBoolean());
+        verify(mBottomSheetController)
+                .requestShowContentWithResult(contentCaptor.capture(), anyBoolean());
         android.view.View contentView = contentCaptor.getValue().getContentView();
 
         org.chromium.ui.widget.TextViewWithClickableSpans settingsLink =
@@ -1584,9 +1678,9 @@ public class FacilitatedPaymentsPaymentMethodsControllerRobolectricTest {
     @Test
     public void testShowPixAccountLinkingPrompt_FailedToShow_UiEventRelayed() {
         Mockito.when(
-                        mBottomSheetController.requestShowContent(
+                        mBottomSheetController.requestShowContentWithResult(
                                 any(BottomSheetContent.class), anyBoolean()))
-                .thenReturn(false);
+                .thenReturn(ShowContentResult.FAILED);
 
         mCoordinator.showPixAccountLinkingPrompt(0, TestAccounts.ACCOUNT1.getEmail());
 

@@ -5,7 +5,6 @@
 #include "chrome/browser/glic/host/context/glic_pinned_tab_manager_impl.h"
 
 #include <algorithm>
-#include <functional>
 
 #include "base/feature_list.h"
 #include "base/functional/callback.h"
@@ -17,20 +16,15 @@
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
-#include "base/timer/timer.h"
 #include "chrome/browser/glic/glic_pref_names.h"
 #include "chrome/browser/glic/host/context/glic_page_context_fetcher.h"
-#include "chrome/browser/glic/host/context/glic_pin_candidate_comparator.h"
 #include "chrome/browser/glic/host/context/glic_sharing_utils.h"
 #include "chrome/browser/glic/host/context/glic_tab_data.h"
-#include "chrome/browser/glic/host/glic.mojom.h"
 #include "chrome/browser/glic/public/glic_enabling.h"
 #include "chrome/browser/glic/service/glic_instance_helper.h"
 #include "chrome/browser/glic/service/metrics/metrics_types.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/tab_list/tab_list_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
-#include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_handle.h"
@@ -58,8 +52,7 @@ bool IsForeground(content::Visibility visibility) {
 }
 
 void RecordTabPinnedForSharing(GlicTabPinnedForSharingResult result) {
-  // Justification: Existing unsplit tab-pinning histogram moved from
-  // GlicMetrics.
+  // Justification: Not split by provider yet; TODO(b/468097191).
   base::UmaHistogramEnumeration("Glic.Sharing.TabPinnedForSharing", result);
 }
 
@@ -88,6 +81,9 @@ class GlicPinnedTabManagerImpl::PinnedTabObserver
       last_origin_ =
           web_contents->GetPrimaryMainFrame()->GetLastCommittedOrigin();
     }
+    // TODO(crbug.com/596012363): Also observe tab activation changes
+    // (RegisterDidActivate / RegisterWillDeactivate) so `is_active_in_window`
+    // stays up to date when switching focus between visible Split View panes.
     did_become_visible_subscription_ =
         tab_->RegisterDidBecomeVisible(base::BindRepeating(
             &PinnedTabObserver::OnDidBecomeVisible, base::Unretained(this)));
@@ -114,28 +110,18 @@ class GlicPinnedTabManagerImpl::PinnedTabObserver
     if (is_foreground_) {
       return;
     }
+
     is_foreground_ = true;
-    UpdateTabDataAndSend(
-        {{TabDataChangeCause::kVisibility}, CreateTabData(tab_)});
+    PostTabVisibilityUpdate();
   }
 
   void OnWillBecomeHidden(tabs::TabInterface* tab) {
     if (!is_foreground_) {
       return;
     }
+
     is_foreground_ = false;
-    // Post a task so that the update call happens after the tab is hidden. This
-    // ensures that TabInterface::IsActivated() returns the right value.
-    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-        FROM_HERE,
-        base::BindOnce(
-            [](base::WeakPtr<PinnedTabObserver> self) {
-              if (self) {
-                self->UpdateTabDataAndSend({{TabDataChangeCause::kVisibility},
-                                            CreateTabData(self->tab_)});
-              }
-            },
-            weak_ptr_factory_.GetWeakPtr()));
+    PostTabVisibilityUpdate();
   }
 
   void DidFinishNavigation(
@@ -202,6 +188,26 @@ class GlicPinnedTabManagerImpl::PinnedTabObserver
     pinned_tab_manager_->OnTabChangedOrigin(tab_->GetHandle());
   }
 
+  // Posts `UpdateTabDataAndSend()` in response to a tab visibility change so it
+  // reads finalized tab state (e.g., `TabInterface::IsActivated()`).
+  //
+  // `TabInterface` does not guarantee a cross-platform order among:
+  // - `TabInterface::WillBecomeHiddenCallback`
+  // - `TabInterface::DidBecomeVisibleCallback`
+  // - `TabInterface::IsActivated()` updates
+  void PostTabVisibilityUpdate() {
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](base::WeakPtr<PinnedTabObserver> self) {
+              if (self) {
+                self->UpdateTabDataAndSend({{TabDataChangeCause::kVisibility},
+                                            CreateTabData(self->tab_)});
+              }
+            },
+            weak_ptr_factory_.GetWeakPtr()));
+  }
+
   void UpdateTabDataAndSend(TabDataChange change) {
     // Add observability info.
     change.tab_data->is_observable = IsObservable();
@@ -257,51 +263,6 @@ GlicPinnedTabManagerImpl::PinnedTabEntry&
 GlicPinnedTabManagerImpl::PinnedTabEntry::operator=(PinnedTabEntry&& other) =
     default;
 
-// A helper class to throttle updates using exponential backoff. It coalesces
-// multiple requests into a single callback execution. The delay increases
-// exponentially when updates are frequent and resets to an initial value after
-// a quiet period (i.e. when a timer fires without any new requests having
-// been queued).
-class GlicPinnedTabManagerImpl::UpdateThrottler {
- public:
-  explicit UpdateThrottler(base::RepeatingClosure callback)
-      : callback_(std::move(callback)) {}
-  ~UpdateThrottler() = default;
-
-  void RequestUpdate() {
-    if (timer_.IsRunning()) {
-      pending_update_ = true;
-      return;
-    }
-
-    timer_.Start(FROM_HERE, current_delay_, this,
-                 &UpdateThrottler::OnTimerFired);
-  }
-
- private:
-  static constexpr base::TimeDelta kInitialDelay = base::Milliseconds(50);
-  static constexpr base::TimeDelta kMaxDelay = base::Milliseconds(250);
-  static constexpr double kMultiplier = 2.0;
-
-  void OnTimerFired() {
-    callback_.Run();
-
-    if (pending_update_) {
-      pending_update_ = false;
-      current_delay_ = std::min(current_delay_ * kMultiplier, kMaxDelay);
-      timer_.Start(FROM_HERE, current_delay_, this,
-                   &UpdateThrottler::OnTimerFired);
-    } else {
-      current_delay_ = kInitialDelay;
-    }
-  }
-
-  base::RepeatingClosure callback_;
-  base::OneShotTimer timer_;
-  bool pending_update_ = false;
-  base::TimeDelta current_delay_ = kInitialDelay;
-};
-
 GlicPinnedTabManagerImpl::GlicPinnedTabManagerImpl(
     Profile* profile,
     GlicInstance* glic_instance,
@@ -309,11 +270,7 @@ GlicPinnedTabManagerImpl::GlicPinnedTabManagerImpl(
     : profile_(profile),
       glic_instance_(glic_instance),
       web_tab_delegate_(web_tab_delegate),
-      max_pinned_tabs_(kDefaultMaxPinnedTabs) {
-  pin_candidate_updater_ = std::make_unique<UpdateThrottler>(
-      base::BindRepeating(&GlicPinnedTabManagerImpl::SendPinCandidatesUpdate,
-                          weak_ptr_factory_.GetWeakPtr()));
-}
+      max_pinned_tabs_(kDefaultMaxPinnedTabs) {}
 
 GlicPinnedTabManagerImpl::~GlicPinnedTabManagerImpl() = default;
 
@@ -502,21 +459,6 @@ std::optional<GlicPinnedTabUsage> GlicPinnedTabManagerImpl::GetPinnedTabUsage(
   return entry->usage;
 }
 
-void GlicPinnedTabManagerImpl::SubscribeToPinCandidates(
-    mojom::GetPinCandidatesOptionsPtr options,
-    mojo::PendingRemote<mojom::PinCandidatesObserver> observer) {
-  pin_candidates_observer_.reset();
-  pin_candidates_observer_.Bind(std::move(observer));
-  pin_candidates_observer_.set_disconnect_handler(base::BindOnce(
-      &GlicPinnedTabManagerImpl::OnPinCandidatesObserverDisconnected,
-      base::Unretained(this)));
-  pin_candidates_options_ = std::move(options);
-  pin_candidate_updater_->RequestUpdate();
-  tab_observer_ = GlicTabObserver::Create(
-      profile_, base::BindRepeating(&GlicPinnedTabManagerImpl::OnTabEvent,
-                                    weak_ptr_factory_.GetWeakPtr()));
-}
-
 void GlicPinnedTabManagerImpl::OnPinnedTabContextEvent(
     tabs::TabHandle tab_handle,
     GlicPinnedTabContextEvent context_event) {
@@ -542,77 +484,6 @@ void GlicPinnedTabManagerImpl::OnAllPinnedTabsContextEvent(
   for (auto& entry : pinned_tabs_) {
     OnPinnedTabContextEvent(entry.usage, context_event);
   }
-}
-
-void GlicPinnedTabManagerImpl::SendPinCandidatesUpdate() {
-  if (!pin_candidates_observer_) {
-    return;
-  }
-
-  std::vector<raw_ptr<tabs::TabInterface>> candidates =
-      GetUnsortedPinCandidates();
-  GlicPinCandidateComparator comparator(pin_candidates_options_->query);
-  size_t limit =
-      std::min(static_cast<size_t>(pin_candidates_options_->max_candidates),
-               candidates.size());
-  std::partial_sort(candidates.begin(), candidates.begin() + limit,
-                    candidates.end(), std::ref(comparator));
-  std::vector<mojom::PinCandidatePtr> results;
-  for (size_t i = 0; i < limit; ++i) {
-    results.push_back(mojom::PinCandidate::New(CreateTabData(candidates[i])));
-  }
-  pin_candidates_observer_->OnPinCandidatesChanged(std::move(results));
-}
-
-std::vector<raw_ptr<tabs::TabInterface>>
-GlicPinnedTabManagerImpl::GetUnsortedPinCandidates() {
-  std::vector<raw_ptr<tabs::TabInterface>> candidates;
-  const std::vector<tabs::TabHandle> web_tab_handles =
-      web_tab_delegate_ ? web_tab_delegate_->GetWebTabHandles()
-                        : std::vector<tabs::TabHandle>();
-  ForEachCurrentBrowserWindowInterfaceOrderedByActivation(
-      [this, &candidates,
-       &web_tab_handles](BrowserWindowInterface* browser_window_interface) {
-        if (browser_window_interface->GetProfile() != profile_ ||
-            browser_window_interface->GetType() !=
-                BrowserWindowInterface::Type::TYPE_NORMAL) {
-          return true;
-        }
-        auto all_tabs =
-            TabListInterface::From(browser_window_interface)->GetAllTabs();
-        for (tabs::TabInterface* tab : all_tabs) {
-          if (IsTabPinned(tab->GetHandle())) {
-            continue;
-          }
-          // Never offer a Gemini Web tab attached to this instance as shared
-          // context for its own conversation.
-          if (std::ranges::contains(web_tab_handles, tab->GetHandle())) {
-            continue;
-          }
-          if (!IsTabValidForPinningInProfile(tab, profile_)) {
-            continue;
-          }
-          if (!IsValidForSharing(tab)) {
-            continue;
-          }
-          candidates.push_back(tab);
-        }
-        return true;
-      });
-  return candidates;
-}
-
-void GlicPinnedTabManagerImpl::OnTabEvent(const GlicTabEvent& event) {
-  if (!pin_candidates_observer_) {
-    return;
-  }
-  // All events signal a need to update candidates.
-  pin_candidate_updater_->RequestUpdate();
-}
-
-void GlicPinnedTabManagerImpl::OnPinCandidatesObserverDisconnected() {
-  pin_candidates_observer_.reset();
-  tab_observer_.reset();
 }
 
 void GlicPinnedTabManagerImpl::NotifyPinnedTabsChanged() {
@@ -663,10 +534,6 @@ bool GlicPinnedTabManagerImpl::IsTabValidForPinning(tabs::TabInterface* tab) {
   return !web_tab_delegate_ ||
          !std::ranges::contains(web_tab_delegate_->GetWebTabHandles(),
                                 tab->GetHandle());
-}
-
-bool GlicPinnedTabManagerImpl::IsValidForSharing(tabs::TabInterface* tab) {
-  return glic::IsTabValidForSharing(tab);
 }
 
 bool GlicPinnedTabManagerImpl::HasEngagedGlicSurface() {

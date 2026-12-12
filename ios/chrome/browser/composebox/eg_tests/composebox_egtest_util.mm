@@ -11,6 +11,7 @@
 #import "ios/chrome/test/earl_grey/chrome_earl_grey_ui.h"
 #import "ios/chrome/test/earl_grey/chrome_matchers.h"
 #import "ios/testing/earl_grey/earl_grey_test.h"
+#import "ios/third_party/earl_grey2/src/CommonLib/Matcher/GREYLayoutConstraint.h"
 
 void OpenComposeboxTabPicker() {
   // Focus the composebox.
@@ -58,8 +59,20 @@ void SelectTabInTabPickerWithTitle(NSString* title) {
       grey_accessibilityID(kTabPickerCollectionViewAccessibilityIdentifier);
   [ChromeEarlGrey waitForUIElementToAppearWithMatcher:tab_picker_matcher];
 
-  id<GREYMatcher> tab_matcher =
-      grey_allOf(TabWithTitle(title), grey_minimumVisiblePercent(0.8), nil);
+  // On iOS 26+, the translucent navigation bar does not occlude scrolled cells
+  // under EarlGrey's visibility check, so require the cell to sit below the
+  // navigation bar before tapping to prevent the bar from intercepting taps.
+  GREYLayoutConstraint* below_nav_bar = [GREYLayoutConstraint
+      layoutConstraintWithAttribute:kGREYLayoutAttributeTop
+                          relatedBy:kGREYLayoutRelationGreaterThanOrEqual
+               toReferenceAttribute:kGREYLayoutAttributeBottom
+                         multiplier:1.0
+                           constant:0.0];
+  id<GREYMatcher> nav_bar_matcher =
+      grey_accessibilityID(kTabPickerNavigationBarAccessibilityIdentifier);
+  id<GREYMatcher> tab_matcher = grey_allOf(
+      TabWithTitle(title), grey_layout(@[ below_nav_bar ], nav_bar_matcher),
+      grey_minimumVisiblePercent(0.8), nil);
   [[[EarlGrey selectElementWithMatcher:tab_matcher]
          usingSearchAction:grey_scrollInDirectionWithStartPoint(
                                kGREYDirectionUp, /*amount=*/150,

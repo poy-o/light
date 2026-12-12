@@ -112,6 +112,13 @@ void InvalidateAncestorFormsForAutofill(ContainerNode* starting_node) {
   }
 }
 
+bool IsDefaultButtonCandidate(const ListedElement& element) {
+  if (const auto* control = DynamicTo<HTMLFormControlElement>(element)) {
+    return control->CanBeSuccessfulSubmitButton();
+  }
+  return element.ToHTMLElement().SubmitBehavior();
+}
+
 }  // namespace
 
 HTMLFormElement::HTMLFormElement(Document& document)
@@ -706,6 +713,21 @@ bool HTMLFormElement::ValidateInteractively() {
   return false;
 }
 
+bool HTMLFormElement::CheckAndReportErrorIfSubmissionBlockedBySandbox() {
+  auto* execution_context = GetExecutionContext();
+  if (!execution_context->IsSandboxed(
+          network::mojom::blink::WebSandboxFlags::kForms)) {
+    return false;
+  }
+  execution_context->AddConsoleMessage(MakeGarbageCollected<ConsoleMessage>(
+      mojom::blink::ConsoleMessageSource::kSecurity,
+      mojom::blink::ConsoleMessageLevel::kError,
+      StrCat({"Blocked form submission to '", attributes_.Action(),
+              "' because the form's frame is sandboxed and the "
+              "'allow-forms' permission is not set."})));
+  return true;
+}
+
 void HTMLFormElement::PrepareForSubmission(const Event* event,
                                            Element* submitter) {
   LocalFrame* frame = GetDocument().GetFrame();
@@ -721,15 +743,7 @@ void HTMLFormElement::PrepareForSubmission(const Event* event,
     return;
   }
 
-  if (GetExecutionContext()->IsSandboxed(
-          network::mojom::blink::WebSandboxFlags::kForms)) {
-    GetExecutionContext()->AddConsoleMessage(
-        MakeGarbageCollected<ConsoleMessage>(
-            mojom::blink::ConsoleMessageSource::kSecurity,
-            mojom::blink::ConsoleMessageLevel::kError,
-            StrCat({"Blocked form submission to '", attributes_.Action(),
-                    "' because the form's frame is sandboxed and the "
-                    "'allow-forms' permission is not set."})));
+  if (CheckAndReportErrorIfSubmissionBlockedBySandbox()) {
     return;
   }
 
@@ -829,7 +843,7 @@ void HTMLFormElement::PrepareForSubmission(const Event* event,
 
         executing_tool->CallDoneCallback(base::unexpected(
             ScriptToolError(ScriptToolErrorCode::kToolInvocationFailed,
-                            error_message.ToString())));
+                            error_message.ReleaseString())));
       }
     } else {
       frame->Client()->DispatchWillSendSubmitEvent(this);
@@ -972,6 +986,16 @@ void HTMLFormElement::ScheduleFormSubmission(const Event* event,
     return;
   }
 
+  // form.submit() skips PrepareForSubmission(), so check sandboxing here before
+  // firing formdata or closing a dialog. FormSubmission::Create() will
+  // recheck sandboxing after formdata handlers run, before finding or creating
+  // the target frame.
+  if (RuntimeEnabledFeatures::
+          FormSubmissionSandboxCheckBeforeFormDataEnabled() &&
+      CheckAndReportErrorIfSubmissionBlockedBySandbox()) {
+    return;
+  }
+
   if (is_constructing_entry_list_) {
     GetDocument().AddConsoleMessage(MakeGarbageCollected<ConsoleMessage>(
         mojom::ConsoleMessageSource::kJavaScript,
@@ -1025,20 +1049,6 @@ void HTMLFormElement::ScheduleFormSubmission(const Event* event,
   DCHECK(form_submission->Data());
   if (form_submission->Action().IsEmpty())
     return;
-  if (GetExecutionContext()->IsSandboxed(
-          network::mojom::blink::WebSandboxFlags::kForms)) {
-    // FIXME: This message should be moved off the console once a solution to
-    // https://bugs.webkit.org/show_bug.cgi?id=103274 exists.
-    GetExecutionContext()->AddConsoleMessage(
-        MakeGarbageCollected<ConsoleMessage>(
-            mojom::blink::ConsoleMessageSource::kSecurity,
-            mojom::blink::ConsoleMessageLevel::kError,
-            StrCat({"Blocked form submission to '",
-                    form_submission->Action().ElidedString(),
-                    "' because the form's frame is sandboxed and the "
-                    "'allow-forms' permission is not set."})));
-    return;
-  }
 
   if (form_submission->Action().ProtocolIsJavaScript()) {
     // For javascript URLs we need to do the CSP check for 'form-action' here.
@@ -1184,9 +1194,9 @@ void HTMLFormElement::AttachLayoutTree(AttachContext& context) {
   }
 }
 
-void HTMLFormElement::DetachLayoutTree(bool performing_reattach) {
-  HTMLElement::DetachLayoutTree(performing_reattach);
-  if (!performing_reattach) {
+void HTMLFormElement::DetachLayoutTree(DetachReason reason) {
+  HTMLElement::DetachLayoutTree(reason);
+  if (reason == DetachReason::kRemove) {
     FocusabilityLost();
   }
 }
@@ -1544,10 +1554,7 @@ void HTMLFormElement::setMethod(const AtomicString& value) {
 
 Element* HTMLFormElement::FindDefaultButton() const {
   for (ListedElement* element : ListedElements()) {
-    if (auto* control = DynamicTo<HTMLFormControlElement>(element);
-        control && control->CanBeSuccessfulSubmitButton()) {
-      return control;
-    } else if (element->ToHTMLElement().SubmitBehavior()) {
+    if (IsDefaultButtonCandidate(*element)) {
       return &element->ToHTMLElement();
     }
   }
@@ -1738,12 +1745,8 @@ bool HTMLFormElement::NamedPropertyQuery(const AtomicString& name,
 
 void HTMLFormElement::InvalidateDefaultButtonStyle() const {
   for (ListedElement* control : ListedElements()) {
-    auto* html_form_control = DynamicTo<HTMLFormControlElement>(control);
-    if (!html_form_control)
-      continue;
-
-    if (html_form_control->CanBeSuccessfulSubmitButton()) {
-      html_form_control->PseudoStateChanged(CSSSelector::kPseudoDefault);
+    if (IsDefaultButtonCandidate(*control)) {
+      control->ToHTMLElement().PseudoStateChanged(CSSSelector::kPseudoDefault);
     }
   }
 }

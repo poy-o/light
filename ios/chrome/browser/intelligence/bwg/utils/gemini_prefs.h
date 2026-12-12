@@ -37,7 +37,7 @@ void ResetGeminiConsent(PrefService* prefs);
 FirstRunState CurrentFirstRunState(const PrefService* prefs);
 bool DidUserConsentToGemini(const PrefService* prefs);
 bool DidUserConsentToGeminiLive(const PrefService* prefs);
-bool DidUserSeeGeminiPromo(const PrefService* prefs);
+bool DidUserConsentToGeminiActor(const PrefService* prefs);
 bool DidGeminiLiveIntroPlay(const PrefService* prefs);
 void SetGeminiLiveIntroPlayed(PrefService* prefs);
 void UpdateUserConsentPrefs(bool consent, PrefService* prefs);
@@ -45,6 +45,9 @@ void UpdateUserConsentPrefs(bool consent, PrefService* prefs);
 // Updates the user consent preference for Gemini Live. When consenting
 // (`consent` is true), also approves the Live microphone setting.
 void UpdateUserConsentToLivePrefs(bool consent, PrefService* prefs);
+
+// Updates the user consent preference for Gemini Actor.
+void UpdateUserConsentToActorPrefs(bool consent, PrefService* prefs);
 
 // Creates a new Gemini session in the prefs, or updates an existing one, with
 // the current timestamp.

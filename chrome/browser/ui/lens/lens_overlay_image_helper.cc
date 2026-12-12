@@ -46,6 +46,10 @@ bool ShouldDownscaleSizeWithUiScaling(const gfx::Size& size,
          lens::ShouldDownscaleSize(size, max_area, max_width, max_height);
 }
 
+// Tiered downscaling has its own per-tier size limits from the `kLensOverlay`
+// params. Only Tier 1.5 downscales to the shared Desktop image upload max width
+// and height. The shared Desktop image upload JPEG quality applies to both the
+// tiered and non-tiered approaches.
 SkBitmap DownscaleImageIfNeededWithTieredApproach(
     const SkBitmap& image,
     int ui_scale_factor,
@@ -74,9 +78,9 @@ SkBitmap DownscaleImageIfNeededWithTieredApproach(
                  size, lens::features::GetLensOverlayImageMaxAreaTier2(),
                  lens::features::GetLensOverlayImageMaxWidthTier2(),
                  lens::features::GetLensOverlayImageMaxHeightTier2())) {
-    return DownscaleImage(image, lens::features::GetLensOverlayImageMaxWidth(),
-                          lens::features::GetLensOverlayImageMaxHeight(),
-                          client_logs);
+    return DownscaleImage(
+        image, lens::features::GetLensDesktopImageUploadMaxWidth(),
+        lens::features::GetLensDesktopImageUploadMaxHeight(), client_logs);
     // Tier 1 Downscaling.
   } else if (lens::ShouldDownscaleSize(
                  size, lens::features::GetLensOverlayImageMaxAreaTier1(),
@@ -102,12 +106,12 @@ SkBitmap DownscaleImageIfNeeded(
 
   auto size = gfx::Size(image.width(), image.height());
   if (lens::ShouldDownscaleSize(
-          size, lens::features::GetLensOverlayImageMaxArea(),
-          lens::features::GetLensOverlayImageMaxWidth(),
-          lens::features::GetLensOverlayImageMaxHeight())) {
-    return DownscaleImage(image, lens::features::GetLensOverlayImageMaxWidth(),
-                          lens::features::GetLensOverlayImageMaxHeight(),
-                          client_logs);
+          size, lens::features::GetLensDesktopImageUploadMaxArea(),
+          lens::features::GetLensDesktopImageUploadMaxWidth(),
+          lens::features::GetLensDesktopImageUploadMaxHeight())) {
+    return DownscaleImage(
+        image, lens::features::GetLensDesktopImageUploadMaxWidth(),
+        lens::features::GetLensDesktopImageUploadMaxHeight(), client_logs);
   }
   // No downscaling needed.
   return image;
@@ -120,11 +124,11 @@ SkBitmap CropAndDownscaleImageIfNeeded(
   SkBitmap output;
   auto full_image_size = gfx::Size(image.width(), image.height());
   auto region_size = gfx::Size(region.width(), region.height());
-  auto target_width = lens::features::GetLensOverlayImageMaxWidth();
-  auto target_height = lens::features::GetLensOverlayImageMaxHeight();
-  if (lens::ShouldDownscaleSize(region_size,
-                                lens::features::GetLensOverlayImageMaxArea(),
-                                target_width, target_height)) {
+  int target_width = lens::features::GetLensDesktopImageUploadMaxWidth();
+  int target_height = lens::features::GetLensDesktopImageUploadMaxHeight();
+  if (lens::ShouldDownscaleSize(
+          region_size, lens::features::GetLensDesktopImageUploadMaxArea(),
+          target_width, target_height)) {
     double scale =
         lens::GetPreferredScale(region_size, target_width, target_height);
     auto downscaled_region_size =
@@ -188,7 +192,7 @@ lens::ImageData DownscaleAndEncodeBitmap(
   auto resized_bitmap =
       DownscaleImageIfNeeded(image, ui_scale_factor, client_logs);
   if (EncodeImage(resized_bitmap,
-                  lens::features::GetLensOverlayImageCompressionQuality(), data,
+                  lens::features::GetLensDesktopImageUploadJpegQuality(), data,
                   client_logs)) {
     image_data.mutable_image_metadata()->set_height(resized_bitmap.height());
     image_data.mutable_image_metadata()->set_width(resized_bitmap.width());
@@ -275,9 +279,8 @@ std::optional<lens::ImageCropAndBitmap> DownscaleAndEncodeBitmapRegionIfNeeded(
   }
 
   if (EncodeImageMaybeWithTransparency(
-          region_bitmap,
-          lens::features::GetLensOverlayImageCompressionQuality(), data,
-          client_logs)) {
+          region_bitmap, lens::features::GetLensDesktopImageUploadJpegQuality(),
+          data, client_logs)) {
     image_crop.mutable_image()->mutable_image_content()->assign(data->begin(),
                                                                 data->end());
   }

@@ -61,8 +61,38 @@ import {WindowManager} from './window_manager.js';
 // <if expr="is_android and not enable_webui_contextual_tasks_composebox">
 // ContextualTasksComposeboxElement and ContextualTasksOnboardingTooltipElement
 // are not compiled on standard Android without composebox.
-type ContextualTasksComposeboxElement = any;
-type ContextualTasksOnboardingTooltipElement = any;
+interface ContextualTasksComposeboxElement extends HTMLElement {
+  clearInputAndFocus(querySubmitted?: boolean): void;
+  deleteFile(fileToken: unknown): void;
+  getComposebox(): {
+    getAutomaticActiveTabChipElement(): Element|null,
+    getContextEntrypointElement(): Element|null,
+    getHasAutomaticActiveTabChipToken(): boolean,
+    submitCleanup(): void,
+  };
+  injectInput(input: InjectedInput): Promise<void>;
+  onInputStateUpdate(
+      toolMode?: number, modelMode?: number,
+      data?: Record<string, unknown>): void;
+  startExpandAnimation(): void;
+  tryFocus(): void;
+}
+
+interface ContextualTasksOnboardingTooltipElement extends HTMLElement {
+  shouldShow: boolean;
+  numberOfTimesTooltipShownForTesting: number;
+  userDismissedTooltipForTesting: boolean;
+  tooltipResizeObserverForTesting: ResizeObserver|null;
+  updateTooltipVisibility(
+      hasToken: boolean, target: Element|null, container?: Element|null): void;
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    'contextual-tasks-onboarding-tooltip':
+        ContextualTasksOnboardingTooltipElement;
+  }
+}
 // </if>
 
 declare global {
@@ -1475,7 +1505,7 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
     // Set the bottom of the rect instead of the top to allow the composebox to
     // expand upwards.
     const style: string[] = [
-      `--composebox-margin-bottom: 0;`,  // Need to remove margin on the child
+      '--composebox-margin-bottom: 0;',  // Need to remove margin on the child
                                          // container.
       // <if expr="is_android">
       `--composebox-max-width: ${relativeRect.width}px;`,
@@ -1485,9 +1515,9 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
       `bottom: ${this.offsetHeight - relativeRect.bottom}px;`,
       `left: ${relativeRect.left}px;`,
       `width: ${relativeRect.width}px;`,
-      `margin: 0;`,
-      `max-width: none;`,
-      `min-width: 0;`,
+      'margin: 0;',
+      'max-width: none;',
+      'min-width: 0;',
     ];
     return style.join(' ');
   }
@@ -1508,9 +1538,9 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
       `bottom: ${this.offsetHeight - relativeRectTop + bottomGap}px;`,
       `left: ${relativeRectLeft}px;`,
       `width: ${width}px;`,
-      `margin: 0;`,
-      `max-width: none;`,
-      `min-width: 0;`,
+      'margin: 0;',
+      'max-width: none;',
+      'min-width: 0;',
     ].join(' ');
   }
   // </if>
@@ -1549,15 +1579,16 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
     } :
                                             null;
 
-    const scaledOccluders =
-        this.occluders_.map(occluder => ({
-                              top: occluder.top * scale,
-                              left: occluder.left * scale,
-                              width: occluder.width * scale,
-                              height: occluder.height * scale,
-                              right: occluder.right * scale,
-                              bottom: occluder.bottom * scale,
-                            }));
+    const scaledOccluders = this.occluders_.map(occluder => {
+      return {
+        top: occluder.top * scale,
+        left: occluder.left * scale,
+        width: occluder.width * scale,
+        height: occluder.height * scale,
+        right: occluder.right * scale,
+        bottom: occluder.bottom * scale,
+      };
+    });
 
     // If occluders are present, set the clip path and a z-index that ensures
     // the thread frame is above the occluders.
@@ -1742,17 +1773,33 @@ export class ContextualTasksAppElement extends ContextualTasksAppElementBase {
       }]);
     }
 
-    // Allow downloading files. This is necessary since aim can generate
-    // images for download.
-    this.$.threadFrame.addEventListener('permissionrequest', (e: Event) => {
-      const permissionEvent = e as chrome.webviewTag.PermissionRequestEvent |
-          PermissionRequestEvent;
-      if (permissionEvent.permission === 'download') {
-        permissionEvent.request.allow();
-      } else if (permissionEvent.permission === 'geolocation') {
-        permissionEvent.request.allow();
-      }
-    });
+    // Allow downloading files (since AIM can generate images for download) and
+    // geolocation requests only from the exact Google base origin. Registered
+    // via `eventTracker_` so it is cleaned up in `disconnectedCallback()`.
+    this.eventTracker_.add(
+        this.$.threadFrame, 'permissionrequest', (e: Event) => {
+          const permissionEvent =
+              e as chrome.webviewTag.PermissionRequestEvent |
+              PermissionRequestEvent;
+          if (permissionEvent.permission === 'download') {
+            permissionEvent.request.allow();
+          } else if (permissionEvent.permission === 'geolocation') {
+            const request = permissionEvent.request as
+                chrome.webviewTag.GeolocationPermissionRequest;
+            const parsedUrl = request.url ? URL.parse(request.url) : null;
+            const allowedOrigin = loadTimeData.valueExists('googleBaseOrigin') ?
+                loadTimeData.getString('googleBaseOrigin') :
+                '';
+            if (allowedOrigin && parsedUrl &&
+                parsedUrl.origin === allowedOrigin) {
+              request.allow();
+            } else {
+              request.deny();
+            }
+          } else {
+            permissionEvent.request.deny();
+          }
+        });
 
     const userAgentSuffix = loadTimeData.getString('userAgentSuffix');
     if (userAgentSuffix) {

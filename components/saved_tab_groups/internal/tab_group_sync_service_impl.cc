@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <utility>
 
 #include "base/functional/callback_helpers.h"
@@ -461,7 +462,7 @@ void TabGroupSyncServiceImpl::RemoveGroup(const base::Uuid& sync_id) {
 
 void TabGroupSyncServiceImpl::UpdateVisualData(
     const LocalTabGroupID local_group_id,
-    const tab_groups::TabGroupVisualData* visual_data) {
+    const tab_groups::TabGroupVisualData& visual_data) {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
   VLOG(2) << __func__;
   model_->UpdateVisualDataLocally(local_group_id, visual_data);
@@ -927,8 +928,8 @@ bool TabGroupSyncServiceImpl::ShouldExposeSavedTabGroupInList(
   }
 
   if (std::ranges::contains(
-          shared_tab_groups_waiting_for_collaboration_, group.saved_guid(),
-          [](const auto& entry) { return std::get<1>(entry); })) {
+          std::views::elements<1>(shared_tab_groups_waiting_for_collaboration_),
+          group.saved_guid())) {
     // The shared tab group should not be returned while its collaboration is
     // not available.
     return false;
@@ -1117,6 +1118,11 @@ void TabGroupSyncServiceImpl::ConnectLocalTabGroup(
     // See crbug.com/392174867 for more details.
     coordinator_->OnTabGroupRemoved(local_id, TriggerSource::REMOTE);
   }
+}
+
+bool TabGroupSyncServiceImpl::IsSavedBridgeSyncing() const {
+  DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
+  return sync_bridge_mediator_->IsSavedBridgeSyncing();
 }
 
 bool TabGroupSyncServiceImpl::IsRemoteDevice(

@@ -24,6 +24,7 @@ class SharedURLLoaderFactory;
 namespace trusted_vault {
 
 enum class SecurityDomainId;
+struct TrustedVaultKeyAndVersion;
 
 // This class is created on UI thread and used/destroyed on trusted vault
 // backend thread.
@@ -72,7 +73,7 @@ class TrustedVaultConnectionImpl : public TrustedVaultConnection {
   std::unique_ptr<Request> DownloadNewKeys(
       const CoreAccountInfo& account_info,
       SecurityDomainId security_domain,
-      const TrustedVaultKeyAndVersion& last_trusted_vault_key_and_version,
+      const std::vector<TrustedVaultKeyAndVersion>& known_trusted_vault_keys,
       std::unique_ptr<SecureBoxKeyPair> device_key_pair,
       DownloadNewKeysCallback callback) override;
 
@@ -104,6 +105,7 @@ class TrustedVaultConnectionImpl : public TrustedVaultConnection {
       SecurityDomainId security_domain,
       std::set<trusted_vault_pb::SecurityDomainMember_MemberType>
           recovery_factor_filter,
+      bool force_strong_read,
       DownloadAuthenticationFactorsRegistrationStateCallback callback,
       base::RepeatingClosure keep_alive_callback) override;
 

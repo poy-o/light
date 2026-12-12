@@ -4,21 +4,22 @@
 
 #include "content/renderer/accessibility/annotations/ax_canvas_annotator.h"
 
+#include <stddef.h>
+
 #include <algorithm>
-#include <cmath>
+#include <optional>
 #include <utility>
 #include <vector>
 
 #include "base/check.h"
 #include "base/check_deref.h"
 #include "base/containers/map_util.h"
-#include "base/containers/span.h"
 #include "base/functional/bind.h"
-#include "base/hash/hash.h"
 #include "base/logging.h"
 #include "content/public/renderer/render_frame.h"
 #include "content/renderer/accessibility/render_accessibility_impl.h"
 #include "skia/ext/image_operations.h"
+#include "skia/ext/skia_utils_base.h"
 #include "third_party/blink/public/platform/browser_interface_broker_proxy.h"
 #include "third_party/blink/public/web/web_ax_context.h"
 #include "third_party/blink/public/web/web_ax_object.h"
@@ -26,9 +27,12 @@
 #include "third_party/blink/public/web/web_element.h"
 #include "third_party/blink/public/web/web_node.h"
 #include "third_party/skia/include/core/SkBitmap.h"
+#include "third_party/skia/include/core/SkColorSpace.h"
+#include "third_party/skia/include/core/SkImageInfo.h"
 #include "ui/accessibility/ax_role_properties.h"
 #include "ui/accessibility/ax_tree_update.h"
-#include "ui/gfx/skia_span_util.h"
+#include "ui/gfx/geometry/size.h"
+#include "ui/gfx/skia_util.h"
 
 namespace content {
 
@@ -36,13 +40,53 @@ namespace {
 
 constexpr int kMaxCanvasDimension = 2048;
 
-std::optional<size_t> ComputeBitmapHash(const SkBitmap& bitmap) {
-  // Guard against unallocated pixel buffers before creating a span, since
-  // SkPixmap::computeByteSize() can be non-zero when getPixels() is null.
-  if (bitmap.drawsNothing() || !bitmap.getPixels()) {
-    return std::nullopt;
+// Converts non-sRGB-gamma bitmaps (e.g. float16 or linear-space canvases) to
+// sRGB N32Premul, converts other non-N32, unpremultiplied, or row-padded
+// bitmaps via `skia::SkBitmapToN32OpaqueOrPremul()` as required by
+// `skia.mojom.BitmapN32`, and proportionally downsamples bitmaps larger than
+// `kMaxCanvasDimension`. Returns `std::nullopt` on failure.
+std::optional<SkBitmap> ConvertToBitmapN32AndResize(SkBitmap bitmap) {
+  CHECK(!bitmap.drawsNothing());
+  CHECK(bitmap.getPixels());
+  // OCR processes grayscale pixels assuming sRGB gamma, so Display-P3 N32
+  // (which shares sRGB gamma) does not need a full-frame CPU color conversion.
+  if (bitmap.colorSpace() && !bitmap.colorSpace()->gammaCloseToSRGB()) {
+    SkBitmap converted;
+    if (!converted.tryAllocPixels(SkImageInfo::MakeN32Premul(
+            bitmap.width(), bitmap.height(), SkColorSpace::MakeSRGB())) ||
+        !bitmap.readPixels(converted.pixmap())) {
+      return std::nullopt;
+    }
+    bitmap = std::move(converted);
+  } else {
+    // Convert non-N32, unpremultiplied, or row-padded bitmaps in one pass.
+    SkBitmap converted;
+    if (!skia::SkBitmapToN32OpaqueOrPremul(bitmap, &converted)) {
+      return std::nullopt;
+    }
+    bitmap = std::move(converted);
   }
-  return base::FastHash(gfx::SkPixmapToSpan(bitmap.pixmap()));
+
+  // Proportionally downsample large canvases (e.g. on High-DPI / Retina
+  // displays) to fit within `kMaxCanvasDimension` instead of dropping them.
+  // `RESIZE_BETTER` is used to avoid main-thread UI stalls from Lanczos-3.
+  if (bitmap.width() > kMaxCanvasDimension ||
+      bitmap.height() > kMaxCanvasDimension) {
+    const float scale = static_cast<float>(kMaxCanvasDimension) /
+                        std::max(bitmap.width(), bitmap.height());
+    gfx::Size target_size = gfx::ScaleToFlooredSize(
+        gfx::Size(bitmap.width(), bitmap.height()), scale);
+    target_size.SetToMax(gfx::Size(1, 1));
+    target_size.SetToMin(gfx::Size(kMaxCanvasDimension, kMaxCanvasDimension));
+    bitmap = skia::ImageOperations::Resize(
+        bitmap, skia::ImageOperations::RESIZE_BETTER, target_size.width(),
+        target_size.height());
+    if (bitmap.drawsNothing()) {
+      return std::nullopt;
+    }
+  }
+
+  return bitmap;
 }
 
 // Extracts newline-separated non-empty text lines from `visual_annotation`.
@@ -74,6 +118,12 @@ std::string ExtractOcrText(
 
 AXCanvasAnnotator::CanvasAnnotationInfo::CanvasAnnotationInfo() = default;
 AXCanvasAnnotator::CanvasAnnotationInfo::~CanvasAnnotationInfo() = default;
+
+// static
+std::optional<SkBitmap>
+AXCanvasAnnotator::ConvertToBitmapN32AndResizeForTesting(SkBitmap bitmap) {
+  return ConvertToBitmapN32AndResize(std::move(bitmap));
+}
 
 AXCanvasAnnotator::AXCanvasAnnotator(
     RenderAccessibilityImpl* const render_accessibility)
@@ -213,8 +263,9 @@ void AXCanvasAnnotator::RefreshCanvasAnnotation(const blink::WebAXObject& src,
     return;
   }
 
-  // Do not initiate image extraction if OCR was not requested for this canvas.
-  if (!src.HasRequestedOCR()) {
+  // Do not initiate image extraction if annotation was not requested for this
+  // canvas.
+  if (!src.HasRequestedAnnotation()) {
     return;
   }
 
@@ -229,7 +280,7 @@ void AXCanvasAnnotator::RefreshCanvasAnnotation(const blink::WebAXObject& src,
   blink::WebElement element = src.GetNode().To<blink::WebElement>();
   CHECK(!element.IsNull());
   SkBitmap bitmap = element.ImageContents();
-  std::optional<size_t> bitmap_hash = ComputeBitmapHash(bitmap);
+  std::optional<size_t> bitmap_hash = gfx::FastHashBitmap(bitmap);
   if (!bitmap_hash.has_value()) {
     // Clear cached OCR text when the screenshot is empty, while leaving `dst`
     // untouched so any 2D text runs Blink serialized onto `dst` stay intact.
@@ -243,68 +294,38 @@ void AXCanvasAnnotator::RefreshCanvasAnnotation(const blink::WebAXObject& src,
     return;
   }
 
-  // The OCR service Mojo interface requires skia.mojom.BitmapN32, which
-  // enforces kN32_SkColorType and tightly packed rowBytes (rowBytes ==
-  // minRowBytes). Convert non-N32 bitmaps (e.g. float16 wide-gamut canvases)
-  // and repack bitmaps with row padding into tightly packed N32 format.
-  if (bitmap.colorType() != kN32_SkColorType ||
-      bitmap.rowBytes() != bitmap.info().minRowBytes()) {
-    SkBitmap converted;
-    if (converted.tryAllocPixels(
-            SkImageInfo::MakeN32Premul(bitmap.width(), bitmap.height())) &&
-        bitmap.readPixels(converted.pixmap())) {
-      bitmap = std::move(converted);
-    } else {
-      // Evict cached state and clear the request flag so failed pixel
-      // conversion does not leave stale text or trigger repeated readbacks.
-      EvictCanvasAnnotation(src, ax_id);
-      return;
-    }
-  }
-
-  // Proportionally downsample large canvases (e.g. on High-DPI / Retina
-  // displays) to fit within kMaxCanvasDimension instead of dropping them.
-  // RESIZE_BETTER is used to avoid main-thread UI stalls from Lanczos-3.
-  if (bitmap.width() > kMaxCanvasDimension ||
-      bitmap.height() > kMaxCanvasDimension) {
-    const float scale =
-        std::min(static_cast<float>(kMaxCanvasDimension) / bitmap.width(),
-                 static_cast<float>(kMaxCanvasDimension) / bitmap.height());
-    const int new_width =
-        std::clamp(static_cast<int>(std::round(bitmap.width() * scale)), 1,
-                   kMaxCanvasDimension);
-    const int new_height =
-        std::clamp(static_cast<int>(std::round(bitmap.height() * scale)), 1,
-                   kMaxCanvasDimension);
-    bitmap = skia::ImageOperations::Resize(
-        bitmap, skia::ImageOperations::RESIZE_BETTER, new_width, new_height);
-    if (bitmap.drawsNothing()) {
-      EvictCanvasAnnotation(src, ax_id);
-      return;
-    }
-  }
-
-  if (!ConnectOcrIfNeeded()) {
-    // Keep HasRequestedOCR() set so a later update retries once connected.
+  std::optional<SkBitmap> prepared_bitmap =
+      ConvertToBitmapN32AndResize(std::move(bitmap));
+  if (!prepared_bitmap.has_value()) {
+    // Evict cached state and clear the request flag so failed pixel conversion
+    // or downsampling does not leave stale text or trigger repeated readbacks.
+    EvictCanvasAnnotation(src, ax_id);
     return;
   }
 
-  // Only clear the OCR requested state on the source node once the bitmap and
-  // OCR service connection have succeeded and the request is being dispatched.
-  src.ClearHasRequestedOCR();
+  if (!ConnectOcrIfNeeded()) {
+    // Keep HasRequestedAnnotation() set so a later update retries once
+    // connected.
+    return;
+  }
+
+  // Only clear the annotation request flag on the source node once the
+  // bitmap and OCR service connection have succeeded and the request is being
+  // dispatched.
+  src.ClearHasRequestedAnnotation();
 
   info.pending_request_weak_factory.emplace(this);
   info.last_bitmap_hash = bitmap_hash;
 
   annotator_remote_->PerformOcrAndReturnAnnotation(
-      bitmap,
+      *prepared_bitmap,
       base::BindOnce(&AXCanvasAnnotator::OnCanvasAnnotated,
                      info.pending_request_weak_factory->GetWeakPtr(), ax_id));
 }
 
 void AXCanvasAnnotator::EvictCanvasAnnotation(const blink::WebAXObject& src,
                                               int ax_id) {
-  src.ClearHasRequestedOCR();
+  src.ClearHasRequestedAnnotation();
   canvas_annotations_.erase(ax_id);
 }
 
@@ -312,7 +333,7 @@ void AXCanvasAnnotator::KeepCachedCanvasAnnotation(
     const blink::WebAXObject& src) {
   // Keep `text` and `last_bitmap_hash` in `canvas_annotations_` and clear
   // Blink's request flag since the pixel contents have not changed.
-  src.ClearHasRequestedOCR();
+  src.ClearHasRequestedAnnotation();
 }
 
 void AXCanvasAnnotator::SetCanvasAnnotation(CanvasAnnotationInfo& info,
@@ -393,8 +414,8 @@ void AXCanvasAnnotator::ApplyCanvasAnnotation(
 
   // Dirty the canvas and schedule immediate serialization when the annotation
   // text changed or when another frame was queued while this request was in
-  // flight (`canvas.HasRequestedOCR()`).
-  if (text_changed || canvas.HasRequestedOCR()) {
+  // flight (`canvas.HasRequestedAnnotation()`).
+  if (text_changed || canvas.HasRequestedAnnotation()) {
     MarkCanvasDirty(canvas, ax_context);
   }
 }

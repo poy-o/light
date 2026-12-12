@@ -15,10 +15,10 @@
 #include "base/memory/raw_ref.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/bind.h"
-#include "base/test/run_until.h"
 #include "base/test/test_future.h"
 #include "components/autofill/content/renderer/custom_form_control_util.h"
 #include "components/autofill/core/common/form_field_data.h"
+#include "components/autofill/core/common/mojom/autofill_types.mojom-shared.h"
 #include "content/public/renderer/render_frame.h"
 #include "content/public/test/render_view_test.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -108,6 +108,8 @@ class CustomFormControlScriptExecutorTest : public content::RenderViewTest {
     // The result converted to a string, or `std::nullopt` if the call or the
     // conversion failed.
     std::optional<std::string> value;
+    // Signaled when the call finishes.
+    base::test::TestFuture<void> finished;
   };
 
   // Starts a call. `result` is updated when the call finishes.
@@ -124,18 +126,18 @@ class CustomFormControlScriptExecutorTest : public content::RenderViewTest {
                   result.done = true;
                   result.had_isolate = isolate;
                   // The call failed if the frame is gone.
-                  if (!isolate) {
-                    return;
+                  if (isolate) {
+                    // Converting the value may run script (e.g. `toString()`),
+                    // which may throw.
+                    v8::TryCatch try_catch(isolate);
+                    v8::Local<v8::Value> local;
+                    v8::Local<v8::String> string;
+                    if (value.ToLocal(&local) &&
+                        local->ToString(context).ToLocal(&string)) {
+                      result.value = ToUtf8(isolate, string);
+                    }
                   }
-                  // Converting the value may run script (e.g. `toString()`),
-                  // which may throw.
-                  v8::TryCatch try_catch(isolate);
-                  v8::Local<v8::Value> local;
-                  v8::Local<v8::String> string;
-                  if (value.ToLocal(&local) &&
-                      local->ToString(context).ToLocal(&string)) {
-                    result.value = ToUtf8(isolate, string);
-                  }
+                  result.finished.SetValue();
                 }));
   }
 
@@ -576,8 +578,9 @@ TEST_F(CustomFormControlScriptExecutorTest, ExtractOptionsFails) {
   }
 }
 
-using SetValueResult = CustomFormControlSetValueResult;
-using SetValueFuture = base::test::TestFuture<CustomFormControlSetValueResult>;
+using SetValueResult = mojom::CustomFormControlOperationResult;
+using SetValueFuture =
+    base::test::TestFuture<mojom::CustomFormControlOperationResult>;
 
 // Tests that `SetValue()` passes the element, the option's value and its text
 // to `setValue()` and returns its result once its promise is fulfilled.
@@ -602,7 +605,7 @@ TEST_F(CustomFormControlScriptExecutorTest, SetsValue) {
   executor_->SetValue(GetTarget(), {.value = u"AL", .text = u"Alabama"},
                       future.GetCallback());
   EXPECT_FALSE(future.IsReady());
-  EXPECT_EQ(future.Take(), SetValueResult::kOk);
+  EXPECT_EQ(future.Take(), SetValueResult::kSuccess);
   EXPECT_EQ(GetTarget().TextContent().Utf8(), "AL:Alabama");
 
   const struct {
@@ -610,7 +613,7 @@ TEST_F(CustomFormControlScriptExecutorTest, SetsValue) {
     SetValueResult result;
   } kTestCases[] = {
       {u"missing", SetValueResult::kOptionNotFound},
-      {u"error", SetValueResult::kExecutionError},
+      {u"error", SetValueResult::kScriptReportedError},
   };
   for (const auto& test_case : kTestCases) {
     SCOPED_TRACE(base::UTF16ToUTF8(test_case.value));
@@ -620,14 +623,14 @@ TEST_F(CustomFormControlScriptExecutorTest, SetsValue) {
   }
 }
 
-// Tests that `SetValue()` returns `kExecutionError` if there is no manager, if
+// Tests that `SetValue()` returns `kScriptError` if there is no manager, if
 // `setValue()` throws or its promise is rejected, or if the result isn't valid.
 TEST_F(CustomFormControlScriptExecutorTest, SetValueFails) {
   LoadHTML("<div id=target></div>");
   SetValueFuture no_manager;
   executor_->SetValue(GetTarget(), {.value = u"value", .text = u"text"},
                       no_manager.GetCallback());
-  EXPECT_EQ(no_manager.Take(), SetValueResult::kExecutionError);
+  EXPECT_EQ(no_manager.Take(), SetValueResult::kScriptError);
 
   for (const char* result : {
            "null",
@@ -647,7 +650,7 @@ TEST_F(CustomFormControlScriptExecutorTest, SetValueFails) {
     SetValueFuture future;
     executor_->SetValue(GetTarget(), {.value = u"value", .text = u"text"},
                         future.GetCallback());
-    EXPECT_EQ(future.Take(), SetValueResult::kExecutionError);
+    EXPECT_EQ(future.Take(), SetValueResult::kScriptError);
   }
 }
 
@@ -920,12 +923,12 @@ TEST_F(CustomFormControlScriptExecutorTest, CallsWaitForPromises) {
   CallResult later;
   StartCall(MayReturnPromise(true), "later", later);
   EXPECT_FALSE(later.done);
-  ASSERT_TRUE(base::test::RunUntil([&] { return later.done; }));
+  ASSERT_TRUE(later.finished.Wait());
   EXPECT_EQ(later.value, "later");
 
   CallResult rejected;
   StartCall(MayReturnPromise(true), "rejectLater", rejected);
-  ASSERT_TRUE(base::test::RunUntil([&] { return rejected.done; }));
+  ASSERT_TRUE(rejected.finished.Wait());
   EXPECT_TRUE(rejected.had_isolate);
   EXPECT_EQ(rejected.value, std::nullopt);
 }
@@ -949,7 +952,7 @@ TEST_F(CustomFormControlScriptExecutorTest, CallsFailWhileWaiting) {
   StartCall(MayReturnPromise(false), "sync", sync);
   EXPECT_TRUE(sync.done);
   EXPECT_EQ(sync.value, std::nullopt);
-  ASSERT_TRUE(base::test::RunUntil([&] { return later.done; }));
+  ASSERT_TRUE(later.finished.Wait());
   EXPECT_EQ(later.value, "later");
   EXPECT_EQ(Call("sync"), "sync");
 }
@@ -986,18 +989,25 @@ TEST_F(CustomFormControlScriptExecutorTest, LoadScriptFailsPendingCall) {
   CallResult later;
   StartCall(MayReturnPromise(true), "later", later);
   EXPECT_FALSE(later.done);
-  EXPECT_TRUE(executor_->LoadScript(kValidScript));
+  EXPECT_TRUE(executor_->LoadScript(R"(
+    function createCustomFormControlManager() {
+      return {
+        afterLater() {
+          return new Promise(r => setTimeout(() => r(`${window.resolved}`), 0));
+        },
+      };
+    }
+  )"));
   EXPECT_TRUE(later.done);
   EXPECT_TRUE(later.had_isolate);
   EXPECT_EQ(later.value, std::nullopt);
   EXPECT_TRUE(executor_->has_manager());
-  // The promise's reaction finds no waiting call.
-  ASSERT_TRUE(base::test::RunUntil([&] {
-    int resolved = 0;
-    return ExecuteJavaScriptAndReturnIntValue(u"window.resolved ? 1 : 0",
-                                              &resolved) &&
-           resolved == 1;
-  }));
+  // Timers with the same delay run in order, so `later`'s promise settles
+  // first. Its reaction must not finish the new call.
+  CallResult after_later;
+  StartCall(MayReturnPromise(true), "afterLater", after_later);
+  ASSERT_TRUE(after_later.finished.Wait());
+  EXPECT_EQ(after_later.value, "true");
 }
 
 // Tests that calls finish right away if their promise is already fulfilled
@@ -1029,7 +1039,7 @@ TEST_F(CustomFormControlScriptExecutorTest, FailsOnRejectedPromise) {
 TEST_F(CustomFormControlScriptExecutorTest, CallbackMayMakeAnotherCall) {
   ASSERT_TRUE(executor_->LoadScript(kAsyncScript));
   std::optional<std::string> nested;
-  bool done = false;
+  base::test::TestFuture<void> done;
   CustomFormControlScriptExecutorTestApi(executor_.get())
       .CallFunction(
           MayReturnPromise(true), "later", {},
@@ -1037,9 +1047,9 @@ TEST_F(CustomFormControlScriptExecutorTest, CallbackMayMakeAnotherCall) {
               [this, &nested, &done](v8::Isolate*, v8::Local<v8::Context>,
                                      v8::MaybeLocal<v8::Value>) {
                 nested = Call("sync");
-                done = true;
+                done.SetValue();
               }));
-  ASSERT_TRUE(base::test::RunUntil([&] { return done; }));
+  ASSERT_TRUE(done.Wait());
   EXPECT_EQ(nested, "sync");
 }
 

@@ -52,6 +52,7 @@ import org.chromium.chrome.browser.document.ChromeLauncherActivity;
 import org.chromium.chrome.browser.externalnav.ExternalNavigationDelegateImpl;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.init.ChromeBrowserInitializer;
+import org.chromium.chrome.browser.intents.BrowserIntentUtils;
 import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
 import org.chromium.chrome.browser.lifecycle.StartStopWithNativeObserver;
 import org.chromium.chrome.browser.media.MediaCaptureDevicesDispatcherAndroid;
@@ -294,7 +295,7 @@ public class CustomTabActivityNavigationController
         RecordUserAction.record("CustomTabs.SystemBack");
         if (mTabProvider.getTab() == null) return false;
 
-        if (mTabController.onlyOneTabRemaining()) {
+        if (mTabController.onlyOneTabRemaining() || mIntentDataProvider.isTabbedCctEnabled()) {
             MinimizeAppAndCloseTabBackPressHandler.record(
                     MinimizeAppAndCloseTabType.MINIMIZE_APP_AND_CLOSE_TAB);
             MinimizeAppAndCloseTabBackPressHandler.recordForCustomTab(
@@ -351,7 +352,7 @@ public class CustomTabActivityNavigationController
         int windowId = TabWindowManagerSingleton.getInstance().getIdForWindow(adjacentActivity);
         newIntent.setClassName(
                 ContextUtils.getApplicationContext(), adjacentActivity.getClass().getName());
-        newIntent.putExtra(IntentHandler.EXTRA_WINDOW_ID, windowId);
+        newIntent.putExtra(BrowserIntentUtils.EXTRA_WINDOW_ID, windowId);
         newIntent.putExtra(IntentHandler.EXTRA_FROM_OPEN_IN_BROWSER, true);
         IntentUtils.addTrustedIntentExtras(newIntent);
         MultiWindowUtils.setOpenInOtherWindowIntentExtras(
@@ -427,7 +428,7 @@ public class CustomTabActivityNavigationController
             intent.putExtra(
                     Browser.EXTRA_APPLICATION_ID,
                     ContextUtils.getApplicationContext().getPackageName());
-            intent.putExtra(IntentHandler.EXTRA_OPEN_NEW_INCOGNITO_TAB, true);
+            intent.putExtra(BrowserIntentUtils.EXTRA_OPEN_NEW_INCOGNITO_TAB, true);
             IntentUtils.addTrustedIntentExtras(intent);
             mActivity.startActivity(intent, startActivityOptions);
             finish(FinishReason.OPEN_IN_BROWSER);
@@ -626,7 +627,8 @@ public class CustomTabActivityNavigationController
     }
 
     private boolean shouldDeferToOs() {
-        // If this is the first tab created or when all other tabs are closed, we want
+        // If this is the first tab created, when all other tabs are closed, or in Tabbed CCT
+        // (where back at a tab's root exits to the host app while retaining all tabs), we want
         // the OS to handle the back event. This allows the predictive back gesture to
         // show the "back to home" animation. The registered observer will be notified
         // that the back event has been handled by the OS.
@@ -636,7 +638,8 @@ public class CustomTabActivityNavigationController
         return supportsPredictiveBackGesture()
                 && (mTabProvider.getInitialTabCreationMode() != TabCreationMode.NONE
                         && (mTabController.onlyOneTabRemaining()
-                                || mTabController.getTabCount() == 0))
+                                || mTabController.getTabCount() == 0
+                                || mIntentDataProvider.isTabbedCctEnabled()))
                 && !mIntentDataProvider.isPartialCustomTab();
     }
 

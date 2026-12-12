@@ -52,8 +52,10 @@ class CONTENT_EXPORT DocumentAssociatedData : public base::SupportsUserData {
       base::PassKey<RenderFrameHostImpl>,
       const blink::DocumentToken& token);
 
-  explicit DocumentAssociatedData(RenderFrameHostImpl& document,
-                                  const blink::DocumentToken& token);
+  DocumentAssociatedData(
+      RenderFrameHostImpl& document,
+      const blink::DocumentToken& token,
+      const base::UnguessableToken& devtools_navigation_token);
   ~DocumentAssociatedData() override;
   DocumentAssociatedData(const DocumentAssociatedData&) = delete;
   DocumentAssociatedData& operator=(const DocumentAssociatedData&) = delete;
@@ -74,6 +76,14 @@ class CONTENT_EXPORT DocumentAssociatedData : public base::SupportsUserData {
   // called for this document or not.
   bool dom_content_loaded() const { return dom_content_loaded_; }
   void MarkDomContentLoaded() { dom_content_loaded_ = true; }
+
+  // Temporary activation history for the SameDocIRP/SameDocINS crash keys.
+  // TODO(crbug.com/40580002): Remove with the DumpWithoutCrashing diagnostics.
+  bool was_bfcache_restored() const { return was_bfcache_restored_; }
+  void set_was_restored_from_bfcache() { was_bfcache_restored_ = true; }
+
+  bool was_prerender_activated() const { return was_prerender_activated_; }
+  void set_was_prerender_activated() { was_prerender_activated_ = true; }
 
   // Indicates whether a discard request has been dispatched for the current
   // document. Note that marking a document as discarded must not clear
@@ -149,13 +159,16 @@ class CONTENT_EXPORT DocumentAssociatedData : public base::SupportsUserData {
 
   // See comments for |RenderFrameHostImpl::GetDevToolsNavigationToken()| for
   // more details.
-  const std::optional<base::UnguessableToken>& devtools_navigation_token()
-      const {
+  const base::UnguessableToken& devtools_navigation_token() const {
     return devtools_navigation_token_;
   }
 
+  // Only for updating a reused speculative or early-swapped RenderFrameHost's
+  // DocumentAssociatedData when a cross-document navigation commits.
   void set_devtools_navigation_token(
+      base::PassKey<RenderFrameHostImpl>,
       const base::UnguessableToken& devtools_navigation_token) {
+    CHECK(!devtools_navigation_token.is_empty());
     devtools_navigation_token_ = devtools_navigation_token;
   }
 
@@ -272,6 +285,9 @@ class CONTENT_EXPORT DocumentAssociatedData : public base::SupportsUserData {
   const blink::DocumentToken token_;
   std::unique_ptr<PageImpl> owned_page_;
   bool dom_content_loaded_ = false;
+  // Activation history survives same-document navigations and page activations.
+  bool was_bfcache_restored_ = false;
+  bool was_prerender_activated_ = false;
   bool is_discarded_ = false;
   std::optional<GURL> pending_did_finish_load_url_for_prerendering_;
   bool pending_did_stop_loading_for_prerendering_ = false;
@@ -279,7 +295,7 @@ class CONTENT_EXPORT DocumentAssociatedData : public base::SupportsUserData {
   std::vector<raw_ptr<internal::DocumentServiceBase, DanglingUntriaged>>
       services_;
   scoped_refptr<NavigationOrDocumentHandle> navigation_or_document_handle_;
-  std::optional<base::UnguessableToken> devtools_navigation_token_;
+  base::UnguessableToken devtools_navigation_token_;
   // Ref-counted to allow safe sharing between documents (e.g. initial empty
   // documents inherit the creator's id). The nonce is only cleared from the
   // network service when the last document holding a reference is destroyed.

@@ -40,8 +40,8 @@ import org.chromium.components.omnibox.ToolModeUtils;
 import org.chromium.components.search_engines.AiModeButtonUiConfig;
 
 /**
- * Handles tracking updates and calculating what should be used for the omnibox hint text. Accepts a
- * callback to push updated text back to client.
+ * Handles tracking updates and calculating the visual and accessibility hint text for the omnibox.
+ * Accepts callbacks to push updated text back to the client.
  */
 @NullMarked
 public class HintTextUpdater implements LocationBarDataProvider.Observer {
@@ -49,6 +49,7 @@ public class HintTextUpdater implements LocationBarDataProvider.Observer {
     private final LocationBarDataProvider mLocationBarDataProvider;
     private final LocationBarEmbedderUiOverrides mEmbedderUiOverrides;
     private final Callback<CharSequence> mUpdateHintTextCallback;
+    private final Callback<@Nullable CharSequence> mUpdateAccessibilityHintTextCallback;
     private final MonotonicObservableSupplier<SearchEngineService> mSearchEngineServiceSupplier;
     private final FuseboxCoordinator mFuseboxCoordinator;
     private final NonNullObservableSupplier<Boolean> mActivationChipVisibilitySupplier;
@@ -72,10 +73,14 @@ public class HintTextUpdater implements LocationBarDataProvider.Observer {
     private final Callback<String> mUserTextObserver = _ -> updateHintText();
     private final Callback<@DisplayState Integer> mDisplayStateObserver = _ -> updateHintText();
     private final Callback<InputState> mInputStateObserver = _ -> updateHintText();
+    private final Callback<@FulfillmentMode Integer> mFulfillmentModeObserver =
+            _ -> updateHintText();
 
     private @Nullable SearchEngineService mSearchEngineService;
     private @Nullable AutocompleteInput mCurrentInput;
     private @Nullable ComposeboxQueryControllerBridge mObservedBridge;
+    private @Nullable NonNullObservableSupplier<@FulfillmentMode Integer>
+            mObservedFulfillmentModeSupplier;
     private boolean mAimHintShownThisSession;
 
     public HintTextUpdater(
@@ -87,7 +92,8 @@ public class HintTextUpdater implements LocationBarDataProvider.Observer {
             NonNullObservableSupplier<Boolean> activationChipVisibilitySupplier,
             NonNullObservableSupplier<Boolean> activationChipSelectedSupplier,
             MonotonicObservableSupplier<Profile> profileSupplier,
-            Callback<CharSequence> updateHintTextCallback) {
+            Callback<CharSequence> updateHintTextCallback,
+            Callback<@Nullable CharSequence> updateAccessibilityHintTextCallback) {
         mResourceProvider = resourceProvider;
         mLocationBarDataProvider = locationBarDataProvider;
         mEmbedderUiOverrides = embedderUiOverrides;
@@ -97,6 +103,7 @@ public class HintTextUpdater implements LocationBarDataProvider.Observer {
         mActivationChipSelectedSupplier = activationChipSelectedSupplier;
         mProfileSupplier = profileSupplier;
         mUpdateHintTextCallback = updateHintTextCallback;
+        mUpdateAccessibilityHintTextCallback = updateAccessibilityHintTextCallback;
         mLocationBarDataProvider.addObserver(this);
 
         mSearchEngineServiceSupplier.addSyncObserver(mSearchEngineServiceObserver);
@@ -146,6 +153,7 @@ public class HintTextUpdater implements LocationBarDataProvider.Observer {
         mCurrentInput.getSiteSearchDataSupplier().addSyncObserver(mSiteSearchDataObserver);
         mCurrentInput.getUserTextSupplier().addSyncObserver(mUserTextObserver);
         mCurrentInput.getDisplayStateSupplier().addSyncObserver(mDisplayStateObserver);
+        observeFulfillmentMode(FuseboxSessionState.from(mLocationBarDataProvider));
         observeInputState(getComposeboxQueryControllerBridge());
         updateHintText();
     }
@@ -158,6 +166,7 @@ public class HintTextUpdater implements LocationBarDataProvider.Observer {
             mCurrentInput.getUserTextSupplier().removeObserver(mUserTextObserver);
             mCurrentInput.getDisplayStateSupplier().removeObserver(mDisplayStateObserver);
         }
+        observeFulfillmentMode(null);
         observeInputState(null);
         dismissAimHintIph();
         mCurrentInput = null;
@@ -167,6 +176,21 @@ public class HintTextUpdater implements LocationBarDataProvider.Observer {
     @Override
     public void onTitleChanged() {
         updateHintText();
+    }
+
+    /**
+     * Observes the session's {@link FulfillmentMode} so the hint switches between SRP and AI Mode
+     * placeholders when routing changes without a request type change. Pass null to stop observing.
+     */
+    private void observeFulfillmentMode(@Nullable FuseboxSessionState session) {
+        if (mObservedFulfillmentModeSupplier != null) {
+            mObservedFulfillmentModeSupplier.removeObserver(mFulfillmentModeObserver);
+        }
+        mObservedFulfillmentModeSupplier =
+                session != null ? session.getFulfillmentModeSupplier() : null;
+        if (mObservedFulfillmentModeSupplier != null) {
+            mObservedFulfillmentModeSupplier.addSyncObserver(mFulfillmentModeObserver);
+        }
     }
 
     /**
@@ -221,7 +245,7 @@ public class HintTextUpdater implements LocationBarDataProvider.Observer {
         if (mEmbedderUiOverrides.isEmbedderControlledHint()) return;
 
         if (mCurrentInput != null && mCurrentInput.getSiteSearchData() != null) {
-            mUpdateHintTextCallback.onResult("");
+            applyHintText("", /* accessibilityHint= */ null);
             return;
         }
 
@@ -234,7 +258,8 @@ public class HintTextUpdater implements LocationBarDataProvider.Observer {
                     mCurrentInput != null
                             && mCurrentInput.getDisplayState() != DisplayState.SUGGESTIONS
                             && TextUtils.isEmpty(mCurrentInput.getUserText());
-            mUpdateHintTextCallback.onResult(showDefaultHint ? getOmniboxHintText() : "");
+            String defaultHint = getOmniboxHintText();
+            applyHintText(showDefaultHint ? defaultHint : "", defaultHint);
             return;
         }
 
@@ -244,20 +269,27 @@ public class HintTextUpdater implements LocationBarDataProvider.Observer {
             if (config != null
                     && !TextUtils.isEmpty(config.placeholderText)
                     && triggerOrAlreadyShowingActivationHint()) {
-                mUpdateHintTextCallback.onResult(
-                        getAimActivationHintWithSpan(config.placeholderText));
+                applyHintText(
+                        getAimActivationHintWithSpan(config.placeholderText),
+                        config.placeholderText);
             } else {
-                mUpdateHintTextCallback.onResult("");
+                applyHintText("", getOmniboxHintText());
             }
             return;
         }
 
+        String defaultHint = getOmniboxHintText();
         if (isSuggestionsPopover() && isConventionalSearchFocused()) {
-            mUpdateHintTextCallback.onResult("");
+            applyHintText("", defaultHint);
             return;
         }
 
-        mUpdateHintTextCallback.onResult(getOmniboxHintText());
+        applyHintText(defaultHint, defaultHint);
+    }
+
+    private void applyHintText(CharSequence visualHint, @Nullable CharSequence accessibilityHint) {
+        mUpdateHintTextCallback.onResult(visualHint);
+        mUpdateAccessibilityHintTextCallback.onResult(accessibilityHint);
     }
 
     private String getOmniboxHintText() {
@@ -268,12 +300,17 @@ public class HintTextUpdater implements LocationBarDataProvider.Observer {
             return mResourceProvider.getString(R.string.omnibox_empty_hint);
         }
 
-        String inputStateHint = getHintFromInputState();
-        if (inputStateHint != null) {
-            return inputStateHint;
-        }
-
         if (mCurrentInput != null && ToolModeUtils.isAimRequest(mCurrentInput.getRequestType())) {
+            if (isFulfillingInSrp()) {
+                // TODO(crbug.com/595723940): Temporary workaround while SearchboxConfig lacks an
+                // SRP hint field. Read the server-provided SRP hint once proto support lands.
+                return mResourceProvider.getString(
+                        R.string.omnibox_empty_ask_hint_short_with_dse_name, searchEngineName);
+            }
+            String inputStateHint = getHintFromInputState(mCurrentInput.getRequestType());
+            if (inputStateHint != null) {
+                return inputStateHint;
+            }
             return mResourceProvider.getString(R.string.omnibox_ai_mode_scope_placeholder_text);
         }
 
@@ -281,23 +318,19 @@ public class HintTextUpdater implements LocationBarDataProvider.Observer {
                 searchEngineService.getOmniboxHintStringRes(), searchEngineName);
     }
 
+    private boolean isFulfillingInSrp() {
+        return mObservedFulfillmentModeSupplier != null
+                && mObservedFulfillmentModeSupplier.get() == FulfillmentMode.SRP;
+    }
+
     /**
      * Returns the hint text from the server-provided {@link InputState}, or null when no server
      * hint applies. The active tool's hint takes precedence, followed by the active model's hint
      * and then the default searchbox hint.
      */
-    private @Nullable String getHintFromInputState() {
-        if (mCurrentInput == null) {
-            return null;
-        }
-
-        @AutocompleteRequestType int requestType = mCurrentInput.getRequestType();
-        if (!ToolModeUtils.isAimRequest(requestType)) {
-            return null;
-        }
-
+    private @Nullable String getHintFromInputState(@AutocompleteRequestType int requestType) {
         // The input state lives on the session state, so it is only consulted while an input
-        // session is active and an AIM request type is selected.
+        // session is active and an AIM request type is fulfilling in AI Mode.
         ComposeboxQueryControllerBridge bridge = getComposeboxQueryControllerBridge();
         if (bridge == null) {
             return null;

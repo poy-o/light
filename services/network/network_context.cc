@@ -29,7 +29,9 @@
 #include "base/dcheck_is_on.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
+#include "base/functional/function_ref.h"
 #include "base/logging.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/ref_counted.h"
@@ -50,6 +52,7 @@
 #include "base/time/time.h"
 #include "base/trace_event/trace_event.h"
 #include "base/types/optional_util.h"
+#include "base/unguessable_token.h"
 #include "build/build_config.h"
 #include "build/chromecast_buildflags.h"
 #include "components/cookie_config/cookie_store_util.h"
@@ -69,6 +72,7 @@
 #include "components/variations/net/variations_http_headers.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "net/base/features.h"
+#include "net/base/host_port_pair.h"
 #include "net/base/isolation_info.h"
 #include "net/base/load_flags.h"
 #include "net/base/net_errors.h"
@@ -117,6 +121,7 @@
 #include "net/shared_dictionary/shared_dictionary_isolation_key.h"
 #include "net/shared_dictionary/shared_dictionary_network_transaction_factory.h"
 #include "net/socket/delayed_client_socket_factory.h"
+#include "net/socket/ssl_client_socket.h"
 #include "net/ssl/ech_mode_getter.h"
 #include "net/ssl/ssl_config_service.h"
 #include "net/storage_access_api/status.h"
@@ -1260,6 +1265,28 @@ void NetworkContext::ResetURLLoaderFactories() {
   }
 }
 
+void NetworkContext::CancelKeepaliveRequests(
+    const std::vector<base::UnguessableToken>& tokens,
+    CancelKeepaliveRequestsCallback callback) {
+  if (!tokens.empty()) {
+    base::flat_set<base::UnguessableToken> token_set(tokens.begin(),
+                                                     tokens.end());
+    // Snapshot factory pointers first because cancelling loaders may delete
+    // factories via `DeleteIfNeeded()`.
+    std::vector<PrefetchMatchingURLLoaderFactory*> factories;
+    factories.reserve(url_loader_factories_.size());
+    for (const auto& factory : url_loader_factories_) {
+      factories.push_back(factory.get());
+    }
+    for (auto* factory : factories) {
+      if (url_loader_factories_.contains(factory)) {
+        factory->CancelKeepaliveRequests(token_set);
+      }
+    }
+  }
+  std::move(callback).Run();
+}
+
 void NetworkContext::GetViaObliviousHttp(
     mojom::ObliviousHttpRequestPtr request,
     mojo::PendingRemote<mojom::ObliviousHttpClient> client) {
@@ -2167,7 +2194,8 @@ void NetworkContext::CloseIdleConnections(
 void NetworkContext::SetNetworkConditions(
     const base::UnguessableToken& throttling_profile_id,
     const base::UnguessableToken& throttling_client_id,
-    std::vector<mojom::MatchedNetworkConditionsPtr> conditions) {
+    std::vector<mojom::MatchedNetworkConditionsPtr> conditions,
+    bool block_p2p) {
   std::vector<MatchedNetworkConditions> network_conditions;
   for (auto& condition : conditions) {
     network_conditions.emplace_back(
@@ -2183,7 +2211,7 @@ void NetworkContext::SetNetworkConditions(
   }
   ThrottlingController::SetConditions(throttling_profile_id,
                                       throttling_client_id,
-                                      std::move(network_conditions));
+                                      std::move(network_conditions), block_p2p);
 
   // A WebTransport tears down synchronously but posts its removal from this
   // collection, so the iteration remains valid.
@@ -3195,6 +3223,7 @@ void NetworkContext::PreconnectSockets(
 #if BUILDFLAG(IS_P2P_ENABLED)
 void NetworkContext::CreateP2PSocketManager(
     const net::NetworkAnonymizationKey& network_anonymization_key,
+    const std::optional<base::UnguessableToken>& devtools_token,
     mojo::PendingRemote<mojom::P2PTrustedSocketManagerClient> client,
     mojo::PendingReceiver<mojom::P2PTrustedSocketManager>
         trusted_socket_manager,
@@ -3205,7 +3234,7 @@ void NetworkContext::CreateP2PSocketManager(
           std::move(trusted_socket_manager), std::move(socket_manager_receiver),
           base::BindRepeating(&NetworkContext::DestroySocketManager,
                               base::Unretained(this)),
-          url_request_context_);
+          url_request_context_, devtools_token);
   socket_managers_[socket_manager.get()] = std::move(socket_manager);
 }
 #endif  // BUILDFLAG(IS_P2P_ENABLED)
@@ -4381,53 +4410,68 @@ void NetworkContext::HasPreloadedSharedDictionaryInfoForTesting(
       shared_dictionary_manager_->HasPreloadedSharedDictionaryInfo());
 }
 
+void NetworkContext::ForEachSSLClientContext(
+    base::FunctionRef<void(net::SSLClientContext*)> function) {
+  net::HttpNetworkSession* http_session =
+      url_request_context_->http_transaction_factory()->GetSession();
+  CHECK(http_session);
+  if (http_session->ssl_client_context()) {
+    function(http_session->ssl_client_context());
+  }
+  // Isolated throttling sessions (including retired ones) have their own
+  // SSLClientContexts, so client certificate decisions must be updated there
+  // too.
+  for (const scoped_refptr<IsolatedSession>& session :
+       GetAllIsolatedSessions()) {
+    if (session->session->ssl_client_context()) {
+      function(session->session->ssl_client_context());
+    }
+  }
+}
+
 void NetworkContext::FlushCachedClientCertIfNeeded(
     const net::HostPortPair& host,
     const scoped_refptr<net::X509Certificate>& certificate) {
-  net::HttpNetworkSession* http_session =
-      url_request_context_->http_transaction_factory()->GetSession();
-  DCHECK(http_session);
-  if (http_session->ssl_client_context()) {
-    http_session->ssl_client_context()->ClearClientCertificateIfNeeded(
-        host, certificate);
-  }
-  // Isolated throttling sessions (including retired ones) have their own
-  // SSLClientContexts; a stale client-certificate selection must be
-  // invalidated there too.
-  for (const scoped_refptr<IsolatedSession>& session :
-       GetAllIsolatedSessions()) {
-    session->session->ssl_client_context()->ClearClientCertificateIfNeeded(
-        host, certificate);
-  }
+  ForEachSSLClientContext([&](net::SSLClientContext* ssl_client_context) {
+    ssl_client_context->ClearClientCertificateIfNeeded(host, certificate);
+  });
 }
 
 void NetworkContext::FlushMatchingCachedClientCert(
     const scoped_refptr<net::X509Certificate>& certificate) {
-  net::HttpNetworkSession* http_session =
-      url_request_context_->http_transaction_factory()->GetSession();
-  DCHECK(http_session);
-  if (http_session->ssl_client_context()) {
-    http_session->ssl_client_context()->ClearMatchingClientCertificate(
-        certificate);
-  }
-  for (const scoped_refptr<IsolatedSession>& session :
-       GetAllIsolatedSessions()) {
-    session->session->ssl_client_context()->ClearMatchingClientCertificate(
-        certificate);
-  }
+  ForEachSSLClientContext([&](net::SSLClientContext* ssl_client_context) {
+    ssl_client_context->ClearMatchingClientCertificate(certificate);
+  });
 }
 
 void NetworkContext::FlushClientCertCache() {
-  net::HttpNetworkSession* http_session =
-      url_request_context_->http_transaction_factory()->GetSession();
-  DCHECK(http_session);
-  if (http_session->ssl_client_context()) {
-    http_session->ssl_client_context()->OnClientCertStoreChanged();
-  }
-  for (const scoped_refptr<IsolatedSession>& session :
-       GetAllIsolatedSessions()) {
-    session->session->ssl_client_context()->OnClientCertStoreChanged();
-  }
+  ForEachSSLClientContext([](net::SSLClientContext* ssl_client_context) {
+    ssl_client_context->OnClientCertStoreChanged();
+  });
+}
+
+void NetworkContext::ClearClientCertCache(
+    base::Time start_time,
+    base::Time end_time,
+    mojom::ClearDataFilterPtr filter,
+    ClearClientCertCacheCallback callback) {
+  base::RepeatingCallback<bool(const GURL&)> url_filter =
+      BuildUrlFilter(std::move(filter));
+  // Client certificate decisions are keyed by host and port, and are only used
+  // for TLS connections, so match each one as an https:// URL.
+  auto server_filter = [&url_filter](const net::HostPortPair& server) {
+    return url_filter.is_null() ||
+           url_filter.Run(GURL(
+               base::StrCat({url::kHttpsScheme, url::kStandardSchemeSeparator,
+                             server.ToString()})));
+  };
+
+  ForEachSSLClientContext([&](net::SSLClientContext* ssl_client_context) {
+    ssl_client_context->ClearClientCertificates(start_time, end_time,
+                                                server_filter);
+  });
+
+  std::move(callback).Run();
 }
 
 void NetworkContext::RestrictNetworkForIds(

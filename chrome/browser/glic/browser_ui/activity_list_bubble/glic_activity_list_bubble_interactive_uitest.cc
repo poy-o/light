@@ -14,10 +14,10 @@
 #include "chrome/browser/actor/actor_task_metadata.h"
 #include "chrome/browser/actor/ui/actor_ui_interactive_browser_test.h"
 #include "chrome/browser/actor/ui/actor_ui_state_manager.h"
+#include "chrome/browser/glic/actor/glic_actor_interactive_uitest_common.h"
 #include "chrome/browser/glic/browser_ui/activity_list_bubble/glic_activity_list_bubble_controller.h"
 #include "chrome/browser/glic/browser_ui/activity_list_bubble/glic_activity_list_bubble_row_button.h"
 #include "chrome/browser/glic/host/glic.mojom.h"
-#include "chrome/browser/glic/host/glic_actor_interactive_uitest_common.h"
 #include "chrome/browser/glic/public/features.h"
 #include "chrome/browser/glic/test_support/glic_test_environment.h"
 #include "chrome/browser/profiles/profile.h"
@@ -31,6 +31,7 @@
 #include "chrome/grit/generated_resources.h"
 #include "chrome/test/interaction/interaction_test_util_browser.h"
 #include "chrome/test/interaction/interactive_browser_test.h"
+#include "components/actor/core/actor_surface_handle.h"
 #include "content/public/test/browser_test.h"
 #include "ui/base/interaction/interactive_test.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -165,8 +166,9 @@ IN_PROC_BROWSER_TEST_F(GlicActivityListBubbleInteractiveUiTest,
       actor::ui::ActorUiStateManager::Get(browser()->GetProfile()),
       std::move(options));
   base::test::TestFuture<actor::mojom::ActionResultPtr> future;
-  actor_keyed_service()->GetTask(task_id)->AddTab(
-      browser()->GetActiveTabInterface()->GetHandle(),
+  actor_keyed_service()->GetTask(task_id)->AddActorSurface(
+      actor::ActorSurfaceHandle::From(
+          browser()->GetActiveTabInterface()->GetHandle()),
       /*stop_task_on_detach=*/true, future.GetCallback());
   ASSERT_TRUE(future.Wait());
   actor::ExpectOkResult(future);

@@ -34,6 +34,7 @@
 #endif
 
 namespace content {
+struct DesktopMediaID;
 class WebContents;
 namespace desktop_capture {
 class RetainedNativeScreenCaptureSession;
@@ -156,13 +157,20 @@ class ContextualSearchboxScreenshareController {
     return weak_ptr_factory_.GetWeakPtr();
   }
 
+  // Captures `window` without showing a picker and attaches it like any
+  // screenshot. `window` must come from the browser, not the page, and callers
+  // handle screenshot consent. Runs `callback` with std::nullopt if another
+  // capture is in progress or the capture fails.
+  void CaptureWindow(const content::DesktopMediaID& window,
+                     StartScreenshareCallback callback);
+
+  // Whether a picker, capture or region selection is in progress.
+  bool IsScreenshareInProgress() const;
+
 #if !BUILDFLAG(IS_ANDROID)
   void set_screen_capture_delay_for_testing(
       std::optional<base::TimeDelta> delay) {
     screen_capture_delay_for_testing_ = delay;
-  }
-  bool IsScreenshareInProgressForTesting() const {
-    return IsScreenshareInProgress();
   }
   DesktopMediaPickerController* screenshare_picker_controller_for_testing() {
     return screenshare_picker_controller_.get();
@@ -171,9 +179,23 @@ class ContextualSearchboxScreenshareController {
 
  private:
 #if !BUILDFLAG(IS_ANDROID)
+  struct PendingCachedRegionCapture;
+
   void StartScreenshareInternal(bool prefer_entire_screen,
                                 bool is_region_capture,
                                 StartScreenshareCallback callback);
+  void OpenNativePicker(bool prefer_entire_screen,
+                        bool is_region_capture,
+                        StartScreenshareCallback callback);
+  // Returns cached display IDs that are currently connected, evicting store
+  // entries for any displays that are no longer connected.
+  std::vector<int64_t> PruneAndGetConnectedCachedDisplayIds();
+  void StartCachedRegionCapture(std::vector<int64_t> display_ids,
+                                StartScreenshareCallback callback);
+  void CaptureNextCachedDisplay();
+  void OnCachedRegionDisplayCaptured(int64_t display_id,
+                                     const SkBitmap& bitmap);
+  void FinishCachedRegionCapture();
   void FallbackToChromeDefaultPicker(bool prefer_entire_screen,
                                      bool is_region_capture,
                                      StartScreenshareCallback callback);
@@ -214,13 +236,15 @@ class ContextualSearchboxScreenshareController {
       StartScreenshareCallback callback,
       std::optional<RegionCaptureSource> region_capture_source,
       const SkBitmap& bitmap);
+  void OnDisplaysRegionSelectCompleted(
+      StartScreenshareCallback callback,
+      const Delegate::RegionSelectDisplaysResult& result);
   void OnRegionSelected(StartScreenshareCallback callback,
                         const SkBitmap& region_bitmap);
   void OnScreenshotProcessed(StartScreenshareCallback callback,
                              ProcessedScreenshot result);
   void NotifyScreensharePickerOpened();
   void NotifyScreensharePickerClosed();
-  bool IsScreenshareInProgress() const;
   // Returns the store that caches the sessions of the screens that the user
   // picked, or nullptr if `web_contents_` has no such store.
   CachedScreenSessionStore* GetCachedScreenSessionStore();
@@ -259,6 +283,7 @@ class ContextualSearchboxScreenshareController {
   StartScreenshareCallback pending_screenshare_callback_;
   std::optional<RegionCaptureSource> pending_region_capture_source_;
   bool chrome_default_picker_destroyed_ = false;
+  std::unique_ptr<PendingCachedRegionCapture> pending_cached_region_capture_;
   std::optional<base::TimeDelta> screen_capture_delay_for_testing_;
 #endif
 

@@ -23,14 +23,18 @@
 #include "components/contextual_search/contextual_search_service.h"
 #include "components/contextual_search/contextual_search_session_handle.h"
 #include "components/contextual_tasks/public/features.h"
+#include "components/lens/lens_features.h"
 #include "components/omnibox/browser/aim_eligibility_service.h"
 #include "components/omnibox/browser/omnibox_field_trial.h"
 #include "components/omnibox/common/omnibox_features.h"
 #include "components/prefs/pref_service.h"
-#include "components/search/search.h"
 #include "third_party/blink/public/common/features_generated.h"
 #include "ui/accessibility/platform/ax_platform.h"
 #include "ui/base/l10n/l10n_util.h"
+
+#if !BUILDFLAG(IS_ANDROID)
+#include "chrome/browser/ui/ui_features.h"
+#endif
 
 namespace {
 constexpr base::FeatureState DISABLED = base::FEATURE_DISABLED_BY_DEFAULT;
@@ -247,6 +251,27 @@ bool ParseProtoFromBase64String(const std::string& input,
   return output.ParseFromString(decoded_input);
 }
 
+namespace {
+
+// Sets the image upload params in `image_upload` to the shared Desktop image
+// upload params. This is a no-op on Android, since the params only apply to
+// Desktop.
+void ApplyDesktopImageUploadParams(
+    omnibox::NTPComposeboxConfig::Composebox::ImageUpload& image_upload) {
+#if !BUILDFLAG(IS_ANDROID)
+  image_upload.set_downscale_max_image_size(
+      lens::features::GetLensDesktopImageUploadMaxArea());
+  image_upload.set_downscale_max_image_width(
+      lens::features::GetLensDesktopImageUploadMaxWidth());
+  image_upload.set_downscale_max_image_height(
+      lens::features::GetLensDesktopImageUploadMaxHeight());
+  image_upload.set_image_compression_quality(
+      lens::features::GetLensDesktopImageUploadJpegQuality());
+#endif  // !BUILDFLAG(IS_ANDROID)
+}
+
+}  // namespace
+
 // Populates and returns the Composebox configuration proto.
 omnibox::NTPComposeboxConfig GetNTPComposeboxConfig() {
   // Initialize the default config.
@@ -256,10 +281,12 @@ omnibox::NTPComposeboxConfig GetNTPComposeboxConfig() {
   auto* composebox = default_config.mutable_composebox();
 
   auto* image_upload = composebox->mutable_image_upload();
+#if BUILDFLAG(IS_ANDROID)
   image_upload->set_downscale_max_image_size(1500000);
   image_upload->set_downscale_max_image_width(1600);
   image_upload->set_downscale_max_image_height(1600);
   image_upload->set_image_compression_quality(40);
+#endif  // BUILDFLAG(IS_ANDROID)
   image_upload->set_mime_types_allowed(
       "image/avif,image/bmp,image/jpeg,image/png,image/webp,image/heif,image/"
       "heic,.heic,.heif");
@@ -299,6 +326,7 @@ omnibox::NTPComposeboxConfig GetNTPComposeboxConfig() {
         RecordConfigParseSuccess(
             contextual_search::ContextualSearchSource::kOmnibox, parsed);
     if (!parsed) {
+      ApplyDesktopImageUploadParams(*image_upload);
       return default_config;
     }
     // A present `MimeTypesAllowed` message will clear the image and attachment
@@ -324,6 +352,10 @@ omnibox::NTPComposeboxConfig GetNTPComposeboxConfig() {
   // cleared before calling `MergeFrom()` iff the repeated fields have been set
   // in `fieldtrial_config`.
   default_config.MergeFrom(fieldtrial_config);
+
+  // Applied after the merge so that Desktop always uses the shared Desktop
+  // image upload params, regardless of the fieldtrial config.
+  ApplyDesktopImageUploadParams(*image_upload);
   return default_config;
 }
 
@@ -360,8 +392,15 @@ bool ShouldUseWebUIOmniboxFullHandler() {
 }
 
 bool ShouldHostUnboundedOmniboxInLocationBar() {
-  // TODO(crbug.com/584371333): WebUILocationBar doesn't host the omnibox in
-  // the location bar yet.
+#if !BUILDFLAG(IS_ANDROID)
+  // TODO(crbug.com/584371333): Host the omnibox in `WebUILocationBar` too.
+  // Until then it keeps using `OmniboxPopupFullPresenter`, so the page must not
+  // use the unbounded layout, unless enabled for development.
+  if (features::IsWebUILocationBarEnabled() &&
+      !kWebUIOmniboxFullPopupHostUnboundedInWebUILocationBar.Get()) {
+    return false;
+  }
+#endif
   // The page needs HTMLElement.showUnboundedElement() to pop its dropdown out
   // of the location bar. Without it the dropdown would be clipped.
   return internal::IsWebUIOmniboxFullPopupEnabled() &&
@@ -445,12 +484,7 @@ bool IsOmniboxEverywhereEligible(Profile* profile) {
     return false;
   }
 
-  if (!base::FeatureList::IsEnabled(kOmniboxEverywhere)) {
-    return false;
-  }
-
-  return search::DefaultSearchProviderIsGoogle(
-      TemplateURLServiceFactory::GetForProfile(profile));
+  return base::FeatureList::IsEnabled(kOmniboxEverywhere);
 #else
   return false;
 #endif  // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
@@ -476,36 +510,6 @@ bool IsContentSharingEnabled(
     return false;
   }
   return session_handle->CheckSearchContentSharingSettings(profile->GetPrefs());
-}
-
-bool IsCreateImagesEnabled(Profile* profile) {
-  if (!profile) {
-    return false;
-  }
-
-  if (!IsAimPopupFeatureEnabled()) {
-    return false;
-  }
-
-  AimEligibilityService* aim_eligibility_service =
-      AimEligibilityServiceFactory::GetForProfile(profile);
-  return kShowToolsAndModels.Get() && aim_eligibility_service &&
-         aim_eligibility_service->IsCreateImagesEligible();
-}
-
-bool IsDeepSearchEnabled(Profile* profile) {
-  if (!profile) {
-    return false;
-  }
-
-  if (!IsAimPopupFeatureEnabled()) {
-    return false;
-  }
-
-  AimEligibilityService* aim_eligibility_service =
-      AimEligibilityServiceFactory::GetForProfile(profile);
-  return kShowToolsAndModels.Get() && aim_eligibility_service &&
-         aim_eligibility_service->IsDeepSearchEligible();
 }
 
 bool AreContextualTasksEligible(Profile* profile) {
@@ -565,10 +569,6 @@ const base::FeatureParam<bool> kShowSmartCompose(
     &internal::kWebUIOmniboxAimPopup,
     "Omnibox_ShowSmartCompose",
     true);
-const base::FeatureParam<bool> kShowToolsAndModels(
-    &internal::kWebUIOmniboxAimPopup,
-    "Omnibox_ShowToolsAndModels",
-    true);
 const base::FeatureParam<bool> kShowContextMenuHeaders(
     &internal::kWebUIOmniboxAimPopup,
     "Omnibox_ShowContextMenuHeaders",
@@ -585,6 +585,10 @@ const base::FeatureParam<bool> kContextButtonShowSuggestionLabel{
 const base::FeatureParam<bool> kWebUIOmniboxFullPopupHostUnboundedInLocationBar{
     &internal::kWebUIOmniboxFullPopup, "Omnibox_HostUnboundedInLocationBar",
     false};
+const base::FeatureParam<bool>
+    kWebUIOmniboxFullPopupHostUnboundedInWebUILocationBar{
+        &internal::kWebUIOmniboxFullPopup,
+        "Omnibox_HostUnboundedInWebUILocationBar", false};
 const base::FeatureParam<bool> kWebUIOmniboxFullPopupMultiline{
     &internal::kWebUIOmniboxFullPopup, "Omnibox_Multiline", false};
 const base::FeatureParam<bool> kWebUIOmniboxFullPopupDogfoodFeedback{

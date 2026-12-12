@@ -4,8 +4,11 @@
 
 #include "components/zucchini/encoded_view.h"
 
+#include <stdint.h>
+
 #include <algorithm>
 #include <utility>
+#include <vector>
 
 #include "base/check_op.h"
 
@@ -57,13 +60,14 @@ EncodedView::value_type EncodedView::Projection(offset_t location) const {
 
 size_t EncodedView::Cardinality() const {
   size_t max_width = 0;
-  for (const auto& pool_info : pool_infos_)
+  for (const auto& pool_info : pool_infos_) {
     max_width = std::max(max_width, pool_info.bound);
+  }
   return max_width * image_index_->TypeCount() + kBaseReferenceProjection;
 }
 
 void EncodedView::SetLabels(PoolTag pool,
-                            std::vector<uint32_t>&& labels,
+                            std::vector<uint32_t> labels,
                             size_t bound) {
   DCHECK_EQ(labels.size(), image_index_->pool(pool).size());
   DCHECK(labels.empty() || *max_element(labels.begin(), labels.end()) < bound);
@@ -73,6 +77,7 @@ void EncodedView::SetLabels(PoolTag pool,
 
 EncodedView::PoolInfo::PoolInfo() = default;
 EncodedView::PoolInfo::PoolInfo(PoolInfo&&) = default;
+EncodedView::PoolInfo& EncodedView::PoolInfo::operator=(PoolInfo&&) = default;
 EncodedView::PoolInfo::~PoolInfo() = default;
 
 }  // namespace zucchini

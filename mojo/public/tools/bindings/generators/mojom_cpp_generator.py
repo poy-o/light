@@ -333,6 +333,8 @@ class Generator(generator.Generator):
       all_enums.extend(interface.enums)
       if interface.uuid:
         headers.add('base/token.h')
+      if interface.has_unverified_parameters:
+        headers.add('mojo/public/cpp/bindings/unverified.h')
       for method in interface.methods:
         if method.result_response is not None:
           headers.add('base/types/expected.h')
@@ -949,7 +951,13 @@ class Generator(generator.Generator):
       return type_name
     if mojom.IsEnumKind(kind):
       type_name = self._GetNameForKind(
-        kind, add_same_module_namespaces=add_same_module_namespaces
+        kind,
+        flatten_nested_kind=(
+          not add_same_module_namespaces
+          and kind.module
+          and kind.module.path == self.module.path
+        ),
+        add_same_module_namespaces=add_same_module_namespaces,
       )
       return (
         _AddOptional(type_name) if mojom.IsNullableKind(kind) else type_name
@@ -1086,7 +1094,10 @@ class Generator(generator.Generator):
     return False
 
   def _HasNonConstRefParam(self, method):
-    return any(self._IsNonConstRefKind(p.kind) for p in method.parameters)
+    return any(
+      (not p.unverified) and self._IsNonConstRefKind(p.kind)
+      for p in method.parameters
+    )
 
   def _IsFullHeaderRequiredForImport(self, imported_module):
     """Determines whether a given import module requires a full header include,
@@ -1142,6 +1153,25 @@ class Generator(generator.Generator):
         and constant.value.module == imported_module
       ):
         return True
+
+    def _ContainsImportedType(kind):
+      if mojom.IsArrayKind(kind):
+        return _ContainsImportedType(kind.kind)
+      if mojom.IsMapKind(kind):
+        return _ContainsImportedType(kind.key_kind) or _ContainsImportedType(
+          kind.value_kind
+        )
+      return (
+        mojom.IsStructKind(kind)
+        or mojom.IsUnionKind(kind)
+        or mojom.IsEnumKind(kind)
+      ) and kind.module == imported_module
+
+    for interface in self.module.interfaces:
+      for method in interface.methods:
+        for param in method.parameters:
+          if param.unverified and _ContainsImportedType(param.kind):
+            return True
 
     return False
 

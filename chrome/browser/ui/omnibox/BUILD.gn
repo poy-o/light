@@ -109,6 +109,7 @@ source_set("impl") {
     "//chrome/browser/preloading/prefetch/search_prefetch",
     "//chrome/browser/preloading/prerender",
     "//chrome/browser/search_engines",
+    "//chrome/browser/ui:ui_features",
     "//chrome/browser/ui/hats",
     "//chrome/common",
     "//chrome/common:chrome_features",
@@ -170,7 +171,6 @@ source_set("impl") {
       "//chrome/browser/ui:browser_window_header",
       "//chrome/browser/ui:layout_constants",
       "//chrome/browser/ui:tab_ui_helper",
-      "//chrome/browser/ui:ui_features",
       "//chrome/browser/ui/bookmarks",
       "//chrome/browser/ui/browser_window",
       "//chrome/browser/ui/browser_window:create_browser_window",
@@ -182,6 +182,7 @@ source_set("impl") {
       "//chrome/browser/ui/omnibox",
       "//chrome/browser/ui/omnibox/omnibox_everywhere:impl",
       "//chrome/browser/ui/search",
+      "//chrome/browser/ui/tabs:pick_up_cuj_controller",
       "//chrome/browser/ui/tabs:tab_strip",
       "//chrome/browser/ui/views/frame:browser_view_header",
       "//chrome/browser/ui/views/location_bar",
@@ -220,6 +221,7 @@ source_set("impl") {
       "//ui/menus",
       "//ui/views",
       "//ui/views/controls/webview",
+      "//ui/webui/resources:resources_grit",
       "//url",
     ]
   }
@@ -295,6 +297,7 @@ if (!is_android) {
       "//chrome/browser/ui/views:layout_provider",
       "//chrome/browser/ui/webui:webui_util",
       "//chrome/browser/ui/webui/cr_components/searchbox",
+      "//chrome/common:chrome_features",
       "//chrome/test:test_support",
       "//chrome/test/base:chrome_render_view_host_test_harness",
       "//chrome/test/base:testing_browser_process",
@@ -303,6 +306,7 @@ if (!is_android) {
       "//components/contextual_tasks/public:query_contextualizer",
       "//components/contextual_tasks/public:test_support",
       "//components/infobars/content",
+      "//components/lens:features",
       "//components/omnibox/browser",
       "//components/omnibox/browser:location_bar",
       "//components/omnibox/browser:test_support",
@@ -314,6 +318,7 @@ if (!is_android) {
       "//components/sync_preferences:test_support",
       "//components/url_formatter",
       "//content/public/browser",
+      "//content/public/common",
       "//content/test:test_support",
       "//extensions/buildflags",
       "//net",
@@ -333,6 +338,7 @@ if (!is_android) {
       "//ui/base/clipboard:clipboard_test_support",
       "//ui/gfx:test_support",
       "//ui/gfx/geometry",
+      "//ui/webui/resources:resources_grit",
     ]
   }
 
@@ -354,6 +360,7 @@ if (!is_android) {
       "//chrome/browser/infobars",
       "//chrome/browser/profiles:profile",
       "//chrome/browser/search_engines",
+      "//chrome/browser/ui:browser_element_identifiers",
       "//chrome/browser/ui:browser_window_header",
       "//chrome/browser/ui:ui_features",
       "//chrome/browser/ui/browser_window",
@@ -388,6 +395,7 @@ if (!is_android) {
       "//content/test:test_support",
       "//net:test_support",
       "//third_party/metrics_proto",
+      "//ui/base/interaction",
       "//url",
 
       # This target has a circular dependency against
@@ -442,10 +450,25 @@ if (!is_android) {
         ]
         deps += [
           ":omnibox",
+          "//chrome/browser:browser_process",
+          "//chrome/browser/contextual_search",
+          "//chrome/browser/contextual_tasks",
           "//chrome/browser/history",
+          "//chrome/browser/profiles:profile_manager",
+          "//chrome/browser/profiles:profile_test_util",
+          "//chrome/browser/tab_list",
           "//chrome/browser/ui:browser_window_header",
           "//chrome/browser/ui/browser_window",
+          "//chrome/browser/ui/contextual_search",
           "//chrome/browser/ui/navigator",
+          "//chrome/browser/ui/tabs:tabs_public",
+          "//components/contextual_search:public",
+          "//components/contextual_tasks/public:feature_list",
+          "//components/contextual_tasks/public:query_contextualizer",
+          "//components/lens",
+          "//components/sessions",
+          "//components/tabs:public",
+          "//testing/gmock",
         ]
       }
     }

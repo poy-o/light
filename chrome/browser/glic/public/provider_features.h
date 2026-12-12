@@ -17,7 +17,7 @@ namespace glic {
 struct GlicExperimentalTriggeringFeatureParams;
 struct GlicIndigoFeatureParams;
 struct GlicMarketingAutoOpenFeatureParams;
-struct GlicPdfAutoOpenFeatureParams;
+struct GlicNetworkWarmupFeatureParams;
 struct GlicPdfSummarizeFeatureParams;
 struct GlicSelectionInlineCueFeatureParams;
 struct GlicTextSelectionContextMenuFeatureParams;
@@ -34,19 +34,14 @@ inline constexpr char kGlicExperimentalTriggeringLoadTimeoutParam[] =
 glic::GlicExperimentalTriggeringFeatureParams
 PopulateExperimentalTriggeringFeatureParams(const base::Feature& feature);
 
-// Auto-opening Glic for PDFs. See GlicFeature::kPdfAutoOpen.
-BASE_DECLARE_FEATURE(kAutoOpenGlicForPdf);
-inline constexpr char kAutoOpenGlicForPdfWithOnboardingParam[] =
-    "AutoOpenGlicForPdfWithOnboarding";
-inline constexpr char kAutoOpenGlicCooldownParam[] = "AutoOpenGlicCooldown";
-glic::GlicPdfAutoOpenFeatureParams PopulatePdfAutoOpenFeatureParams(
-    const base::Feature& feature);
+// Screenshots for experimental triggering. See
+// GlicFeature::kExperimentalTriggeringScreenshot.
+BASE_DECLARE_FEATURE(kGlicExperimentalTriggeringScreenshot);
 
 #if BUILDFLAG(ENABLE_PDF)
 // The PDF viewer's summarize button and its API. See
 // GlicFeature::kPdfSummarize.
 BASE_DECLARE_FEATURE(kPdfGlicSummarize);
-inline constexpr char kPdfGlicSummarizeArmParam[] = "arm";
 inline constexpr char kPdfGlicSummarizeUseLongButtonTextParam[] =
     "use_long_button_text";
 glic::GlicPdfSummarizeFeatureParams PopulatePdfSummarizeFeatureParams(
@@ -133,6 +128,19 @@ BASE_DECLARE_FEATURE(kGlicShareImage);
 
 // Live mode and the glic floating panel. See GlicFeature::kLive.
 BASE_DECLARE_FEATURE(kGlicLiveMode);
+
+// Enables lightweight network-only HTTP cache warming for Glic via
+// Sec-Purpose: prefetch and Link: rel=preload / rel=modulepreload /
+// rel=compression-dictionary headers. See
+// `GlicProviderSpec::GetNetworkWarmupFeatureParams()`.
+BASE_DECLARE_FEATURE(kGlicNetworkWarmup);
+inline constexpr char kGlicNetworkWarmupIntervalParam[] = "interval";
+inline constexpr char kGlicNetworkWarmupStartupDelayParam[] = "startup_delay";
+inline constexpr char kGlicNetworkWarmupAllowCellularParam[] = "allow_cellular";
+inline constexpr char kGlicNetworkWarmupUsePerformanceManagerParam[] =
+    "use_performance_manager";
+glic::GlicNetworkWarmupFeatureParams PopulateNetworkWarmupFeatureParams(
+    const base::Feature& feature);
 }  // namespace features
 
 #endif  // CHROME_BROWSER_GLIC_PUBLIC_PROVIDER_FEATURES_H_

@@ -48,22 +48,20 @@ class CONTENT_EXPORT SchedulerLoopQuarantineWebContentsObserver
   // WebContentsObserver methods:
   // Note on the navigation lifecycle hooks used in this class:
   //
-  // This observer behaves asymmetrically depending on whether it is the *first*
-  // navigation in the browser or a *subsequent* navigation:
-  //
-  // 1. First Navigation (Startup): We delay enabling the PartitionAlloc memory
-  //    quarantine until the browser has finished its initial startup and is
-  //    actually committing the first webpage, to avoid regressing startup
-  //    metrics. Because of this, `DidStartNavigation` exits early, and
-  //    `ReadyToCommitNavigation` does the one-time global setup and then
-  //    immediately pauses the quarantine for the remainder of that navigation.
-  //
-  // 2. Subsequent Navigations: Once the quarantine is configured and running
-  //    globally (`g_reconfiguration_done` == true), we want to pause it as
-  //    early as possible for all new navigations to prevent performance
-  //    regressions during the network phase and tab switching. Thus,
-  //    `DidStartNavigation` creates the exclusion immediately, and
-  //    `ReadyToCommitNavigation` does nothing (exits early).
+  // - `DidStartNavigation`: When
+  //   `features::kExcludeNavigationsFromSchedulerLoopQuarantine` is enabled
+  //   (default), creates a navigation-scoped quarantine exclusion as early as
+  //   possible for eligible navigations to prevent performance regressions
+  //   during the network phase and tab switching (including when the browser UI
+  //   branch is configured eagerly or still awaiting lazy activation).
+  // - `ReadyToCommitNavigation`: On the first eligible navigation
+  //   (`!g_reconfiguration_done`), activates the lazily configured browser UI
+  //   quarantine branch via `base::allocator::ActivateMiracleObject()`. When
+  //   `features::kExcludeNavigationsFromSchedulerLoopQuarantine` is enabled,
+  //   the exclusion already attached by `DidStartNavigation()` keeps quarantine
+  //   paused for the remainder of that navigation and subsequent navigations
+  //   exit early. When the feature is disabled, observers detach after
+  //   activation and new WebContents do not attach one.
   void DidStartNavigation(NavigationHandle* navigation_handle) override;
   void ReadyToCommitNavigation(NavigationHandle* navigation_handle) override;
 

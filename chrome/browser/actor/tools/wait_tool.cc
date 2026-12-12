@@ -6,11 +6,13 @@
 
 #include <utility>
 
+#include "base/auto_reset.h"
 #include "base/functional/callback.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
 #include "chrome/browser/actor/actor_task.h"
 #include "chrome/browser/actor/tools/tool_callbacks.h"
+#include "chrome/browser/actor/tools/tool_result.h"
 #include "chrome/common/actor/action_result.h"
 
 namespace actor {
@@ -31,7 +33,7 @@ void WaitTool::Validate(DeprecatedToolCallback callback) {
   PostResponseTask(std::move(callback), MakeOkResult());
 }
 
-void WaitTool::Invoke(DeprecatedToolCallback callback) {
+void WaitTool::Invoke(ToolResultCallback callback) {
   base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
       FROM_HERE,
       base::BindOnce(&WaitTool::OnDelayFinished, weak_ptr_factory_.GetWeakPtr(),
@@ -66,15 +68,15 @@ ActorSurfaceHandle WaitTool::GetTargetActorSurface() const {
   return observe_actor_surface_handle_;
 }
 
-void WaitTool::OnDelayFinished(DeprecatedToolCallback callback) {
+void WaitTool::OnDelayFinished(ToolResultCallback callback) {
   // TODO(crbug.com/409566732): Add more robust methods for detecting that the
   // page has settled.
-  std::move(callback).Run(MakeOkResult());
+  std::move(callback).Run(ToolResult::Success());
 }
 
 // static
-void WaitTool::SetNoDelayForTesting() {
-  no_delay_for_testing_ = true;
+base::AutoReset<bool> WaitTool::SetNoDelayForTesting() {
+  return base::AutoReset<bool>(&no_delay_for_testing_, true);
 }
 
 }  // namespace actor

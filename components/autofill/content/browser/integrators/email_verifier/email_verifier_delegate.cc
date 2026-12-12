@@ -202,9 +202,8 @@ bool IsEmailVerificationAllowedForIssuer(const PrefService* prefs,
   if (!email_data || !email_data->FindBool("allowed").value_or(false)) {
     return false;
   }
-  const std::string* issuer_site = email_data->FindString("issuer_site");
-  return issuer_site &&
-         *issuer_site == net::SchemefulSite(issuer_origin).Serialize();
+  return email_data->FindStr("issuer_site") ==
+         net::SchemefulSite(issuer_origin).Serialize();
 }
 
 // Returns a human-readable description of `result` for
@@ -759,6 +758,11 @@ void EmailVerifierDelegate::QueryNonce(AutofillManager& manager,
                                        const AutofillField& email_field,
                                        const std::u16string& email_value) {
   if (!base::FeatureList::IsEnabled(::features::kEmailVerificationProtocol)) {
+    return;
+  }
+
+  // Email Verification Protocol is disabled in Off-The-Record mode.
+  if (client_->IsOffTheRecord()) {
     return;
   }
 

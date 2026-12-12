@@ -7,7 +7,6 @@ package org.chromium.chrome.browser.omnibox;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -318,6 +317,80 @@ public class LocationBarTabletUnitTest {
 
     @Test
     @EnableFeatures(OmniboxFeatureList.OMNIBOX_MULTIMODAL_INPUT)
+    @Config(qualifiers = "w600dp-xhdpi")
+    public void testSetShowFocusRing_sameFrameToggleBeforeLayout_preservesExpandedMargins() {
+        int prefocusWidth = 400;
+        int prefocusLeft = 200;
+        setupContainerAndMeasure(toPx(600), prefocusWidth, prefocusLeft);
+
+        mLocationBarTablet.onFuseboxStateChanged(FuseboxState.COMPACT);
+        LinearLayout.LayoutParams layoutParams =
+                (LinearLayout.LayoutParams) mHolderView.getLayoutParams();
+        int expandedLeftMargin = layoutParams.leftMargin;
+        int expandedRightMargin = layoutParams.rightMargin;
+        assertTrue(expandedLeftMargin < 0 || expandedRightMargin < 0);
+
+        // Simulate the layout pass completing for the expanded state.
+        measureHolder(prefocusWidth - expandedLeftMargin - expandedRightMargin);
+        mHolderView.setLeft(prefocusLeft + expandedLeftMargin);
+
+        // Toggle focus ring on and back off in the same frame without an intermediate measure pass.
+        mLocationBarTablet.setShowFocusRing(true);
+        assertEquals(0, layoutParams.leftMargin);
+        assertEquals(0, layoutParams.rightMargin);
+
+        mLocationBarTablet.setShowFocusRing(false);
+        assertEquals(expandedLeftMargin, layoutParams.leftMargin);
+        assertEquals(expandedRightMargin, layoutParams.rightMargin);
+    }
+
+    @Test
+    @EnableFeatures(OmniboxFeatureList.OMNIBOX_MULTIMODAL_INPUT)
+    @Config(qualifiers = "w600dp-xhdpi")
+    public void testFuseboxStateChange_sameFrameDoubleExpandBeforeLayout_preservesMargins() {
+        setupContainerAndMeasure(toPx(600), 400, 200);
+
+        mLocationBarTablet.onFuseboxStateChanged(FuseboxState.COMPACT);
+        LinearLayout.LayoutParams layoutParams =
+                (LinearLayout.LayoutParams) mHolderView.getLayoutParams();
+        int compactLeftMargin = layoutParams.leftMargin;
+        int compactRightMargin = layoutParams.rightMargin;
+
+        // Re-expand before layout runs for the first margin change.
+        mLocationBarTablet.onFuseboxStateChanged(FuseboxState.EXPANDED);
+        assertEquals(compactLeftMargin, layoutParams.leftMargin);
+        assertEquals(compactRightMargin, layoutParams.rightMargin);
+    }
+
+    @Test
+    @EnableFeatures(OmniboxFeatureList.OMNIBOX_MULTIMODAL_INPUT)
+    @Config(qualifiers = "w600dp-xhdpi")
+    public void testSetShowFocusRing_toggleAfterCollapseLayout_recomputesExpandedMargins() {
+        int prefocusWidth = 400;
+        int prefocusLeft = 200;
+        setupContainerAndMeasure(toPx(600), prefocusWidth, prefocusLeft);
+
+        mLocationBarTablet.onFuseboxStateChanged(FuseboxState.COMPACT);
+        LinearLayout.LayoutParams layoutParams =
+                (LinearLayout.LayoutParams) mHolderView.getLayoutParams();
+        int expandedLeftMargin = layoutParams.leftMargin;
+        int expandedRightMargin = layoutParams.rightMargin;
+
+        measureHolder(prefocusWidth - expandedLeftMargin - expandedRightMargin);
+        mHolderView.setLeft(prefocusLeft + expandedLeftMargin);
+
+        // Collapse and let layout complete with zeroed margins.
+        mLocationBarTablet.setShowFocusRing(true);
+        measureHolder(prefocusWidth);
+        mHolderView.setLeft(prefocusLeft);
+
+        mLocationBarTablet.setShowFocusRing(false);
+        assertEquals(expandedLeftMargin, layoutParams.leftMargin);
+        assertEquals(expandedRightMargin, layoutParams.rightMargin);
+    }
+
+    @Test
+    @EnableFeatures(OmniboxFeatureList.OMNIBOX_MULTIMODAL_INPUT)
     @Config(qualifiers = "w800dp-xhdpi")
     public void testFuseboxStateChange_clampsToContainerWidth() {
         int containerWidthDp = 400;
@@ -530,7 +603,7 @@ public class LocationBarTabletUnitTest {
                         MotionEvent.TOOL_TYPE_MOUSE));
         assertNull(mLocationBarTablet.getForeground());
 
-        mLocationBarTablet.onSpecializedFuseboxModeActivated(/* isSpecializedRequestType= */ true);
+        mLocationBarTablet.onFulfillmentModeChanged(FulfillmentMode.AIM);
         assertNull(mLocationBarTablet.getForeground());
         GlifStrokeDrawable glifStrokeDrawable =
                 (GlifStrokeDrawable) ((FrameLayout) mLocationBarTablet.getParent()).getForeground();
@@ -557,7 +630,7 @@ public class LocationBarTabletUnitTest {
                 mLocationBarTablet.getPaddingTop());
         assertEquals(0, urlBar.getTranslationY(), MathUtils.EPSILON);
 
-        mLocationBarTablet.onSpecializedFuseboxModeActivated(/* isSpecializedRequestType= */ false);
+        mLocationBarTablet.onFulfillmentModeChanged(FulfillmentMode.SRP);
         assertNull(((FrameLayout) mLocationBarTablet.getParent()).getForeground());
         assertFalse(glifStrokeDrawable.isRunning());
 
@@ -567,11 +640,11 @@ public class LocationBarTabletUnitTest {
 
     @Test
     @EnableFeatures(OmniboxFeatureList.OMNIBOX_MULTIMODAL_INPUT)
-    public void testSpecializedFuseboxModeActivated_toolbarMode() {
+    public void testFulfillmentModeChanged_toolbarMode() {
         mLocationBarTablet.onFuseboxStateChanged(FuseboxState.EXPANDED);
         mLocationBarTablet.setFuseboxLayoutMode(FuseboxLayoutMode.TOOLBAR);
 
-        mLocationBarTablet.onSpecializedFuseboxModeActivated(true);
+        mLocationBarTablet.onFulfillmentModeChanged(FulfillmentMode.AIM);
         GlifStrokeDrawable glif = (GlifStrokeDrawable) mLocationBarTablet.getForeground();
         assertNotNull(glif);
         assertFalse(glif.isRunning());
@@ -579,21 +652,21 @@ public class LocationBarTabletUnitTest {
         mLocationBarTablet.layout(0, 0, 500, 100);
         assertTrue(glif.isRunning());
 
-        mLocationBarTablet.onSpecializedFuseboxModeActivated(false);
+        mLocationBarTablet.onFulfillmentModeChanged(FulfillmentMode.SRP);
         assertNull(mLocationBarTablet.getForeground());
         assertFalse(glif.isRunning());
     }
 
     @Test
     @EnableFeatures(OmniboxFeatureList.OMNIBOX_MULTIMODAL_INPUT)
-    public void testSpecializedFuseboxMode_preservedWhileFuseboxActive() {
+    public void testFulfillmentModeChanged_preservedWhileFuseboxActive() {
         OmniboxCapabilities.setIsDesktopPlatformForTesting(true);
         mLocationBarTablet.onFuseboxStateChanged(FuseboxState.EXPANDED);
         mLocationBarTablet.setFuseboxLayoutMode(FuseboxLayoutMode.SUGGESTIONS_POPOVER);
         mLocationBarTablet.setReparentedToPopover(true);
         doReturn(true).when(mUrlBarCoordinator).hasFocus();
 
-        mLocationBarTablet.onSpecializedFuseboxModeActivated(true);
+        mLocationBarTablet.onFulfillmentModeChanged(FulfillmentMode.AIM);
         GlifStrokeDrawable glif =
                 (GlifStrokeDrawable) ((FrameLayout) mLocationBarTablet.getParent()).getForeground();
         assertNotNull(glif);
@@ -616,14 +689,14 @@ public class LocationBarTabletUnitTest {
 
     @Test
     @EnableFeatures(OmniboxFeatureList.OMNIBOX_MULTIMODAL_INPUT)
-    public void testSpecializedFuseboxMode_popoverMode_losesFocus_stopsGlif() {
+    public void testFulfillmentModeChanged_popoverMode_losesFocus_stopsGlif() {
         OmniboxCapabilities.setIsDesktopPlatformForTesting(true);
         mLocationBarTablet.onFuseboxStateChanged(FuseboxState.EXPANDED);
         mLocationBarTablet.setFuseboxLayoutMode(FuseboxLayoutMode.SUGGESTIONS_POPOVER);
         mLocationBarTablet.setReparentedToPopover(true);
         doReturn(true).when(mUrlBarCoordinator).hasFocus();
 
-        mLocationBarTablet.onSpecializedFuseboxModeActivated(true);
+        mLocationBarTablet.onFulfillmentModeChanged(FulfillmentMode.AIM);
         GlifStrokeDrawable glif =
                 (GlifStrokeDrawable) ((FrameLayout) mLocationBarTablet.getParent()).getForeground();
         assertNotNull(glif);
@@ -640,6 +713,66 @@ public class LocationBarTabletUnitTest {
                 /* isUrlFocusChangeInProgress= */ false);
         assertFalse(glif.isRunning());
         assertNull(((FrameLayout) mLocationBarTablet.getParent()).getForeground());
+    }
+
+    @Test
+    @EnableFeatures(OmniboxFeatureList.OMNIBOX_MULTIMODAL_INPUT)
+    public void testFulfillmentModeChanged_popoverMode_liveActivationRequestsLayout() {
+        OmniboxCapabilities.setIsDesktopPlatformForTesting(true);
+        mLocationBarTablet.onFuseboxStateChanged(FuseboxState.EXPANDED);
+        mLocationBarTablet.setFuseboxLayoutMode(FuseboxLayoutMode.SUGGESTIONS_POPOVER);
+        mLocationBarTablet.setReparentedToPopover(true);
+        doReturn(true).when(mUrlBarCoordinator).hasFocus();
+        int widthSpec = MeasureSpec.makeMeasureSpec(500, MeasureSpec.EXACTLY);
+        int heightSpec = MeasureSpec.makeMeasureSpec(100, MeasureSpec.EXACTLY);
+        mLocationBarTablet.measure(widthSpec, heightSpec);
+        mLocationBarTablet.layout(0, 0, 500, 100);
+        ShadowLooper.idleMainLooper();
+        assertFalse(mLocationBarTablet.isLayoutRequested());
+
+        mLocationBarTablet.onFulfillmentModeChanged(FulfillmentMode.AIM);
+
+        assertTrue(mLocationBarTablet.isLayoutRequested());
+        mLocationBarTablet.measure(widthSpec, heightSpec);
+        mLocationBarTablet.layout(0, 0, 500, 100);
+        GlifStrokeDrawable glif =
+                (GlifStrokeDrawable) ((FrameLayout) mLocationBarTablet.getParent()).getForeground();
+        assertTrue(glif.isRunning());
+    }
+
+    @Test
+    @EnableFeatures(OmniboxFeatureList.OMNIBOX_MULTIMODAL_INPUT)
+    public void testFulfillmentModeChanged_popoverMode_hoverAfterGlifDoesNotRequestLayout() {
+        OmniboxCapabilities.setIsDesktopPlatformForTesting(true);
+        mLocationBarTablet.onFuseboxStateChanged(FuseboxState.EXPANDED);
+        mLocationBarTablet.setFuseboxLayoutMode(FuseboxLayoutMode.SUGGESTIONS_POPOVER);
+        mLocationBarTablet.setReparentedToPopover(true);
+        doReturn(true).when(mUrlBarCoordinator).hasFocus();
+        mLocationBarTablet.onFulfillmentModeChanged(FulfillmentMode.AIM);
+        int widthSpec = MeasureSpec.makeMeasureSpec(500, MeasureSpec.EXACTLY);
+        int heightSpec = MeasureSpec.makeMeasureSpec(100, MeasureSpec.EXACTLY);
+        mLocationBarTablet.measure(widthSpec, heightSpec);
+        mLocationBarTablet.layout(0, 0, 500, 100);
+        GlifStrokeDrawable glif =
+                (GlifStrokeDrawable) ((FrameLayout) mLocationBarTablet.getParent()).getForeground();
+        glif.reset();
+        ShadowLooper.idleMainLooper();
+        assertFalse(mLocationBarTablet.isLayoutRequested());
+
+        mLocationBarTablet
+                .findViewById(R.id.url_bar)
+                .dispatchGenericMotionEvent(
+                        MotionEventTestUtils.createMotionEvent(
+                                1,
+                                1,
+                                MotionEvent.ACTION_HOVER_ENTER,
+                                0,
+                                0,
+                                InputDevice.SOURCE_CLASS_POINTER,
+                                MotionEvent.TOOL_TYPE_MOUSE));
+
+        assertFalse(mLocationBarTablet.isLayoutRequested());
+        assertFalse(glif.isRunning());
     }
 
     @Test
@@ -823,14 +956,15 @@ public class LocationBarTabletUnitTest {
         GradientDrawable unfocusedRect = background.getBackgroundGradient();
 
         @ColorInt
-        int expectedIncognitoColor = mResourceProvider.getTabletToolbarTextBoxBackgroundColor();
+        int expectedIncognitoColor =
+                mActivity.getColor(R.color.toolbar_text_box_background_incognito);
         assertEquals(expectedIncognitoColor, unfocusedRect.getColor().getDefaultColor());
 
         updateVisualsForState(BrandedColorScheme.APP_DEFAULT);
         background = (LocationBarBackgroundDrawable) mLocationBarTablet.getBackground();
         unfocusedRect = background.getBackgroundGradient();
         @ColorInt
-        int expectedAppDefaultColor = mResourceProvider.getTabletToolbarTextBoxBackgroundColor();
+        int expectedAppDefaultColor = mActivity.getColor(R.color.toolbar_text_box_bg_color);
         assertEquals(expectedAppDefaultColor, unfocusedRect.getColor().getDefaultColor());
     }
 
@@ -917,7 +1051,7 @@ public class LocationBarTabletUnitTest {
         mLocationBarTablet.setShowFocusRing(false);
         assertNull(mLocationBarTablet.getForeground());
         @ColorInt
-        int expectedNormalColor = mResourceProvider.getTabletToolbarTextBoxBackgroundColor();
+        int expectedNormalColor = mActivity.getColor(R.color.toolbar_text_box_background_incognito);
         assertEquals(expectedNormalColor, unfocusedRect.getColor().getDefaultColor());
     }
 
@@ -981,34 +1115,46 @@ public class LocationBarTabletUnitTest {
     }
 
     @Test
+    public void testSetAiModeButtonState_inactiveSend_visibleAndUnactivated() {
+        ChipView chip = mLocationBarTablet.getActivationChip();
+
+        mLocationBarTablet.setAiModeButtonState(AiModeButtonState.VISIBLE_INACTIVE_SEND);
+        assertEquals(View.VISIBLE, chip.getVisibility());
+        assertFalse(chip.isActivated());
+
+        mLocationBarTablet.setAiModeButtonState(AiModeButtonState.VISIBLE_ACTIVE_SEND);
+        assertEquals(View.VISIBLE, chip.getVisibility());
+        assertTrue(chip.isActivated());
+
+        mLocationBarTablet.setAiModeButtonState(AiModeButtonState.HIDDEN);
+        assertEquals(View.GONE, chip.getVisibility());
+        assertFalse(chip.isActivated());
+    }
+
+    @Test
     public void testSetAiModeButtonIcons() {
         ChipView chip = mLocationBarTablet.getActivationChip();
         ImageView startIcon = chip.findViewById(R.id.chip_view_start_icon);
         Drawable aiModeIcon = mActivity.getDrawable(R.drawable.ic_search_24dp);
+        Drawable closeIcon = mActivity.getDrawable(R.drawable.material_ic_close_24dp);
 
-        mLocationBarTablet.setAiModeButtonIcons(
-                aiModeIcon, /* tintWithTextColor= */ true, /* isSend= */ false);
+        mLocationBarTablet.setAiModeButtonStartIcon(aiModeIcon, /* tintWithTextColor= */ true);
+        mLocationBarTablet.setAiModeButtonEndIcon(null);
         assertEquals(View.VISIBLE, startIcon.getVisibility());
         assertEquals(aiModeIcon, startIcon.getDrawable());
         assertNull(chip.findViewById(R.id.chip_view_end_icon));
 
-        mLocationBarTablet.setAiModeButtonIcons(
-                aiModeIcon, /* tintWithTextColor= */ true, /* isSend= */ true);
+        mLocationBarTablet.setAiModeButtonStartIcon(
+                /* icon= */ null, /* tintWithTextColor= */ false);
+        mLocationBarTablet.setAiModeButtonEndIcon(closeIcon);
         ImageView endIcon = chip.findViewById(R.id.chip_view_end_icon);
         assertEquals(View.GONE, startIcon.getVisibility());
-        assertNotNull(endIcon.getDrawable());
+        assertEquals(closeIcon, endIcon.getDrawable());
         assertEquals(View.VISIBLE, ((View) endIcon.getParent()).getVisibility());
 
-        mLocationBarTablet.setActivationChipCompact(true);
-        mLocationBarTablet.setAiModeButtonIcons(
-                aiModeIcon, /* tintWithTextColor= */ true, /* isSend= */ true);
+        mLocationBarTablet.setAiModeButtonStartIcon(aiModeIcon, /* tintWithTextColor= */ true);
+        mLocationBarTablet.setAiModeButtonEndIcon(null);
         assertEquals(View.VISIBLE, startIcon.getVisibility());
-        assertNotNull(startIcon.getDrawable());
-        assertNotEquals(aiModeIcon, startIcon.getDrawable());
-        assertNull(endIcon.getDrawable());
-
-        mLocationBarTablet.setAiModeButtonIcons(
-                aiModeIcon, /* tintWithTextColor= */ true, /* isSend= */ false);
         assertEquals(aiModeIcon, startIcon.getDrawable());
         assertNull(endIcon.getDrawable());
     }
@@ -1201,10 +1347,7 @@ public class LocationBarTabletUnitTest {
 
     private void setupContainerAndMeasure(int containerWidth, int prefocusWidth, int leftPosition) {
         mContainerView = new View(mActivity);
-        mContainerView.measure(
-                MeasureSpec.makeMeasureSpec(containerWidth, MeasureSpec.EXACTLY),
-                MeasureSpec.makeMeasureSpec(100, MeasureSpec.EXACTLY));
-        mContainerView.layout(0, 0, containerWidth, 100);
+        resizeContainer(containerWidth);
 
         mLocationBarTablet.setHolderAndContainer(mHolderView, mContainerView);
         measureHolder(prefocusWidth);
@@ -1212,6 +1355,13 @@ public class LocationBarTabletUnitTest {
         mLocationBarTablet.setOutlineProvider(mOutlineProvider);
 
         mHolderView.setLeft(leftPosition);
+    }
+
+    private void resizeContainer(int containerWidth) {
+        mContainerView.measure(
+                MeasureSpec.makeMeasureSpec(containerWidth, MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(100, MeasureSpec.EXACTLY));
+        mContainerView.layout(0, 0, containerWidth, 100);
     }
 
     // Measuring mHolderView (FrameLayout) automatically measures child mLocationBarTablet.

@@ -4,10 +4,16 @@
 
 #include "third_party/blink/renderer/core/dom/node.h"
 
+#include "base/test/gtest_util.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_set_html_options.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_set_html_unsafe_options.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_shadow_root_init.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_union_sethtmlunsafeoptions_trustedhtmlparseroptions.h"
 #include "third_party/blink/renderer/core/css/resolver/style_resolver.h"
 #include "third_party/blink/renderer/core/css/style_engine.h"
+#include "third_party/blink/renderer/core/display_lock/display_lock_context.h"
+#include "third_party/blink/renderer/core/display_lock/display_lock_document_state.h"
 #include "third_party/blink/renderer/core/dom/comment.h"
 #include "third_party/blink/renderer/core/dom/element.h"
 #include "third_party/blink/renderer/core/dom/flat_tree_traversal.h"
@@ -18,10 +24,14 @@
 #include "third_party/blink/renderer/core/dom/slot_assignment_engine.h"
 #include "third_party/blink/renderer/core/dom/slot_assignment_recalc_forbidden_scope.h"
 #include "third_party/blink/renderer/core/editing/testing/editing_test_base.h"
+#include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/html/html_div_element.h"
 #include "third_party/blink/renderer/core/html/html_slot_element.h"
 #include "third_party/blink/renderer/core/layout/layout_object.h"
+#include "third_party/blink/renderer/platform/bindings/exception_state.h"
+#include "third_party/blink/renderer/platform/bindings/script_state.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+#include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
 
 namespace blink {
 
@@ -763,20 +773,20 @@ TEST_F(NodeTest, moveBefore_ShadowDomInvalidationAndDetach) {
   EXPECT_FALSE(item5->GetLayoutObject());
 
   // 6. Moving into a <slot> whose assigned node was removed in the same task
-  // preserves ComputedStyle and LayoutObject instead of detaching.
+  // preserves ComputedStyle while eagerly detaching its LayoutObject.
   const ComputedStyle* old_item6_style = item6->GetComputedStyle();
-  const LayoutObject* old_item6_layout = item6->GetLayoutObject();
   slotted_span->remove();
   active_slot->moveBefore(item6, nullptr, ASSERT_NO_EXCEPTION);
   EXPECT_EQ(item6->GetComputedStyle(), old_item6_style);
-  EXPECT_EQ(item6->GetLayoutObject(), old_item6_layout);
+  EXPECT_FALSE(item6->GetLayoutObject());
   GetDocument().GetSlotAssignmentEngine().RecalcSlotAssignments();
   EXPECT_EQ(item6->GetComputedStyle(), old_item6_style);
-  EXPECT_EQ(item6->GetLayoutObject(), old_item6_layout);
+  EXPECT_FALSE(item6->GetLayoutObject());
   EXPECT_TRUE(item6->NeedsStyleRecalc());
   EXPECT_TRUE(active_slot->ChildNeedsStyleRecalc());
 
   UpdateAllLifecyclePhasesForTest();
+  EXPECT_TRUE(item6->GetLayoutObject());
 
   // 7. Moving a slotted child out of its shadow host, mutating style, and
   // moving it back into the same shadow host (or moving between assigned and
@@ -1036,7 +1046,7 @@ TEST_F(NodeTest, ToStringDisallowedAssignmentRecalc) {
   Element* element = GetElementById("element");
   element->setAttribute(html_names::kSlotAttr, AtomicString("slot"));
 
-  SlotAssignmentRecalcForbiddenScope forbidden_scope(GetDocument());
+  SlotAssignmentRecalcForbiddenScope forbidden_scope;
   element->ToString();
 }
 #endif
@@ -1161,28 +1171,27 @@ TEST_F(NodeTest, moveBefore_SlotAssignedNodesDetachAndPreserve) {
   Element* assigned2 = GetElementById("assigned2");
 
   // 1. Moving a <slot> (directly or via an ancestor) within the same shadow
-  // tree does not detach its assigned nodes during removal.
+  // tree eagerly detaches LayoutObjects while preserving ComputedStyle.
   const ComputedStyle* old_assigned1_style = assigned1->GetComputedStyle();
-  const LayoutObject* old_assigned1_layout = assigned1->GetLayoutObject();
   const ComputedStyle* old_slot1_style = slot1->GetComputedStyle();
-  const LayoutObject* old_slot1_layout = slot1->GetLayoutObject();
   ASSERT_TRUE(old_assigned1_style);
-  ASSERT_TRUE(old_assigned1_layout);
+  ASSERT_TRUE(assigned1->GetLayoutObject());
   ASSERT_TRUE(old_slot1_style);
-  ASSERT_TRUE(old_slot1_layout);
+  ASSERT_TRUE(slot1->GetLayoutObject());
 
   same_tree_dest->moveBefore(slot1, nullptr, ASSERT_NO_EXCEPTION);
   EXPECT_EQ(assigned1->GetComputedStyle(), old_assigned1_style);
-  EXPECT_EQ(assigned1->GetLayoutObject(), old_assigned1_layout);
+  EXPECT_FALSE(assigned1->GetLayoutObject());
   EXPECT_EQ(slot1->GetComputedStyle(), old_slot1_style);
-  EXPECT_EQ(slot1->GetLayoutObject(), old_slot1_layout);
+  EXPECT_FALSE(slot1->GetLayoutObject());
 
   same_tree_src->moveBefore(same_tree_dest, nullptr, ASSERT_NO_EXCEPTION);
   EXPECT_EQ(assigned1->GetComputedStyle(), old_assigned1_style);
-  EXPECT_EQ(assigned1->GetLayoutObject(), old_assigned1_layout);
+  EXPECT_FALSE(assigned1->GetLayoutObject());
 
   UpdateAllLifecyclePhasesForTest();
   ASSERT_TRUE(assigned1->GetLayoutObject());
+  ASSERT_TRUE(slot1->GetLayoutObject());
   ASSERT_TRUE(slot1->GetComputedStyle());
 
   // 2. Moving a <slot> between trees synchronously detaches its assigned nodes
@@ -1198,24 +1207,128 @@ TEST_F(NodeTest, moveBefore_SlotAssignedNodesDetachAndPreserve) {
 
   // 3. Moving a subtree across trees synchronously detaches assigned nodes of
   // descendant <slot>s in the same TreeScope (cleaning up StyleRecalcRoot if an
-  // assigned node was dirty), without detaching assigned nodes of <slot>s in a
-  // nested shadow host's TreeScope.
+  // assigned node was dirty), while preserving ComputedStyle on assigned nodes
+  // of <slot>s in a nested shadow host's TreeScope.
   assigned2->SetInlineStyleProperty(CSSPropertyID::kColor, "red");
   EXPECT_EQ(GetStyleRecalcRoot(), assigned2);
   const ComputedStyle* old_nested_style = nested_assigned->GetComputedStyle();
-  const LayoutObject* old_nested_layout = nested_assigned->GetLayoutObject();
   ASSERT_TRUE(old_nested_style);
-  ASSERT_TRUE(old_nested_layout);
+  ASSERT_TRUE(nested_assigned->GetLayoutObject());
 
   move_to->moveBefore(subtree, nullptr, ASSERT_NO_EXCEPTION);
   EXPECT_FALSE(assigned2->GetLayoutObject());
   EXPECT_FALSE(assigned2->GetComputedStyle());
   EXPECT_FALSE(assigned2->NeedsStyleRecalc());
   EXPECT_EQ(nested_assigned->GetComputedStyle(), old_nested_style);
-  EXPECT_EQ(nested_assigned->GetLayoutObject(), old_nested_layout);
+  EXPECT_FALSE(nested_assigned->GetLayoutObject());
 
   UpdateAllLifecyclePhasesForTest();
   EXPECT_TRUE(nested_assigned->GetLayoutObject());
+}
+
+// Script must never have access to a PseudoElement. The HTML streaming methods
+// insert nodes without going through
+// ContainerNode::EnsurePreInsertionValidity(), so they CHECK separately that
+// they never stream into, before, after, or in place of a pseudo-element.
+using NodeDeathTest = EditingTestBase;
+
+TEST_F(NodeDeathTest, HTMLStreamingIntoOrAroundPseudoElement) {
+  ScopedNewHTMLSettingMethodsForTest new_html_setting_methods(true);
+  SetBodyContent(R"HTML(
+    <style>#target::before { content: "x"; }</style>
+    <div id="target"></div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  PseudoElement* pseudo =
+      GetElementById("target")->GetPseudoElement(kPseudoIdBefore);
+  ASSERT_TRUE(pseudo);
+
+  ScriptState* script_state = ToScriptStateForMainWorld(&GetFrame());
+  ScriptState::Scope script_scope(script_state);
+  auto safe = [] { return SetHTMLOptions::Create(); };
+  auto unsafe = [] {
+    return MakeGarbageCollected<
+        V8UnionSetHTMLUnsafeOptionsOrTrustedHTMLParserOptions>(
+        SetHTMLUnsafeOptions::Create());
+  };
+  DummyExceptionStateForTesting es;
+
+  // Streaming into the pseudo-element.
+  EXPECT_CHECK_DEATH_WITH(pseudo->streamHTML(script_state, safe(), es),
+                          "IsPseudoElement");
+  EXPECT_CHECK_DEATH_WITH(pseudo->streamHTMLUnsafe(script_state, unsafe(), es),
+                          "IsPseudoElement");
+  EXPECT_CHECK_DEATH_WITH(pseudo->streamAppendHTML(script_state, safe(), es),
+                          "IsPseudoElement");
+  EXPECT_CHECK_DEATH_WITH(
+      pseudo->streamAppendHTMLUnsafe(script_state, unsafe(), es),
+      "IsPseudoElement");
+  EXPECT_CHECK_DEATH_WITH(pseudo->streamPrependHTML(script_state, safe(), es),
+                          "IsPseudoElement");
+  EXPECT_CHECK_DEATH_WITH(
+      pseudo->streamPrependHTMLUnsafe(script_state, unsafe(), es),
+      "IsPseudoElement");
+
+  // Streaming before, after, or in place of the pseudo-element.
+  EXPECT_CHECK_DEATH_WITH(pseudo->streamBeforeHTML(script_state, safe(), es),
+                          "IsPseudoElement");
+  EXPECT_CHECK_DEATH_WITH(
+      pseudo->streamBeforeHTMLUnsafe(script_state, unsafe(), es),
+      "IsPseudoElement");
+  EXPECT_CHECK_DEATH_WITH(pseudo->streamAfterHTML(script_state, safe(), es),
+                          "IsPseudoElement");
+  EXPECT_CHECK_DEATH_WITH(
+      pseudo->streamAfterHTMLUnsafe(script_state, unsafe(), es),
+      "IsPseudoElement");
+  EXPECT_CHECK_DEATH_WITH(
+      pseudo->streamReplaceWithHTML(script_state, safe(), es),
+      "IsPseudoElement");
+  EXPECT_CHECK_DEATH_WITH(
+      pseudo->streamReplaceWithHTMLUnsafe(script_state, unsafe(), es),
+      "IsPseudoElement");
+}
+
+TEST_F(NodeTest, DirtyNodeWithChildNeedsStyleRecalcBecomesCommonRoot) {
+  GetDocument().body()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
+    <div style="height: 5000px"></div>
+    <div id="lock" style="content-visibility: auto">
+      <div id="mid">
+        <div id="sib"></div>
+        <div id="leaf"></div>
+      </div>
+    </div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+  UpdateAllLifecyclePhasesForTest();
+
+  Element* lock = GetElementById("lock");
+  Element* mid = GetElementById("mid");
+  Element* sib = GetElementById("sib");
+  Element* leaf = GetElementById("leaf");
+  ASSERT_TRUE(lock->GetDisplayLockContext()->IsLocked());
+
+  DynamicTo<HTMLElement>(leaf)->offsetWidthForBinding();
+  UpdateAllLifecyclePhasesForTest();
+
+  leaf->SetInlineStyleProperty(CSSPropertyID::kColor, "red");
+  ASSERT_TRUE(mid->ChildNeedsStyleRecalc());
+  ASSERT_TRUE(lock->ChildNeedsStyleRecalc());
+  ASSERT_FALSE(GetStyleRecalcRoot());
+
+  {
+    auto scope = GetDocument()
+                     .GetDisplayLockDocumentState()
+                     .GetScopedForceActivatableLocks();
+    EXPECT_EQ(GetStyleRecalcRoot(), lock);
+
+    sib->SetInlineStyleProperty(CSSPropertyID::kColor, "green");
+    EXPECT_EQ(GetStyleRecalcRoot(), &GetDocument());
+    GetDocument().UpdateStyleAndLayoutTree();
+  }
+
+  EXPECT_FALSE(lock->NeedsStyleRecalc());
+  EXPECT_FALSE(mid->ChildNeedsStyleRecalc());
 }
 
 }  // namespace blink

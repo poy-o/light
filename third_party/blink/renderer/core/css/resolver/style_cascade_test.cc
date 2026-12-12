@@ -35,6 +35,7 @@
 #include "third_party/blink/renderer/core/css/resolver/cascade_priority.h"
 #include "third_party/blink/renderer/core/css/resolver/cascade_resolver.h"
 #include "third_party/blink/renderer/core/css/resolver/scoped_style_resolver.h"
+#include "third_party/blink/renderer/core/css/resolver/style_adjuster.h"
 #include "third_party/blink/renderer/core/css/resolver/style_resolver.h"
 #include "third_party/blink/renderer/core/css/resolver/style_resolver_state.h"
 #include "third_party/blink/renderer/core/css/style_engine.h"
@@ -42,6 +43,7 @@
 #include "third_party/blink/renderer/core/css/style_sheet_contents.h"
 #include "third_party/blink/renderer/core/execution_context/security_context.h"
 #include "third_party/blink/renderer/core/frame/settings.h"
+#include "third_party/blink/renderer/core/frame/web_feature.h"
 #include "third_party/blink/renderer/core/html/html_element.h"
 #include "third_party/blink/renderer/core/style/computed_style.h"
 #include "third_party/blink/renderer/core/style_property_shorthand.h"
@@ -2445,6 +2447,28 @@ TEST_F(StyleCascadeTest, ValidEnvInUsedFallback) {
   EXPECT_EQ("rgb(255, 0, 0)", cascade.ComputedValue("background-color"));
 }
 
+TEST_F(StyleCascadeTest, EnvUseCounterNotRecordedForUASheet) {
+  AutoEnv env(*this, "test", "red");
+
+  TestCascade cascade(GetDocument());
+  cascade.Add("color", "env(test, blue)", CascadeOrigin::kUserAgent);
+  cascade.Apply();
+
+  EXPECT_EQ("rgb(255, 0, 0)", cascade.ComputedValue("color"));
+  EXPECT_FALSE(GetDocument().IsUseCounted(WebFeature::kCSSEnvironmentVariable));
+}
+
+TEST_F(StyleCascadeTest, EnvUseCounterRecordedForAuthorSheet) {
+  AutoEnv env(*this, "test", "red");
+
+  TestCascade cascade(GetDocument());
+  cascade.Add("color", "env(test, blue)", CascadeOrigin::kAuthor);
+  cascade.Apply();
+
+  EXPECT_EQ("rgb(255, 0, 0)", cascade.ComputedValue("color"));
+  EXPECT_TRUE(GetDocument().IsUseCounted(WebFeature::kCSSEnvironmentVariable));
+}
+
 TEST_F(StyleCascadeTest, AnimationApplyFilter) {
   AppendSheet(R"HTML(
      @keyframes test {
@@ -3521,6 +3545,59 @@ TEST_F(StyleCascadeTest, NoMarkHasVariableReferenceWithoutVar) {
   cascade.Apply();
   const auto* style = cascade.TakeStyle();
   EXPECT_FALSE(style->HasVariableReference());
+}
+
+TEST_F(StyleCascadeTest, ForcedVisitedBackgroundColor) {
+  ColorSchemeHelper color_scheme_helper(GetDocument());
+  color_scheme_helper.SetInForcedColors(GetDocument(), true);
+
+  const struct {
+    const char* color;
+    const char* visited_color;
+    const char* expected_background;
+    const char* expected_visited_background;
+  } cases[] = {
+      {"Highlight", "HighlightText", "HighlightText", "Highlight"},
+      {"Canvas", "CanvasText", "CanvasText", "Canvas"},
+      {"MarkText", "red", "Mark", "ButtonFace"},
+      {"red", "MarkText", "ButtonFace", "Mark"},
+  };
+  for (const auto& test : cases) {
+    SCOPED_TRACE(test.color);
+    const auto expected_color = [&](const char* background) {
+      TestCascade reference(GetDocument());
+      reference.Add("background-color:" + String(background));
+      reference.Apply();
+      Color color = reference.TakeStyle()->VisitedDependentColor(
+          GetCSSPropertyBackgroundColor());
+      color.SetAlpha(0.5f);
+      return color.Rgb();
+    };
+
+    TestCascade cascade(GetDocument());
+    cascade.State().SetLayoutParentStyle(cascade.State().ParentStyle());
+    cascade.State().StyleBuilder().SetInForcedColorsMode(true);
+    cascade.State().StyleBuilder().SetInsideLink(
+        EInsideLink::kInsideVisitedLink);
+    cascade.Add("-internal-forced-background-color:ButtonFace",
+                {.origin = CascadeOrigin::kUserAgent});
+    cascade.Add("color:" + String(test.color) +
+                ";background-color:rgba(255, 0, 0, 0.5)");
+    cascade.Add(
+        "color:" + String(test.visited_color) + ";background-color:blue",
+        {.link_match_type = CSSSelector::kMatchVisited});
+    cascade.Apply();
+    StyleAdjuster::AdjustComputedStyle(cascade.State(), GetDocument().body());
+    const ComputedStyle* style = cascade.TakeStyle();
+
+    EXPECT_EQ(expected_color(test.expected_background),
+              GetCSSPropertyBackgroundColor()
+                  .ColorIncludingFallback(false, *style, nullptr)
+                  .Rgb());
+    EXPECT_EQ(
+        expected_color(test.expected_visited_background),
+        style->VisitedDependentColor(GetCSSPropertyBackgroundColor()).Rgb());
+  }
 }
 
 TEST_F(StyleCascadeTest, InternalVisitedColorLonghand) {

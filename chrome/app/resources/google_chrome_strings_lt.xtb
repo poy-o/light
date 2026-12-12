@@ -33,6 +33,7 @@ Kai kurios funkcijos gali būti nepasiekiamos ir nuostatų pakeitimai nebus išs
 <translation id="1278833599417554002">Paleisti iš naujo atnaujinant „&amp;Chrome“</translation>
 <translation id="1289911795790071537">Atidaryti paiešką naudojant „Chrome“</translation>
 <translation id="1290883685122687410">Sąrankos klaida: <ph name="METAINSTALLER_EXIT_CODE" />. <ph name="WINDOWS_ERROR" /></translation>
+<translation id="1294709357058979305">Jei norite naudoti šį profilį su Paieška naudojant „Chrome“, atidarykite „Chrome“ ir prisijunkite</translation>
 <translation id="1330562121671411446">Aptikti kalbą</translation>
 <translation id="1333654552732143316">Paleisti „Chrome“</translation>
 <translation id="1341711321000856656">Galite perjungti, kad būtų rodomi slaptažodžiai iš kito „Chrome“ profilio</translation>
@@ -229,6 +230,7 @@ Jei šis puslapis neveikia taip, kaip tikimasi, pabandykite leisti naudoti optim
 <translation id="3100998948628680988">Pavadinkite „Chrome“ profilį</translation>
 <translation id="310459126943037700">Nepavyko užbaigti užduoties (-čių).</translation>
 <translation id="3112458742631356345">„Chrome“ užblokavo šį atsisiuntimą, nes failas nėra dažnai atsisiunčiamas ir jis gali būti pavojingas</translation>
+<translation id="3119234755690025886">Rodyti „Chrome“ svetainių sparčiuosius klavišus</translation>
 <translation id="3119573284443908657">„Chrome“ užblokavo šį atsisiuntimą, nes archyvo faile yra kitų failų, kurie gali slėpti kenkėjiškas programas</translation>
 <translation id="3124332159330678621">Tinkinkite „Chrome“ ir suteikite naršyklei naują išvaizdą</translation>
 <translation id="3125851611828811913">Ieškokite ir užduokite klausimų iš bet kur, net kai „Chrome“ sumažinta. Leidžiama vykdyti „Chrome“ fone.</translation>
@@ -647,7 +649,6 @@ Kai kurios funkcijos gali būti nepasiekiamos. Nurodykite kitą profilio katalog
 <translation id="7288567540154601580">Skirtukai ir plėtiniai</translation>
 <translation id="7290997427370476749">Naudodami įrankių juostos mygtuką „Google“ paieškos skydelis“ galite iš naujo atidaryti „Google“ paieškos skydelį, kad naršydami galėtumėte užduoti klausimų</translation>
 <translation id="7299899569525778554">Paieška iš darbalaukio</translation>
-<translation id="7302361266603927550">Kai kurie „Chrome“ duomenys dar neišsaugoti „Google“ paskyroje. Pabandykite palaukti kelias minutes prieš atsijungdami. Jei atsijungsite dabar, šie duomenys bus ištrinti.</translation>
 <translation id="7306401458628386911">Pradėkite naršyti akimirksniu: „Chrome“ dabar gali būti paleista, kai paleidžiama „Windows“.</translation>
 <translation id="7352651011704765696">Kažkas negerai</translation>
 <translation id="7371412052245999753">Apsaugo „Chrome“ atmintį nuo kitų programų jūsų kompiuteryje.</translation>

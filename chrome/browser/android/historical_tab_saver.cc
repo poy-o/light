@@ -6,6 +6,7 @@
 
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -13,10 +14,10 @@
 #include "base/android/jni_android.h"
 #include "base/android/jni_array.h"
 #include "base/android/jni_string.h"
-#include "base/android/token_android.h"
 #include "base/containers/flat_map.h"
 #include "base/containers/span.h"
 #include "base/containers/to_vector.h"
+#include "base/feature_list.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/not_fatal_until.h"
@@ -24,6 +25,7 @@
 #include "base/trace_event/trace_event.h"
 #include "base/uuid.h"
 #include "chrome/browser/android/tab_android.h"
+#include "chrome/browser/flags/android/chrome_feature_list.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/sessions/tab_restore_service_factory.h"
 #include "chrome/browser/tab/web_contents_state.h"
@@ -34,7 +36,9 @@
 #include "components/sessions/content/content_live_tab.h"
 #include "components/sessions/core/session_id.h"
 #include "components/sessions/core/tab_restore_service.h"
+#include "components/tab_groups/android/tab_group_id_jni_conversion.h"
 #include "components/tab_groups/tab_group_id.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
 
 // Must come after all headers that specialize FromJniType() / ToJniType().
@@ -54,24 +58,11 @@ int32_t ToJavaSessionId(std::optional<SessionID> id) {
 std::vector<WebContentsStateByteBuffer> AllTabsWebContentsStateByteBuffer(
     const std::vector<ScopedJavaLocalRef<jobject>>& byte_buffers,
     const std::vector<int32_t>& saved_state_versions) {
-  size_t count = std::min(byte_buffers.size(), saved_state_versions.size());
-  std::vector<WebContentsStateByteBuffer> web_contents_states;
-  web_contents_states.reserve(count);
-
-  for (size_t i = 0; i < count; ++i) {
-    web_contents_states.emplace_back(byte_buffers[i], saved_state_versions[i]);
-  }
-  return web_contents_states;
-}
-
-std::vector<std::optional<tab_groups::TabGroupId>> TokensToTabGroupIds(
-    base::span<const std::optional<base::Token>> tab_group_tokens) {
-  std::vector<std::optional<tab_groups::TabGroupId>> tab_group_ids;
-  tab_group_ids.reserve(tab_group_tokens.size());
-  for (const auto& token : tab_group_tokens) {
-    tab_group_ids.push_back(tab_groups::TabGroupId::FromOptionalToken(token));
-  }
-  return tab_group_ids;
+  return base::ToVector(std::views::zip_transform(
+      [](const ScopedJavaLocalRef<jobject>& buffer, int32_t version) {
+        return WebContentsStateByteBuffer(buffer, version);
+      },
+      byte_buffers, saved_state_versions));
 }
 
 std::optional<base::Uuid> StringToUuid(
@@ -108,25 +99,42 @@ std::optional<SessionID> CreateHistoricalTab(
 
   auto scoped_web_contents = ScopedWebContents::CreateForTab(
       tab_android, &web_contents_state_byte_buffer);
-  if (!scoped_web_contents->web_contents()) {
+  content::WebContents* web_contents = scoped_web_contents->web_contents();
+  if (!web_contents) {
     return std::nullopt;
   }
 
   sessions::TabRestoreService* service =
-      TabRestoreServiceFactory::GetForProfile(Profile::FromBrowserContext(
-          scoped_web_contents->web_contents()->GetBrowserContext()));
+      TabRestoreServiceFactory::GetForProfile(
+          Profile::FromBrowserContext(web_contents->GetBrowserContext()));
   if (!service) {
     return std::nullopt;
+  }
+
+  // Attach TabLookupFromWebContents when `web_contents` is a temporary restored
+  // instance under kUndoableTabClosureRework so
+  // `TabRestoreServiceHelper::CreateHistoricalTab()` can resolve
+  // `AndroidLiveTabContext` and preserve `browser_id`, `pinned`, and
+  // `extra_data` (such as `kUndoOldTabIdKey` and `glic.*`).
+  bool attached_tab_lookup = false;
+  if (base::FeatureList::IsEnabled(
+          chrome::android::kUndoableTabClosureRework) &&
+      !tabs::TabLookupFromWebContents::FromWebContents(web_contents)) {
+    tabs::TabLookupFromWebContents::CreateForWebContents(web_contents,
+                                                         tab_android);
+    attached_tab_lookup = true;
   }
 
   // TODO(crbug/41496693): We should update AndroidLiveTabContext to return
   // group data for single tabs when not closing an entire group to align with
   // desktop. Right now any individual tab closure is treated as not being in a
   // group.
-  return service->CreateHistoricalTab(
-      sessions::ContentLiveTab::GetOrCreateForWebContents(
-          scoped_web_contents->web_contents()),
-      index);
+  std::optional<SessionID> id = service->CreateHistoricalTab(
+      sessions::ContentLiveTab::GetOrCreateForWebContents(web_contents), index);
+  if (attached_tab_lookup) {
+    web_contents->RemoveUserData(tabs::TabLookupFromWebContents::UserDataKey());
+  }
+  return id;
 }
 
 std::optional<SessionID> CreateHistoricalGroup(
@@ -179,11 +187,11 @@ std::optional<SessionID> CreateHistoricalGroup(
 
 std::optional<SessionID> CreateHistoricalBulkClosure(
     TabModel* model,
-    std::vector<std::optional<tab_groups::TabGroupId>> tab_group_ids,
+    const std::vector<tab_groups::TabGroupId>& tab_group_ids,
     std::vector<std::optional<base::Uuid>> saved_tab_group_ids,
     std::vector<std::u16string> group_titles,
     std::vector<int> group_colors,
-    std::vector<std::optional<tab_groups::TabGroupId>>
+    const std::vector<std::optional<tab_groups::TabGroupId>>&
         per_tab_optional_tab_group_ids,
     std::vector<TabAndroid*> tabs,
     std::vector<WebContentsStateByteBuffer> web_contents_state) {
@@ -211,8 +219,7 @@ std::optional<SessionID> CreateHistoricalBulkClosure(
       saved_tab_group_ids_map;
 
   for (size_t i = 0; i < tab_group_ids.size(); ++i) {
-    CHECK(tab_group_ids[i], base::NotFatalUntil::M161);
-    auto group_id = *tab_group_ids[i];
+    const tab_groups::TabGroupId& group_id = tab_group_ids[i];
 
     auto saved_tab_group_id = saved_tab_group_ids[i];
     if (saved_tab_group_id) {
@@ -275,9 +282,9 @@ content::WebContents* ScopedWebContents::web_contents() const {
 std::unique_ptr<ScopedWebContents> ScopedWebContents::CreateForTab(
     TabAndroid* tab,
     const WebContentsStateByteBuffer* web_contents_state) {
-  if (tab->web_contents()) {
-    return std::make_unique<ScopedWebContents>(tab->web_contents());
-  }
+  // Prefer an explicit valid `web_contents_state` over `tab->web_contents()` so
+  // tabs with an unnavigated or discarded `WebContents` plus
+  // `pendingLoadParams` restore the synthesized or appended navigation state.
   if (web_contents_state->state_version() !=
       WebContentsState::kInvalidBufferVersion) {
     auto native_contents = WebContentsState::RestoreContentsFromByteBuffer(
@@ -286,6 +293,9 @@ std::unique_ptr<ScopedWebContents> ScopedWebContents::CreateForTab(
     if (native_contents) {
       return std::make_unique<ScopedWebContents>(std::move(native_contents));
     }
+  }
+  if (tab->web_contents()) {
+    return std::make_unique<ScopedWebContents>(tab->web_contents());
   }
   // Fallback to an empty web contents in the event state restoration
   // fails. This will just not be added to the TabRestoreService.
@@ -298,6 +308,14 @@ std::unique_ptr<ScopedWebContents> ScopedWebContents::CreateForTab(
       content::WebContents::CreateParams::kNoRendererProcess;
   return std::make_unique<ScopedWebContents>(
       content::WebContents::Create(params));
+}
+
+std::optional<SessionID> CreateHistoricalTabForTesting(
+    TabAndroid* tab_android,
+    int index,
+    WebContentsStateByteBuffer web_contents_state_byte_buffer) {
+  return CreateHistoricalTab(tab_android, index,
+                             std::move(web_contents_state_byte_buffer));
 }
 
 // Static JNI methods.
@@ -321,7 +339,7 @@ static int32_t JNI_HistoricalTabSaverImpl_CreateHistoricalTab(
 
 static int32_t JNI_HistoricalTabSaverImpl_CreateHistoricalGroup(
     TabModel* model,
-    const base::Token& tab_group_id_token,
+    const tab_groups::TabGroupId& tab_group_id,
     const std::u16string& serialized_saved_tab_group_id,
     const std::u16string& title,
     int32_t jcolor,
@@ -330,8 +348,6 @@ static int32_t JNI_HistoricalTabSaverImpl_CreateHistoricalGroup(
     const std::vector<int32_t>& saved_state_versions) {
   TRACE_EVENT("browser", "HistoricalTabSaver::CreateHistoricalGroup");
   base::ElapsedTimer timer;
-  tab_groups::TabGroupId tab_group_id =
-      tab_groups::TabGroupId::FromRawToken(tab_group_id_token);
   std::optional<base::Uuid> saved_tab_group_id =
       StringToUuid(serialized_saved_tab_group_id);
   size_t tabs_android_count = tabs_android.size();
@@ -351,24 +367,19 @@ static int32_t JNI_HistoricalTabSaverImpl_CreateHistoricalGroup(
 
 static int32_t JNI_HistoricalTabSaverImpl_CreateHistoricalBulkClosure(
     TabModel* model,
-    const std::vector<std::optional<base::Token>>& tab_group_token_ids,
+    const std::vector<tab_groups::TabGroupId>& tab_group_ids,
     const std::vector<std::u16string>& serialized_saved_tab_group_ids,
     const std::vector<std::u16string>& group_titles,
     const std::vector<int>& group_colors,
-    const std::vector<std::optional<base::Token>>&
-        per_tab_optional_tab_group_token_ids,
+    const std::vector<std::optional<tab_groups::TabGroupId>>&
+        per_tab_optional_tab_group_ids,
     const std::vector<TabAndroid*>& tabs,
     const std::vector<ScopedJavaLocalRef<jobject>>& byte_buffers,
     const std::vector<int32_t>& saved_state_versions) {
   TRACE_EVENT("browser", "HistoricalTabSaver::CreateHistoricalBulkClosure");
   base::ElapsedTimer timer;
-  std::vector<std::optional<tab_groups::TabGroupId>> tab_group_ids =
-      TokensToTabGroupIds(tab_group_token_ids);
   std::vector<std::optional<base::Uuid>> saved_tab_group_ids =
       StringsToUuids(serialized_saved_tab_group_ids);
-  std::vector<std::optional<tab_groups::TabGroupId>>
-      per_tab_optional_tab_group_ids =
-          TokensToTabGroupIds(per_tab_optional_tab_group_token_ids);
   size_t tabs_android_count = tabs.size();
   CHECK_EQ(tabs_android_count, byte_buffers.size(), base::NotFatalUntil::M161);
   CHECK_EQ(tabs_android_count, saved_state_versions.size(),
@@ -377,9 +388,8 @@ static int32_t JNI_HistoricalTabSaverImpl_CreateHistoricalBulkClosure(
   std::vector<WebContentsStateByteBuffer> web_contents_states =
       AllTabsWebContentsStateByteBuffer(byte_buffers, saved_state_versions);
   int32_t session_id = ToJavaSessionId(CreateHistoricalBulkClosure(
-      model, std::move(tab_group_ids), std::move(saved_tab_group_ids),
-      std::move(group_titles), std::move(group_colors),
-      std::move(per_tab_optional_tab_group_ids), tabs,
+      model, tab_group_ids, std::move(saved_tab_group_ids), group_titles,
+      group_colors, per_tab_optional_tab_group_ids, tabs,
       std::move(web_contents_states)));
   base::UmaHistogramMicrosecondsTimes(
       "Tabs.HistoricalTabSaver.SaveDuration.Bulk", timer.Elapsed());

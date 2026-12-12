@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -27,6 +28,7 @@
 #include "base/location.h"
 #include "base/memory/raw_ptr.h"
 #include "base/posix/eintr_wrapper.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/stringprintf.h"
 #include "base/synchronization/waitable_event.h"
 #include "base/task/single_thread_task_runner.h"
@@ -456,6 +458,35 @@ TEST_F(ProcessSingletonPosixTest, CreateChecksCompatibilitySocket) {
   EXPECT_FALSE(process_singleton->Create());
 }
 
+// Test that notifying a running browser still succeeds when temp-dir cleanup
+// unlinks SingletonCookie while SingletonSocket remains open, without
+// recreating the remote cookie, and still fails on a mismatched lock PID.
+TEST_F(ProcessSingletonPosixTest,
+       NotifyOtherProcessSuccessWhenRemoteCookieMissing) {
+  ProcessSingleton::SkipIsChromeProcessCheckForTesting(true);
+  CreateProcessSingletonOnThread();
+
+  base::FilePath socket_target_path;
+  ASSERT_TRUE(base::ReadSymbolicLink(socket_path_, &socket_target_path));
+  base::FilePath remote_cookie_path =
+      socket_target_path.DirName().Append(chrome::kSingletonCookieFilename);
+  ASSERT_EQ(0, unlink(remote_cookie_path.value().c_str()));
+
+  EXPECT_EQ(ProcessSingleton::PROCESS_NOTIFIED, NotifyOtherProcess(true));
+  CheckNotified();
+  EXPECT_FALSE(base::IsLink(remote_cookie_path));
+
+  // If the remote cookie is missing and SingletonLock names a different PID,
+  // peer-credential fallback must reject the connection.
+  ASSERT_EQ(0, unlink(lock_path_.value().c_str()));
+  std::string other_pid_lock =
+      net::GetHostName() + "-" +
+      base::NumberToString(std::numeric_limits<pid_t>::max());
+  ASSERT_EQ(0, symlink(other_pid_lock.c_str(), lock_path_.value().c_str()));
+  EXPECT_EQ(ProcessSingleton::PROCESS_NONE, NotifyOtherProcess(true));
+  EXPECT_EQ(1, kill_callbacks_);
+}
+
 // Test that we fail when lock says process is on another host and we can't
 // notify it over the socket before of a bad cookie.
 TEST_F(ProcessSingletonPosixTest, NotifyOtherProcessOrCreate_BadCookie) {
@@ -495,6 +526,20 @@ TEST_F(ProcessSingletonPosixTest, IgnoreSocketSymlinkWithTooLongTarget) {
   histogram_tester.ExpectUniqueSample(
       "Chrome.ProcessSingleton.RemoteProcessInteractionResult",
       ProcessSingleton::ORPHANED_LOCK_FILE, 1u);
+}
+
+TEST_F(ProcessSingletonPosixTest, IsChromeExecutablePath) {
+  const base::FilePath chrome_path =
+      base::FilePath("/opt/google/chrome")
+          .Append(chrome::kBrowserProcessExecutableName);
+  EXPECT_TRUE(ProcessSingleton::IsChromeExecutablePathForTesting(chrome_path));
+  EXPECT_FALSE(ProcessSingleton::IsChromeExecutablePathForTesting(
+      base::FilePath("/usr/bin/other")));
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
+  // /proc/<pid>/exe of a Chrome that was upgraded while running.
+  EXPECT_TRUE(ProcessSingleton::IsChromeExecutablePathForTesting(
+      base::FilePath(chrome_path.value() + " (deleted)")));
+#endif
 }
 
 #if BUILDFLAG(IS_MAC)

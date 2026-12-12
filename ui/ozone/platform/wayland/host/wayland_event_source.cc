@@ -5,11 +5,13 @@
 #include "ui/ozone/platform/wayland/host/wayland_event_source.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <tuple>
+#include <utility>
 
 #include "base/check.h"
 #include "base/functional/bind.h"
@@ -43,6 +45,7 @@
 #include "ui/ozone/platform/wayland/host/wayland_cursor_position.h"
 #include "ui/ozone/platform/wayland/host/wayland_keyboard.h"
 #include "ui/ozone/platform/wayland/host/wayland_tablet_tool.h"
+#include "ui/ozone/platform/wayland/host/wayland_toplevel_window.h"
 #include "ui/ozone/platform/wayland/host/wayland_window.h"
 #include "ui/ozone/platform/wayland/host/wayland_window_drag_controller.h"
 #include "ui/ozone/platform/wayland/host/wayland_window_manager.h"
@@ -350,9 +353,14 @@ void WaylandEventSource::OnPointerFocusChanged(
     pointer_location_ = location;
     window_manager_->SetPointerFocusedWindow(window);
     pending_focus_loss_release_ = false;
+    pending_focus_loss_window_ = nullptr;
   } else {
     if (!connection_->IsDragInProgress() && pointer_flags_) {
       pending_focus_loss_release_ = true;
+      if (auto* focused_window =
+              window_manager_->GetCurrentPointerFocusedWindow()) {
+        pending_focus_loss_window_ = focused_window->AsWeakPtr();
+      }
     }
   }
 
@@ -404,17 +412,22 @@ void WaylandEventSource::OnPointerButtonEvent(
   }
 
   // Dispatching the event may delete the previously focused window.
+  WaylandWindow* current_focused_window =
+      window_manager_->GetCurrentPointerFocusedWindow();
   base::WeakPtr<WaylandWindow> prev_focused_window =
-      window_manager_->GetCurrentPointerFocusedWindow()
-          ? window_manager_->GetCurrentPointerFocusedWindow()->AsWeakPtr()
-          : nullptr;
-  if (window) {
+      current_focused_window ? current_focused_window->AsWeakPtr() : nullptr;
+  base::OnceClosure closure;
+  if (window && window != current_focused_window) {
     window_manager_->SetPointerFocusedWindow(window);
+    closure = base::BindOnce(
+        [](WaylandWindowManager* wwm, base::WeakPtr<WaylandWindow> temp_focused,
+           base::WeakPtr<WaylandWindow> prev_focused) {
+          if (wwm->GetCurrentPointerFocusedWindow() == temp_focused.get()) {
+            wwm->SetPointerFocusedWindow(prev_focused.get());
+          }
+        },
+        window_manager_, window->AsWeakPtr(), prev_focused_window);
   }
-
-  auto closure = base::BindOnce(
-      &WaylandEventSource::OnPointerButtonEventInternal, base::Unretained(this),
-      (window ? prev_focused_window : nullptr), type);
 
   pointer_flags_ = type == EventType::kMousePressed
                        ? (pointer_flags_ | changed_button)
@@ -445,19 +458,21 @@ void WaylandEventSource::OnPointerButtonEvent(
   }
 }
 
-void WaylandEventSource::OnPointerButtonEventInternal(
-    base::WeakPtr<WaylandWindow> window,
-    EventType type) {
-  if (window) {
-    window_manager_->SetPointerFocusedWindow(window.get());
-  }
-}
-
 void WaylandEventSource::OnPointerMotionEvent(
     const gfx::PointF& location,
     base::TimeTicks timestamp,
     wl::EventDispatchPolicy dispatch_policy,
     bool is_synthesized) {
+  DispatchPointerMotionEvent(location, timestamp, dispatch_policy,
+                             is_synthesized, std::nullopt);
+}
+
+void WaylandEventSource::DispatchPointerMotionEvent(
+    const gfx::PointF& location,
+    base::TimeTicks timestamp,
+    wl::EventDispatchPolicy dispatch_policy,
+    bool is_synthesized,
+    std::optional<gfx::Vector2dF> unadjusted_movement) {
   pointer_location_ = location;
 
   // Non-synthesized motion events deliberately exclude `tablet_tool_buttons_`.
@@ -475,6 +490,9 @@ void WaylandEventSource::OnPointerMotionEvent(
   }
   MouseEvent event(EventType::kMouseMoved, pointer_location_, pointer_location_,
                    timestamp, flags, 0);
+  if (unadjusted_movement) {
+    MouseEvent::DispatcherApi(&event).set_movement(*unadjusted_movement);
+  }
   auto* target = window_manager_->GetCurrentPointerFocusedWindow();
 
   // A window may be deleted when the event arrived from the server.
@@ -557,12 +575,17 @@ void WaylandEventSource::OnPointerFrameEvent() {
   base::TimeTicks now = EventTimeForNow();
 
   // Some compositors don't send a release when a window loses pointer focus
-  // (e.g. right-clicking the titlebar buttons on GNOME to open the window
-  // menu) Synthesize one if none of our windows is capturing the pointer.
+  // (e.g. opening the GNOME titlebar menu or entering GNOME Overview while a
+  // button is held). Synthesize one unless a popup (such as a menu) holds
+  // capture, because compositors like Mutter send wl_pointer.leave and enter
+  // in separate frames when moving between surfaces in an active menu.
   if (pending_focus_loss_release_) {
     pending_focus_loss_release_ = false;
-    if (!window_manager_->located_events_grabber()) {
-      ReleasePressedPointerButtons(nullptr, now);
+    base::WeakPtr<WaylandWindow> focus_loss_window =
+        std::exchange(pending_focus_loss_window_, nullptr);
+    WaylandWindow* grabber = window_manager_->located_events_grabber();
+    if (!grabber || !grabber->AsWaylandPopup()) {
+      ReleasePressedPointerButtons(focus_loss_window.get(), now);
     }
   }
 
@@ -1055,15 +1078,43 @@ void WaylandEventSource::SetRelativePointerMotionEnabled(bool enabled) {
   } else {
     relative_pointer_location_.reset();
   }
+  unadjusted_movement_widget_ = gfx::kNullAcceleratedWidget;
+  unadjusted_movement_remainder_ = gfx::Vector2dF();
 }
 
-void WaylandEventSource::OnRelativePointerMotion(const gfx::Vector2dF& delta,
-                                                 base::TimeTicks timestamp) {
+void WaylandEventSource::OnRelativePointerMotion(
+    const gfx::Vector2dF& delta,
+    const gfx::Vector2dF& delta_unaccel,
+    base::TimeTicks timestamp) {
   CHECK(relative_pointer_location_.has_value(), base::NotFatalUntil::M163);
+  auto* target = window_manager_->GetCurrentPointerFocusedWindow();
+  auto* toplevel =
+      target ? target->GetRootParentWindow()->AsWaylandToplevelWindow()
+             : nullptr;
+  if (toplevel && toplevel->use_unadjusted_movement()) {
+    if (unadjusted_movement_widget_ != toplevel->GetWidget()) {
+      unadjusted_movement_widget_ = toplevel->GetWidget();
+      unadjusted_movement_remainder_ = gfx::Vector2dF();
+    }
+    unadjusted_movement_remainder_ += delta_unaccel;
+    const float dx = std::trunc(unadjusted_movement_remainder_.x());
+    const float dy = std::trunc(unadjusted_movement_remainder_.y());
+    unadjusted_movement_remainder_.Subtract({dx, dy});
+    if (dx == 0.0f && dy == 0.0f) {
+      return;
+    }
+    DispatchPointerMotionEvent(*relative_pointer_location_, timestamp,
+                               wl::EventDispatchPolicy::kImmediate,
+                               /*is_synthesized=*/false,
+                               gfx::Vector2dF(dx, dy));
+    return;
+  }
+  unadjusted_movement_widget_ = gfx::kNullAcceleratedWidget;
+  unadjusted_movement_remainder_ = gfx::Vector2dF();
   relative_pointer_location_ = *relative_pointer_location_ + delta;
   OnPointerMotionEvent(*relative_pointer_location_, timestamp,
                        wl::EventDispatchPolicy::kImmediate,
-                       /*is_sythesized=*/false);
+                       /*is_synthesized=*/false);
 }
 
 bool WaylandEventSource::IsPointerButtonPressed(EventFlags button) const {
@@ -1074,6 +1125,9 @@ bool WaylandEventSource::IsPointerButtonPressed(EventFlags button) const {
 void WaylandEventSource::ReleasePressedPointerButtons(
     WaylandWindow* window,
     base::TimeTicks timestamp) {
+  pending_focus_loss_release_ = false;
+  pending_focus_loss_window_ = nullptr;
+
   // Dispatching the event may delete the window.
   base::WeakPtr<WaylandWindow> window_weak =
       window ? window->AsWeakPtr() : nullptr;
@@ -1128,6 +1182,10 @@ void WaylandEventSource::OnWindowRemoved(WaylandWindow* window) {
   if (window->GetWidget() == last_mouse_click_widget_) {
     last_mouse_click_widget_ = gfx::kNullAcceleratedWidget;
     last_mouse_click_event_.reset();
+  }
+  if (window->GetWidget() == unadjusted_movement_widget_) {
+    unadjusted_movement_widget_ = gfx::kNullAcceleratedWidget;
+    unadjusted_movement_remainder_ = gfx::Vector2dF();
   }
 
   // A window can be `swallowed` by another window during tab-dragging, which

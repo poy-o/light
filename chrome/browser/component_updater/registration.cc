@@ -118,15 +118,12 @@ namespace {
 // Runs in the thread pool, may block.
 void DeleteOldComponents(const base::FilePath& user_data_dir) {
   for (const base::FilePath::StringType& dir : {
-           FILE_PATH_LITERAL("DesktopSharingHub"),    // Remove in M146+
            FILE_PATH_LITERAL("CookieReadinessList"),  // Remove in M146+
            FILE_PATH_LITERAL("OpenCookieDatabase"),   // Remove in M146+
            FILE_PATH_LITERAL("TpcdMetadata"),         // Remove in M147+
            FILE_PATH_LITERAL(
                "ProbabilisticRevealTokenRegistry"),  // Remove in M148+
            FILE_PATH_LITERAL("AutofillStates"),      // Remove in M153+
-           FILE_PATH_LITERAL(
-               "Fingerprinting Protection Filter"),    // Remove in M156+
            FILE_PATH_LITERAL("PlusAddressBlocklist"),  // Remove in M158+
            FILE_PATH_LITERAL("HistorySearch"),         // Remove in M160+
            FILE_PATH_LITERAL(

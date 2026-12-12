@@ -56,6 +56,7 @@ import org.chromium.chrome.browser.flags.ActivityType;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.init.ActivityProfileProvider;
 import org.chromium.chrome.browser.init.AsyncInitializationActivity;
+import org.chromium.chrome.browser.intents.BrowserIntentUtils;
 import org.chromium.chrome.browser.locale.LocaleManager;
 import org.chromium.chrome.browser.metrics.StartupMetricsTracker;
 import org.chromium.chrome.browser.metrics.UmaActivityObserver;
@@ -215,12 +216,14 @@ public class SearchActivity extends AsyncInitializationActivity
          * Called to launch the search engine dialog if it's needed.
          *
          * @param activity Activity that is launching the dialog.
+         * @param profile The {@link Profile} to use for querying search engines.
          * @param onSearchEngineFinalized Called when the dialog has been dismissed.
          */
         void showSearchEngineDialogIfNeeded(
-                Activity activity, Callback<Boolean> onSearchEngineFinalized) {
+                Activity activity, Profile profile, Callback<Boolean> onSearchEngineFinalized) {
             LocaleManager.getInstance()
-                    .showSearchEnginePromoIfNeeded(activity, onSearchEngineFinalized);
+                    .showSearchEnginePromoIfNeeded(
+                            activity, profile.getOriginalProfile(), onSearchEngineFinalized);
         }
 
         /** Called when {@link SearchActivity#finishDeferredInitialization} is done. */
@@ -475,18 +478,18 @@ public class SearchActivity extends AsyncInitializationActivity
 
         Profile profile = mProfileSupplier.get();
         if (profile != null) {
-            finishNativeInitializationWithProfile();
+            finishNativeInitializationWithProfile(profile);
         } else {
             new OneShotCallback<>(
                     mProfileSupplier,
                     newProfile -> {
                         if (isDestroyed()) return;
-                        finishNativeInitializationWithProfile();
+                        finishNativeInitializationWithProfile(newProfile);
                     });
         }
     }
 
-    private void finishNativeInitializationWithProfile() {
+    private void finishNativeInitializationWithProfile(Profile profile) {
         if (mCurrentSession.intentOrigin == IntentOrigin.HUB) {
             setHubSearchBoxUrlBarElements();
             maybeAcquireArchivedTabsLease();
@@ -507,7 +510,7 @@ public class SearchActivity extends AsyncInitializationActivity
                 };
         getActivityDelegate()
                 .showSearchEngineDialogIfNeeded(
-                        SearchActivity.this, onSearchEngineFinalizedCallback);
+                        SearchActivity.this, profile, onSearchEngineFinalizedCallback);
     }
 
     // OverrideBackKeyBehaviorDelegate implementation.
@@ -723,7 +726,7 @@ public class SearchActivity extends AsyncInitializationActivity
 
         if (mSearchBoxDataProvider.isIncognitoBranded()) {
             intent.putExtra(Browser.EXTRA_APPLICATION_ID, getApplicationContext().getPackageName());
-            intent.putExtra(IntentHandler.EXTRA_OPEN_NEW_INCOGNITO_TAB, true);
+            intent.putExtra(BrowserIntentUtils.EXTRA_OPEN_NEW_INCOGNITO_TAB, true);
             IntentUtils.addTrustedIntentExtras(intent);
         }
 

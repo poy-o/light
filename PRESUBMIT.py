@@ -387,6 +387,21 @@ _BANNED_JAVA_FUNCTIONS: Sequence[BanRule] = (
             'ui/android/java/src/org/chromium/ui/dragdrop/DragAndDropPermissionsUtils.java',
         ),
     ),
+    BanRule(
+        pattern=(
+            r'/MockitoJUnit\.rule\(\)'
+            r'(?!\s*\.\s*strictness\(\s*Strictness\.STRICT_STUBS\s*\))'
+        ),
+        explanation=(
+            'New or modified MockitoJUnit.rule() calls should enable '
+            'Strictness.STRICT_STUBS, e.g. '
+            'MockitoJUnit.rule().strictness(Strictness.STRICT_STUBS). Keep the '
+            '.strictness(...) call on the same line where standard formatting '
+            'allows. See https://crbug.com/570635608.',
+        ),
+        treat_as_error=False,
+        surface_as_gerrit_lint=True,
+    ),
 )
 
 _BANNED_JAVASCRIPT_FUNCTIONS: Sequence[BanRule] = (
@@ -794,17 +809,17 @@ _BANNED_CPP_FUNCTIONS: Sequence[BanRule] = (
         (),
     ),
     BanRule(
-        '\brand\b',
+        r'/\brand\s*\(\s*\)|&\s*(std::)?rand\b',
         (
             'Use base/rand_util.h instead of rand(). The result of rand() is',
             'based on a global random seed, which can be fully deterministic,',
             'instead of random, if called at a specific time during startup.',
         ),
         True,
-        (),
+        [_THIRD_PARTY_EXCEPT_BLINK],  # Not an error in third_party folders.
     ),
     BanRule(
-        '\bstd::aligned_(storage|union)\b',
+        r'/\bstd::aligned_(storage|union)\b',
         (
             'std::aligned_storage and std::aligned_union are deprecated in',
             'C++23. Use an aligned char array instead.',
@@ -998,7 +1013,7 @@ _BANNED_CPP_FUNCTIONS: Sequence[BanRule] = (
         ],
     ),
     BanRule(
-        r'/\b(absl,std)::bind_front\b',
+        r'/\b(absl|std)::bind_front\b',
         (
             '{absl,std}::bind_front() are banned. Use base::Bind{Once,Repeating}() '
             'instead.',
@@ -1206,7 +1221,7 @@ _BANNED_CPP_FUNCTIONS: Sequence[BanRule] = (
             r'base/tracing/perfetto_task_runner\.h',
             # Needed for interop with the third-party nearby library type
             # location::nearby::connections::ResultCallback.
-            r'chrome/services/sharing/nearby/nearby_connections_conversions\.cc'
+            r'chrome/services/sharing/nearby/nearby_connections_conversions\.cc',
             # Needed for interop with the internal libassistant library.
             r'chromeos/ash/services/libassistant/callback_utils\.h',
             # Needed for interop with Fuchsia fidl APIs.
@@ -1393,11 +1408,20 @@ _BANNED_CPP_FUNCTIONS: Sequence[BanRule] = (
         [_THIRD_PARTY_EXCEPT_BLINK],  # Don't warn in third_party folders.
     ),
     BanRule(
-        pattern=r'/std::views::(?!(?:reverse|zip|as_rvalue)\b)\w+|std::views(?!\s*::)',
+        pattern=(
+            r'/std::views::(?!(?:reverse|transform|enumerate|'
+            r'zip|zip_transform|adjacent|pairwise|adjacent_transform|'
+            r'pairwise_transform|elements|keys|values|as_rvalue|common|'
+            r'empty|single|iota|repeat)'
+            r'\b)\w+|std::views(?!\s*::)'
+        ),
         explanation=(
-            'Use of std::views is banned in Chrome (except std::views::reverse, '
-            'std::views::zip, and std::views::as_rvalue). If you need this '
-            'functionality, please contact cxx@chromium.org.',
+            'Use of std::views is banned in Chrome, except for the stateless '
+            'adaptors reverse, transform, enumerate, zip, '
+            'zip_transform, adjacent, pairwise, adjacent_transform, '
+            'pairwise_transform, elements, keys, values, as_rvalue and common, '
+            'and the stateless factories empty, single, iota and repeat. '
+            'If you need this functionality, please contact cxx@chromium.org.',
         ),
         treat_as_error=True,
         excluded_paths=[
@@ -1577,14 +1601,47 @@ _BANNED_CPP_FUNCTIONS: Sequence[BanRule] = (
                 # Views
                 'subrange',
                 'subrange_kind',
+                # Range factories
+                'empty_view',
+                'single_view',
+                'iota_view',
+                'repeat_view',
+                'views::empty',
+                'views::single',
+                'views::iota',
+                'views::repeat',
+                # Banned: Other range factories (istream)
+                # Range adaptors
                 'reverse_view',
+                'transform_view',
+                'enumerate_view',
                 'zip_view',
+                'zip_transform_view',
+                'adjacent_view',
+                'adjacent_transform_view',
+                'elements_view',
+                'keys_view',
+                'values_view',
                 'as_rvalue_view',
+                'common_view',
                 'views::reverse',
+                'views::transform',
+                'views::enumerate',
                 'views::zip',
+                'views::zip_transform',
+                'views::adjacent',
+                'views::pairwise',
+                'views::adjacent_transform',
+                'views::pairwise_transform',
+                'views::elements',
+                'views::keys',
+                'views::values',
                 'views::as_rvalue',
-                # Banned: Range factories
-                # Banned: Range adaptors
+                'views::common',
+                # Banned: Other range adaptors
+                # TODO(crbug.com/493534962): Allow `take` and `drop` once
+                # libc++ hardens them against negative counts:
+                # https://github.com/llvm/llvm-project/pull/234068
                 # Incidentally listed on
                 # https://en.cppreference.com/w/cpp/header/ranges:
                 'enable_borrowed_range',
@@ -1745,9 +1802,12 @@ _BANNED_CPP_FUNCTIONS: Sequence[BanRule] = (
         )
         + r')\b)\w+',
         explanation=(
-            'Use of range views and associated helpers is banned in Chrome '
-            '(except reverse_view, zip_view, as_rvalue_view, and views:: '
-            'helpers reverse, zip, as_rvalue). If you need this '
+            'Use of range views and associated helpers is banned in Chrome, '
+            'except for the stateless adaptors (reverse, transform, '
+            'enumerate, zip, zip_transform, adjacent, pairwise, '
+            'adjacent_transform, pairwise_transform, elements, keys, values, '
+            'as_rvalue, common), the stateless factories (empty, single, '
+            'iota, repeat) and their *_view types. If you need this '
             'functionality, please contact cxx@chromium.org.',
         ),
         treat_as_error=True,
@@ -2224,7 +2284,7 @@ _BANNED_CPP_FUNCTIONS: Sequence[BanRule] = (
         True,
         # This fuzzing framework is a standalone open source project and
         # cannot rely on Chromium base.
-        (r'third_party/centipede'),
+        (r'third_party/centipede',),
     ),
     BanRule(
         r'TopDocument()',
@@ -2549,6 +2609,7 @@ _BANNED_CPP_FUNCTIONS: Sequence[BanRule] = (
         ),
         treat_as_error=True,
         excluded_paths=(
+            _THIRD_PARTY_EXCEPT_BLINK,
             # Various tests or test helpers that embed NUL in strings or
             # string_views.
             r'^base/strings/string_util_unittest\.cc',
@@ -3040,6 +3101,7 @@ _GENERIC_PYDEPS_FILES = [
     'tools/grit/grit.pydeps',
     'tools/grit/pak_util.pydeps',
     'tools/grit/preprocess_if_expr.pydeps',
+    'tools/json_schema_compiler/compiler.pydeps',
     "tools/metrics/histograms/generate_allowlist_from_histograms_file.pydeps",
     'tools/perf/process_perf_results.pydeps',
     'tools/pgo/generate_profile.pydeps',
@@ -3120,6 +3182,10 @@ _KNOWN_ROBOTS = (
     | set(
         '%s@chromeos-bot.iam.gserviceaccount.com' % s
         for s in ('chromeos-ci-prod',)
+    )
+    | set(
+        '%s@chops-crowbar.iam.gserviceaccount.com' % s
+        for s in ('chromium-roller',)
     )
 )
 
@@ -3252,6 +3318,88 @@ def CheckAyeAye(input_api, output_api):
     earlier.
     """
     return input_api.canned_checks.CheckAyeAye(input_api, output_api)
+
+
+_SKIP_FULL_CHECKDEPS_ENV = 'PRESUBMIT_SKIP_FULL_CHECKDEPS'
+
+
+def _ShouldRunFullCheckdepsOnUpload(input_api):
+    """Returns True if full-repository checkdeps.py runs for this presubmit."""
+    if not input_api.platform.startswith('linux') or input_api.is_committing:
+        return False
+    # On single-CPU hosts, checkdeps.py runs single-threaded (~25s); keep
+    # using incremental CheckUnwantedDependencies instead.
+    if input_api.cpu_count <= 1:
+        return False
+    if input_api.environ.get(_SKIP_FULL_CHECKDEPS_ENV, '').lower() not in (
+        '',
+        '0',
+        'false',
+    ):
+        return False
+    root = input_api.os_path.normpath(input_api.PresubmitLocalPath())
+    # Sub-repositories (e.g. clank) are separate git checkouts that
+    # buildtools/checkdeps/checkdeps.py does not traverse without
+    # --extra-repos; keep using CheckUnwantedDependencies for them.
+    if root != input_api.os_path.normpath(input_api.change.RepositoryRoot()):
+        return False
+    # builddeps.py disables git-based parallel checking under Cog and in
+    # non-git checkouts, falling back to slow single-threaded directory walks.
+    if root.replace('\\', '/').startswith(
+        '/google/cog/cloud'
+    ) or not input_api.os_path.exists(input_api.os_path.join(root, '.git')):
+        return False
+    for f in input_api.AffectedFiles(include_deletes=True):
+        local_path = f.LocalPath()
+        if input_api.os_path.basename(local_path) == 'DEPS':
+            return True
+        if f.Action() != 'D' and (
+            _IsCPlusPlusFile(input_api, local_path)
+            or _IsProtoFile(input_api, local_path)
+        ):
+            return True
+    return False
+
+
+def CheckFullCheckdepsOnUpload(input_api, output_api):
+    """Runs full-repository checkdeps.py on Linux uploads.
+
+    Catches violations introduced by DEPS edits or deletions, uncommented
+    includes, and moved files that CheckUnwantedDependencies' added-lines check
+    misses. Placed near the top of the file so it runs concurrently with alint
+    and the in-process checks.
+    """
+    if not _ShouldRunFullCheckdepsOnUpload(input_api):
+        return []
+
+    root = input_api.PresubmitLocalPath()
+    checkdeps_tool = input_api.os_path.join(
+        root, 'buildtools', 'checkdeps', 'checkdeps.py'
+    )
+    cmd = [input_api.python3_executable, checkdeps_tool, '--root', root]
+
+    def parse_output(returncode, output):
+        if returncode == 0:
+            return None
+        return [
+            output_api.PresubmitError(
+                'checkdeps.py failed. Full checkdeps now runs by default on '
+                'Linux uploads; to opt out and fall back to incremental '
+                f'checking, set {_SKIP_FULL_CHECKDEPS_ENV}=1:',
+                long_text=output.strip(),
+            )
+        ]
+
+    return input_api.RunTests(
+        [
+            input_api.Command(
+                name='checkdeps',
+                cmd=cmd,
+                kwargs={'cwd': root},
+                output_parser=parse_output,
+            )
+        ]
+    )
 
 
 def CheckCommonCommands(input_api, output_api):
@@ -3623,6 +3771,62 @@ def CheckNoUpstreamDepsOnClank(input_api, output_api):
         return [output_api.PresubmitPromptOrNotify(error_message, problems)]
     else:
         return []
+
+
+def CheckNoWholeChromeTestData(input_api, output_api):
+    """Prevents adding //chrome/test/data/ or webui/ as a whole in GN files.
+
+    Adding the entire //chrome/test/data/ (or //chrome/test/data/webui/)
+    directory to `data` causes `gn analyze` to run unrelated tests whenever
+    platform-specific WebUI test files under chrome/test/data/webui/ change.
+    """
+    if not _HasGnFiles(input_api):
+        return []
+
+    def _StripComment(line):
+        in_string = False
+        escaped = False
+        for i, c in enumerate(line):
+            if escaped:
+                escaped = False
+            elif c == '\\':
+                escaped = True
+            elif c == '"':
+                in_string = not in_string
+            elif c == '#' and not in_string:
+                return line[:i]
+        return line
+
+    violations = []
+    for f in input_api.AffectedFiles(include_deletes=False):
+        local_path = f.LocalPath().replace('\\', '/')
+        if not local_path.endswith(('.gn', '.gni')):
+            continue
+        disallowed = {'//chrome/test/data/', '//chrome/test/data'}
+        if local_path == 'chrome/test/BUILD.gn':
+            disallowed.add('data/')
+        elif local_path == 'chrome/test/data/BUILD.gn':
+            disallowed.update({'webui/', 'webui'})
+
+        for line_num, line in f.ChangedContents():
+            code = _StripComment(line)
+            for token in input_api.re.findall(r'"([^"]*)"', code):
+                if token in disallowed:
+                    violations.append(f'{local_path}:{line_num}: "{token}"')
+
+    if not violations:
+        return []
+    return [
+        output_api.PresubmitError(
+            'Do not add "//chrome/test/data/" (or "data/" / "webui/") as a '
+            'whole in GN files. Doing so causes `gn analyze` to run unrelated '
+            'tests when chrome/test/data/webui/ files change. List only the '
+            'specific files or subdirectories needed in `data` (or use '
+            '//chrome/test/data:test_data_without_webui for desktop '
+            'mega-targets).',
+            items=sorted(violations),
+        )
+    ]
 
 
 def CheckNoProductionCodeUsingTestOnlyFunctions(input_api, output_api):
@@ -4347,6 +4551,11 @@ def CheckUnwantedDependencies(input_api, output_api):
     """Runs checkdeps on #include and import statements added in this
     change. Breaking - rules is an error, breaking ! rules is a
     warning.
+
+    On Linux uploads, CheckFullCheckdepsOnUpload runs full-repository
+    checkdeps.py for C++ and Proto, so C++/Proto DISALLOW errors are skipped
+    here to avoid duplicates; ! (TEMP_ALLOW) warnings and Java imports (which
+    full checkdeps.py does not check) are still checked here.
     """
     # Gating regexes for directive detection. Note that block comments
     # preceding a directive on the same line (e.g. /* comment */ #include)
@@ -4408,6 +4617,7 @@ def CheckUnwantedDependencies(input_api, output_api):
     warning_descriptions = []
     error_subjects = set()
     warning_subjects = set()
+    skip_cpp_proto_errors = _ShouldRunFullCheckdepsOnUpload(input_api)
 
     if added_includes:
         for (
@@ -4420,8 +4630,9 @@ def CheckUnwantedDependencies(input_api, output_api):
             )
             description_with_path = '%s\n    %s' % (path, rule_description)
             if rule_type == Rule.DISALLOW:
-                error_descriptions.append(description_with_path)
-                error_subjects.add('#includes')
+                if not skip_cpp_proto_errors:
+                    error_descriptions.append(description_with_path)
+                    error_subjects.add('#includes')
             else:
                 warning_descriptions.append(description_with_path)
                 warning_subjects.add('#includes')
@@ -4437,8 +4648,9 @@ def CheckUnwantedDependencies(input_api, output_api):
             )
             description_with_path = '%s\n    %s' % (path, rule_description)
             if rule_type == Rule.DISALLOW:
-                error_descriptions.append(description_with_path)
-                error_subjects.add('imports')
+                if not skip_cpp_proto_errors:
+                    error_descriptions.append(description_with_path)
+                    error_subjects.add('imports')
             else:
                 warning_descriptions.append(description_with_path)
                 warning_subjects.add('imports')
@@ -5232,7 +5444,6 @@ def CheckSpamLogging(input_api, output_api):
             r'^content/app/aperitif_mac\.cc$',
             # TODO(peter): Remove exception. https://crbug.com/534537
             r'^content/browser/notifications/notification_event_dispatcher_impl\.cc$',
-            r'^content/common/gpu/client/gl_helper_benchmark\.cc$',
             r'^courgette/courgette_minimal_tool\.cc$',
             r'^courgette/courgette_tool\.cc$',
             r'^extensions/renderer/logging_native_handler\.cc$',
@@ -6765,7 +6976,20 @@ def CheckNoDeprecatedCss(input_api, output_api):
             r'ui/webui/resources/cr_components/most_visited/.*\.css$',
             r'ui/webui/resources/cr_components/composebox/composebox_match.css$',
             r'ui/webui/resources/cr_components/searchbox/searchbox_match.css$',
+            (
+                r'^chrome/browser/resources/lens/overlay/side_panel/'
+                r'side_panel_app\.css$'
+            ),
             r'^chrome/browser/resources/new_tab_page/action_chips/action_chips\.css$',
+            # Related Settings buttons clamp labels to 3 lines with an
+            # ellipsis per UX spec, which requires -webkit-box.
+            (
+                r'^chrome/browser/resources/settings/settings_page/'
+                r'related_settings_button\.css$'
+            ),
+            # Actor overlay chips clamp text to 2 lines with an ellipsis,
+            # which requires -webkit-line-clamp with display: -webkit-box.
+            r'^chrome/browser/resources/actor_overlay/app\.css$',
         )
     )
     file_filter = lambda f: input_api.FilterSourceFile(  # noqa: E731

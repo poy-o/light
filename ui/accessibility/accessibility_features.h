@@ -73,6 +73,38 @@ AX_BASE_EXPORT bool IsAccessibilityLabeledByEnabled();
 AX_BASE_EXPORT BASE_DECLARE_FEATURE(kAccessibilityMapToNewClassNames);
 AX_BASE_EXPORT bool IsAccessibilityMapToNewClassNamesEnabled();
 
+// When enabled, uses new Android API className mappings for editorial
+// annotation roles.
+AX_BASE_EXPORT BASE_DECLARE_FEATURE(
+    kAccessibilityMapToNewEditorialAnnotationsClassNames);
+AX_BASE_EXPORT bool
+IsAccessibilityMapToNewEditorialAnnotationsClassNamesEnabled();
+
+// When enabled alongside kAccessibilityMapToNewEditorialAnnotationsClassNames,
+// stops populating the role string in roleDescription for editorial annotation
+// roles that use the new Android className mappings.
+AX_BASE_EXPORT BASE_DECLARE_FEATURE(
+    kAccessibilityDeprecateEditorialAnnotationsRoleDescriptions);
+AX_BASE_EXPORT bool
+IsAccessibilityDeprecateEditorialAnnotationsRoleDescriptionsEnabled();
+
+// When enabled, uses new Android API className mappings for landmark roles
+// (banner, contentinfo, header, footer, sectionheader, sectionfooter, etc.)
+// while continuing to populate the role string in roleDescription until
+// deprecated.
+AX_BASE_EXPORT BASE_DECLARE_FEATURE(kAccessibilityMapToNewLandmarkClassNames);
+AX_BASE_EXPORT bool IsAccessibilityMapToNewLandmarkClassNamesEnabled();
+
+// When enabled alongside kAccessibilityMapToNewLandmarkClassNames, stops
+// populating the role string in roleDescription for landmark roles that use the
+// new Android className mappings (author-specified aria-roledescription is
+// preserved). Use ShouldDeprecateLandmarkRoleDescriptions() to check whether
+// deprecation is active, as it also requires
+// kAccessibilityMapToNewLandmarkClassNames to be enabled.
+AX_BASE_EXPORT BASE_DECLARE_FEATURE(
+    kAccessibilityDeprecateLandmarkRoleDescriptions);
+AX_BASE_EXPORT bool ShouldDeprecateLandmarkRoleDescriptions();
+
 // Expose the accessibility tree for views via an AXTree of AXNodes.
 AX_BASE_EXPORT BASE_DECLARE_FEATURE(kAccessibilityTreeForViews);
 AX_BASE_EXPORT bool IsAccessibilityTreeForViewsEnabled();
@@ -329,9 +361,10 @@ AX_BASE_EXPORT bool IsReadAnythingReadAloudPhraseHighlightingEnabled();
 AX_BASE_EXPORT BASE_DECLARE_FEATURE(kReadAnythingOmniboxChip);
 AX_BASE_EXPORT bool IsReadAnythingOmniboxChipEnabled();
 
-// Enable the translate entrypoint for Read Anything.
-AX_BASE_EXPORT BASE_DECLARE_FEATURE(kReadAnythingTranslateEntryPoint);
-AX_BASE_EXPORT bool IsReadAnythingTranslateEntryPointEnabled();
+// Enable translating Reading Mode content and the translate entry point in
+// Reading Mode.
+AX_BASE_EXPORT BASE_DECLARE_FEATURE(kReadAnythingTranslation);
+AX_BASE_EXPORT bool IsReadAnythingTranslationEnabled();
 
 // Enable improved UI layouts and controls in Read Anything.
 AX_BASE_EXPORT BASE_DECLARE_FEATURE(kReadAnythingImprovedUi);

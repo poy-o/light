@@ -10,8 +10,8 @@
 #include "base/memory_coordinator/memory_limit.h"
 #include "base/run_loop.h"
 #include "base/test/task_environment.h"
-#include "content/common/buildflags.h"
 #include "content/common/memory_coordinator/mojom/memory_coordinator.mojom.h"
+#include "content/public/common/buildflags.h"
 #include "content/public/common/child_process_id.h"
 #include "content/public/common/memory_consumer_update.h"
 #include "content/public/common/process_type.h"
@@ -43,6 +43,11 @@ class MockChildCoordinator : public mojom::ChildMemoryCoordinator {
   MOCK_METHOD(void,
               ClearOverrideLimit,
               (uint32_t consumer_id, base::MemoryLimit policy_limit),
+              (override));
+  MOCK_METHOD(void,
+              ReclaimMemory,
+              (base::MemoryConsumerTraits::MemoryType memory_type,
+               base::MemoryLimit memory_limit),
               (override));
 #if BUILDFLAG(ENABLE_MEMORY_COORDINATOR_INTERNALS)
   MOCK_METHOD(

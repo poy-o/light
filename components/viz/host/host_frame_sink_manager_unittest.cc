@@ -5,6 +5,7 @@
 #include "components/viz/host/host_frame_sink_manager.h"
 
 #include <memory>
+#include <optional>
 #include <utility>
 
 #include "base/run_loop.h"
@@ -69,8 +70,11 @@ class MockFrameSinkManagerImpl : public TestFrameSinkManagerImpl {
   ~MockFrameSinkManagerImpl() override = default;
 
   // mojom::FrameSinkManager:
-  MOCK_METHOD2(RegisterFrameSinkId,
-               void(const FrameSinkId& frame_sink_id, bool report_activation));
+  MOCK_METHOD3(
+      RegisterFrameSinkId,
+      void(const FrameSinkId& frame_sink_id,
+           bool report_activation,
+           const std::optional<FrameSinkId>& unbounded_owner_frame_sink_id));
   void InvalidateFrameSinkId(const FrameSinkId& frame_sink_id,
                              InvalidateFrameSinkIdCallback callback) override {
     MockInvalidateFrameSinkId(frame_sink_id);
@@ -117,6 +121,10 @@ class MockFrameSinkManagerImpl : public TestFrameSinkManagerImpl {
   MOCK_METHOD(void,
               Throttle,
               (const std::vector<FrameSinkId>& ids, base::TimeDelta interval),
+              (override));
+  MOCK_METHOD(void,
+              StartThrottlingAllFrameSinks,
+              (base::TimeDelta interval),
               (override));
 
   void set_run_invalidate_frame_sink_callback(bool run) {
@@ -179,7 +187,7 @@ class HostFrameSinkManagerTest : public testing::Test {
   // RequestNonEmptyFrameNotification() requires a registered FrameSinkId.
   void RegisterFrameSinkIdForNonEmptyFrame(const FrameSinkId& frame_sink_id) {
     EXPECT_CALL(impl(), RegisterFrameSinkId(frame_sink_id,
-                                            false /* report_activation */));
+                                            false /* report_activation */, _));
     RegisterFrameSinkIdWithFakeClient(frame_sink_id,
                                       ReportFirstSurfaceActivation::kNo);
     FlushHostAndVerifyExpectations();
@@ -224,7 +232,7 @@ class HostFrameSinkManagerTest : public testing::Test {
 TEST_F(HostFrameSinkManagerTest, CreateCompositorFrameSinks) {
   // Register then create CompositorFrameSink for child.
   EXPECT_CALL(impl(), RegisterFrameSinkId(kFrameSinkChild1,
-                                          true /* report_activation */));
+                                          true /* report_activation */, _));
   RegisterFrameSinkIdWithFakeClient(kFrameSinkChild1,
                                     ReportFirstSurfaceActivation::kYes);
   EXPECT_TRUE(FrameSinkDataExists(kFrameSinkChild1));
@@ -241,7 +249,7 @@ TEST_F(HostFrameSinkManagerTest, CreateCompositorFrameSinks) {
   RegisterFrameSinkIdWithFakeClient(kFrameSinkParent1,
                                     ReportFirstSurfaceActivation::kYes);
   EXPECT_CALL(impl(), RegisterFrameSinkId(kFrameSinkParent1,
-                                          true /* report_activation */));
+                                          true /* report_activation */, _));
 
   // Register should call through to FrameSinkManagerImpl and should work even
   // though |kFrameSinkParent1| was not created yet.
@@ -267,7 +275,7 @@ TEST_F(HostFrameSinkManagerTest, CreateCompositorFrameSinks) {
 // Verify that that creating two RootCompositorFrameSinks works.
 TEST_F(HostFrameSinkManagerTest, CreateRootCompositorFrameSinks) {
   EXPECT_CALL(impl(), RegisterFrameSinkId(kFrameSinkChild1,
-                                          true /* report_activation */));
+                                          true /* report_activation */, _));
   RegisterFrameSinkIdWithFakeClient(kFrameSinkChild1,
                                     ReportFirstSurfaceActivation::kYes);
   RootCompositorFrameSinkData root_data1;
@@ -278,7 +286,7 @@ TEST_F(HostFrameSinkManagerTest, CreateRootCompositorFrameSinks) {
   EXPECT_TRUE(FrameSinkDataExists(kFrameSinkChild1));
 
   EXPECT_CALL(impl(), RegisterFrameSinkId(kFrameSinkParent1,
-                                          true /* report_activation */));
+                                          true /* report_activation */, _));
   RegisterFrameSinkIdWithFakeClient(kFrameSinkParent1,
                                     ReportFirstSurfaceActivation::kYes);
   RootCompositorFrameSinkData root_data2;
@@ -318,7 +326,7 @@ TEST_F(HostFrameSinkManagerTest, HierarchyMultipleParents) {
   // Register two parent and child CompositorFrameSink.
   const FrameSinkId& id_parent1 = kFrameSinkParent1;
   EXPECT_CALL(impl(),
-              RegisterFrameSinkId(id_parent1, true /* report_activation */));
+              RegisterFrameSinkId(id_parent1, true /* report_activation */, _));
   RegisterFrameSinkIdWithFakeClient(id_parent1,
                                     ReportFirstSurfaceActivation::kYes);
   RootCompositorFrameSinkData root_data1;
@@ -327,7 +335,7 @@ TEST_F(HostFrameSinkManagerTest, HierarchyMultipleParents) {
 
   const FrameSinkId& id_parent2 = kFrameSinkChild1;
   EXPECT_CALL(impl(),
-              RegisterFrameSinkId(id_parent2, true /* report_activation */));
+              RegisterFrameSinkId(id_parent2, true /* report_activation */, _));
   RegisterFrameSinkIdWithFakeClient(id_parent2,
                                     ReportFirstSurfaceActivation::kYes);
   RootCompositorFrameSinkData root_data2;
@@ -336,7 +344,7 @@ TEST_F(HostFrameSinkManagerTest, HierarchyMultipleParents) {
 
   const FrameSinkId& id_child = kFrameSinkParent2;
   EXPECT_CALL(impl(),
-              RegisterFrameSinkId(id_child, true /* report_activation */));
+              RegisterFrameSinkId(id_child, true /* report_activation */, _));
   RegisterFrameSinkIdWithFakeClient(id_child,
                                     ReportFirstSurfaceActivation::kYes);
   MockCompositorFrameSinkClient compositor_frame_sink_client;
@@ -369,7 +377,7 @@ TEST_F(HostFrameSinkManagerTest, HierarchyMultipleParents) {
 // Verify that a frame sink can't be registered as its own parent.
 TEST_F(HostFrameSinkManagerTest, HierarchyRejectsSelfEdge) {
   EXPECT_CALL(impl(), RegisterFrameSinkId(kFrameSinkParent1,
-                                          true /* report_activation */));
+                                          true /* report_activation */, _));
   RegisterFrameSinkIdWithFakeClient(kFrameSinkParent1,
                                     ReportFirstSurfaceActivation::kYes);
 
@@ -386,7 +394,7 @@ TEST_F(HostFrameSinkManagerTest, HierarchyRejectsCycle) {
   const FrameSinkId& id_leaf = kFrameSinkChild1;
   for (const FrameSinkId& frame_sink_id : {id_root, id_middle, id_leaf}) {
     EXPECT_CALL(impl(), RegisterFrameSinkId(frame_sink_id,
-                                            true /* report_activation */));
+                                            true /* report_activation */, _));
     RegisterFrameSinkIdWithFakeClient(frame_sink_id,
                                       ReportFirstSurfaceActivation::kYes);
   }
@@ -423,7 +431,7 @@ TEST_F(HostFrameSinkManagerTest, HierarchyAllowsDiamond) {
   for (const FrameSinkId& frame_sink_id :
        {id_top, id_left, id_right, id_bottom}) {
     EXPECT_CALL(impl(), RegisterFrameSinkId(frame_sink_id,
-                                            true /* report_activation */));
+                                            true /* report_activation */, _));
     RegisterFrameSinkIdWithFakeClient(frame_sink_id,
                                       ReportFirstSurfaceActivation::kYes);
   }
@@ -450,11 +458,11 @@ TEST_F(HostFrameSinkManagerTest, RestartOnGpuCrash) {
   // Register two FrameSinkIds, hierarchy between them and create a
   // CompositorFrameSink for one.
   EXPECT_CALL(impl(), RegisterFrameSinkId(kFrameSinkParent1,
-                                          true /* report_activation */));
+                                          true /* report_activation */, _));
   RegisterFrameSinkIdWithFakeClient(kFrameSinkParent1,
                                     ReportFirstSurfaceActivation::kYes);
   EXPECT_CALL(impl(), RegisterFrameSinkId(kFrameSinkChild1,
-                                          true /* report_activation */));
+                                          true /* report_activation */, _));
   RegisterFrameSinkIdWithFakeClient(kFrameSinkChild1,
                                     ReportFirstSurfaceActivation::kYes);
   EXPECT_CALL(impl(),
@@ -493,14 +501,55 @@ TEST_F(HostFrameSinkManagerTest, RestartOnGpuCrash) {
   // reregisters FrameSinkIds and FrameSink hierarchy.
   ConnectToGpu();
   EXPECT_CALL(impl(), RegisterFrameSinkId(kFrameSinkParent1,
-                                          true /* report_activation */));
+                                          true /* report_activation */, _));
   EXPECT_CALL(impl(), RegisterFrameSinkId(kFrameSinkChild1,
-                                          true /* report_activation */));
+                                          true /* report_activation */, _));
   EXPECT_CALL(impl(),
               RegisterFrameSinkHierarchy(kFrameSinkParent1, kFrameSinkChild1));
   FlushHostAndVerifyExpectations();
 
   EXPECT_TRUE(IsBoundToFrameSinkManager());
+}
+
+// Verifies that HostFrameSinkManager sends the unbounded owner of a FrameSinkId
+// to Viz when it registers it, including when it registers it again after a GPU
+// crash.
+TEST_F(HostFrameSinkManagerTest, RegisterFrameSinkIdWithUnboundedOwner) {
+  // `kFrameSinkChild1` is an unbounded surface's FrameSinkId, owned by
+  // `kFrameSinkParent1`. `kFrameSinkChild2` has no owner.
+  EXPECT_CALL(impl(), RegisterFrameSinkId(
+                          kFrameSinkChild1, false /* report_activation */,
+                          std::optional<FrameSinkId>(kFrameSinkParent1)));
+  host().RegisterFrameSinkId(kFrameSinkChild1, &host_client_,
+                             ReportFirstSurfaceActivation::kNo,
+                             kFrameSinkParent1);
+  EXPECT_CALL(impl(), RegisterFrameSinkId(kFrameSinkChild2,
+                                          false /* report_activation */,
+                                          std::optional<FrameSinkId>()));
+  RegisterFrameSinkIdWithFakeClient(kFrameSinkChild2,
+                                    ReportFirstSurfaceActivation::kNo);
+  FlushHostAndVerifyExpectations();
+
+  KillGpu();
+  {
+    base::RunLoop run_loop;
+    host().SetConnectionLostCallback(run_loop.QuitClosure());
+    run_loop.Run();
+  }
+  ConnectToGpu();
+  EXPECT_CALL(impl(), RegisterFrameSinkId(
+                          kFrameSinkChild1, false /* report_activation */,
+                          std::optional<FrameSinkId>(kFrameSinkParent1)));
+  EXPECT_CALL(impl(), RegisterFrameSinkId(kFrameSinkChild2,
+                                          false /* report_activation */,
+                                          std::optional<FrameSinkId>()));
+  FlushHostAndVerifyExpectations();
+
+  EXPECT_CALL(impl(), MockInvalidateFrameSinkId(kFrameSinkChild1));
+  host().InvalidateFrameSinkId(kFrameSinkChild1, &host_client_, {});
+  EXPECT_CALL(impl(), MockInvalidateFrameSinkId(kFrameSinkChild2));
+  host().InvalidateFrameSinkId(kFrameSinkChild2, &host_client_, {});
+  FlushHostAndVerifyExpectations();
 }
 
 // Verify that HostFrameSinkManager does early return when trying to send
@@ -509,7 +558,7 @@ TEST_F(HostFrameSinkManagerTest, DeletedHitTestQuery) {
   // Register a FrameSinkId, and create a RootCompositorFrameSink, which should
   // create a HitTestQuery.
   EXPECT_CALL(impl(), RegisterFrameSinkId(kFrameSinkParent1,
-                                          true /* report_activation */));
+                                          true /* report_activation */, _));
   RegisterFrameSinkIdWithFakeClient(kFrameSinkParent1,
                                     ReportFirstSurfaceActivation::kYes);
   RootCompositorFrameSinkData root_data;
@@ -539,7 +588,7 @@ TEST_F(HostFrameSinkManagerTest, DeletedHitTestQuery) {
 TEST_F(HostFrameSinkManagerTest, ContextLossRecreateRoot) {
   // Register a FrameSinkId, and create a RootCompositorFrameSink.
   EXPECT_CALL(impl(), RegisterFrameSinkId(kFrameSinkParent1,
-                                          true /* report_activation */));
+                                          true /* report_activation */, _));
   RegisterFrameSinkIdWithFakeClient(kFrameSinkParent1,
                                     ReportFirstSurfaceActivation::kYes);
   RootCompositorFrameSinkData root_data1;
@@ -566,7 +615,7 @@ TEST_F(HostFrameSinkManagerTest, ContextLossRecreateRoot) {
 TEST_F(HostFrameSinkManagerTest, ContextLossRecreateNonRoot) {
   // Register a FrameSinkId and create a CompositorFrameSink.
   EXPECT_CALL(impl(), RegisterFrameSinkId(kFrameSinkChild1,
-                                          true /* report_activation */));
+                                          true /* report_activation */, _));
   RegisterFrameSinkIdWithFakeClient(kFrameSinkChild1,
                                     ReportFirstSurfaceActivation::kYes);
   MockCompositorFrameSinkClient compositor_frame_sink_client1;
@@ -594,7 +643,7 @@ TEST_F(HostFrameSinkManagerTest, ContextLossRecreateNonRoot) {
 }
 
 TEST_F(HostFrameSinkManagerTest, InvalidateFrameSinkIdCallback) {
-  EXPECT_CALL(impl(), RegisterFrameSinkId(kFrameSinkParent1, true));
+  EXPECT_CALL(impl(), RegisterFrameSinkId(kFrameSinkParent1, true, _));
   RegisterFrameSinkIdWithFakeClient(kFrameSinkParent1,
                                     ReportFirstSurfaceActivation::kYes);
   FlushHostAndVerifyExpectations();
@@ -613,7 +662,7 @@ TEST_F(HostFrameSinkManagerTest, InvalidateFrameSinkIdCallback) {
 TEST_F(HostFrameSinkManagerTest,
        InvalidateFrameSinkIdCallbackOnConnectionError) {
   bool callback_called = false;
-  EXPECT_CALL(impl(), RegisterFrameSinkId(kFrameSinkParent1, true));
+  EXPECT_CALL(impl(), RegisterFrameSinkId(kFrameSinkParent1, true, _));
   RegisterFrameSinkIdWithFakeClient(kFrameSinkParent1,
                                     ReportFirstSurfaceActivation::kYes);
   MockCompositorFrameSinkClient compositor_frame_sink_client;
@@ -655,7 +704,7 @@ TEST_F(HostFrameSinkManagerTest, ThrottleFramePainting) {
 TEST_F(HostFrameSinkManagerTest, RegisterWithExistingClient) {
   // Register the first client, bound immediately.
   EXPECT_CALL(impl(), RegisterFrameSinkId(kFrameSinkChild1,
-                                          true /* report_activation */));
+                                          true /* report_activation */, _));
   RegisterFrameSinkIdWithFakeClient(kFrameSinkChild1,
                                     ReportFirstSurfaceActivation::kYes);
   FlushHostAndVerifyExpectations();
@@ -799,7 +848,7 @@ TEST_F(HostFrameSinkManagerTest, CancelAfterNonEmptyFrameIsNoOp) {
 TEST_F(HostFrameSinkManagerTest,
        InvalidateFrameSinkIdDropsNonEmptyFrameRequest) {
   EXPECT_CALL(impl(), RegisterFrameSinkId(kFrameSinkChild1,
-                                          true /* report_activation */));
+                                          true /* report_activation */, _));
   RegisterFrameSinkIdWithFakeClient(kFrameSinkChild1,
                                     ReportFirstSurfaceActivation::kYes);
 
@@ -844,12 +893,63 @@ TEST_F(HostFrameSinkManagerTest, NonEmptyFrameNotificationSurvivesGpuRestart) {
   // watching.
   ConnectToGpu();
   EXPECT_CALL(impl(), RegisterFrameSinkId(kFrameSinkChild1,
-                                          false /* report_activation */));
+                                          false /* report_activation */, _));
   EXPECT_CALL(impl(), RequestNonEmptyFrameNotification(kFrameSinkChild1));
   FlushHostAndVerifyExpectations();
 
   GetFrameSinkManagerClient()->OnFirstNonEmptyFrame(kFrameSinkChild1);
   EXPECT_TRUE(callback_called);
+}
+
+TEST_F(HostFrameSinkManagerTest, ThrottlingSurvivesGpuRestart) {
+  const std::vector<FrameSinkId> ids = {kFrameSinkChild1};
+  const base::TimeDelta interval = base::Hertz(20);
+  const base::TimeDelta global_interval = base::Hertz(30);
+
+  EXPECT_CALL(impl(), Throttle(ids, interval));
+  EXPECT_CALL(impl(), StartThrottlingAllFrameSinks(global_interval));
+  host().Throttle(ids, interval);
+  host().StartThrottlingAllFrameSinks(global_interval);
+  FlushHostAndVerifyExpectations();
+
+  KillGpu();
+  {
+    base::RunLoop connection_lost_run_loop;
+    host().SetConnectionLostCallback(connection_lost_run_loop.QuitClosure());
+    connection_lost_run_loop.Run();
+  }
+
+  // The new Viz instance has no throttling until the host sends it again.
+  ConnectToGpu();
+  EXPECT_CALL(impl(), Throttle(ids, interval));
+  EXPECT_CALL(impl(), StartThrottlingAllFrameSinks(global_interval));
+  FlushHostAndVerifyExpectations();
+}
+
+TEST_F(HostFrameSinkManagerTest, ThrottlingChangedWhileGpuIsDown) {
+  const std::vector<FrameSinkId> ids = {kFrameSinkChild1};
+  const base::TimeDelta interval = base::Hertz(20);
+  const base::TimeDelta global_interval = base::Hertz(30);
+
+  EXPECT_CALL(impl(), StartThrottlingAllFrameSinks(global_interval));
+  host().StartThrottlingAllFrameSinks(global_interval);
+  FlushHostAndVerifyExpectations();
+
+  KillGpu();
+  {
+    base::RunLoop connection_lost_run_loop;
+    host().SetConnectionLostCallback(connection_lost_run_loop.QuitClosure());
+    connection_lost_run_loop.Run();
+  }
+
+  host().StopThrottlingAllFrameSinks();
+  host().Throttle(ids, interval);
+
+  // Only what is requested at reconnect is sent: the global throttle that was
+  // stopped is not restored. The mock is strict, so that would fail here.
+  ConnectToGpu();
+  EXPECT_CALL(impl(), Throttle(ids, interval));
+  FlushHostAndVerifyExpectations();
 }
 
 }  // namespace viz

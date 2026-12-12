@@ -8,7 +8,7 @@
 from __future__ import print_function
 
 import argparse
-
+import gc
 import hashlib
 import importlib
 import json
@@ -39,6 +39,7 @@ sys.path.insert(
 )
 
 import mojom.fileutil as fileutil  # noqa: E402
+from mojom.generate import check  # noqa: E402
 from mojom.generate.module import Module  # noqa: E402
 from mojom.generate import template_expander  # noqa: E402
 
@@ -53,6 +54,17 @@ _BUILTIN_GENERATORS = {
   "typescript": "mojom_ts_generator",
   "rust": "mojom_rust_generator",
 }
+
+# Generators allowed for interfaces with [Unverified] method parameters:
+# C++, JNI, and MojoLPM enforce mojo::Unverified<T>; Fuzzilli, JavaScript, and
+# TypeScript treat it as a no-op. Other generators are rejected by default.
+# TODO(crbug.com/570738039): Add support for Java and Rust.
+#
+# Note: implementing interfaces in non-test JS/TS with [Unverified] params is a
+# security issue as the attribute implies verification without enforcing it.
+_UNVERIFIED_ALLOWED_GENERATORS = frozenset(
+  {"c++", "fuzzilli", "javascript", "jni", "mojolpm", "typescript"}
+)
 
 _BUILTIN_CHECKS = {
   "attributes": "mojom_attributes_check",
@@ -243,6 +255,31 @@ class GenerationResult:
     self.languages = languages
 
 
+def _CheckUnverifiedGeneratorSupport(module, generator_modules):
+  """Raises CheckException if any unsupported generator is invoked for a module
+  defining an interface with [Unverified] method parameters."""
+  unsupported_languages = sorted(
+    language
+    for language in generator_modules
+    if language not in _UNVERIFIED_ALLOWED_GENERATORS
+  )
+  if not unsupported_languages:
+    return
+  unverified_interfaces = [
+    interface.mojom_name
+    for interface in module.interfaces
+    if interface.has_unverified_parameters
+  ]
+  if not unverified_interfaces:
+    return
+  raise check.CheckException(
+    module,
+    f"[Unverified] method parameters on interface(s) "
+    f"{', '.join(unverified_interfaces)} are not supported in: "
+    f"{', '.join(unsupported_languages)}.",
+  )
+
+
 class MojomProcessor:
   """Takes parsed mojom modules and generates language bindings from them."""
 
@@ -286,6 +323,7 @@ class MojomProcessor:
       for check_module in check_modules.values():
         checker = check_module.Check(module)
         checker.CheckModule()
+      _CheckUnverifiedGeneratorSupport(module, generator_modules)
       # Then run generation.
       for language, generator_module in generator_modules.items():
         generator = generator_module.Generator(
@@ -624,6 +662,9 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+  # Disabling GC prevents collecting cycles, but this is a short-lived process
+  # so the cost is acceptable and avoids cyclic GC traversal overhead.
+  gc.disable()
   ret = main()
   # Exit without running GC, which can save multiple seconds due to the large
   # number of object created. But flush is necessary as os._exit doesn't do

@@ -28,7 +28,6 @@
 #import "components/autofill/ios/common/features.h"
 #import "components/bookmarks/common/bookmark_features.h"
 #import "components/browser_sync/browser_sync_switches.h"
-#import "components/collaboration/public/features.h"
 #import "components/commerce/core/commerce_feature_list.h"
 #import "components/commerce/core/flag_descriptions.h"
 #import "components/content_settings/core/common/features.h"
@@ -891,18 +890,6 @@ constexpr FeatureEntry::FeatureVariation kGeminiLiveVariations[] = {
     {"Disable IPH", kGeminiLiveDisableIPH, nullptr},
     {"Skip Intro and Disable IPH", kGeminiLiveSkipIntroAndDisableIPH, nullptr}};
 
-constexpr FeatureEntry::FeatureParam kGeminiFREExperimentVisualRich[] = {
-    {kGeminiFREExperimentParam, kGeminiFREExperimentParamVisualRich}};
-constexpr FeatureEntry::FeatureParam
-    kGeminiFREExperimentLightweightConvenience[] = {
-        {kGeminiFREExperimentParam,
-         kGeminiFREExperimentParamLightweightConvenience}};
-
-constexpr FeatureEntry::FeatureVariation kGeminiFREExperimentVariations[] = {
-    {"Visual Rich", kGeminiFREExperimentVisualRich, nullptr},
-    {"Lightweight", kGeminiFREExperimentLightweightConvenience, nullptr},
-};
-
 constexpr FeatureEntry::FeatureParam
     kGeminiExperimentalGuidedOnboardingForce[] = {
         {kGeminiExperimentalGuidedOnboardingForceParam, "true"}};
@@ -943,15 +930,6 @@ constexpr FeatureEntry::FeatureVariation kComposeboxDevToolsVariations[] = {
     {"Force Failure", kComposeboxDevToolsForceFailure, nullptr},
     {"Slow Load (1s)", kComposeboxDevToolsSlowLoad, nullptr},
     {"Slow Upload (3s)", kComposeboxDevToolsSlowUpload, nullptr}};
-
-constexpr FeatureEntry::FeatureParam
-    kComposeboxConditionalPlusButtonHidePreEdit[] = {
-        {kComposeboxConditionalPlusButtonParam, "1"}};
-
-constexpr FeatureEntry::FeatureVariation
-    kComposeboxConditionalPlusButtonVariations[] = {
-        {"(Hide Plus button in pre-edit)",
-         kComposeboxConditionalPlusButtonHidePreEdit, nullptr}};
 
 // Lets testers pick which attachments go to the Search results page.
 constexpr FeatureEntry::FeatureParam kDynamicAimFulfillmentSrpInputNone[] = {
@@ -1518,6 +1496,11 @@ constexpr FeatureEntry::FeatureParam kNTPCustomizationTipShowArm[] = {
      segmentation_platform::kNTPCustomizationEphemeralModule},
 };
 
+constexpr FeatureEntry::FeatureParam kGeminiTipShowArm[] = {
+    {segmentation_platform::features::kEphemeralCardRankerForceShowCardParam,
+     segmentation_platform::kGeminiEphemeralModule},
+};
+
 constexpr FeatureEntry::FeatureVariation
     kEphemeralCardRankerCardOverrideOptions[] = {
         {"- Force Show Lens Search Tip", kLensSearchTipShowArm, nullptr},
@@ -1535,6 +1518,7 @@ constexpr FeatureEntry::FeatureVariation
          nullptr},
         {"- Force Show NTP Customization Tip", kNTPCustomizationTipShowArm,
          nullptr},
+        {"- Force Show Gemini Tip", kGeminiTipShowArm, nullptr},
 };
 
 constexpr FeatureEntry::FeatureParam kEnterpriseProxyErrorForced403[] = {
@@ -1694,6 +1678,12 @@ constexpr auto kFeatureEntries = std::to_array<flags_ui::FeatureEntry>({
      FEATURE_WITH_PARAMS_VALUE_TYPE(web::features::kFullscreenScrollThreshold,
                                     kFullscreenScrollThresholdVariations,
                                     "FullscreenScrollThreshold")},
+    {"webframe-alternative-javascript-evaluation",
+     flag_descriptions::kWebFrameAlternativeJavaScriptEvaluationName,
+     flag_descriptions::kWebFrameAlternativeJavaScriptEvaluationDescription,
+     flags_ui::kOsIos,
+     FEATURE_VALUE_TYPE(
+         web::features::kWebFrameAlternativeJavaScriptEvaluation)},
     {"webpage-alternative-text-zoom",
      flag_descriptions::kWebPageAlternativeTextZoomName,
      flag_descriptions::kWebPageAlternativeTextZoomDescription,
@@ -1752,9 +1742,6 @@ constexpr auto kFeatureEntries = std::to_array<flags_ui::FeatureEntry>({
      FEATURE_WITH_PARAMS_VALUE_TYPE(kIOSExpandedSetupList,
                                     kIOSExpandedSetupListVariations,
                                     "IOSExpandedSetupList")},
-    {"ios-expanded-tips", flag_descriptions::kIOSExpandedTipsName,
-     flag_descriptions::kIOSExpandedTipsDescription, flags_ui::kOsIos,
-     FEATURE_VALUE_TYPE(kIOSExpandedTips)},
     {"ios-provides-app-notification-settings",
      flag_descriptions::kIOSProvidesAppNotificationSettingsName,
      flag_descriptions::kIOSProvidesAppNotificationSettingsDescription,
@@ -1849,10 +1836,6 @@ constexpr auto kFeatureEntries = std::to_array<flags_ui::FeatureEntry>({
          kDefaultBrowserNonModalPromoStrings,
          kDefaultBrowserNonModalPromoStringsVariations,
          "DefaultBrowserNonModalPromoStrings")},
-    {"default-browser-pip-text-video",
-     flag_descriptions::kDefaultBrowserPipTextVideoName,
-     flag_descriptions::kDefaultBrowserPipTextVideoDescription,
-     flags_ui::kOsIos, FEATURE_VALUE_TYPE(kDefaultBrowserPipTextVideo)},
     {"omnibox-paste-promo-experiment",
      flag_descriptions::kOmniboxPastePromoExperimentName,
      flag_descriptions::kOmniboxPastePromoExperimentDescription,
@@ -1979,12 +1962,6 @@ constexpr auto kFeatureEntries = std::to_array<flags_ui::FeatureEntry>({
      flag_descriptions::kLensOverlayEnableLandscapeCompatibilityDescription,
      flags_ui::kOsIos,
      FEATURE_VALUE_TYPE(kLensOverlayEnableLandscapeCompatibility)},
-    {"data-sharing", flag_descriptions::kDataSharingName,
-     flag_descriptions::kDataSharingDescription, flags_ui::kOsIos,
-     FEATURE_VALUE_TYPE(data_sharing::features::kDataSharingFeature)},
-    {"data-sharing-join-only", flag_descriptions::kDataSharingJoinOnlyName,
-     flag_descriptions::kDataSharingJoinOnlyDescription, flags_ui::kOsIos,
-     FEATURE_VALUE_TYPE(data_sharing::features::kDataSharingJoinOnly)},
     {"ios-soft-lock", flag_descriptions::kIOSSoftLockName,
      flag_descriptions::kIOSSoftLockDescription, flags_ui::kOsIos,
      FEATURE_WITH_PARAMS_VALUE_TYPE(kIOSSoftLock,
@@ -2010,9 +1987,6 @@ constexpr auto kFeatureEntries = std::to_array<flags_ui::FeatureEntry>({
      flag_descriptions::kLensBypassCompressionForC2paDescription,
      flags_ui::kOsIos,
      FEATURE_VALUE_TYPE(lens::features::kLensBypassCompressionForC2pa)},
-    {"collaboration-messaging", flag_descriptions::kCollaborationMessagingName,
-     flag_descriptions::kCollaborationMessagingDescription, flags_ui::kOsIos,
-     FEATURE_VALUE_TYPE(collaboration::features::kCollaborationMessaging)},
     {"update-tab-group-colors", flag_descriptions::kUpdateTabGroupColorsName,
      flag_descriptions::kUpdateTabGroupColorsDescription, flags_ui::kOsIos,
      FEATURE_VALUE_TYPE(tab_groups::kUpdateTabGroupColors)},
@@ -2336,13 +2310,6 @@ constexpr auto kFeatureEntries = std::to_array<flags_ui::FeatureEntry>({
      flag_descriptions::kComposeboxCloseButtonTopAlignName,
      flag_descriptions::kComposeboxCloseButtonTopAlignDescription,
      flags_ui::kOsIos, FEATURE_VALUE_TYPE(kComposeboxCloseButtonTopAlign)},
-    {"composebox-conditional-plus-button",
-     flag_descriptions::kComposeboxConditionalPlusButtonName,
-     flag_descriptions::kComposeboxConditionalPlusButtonDescription,
-     flags_ui::kOsIos,
-     FEATURE_WITH_PARAMS_VALUE_TYPE(kComposeboxConditionalPlusButton,
-                                    kComposeboxConditionalPlusButtonVariations,
-                                    "ComposeboxConditionalPlusButton")},
     {"composebox-aim-nudge", flag_descriptions::kComposeboxAIMNudgeName,
      flag_descriptions::kComposeboxAIMNudgeDescription, flags_ui::kOsIos,
      FEATURE_VALUE_TYPE(kComposeboxAIMNudge)},
@@ -2360,11 +2327,6 @@ constexpr auto kFeatureEntries = std::to_array<flags_ui::FeatureEntry>({
      flag_descriptions::kOmniboxCrashFixKillSwitchName,
      flag_descriptions::kOmniboxCrashFixKillSwitchDescription, flags_ui::kOsIos,
      FEATURE_VALUE_TYPE(kOmniboxCrashFixKillSwitch)},
-    {"aim-eligibility-service-start-with-profile",
-     flag_descriptions::kAIMEligibilityServiceStartWithProfileName,
-     flag_descriptions::kAIMEligibilityServiceStartWithProfileDescription,
-     flags_ui::kOsIos,
-     FEATURE_VALUE_TYPE(kAIMEligibilityServiceStartWithProfile)},
     {"lens-omnient-shader-v2-enabled",
      flag_descriptions::kLensOmnientShaderV2EnabledName,
      flag_descriptions::kLensOmnientShaderV2EnabledDescription,
@@ -2374,13 +2336,6 @@ constexpr auto kFeatureEntries = std::to_array<flags_ui::FeatureEntry>({
      flag_descriptions::kLensStreamServiceWebChannelTransportEnabledDescription,
      flags_ui::kOsIos,
      FEATURE_VALUE_TYPE(kLensStreamServiceWebChannelTransportEnabled)},
-    {"aimntp-entrypoint-tablet", flag_descriptions::kAIMNTPEntrypointTabletName,
-     flag_descriptions::kAIMNTPEntrypointTabletDescription, flags_ui::kOsIos,
-     FEATURE_VALUE_TYPE(kAIMNTPEntrypointTablet)},
-    {"aim-eligibility-refresh-ntp-modules",
-     flag_descriptions::kAIMEligibilityRefreshNTPModulesName,
-     flag_descriptions::kAIMEligibilityRefreshNTPModulesDescription,
-     flags_ui::kOsIos, FEATURE_VALUE_TYPE(kAIMEligibilityRefreshNTPModules)},
     {"composebox-attachments-typed-state",
      flag_descriptions::kComposeboxAttachmentsTypedStateName,
      flag_descriptions::kComposeboxAttachmentsTypedStateDescription,
@@ -2418,14 +2373,6 @@ constexpr auto kFeatureEntries = std::to_array<flags_ui::FeatureEntry>({
          kGeminiExperimentalGuidedOnboarding,
          kGeminiExperimentalGuidedOnboardingVariations,
          "GeminiExperimentalGuidedOnboarding")},
-    {"gemini-fre-experiment", flag_descriptions::kGeminiFREExperimentName,
-     flag_descriptions::kGeminiFREExperimentDescription, flags_ui::kOsIos,
-     FEATURE_WITH_PARAMS_VALUE_TYPE(kGeminiFREExperiment,
-                                    kGeminiFREExperimentVariations,
-                                    "GeminiFREExperiment")},
-    {"gemini-fre-refactor", flag_descriptions::kGeminiFRERefactorName,
-     flag_descriptions::kGeminiFRERefactorDescription, flags_ui::kOsIos,
-     FEATURE_VALUE_TYPE(kGeminiFRERefactor)},
     {"gemini-coordinator-teardown-fix",
      flag_descriptions::kGeminiCoordinatorTeardownFixName,
      flag_descriptions::kGeminiCoordinatorTeardownFixDescription,
@@ -2439,10 +2386,6 @@ constexpr auto kFeatureEntries = std::to_array<flags_ui::FeatureEntry>({
      flag_descriptions::kEnableEnterpriseWatermarkingIOSName,
      flag_descriptions::kEnableEnterpriseWatermarkingIOSDescription,
      flags_ui::kOsIos, FEATURE_VALUE_TYPE(kEnableEnterpriseWatermarkingIOS)},
-    {"disable-composebox-from-aimntp",
-     flag_descriptions::kDisableComposeboxFromAIMNTPName,
-     flag_descriptions::kDisableComposeboxFromAIMNTPDescription,
-     flags_ui::kOsIos, FEATURE_VALUE_TYPE(kDisableComposeboxFromAIMNTP)},
     {"autofill-enable-bottom-sheet-scan-card-and-fill",
      flag_descriptions::kAutofillEnableBottomSheetScanCardAndFillName,
      flag_descriptions::kAutofillEnableBottomSheetScanCardAndFillDescription,
@@ -2689,14 +2632,6 @@ constexpr auto kFeatureEntries = std::to_array<flags_ui::FeatureEntry>({
     {"ios-level-up", flag_descriptions::kIOSLevelUpName,
      flag_descriptions::kIOSLevelUpDescription, flags_ui::kOsIos,
      FEATURE_VALUE_TYPE(kIOSLevelUp)},
-    {"ios-backend-promo-custom-ui",
-     flag_descriptions::kIOSBackendPromoCustomUIName,
-     flag_descriptions::kIOSBackendPromoCustomUIDescription, flags_ui::kOsIos,
-     FEATURE_VALUE_TYPE(kIOSBackendPromoCustomUI)},
-    {"ios-backend-promo-service-integration",
-     flag_descriptions::kIOSBackendPromoServiceIntegrationName,
-     flag_descriptions::kIOSBackendPromoServiceIntegrationDescription,
-     flags_ui::kOsIos, FEATURE_VALUE_TYPE(kIOSBackendPromoServiceIntegration)},
     {"ios-background-metrics", flag_descriptions::kIOSBackgroundMetricsName,
      flag_descriptions::kIOSBackgroundMetricsDescription, flags_ui::kOsIos,
      FEATURE_VALUE_TYPE(metrics::features::kIOSBackgroundMetrics)},
@@ -2777,15 +2712,6 @@ constexpr auto kFeatureEntries = std::to_array<flags_ui::FeatureEntry>({
      flag_descriptions::kOverflowMenuNTPRefactorName,
      flag_descriptions::kOverflowMenuNTPRefactorDescription, flags_ui::kOsIos,
      FEATURE_VALUE_TYPE(kOverflowMenuNTPRefactor)},
-    {"overflow-menu-home-customization-entrypoint",
-     flag_descriptions::kOverflowMenuHomeCustomizationEntrypointName,
-     flag_descriptions::kOverflowMenuHomeCustomizationEntrypointDescription,
-     flags_ui::kOsIos,
-     FEATURE_VALUE_TYPE(kOverflowMenuHomeCustomizationEntrypoint)},
-    {"support-google-one-deep-link",
-     flag_descriptions::kSupportGoogleOneDeepLinkName,
-     flag_descriptions::kSupportGoogleOneDeepLinkDescription, flags_ui::kOsIos,
-     FEATURE_VALUE_TYPE(kSupportGoogleOneDeepLink)},
     {"enable-discover-background-refresh",
      flag_descriptions::kEnableDiscoverBackgroundRefreshName,
      flag_descriptions::kEnableDiscoverBackgroundRefreshDescription,
@@ -2990,13 +2916,6 @@ constexpr auto kFeatureEntries = std::to_array<flags_ui::FeatureEntry>({
          enterprise_net::kEnterpriseProxyErrorHandling,
          kEnterpriseProxyErrorHandlingVariations,
          "EnterpriseProxyErrorHandling")},
-    {"app-bar-assistant-customization",
-     flag_descriptions::kAppBarAssistantCustomizationName,
-     flag_descriptions::kAppBarAssistantCustomizationDescription,
-     flags_ui::kOsIos, FEATURE_VALUE_TYPE(kAppBarAssistantCustomization)},
-    {"light-app-bar", flag_descriptions::kLightAppBarName,
-     flag_descriptions::kLightAppBarDescription, flags_ui::kOsIos,
-     FEATURE_VALUE_TYPE(kLightAppBar)},
     {"assistant-aim-threads", flag_descriptions::kAssistantAimThreadsName,
      flag_descriptions::kAssistantAimThreadsDescription, flags_ui::kOsIos,
      FEATURE_VALUE_TYPE(kAssistantAimThreads)},
@@ -3004,6 +2923,10 @@ constexpr auto kFeatureEntries = std::to_array<flags_ui::FeatureEntry>({
      flag_descriptions::kVoiceSearchEvolutionPhase1Name,
      flag_descriptions::kVoiceSearchEvolutionPhase1Description,
      flags_ui::kOsIos, FEATURE_VALUE_TYPE(kVoiceSearchEvolutionPhase1)},
+    {"voice-search-remove-text-to-speech",
+     flag_descriptions::kVoiceSearchRemoveTextToSpeechName,
+     flag_descriptions::kVoiceSearchRemoveTextToSpeechDescription,
+     flags_ui::kOsIos, FEATURE_VALUE_TYPE(kVoiceSearchRemoveTextToSpeech)},
     {"autofill-enable-oauth2-token-fix",
      flag_descriptions::kAutofillEnableOAuth2TokenFixName,
      flag_descriptions::kAutofillEnableOAuth2TokenFixDescription,
@@ -3125,11 +3048,10 @@ constexpr auto kFeatureEntries = std::to_array<flags_ui::FeatureEntry>({
      flag_descriptions::kEnableIosLiveActivityManagerName,
      flag_descriptions::kEnableIosLiveActivityManagerDescription,
      flags_ui::kOsIos, FEATURE_VALUE_TYPE(kIOSLiveActivityManager)},
-    {"actor-backgrounded-scene-rendering-mode",
-     flag_descriptions::kActorBackgroundedSceneRenderingModeName,
-     flag_descriptions::kActorBackgroundedSceneRenderingModeDescription,
-     flags_ui::kOsIos,
-     FEATURE_VALUE_TYPE(kActorBackgroundedSceneRenderingMode)},
+    {"actor-sustained-page-mode",
+     flag_descriptions::kActorSustainedPageModeName,
+     flag_descriptions::kActorSustainedPageModeDescription, flags_ui::kOsIos,
+     FEATURE_VALUE_TYPE(kActorSustainedPageMode)},
     {"enable-fre-live-activity", flag_descriptions::kFreLiveActivityName,
      flag_descriptions::kFreLiveActivityDescription, flags_ui::kOsIos,
      FEATURE_WITH_PARAMS_VALUE_TYPE(kFreLiveActivity,
@@ -3205,11 +3127,9 @@ constexpr auto kFeatureEntries = std::to_array<flags_ui::FeatureEntry>({
      flags_ui::kOsIos,
      FEATURE_VALUE_TYPE(password_manager::features::
                             kRemoteActorCredentialSharingUploadNewCredential)},
-    {"web-backgrounded-scene-rendering-mode",
-     flag_descriptions::kWebBackgroundedSceneRenderingModeName,
-     flag_descriptions::kWebBackgroundedSceneRenderingModeDescription,
-     flags_ui::kOsIos,
-     FEATURE_VALUE_TYPE(web::features::kBackgroundedSceneRenderingMode)},
+    {"web-sustained-page-mode", flag_descriptions::kWebSustainedPageModeName,
+     flag_descriptions::kWebSustainedPageModeDescription, flags_ui::kOsIos,
+     FEATURE_VALUE_TYPE(web::features::kSustainedPageMode)},
     {"magic-stack-gemini-tip-ios",
      flag_descriptions::kMagicStackGeminiTipIosName,
      flag_descriptions::kMagicStackGeminiTipIosDescription, flags_ui::kOsIos,
@@ -3222,6 +3142,16 @@ constexpr auto kFeatureEntries = std::to_array<flags_ui::FeatureEntry>({
      FEATURE_WITH_PARAMS_VALUE_TYPE(kActorOriginGating,
                                     kActorOriginGatingVariations,
                                     "ActorOriginGating")},
+    {"back-to-opener", flag_descriptions::kBackToOpenerName,
+     flag_descriptions::kBackToOpenerDescription, flags_ui::kOsIos,
+     FEATURE_VALUE_TYPE(kBackToOpener)},
+    {"gemini-actor-fre", flag_descriptions::kGeminiActorFREName,
+     flag_descriptions::kGeminiActorFREDescription, flags_ui::kOsIos,
+     FEATURE_VALUE_TYPE(kGeminiActorFRE)},
+    {"voice-search-server-side-endpointing",
+     flag_descriptions::kVoiceSearchServerSideEndpointingName,
+     flag_descriptions::kVoiceSearchServerSideEndpointingDescription,
+     flags_ui::kOsIos, FEATURE_VALUE_TYPE(kVoiceSearchServerSideEndpointing)},
 });
 
 bool SkipConditionalFeatureEntry(const flags_ui::FeatureEntry& entry) {

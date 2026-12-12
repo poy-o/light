@@ -29,7 +29,7 @@ class FakeTabGroupSyncService : public TabGroupSyncService {
   void RemoveGroup(const base::Uuid& sync_id) override;
   void UpdateVisualData(
       const LocalTabGroupID local_group_id,
-      const tab_groups::TabGroupVisualData* visual_data) override;
+      const tab_groups::TabGroupVisualData& visual_data) override;
   void UpdateGroupPosition(const base::Uuid& sync_id,
                            std::optional<bool> is_pinned,
                            std::optional<int> new_index) override;
@@ -107,6 +107,7 @@ class FakeTabGroupSyncService : public TabGroupSyncService {
                             OpeningSource opening_source) override;
   bool IsRemoteDevice(
       const std::optional<std::string>& cache_guid) const override;
+  bool IsSavedBridgeSyncing() const override;
   bool WasTabGroupClosedLocally(const base::Uuid& sync_id) const override;
   void RecordTabGroupEvent(const EventDetails& event_details) override;
   void UpdateArchivalStatus(const base::Uuid& sync_id,

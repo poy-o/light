@@ -19,6 +19,7 @@ import type {OverlayBorderGlowElement} from '/lens/overlay_border_glow.js';
 import type {OverlayShimmerCanvasElement} from '/lens/overlay_shimmer_canvas.js';
 import type {PostSelectionBoundingBox, PostSelectionRendererElement} from '/lens/post_selection_renderer.js';
 import type {RegionSelectionElement} from '/lens/region_selection.js';
+import {RegionSource} from '/lens/selection_overlay_base_handler.js';
 import {SelectionOverlayBaseLitElement} from '/lens/selection_overlay_base_lit.js';
 import {DragFeature, GestureState} from '/lens/selection_utils.js';
 import type {GestureEvent} from '/lens/selection_utils.js';
@@ -31,6 +32,8 @@ import {                                   //
   DismissOverlayReason,                    //
   SuggestedActionIcon,                     //
   SuggestedActionsListenerCallbackRouter,  //
+  VoiceInputClientCallbackRouter,          //
+  VoiceInputSessionRemote,                 //
 } from './selection_overlay.mojom-webui.js';
 import type {InteractionOptions, PromptEndpointInfo, SuggestedAction} from './selection_overlay.mojom-webui.js';
 import type {SelectionOverlayBaseHandlerImpl} from './selection_overlay_base_handler_impl.js';
@@ -63,6 +66,18 @@ function createPillGhost(pill: HTMLElement): HTMLElement {
   ghost.inert = true;
   ghost.classList.add('searchbox-pill-ghost');
   return ghost;
+}
+
+enum VoiceInputState {
+  IDLE = 0,
+  LISTENING = 1,
+  FINALIZING = 2,
+}
+
+enum VoiceInputAction {
+  NONE = 0,
+  INSERT = 1,
+  SUBMIT = 2,
 }
 
 /*
@@ -120,6 +135,10 @@ export class GlicSelectionOverlayElement extends
       promptEndpoints: {type: Array},
       activeEndpointIndex: {type: Number},
       endpointLiveAnnouncement: {type: String},
+      voiceInputAvailable: {type: Boolean},
+      voiceInputState: {type: Number},
+      suppressPrompts_: {type: Boolean},
+      suggestionsPending_: {type: Boolean},
     };
   }
 
@@ -157,17 +176,31 @@ export class GlicSelectionOverlayElement extends
   accessor promptEndpoints: PromptEndpointInfo[] = [];
   accessor activeEndpointIndex: number = 0;
   accessor endpointLiveAnnouncement: string = '';
+  // Whether voice dictation input is available for the prompt box.
+  accessor voiceInputAvailable: boolean = false;
+  // Current state of voice dictation input for the prompt box.
+  accessor voiceInputState: VoiceInputState = VoiceInputState.IDLE;
 
   protected readonly lineSelectionForTouch: boolean =
       loadTimeData.getBoolean('lineSelectionForTouch');
+  // Suppresses the floating prompt/chips once multiple regions are selected.
+  // In Quick Answers mode (without the prompt box), this stays true for the
+  // rest of the session.
+  private accessor suppressPrompts_: boolean = false;
+  // True while waiting for the first suggested-actions response for the active
+  // selection, so the built-in close button does not flash before chips load.
+  private accessor suggestionsPending_: boolean = false;
+  // Action to take when the active voice dictation stream finishes.
+  private pendingVoiceAction_: VoiceInputAction = VoiceInputAction.NONE;
+  // Mojo endpoints scoped to the active voice input session, if any.
+  private voiceInputSession_: VoiceInputSessionRemote|null = null;
+  private voiceInputClientRouter_: VoiceInputClientCallbackRouter|null = null;
   // The platform's usual page scrollbar width, which is part of the
   // screenshot. The chips keep their margin from it.
   private readonly pageScrollbarWidth_: number =
       loadTimeData.getInteger('pageScrollbarWidth');
   // Whether the current gesture started with the right button.
   private isRightButtonGesture_: boolean = false;
-  // Number of selected regions, as last sent by the browser.
-  private regionCount_: number = 0;
   // Tracks the active endpoint switch animation so rapid switches or overlay
   // teardown cleanly cancel and reset transient DOM state.
   private switchAnimationToken_: number = 0;
@@ -177,7 +210,7 @@ export class GlicSelectionOverlayElement extends
   // Last `max-width` (in px) applied to `#floatingPromptContainer`, used to
   // avoid changing container width constraints synchronously inside
   // `floatingPromptResizeObserver_`.
-  private floatingPromptMaxWidth_: number = 0;
+  private floatingPromptMaxWidth_: number|null = null;
   private floatingPromptResizeRafId_: number = 0;
 
   override connectedCallback() {
@@ -214,29 +247,51 @@ export class GlicSelectionOverlayElement extends
     this.listenerIds.push(handlerImpl.addPageContextReceivedListener(() => {
       this.pageContextReceived = true;
     }));
+    this.listenerIds.push(
+        handlerImpl.addSetVoiceInputAvailableListener((available: boolean) => {
+          this.voiceInputAvailable = available;
+          if (!available && this.isVoiceInputActive()) {
+            this.resetVoiceInputState_(
+                /*closeSession=*/ true, /*restoreFocus=*/ true);
+          }
+        }));
     this.listenerIds.push(this.baseHandler.addMultiRegionSelectionListener(
         (regions) => this.onRegionCountChanged_(regions.length)));
   }
 
   // The prompt and its suggestions are for a single area. With more, hide
-  // them; bring them back once there is one again.
+  // them; bring them back in prompt-box mode once there is one again.
   private onRegionCountChanged_(count: number) {
-    const wasMultiple = this.hasMultipleRegions_();
-    this.regionCount_ = count;
     if (count === 0) {
       this.activeSelection = null;
     }
-    if (this.hasMultipleRegions_()) {
+    if (count > 1) {
+      this.suppressPrompts_ = true;
       this.showFloatingPrompt = false;
       this.clearSuggestedActions_();
-    } else if (wasMultiple && count === 1) {
-      this.fetchSuggestedActions();
-      this.updateFloatingPromptPosition();
+    } else if (this.enableSelectionOverlayPromptBox && this.suppressPrompts_) {
+      this.suppressPrompts_ = false;
+      if (count === 1) {
+        this.fetchSuggestedActions();
+        this.updateFloatingPromptPosition();
+      }
     }
   }
 
-  private hasMultipleRegions_(): boolean {
-    return this.regionCount_ > 1;
+  // Hide the built-in close button while single-region Quick Answers mode is
+  // active; when the side panel is open, only hide it while suggestions are
+  // loading or the chip row (which has its own close button) is showing.
+  protected shouldHideCloseButton(): boolean {
+    if (!this.enableSelectionOverlayPrompt ||
+        this.enableSelectionOverlayPromptBox || this.suppressPrompts_) {
+      return false;
+    }
+    return !this.sidePanelOpen || this.suggestionsPending_ ||
+        this.suggestedActions.length > 0;
+  }
+
+  protected onRenderPostSelection() {
+    this.hideHandles = false;
   }
 
   private hasSelection_(): boolean {
@@ -252,6 +307,7 @@ export class GlicSelectionOverlayElement extends
 
   override disconnectedCallback() {
     super.disconnectedCallback();
+    this.resetVoiceInputState_();
     this.finishSwitchAnimation_();
     this.cancelDeferredFloatingPromptPositionUpdate_();
     this.floatingPromptResizeObserver_.disconnect();
@@ -328,6 +384,10 @@ export class GlicSelectionOverlayElement extends
       }
     });
 
+    this.eventTracker_.add(
+        document, 'keydown', (e: KeyboardEvent) => this.onDocumentKeydown_(e),
+        /*capture=*/ true);
+
     const container =
         this.shadowRoot.querySelector<HTMLElement>('#floatingPromptContainer');
     if (container) {
@@ -347,6 +407,9 @@ export class GlicSelectionOverlayElement extends
         this.focusPromptInput_();
       } else {
         this.finishSwitchAnimation_();
+        if (this.isVoiceInputActive()) {
+          this.cancelVoiceInput_();
+        }
       }
     }
     if (changedProperties.has('enableSelectionOverlayPromptBox') &&
@@ -413,7 +476,7 @@ export class GlicSelectionOverlayElement extends
     // bookmark bar, or tabstrip bounds offset in C++ capture).
     if (shouldApplyMargins) {
       console.error(
-          `[SelectionOverlayDebug] ` +
+          '[SelectionOverlayDebug] ' +
           `container=${containerWidth}x${containerHeight}, ` +
           `screenshot=${screenshotWidth}x${screenshotHeight}, ` +
           `dpr=${dpr}, ` +
@@ -475,6 +538,7 @@ export class GlicSelectionOverlayElement extends
   private clearSuggestedActions_() {
     this.suggestedActionsListenerRouter_?.$.close();
     this.suggestedActionsListenerRouter_ = null;
+    this.suggestionsPending_ = false;
     this.suggestedActions = [];
     // A card belongs to the previous selection's actions.
     this.clearInlineFulfillment_();
@@ -486,13 +550,23 @@ export class GlicSelectionOverlayElement extends
       return;
     }
     this.clearSuggestedActions_();
-    if (this.hasMultipleRegions_()) {
+    if (this.suppressPrompts_) {
       return;
     }
-    this.suggestedActionsListenerRouter_ =
-        new SuggestedActionsListenerCallbackRouter();
-    this.suggestedActionsListenerRouter_.onSuggestedActionsAvailable
-        .addListener(async (actions: SuggestedAction[]) => {
+    this.suggestionsPending_ = true;
+    const router = new SuggestedActionsListenerCallbackRouter();
+    this.suggestedActionsListenerRouter_ = router;
+    router.onConnectionError.addListener(() => {
+      if (this.suggestedActionsListenerRouter_ === router) {
+        this.suggestionsPending_ = false;
+      }
+    });
+    router.onSuggestedActionsAvailable.addListener(
+        async (actions: SuggestedAction[]) => {
+          if (this.suggestedActionsListenerRouter_ !== router) {
+            return;
+          }
+          this.suggestionsPending_ = false;
           const combined = [...this.suggestedActions, ...actions];
           const askGeminiActions = combined.filter(
               action => action.title.toLowerCase() === 'ask gemini');
@@ -505,8 +579,7 @@ export class GlicSelectionOverlayElement extends
           }
         });
     const handlerImpl = this.baseHandler as SelectionOverlayBaseHandlerImpl;
-    handlerImpl.getSuggestedActions(
-        this.suggestedActionsListenerRouter_.$.bindNewPipeAndPassRemote());
+    handlerImpl.getSuggestedActions(router.$.bindNewPipeAndPassRemote());
   }
 
   protected override get defaultCursorIconUrl() {
@@ -552,7 +625,7 @@ export class GlicSelectionOverlayElement extends
     }
 
     if (!this.selectionElements.postSelectionRenderer.hasSelection() ||
-        this.hasMultipleRegions_()) {
+        this.suppressPrompts_) {
       hideFloatingPrompt();
       return;
     }
@@ -792,8 +865,12 @@ export class GlicSelectionOverlayElement extends
     };
 
     // Refine position once Lit renders the unhidden container and in the next
-    // animation frame after layout resolves.
-    this.updateComplete.then(refinePosition);
+    // animation frame after layout resolves. Skip the microtask refinement
+    // inside a ResizeObserver callback so it cannot change `max-width` within
+    // the same observation pass.
+    if (!fromResizeObserver) {
+      this.updateComplete.then(refinePosition);
+    }
     requestAnimationFrame(refinePosition);
   }
 
@@ -849,7 +926,6 @@ export class GlicSelectionOverlayElement extends
       }
       this.setCursorToCrosshair();
       this.draggingRespondent = DragFeature.MANUAL_REGION;
-      this.hideHandles = false;
 
       // With the prompt box, only a right drag with the side panel open adds
       // an area. Otherwise keep the active id so the drag replaces it.
@@ -1302,6 +1378,9 @@ export class GlicSelectionOverlayElement extends
   }
 
   protected onInputKeydown(event: KeyboardEvent) {
+    if (this.isVoiceInputActive()) {
+      return;
+    }
     if (event.isComposing) {
       return;
     }
@@ -1365,11 +1444,200 @@ export class GlicSelectionOverlayElement extends
 
   protected onSubmitPromptClick(event: Event) {
     event.stopPropagation();
+    if (this.isVoiceInputActive()) {
+      if (this.voiceInputState === VoiceInputState.LISTENING &&
+          this.pageContextReceived) {
+        this.finishVoiceInput_(VoiceInputAction.SUBMIT);
+      }
+      return;
+    }
     this.submitPromptInput_();
   }
 
-  protected onSearchboxPillClick(): void {
+  protected onVoiceInputClick(event: Event) {
+    event.stopPropagation();
+    if (!this.voiceInputAvailable || this.isVoiceInputActive()) {
+      return;
+    }
+    const session = new VoiceInputSessionRemote();
+    const clientRouter = new VoiceInputClientCallbackRouter();
+    clientRouter.onTranscribed.addListener((transcript: string) => {
+      if (this.voiceInputClientRouter_ !== clientRouter) {
+        return;
+      }
+      this.onVoiceInputTranscribed_(transcript);
+    });
+    clientRouter.onCancelled.addListener(() => {
+      if (this.voiceInputClientRouter_ !== clientRouter) {
+        return;
+      }
+      this.resetVoiceInputState_(
+          /*closeSession=*/ true, /*restoreFocus=*/ true);
+    });
+    clientRouter.onConnectionError.addListener(() => {
+      if (this.voiceInputClientRouter_ !== clientRouter) {
+        return;
+      }
+      this.resetVoiceInputState_(
+          /*closeSession=*/ true, /*restoreFocus=*/ true);
+    });
+    this.voiceInputSession_ = session;
+    this.voiceInputClientRouter_ = clientRouter;
+    this.voiceInputState = VoiceInputState.LISTENING;
+    this.pendingVoiceAction_ = VoiceInputAction.NONE;
+    (this.baseHandler as SelectionOverlayBaseHandlerImpl)
+        .startVoiceInput(
+            session.$.bindNewPipeAndPassReceiver(),
+            clientRouter.$.bindNewPipeAndPassRemote());
+    void this.updateComplete.then(() => {
+      if (this.voiceInputState === VoiceInputState.LISTENING) {
+        this.shadowRoot.querySelector<HTMLElement>('#stopVoiceInputButton')
+            ?.focus();
+      }
+    });
+  }
+
+  protected onStopVoiceInputClick(event: Event) {
+    event.stopPropagation();
+    if (this.voiceInputState !== VoiceInputState.LISTENING) {
+      return;
+    }
+    this.finishVoiceInput_(VoiceInputAction.INSERT);
+  }
+
+  protected isVoiceInputActive(): boolean {
+    return this.voiceInputState !== VoiceInputState.IDLE;
+  }
+
+  protected isVoiceInputFinalizing(): boolean {
+    return this.voiceInputState === VoiceInputState.FINALIZING;
+  }
+
+  protected getPromptInputPlaceholder(): string {
+    return this.isVoiceInputActive() ?
+        loadTimeData.getString('voiceInputListening') :
+        this.getActiveEndpointPlaceholder();
+  }
+
+  private isOtherInteractiveControlTarget_(event: KeyboardEvent): boolean {
+    let hasOtherControl = false;
+    for (const target of event.composedPath()) {
+      if (!(target instanceof HTMLElement)) {
+        continue;
+      }
+      if (target.id === 'stopVoiceInputButton' ||
+          target.id === 'submitPromptButton' || target.id === 'promptInput') {
+        return false;
+      }
+      if (target.matches(
+              'button, cr-button, cr-icon-button, a[href], [role="button"]')) {
+        hasOtherControl = true;
+      }
+    }
+    return hasOtherControl;
+  }
+
+  private onDocumentKeydown_(event: KeyboardEvent) {
+    if (!this.isVoiceInputActive()) {
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      this.cancelVoiceInput_(/*restoreFocus=*/ true);
+    } else if (
+        event.key === 'Enter' && !this.hasModifierKey_(event) &&
+        !this.isOtherInteractiveControlTarget_(event)) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (this.voiceInputState === VoiceInputState.LISTENING &&
+          this.pageContextReceived) {
+        this.finishVoiceInput_(VoiceInputAction.SUBMIT);
+      }
+    }
+  }
+
+  private finishVoiceInput_(action: VoiceInputAction) {
+    const activeElement = this.shadowRoot.activeElement;
+    if (activeElement?.id === 'stopVoiceInputButton' ||
+        activeElement?.id === 'submitPromptButton') {
+      this.focusPromptInput_();
+    }
+    this.voiceInputState = VoiceInputState.FINALIZING;
+    this.pendingVoiceAction_ = action;
+    this.voiceInputSession_?.stop();
+  }
+
+  private cancelVoiceInput_(restoreFocus: boolean = false) {
+    this.resetVoiceInputState_(/*closeSession=*/ true, restoreFocus);
+  }
+
+  private resetVoiceInputState_(
+      closeSession: boolean = true, restoreFocus: boolean = false) {
+    const activeElement = this.shadowRoot.activeElement;
+    const wasFocusOnVoiceControl =
+        activeElement?.id === 'stopVoiceInputButton' ||
+        activeElement?.id === 'submitPromptButton';
+    const session = this.voiceInputSession_;
+    this.voiceInputSession_ = null;
+    if (closeSession) {
+      session?.$.close();
+    }
+    const clientRouter = this.voiceInputClientRouter_;
+    this.voiceInputClientRouter_ = null;
+    clientRouter?.$.close();
+    this.voiceInputState = VoiceInputState.IDLE;
+    this.pendingVoiceAction_ = VoiceInputAction.NONE;
+    if (restoreFocus && this.showFloatingPrompt && wasFocusOnVoiceControl) {
+      this.focusPromptInput_();
+    }
+  }
+
+  private onVoiceInputTranscribed_(transcript: string) {
+    if (!this.isVoiceInputActive()) {
+      return;
+    }
+    const action = this.pendingVoiceAction_;
+    this.resetVoiceInputState_();
+
+    const trimmedTranscript = transcript.trim();
+    const input =
+        this.shadowRoot.querySelector<HTMLInputElement>('#promptInput');
+    const existingText = input?.value.trim() ?? '';
+
+    if (action === VoiceInputAction.SUBMIT) {
+      if (!this.pageContextReceived) {
+        this.focusPromptInput_();
+        return;
+      }
+      const prompt = existingText && trimmedTranscript ?
+          `${existingText} ${trimmedTranscript}` :
+          (existingText || trimmedTranscript);
+      if (prompt.length > 0) {
+        this.submitPrompt(prompt);
+      } else {
+        this.focusPromptInput_();
+      }
+      return;
+    }
+
+    if (input && trimmedTranscript.length > 0) {
+      const currentValue = input.value;
+      if (currentValue.trim().length > 0) {
+        const separator = /\s$/.test(currentValue) ? '' : ' ';
+        input.value = `${currentValue}${separator}${trimmedTranscript}`;
+      } else {
+        input.value = trimmedTranscript;
+      }
+      this.hasPromptText = input.value.trim().length > 0;
+    }
     this.focusPromptInput_();
+  }
+
+  protected onSearchboxPillClick(): void {
+    if (!this.isVoiceInputActive()) {
+      this.focusPromptInput_();
+    }
   }
 
   private focusPromptInput_() {
@@ -1402,6 +1670,11 @@ export class GlicSelectionOverlayElement extends
     const handler = this.baseHandler as SelectionOverlayBaseHandlerImpl;
     const inlineFulfillment = action.action.inlineFulfillment;
     if (!inlineFulfillment) {
+      if (this.isVoiceInputActive()) {
+        // Let `executeSuggestedAction()` cancel the browser-side voice session
+        // with `kFocusChange` rather than racing with a pipe-disconnect cancel.
+        this.resetVoiceInputState_(/*closeSession=*/ false);
+      }
       handler.executeSuggestedAction(action.id, null);
       return;
     }
@@ -1410,6 +1683,9 @@ export class GlicSelectionOverlayElement extends
     // a second channel for the same action.
     if (!host || action === this.shownInlineAction_) {
       return;
+    }
+    if (this.isVoiceInputActive()) {
+      this.cancelVoiceInput_();
     }
     // TODO(liuwilliam): We should consider moving this to pointerdown to save
     // ~200ms of click time.
@@ -1450,6 +1726,17 @@ export class GlicSelectionOverlayElement extends
 
   protected onSettingsClick(event: Event) {
     (this.baseHandler as SelectionOverlayBaseHandlerImpl).openSettings();
+    event.stopPropagation();
+  }
+
+  protected onCloseRegionClick(event: Event) {
+    if (this.activeRegionId) {
+      const source =
+          (event instanceof PointerEvent && event.pointerType === '') ?
+          RegionSource.KEYBOARD :
+          RegionSource.CLICK;
+      this.baseHandler.deleteRegion(this.activeRegionId, source);
+    }
     event.stopPropagation();
   }
 

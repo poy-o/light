@@ -6,6 +6,7 @@
 
 #include <memory>
 #include <utility>
+#include <vector>
 
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
@@ -13,25 +14,32 @@
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/test_future.h"
 #include "base/time/time.h"
-#include "build/branding_buildflags.h"
+#include "chrome/browser/autocomplete/autocomplete_classifier_factory.h"
 #include "chrome/browser/autocomplete/chrome_autocomplete_scheme_classifier.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
+#include "chrome/browser/ui/browser_element_identifiers.h"
+#include "chrome/browser/ui/browser_window/test/mock_browser_window_interface.h"
+#include "chrome/browser/ui/interaction/browser_elements.h"
+#include "chrome/browser/ui/omnibox/chrome_omnibox_client.h"
 #include "chrome/browser/ui/omnibox/omnibox_controller.h"
 #include "chrome/browser/ui/omnibox/omnibox_edit_model.h"
 #include "chrome/browser/ui/omnibox/test_omnibox_view.h"
+#include "chrome/browser/ui/views/omnibox/test_location_bar.h"
 #include "chrome/browser/ui/webui/omnibox_popup/omnibox_popup_ui.h"
 #include "chrome/browser/ui/webui/searchbox/searchbox_test_utils.h"
 #include "chrome/browser/ui/webui/top_chrome/top_chrome_web_ui_controller_test_support.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
 #include "components/omnibox/browser/autocomplete_controller.h"
+#include "components/omnibox/browser/autocomplete_match.h"
 #include "components/omnibox/browser/fake_autocomplete_provider_client.h"
 #include "components/omnibox/browser/mock_aim_eligibility_service.h"
+#include "components/omnibox/browser/omnibox_popup_selection.h"
 #include "components/omnibox/browser/omnibox_pref_names.h"
 #include "components/omnibox/browser/omnibox_prefs.h"
+#include "components/omnibox/browser/test_location_bar_model.h"
 #include "components/omnibox/browser/test_omnibox_client.h"
 #include "components/prefs/testing_pref_service.h"
 #include "components/search_engines/template_url.h"
-#include "components/search_engines/template_url_data.h"
 #include "components/search_engines/template_url_service.h"
 #include "components/security_state/core/security_state.h"
 #include "components/variations/scoped_variations_ids_provider.h"
@@ -41,9 +49,12 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/clipboard/clipboard.h"
 #include "ui/base/clipboard/test/test_clipboard.h"
+#include "ui/base/interaction/element_test_util.h"
+#include "ui/base/interaction/element_tracker.h"
 #include "ui/base/models/menu_model.h"
-#include "ui/base/ui_base_features.h"
+#include "ui/base/unowned_user_data/unowned_user_data_host.h"
 #include "ui/gfx/geometry/point.h"
+#include "ui/gfx/range/range.h"
 #include "url/gurl.h"
 
 namespace {
@@ -334,46 +345,6 @@ TEST_F(OmniboxPopupHandlerTest, SyncsDefaultSearchProviderPlaceholder) {
   handler_.reset();
 }
 
-TEST_F(OmniboxPopupHandlerTest, GetDefaultSearchProviderIcon) {
-  const std::string search_loupe =
-      features::IsRoundedIconsEnabled()
-          ? "//resources/cr_components/searchbox/icons/search_cr23.svg"
-          : "//resources/cr_components/searchbox/icons/search_cr23_old.svg";
-  EXPECT_EQ(GetDefaultSearchProviderIcon(nullptr, /*is_dark_mode=*/false),
-            search_loupe);
-  EXPECT_EQ(GetDefaultSearchProviderIcon(nullptr, /*is_dark_mode=*/true),
-            search_loupe);
-
-  // `TemplateURLServiceFactory` returns null in unit tests unless a testing
-  // factory is set, so build a real service with Google as the DSE.
-  TemplateURLServiceFactory::GetInstance()->SetTestingFactoryAndUse(
-      profile(),
-      base::BindRepeating(&TemplateURLServiceFactory::BuildInstanceFor));
-  auto* turl_service = TemplateURLServiceFactory::GetForProfile(profile());
-  ASSERT_TRUE(turl_service);
-  turl_service->Load();
-  TemplateURLData data;
-  data.SetShortName(u"Google");
-  data.SetKeyword(u"google.com");
-  data.SetURL("https://www.google.com/search?q={searchTerms}");
-  turl_service->SetUserSelectedDefaultSearchProvider(
-      turl_service->Add(std::make_unique<TemplateURL>(data)));
-
-#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
-  EXPECT_EQ(GetDefaultSearchProviderIcon(turl_service, /*is_dark_mode=*/false),
-            "//resources/cr_components/searchbox/icons/google_g_gradient.svg");
-  EXPECT_EQ(GetDefaultSearchProviderIcon(turl_service, /*is_dark_mode=*/true),
-            "//resources/cr_components/searchbox/icons/google_g_cr23.svg");
-#else
-  // Non-branded builds don't use the Google G icons, and this DSE has no
-  // favicon, so the search loupe is used.
-  EXPECT_EQ(GetDefaultSearchProviderIcon(turl_service, /*is_dark_mode=*/false),
-            search_loupe);
-  EXPECT_EQ(GetDefaultSearchProviderIcon(turl_service, /*is_dark_mode=*/true),
-            search_loupe);
-#endif
-}
-
 TEST_F(OmniboxPopupHandlerTest, OnSelectionChanged) {
   gfx::Range test_selection(1, 5);
   handler_->OnSelectionChanged(test_selection, 0, false);
@@ -465,6 +436,110 @@ TEST_F(OmniboxPopupHandlerTest, OnInputClearedSequenceGuard) {
   handler_->OnInputCleared(/*sequence_number=*/1);
   EXPECT_EQ(omnibox_controller->edit_model()->user_text(), u"");
   EXPECT_EQ(test_omnibox_view->GetText(), u"");
+
+  handler_.reset();
+}
+
+// Clearing a typed URL reruns autocomplete on empty text, dropping the stale
+// match (even after Escape already stopped autocomplete) so Enter can't open
+// it and the AI Mode button can show again.
+TEST_F(OmniboxPopupHandlerTest, OnInputClearedDropsTypedMatch) {
+  auto omnibox_controller = std::make_unique<OmniboxController>(
+      std::make_unique<TestOmniboxClient>());
+  auto test_omnibox_view =
+      std::make_unique<TestOmniboxView>(omnibox_controller.get());
+  OmniboxEditModel* model = omnibox_controller->edit_model();
+  model->set_view(test_omnibox_view.get());
+  testing::NiceMock<MockOmniboxPopupPage> local_page;
+  handler_ = std::make_unique<OmniboxPopupHandler>(
+      mojo::PendingReceiver<omnibox_popup::mojom::PageHandler>(),
+      local_page.BindAndGetRemote(), web_contents(), omnibox_controller.get());
+
+  test_omnibox_view->SetUserText(u"example.com");
+  model->StartAutocomplete(/*prevent_inline_autocomplete=*/false);
+  // Simulate closing the dropdown (e.g. pressing Escape) before clearing text.
+  omnibox_controller->StopAutocomplete(/*clear_result=*/true);
+  ASSERT_TRUE(model->CurrentMatch().destination_url.is_valid());
+  ASSERT_FALSE(AutocompleteMatch::IsSearchType(model->CurrentMatch().type));
+
+  handler_->OnInputCleared(/*sequence_number=*/0);
+
+  EXPECT_TRUE(model->user_input_in_progress());
+  EXPECT_EQ(std::u16string(), model->user_text());
+  EXPECT_EQ(std::u16string(), test_omnibox_view->GetText());
+  EXPECT_TRUE(
+      omnibox_controller->autocomplete_controller()->input().text().empty());
+  const AutocompleteMatch match = model->CurrentMatch();
+  EXPECT_FALSE(match.destination_url.is_valid());
+  EXPECT_TRUE(AutocompleteMatch::IsSearchType(match.type));
+
+  handler_.reset();
+}
+
+// After clearing typed text, Ctrl+Enter doesn't open a ".com" URL built from
+// the deleted input, even if `StopAutocomplete()` has not arrived yet.
+TEST_F(OmniboxPopupHandlerTest, OnInputClearedPreventsCtrlEnterNavigation) {
+  auto client = std::make_unique<TestOmniboxClient>();
+  auto* client_ptr = client.get();
+  auto omnibox_controller =
+      std::make_unique<OmniboxController>(std::move(client));
+  auto test_omnibox_view =
+      std::make_unique<TestOmniboxView>(omnibox_controller.get());
+  OmniboxEditModel* model = omnibox_controller->edit_model();
+  model->set_view(test_omnibox_view.get());
+  testing::NiceMock<MockOmniboxPopupPage> local_page;
+  handler_ = std::make_unique<OmniboxPopupHandler>(
+      mojo::PendingReceiver<omnibox_popup::mojom::PageHandler>(),
+      local_page.BindAndGetRemote(), web_contents(), omnibox_controller.get());
+
+  test_omnibox_view->SetUserText(u"google");
+  model->StartAutocomplete(/*prevent_inline_autocomplete=*/false);
+
+  handler_->OnInputCleared(/*sequence_number=*/0);
+
+  EXPECT_TRUE(omnibox_controller->autocomplete_controller()->result().empty());
+  EXPECT_CALL(*client_ptr, OnAutocompleteAccept(
+                               testing::_, testing::_, testing::_, testing::_,
+                               testing::_, testing::_, testing::_, testing::_,
+                               testing::_, testing::_, testing::_))
+      .Times(0);
+  model->OpenSelection(
+      OmniboxPopupSelection(OmniboxPopupSelection::kNoMatch,
+                            OmniboxPopupSelection::LineState::kCtrlEnter));
+
+  handler_.reset();
+}
+
+// Deleting the permanent text (when user input was not in progress) does not
+// rerun non-ZPS autocomplete, preserving the zero-prefix input.
+TEST_F(OmniboxPopupHandlerTest, OnInputClearedKeepsZeroSuggestInput) {
+  auto omnibox_controller = std::make_unique<OmniboxController>(
+      std::make_unique<TestOmniboxClient>());
+  auto test_omnibox_view =
+      std::make_unique<TestOmniboxView>(omnibox_controller.get());
+  OmniboxEditModel* model = omnibox_controller->edit_model();
+  model->set_view(test_omnibox_view.get());
+  testing::NiceMock<MockOmniboxPopupPage> local_page;
+  handler_ = std::make_unique<OmniboxPopupHandler>(
+      mojo::PendingReceiver<omnibox_popup::mojom::PageHandler>(),
+      local_page.BindAndGetRemote(), web_contents(), omnibox_controller.get());
+
+  AutocompleteInput zps_input(u"example.com", metrics::OmniboxEventProto::OTHER,
+                              ChromeAutocompleteSchemeClassifier(profile()));
+  zps_input.set_focus_type(metrics::OmniboxFocusType::INTERACTION_FOCUS);
+  model->SetAutocompleteInput(zps_input);
+  omnibox_controller->StartAutocomplete(zps_input);
+  ASSERT_FALSE(model->user_input_in_progress());
+  ASSERT_TRUE(
+      omnibox_controller->autocomplete_controller()->input().IsZeroSuggest());
+
+  handler_->OnInputCleared(/*sequence_number=*/0);
+
+  EXPECT_TRUE(model->user_input_in_progress());
+  EXPECT_EQ(std::u16string(), model->user_text());
+  EXPECT_TRUE(model->GetStateForTabSwitch().autocomplete_input.IsZeroSuggest());
+  EXPECT_TRUE(
+      omnibox_controller->autocomplete_controller()->input().IsZeroSuggest());
 
   handler_.reset();
 }
@@ -580,6 +655,66 @@ TEST_F(OmniboxPopupHandlerTest, OnPasteUpdatesEditModel) {
   mock_edit_model_ptr->set_view(nullptr);
   // Reset the handler to avoid dangling raw_ptr to the local
   // omnibox_controller.
+  handler_.reset();
+}
+
+TEST_F(OmniboxPopupHandlerTest, OnAcceptAdditionalTextSequenceGuard) {
+  auto omnibox_controller = std::make_unique<OmniboxController>(
+      std::make_unique<TestOmniboxClient>());
+  auto test_omnibox_view =
+      std::make_unique<TestOmniboxView>(omnibox_controller.get());
+  omnibox_controller->edit_model()->set_view(test_omnibox_view.get());
+  testing::NiceMock<MockOmniboxPopupPage> local_page;
+  handler_ = std::make_unique<OmniboxPopupHandler>(
+      mojo::PendingReceiver<omnibox_popup::mojom::PageHandler>(),
+      local_page.BindAndGetRemote(), web_contents(), omnibox_controller.get());
+
+  handler_->SetInputState("123", gfx::Range(3, 3),
+                          /*user_input_in_progress=*/true, /*full_url=*/"",
+                          /*is_focused=*/true, /*permanent_display_text=*/"",
+                          /*show_full_url=*/false,
+                          omnibox_popup::mojom::MatchesUpdate::kDefault,
+                          /*keyword_model=*/nullptr, /*is_tab_switch=*/false);
+  omnibox_controller->edit_model()->SetUserText(u"123");
+
+  // A call with stale sequence number 0 should be discarded.
+  handler_->OnAcceptAdditionalText("abc.com/123", /*sequence_number=*/0);
+  EXPECT_EQ(omnibox_controller->edit_model()->user_text(), u"123");
+  EXPECT_EQ(handler_->latest_selection(), gfx::Range(3, 3));
+
+  handler_.reset();
+}
+
+// Accepting the additional text in the WebUI updates the edit model's text, so
+// that e.g. switching tabs and back restores the accepted text rather than the
+// typed text.
+TEST_F(OmniboxPopupHandlerTest, OnAcceptAdditionalTextUpdatesEditModel) {
+  auto omnibox_controller = std::make_unique<OmniboxController>(
+      std::make_unique<TestOmniboxClient>());
+  auto test_omnibox_view =
+      std::make_unique<TestOmniboxView>(omnibox_controller.get());
+  OmniboxEditModel* model = omnibox_controller->edit_model();
+  model->set_view(test_omnibox_view.get());
+  testing::NiceMock<MockOmniboxPopupPage> local_page;
+  handler_ = std::make_unique<OmniboxPopupHandler>(
+      mojo::PendingReceiver<omnibox_popup::mojom::PageHandler>(),
+      local_page.BindAndGetRemote(), web_contents(), omnibox_controller.get());
+
+  model->SetUserText(u"123");
+  test_omnibox_view->SetWindowTextAndCaretPos(u"123", 3, false, false);
+
+  handler_->OnAcceptAdditionalText("abc.com/123", /*sequence_number=*/0);
+  EXPECT_EQ(model->user_text(), u"abc.com/123");
+  EXPECT_TRUE(model->user_input_in_progress());
+  EXPECT_EQ(test_omnibox_view->GetText(), u"abc.com/123");
+  EXPECT_EQ(test_omnibox_view->GetSelectionBounds(), gfx::Range(11, 11));
+  EXPECT_EQ(handler_->latest_selection(), gfx::Range(11, 11));
+
+  const OmniboxEditModel::State state = model->GetStateForTabSwitch();
+  EXPECT_EQ(state.user_text, u"abc.com/123");
+  EXPECT_TRUE(state.user_input_in_progress);
+
+  model->set_view(nullptr);
   handler_.reset();
 }
 
@@ -785,6 +920,98 @@ TEST_F(OmniboxPopupHandlerTest, OnCopyZeroSuggestUpdatesEditModel) {
       "Omnibox.FocusToCutOrCopyAllTextTime.ZeroSuggest", 1);
   histogram_tester.ExpectTotalCount(
       "Omnibox.FocusToCutOrCopyAllTextTime.ZeroSuggest.ByPageContext.OTHER", 1);
+
+  handler_.reset();
+}
+
+class TestBrowserElementsForPopup : public BrowserElements {
+ public:
+  DECLARE_SAFE_CAST_TARGET()
+  TestBrowserElementsForPopup(BrowserWindowInterface& browser,
+                              ui::ElementContext context)
+      : BrowserElements(browser), context_(context) {}
+  ~TestBrowserElementsForPopup() override = default;
+
+  ui::ElementContext GetContext() override { return context_; }
+
+ private:
+  const ui::ElementContext context_;
+};
+
+DEFINE_SAFE_CAST_TARGET(TestBrowserElementsForPopup)
+
+TEST_F(OmniboxPopupHandlerTest,
+       OnCutOrCopyEmitsUrlCopiedEventOnlyForFullValidUrl) {
+  TemplateURLServiceFactory::GetInstance()->SetTestingFactoryAndUse(
+      profile(),
+      base::BindRepeating(&TemplateURLServiceFactory::BuildInstanceFor));
+  AutocompleteClassifierFactory::GetInstance()->SetTestingFactory(
+      profile(),
+      base::BindRepeating(&AutocompleteClassifierFactory::BuildInstanceFor));
+
+  constexpr ui::ElementContext kTestContext =
+      ui::ElementContext::CreateFakeContextForTesting(1);
+  ui::UnownedUserDataHost user_data_host;
+  testing::NiceMock<MockBrowserWindowInterface> mock_browser;
+  ON_CALL(std::as_const(mock_browser), GetUnownedUserDataHost())
+      .WillByDefault(testing::ReturnRef(user_data_host));
+  ON_CALL(mock_browser, GetProfile()).WillByDefault(testing::Return(profile()));
+
+  TestBrowserElementsForPopup browser_elements(mock_browser, kTestContext);
+  ui::test::TestElement browser_view_element(kBrowserViewElementId,
+                                             kTestContext);
+  browser_view_element.Show();
+
+  TestLocationBarModel location_bar_model;
+  location_bar_model.set_url(GURL("https://example.com/path"));
+  TestLocationBar location_bar(/*command_updater=*/nullptr,
+                               &location_bar_model);
+  auto omnibox_controller =
+      std::make_unique<OmniboxController>(std::make_unique<ChromeOmniboxClient>(
+          &location_bar, &mock_browser, profile()));
+  omnibox_controller->edit_model()->ResetDisplayTexts();
+
+  testing::NiceMock<MockOmniboxPopupPage> local_page;
+  handler_ = std::make_unique<OmniboxPopupHandler>(
+      mojo::PendingReceiver<omnibox_popup::mojom::PageHandler>(),
+      local_page.BindAndGetRemote(), web_contents(), omnibox_controller.get());
+
+  handler_->SetInputState("https://example.com/path", gfx::Range(0, 0),
+                          /*user_input_in_progress=*/false, /*full_url=*/"",
+                          /*is_focused=*/true, /*permanent_display_text=*/"",
+                          /*show_full_url=*/false,
+                          omnibox_popup::mojom::MatchesUpdate::kDefault,
+                          /*keyword_model=*/nullptr, /*is_tab_switch=*/false);
+
+  std::vector<ui::ElementIdentifier> emitted_ids;
+  auto subscription =
+      ui::ElementTracker::GetElementTracker()
+          ->AddCustomEventInAnyContextCallback(
+              kOmniboxUrlCopiedEventId,
+              base::BindRepeating(
+                  [](std::vector<ui::ElementIdentifier>* ids,
+                     ui::ElementContext expected_context,
+                     ui::TrackedElement* element) {
+                    EXPECT_EQ(element->context(), expected_context);
+                    ids->push_back(element->identifier());
+                  },
+                  &emitted_ids, kTestContext));
+
+  // Full copy of the current-tab URL emits on `kBrowserViewElementId`.
+  handler_->OnCutOrCopy(/*sequence_number=*/1, /*is_cut=*/false,
+                        "https://example.com/path", gfx::Range(0, 24));
+  EXPECT_THAT(emitted_ids, testing::ElementsAre(kBrowserViewElementId));
+
+  // Partial selection copy of a valid URL prefix does not emit the event.
+  handler_->OnCutOrCopy(/*sequence_number=*/1, /*is_cut=*/false,
+                        "https://example.com/path", gfx::Range(0, 20));
+  EXPECT_EQ(emitted_ids.size(), 1u);
+
+  // Full copy of a typed search query does not emit the event.
+  omnibox_controller->edit_model()->SetUserText(u"how to bake bread");
+  handler_->OnCutOrCopy(/*sequence_number=*/1, /*is_cut=*/false,
+                        "how to bake bread", gfx::Range(0, 17));
+  EXPECT_EQ(emitted_ids.size(), 1u);
 
   handler_.reset();
 }

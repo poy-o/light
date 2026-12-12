@@ -6,6 +6,8 @@ package org.chromium.chrome.browser.actor.foreground_service;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
@@ -32,6 +34,7 @@ import android.os.Looper;
 
 import androidx.core.app.ServiceCompat;
 
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
@@ -46,9 +49,11 @@ import org.robolectric.shadows.ShadowLooper;
 
 import org.chromium.base.ContextUtils;
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.RobolectricUtil;
 import org.chromium.base.test.util.CallbackHelper;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
+import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.chrome.browser.actor.ActorKeyedService;
 import org.chromium.chrome.browser.actor.ActorKeyedServiceFactory;
 import org.chromium.chrome.browser.actor.ActorMetrics;
@@ -62,9 +67,12 @@ import org.chromium.chrome.browser.actor.notifications.ActorNotificationFactory;
 import org.chromium.chrome.browser.actor.notifications.ActorNotificationService;
 import org.chromium.chrome.browser.actor.ui.R;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.glic.GlicEnabling;
+import org.chromium.chrome.browser.glic.GlicEnablingJni;
 import org.chromium.chrome.browser.notifications.NotificationConstants;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileManager;
+import org.chromium.chrome.browser.profiles.ProfileManagerJni;
 import org.chromium.components.browser_ui.notifications.BaseNotificationManagerProxyFactory;
 import org.chromium.components.browser_ui.notifications.MockNotificationManagerProxy;
 import org.chromium.components.browser_ui.notifications.NotificationMetadata;
@@ -91,6 +99,7 @@ public class ActorForegroundServiceManagerTest {
     @Mock private Profile mProfile;
     @Mock private Notification mNotification;
     @Mock private Runnable mCancelCallback;
+    @Mock private GlicEnabling.Natives mGlicEnablingJniMock;
 
     private MockNotificationManagerProxy mMockNotificationManager;
     private ActorForegroundServiceManager mManager;
@@ -106,7 +115,9 @@ public class ActorForegroundServiceManagerTest {
     public void setUp() {
         ActorForegroundServiceController.setInstanceForTesting(mServiceController);
         ActorKeyedServiceFactory.setForTesting(mKeyedService);
+        GlicEnablingJni.setInstanceForTesting(mGlicEnablingJniMock);
         ProfileManager.resetForTesting();
+        ActorMetrics.resetForTesting();
         ActorForegroundServiceManager.setWaitTimeForTesting(0);
         mMockNotificationManager = spy(new MockNotificationManagerProxy());
         BaseNotificationManagerProxyFactory.setInstanceForTesting(mMockNotificationManager);
@@ -171,6 +182,12 @@ public class ActorForegroundServiceManagerTest {
         // Clear setup state and tasks
         shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS);
         mManager.resetForTesting();
+    }
+
+    @After
+    public void tearDown() {
+        ProfileManager.resetForTesting();
+        ActorMetrics.resetForTesting();
     }
 
     @Test
@@ -266,6 +283,109 @@ public class ActorForegroundServiceManagerTest {
 
         ProfileManager.onProfileDestroyed(mProfile);
         verify(mKeyedService, atLeastOnce()).removeObserver(mManager);
+    }
+
+    @Test
+    @Config(sdk = Build.VERSION_CODES.TIRAMISU)
+    public void testOnProfileAdded_EligibleProfile_RecordsStartupPermissionOnce() {
+        when(mGlicEnablingJniMock.isEnabledForProfile(mProfile)).thenReturn(true);
+        HistogramWatcher watcher =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecord(
+                                ActorMetrics.ACTOR_NOTIFICATION_PERMISSION_STATE_STARTUP,
+                                ActorMetrics.ActorNotificationPermissionState.ENABLED)
+                        .expectNoRecords(
+                                ActorMetrics.ACTOR_NOTIFICATION_PERMISSION_REQUEST_COUNT_STARTUP)
+                        .build();
+
+        ProfileManager.onProfileAdded(mProfile);
+        ProfileManager.onProfileAdded(mProfile);
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        watcher.assertExpected();
+    }
+
+    @Test
+    public void testInitialize_PreloadedEligibleProfile_RecordsStartupPermissionOnce() {
+        ActorForegroundServiceManager.resetInstanceForTesting();
+        ProfileManager.Natives profileManagerJni = mock(ProfileManager.Natives.class);
+        ProfileManagerJni.setInstanceForTesting(profileManagerJni);
+        when(profileManagerJni.getLoadedProfiles()).thenReturn(Collections.singletonList(mProfile));
+        when(mGlicEnablingJniMock.isEnabledForProfile(mProfile)).thenReturn(true);
+        HistogramWatcher watcher =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecord(
+                                ActorMetrics.ACTOR_NOTIFICATION_PERMISSION_STATE_STARTUP,
+                                ActorMetrics.ActorNotificationPermissionState.ENABLED)
+                        .expectNoRecords(
+                                ActorMetrics.ACTOR_NOTIFICATION_PERMISSION_REQUEST_COUNT_STARTUP)
+                        .build();
+
+        ActorForegroundServiceManager.initialize();
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        try {
+            watcher.assertExpected();
+        } finally {
+            ActorForegroundServiceManager.resetInstanceForTesting();
+        }
+    }
+
+    @Test
+    public void testOnProfileAdded_IneligibleThenEligibleProfile_RecordsStartupPermissionOnce() {
+        Profile eligibleProfile = mock(Profile.class);
+        when(eligibleProfile.isOffTheRecord()).thenReturn(false);
+        when(mGlicEnablingJniMock.isEnabledForProfile(mProfile)).thenReturn(false);
+        when(mGlicEnablingJniMock.isEnabledForProfile(eligibleProfile)).thenReturn(true);
+        HistogramWatcher watcher =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecord(
+                                ActorMetrics.ACTOR_NOTIFICATION_PERMISSION_STATE_STARTUP,
+                                ActorMetrics.ActorNotificationPermissionState.ENABLED)
+                        .expectNoRecords(
+                                ActorMetrics.ACTOR_NOTIFICATION_PERMISSION_REQUEST_COUNT_STARTUP)
+                        .build();
+
+        ProfileManager.onProfileAdded(mProfile);
+        RobolectricUtil.runAllBackgroundAndUi();
+        ProfileManager.onProfileAdded(eligibleProfile);
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        watcher.assertExpected();
+    }
+
+    @Test
+    public void testOnProfileAdded_OffTheRecordProfile_DoesNotRecordStartupPermission() {
+        when(mProfile.isOffTheRecord()).thenReturn(true);
+        when(mGlicEnablingJniMock.isEnabledForProfile(mProfile)).thenReturn(true);
+        HistogramWatcher watcher =
+                HistogramWatcher.newBuilder()
+                        .expectNoRecords(ActorMetrics.ACTOR_NOTIFICATION_PERMISSION_STATE_STARTUP)
+                        .expectNoRecords(
+                                ActorMetrics.ACTOR_NOTIFICATION_PERMISSION_REQUEST_COUNT_STARTUP)
+                        .build();
+
+        ProfileManager.onProfileAdded(mProfile);
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        watcher.assertExpected();
+    }
+
+    @Test
+    public void testOnProfileAdded_IneligibleProfile_DoesNotRecordStartupPermission() {
+        when(mGlicEnablingJniMock.isEnabledForProfile(mProfile)).thenReturn(false);
+        HistogramWatcher watcher =
+                HistogramWatcher.newBuilder()
+                        .expectNoRecords(ActorMetrics.ACTOR_NOTIFICATION_PERMISSION_STATE_STARTUP)
+                        .expectNoRecords(
+                                ActorMetrics.ACTOR_NOTIFICATION_PERMISSION_REQUEST_COUNT_STARTUP)
+                        .build();
+
+        ProfileManager.onProfileAdded(mProfile);
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        verify(mGlicEnablingJniMock).isEnabledForProfile(mProfile);
+        watcher.assertExpected();
     }
 
     @Test
@@ -427,23 +547,48 @@ public class ActorForegroundServiceManagerTest {
 
     @Test
     public void testOnPiPToTabTransition_UpdateForegroundServiceSkipped() {
-        mManager.setKeyedServiceForTesting(mKeyedService);
+        MockNotificationManagerProxy mockNotificationManager = new MockNotificationManagerProxy();
+        BaseNotificationManagerProxyFactory.setInstanceForTesting(mockNotificationManager);
+        ActorNotificationService realNotificationService =
+                new ActorNotificationService(mKeyedService);
+        try {
+            mManager.setNotificationServiceForTesting(realNotificationService);
+            Set<Integer> tabIds = Collections.singleton(10);
+            when(mTask.getTabs()).thenReturn(tabIds);
+            when(mTask.getTitle()).thenReturn("Test Task");
 
-        when(mServiceController.isActivityVisibleForTabs(any())).thenReturn(false);
-        mManager.onTaskStateChanged(1, ActorTaskState.ACTING);
-        ShadowLooper.idleMainLooper();
+            mManager.onTaskStateChanged(1, ActorTaskState.ACTING);
+            ShadowLooper.idleMainLooper();
 
-        verify(mServiceController).startOrUpdateForegroundService(eq(1), eq(mNotification));
+            assertFalse(
+                    "Task tabs should not be visible initially.",
+                    mManager.isActivityVisibleForTask(1));
+            ArgumentCaptor<Notification> notificationCaptor =
+                    ArgumentCaptor.forClass(Notification.class);
+            verify(mServiceController)
+                    .startOrUpdateForegroundService(eq(1), notificationCaptor.capture());
+            Notification initialNotification = notificationCaptor.getValue();
+            assertNotNull(initialNotification);
 
-        clearInvocations(mServiceController);
-        when(mServiceController.isConnected()).thenReturn(true);
+            clearInvocations(mServiceController);
 
-        when(mServiceController.isActivityVisibleForTabs(any())).thenReturn(true);
-        mManager.onTaskStateChanged(1, ActorTaskState.ACTING);
-        ShadowLooper.idleMainLooper();
+            when(mServiceController.isActivityVisibleForTabs(tabIds)).thenReturn(true);
+            mManager.onTaskStateChanged(1, ActorTaskState.ACTING);
+            ShadowLooper.idleMainLooper();
 
-        // Should skip updating foreground service when notification state doesn't change.
-        verify(mServiceController, never()).startOrUpdateForegroundService(anyInt(), any());
+            verify(mServiceController, atLeastOnce()).isActivityVisibleForTabs(tabIds);
+            assertTrue(
+                    "Task tabs should be visible after returning to the tab.",
+                    mManager.isActivityVisibleForTask(1));
+            assertSame(
+                    initialNotification,
+                    realNotificationService.getForegroundNotification(
+                            mTask, /* isTabVisible= */ true, /* isWarning= */ false));
+            verify(mServiceController, never()).startOrUpdateForegroundService(anyInt(), any());
+        } finally {
+            realNotificationService.clearAll();
+            BaseNotificationManagerProxyFactory.setInstanceForTesting(null);
+        }
     }
 
     @Test
@@ -1511,6 +1656,26 @@ public class ActorForegroundServiceManagerTest {
         when(mTask.isExperimentalTriggering()).thenReturn(true);
         assertTrue(mManager.isActivityVisibleForTask(taskId));
         verify(mServiceController).isActivityVisibleForTabsIncludingNtp(Collections.singleton(42));
+    }
+
+    @Test
+    public void testIsActivityVisibleForTask_TaskRemoved_UsesCachedExperimentalTriggering() {
+        int taskId = 1;
+        when(mNotificationService.getTask(taskId)).thenReturn(null);
+        when(mServiceController.isActivityVisibleForTabs(Collections.emptySet())).thenReturn(true);
+        when(mServiceController.isActivityVisibleForTabsIncludingNtp(Collections.emptySet()))
+                .thenReturn(true);
+
+        when(mNotificationService.isExperimentalTriggeringForTask(taskId)).thenReturn(null);
+        assertFalse(mManager.isActivityVisibleForTask(taskId));
+
+        when(mNotificationService.isExperimentalTriggeringForTask(taskId)).thenReturn(false);
+        assertTrue(mManager.isActivityVisibleForTask(taskId));
+        verify(mServiceController).isActivityVisibleForTabs(Collections.emptySet());
+
+        when(mNotificationService.isExperimentalTriggeringForTask(taskId)).thenReturn(true);
+        assertTrue(mManager.isActivityVisibleForTask(taskId));
+        verify(mServiceController).isActivityVisibleForTabsIncludingNtp(Collections.emptySet());
     }
 
     @Test

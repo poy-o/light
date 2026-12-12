@@ -4,6 +4,8 @@
 
 #include "chrome/browser/launchpad/tasks_store.h"
 
+#include <optional>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -26,6 +28,21 @@ void TasksStore::AddAllTasks(base::span<const LaunchpadTask> tasks,
     entries_.Put(task.id, task);
   }
   std::move(callback).Run(true);
+}
+
+void TasksStore::UpdateTaskStatus(std::string_view task_id,
+                                  LaunchpadTask::Status status,
+                                  UpdateStatusCallback callback) {
+  if (task_id.empty()) {
+    std::move(callback).Run(std::nullopt);
+    return;
+  }
+  auto it = entries_.Peek(task_id);
+  if (it == entries_.end()) {
+    std::move(callback).Run(std::nullopt);
+    return;
+  }
+  std::move(callback).Run(std::exchange(it->second.status, status));
 }
 
 void TasksStore::Clear(base::OnceClosure callback) {

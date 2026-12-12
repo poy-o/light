@@ -5,6 +5,7 @@
 #ifndef COMPONENTS_OPTIMIZATION_GUIDE_CORE_MODEL_EXECUTION_MANIFEST_BROKER_ASSET_LEDGER_H_
 #define COMPONENTS_OPTIMIZATION_GUIDE_CORE_MODEL_EXECUTION_MANIFEST_BROKER_ASSET_LEDGER_H_
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
@@ -12,6 +13,7 @@
 #include "base/containers/flat_map.h"
 #include "base/files/file_path.h"
 #include "base/memory/raw_ref.h"
+#include "base/time/time.h"
 #include "base/values.h"
 #include "base/version.h"
 #include "components/optimization_guide/core/model_execution/manifest_broker/manifest.h"
@@ -24,6 +26,11 @@
 class PrefService;
 
 namespace optimization_guide {
+
+// Initial and maximum per-component retry backoff delays after a failed
+// foreground download attempt.
+inline constexpr base::TimeDelta kInitialDownloadRetryDelay = base::Minutes(5);
+inline constexpr base::TimeDelta kMaxDownloadRetryDelay = base::Hours(6);
 
 // Persists component contexts and base model installation history in prefs.
 class AssetLedger {
@@ -46,6 +53,37 @@ class AssetLedger {
     kUninstalling,
   };
 
+  // Tracks per-component exponential backoff (`kInitialDownloadRetryDelay` up
+  // to `kMaxDownloadRetryDelay`) after failed foreground downloads, while
+  // ensuring downloads interrupted by a metered connection change do not arm
+  // failure backoff.
+  class DownloadRetryBackoff {
+   public:
+    DownloadRetryBackoff() = default;
+
+    // Whether the component is currently within a retry backoff window.
+    bool IsActive() const;
+    base::TimeTicks next_retry_time() const { return next_retry_time_; }
+
+    void OnDownloadStarted();
+    void OnMeteredConnectionChanged(bool is_downloading);
+
+    // Updates backoff state after an incomplete foreground download finishes.
+    // Returns true if the download was interrupted by a temporary metered
+    // transition and should be retried immediately now that the connection is
+    // unmetered again.
+    bool OnDownloadIncomplete(bool is_connection_metered);
+
+    // Clears any pending retry backoff and resets the retry delay to
+    // `kInitialDownloadRetryDelay`.
+    void Reset();
+
+   private:
+    base::TimeTicks next_retry_time_;
+    base::TimeDelta current_retry_delay_ = kInitialDownloadRetryDelay;
+    bool interrupted_by_metered_change_ = false;
+  };
+
   // Current state of a component.
   struct ComponentContext {
     ComponentContext();
@@ -62,6 +100,9 @@ class AssetLedger {
     // Whether `requested_version_` holds a real version string rather than
     // being empty or holding the "uninstalling" cleanup sentinel.
     bool HasValidRequestedVersion() const;
+    // Whether the component is in a settled state where the factory should be
+    // notified of its current `AssetState`.
+    bool ShouldNotifyFactory() const;
     // Returns an AssetState for whether we have the target_version.
     ManifestSolutionFactory::AssetState AsAssetState(
         const std::string& target_version) const;
@@ -73,23 +114,26 @@ class AssetLedger {
     }
 
     std::string asset_id() const { return asset_id_; }
+    OnDeviceBaseModel base_model() const { return base_model_; }
     std::string requested_version() const { return requested_version_; }
     ModelInstallState install_state() const { return install_state_; }
     ComponentState state() const { return state_; }
     std::optional<base::FilePath> install_dir() const { return install_dir_; }
-    bool passive_registration_logged() const {
-      return passive_registration_logged_;
-    }
-    void set_passive_registration_logged() {
-      passive_registration_logged_ = true;
-    }
+    const DownloadRetryBackoff& retry_backoff() const { return retry_backoff_; }
+    DownloadRetryBackoff& retry_backoff() { return retry_backoff_; }
+    // Marks `mode` (a `ManifestAssetManager::RegistrationMode` value) as
+    // logged for the current registration. Returns true if it had not been
+    // logged since the last `SetRegistering()`.
+    bool MarkRegistrationModeLogged(int mode);
 
     mojom::BrokerAssetState ToBrokerAssetState() const;
     mojom::BrokerAssetInfoPtr ToBrokerAssetInfo(
         const proto::OnDemandComponent* target) const;
 
-    // Sets the ID used in the current manifest for this asset.
+    // Sets the ID and base model enum used in the current manifest for this
+    // asset.
     void SetAssetId(const std::string& asset_id);
+    void SetBaseModel(OnDeviceBaseModel base_model);
 
     // ComponentState transitions methods:
     // Resets the context after the component was uninstalled (or unregistered by
@@ -108,6 +152,7 @@ class AssetLedger {
    private:
     // Persistent state (saved to prefs)
     std::string asset_id_;  // Associated asset ID from manifest.
+    OnDeviceBaseModel base_model_ = OnDeviceBaseModel::kUnknown;
     std::string requested_version_;
     ModelInstallState install_state_ = ModelInstallState::kNeverInstalled;
 
@@ -117,9 +162,11 @@ class AssetLedger {
     std::optional<base::Version> version_;
     Manifest::UninstallReason uninstall_reason_ =
         Manifest::UninstallReason::kUnknown;
-    // Components registered passively stay `kRegistered` and this flag is
-    // needed to prevent repeated logs of their registration mode.
-    bool passive_registration_logged_ = false;
+    // Bitmask of `ManifestAssetManager::RegistrationMode` values logged since
+    // the last `SetRegistering()` to prevent duplicate histogram emissions
+    // across retries or `UpdateRegistrations()` passes.
+    uint8_t logged_registration_modes_ = 0;
+    DownloadRetryBackoff retry_backoff_;
   };
 
   explicit AssetLedger(PrefService& local_state);

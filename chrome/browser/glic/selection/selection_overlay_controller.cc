@@ -13,6 +13,7 @@
 #include "base/containers/to_vector.h"
 #include "base/feature_list.h"
 #include "base/files/file_path.h"
+#include "base/functional/callback_helpers.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/user_metrics.h"
 #include "base/metrics/user_metrics_action.h"
@@ -22,19 +23,32 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
 #include "chrome/browser/actor/actor_keyed_service.h"
+#include "chrome/browser/dictation/callback_target.h"
+#include "chrome/browser/dictation/dictation_keyed_service.h"
+#include "chrome/browser/dictation/metrics.h"
+#include "chrome/browser/dictation/noop_session_ui.h"
+#include "chrome/browser/dictation/session_controller.h"
+#include "chrome/browser/dictation/session_state.h"
+#include "chrome/browser/dictation/session_ui.h"
+#include "chrome/browser/dictation/session_ui_delegate.h"
+#include "chrome/browser/dictation/stream_provider.h"
 #include "chrome/browser/download/download_prefs.h"
 #include "chrome/browser/glic/common/glic_locked_fullscreen.h"
 #include "chrome/browser/glic/glic_pref_names.h"
 #include "chrome/browser/glic/glic_selection_observer.h"
 #include "chrome/browser/glic/glic_warming_checks.h"
+#include "chrome/browser/glic/host/context/glic_page_context_fetcher.h"
+#include "chrome/browser/glic/host/context/glic_sharing_utils.h"
 #include "chrome/browser/glic/host/context/glic_tab_data.h"
 #include "chrome/browser/glic/host/glic.mojom.h"
 #include "chrome/browser/glic/public/context/glic_sharing_manager.h"
 #include "chrome/browser/glic/public/features.h"
+#include "chrome/browser/glic/public/glic_feature.h"
 #include "chrome/browser/glic/public/glic_invoke_options.h"
 #include "chrome/browser/glic/public/glic_keyed_service.h"
 #include "chrome/browser/glic/public/glic_keyed_service_factory.h"
 #include "chrome/browser/glic/public/glic_passkeys.h"
+#include "chrome/browser/glic/public/glic_provider_spec.h"
 #include "chrome/browser/glic/public/glic_side_panel_coordinator.h"
 #include "chrome/browser/glic/selection/gemini_prompt_endpoint.h"
 #include "chrome/browser/glic/selection/quick_answers_tool.h"
@@ -56,6 +70,7 @@
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/webui/webui_embedding_context.h"
 #include "chrome/common/chrome_features.h"
+#include "chrome/common/pref_names.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/content_settings/core/common/content_settings_types.h"
@@ -89,6 +104,14 @@
 #include "ui/views/controls/webview/webview.h"
 #include "ui/views/focus/focus_manager.h"
 #include "url/gurl.h"
+
+#if BUILDFLAG(ENTERPRISE_DATA_CONTROLS)
+#include "chrome/browser/enterprise/data_controls/chrome_rules_service.h"
+#endif
+
+#if BUILDFLAG(ENTERPRISE_SCREENSHOT_PROTECTION)
+#include "chrome/browser/enterprise/data_protection/data_protection_navigation_controller.h"
+#endif
 
 // TODO(http://b/485358530): Consider `OverlayBaseController::State` to the
 // mojom file so the << operator is auto generated.
@@ -224,7 +247,8 @@ constexpr base::TimeDelta kSurroundingTextTimeout = base::Seconds(1);
 selection::SelectedRegionPtr CreateRegionFromBounds(gfx::Rect selection_bounds,
                                                     const gfx::Rect& tab_bounds,
                                                     bool apply_padding) {
-  if (selection_bounds.IsEmpty() || tab_bounds.IsEmpty()) {
+  if (selection_bounds.IsEmpty() || tab_bounds.IsEmpty() ||
+      !tab_bounds.Intersects(selection_bounds)) {
     return nullptr;
   }
 
@@ -323,9 +347,132 @@ bool WouldCapDownscaleCapture(
          view_size_pixels.height() > max_height;
 }
 
+// Custom `SessionUi` for voice input inside the Glic selection overlay.
+// Suppresses the default browser-level floating bubble, tab indicator, and
+// OS-wide global hotkey while subscribing to dictation session state changes,
+// errors, and audio level updates.
+class SelectionOverlaySessionUi final : public dictation::NoopSessionUi {
+ public:
+  SelectionOverlaySessionUi(
+      tabs::TabInterface& tab,
+      dictation::SessionUiDelegate& delegate,
+      base::RepeatingCallback<void(dictation::SessionState)> on_state_changed);
+  ~SelectionOverlaySessionUi() override;
+
+  // dictation::SessionUi:
+  void OnError(StreamType stream_type,
+               dictation::StreamErrorReason reason) override;
+  void UpdateAudioLevel(float audio_level) override;
+
+ private:
+  base::CallbackListSubscription state_changed_subscription_;
+};
+
+SelectionOverlaySessionUi::SelectionOverlaySessionUi(
+    tabs::TabInterface& tab,
+    dictation::SessionUiDelegate& delegate,
+    base::RepeatingCallback<void(dictation::SessionState)> on_state_changed)
+    : dictation::NoopSessionUi(tab, delegate),
+      state_changed_subscription_(delegate.AddSessionStateChangedCallback(
+          std::move(on_state_changed))) {}
+
+SelectionOverlaySessionUi::~SelectionOverlaySessionUi() = default;
+
+void SelectionOverlaySessionUi::OnError(StreamType stream_type,
+                                        dictation::StreamErrorReason reason) {
+  if (stream_type == StreamType::kAttached) {
+    controller().FinalizeAndShutdown(
+        dictation::DictationStreamEndTrigger::kShutdown);
+  }
+}
+
+void SelectionOverlaySessionUi::UpdateAudioLevel(float audio_level) {
+  // TODO(crbug.com/485358530): Forward `audio_level` to the selection overlay
+  // WebUI waveform once audio-reactive UI is implemented.
+}
+
 }  // namespace
 
 DEFINE_USER_DATA(SelectionOverlayController);
+
+class SelectionOverlayController::ActiveVoiceSession
+    : public selection::VoiceInputSession {
+ public:
+  ActiveVoiceSession(
+      mojo::PendingReceiver<selection::VoiceInputSession> receiver,
+      mojo::PendingRemote<selection::VoiceInputClient> client,
+      base::OnceClosure on_disconnect)
+      : receiver_(this, std::move(receiver)), client_(std::move(client)) {
+    receiver_.set_disconnect_handler(std::move(on_disconnect));
+  }
+
+  ~ActiveVoiceSession() override {
+    Cancel(/*notify_client=*/false,
+           dictation::DictationStreamEndTrigger::kDestructor);
+  }
+
+  bool IsActive() const {
+    return dictation_session_ &&
+           dictation_session_->GetState() != dictation::SessionState::kEnded;
+  }
+
+  dictation::SessionController* dictation_session() const {
+    return dictation_session_.get();
+  }
+
+  base::WeakPtr<ActiveVoiceSession> GetWeakPtr() {
+    return weak_factory_.GetWeakPtr();
+  }
+
+  void AttachDictationSession(
+      base::WeakPtr<dictation::SessionController> dictation_session) {
+    dictation_session_ = std::move(dictation_session);
+  }
+
+  void Cancel(bool notify_client,
+              dictation::DictationStreamEndTrigger trigger) {
+    receiver_.reset();
+    if (auto dictation_session = std::exchange(dictation_session_, nullptr)) {
+      dictation_session->EndSessionSynchronously(trigger);
+    }
+    if (notify_client && client_.is_bound()) {
+      client_->OnCancelled();
+    }
+    client_.reset();
+  }
+
+  void OnDictationEnded() {
+    receiver_.reset();
+    dictation_session_.reset();
+    if (client_.is_bound()) {
+      client_->OnCancelled();
+    }
+    client_.reset();
+  }
+
+  void Complete(std::u16string transcript) {
+    receiver_.reset();
+    dictation_session_.reset();
+    if (client_.is_bound()) {
+      client_->OnTranscribed(base::UTF16ToUTF8(transcript));
+    }
+    client_.reset();
+  }
+
+  // `selection::VoiceInputSession`:
+  void Stop() override {
+    if (dictation_session_ && dictation_session_->attached_stream_provider()) {
+      dictation_session_->FinalizeAndShutdown(
+          dictation::DictationStreamEndTrigger::kDoneButton);
+    }
+  }
+
+ private:
+  mojo::Receiver<selection::VoiceInputSession> receiver_;
+  mojo::Remote<selection::VoiceInputClient> client_;
+  base::WeakPtr<dictation::SessionController> dictation_session_;
+  base::WeakPtrFactory<ActiveVoiceSession> weak_factory_{this};
+};
 
 SelectionOverlayController::SelectedRegionData::SelectedRegionData(
     selection::SelectedRegionPtr region)
@@ -341,10 +488,18 @@ SelectionOverlayController::SelectedRegionData::operator=(
 SelectionOverlayController::SelectedRegionData::~SelectedRegionData() = default;
 
 SelectionOverlayController::Session::Session(
-    selection::SelectionOverlayPageHandler* handler)
-    : receiver(handler) {}
+    SelectionOverlayController* controller)
+    : receiver(controller)
+#if BUILDFLAG(ENTERPRISE_DATA_CONTROLS)
+      ,
+      data_controls_rules_observation(controller)
+#endif
+{
+}
 
-SelectionOverlayController::Session::~Session() = default;
+SelectionOverlayController::Session::~Session() {
+  voice_session.reset();
+}
 
 SelectionOverlayController::SelectionOverlayController(
     tabs::TabInterface* tab,
@@ -382,6 +537,12 @@ SelectionOverlayController::SelectionOverlayController(
   SetOnEscCallback(base::BindRepeating(
       [](base::WeakPtr<SelectionOverlayController> controller) {
         if (controller && controller->IsOverlayShowing()) {
+          if (controller->IsVoiceInputActive()) {
+            controller->CancelVoiceInputInternal(
+                /*notify_client=*/true,
+                dictation::DictationStreamEndTrigger::kEscapeKey);
+            return true;
+          }
           controller->Close(CloseReason::kEscapeKeyPress);
           return true;
         }
@@ -416,6 +577,8 @@ void SelectionOverlayController::WillDetach(
 }
 
 void SelectionOverlayController::WillDeactivate(tabs::TabInterface* tab) {
+  CancelVoiceInputInternal(/*notify_client=*/true,
+                           dictation::DictationStreamEndTrigger::kFocusChange);
   if (state() == State::kOff) {
     prewarmer_.Cancel();
   }
@@ -430,6 +593,116 @@ void SelectionOverlayController::ObserveActiveTabChanges() {
   session_->active_tab_subscription = window->RegisterActiveTabDidChange(
       base::BindRepeating(&SelectionOverlayController::OnActiveTabChanged,
                           session_weak_factory_.GetWeakPtr()));
+}
+
+void SelectionOverlayController::ObserveWindowActivation() {
+  BrowserWindowInterface* window = tab_->GetBrowserWindowInterface();
+  if (!window) {
+    session_->window_inactive_subscription = base::CallbackListSubscription();
+    return;
+  }
+  session_->window_inactive_subscription =
+      window->RegisterDidBecomeInactive(base::BindRepeating(
+          &SelectionOverlayController::OnBrowserDidBecomeInactive,
+          session_weak_factory_.GetWeakPtr()));
+}
+
+void SelectionOverlayController::OnBrowserDidBecomeInactive(
+    BrowserWindowInterface* window) {
+  CancelVoiceInputInternal(/*notify_client=*/true,
+                           dictation::DictationStreamEndTrigger::kFocusChange);
+}
+
+void SelectionOverlayController::ObserveDictationAvailability() {
+  session_->dictation_onboarding_pref_registrar.Reset();
+  auto* service = dictation::DictationKeyedService::Get(tab_->GetProfile());
+  if (!service) {
+    session_->dictation_availability_subscription =
+        base::CallbackListSubscription();
+    return;
+  }
+  session_->dictation_availability_subscription =
+      service->AddAvailabilityChangedCallback(
+          base::IgnoreArgs<bool>(base::BindRepeating(
+              &SelectionOverlayController::UpdateVoiceInputAvailability,
+              session_weak_factory_.GetWeakPtr())));
+  if (pref_service_) {
+    session_->dictation_onboarding_pref_registrar.Init(pref_service_);
+    session_->dictation_onboarding_pref_registrar.Add(
+        ::prefs::kPrefDictationOnboardingCompleted,
+        base::BindRepeating(
+            &SelectionOverlayController::UpdateVoiceInputAvailability,
+            session_weak_factory_.GetWeakPtr()));
+  }
+}
+
+void SelectionOverlayController::UpdateVoiceInputAvailability() {
+  const bool available = IsVoiceInputAvailable();
+  if (!available) {
+    CancelVoiceInputInternal(/*notify_client=*/true,
+                             dictation::DictationStreamEndTrigger::kShutdown);
+  }
+  if (session_->page) {
+    session_->page->SetVoiceInputAvailable(available);
+  }
+}
+
+bool SelectionOverlayController::IsVoiceInputAvailable() const {
+  if (!base::FeatureList::IsEnabled(features::kGlicSelectionOverlayPromptBox)) {
+    return false;
+  }
+  if (!pref_service_ ||
+      !pref_service_->GetBoolean(::prefs::kPrefDictationOnboardingCompleted)) {
+    return false;
+  }
+  auto* service = dictation::DictationKeyedService::Get(tab_->GetProfile());
+  return service && service->IsEnabledAndReady();
+}
+
+bool SelectionOverlayController::IsVoiceInputActive() const {
+  return session_->voice_session && session_->voice_session->IsActive();
+}
+
+bool SelectionOverlayController::IsVoiceInputActiveForTesting() const {
+  return IsVoiceInputActive();
+}
+
+dictation::SessionController*
+SelectionOverlayController::GetVoiceInputSessionForTesting() const {
+  return session_->voice_session ? session_->voice_session->dictation_session()
+                                 : nullptr;
+}
+
+void SelectionOverlayController::CancelVoiceInputInternal(
+    bool notify_client,
+    dictation::DictationStreamEndTrigger trigger) {
+  auto voice_session = std::exchange(session_->voice_session, nullptr);
+  if (!voice_session) {
+    return;
+  }
+  voice_session->Cancel(notify_client, trigger);
+}
+
+void SelectionOverlayController::OnVoiceInputComplete(
+    base::WeakPtr<ActiveVoiceSession> active_session,
+    std::u16string transcript) {
+  if (!active_session ||
+      session_->voice_session.get() != active_session.get()) {
+    return;
+  }
+  auto voice_session = std::exchange(session_->voice_session, nullptr);
+  voice_session->Complete(std::move(transcript));
+}
+
+void SelectionOverlayController::OnVoiceSessionStateChanged(
+    base::WeakPtr<ActiveVoiceSession> active_session,
+    dictation::SessionState state) {
+  if (state != dictation::SessionState::kEnded || !active_session ||
+      session_->voice_session.get() != active_session.get()) {
+    return;
+  }
+  auto voice_session = std::exchange(session_->voice_session, nullptr);
+  voice_session->OnDictationEnded();
 }
 
 void SelectionOverlayController::OnActiveTabChanged(
@@ -460,6 +733,47 @@ void SelectionOverlayController::ObservePageContextEligibility() {
           &SelectionOverlayController::OnPageContextEligibilityChanged,
           session_weak_factory_.GetWeakPtr()));
 }
+
+void SelectionOverlayController::ObserveDlpPolicyChanges() {
+#if BUILDFLAG(ENTERPRISE_SCREENSHOT_PROTECTION)
+  if (auto* controller =
+          enterprise_data_protection::DataProtectionNavigationController::From(
+              tab_)) {
+    session_->screenshot_allowed_subscription =
+        controller->RegisterScreenshotAllowedUpdatedCallback(
+            base::BindRepeating(
+                &SelectionOverlayController::OnScreenshotAllowedUpdated,
+                session_weak_factory_.GetWeakPtr()));
+  } else {
+    session_->screenshot_allowed_subscription =
+        base::CallbackListSubscription();
+  }
+#endif
+#if BUILDFLAG(ENTERPRISE_DATA_CONTROLS)
+  session_->data_controls_rules_observation.Reset();
+  if (auto* rules_service =
+          data_controls::ChromeRulesServiceFactory::GetInstance()
+              ->GetForBrowserContext(tab_->GetProfile())) {
+    session_->data_controls_rules_observation.Observe(rules_service);
+  }
+#endif
+}
+
+#if BUILDFLAG(ENTERPRISE_SCREENSHOT_PROTECTION)
+void SelectionOverlayController::OnScreenshotAllowedUpdated(bool allowed) {
+  if (!allowed) {
+    CloseOnDlpBlock();
+  }
+}
+#endif
+
+#if BUILDFLAG(ENTERPRISE_DATA_CONTROLS)
+void SelectionOverlayController::OnRulesUpdated() {
+  if (IsBlockedByDlpPolicy()) {
+    CloseOnDlpBlock();
+  }
+}
+#endif
 
 void SelectionOverlayController::OnSidePanelStateChanged(
     GlicSidePanelCoordinator::State state) {
@@ -553,6 +867,8 @@ bool SelectionOverlayController::IsSidePanelOpen() const {
 void SelectionOverlayController::TabDeactivated(tabs::TabInterface* tab) {
   // Time spent in the background is not render latency, so drop the sample.
   session_->show_requested_time = base::TimeTicks();
+  CancelVoiceInputInternal(/*notify_client=*/true,
+                           dictation::DictationStreamEndTrigger::kFocusChange);
   if (state() == State::kBackground) {
     return;
   }
@@ -797,7 +1113,10 @@ void SelectionOverlayController::CaptureRegion(
   }
   // When the small chip or overlay prompt box is enabled, pre-select the tab's
   // current text selection.
-  if (base::FeatureList::IsEnabled(features::kGlicSelectionSmallChip) ||
+  Profile* profile =
+      Profile::FromBrowserContext(web_contents->GetBrowserContext());
+  if (GetGlicProviderSpec(profile).SupportsFeature(
+          GlicFeature::kSelectionSmallChip) ||
       base::FeatureList::IsEnabled(features::kGlicSelectionOverlayPromptBox)) {
     if (auto* selection_observer = GlicSelectionObserver::From(tab)) {
       if (std::optional<gfx::Rect> bounds =
@@ -829,6 +1148,9 @@ void SelectionOverlayController::CaptureRegion(
 }
 
 bool SelectionOverlayController::CanStartSession() {
+  if (!tab_ || !tab_->GetContents()) {
+    return false;
+  }
   content::WebContents* web_contents = tab_->GetContents();
   if (state() != State::kOff) {
     LOG(ERROR) << "Overlay is still showing for " << web_contents->GetURL();
@@ -866,6 +1188,36 @@ void SelectionOverlayController::CloseLensOverlayIfNeeded() {
       lens_search_controller && !lens_search_controller->IsOff()) {
     lens_search_controller->CloseLensSync(
         lens::LensOverlayDismissalSource::kUnexpectedSidePanelOpen);
+  }
+}
+
+bool SelectionOverlayController::IsBlockedByDlpPolicy() const {
+  return !tab_ || !tab_->GetContents() ||
+         IsScreenshotBlockedByEnterprisePolicy(tab_->GetContents());
+}
+
+void SelectionOverlayController::CloseOnDlpBlock() {
+  // Only panel-owned sessions sync their regions to the panel.
+  if (session_->owner == Session::Owner::kPanel && tab_ && tab_->GetProfile()) {
+    if (GlicKeyedService* service = GlicKeyedService::Get(tab_->GetProfile())) {
+      if (GlicInstance* instance = service->GetInstanceForTab(tab_)) {
+        auto empty_context = glic::mojom::AdditionalContext::New();
+        empty_context->source =
+            glic::mojom::AdditionalContextSource::kRegionSelection;
+        empty_context->tab_id = tab_->GetHandle().raw_value();
+        instance->SendAdditionalContext(std::move(empty_context));
+      }
+    }
+  }
+  if (session_->capture_region_observer.is_bound()) {
+    session_->capture_region_observer->OnUpdate(
+        mojom::CaptureRegionResultPtr(),
+        mojom::CaptureRegionErrorReason::kUnknown);
+    session_->capture_region_observer.reset();
+  }
+  CancelPendingEndpointRequests();
+  if (state() != State::kOff) {
+    Close();
   }
 }
 
@@ -913,8 +1265,11 @@ void SelectionOverlayController::ShowImpl(mojom::TabContextOptionsPtr options) {
     }
   }
   ObserveActiveTabChanges();
+  ObserveWindowActivation();
+  ObserveDictationAvailability();
   ObserveSidePanelState();
   ObservePageContextEligibility();
+  ObserveDlpPolicyChanges();
   if (GlicSidePanelCoordinator::IsShowing(tab_)) {
     // The panel is already open (e.g. the context menu doesn't check), so it
     // won't open mid-session. Hand the session to it now.
@@ -950,8 +1305,10 @@ void SelectionOverlayController::ShowWithSelection(
     return;
   }
   session_->entry_point = entry_point;
-  session_->interaction_options = std::move(interaction_options);
   SetRegionFromBounds(selected_frame, selection_bounds);
+  if (GetSelectedRegionCount() > 0 && interaction_options) {
+    session_->interaction_options = std::move(interaction_options);
+  }
   ShowImpl(/*options=*/nullptr);
 }
 
@@ -1107,6 +1464,7 @@ void SelectionOverlayController::InitializeOverlay() {
 
   CHECK(session_->page);
   session_->page->SetSidePanelOpen(IsSidePanelOpen());
+  session_->page->SetVoiceInputAvailable(IsVoiceInputAvailable());
   session_->page->ScreenshotReceived(session_->initial_rgb_screenshot);
 
   // Forward any pre-existing selections (e.g. from a text selection prompt) to
@@ -1152,7 +1510,8 @@ void SelectionOverlayController::StartScreenshotFlow() {
                    base::BindOnce(&SelectionOverlayController::PageContextReady,
                                   session_weak_factory_.GetWeakPtr()),
                    std::move(progress_listener),
-                   /*is_screenshot_annotated=*/true);
+                   /*is_screenshot_annotated=*/true,
+                   UrlChangePolicy::kAllowSameDocument);
 }
 
 void SelectionOverlayController::NotifyOverlayClosing() {}
@@ -1220,6 +1579,14 @@ void SelectionOverlayController::SetScreenshot(const SkBitmap& screenshot,
 // static
 bool SelectionOverlayController::IsTabEligibleForSession(
     tabs::TabInterface& tab) {
+  // TODO(b/593547488): `SelectionToolbarController` only re-reads
+  // this on tab switches, overlay show/hide and page context eligibility
+  // changes, so its button stays enabled if screenshot protection starts
+  // blocking the active tab. Have it observe those policy changes too.
+  if (!tab.GetContents() ||
+      IsScreenshotBlockedByEnterprisePolicy(tab.GetContents())) {
+    return false;
+  }
   auto* actor_service = actor::ActorKeyedService::Get(tab.GetProfile());
   if (actor_service && actor_service->IsActiveOnTab(tab)) {
     return false;
@@ -1307,12 +1674,20 @@ void SelectionOverlayController::DidFinishNavigation(
       !navigation_handle->IsSameDocument()) {
     CancelPendingEndpointRequests();
   }
+  if (navigation_handle->IsInPrimaryMainFrame() &&
+      navigation_handle->HasCommitted() && state() != State::kOff &&
+      IsBlockedByDlpPolicy()) {
+    CloseOnDlpBlock();
+    return;
+  }
   OverlayBaseController::DidFinishNavigation(navigation_handle);
 }
 
 void SelectionOverlayController::NotifyTabForegrounded() {}
 
 void SelectionOverlayController::NotifyTabWillEnterBackground() {
+  CancelVoiceInputInternal(/*notify_client=*/true,
+                           dictation::DictationStreamEndTrigger::kFocusChange);
   // Closing the preselection bubble hides its widget synchronously, which can
   // hand activation back to the browser window and re-enter `TabDeactivated()`.
   // Closing the bubble at the end of the callstack so the reentrance to
@@ -1433,6 +1808,8 @@ void SelectionOverlayController::SetLiveBlur(bool enabled) {
 void SelectionOverlayController::InvokeFromSuggestion(
     std::string prompt,
     ::selection::mojom::PromptEndpointId endpoint_id) {
+  CancelVoiceInputInternal(/*notify_client=*/true,
+                           dictation::DictationStreamEndTrigger::kFocusChange);
   InvokeWithPrompt(std::move(prompt), endpoint_id);
 }
 
@@ -1482,6 +1859,8 @@ void SelectionOverlayController::SubmitPrompt(const std::string& prompt) {
         "Prompt submitted before the page context.");
     return;
   }
+  CancelVoiceInputInternal(/*notify_client=*/false,
+                           dictation::DictationStreamEndTrigger::kEnterKey);
   // Panel-owned sessions are pinned to Gemini, so only persist the last-used
   // endpoint for direct sessions where the user can choose.
   if (session_->owner == Session::Owner::kDirect) {
@@ -1648,6 +2027,69 @@ void SelectionOverlayController::CancelPendingEndpointRequests() {
   for (const auto& endpoint : prompt_endpoints_) {
     endpoint->CancelPendingRequests();
   }
+}
+
+void SelectionOverlayController::StartVoiceInput(
+    mojo::PendingReceiver<selection::VoiceInputSession> session_receiver,
+    mojo::PendingRemote<selection::VoiceInputClient> client_remote) {
+  BrowserWindowInterface* window = tab_->GetBrowserWindowInterface();
+  content::RenderFrameHost* overlay_frame = GetOverlayMainFrame();
+  if (!IsVoiceInputAvailable() || !IsOverlayShowing() || !tab_->IsActivated() ||
+      !tab_->IsVisible() || !window || !window->IsActive() || !overlay_frame ||
+      !overlay_frame->ConsumeTransientUserActivation()) {
+    mojo::Remote<selection::VoiceInputClient> client(std::move(client_remote));
+    client->OnCancelled();
+    return;
+  }
+
+  auto* service = dictation::DictationKeyedService::Get(tab_->GetProfile());
+  CHECK(service);
+
+  CancelVoiceInputInternal(
+      /*notify_client=*/false,
+      dictation::DictationStreamEndTrigger::kNewSessionTriggered);
+
+  auto active_session = std::make_unique<ActiveVoiceSession>(
+      std::move(session_receiver), std::move(client_remote),
+      base::BindOnce(&SelectionOverlayController::CancelVoiceInputInternal,
+                     session_weak_factory_.GetWeakPtr(),
+                     /*notify_client=*/false,
+                     dictation::DictationStreamEndTrigger::kCancelButton));
+  base::WeakPtr<ActiveVoiceSession> active_session_weak =
+      active_session->GetWeakPtr();
+
+  auto target = std::make_unique<dictation::CallbackTarget>(
+      tab_, dictation::DictationUrlCategory::kGlic,
+      base::BindOnce(&SelectionOverlayController::OnVoiceInputComplete,
+                     session_weak_factory_.GetWeakPtr(), active_session_weak),
+      base::NullCallback());
+
+  dictation::SessionParams params;
+  params.entry_point = dictation::DictationSessionEntryPoint::kSelectionOverlay;
+  params.ui_factory = base::BindRepeating(
+      [](base::WeakPtr<SelectionOverlayController> controller,
+         base::WeakPtr<ActiveVoiceSession> active_session,
+         tabs::TabInterface& tab, dictation::SessionUiDelegate& delegate)
+          -> std::unique_ptr<dictation::SessionUi> {
+        return std::make_unique<SelectionOverlaySessionUi>(
+            tab, delegate,
+            base::BindRepeating(
+                &SelectionOverlayController::OnVoiceSessionStateChanged,
+                controller, active_session));
+      },
+      session_weak_factory_.GetWeakPtr(), active_session_weak);
+
+  base::WeakPtr<dictation::SessionController> dictation_session =
+      service->TriggerSession(std::move(target), std::move(params));
+  if (!dictation_session ||
+      dictation_session->GetState() == dictation::SessionState::kEnded) {
+    active_session->Cancel(/*notify_client=*/true,
+                           dictation::DictationStreamEndTrigger::kShutdown);
+    return;
+  }
+
+  active_session->AttachDictationSession(std::move(dictation_session));
+  session_->voice_session = std::move(active_session);
 }
 
 bool SelectionOverlayController::HasOnlyTextSelection() const {
@@ -1882,7 +2324,8 @@ void SelectionOverlayController::RequestNewSuggestions(
   if (base::FeatureList::IsEnabled(kStaticSelectionSuggestions)) {
     std::vector<std::unique_ptr<::selection::Suggestion>> static_suggestions;
     if (!base::FeatureList::IsEnabled(
-            features::kGlicSelectionOverlayPromptBox)) {
+            features::kGlicSelectionOverlayPromptBox) &&
+        !IsSidePanelOpen()) {
       static_suggestions.emplace_back(std::make_unique<SelectionSuggestion>(
           CHECK_DEREF(tab_), u"Ask Gemini"));
     }
@@ -2028,6 +2471,9 @@ void SelectionOverlayController::ExecuteSuggestedAction(
       }
       break;
   }
+
+  CancelVoiceInputInternal(/*notify_client=*/true,
+                           dictation::DictationStreamEndTrigger::kFocusChange);
 
   if (session_->metrics_logger) {
     session_->metrics_logger->RecordSuggestionAccepted(*matched_suggestion);

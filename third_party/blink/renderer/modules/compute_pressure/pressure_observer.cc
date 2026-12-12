@@ -32,6 +32,20 @@ constexpr char kFeaturePolicyBlocked[] =
     "Access to the feature \"compute pressure\" is disallowed by permissions "
     "policy.";
 
+// Settling a promise can synchronously run script (for example via debugger
+// Error.prepareStackTrace) that mutates PressureObserver, detaches the frame,
+// or terminates execution before remaining resolvers are processed. Callers
+// must pass a stack-local snapshot of `resolvers` that remains valid even if
+// script modifies the state of the PressureObserver.
+void RejectResolvers(
+    const HeapHashSet<Member<ScriptPromiseResolver<IDLUndefined>>>& resolvers,
+    DOMExceptionCode exception_code,
+    const String& message) {
+  for (const auto& resolver : resolvers) {
+    resolver->RejectWithDOMException(exception_code, message);
+  }
+}
+
 }  // namespace
 
 PressureObserver::PressureObserver(V8PressureUpdateCallback* observer_callback)
@@ -96,11 +110,11 @@ void PressureObserver::unobserve(V8PressureSource source) {
   last_record_map_[source_index].Clear();
   after_penalty_records_[source_index].Clear();
   pending_delayed_report_to_callback_[source_index].Cancel();
+  auto removed = std::ranges::remove(records_, source, &PressureRecord::source);
+  records_.erase(removed.begin(), removed.end());
   // Reject all pending promises for `source`.
   RejectPendingResolvers(source.AsEnum(), DOMExceptionCode::kAbortError,
                          "Called unobserve method.");
-  auto removed = std::ranges::remove(records_, source, &PressureRecord::source);
-  records_.erase(removed.begin(), removed.end());
 }
 
 void PressureObserver::disconnect() {
@@ -120,13 +134,19 @@ void PressureObserver::disconnect() {
   for (auto& pending_callback : pending_delayed_report_to_callback_) {
     pending_callback.Cancel();
   }
-
-  // Reject all pending promises.
-  for (const auto& source : knownSources()) {
-    RejectPendingResolvers(source.AsEnum(), DOMExceptionCode::kAbortError,
-                           "Called disconnect method.");
-  }
   records_.clear();
+
+  // Drain all pending resolvers across all sources before rejecting any
+  // promise, so re-entrant observe() calls are not rejected by this
+  // disconnect().
+  std::array<HeapHashSet<Member<ScriptPromiseResolver<IDLUndefined>>>,
+             V8PressureSource::kEnumSize>
+      pending_resolvers;
+  pending_resolvers_.swap(pending_resolvers);
+  for (const auto& source : knownSources()) {
+    RejectResolvers(pending_resolvers[ToSourceIndex(source.AsEnum())],
+                    DOMExceptionCode::kAbortError, "Called disconnect method.");
+  }
 }
 
 void PressureObserver::Trace(blink::Visitor* visitor) const {
@@ -318,9 +338,7 @@ void PressureObserver::RejectPendingResolvers(V8PressureSource::Enum source,
   const auto source_index = ToSourceIndex(source);
   HeapHashSet<Member<ScriptPromiseResolver<IDLUndefined>>> pending_resolvers;
   pending_resolvers_[source_index].swap(pending_resolvers);
-  for (const auto& resolver : pending_resolvers) {
-    resolver->RejectWithDOMException(exception_code, message);
-  }
+  RejectResolvers(pending_resolvers, exception_code, message);
 }
 
 }  // namespace blink

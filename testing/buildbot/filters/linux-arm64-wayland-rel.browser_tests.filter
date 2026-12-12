@@ -5,7 +5,6 @@
 -BrowserSwitcherServiceTest.ExternalFirstFetchFailsButSecondWorks
 -ChromeComposeClientBrowserTest.TestShouldTriggerProactiveNudgeBlockedBySegmentation
 -ContextualTasksBrowserTest.App_Composebox_BasicMode*
--CrComponentsComposeboxTest.ContextualActionMenu
 -ExtensionActionRunnerRunActionBubbleBrowserTest.RunAction/AcceptReload
 -FullscreenTabSearchBubbleDialogTest.InvokeUi_default
 -GlicKeyedServiceSyncBrowserTest.PrefChangesTriggerSyncRefresh
@@ -18,9 +17,9 @@
 -ServiceWorker/ExtensionWebRequestApiTestWithContextType.WebRequestCORSWithExtraHeaders/BackgroundResourceFetch*
 -SitePermissionsHelperBrowserTest.UpdateSiteAccess_AcceptReloadBubble
 -SitePermissionsHelperBrowserTest.UpdateSiteAccess_DismissReloadBubble_ReloadPageManually
--All/WebAppBrowserTest.ManifestShareTarget/*
--All/WebAppBrowserTest.ManifestShortcut/*
--All/WebAppWebDXManifestBrowserTest.UsageMeasured/*
+-WebAppBrowserTest.ManifestShareTarget
+-WebAppBrowserTest.ManifestShortcut
+-WebAppWebDXManifestBrowserTest.UsageMeasured
 
 # TODO(https://crbug.com/576120782): Flaky on linux-arm64-wayland-rel-fyi.
 -PopupTest.ResizeToOnReloadDoesNotShiftOuterBounds

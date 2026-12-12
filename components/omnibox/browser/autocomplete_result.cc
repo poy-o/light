@@ -65,6 +65,7 @@
 #include "third_party/metrics_proto/omnibox_input_type.pb.h"
 #include "third_party/omnibox_proto/chrome_aim_entry_point.pb.h"
 #include "third_party/omnibox_proto/groups.pb.h"
+#include "third_party/omnibox_proto/suggest_template_info.pb.h"
 #include "ui/base/device_form_factor.h"
 #include "ui/base/l10n/l10n_util.h"
 
@@ -84,6 +85,93 @@ constexpr bool is_android_desktop = !!BUILDFLAG(IS_DESKTOP_ANDROID);
 constexpr bool is_android_mobile = is_android_any && !is_android_desktop;
 constexpr bool is_ios = !!BUILDFLAG(IS_IOS);
 constexpr bool is_desktop = !(is_android_mobile || is_ios);
+
+// Whether `page_classification` is the NTP composebox on desktop Android. It is
+// the same WebUI as on other desktop platforms, so it is grouped like a desktop
+// composebox, e.g. it keeps rich image actions.
+bool IsDesktopAndroidNtpComposebox(
+    OmniboxEventProto::PageClassification page_classification) {
+  return is_android_desktop &&
+         (page_classification == OmniboxEventProto::NTP_COMPOSEBOX ||
+          page_classification == OmniboxEventProto::NTP_COMPOSEBOX_PREFETCH);
+}
+
+// Applies per-arm section header and shortcut label rules for mobile contextual
+// suggestions on Android web zero-prefix results, keeping the shortcut and
+// server suggestions in a single visual section card.
+void FinalizeMobileContextualSection(
+    ACMatches& matches,
+    omnibox::GroupConfigMap& suggestion_groups_map) {
+  const auto& config =
+      omnibox_feature_configs::MobileContextualSuggestions::Get();
+  if (config.AskShortcutLimit() == 0) {
+    return;
+  }
+
+  bool has_contextual_suggestions = false;
+  bool has_contextual_action = false;
+  for (const auto& match : matches) {
+    if (match.suggestion_group_id == omnibox::GROUP_CONTEXTUAL_SEARCH) {
+      has_contextual_suggestions = true;
+    } else if (match.suggestion_group_id ==
+               omnibox::GROUP_CONTEXTUAL_SEARCH_ACTION) {
+      has_contextual_action = true;
+    }
+  }
+  if (!has_contextual_suggestions && !has_contextual_action) {
+    return;
+  }
+
+  const bool show_header =
+      config.ShowSectionTitle() && has_contextual_suggestions;
+
+  auto& action_group =
+      suggestion_groups_map[omnibox::GROUP_CONTEXTUAL_SEARCH_ACTION];
+  action_group.clear_header_text();
+  if (has_contextual_suggestions) {
+    auto& suggestions_group =
+        suggestion_groups_map[omnibox::GROUP_CONTEXTUAL_SEARCH];
+    action_group.set_section(suggestions_group.section());
+    suggestions_group.clear_header_text();
+    if (show_header) {
+      auto& header_group = (config.AskShortcutFirst() && has_contextual_action)
+                               ? action_group
+                               : suggestions_group;
+      header_group.set_header_text(l10n_util::GetStringUTF8(
+          IDS_CONTEXTUAL_SEARCH_OPEN_LENS_ACTION_LABEL));
+    }
+  }
+
+  const std::u16string shortcut_label = l10n_util::GetStringUTF16(
+      show_header ? IDS_CONTEXTUAL_SEARCH_ASK_OWN_QUESTION
+                  : IDS_CONTEXTUAL_SEARCH_OPEN_LENS_ACTION_LABEL);
+  for (auto& match : matches) {
+    if (match.suggestion_group_id == omnibox::GROUP_CONTEXTUAL_SEARCH_ACTION) {
+      match.contents = shortcut_label;
+      match.contents_class = {{0, ACMatchClassification::NONE}};
+      match.description.clear();
+      match.description_class.clear();
+      match.fill_into_edit = shortcut_label;
+      if (!match.suggest_template) {
+        match.suggest_template.emplace();
+      }
+      match.suggest_template->set_type_icon(
+          omnibox::SuggestTemplateInfo::SEARCH_LOOP_WITH_SPARKLE);
+    } else if (match.suggestion_group_id == omnibox::GROUP_CONTEXTUAL_SEARCH) {
+      match.description.clear();
+      match.description_class.clear();
+      if (!match.suggest_template) {
+        match.suggest_template.emplace();
+      }
+      if (!match.suggest_template->has_type_icon() ||
+          match.suggest_template->type_icon() ==
+              omnibox::SuggestTemplateInfo::ICON_TYPE_UNSPECIFIED) {
+        match.suggest_template->set_type_icon(
+            omnibox::SuggestTemplateInfo::SUB_ARROW_RIGHT);
+      }
+    }
+  }
+}
 
 // Rotates |it| to be in the front of |matches|.
 // |it| must be a valid iterator of |matches| or equal to |matches->end()|.
@@ -385,14 +473,18 @@ void AutocompleteResult::Sort(
   if (default_match_to_preserve &&
       (top_match == matches_.end() ||
        top_match->type != omnibox::AutocompleteMatchType::kUrlWhatYouTyped)) {
-    const auto default_match_fields =
-        GetMatchComparisonFields(default_match_to_preserve.value());
+    const bool is_composebox_aim =
+        omnibox::IsComposebox(input.current_page_classification()) &&
+        input.input_state().will_fulfill_in_aim;
+    const auto default_match_fields = GetMatchComparisonFields(
+        default_match_to_preserve.value(), is_composebox_aim);
     const auto preserved_default_match =
         std::ranges::find_if(matches_, [&](const AutocompleteMatch& match) {
           // Find a duplicate match. Don't preserve suggestions that are not
           // default-able; e.g., typing 'xy' shouldn't preserve default
           // 'xz.com/xy'.
-          return default_match_fields == GetMatchComparisonFields(match) &&
+          return default_match_fields ==
+                     GetMatchComparisonFields(match, is_composebox_aim) &&
                  match.allowed_to_be_default_match;
         });
     if (preserved_default_match != matches_.end())
@@ -453,7 +545,8 @@ void AutocompleteResult::SortAndCull(
     bool can_show_contextual_suggestions,
     bool mia_enabled,
     bool is_incognito,
-    std::optional<AutocompleteMatch> default_match_to_preserve) {
+    std::optional<AutocompleteMatch> default_match_to_preserve,
+    bool can_show_mobile_contextual_suggestions) {
   SCOPED_UMA_HISTOGRAM_TIMER_MICROS(
       "Omnibox.AutocompletionTime.UpdateResult.SortAndCull");
   Sort(input, template_url_service, default_match_to_preserve);
@@ -505,6 +598,7 @@ void AutocompleteResult::SortAndCull(
   // If at zero suggest or `kGroupingFrameworkForNonZPS` is enabled and the
   // current input & platform are supported, delegate to the framework.
   if (is_zero_suggest) {
+    bool finalize_mobile_contextual_section = false;
     PSections sections;
     if (is_android_any &&
         page_classification == metrics::OmniboxEventProto::ANDROID_HUB) {
@@ -519,7 +613,8 @@ void AutocompleteResult::SortAndCull(
                omnibox::IsAndroidWidget(page_classification)) {
       sections.push_back(
           std::make_unique<AndroidWebZpsSection>(suggestion_groups_map_));
-    } else if (is_android_any && omnibox::IsComposebox(page_classification)) {
+    } else if (is_android_any && omnibox::IsComposebox(page_classification) &&
+               !IsDesktopAndroidNtpComposebox(page_classification)) {
 #if BUILDFLAG(IS_ANDROID)
       auto composebox_suggestion_limit_config =
           omnibox_feature_configs::ComposeboxSuggestionLimit::Get();
@@ -547,8 +642,31 @@ void AutocompleteResult::SortAndCull(
         sections.push_back(
             std::make_unique<AndroidSRPZpsSection>(suggestion_groups_map_));
       } else {
-        sections.push_back(
-            std::make_unique<AndroidWebZpsSection>(suggestion_groups_map_));
+        const auto& mobile_contextual =
+            omnibox_feature_configs::MobileContextualSuggestions::Get();
+        if (!is_incognito && !is_lens_active &&
+            can_show_mobile_contextual_suggestions &&
+            OmniboxFieldTrial::IsMobileContextualSuggestionsEligible(
+                page_classification, template_url_service) &&
+            mobile_contextual.arm !=
+                omnibox_feature_configs::MobileContextualSuggestions::Arm::
+                    kMvtAblation) {
+          finalize_mobile_contextual_section = true;
+          if (mobile_contextual.AskShortcutFirst()) {
+            sections.push_back(
+                std::make_unique<AndroidWebZpsContextualAskTopSection>(
+                    suggestion_groups_map_,
+                    mobile_contextual.EffectiveContextualSuggestionsLimit()));
+          } else {
+            sections.push_back(
+                std::make_unique<AndroidWebZpsContextualAskBottomSection>(
+                    suggestion_groups_map_,
+                    mobile_contextual.EffectiveContextualSuggestionsLimit()));
+          }
+        } else {
+          sections.push_back(
+              std::make_unique<AndroidWebZpsSection>(suggestion_groups_map_));
+        }
       }
     } else if constexpr (is_desktop) {
       const size_t contextual_zps_limit =
@@ -757,6 +875,9 @@ void AutocompleteResult::SortAndCull(
       }
     }
     matches_ = Section::GroupMatches(std::move(sections), matches_);
+    if (finalize_mobile_contextual_section) {
+      FinalizeMobileContextualSection(matches_, suggestion_groups_map_);
+    }
   } else if (use_grouping_for_non_zps) {
     PSections sections;
     if (is_android_any &&
@@ -1392,7 +1513,7 @@ void AutocompleteResult::ClearMatches() {
   matches_.clear();
   suggestion_groups_map_.clear();
   smart_compose_inline_hint_.clear();
-  has_contextual_chips_ = false;
+  show_popup_without_matches_ = false;
 #if BUILDFLAG(IS_ANDROID)
   DestroyJavaObject();
 #endif
@@ -1402,7 +1523,7 @@ void AutocompleteResult::SwapMatchesWith(AutocompleteResult* other) {
   matches_.swap(other->matches_);
   suggestion_groups_map_.swap(other->suggestion_groups_map_);
   smart_compose_inline_hint_.swap(other->smart_compose_inline_hint_);
-  std::swap(has_contextual_chips_, other->has_contextual_chips_);
+  std::swap(show_popup_without_matches_, other->show_popup_without_matches_);
   std::swap(sequence_id_, other->sequence_id_);
   std::swap(result_ready_time_, other->result_ready_time_);
 
@@ -1419,7 +1540,7 @@ void AutocompleteResult::CopyMatchesFrom(const AutocompleteResult& other) {
   matches_ = other.matches_;
   suggestion_groups_map_ = other.suggestion_groups_map_;
   smart_compose_inline_hint_ = other.smart_compose_inline_hint_;
-  has_contextual_chips_ = other.has_contextual_chips();
+  show_popup_without_matches_ = other.show_popup_without_matches();
   result_ready_time_ = other.result_ready_time_;
 
 #if BUILDFLAG(IS_ANDROID)
@@ -1481,6 +1602,10 @@ void AutocompleteResult::DeduplicateMatches(
     match.ComputeStrippedDestinationURL(input, template_url_service);
   }
 
+  const bool is_composebox_aim =
+      omnibox::IsComposebox(input.current_page_classification()) &&
+      input.input_state().will_fulfill_in_aim;
+
   // Group matches by their dedupe key (see `GetMatchComparisonFields()`).
   std::unordered_map<
       AutocompleteResult::MatchDedupComparator,
@@ -1488,7 +1613,8 @@ void AutocompleteResult::DeduplicateMatches(
       ACMatchKeyHash<std::string, AutocompleteMatchDedupeType, std::string>>
       url_to_matches;
   for (auto i = matches->begin(); i != matches->end(); ++i) {
-    url_to_matches[GetMatchComparisonFields(*i)].push_back(i);
+    url_to_matches[GetMatchComparisonFields(*i, is_composebox_aim)].push_back(
+        i);
   }
 
   // For each group of duplicate matches, choose the one that's considered best.
@@ -1532,8 +1658,10 @@ void AutocompleteResult::DeduplicateMatches(
   }
 
   // Erase duplicate matches.
-  std::erase_if(*matches, [&url_to_matches](const AutocompleteMatch& match) {
-    auto match_comparison_fields = GetMatchComparisonFields(match);
+  std::erase_if(*matches, [&url_to_matches,
+                           is_composebox_aim](const AutocompleteMatch& match) {
+    auto match_comparison_fields =
+        GetMatchComparisonFields(match, is_composebox_aim);
     return !match.stripped_destination_url.is_empty() &&
            &(*url_to_matches[match_comparison_fields].front()) != &match;
   });
@@ -1873,7 +2001,8 @@ void AutocompleteResult::MergeMatchesByProvider(ACMatches* old_matches,
 }
 
 AutocompleteResult::MatchDedupComparator
-AutocompleteResult::GetMatchComparisonFields(const AutocompleteMatch& match) {
+AutocompleteResult::GetMatchComparisonFields(const AutocompleteMatch& match,
+                                             bool ignore_aim_udm) {
   AutocompleteMatchDedupeType type;
   if (match.provider != nullptr &&
       match.provider->type() == AutocompleteProvider::Type::kVerbatimMatch) {
@@ -1893,7 +2022,7 @@ AutocompleteResult::GetMatchComparisonFields(const AutocompleteMatch& match) {
   // dedupe.
   std::string suggest_template_behavior_key =
       omnibox_feature_configs::DedupeBySuggestTemplateBehavior::Get().enabled
-          ? match.GetSuggestTemplateBehaviorKey()
+          ? match.GetSuggestTemplateBehaviorKey(ignore_aim_udm)
           : std::string();
   return std::make_tuple(match.stripped_destination_url.spec(), type,
                          std::move(suggest_template_behavior_key));

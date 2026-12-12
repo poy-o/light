@@ -31,8 +31,10 @@
 #include "content/common/features.h"
 #include "content/common/input/synthetic_smooth_drag_gesture.h"
 #include "content/public/browser/browser_context.h"
+#include "content/public/browser/context_menu_params.h"
 #include "content/public/browser/render_widget_host_observer.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_delegate.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/common/content_switches.h"
 #include "content/public/test/back_forward_cache_util.h"
@@ -41,11 +43,13 @@
 #include "content/public/test/content_browser_test.h"
 #include "content/public/test/content_browser_test_content_browser_client.h"
 #include "content/public/test/content_browser_test_utils.h"
+#include "content/public/test/hit_test_region_observer.h"
 #include "content/public/test/popup_test_utils.h"
 #include "content/public/test/test_utils.h"
 #include "content/shell/browser/shell.h"
 #include "content/test/content_browser_test_utils_internal.h"
 #include "ipc/constants.mojom.h"
+#include "mojo/public/cpp/bindings/associated_receiver.h"
 #include "net/dns/mock_host_resolver.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -54,6 +58,7 @@
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/blink/public/common/input/web_mouse_event.h"
 #include "third_party/blink/public/common/switches.h"
+#include "third_party/blink/public/mojom/context_menu/context_menu.mojom.h"
 #include "ui/events/base_event_utils.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/gfx/switches.h"
@@ -62,6 +67,12 @@
 #if BUILDFLAG(IS_MAC)
 #include "third_party/blink/public/mojom/choosers/popup_menu.mojom.h"
 #include "third_party/blink/public/mojom/frame/frame.mojom-test-utils.h"
+#endif
+
+#if defined(USE_AURA)
+#include "ui/aura/client/aura_constants.h"
+#include "ui/aura/window.h"
+#include "ui/base/owned_window_anchor.h"
 #endif
 
 namespace content {
@@ -1207,6 +1218,47 @@ class ShowPopupMenuInterceptor
 };
 #endif  // BUILDFLAG(IS_MAC)
 
+class TestContextMenuClient : public blink::mojom::ContextMenuClient {
+ public:
+  mojo::PendingAssociatedRemote<blink::mojom::ContextMenuClient> Bind() {
+    is_closed_ = false;
+    receiver_.reset();
+    return receiver_.BindNewEndpointAndPassDedicatedRemote();
+  }
+
+  // blink::mojom::ContextMenuClient:
+  void CustomContextMenuAction(uint32_t action) override {}
+  void ContextMenuClosed(const GURL& link_followed) override {
+    is_closed_ = true;
+  }
+
+  void FlushForTesting() { receiver_.FlushForTesting(); }
+  bool is_closed() const { return is_closed_; }
+
+ private:
+  bool is_closed_ = false;
+  mojo::AssociatedReceiver<blink::mojom::ContextMenuClient> receiver_{this};
+};
+
+class ContextMenuTrackingDelegate : public WebContentsDelegate {
+ public:
+  // WebContentsDelegate:
+  bool HandleContextMenu(RenderFrameHost& render_frame_host,
+                         const ContextMenuParams& params) override {
+    handled_ = true;
+    last_params_ = params;
+    return true;
+  }
+
+  void Reset() { handled_ = false; }
+  bool handled() const { return handled_; }
+  const ContextMenuParams& last_params() const { return last_params_; }
+
+ private:
+  bool handled_ = false;
+  ContextMenuParams last_params_;
+};
+
 }  // namespace
 
 IN_PROC_BROWSER_TEST_F(RenderWidgetHostSitePerProcessTest,
@@ -1453,6 +1505,95 @@ IN_PROC_BROWSER_TEST_F(RenderWidgetHostSitePerProcessTest,
       RenderWidgetHost::FromID(root_frame_host->GetProcess()->GetDeprecatedID(),
                                show_popup_interceptor.last_routing_id()));
 }
+
+// A zero-width anchor is sent to the compositor as 1x1, so the popup is placed
+// right below the anchor's top rather than below its height.
+IN_PROC_BROWSER_TEST_F(
+    RenderWidgetHostSitePerProcessTest,
+    BrowserDoesNotShowPopup_ZeroWidthAnchorIntersectsPermissionPrompt) {
+  GURL main_url(embedded_test_server()->GetURL(
+      "a.com", "/site_isolation/page-with-select.html"));
+  EXPECT_TRUE(NavigateToURL(shell(), main_url));
+  SimulateEndOfPaintHoldingOnPrimaryMainFrame(shell()->web_contents());
+
+  auto* web_contents_impl = static_cast<WebContentsImpl*>(web_contents());
+  FrameTreeNode* root = web_contents_impl->GetPrimaryFrameTree().root();
+  RenderFrameHostImpl* root_frame_host = root->current_frame_host();
+
+  gfx::Rect permission_exclusion_area_bounds(100, 100, 100, 100);
+  static_cast<PermissionControllerImpl*>(
+      root_frame_host->GetBrowserContext()->GetPermissionController())
+      ->set_exclusion_area_bounds_for_tests(permission_exclusion_area_bounds);
+
+  // Placed below a 0x10000 anchor rect, or above it, the popup would not
+  // intersect the exclusion area. Placed below the 1x1 anchor rect that is
+  // sent instead, it does.
+  gfx::Rect safe_initial_bounds(900, 600, 200, 50);
+  gfx::Rect zero_width_anchor(50, 90, 0, 10000);
+  ShowPopupInterceptor show_popup_interceptor(
+      web_contents_impl, root_frame_host, safe_initial_bounds,
+      zero_width_anchor);
+
+  input::NativeWebKeyboardEvent event(
+      blink::WebKeyboardEvent::Type::kChar, blink::WebInputEvent::kNoModifiers,
+      blink::WebInputEvent::GetStaticTimeStampForTests());
+  event.text[0] = ' ';
+  EXPECT_TRUE(ExecJs(root_frame_host, "focusSelectMenu();"));
+  root_frame_host->GetRenderWidgetHost()->ForwardKeyboardEvent(event);
+
+  show_popup_interceptor.Wait();
+  EXPECT_FALSE(
+      RenderWidgetHost::FromID(root_frame_host->GetProcess()->GetDeprecatedID(),
+                               show_popup_interceptor.last_routing_id()));
+}
+
+// The anchor rect that places a popup on some platforms (Wayland) is moved
+// below the line of death, and the popup may not be flipped above it.
+IN_PROC_BROWSER_TEST_F(RenderWidgetHostSitePerProcessTest,
+                       PopupAnchorConstrainedToLineOfDeath) {
+  GURL main_url(embedded_test_server()->GetURL(
+      "a.com", "/site_isolation/page-with-select.html"));
+  EXPECT_TRUE(NavigateToURL(shell(), main_url));
+  SimulateEndOfPaintHoldingOnPrimaryMainFrame(shell()->web_contents());
+
+  auto* web_contents_impl = static_cast<WebContentsImpl*>(web_contents());
+  FrameTreeNode* root = web_contents_impl->GetPrimaryFrameTree().root();
+  RenderFrameHostImpl* root_frame_host = root->current_frame_host();
+
+  const gfx::Rect view_bounds =
+      web_contents_impl->GetRenderWidgetHostView()->GetViewBounds();
+  const int line_of_death = view_bounds.y();
+  gfx::Rect initial_bounds(view_bounds.x() + 10, line_of_death + 100, 200, 100);
+  gfx::Rect anchor_above_line_of_death(view_bounds.x() + 10, line_of_death - 50,
+                                       20, 20);
+  ShowPopupInterceptor show_popup_interceptor(web_contents_impl,
+                                              root_frame_host, initial_bounds,
+                                              anchor_above_line_of_death);
+
+  input::NativeWebKeyboardEvent event(
+      blink::WebKeyboardEvent::Type::kChar, blink::WebInputEvent::kNoModifiers,
+      blink::WebInputEvent::GetStaticTimeStampForTests());
+  event.text[0] = ' ';
+  EXPECT_TRUE(ExecJs(root_frame_host, "focusSelectMenu();"));
+  root_frame_host->GetRenderWidgetHost()->ForwardKeyboardEvent(event);
+
+  show_popup_interceptor.Wait();
+  RenderWidgetHost* popup =
+      RenderWidgetHost::FromID(root_frame_host->GetProcess()->GetDeprecatedID(),
+                               show_popup_interceptor.last_routing_id());
+  ASSERT_TRUE(popup);
+  // A popup window that gets its own platform window hands the anchor to it.
+  aura::Window* window = popup->GetView()->GetNativeView();
+  const ui::OwnedWindowAnchor* anchor =
+      window->GetProperty(aura::client::kOwnedWindowAnchor);
+  if (!anchor && window->parent()) {
+    anchor = window->parent()->GetProperty(aura::client::kOwnedWindowAnchor);
+  }
+  ASSERT_TRUE(anchor);
+  EXPECT_EQ(line_of_death, anchor->anchor_rect.y());
+  EXPECT_EQ(ui::OwnedWindowConstraintAdjustment::kAdjustmentNone,
+            anchor->constraint_adjustment);
+}
 #endif  // defined(USE_AURA)
 
 #if BUILDFLAG(IS_MAC)
@@ -1498,6 +1639,164 @@ IN_PROC_BROWSER_TEST_F(RenderWidgetHostSitePerProcessTest,
   permission_controller->set_exclusion_area_bounds_for_tests(std::nullopt);
 }
 #endif  // BUILDFLAG(IS_MAC)
+
+IN_PROC_BROWSER_TEST_F(RenderWidgetHostSitePerProcessTest,
+                       BrowserClosesContextMenuIntersectsPermissionPrompt) {
+  GURL main_url(embedded_test_server()->GetURL("a.com", "/title1.html"));
+  EXPECT_TRUE(NavigateToURL(shell(), main_url));
+  SimulateEndOfPaintHoldingOnPrimaryMainFrame(shell()->web_contents());
+
+  auto* contents = static_cast<WebContentsImpl*>(web_contents());
+  FrameTreeNode* root = contents->GetPrimaryFrameTree().root();
+  RenderFrameHostImpl* root_frame_host = root->current_frame_host();
+
+  gfx::Rect client_area = contents->GetContainerBounds();
+  gfx::Rect permission_exclusion_area_bounds(client_area.x() + 50,
+                                             client_area.y() + 50, 100, 100);
+  auto* permission_controller = static_cast<PermissionControllerImpl*>(
+      root_frame_host->GetBrowserContext()->GetPermissionController());
+  permission_controller->set_exclusion_area_bounds_for_tests(
+      permission_exclusion_area_bounds);
+
+  ContextMenuTrackingDelegate delegate;
+  contents->SetDelegate(&delegate);
+
+  TestContextMenuClient context_menu_client;
+  blink::UntrustworthyContextMenuParams params;
+  params.x = 75;
+  params.y = 75;
+  root_frame_host->ShowContextMenu(context_menu_client.Bind(), params);
+  context_menu_client.FlushForTesting();
+
+  EXPECT_FALSE(delegate.handled());
+  EXPECT_TRUE(context_menu_client.is_closed());
+
+  blink::UntrustworthyContextMenuParams negative_params;
+  negative_params.x = 15;
+  negative_params.y = -40;
+  root_frame_host->ShowContextMenu(context_menu_client.Bind(), negative_params);
+  context_menu_client.FlushForTesting();
+
+  EXPECT_FALSE(delegate.handled());
+  EXPECT_TRUE(context_menu_client.is_closed());
+
+  blink::UntrustworthyContextMenuParams far_oob_params;
+  far_oob_params.x = client_area.width() + 500;
+  far_oob_params.y = client_area.height() + 500;
+  root_frame_host->ShowContextMenu(context_menu_client.Bind(), far_oob_params);
+  context_menu_client.FlushForTesting();
+
+  EXPECT_FALSE(delegate.handled());
+  EXPECT_TRUE(context_menu_client.is_closed());
+
+  contents->SetDelegate(nullptr);
+  permission_controller->set_exclusion_area_bounds_for_tests(std::nullopt);
+}
+
+IN_PROC_BROWSER_TEST_F(RenderWidgetHostSitePerProcessTest,
+                       BrowserAllowsContextMenuOutsidePermissionPrompt) {
+  GURL main_url(embedded_test_server()->GetURL("a.com", "/title1.html"));
+  EXPECT_TRUE(NavigateToURL(shell(), main_url));
+  SimulateEndOfPaintHoldingOnPrimaryMainFrame(shell()->web_contents());
+
+  auto* contents = static_cast<WebContentsImpl*>(web_contents());
+  FrameTreeNode* root = contents->GetPrimaryFrameTree().root();
+  RenderFrameHostImpl* root_frame_host = root->current_frame_host();
+
+  gfx::Rect client_area = contents->GetContainerBounds();
+  gfx::Rect permission_exclusion_area_bounds(client_area.x() + 100,
+                                             client_area.y() + 100, 100, 100);
+  auto* permission_controller = static_cast<PermissionControllerImpl*>(
+      root_frame_host->GetBrowserContext()->GetPermissionController());
+  permission_controller->set_exclusion_area_bounds_for_tests(
+      permission_exclusion_area_bounds);
+
+  ContextMenuTrackingDelegate delegate;
+  contents->SetDelegate(&delegate);
+
+  TestContextMenuClient context_menu_client;
+  blink::UntrustworthyContextMenuParams params;
+  params.x = 20;
+  params.y = 20;
+  root_frame_host->ShowContextMenu(context_menu_client.Bind(), params);
+  context_menu_client.FlushForTesting();
+
+  EXPECT_TRUE(delegate.handled());
+  EXPECT_FALSE(context_menu_client.is_closed());
+  EXPECT_EQ(delegate.last_params().x, 20);
+  EXPECT_EQ(delegate.last_params().y, 20);
+
+  // When no permission prompt is active, out-of-bounds coordinates are clamped
+  // to the container bounds.
+  permission_controller->set_exclusion_area_bounds_for_tests(std::nullopt);
+  delegate.Reset();
+  blink::UntrustworthyContextMenuParams oob_params;
+  oob_params.x = -25;
+  oob_params.y = client_area.height() + 100;
+  root_frame_host->ShowContextMenu(context_menu_client.Bind(), oob_params);
+  context_menu_client.FlushForTesting();
+
+  EXPECT_TRUE(delegate.handled());
+  EXPECT_FALSE(context_menu_client.is_closed());
+  EXPECT_EQ(delegate.last_params().x, 0);
+  EXPECT_EQ(delegate.last_params().y, client_area.height());
+
+  contents->SetDelegate(nullptr);
+}
+
+IN_PROC_BROWSER_TEST_F(
+    RenderWidgetHostSitePerProcessTest,
+    BrowserClosesOopifContextMenuIntersectsPermissionPrompt) {
+  GURL main_url(embedded_test_server()->GetURL(
+      "a.com", "/cross_site_iframe_factory.html?a(b)"));
+  EXPECT_TRUE(NavigateToURL(shell(), main_url));
+  SimulateEndOfPaintHoldingOnPrimaryMainFrame(shell()->web_contents());
+
+  auto* contents = static_cast<WebContentsImpl*>(web_contents());
+  FrameTreeNode* root = contents->GetPrimaryFrameTree().root();
+  ASSERT_EQ(1u, root->child_count());
+  RenderFrameHostImpl* child_frame_host =
+      root->child_at(0)->current_frame_host();
+  WaitForHitTestData(child_frame_host);
+
+  RenderWidgetHostViewBase* child_view = child_frame_host->GetView();
+  ASSERT_TRUE(child_view);
+  RenderWidgetHostViewBase* root_view = child_view->GetRootView();
+  ASSERT_TRUE(root_view);
+  ASSERT_NE(child_view, root_view);
+
+  gfx::PointF root_point_f;
+  ASSERT_TRUE(child_view->TransformPointToCoordSpaceForView(
+      gfx::PointF(10, 10), root_view, &root_point_f));
+  const gfx::Point root_point = gfx::ToRoundedPoint(root_point_f);
+
+  gfx::Rect client_area = contents->GetContainerBounds();
+  gfx::Rect permission_exclusion_area_bounds(
+      client_area.x() + root_point.x() - 10,
+      client_area.y() + root_point.y() - 10, 40, 40);
+  ASSERT_FALSE(permission_exclusion_area_bounds.Contains(client_area.x() + 10,
+                                                         client_area.y() + 10));
+  auto* permission_controller = static_cast<PermissionControllerImpl*>(
+      child_frame_host->GetBrowserContext()->GetPermissionController());
+  permission_controller->set_exclusion_area_bounds_for_tests(
+      permission_exclusion_area_bounds);
+
+  ContextMenuTrackingDelegate delegate;
+  contents->SetDelegate(&delegate);
+
+  TestContextMenuClient context_menu_client;
+  blink::UntrustworthyContextMenuParams params;
+  params.x = 10;
+  params.y = 10;
+  child_frame_host->ShowContextMenu(context_menu_client.Bind(), params);
+  context_menu_client.FlushForTesting();
+
+  EXPECT_FALSE(delegate.handled());
+  EXPECT_TRUE(context_menu_client.is_closed());
+
+  contents->SetDelegate(nullptr);
+  permission_controller->set_exclusion_area_bounds_for_tests(std::nullopt);
+}
 
 #endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
 

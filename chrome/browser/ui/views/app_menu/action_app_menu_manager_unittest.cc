@@ -11,6 +11,7 @@
 #include "base/test/scoped_feature_list.h"
 #include "build/branding_buildflags.h"
 #include "build/build_config.h"
+#include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/defaults.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/sync/send_tab_to_self_sync_service_factory.h"
@@ -62,6 +63,9 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/actions/actions.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/models/image_model.h"
+#include "ui/base/ui_base_features.h"
+#include "ui/gfx/vector_icon_types.h"
 #include "ui/views/view_class_properties.h"
 #include "url/gurl.h"
 
@@ -244,9 +248,9 @@ TEST_F(ActionAppMenuManagerTest, MAYBE_ProfileSubmenu) {
   ASSERT_NE(your_chrome_section, nullptr);
 
   const auto& section_children = your_chrome_section->GetChildren().children();
-  ASSERT_GE(section_children.size(), 3u);
-  actions::BaseAction* profile_submenu = section_children[1].get();
-  actions::BaseAction* item_after_profile = section_children[2].get();
+  ASSERT_GE(section_children.size(), 2u);
+  actions::BaseAction* profile_submenu = section_children[0].get();
+  actions::BaseAction* item_after_profile = section_children[1].get();
 
   EXPECT_EQ(profile_submenu->GetActionItem()->GetActionId(),
             kActionProfileSubmenu);
@@ -662,10 +666,10 @@ TEST_F(ActionAppMenuManagerTest,
   actions::ActionItem* notification_section = children[0]->GetActionItem();
   ASSERT_NE(notification_section, nullptr);
   const auto& section_children = notification_section->GetChildren().children();
-  ASSERT_EQ(section_children.size(), 2u);
+  ASSERT_EQ(section_children.size(), 1u);
 
   EXPECT_EQ(section_children[0]->GetActionItem()->GetActionId(),
-            kActionUpgradeDialog);
+            kActionUpgradeSubmenu);
   EXPECT_EQ(
       section_children[0]->GetProperty(AppMenuActionItem::kDisplayTypeKey),
       AppMenuActionItem::DisplayType::kNotification);
@@ -674,19 +678,35 @@ TEST_F(ActionAppMenuManagerTest,
   EXPECT_EQ(
       section_children[0]->GetProperty(AppMenuActionItem::kContainerColorKey),
       ui::kColorAppMenuUpgradeRowBackground);
+  EXPECT_EQ(section_children[0]->GetProperty(AppMenuActionItem::kMinorTextKey),
+            nullptr);
 
-  EXPECT_EQ(section_children[1]->GetActionItem()->GetActionId(),
+  const auto& submenu_children = section_children[0]->GetChildren().children();
+  ASSERT_EQ(submenu_children.size(), 2u);
+
+  EXPECT_EQ(submenu_children[0]->GetActionItem()->GetActionId(),
+            kActionUpgradeDialog);
+  EXPECT_EQ(
+      submenu_children[0]->GetProperty(AppMenuActionItem::kDisplayTypeKey),
+      AppMenuActionItem::DisplayType::kRow);
+  const std::u16string* restart_now_text =
+      submenu_children[0]->GetProperty(AppMenuActionItem::kTextOverrideKey);
+  ASSERT_NE(restart_now_text, nullptr);
+  EXPECT_EQ(*restart_now_text,
+            l10n_util::GetStringUTF16(IDS_RELAUNCH_RECOMMENDED_RESTART_NOW));
+
+  EXPECT_EQ(submenu_children[1]->GetActionItem()->GetActionId(),
             kActionScheduledRestartDialog);
   EXPECT_EQ(
-      section_children[1]->GetProperty(AppMenuActionItem::kDisplayTypeKey),
-      AppMenuActionItem::DisplayType::kNotification);
-  EXPECT_EQ(section_children[1]->GetProperty(AppMenuActionItem::kItemHeightKey),
-            AppMenuActionItem::ItemHeight::kMedium);
-  EXPECT_EQ(
-      section_children[1]->GetProperty(AppMenuActionItem::kContainerColorKey),
-      ui::kColorAppMenuUpgradeRowBackground);
-  EXPECT_EQ(section_children[1]->GetProperty(views::kElementIdentifierKey),
+      submenu_children[1]->GetProperty(AppMenuActionItem::kDisplayTypeKey),
+      AppMenuActionItem::DisplayType::kRow);
+  EXPECT_EQ(submenu_children[1]->GetProperty(views::kElementIdentifierKey),
             AppMenuModel::kScheduledRestartMenuItem);
+  const std::u16string* schedule_later_text =
+      submenu_children[1]->GetProperty(AppMenuActionItem::kTextOverrideKey);
+  ASSERT_NE(schedule_later_text, nullptr);
+  EXPECT_EQ(*schedule_later_text,
+            l10n_util::GetStringUTF16(IDS_SCHEDULED_RESTART_SUBMENU_ITEM));
 }
 
 TEST_F(ActionAppMenuManagerTest,
@@ -804,7 +824,7 @@ TEST_F(ActionAppMenuManagerTest, NotificationHeaderGlobalError) {
       ui::kColorAppMenuUpgradeRowBackground);
 }
 
-TEST_F(ActionAppMenuManagerTest, ZoomSubmenuHasExpandedHeightProperty) {
+TEST_F(ActionAppMenuManagerTest, ZoomSubmenuHasExtraLargeHeightProperty) {
   ActionAppMenuManager menu_manager(&mock_window_interface_,
                                     &mock_drag_and_drop_host_);
   menu_manager.CreateMenuHierarchy();
@@ -814,7 +834,7 @@ TEST_F(ActionAppMenuManagerTest, ZoomSubmenuHasExpandedHeightProperty) {
   actions::BaseAction* zoom_action = FindBaseAction(root, kActionZoomSubmenu);
   ASSERT_NE(zoom_action, nullptr);
   EXPECT_EQ(zoom_action->GetProperty(AppMenuActionItem::kItemHeightKey),
-            AppMenuActionItem::ItemHeight::kExpanded);
+            AppMenuActionItem::ItemHeight::kExtraLarge);
 }
 
 #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_CHROMEOS)
@@ -982,7 +1002,6 @@ TEST_F(ActionAppMenuManagerTest,
   base::test::ScopedFeatureList scoped_feature_list;
   scoped_feature_list.InitWithFeatures(
       {send_tab_to_self::kSendTabToSelfEnhancedDesktopUIv2,
-       send_tab_to_self::kSendTabToSelfSubmenuSigninPromos,
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
        switches::kCrossDeviceSigninFromDesktopFollowup
 #endif
@@ -1044,28 +1063,43 @@ TEST_F(ActionAppMenuManagerTest,
       stts_action->GetChildren().children()[0]->GetActionItem()->GetSynonyms(),
       stts_action->GetActionItem()->GetSynonyms());
 
-  EXPECT_EQ(
-      stts_action->GetChildren().children()[2]->GetActionItem()->GetText(),
-      l10n_util::GetStringUTF16(IDS_SEND_TAB_TO_SELF_MANAGE_DEVICES));
-
-  // 3. kOfferSignIn creates a sign-in promo submenu.
-  sync_service->SetEntryPointDisplayReason(
-      send_tab_to_self::EntryPointDisplayReason::kOfferSignIn);
-  root->ResetActionList();
-  menu_manager.CreateMenuHierarchy();
-  stts_action = FindSendTabToSelfAction(root);
-  ASSERT_NE(stts_action, nullptr);
-  EXPECT_TRUE(stts_action->HasPopulateChildActionsCallback());
-  ASSERT_EQ(stts_action->GetChildren().children().size(), 2u);
-  EXPECT_EQ(
-      stts_action->GetChildren().children()[0]->GetActionItem()->GetText(),
-      l10n_util::GetStringUTF16(IDS_PROFILES_LOCAL_PROFILE_STATE));
-  EXPECT_EQ(
-      stts_action->GetChildren().children()[1]->GetActionItem()->GetText(),
-      l10n_util::GetStringUTF16(
-          IDS_SEND_TAB_TO_SELF_SIGN_IN_PROMO_BUTTON_LABEL));
+  actions::ActionItem* const manage_devices_item =
+      stts_action->GetChildren().children()[2]->GetActionItem();
+  EXPECT_EQ(manage_devices_item->GetText(),
+            l10n_util::GetStringUTF16(IDS_SEND_TAB_TO_SELF_MANAGE_DEVICES));
+  ASSERT_TRUE(manage_devices_item->GetImage().IsVectorIcon());
+  EXPECT_EQ(manage_devices_item->GetImage().GetVectorIcon().vector_icon(),
+            features::IsRoundedIconsEnabled() ? &kSettingsIcon
+                                              : &kSettingsMenuOldIcon);
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+  // 3. `kOfferSignIn` and `kOfferReauth` create a sign-in promo submenu.
+  for (send_tab_to_self::EntryPointDisplayReason reason :
+       {send_tab_to_self::EntryPointDisplayReason::kOfferSignIn,
+        send_tab_to_self::EntryPointDisplayReason::kOfferReauth}) {
+    sync_service->SetEntryPointDisplayReason(reason);
+    root->ResetActionList();
+    menu_manager.CreateMenuHierarchy();
+    stts_action = FindSendTabToSelfAction(root);
+    ASSERT_NE(stts_action, nullptr);
+    EXPECT_TRUE(stts_action->HasPopulateChildActionsCallback());
+    const auto& promo_children = stts_action->GetChildren().children();
+    ASSERT_EQ(promo_children.size(), 2u);
+    EXPECT_EQ(
+        promo_children[0]->GetProperty(AppMenuActionItem::kDisplayTypeKey),
+        AppMenuActionItem::DisplayType::kHeader);
+    EXPECT_EQ(promo_children[0]->GetActionItem()->GetText(),
+              l10n_util::GetStringUTF16(IDS_PROFILES_LOCAL_PROFILE_STATE));
+    EXPECT_EQ(
+        promo_children[1]->GetProperty(AppMenuActionItem::kDisplayTypeKey),
+        AppMenuActionItem::DisplayType::kRow);
+    EXPECT_EQ(promo_children[1]->GetActionItem()->GetText(),
+              l10n_util::GetStringUTF16(
+                  IDS_SEND_TAB_TO_SELF_SIGN_IN_PROMO_BUTTON_LABEL));
+    EXPECT_FALSE(promo_children[1]->GetActionItem()->GetImage().IsEmpty());
+    EXPECT_THAT(promo_children[1]->GetActionItem()->GetSynonyms(), IsEmpty());
+  }
+
   // 4. kInformNoTargetDevice creates a no-target-device promo submenu.
   sync_service->SetEntryPointDisplayReason(
       send_tab_to_self::EntryPointDisplayReason::kInformNoTargetDevice);
@@ -1082,9 +1116,58 @@ TEST_F(ActionAppMenuManagerTest,
   EXPECT_EQ(
       stts_action->GetChildren().children()[1]->GetActionItem()->GetText(),
       l10n_util::GetStringUTF16(IDS_SEND_TAB_TO_SELF_SIGN_IN_ON_PHONE));
+  EXPECT_THAT(
+      stts_action->GetChildren().children()[1]->GetActionItem()->GetSynonyms(),
+      IsEmpty());
 #endif
 }
 
+// Verifies that Send Tab to Self promo display reasons fall back to a flat
+// action item when `switches::kCrossDeviceSigninFromDesktopFollowup` is
+// disabled.
+TEST_F(ActionAppMenuManagerTest,
+       SendTabToSelfSubmenuPromosHiddenWhenFollowupFlagDisabled) {
+  content::RenderViewHostTestEnabler rvh_test_enabler;
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      {send_tab_to_self::kSendTabToSelfEnhancedDesktopUIv2},
+      {
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+          switches::kCrossDeviceSigninFromDesktopFollowup,
+#endif
+      });
+
+  send_tab_to_self::StubSendTabToSelfSyncService* sync_service =
+      InstallStubSendTabToSelfSyncService(profile_.get());
+
+  std::unique_ptr<content::WebContents> web_contents =
+      content::WebContentsTester::CreateTestWebContents(profile_.get(),
+                                                        nullptr);
+  content::WebContentsTester::For(web_contents.get())
+      ->NavigateAndCommit(GURL("https://example.com"));
+  tabs::MockTabInterface mock_tab;
+  ON_CALL(mock_tab, GetContents()).WillByDefault(Return(web_contents.get()));
+  ON_CALL(mock_window_interface_, GetActiveTabInterface())
+      .WillByDefault(Return(&mock_tab));
+
+  ActionAppMenuManager menu_manager(&mock_window_interface_,
+                                    &mock_drag_and_drop_host_);
+  actions::ActionItem* root = menu_manager.GetAppMenuRoot();
+  ASSERT_NE(root, nullptr);
+
+  for (send_tab_to_self::EntryPointDisplayReason reason :
+       {send_tab_to_self::EntryPointDisplayReason::kOfferSignIn,
+        send_tab_to_self::EntryPointDisplayReason::kOfferReauth,
+        send_tab_to_self::EntryPointDisplayReason::kInformNoTargetDevice}) {
+    sync_service->SetEntryPointDisplayReason(reason);
+    root->ResetActionList();
+    menu_manager.CreateMenuHierarchy();
+    actions::BaseAction* stts_action = FindSendTabToSelfAction(root);
+    ASSERT_NE(stts_action, nullptr);
+    EXPECT_FALSE(stts_action->HasPopulateChildActionsCallback());
+    EXPECT_THAT(stts_action->GetChildren().children(), IsEmpty());
+  }
+}
 TEST_F(ActionAppMenuManagerTest, OtherDeviceTabsSubmenuPlacement) {
   base::test::ScopedFeatureList feature_list(syncer::kCrossDeviceTabsInAppMenu);
   SignIn();
@@ -1332,6 +1415,43 @@ TEST_F(ActionAppMenuManagerTest, OtherDeviceTabsSubmenuHiddenWhenSyncPaused) {
   ASSERT_NE(your_chrome_section, nullptr);
   EXPECT_EQ(FindBaseAction(your_chrome_section, kActionOtherDeviceTabsSubmenu),
             nullptr);
+}
+
+TEST_F(ActionAppMenuManagerTest,
+       OtherDeviceTabsSubmenuHiddenWhenSyncingUserDisablesTabOrHistorySync) {
+  base::test::ScopedFeatureList feature_list(syncer::kCrossDeviceTabsInAppMenu);
+  SignIn(signin::ConsentLevel::kSync);
+  auto* sync_service = static_cast<syncer::TestSyncService*>(
+      SyncServiceFactory::GetForProfile(profile_.get()));
+  ASSERT_NE(sync_service, nullptr);
+  sync_service->SetSignedIn(signin::ConsentLevel::kSync);
+
+  ActionAppMenuManager menu_manager(&mock_window_interface_,
+                                    &mock_drag_and_drop_host_);
+  actions::ActionItem* root = menu_manager.GetAppMenuRoot();
+  ASSERT_NE(root, nullptr);
+
+  auto rebuild_and_find = [&]() {
+    root->ResetActionList();
+    menu_manager.CreateMenuHierarchy();
+    actions::ActionItem* your_chrome_section = GetYourChromeSection(root);
+    EXPECT_NE(your_chrome_section, nullptr);
+    return FindBaseAction(your_chrome_section, kActionOtherDeviceTabsSubmenu);
+  };
+
+  EXPECT_NE(rebuild_and_find(), nullptr);
+
+  sync_service->GetUserSettings()->SetSelectedTypes(
+      /*sync_everything=*/false, {syncer::UserSelectableType::kHistory});
+  EXPECT_EQ(rebuild_and_find(), nullptr);
+
+  sync_service->GetUserSettings()->SetSelectedTypes(
+      /*sync_everything=*/false, {syncer::UserSelectableType::kTabs});
+  EXPECT_EQ(rebuild_and_find(), nullptr);
+
+  sync_service->GetUserSettings()->SetSelectedTypes(
+      /*sync_everything=*/true, syncer::UserSelectableTypeSet::All());
+  EXPECT_NE(rebuild_and_find(), nullptr);
 }
 
 }  // namespace

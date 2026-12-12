@@ -45,11 +45,14 @@ class StyleAdjuster {
   CORE_EXPORT static void AdjustComputedStyle(StyleResolverState&, Element*);
   static void AdjustStyleForCombinedText(ComputedStyleBuilder&);
   static void AdjustStyleForTextCombine(ComputedStyleBuilder&);
-  static void AdjustStyleForEditing(ComputedStyleBuilder&, Element*);
+  static void AdjustStyleForEditing(ComputedStyleBuilder&,
+                                    Element*,
+                                    StyleResolverState* = nullptr);
   static void AdjustStyleForDisplay(ComputedStyleBuilder&,
                                     const ComputedStyle& layout_parent_style,
                                     const Element*,
-                                    Document*);
+                                    Document*,
+                                    bool is_in_top_layer);
   static bool MayAdjustStyleForTheme(const ComputedStyle&);
   static void AdjustOverscrollInertness(const StyleResolverState&,
                                         std::optional<bool>& html_inert,
@@ -108,8 +111,7 @@ class StyleAdjuster {
     }
   };
   static ElementTypeForCache GetElementTypeCacheKey(
-      const ComputedStyle& layout_parent_style,
-      const Element& element);
+      const StyleResolverState& state);
 
   // Run the part of style adjustment that cannot be cached in the MPC,
   // after the normal AdjustComputedStyle() call. This typically encompasses

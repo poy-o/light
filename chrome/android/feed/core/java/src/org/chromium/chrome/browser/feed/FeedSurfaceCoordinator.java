@@ -59,8 +59,7 @@ import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils.NtpBa
 import org.chromium.chrome.browser.ntp_customization.theme.NtpBackgroundImageCoordinator;
 import org.chromium.chrome.browser.ntp_customization.theme.chrome_colors.NtpThemeColorInfo;
 import org.chromium.chrome.browser.ntp_customization.theme.upload_image.BackgroundImageInfo;
-import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
-import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
+import org.chromium.chrome.browser.preferences.Pref;
 import org.chromium.chrome.browser.privacy.settings.PrivacyPreferencesManagerImpl;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.share.ShareDelegate;
@@ -83,6 +82,7 @@ import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.widget.displaystyle.UiConfig;
 import org.chromium.components.feature_engagement.EventConstants;
 import org.chromium.components.feature_engagement.Tracker;
+import org.chromium.components.prefs.PrefService;
 import org.chromium.third_party.android.swiperefresh.SwipeRefreshLayout;
 import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.base.DeviceInput;
@@ -135,6 +135,7 @@ public class FeedSurfaceCoordinator
 
     // Used when Feed is enabled.
     private final Profile mProfile;
+    private final FeedSurfaceTracker mFeedSurfaceTracker;
     private @Nullable FeedSurfaceLifecycleManager mFeedSurfaceLifecycleManager;
     // Feed RecyclerView/xSurface fields.
     private FeedListContentManager mContentManager;
@@ -426,6 +427,7 @@ public class FeedSurfaceCoordinator
         mDelegate = delegate;
         mBottomSheetController = bottomSheetController;
         mProfile = profile;
+        mFeedSurfaceTracker = FeedSurfaceTracker.getForProfile(mProfile);
         mWindowAndroid = windowAndroid;
         mShareSupplier = shareDelegateSupplier;
         mScrollableContainerDelegate = externalScrollableContainerDelegate;
@@ -548,7 +550,7 @@ public class FeedSurfaceCoordinator
                 new FeedSurfaceMediator(
                         this, mActivity, snapScrollHelper, mActionDelegate, profile);
 
-        FeedSurfaceTracker.getInstance().trackSurface(this);
+        mFeedSurfaceTracker.trackSurface(this);
 
         // Set up edge to edge
         mEdgePadAdjuster =
@@ -649,7 +651,7 @@ public class FeedSurfaceCoordinator
     @SuppressWarnings("NullAway")
     public void destroy() {
         // Untracks first to stop global interactions immediately.
-        FeedSurfaceTracker.getInstance().untrackSurface(this);
+        mFeedSurfaceTracker.untrackSurface(this);
 
         // Removes observers that capture 'this' or 'mRootView'.
         mTabStripHeightSupplier.removeObserver(mTabStripHeightChangeCallback);
@@ -841,7 +843,7 @@ public class FeedSurfaceCoordinator
     @Override
     public void onSurfaceOpened() {
         // Guard on isStartupCalled.
-        if (!FeedSurfaceTracker.getInstance().isStartupCalled()) return;
+        if (!mFeedSurfaceTracker.isStartupCalled()) return;
         mIsActive = true;
         for (Observer observer : mObservers) {
             observer.surfaceOpened();
@@ -861,7 +863,7 @@ public class FeedSurfaceCoordinator
     /** Hides the feed. */
     @Override
     public void onSurfaceClosed() {
-        if (!FeedSurfaceTracker.getInstance().isStartupCalled()) return;
+        if (!mFeedSurfaceTracker.isStartupCalled()) return;
         mIsActive = false;
         mMediator.onSurfaceClosed();
     }
@@ -881,7 +883,7 @@ public class FeedSurfaceCoordinator
     @Initializer
     private RecyclerView setUpView() {
         mContentManager = new FeedListContentManager();
-        ProcessScope processScope = FeedSurfaceTracker.getInstance().getXSurfaceProcessScope();
+        ProcessScope processScope = mFeedSurfaceTracker.getXSurfaceProcessScope();
         if (processScope != null) {
             mDependencyProvider =
                     new FeedSurfaceScopeDependencyProviderImpl(
@@ -981,15 +983,11 @@ public class FeedSurfaceCoordinator
                 DeviceInfo.isFoldable()
                         && ChromeFeatureList.isEnabled(
                                 ChromeFeatureList.WIDE_SCREEN_FEED_FOR_FOLDABLES);
-        boolean prevWideScreenValue =
-                ChromeSharedPreferences.getInstance()
-                        .readBoolean(ChromePreferenceKeys.FEED_PREVIOUS_WIDESCREEN_STATE, false);
+        PrefService prefs = mMediator.getPrefService();
+        boolean prevWideScreenValue = prefs.getBoolean(Pref.FEED_PREVIOUS_WIDESCREEN_STATE);
 
         if (currWideScreenValue != prevWideScreenValue) {
-            ChromeSharedPreferences.getInstance()
-                    .writeBoolean(
-                            ChromePreferenceKeys.FEED_PREVIOUS_WIDESCREEN_STATE,
-                            currWideScreenValue);
+            prefs.setBoolean(Pref.FEED_PREVIOUS_WIDESCREEN_STATE, currWideScreenValue);
             return true;
         }
         return false;
@@ -1223,7 +1221,7 @@ public class FeedSurfaceCoordinator
 
     @Override
     public boolean isSignedIn() {
-        return FeedServiceBridge.isSignedIn();
+        return FeedServiceBridge.isSignedIn(mProfile);
     }
 
     @Override

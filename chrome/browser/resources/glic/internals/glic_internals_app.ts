@@ -32,7 +32,7 @@ import type {                                   //
              InternalsDataPayload,              //
              TriggerInvokeFromInternalsOptions, //
 } from '../glic_internals.mojom-webui.js';
-import type {GlicFeature} from '../glic_provider_feature.mojom-webui.js';
+import {GlicFeature} from '../glic_provider_feature.mojom-webui.js';
 
 import {getCss} from './glic_internals_app.css.js';
 import {getHtml} from './glic_internals_app.html.js';
@@ -153,7 +153,7 @@ export class GlicInternalsAppElement extends CrLitElement {
   protected accessor invokePayloadUniversalCartMetadata_: string = '';
   protected accessor invokeFreCompletionWaitMode_: FreCompletionWaitMode =
       FreCompletionWaitMode.kDefault;
-  protected accessor invokeTakeScreenshot_: boolean = false;
+  private accessor invokeTakeScreenshot_: boolean = false;
   protected accessor invokeSupersedeIfInProgress_: boolean = false;
   protected accessor invokePublicKey_: string =
       'BFlvj1VrkwP8pxa1zSiJZzZ7yeMEO1DOPS' +
@@ -246,12 +246,13 @@ export class GlicInternalsAppElement extends CrLitElement {
       display: this.getDefaultUiLocaleLabel_(),
     };
     const presets: UiLocaleComboOption[] =
-        (this.data_?.config?.availableUiLocales ??
-         []).map(opt => ({
-                   code: opt.code,
-                   display: `${opt.label} (${opt.code})`,
-                   label: opt.label,
-                 }));
+        (this.data_?.config?.availableUiLocales ?? []).map(opt => {
+          return {
+            code: opt.code,
+            display: `${opt.label} (${opt.code})`,
+            label: opt.label,
+          };
+        });
     const currentOverride = this.data_?.config?.uiLocaleOverride ?? '';
     const baseOptions: UiLocaleComboOption[] =
         currentOverride && !presets.some(opt => opt.code === currentOverride) ?
@@ -343,11 +344,12 @@ export class GlicInternalsAppElement extends CrLitElement {
     if (!lower) {
       return 0;
     }
-    const exactIdx = options.findIndex(
-        opt => !opt.isCustom &&
-            (opt.code.toLowerCase() === lower ||
-             opt.label?.toLowerCase() === lower ||
-             opt.display.toLowerCase() === lower));
+    const exactIdx = options.findIndex(opt => {
+      return !opt.isCustom &&
+          (opt.code.toLowerCase() === lower ||
+           opt.label?.toLowerCase() === lower ||
+           opt.display.toLowerCase() === lower);
+    });
     return exactIdx >= 0 ? exactIdx : 0;
   }
 
@@ -645,7 +647,7 @@ export class GlicInternalsAppElement extends CrLitElement {
       case ActuationEligibility.kEnterpriseWithoutManagement:
         return 'Enterprise account without management. Default pref disabled.';
       case ActuationEligibility.kProviderUnsupported:
-        return 'Provider unsupported';
+        return 'Not supported';
       default:
         assertNotReachedCase(eligibility);
     }
@@ -656,14 +658,17 @@ export class GlicInternalsAppElement extends CrLitElement {
     return GlicExperimentalTriggeringState[state] || 'Unknown';
   }
 
-  protected isActuationEligible_(): boolean {
-    return this.data_?.enablement?.actuationEligibility ===
-        ActuationEligibility.kEligible;
-  }
-
-  protected isGlicApiActuationEligible_(): boolean {
-    return this.data_?.enablement?.glicApiActuationEligibility ===
-        ActuationEligibility.kEligible;
+  // Returns the badge class for `eligibility`. A provider that doesn't support
+  // actuation is neutral, like the other unsupported sub-features.
+  protected getActuationEligibilityBadgeClass_(
+      eligibility: ActuationEligibility): string {
+    if (eligibility === ActuationEligibility.kEligible) {
+      return 'badge-success';
+    }
+    if (eligibility === ActuationEligibility.kProviderUnsupported) {
+      return 'badge-neutral';
+    }
+    return 'badge-error';
   }
 
   protected computeOverallStatus_(): {enabled: boolean, reason?: string} {
@@ -921,6 +926,7 @@ export class GlicInternalsAppElement extends CrLitElement {
       {
         label: 'User accepted actuation consent',
         value: this.data_.enablement.actuationIsConsented,
+        skipped: !this.isActuationSupported_(),
       },
       {
         label: 'Passed country filter',
@@ -1149,7 +1155,7 @@ export class GlicInternalsAppElement extends CrLitElement {
       actuationTarget: this.invokeActuationTarget_,
       showPanel: this.autoSubmits_() ? this.invokeShowPanel_ : null,
       payload: payload,
-      takeScreenshot: this.invokeTakeScreenshot_,
+      takeScreenshot: this.takesScreenshot_(),
       supersedeIfInProgress: this.invokeSupersedeIfInProgress_,
       headlessActuation: this.isTargetSurfaceSelected_() &&
           this.autoSubmits_() && this.invokeHeadlessActuation_,
@@ -1283,7 +1289,7 @@ export class GlicInternalsAppElement extends CrLitElement {
     }
   }
 
-  protected isGeminiEnterprise_(): boolean {
+  private isGeminiEnterprise_(): boolean {
     return this.data_?.provider === GlicProviderType.kGeminiEnterprise;
   }
 
@@ -1318,6 +1324,19 @@ export class GlicInternalsAppElement extends CrLitElement {
   // Panel and Use Headless Page follow this.
   protected autoSubmits_(): boolean {
     return this.supportsClientInvoke_() && this.invokeAutoSubmit_;
+  }
+
+  // Whether invokes take a test screenshot. Like `autoSubmits_()`, this ignores
+  // the checkbox while it's disabled.
+  protected takesScreenshot_(): boolean {
+    return this.supportsFeature_(
+               GlicFeature.kExperimentalTriggeringScreenshot) &&
+        this.invokeTakeScreenshot_;
+  }
+
+  // Whether to enable the guest URL preset controls.
+  protected supportsGuestUrlPresets_(): boolean {
+    return this.supportsFeature_(GlicFeature.kGuestUrlPresetControls);
   }
 
   protected getDebugSettingsData_():
@@ -1422,9 +1441,9 @@ export class GlicInternalsAppElement extends CrLitElement {
   }
 
   protected onTabsClick_(e: MouseEvent) {
-    const tab = e.composedPath().find(
-                    el => el instanceof HTMLElement &&
-                        el.classList.contains('tab')) as HTMLElement |
+    const tab = e.composedPath().find(el => {
+      return el instanceof HTMLElement && el.classList.contains('tab');
+    }) as HTMLElement |
         undefined;
     if (!tab || tab.dataset['index'] === undefined) {
       return;

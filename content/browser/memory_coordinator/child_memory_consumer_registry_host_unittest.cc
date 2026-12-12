@@ -17,10 +17,10 @@
 #include "base/memory_coordinator/traits.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/test/gmock_callback_support.h"
-#include "content/common/buildflags.h"
 #include "content/common/memory_coordinator/constants.h"
 #include "content/common/memory_coordinator/memory_consumer_group_controller.h"
 #include "content/common/memory_coordinator/memory_consumer_group_host.h"
+#include "content/public/common/buildflags.h"
 #include "content/public/common/child_process_id.h"
 #include "content/public/common/process_type.h"
 #include "content/public/test/browser_task_environment.h"
@@ -54,6 +54,11 @@ class MockChildMemoryCoordinator : public mojom::ChildMemoryCoordinator {
   MOCK_METHOD(void,
               ClearOverrideLimit,
               (uint32_t consumer_id, base::MemoryLimit policy_limit),
+              (override));
+  MOCK_METHOD(void,
+              ReclaimMemory,
+              (base::MemoryConsumerTraits::MemoryType memory_type,
+               base::MemoryLimit memory_limit),
               (override));
 #if BUILDFLAG(ENABLE_MEMORY_COORDINATOR_INTERNALS)
   MOCK_METHOD(
@@ -208,6 +213,38 @@ TEST_F(ChildMemoryConsumerRegistryHostTest, UpdateConsumers) {
   coordinator_receiver.FlushForTesting();
 
   EXPECT_CALL(controller_, OnConsumerGroupRemoved(_, _));
+  EXPECT_CALL(controller_, RemoveMemoryConsumerGroupHost(kChildId));
+  hosts_.clear();
+}
+
+// Tests that ReclaimMemory() is forwarded to the child process.
+TEST_F(ChildMemoryConsumerRegistryHostTest, ReclaimMemory) {
+  const ChildProcessId kChildId(1);
+
+  MemoryConsumerGroupHost* host = nullptr;
+  EXPECT_CALL(controller_,
+              AddMemoryConsumerGroupHost(PROCESS_TYPE_UTILITY, kChildId, _))
+      .WillOnce(testing::SaveArg<2>(&host));
+
+  mojo::Remote<mojom::ChildMemoryConsumerRegistryHost> remote_host;
+  BindHost(PROCESS_TYPE_UTILITY, kChildId,
+           remote_host.BindNewPipeAndPassReceiver());
+
+  MockChildMemoryCoordinator mock_coordinator;
+  mojo::Receiver<mojom::ChildMemoryCoordinator> coordinator_receiver(
+      &mock_coordinator);
+  remote_host->BindCoordinator(coordinator_receiver.BindNewPipeAndPassRemote());
+  remote_host.FlushForTesting();
+
+  ASSERT_TRUE(host);
+
+  constexpr base::MemoryLimit kLimit = base::MemoryLimit::FromPercent(20);
+  EXPECT_CALL(
+      mock_coordinator,
+      ReclaimMemory(base::MemoryConsumerTraits::MemoryType::kV8Heap, kLimit));
+  host->ReclaimMemory(base::MemoryConsumerTraits::MemoryType::kV8Heap, kLimit);
+  coordinator_receiver.FlushForTesting();
+
   EXPECT_CALL(controller_, RemoveMemoryConsumerGroupHost(kChildId));
   hosts_.clear();
 }

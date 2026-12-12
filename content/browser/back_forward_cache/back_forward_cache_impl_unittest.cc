@@ -4,6 +4,8 @@
 
 #include "content/browser/back_forward_cache/back_forward_cache_impl.h"
 
+#include <tuple>
+
 #include "base/functional/callback_helpers.h"
 #include "base/memory/memory_pressure_level.h"
 #include "base/memory/raw_ptr.h"
@@ -13,6 +15,7 @@
 #include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/types/expected.h"
 #include "content/browser/renderer_host/navigation_request.h"
 #include "content/public/browser/web_contents_delegate.h"
 #include "content/public/browser/web_contents_observer.h"
@@ -873,6 +876,126 @@ TEST_F(BackForwardCacheMemoryPressureStatefulTest,
   // Because memory pressure did not tighten the limit below baseline, it must
   // NOT bypass the ACK check. Therefore, no entries should be pruned!
   EXPECT_EQ(bfcache_impl.GetEntries().size(), 3u);
+}
+
+// Tests `kBackForwardCacheSizeOnMemoryPressure`.
+class BackForwardCacheSizeOnMemoryPressureTest
+    : public RenderViewHostImplTestHarness,
+      public WebContentsDelegate,
+      public testing::WithParamInterface<
+          std::tuple<base::MemoryPressureLevel, bool, int>> {
+ public:
+  void SetUp() override {
+    RenderViewHostImplTestHarness::SetUp();
+    scoped_feature_list_.InitWithFeaturesAndParameters(
+        GetDefaultEnabledBackForwardCacheFeaturesForTesting(
+            {{kBackForwardCacheSizeOnMemoryPressure,
+              {{"cache_size",
+                base::NumberToString(std::get<2>(GetParam()))}}}}),
+        GetDefaultDisabledBackForwardCacheFeaturesForTesting());
+    contents()->SetDelegate(this);
+  }
+
+  void SimulateMemoryPressure(base::MemoryPressureLevel memory_pressure_level) {
+    content::SimulateMemoryPressure(memory_consumer_registry_,
+                                    memory_pressure_level);
+  }
+
+ private:
+  base::TestMemoryConsumerRegistry memory_consumer_registry_;
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+TEST_P(BackForwardCacheSizeOnMemoryPressureTest, MemoryPressure) {
+  const base::MemoryPressureLevel memory_pressure_level =
+      std::get<0>(GetParam());
+  const bool is_foreground = std::get<1>(GetParam());
+  const int cache_size = std::get<2>(GetParam());
+
+  // Get an active URL.
+  NavigationSimulator::NavigateAndCommitFromBrowser(contents(), GetNextUrl());
+
+  // Set up the cache with 4 entries by doing 4 more navigations.
+  for (int i = 0; i < 4; ++i) {
+    NavigationSimulator::NavigateAndCommitFromBrowser(contents(), GetNextUrl());
+  }
+
+  auto& bfcache_impl = contents()->GetController().GetBackForwardCache();
+  EXPECT_EQ(bfcache_impl.GetEntries().size(), 4u);
+
+  // Test foreground/background behavior.
+  if (is_foreground) {
+    contents()->WasShown();
+  } else {
+    contents()->WasHidden();
+  }
+
+  // The cache is pruned to `cache_size` regardless of the pressure level and
+  // the visibility. A negative `cache_size` keeps all the entries.
+  SimulateMemoryPressure(memory_pressure_level);
+  const size_t expected_limit =
+      cache_size < 0 ? 4u : static_cast<size_t>(cache_size);
+  EXPECT_EQ(bfcache_impl.GetEntries().size(), expected_limit);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    BackForwardCacheSizeOnMemoryPressureTest,
+    testing::Combine(
+        // Memory pressure level.
+        testing::Values(base::MEMORY_PRESSURE_LEVEL_CRITICAL,
+                        base::MEMORY_PRESSURE_LEVEL_MODERATE),
+        // Is foregrounded.
+        testing::Bool(),
+        // The `cache_size` param.
+        testing::Values(-1, 2)));
+
+TEST_F(BackForwardCacheImplTest, CanRestoreEntryDoesNotEvictIneligibleEntry) {
+  if (!BackForwardCache::IsBackForwardCacheFeatureEnabled()) {
+    GTEST_SKIP() << "Requires BackForwardCache to be enabled.";
+  }
+
+  NavigationSimulator::NavigateAndCommitFromBrowser(contents(), GetNextUrl());
+  RenderFrameHostImpl* page0 = contents()->GetPrimaryMainFrame();
+  base::WeakPtr<RenderFrameHostImpl> weak_page0 = page0->GetWeakPtr();
+  const int page0_entry_id = page0->nav_entry_id();
+
+  NavigationSimulator::NavigateAndCommitFromBrowser(contents(), GetNextUrl());
+  ASSERT_TRUE(weak_page0);
+  ASSERT_TRUE(weak_page0->IsInBackForwardCache());
+
+  BackForwardCacheImpl& bfcache =
+      contents()->GetController().GetBackForwardCache();
+
+  // Unknown entry returns false.
+  EXPECT_FALSE(bfcache.CanRestoreEntry(page0_entry_id + 1000));
+
+  // Eligible cached entry returns true without evicting.
+  EXPECT_TRUE(bfcache.CanRestoreEntry(page0_entry_id));
+  EXPECT_FALSE(weak_page0->is_evicted_from_back_forward_cache());
+  EXPECT_EQ(bfcache.GetEntries().size(), 1u);
+
+  // Mark the cached entry ineligible without triggering immediate eviction.
+  weak_page0->RecordBackForwardCacheDisablingReason(
+      blink::scheduler::WebSchedulerTrackedFeature::kDummy);
+  ASSERT_FALSE(weak_page0->is_evicted_from_back_forward_cache());
+
+  // CanRestoreEntry must report false while leaving the entry un-evicted.
+  EXPECT_FALSE(bfcache.CanRestoreEntry(page0_entry_id));
+  ASSERT_TRUE(weak_page0);
+  EXPECT_FALSE(weak_page0->is_evicted_from_back_forward_cache());
+  EXPECT_EQ(bfcache.GetEntries().size(), 1u);
+
+  // GetOrEvictEntry still evicts the ineligible entry when actually restoring.
+  base::expected<BackForwardCacheImpl::Entry*,
+                 BackForwardCacheImpl::GetEntryFailureCase>
+      result = bfcache.GetOrEvictEntry(page0_entry_id);
+  ASSERT_FALSE(result.has_value());
+  EXPECT_EQ(
+      result.error(),
+      BackForwardCacheImpl::GetEntryFailureCase::kEntryIneligibleAndEvicted);
+  EXPECT_TRUE(weak_page0->is_evicted_from_back_forward_cache());
+  EXPECT_FALSE(bfcache.CanRestoreEntry(page0_entry_id));
 }
 
 }  // namespace content

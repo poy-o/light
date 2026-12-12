@@ -113,6 +113,7 @@ struct NavigationDownloadPolicy;
 
 namespace network {
 struct IntegrityPolicy;
+class PermissionsPolicy;
 class ResourceRequestBody;
 struct URLLoaderCompletionStatus;
 }  // namespace network
@@ -1676,6 +1677,9 @@ class CONTENT_EXPORT NavigationRequest
   void set_beforeunload_phase2_dialog_closed_time(
       const base::TimeTicks& dialog_closed_time);
 
+  std::unique_ptr<network::PermissionsPolicy> ComputePermissionsPolicyForCommit(
+      const url::Origin& origin_to_commit);
+
   // This struct holds timestamps of various stages of one navigation. This is
   // useful for recording a trace of a navigation, as well as metrics for
   // durations of all intervals within a navigation once a navigation finishes
@@ -2099,6 +2103,9 @@ class CONTENT_EXPORT NavigationRequest
   // Checks if this navigation may activate a prerendered page. If it's
   // possible, schedules to start running CommitDeferringConditions for
   // prerendered page activation and returns true.
+  // Cancelling prerender hosts during the check may synchronously destroy
+  // `this` (returning false in that case), so callers must verify `this` is
+  // still alive upon return.
   bool MaybeStartPrerenderingActivationChecks();
 
   // Called from OnCommitDeferringConditionChecksComplete() if this request is

@@ -9,8 +9,8 @@ source_set("internal") {
   ]
 
   sources = [
-    "browser_actuator_service_impl.cc",
-    "browser_actuator_service_impl.h",
+    "agent_browser_service_impl.cc",
+    "agent_browser_service_impl.h",
     "browser_actuator_task_client_impl.cc",
     "browser_actuator_task_client_impl.h",
   ]
@@ -55,7 +55,7 @@ source_set("unit_tests") {
   testonly = true
 
   sources = [
-    "browser_actuator_service_impl_unittest.cc",
+    "agent_browser_service_impl_unittest.cc",
     "browser_actuator_task_client_impl_unittest.cc",
     "task_ingress_transport_handler_unittest.cc",
   ]
@@ -68,6 +68,8 @@ source_set("unit_tests") {
     "//components/browser_actuator/internal/proto:task_ingress_proto",
     "//components/browser_actuator/public",
     "//components/browser_actuator/public/proto:auto_password_change_proto",
+    "//components/browser_actuator/public/proto:browser_actuator_flow_proto",
+    "//components/browser_actuator/public/proto:logging_service_proto",
     "//components/browser_actuator/test_support:fake_task_client",
     "//components/stream_transport/public",
     "//components/stream_transport/public:payload_type_mapping",

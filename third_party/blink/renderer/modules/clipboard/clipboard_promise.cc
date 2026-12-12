@@ -347,7 +347,7 @@ void ClipboardPromise::ResolveSyntheticRead(const String& text) {
       ToResolvedPromise<V8UnionBlobOrString>(
           script_state, MakeGarbageCollected<V8UnionBlobOrString>(blob)));
   HeapVector<Member<ClipboardItem>> clipboard_items = {
-      MakeGarbageCollected<ClipboardItem>(items)};
+      ClipboardItem::CreateFromRepresentations(items)};
   script_promise_resolver_->DowncastTo<IDLSequence<ClipboardItem>>()->Resolve(
       clipboard_items);
 }
@@ -373,11 +373,10 @@ void ClipboardPromise::OnReadAvailableFormatNames(
   }
   ScriptState::Scope scope(script_state);
   HeapVector<Member<ClipboardItem>> clipboard_items = {
-      MakeGarbageCollected<ClipboardItem>(
+      ClipboardItem::CreateForLazyRead(
           item_mime_types, sequence_number_at_read_start_,
           GetExecutionContext(),
-          /*sanitize_html_for_lazy_read=*/!will_read_unprocessed_html_,
-          ClipboardItem::AccessMode::kLazy)};
+          /*sanitize_html_for_lazy_read=*/!will_read_unprocessed_html_)};
   script_promise_resolver_->DowncastTo<IDLSequence<ClipboardItem>>()->Resolve(
       clipboard_items);
 }
@@ -798,9 +797,9 @@ bool ClipboardPromise::RejectIfDocumentNotFocused() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   auto* window = To<LocalDOMWindow>(GetExecutionContext());
 
-  // Trusted surfaces (WebUI, DevTools, chrome-untrusted, and Isolated Web Apps)
-  // are exempt from the focus requirement. See the corresponding browser-side
-  // check in ContentBrowserClient::IsClipboardPasteAllowed().
+  // Trusted surfaces (chrome:// WebUI, trusted local DevTools, and Isolated
+  // Web Apps) are exempt from the focus requirement. See the corresponding
+  // browser-side check in ContentBrowserClient::IsClipboardPasteAllowed().
   // Prerendering documents are excluded because WebPreferences (which carries
   // clipboard_focus_exempt from the primary main frame) is shared with the
   // prerendering page, and prerendering documents must not bind ClipboardHost.

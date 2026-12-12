@@ -187,7 +187,6 @@
 #include "ui/events/event_constants.h"
 #include "ui/events/test/test_event.h"
 #include "ui/gfx/skia_util.h"
-#include "ui/shell_dialogs/fake_select_file_dialog.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
 #include "ui/views/controls/button/md_text_button.h"
@@ -199,6 +198,10 @@
 #include "ui/views/widget/any_widget_observer.h"
 #include "ui/views/window/dialog_delegate.h"
 #include "url/origin.h"
+
+#if BUILDFLAG(IS_MAC)
+#include "chrome/browser/renderer_host/chrome_render_widget_host_view_mac_delegate_options.h"
+#endif  // BUILDFLAG(IS_MAC)
 
 namespace {
 
@@ -779,10 +782,6 @@ class LensOverlayControllerBrowserTest : public InProcessBrowserTest {
          {lens::features::kLensOverlaySurvey, {}},
          {lens::features::kLensOverlaySidePanelOpenInNewTab, {}}},
         /*disabled_features=*/{
-            contextual_tasks::kContextualTasks,
-            contextual_tasks::kContextualTasksSidePanel,
-            contextual_tasks::kContextualTasksRearchitecture,
-            contextual_tasks::kContextualTasksSidePanelRearchitecture,
             lens::features::kLensAimSuggestions,
             lens::features::kLensOverlaySuggestionsMigration,
             lens::features::kLensOverlayNonBlockingPrivacyNotice});
@@ -1116,6 +1115,35 @@ class LensOverlayControllerBrowserTest : public InProcessBrowserTest {
   ui::UserDataFactory::ScopedOverride lens_search_controller_override_;
 };
 
+// Temporary fixture for tests that still depend on the legacy Lens side panel
+// or query controller. These tests will be migrated or removed as part of
+// crbug.com/576771634.
+class LensOverlayControllerLegacySidePanelBrowserTest
+    : public LensOverlayControllerBrowserTest {
+ protected:
+  void SetupFeatureList() override {
+    feature_list_.InitWithFeaturesAndParameters(
+        {{lens::features::kLensOverlay,
+          {{"results-search-url", kResultsSearchBaseUrl}}},
+         {lens::features::kLensOverlayContextualSearchbox,
+          {
+              {"send-page-url-for-contextualization", "true"},
+              {"use-inner-text-as-context", "true"},
+              {"update-viewport-each-query", "true"},
+          }},
+         {lens::features::kLensOverlaySurvey, {}},
+         {lens::features::kLensOverlaySidePanelOpenInNewTab, {}}},
+        /*disabled_features=*/{
+            contextual_tasks::kContextualTasks,
+            contextual_tasks::kContextualTasksSidePanel,
+            contextual_tasks::kContextualTasksRearchitecture,
+            contextual_tasks::kContextualTasksSidePanelRearchitecture,
+            lens::features::kLensAimSuggestions,
+            lens::features::kLensOverlaySuggestionsMigration,
+            lens::features::kLensOverlayNonBlockingPrivacyNotice});
+  }
+};
+
 }  // namespace
 
 IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
@@ -1396,7 +1424,8 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
                   .last_received_is_side_panel_open_.value_or(false));
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest, ShowSidePanel) {
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
+                       ShowSidePanel) {
   WaitForPaint();
 
   // State should start in off.
@@ -1462,7 +1491,8 @@ views::Widget* ShowTestWebModalDialog(content::WebContents* host_contents) {
 // TODO(crbug.com/413042395): This test is not testing overlay logic, but
 // instead the side panel logic. Therefore, this test should be moved to a side
 // panel browsertest file.
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest, SidePanelModalDialog) {
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
+                       SidePanelModalDialog) {
   WaitForPaint();
 
   // State should start in off.
@@ -1502,7 +1532,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest, SidePanelModalDialog) {
   modal_widget_destroy_waiter.Wait();
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        ShowSidePanelWithPendingRegion) {
   EXPECT_CALL(*mock_hats_service_, LaunchDelayedSurveyForWebContents(
                                        kHatsSurveyTriggerLensOverlayResults, _,
@@ -1539,13 +1569,8 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
             lens::INJECTED_IMAGE);
 }
 
-// TODO(https://crbug.com/485838444): Race condition when deciding whether to
-// call `LensOverlayController::NotifyOverlayClosing()` is flaky when animations
-// are enabled, always hit when animations are off (current state).
-//
-// Fix the call path for the notification and re-enable this test.
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
-                       DISABLED_CloseSidePanel) {
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
+                       CloseSidePanel) {
   WaitForPaint();
 
   // State should start in off.
@@ -1588,7 +1613,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
   EXPECT_TRUE(fake_controller->fake_overlay_page_.did_notify_overlay_closing_);
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        CloseSidePanelNoReentrancy) {
   WaitForPaint();
 
@@ -1726,7 +1751,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerContextualTasksSidePanelBrowserTest,
 #define MAYBE_SidePanelInteractionsAfterRegionSelection \
   SidePanelInteractionsAfterRegionSelection
 #endif
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        MAYBE_SidePanelInteractionsAfterRegionSelection) {
   EXPECT_CALL(*mock_hats_service_, LaunchDelayedSurveyForWebContents(
                                        kHatsSurveyTriggerLensOverlayResults, _,
@@ -1812,7 +1837,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
 #define MAYBE_SetShowSidePanelSearchboxThumbnail \
   SetShowSidePanelSearchboxThumbnail
 #endif
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        MAYBE_SetShowSidePanelSearchboxThumbnail) {
   EXPECT_CALL(*mock_hats_service_, LaunchDelayedSurveyForWebContents(
                                        kHatsSurveyTriggerLensOverlayResults, _,
@@ -1890,7 +1915,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
 #define MAYBE_ShowSidePanelAfterTextSelectionRequest \
   ShowSidePanelAfterTextSelectionRequest
 #endif
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        MAYBE_ShowSidePanelAfterTextSelectionRequest) {
   EXPECT_CALL(*mock_hats_service_, LaunchDelayedSurveyForWebContents(
                                        kHatsSurveyTriggerLensOverlayResults, _,
@@ -1938,7 +1963,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
   }));
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        SelectionTypeForTranslateTextSelection) {
   WaitForPaint();
 
@@ -1984,7 +2009,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
 #define MAYBE_ShowSidePanelAfterTranslateSelectionRequest \
   ShowSidePanelAfterTranslateSelectionRequest
 #endif
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        MAYBE_ShowSidePanelAfterTranslateSelectionRequest) {
   EXPECT_CALL(*mock_hats_service_, LaunchDelayedSurveyForWebContents(
                                        kHatsSurveyTriggerLensOverlayResults, _,
@@ -2043,7 +2068,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
 #define MAYBE_ShowSidePanelAfterMathSelectionRequest \
   ShowSidePanelAfterMathSelectionRequest
 #endif
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        MAYBE_ShowSidePanelAfterMathSelectionRequest) {
   EXPECT_CALL(*mock_hats_service_, LaunchDelayedSurveyForWebContents(
                                        kHatsSurveyTriggerLensOverlayResults, _,
@@ -2092,7 +2117,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
   }));
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        IssueTranslateFullPageRequest) {
   EXPECT_CALL(*mock_hats_service_, LaunchDelayedSurveyForWebContents(
                                        kHatsSurveyTriggerLensOverlayResults, _,
@@ -2175,7 +2200,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
   EXPECT_TRUE(kTestOverlayObject->Equals(*non_translate_object));
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        IssueTranslateFullPageRequestWithSelectedRegion) {
   WaitForPaint();
 
@@ -2222,7 +2247,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
   EXPECT_TRUE(controller->get_selected_region_for_testing().is_null());
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        HandleStartQueryResponse) {
   WaitForPaint();
 
@@ -2265,7 +2290,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
   EXPECT_EQ(kTestText->content_language, text->content_language);
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        HandleStartQueryResponseError) {
   base::HistogramTester histogram_tester;
   WaitForPaint();
@@ -2322,7 +2347,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
       /*expected_count=*/1);
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        HandleStartQueryResponseError_Offline) {
   base::HistogramTester histogram_tester;
   WaitForPaint();
@@ -2385,7 +2410,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
       /*expected_count=*/1);
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        HandleInteractionDataResponse) {
   WaitForPaint();
 
@@ -2429,7 +2454,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
   EXPECT_TRUE(!controller->GetPageURLForTesting().is_empty());
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        BackgroundAndForegroundUI) {
   WaitForPaint();
 
@@ -2449,6 +2474,11 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
   ASSERT_TRUE(base::test::RunUntil(
       [&]() { return controller->state() == State::kOverlay; }));
   ASSERT_TRUE(content::WaitForLoadStop(GetOverlayWebContents()));
+#if BUILDFLAG(IS_MAC)
+  EXPECT_EQ(ChromeRenderWidgetHostViewMacDelegateOptions::Get(
+                GetOverlayWebContents()),
+            ChromeRenderWidgetHostViewMacDelegateOptions::BrowserUIDefaults());
+#endif  // BUILDFLAG(IS_MAC)
   EXPECT_TRUE(controller->GetOverlayViewForTesting()->GetVisible());
   EXPECT_TRUE(controller->GetOverlayWebViewForTesting()->GetVisible());
   EXPECT_TRUE(controller->GetOverlayViewForTesting()->Contains(
@@ -2493,7 +2523,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
   ASSERT_FALSE(GetWebView()->GetEnabled());
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        BackgroundAndForegroundUISidePanelOnly) {
   WaitForPaint();
 
@@ -2553,7 +2583,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
 // TODO(crbug.com/413042395): This test is not testing overlay logic, but
 // instead the side panel logic. Therefore, this test should be moved to a side
 // panel browsertest file.
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        LoadURLInResultsFrame) {
   WaitForPaint();
 
@@ -2587,7 +2617,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
 // TODO(crbug.com/413042395): This test is not testing overlay logic, but
 // instead the side panel logic. Therefore, this test should be moved to a side
 // panel browsertest file.
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        SidePanelResultStatusHistogram_ResultShown) {
   base::HistogramTester histogram_tester;
   WaitForPaint();
@@ -2637,7 +2667,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
 // TODO(crbug.com/413042395): This test is not testing overlay logic, but
 // instead the side panel logic. Therefore, this test should be moved to a side
 // panel browsertest file.
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        OfflineErrorPageInSidePanel) {
   base::HistogramTester histogram_tester;
   WaitForPaint();
@@ -2712,7 +2742,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
 // TODO(crbug.com/413042395): This test is not testing overlay logic, but
 // instead the side panel logic. Therefore, this test should be moved to a side
 // panel browsertest file.
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        SidePanel_SameTabSameOriginLinkClick) {
   WaitForPaint();
 
@@ -2792,7 +2822,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
 }
 
 IN_PROC_BROWSER_TEST_F(
-    LensOverlayControllerBrowserTest,
+    LensOverlayControllerLegacySidePanelBrowserTest,
     SidePanel_OpenURLFromTab_CurrentTabFromSubframe_DoesNotNavigateCurrentTab) {
   WaitForPaint();
 
@@ -2827,7 +2857,7 @@ IN_PROC_BROWSER_TEST_F(
 }
 
 IN_PROC_BROWSER_TEST_F(
-    LensOverlayControllerBrowserTest,
+    LensOverlayControllerLegacySidePanelBrowserTest,
     SidePanel_OpenURLFromTab_WithoutUserActivation_BlocksPopup) {
   WaitForPaint();
 
@@ -2870,7 +2900,7 @@ IN_PROC_BROWSER_TEST_F(
 // The side panel WebUI main frame is chrome-untrusted:// content, so requests
 // it initiates must be validated exactly like requests from the results frame.
 IN_PROC_BROWSER_TEST_F(
-    LensOverlayControllerBrowserTest,
+    LensOverlayControllerLegacySidePanelBrowserTest,
     SidePanel_OpenURLFromTab_CurrentTabFromWebUIMainFrame_IsAlsoValidated) {
   WaitForPaint();
 
@@ -2909,7 +2939,7 @@ IN_PROC_BROWSER_TEST_F(
 // not be forwarded as-is, otherwise the results frame could start downloads or
 // open off-the-record windows without a user gesture.
 IN_PROC_BROWSER_TEST_F(
-    LensOverlayControllerBrowserTest,
+    LensOverlayControllerLegacySidePanelBrowserTest,
     SidePanel_OpenURLFromTab_DemotesDispositionsThatSkipPopupBlocking) {
   WaitForPaint();
 
@@ -2955,7 +2985,7 @@ IN_PROC_BROWSER_TEST_F(
   }
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        SidePanel_OpenURLFromTab_BlocksNonWebSchemes) {
   WaitForPaint();
 
@@ -3010,7 +3040,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
 // A genuine, user activated link click in the results frame must still open a
 // new tab and must not be caught by the popup blocker.
 IN_PROC_BROWSER_TEST_F(
-    LensOverlayControllerBrowserTest,
+    LensOverlayControllerLegacySidePanelBrowserTest,
     SidePanel_OpenURLFromTab_ActivatedLinkClick_IsNotPopupBlocked) {
   WaitForPaint();
 
@@ -3057,7 +3087,7 @@ IN_PROC_BROWSER_TEST_F(
 // one. This is the shape of the params that the renderer context menu builds
 // for "Open link in new tab".
 IN_PROC_BROWSER_TEST_F(
-    LensOverlayControllerBrowserTest,
+    LensOverlayControllerLegacySidePanelBrowserTest,
     SidePanel_OpenURLFromTab_ContextMenuNewTab_OpensExactlyOneTab) {
   WaitForPaint();
 
@@ -3114,7 +3144,7 @@ IN_PROC_BROWSER_TEST_F(
 // activation is granted here: a context menu can easily stay open longer than
 // the activation lifetime, so browser initiated requests must not depend on it.
 IN_PROC_BROWSER_TEST_F(
-    LensOverlayControllerBrowserTest,
+    LensOverlayControllerLegacySidePanelBrowserTest,
     SidePanel_OpenURLFromTab_ContextMenuIncognito_OpensOffTheRecord) {
   WaitForPaint();
 
@@ -3164,7 +3194,7 @@ IN_PROC_BROWSER_TEST_F(
 // OFF_THE_RECORD and a compromised results frame could otherwise open
 // off the record windows at will.
 IN_PROC_BROWSER_TEST_F(
-    LensOverlayControllerBrowserTest,
+    LensOverlayControllerLegacySidePanelBrowserTest,
     SidePanel_OpenURLFromTab_RendererIncognito_IsStillDemoted) {
   WaitForPaint();
 
@@ -3199,7 +3229,7 @@ IN_PROC_BROWSER_TEST_F(
 // instead the side panel logic. Therefore, this test should be moved to a side
 // panel browsertest file.
 IN_PROC_BROWSER_TEST_F(
-    LensOverlayControllerBrowserTest,
+    LensOverlayControllerLegacySidePanelBrowserTest,
     SidePanel_UnsupportedSearchLinkClick_ShouldOpenSearchURLInNewTab) {
   WaitForPaint();
 
@@ -3269,7 +3299,7 @@ IN_PROC_BROWSER_TEST_F(
 // TODO(crbug.com/413042395): This test is not testing overlay logic, but
 // instead the side panel logic. Therefore, this test should be moved to a side
 // panel browsertest file.
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        SidePanel_SameTabCrossOriginLinkClick) {
   WaitForPaint();
 
@@ -3334,7 +3364,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
 // TODO(crbug.com/413042395): This test is not testing overlay logic, but
 // instead the side panel logic. Therefore, this test should be moved to a side
 // panel browsertest file.
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        SidePanel_SearchURLClickWithTextDirective) {
   base::HistogramTester histogram_tester;
   WaitForPaint();
@@ -3410,7 +3440,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
 // TODO(crbug.com/413042395): This test is not testing overlay logic, but
 // instead the side panel logic. Therefore, this test should be moved to a side
 // panel browsertest file.
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        SidePanel_LinkClickWithTextDirective_TextIsPresent) {
   base::HistogramTester histogram_tester;
   WaitForPaint();
@@ -3522,7 +3552,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
   SidePanel_LinkClickWithTextDirective_TextIsMissing
 #endif
 IN_PROC_BROWSER_TEST_F(
-    LensOverlayControllerBrowserTest,
+    LensOverlayControllerLegacySidePanelBrowserTest,
     MAYBE_SidePanel_LinkClickWithTextDirective_TextIsMissing) {
   base::HistogramTester histogram_tester;
   WaitForPaint();
@@ -3620,7 +3650,7 @@ IN_PROC_BROWSER_TEST_F(
   SidePanel_LinkClickWithTextDirective_TextIsIncomplete
 #endif
 IN_PROC_BROWSER_TEST_F(
-    LensOverlayControllerBrowserTest,
+    LensOverlayControllerLegacySidePanelBrowserTest,
     MAYBE_SidePanel_LinkClickWithTextDirective_TextIsIncomplete) {
   base::HistogramTester histogram_tester;
   WaitForPaint();
@@ -3709,7 +3739,7 @@ IN_PROC_BROWSER_TEST_F(
 // TODO(crbug.com/413042395): This test is not testing overlay logic, but
 // instead the side panel logic. Therefore, this test should be moved to a side
 // panel browsertest file.
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        SidePanel_TopLevelSameOriginLinkClick) {
   WaitForPaint();
 
@@ -3789,7 +3819,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
 // TODO(crbug.com/413042395): This test is not testing overlay logic, but
 // instead the side panel logic. Therefore, this test should be moved to a side
 // panel browsertest file.
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        SidePanel_NewTabCrossOriginLinkClick) {
   WaitForPaint();
 
@@ -3855,7 +3885,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
 // TODO(crbug.com/413042395): This test is not testing overlay logic, but
 // instead the side panel logic. Therefore, this test should be moved to a side
 // panel browsertest file.
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        SidePanel_NewTabCrossOriginLinkClickFromUntrustedSite) {
   WaitForPaint();
 
@@ -3916,7 +3946,8 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
   EXPECT_EQ(test_side_panel_coordinator->side_panel_loading_set_to_false_, 0);
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest, CsbToHiddenState) {
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
+                       CsbToHiddenState) {
   WaitForPaint();
 
   // State should start in off.
@@ -3949,7 +3980,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest, CsbToHiddenState) {
 // TODO(crbug.com/413042395): This test is not testing overlay logic, but
 // instead the side panel logic. Therefore, this test should be moved to a side
 // panel browsertest file.
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        SidePanel_OpenInNewTab) {
   base::HistogramTester histogram_tester;
   base::UserActionTester user_action_tester;
@@ -4023,7 +4054,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
 // TODO(crbug.com/413042395): This test is not testing overlay logic, but
 // instead the side panel logic. Therefore, this test should be moved to a side
 // panel browsertest file.
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        SidePanel_OpenInNewTabDisabledForContextualQueries) {
   base::UserActionTester user_action_tester;
   WaitForPaint();
@@ -4082,7 +4113,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
                    "SidePanel.LensOverlayResults.NewTabButtonClicked"));
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        CsbInputTypeSetsLensSelectionType) {
   WaitForPaint();
 
@@ -4157,7 +4188,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
 }
 
 // TODO THIS SHOULD NOT BE HERE
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        PopAndLoadQueryFromHistory) {
   WaitForPaint();
 
@@ -4254,7 +4285,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
                             first_search_url);
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        PopAndLoadQueryFromHistoryWithRegionAndTextSelection) {
   WaitForPaint();
 
@@ -4423,7 +4454,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
             loaded_search_query->selected_text_);
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        PopAndLoadQueryFromHistoryWithInitialImageBytes) {
   WaitForPaint();
 
@@ -4544,7 +4575,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
 
 // TODO(https://crbug.com/397600510): Disabled due to excessive flakiness.
 IN_PROC_BROWSER_TEST_F(
-    LensOverlayControllerBrowserTest,
+    LensOverlayControllerLegacySidePanelBrowserTest,
     DISABLED_PopAndLoadQueryFromHistoryWithMultimodalRequest) {
   WaitForPaint();
 
@@ -4696,7 +4727,7 @@ IN_PROC_BROWSER_TEST_F(
 // TODO(crbug.com/413042395): This test is not testing overlay logic, but
 // instead the side panel logic. Therefore, this test should be moved to a side
 // panel browsertest file.
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        AddQueryToHistoryAfterResize) {
   WaitForPaint();
 
@@ -4839,7 +4870,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
 #define MAYBE_RecordHistogramsShowSearchAndClose \
   RecordHistogramsShowSearchAndClose
 #endif
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        MAYBE_RecordHistogramsShowSearchAndClose) {
   ukm::TestAutoSetUkmRecorder test_ukm_recorder;
   base::HistogramTester histogram_tester;
@@ -4947,7 +4978,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
                                     /*expected_count=*/1);
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        RecordUkmAndTaskCompletionForLensOverlayInteraction) {
   ukm::TestAutoSetUkmRecorder test_ukm_recorder;
   WaitForPaint();
@@ -5205,7 +5236,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
       [&]() { return controller->state() == State::kOff; }));
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        OverlayClosesIfNewSidePanelEntryAppears) {
   WaitForPaint();
 
@@ -5291,7 +5322,8 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
       [&]() { return controller->state() == State::kOff; }));
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest, EnterprisePolicy) {
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
+                       EnterprisePolicy) {
   // The default policy is to allow the feature to be enabled.
   EXPECT_TRUE(
       lens::LensOverlayEntryPointController::From(browser())->IsEnabled());
@@ -5334,13 +5366,8 @@ class LensOverlayControllerEntrypointsBrowserTest
         {lens::features::kLensOverlayOmniboxEntryPoint, {}},
         {lens::features::kLensOverlaySurvey, {}},
         {lens::features::kLensOverlaySidePanelOpenInNewTab, {}}};
-    feature_list_.InitWithFeaturesAndParameters(
-        enabled_features,
-        /*disabled_features=*/{
-            contextual_tasks::kContextualTasks,
-            contextual_tasks::kContextualTasksSidePanel,
-            contextual_tasks::kContextualTasksRearchitecture,
-            contextual_tasks::kContextualTasksSidePanelRearchitecture});
+    feature_list_.InitWithFeaturesAndParameters(enabled_features,
+                                                /*disabled_features=*/{});
   }
 
   void VerifyEntrypoints(bool expected_visible) {
@@ -5431,7 +5458,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerEntrypointsBrowserTest,
 
 // TODO(crbug.com/350292135): Flaky on all platforms. Re-enable once flakiness
 // is fixed.
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        DISABLED_OverlayCopyShortcut) {
   WaitForPaint();
 
@@ -5609,7 +5636,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
       [&]() { return controller->state() == State::kOff; }));
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        CorrectAnalyticsAndRequestIdSentWithGen204s) {
   WaitForPaint();
 
@@ -5808,7 +5835,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
             search_url_vsrid);
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        OnScrollToMessage_NonPDF) {
   WaitForPaint();
 
@@ -5841,7 +5868,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
   EXPECT_EQ(0u, observer.dispatched_events().size());
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        FeedbackRequestedOpensFeedbackUI) {
   WaitForPaint();
 
@@ -5889,10 +5916,7 @@ class LensOverlayControllerBrowserFullscreenDisabled
           {
               {"enable-in-fullscreen", "false"},
           }}},
-        {contextual_tasks::kContextualTasks,
-         contextual_tasks::kContextualTasksSidePanel,
-         contextual_tasks::kContextualTasksRearchitecture,
-         contextual_tasks::kContextualTasksSidePanelRearchitecture});
+        {});
   }
 };
 
@@ -6059,7 +6083,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
 
 // Regression test for crbug.com/360710001. Asserts the side panel lens page
 // will load in a tab without crashing.
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        SidePanelWebUILoadsInTab) {
   content::WebContents* active_contents =
       browser()->GetTabStripModel()->GetActiveWebContents();
@@ -6102,9 +6126,8 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserPDFTest,
   }));
 }
 
-// TODO(crbug.com/440876016): Re-enable this test
 IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserPDFTest,
-                       DISABLED_PdfBytesExcludedInRequest) {
+                       PdfBytesExcludedInRequest) {
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder test_ukm_recorder;
   // Open the PDF document and wait for it to finish loading.
@@ -6122,13 +6145,21 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserPDFTest,
   ASSERT_TRUE(base::test::RunUntil(
       [&]() { return controller->state() == State::kOverlay; }));
 
-  // Verify PDF bytes were excluded from the query.
+  // The query flow starts after the overlay is shown and sends its requests
+  // asynchronously. Wait for the full image request so the checks below run
+  // after the query flow has started.
   auto* fake_query_controller =
       static_cast<lens::TestLensOverlayQueryController*>(
           GetLensOverlayQueryController());
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return fake_query_controller->num_full_image_requests_sent() == 1;
+  }));
+
+  // Verify PDF bytes were excluded from the query.
   EXPECT_THAT(
       lens::Payload(),
       EqualsProto(fake_query_controller->last_sent_page_content_payload()));
+  EXPECT_EQ(0, fake_query_controller->num_page_content_update_requests_sent());
 
   // Histograms shouldn't be recorded if CSB isn't shown in session.
   histogram_tester.ExpectTotalCount(
@@ -7184,7 +7215,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserWithPixelsTest,
             lens::mojom::CenterRotatedBox_CoordinateType::kNormalized);
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        RecordTimeToFirstInteraction) {
   ukm::TestAutoSetUkmRecorder test_ukm_recorder;
   base::HistogramTester histogram_tester;
@@ -7245,7 +7276,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
   EXPECT_EQ(2u, entries.size());
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        RecordTimeToFirstInteractionPendingRegion) {
   ukm::TestAutoSetUkmRecorder test_ukm_recorder;
   base::HistogramTester histogram_tester;
@@ -7294,7 +7325,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
   EXPECT_EQ(0u, entries.size());
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        InnerTextBytesInRequest) {
   WaitForPaint(kDocumentWithNonAsciiCharacters);
 
@@ -7330,9 +7361,8 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
                         content_data[0].data().end()));
 }
 
-// TODO(crbug.com/485686159): Reenable this test.
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
-                       DISABLED_UpdateScreenshotOnSearchboxFocus) {
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
+                       UpdateScreenshotOnSearchboxFocus) {
   base::HistogramTester histogram_tester;
   WaitForPaint(kDocumentWithNonAsciiCharacters);
 
@@ -7346,6 +7376,17 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
   ASSERT_TRUE(base::test::RunUntil(
       [&]() { return controller->state() == State::kOverlay; }));
 
+  // Wait for the initial full image and page content requests to be sent. The
+  // screenshot is encoded on an unsequenced thread pool runner, so a live page
+  // full image request started before the initial one is sent supersedes it.
+  auto* fake_query_controller =
+      static_cast<lens::TestLensOverlayQueryController*>(
+          GetLensOverlayQueryController());
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return fake_query_controller->num_full_image_requests_sent() == 1 &&
+           fake_query_controller->num_page_content_update_requests_sent() == 1;
+  }));
+
   // Make a searchbox query.
   controller->IssueSearchBoxRequestForTesting(
       kTestTime, "oranges", omnibox::AutocompleteMatchType::kSearchSuggest,
@@ -7357,9 +7398,6 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
       [&]() { return controller->state() == State::kHidden; }));
 
   // Reset mock query controller so we can verify the new request.
-  auto* fake_query_controller =
-      static_cast<lens::TestLensOverlayQueryController*>(
-          GetLensOverlayQueryController());
   fake_query_controller->ResetTestingState();
 
   // Change page.
@@ -7393,7 +7431,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
                   .has_image_data());
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        WebDocumentTypeHistograms) {
   ukm::TestAutoSetUkmRecorder test_ukm_recorder;
   base::HistogramTester histogram_tester;
@@ -7478,7 +7516,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
   }));
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        RecordSearchboxFocusedInSessionHistograms) {
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder test_ukm_recorder;
@@ -7543,7 +7581,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
       static_cast<int64_t>(lens::MimeType::kAnnotatedPageContent));
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        RecordSearchboxNotFocusedInSessionHistograms) {
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder test_ukm_recorder;
@@ -7605,7 +7643,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
       static_cast<int64_t>(lens::MimeType::kAnnotatedPageContent));
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        RecordContextualZpsSessionHistograms) {
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder test_ukm_recorder;
@@ -7750,7 +7788,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
       static_cast<int64_t>(lens::MimeType::kAnnotatedPageContent));
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        RecordContextualZpsNotSelectedInSessionHistograms) {
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder test_ukm_recorder;
@@ -7863,7 +7901,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
       static_cast<int64_t>(lens::MimeType::kAnnotatedPageContent));
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        RecordContextualZpsNotShownInSessionHistograms) {
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder test_ukm_recorder;
@@ -7959,7 +7997,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
 
 // TODO - crbug.com/400650442: Deflake and re-enable this test.
 IN_PROC_BROWSER_TEST_F(
-    LensOverlayControllerBrowserTest,
+    LensOverlayControllerLegacySidePanelBrowserTest,
     DISABLED_RecordQueryIssuesBeforeZpsShownInSessionHistograms) {
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder test_ukm_recorder;
@@ -8124,7 +8162,7 @@ IN_PROC_BROWSER_TEST_F(
       /*expected_count=*/1);
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        ContextualQueryInBackStackRequest) {
   WaitForPaint(kDocumentWithNonAsciiCharacters);
 
@@ -8185,7 +8223,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
 // TODO(crbug.com/413042395): This test is not testing overlay logic, but
 // instead the side panel logic. Therefore, this test should be moved to a side
 // panel browsertest file.
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        IssueTextSearchRequest_Contextualizes) {
   WaitForPaint(kDocumentWithNonAsciiCharacters);
 
@@ -8248,7 +8286,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
   IssueTextSearchRequest_SuppressesContextualization
 #endif
 IN_PROC_BROWSER_TEST_F(
-    LensOverlayControllerBrowserTest,
+    LensOverlayControllerLegacySidePanelBrowserTest,
     MAYBE_IssueTextSearchRequest_SuppressesContextualization) {
   WaitForPaint(kDocumentWithNonAsciiCharacters);
 
@@ -8325,7 +8363,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
   browser()->GetTabStripModel()->DetachAndDeleteWebContentsAt(/*index=*/0);
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        PageUrlIncludedInFollowUpRequest) {
   WaitForPaint(kDocumentWithNonAsciiCharacters);
 
@@ -8376,7 +8414,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
   ASSERT_EQ(expected_url, fake_query_controller->last_sent_page_url());
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        NoBytesInNonCsbFollowUpRequest) {
   WaitForPaint(kDocumentWithNonAsciiCharacters);
 
@@ -8417,7 +8455,8 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
       EqualsProto(fake_query_controller->last_sent_page_content_payload()));
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest, ProtectedPageShows) {
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
+                       ProtectedPageShows) {
   base::HistogramTester histogram_tester;
   WaitForPaint();
 
@@ -8542,7 +8581,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerInnerTextEnabledSmallByteLimitTest,
       /*expected_bucket_count=*/1);
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        PageUrlIncludedInRequest) {
   WaitForPaint(kDocumentWithNonAsciiCharacters);
 
@@ -8578,10 +8617,7 @@ class LensOverlayControllerApcOnlyTest
               {"use-apc-as-context", "true"},
           }},
          {lens::features::kLensSearchProtectedPage, {}}},
-        {contextual_tasks::kContextualTasks,
-         contextual_tasks::kContextualTasksSidePanel,
-         contextual_tasks::kContextualTasksRearchitecture,
-         contextual_tasks::kContextualTasksSidePanelRearchitecture});
+        {});
   }
 };
 
@@ -8647,7 +8683,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerApcOnlyTest,
       /*expected_bucket_count=*/1);
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        RecordSearchboxFocusHistograms) {
   base::HistogramTester histogram_tester;
 
@@ -9697,7 +9733,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerSideBySideBrowserTest,
   EXPECT_TRUE(rounded_corners.upper_left() > 0);
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        EmptyImagePlusTextQueryTest) {
   WaitForPaint();
 
@@ -9766,7 +9802,7 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
   EXPECT_FALSE(empty_multimodal_query->selected_region_thumbnail_uri_.empty());
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
                        ConsecutiveImageNoTextQueryTest) {
   WaitForPaint();
 
@@ -9857,7 +9893,8 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
                                     1);
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest, ReshowOverlay) {
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
+                       ReshowOverlay) {
   WaitForPaint();
 
   // State should start in off.
@@ -10562,78 +10599,6 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
       ui::ClipboardBuffer::kCopyPaste, /* data_dst = */ nullptr));
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
-                       SaveAsImageBackgroundCheck) {
-  WaitForPaint();
-
-  auto* controller = GetLensOverlayController();
-  ASSERT_EQ(controller->state(), State::kOff);
-
-  // Show the overlay.
-  OpenLensOverlay(LensOverlayInvocationSource::kAppMenu);
-  ASSERT_EQ(controller->state(), State::kScreenshot);
-  ASSERT_TRUE(base::test::RunUntil(
-      [&]() { return controller->state() == State::kOverlay; }));
-
-  // Keep track of the active tab index.
-  int active_controller_tab_index =
-      browser()->GetTabStripModel()->active_index();
-
-  // Background the tab by opening a new tab.
-  WaitForPaint(kDocumentWithNamedElement,
-               ui::mojom::WindowOpenDisposition::kNewForegroundTab,
-               ui_test_utils::BROWSER_TEST_WAIT_FOR_TAB |
-                   ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
-  EXPECT_TRUE(base::test::RunUntil(
-      [&]() { return controller->state() == State::kBackground; }));
-
-  // Register the fake file dialog factory.
-  ui::FakeSelectFileDialog::Factory* factory =
-      ui::FakeSelectFileDialog::RegisterFactory();
-  bool file_dialog_opened = false;
-  factory->SetOpenCallback(base::BindRepeating(
-      [](bool* opened) { *opened = true; }, &file_dialog_opened));
-
-  // Test SaveAsImage when backgrounded. It should NOT open the dialog.
-  lens::mojom::LensPageHandler* page_handler = controller;
-  auto region = lens::mojom::CenterRotatedBox::New();
-  region->box = gfx::RectF(0.1, 0.1, 0.2, 0.2);
-  region->coordinate_type =
-      lens::mojom::CenterRotatedBox::CoordinateType::kNormalized;
-
-  page_handler->SaveAsImage(std::move(region));
-
-  // Yield to the message loop to ensure any pending tasks are run.
-  base::RunLoop run_loop;
-  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE, run_loop.QuitClosure());
-  run_loop.Run();
-
-  // Dialog should NOT have been opened.
-  EXPECT_FALSE(file_dialog_opened);
-
-  // Reactivate the tab.
-  browser()->GetTabStripModel()->ActivateTabAt(active_controller_tab_index);
-  EXPECT_TRUE(base::test::RunUntil(
-      [&]() { return controller->state() == State::kOverlay; }));
-
-  // Test SaveAsImage when active. It should open the dialog.
-  auto region2 = lens::mojom::CenterRotatedBox::New();
-  region2->box = gfx::RectF(0.1, 0.1, 0.2, 0.2);
-  region2->coordinate_type =
-      lens::mojom::CenterRotatedBox::CoordinateType::kNormalized;
-
-  page_handler->SaveAsImage(std::move(region2));
-
-  // Wait for the dialog to open.
-  ASSERT_TRUE(base::test::RunUntil([&]() { return file_dialog_opened; }));
-
-  // Complete the dialog to avoid hanging download manager.
-  auto* dialog = factory->GetLastDialog();
-  ASSERT_TRUE(dialog);
-  dialog->CallFileSelectionCanceled();
-}
-
 class LensOverlayControllerCoBrowsePreselectionTest
     : public LensOverlayControllerBrowserTest {
  public:
@@ -10982,7 +10947,8 @@ IN_PROC_BROWSER_TEST_F(
       "Lens.Overlay.NonBlockingPrivacyNotice.Accepted", 0);
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest, MediaPauseResume) {
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
+                       MediaPauseResume) {
   WaitForPaint(kDocumentWithImage);
   auto* controller = GetLensOverlayController();
   content::WebContents* tab_contents =
@@ -11161,7 +11127,8 @@ IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest,
                             LensOverlayDismissalSource::kOverlayCloseButton);
 }
 
-IN_PROC_BROWSER_TEST_F(LensOverlayControllerBrowserTest, MediaStayPaused) {
+IN_PROC_BROWSER_TEST_F(LensOverlayControllerLegacySidePanelBrowserTest,
+                       MediaStayPaused) {
   WaitForPaint(kDocumentWithImage);
   auto* controller = GetLensOverlayController();
   content::WebContents* tab_contents =

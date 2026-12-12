@@ -55,6 +55,7 @@
 #import "ios/chrome/browser/enterprise/proxy/model/enterprise_proxy_error.h"
 #import "ios/chrome/browser/flags/chrome_switches.h"
 #import "ios/chrome/browser/https_upgrades/model/https_upgrade_service_factory.h"
+#import "ios/chrome/browser/intelligence/actor/model/actor_tab_helper.h"
 #import "ios/chrome/browser/intelligence/actor/tools/model/action_target_java_script_feature.h"
 #import "ios/chrome/browser/intelligence/actor/tools/model/attempt_form_filling_tool_java_script_feature.h"
 #import "ios/chrome/browser/intelligence/actor/tools/model/click_tool_java_script_feature.h"
@@ -282,10 +283,7 @@ NSString* GetSupervisedUserErrorPageHTML(web::WebState* web_state,
   std::string error_page_content =
       supervised_user::SupervisedUserInterstitial::GetHTMLContentsWithApprovals(
           supervised_user::SupervisedUserServiceFactory::GetForProfile(profile),
-          std::string(GetApplicationContext()
-                          ->GetApplicationLocaleStorage()
-                          ->GetTag()
-                          .tag_string()),
+          GetApplicationContext()->GetApplicationLocaleStorage()->GetTag(),
           {.reason = error_info->filtering_result().reason,
            .already_sent_remote_request =
                container->IsRemoteApprovalPendingForUrl(url),
@@ -683,12 +681,14 @@ bool ChromeWebClient::CanRunOpenPanel(web::WebState* source) const
 void ChromeWebClient::RunOpenPanel(
     web::WebState* source,
     WKOpenPanelParameters* parameters,
-    WKFrameInfo* frame,
+    const url::Origin& frame_origin,
+    bool is_main_frame,
     base::OnceCallback<void(NSArray<NSURL*>*)> completion) const
     API_AVAILABLE(ios(18.4)) {
   ChooseFileTabHelper* tab_helper = ChooseFileTabHelper::FromWebState(source);
   CHECK(tab_helper);
-  tab_helper->RunOpenPanel(parameters, frame, std::move(completion));
+  tab_helper->RunOpenPanel(parameters, frame_origin, is_main_frame,
+                           std::move(completion));
 }
 
 web::JSErrorReportLoggingLevel ChromeWebClient::GetJSErrorReportLoggingLevel(
@@ -736,10 +736,16 @@ web::ExtensionController* ChromeWebClient::GetExtensionController(
   return service ? service->GetExtensionController() : nullptr;
 }
 
-bool ChromeWebClient::ShouldBlockUniversalLinksForURL(
-    web::BrowserState* browser_state,
-    const GURL& url) const {
-  if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS() || !browser_state) {
+bool ChromeWebClient::ShouldBlockUniversalLinksForURL(web::WebState* web_state,
+                                                      const GURL& url) const {
+  if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS() || !web_state) {
+    return false;
+  }
+  if (ActorTabHelper::IsActorControlled(web_state)) {
+    return true;
+  }
+  web::BrowserState* browser_state = web_state->GetBrowserState();
+  if (!browser_state) {
     return false;
   }
   ProfileIOS* profile = ProfileIOS::FromBrowserState(browser_state);

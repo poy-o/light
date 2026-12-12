@@ -40,7 +40,12 @@ public class RestoreTabsProperties {
     }
 
     /** The different item types in the RecyclerView on the detail bottom sheet. */
-    @IntDef({DetailItemType.DEVICE, DetailItemType.TAB})
+    @IntDef({
+        DetailItemType.DEVICE,
+        DetailItemType.TAB,
+        DetailItemType.TAB_GROUP,
+        DetailItemType.TAB_GROUP_CHILD
+    })
     @Retention(RetentionPolicy.SOURCE)
     public @interface DetailItemType {
         /** A device entry. */
@@ -48,6 +53,12 @@ public class RestoreTabsProperties {
 
         /** A tab entry. */
         int TAB = 2;
+
+        /** An expandable tab group header entry. */
+        int TAB_GROUP = 3;
+
+        /** A read-only tab preview entry inside an expanded tab group. */
+        int TAB_GROUP_CHILD = 4;
     }
 
     /** Property that indicates the bottom sheet visibility. */
@@ -96,6 +107,13 @@ public class RestoreTabsProperties {
     /** The number of tabs deselected on the review tabs screen. */
     public static final WritableIntPropertyKey NUM_TABS_DESELECTED = new WritableIntPropertyKey();
 
+    /**
+     * The total number of restorable tabs from the selected device. Decoupled from
+     * REVIEW_TABS_MODEL_LIST size so grouped headers and expanded child preview rows do not affect
+     * selection counts.
+     */
+    public static final WritableIntPropertyKey NUM_RESTORABLE_TABS = new WritableIntPropertyKey();
+
     public static PropertyModel createDefaultModel() {
         return new PropertyModel.Builder(ALL_KEYS)
                 .with(VISIBLE, false)
@@ -103,6 +121,7 @@ public class RestoreTabsProperties {
                 .with(DEVICE_MODEL_LIST, new ModelList())
                 .with(REVIEW_TABS_MODEL_LIST, new ModelList())
                 .with(NUM_TABS_DESELECTED, 0)
+                .with(NUM_RESTORABLE_TABS, 0)
                 .build();
     }
 
@@ -119,6 +138,7 @@ public class RestoreTabsProperties {
                 DETAIL_SCREEN_BACK_CLICK_HANDLER,
                 REVIEW_TABS_SCREEN_DELEGATE,
                 DETAIL_SCREEN_MODEL_LIST,
-                NUM_TABS_DESELECTED
+                NUM_TABS_DESELECTED,
+                NUM_RESTORABLE_TABS
             };
 }

@@ -25,7 +25,6 @@ buildflag_header("buildflags") {
     "ALLOW_CRITICAL_MEMORY_PRESSURE_HANDLING_IN_FOREGROUND=$allow_critical_memory_pressure_handling_in_foreground",
     "MBI_MODE_PER_RENDER_PROCESS_HOST=$_mbi_mode_per_render_process_host",
     "MBI_MODE_PER_SITE_INSTANCE=$_mbi_mode_per_site_instance",
-    "ENABLE_MEMORY_COORDINATOR_INTERNALS=$enable_memory_coordinator_internals",
   ]
 }
 
@@ -285,11 +284,6 @@ source_set("common") {
   libs = []
   ldflags = []
 
-  allow_circular_includes_from = [
-    ":mojo_bindings",
-    "//content/public/common:interfaces",
-  ]
-
   if (is_posix) {
     sources += [
       "shared_file_util.cc",
@@ -409,6 +403,7 @@ source_set("common") {
 
   if (use_clang_profiling_inside_sandbox) {
     sources += [ "profiling_utils.cc" ]
+    deps += [ "//build/config/compiler:compiler_buildflags" ]
   }
 }
 

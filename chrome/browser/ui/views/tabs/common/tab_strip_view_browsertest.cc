@@ -6,11 +6,15 @@
 
 #include "base/auto_reset.h"
 #include "base/check_deref.h"
+#include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/i18n/test/scoped_rtl_for_testing.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/tabs/features.h"
 #include "chrome/browser/ui/tabs/split_tab_metrics.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
+#include "chrome/browser/ui/tabs/tab_group_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_style.h"
 #include "chrome/browser/ui/views/frame/base_tab_strip_region_view.h"
@@ -19,12 +23,14 @@
 #include "chrome/browser/ui/views/tabs/common/split_tab_view.h"
 #include "chrome/browser/ui/views/tabs/common/tab_collection_animating_layout_manager.h"
 #include "chrome/browser/ui/views/tabs/common/tab_view.h"
+#include "chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.h"
 #include "chrome/browser/ui/views/tabs/shared/tab_strip_types.h"
 #include "chrome/browser/ui/views/tabs/tab/glow_hover_controller.h"
 #include "chrome/browser/ui/views/tabs/tab/tab_close_button.h"
 #include "chrome/browser/ui/views/tabs/tab_style_views.h"
-#include "chrome/browser/ui/views/test/vertical_tabs_browser_test_mixin.h"
+#include "chrome/browser/ui/views/test/tab_strip_browser_test_mixin.h"
 #include "chrome/test/base/in_process_browser_test.h"
+#include "components/tabs/public/tab_group.h"
 #include "content/public/test/browser_test.h"
 #include "ui/compositor/layer.h"
 #include "ui/compositor/layer_test_api.h"
@@ -33,15 +39,22 @@
 #include "ui/gfx/animation/animation_test_api.h"
 #include "ui/gfx/geometry/point_f.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/size.h"
 #include "ui/views/controls/scroll_view.h"
 #include "ui/views/layout/normalized_geometry.h"
 #include "ui/views/view_utils.h"
+#include "url/gurl.h"
+#include "url/url_constants.h"
 
 class TabStripViewBrowserTestBase
-    : public VerticalTabsBrowserTestMixin<InProcessBrowserTest> {
+    : public TabStripBrowserTestMixin<InProcessBrowserTest> {
  public:
   TabStripViewBrowserTestBase() = default;
   ~TabStripViewBrowserTestBase() override = default;
+
+  TabStripOrientation GetInitialOrientation() const override {
+    return orientation();
+  }
 
   virtual TabStripOrientation orientation() const = 0;
 
@@ -52,21 +65,6 @@ class TabStripViewBrowserTestBase
   views::LayoutOrientation layout_orientation() const {
     return is_horizontal() ? views::LayoutOrientation::kHorizontal
                            : views::LayoutOrientation::kVertical;
-  }
-
-  void SetUpOnMainThread() override {
-    VerticalTabsBrowserTestMixin<InProcessBrowserTest>::SetUpOnMainThread();
-    if (is_horizontal()) {
-      ExitVerticalTabsMode();
-    }
-  }
-
-  const std::vector<base::test::FeatureRefAndParams> GetEnabledFeatures()
-      override {
-    auto enabled = VerticalTabsBrowserTestMixin<
-        InProcessBrowserTest>::GetEnabledFeatures();
-    enabled.push_back({tabs::kTabStripUnification, {}});
-    return enabled;
   }
 
   TabStripView* tab_strip_view() {
@@ -80,6 +78,12 @@ class TabStripViewBrowserTestBase
   views::ScrollView* pinned_tabs_scroll_view() {
     return tab_strip_view() ? tab_strip_view()->pinned_tabs_scroll_view()
                             : nullptr;
+  }
+
+  TabView* GetTabView(int index) {
+    auto handle = tab_strip_model()->GetTabAtIndex(index)->GetHandle();
+    return views::AsViewClass<TabView>(
+        root_node()->GetNodeForHandle(handle)->view());
   }
 
   int GetMainAxisSize(const views::View* view) const {
@@ -245,7 +249,7 @@ IN_PROC_BROWSER_TEST_P(TabStripViewBrowserTest,
 
   // Once the animation completes, the pending-delete tab view should be removed
   // and the pinned scroll view should collapse to 0 along the main axis.
-  vertical_tab_strip_controller()
+  tab_strip_collection_controller()
       ->animation_coordinator()
       .StopAllAnimationsForTesting();
   RunScheduledLayouts();
@@ -292,7 +296,7 @@ IN_PROC_BROWSER_TEST_P(TabStripViewBrowserTest,
 
   // Once the animation completes, the pending-delete views should be removed
   // and the pinned scroll view should collapse to 0 along the main axis.
-  vertical_tab_strip_controller()
+  tab_strip_collection_controller()
       ->animation_coordinator()
       .StopAllAnimationsForTesting();
   RunScheduledLayouts();
@@ -303,19 +307,152 @@ IN_PROC_BROWSER_TEST_P(TabStripViewBrowserTest,
   EXPECT_EQ(GetMainAxisSize(pinned_tabs_scroll_view()), 0);
 }
 
-INSTANTIATE_TEST_SUITE_P(
-    All,
-    TabStripViewBrowserTest,
-    testing::Values(TabStripOrientation::kVertical,
-                    TabStripOrientation::kHorizontal),
-    [](const testing::TestParamInfo<TabStripOrientation>& info) {
-      switch (info.param) {
-        case TabStripOrientation::kVertical:
-          return "Vertical";
-        case TabStripOrientation::kHorizontal:
-          return "Horizontal";
-      }
-    });
+IN_PROC_BROWSER_TEST_P(TabStripViewBrowserTest,
+                       HoverCardHidesDuringTabCloseLayoutAnimation) {
+  TabHoverCardController::set_disable_animations_for_testing(true);
+  base::ScopedClosureRunner reset_hover_card_animations(base::BindOnce(
+      &TabHoverCardController::set_disable_animations_for_testing, false));
+  AppendTab();
+  AppendTab();
+  // Keep tab 0 active so closing inactive tab 2 does not trigger an active-tab
+  // selection change that would independently hide the hover card.
+  tab_strip_model()->ActivateTabAt(0);
+  RunScheduledLayouts();
+  EnableRichAnimations();
+
+  TabView* const tab0 = GetTabView(0);
+  TabView* const tab1 = GetTabView(1);
+  ASSERT_NE(tab0, nullptr);
+  ASSERT_NE(tab1, nullptr);
+
+  hover_card_controller()->UpdateHoverCard(tab1, HoverCardUpdateType::kHover);
+  ASSERT_TRUE(hover_card_controller()->IsHoverCardVisible());
+  ASSERT_EQ(hover_card_controller()->target_tab(), tab1);
+
+  tab_strip_model()->CloseWebContentsAt(2, TabCloseTypes::CLOSE_USER_GESTURE);
+  RunScheduledLayouts();
+
+  EXPECT_EQ(tab_strip_model()->active_index(), 0);
+  EXPECT_TRUE(
+      tab_strip_collection_controller()->animation_coordinator().IsAnimating());
+  EXPECT_FALSE(hover_card_controller()->IsHoverCardVisible());
+  EXPECT_EQ(hover_card_controller()->target_tab(), nullptr);
+
+  hover_card_controller()->UpdateHoverCard(tab0, HoverCardUpdateType::kHover);
+  EXPECT_FALSE(hover_card_controller()->IsHoverCardVisible());
+  EXPECT_EQ(hover_card_controller()->target_tab(), nullptr);
+
+  tab_strip_collection_controller()
+      ->animation_coordinator()
+      .StopAllAnimationsForTesting();
+  RunScheduledLayouts();
+
+  hover_card_controller()->UpdateHoverCard(tab0, HoverCardUpdateType::kHover);
+  EXPECT_TRUE(hover_card_controller()->IsHoverCardVisible());
+  EXPECT_EQ(hover_card_controller()->target_tab(), tab0);
+}
+
+IN_PROC_BROWSER_TEST_P(TabStripViewBrowserTest,
+                       HoverCardHidesDuringTabAddMoveAndGroupCollapse) {
+  TabHoverCardController::set_disable_animations_for_testing(true);
+  base::ScopedClosureRunner reset_hover_card_animations(base::BindOnce(
+      &TabHoverCardController::set_disable_animations_for_testing, false));
+  AppendTab();
+  AppendTab();
+  const tab_groups::TabGroupId group_id =
+      tab_strip_model()->AddToNewGroup({1, 2});
+  tab_strip_model()->ActivateTabAt(0);
+  RunScheduledLayouts();
+  EnableRichAnimations();
+
+  TabView* const tab0 = GetTabView(0);
+  ASSERT_NE(tab0, nullptr);
+  auto expect_hides_during_animation = [&](auto trigger_animation) {
+    hover_card_controller()->UpdateHoverCard(tab0, HoverCardUpdateType::kHover);
+    ASSERT_TRUE(hover_card_controller()->IsHoverCardVisible());
+
+    trigger_animation();
+    RunScheduledLayouts();
+
+    EXPECT_TRUE(tab_strip_collection_controller()
+                    ->animation_coordinator()
+                    .IsAnimating());
+    EXPECT_FALSE(hover_card_controller()->IsHoverCardVisible());
+    EXPECT_EQ(hover_card_controller()->target_tab(), nullptr);
+
+    hover_card_controller()->UpdateHoverCard(tab0, HoverCardUpdateType::kHover);
+    EXPECT_FALSE(hover_card_controller()->IsHoverCardVisible());
+
+    tab_strip_collection_controller()
+        ->animation_coordinator()
+        .StopAllAnimationsForTesting();
+    RunScheduledLayouts();
+
+    hover_card_controller()->UpdateHoverCard(tab0, HoverCardUpdateType::kHover);
+    EXPECT_TRUE(hover_card_controller()->IsHoverCardVisible());
+    EXPECT_EQ(hover_card_controller()->target_tab(), tab0);
+  };
+
+  // Add a background tab synchronously so it doesn't spin a navigation RunLoop
+  // longer than the 200ms layout animation or change the active tab.
+  expect_hides_during_animation([this]() {
+    chrome::AddTabAt(browser(), GURL(url::kAboutBlankURL), -1,
+                     /*foreground=*/false);
+  });
+
+  expect_hides_during_animation([this]() {
+    tab_strip_model()->MoveWebContentsAt(3, 0, /*select_after_move=*/false);
+  });
+
+  // Tab 0 is still active (now at index 1), outside the group, so collapsing
+  // the group does not change the active tab.
+  TabGroup* const group =
+      tab_strip_model()->group_model()->GetTabGroup(group_id);
+  ASSERT_NE(group, nullptr);
+  expect_hides_during_animation([this, group]() {
+    tab_strip_collection_controller()->ToggleTabGroupCollapsedState(
+        group, ToggleTabGroupCollapsedStateOrigin::kMouse);
+  });
+}
+
+IN_PROC_BROWSER_TEST_P(TabStripViewBrowserTest,
+                       HoverCardHidesWhenTabStripBoundsSizeChanges) {
+  TabHoverCardController::set_disable_animations_for_testing(true);
+  base::ScopedClosureRunner reset_hover_card_animations(base::BindOnce(
+      &TabHoverCardController::set_disable_animations_for_testing, false));
+  AppendTab();
+  RunScheduledLayouts();
+
+  TabView* const tab0 = GetTabView(0);
+  ASSERT_NE(tab0, nullptr);
+  hover_card_controller()->UpdateHoverCard(tab0, HoverCardUpdateType::kHover);
+  ASSERT_TRUE(hover_card_controller()->IsHoverCardVisible());
+
+  // Shifting origin without changing size keeps the hover card visible.
+  gfx::Rect shifted_bounds = tab_strip_view()->bounds();
+  shifted_bounds.Offset(10, 0);
+  tab_strip_view()->SetBoundsRect(shifted_bounds);
+
+  EXPECT_TRUE(hover_card_controller()->IsHoverCardVisible());
+  EXPECT_EQ(hover_card_controller()->target_tab(), tab0);
+
+  gfx::Size resized = tab_strip_view()->size();
+  resized.Enlarge(-20, 0);
+  tab_strip_view()->SetSize(resized);
+
+  EXPECT_FALSE(hover_card_controller()->IsHoverCardVisible());
+  EXPECT_EQ(hover_card_controller()->target_tab(), nullptr);
+
+  hover_card_controller()->UpdateHoverCard(tab0, HoverCardUpdateType::kHover);
+  EXPECT_TRUE(hover_card_controller()->IsHoverCardVisible());
+  EXPECT_EQ(hover_card_controller()->target_tab(), tab0);
+}
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         TabStripViewBrowserTest,
+                         testing::Values(TabStripOrientation::kVertical,
+                                         TabStripOrientation::kHorizontal),
+                         &TabStripOrientationToString);
 
 class HorizontalTabStripViewPinnedSeamBrowserTest
     : public TabStripViewBrowserTestBase {
@@ -329,11 +466,6 @@ class HorizontalTabStripViewPinnedSeamBrowserTest
     disabled.push_back(tabs::kNewHorizontalPinnedTabStyling);
     return disabled;
   }
-  TabView* GetTabView(int i) {
-    auto handle = tab_strip_model()->GetTabAtIndex(i)->GetHandle();
-    return views::AsViewClass<TabView>(
-        root_node()->GetNodeForHandle(handle)->view());
-  }
   static TabStyle::SeparatorOpacities SeparatorOpacities(const TabView* tab) {
     return tab->tab_styling()->GetSeparatorOpacitiesForTesting();
   }
@@ -343,18 +475,28 @@ class HorizontalTabStripViewPinnedSeamBrowserTest
   void ResetTabHoverStates() {
     for (int i = 0; i < tab_strip_model()->count(); ++i) {
       TabView& tab = CHECK_DEREF(GetTabView(i));
+      if (auto* split = views::AsViewClass<SplitTabView>(tab.parent())) {
+        if (split->IsHovering() || (split->hover_controller() &&
+                                    split->hover_controller()->ShouldDraw())) {
+          split->HideHover(TabStyle::HideHoverStyle::kImmediate);
+        }
+      }
       tab.UpdateHovered(false);
       CHECK_DEREF(tab.GetHoverControllerForTesting())
           .Hide(TabStyle::HideHoverStyle::kImmediate);
     }
   }
   void SettleLayout() {
-    ResetTabHoverStates();
     pinned_collection_node()->view()->InvalidateLayout();
     unpinned_collection_node()->view()->InvalidateLayout();
-    vertical_tab_strip_controller()
+    tab_strip_collection_controller()
         ->animation_coordinator()
         .StopAllAnimationsForTesting();
+    RunScheduledLayouts();
+    // Reset hover states after animations settle because removing closing
+    // views in `RunScheduledLayouts()` synthesizes a mouse move at the OS
+    // cursor position, which can re-hover a tab or split under the cursor.
+    ResetTabHoverStates();
     RunScheduledLayouts();
     pinned_collection_node()->view()->layer()->SendDamagedRects();
   }
@@ -447,6 +589,7 @@ IN_PROC_BROWSER_TEST_F(HorizontalTabStripViewPinnedSeamBrowserTest,
   auto* split = views::AsViewClass<SplitTabView>(
       unpinned_collection_node()->children().front()->view());
   ASSERT_TRUE(split);
+  ASSERT_FALSE(split->IsHovering());
   split->OnMouseEntered({ui::EventType::kMouseEntered, gfx::PointF(),
                          gfx::PointF(), ui::EventTimeForNow(), 0, 0});
   EXPECT_LT(SeparatorOpacities(pinned1).right, 1.0f);

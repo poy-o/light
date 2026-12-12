@@ -4,6 +4,7 @@
 
 #include "chrome/browser/ttc/core/speaker_volume_warning_detector.h"
 
+#include <algorithm>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -11,6 +12,7 @@
 #include "base/functional/bind.h"
 #include "base/memory/ptr_util.h"
 #include "chrome/browser/ttc/core/features.h"
+#include "chrome/browser/ttc/core/warning_codes.h"
 #include "components/actor/core/journal_details_builder.h"
 #include "components/ttc/app/public/debug_sink.h"
 #include "components/ttc/app/public/session_journal.h"
@@ -55,15 +57,6 @@ bool SpeakerVolumeWarningDetector::Start() {
   return true;
 }
 
-void SpeakerVolumeWarningDetector::OnModelAudioEnvelopeReady() {
-  if (low_volume_warned_ || !IsOutputVolumeLow()) {
-    return;
-  }
-  // Users may keep the volume low on purpose, so warn only once.
-  low_volume_warned_ = true;
-  warning_callback_.Run(SpeakerVolumeWarning::kLow);
-}
-
 void SpeakerVolumeWarningDetector::OnOutputVolumeChanged(
     const OutputVolumeState& state) {
   actor::JournalDetailsBuilder details;
@@ -78,15 +71,31 @@ void SpeakerVolumeWarningDetector::OnOutputVolumeChanged(
 
   const bool was_muted = output_volume_ && output_volume_->muted;
   output_volume_ = state;
-  if (state.muted && !was_muted) {
-    warning_callback_.Run(SpeakerVolumeWarning::kMuted);
+  if (state.muted) {
+    low_volume_active_ = false;
+    if (!was_muted) {
+      warning_callback_.Run(WarningCode::kSpeakerMuted);
+    }
+    return;
   }
-}
 
-bool SpeakerVolumeWarningDetector::IsOutputVolumeLow() const {
-  // Muting has its own warning. A device without volume control is never low.
-  return output_volume_ && !output_volume_->muted && output_volume_->level &&
-         *output_volume_->level < kTtcSpeakerVolumeMinPercent.Get() / 100.0f;
+  // Muting has its own warning. A device without volume control or a disabled
+  // threshold (<= 0) is never low.
+  const int min_percent = kTtcSpeakerVolumeMinPercent.Get();
+  if (min_percent <= 0 || !state.level) {
+    low_volume_active_ = false;
+    return;
+  }
+  const int hysteresis_percent =
+      std::max(0, kTtcSpeakerVolumeResetHysteresisPercent.Get());
+  if (*state.level <= min_percent / 100.0f) {
+    if (!low_volume_active_) {
+      low_volume_active_ = true;
+      warning_callback_.Run(WarningCode::kSpeakerVolumeLow);
+    }
+  } else if (*state.level > (min_percent + hysteresis_percent) / 100.0f) {
+    low_volume_active_ = false;
+  }
 }
 
 }  // namespace ttc

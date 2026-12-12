@@ -16,8 +16,11 @@
 #include "base/containers/flat_set.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
+#include "base/notreached.h"
 #include "base/run_loop.h"
+#include "base/scoped_observation.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
@@ -870,6 +873,437 @@ TEST_F(PermissionRequestManagerTest, DuplicateRequest) {
     EXPECT_TRUE(request2_dupe_state.finished);
     EXPECT_TRUE(request2_state.finished);
   }
+}
+
+namespace {
+
+enum class NestedDecisionType {
+  kAccept,
+  kAcceptThisTime,
+  kDeny,
+  kDismiss,
+  kIgnore,
+};
+
+// Counts decisions, and optionally runs `on_decided` from `OnRequestDecided()`.
+class DecisionObserver : public PermissionRequestManager::Observer {
+ public:
+  DecisionObserver(PermissionRequestManager* manager,
+                   base::RepeatingClosure on_decided)
+      : on_decided_(std::move(on_decided)) {
+    observation_.Observe(manager);
+  }
+
+  int decision_count() const { return decision_count_; }
+
+  // PermissionRequestManager::Observer:
+  void OnRequestDecided(PermissionAction action) override {
+    ++decision_count_;
+    if (on_decided_) {
+      on_decided_.Run();
+    }
+  }
+
+ private:
+  base::RepeatingClosure on_decided_;
+  int decision_count_ = 0;
+  base::ScopedObservation<PermissionRequestManager,
+                          PermissionRequestManager::Observer>
+      observation_{this};
+};
+
+// Runs each decision method both as the outer decision and as the nested one,
+// so every method's guard is exercised on both sides.
+class PermissionRequestManagerNestedDecisionTest
+    : public PermissionRequestManagerTest,
+      public testing::WithParamInterface<NestedDecisionType> {
+ protected:
+  void Decide() {
+    switch (GetParam()) {
+      case NestedDecisionType::kAccept:
+        Accept();
+        break;
+      case NestedDecisionType::kAcceptThisTime:
+        AcceptThisTime();
+        break;
+      case NestedDecisionType::kDeny:
+        Deny();
+        break;
+      case NestedDecisionType::kDismiss:
+        Dismiss();
+        break;
+      case NestedDecisionType::kIgnore:
+        Ignore();
+        break;
+    }
+  }
+};
+
+// A request's callback can lead to another decision on the requests that are
+// being decided, e.g. when the location bar refreshes and resets its permission
+// chip (crbug.com/593522968). The nested decision must be ignored, since
+// finalizing the requests would free them while the outer decision is still
+// using them.
+TEST_P(PermissionRequestManagerNestedDecisionTest,
+       NestedDecisionFromRequestCallbackIsIgnored) {
+  auto request = std::make_unique<MockPermissionRequest>(
+      request1_.first, PermissionRequestGestureType::GESTURE);
+  auto request_dupe = request->CreateDuplicateRequest();
+  bool request_in_progress_after_nested_decision = false;
+  request_dupe->RegisterOnPermissionDecidedCallback(
+      base::BindLambdaForTesting([&] {
+        Decide();
+        request_in_progress_after_nested_decision =
+            manager_->IsRequestInProgress();
+      }));
+
+  manager_->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                       std::move(request));
+  WaitForBubbleToBeShown();
+  manager_->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                       std::move(request_dupe));
+  DecisionObserver observer(manager_, base::RepeatingClosure());
+
+  Decide();
+
+  EXPECT_TRUE(request_in_progress_after_nested_decision);
+  EXPECT_EQ(observer.decision_count(), 1);
+  EXPECT_FALSE(manager_->IsRequestInProgress());
+}
+
+// Same as above, but the nested decision comes from an observer of the outer
+// decision, e.g. `ChipController::OnRequestDecided()` resetting the chip.
+TEST_P(PermissionRequestManagerNestedDecisionTest,
+       NestedDecisionFromObserverIsIgnored) {
+  manager_->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                       CreateRequest(request1_));
+  WaitForBubbleToBeShown();
+  bool request_in_progress_after_nested_decision = false;
+  DecisionObserver observer(manager_, base::BindLambdaForTesting([&] {
+                              Ignore();
+                              request_in_progress_after_nested_decision =
+                                  manager_->IsRequestInProgress();
+                            }));
+
+  Decide();
+
+  EXPECT_TRUE(request_in_progress_after_nested_decision);
+  EXPECT_EQ(observer.decision_count(), 1);
+  EXPECT_FALSE(manager_->IsRequestInProgress());
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    PermissionRequestManagerNestedDecisionTest,
+    testing::Values(NestedDecisionType::kAccept,
+                    NestedDecisionType::kAcceptThisTime,
+                    NestedDecisionType::kDeny,
+                    NestedDecisionType::kDismiss,
+                    NestedDecisionType::kIgnore),
+    [](const testing::TestParamInfo<NestedDecisionType>& info) {
+      switch (info.param) {
+        case NestedDecisionType::kAccept:
+          return "Accept";
+        case NestedDecisionType::kAcceptThisTime:
+          return "AcceptThisTime";
+        case NestedDecisionType::kDeny:
+          return "Deny";
+        case NestedDecisionType::kDismiss:
+          return "Dismiss";
+        case NestedDecisionType::kIgnore:
+          return "Ignore";
+      }
+      NOTREACHED();
+    });
+
+}  // namespace
+
+TEST_F(PermissionRequestManagerTest,
+       QueuedRequestFromDetachedSubframeCancelsDuplicates) {
+  MockPermissionRequest::MockPermissionRequestState active_state;
+  MockPermissionRequest::MockPermissionRequestState subframe_primary_state;
+  MockPermissionRequest::MockPermissionRequestState subframe_dupe_state;
+  MockPermissionRequest::MockPermissionRequestState later_request_state;
+
+  // Show an initial active prompt on the primary main frame.
+  manager_->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                       CreateRequest(request_mic_, active_state.GetWeakPtr()));
+  WaitForBubbleToBeShown();
+  ASSERT_TRUE(prompt_factory_->is_visible());
+
+  // Create a child frame and queue a low-priority request and its duplicate so
+  // it stays queued behind the active prompt on chip platforms as well.
+  content::RenderFrameHost* subframe =
+      content::RenderFrameHostTester::For(web_contents()->GetPrimaryMainFrame())
+          ->AppendChild("subframe");
+  const GURL kRequesterOrigin("https://requester.example.com");
+  const GURL kEmbedderOriginA(MockPermissionRequest::kDefaultOrigin);
+  auto subframe_primary = std::make_unique<MockPermissionRequest>(
+      std::make_unique<PermissionRequestData>(
+          RequestType::kNotifications, /*user_gesture=*/true, kRequesterOrigin,
+          kEmbedderOriginA),
+      subframe_primary_state.GetWeakPtr());
+  auto subframe_dupe = subframe_primary->CreateDuplicateRequest(
+      subframe_dupe_state.GetWeakPtr());
+
+  manager_->AddRequest(subframe, std::move(subframe_primary));
+  manager_->AddRequest(subframe, std::move(subframe_dupe));
+  EXPECT_FALSE(subframe_primary_state.finished);
+  EXPECT_FALSE(subframe_dupe_state.finished);
+
+  // Detach the subframe while its primary request is queued.
+  content::RenderFrameHostTester::For(subframe)->Detach();
+
+  // Accepting the active prompt schedules DequeueRequestIfNeeded(), which
+  // pops the next request with an inactive source frame and must cancel and
+  // finish both the primary and its duplicate.
+  Accept();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return subframe_primary_state.finished && subframe_dupe_state.finished;
+  }));
+  EXPECT_TRUE(active_state.granted);
+  EXPECT_TRUE(subframe_primary_state.cancelled);
+  EXPECT_TRUE(subframe_primary_state.finished);
+  EXPECT_FALSE(subframe_primary_state.granted);
+  EXPECT_TRUE(subframe_dupe_state.cancelled);
+  EXPECT_TRUE(subframe_dupe_state.finished);
+  EXPECT_FALSE(subframe_dupe_state.granted);
+  EXPECT_FALSE(prompt_factory_->is_visible());
+
+  // Navigating to another site and accepting a request for the same requesting
+  // origin must only grant the new request.
+  const GURL kEmbedderOriginB("https://other-embedder.example.com");
+  NavigateAndCommit(kEmbedderOriginB);
+  auto later_request = std::make_unique<MockPermissionRequest>(
+      std::make_unique<PermissionRequestData>(
+          RequestType::kNotifications, /*user_gesture=*/true, kRequesterOrigin,
+          kEmbedderOriginB),
+      later_request_state.GetWeakPtr());
+  manager_->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                       std::move(later_request));
+  WaitForBubbleToBeShown();
+  ASSERT_TRUE(prompt_factory_->is_visible());
+  Accept();
+  EXPECT_TRUE(later_request_state.granted);
+  EXPECT_TRUE(later_request_state.finished);
+  EXPECT_FALSE(subframe_dupe_state.granted);
+}
+
+TEST_F(PermissionRequestManagerTest,
+       ReprioritizeFromDetachedSubframeCancelsDuplicates) {
+  MockPermissionRequest::MockPermissionRequestState active_state;
+  MockPermissionRequest::MockPermissionRequestState subframe_primary_state;
+  MockPermissionRequest::MockPermissionRequestState subframe_dupe_state;
+  MockPermissionRequest::MockPermissionRequestState trigger_state;
+  MockPermissionRequest::MockPermissionRequestState later_request_state;
+
+  content::RenderFrameHost* subframe =
+      content::RenderFrameHostTester::For(web_contents()->GetPrimaryMainFrame())
+          ->AppendChild("subframe");
+  const GURL kRequesterOrigin("https://requester.example.com");
+  const GURL kEmbedderOriginA(MockPermissionRequest::kDefaultOrigin);
+  auto subframe_primary = std::make_unique<MockPermissionRequest>(
+      std::make_unique<PermissionRequestData>(
+          RequestType::kStorageAccess, /*user_gesture=*/true, kRequesterOrigin,
+          kEmbedderOriginA),
+      subframe_primary_state.GetWeakPtr());
+  auto subframe_dupe = subframe_primary->CreateDuplicateRequest(
+      subframe_dupe_state.GetWeakPtr());
+
+  if (PermissionUtil::DoesPlatformSupportChip()) {
+    // Show the Storage Access request and coalesce its duplicate, then preempt
+    // it back to the front of the pending queue with a non-low-priority
+    // request.
+    manager_->AddRequest(subframe, std::move(subframe_primary));
+    manager_->AddRequest(subframe, std::move(subframe_dupe));
+    WaitForBubbleToBeShown();
+    ASSERT_TRUE(prompt_factory_->is_visible());
+
+    manager_->AddRequest(
+        web_contents()->GetPrimaryMainFrame(),
+        CreateRequest(request_mic_, active_state.GetWeakPtr()));
+    WaitForBubbleToBeShown();
+    ASSERT_TRUE(prompt_factory_->is_visible());
+  } else {
+    // On non-chip platforms, queue the Storage Access request and its duplicate
+    // behind an active prompt.
+    manager_->AddRequest(
+        web_contents()->GetPrimaryMainFrame(),
+        CreateRequest(request_mic_, active_state.GetWeakPtr()));
+    WaitForBubbleToBeShown();
+    ASSERT_TRUE(prompt_factory_->is_visible());
+
+    manager_->AddRequest(subframe, std::move(subframe_primary));
+    manager_->AddRequest(subframe, std::move(subframe_dupe));
+  }
+
+  EXPECT_FALSE(subframe_primary_state.finished);
+  EXPECT_FALSE(subframe_dupe_state.finished);
+
+  // Detach the subframe while its Storage Access primary is at the front of
+  // the pending queue, then add a new low-priority request to trigger
+  // ReprioritizeCurrentRequestIfNeeded().
+  content::RenderFrameHostTester::For(subframe)->Detach();
+  manager_->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                       CreateRequest(request1_, trigger_state.GetWeakPtr()));
+
+  // ReprioritizeCurrentRequestIfNeeded() must have popped and cancelled both
+  // the detached primary and its duplicate immediately.
+  EXPECT_TRUE(subframe_primary_state.cancelled);
+  EXPECT_TRUE(subframe_primary_state.finished);
+  EXPECT_FALSE(subframe_primary_state.granted);
+  EXPECT_TRUE(subframe_dupe_state.cancelled);
+  EXPECT_TRUE(subframe_dupe_state.finished);
+  EXPECT_FALSE(subframe_dupe_state.granted);
+
+  // Navigating to another site and accepting a Storage Access request for the
+  // same requesting origin must only grant the new request.
+  const GURL kEmbedderOriginB("https://other-embedder.example.com");
+  NavigateAndCommit(kEmbedderOriginB);
+  auto later_request = std::make_unique<MockPermissionRequest>(
+      std::make_unique<PermissionRequestData>(
+          RequestType::kStorageAccess, /*user_gesture=*/true, kRequesterOrigin,
+          kEmbedderOriginB),
+      later_request_state.GetWeakPtr());
+  manager_->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                       std::move(later_request));
+  WaitForBubbleToBeShown();
+  ASSERT_TRUE(prompt_factory_->is_visible());
+  Accept();
+  EXPECT_TRUE(later_request_state.granted);
+  EXPECT_TRUE(later_request_state.finished);
+  EXPECT_FALSE(subframe_dupe_state.granted);
+}
+
+TEST_F(PermissionRequestManagerTest,
+       GroupedRequestFromDetachedSubframeCancelsDuplicates) {
+  MockPermissionRequest::MockPermissionRequestState main_request_state;
+  MockPermissionRequest::MockPermissionRequestState subframe_request_state;
+  MockPermissionRequest::MockPermissionRequestState subframe_dupe_state;
+
+  content::RenderFrameHost* subframe1 =
+      content::RenderFrameHostTester::For(web_contents()->GetPrimaryMainFrame())
+          ->AppendChild("subframe1");
+  content::RenderFrameHost* subframe2 =
+      content::RenderFrameHostTester::For(web_contents()->GetPrimaryMainFrame())
+          ->AppendChild("subframe2");
+
+  auto req_camera =
+      CreateRequest(request_camera_, main_request_state.GetWeakPtr());
+  auto req_mic =
+      CreateRequest(request_mic_, subframe_request_state.GetWeakPtr());
+  auto req_mic_dupe =
+      req_mic->CreateDuplicateRequest(subframe_dupe_state.GetWeakPtr());
+
+  // Queue both groupable media requests before the bubble is shown, ordering
+  // them so `req_camera` is dequeued first and `req_mic` is inspected in the
+  // grouping loop of DequeueRequestIfNeeded.
+  if (PermissionUtil::DoesPlatformSupportChip()) {
+    manager_->AddRequest(subframe2, std::move(req_mic));
+    manager_->AddRequest(subframe2, std::move(req_mic_dupe));
+    manager_->AddRequest(subframe1, std::move(req_camera));
+  } else {
+    manager_->AddRequest(subframe1, std::move(req_camera));
+    manager_->AddRequest(subframe2, std::move(req_mic));
+    manager_->AddRequest(subframe2, std::move(req_mic_dupe));
+  }
+
+  content::RenderFrameHostTester::For(subframe2)->Detach();
+
+  WaitForBubbleToBeShown();
+  ASSERT_TRUE(prompt_factory_->is_visible());
+  EXPECT_EQ(prompt_factory_->request_count(), 1);
+  EXPECT_TRUE(subframe_request_state.cancelled);
+  EXPECT_TRUE(subframe_request_state.finished);
+  EXPECT_TRUE(subframe_dupe_state.cancelled);
+  EXPECT_TRUE(subframe_dupe_state.finished);
+
+  Accept();
+  EXPECT_TRUE(main_request_state.granted);
+  EXPECT_TRUE(main_request_state.finished);
+  EXPECT_FALSE(subframe_dupe_state.granted);
+}
+
+TEST_F(PermissionRequestManagerTest,
+       PostponedEmbeddedRequestDoesNotCancelQueuedNonEmbeddedDuplicates) {
+#if BUILDFLAG(IS_ANDROID)
+  base::AutoReset<bool> enable_android_permissions =
+      EnableAllAndroidPermissionsForTesting();
+#endif
+  const GURL origin(MockPermissionRequest::kDefaultOrigin);
+  // Pre-allow mic while leaving camera undecided so the embedded prompt flow
+  // shows camera (kAsk) and postpones mic (kPreviouslyGranted).
+  client_.GetSettingsMap(browser_context())
+      ->SetContentSettingDefaultScope(origin, origin,
+                                      ContentSettingsType::MEDIASTREAM_MIC,
+                                      CONTENT_SETTING_ALLOW);
+
+  MockPermissionRequest::MockPermissionRequestState pepc_camera_state;
+  MockPermissionRequest::MockPermissionRequestState pepc_mic_state;
+  MockPermissionRequest::MockPermissionRequestState js_mic_primary_state;
+  MockPermissionRequest::MockPermissionRequestState js_mic_dupe_state;
+
+  auto pepc_camera = std::make_unique<MockPermissionRequest>(
+      origin, RequestType::kCameraStream,
+      /*embedded_permission_element_initiated=*/true,
+      pepc_camera_state.GetWeakPtr());
+  auto pepc_mic = std::make_unique<MockPermissionRequest>(
+      origin, RequestType::kMicStream,
+      /*embedded_permission_element_initiated=*/true,
+      pepc_mic_state.GetWeakPtr());
+
+  // Queue both grouped PEPC requests before showing the bubble.
+  manager_->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                       std::move(pepc_camera));
+  manager_->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                       std::move(pepc_mic));
+  WaitForBubbleToBeShown();
+
+  ASSERT_TRUE(prompt_factory_->is_visible());
+  ASSERT_NE(manager_->GetEmbeddedPromptFlowModel(), nullptr);
+  EXPECT_EQ(manager_->GetEmbeddedPromptFlowModel()->prompt_variant(),
+            EmbeddedPermissionPromptFlowModel::Variant::kAsk);
+  ASSERT_EQ(manager_->Requests().size(), 1u);
+  EXPECT_EQ(manager_->Requests()[0]->request_type(),
+            RequestType::kCameraStream);
+
+  // While `pepc_mic` is postponed (not in `requests_` or
+  // `pending_permission_requests_`), queue a non-PEPC mic request (kMedium
+  // priority) and its duplicate.
+  auto js_mic_primary =
+      CreateRequest(request_mic_, js_mic_primary_state.GetWeakPtr());
+  auto js_mic_dupe =
+      js_mic_primary->CreateDuplicateRequest(js_mic_dupe_state.GetWeakPtr());
+  manager_->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                       std::move(js_mic_primary));
+  manager_->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                       std::move(js_mic_dupe));
+  EXPECT_FALSE(js_mic_primary_state.finished);
+  EXPECT_FALSE(js_mic_dupe_state.finished);
+
+  // Dismissing the PEPC camera prompt finalizes `pepc_mic` via
+  // FinalizeAndCancelRequest(). Because `js_mic_primary` is live in
+  // `pending_permission_requests_` (in a different priority bucket),
+  // HasMatchingLiveRequest() must return true and leave `js_mic_dupe` intact.
+  Dismiss();
+  EXPECT_TRUE(pepc_camera_state.cancelled);
+  EXPECT_TRUE(pepc_camera_state.finished);
+  EXPECT_TRUE(pepc_mic_state.cancelled);
+  EXPECT_TRUE(pepc_mic_state.finished);
+  EXPECT_FALSE(js_mic_primary_state.cancelled);
+  EXPECT_FALSE(js_mic_primary_state.finished);
+  EXPECT_FALSE(js_mic_dupe_state.cancelled);
+  EXPECT_FALSE(js_mic_dupe_state.finished);
+
+  // When the queued non-PEPC mic prompt is shown and accepted, both
+  // `js_mic_primary` and `js_mic_dupe` must be granted.
+  WaitForBubbleToBeShown();
+  ASSERT_TRUE(prompt_factory_->is_visible());
+  Accept();
+  EXPECT_TRUE(js_mic_primary_state.granted);
+  EXPECT_TRUE(js_mic_primary_state.finished);
+  EXPECT_TRUE(js_mic_dupe_state.granted);
+  EXPECT_TRUE(js_mic_dupe_state.finished);
 }
 
 TEST_F(PermissionRequestManagerTest,
@@ -3009,8 +3443,8 @@ TEST_P(PermissionRequestManagerApproximateGeolocationTest,
       /*sample=*/static_cast<int>(accuracy),
       /*expected_bucket_count=*/1);
 
-  const std::vector<raw_ptr<const ukm::mojom::UkmEntry, DanglingUntriaged>>&
-      entries = test_ukm_recorder.GetEntriesByName("Permission");
+  const std::vector<raw_ptr<const ukm::mojom::UkmEntry>>& entries =
+      test_ukm_recorder.GetEntriesByName("Permission");
   ASSERT_THAT(entries, SizeIs(1));
   EXPECT_EQ(
       *test_ukm_recorder.GetEntryMetric(entries.front(), "PermissionType"),
@@ -3038,8 +3472,8 @@ TEST_P(PermissionRequestManagerApproximateGeolocationTest,
       /*sample=*/static_cast<int>(accuracy),
       /*expected_bucket_count=*/1);
 
-  const std::vector<raw_ptr<const ukm::mojom::UkmEntry, DanglingUntriaged>>&
-      entries = test_ukm_recorder.GetEntriesByName("Permission");
+  const std::vector<raw_ptr<const ukm::mojom::UkmEntry>>& entries =
+      test_ukm_recorder.GetEntriesByName("Permission");
   ASSERT_THAT(entries, SizeIs(1));
   EXPECT_EQ(
       *test_ukm_recorder.GetEntryMetric(entries.front(), "PermissionType"),
@@ -3066,8 +3500,8 @@ TEST_P(PermissionRequestManagerApproximateGeolocationTest,
       "Permissions.Prompt.Geolocation.Denied.Accuracy",
       /*sample=*/static_cast<int>(accuracy),
       /*expected_bucket_count=*/1);
-  const std::vector<raw_ptr<const ukm::mojom::UkmEntry, DanglingUntriaged>>&
-      entries = test_ukm_recorder.GetEntriesByName("Permission");
+  const std::vector<raw_ptr<const ukm::mojom::UkmEntry>>& entries =
+      test_ukm_recorder.GetEntriesByName("Permission");
   ASSERT_THAT(entries, SizeIs(1));
   EXPECT_EQ(
       *test_ukm_recorder.GetEntryMetric(entries.front(), "PermissionType"),
@@ -3094,8 +3528,8 @@ TEST_P(PermissionRequestManagerApproximateGeolocationTest,
       "Permissions.Prompt.Geolocation.Dismissed.Accuracy",
       /*sample=*/static_cast<int>(accuracy),
       /*expected_bucket_count=*/1);
-  const std::vector<raw_ptr<const ukm::mojom::UkmEntry, DanglingUntriaged>>&
-      entries = test_ukm_recorder.GetEntriesByName("Permission");
+  const std::vector<raw_ptr<const ukm::mojom::UkmEntry>>& entries =
+      test_ukm_recorder.GetEntriesByName("Permission");
   ASSERT_THAT(entries, SizeIs(1));
   EXPECT_EQ(
       *test_ukm_recorder.GetEntryMetric(entries.front(), "PermissionType"),
@@ -3123,8 +3557,8 @@ TEST_P(PermissionRequestManagerApproximateGeolocationTest,
       /*sample=*/static_cast<int>(accuracy),
       /*expected_bucket_count=*/1);
 
-  const std::vector<raw_ptr<const ukm::mojom::UkmEntry, DanglingUntriaged>>&
-      entries = test_ukm_recorder.GetEntriesByName("Permission");
+  const std::vector<raw_ptr<const ukm::mojom::UkmEntry>>& entries =
+      test_ukm_recorder.GetEntriesByName("Permission");
   ASSERT_THAT(entries, SizeIs(1));
   EXPECT_EQ(
       *test_ukm_recorder.GetEntryMetric(entries.front(), "PermissionType"),
@@ -3753,6 +4187,32 @@ TEST_F(PermissionRequestManagerTest,
   EXPECT_FALSE(prompt_factory_->is_visible());
   EXPECT_FALSE(manager_->IsRequestInProgress());
   EXPECT_EQ(prompt_factory_->show_count(), 2);
+}
+
+// When accepting an embedded permission prompt advances the flow to a prompt
+// whose view can't be created, `RecreateView()` ignores the requests from
+// within the accept. That `Ignore()` must still finalize them.
+TEST_F(PermissionRequestManagerTest,
+       EmbeddedPromptFinalizesWhenNextViewCannotBeCreatedDuringAccept) {
+  client_.SetCanPromptSystemPermission(true);
+
+  MockPermissionRequest::MockPermissionRequestState request_state;
+  auto request = std::make_unique<MockPermissionRequest>(
+      GURL(MockPermissionRequest::kDefaultOrigin), RequestType::kCameraStream,
+      /*embedded_permission_element_initiated=*/true,
+      request_state.GetWeakPtr());
+  manager_->AddRequest(web_contents()->GetPrimaryMainFrame(),
+                       std::move(request));
+  WaitForBubbleToBeShown();
+  ASSERT_TRUE(prompt_factory_->is_visible());
+
+  manager_->set_view_factory_for_testing(base::BindRepeating(
+      [](content::WebContents*, PermissionPrompt::Delegate*)
+          -> std::unique_ptr<PermissionPrompt> { return nullptr; }));
+  Accept();
+
+  EXPECT_TRUE(request_state.finished);
+  EXPECT_FALSE(manager_->IsRequestInProgress());
 }
 #endif  // !BUILDFLAG(IS_ANDROID)
 

@@ -38,8 +38,10 @@
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
 #include "chrome/browser/ui/views/interaction/browser_elements_views.h"
 #include "chrome/browser/ui/webui/context_hub/context_hub.mojom-shared.h"
+#include "components/optimization_guide/content/browser/page_content_proto_provider.h"
 #include "components/page_content_annotations/content/page_context_fetcher.h"
 #include "components/page_content_annotations/content/page_context_fetcher_options.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/browser_accessibility_state.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
@@ -53,6 +55,30 @@
 
 namespace context_hub {
 namespace {
+
+void PopulateScreenshotFetchOptions(
+    page_content_annotations::FetchPageContextOptions& options) {
+  constexpr int32_t kMaxScreenshotWidth = 1280;
+  constexpr int32_t kMaxScreenshotHeight = 1280;
+  page_content_annotations::ScreenshotOptions::ScreenshotCollectionOptions
+      collection_options;
+  collection_options.max_width = kMaxScreenshotWidth;
+  collection_options.max_height = kMaxScreenshotHeight;
+  collection_options.screenshot_image_format =
+      page_content_annotations::ScreenshotOptions::ScreenshotImageFormat::kJpeg;
+  collection_options.screenshot_compression_quality = page_content_annotations::
+      ScreenshotOptions::ScreenshotCompressionQuality::kMedium;
+
+  options.screenshot_options =
+      page_content_annotations::ScreenshotOptions::ViewportOnly(
+          /*paint_preview_options=*/std::nullopt, collection_options);
+  // Request Annotated Page Content so `PageContextFetcher` redacts sensitive
+  // fields (passwords, OTPs, and sensitive payment fields) from the viewport
+  // screenshot before JPEG encoding.
+  options.annotated_page_content_options =
+      optimization_guide::DefaultAIPageContentOptions(
+          /*on_critical_path=*/true);
+}
 
 views::View* GetLiveAnchorView(BrowserWindowInterface* browser,
                                const views::Widget* excluded_widget = nullptr) {
@@ -331,22 +357,8 @@ void SkillRecordingService::CaptureAction(
     return;
   }
 
-  constexpr int32_t kMaxScreenshotWidth = 1280;
-  constexpr int32_t kMaxScreenshotHeight = 1280;
-  page_content_annotations::ScreenshotOptions::ScreenshotCollectionOptions
-      collection_options;
-  collection_options.max_width = kMaxScreenshotWidth;
-  collection_options.max_height = kMaxScreenshotHeight;
-  collection_options.screenshot_image_format =
-      page_content_annotations::ScreenshotOptions::ScreenshotImageFormat::kJpeg;
-  collection_options.screenshot_compression_quality = page_content_annotations::
-      ScreenshotOptions::ScreenshotCompressionQuality::kMedium;
-
   page_content_annotations::FetchPageContextOptions options;
-  options.screenshot_options =
-      page_content_annotations::ScreenshotOptions::ViewportOnly(
-          /*paint_preview_options=*/std::nullopt, collection_options);
-
+  PopulateScreenshotFetchOptions(options);
   page_content_annotations::FetchPageContext(
       *weak_web_contents, options, /*progress_listener=*/nullptr,
       BindScreenshotCapturedCallback(action_index));
@@ -419,8 +431,10 @@ void SkillRecordingService::OnTabStripModelChanged(
     return;
   }
 
-  ObserveWebContents(selection.new_contents);
-  if (selection.old_tab != selection.new_tab) {
+  tabs::TabInterface* const new_tab = selection.new_state.active_tab();
+  ObserveWebContents(new_tab ? new_tab->GetContents() : nullptr);
+  if (selection.old_state.active_tab_handle() !=
+      selection.new_state.active_tab_handle()) {
     MaybeCaptureTabSwitch();
   }
 }
@@ -499,6 +513,12 @@ void SkillRecordingService::OnAudioLevelChangedForTesting(float level) {
 
 void SkillRecordingService::OnAudioCaptureStoppedForTesting() {
   OnAudioCaptureStopped();
+}
+
+// static
+void SkillRecordingService::PopulateScreenshotFetchOptionsForTesting(
+    page_content_annotations::FetchPageContextOptions& options) {
+  PopulateScreenshotFetchOptions(options);
 }
 
 page_content_annotations::FetchPageContextResultCallback
@@ -634,7 +654,10 @@ void SkillRecordingService::OnScreenshotCaptured(
   }
   RecordedAction& action = artifacts_.actions[action_index];
   action.is_loading_screenshot = false;
+  // Require APC extraction to succeed so we fail closed if APC-based
+  // screenshot redaction could not run.
   if (result.has_value() && result.value() &&
+      result.value()->annotated_page_content_result.has_value() &&
       result.value()->screenshot_result.has_value()) {
     const page_content_annotations::ScreenshotResult& screenshot =
         result.value()->screenshot_result.value();

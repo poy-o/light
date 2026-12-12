@@ -1185,6 +1185,7 @@
     "tabbed",
     "picture-in-picture",
     "unframed",
+    "application",
 
     // (display-state:) media feature
     // normal
@@ -1648,6 +1649,7 @@
 
     // Random functions
     "random",
+    "random-item",
 
     //<calc-constant>
     //https://drafts.csswg.org/css-values/#calc-syntax
@@ -2117,10 +2119,8 @@
     "pause",
     // "reset",
     "play-once",
-    "play-alternate",
     "play-forwards",
     "play-backwards",
-    "play-pause",
     "replay",
     // "none",
 

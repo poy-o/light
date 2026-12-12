@@ -6,7 +6,7 @@
 import type {SettingsRoutes} from 'chrome://settings/settings.js';
 import {resetRouterForTesting, buildRouter, getTopLevelRoute, loadTimeData, Route, Router, routes, resetPageVisibilityForTesting} from 'chrome://settings/settings.js';
 import {assertEquals, assertFalse, assertNotEquals, assertTrue} from 'chrome://webui-test/chai_assert.js';
-import {flushTasks} from 'chrome://webui-test/polymer_test_util.js';
+import {microtasksFinished} from 'chrome://webui-test/test_util.js';
 
 // clang-format on
 
@@ -255,7 +255,7 @@ suite('Basic', function() {
     assertEquals(routes.BASIC, Router.getInstance().getCurrentRoute());
   });
 
-  test('popstate flag works', function() {
+  test('popstate flag works', async function() {
     const router = Router.getInstance();
     router.navigateTo(routes.BASIC);
     assertFalse(router.lastRouteChangeWasPopstate());
@@ -263,16 +263,20 @@ suite('Basic', function() {
     router.navigateTo(routes.PEOPLE);
     assertFalse(router.lastRouteChangeWasPopstate());
 
-    return whenPopState(function() {
-             window.history.back();
-           })
-        .then(function() {
-          assertEquals(routes.BASIC, router.getCurrentRoute());
-          assertTrue(router.lastRouteChangeWasPopstate());
+    await whenPopState(() => window.history.back());
+    assertEquals(routes.BASIC, router.getCurrentRoute());
+    assertTrue(router.lastRouteChangeWasPopstate());
 
-          router.navigateTo(routes.ADVANCED);
-          assertFalse(router.lastRouteChangeWasPopstate());
-        });
+    router.navigateTo(routes.ADVANCED);
+    assertFalse(router.lastRouteChangeWasPopstate());
+
+    router.navigateTo(routes.PEOPLE);
+    await whenPopState(() => window.history.back());
+    assertEquals(routes.BASIC, router.getCurrentRoute());
+    assertTrue(router.lastRouteChangeWasPopstate());
+
+    router.updateRouteParams(new URLSearchParams({settingId: '100'}));
+    assertFalse(router.lastRouteChangeWasPopstate());
   });
 
   test('getRouteForPath trailing slashes', function() {
@@ -567,7 +571,7 @@ suite('SafetyHub', function() {
     assertEquals('/', path);
 
     Router.getInstance().navigateTo(routes.SAFETY_HUB);
-    await flushTasks();
+    await microtasksFinished();
 
     // Assert that the route is changed to safety hub.
     path = Router.getInstance().getCurrentRoute().path;

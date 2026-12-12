@@ -26,13 +26,14 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import org.chromium.base.Holder;
-import org.chromium.base.Token;
 import org.chromium.base.test.util.ApplicationTestUtils;
 import org.chromium.base.test.util.CallbackHelper;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.DoNotBatch;
+import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
@@ -45,11 +46,15 @@ import org.chromium.chrome.browser.tab.TabSelectionType;
 import org.chromium.chrome.browser.tab.TabStateStorageFlagHelper;
 import org.chromium.chrome.browser.tab.TabStateStorageService;
 import org.chromium.chrome.browser.tab.TabStateStorageServiceFactory;
+import org.chromium.chrome.browser.tab_ui.undo_tab_close_snackbar.UndoBarController;
 import org.chromium.chrome.browser.tabmodel.PersistentStoreMigrationManager.StoreType;
+import org.chromium.chrome.browser.tabmodel.TabClosingSource;
 import org.chromium.chrome.browser.tabmodel.TabClosureParams;
 import org.chromium.chrome.browser.tabmodel.TabGroupMergeNotificationType;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
+import org.chromium.chrome.browser.ui.messages.snackbar.Snackbar;
+import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
@@ -233,23 +238,22 @@ public class TabbedModeTabModelStoreTest {
         @TabId int tabId1 = runOnUiThreadBlocking(() -> mTabModel.getTabAt(0).getId());
         @TabId int tabId2 = runOnUiThreadBlocking(() -> mTabModel.getTabAt(1).getId());
 
-        Token groupId =
+        TabGroupId groupId =
                 runOnUiThreadBlocking(
                         () -> {
                             mTabModel.mergeListOfTabsToGroup(
                                     List.of(mTabModel.getTabByIdChecked(tabId2)),
                                     mTabModel.getTabByIdChecked(tabId1),
                                     TabGroupMergeNotificationType.NOTIFY_IF_NOT_NEW_GROUP);
-                            return TabGroupId.toOptionalToken(
-                                    mTabModel.getTabById(tabId1).getTabGroupId());
+                            return mTabModel.getTabById(tabId1).getTabGroupId();
                         });
         assertNotNull(groupId);
 
         StorageLoadedData data = loadAllDataSync(WINDOW_TAG, false);
         boolean found1 = false;
-        Token actualGroupId1 = null;
+        TabGroupId actualGroupId1 = null;
         boolean found2 = false;
-        Token actualGroupId2 = null;
+        TabGroupId actualGroupId2 = null;
         for (StorageLoadedData.LoadedTabState lts : data.getLoadedTabStates()) {
             if (lts.tabId == tabId1) {
                 found1 = true;
@@ -278,7 +282,7 @@ public class TabbedModeTabModelStoreTest {
         String newTitle = "New Group Title";
         @TabGroupColorId Integer newColor = TabGroupColorId.BLUE;
 
-        Token groupId =
+        TabGroupId groupId =
                 runOnUiThreadBlocking(
                         () -> {
                             mTabModel.mergeListOfTabsToGroup(
@@ -288,7 +292,7 @@ public class TabbedModeTabModelStoreTest {
                             TabGroupId id = mTabModel.getTabById(tabId1).getTabGroupId();
                             mTabModel.setTabGroupTitle(id, newTitle);
                             mTabModel.setTabGroupColor(id, newColor);
-                            return id.getToken();
+                            return id;
                         });
 
         boolean found = false;
@@ -318,16 +322,14 @@ public class TabbedModeTabModelStoreTest {
         @TabId int tabId1 = runOnUiThreadBlocking(() -> mTabModel.getTabAt(0).getId());
         @TabId int tabId2 = runOnUiThreadBlocking(() -> mTabModel.getTabAt(1).getId());
 
-        Token groupId =
+        TabGroupId groupId =
                 runOnUiThreadBlocking(
                         () -> {
                             mTabModel.mergeListOfTabsToGroup(
                                     List.of(mTabModel.getTabByIdChecked(tabId2)),
                                     mTabModel.getTabByIdChecked(tabId1),
                                     TabGroupMergeNotificationType.NOTIFY_IF_NOT_NEW_GROUP);
-                            Token id =
-                                    TabGroupId.toOptionalToken(
-                                            mTabModel.getTabById(tabId1).getTabGroupId());
+                            TabGroupId id = mTabModel.getTabById(tabId1).getTabGroupId();
                             assertNotNull(id);
                             Tab tab2 = mTabModel.getTabById(tabId2);
                             mTabModel
@@ -356,6 +358,7 @@ public class TabbedModeTabModelStoreTest {
 
     @Test
     @MediumTest
+    @DisableFeatures(ChromeFeatureList.UNDOABLE_TAB_CLOSURE_REWORK)
     public void tabCloseAndUndo() throws Exception {
         mActivityTestRule.loadUrlInNewTab(
                 mActivityTestRule.getTestServer().getURL(TEST_PATH), /* incognito= */ false);
@@ -385,6 +388,44 @@ public class TabbedModeTabModelStoreTest {
 
     @Test
     @MediumTest
+    @EnableFeatures(ChromeFeatureList.UNDOABLE_TAB_CLOSURE_REWORK)
+    public void tabCloseAndUndo_Rework() throws Exception {
+        mActivityTestRule.loadUrlInNewTab(
+                mActivityTestRule.getTestServer().getURL(TEST_PATH), /* incognito= */ false);
+        @TabId int tabId = getActiveTabId();
+
+        runOnUiThreadBlocking(
+                () -> {
+                    Tab tab = mTabModel.getTabById(tabId);
+                    mTabModel
+                            .getTabRemover()
+                            .closeTabs(
+                                    TabClosureParams.closeTab(tab).allowUndo(true).build(),
+                                    /* allowDialog= */ false);
+                });
+        clickUndoSnackbar();
+
+        @TabId
+        int restoredTabId =
+                runOnUiThreadBlocking(
+                        () -> {
+                            assertEquals(2, mTabModel.getCount());
+                            return mTabModel.getTabAt(1).getId();
+                        });
+
+        StorageLoadedData data = loadAllDataSync(WINDOW_TAG, false);
+        boolean found = false;
+        for (StorageLoadedData.LoadedTabState lts : data.getLoadedTabStates()) {
+            if (lts.tabId == restoredTabId) {
+                found = true;
+                break;
+            }
+        }
+        assertTrue("Undone tab should be back in storage", found);
+    }
+
+    @Test
+    @MediumTest
     public void tabPinUpdate() throws Exception {
         @TabId int tabId = getActiveTabId();
 
@@ -403,6 +444,7 @@ public class TabbedModeTabModelStoreTest {
 
     @Test
     @MediumTest
+    @DisableFeatures(ChromeFeatureList.UNDOABLE_TAB_CLOSURE_REWORK)
     public void tabGroupCloseAndUndo() throws Exception {
         mActivityTestRule.loadUrlInNewTab(
                 mActivityTestRule.getTestServer().getURL(TEST_PATH), /* incognito= */ false);
@@ -410,7 +452,7 @@ public class TabbedModeTabModelStoreTest {
         @TabId int tabId1 = runOnUiThreadBlocking(() -> mTabModel.getTabAt(0).getId());
         @TabId int tabId2 = runOnUiThreadBlocking(() -> mTabModel.getTabAt(1).getId());
 
-        Token groupId =
+        TabGroupId groupId =
                 runOnUiThreadBlocking(
                         () -> {
                             mTabModel.mergeListOfTabsToGroup(
@@ -430,20 +472,83 @@ public class TabbedModeTabModelStoreTest {
 
                             mTabModel.cancelTabClosure(tabId1);
                             mTabModel.cancelTabClosure(tabId2);
-                            return groupIdInternal.getToken();
+                            return groupIdInternal;
                         });
 
         StorageLoadedData data = loadAllDataSync(WINDOW_TAG, false);
         boolean found1 = false;
-        Token actualGroupId1 = null;
+        TabGroupId actualGroupId1 = null;
         boolean found2 = false;
-        Token actualGroupId2 = null;
+        TabGroupId actualGroupId2 = null;
         for (StorageLoadedData.LoadedTabState lts : data.getLoadedTabStates()) {
             if (lts.tabId == tabId1) {
                 found1 = true;
                 actualGroupId1 = lts.tabState.tabGroupId;
             }
             if (lts.tabId == tabId2) {
+                found2 = true;
+                actualGroupId2 = lts.tabState.tabGroupId;
+            }
+        }
+        assertTrue("Tab 1 not found in storage", found1);
+        assertTrue("Tab 2 not found in storage", found2);
+        assertEquals("Tab 1 group id not updated", groupId, actualGroupId1);
+        assertEquals("Tab 2 group id not updated", groupId, actualGroupId2);
+    }
+
+    @Test
+    @MediumTest
+    @EnableFeatures(ChromeFeatureList.UNDOABLE_TAB_CLOSURE_REWORK)
+    public void tabGroupCloseAndUndo_Rework() throws Exception {
+        mActivityTestRule.loadUrlInNewTab(
+                mActivityTestRule.getTestServer().getURL(TEST_PATH), /* incognito= */ false);
+
+        @TabId int tabId1 = runOnUiThreadBlocking(() -> mTabModel.getTabAt(0).getId());
+        @TabId int tabId2 = runOnUiThreadBlocking(() -> mTabModel.getTabAt(1).getId());
+
+        TabGroupId groupId =
+                runOnUiThreadBlocking(
+                        () -> {
+                            mTabModel.mergeListOfTabsToGroup(
+                                    List.of(mTabModel.getTabByIdChecked(tabId2)),
+                                    mTabModel.getTabByIdChecked(tabId1),
+                                    TabGroupMergeNotificationType.NOTIFY_IF_NOT_NEW_GROUP);
+
+                            TabGroupId groupIdInternal =
+                                    mTabModel.getTabById(tabId1).getTabGroupId();
+                            assertNotNull(groupIdInternal);
+
+                            TabClosureParams params =
+                                    TabClosureParams.forCloseTabGroup(mTabModel, groupIdInternal)
+                                            .allowUndo(true)
+                                            .tabClosingSource(TabClosingSource.GRID_TAB_SWITCHER)
+                                            .build();
+                            mTabModel.getTabRemover().closeTabs(params, /* allowDialog= */ false);
+                            return groupIdInternal;
+                        });
+        clickUndoSnackbar();
+
+        @TabId
+        int[] restoredIds =
+                runOnUiThreadBlocking(
+                        () -> {
+                            assertEquals(2, mTabModel.getCount());
+                            return new int[] {
+                                mTabModel.getTabAt(0).getId(), mTabModel.getTabAt(1).getId()
+                            };
+                        });
+
+        StorageLoadedData data = loadAllDataSync(WINDOW_TAG, false);
+        boolean found1 = false;
+        TabGroupId actualGroupId1 = null;
+        boolean found2 = false;
+        TabGroupId actualGroupId2 = null;
+        for (StorageLoadedData.LoadedTabState lts : data.getLoadedTabStates()) {
+            if (lts.tabId == restoredIds[0]) {
+                found1 = true;
+                actualGroupId1 = lts.tabState.tabGroupId;
+            }
+            if (lts.tabId == restoredIds[1]) {
                 found2 = true;
                 actualGroupId2 = lts.tabState.tabGroupId;
             }
@@ -463,7 +568,7 @@ public class TabbedModeTabModelStoreTest {
         @TabId int tabId1 = runOnUiThreadBlocking(() -> mTabModel.getTabAt(0).getId());
         @TabId int tabId2 = runOnUiThreadBlocking(() -> mTabModel.getTabAt(1).getId());
 
-        Token groupId =
+        TabGroupId groupId =
                 runOnUiThreadBlocking(
                         () -> {
                             mTabModel.mergeListOfTabsToGroup(
@@ -472,7 +577,7 @@ public class TabbedModeTabModelStoreTest {
                                     TabGroupMergeNotificationType.NOTIFY_IF_NOT_NEW_GROUP);
                             TabGroupId id = mTabModel.getTabById(tabId1).getTabGroupId();
                             mTabModel.setTabGroupCollapsed(id, true);
-                            return id.getToken();
+                            return id;
                         });
 
         StorageLoadedData data = loadAllDataSync(WINDOW_TAG, false);
@@ -525,7 +630,7 @@ public class TabbedModeTabModelStoreTest {
         @TabId int tabId1 = runOnUiThreadBlocking(() -> mTabModel.getTabAt(0).getId());
         @TabId int tabId2 = runOnUiThreadBlocking(() -> mTabModel.getTabAt(1).getId());
 
-        Token groupId =
+        TabGroupId groupId =
                 runOnUiThreadBlocking(
                         () -> {
                             mTabModel.mergeListOfTabsToGroup(
@@ -539,7 +644,7 @@ public class TabbedModeTabModelStoreTest {
                                             .allowUndo(false)
                                             .build();
                             mTabModel.getTabRemover().closeTabs(params, /* allowDialog= */ false);
-                            return id.getToken();
+                            return id;
                         });
 
         StorageLoadedData data = loadAllDataSync(WINDOW_TAG, false);
@@ -633,13 +738,12 @@ public class TabbedModeTabModelStoreTest {
     public void singleTabGroup() throws Exception {
         @TabId int tabId = getActiveTabId();
 
-        Token groupId =
+        TabGroupId groupId =
                 runOnUiThreadBlocking(
                         () -> {
                             Tab tab = mTabModel.getTabById(tabId);
                             mTabModel.createSingleTabGroup(tab);
-                            return TabGroupId.toOptionalToken(
-                                    mTabModel.getTabById(tabId).getTabGroupId());
+                            return mTabModel.getTabById(tabId).getTabGroupId();
                         });
         assertNotNull(groupId);
 
@@ -802,6 +906,19 @@ public class TabbedModeTabModelStoreTest {
         assertNotNull(
                 "Newly added tab should be restored after shadow activity restart",
                 runOnUiThreadBlocking(() -> newModel.getTabById(newTabId)));
+    }
+
+    private void clickUndoSnackbar() {
+        ChromeTabbedActivity activity = mActivityTestRule.getActivity();
+        SnackbarManager snackbarManager = activity.getSnackbarManager();
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    Snackbar current = snackbarManager.getCurrentSnackbarForTesting();
+                    return current != null && current.getController() instanceof UndoBarController;
+                },
+                "Undo snackbar did not appear.");
+        runOnUiThreadBlocking(
+                () -> snackbarManager.onClick(activity.findViewById(R.id.snackbar_button)));
     }
 
     private StorageLoadedData loadAllDataSync(String windowTag, boolean incognito)

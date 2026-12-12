@@ -5,6 +5,7 @@
 #ifndef COMPONENTS_ZUCCHINI_TYPED_VALUE_H_
 #define COMPONENTS_ZUCCHINI_TYPED_VALUE_H_
 
+#include <compare>
 #include <ostream>
 
 namespace zucchini {
@@ -26,17 +27,14 @@ class TypedValue {
  public:
   constexpr TypedValue() = default;
   explicit constexpr TypedValue(const T& value) : value_(value) {}
+  constexpr TypedValue(const TypedValue&) = default;
+  constexpr TypedValue& operator=(const TypedValue&) = default;
 
   explicit operator T() const { return value_; }
   const T value() const { return value_; }
 
   friend bool operator==(const TypedValue&, const TypedValue&) = default;
-  friend bool operator<(const TypedValue& a, const TypedValue& b) {
-    return a.value_ < b.value_;
-  }
-  friend bool operator>(const TypedValue& a, const TypedValue& b) {
-    return b < a;
-  }
+  friend auto operator<=>(const TypedValue&, const TypedValue&) = default;
 
  private:
   T value_ = {};

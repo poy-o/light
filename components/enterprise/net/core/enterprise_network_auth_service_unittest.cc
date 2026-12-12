@@ -10,6 +10,7 @@
 
 #include "base/functional/callback_helpers.h"
 #include "base/strings/string_util.h"
+#include "base/test/bind.h"
 #include "base/test/gtest_util.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/mock_callback.h"
@@ -122,6 +123,33 @@ class EnterpriseNetworkAuthServiceTest : public testing::Test {
     identity_test_env_.WaitForAccessTokenRequestIfNecessaryAndRespondWithError(
         error);
     return future.Take();
+  }
+
+  void StartPendingManagedStatusFetch(
+      EnterpriseNetworkAuthService& service,
+      base::test::TestFuture<AccessTokenResult>& future) {
+    service.FetchAccessToken(AuthScope::kCloudSecureGateway,
+                             GURL(kTestDestinationUrl), future.GetCallback());
+    EXPECT_EQ(1u, service.GetPendingTokenFetchCountForTesting());
+  }
+
+  void ExpectPendingFetchFailure(
+      EnterpriseNetworkAuthService& service,
+      base::test::TestFuture<AccessTokenResult>& future,
+      base::HistogramTester& histogram_tester,
+      TokenFetchError expected_error,
+      std::optional<base::TimeDelta> expected_latency = std::nullopt) {
+    ASSERT_TRUE(future.IsReady());
+    AccessTokenResult result = future.Take();
+    EXPECT_EQ(0u, service.GetPendingTokenFetchCountForTesting());
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(expected_error, result.error());
+    histogram_tester.ExpectUniqueSample(kTestHistogramName, expected_error, 1);
+    if (expected_latency.has_value()) {
+      histogram_tester.ExpectUniqueTimeSample(kTestFailureLatencyHistogram,
+                                              *expected_latency, 1);
+      histogram_tester.ExpectTotalCount(kTestSuccessLatencyHistogram, 0);
+    }
   }
 
   base::test::TaskEnvironment task_environment_{
@@ -264,8 +292,11 @@ TEST_F(EnterpriseNetworkAuthServiceTest, MapsGoogleServiceAuthErrors) {
       {GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
            GoogleServiceAuthError::InvalidGaiaCredentialsReason::UNKNOWN),
        TokenFetchError::kInvalidCredentials},
+      // With a signed-in primary account and loaded refresh tokens,
+      // `ACCOUNT_NOT_FOUND` maps to `kInvalidCredentials` (not
+      // `kNoPrimaryAccount`) so cached routes are not evicted.
       {GoogleServiceAuthError::CreateAccountNotFound(),
-       TokenFetchError::kNoPrimaryAccount},
+       TokenFetchError::kInvalidCredentials},
   };
 
   for (const auto& test_case : kTestCases) {
@@ -404,6 +435,333 @@ TEST_F(EnterpriseNetworkAuthServiceTest,
 }
 
 TEST_F(EnterpriseNetworkAuthServiceTest,
+       PendingAccountManagedStatusFinderTimesOutAndRespectsCustomParam) {
+  EXPECT_STREQ("account_managed_status_timeout",
+               kAccountManagedStatusTimeout.name);
+
+  identity_test_env_.MakePrimaryAccountAvailable("user@custom-domain.com",
+                                                 signin::ConsentLevel::kSignin);
+  std::unique_ptr<EnterpriseNetworkAuthService> auth_service =
+      CreateAuthService();
+
+  // Case 1: Default timeout boundary and latency histogram.
+  {
+    base::HistogramTester histogram_tester;
+    base::test::TestFuture<AccessTokenResult> future;
+    StartPendingManagedStatusFetch(*auth_service, future);
+
+    const base::TimeDelta timeout = GetAccountManagedStatusTimeout();
+    task_environment_.FastForwardBy(timeout - base::Milliseconds(1));
+    EXPECT_FALSE(future.IsReady());
+    EXPECT_EQ(1u, auth_service->GetPendingTokenFetchCountForTesting());
+
+    task_environment_.FastForwardBy(base::Milliseconds(1));
+    ExpectPendingFetchFailure(*auth_service, future, histogram_tester,
+                              TokenFetchError::kTransientError, timeout);
+  }
+
+  // Case 2: Custom `account_managed_status_timeout` feature param override.
+  {
+    base::test::ScopedFeatureList scoped_feature_list;
+    scoped_feature_list.InitAndEnableFeatureWithParameters(
+        kEnableDynamicRouteFetching,
+        {{kAccountManagedStatusTimeout.name, "3s"}});
+
+    base::HistogramTester histogram_tester;
+    base::test::TestFuture<AccessTokenResult> future;
+    StartPendingManagedStatusFetch(*auth_service, future);
+
+    task_environment_.FastForwardBy(base::Seconds(2));
+    EXPECT_FALSE(future.IsReady());
+
+    task_environment_.FastForwardBy(base::Seconds(1));
+    ExpectPendingFetchFailure(*auth_service, future, histogram_tester,
+                              TokenFetchError::kTransientError,
+                              base::Seconds(3));
+  }
+}
+
+TEST_F(EnterpriseNetworkAuthServiceTest,
+       PendingAccountManagedStatusFinderTimesOutBeforeTokensLoaded) {
+  AccountInfo account_info = identity_test_env_.MakePrimaryAccountAvailable(
+      "user@custom-domain.com", signin::ConsentLevel::kSignin);
+  identity_test_env_.ResetToAccountsNotYetLoadedFromDiskState();
+  std::unique_ptr<EnterpriseNetworkAuthService> auth_service =
+      CreateAuthService();
+
+  // Case 1: Without a persistent auth error, timing out before refresh tokens
+  // finish loading yields `kTransientError`.
+  {
+    base::HistogramTester histogram_tester;
+    base::test::TestFuture<AccessTokenResult> future;
+    StartPendingManagedStatusFetch(*auth_service, future);
+
+    task_environment_.FastForwardBy(GetAccountManagedStatusTimeout());
+    ExpectPendingFetchFailure(*auth_service, future, histogram_tester,
+                              TokenFetchError::kTransientError);
+  }
+
+  // Case 2: Updating a persistent auth error while refresh tokens are not yet
+  // loaded leaves `AccountManagedStatusFinder` pending until its timeout fires,
+  // which maps to `kInvalidCredentials`.
+  {
+    base::HistogramTester histogram_tester;
+    base::test::TestFuture<AccessTokenResult> future;
+    StartPendingManagedStatusFetch(*auth_service, future);
+
+    identity_test_env_.UpdatePersistentErrorOfRefreshTokenForAccount(
+        account_info.GetAccountId(),
+        GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+            GoogleServiceAuthError::InvalidGaiaCredentialsReason::
+                CREDENTIALS_REJECTED_BY_SERVER));
+    EXPECT_FALSE(future.IsReady());
+
+    task_environment_.FastForwardBy(GetAccountManagedStatusTimeout());
+    ExpectPendingFetchFailure(*auth_service, future, histogram_tester,
+                              TokenFetchError::kInvalidCredentials);
+  }
+}
+
+TEST_F(
+    EnterpriseNetworkAuthServiceTest,
+    PendingAccountManagedStatusFinderPersistentAuthErrorReturnsInvalidCredentials) {
+  base::HistogramTester histogram_tester;
+  AccountInfo account_info = identity_test_env_.MakePrimaryAccountAvailable(
+      "user@custom-domain.com", signin::ConsentLevel::kSignin);
+  std::unique_ptr<EnterpriseNetworkAuthService> auth_service =
+      CreateAuthService();
+
+  base::test::TestFuture<AccessTokenResult> future;
+  StartPendingManagedStatusFetch(*auth_service, future);
+
+  identity_test_env_.UpdatePersistentErrorOfRefreshTokenForAccount(
+      account_info.GetAccountId(),
+      GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+          GoogleServiceAuthError::InvalidGaiaCredentialsReason::
+              CREDENTIALS_REJECTED_BY_SERVER));
+
+  ExpectPendingFetchFailure(*auth_service, future, histogram_tester,
+                            TokenFetchError::kInvalidCredentials);
+}
+
+TEST_F(EnterpriseNetworkAuthServiceTest,
+       PendingAccountManagedStatusFinderRefreshTokenRemovedReturnsAuthError) {
+  base::HistogramTester histogram_tester;
+  AccountInfo account_info = identity_test_env_.MakePrimaryAccountAvailable(
+      "user@custom-domain.com", signin::ConsentLevel::kSignin);
+  std::unique_ptr<EnterpriseNetworkAuthService> auth_service =
+      CreateAuthService();
+
+  base::test::TestFuture<AccessTokenResult> future;
+  StartPendingManagedStatusFetch(*auth_service, future);
+
+  identity_test_env_.RemoveRefreshTokenForAccount(account_info.GetAccountId());
+
+  ExpectPendingFetchFailure(*auth_service, future, histogram_tester,
+                            TokenFetchError::kAuthError);
+}
+
+TEST_F(EnterpriseNetworkAuthServiceTest,
+       PendingAccessTokenFetchTimesOutAndRespectsCustomParam) {
+  EXPECT_STREQ("access_token_fetch_timeout", kAccessTokenFetchTimeout.name);
+  SetUpManagedPrimaryAccount();
+  std::unique_ptr<EnterpriseNetworkAuthService> auth_service =
+      CreateAuthService();
+
+  // Case 1: Default timeout boundary cancels the underlying token request and
+  // records the failure latency histogram.
+  {
+    base::HistogramTester histogram_tester;
+    base::test::TestFuture<AccessTokenResult> future;
+    auth_service->FetchAccessToken(AuthScope::kCloudSecureGateway,
+                                   GURL(kTestDestinationUrl),
+                                   future.GetCallback());
+    ASSERT_TRUE(identity_test_env_.IsAccessTokenRequestPending());
+    EXPECT_EQ(1u, auth_service->GetPendingTokenFetchCountForTesting());
+
+    const base::TimeDelta timeout = GetAccessTokenFetchTimeout();
+    task_environment_.FastForwardBy(timeout - base::Milliseconds(1));
+    EXPECT_FALSE(future.IsReady());
+    EXPECT_TRUE(identity_test_env_.IsAccessTokenRequestPending());
+
+    task_environment_.FastForwardBy(base::Milliseconds(1));
+    ExpectPendingFetchFailure(*auth_service, future, histogram_tester,
+                              TokenFetchError::kTimeout, timeout);
+    EXPECT_EQ("timeout", TokenFetchErrorToString(TokenFetchError::kTimeout));
+    EXPECT_FALSE(identity_test_env_.IsAccessTokenRequestPending());
+  }
+
+  // Case 2: Custom `access_token_fetch_timeout` feature param override.
+  {
+    base::test::ScopedFeatureList scoped_feature_list;
+    scoped_feature_list.InitAndEnableFeatureWithParameters(
+        kEnableDynamicRouteFetching, {{kAccessTokenFetchTimeout.name, "4s"}});
+
+    base::HistogramTester histogram_tester;
+    base::test::TestFuture<AccessTokenResult> future;
+    auth_service->FetchAccessToken(AuthScope::kCloudSecureGateway,
+                                   GURL(kTestDestinationUrl),
+                                   future.GetCallback());
+    ASSERT_TRUE(identity_test_env_.IsAccessTokenRequestPending());
+
+    task_environment_.FastForwardBy(base::Seconds(3));
+    EXPECT_FALSE(future.IsReady());
+
+    task_environment_.FastForwardBy(base::Seconds(1));
+    ExpectPendingFetchFailure(*auth_service, future, histogram_tester,
+                              TokenFetchError::kTimeout, base::Seconds(4));
+    EXPECT_FALSE(identity_test_env_.IsAccessTokenRequestPending());
+  }
+
+  // Case 3: Non-positive param value falls back to the positive default.
+  {
+    base::test::ScopedFeatureList scoped_feature_list;
+    scoped_feature_list.InitAndEnableFeatureWithParameters(
+        kEnableDynamicRouteFetching, {{kAccessTokenFetchTimeout.name, "0s"}});
+    EXPECT_EQ(base::Seconds(15), GetAccessTokenFetchTimeout());
+  }
+}
+
+TEST_F(EnterpriseNetworkAuthServiceTest,
+       ClearPendingTokenFetchesHandlesReentrantCallbackAndDestruction) {
+  SetUpManagedPrimaryAccount();
+  std::unique_ptr<EnterpriseNetworkAuthService> auth_service =
+      CreateAuthService();
+
+  int callback_count = 0;
+  std::optional<AccessTokenResult> first_result;
+  std::optional<AccessTokenResult> second_result;
+  std::optional<AccessTokenResult> third_result;
+  std::optional<AccessTokenResult> reentrant_result;
+  auto make_callback = [&](std::optional<AccessTokenResult>& target) {
+    return base::BindLambdaForTesting([&](AccessTokenResult result) {
+      target = std::move(result);
+      int order = ++callback_count;
+      if (order == 1) {
+        // Re-entrantly start another fetch while cancellation is unwinding.
+        auth_service->FetchAccessToken(
+            AuthScope::kCloudSecureGateway, GURL(kTestDestinationUrl),
+            base::BindLambdaForTesting(
+                [&](AccessTokenResult r) { reentrant_result = std::move(r); }));
+      } else if (order == 2) {
+        // Destroy the service mid-unwind to ensure no subsequent `this`
+        // dereference before the remaining callback runs.
+        auth_service.reset();
+      }
+    });
+  };
+  auth_service->FetchAccessToken(AuthScope::kCloudSecureGateway,
+                                 GURL(kTestDestinationUrl),
+                                 make_callback(first_result));
+  auth_service->FetchAccessToken(AuthScope::kCloudSecureGateway,
+                                 GURL(kTestDestinationUrl),
+                                 make_callback(second_result));
+  auth_service->FetchAccessToken(AuthScope::kCloudSecureGateway,
+                                 GURL(kTestDestinationUrl),
+                                 make_callback(third_result));
+
+  // Trigger `ClearPendingTokenFetches()` directly while all three fetches
+  // remain active in `access_token_fetchers_`.
+  auth_service->Shutdown();
+
+  EXPECT_EQ(3, callback_count);
+  ASSERT_TRUE(first_result.has_value());
+  EXPECT_EQ(base::unexpected(TokenFetchError::kCanceled), *first_result);
+  ASSERT_TRUE(second_result.has_value());
+  EXPECT_EQ(base::unexpected(TokenFetchError::kCanceled), *second_result);
+  ASSERT_TRUE(third_result.has_value());
+  EXPECT_EQ(base::unexpected(TokenFetchError::kCanceled), *third_result);
+  // The re-entrant fetch was safely inserted into the already-cleared map
+  // without invalidating iteration, then dropped when `auth_service` was
+  // destroyed on callback 2.
+  EXPECT_FALSE(reentrant_result.has_value());
+  EXPECT_EQ(nullptr, auth_service);
+}
+
+TEST_F(EnterpriseNetworkAuthServiceTest,
+       AccessTokenFetchCompletingBeforeTimeoutCancelsTimer) {
+  base::HistogramTester histogram_tester;
+  SetUpManagedPrimaryAccount();
+  std::unique_ptr<EnterpriseNetworkAuthService> auth_service =
+      CreateAuthService();
+
+  base::test::TestFuture<AccessTokenResult> future;
+  auth_service->FetchAccessToken(AuthScope::kCloudSecureGateway,
+                                 GURL(kTestDestinationUrl),
+                                 future.GetCallback());
+  ASSERT_TRUE(identity_test_env_.IsAccessTokenRequestPending());
+
+  const base::TimeDelta timeout = GetAccessTokenFetchTimeout();
+  task_environment_.FastForwardBy(timeout / 2);
+  identity_test_env_.WaitForAccessTokenRequestIfNecessaryAndRespondWithToken(
+      kTestOAuthToken, base::Time::Max());
+
+  AccessTokenResult result = future.Take();
+  ASSERT_TRUE(result.has_value());
+  EXPECT_EQ(kTestOAuthToken, *result);
+
+  // Advancing past the original deadline must not trigger a late timeout.
+  task_environment_.FastForwardBy(timeout);
+  EXPECT_EQ(0u, auth_service->GetPendingTokenFetchCountForTesting());
+  histogram_tester.ExpectUniqueSample(kTestHistogramName, kNoErrorForMetrics,
+                                      1);
+  histogram_tester.ExpectTotalCount(kTestSuccessLatencyHistogram, 1);
+  histogram_tester.ExpectTotalCount(kTestFailureLatencyHistogram, 0);
+}
+
+TEST_F(
+    EnterpriseNetworkAuthServiceTest,
+    PendingAccessTokenFetchTimesOutWithPersistentAuthErrorReturnsInvalidCredentials) {
+  base::HistogramTester histogram_tester;
+  SetUpManagedPrimaryAccount();
+  const CoreAccountId account_id =
+      identity_test_env_.identity_manager()->GetPrimaryAccountId(
+          signin::ConsentLevel::kSignin);
+  std::unique_ptr<EnterpriseNetworkAuthService> auth_service =
+      CreateAuthService();
+
+  base::test::TestFuture<AccessTokenResult> future;
+  auth_service->FetchAccessToken(AuthScope::kCloudSecureGateway,
+                                 GURL(kTestDestinationUrl),
+                                 future.GetCallback());
+  ASSERT_TRUE(identity_test_env_.IsAccessTokenRequestPending());
+
+  identity_test_env_.UpdatePersistentErrorOfRefreshTokenForAccount(
+      account_id, GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+                      GoogleServiceAuthError::InvalidGaiaCredentialsReason::
+                          CREDENTIALS_REJECTED_BY_SERVER));
+  EXPECT_FALSE(future.IsReady());
+
+  task_environment_.FastForwardBy(GetAccessTokenFetchTimeout());
+  ExpectPendingFetchFailure(*auth_service, future, histogram_tester,
+                            TokenFetchError::kInvalidCredentials);
+  EXPECT_FALSE(identity_test_env_.IsAccessTokenRequestPending());
+}
+
+TEST_F(EnterpriseNetworkAuthServiceTest,
+       PendingAccessTokenFetchClearedOnShutdownDoesNotFireTimeout) {
+  base::HistogramTester histogram_tester;
+  SetUpManagedPrimaryAccount();
+  std::unique_ptr<EnterpriseNetworkAuthService> auth_service =
+      CreateAuthService();
+
+  base::test::TestFuture<AccessTokenResult> future;
+  auth_service->FetchAccessToken(AuthScope::kCloudSecureGateway,
+                                 GURL(kTestDestinationUrl),
+                                 future.GetCallback());
+  ASSERT_TRUE(identity_test_env_.IsAccessTokenRequestPending());
+
+  auth_service->Shutdown();
+  ExpectPendingFetchFailure(*auth_service, future, histogram_tester,
+                            TokenFetchError::kCanceled);
+  EXPECT_FALSE(identity_test_env_.IsAccessTokenRequestPending());
+
+  task_environment_.FastForwardBy(GetAccessTokenFetchTimeout());
+  histogram_tester.ExpectUniqueSample(kTestHistogramName,
+                                      TokenFetchError::kCanceled, 1);
+}
+
+TEST_F(EnterpriseNetworkAuthServiceTest,
        GetExtraHeadersExpandsProfileIdAndPrefs) {
   TestingPrefServiceSimple pref_service;
   pref_service.registry()->RegisterStringPref("intl.accept_languages",
@@ -423,6 +781,8 @@ TEST_F(EnterpriseNetworkAuthServiceTest,
       ProxyExtraHeader("X-Variable-Profile-Id", "pid-${profile_id}",
                        ProxyExtraHeader::HeaderType::kVariable),
       ProxyExtraHeader("X-Variable-Lang", "${accept_language}",
+                       ProxyExtraHeader::HeaderType::kVariable),
+      ProxyExtraHeader("X-Variable-Isolated", "${is_isolated_mode}",
                        ProxyExtraHeader::HeaderType::kVariable),
       ProxyExtraHeader("X-Variable-Unsupported", "${unsupported_var}",
                        ProxyExtraHeader::HeaderType::kVariable),
@@ -448,7 +808,22 @@ TEST_F(EnterpriseNetworkAuthServiceTest,
   ASSERT_TRUE(val4.has_value());
   EXPECT_EQ("en-US,ja", *val4);
 
+  std::optional<std::string> val5 = resolved.GetHeader("X-Variable-Isolated");
+  ASSERT_TRUE(val5.has_value());
+  EXPECT_EQ("false", *val5);
+
   EXPECT_FALSE(resolved.HasHeader("X-Variable-Unsupported"));
+
+  EnterpriseNetworkAuthService isolated_auth_service(
+      identity_test_env_.identity_manager(), &pref_service, &profile_id_service,
+      version_info::Channel::UNKNOWN, base::NullCallback(),
+      /*is_isolated_mode=*/true);
+  net::HttpRequestHeaders isolated_resolved =
+      isolated_auth_service.ResolveExtraHeaders(extra_headers);
+  std::optional<std::string> isolated_val =
+      isolated_resolved.GetHeader("X-Variable-Isolated");
+  ASSERT_TRUE(isolated_val.has_value());
+  EXPECT_EQ("true", *isolated_val);
 }
 
 class MockNetworkAuthObserver : public EnterpriseNetworkAuthService::Observer {
@@ -494,6 +869,140 @@ TEST_F(EnterpriseNetworkAuthServiceTest, ObserverNotifiedOnAccountChanges) {
   // After removing observer, subsequent token updates should NOT notify.
   EXPECT_CALL(observer, OnAccountStateChanged()).Times(0);
   identity_test_env_.SetRefreshTokenForAccount(account_info.GetAccountId());
+}
+
+TEST_F(
+    EnterpriseNetworkAuthServiceTest,
+    ExtendedAccountInfoUpdateAfterTimeoutNotifiesObserversOnceWhenManagedStatusKnown) {
+  AccountInfo account_info = identity_test_env_.MakePrimaryAccountAvailable(
+      "user@custom-domain.com", signin::ConsentLevel::kSignin);
+  std::unique_ptr<EnterpriseNetworkAuthService> auth_service =
+      CreateAuthService();
+
+  MockNetworkAuthObserver observer;
+  auth_service->AddObserver(&observer);
+
+  // Unrelated extended account info updates without a prior timeout must NOT
+  // notify observers.
+  EXPECT_CALL(observer, OnAccountStateChanged()).Times(0);
+  identity_test_env_.UpdateAccountInfoForAccount(
+      AccountInfo::Builder(account_info).SetFullName("Initial Name").Build());
+  testing::Mock::VerifyAndClearExpectations(&observer);
+
+  // Trigger a managed-status timeout.
+  base::HistogramTester histogram_tester;
+  base::test::TestFuture<AccessTokenResult> future;
+  StartPendingManagedStatusFetch(*auth_service, future);
+  task_environment_.FastForwardBy(GetAccountManagedStatusTimeout());
+  ExpectPendingFetchFailure(*auth_service, future, histogram_tester,
+                            TokenFetchError::kTransientError);
+
+  // Metadata-only updates that leave managed status unknown must NOT notify.
+  EXPECT_CALL(observer, OnAccountStateChanged()).Times(0);
+  identity_test_env_.UpdateAccountInfoForAccount(
+      AccountInfo::Builder(account_info)
+          .SetFullName("Still Unknown Managed Status")
+          .Build());
+  testing::Mock::VerifyAndClearExpectations(&observer);
+
+  // Populating hosted domain after timeout triggers a single recovery refresh.
+  EXPECT_CALL(observer, OnAccountStateChanged()).Times(1);
+  identity_test_env_.SimulateSuccessfulFetchOfAccountInfo(
+      account_info.GetAccountId(), account_info.GetEmail(),
+      account_info.GetGaiaId(), "custom-domain.com", "Full Name", "Given Name",
+      "en-US", "picture_url");
+  testing::Mock::VerifyAndClearExpectations(&observer);
+
+  // Subsequent extended account info updates must NOT fire again.
+  EXPECT_CALL(observer, OnAccountStateChanged()).Times(0);
+  AccountInfo populated_info =
+      identity_test_env_.identity_manager()->FindExtendedAccountInfoByAccountId(
+          account_info.GetAccountId());
+  identity_test_env_.UpdateAccountInfoForAccount(
+      AccountInfo::Builder(populated_info)
+          .SetFullName("Updated Avatar Or Name")
+          .Build());
+  testing::Mock::VerifyAndClearExpectations(&observer);
+
+  auth_service->RemoveObserver(&observer);
+}
+
+TEST_F(EnterpriseNetworkAuthServiceTest,
+       ExtendedAccountInfoUpdateDuringInFlightRetrySkipsObserver) {
+  AccountInfo account_info = identity_test_env_.MakePrimaryAccountAvailable(
+      "user@custom-domain.com", signin::ConsentLevel::kSignin);
+  std::unique_ptr<EnterpriseNetworkAuthService> auth_service =
+      CreateAuthService();
+  MockNetworkAuthObserver observer;
+  auth_service->AddObserver(&observer);
+
+  // Trigger a managed-status timeout so `managed_status_timed_out_account_id_`
+  // is armed.
+  base::HistogramTester timeout_histograms;
+  base::test::TestFuture<AccessTokenResult> first_future;
+  StartPendingManagedStatusFetch(*auth_service, first_future);
+  task_environment_.FastForwardBy(GetAccountManagedStatusTimeout());
+  ExpectPendingFetchFailure(*auth_service, first_future, timeout_histograms,
+                            TokenFetchError::kTransientError);
+
+  // Start a retry check and resolve managed status while it is in flight.
+  // `OnExtendedAccountInfoUpdated()` must NOT notify observers; only the
+  // in-flight finder proceeds to a single access token fetch.
+  base::HistogramTester retry_histograms;
+  base::test::TestFuture<AccessTokenResult> retry_future;
+  StartPendingManagedStatusFetch(*auth_service, retry_future);
+
+  EXPECT_CALL(observer, OnAccountStateChanged()).Times(0);
+  identity_test_env_.SimulateSuccessfulFetchOfAccountInfo(
+      account_info.GetAccountId(), account_info.GetEmail(),
+      account_info.GetGaiaId(), "custom-domain.com", "Full Name", "Given Name",
+      "en-US", "picture_url");
+  testing::Mock::VerifyAndClearExpectations(&observer);
+
+  identity_test_env_.WaitForAccessTokenRequestIfNecessaryAndRespondWithToken(
+      kTestOAuthToken, base::Time::Max());
+  AccessTokenResult retry_result = retry_future.Take();
+  ASSERT_TRUE(retry_result.has_value());
+  EXPECT_EQ(kTestOAuthToken, retry_result.value());
+  retry_histograms.ExpectUniqueSample(kTestHistogramName, kNoErrorForMetrics,
+                                      1);
+
+  auth_service->RemoveObserver(&observer);
+}
+
+TEST_F(EnterpriseNetworkAuthServiceTest,
+       ExtendedAccountInfoUpdateBeforeRefreshTokensLoadedSkipsObserver) {
+  AccountInfo account_info = identity_test_env_.MakePrimaryAccountAvailable(
+      "user@custom-domain.com", signin::ConsentLevel::kSignin);
+  identity_test_env_.ResetToAccountsNotYetLoadedFromDiskState();
+  std::unique_ptr<EnterpriseNetworkAuthService> auth_service =
+      CreateAuthService();
+  MockNetworkAuthObserver observer;
+  auth_service->AddObserver(&observer);
+
+  base::HistogramTester timeout_histograms;
+  base::test::TestFuture<AccessTokenResult> future;
+  StartPendingManagedStatusFetch(*auth_service, future);
+  task_environment_.FastForwardBy(GetAccountManagedStatusTimeout());
+  ExpectPendingFetchFailure(*auth_service, future, timeout_histograms,
+                            TokenFetchError::kTransientError);
+
+  // Updating extended account info before refresh tokens finish loading must
+  // NOT trigger a premature observer refresh.
+  EXPECT_CALL(observer, OnAccountStateChanged()).Times(0);
+  identity_test_env_.SimulateSuccessfulFetchOfAccountInfo(
+      account_info.GetAccountId(), account_info.GetEmail(),
+      account_info.GetGaiaId(), "custom-domain.com", "Full Name", "Given Name",
+      "en-US", "picture_url");
+  testing::Mock::VerifyAndClearExpectations(&observer);
+
+  // Once refresh tokens finish loading, `OnRefreshTokensLoaded()` notifies
+  // observers to retry.
+  EXPECT_CALL(observer, OnAccountStateChanged()).Times(1);
+  identity_test_env_.ReloadAccountsFromDisk();
+  testing::Mock::VerifyAndClearExpectations(&observer);
+
+  auth_service->RemoveObserver(&observer);
 }
 
 // Verifies that ScopedExtraAllowedDomainsForTesting dynamically adds test
@@ -715,6 +1224,49 @@ TEST_F(EnterpriseNetworkAuthServiceTest,
   EXPECT_FALSE(identity_test_env_.IsAccessTokenRequestPending());
   histogram_tester.ExpectUniqueSample(kTestHistogramName,
                                       TokenFetchError::kCanceled, 2);
+}
+
+TEST_F(EnterpriseNetworkAuthServiceTest,
+       AccountNotFoundWithPrimaryAccountDoesNotReportNoPrimaryAccount) {
+  SetUpManagedPrimaryAccount();
+  std::unique_ptr<EnterpriseNetworkAuthService> auth_service =
+      CreateAuthService();
+
+  // Case 1: Primary account exists and refresh tokens are already loaded ->
+  // `ACCOUNT_NOT_FOUND` reports `kInvalidCredentials` (not `kNoPrimaryAccount`)
+  // so active cached routes are not evicted.
+  {
+    base::HistogramTester histogram_tester;
+    AccessTokenResult result = FetchAccessTokenAsyncFailure(
+        *auth_service, AuthScope::kCloudSecureGateway,
+        GoogleServiceAuthError::CreateAccountNotFound());
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(TokenFetchError::kInvalidCredentials, result.error());
+    histogram_tester.ExpectUniqueSample(
+        kTestHistogramName, TokenFetchError::kInvalidCredentials, 1);
+  }
+
+  // Case 2: Primary account exists while refresh tokens are not loaded ->
+  // `ACCOUNT_NOT_FOUND` reports `kTransientError` so cached routes stay intact
+  // until `OnRefreshTokensLoaded()` triggers a refresh.
+  {
+    base::HistogramTester histogram_tester;
+    base::test::TestFuture<AccessTokenResult> future;
+    auth_service->FetchAccessToken(AuthScope::kCloudSecureGateway,
+                                   GURL(kTestDestinationUrl),
+                                   future.GetCallback());
+    ASSERT_TRUE(identity_test_env_.IsAccessTokenRequestPending());
+    identity_test_env_.ResetToAccountsNotYetLoadedFromDiskState();
+    ASSERT_FALSE(
+        identity_test_env_.identity_manager()->AreRefreshTokensLoaded());
+    identity_test_env_.WaitForAccessTokenRequestIfNecessaryAndRespondWithError(
+        GoogleServiceAuthError::CreateAccountNotFound());
+    AccessTokenResult result = future.Take();
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(TokenFetchError::kTransientError, result.error());
+    histogram_tester.ExpectUniqueSample(kTestHistogramName,
+                                        TokenFetchError::kTransientError, 1);
+  }
 }
 
 }  // namespace

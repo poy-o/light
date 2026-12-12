@@ -104,8 +104,19 @@ struct AllModeImageDoodle {
   ImageDoodle? dark;
   // URL opened in new tab when the doodle is clicked.
   url.mojom.Url? on_click_url;
-  // URL displayed to users, which they can use to share the doodle.
-  url.mojom.Url share_url;
+  // URL displayed to users, which they can use to share the doodle. Null if the
+  // doodle has no valid share link or is not shareable.
+  url.mojom.Url? share_url;
+};
+
+// Small wordmark doodle image for the expanded LHS threads rail.
+struct SmallImageDoodle {
+  // HTTPS URL pointing to the doodle wordmark image, fetched via
+  // chrome://image (SanitizedImageSource). Can point to untrusted content.
+  url.mojom.Url image_url;
+  // Positive dimensions of the image in pixels (> 0).
+  uint32 width;
+  uint32 height;
 };
 
 // A doodle. Retrieved from the Google doodle server.
@@ -114,6 +125,16 @@ struct Doodle {
   AllModeImageDoodle? image;
   // Localized description of the doodle.
   string description;
+  // HTTPS URL to the light-mode SuperG doodle image, fetched via
+  // chrome://image (SanitizedImageSource). Can point to untrusted content.
+  url.mojom.Url? super_g_url;
+  // HTTPS URL to the dark-mode SuperG doodle image, fetched via
+  // chrome://image (SanitizedImageSource). Can point to untrusted content.
+  url.mojom.Url? dark_super_g_url;
+  // Light-mode small wordmark doodle image.
+  SmallImageDoodle? small_doodle;
+  // Dark-mode small wordmark doodle image.
+  SmallImageDoodle? dark_small_doodle;
 };
 
 // A channel through which a doodle can be shared.
@@ -203,8 +224,6 @@ interface PageHandler {
   SetModulesDisabled(array<string> module_ids,
                      bool disabled,
                      bool is_user_action);
-  // Updates the visibility of the action chips in the NTP on any pref changes.
-  UpdateActionChipsVisibility();
   // Triggers a call to |FooterVisibilityUpdated|.
   UpdateFooterVisibility();
   // Increments count of times the compose button was shown.
@@ -257,8 +276,6 @@ interface Page {
   // Allows modules to load on NTP when the UI has postponed module loading for
   // some reason.
   SetModulesLoadable();
-  // Sets the action chips visibility.
-  SetActionChipsVisibility(bool visible);
   // Shows a toast with information about Chrome Webstore themes.
   ShowWebstoreToast();
   // Sets wallpaper search button's visibility to |visible|.

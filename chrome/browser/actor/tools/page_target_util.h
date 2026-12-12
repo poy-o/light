@@ -9,7 +9,7 @@
 #include <string_view>
 
 #include "base/types/optional_ref.h"
-#include "chrome/browser/actor/actor_surface_handle.h"
+#include "components/actor/core/actor_surface_handle.h"
 #include "components/actor/core/shared_types.h"
 #include "components/autofill/core/common/unique_ids.h"
 #include "components/optimization_guide/content/browser/page_content_proto_util.h"
@@ -67,6 +67,17 @@ content::RenderFrameHost& GetMostSpecificTargetFrame(
 //
 // IMPORTANT: `target` must be provided in view-relative DIPs.
 autofill::FieldGlobalId GetFieldIdFromPageTarget(
+    const optimization_guide::proto::AnnotatedPageContent* last_observation,
+    ActorSurfaceHandle actor_surface_handle,
+    const PageTarget& target);
+
+// Resolves the `RenderFrameHost` for `target` against `last_observation`,
+// validating that coordinate targets hit the resolved frame's widget. Returns
+// `nullptr` if the surface, observation match, frame, or widget check fails, or
+// if last_observation is nullptr.
+//
+// IMPORTANT: `target` must be provided in view-relative DIPs.
+content::RenderFrameHost* GetRenderFrameHostFromPageTarget(
     const optimization_guide::proto::AnnotatedPageContent* last_observation,
     ActorSurfaceHandle actor_surface_handle,
     const PageTarget& target);

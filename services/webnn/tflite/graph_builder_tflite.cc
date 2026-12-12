@@ -13,6 +13,7 @@
 #include <iterator>
 #include <numeric>
 #include <optional>
+#include <ranges>
 #include <vector>
 
 #include "base/auto_reset.h"
@@ -45,10 +46,10 @@
 #include "services/webnn/webnn_utils.h"
 #include "third_party/flatbuffers/src/include/flatbuffers/flexbuffers.h"
 #include "third_party/fp16/src/include/fp16.h"
+#include "third_party/litert/src/tflite/converter/schema/schema_utils.h"
+#include "third_party/litert/src/tflite/converter/tools/optimize/reduced_precision_metadata.h"
+#include "third_party/litert/src/tflite/schema/schema_generated.h"
 #include "third_party/tflite/buildflags.h"
-#include "third_party/tflite/src/tensorflow/compiler/mlir/lite/schema/schema_utils.h"
-#include "third_party/tflite/src/tensorflow/compiler/mlir/lite/tools/optimize/reduced_precision_metadata.h"
-#include "third_party/tflite/src/tensorflow/lite/schema/schema_generated.h"
 
 #if BUILDFLAG(BUILD_TFLITE_WITH_XNNPACK)
 #include "third_party/xnnpack/src/include/xnnpack.h"  // nogncheck
@@ -1263,12 +1264,14 @@ GraphBuilderTflite::TensorInfo::TensorInfo(
     ::tflite::TensorType data_type,
     base::span<const int32_t> dimensions,
     std::optional<std::string> name,
-    QuantizateParametersOffset quantize_params)
+    QuantizateParametersOffset quantize_params,
+    bool is_constant)
     : index(index),
       data_type(data_type),
       dimensions(dimensions.begin(), dimensions.end()),
       name(std::move(name)),
-      quantize_params(quantize_params) {}
+      quantize_params(quantize_params),
+      is_constant(is_constant) {}
 GraphBuilderTflite::TensorInfo::~TensorInfo() = default;
 
 GraphBuilderTflite::TensorInfo::TensorInfo(const TensorInfo&) = default;
@@ -1284,17 +1287,12 @@ auto GraphBuilderTflite::SerializeOperand(
     QuantizateParametersOffset quantize_params,
     std::optional<::tflite::TensorType> override_tensor_type)
     -> base::expected<TensorInfo, std::string> {
-  // The index of `tflite::Tensor` array, each `Operand` (input, constant,
-  // output) will be converted and pushed back into the array, so it's increased
-  // by one after each serialization in flat buffer.
-  TensorIndex tensor_index = base::checked_cast<TensorIndex>(tensors_.size());
-  CHECK_GE(tensor_index, 0);
-
   // The buffer index 0 represents input and output operand because there is no
   // data buffer associated.
   BufferInfo buffer_info = {/*index=*/0, /*is_external=*/false};
   const mojom::Operand& operand = GetOperand(operand_id);
-  if (operand.kind == mojom::Operand::Kind::kConstant) {
+  const bool is_constant = operand.kind == mojom::Operand::Kind::kConstant;
+  if (is_constant) {
     // Serialize buffer and return buffer index which starts from 1, it is
     // used to create the constant's tensor.
     auto it = constant_operands_->find(operand_id);
@@ -1329,11 +1327,11 @@ auto GraphBuilderTflite::SerializeOperand(
       OperandDataTypeToTFLite(operand.descriptor.data_type()));
   const StringOffset operand_name =
       operand.name.has_value() ? builder_.CreateString(*operand.name) : 0;
-  tensors_.emplace_back(CreateTensor(buffer_info, std::move(dimensions),
-                                     operand_type, operand_name,
-                                     quantize_params));
+  const TensorIndex tensor_index =
+      CreateTensor(buffer_info, std::move(dimensions), operand_type,
+                   operand_name, quantize_params);
   TensorInfo tensor_info(tensor_index, operand_type, *signed_operand_dimensions,
-                         operand.name, quantize_params);
+                         operand.name, quantize_params, is_constant);
   operand_to_tensor_info_map_.insert({operand_id, tensor_info});
 
   return tensor_info;
@@ -1410,11 +1408,10 @@ auto GraphBuilderTflite::SerializeInputTensorInfo(
         const TensorIndex temporary_tensor_index,
         SerializeTemporaryTensorWithByteSizeCheck(
             input_tensor_info.dimensions, ::tflite::TensorType_FLOAT32));
-    const mojom::Operand& operand = GetOperand(operand_id);
     operators_.emplace_back(SerializeCastOperation(
         input_tensor_info.index, ::tflite::TensorType_FLOAT16,
         temporary_tensor_index, ::tflite::TensorType_FLOAT32,
-        operand.kind == mojom::Operand_Kind::kConstant));
+        IsConstantTensor(operand_id)));
     return TensorInfo(temporary_tensor_index, ::tflite::TensorType_FLOAT32,
                       input_tensor_info.dimensions);
   }
@@ -3229,6 +3226,14 @@ bool GraphBuilderTflite::IsSameScaleAndZeroPoint(
   return true;
 }
 
+bool GraphBuilderTflite::IsConstantTensor(OperandId operand_id) const {
+  if (GetOperand(operand_id).kind == mojom::Operand::Kind::kConstant) {
+    return true;
+  }
+  auto it = operand_to_tensor_info_map_.find(operand_id);
+  return it != operand_to_tensor_info_map_.end() && it->second.is_constant;
+}
+
 bool GraphBuilderTflite::IsSerializedWithMismatchQuantizeParameters(
     OperandId operand_id,
     QuantizateParametersOffset quantize_params) {
@@ -3271,23 +3276,35 @@ bool GraphBuilderTflite::AreConstantOperandsEqual(OperandId lhs_operand_id,
          rhs_operand_id_constant_it->second->ByteSpan();
 }
 
-flatbuffers::Offset<::tflite::Tensor> GraphBuilderTflite::CreateTensor(
+TensorIndex GraphBuilderTflite::CreateTensor(
     const BufferInfo& buffer_info,
     ShapeOffset shape,
     ::tflite::TensorType type,
     StringOffset name,
-    QuantizateParametersOffset quantize_params) {
+    QuantizateParametersOffset quantize_params,
+    bool record_float16_constant) {
+  const TensorIndex tensor_index =
+      base::checked_cast<TensorIndex>(tensors_.size());
+  const bool is_constant = buffer_info.is_external || buffer_info.index != 0;
+  if (record_float16_constant && is_constant &&
+      type == ::tflite::TensorType_FLOAT16) {
+    float16_constant_tensors_.insert(
+        {tensor_index, Float16ConstantTensor{buffer_info, shape}});
+  }
+
   if (buffer_info.is_external) {
-    return ::tflite::CreateTensor(
+    tensors_.emplace_back(::tflite::CreateTensor(
         builder_, shape, type, /*buffer=*/0, name, quantize_params,
         /*is_variable=*/false,
         /*sparsity=*/0,
         /*shape_signature=*/0,
         /*has_rank=*/false,
-        /*variant_tensors=*/0, /*external_buffer=*/buffer_info.index);
+        /*variant_tensors=*/0, /*external_buffer=*/buffer_info.index));
+  } else {
+    tensors_.emplace_back(::tflite::CreateTensor(
+        builder_, shape, type, buffer_info.index, name, quantize_params));
   }
-  return ::tflite::CreateTensor(builder_, shape, type, buffer_info.index, name,
-                                quantize_params);
+  return tensor_index;
 }
 
 auto GraphBuilderTflite::FinishAndTakeResult(
@@ -3473,6 +3490,10 @@ auto GraphBuilderTflite::SerializeBuffer(base::span<const uint8_t> buffer)
     buffers_.emplace_back(::tflite::CreateBuffer(
         builder_, builder_.CreateVector(buffer.data(), buffer.size())));
   } else {
+    // base::File can only write up to INT_MAX bytes at a time.
+    if (!base::IsValueInRangeForNumericType<int>(buffer.size())) {
+      return base::unexpected("Buffer size is over weights file write limit.");
+    }
     const size_t buffer_size =
         base::checked_cast<size_t>(weights_file_.GetLength());
     size_t offset = base::bits::AlignUp(buffer_size, kWeightsAlignment);
@@ -3551,13 +3572,8 @@ auto GraphBuilderTflite::SerializeTensorWithBuffer(
   ASSIGN_OR_RETURN(const BufferInfo buffer_info, SerializeBuffer(buffer_span));
 
   // Create `tflite::Tensor` with the dimensions and the index of buffer.
-  const TensorIndex tensor_index =
-      base::checked_cast<TensorIndex>(tensors_.size());
-  tensors_.emplace_back(CreateTensor(buffer_info,
-                                     builder_.CreateVector<int32_t>(dimensions),
-                                     TensorTypeMap<DataType>::value));
-
-  return tensor_index;
+  return CreateTensor(buffer_info, builder_.CreateVector<int32_t>(dimensions),
+                      TensorTypeMap<DataType>::value);
 }
 
 TensorIndex GraphBuilderTflite::SerializeTemporaryTensor(
@@ -3671,12 +3687,29 @@ auto GraphBuilderTflite::SerializeCastOperation(
     TensorIndex output_tensor_index,
     ::tflite::TensorType output_tensor_type,
     bool constant_input_tensor) -> OperatorOffset {
-  const std::array<TensorIndex, 1> op_inputs = {input_tensor_index};
   const std::array<TensorIndex, 1> op_outputs = {output_tensor_index};
 
   if (constant_input_tensor &&
       input_tensor_type == ::tflite::TensorType_FLOAT16 &&
       output_tensor_type == ::tflite::TensorType_FLOAT32) {
+    // TODO(crbug.com/594093659): Remove this workaround once LiteRT fixes
+    // `UndoAllDelegates()` rewiring non-delegated consumers.
+    //
+    // Work around a bug in TFLite's `UndoAllDelegates()`. When a delegate
+    // fails to build a graph, TFLite restores the original execution plan and
+    // incorrectly rewires every node that reads a float16 tensor which a
+    // DEQUANTIZE reads to that DEQUANTIZE's float32 output, including nodes
+    // that were never delegated. A node that reads the constant as float16
+    // directly (e.g. gather) would then read float32 data. To avoid this, the
+    // DEQUANTIZE reads the constant through a tensor of its own over the same
+    // buffer.
+    const Float16ConstantTensor constant =
+        float16_constant_tensors_.at(input_tensor_index);
+    const TensorIndex alias_tensor_index = CreateTensor(
+        constant.buffer_info, constant.shape, ::tflite::TensorType_FLOAT16,
+        /*name=*/0, /*quantize_params=*/0,
+        /*record_float16_constant=*/false);
+    const std::array<TensorIndex, 1> op_inputs = {alias_tensor_index};
     // TFLite expects the DEQUANTIZE operator to be used to pass float16
     // weights to float32 operators, but WebNN represents this with the cast
     // operator.
@@ -3686,6 +3719,7 @@ auto GraphBuilderTflite::SerializeCastOperation(
         builder_.CreateVector<TensorIndex>(op_outputs));
   }
 
+  const std::array<TensorIndex, 1> op_inputs = {input_tensor_index};
   const auto cast_options = ::tflite::CreateCastOptions(
       builder_, input_tensor_type, output_tensor_type);
   return ::tflite::CreateOperator(
@@ -4278,13 +4312,11 @@ auto GraphBuilderTflite::SerializeTransposedConstant2D(OperandId operand_id)
   ASSIGN_OR_RETURN(
       const BufferInfo buffer_info,
       SerializeBuffer(base::span<const uint8_t>(transposed.as_span())));
-  const TensorIndex constant_tensor_index =
-      base::checked_cast<TensorIndex>(tensors_.size());
   const ::tflite::TensorType tensor_type =
       OperandDataTypeToTFLite(descriptor.data_type());
-  tensors_.emplace_back(CreateTensor(
+  const TensorIndex constant_tensor_index = CreateTensor(
       buffer_info, builder_.CreateVector<int32_t>(transposed_shape),
-      tensor_type));
+      tensor_type);
 
   if (tensor_type != ::tflite::TensorType_FLOAT16) {
     return constant_tensor_index;
@@ -5504,8 +5536,7 @@ auto GraphBuilderTflite::SerializeElementWiseUnary(
       CHECK(data_type_limits.cast_input.Supports(input_descriptor));
       return SerializeCastOperation(
           input_tensor_index, input_tensor_info.data_type, output_tensor_index,
-          output_tensor_info.data_type,
-          input_operand.kind == mojom::Operand_Kind::kConstant);
+          output_tensor_info.data_type, IsConstantTensor(op.input_operand_id));
     }
     case mojom::ElementWiseUnary::Kind::kCeil: {
       CHECK(data_type_limits.ceil_input.Supports(input_descriptor));
@@ -5908,10 +5939,10 @@ auto GraphBuilderTflite::SerializeBroadcastToAsReshapeAndTile(
     tile_input_tensor_index = reshaped_tensor_index;
   }
 
-  std::vector<int32_t> multiples(output_dimensions.size());
-  for (size_t i = 0; i < output_dimensions.size(); ++i) {
-    multiples[i] = output_dimensions[i] / padded_dimensions[i];
-  }
+  const std::vector<int32_t> multiples(
+      std::from_range,
+      std::views::zip_transform(std::divides(), output_dimensions,
+                                padded_dimensions));
 
   const std::array<int32_t, 1> multiples_shape = {
       base::checked_cast<int32_t>(multiples.size())};
@@ -7886,7 +7917,7 @@ bool GraphBuilderTflite::CanSerializeInstanceNormalizationAsComposite(
   // channels-last float input that ML Drift's group-norm kernel requires.
   const mojom::Operand& input_operand =
       GetOperand(instance_normalization.input_operand_id);
-  if (input_operand.kind == mojom::Operand::Kind::kConstant) {
+  if (IsConstantTensor(instance_normalization.input_operand_id)) {
     return false;
   }
   const auto& input_shape = input_operand.descriptor.shape();
@@ -7897,10 +7928,10 @@ bool GraphBuilderTflite::CanSerializeInstanceNormalizationAsComposite(
   // constant tensors.
   const uint32_t channels = input_shape.back();
   auto is_valid_param = [&](OperandId operand_id) -> bool {
-    const mojom::Operand& op = GetOperand(operand_id);
-    if (op.kind != mojom::Operand::Kind::kConstant) {
+    if (!IsConstantTensor(operand_id)) {
       return false;
     }
+    const mojom::Operand& op = GetOperand(operand_id);
     if (op.descriptor.data_type() != OperandDataType::kFloat32 &&
         op.descriptor.data_type() != OperandDataType::kFloat16) {
       return false;
@@ -8103,6 +8134,10 @@ auto GraphBuilderTflite::SerializeNormalizationDecompositionSubgraph(
       &tensors_, std::vector<TensorOffset>());
   base::AutoReset<std::vector<OperatorOffset>> saved_operators(
       &operators_, std::vector<OperatorOffset>());
+  base::AutoReset<absl::flat_hash_map<TensorIndex, Float16ConstantTensor>>
+      saved_float16_constant_tensors(
+          &float16_constant_tensors_,
+          absl::flat_hash_map<TensorIndex, Float16ConstantTensor>());
 
   // The subgraph signature must match the composite operator's operand list:
   // `[input, scale?, bias?] -> [output]`.
@@ -8182,7 +8217,7 @@ bool GraphBuilderTflite::CanSerializeLayerNormalizationAsComposite(
 
   const mojom::Operand& input_operand =
       GetOperand(layer_normalization.input_operand_id);
-  if (input_operand.kind == mojom::Operand::Kind::kConstant) {
+  if (IsConstantTensor(layer_normalization.input_operand_id)) {
     return false;
   }
   const auto& input_shape = input_operand.descriptor.shape();
@@ -8200,10 +8235,10 @@ bool GraphBuilderTflite::CanSerializeLayerNormalizationAsComposite(
 
   const uint32_t innermost_size = input_shape.back();
   auto is_valid_param = [&](OperandId operand_id) -> bool {
-    const mojom::Operand& op = GetOperand(operand_id);
-    if (op.kind != mojom::Operand::Kind::kConstant) {
+    if (!IsConstantTensor(operand_id)) {
       return false;
     }
+    const mojom::Operand& op = GetOperand(operand_id);
     if (op.descriptor.data_type() != OperandDataType::kFloat32 &&
         op.descriptor.data_type() != OperandDataType::kFloat16) {
       return false;
@@ -8585,12 +8620,25 @@ auto GraphBuilderTflite::GetInitialHiddenAndCellState(
     state_tensor_index = state_tensor_info.index;
   } else {
     CHECK_EQ(state_dimensions.size(), 3u);
-    const std::vector<float> initial_hidden_state_value(
-        std::accumulate(state_dimensions.begin(), state_dimensions.end(), 1,
-                        std::multiplies()));
     ASSIGN_OR_RETURN(state_tensor_index,
+                     SerializeTemporaryTensorWithByteSizeCheck(
+                         state_dimensions, ::tflite::TensorType_FLOAT32));
+    ASSIGN_OR_RETURN(const TensorIndex zero_tensor_index,
                      SerializeTensorWithBuffer<float>(
-                         initial_hidden_state_value, state_dimensions));
+                         /*buffer=*/std::array<float, 1>{0.0f},
+                         /*dimensions=*/{}));
+    ASSIGN_OR_RETURN(const TensorIndex shape_tensor_index,
+                     SerializeTensorWithBuffer<int32_t>(
+                         state_dimensions, std::array<int32_t, 1>{3}));
+    const OperatorCodeIndex operator_code_index =
+        GetOperatorCodeIndex(::tflite::BuiltinOperator_FILL);
+    const std::array<TensorIndex, 2> op_inputs = {shape_tensor_index,
+                                                  zero_tensor_index};
+    const std::array<TensorIndex, 1> op_outputs = {state_tensor_index};
+    operators_.emplace_back(::tflite::CreateOperator(
+        builder_, operator_code_index,
+        builder_.CreateVector<TensorIndex>(op_inputs),
+        builder_.CreateVector<TensorIndex>(op_outputs)));
   }
   return state_tensor_index;
 }
@@ -8679,10 +8727,9 @@ auto GraphBuilderTflite::SerializeMatmul(const mojom::Matmul& matmul)
     // lowers `BATCH_MATMUL` to `FullyConnected`, which natively applies the 2D
     // weights across all batch dimensions of `a`. Skip broadcasting `b` to
     // preserve that fast path and avoid tiling constant weights.
-    const bool is_constant_2d_rhs =
-        a_operand.kind != mojom::Operand::Kind::kConstant &&
-        b_operand.kind == mojom::Operand::Kind::kConstant &&
-        b_tensor_info.dimensions.size() == 2;
+    const bool is_constant_2d_rhs = !IsConstantTensor(matmul.a_operand_id) &&
+                                    IsConstantTensor(matmul.b_operand_id) &&
+                                    b_tensor_info.dimensions.size() == 2;
     std::vector<int32_t> target_b_dimensions(output_tensor_info.dimensions);
     base::span(target_b_dimensions)
         .last(2u)
@@ -9626,10 +9673,13 @@ auto GraphBuilderTflite::SerializeDequantizeLinear(
   const bool is_int4_on_gpu =
       context_device_ == mojom::Device::kGpu &&
       input_operand.descriptor.data_type() == OperandDataType::kInt4;
+  // Check the underlying TFLite tensor rather than `input_operand.kind` alone
+  // because `SerializeIdentityOperation` aliases intermediate operands directly
+  // to constant TFLite tensors while leaving their WebNN kind as `kOutput`.
   if (quantize_params &&
       !IsSerializedWithMismatchQuantizeParameters(
           dequantize_linear.input_operand_id, *quantize_params) &&
-      input_operand.kind != mojom::Operand::Kind::kConstant &&
+      !IsConstantTensor(dequantize_linear.input_operand_id) &&
       input_operand.descriptor.data_type() != OperandDataType::kInt32 &&
       !is_int4_on_gpu) {
     ASSIGN_OR_RETURN(const TensorInfo& input_tensor_info,
@@ -10163,8 +10213,8 @@ auto GraphBuilderTflite::SerializeReverse(const mojom::Reverse& reverse)
   std::ranges::sort(signed_axes);
   std::vector<int32_t> contiguous_axes = {signed_axes[0]};
   std::optional<TensorIndex> previous_reverse_tensor_index;
-  for (size_t i = 1; i < signed_axes.size(); ++i) {
-    if (signed_axes[i] != signed_axes[i - 1] + 1) {
+  for (auto [prev, curr] : std::views::pairwise(signed_axes)) {
+    if (curr != prev + 1) {
       ASSIGN_OR_RETURN(
           const TensorIndex reverse_tensor_index,
           SerializeTemporaryTensorWithByteSizeCheck(
@@ -10179,7 +10229,7 @@ auto GraphBuilderTflite::SerializeReverse(const mojom::Reverse& reverse)
       previous_reverse_tensor_index = reverse_tensor_index;
       contiguous_axes.clear();
     }
-    contiguous_axes.push_back(signed_axes[i]);
+    contiguous_axes.push_back(curr);
   }
 
   return SerializeReverseOperation(

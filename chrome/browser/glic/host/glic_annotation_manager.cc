@@ -13,7 +13,6 @@
 #include "base/strings/escape.h"
 #include "base/strings/stringprintf.h"
 #include "base/types/expected.h"
-#include "chrome/browser/glic/glic_metrics.h"
 #include "chrome/browser/glic/glic_pref_names.h"
 #include "chrome/browser/glic/host/glic.mojom.h"
 #include "chrome/browser/glic/public/context/glic_sharing_manager.h"
@@ -34,6 +33,7 @@
 #include "mojo/public/cpp/bindings/message.h"
 #include "pdf/buildflags.h"
 #include "services/service_manager/public/cpp/interface_provider.h"
+#include "third_party/blink/public/common/dom/dom_node_id.h"
 #include "ui/views/widget/widget.h"
 
 #if BUILDFLAG(ENABLE_PDF)
@@ -168,8 +168,8 @@ void GlicAnnotationManager::ScrollTo(mojom::ScrollToParamsPtr params,
       base::BindOnce(&RunScrollToCallback, std::move(callback));
   mojom::ScrollToSelector* selector = params->selector.get();
   std::optional<shared_highlighting::TextFragment> text_fragment;
-  std::optional<int> search_range_start_node_id;
-  std::optional<int> node_id;
+  std::optional<blink::DOMNodeIdType> search_range_start_node_id;
+  std::optional<blink::DOMNodeIdType> node_id;
 
   if (selector->is_exact_text()) {
     auto* exact_text_selector = selector->get_exact_text().get();
@@ -186,8 +186,8 @@ void GlicAnnotationManager::ScrollTo(mojom::ScrollToParamsPtr params,
             "set as well.");
         return;
       }
-      search_range_start_node_id =
-          exact_text_selector->search_range_start_node_id;
+      search_range_start_node_id.emplace(
+          *exact_text_selector->search_range_start_node_id);
     }
     text_fragment = shared_highlighting::TextFragment(exact_text);
   } else if (selector->is_text_fragment()) {
@@ -211,8 +211,8 @@ void GlicAnnotationManager::ScrollTo(mojom::ScrollToParamsPtr params,
             "set as well.");
         return;
       }
-      search_range_start_node_id =
-          text_fragment_selector->search_range_start_node_id;
+      search_range_start_node_id.emplace(
+          *text_fragment_selector->search_range_start_node_id);
     }
     text_fragment = shared_highlighting::TextFragment(text_start, text_end,
                                                       /*prefix=*/std::string(),
@@ -223,7 +223,7 @@ void GlicAnnotationManager::ScrollTo(mojom::ScrollToParamsPtr params,
           "When node_id is set, document_id should be set as well.");
       return;
     }
-    node_id = selector->get_node()->node_id;
+    node_id.emplace(selector->get_node()->node_id);
   } else {
     mojo::ReportBadMessage(
         "The client should have verified that one of the selector types was "
@@ -511,13 +511,9 @@ void GlicAnnotationManager::AnnotationTask::DidFinishAttachment(
       // and not if the currently focused tab changes. We cannot rely on
       // FocusedTabManager to observe this, and observe
       // `WebContentsObserver::PrimaryPageChanged` from this point instead.
-      // TODO(crbug.com/40268279): This and other similar uses of
-      // GetOutermostMainFrameOrEmbedder() in this file can be replaced with
-      // GetMainFrame() once PDFs stop using GuestView.
       tab_change_subscription_ = base::CallbackListSubscription();
       content::WebContentsObserver::Observe(
-          content::WebContents::FromRenderFrameHost(
-              rfh->GetOutermostMainFrameOrEmbedder()));
+          content::WebContents::FromRenderFrameHost(rfh->GetMainFrame()));
       break;
   }
   base::UmaHistogramTimes(
@@ -579,12 +575,10 @@ void GlicAnnotationManager::AnnotationTask::OnFocusedTabChanged(
   content::WebContents* new_focused_wc =
       focused_tab_data.focus() ? focused_tab_data.focus()->GetContents()
                                : nullptr;
-  content::RenderFrameHost* outermost_rfh =
-      rfh->GetOutermostMainFrameOrEmbedder();
+  content::RenderFrameHost* main_rfh = rfh->GetMainFrame();
 
   // If the focused tab has changed, we should fail the task.
-  if (content::WebContents::FromRenderFrameHost(outermost_rfh) !=
-      new_focused_wc) {
+  if (content::WebContents::FromRenderFrameHost(main_rfh) != new_focused_wc) {
     FailTask(mojom::ScrollToErrorReason::kFocusedTabChangedOrNavigated);
     return;
   }
@@ -592,7 +586,7 @@ void GlicAnnotationManager::AnnotationTask::OnFocusedTabChanged(
   // The document this task is running in is no longer in (or embedded within)
   // its tab's primary main frame. It is likely in the back-forward cache or
   // pending deletion.
-  if (!outermost_rfh->GetPage().IsPrimary()) {
+  if (!main_rfh->GetPage().IsPrimary()) {
     FailTask(mojom::ScrollToErrorReason::kFocusedTabChangedOrNavigated);
     return;
   }

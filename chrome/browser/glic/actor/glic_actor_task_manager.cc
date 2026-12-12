@@ -4,6 +4,7 @@
 
 #include "chrome/browser/glic/actor/glic_actor_task_manager.h"
 
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -51,6 +52,7 @@
 #include "chrome/common/actor_webui.mojom.h"
 #include "chrome/common/chrome_features.h"
 #include "components/actor/core/actor_features.h"
+#include "components/actor/core/actor_surface_handle.h"
 #include "components/actor/core/journal_details_builder.h"
 #include "components/actor/public/mojom/actor_types.mojom.h"
 #include "components/critical_actions/core/browser/critical_action_service.h"
@@ -589,10 +591,12 @@ void GlicActorClientSession::ResumeActorTask(
   DCHECK_GT(task->GetLastActedActorSurfaces().size(), 0ul);
   DCHECK_LT(task->GetLastActedActorSurfaces().size(), 2ul);
   tabs::TabInterface* tab_of_resumed_task = nullptr;
+  actor::ActorSurfaceHandle surface_of_resumed_task;
   for (actor::ActorSurfaceHandle actor_surface_handle :
        task->GetLastActedActorSurfaces()) {
     if (tabs::TabInterface* tab = actor_surface_handle.GetTabHandle().Get()) {
       tab_of_resumed_task = tab;
+      surface_of_resumed_task = actor_surface_handle;
       break;
     }
   }
@@ -670,8 +674,8 @@ void GlicActorClientSession::ResumeActorTask(
       std::move(callback), CreateTabData(tab_of_resumed_task),
       resume_response_code);
 
-  actor_keyed_service().RequestTabObservation(
-      *tab_of_resumed_task, actor_task_id,
+  actor_keyed_service().RequestActorSurfaceObservation(
+      surface_of_resumed_task, actor_task_id,
       context_options->screenshot_collection_options,
       std::move(observation_callback));
 }
@@ -767,11 +771,7 @@ void GlicActorClientSession::UninterruptActorTask(int32_t task_id) {
                                                .Build());
     return;
   }
-  actor::ActorTask::State next_state = actor::ActorTask::State::kReflecting;
-  if (task->GetExecutionEngine().IsExecutingActCall()) {
-    next_state = actor::ActorTask::State::kActing;
-  }
-  task->Uninterrupt(next_state);
+  task->Uninterrupt(std::nullopt);
 }
 
 void GlicActorClientSession::UpdateActorTaskStepProgress(

@@ -52,7 +52,6 @@
 #include "chrome/browser/ui/ash/system_web_apps/system_web_app_ui_utils.h"
 #include "chrome/browser/ui/ash/system_web_apps/system_web_app_utils.h"
 #include "chrome/browser/ui/chrome_pages.h"
-#include "chrome/browser/ui/managed_ui.h"
 #include "chrome/browser/ui/scoped_tabbed_browser_displayer.h"
 #include "chrome/browser/ui/webui/access_code_cast/access_code_cast_dialog.h"
 #include "chrome/browser/ui/webui/ash/bluetooth/bluetooth_pairing_dialog.h"
@@ -363,10 +362,6 @@ void SystemTrayClientImpl::SetPrimaryTrayVisible(bool visible) {
   system_tray_->SetPrimaryTrayVisible(visible);
 }
 
-void SystemTrayClientImpl::SetPerformanceTracingIconVisible(bool visible) {
-  system_tray_->SetPerformanceTracingIconVisible(visible);
-}
-
 void SystemTrayClientImpl::SetLocaleList(
     std::vector<ash::LocaleInfo> locale_list,
     const std::string& current_locale_iso_code) {
@@ -473,19 +468,6 @@ void SystemTrayClientImpl::ShowSpeakOnMuteDetectionSettings() {
 void SystemTrayClientImpl::ShowSmartPrivacySettings() {
   ShowSettingsSubPageForActiveUser(
       chromeos::settings::mojom::kSmartPrivacySubpagePath);
-}
-
-void SystemTrayClientImpl::ShowChromeSlow() {
-  const session_manager::Session* primary_session =
-      SessionManager::Get()->GetPrimarySession();
-  CHECK(primary_session);
-  content::BrowserContext* browser_context =
-      ash::BrowserContextHelper::Get()->GetBrowserContextByAccountId(
-          primary_session->account_id());
-  CHECK(browser_context);
-  chrome::ScopedTabbedBrowserDisplayer displayer(
-      Profile::FromBrowserContext(browser_context));
-  chrome::ShowSlow(displayer.browser_window_interface());
 }
 
 void SystemTrayClientImpl::ShowIMESettings() {

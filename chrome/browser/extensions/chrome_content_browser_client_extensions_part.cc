@@ -50,6 +50,7 @@
 #include "extensions/browser/extension_config_map.h"
 #include "extensions/browser/extension_host.h"
 #include "extensions/browser/extension_registry.h"
+#include "extensions/browser/extension_system.h"
 #include "extensions/browser/extension_webkit_preferences.h"
 #include "extensions/browser/process_manager.h"
 #include "extensions/browser/process_map.h"
@@ -57,6 +58,7 @@
 #include "extensions/browser/service_worker/service_worker_task_queue.h"
 #include "extensions/browser/url_loader_factory_manager.h"
 #include "extensions/browser/url_request_util.h"
+#include "extensions/browser/user_script_manager.h"
 #include "extensions/browser/view_type_utils.h"
 #include "extensions/buildflags/buildflags.h"
 #include "extensions/common/api/sockets/sockets_manifest_data.h"
@@ -425,6 +427,16 @@ bool ChromeContentBrowserClientExtensionsPart::CanCommitURL(
     return true;
   }
 
+  // Dedicated PDF content processes are excluded from ProcessMap so they never
+  // receive extension privileges, even when their SiteInfo carries an
+  // extension site URL (e.g., chrome-extension://<id>/doc.pdf or
+  // blob:chrome-extension://<id>/...). Allow the commit here and rely on
+  // ChildProcessSecurityPolicyImpl::CanCommitOriginAndUrl() (checked
+  // separately) to validate the ProcessLock, which includes the `is_pdf` bit.
+  if (process_host->IsPdf()) {
+    return true;
+  }
+
   // Most hosted apps (except for the Chrome Web Store) can commit anywhere.
   // The Chrome Web Store should never commit outside its process, regardless of
   // the other exceptions below.
@@ -482,7 +494,7 @@ bool ChromeContentBrowserClientExtensionsPart::IsSuitableHost(
   // capture SiteInstances for both extensions and hosted apps.
   const Extension* extension =
       GetEnabledExtensionFromSecurityPrincipal(profile, security_principal);
-  if (extension &&
+  if (extension && !process_host->IsPdf() &&
       !process_map->Contains(extension->id(), process_host->GetID())) {
     return false;
   }
@@ -769,9 +781,28 @@ base::AutoReset<const GURL*> ChromeContentBrowserClientExtensionsPart::
       &g_allow_service_worker_unregistration_scope, scope);
 }
 
+void ChromeContentBrowserClientExtensionsPart::
+    OnRendererProcessLockedStateUpdated(content::RenderProcessHost* host,
+                                        const GURL& site_url) {
+  BrowserContext* context = host->GetBrowserContext();
+  if (AreExtensionsDisabledForProfile(context)) {
+    return;
+  }
+  ExtensionSystem* extension_system = ExtensionSystem::Get(context);
+  if (!extension_system || !extension_system->user_script_manager()) {
+    return;
+  }
+  extension_system->user_script_manager()->OnRendererProcessLockedStateUpdated(
+      host);
+}
+
 void ChromeContentBrowserClientExtensionsPart::SiteInstanceGotProcessAndSite(
     SiteInstance* site_instance) {
   BrowserContext* context = site_instance->GetProcess()->GetBrowserContext();
+
+  if (site_instance->GetProcess()->IsPdf()) {
+    return;
+  }
 
   // Only add the process to the map if the SiteInstance's site URL is a
   // chrome-extension:// URL. This includes hosted apps, except in rare cases

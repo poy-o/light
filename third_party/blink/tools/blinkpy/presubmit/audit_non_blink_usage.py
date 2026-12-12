@@ -565,6 +565,25 @@ _CONFIG = [
     },
     {
         'paths': [
+            'third_party/blink/common/security/'
+            'opaque_origin_trustworthiness.cc',
+            'third_party/blink/public/common/security/'
+            'opaque_origin_trustworthiness.h',
+        ],
+        'allowed': [
+            # Shared between content/ and Blink to compute opaque origin
+            # trustworthiness.
+            'GURL',
+            'net::IsOriginPotentiallyTrustworthy',
+            'net::IsUrlPotentiallyTrustworthy',
+            'url::kAboutScheme',
+            'url::kDataScheme',
+            'url::Origin',
+            'url::SchemeHostPort',
+        ],
+    },
+    {
+        'paths': [
             'third_party/blink/common/navigation/navigation_params.cc',
         ],
         'allowed': [
@@ -841,6 +860,7 @@ _CONFIG = [
             'url::.+',
             # Nested namespaces under the blink namespace
             '[a-z_]+_names::.+',
+            'absolute_zoom::.+',
             'bindings::.+',
             'canvas_heuristic_parameters::.+',
             'compositor_target_property::.+',
@@ -880,9 +900,12 @@ _CONFIG = [
             'shadow_element_utils::.+',
             'style_change_extra_data::.+',
             'style_change_reason::.+',
+            'svg_layout_support::.+',
             'svg_path_parser::.+',
+            'svg_resources::.+',
             'touch_action_util::.+',
             'trace_event::.+',
+            'transform_helper::.+',
             'uchar::.+',
             'unicode::.+',
             'v8_compile_hints::.+',
@@ -1604,15 +1627,6 @@ _CONFIG = [
     },
     {
         'paths': [
-            'third_party/blink/public/common/fingerprinting_protection/noise_token.h',
-        ],
-        'allowed': [
-            # Needed to expose a default constructor to Mojo for typemapping.
-            'mojo::DefaultConstruct',
-        ],
-    },
-    {
-        'paths': [
             'third_party/blink/public/common/loader/',
             'third_party/blink/common/loader/',
         ],
@@ -1803,7 +1817,6 @@ _CONFIG = [
             'third_party/blink/renderer/core/inspector',
             'third_party/blink/renderer/controller/dev_tools_frontend_impl.h',
             'third_party/blink/renderer/controller/dev_tools_frontend_impl.cc',
-            'third_party/blink/renderer/modules/credentialmanagement/authentication_credentials_container.cc',
             'third_party/blink/renderer/modules/credentialmanagement/digital_identity_credential.cc',
             'third_party/blink/renderer/modules/credentialmanagement/identity_provider.cc',
             'third_party/blink/renderer/modules/filesystem/dev_tools_host_file_system.cc',
@@ -1814,8 +1827,19 @@ _CONFIG = [
             'base::DictValue',
             'base::ListValue',
             'base::Value',
+        ],
+    },
+    {
+        'paths': [
+            'third_party/blink/renderer/modules/credentialmanagement/authentication_credentials_container.cc',
+        ],
+        'allowed': [
+            # Used to convert FedCM tokens between base::Value and v8::Value.
+            'base::Value',
             # PRF inputs are validated in AuthenticationCredentialsContainer.
             'device::kMaxPRFInputSize',
+            # COSE algorithm bitfield is shared with device/fido metrics.
+            'device::CoseAlgorithmsToBitfield',
         ],
     },
     {
@@ -3104,14 +3128,6 @@ _CONFIG = [
     },
     {
         'paths': [
-            'third_party/blink/renderer/core/canvas_interventions/',
-        ],
-        'allowed': [
-            'gfx::SkPixmapToWritableSpan',
-        ],
-    },
-    {
-        'paths': [
             'third_party/blink/common/features.cc',
         ],
         'allowed': [
@@ -3178,7 +3194,7 @@ _CONFIG = [
             'third_party/blink/renderer/core/xml/parser/xml_ffi_callbacks.h',
         ],
         'allowed': [
-            'rust::(Str(ing)?|Box|Vec)',
+            'rust::(Str(ing)?|Box|Slice|Vec)',
             'xml_ffi::.*',
             'base::(SpanToRustSlice|StringViewToRustSlice|RustStrToStringView)',
             're2::StringPiece',

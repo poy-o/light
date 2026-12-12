@@ -32,11 +32,13 @@ import org.chromium.chrome.browser.actor.ActorUtils;
 import org.chromium.chrome.browser.actor.notifications.ActorNotificationFactory;
 import org.chromium.chrome.browser.actor.notifications.ActorNotificationService;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.glic.GlicEnabling;
 import org.chromium.chrome.browser.notifications.NotificationUmaTracker;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.components.browser_ui.notifications.NotificationWrapper;
 
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
@@ -121,6 +123,9 @@ public class ActorForegroundServiceManager implements ActorKeyedService.Observer
                     @Override
                     public void onProfileAdded(Profile profile) {
                         if (profile.isOffTheRecord()) return;
+                        if (GlicEnabling.isEnabledForProfile(profile)) {
+                            ActorMetrics.recordStartupNotificationPermissionStateOnce();
+                        }
                         ActorKeyedService service = ActorKeyedServiceFactory.getForProfile(profile);
                         if (service != null) {
                             setKeyedService(service);
@@ -267,10 +272,21 @@ public class ActorForegroundServiceManager implements ActorKeyedService.Observer
     public boolean isActivityVisibleForTask(int taskId) {
         if (mNotificationService == null) return false;
         ActorTask task = mNotificationService.getTask(taskId);
-        if (task == null) return false;
-        return task.isExperimentalTriggering()
-                ? getServiceController().isActivityVisibleForTabsIncludingNtp(task.getTabs())
-                : getServiceController().isActivityVisibleForTabs(task.getTabs());
+        boolean isExperimentalTriggering;
+        Set<Integer> tabs;
+        if (task != null) {
+            isExperimentalTriggering = task.isExperimentalTriggering();
+            tabs = task.getTabs();
+        } else {
+            Boolean cachedIsExperimentalTriggering =
+                    mNotificationService.isExperimentalTriggeringForTask(taskId);
+            if (cachedIsExperimentalTriggering == null) return false;
+            isExperimentalTriggering = cachedIsExperimentalTriggering;
+            tabs = Collections.emptySet();
+        }
+        return isExperimentalTriggering
+                ? getServiceController().isActivityVisibleForTabsIncludingNtp(tabs)
+                : getServiceController().isActivityVisibleForTabs(tabs);
     }
 
     /** Returns true if there are any active tasks currently being tracked. */

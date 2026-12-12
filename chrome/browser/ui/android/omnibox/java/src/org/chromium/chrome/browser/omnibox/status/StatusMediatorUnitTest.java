@@ -16,6 +16,7 @@ import static org.mockito.Mockito.atMostOnce;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
@@ -53,6 +54,7 @@ import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.chrome.browser.composeplate.ComposeplateUtils;
 import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.omnibox.FulfillmentMode;
 import org.chromium.chrome.browser.omnibox.FuseboxSessionState;
 import org.chromium.chrome.browser.omnibox.LocationBarDataProvider;
 import org.chromium.chrome.browser.omnibox.NewTabPageDelegate;
@@ -85,6 +87,8 @@ import org.chromium.components.omnibox.AutocompleteRequestType;
 import org.chromium.components.omnibox.OmniboxCapabilities;
 import org.chromium.components.omnibox.OmniboxFeatureList;
 import org.chromium.components.permissions.PermissionDialogController;
+import org.chromium.components.permissions.PermissionUtil;
+import org.chromium.components.permissions.PermissionUtilJni;
 import org.chromium.components.prefs.PrefService;
 import org.chromium.components.search_engines.TemplateUrl;
 import org.chromium.components.search_engines.TemplateUrlService;
@@ -114,6 +118,7 @@ public final class StatusMediatorUnitTest {
     @Mock private Profile mProfile;
     @Mock private TemplateUrlService mTemplateUrlService;
     @Mock private PermissionDialogController mPermissionDialogController;
+    @Mock private PermissionUtil.Natives mPermissionUtilJni;
     @Mock private PageInfoIphController mPageInfoIphController;
     @Mock private Tab mTab;
     @Mock private WebContents mWebContents;
@@ -149,6 +154,8 @@ public final class StatusMediatorUnitTest {
             ObservableSuppliers.createNonNull(FuseboxState.DISABLED);
     private final SettableNonNullObservableSupplier<Integer> mFuseboxLayoutModeSupplier =
             ObservableSuppliers.createNonNull(FuseboxLayoutMode.TOOLBAR);
+    private final SettableNonNullObservableSupplier<@FulfillmentMode Integer>
+            mFulfillmentModeSupplier = ObservableSuppliers.createNonNull(FulfillmentMode.SRP);
 
     @Before
     public void setUp() {
@@ -177,6 +184,10 @@ public final class StatusMediatorUnitTest {
 
         mAutocompleteInput = new AutocompleteInput();
         lenient().doReturn(mAutocompleteInput).when(mFuseboxSessionState).getAutocompleteInput();
+        lenient()
+                .doReturn(mFulfillmentModeSupplier)
+                .when(mFuseboxSessionState)
+                .getFulfillmentModeSupplier();
 
         mModel =
                 new PropertyModel.Builder(StatusProperties.ALL_KEYS)
@@ -214,6 +225,31 @@ public final class StatusMediatorUnitTest {
         return mModel.get(StatusProperties.STATUS_ICON_RESOURCE).getIconRes();
     }
 
+    private void showClapperQuietIcon() {
+        verify(mPermissionDialogController).addObserver(mPermissionObserverCaptor.capture());
+        mPermissionObserverCaptor.getValue().showPermissionClapperQuietIcon(mWindowAndroid);
+        Shadows.shadowOf(Looper.getMainLooper()).idle();
+        assertTrue(mMediator.getPermissionStatusHandlerForTesting().isClapperQuietIconShowing());
+    }
+
+    private void showFuseboxPlusButtonIcon() {
+        mFuseboxLayoutModeSupplier.set(FuseboxLayoutMode.TOOLBAR);
+        mFuseboxStateSupplier.set(FuseboxState.COMPACT);
+        assertEquals(
+                StatusIconType.FUSEBOX_PLUS_BUTTON,
+                mMediator.getStatusIconTypeSupplier().get().intValue());
+    }
+
+    private void showHubSearchIcon() {
+        doReturn(PageClassification.ANDROID_HUB)
+                .when(mLocationBarDataProvider)
+                .getPageClassification(/* prefetch= */ false);
+        mMediator.updateLocationBarIcon(IconTransitionType.CROSSFADE);
+        assertEquals(
+                StatusIconType.HUB_OR_TAB_SEARCH,
+                mMediator.getStatusIconTypeSupplier().get().intValue());
+    }
+
     @Test
     public void testPermissionIconShown() {
         verify(mPermissionDialogController).addObserver(mPermissionObserverCaptor.capture());
@@ -233,6 +269,30 @@ public final class StatusMediatorUnitTest {
                 .onPermissionDialogShown(
                         any(),
                         eq(mMediator.getPermissionStatusHandlerForTesting().getIphTimeoutMs()));
+    }
+
+    @Test
+    public void testClapperQuietIcon_dismissesNativePromptOnFuseboxPlusButton() {
+        // Focusing the omnibox does not hide WebContents, so native must be notified to ignore the
+        // quiet prompt rather than leaving Java and native out of sync.
+        PermissionUtilJni.setInstanceForTesting(mPermissionUtilJni);
+        showClapperQuietIcon();
+
+        showFuseboxPlusButtonIcon();
+
+        verify(mPermissionUtilJni).notifyQuietIconDismissed(mWebContents);
+    }
+
+    @Test
+    public void testClapperQuietIcon_doesNotDismissNativePromptOnHubSearch() {
+        // Entering hub/tab search hides WebContents; native PermissionRequestManager keeps the
+        // request pending and re-shows the quiet icon when returning to the tab.
+        PermissionUtilJni.setInstanceForTesting(mPermissionUtilJni);
+        showClapperQuietIcon();
+
+        showHubSearchIcon();
+
+        verify(mPermissionUtilJni, never()).notifyQuietIconDismissed(any());
     }
 
     @Test
@@ -308,7 +368,6 @@ public final class StatusMediatorUnitTest {
     }
 
     @Test
-    @EnableFeatures(OmniboxFeatureList.EXACT_MATCH_FAVICONS)
     public void beginInput_newSessionNullUrl_clearsFavicon() {
         // Start with globe showing.
         mAutocompleteInput.setPreviewMatchUrl(JUnitTestGURLs.BLUE_1);
@@ -328,7 +387,6 @@ public final class StatusMediatorUnitTest {
     }
 
     @Test
-    @EnableFeatures(OmniboxFeatureList.EXACT_MATCH_FAVICONS)
     public void previewUrlChanged_displayStateSuggestions_showFavicon() {
         setDisplayState(DisplayState.SUGGESTIONS);
 
@@ -341,7 +399,6 @@ public final class StatusMediatorUnitTest {
     }
 
     @Test
-    @EnableFeatures(OmniboxFeatureList.EXACT_MATCH_FAVICONS)
     public void previewUrlChanged_displayStateDrafting_showFavicon() {
         setDisplayState(DisplayState.DRAFTING);
 
@@ -354,7 +411,6 @@ public final class StatusMediatorUnitTest {
     }
 
     @Test
-    @EnableFeatures(OmniboxFeatureList.EXACT_MATCH_FAVICONS)
     public void previewUrlChanged_displayStateDraftingNoFocus_showFavicon() {
         setDisplayState(DisplayState.DRAFTING_NO_FOCUS);
 
@@ -367,7 +423,6 @@ public final class StatusMediatorUnitTest {
     }
 
     @Test
-    @EnableFeatures(OmniboxFeatureList.EXACT_MATCH_FAVICONS)
     public void previewUrlChanged_displayStateWebsite_noFavicon() {
         setDisplayState(DisplayState.WEBSITE);
 
@@ -521,8 +576,7 @@ public final class StatusMediatorUnitTest {
     }
 
     @Test
-    @EnableFeatures(OmniboxFeatureList.EXACT_MATCH_FAVICONS)
-    public void testStatusIcon_hubSearchWithExactMatchFaviconEnabled() {
+    public void testStatusIcon_hubSearchWithPreviewMatchUrl() {
         doReturn(PageClassification.ANDROID_HUB)
                 .when(mLocationBarDataProvider)
                 .getPageClassification(/* prefetch= */ false);
@@ -535,8 +589,7 @@ public final class StatusMediatorUnitTest {
     }
 
     @Test
-    @EnableFeatures(OmniboxFeatureList.EXACT_MATCH_FAVICONS)
-    public void testStatusIcon_tabSearchOverlayWithExactMatchFaviconEnabled() {
+    public void testStatusIcon_tabSearchOverlayWithPreviewMatchUrl() {
         doReturn(PageClassification.ANDROID_TAB_SEARCH_OVERLAY)
                 .when(mLocationBarDataProvider)
                 .getPageClassification(/* prefetch= */ false);
@@ -961,6 +1014,7 @@ public final class StatusMediatorUnitTest {
         mMediator.beginInput(mFuseboxSessionState);
         OmniboxCapabilities.setIsDesktopPlatformForTesting(true);
         mAutocompleteInput.setRequestType(AutocompleteRequestType.AI_MODE);
+        mFulfillmentModeSupplier.set(FulfillmentMode.AIM);
 
         mMediator.updateLocationBarIcon(IconTransitionType.CROSSFADE);
 
@@ -1294,7 +1348,7 @@ public final class StatusMediatorUnitTest {
         mMediator.beginInput(mFuseboxSessionState);
 
         assertTrue(mAutocompleteInput.getSiteSearchDataSupplier().hasObservers());
-        assertTrue(mAutocompleteInput.getRequestTypeSupplier().hasObservers());
+        assertTrue(mFulfillmentModeSupplier.hasObservers());
         assertTrue(mAutocompleteInput.getPreviewMatchUrlSupplier().hasObservers());
         assertTrue(mAutocompleteInput.getDisplayStateSupplier().hasObservers());
         assertTrue(mAutocompleteInput.getAutocompleteStateSupplier().hasObservers());
@@ -1302,7 +1356,7 @@ public final class StatusMediatorUnitTest {
         mMediator.destroy();
 
         assertFalse(mAutocompleteInput.getSiteSearchDataSupplier().hasObservers());
-        assertFalse(mAutocompleteInput.getRequestTypeSupplier().hasObservers());
+        assertFalse(mFulfillmentModeSupplier.hasObservers());
         assertFalse(mAutocompleteInput.getPreviewMatchUrlSupplier().hasObservers());
         assertFalse(mAutocompleteInput.getDisplayStateSupplier().hasObservers());
         assertFalse(mAutocompleteInput.getAutocompleteStateSupplier().hasObservers());
@@ -1445,6 +1499,63 @@ public final class StatusMediatorUnitTest {
         verify(mNavigationController, atMostOnce()).getPendingEntry();
     }
 
+    @Test
+    public void aimSpark_desktop_srpFulfillment_ignoresAimRequestType() {
+        // An AI Mode request type alone used to show the spark.
+        mAutocompleteInput.setRequestType(AutocompleteRequestType.IMAGE_GENERATION);
+        beginDesktopInput(FulfillmentMode.SRP);
+
+        assertEquals(
+                StatusIconType.SEARCH_ENGINE,
+                mMediator.getStatusIconTypeSupplier().get().intValue());
+        assertEquals(R.drawable.ic_logo_googleg_20dp, getModelIconID());
+    }
+
+    @Test
+    public void aimSpark_desktop_aimFulfillment_showsSpark() {
+        beginDesktopInput(FulfillmentMode.AIM);
+
+        assertEquals(
+                StatusIconType.AIM_SPARK, mMediator.getStatusIconTypeSupplier().get().intValue());
+        assertEquals(R.drawable.search_spark_black_24dp, getModelIconID());
+    }
+
+    @Test
+    public void aimSpark_notDesktop_aimFulfillment_showsSearchEngineIcon() {
+        OmniboxCapabilities.setIsDesktopPlatformForTesting(false);
+        mFulfillmentModeSupplier.set(FulfillmentMode.AIM);
+        mMediator.beginInput(mFuseboxSessionState);
+
+        assertEquals(
+                StatusIconType.SEARCH_ENGINE,
+                mMediator.getStatusIconTypeSupplier().get().intValue());
+    }
+
+    @Test
+    public void aimSpark_desktop_fulfillmentModeFlipsMidSession_crossfadesIcon() {
+        beginDesktopInput(FulfillmentMode.SRP);
+        assertEquals(R.drawable.ic_logo_googleg_20dp, getModelIconID());
+
+        mFulfillmentModeSupplier.set(FulfillmentMode.AIM);
+        StatusIconResource icon = mModel.get(StatusProperties.STATUS_ICON_RESOURCE);
+        assertEquals(R.drawable.search_spark_black_24dp, icon.getIconRes());
+        assertEquals(IconTransitionType.CROSSFADE, icon.getTransitionType());
+
+        mFulfillmentModeSupplier.set(FulfillmentMode.SRP);
+        assertEquals(R.drawable.ic_logo_googleg_20dp, getModelIconID());
+    }
+
+    @Test
+    public void aimSpark_desktop_endInput_unregistersFulfillmentModeObserver() {
+        beginDesktopInput(FulfillmentMode.AIM);
+        assertTrue(mFulfillmentModeSupplier.hasObservers());
+
+        mMediator.endInput();
+
+        assertFalse(mFulfillmentModeSupplier.hasObservers());
+        assertEquals(StatusIconType.NONE, mMediator.getStatusIconTypeSupplier().get().intValue());
+    }
+
     private void setDisplayState(@DisplayState int state) {
         mAutocompleteInput.setDisplayState(state);
         mMediator.beginInput(mFuseboxSessionState);
@@ -1452,5 +1563,11 @@ public final class StatusMediatorUnitTest {
 
     private String getIconIdentifierForTesting() {
         return mModel.get(StatusProperties.STATUS_ICON_RESOURCE).getIconIdentifierForTesting();
+    }
+
+    private void beginDesktopInput(@FulfillmentMode int fulfillmentMode) {
+        OmniboxCapabilities.setIsDesktopPlatformForTesting(true);
+        mFulfillmentModeSupplier.set(fulfillmentMode);
+        mMediator.beginInput(mFuseboxSessionState);
     }
 }

@@ -32,7 +32,11 @@
 #include "components/contextual_tasks/public/features.h"
 #include "components/prefs/testing_pref_service.h"
 #include "components/sessions/core/session_id.h"
+#include "components/signin/public/base/consent_level.h"
+#include "components/signin/public/identity_manager/account_info.h"
+#include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/signin/public/identity_manager/identity_test_environment.h"
+#include "components/signin/public/identity_manager/identity_test_utils.h"
 #include "components/sync/test/data_type_store_test_util.h"
 #include "components/sync/test/mock_data_type_local_change_processor.h"
 #include "net/base/url_util.h"
@@ -286,12 +290,11 @@ TEST_F(ContextualTasksServiceImplTest, CreateTask_Persistent) {
 
 TEST_F(ContextualTasksServiceImplTest,
        CreateTaskFromUrl_MatchesPrimaryAccount) {
-  AccountInfo primary_account_info =
-      identity_test_environment_.MakePrimaryAccountAvailable(
-          "primary@example.com", signin::ConsentLevel::kSignin);
+  CoreAccountInfo primary_account_info =
+      identity_test_environment_.identity_manager()->GetPrimaryAccountInfo(
+          signin::ConsentLevel::kSignin);
   identity_test_environment_.SetCookieAccounts(
-      {{std::string(primary_account_info.GetEmail()),
-        primary_account_info.GetGaiaId()}});
+      {{primary_account_info.email, primary_account_info.gaia}});
 
   ContextualTask task =
       service_->CreateTaskFromUrl(GURL("https://google.com?authuser=0"));
@@ -301,9 +304,6 @@ TEST_F(ContextualTasksServiceImplTest,
 
 TEST_F(ContextualTasksServiceImplTest,
        CreateTaskFromUrl_DoesNotMatchPrimaryAccount) {
-  AccountInfo primary_account_info =
-      identity_test_environment_.MakePrimaryAccountAvailable(
-          "primary@example.com", signin::ConsentLevel::kSignin);
   identity_test_environment_.SetCookieAccounts(
       {{"secondary@example.com",
         signin::GetTestGaiaIdForEmail("secondary@example.com")}});
@@ -479,6 +479,84 @@ TEST_F(ContextualTasksServiceImplTest, UpdateThreadForTask) {
   EXPECT_EQ(type, thread->type);
   EXPECT_EQ(title, thread->title);
   EXPECT_EQ(conversation_turn_id, thread->conversation_turn_id);
+  service_->RemoveObserver(&observer_);
+}
+
+TEST_F(ContextualTasksServiceImplTest,
+       UpdateThreadForTask_TitleOnlyPreservesLastTurnTime) {
+  auto mock_ai_thread_bridge =
+      std::make_unique<testing::NiceMock<MockAiThreadSyncBridge>>();
+  const std::string server_id = "server_id";
+  constexpr int64_t kOriginalLastTurnTimeMs = 1000;
+  Thread existing_thread(ThreadType::kAiMode, server_id, "Original Title",
+                         kOriginalLastTurnTimeMs, "turn_1");
+  ON_CALL(*mock_ai_thread_bridge, GetThread(server_id))
+      .WillByDefault(Return(existing_thread));
+  ON_CALL(*mock_ai_thread_bridge, GetThreads())
+      .WillByDefault(Return(std::vector<Thread>({existing_thread})));
+  SetAiThreadSyncBridgeForTesting(std::move(mock_ai_thread_bridge));
+
+  service_->AddObserver(&observer_);
+  {
+    base::RunLoop run_loop;
+    EXPECT_CALL(observer_, OnContextualTasksServiceInitialized())
+        .WillOnce(testing::InvokeWithoutArgs(&run_loop, &base::RunLoop::Quit));
+    CallOnThreadDataStoreLoaded();
+    run_loop.Run();
+  }
+
+  std::optional<ContextualTask> loaded_task =
+      service_->GetTaskFromServerId(ThreadType::kAiMode, server_id);
+  ASSERT_TRUE(loaded_task.has_value());
+  ASSERT_TRUE(loaded_task->GetThread().has_value());
+  EXPECT_EQ(
+      kOriginalLastTurnTimeMs,
+      loaded_task->GetThread()->last_turn_time.InMillisecondsSinceUnixEpoch());
+
+  // Title-only update (`conversation_turn_id` omitted) preserves
+  // `last_turn_time` and `conversation_turn_id`.
+  {
+    base::RunLoop run_loop;
+    EXPECT_CALL(observer_,
+                OnTaskUpdated(testing::_,
+                              ContextualTasksService::TriggerSource::kLocal))
+        .WillOnce(testing::InvokeWithoutArgs(&run_loop, &base::RunLoop::Quit));
+    service_->UpdateThreadForTask(
+        loaded_task->GetTaskId(), ThreadType::kAiMode, server_id,
+        /*conversation_turn_id=*/std::nullopt, "Renamed Title");
+    run_loop.Run();
+  }
+
+  std::optional<ContextualTask> renamed_task =
+      GetTaskById(loaded_task->GetTaskId());
+  ASSERT_TRUE(renamed_task.has_value());
+  ASSERT_TRUE(renamed_task->GetThread().has_value());
+  EXPECT_EQ("Renamed Title", renamed_task->GetThread()->title);
+  EXPECT_EQ("turn_1", renamed_task->GetThread()->conversation_turn_id);
+  EXPECT_EQ(
+      kOriginalLastTurnTimeMs,
+      renamed_task->GetThread()->last_turn_time.InMillisecondsSinceUnixEpoch());
+
+  // A new turn updates `last_turn_time` to now.
+  {
+    base::RunLoop run_loop;
+    EXPECT_CALL(observer_,
+                OnTaskUpdated(testing::_,
+                              ContextualTasksService::TriggerSource::kLocal))
+        .WillOnce(testing::InvokeWithoutArgs(&run_loop, &base::RunLoop::Quit));
+    service_->UpdateThreadForTask(loaded_task->GetTaskId(), ThreadType::kAiMode,
+                                  server_id, "turn_2", "Renamed Title");
+    run_loop.Run();
+  }
+
+  std::optional<ContextualTask> updated_task =
+      GetTaskById(loaded_task->GetTaskId());
+  ASSERT_TRUE(updated_task.has_value());
+  ASSERT_TRUE(updated_task->GetThread().has_value());
+  EXPECT_EQ("turn_2", updated_task->GetThread()->conversation_turn_id);
+  EXPECT_GT(
+      updated_task->GetThread()->last_turn_time.InMillisecondsSinceUnixEpoch(),
+      kOriginalLastTurnTimeMs);
   service_->RemoveObserver(&observer_);
 }
 

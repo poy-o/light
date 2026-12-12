@@ -7,10 +7,12 @@ import './item.js';
 
 import {assert} from 'chrome://resources/js/assert.js';
 import {EventTracker} from 'chrome://resources/js/event_tracker.js';
+import {getFaviconForPageURL} from 'chrome://resources/js/icon.js';
 
 import {changeFolderOpen, deselectItems, selectItem} from './actions.js';
 import {highlightUpdatedItems, trackUpdatedItems} from './api_listener.js';
-import {BookmarkManagerApiProxyImpl} from './bookmark_manager_api_proxy.js';
+import {BookmarkManagerApiProxyAndroid, BookmarkManagerApiProxyImpl} from './bookmark_manager_api_proxy.js';
+import type {BookmarkManagerApiProxy} from './bookmark_manager_api_proxy.js';
 import {DropPosition} from './constants.js';
 import {Debouncer} from './debouncer.js';
 import type {BookmarksFolderNodeElement} from './folder_node.js';
@@ -64,7 +66,8 @@ function getBookmarkElement(path?: EventTarget[]): BookmarkElement|null {
 function getDragElement(path: EventTarget[]): BookmarkElement|null {
   const dragElement = getBookmarkElement(path);
   for (let i = 0; i < path.length; i++) {
-    if ((path[i] as Element).tagName === 'BUTTON') {
+    const tagName = (path[i] as Element).tagName;
+    if (tagName === 'BUTTON' || tagName === 'CR-ICON-BUTTON') {
       return null;
     }
   }
@@ -78,6 +81,84 @@ function getBookmarkNode(bookmarkElement: BookmarkElement): BookmarkNode {
 
 function isTextInputElement(element: HTMLElement): boolean {
   return element.tagName === 'INPUT' || element.tagName === 'TEXTAREA';
+}
+
+// Delay in ms before a stationary touch hold initiates synthetic drag-and-drop.
+const TOUCH_DRAG_START_DELAY_MS = 400;
+// Maximum movement in CSS pixels during the hold delay before cancelling drag.
+const TOUCH_DRAG_SLOP_PX = 10;
+
+// LINT.IfChange(DragImageSpec)
+// Anchor offsets in CSS pixels matching `BookmarkDragImageSource` (172x52
+// image with the 40px pill at y=12..52: places the touch pointer 60% down the
+// pill body and passes the same anchor to `DataTransfer.setDragImage()`).
+const DRAG_PILL_OFFSET_X = 86;
+const DRAG_PILL_OFFSET_Y = 36;
+// LINT.ThenChange(
+//   //chrome/browser/ui/views/bookmarks/bookmark_drag_drop_views.cc:DragImageSpec,
+//   //chrome/browser/resources/bookmarks/bookmarks.html:DragImageSpec)
+
+function isJavaScriptUrl(url: string): boolean {
+  try {
+    return new URL(url).protocol === 'javascript:';
+  } catch {
+    return /^\s*javascript:/i.test(url);
+  }
+}
+
+function createDragPillElement(
+    node: BookmarkNode, count: number, isTouch: boolean): HTMLElement {
+  const wrapper = document.createElement('div');
+  wrapper.className = isTouch ? 'bookmark-drag-pill-wrapper touch' :
+                                'bookmark-drag-pill-wrapper';
+  wrapper.setAttribute('aria-hidden', 'true');
+
+  const pill = document.createElement('div');
+  pill.className = 'bookmark-drag-pill';
+
+  const iconContainer = document.createElement('div');
+  iconContainer.className = 'bookmark-drag-pill-icon-container';
+
+  const icon = document.createElement('div');
+  icon.className = 'bookmark-drag-pill-icon';
+  if (node.url) {
+    icon.style.backgroundImage = getFaviconForPageURL(node.url, false);
+  } else {
+    icon.classList.add('folder');
+  }
+  iconContainer.appendChild(icon);
+
+  const title = document.createElement('div');
+  title.className = 'bookmark-drag-pill-title';
+  title.textContent = node.title || node.url || '';
+
+  pill.appendChild(iconContainer);
+  pill.appendChild(title);
+  wrapper.appendChild(pill);
+
+  if (count > 1) {
+    const badge = document.createElement('div');
+    badge.className = 'bookmark-drag-pill-count';
+    badge.textContent = String(count);
+    wrapper.appendChild(badge);
+  }
+
+  return wrapper;
+}
+
+function getDeepestElementFromPoint(x: number, y: number): Element|null {
+  let el = document.elementFromPoint(x, y);
+  const visited = new Set<ShadowRoot>();
+
+  while (el && el.shadowRoot && !visited.has(el.shadowRoot)) {
+    visited.add(el.shadowRoot);
+    const child = el.shadowRoot.elementFromPoint(x, y);
+    if (!child || child === el) {
+      break;
+    }
+    el = child;
+  }
+  return el;
 }
 
 /**
@@ -105,14 +186,14 @@ export class DragInfo {
 
     this.dragData = {
       sameProfile: newDragData.sameProfile,
-      elements:
-          (newDragData.elements ||
-           []).map(x => ({
-                     id: toStoreId(x.id),
-                     parentId: x.parentId === undefined ? undefined :
-                                                          toStoreId(x.parentId),
-                     url: x.url,
-                   })),
+      elements: (newDragData.elements || []).map(x => {
+        return {
+          id: toStoreId(x.id),
+          parentId: x.parentId === undefined ? undefined :
+                                               toStoreId(x.parentId),
+          url: x.url,
+        };
+      }),
     };
   }
 
@@ -300,6 +381,17 @@ class DropIndicator {
       this.removeDropIndicatorStyle();
     }, 100);
   }
+
+  /**
+   * Immediately clears any pending timer and active drop indicator style.
+   */
+  reset() {
+    if (this.removeDropIndicatorTimeoutId_ !== null) {
+      this.timerProxy.clearTimeout(this.removeDropIndicatorTimeoutId_);
+      this.removeDropIndicatorTimeoutId_ = null;
+    }
+    this.removeDropIndicatorStyle();
+  }
 }
 
 /**
@@ -314,6 +406,22 @@ export class DndManager {
   private timerProxy_: TimerProxy;
   private lastPointerWasTouch_: boolean;
   private dragStarted_: boolean = false;
+  // True when `BookmarkManagerApiProxy` runs drag-and-drop in-page (Android)
+  // rather than launching a native extension drag loop. Determined from the
+  // proxy instance rather than `navigator.userAgent`, because Desktop Android
+  // and tablets can send a desktop User-Agent without "Android".
+  private useInPageDrag_: boolean = false;
+  private touchStartTimer_: number|null = null;
+  private touchDragElement_: HTMLElement|null = null;
+  private touchStartPageX_: number = 0;
+  private touchStartPageY_: number = 0;
+  private touchMoveListener_: ((e: TouchEvent) => void)|null = null;
+  private bookmarkManagerApi_: BookmarkManagerApiProxy|null = null;
+  private boundHandleChromeDragEnter_:
+      ((dragData: DragData) => void)|null = null;
+  private boundClearDragData_: (() => void)|null = null;
+  private dragPillElement_: HTMLElement|null = null;
+  private dragPillCleanupRafId_: number|null = null;
 
   constructor() {
     this.dragInfo_ = null;
@@ -338,17 +446,64 @@ export class DndManager {
     this.eventTracker_.add(document, 'dragleave', () => this.onDragLeave_());
     this.eventTracker_.add(document, 'drop',
                            (e: Event) => this.onDrop_(e));
-    this.eventTracker_.add(document, 'dragend', () => this.clearDragData_());
+    this.eventTracker_.add(document, 'dragend', () => this.onDragEnd_());
     this.eventTracker_.add(document, 'mousedown', () => this.onMouseDown_());
-    this.eventTracker_.add(document, 'touchstart', () => this.onTouchStart_());
+    this.eventTracker_.add(
+        document, 'touchstart', (e: TouchEvent) => this.onTouchStart_(e));
+    this.eventTracker_.add(
+        document, 'touchend', (e: TouchEvent) => this.onTouchEnd_(e));
+    this.eventTracker_.add(
+        document, 'touchcancel', () => this.onTouchCancel_());
+    this.eventTracker_.add(
+        document, 'contextmenu', (e: Event) => this.onContextMenu_(e),
+        /*capture=*/ true);
+    this.eventTracker_.add(window, 'blur', () => {
+      if (this.useInPageDrag_) {
+        this.abortTouchDrag_();
+      }
+    });
+    this.eventTracker_.add(document, 'visibilitychange', () => {
+      if (this.useInPageDrag_ && document.hidden) {
+        this.abortTouchDrag_();
+      }
+    });
 
-    BookmarkManagerApiProxyImpl.getInstance().onDragEnter.addListener(
-        this.handleChromeDragEnter_.bind(this));
-    chrome.bookmarkManagerPrivate.onDragLeave.addListener(
-        this.clearDragData_.bind(this));
+    const bookmarkManagerApi = BookmarkManagerApiProxyImpl.getInstance();
+    this.bookmarkManagerApi_ = bookmarkManagerApi;
+    this.useInPageDrag_ =
+        bookmarkManagerApi instanceof BookmarkManagerApiProxyAndroid;
+    if (this.useInPageDrag_) {
+      this.attachTouchMoveListener_();
+    }
+
+    this.boundHandleChromeDragEnter_ = this.handleChromeDragEnter_.bind(this);
+    this.boundClearDragData_ = this.clearDragData_.bind(this);
+    bookmarkManagerApi.onDragEnter.addListener(
+        this.boundHandleChromeDragEnter_);
+    bookmarkManagerApi.onDragLeave.addListener(this.boundClearDragData_);
   }
 
   destroy() {
+    this.cancelTouchStartTimer_();
+    this.detachTouchMoveListener_();
+    this.resetTouchDragElement_();
+    this.removeDragPill_();
+    this.autoExpander_?.reset();
+    this.dropIndicator_?.reset();
+    this.dragStarted_ = false;
+    if (this.bookmarkManagerApi_) {
+      if (this.boundHandleChromeDragEnter_) {
+        this.bookmarkManagerApi_.onDragEnter.removeListener(
+            this.boundHandleChromeDragEnter_);
+        this.boundHandleChromeDragEnter_ = null;
+      }
+      if (this.boundClearDragData_) {
+        this.bookmarkManagerApi_.onDragLeave.removeListener(
+            this.boundClearDragData_);
+        this.boundClearDragData_ = null;
+      }
+      this.bookmarkManagerApi_ = null;
+    }
     this.eventTracker_.removeAll();
   }
 
@@ -366,12 +521,19 @@ export class DndManager {
       return;
     }
 
-    e.preventDefault();
-
     const dragData = this.calculateDragData_(dragElement);
     if (!dragData) {
+      e.preventDefault();
       this.clearDragData_();
       return;
+    }
+
+    // On Desktop, `chrome.bookmarkManagerPrivate.startDrag()` launches a native
+    // OS drag loop, so Blink's HTML5 drag must be cancelled. On Android mouse
+    // drags there is no native extension drag loop, so keep Blink's HTML5 drag
+    // alive to drive native drag shadow, `dragover`, `drop`, and `dragend`.
+    if (!this.useInPageDrag_ || this.lastPointerWasTouch_) {
+      e.preventDefault();
     }
 
     const state = Store.getInstance().data;
@@ -401,11 +563,29 @@ export class DndManager {
 
     this.dragStarted_ = true;
 
+    const dragEvent = e as DragEvent;
+    const dragNode = state.nodes[dragElement.itemId]!;
+    if (this.useInPageDrag_) {
+      if (this.lastPointerWasTouch_) {
+        // Clear any pending long-press timer in case Blink's native touch drag
+        // initiated `dragstart` before `TOUCH_DRAG_START_DELAY_MS` elapsed.
+        this.cancelTouchStartTimer_();
+        this.touchDragElement_ = dragElement;
+        this.touchDragElement_.style.opacity = '0.5';
+        this.showTouchDragPill_(
+            dragNode, draggedNodes.length, dragEvent.clientX,
+            dragEvent.clientY);
+      } else if (dragEvent.dataTransfer) {
+        this.configureHtml5Drag_(
+            dragEvent.dataTransfer, dragNode, draggedNodes.length);
+      }
+    }
+
     const legacyDraggedNodes =
         draggedNodes.map(id => getLegacyId(state.nodes[id]));
     BookmarkManagerApiProxyImpl.getInstance().startDrag(
         legacyDraggedNodes, dragNodeIndex, this.lastPointerWasTouch_,
-        (e as DragEvent).clientX, (e as DragEvent).clientY);
+        dragEvent.clientX, dragEvent.clientY);
   }
 
   private onDragLeave_() {
@@ -466,6 +646,12 @@ export class DndManager {
     // navigation. We never want to do that for the bookmark manager.
     e.preventDefault();
 
+    const dataTransfer =
+        this.useInPageDrag_ ? (e as DragEvent).dataTransfer : null;
+    if (dataTransfer) {
+      dataTransfer.dropEffect = 'none';
+    }
+
     if (!this.dragInfo_!.isDragValid()) {
       return;
     }
@@ -487,18 +673,171 @@ export class DndManager {
       return;
     }
 
+    if (dataTransfer) {
+      dataTransfer.dropEffect = 'move';
+    }
+
     this.autoExpander_!.update(e, overElement, this.dropDestination_.position);
     this.dropIndicator_!.update(this.dropDestination_);
   }
 
+  private onDragEnd_() {
+    // Ignore native `dragend` during synthetic touch drag so cleanup is
+    // controlled by `onTouchEnd_()` / `onTouchCancel_()`.
+    if (this.useInPageDrag_ && this.lastPointerWasTouch_) {
+      return;
+    }
+    this.clearDragData_();
+  }
+
   private onMouseDown_() {
+    if (this.useInPageDrag_ && this.lastPointerWasTouch_) {
+      this.abortTouchDrag_();
+    }
+    this.removeDragPill_();
     this.lastPointerWasTouch_ = false;
     this.dragStarted_ = false;
   }
 
-  private onTouchStart_() {
+  private onTouchStart_(e: TouchEvent) {
     this.lastPointerWasTouch_ = true;
-    this.dragStarted_ = false;
+
+    if (!this.useInPageDrag_) {
+      this.dragStarted_ = false;
+      return;
+    }
+
+    this.abortTouchDrag_();
+
+    // Multi-touch (e.g., pinch-to-zoom) should not start a new touch drag.
+    if (e.touches.length !== 1) {
+      return;
+    }
+
+    const target = getDragElement(e.composedPath());
+    if (!target) {
+      return;
+    }
+
+    const touch = e.touches[0]!;
+    this.touchDragElement_ = target;
+    this.touchStartPageX_ = touch.pageX;
+    this.touchStartPageY_ = touch.pageY;
+    const startClientX = touch.clientX;
+    const startClientY = touch.clientY;
+
+    let timerFired = false;
+    const timerId = this.timerProxy_.setTimeout(() => {
+      timerFired = true;
+      this.touchStartTimer_ = null;
+      if (!this.touchDragElement_ || !this.touchDragElement_.isConnected) {
+        this.resetTouchDragElement_();
+        return;
+      }
+
+      const dragStartEvent = new DragEvent('dragstart', {
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+        clientX: startClientX,
+        clientY: startClientY,
+      });
+      this.touchDragElement_.dispatchEvent(dragStartEvent);
+
+      if (!this.dragStarted_) {
+        this.resetTouchDragElement_();
+      }
+    }, TOUCH_DRAG_START_DELAY_MS);
+    if (!timerFired) {
+      this.touchStartTimer_ = timerId;
+    }
+  }
+
+  private onTouchMove_(e: TouchEvent) {
+    if (!this.useInPageDrag_) {
+      return;
+    }
+
+    if (e.touches.length !== 1) {
+      this.abortTouchDrag_();
+      return;
+    }
+
+    const touch = e.touches[0]!;
+    if (this.touchStartTimer_ !== null) {
+      const dx = touch.pageX - this.touchStartPageX_;
+      const dy = touch.pageY - this.touchStartPageY_;
+      if (!e.cancelable ||
+          dx * dx + dy * dy > TOUCH_DRAG_SLOP_PX * TOUCH_DRAG_SLOP_PX) {
+        this.cancelTouchStartTimer_();
+        this.resetTouchDragElement_();
+      }
+      return;
+    }
+
+    if (!this.dragStarted_ || !this.touchDragElement_) {
+      return;
+    }
+
+    if (e.cancelable) {
+      e.preventDefault();
+    }
+
+    this.updateTouchDragPillPosition_(touch.clientX, touch.clientY);
+    this.dispatchTouchDragEventAtPoint_('dragover', touch);
+  }
+
+  private onTouchEnd_(e: TouchEvent) {
+    if (!this.useInPageDrag_ || e.touches.length > 0) {
+      return;
+    }
+
+    this.cancelTouchStartTimer_();
+    if (!this.dragStarted_ || !this.touchDragElement_) {
+      this.resetTouchDragElement_();
+      return;
+    }
+
+    if (e.cancelable) {
+      e.preventDefault();
+    }
+    const touch = e.changedTouches[0];
+    if (touch) {
+      this.dispatchTouchDragEventAtPoint_('drop', touch);
+    }
+    if (this.dragStarted_) {
+      this.clearDragData_();
+    }
+    this.resetTouchDragElement_();
+  }
+
+  private onTouchCancel_() {
+    if (!this.useInPageDrag_) {
+      return;
+    }
+
+    this.abortTouchDrag_();
+  }
+
+  private onContextMenu_(e: Event) {
+    if (!this.useInPageDrag_ || !this.lastPointerWasTouch_) {
+      return;
+    }
+
+    if (this.dragStarted_) {
+      // Suppress native long-press `contextmenu` (e.g., on sidebar
+      // `<bookmarks-folder-node>`, which does not filter touch events) while a
+      // synthetic touch drag is active, so `<cr-action-menu>` cannot open over
+      // drop targets and intercept hit-testing.
+      e.preventDefault();
+      e.stopPropagation();
+    } else if (this.touchStartTimer_ !== null) {
+      // If `contextmenu` wins the race against `TOUCH_DRAG_START_DELAY_MS`
+      // (e.g., under main-thread jank or shorter long-press settings), cancel
+      // the pending hold timer so a drag does not start behind the open menu.
+      this.cancelTouchStartTimer_();
+      this.resetTouchDragElement_();
+    }
   }
 
   private handleChromeDragEnter_(dragData: DragData) {
@@ -508,9 +847,139 @@ export class DndManager {
   ////////////////////////////////////////////////////////////////////////////
   // Helper methods:
 
+  private attachTouchMoveListener_() {
+    if (this.touchMoveListener_) {
+      return;
+    }
+    this.touchMoveListener_ = (e: TouchEvent) => this.onTouchMove_(e);
+    // Registered ahead of `touchstart` with `{passive: false}` so the
+    // compositor allows `onTouchMove_()` to call `preventDefault()` and
+    // suppress scrolling once a touch drag becomes active.
+    document.addEventListener(
+        'touchmove', this.touchMoveListener_, {passive: false});
+  }
+
+  private detachTouchMoveListener_() {
+    if (!this.touchMoveListener_) {
+      return;
+    }
+    document.removeEventListener('touchmove', this.touchMoveListener_);
+    this.touchMoveListener_ = null;
+  }
+
+  private dispatchTouchDragEventAtPoint_(type: string, touch: Touch) {
+    const elementOver =
+        getDeepestElementFromPoint(touch.clientX, touch.clientY);
+    const dragEvent = new DragEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      clientX: touch.clientX,
+      clientY: touch.clientY,
+    });
+    (elementOver || document.body).dispatchEvent(dragEvent);
+  }
+
+  private abortTouchDrag_() {
+    this.cancelTouchStartTimer_();
+    if (this.dragStarted_) {
+      this.clearDragData_();
+    }
+    this.resetTouchDragElement_();
+    this.removeDragPill_();
+  }
+
+  private cancelTouchStartTimer_() {
+    if (this.touchStartTimer_ !== null) {
+      this.timerProxy_.clearTimeout(this.touchStartTimer_);
+      this.touchStartTimer_ = null;
+    }
+  }
+
+  private resetTouchDragElement_() {
+    if (this.touchDragElement_) {
+      this.touchDragElement_.style.opacity = '';
+      this.touchDragElement_ = null;
+    }
+  }
+
+  private configureHtml5Drag_(
+      dataTransfer: DataTransfer, node: BookmarkNode, count: number) {
+    this.removeDragPill_();
+    // Mirror Desktop's `BookmarkNodeData::Write()` and `BookmarkDragHelper`
+    // for single-URL drags: expose the URL as `text/plain` (and `text/uri-list`
+    // except for `javascript:` bookmarklets) and allow copy/link/move (`'all'`,
+    // or `'copyMove'` when `text/uri-list` is omitted). Leave `DataTransfer`
+    // empty with `'move'` for folder and multi-item drags so no plain-text or
+    // URI payload is exposed to inputs or external apps. (Note: Android's
+    // `ToJavaDropData()` currently serializes an empty `custom_data` map as
+    // `"{}"`, which still sets `View.DRAG_FLAG_GLOBAL` with an empty
+    // `chromium/x-web-custom-data` placeholder item.)
+    if (count === 1 && node.url) {
+      const isJsUrl = isJavaScriptUrl(node.url);
+      dataTransfer.effectAllowed = isJsUrl ? 'copyMove' : 'all';
+      dataTransfer.setData('text/plain', node.url);
+      if (!isJsUrl) {
+        dataTransfer.setData('text/uri-list', node.url);
+      }
+    } else {
+      dataTransfer.effectAllowed = 'move';
+    }
+
+    const pill = createDragPillElement(node, count, /*isTouch=*/ false);
+    // Keep the snapshot offscreen inside the DOM while Blink's
+    // `DataTransfer::CreateDragImage()` captures its paint layer at device DPI.
+    pill.style.left = '-9999px';
+    pill.style.top = '-9999px';
+    document.body.appendChild(pill);
+    this.dragPillElement_ = pill;
+    dataTransfer.setDragImage(pill, DRAG_PILL_OFFSET_X, DRAG_PILL_OFFSET_Y);
+
+    this.dragPillCleanupRafId_ = requestAnimationFrame(() => {
+      this.dragPillCleanupRafId_ = null;
+      if (this.dragPillElement_ === pill) {
+        this.removeDragPill_();
+      }
+    });
+  }
+
+  private showTouchDragPill_(
+      node: BookmarkNode, count: number, x: number, y: number) {
+    this.removeDragPill_();
+    const pill = createDragPillElement(node, count, /*isTouch=*/ true);
+    document.body.appendChild(pill);
+    this.dragPillElement_ = pill;
+    this.updateTouchDragPillPosition_(x, y);
+  }
+
+  private updateTouchDragPillPosition_(x: number, y: number) {
+    if (!this.dragPillElement_) {
+      return;
+    }
+    // `clientX`/`clientY` and CSS `left: 0; top: 0` are both physical viewport
+    // CSS coordinates, so this tracks accurately in LTR, RTL, High-DPI, and
+    // pinch-zoomed viewports.
+    this.dragPillElement_.style.transform =
+        `translate3d(${x - DRAG_PILL_OFFSET_X}px, ` +
+        `${y - DRAG_PILL_OFFSET_Y}px, 0)`;
+  }
+
+  private removeDragPill_() {
+    if (this.dragPillCleanupRafId_ !== null) {
+      cancelAnimationFrame(this.dragPillCleanupRafId_);
+      this.dragPillCleanupRafId_ = null;
+    }
+    if (this.dragPillElement_) {
+      this.dragPillElement_.remove();
+      this.dragPillElement_ = null;
+    }
+  }
+
   private clearDragData_() {
     this.dragStarted_ = false;
     this.autoExpander_!.reset();
+    this.resetTouchDragElement_();
+    this.removeDragPill_();
 
     // Defer the clearing of the data so that the bookmark manager API's drop
     // event doesn't clear the drop data before the web drop event has a
@@ -739,6 +1208,15 @@ export class DndManager {
   setTimerProxyForTesting(timerProxy: TimerProxy) {
     this.timerProxy_ = timerProxy;
     this.dropIndicator_!.timerProxy = timerProxy;
+  }
+
+  setTouchDragEnabledForTesting(enabled: boolean) {
+    this.useInPageDrag_ = enabled;
+    if (enabled) {
+      this.attachTouchMoveListener_();
+    } else {
+      this.detachTouchMoveListener_();
+    }
   }
 
   getDragInfoForTesting(): DragInfo|null {

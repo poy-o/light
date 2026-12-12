@@ -6,7 +6,6 @@
 
 #include <string>
 
-#include "base/check.h"
 #include "base/check_deref.h"
 #include "base/feature_list.h"
 #include "build/build_config.h"
@@ -21,7 +20,7 @@
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/visibility.h"
 #include "content/public/browser/web_contents.h"
-#include "url/gurl.h"
+#include "url/origin.h"
 
 #if !BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/ui/autofill/payments/offer_notification_bubble_controller_impl.h"
@@ -36,16 +35,16 @@ bool IsOfferValid(const AutofillOfferData* offer) {
     return false;
   }
 
-  if (offer->GetMerchantOrigins().empty()) {
+  if (offer->merchant_origins().empty()) {
     return false;
   }
 
-  if (offer->GetOfferType() == AutofillOfferData::OfferType::UNKNOWN) {
+  if (offer->offer_type() == AutofillOfferData::OfferType::UNKNOWN) {
     return false;
   }
 
-  if (!offer->GetOfferDetailsUrl().is_valid() ||
-      offer->GetOfferShortTitle().empty()) {
+  if (!offer->offer_details_url().is_valid() ||
+      offer->offer_short_title().empty()) {
     return false;
   }
 
@@ -88,9 +87,13 @@ void OfferNotificationHandler::OnVisibilityChanged(
 
 void OfferNotificationHandler::OnPaymentsDataChanged() {
   // This is sent for any change to the payments data, e.g. to cards or to
-  // offers for other sites. Leave a showing bubble alone, since re-evaluating
-  // would collapse it to its icon.
-  if (IsOfferNotificationBubbleShowing()) {
+  // offers for other sites. Leave a showing bubble alone while its offer is
+  // still valid, since re-evaluating would collapse it to its icon. If the
+  // offer is gone, e.g. because offers were turned off, the notification is
+  // dismissed.
+  if (IsOfferNotificationBubbleShowing() &&
+      IsOfferValid(GetOfferManager().GetOfferForOrigin(
+          web_contents()->GetPrimaryMainFrame()->GetLastCommittedOrigin()))) {
     return;
   }
   UpdateOfferNotificationVisibility();
@@ -123,20 +126,17 @@ void OfferNotificationHandler::UpdateOfferNotificationVisibility() {
     return;
   }
 
-  const GURL& url =
-      web_contents()->GetPrimaryMainFrame()->GetLastCommittedURL();
+  AutofillOfferManager& offer_manager = GetOfferManager();
+  const AutofillOfferData* const offer = offer_manager.GetOfferForOrigin(
+      web_contents()->GetPrimaryMainFrame()->GetLastCommittedOrigin());
 
-  if (ValidOfferExistsForUrl(url)) {
-    // TODO(crbug.com/40179715): GetOfferForUrl needs to know whether to give
-    //   precedence to card-linked offers or promo code offers. Eventually,
-    //   promo code offers should take precedence if a bubble is shown.
-    //   Currently, if a url has both types of offers and the promo code offer
-    //   is selected, no bubble will end up being shown (due to not yet being
-    //   implemented).
-    AutofillOfferManager& offer_manager = GetOfferManager();
-    const AutofillOfferData* const offer = offer_manager.GetOfferForUrl(url);
-    CHECK(IsOfferValid(offer));
-    const std::string& offer_id = offer->GetOfferId();
+  if (IsOfferValid(offer)) {
+    // TODO(crbug.com/40179715): GetOfferForOrigin needs to know whether to give
+    // precedence to card-linked offers or promo code offers. Eventually, promo
+    // code offers should take precedence if a bubble is shown. Currently, if an
+    // origin has both types of offers and the promo code offer is selected, no
+    // bubble will end up being shown (due to not yet being implemented).
+    const std::string& offer_id = offer->offer_id();
     bool offer_id_has_shown_before =
         offer_manager.HasShownNotification(offer_id);
     client_->GetPaymentsAutofillClient()->UpdateOfferNotification(
@@ -149,12 +149,6 @@ void OfferNotificationHandler::UpdateOfferNotificationVisibility() {
   } else {
     client_->GetPaymentsAutofillClient()->DismissOfferNotification();
   }
-}
-
-bool OfferNotificationHandler::ValidOfferExistsForUrl(const GURL& url) const {
-  AutofillOfferManager& offer_manager = GetOfferManager();
-  return offer_manager.IsUrlEligible(url) &&
-         IsOfferValid(offer_manager.GetOfferForUrl(url));
 }
 
 AutofillOfferManager& OfferNotificationHandler::GetOfferManager() const {

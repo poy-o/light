@@ -4,6 +4,8 @@
 
 #include "chrome/browser/glic/host/glic_web_contents_warming_pool.h"
 
+#include <optional>
+
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
@@ -12,13 +14,11 @@
 #include "base/time/time.h"
 #include "base/trace_event/trace_event.h"
 #include "chrome/browser/glic/glic_pref_names.h"
-#include "chrome/browser/glic/host/glic_no_webview_contents_manager.h"
 #include "chrome/browser/glic/host/glic_web_client_manager.h"
 #include "chrome/browser/glic/host/glic_web_contents_manager.h"
-#include "chrome/browser/glic/host/glic_webui_contents_manager.h"
+#include "chrome/browser/glic/host/glic_web_contents_manager_impl.h"
 #include "chrome/browser/glic/public/features.h"
 #include "chrome/browser/glic/public/glic_enabling.h"
-#include "chrome/browser/glic/public/glic_keyed_service.h"
 #include "chrome/browser/glic/public/glic_provider_metrics.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/common/chrome_features.h"
@@ -270,11 +270,8 @@ GlicWebContentsWarmingPool::CreateContainer() {
   TRACE_EVENT("glic", "GlicWebContentsWarmingPool::CreateContainer");
   bool initially_hidden =
       base::FeatureList::IsEnabled(features::kGlicContentsInitiallyHidden);
-  if (GlicKeyedService::IsNoWebviewEnabled(profile_)) {
-    return std::make_unique<GlicNoWebviewContentsManager>(profile_, enabling_,
-                                                          initially_hidden);
-  }
-  return std::make_unique<GlicWebUIContentsManager>(profile_, initially_hidden);
+  return std::make_unique<GlicWebContentsManagerImpl>(profile_, enabling_,
+                                                      initially_hidden);
 }
 
 void GlicWebContentsWarmingPool::Clear(ClearReason reason) {
@@ -439,15 +436,8 @@ GlicWebContentsWarmingPool::GetWarmedContainerForTesting() const {
   return warmed_container_.get();
 }
 
-std::optional<GlicWebContentsWarmingPool::WarmedWebContents>
-GlicWebContentsWarmingPool::GetWarmedWebContents() const {
-  if (!warmed_container_) {
-    return std::nullopt;
-  }
-  return WarmedWebContents{
-      .webui_contents = warmed_container_->webui_contents(),
-      .guest_contents = warmed_container_->guest_contents(),
-  };
+content::WebContents* GlicWebContentsWarmingPool::GetWarmedWebContents() const {
+  return warmed_container_ ? warmed_container_->guest_contents() : nullptr;
 }
 
 }  // namespace glic

@@ -420,6 +420,8 @@ struct AIHubBadgeActiveWindowsData : public base::SupportsUserData::Data {
 
   self.viewController.dispatcher = nil;
   self.viewController.geminiHandler = nil;
+  self.viewController.profilePrefs = nullptr;
+  self.viewController.tracker = nullptr;
   self.viewController = nil;
   [self.mediator disconnect];
   self.mediator.templateURLService = nil;
@@ -695,7 +697,7 @@ struct AIHubBadgeActiveWindowsData : public base::SupportsUserData::Data {
       FullscreenController::FromBrowser(self.browser);
   fullscreenController->EnterForceFullscreenMode(
       /* insets_update_enabled */ true,
-      FullscreenModeTransitionTrigger::kForcedByUser);
+      FullscreenModeTransitionTrigger::kForcedByHideToolbars);
 }
 
 #pragma mark - LocationBarBadgeCommands

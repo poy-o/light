@@ -75,6 +75,7 @@ import org.chromium.chrome.browser.ui.side_ui.SideUiObserver;
 import org.chromium.chrome.browser.ui.side_ui.SideUiStateProvider;
 import org.chromium.chrome.browser.ui.theme.BrandedColorScheme;
 import org.chromium.chrome.browser.ui.vertical_tabs.VerticalTabUtils;
+import org.chromium.components.embedder_support.util.UrlConstants;
 import org.chromium.components.embedder_support.util.UrlUtilities;
 import org.chromium.components.metrics.OmniboxEventProtosIntDef.PageClassification;
 import org.chromium.components.omnibox.AutocompleteInput;
@@ -187,6 +188,7 @@ class AutocompleteMediator
     private final Callback<Boolean> mOnShouldAutocompleteChanged = state -> onInputChanged();
     private final Callback<@AutocompleteState Integer> mOnAutocompleteStateChanged =
             this::onAutocompleteStateChanged;
+    private @AutocompleteState int mLastAutocompleteState = AutocompleteState.DISABLED;
     private final NonNullObservableSupplier<Boolean> mUrlTextWrappingSupplier;
     private final Callback<Boolean> mOnUrlTextWrappingChanged = _ -> onUrlTextWrappingChanged();
 
@@ -296,7 +298,7 @@ class AutocompleteMediator
         mLifecycleDispatcher.register(this);
         Activity activity = windowAndroid.getActivity().get();
         mActivityWindowFocused =
-                isXiaomiDevice() || (activity != null && activity.hasWindowFocus());
+                hasUnreliableTopResumedSignal() || (activity != null && activity.hasWindowFocus());
         mDeferredIMEWindowInsetApplicationCallback = deferredIMEWindowInsetApplicationCallback;
         mUiOverrides = uiOverrides;
         mUiOverrides
@@ -529,6 +531,9 @@ class AutocompleteMediator
         setFuseboxAttachmentModelList(mSessionState.getFuseboxAttachmentModelList());
         mNavigationPrefetcher.beginInput();
 
+        boolean shouldArmFocusToImeMetric =
+                mAutocompleteInput != null
+                        && mAutocompleteInput.getAutocompleteState() == AutocompleteState.ENABLED;
         if (!alreadyInInput) {
             // Propagate the information about omnibox session state change to all the processors
             // first.
@@ -541,11 +546,14 @@ class AutocompleteMediator
 
             updateModel();
 
-            mDeferredIMEWindowInsetApplicationCallback.attach(mWindowAndroid);
+            mDeferredIMEWindowInsetApplicationCallback.attach(
+                    mWindowAndroid, shouldArmFocusToImeMetric);
 
             dismissDeleteDialog(DialogDismissalCause.DISMISSED_BY_NATIVE);
 
             mOmniboxFocusResultedInNavigation = false;
+        } else if (!shouldArmFocusToImeMetric) {
+            mDeferredIMEWindowInsetApplicationCallback.cancelFocusToImeAnimationMetric();
         }
 
         if (mAutocompleteInput == null) return;
@@ -685,6 +693,7 @@ class AutocompleteMediator
         }
         mAutocompleteInput = input;
         if (mAutocompleteInput != null) {
+            mLastAutocompleteState = mAutocompleteInput.getAutocompleteState();
             mAutocompleteInput
                     .getRequestTypeSupplier()
                     .addSyncObserver(mOnAutocompleteRequestTypeChanged);
@@ -703,6 +712,8 @@ class AutocompleteMediator
             mAutocompleteInput
                     .getAutocompleteStateSupplier()
                     .addSyncObserver(mOnAutocompleteStateChanged);
+        } else {
+            mLastAutocompleteState = AutocompleteState.DISABLED;
         }
     }
 
@@ -847,7 +858,9 @@ class AutocompleteMediator
     @Override
     public void onSuggestionTouchDown(
             AutocompleteMatch suggestion, int matchIndex, long eventTime) {
-        if (!isInInputSession()) return;
+        if (!isInInputSession() || !mAutocompleteInput.isConventionalRequestType()) {
+            return;
+        }
         mNavigationPrefetcher.onNavigationLikely(
                 mAutocomplete,
                 mSessionState.getContextualTasksWebContents(),
@@ -1484,10 +1497,21 @@ class AutocompleteMediator
     }
 
     private void onAutocompleteStateChanged(@AutocompleteState int state) {
+        @AutocompleteState int previousState = mLastAutocompleteState;
+        mLastAutocompleteState = state;
         if (state == AutocompleteState.ENABLED) {
+            // Only re-arm when exiting STANDBY_NO_FOCUS (which subsequently requests UrlBar focus
+            // and the soft IME). STANDBY -> ENABLED transitions (e.g. hardware-keyboard typing,
+            // arrow navigation, enterAiMode()) do not request the soft IME.
+            if (previousState == AutocompleteState.STANDBY_NO_FOCUS) {
+                mDeferredIMEWindowInsetApplicationCallback.armFocusToImeAnimationMetric();
+            }
             onInputChanged();
-        } else if (state == AutocompleteState.STANDBY) {
-            stopAutocomplete(AutocompleteStopReason.CLOBBERED);
+        } else {
+            mDeferredIMEWindowInsetApplicationCallback.cancelFocusToImeAnimationMetric();
+            if (state == AutocompleteState.STANDBY) {
+                stopAutocomplete(AutocompleteStopReason.CLOBBERED);
+            }
         }
     }
 
@@ -1609,7 +1633,8 @@ class AutocompleteMediator
                     eventTime,
                     openInNewTab,
                     openInNewWindow,
-                    openInBackground);
+                    openInBackground,
+                    text);
         }
     }
 
@@ -1628,6 +1653,30 @@ class AutocompleteMediator
     private static boolean canLoadPastedMatchWithoutReview(AutocompleteMatch match) {
         GURL url = match.getUrl();
         return url.isValid() && UrlUtilities.isHttpOrHttps(url);
+    }
+
+    /**
+     * Returns whether the user typed an explicit http:// URL and is opening the URL as typed. This
+     * matches AutocompleteInput::typed_url_had_http_scheme() as used by OmniboxEditModel on
+     * Desktop.
+     *
+     * <p>The URL scheme alone is not enough. The omnibox does not add https:// to input without a
+     * scheme, so typing "example.com" also gives an http:// URL_WHAT_YOU_TYPED match.
+     *
+     * @param match The match being opened.
+     * @param url The URL of the match.
+     * @param inputText The text that the user typed or pasted.
+     */
+    private static boolean isTypedExplicitHttpUrl(
+            AutocompleteMatch match, GURL url, String inputText) {
+        return match.getType() == OmniboxSuggestionType.URL_WHAT_YOU_TYPED
+                && UrlConstants.HTTP_SCHEME.equals(url.getScheme())
+                && inputText.regionMatches(
+                        /* ignoreCase= */ true,
+                        /* toffset= */ 0,
+                        UrlConstants.HTTP_URL_PREFIX,
+                        /* ooffset= */ 0,
+                        UrlConstants.HTTP_URL_PREFIX.length());
     }
 
     /**
@@ -1657,14 +1706,16 @@ class AutocompleteMediator
                 inputStart,
                 openInNewTab,
                 openInNewWindow,
-                openInBackground);
+                openInBackground,
+                urlText);
     }
 
     /**
      * Handles the IME signal for a touch-down on its action key (e.g. Go/Search), sent before the
      * key is released. Prefetches the default match, only if the current suggestions were computed
-     * for the current Omnibox text. Stale suggestions (e.g. when the latest keystroke has not been
-     * processed by autocomplete yet) and zero-prefix suggestions are not prefetched.
+     * for the current Omnibox text in a conventional search request. Non-conventional requests,
+     * stale suggestions (e.g. when the latest keystroke has not been processed by autocomplete yet)
+     * and zero-prefix suggestions are not prefetched.
      *
      * @param downTimeMs The validated touch-down time in the uptimeMillis time base, or {@code
      *     null} if the IME did not provide a valid timestamp.
@@ -1685,6 +1736,7 @@ class AutocompleteMediator
                 mSessionState.getContextualTasksWebContents(),
                 downTimeMs,
                 mAutocompleteInput.isInZeroPrefixContext(),
+                mAutocompleteInput.isConventionalRequestType(),
                 defaultMatchForCurrentText);
     }
 
@@ -1699,7 +1751,11 @@ class AutocompleteMediator
     void prefetchDefaultMatch(
             long eventTime, @NavigationPredictor.EnumType int navigationPredictor) {
         AutocompleteMatch defaultMatch = getDefaultMatch();
-        if (defaultMatch == null || !isInInputSession()) return;
+        if (defaultMatch == null
+                || !isInInputSession()
+                || !mAutocompleteInput.isConventionalRequestType()) {
+            return;
+        }
         mNavigationPrefetcher.onNavigationLikely(
                 mAutocomplete,
                 mSessionState.getContextualTasksWebContents(),
@@ -1751,6 +1807,8 @@ class AutocompleteMediator
      * @param openInNewWindow Whether the URL will be loaded in a new window. If {@code true}, the
      *     URL will be loaded in a new window. If {@code false}, The URL will be loaded in the
      *     current window.
+     *     <p>The current {@link AutocompleteInput} text is used as the text that produced {@code
+     *     suggestion}.
      */
     @VisibleForTesting
     /* package */ void loadUrlForOmniboxMatch(
@@ -1762,6 +1820,33 @@ class AutocompleteMediator
             boolean openInNewWindow,
             boolean openInBackground) {
         if (!isInInputSession()) return;
+        loadUrlForOmniboxMatch(
+                matchIndex,
+                suggestion,
+                url,
+                inputStart,
+                openInNewTab,
+                openInNewWindow,
+                openInBackground,
+                assumeNonNull(mAutocompleteInput).getTextForAutocomplete());
+    }
+
+    /**
+     * Same as above, with the text that produced {@code suggestion}. Use it when that text may not
+     * be the current {@link AutocompleteInput} text, e.g. for pasted text.
+     *
+     * @param inputText The text that the user typed or pasted.
+     */
+    private void loadUrlForOmniboxMatch(
+            int matchIndex,
+            AutocompleteMatch suggestion,
+            GURL url,
+            long inputStart,
+            boolean openInNewTab,
+            boolean openInNewWindow,
+            boolean openInBackground,
+            String inputText) {
+        if (!isInInputSession()) return;
 
         try (TraceEvent e = TraceEvent.scoped("AutocompleteMediator.loadUrlFromOmniboxMatch")) {
             OmniboxMetrics.recordFocusToOpenTime(
@@ -1769,6 +1854,10 @@ class AutocompleteMediator
                             - assumeNonNull(mAutocompleteInput).getUrlFocusTime());
 
             mOmniboxFocusResultedInNavigation = true;
+
+            // Check the match URL before updateSuggestionUrlIfNeeded() rewrites it.
+            final boolean urlTypedWithHttpScheme =
+                    isTypedExplicitHttpUrl(suggestion, url, inputText);
 
             url = updateSuggestionUrlIfNeeded(suggestion, url);
 
@@ -1803,7 +1892,8 @@ class AutocompleteMediator
                                 openInNewTab,
                                 openInNewWindow,
                                 openInBackground,
-                                finalTransition);
+                                finalTransition,
+                                urlTypedWithHttpScheme);
                     };
 
             adjustGurlForRequestType(url, onUrlReady);
@@ -1864,7 +1954,8 @@ class AutocompleteMediator
             boolean openInNewTab,
             boolean openInNewWindow,
             boolean openInBackground,
-            int transition) {
+            int transition,
+            boolean urlTypedWithHttpScheme) {
         try (TraceEvent e =
                 TraceEvent.scoped("AutocompleteMediator.finishLoadUrlForOmniboxMatch")) {
             if (suggestion.isExtensionMatch()) {
@@ -1920,6 +2011,7 @@ class AutocompleteMediator
                             .setIsRecentlyClosedTab(
                                     suggestion.getType()
                                             == OmniboxSuggestionType.RECENTLY_CLOSED_TAB)
+                            .setUrlTypedWithHttpScheme(urlTypedWithHttpScheme)
                             .build());
 
             mHandler.post(this::finishInteraction);
@@ -1943,7 +2035,6 @@ class AutocompleteMediator
         final @Nullable AutocompleteController autocomplete;
 
         if (!isInInputSession()) {
-            if (!OmniboxFeatures.sOmniboxSessionlessVoiceSearch.isEnabled()) return;
             if (fallbackProfile == null) return;
             profile = fallbackProfile;
             autocomplete = AutocompleteController.getForProfile(profile);
@@ -2397,7 +2488,7 @@ class AutocompleteMediator
 
     @Override
     public void onTopResumedActivityChanged(boolean isTopResumedActivity) {
-        if (isXiaomiDevice()) return;
+        if (hasUnreliableTopResumedSignal()) return;
 
         mActivityWindowFocused = isTopResumedActivity;
         boolean showSuggestionsContainer = isTopResumedActivity;
@@ -2455,12 +2546,14 @@ class AutocompleteMediator
     }
 
     /**
-     * Returns whether the current device is manufactured by Xiaomi, where {@link
-     * Activity#onTopResumedActivityChanged(boolean)} is unreliable and can prevent the Omnibox
-     * suggestions list from showing up (https://crbug.com/553658291).
+     * Returns whether the current device is known to have unreliable {@link
+     * Activity#onTopResumedActivityChanged(boolean)} signaling (Xiaomi and vivo devices), which can
+     * prevent the Omnibox suggestions list from showing up (https://crbug.com/553658291,
+     * https://crbug.com/590200905).
      */
-    private static boolean isXiaomiDevice() {
-        return "xiaomi".equalsIgnoreCase(Build.MANUFACTURER);
+    private static boolean hasUnreliableTopResumedSignal() {
+        return "xiaomi".equalsIgnoreCase(Build.MANUFACTURER)
+                || "vivo".equalsIgnoreCase(Build.MANUFACTURER);
     }
 
     private boolean hasAttachments() {

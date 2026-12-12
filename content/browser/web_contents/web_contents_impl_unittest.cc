@@ -4,13 +4,16 @@
 
 #include <stdint.h>
 
+#include <memory>
 #include <tuple>
 #include <utility>
 
 #include "base/check.h"
 #include "base/command_line.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
+#include "base/functional/function_ref.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
@@ -29,6 +32,7 @@
 #include "components/input/native_web_keyboard_event.h"
 #include "content/browser/media/audio_stream_monitor.h"
 #include "content/browser/media/media_web_contents_observer.h"
+#include "content/browser/permissions/permission_controller_impl.h"
 #include "content/browser/renderer_host/navigation_entry_impl.h"
 #include "content/browser/renderer_host/navigator.h"
 #include "content/browser/renderer_host/render_frame_host_impl.h"
@@ -40,6 +44,7 @@
 #include "content/common/content_navigation_policy.h"
 #include "content/common/features.h"
 #include "content/common/frame.mojom.h"
+#include "content/public/browser/browser_plugin_guest_manager.h"
 #include "content/public/browser/child_process_security_policy.h"
 #include "content/public/browser/content_browser_client.h"
 #include "content/public/browser/context_menu_params.h"
@@ -56,11 +61,11 @@
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_ui_controller.h"
 #include "content/public/browser/webui_config.h"
-#include "content/public/browser/webui_config_map.h"
 #include "content/public/common/bindings_policy.h"
 #include "content/public/common/content_constants.h"
 #include "content/public/common/content_features.h"
 #include "content/public/common/drop_data.h"
+#include "content/public/common/page_visibility_state.h"
 #include "content/public/common/url_constants.h"
 #include "content/public/common/url_utils.h"
 #include "content/public/test/back_forward_cache_util.h"
@@ -79,8 +84,10 @@
 #include "content/test/test_render_view_host.h"
 #include "content/test/test_render_widget_host.h"
 #include "content/test/test_web_contents.h"
+#include "mojo/public/cpp/bindings/associated_receiver.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/receiver.h"
+#include "mojo/public/cpp/bindings/remote.h"
 #include "net/base/net_errors.h"
 #include "net/base/network_handle.h"
 #include "net/test/cert_test_util.h"
@@ -97,6 +104,7 @@
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/blink/public/common/scheme_registry.h"
 #include "third_party/blink/public/common/security/protocol_handler_security_level.h"
+#include "third_party/blink/public/mojom/context_menu/context_menu.mojom.h"
 #include "third_party/blink/public/mojom/frame/fullscreen.mojom.h"
 #include "third_party/blink/public/mojom/image_downloader/image_downloader.mojom.h"
 #include "third_party/blink/public/mojom/mediastream/media_stream.mojom.h"
@@ -115,6 +123,10 @@
 #include "url/gurl.h"
 #include "url/url_constants.h"
 #include "url/url_util.h"
+
+#if BUILDFLAG(IS_ANDROID)
+#include "ui/android/view_android.h"
+#endif
 
 namespace content {
 namespace {
@@ -255,6 +267,9 @@ class MockWebContentsDelegate : public WebContentsDelegate {
   MOCK_METHOD(bool,
               PreHandleGestureEvent,
               (WebContents*, const blink::WebGestureEvent&));
+  MOCK_METHOD(bool,
+              HandleKeyboardEvent,
+              (WebContents*, const input::NativeWebKeyboardEvent&));
   blink::ProtocolHandlerSecurityLevel GetProtocolHandlerSecurityLevel(
       RenderFrameHost*) override {
     return security_level_;
@@ -2422,62 +2437,114 @@ void HideOrOccludeWithCapturerTest(WebContentsImpl* contents,
   EXPECT_FALSE(view->is_occluded());
 }
 
-}  // namespace
-
-// Tests that when
-// WebUIConfig::ShouldKeepVisibleUntilFirstVisuallyNonEmptyPaint() is true, the
-// WebContents's visibility will not be OCCLUDED until the first visually
-// non-empty paint.
-class KeepVisibleWebUIConfig : public WebUIConfig {
+class VisibilityRecordingObserver : public WebContentsObserver {
  public:
-  KeepVisibleWebUIConfig() : WebUIConfig("chrome", "keep-visible") {}
-  bool ShouldKeepVisibleUntilFirstVisuallyNonEmptyPaint() override {
-    return true;
+  explicit VisibilityRecordingObserver(WebContents* web_contents)
+      : WebContentsObserver(web_contents) {}
+
+  void OnVisibilityWillChange(Visibility new_visibility) override {
+    ++will_change_count_;
   }
-  std::unique_ptr<WebUIController> CreateWebUIController(
-      WebUI* web_ui,
-      const GURL& url) override {
-    return std::make_unique<WebUIController>(web_ui);
+  void OnVisibilityChanged(Visibility visibility) override {
+    changed_visibilities_.push_back(visibility);
   }
+
+  int will_change_count() const { return will_change_count_; }
+  const std::vector<Visibility>& changed_visibilities() const {
+    return changed_visibilities_;
+  }
+
+ private:
+  int will_change_count_ = 0;
+  std::vector<Visibility> changed_visibilities_;
 };
 
-TEST_F(WebContentsImplTest, KeepVisibleUntilFirstVisuallyNonEmptyPaint) {
+}  // namespace
+
+TEST_F(WebContentsImplTest, KeepPageVisible) {
   TestRenderWidgetHostView* view = static_cast<TestRenderWidgetHostView*>(
       contents()->GetRenderWidgetHostView());
+  VisibilityRecordingObserver observer(contents());
 
-  // Test WebContents always start visible.
-  EXPECT_TRUE(view->is_showing());
+  // Before first show (`did_first_set_visible_ == false`, default
+  // `initially_hidden == false`), acquiring and releasing the handle does not
+  // emit visibility notifications.
+  {
+    auto pre_show_handle = contents()->KeepPageVisible();
+    EXPECT_EQ(0, observer.will_change_count());
+    EXPECT_TRUE(observer.changed_visibilities().empty());
+  }
+  EXPECT_EQ(0, observer.will_change_count());
+  EXPECT_TRUE(observer.changed_visibilities().empty());
 
-  WebUIConfigMap::GetInstance().AddWebUIConfig(
-      std::make_unique<KeepVisibleWebUIConfig>());
-
-  const GURL kGURL("chrome://keep-visible/");
-  NavigationSimulator::NavigateAndCommitFromBrowser(contents(), kGURL);
-
-  // WebContents must be made visible once before its visibility can be changed.
+  // First show establishes `did_first_set_visible_`.
   contents()->UpdateWebContentsVisibility(Visibility::VISIBLE);
-  EXPECT_TRUE(view->is_showing());
+  EXPECT_TRUE(view->IsShowing());
   EXPECT_FALSE(view->is_occluded());
 
-  contents()->UpdateWebContentsVisibility(Visibility::OCCLUDED);
-  // Still showing and NOT occluded, because it hasn't painted yet.
-  EXPECT_TRUE(view->is_showing());
-  EXPECT_FALSE(view->is_occluded());
-  // The visibility of WebContents is OCCLUDED, but the actual one passed
-  // down and returned by GetVisibility is VISIBLE because of our check.
-  EXPECT_EQ(Visibility::VISIBLE, contents()->GetVisibility());
+  // Reset the last active time to a known value because the test clock is
+  // frozen.
+  contents()->last_active_time_ticks_ = base::TimeTicks();
 
-  // Simulate first non-empty paint.
-  main_test_rfh()->GetPage().OnFirstVisuallyNonEmptyPaint();
+  // While held across OCCLUDED, real visibility is preserved and delivered to
+  // observers, capture state stays false, last active time is unchanged, and
+  // the page and view stay visible.
+  auto handle1 = contents()->KeepPageVisible();
+  EXPECT_FALSE(contents()->IsBeingCaptured());
+  EXPECT_FALSE(contents()->IsBeingVisiblyCaptured());
 
-  // Now an occlusion update should actually occlude.
   contents()->UpdateWebContentsVisibility(Visibility::OCCLUDED);
-  EXPECT_TRUE(view->is_showing());
-  EXPECT_TRUE(view->is_occluded());
   EXPECT_EQ(Visibility::OCCLUDED, contents()->GetVisibility());
+  EXPECT_THAT(observer.changed_visibilities(),
+              testing::ElementsAre(Visibility::VISIBLE, Visibility::OCCLUDED));
+  EXPECT_EQ(PageVisibilityState::kVisible,
+            contents()->GetPageVisibilityState());
+  EXPECT_FALSE(contents()->IsHidden());
+  EXPECT_TRUE(view->IsShowing());
+  EXPECT_FALSE(view->is_occluded());
+  EXPECT_TRUE(contents()->GetLastActiveTimeTicks().is_null());
 
-  // Cleanup WebUIConfigMap.
-  WebUIConfigMap::GetInstance().RemoveConfig(kGURL);
+  // Nested handles are ref-counted; releasing the last one reapplies OCCLUDED.
+  auto handle2 = contents()->KeepPageVisible();
+  handle1.RunAndReset();
+  EXPECT_EQ(PageVisibilityState::kVisible,
+            contents()->GetPageVisibilityState());
+  EXPECT_TRUE(view->IsShowing());
+
+  handle2.RunAndReset();
+  EXPECT_EQ(Visibility::OCCLUDED, contents()->GetVisibility());
+  EXPECT_EQ(PageVisibilityState::kHidden, contents()->GetPageVisibilityState());
+  EXPECT_TRUE(contents()->IsHidden());
+  EXPECT_TRUE(view->is_occluded());
+  EXPECT_TRUE(view->host()->IsHidden());
+
+  // Acquiring while already HIDDEN immediately reveals the page and view
+  // without changing GetVisibility(); releasing after returning to VISIBLE
+  // keeps the view showing.
+  contents()->UpdateWebContentsVisibility(Visibility::HIDDEN);
+  EXPECT_FALSE(view->IsShowing());
+
+  auto handle3 = contents()->KeepPageVisible();
+  EXPECT_EQ(Visibility::HIDDEN, contents()->GetVisibility());
+  EXPECT_EQ(PageVisibilityState::kVisible,
+            contents()->GetPageVisibilityState());
+  EXPECT_FALSE(contents()->IsHidden());
+  EXPECT_TRUE(view->IsShowing());
+
+  contents()->UpdateWebContentsVisibility(Visibility::VISIBLE);
+  handle3.RunAndReset();
+  EXPECT_EQ(Visibility::VISIBLE, contents()->GetVisibility());
+  EXPECT_EQ(PageVisibilityState::kVisible,
+            contents()->GetPageVisibilityState());
+  EXPECT_TRUE(view->IsShowing());
+}
+
+TEST_F(WebContentsImplTest, KeepPageVisibleOutlivesWebContents) {
+  std::unique_ptr<TestWebContents> web_contents(
+      TestWebContents::Create(browser_context(), nullptr));
+  auto handle = web_contents->KeepPageVisible();
+  web_contents.reset();
+  handle.RunAndReset();
 }
 
 TEST_F(WebContentsImplTest, HideWithCapturer) {
@@ -3274,6 +3341,10 @@ class TestJavaScriptDialogManager : public JavaScriptDialogManager,
 
   size_t reset_count() { return reset_count_; }
 
+  void set_on_cancel_dialogs(base::RepeatingClosure callback) {
+    on_cancel_dialogs_ = std::move(callback);
+  }
+
   // WebContentsDelegate
 
   JavaScriptDialogManager* GetJavaScriptDialogManager(
@@ -3308,10 +3379,41 @@ class TestJavaScriptDialogManager : public JavaScriptDialogManager,
     if (reset_state) {
       ++reset_count_;
     }
+    if (on_cancel_dialogs_) {
+      on_cancel_dialogs_.Run();
+    }
   }
 
  private:
   size_t reset_count_ = 0;
+  base::RepeatingClosure on_cancel_dialogs_;
+};
+
+class StubBrowserPluginGuestManager : public BrowserPluginGuestManager {
+ public:
+  explicit StubBrowserPluginGuestManager(WebContents* guest) : guest_(guest) {}
+
+  bool ForEachGuest(WebContents* owner_web_contents,
+                    base::FunctionRef<bool(WebContents*)> fn) override {
+    return fn(guest_);
+  }
+
+ private:
+  raw_ptr<WebContents> guest_;
+};
+
+class GuestManagerTestBrowserContext : public TestBrowserContext {
+ public:
+  void set_guest_manager(BrowserPluginGuestManager* guest_manager) {
+    guest_manager_ = guest_manager;
+  }
+
+  BrowserPluginGuestManager* GetGuestManager() override {
+    return guest_manager_;
+  }
+
+ private:
+  raw_ptr<BrowserPluginGuestManager> guest_manager_ = nullptr;
 };
 
 }  // namespace
@@ -3341,6 +3443,70 @@ TEST_F(WebContentsImplTest, ResetJavaScriptDialogOnUserNavigate) {
   } else {
     EXPECT_EQ(1u, dialog_manager.reset_count());
   }
+
+  contents()->SetDelegate(nullptr);
+}
+
+TEST_F(WebContentsImplTest,
+       CancelActiveAndPendingDialogsPreventsWebContentsDestruction) {
+  TestJavaScriptDialogManager dialog_manager;
+  dialog_manager.set_on_cancel_dialogs(
+      base::BindLambdaForTesting([this] { DeleteContents(); }));
+  contents()->SetDelegate(&dialog_manager);
+  contents()->RunJavaScriptDialog(
+      main_test_rfh(), u"msg", u"", JAVASCRIPT_DIALOG_TYPE_ALERT,
+      /*disable_third_party_subframe_suppresion=*/false, base::DoNothing());
+
+  EXPECT_CHECK_DEATH_WITH(contents()->CancelActiveAndPendingDialogs(),
+                          "prevent_destruction_");
+
+  contents()->SetDelegate(nullptr);
+}
+
+TEST_F(WebContentsImplTest,
+       CancelGuestDialogsPreventsEmbedderWebContentsDestruction) {
+  GuestManagerTestBrowserContext guest_browser_context;
+  std::unique_ptr<TestWebContents> embedder =
+      TestWebContents::Create(&guest_browser_context, nullptr);
+  std::unique_ptr<TestWebContents> guest =
+      TestWebContents::Create(&guest_browser_context, nullptr);
+  StubBrowserPluginGuestManager guest_manager(guest.get());
+  guest_browser_context.set_guest_manager(&guest_manager);
+  embedder->CreateBrowserPluginEmbedderIfNecessary();
+
+  // Only the guest has a dialog so `embedder->CancelDialogManagerDialogs()`
+  // returns early and `CancelActiveAndPendingDialogs()`'s own guard is tested.
+  TestJavaScriptDialogManager guest_dialog_manager;
+  guest_dialog_manager.set_on_cancel_dialogs(
+      base::BindLambdaForTesting([&] { embedder.reset(); }));
+  guest->SetDelegate(&guest_dialog_manager);
+  guest->RunJavaScriptDialog(
+      guest->GetPrimaryMainFrame(), u"msg", u"", JAVASCRIPT_DIALOG_TYPE_ALERT,
+      /*disable_third_party_subframe_suppresion=*/false, base::DoNothing());
+
+  EXPECT_CHECK_DEATH_WITH(embedder->CancelActiveAndPendingDialogs(),
+                          "prevent_destruction_");
+
+  guest->SetDelegate(nullptr);
+  guest_browser_context.set_guest_manager(nullptr);
+}
+
+TEST_F(WebContentsImplTest,
+       CommitPendingCancelModalDialogsPreventsWebContentsDestruction) {
+  NavigationSimulator::NavigateAndCommitFromBrowser(contents(),
+                                                    GURL("http://a.test/"));
+
+  TestJavaScriptDialogManager dialog_manager;
+  dialog_manager.set_on_cancel_dialogs(
+      base::BindLambdaForTesting([this] { DeleteContents(); }));
+  contents()->SetDelegate(&dialog_manager);
+  contents()->RunJavaScriptDialog(
+      main_test_rfh(), u"msg", u"", JAVASCRIPT_DIALOG_TYPE_ALERT,
+      /*disable_third_party_subframe_suppresion=*/false, base::DoNothing());
+
+  EXPECT_CHECK_DEATH_WITH(NavigationSimulator::NavigateAndCommitFromBrowser(
+                              contents(), GURL("http://b.test/")),
+                          "prevent_destruction_");
 
   contents()->SetDelegate(nullptr);
 }
@@ -3412,8 +3578,159 @@ TEST_F(WebContentsImplTest, HandleContextMenuDelegate) {
       .WillOnce(::testing::Return(true));
 
   ContextMenuParams params;
-  contents()->ShowContextMenu(main_rfh, mojo::NullAssociatedRemote(), params);
+  contents()->ShowContextMenu(main_rfh, mojo::NullAssociatedRemote(), params,
+                              /*coords_transformed_to_root=*/true);
 
+  contents()->SetDelegate(nullptr);
+}
+
+namespace {
+
+class TestContextMenuClient : public blink::mojom::ContextMenuClient {
+ public:
+  TestContextMenuClient() = default;
+  ~TestContextMenuClient() override = default;
+
+  mojo::PendingAssociatedRemote<blink::mojom::ContextMenuClient>
+  BindNewEndpointAndPassDedicatedRemote() {
+    receiver_.reset();
+    closed_ = false;
+    return receiver_.BindNewEndpointAndPassDedicatedRemote();
+  }
+
+  // blink::mojom::ContextMenuClient:
+  void CustomContextMenuAction(uint32_t action) override {}
+
+  void ContextMenuClosed(const GURL& link_followed) override { closed_ = true; }
+
+  void FlushForTesting() { receiver_.FlushForTesting(); }
+
+  bool closed() const { return closed_; }
+
+ private:
+  mojo::AssociatedReceiver<blink::mojom::ContextMenuClient> receiver_{this};
+  bool closed_ = false;
+};
+
+}  // namespace
+
+TEST_F(WebContentsImplTest, ShowContextMenuPermissionExclusionArea) {
+  MockWebContentsDelegate delegate;
+  contents()->SetDelegate(&delegate);
+
+  TestRenderFrameHost& main_rfh = *main_test_rfh();
+  auto* permission_controller =
+      PermissionControllerImpl::FromBrowserContext(browser_context());
+  TestContextMenuClient client;
+
+  // When container bounds are empty while an exclusion area is active, fail
+  // closed and suppress the context menu.
+  ASSERT_TRUE(contents()->GetContainerBounds().IsEmpty());
+  permission_controller->set_exclusion_area_bounds_for_tests(
+      gfx::Rect(50, 50, 200, 200));
+  EXPECT_CALL(delegate, HandleContextMenu(::testing::_, ::testing::_)).Times(0);
+  ContextMenuParams empty_bounds_params;
+  empty_bounds_params.x = 400;
+  empty_bounds_params.y = 300;
+  contents()->ShowContextMenu(main_rfh,
+                              client.BindNewEndpointAndPassDedicatedRemote(),
+                              empty_bounds_params,
+                              /*coords_transformed_to_root=*/true);
+  client.FlushForTesting();
+  EXPECT_TRUE(client.closed());
+
+#if BUILDFLAG(IS_ANDROID)
+  ui::ViewAndroid* native_view = contents()->GetNativeView();
+  ASSERT_TRUE(native_view);
+  native_view->SetLayoutForTesting(0, 0, 800, 600);
+#else
+  contents()->Resize(gfx::Rect(0, 0, 800, 600));
+#endif
+  gfx::Rect client_area = contents()->GetContainerBounds();
+  ASSERT_FALSE(client_area.IsEmpty());
+  permission_controller->set_exclusion_area_bounds_for_tests(
+      gfx::Rect(client_area.x() + 50, client_area.y() + 50, 200, 200));
+
+  // A context menu request whose coordinates could not be mapped to root space
+  // while an exclusion area is active should be suppressed and notify the
+  // client.
+  EXPECT_CALL(delegate, HandleContextMenu(::testing::_, ::testing::_)).Times(0);
+  ContextMenuParams untransformed_params;
+  untransformed_params.x = 400;
+  untransformed_params.y = 300;
+  contents()->ShowContextMenu(main_rfh,
+                              client.BindNewEndpointAndPassDedicatedRemote(),
+                              untransformed_params,
+                              /*coords_transformed_to_root=*/false);
+  client.FlushForTesting();
+  EXPECT_TRUE(client.closed());
+
+  // A context menu request whose screen coordinates fall inside the active
+  // permission exclusion area should be suppressed and notify the client.
+  EXPECT_CALL(delegate, HandleContextMenu(::testing::_, ::testing::_)).Times(0);
+  ContextMenuParams intersecting_params;
+  intersecting_params.x = 100;
+  intersecting_params.y = 100;
+  contents()->ShowContextMenu(main_rfh,
+                              client.BindNewEndpointAndPassDedicatedRemote(),
+                              intersecting_params,
+                              /*coords_transformed_to_root=*/true);
+  client.FlushForTesting();
+  EXPECT_TRUE(client.closed());
+
+  // A context menu request with negative coordinates while an exclusion area
+  // is active should also be suppressed and notify the client.
+  EXPECT_CALL(delegate, HandleContextMenu(::testing::_, ::testing::_)).Times(0);
+  ContextMenuParams negative_params;
+  negative_params.x = 15;
+  negative_params.y = -40;
+  contents()->ShowContextMenu(
+      main_rfh, client.BindNewEndpointAndPassDedicatedRemote(), negative_params,
+      /*coords_transformed_to_root=*/true);
+  client.FlushForTesting();
+  EXPECT_TRUE(client.closed());
+
+  // A context menu request on the exclusive right/bottom container edge while
+  // an exclusion area is active should also be suppressed and notify the
+  // client (e.g., so it cannot slip past a full-container exclusion area).
+  EXPECT_CALL(delegate, HandleContextMenu(::testing::_, ::testing::_)).Times(0);
+  ContextMenuParams right_edge_params;
+  right_edge_params.x = client_area.width();
+  right_edge_params.y = 300;
+  contents()->ShowContextMenu(main_rfh,
+                              client.BindNewEndpointAndPassDedicatedRemote(),
+                              right_edge_params,
+                              /*coords_transformed_to_root=*/true);
+  client.FlushForTesting();
+  EXPECT_TRUE(client.closed());
+
+  // A context menu request from a hidden WebContents should be suppressed.
+  // WebContents must be marked visible once before its visibility can change.
+  contents()->UpdateWebContentsVisibility(Visibility::VISIBLE);
+  contents()->UpdateWebContentsVisibility(Visibility::HIDDEN);
+  ASSERT_EQ(Visibility::HIDDEN, contents()->GetVisibility());
+  EXPECT_CALL(delegate, HandleContextMenu(::testing::_, ::testing::_)).Times(0);
+  ContextMenuParams hidden_params;
+  hidden_params.x = 400;
+  hidden_params.y = 300;
+  contents()->ShowContextMenu(
+      main_rfh, client.BindNewEndpointAndPassDedicatedRemote(), hidden_params,
+      /*coords_transformed_to_root=*/true);
+  client.FlushForTesting();
+  EXPECT_TRUE(client.closed());
+  contents()->UpdateWebContentsVisibility(Visibility::VISIBLE);
+
+  // A context menu request outside the exclusion area should proceed.
+  EXPECT_CALL(delegate, HandleContextMenu(::testing::_, ::testing::_))
+      .WillOnce(::testing::Return(true));
+  ContextMenuParams safe_params;
+  safe_params.x = 400;
+  safe_params.y = 300;
+  contents()->ShowContextMenu(
+      main_rfh, client.BindNewEndpointAndPassDedicatedRemote(), safe_params,
+      /*coords_transformed_to_root=*/true);
+
+  permission_controller->set_exclusion_area_bounds_for_tests(std::nullopt);
   contents()->SetDelegate(nullptr);
 }
 
@@ -4269,15 +4586,24 @@ class ColorSchemeTestContentBrowserClient : public TestContentBrowserClient {
       WebContents* web_contents,
       SiteInstance& main_frame_site,
       blink::web_pref::WebPreferences* web_prefs) override {
+    ++override_count_;
     web_prefs->preferred_color_scheme = GetPreferredColorScheme(web_contents);
   }
 
   bool WebPreferencesNeedUpdateForColorRelatedStateChanges(
       WebContents& web_contents,
       const SiteInstance& main_frame_site) const override {
+    ++color_change_check_count_;
     return GetPreferredColorScheme(&web_contents) !=
            web_contents.GetOrCreateWebPreferences().preferred_color_scheme;
   }
+
+  int override_count() const { return override_count_; }
+  int color_change_check_count() const { return color_change_check_count_; }
+
+ private:
+  int override_count_ = 0;
+  mutable int color_change_check_count_ = 0;
 };
 
 }  // namespace
@@ -4370,6 +4696,30 @@ TEST_F(WebContentsImplTest,
                    .preferred_color_scheme ==
                blink::mojom::PreferredColorScheme::kLight;
   }));
+}
+
+TEST_F(WebContentsImplTest,
+       SetColorProviderSourceDoesNotEagerlyComputeWebPreferences) {
+  ColorSchemeTestContentBrowserClient browser_client;
+  ScopedContentBrowserClientSetting setting(&browser_client);
+
+  std::unique_ptr<WebContents> web_contents =
+      WebContentsTester::CreateTestWebContents(browser_context(), nullptr);
+
+  // Attaching a ColorProviderSource before WebPreferences have been computed
+  // must not eagerly compute them or query color-related change checks.
+  TestColorProviderSource dark_source;
+  dark_source.SetColorMode(ui::ColorProviderKey::ColorMode::kDark);
+  web_contents->SetColorProviderSource(&dark_source);
+  EXPECT_EQ(0, browser_client.override_count());
+  EXPECT_EQ(0, browser_client.color_change_check_count());
+
+  // The first GetOrCreateWebPreferences() computes them once with the attached
+  // source.
+  EXPECT_EQ(web_contents->GetOrCreateWebPreferences().preferred_color_scheme,
+            blink::mojom::PreferredColorScheme::kDark);
+  EXPECT_EQ(1, browser_client.override_count());
+  EXPECT_EQ(0, browser_client.color_change_check_count());
 }
 
 // Regression test: a re-entrant OnColorProviderChanged() during teardown must
@@ -4575,13 +4925,13 @@ TEST_F(WebContentsImplTest, RegisterFocusSelectionBoundsChanged) {
 }
 
 // The renderer-supplied selection bounding box is stored unclamped, but
-// GetTextSelectionBounds() is used to position UI, so the rect it returns must
-// lie inside the view even when the reported selection does not.
-TEST_F(WebContentsImplTest, GetTextSelectionBoundsIsClampedToView) {
+// GetTextSelectionBounds() is used to position UI, so it clips the selection
+// to the visible viewport and returns nullopt when completely offscreen.
+TEST_F(WebContentsImplTest, GetTextSelectionBoundsIsClippedToView) {
   TestRenderFrameHost* rfh = main_test_rfh();
   auto* view = static_cast<RenderWidgetHostViewBase*>(rfh->GetView());
   ASSERT_TRUE(view);
-  view->SetBounds(gfx::Rect(0, 0, 800, 600));
+  view->SetBounds(gfx::Rect(100, 50, 800, 600));
 
   // Fetching the manager through the view is what registers the view with it.
   TextInputManager* text_input_manager = view->GetTextInputManager();
@@ -4592,27 +4942,36 @@ TEST_F(WebContentsImplTest, GetTextSelectionBoundsIsClampedToView) {
   state.type = ui::TEXT_INPUT_TYPE_TEXT;
   text_input_manager->UpdateTextInputState(view, state);
 
-  // A bounding box whose large negative y places it above the top of the view.
   const gfx::Rect anchor_rect(8, 16, 0, 19);
+  const gfx::Vector2d offset = view->GetViewBounds().OffsetFromOrigin();
+
   const gfx::Rect out_of_view_bounding_box(200, -120, 40, 20);
   text_input_manager->SelectionBoundsChanged(
       view, anchor_rect, base::i18n::LEFT_TO_RIGHT, anchor_rect,
       base::i18n::LEFT_TO_RIGHT, out_of_view_bounding_box,
       /*is_anchor_first=*/true);
-
-  // The stored region keeps the unclamped extent.
   const TextInputManager::SelectionRegion* region =
       text_input_manager->GetSelectionRegion(view);
   ASSERT_TRUE(region);
   EXPECT_EQ(region->bounding_box, out_of_view_bounding_box);
+  EXPECT_FALSE(contents()->GetTextSelectionBounds(rfh).has_value());
 
-  // The bounds handed to callers are clamped into the view, then offset into
-  // screen coordinates.
-  const std::optional<gfx::Rect> bounds =
-      contents()->GetTextSelectionBounds(rfh);
-  ASSERT_TRUE(bounds.has_value());
-  const gfx::Vector2d offset = view->GetViewBounds().OffsetFromOrigin();
-  EXPECT_EQ(*bounds, gfx::Rect(gfx::Point(200, 0) + offset, gfx::Size(40, 20)));
+  const gfx::Rect partially_visible_box(200, -10, 40, 20);
+  text_input_manager->SelectionBoundsChanged(
+      view, anchor_rect, base::i18n::LEFT_TO_RIGHT, anchor_rect,
+      base::i18n::LEFT_TO_RIGHT, partially_visible_box,
+      /*is_anchor_first=*/true);
+  EXPECT_EQ(region->bounding_box, partially_visible_box);
+  EXPECT_EQ(contents()->GetTextSelectionBounds(rfh),
+            gfx::Rect(gfx::Point(200, 0) + offset, gfx::Size(40, 10)));
+
+  const gfx::Rect in_view_box(200, 100, 40, 20);
+  text_input_manager->SelectionBoundsChanged(
+      view, anchor_rect, base::i18n::LEFT_TO_RIGHT, anchor_rect,
+      base::i18n::LEFT_TO_RIGHT, in_view_box,
+      /*is_anchor_first=*/true);
+  EXPECT_EQ(contents()->GetTextSelectionBounds(rfh),
+            gfx::Rect(gfx::Point(200, 100) + offset, gfx::Size(40, 20)));
 }
 
 class WebContentsImplTestKeyboardEvents
@@ -4635,6 +4994,95 @@ TEST_P(WebContentsImplTestKeyboardEvents,
   contents()->DidReceiveInputEvent(
       contents()->GetRenderWidgetHostWithPageFocus(), event);
   EXPECT_TRUE(contents()->HasRecentInteraction());
+}
+
+TEST_F(WebContentsImplTest, HandleKeyboardEventIgnoredWhenNotVisible) {
+  MockWebContentsDelegate delegate;
+  contents()->SetDelegate(&delegate);
+
+  TestRenderWidgetHost* rwh = main_test_rfh()->GetRenderWidgetHost();
+  rwh->input_router()->MakeActive();
+  mojo::Remote<blink::mojom::WidgetInputHandler> widget_input_handler_remote;
+  MockWidgetInputHandler input_handler(
+      widget_input_handler_remote.BindNewPipeAndPassReceiver(),
+      mojo::NullRemote());
+  rwh->GetRenderInputRouter()->SetWidgetInputHandlerForTesting(
+      std::move(widget_input_handler_remote));
+  TestRenderWidgetHostView* view = static_cast<TestRenderWidgetHostView*>(
+      contents()->GetRenderWidgetHostView());
+  input::NativeWebKeyboardEvent event(blink::WebInputEvent::Type::kRawKeyDown,
+                                      blink::WebInputEvent::kNoModifiers,
+                                      base::TimeTicks::Now());
+
+  auto forward_and_get_dispatched = [&]() {
+    input_handler.GetAndResetDispatchedMessages();
+    rwh->ForwardKeyboardEvent(event);
+    base::RunLoop().RunUntilIdle();
+    return input_handler.GetAndResetDispatchedMessages();
+  };
+
+  // Visible WebContents forwards unprocessed keyboard event acks to its
+  // delegate.
+  contents()->UpdateWebContentsVisibility(Visibility::VISIBLE);
+  ASSERT_EQ(PageVisibilityState::kVisible,
+            contents()->GetPageVisibilityState());
+  {
+    MockWidgetInputHandler::MessageVector dispatched =
+        forward_and_get_dispatched();
+    ASSERT_EQ(1u, dispatched.size());
+    ASSERT_TRUE(dispatched[0]->ToEvent());
+    EXPECT_CALL(delegate, HandleKeyboardEvent(contents(), ::testing::_))
+        .WillOnce(::testing::Return(true));
+    dispatched[0]->ToEvent()->CallCallback(
+        blink::mojom::InputEventResultState::kNotConsumed);
+    base::RunLoop().RunUntilIdle();
+    testing::Mock::VerifyAndClearExpectations(&delegate);
+  }
+
+  // Hiding with a stay-hidden capturer (e.g. thumbnail capture during a tab
+  // switch) keeps the view painting in kHiddenButPainting so the
+  // RenderWidgetHost stays unhidden, but a delayed unprocessed keyboard event
+  // ack must not be forwarded to the delegate.
+  {
+    MockWidgetInputHandler::MessageVector dispatched =
+        forward_and_get_dispatched();
+    ASSERT_EQ(1u, dispatched.size());
+    ASSERT_TRUE(dispatched[0]->ToEvent());
+
+    auto capturer_handle = contents()->IncrementCapturerCount(
+        gfx::Size(), /*stay_hidden=*/true, /*stay_awake=*/false,
+        /*is_activity=*/false);
+    contents()->UpdateWebContentsVisibility(Visibility::HIDDEN);
+    ASSERT_EQ(Visibility::HIDDEN, contents()->GetVisibility());
+    ASSERT_EQ(PageVisibilityState::kHiddenButPainting,
+              contents()->GetPageVisibilityState());
+    ASSERT_TRUE(view->is_showing());
+    EXPECT_FALSE(rwh->IsHidden());
+
+    EXPECT_CALL(delegate, HandleKeyboardEvent(::testing::_, ::testing::_))
+        .Times(0);
+    dispatched[0]->ToEvent()->CallCallback(
+        blink::mojom::InputEventResultState::kNotConsumed);
+    base::RunLoop().RunUntilIdle();
+    testing::Mock::VerifyAndClearExpectations(&delegate);
+  }
+
+  // Showing the WebContents again resumes forwarding to the delegate.
+  contents()->UpdateWebContentsVisibility(Visibility::VISIBLE);
+  ASSERT_EQ(PageVisibilityState::kVisible,
+            contents()->GetPageVisibilityState());
+  {
+    MockWidgetInputHandler::MessageVector dispatched =
+        forward_and_get_dispatched();
+    ASSERT_EQ(1u, dispatched.size());
+    ASSERT_TRUE(dispatched[0]->ToEvent());
+    EXPECT_CALL(delegate, HandleKeyboardEvent(contents(), ::testing::_))
+        .WillOnce(::testing::Return(true));
+    dispatched[0]->ToEvent()->CallCallback(
+        blink::mojom::InputEventResultState::kNotConsumed);
+    base::RunLoop().RunUntilIdle();
+    testing::Mock::VerifyAndClearExpectations(&delegate);
+  }
 }
 
 TEST_F(WebContentsImplTest, ProcessSelectAudioOutputNoDelegate) {
@@ -4906,6 +5354,52 @@ TEST_F(WebContentsImplTest, ConstrainPopupBounds) {
             above_line_of_death);
 }
 
+TEST_F(WebContentsImplTest, ConstrainPopupBoundsWithAnchor) {
+  TestRenderWidgetHostView* view = static_cast<TestRenderWidgetHostView*>(
+      contents()->GetRenderWidgetHostView());
+  const int kLineOfDeath = 150;
+  view->SetBounds(gfx::Rect(50, kLineOfDeath, 800, 600));
+
+  const gfx::Rect work_area =
+      display::Screen::Get()->GetPrimaryDisplay().work_area();
+  ASSERT_GT(work_area.bottom(), kLineOfDeath + 200);
+
+  // A popup placed above an anchor near the bottom of the work area has its
+  // top clipped to the line of death while keeping its bottom at the anchor.
+  const gfx::Rect bottom_anchor(100, work_area.bottom() - 40, 200, 20);
+  const gfx::Rect above_bottom_anchor(100, 50, 200, bottom_anchor.y() - 50);
+  EXPECT_EQ(
+      contents()->ConstrainPopupBoundsInternal(above_bottom_anchor,
+                                               bottom_anchor),
+      gfx::Rect(100, kLineOfDeath, 200, bottom_anchor.y() - kLineOfDeath));
+
+  // A popup that extends past its anchor (e.g. placed beside the anchor when
+  // space is tight) is not clipped to the gap between the line of death and
+  // the anchor.
+  const gfx::Rect top_anchor(15, kLineOfDeath + 8, 50, 27);
+  const gfx::Rect beside_anchor(65, kLineOfDeath, 234, 252);
+  EXPECT_EQ(contents()->ConstrainPopupBoundsInternal(beside_anchor, top_anchor),
+            beside_anchor);
+  const gfx::Rect beside_anchor_above_lod(65, kLineOfDeath - 20, 234, 252);
+  EXPECT_EQ(contents()->ConstrainPopupBoundsInternal(beside_anchor_above_lod,
+                                                     top_anchor),
+            gfx::Rect(65, kLineOfDeath, 234, 252));
+
+  // When more space is available below the anchor than above it, an
+  // above-anchor popup is shifted down rather than clipped to the small gap.
+  const gfx::Rect above_top_anchor(100, 50, 200, top_anchor.y() - 50);
+  EXPECT_EQ(
+      contents()->ConstrainPopupBoundsInternal(above_top_anchor, top_anchor),
+      gfx::Rect(100, kLineOfDeath, 200, top_anchor.y() - 50));
+
+  // A popup whose bottom is at or above the line of death is shifted down
+  // instead of being clipped to empty.
+  const gfx::Rect completely_above(100, 20, 200, 50);
+  EXPECT_EQ(
+      contents()->ConstrainPopupBoundsInternal(completely_above, bottom_anchor),
+      gfx::Rect(100, kLineOfDeath, 200, 50));
+}
+
 TEST_F(WebContentsImplTest, DestroyWebContentsWithFrameSinkIdOwnerView) {
   std::unique_ptr<WebContents> web_contents = CreateTestWebContents();
   auto* web_contents_impl = static_cast<WebContentsImpl*>(web_contents.get());
@@ -5088,6 +5582,62 @@ TEST_F(WebContentsImplMockTimeTest,
   task_environment()->FastForwardBy(base::Seconds(1));
 
   EXPECT_DOUBLE_EQ(1.0, observer.progress_updates().back());
+}
+
+using WebContentsImplDeathTest = WebContentsImplTest;
+
+// Tests that `WebContentsImpl::Init()` enforces the `SiteInstance`,
+// `IsInitialWebUI()`, and V2 preconditions when `is_for_initial_webui` is true.
+TEST_F(WebContentsImplDeathTest, CreateForInitialWebUIPreconditions) {
+  base::test::ScopedFeatureList feature_list(features::kInitialWebUI);
+
+  class NonV2InitialWebUIConfig : public DefaultWebUIConfig<WebUIController> {
+   public:
+    NonV2InitialWebUIConfig()
+        : DefaultWebUIConfig(kChromeUIScheme, "non-v2-initial") {}
+    bool IsInitialWebUI() const override { return true; }
+  };
+
+  ScopedWebUIConfigRegistration non_initial_registration(
+      std::make_unique<DefaultWebUIConfig<WebUIController>>(kChromeUIScheme,
+                                                            "non-initial"));
+  ScopedWebUIConfigRegistration non_v2_initial_registration(
+      std::make_unique<NonV2InitialWebUIConfig>());
+
+  // Missing `site_instance`.
+  {
+    WebContents::CreateParams params(browser_context());
+    params.is_for_initial_webui = true;
+    EXPECT_CHECK_DEATH(WebContents::Create(params));
+  }
+
+  // Unassigned `site_instance` (`HasSite()` is false).
+  {
+    WebContents::CreateParams params(browser_context(),
+                                     SiteInstance::Create(browser_context()));
+    params.is_for_initial_webui = true;
+    EXPECT_CHECK_DEATH(WebContents::Create(params));
+  }
+
+  // `site_instance` for a WebUI whose `IsInitialWebUI()` is false.
+  {
+    WebContents::CreateParams params(
+        browser_context(),
+        SiteInstance::CreateForURL(browser_context(),
+                                   GURL("chrome://non-initial/")));
+    params.is_for_initial_webui = true;
+    EXPECT_CHECK_DEATH(WebContents::Create(params));
+  }
+
+  // `site_instance` for an initial WebUI that does not support V2.
+  {
+    WebContents::CreateParams params(
+        browser_context(),
+        SiteInstance::CreateForURL(browser_context(),
+                                   GURL("chrome://non-v2-initial/")));
+    params.is_for_initial_webui = true;
+    EXPECT_CHECK_DEATH(WebContents::Create(params));
+  }
 }
 
 }  // namespace content

@@ -412,6 +412,9 @@ ci.builder(
             target_bits = 64,
             target_platform = builder_config.target_platform.LINUX,
         ),
+        # Also enables the check on try/linux_chromium_compile_dbg_ng,
+        # try/linux_chromium_dbg_ng, which mirror this builder.
+        gn_check_generated = True,
     ),
     gn_args = gn_args.config(
         configs = [
@@ -858,14 +861,6 @@ ci.thin_tester(
                     "--additional-env-var=LLVM_PROFILE_FILE=${ISOLATED_OUTDIR}/profraw/default-%2m.profraw",
                 ],
                 swarming = targets.swarming(
-                    # Move to faster machine types to reduce capacity impact.
-                    # TODO(crbug.com/541675870): Can remove this if/when
-                    # everything's been migrated.
-                    optional_dimensions = {
-                        30: {
-                            "cpu": "x86-64-e4",
-                        },
-                    },
                     shards = 8,
                 ),
             ),
@@ -878,14 +873,6 @@ ci.thin_tester(
             "browser_tests": targets.mixin(
                 enable_rts_filtering = True,
                 swarming = targets.swarming(
-                    # Move to faster machine types to reduce capacity impact.
-                    # TODO(crbug.com/541675870): Can remove this if/when
-                    # everything's been migrated.
-                    optional_dimensions = {
-                        30: {
-                            "cpu": "x86-64-e4",
-                        },
-                    },
                     shards = 20,
                 ),
             ),
@@ -916,30 +903,6 @@ ci.thin_tester(
                     shards = 4,
                 ),
             ),
-            "headless_shell_wpt_tests": targets.mixin(
-                swarming = targets.swarming(
-                    # Move to faster machine types to reduce capacity impact.
-                    # TODO(crbug.com/541675870): Can remove this if/when
-                    # everything's been migrated.
-                    optional_dimensions = {
-                        30: {
-                            "cpu": "x86-64-e4",
-                        },
-                    },
-                ),
-            ),
-            "interactive_ui_tests": targets.mixin(
-                swarming = targets.swarming(
-                    # Move to faster machine types to reduce capacity impact.
-                    # TODO(crbug.com/541675870): Can remove this if/when
-                    # everything's been migrated.
-                    optional_dimensions = {
-                        30: {
-                            "cpu": "x86-64-e4",
-                        },
-                    },
-                ),
-            ),
             "sync_integration_tests": targets.mixin(
                 enable_rts_filtering = True,
             ),
@@ -950,18 +913,6 @@ ci.thin_tester(
             ),
             "not_site_per_process_blink_wpt_tests": targets.mixin(
                 ci_only = True,
-            ),
-            "not_site_per_process_headless_shell_wpt_tests": targets.mixin(
-                swarming = targets.swarming(
-                    # Move to faster machine types to reduce capacity impact.
-                    # TODO(crbug.com/541675870): Can remove this if/when
-                    # everything's been migrated.
-                    optional_dimensions = {
-                        30: {
-                            "cpu": "x86-64-e4",
-                        },
-                    },
-                ),
             ),
             "telemetry_perf_unittests": targets.mixin(
                 args = [
@@ -974,7 +925,6 @@ ci.thin_tester(
             ),
             "webdriver_bidi_e2e_tests": [
                 targets.mixin(
-                    experiment_percentage = 10,
                     location_filters = ci_constants.BIDI_TEST_LOCATION_FILTERS,
                     swarming = targets.swarming(
                         shards = 8,
@@ -984,7 +934,7 @@ ci.thin_tester(
                 "e2-standard-8",
             ],
             "webdriver_bidi_unittests": targets.mixin(
-                experiment_percentage = 10,
+                location_filters = ci_constants.BIDI_UNITTEST_LOCATION_FILTERS,
             ),
         },
     ),
@@ -1413,7 +1363,7 @@ ci.builder(
         per_test_modifications = {
             "browser_tests": targets.mixin(
                 args = [
-                    "--enable-features=OriginKeyedProcessesByDefault",
+                    "--enable-features=OriginKeyedProcessesByDefault,ExcludeAdsFromOriginIsolation",
                 ],
                 swarming = targets.swarming(
                     shards = 33,
@@ -1421,13 +1371,13 @@ ci.builder(
             ),
             "unit_tests": targets.mixin(
                 args = [
-                    "--enable-features=OriginKeyedProcessesByDefault",
+                    "--enable-features=OriginKeyedProcessesByDefault,ExcludeAdsFromOriginIsolation",
                 ],
                 # Default shards = 1 should be ok here.
             ),
             "content_browsertests": targets.mixin(
                 args = [
-                    "--enable-features=OriginKeyedProcessesByDefault",
+                    "--enable-features=OriginKeyedProcessesByDefault,ExcludeAdsFromOriginIsolation",
                 ],
                 swarming = targets.swarming(
                     shards = 8,
@@ -1435,13 +1385,13 @@ ci.builder(
             ),
             "content_unittests": targets.mixin(
                 args = [
-                    "--enable-features=OriginKeyedProcessesByDefault",
+                    "--enable-features=OriginKeyedProcessesByDefault,ExcludeAdsFromOriginIsolation",
                 ],
                 # Default shards = 1 should be ok here.
             ),
             "blink_web_tests": targets.mixin(
                 args = [
-                    "--additional-driver-flag=--enable-features=OriginKeyedProcessesByDefault",
+                    "--additional-driver-flag=--enable-features=OriginKeyedProcessesByDefault,ExcludeAdsFromOriginIsolation",
                 ],
                 swarming = targets.swarming(
                     shards = 9,
@@ -1449,7 +1399,7 @@ ci.builder(
             ),
             "blink_wpt_tests": targets.mixin(
                 args = [
-                    "--additional-driver-flag=--enable-features=OriginKeyedProcessesByDefault",
+                    "--additional-driver-flag=--enable-features=OriginKeyedProcessesByDefault,ExcludeAdsFromOriginIsolation",
                 ],
                 swarming = targets.swarming(
                     shards = 2,
@@ -1457,7 +1407,7 @@ ci.builder(
             ),
             "chrome_wpt_tests": targets.mixin(
                 args = [
-                    "--additional-driver-flag=--enable-features=OriginKeyedProcessesByDefault",
+                    "--additional-driver-flag=--enable-features=OriginKeyedProcessesByDefault,ExcludeAdsFromOriginIsolation",
                 ],
                 # Default shards = 1 should be ok here.
             ),
@@ -1689,37 +1639,4 @@ ci.builder(
         category = "linux",
     ),
     cq_mirrors_console_view = "mirrors",
-)
-
-ci.builder(
-    name = "linux-webdriver-bidi-rel",
-    description_html = "Builder for WebDriver BiDi implementation",
-    builder_spec = builder_config.copy_from("ci/Linux Builder"),
-    gn_args = "ci/Linux Builder",
-    targets = targets.bundle(
-        targets = [
-            "webdriver_bidi_e2e_tests",
-            "webdriver_bidi_unittests",
-        ],
-        mixins = [
-            "linux-jammy",
-        ],
-        per_test_modifications = {
-            "webdriver_bidi_e2e_tests": [
-                targets.mixin(
-                    swarming = targets.swarming(
-                        shards = 8,
-                    ),
-                ),
-                # TODO(crbug.com/579036421): Remove once e4 failures are fixed.
-                "e2-standard-8",
-            ],
-        },
-    ),
-    console_view_entry = consoles.console_view_entry(
-        category = "webdriver",
-        short_name = "bidi",
-    ),
-    cq_mirrors_console_view = "mirrors",
-    contact_team_email = "chrome-devtools@google.com",
 )

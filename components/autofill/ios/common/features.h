@@ -14,6 +14,12 @@
 // content.
 BASE_DECLARE_FEATURE(kAutofillAllowDefaultPreventedSubmission);
 
+// Clears the last interacted form of every frame in a submitted form,
+// including frames nested in child frames, so that none of these frames
+// submits the form again. Acts as a killswitch where the feature is enabled by
+// default.
+BASE_DECLARE_FEATURE(kAutofillClearLastInteractedFormInAllFramesIos);
+
 // Record form submissions events that are detected in the renderer before they
 // are processed. Act as a killswitch where the feature is enabled by default.
 BASE_DECLARE_FEATURE(kAutofillCountFormSubmissionInRenderer);
@@ -60,6 +66,10 @@ BASE_DECLARE_FEATURE(kAutofillRejectFormSubmissionsWithoutUserGesture);
 
 // Reports JS errors that occur upon handling form submission in the renderer.
 BASE_DECLARE_FEATURE(kAutofillReportFormSubmissionErrors);
+
+// Scopes keyboard accessory state and form activity event delivery to the
+// active focused field. Acts as a kill switch.
+BASE_DECLARE_FEATURE(kAutofillScopeFormActivityToFocusedFieldIos);
 
 // Makes the autofill and password infobars sticky on iOS. The sticky infobar
 // sticks there until navigating from an explicit user gesture (e.g. reload or

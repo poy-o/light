@@ -121,37 +121,51 @@ struct PageTables {
 
   // Indices of the text runs in `tables`.
   base::flat_set<size_t> table_text_run_indices;
+
+  // Indices of the text runs just before a table's anchor run that sit above
+  // the table, such as the last line of a table title.
+  base::flat_set<size_t> above_table_text_run_indices;
 };
 
 // Bundles raw page layout data (text runs, characters, start indices) used by
 // the heuristic tree builder.
 struct PageLayoutData {
   // All the accessibility text runs on the page.
-  base::raw_span<const chrome_pdf::AccessibilityTextRunInfo> text_runs;
+  const base::raw_span<const chrome_pdf::AccessibilityTextRunInfo> text_runs;
 
   // All of the character info for the page.
-  base::raw_span<const chrome_pdf::AccessibilityCharInfo> chars;
+  const base::raw_span<const chrome_pdf::AccessibilityCharInfo> chars;
 
   // The starting character index for each text run on the page.
-  base::raw_span<const uint32_t> text_run_start_indices;
+  const base::raw_span<const uint32_t> text_run_start_indices;
 
   // Indices of the text runs in detected tables. See
   // `PageTables::table_text_run_indices`.
-  raw_ref<const base::flat_set<size_t>> table_text_run_indices;
+  const raw_ref<const base::flat_set<size_t>> table_text_run_indices;
+
+  // See `PageTables::above_table_text_run_indices`.
+  const raw_ref<const base::flat_set<size_t>> above_table_text_run_indices;
+
+  // Indices of the text runs in the table cell currently being built, in
+  // ascending order, or empty outside a table cell.
+  base::raw_span<const size_t> active_cell_text_run_indices;
 };
 
 // Bundles a text run with its characters and the runs just before and after
-// it on the page.
+// it. For a run in a table cell, those are the runs before and after it in the
+// same cell.
 struct TextRunContext {
   // The text run being evaluated.
   const raw_ref<const chrome_pdf::AccessibilityTextRunInfo> run;
 
-  // The immediately preceding text run on the page, or nullptr if `run` is the
-  // first run or only one of the two runs belongs to a table.
+  // The text run just before `run`, or nullptr if `run` is the first run on
+  // the page or in its cell, or the run before it is on the other side of a
+  // table boundary.
   raw_ptr<const chrome_pdf::AccessibilityTextRunInfo> previous_run = nullptr;
 
-  // The immediately following text run on the page, or nullptr if `run` is the
-  // last run or only one of the two runs belongs to a table.
+  // The text run just after `run`, or nullptr if `run` is the last run on the
+  // page or in its cell, or the run after it is on the other side of a table
+  // boundary.
   raw_ptr<const chrome_pdf::AccessibilityTextRunInfo> next_run = nullptr;
 
   // The characters belonging to `run`.
@@ -159,6 +173,10 @@ struct TextRunContext {
 
   // The characters belonging to `next_run`, or empty if there is none.
   base::raw_span<const chrome_pdf::AccessibilityCharInfo> next_chars;
+
+  // Whether `run` is just before a table and sits above it, such as the last
+  // line of a table title. `next_run` is nullptr in this case.
+  bool is_above_table = false;
 };
 
 // Tracks the in-progress static text node being accumulated across consecutive
@@ -259,6 +277,15 @@ class PdfAccessibilityTreeBuilderHeuristic {
   // Result of `CreateBlockLevelNode()`.
   struct BlockLevelNodeResult;
 
+  // Tracks the list marker on the current item's opening run so links and
+  // highlights covering that run do not duplicate the marker text.
+  struct ConsumedListMarker {
+    size_t run_index = 0;
+    // Leading characters to skip on `run_index`: the marker and surrounding
+    // whitespace, or the whole run for a standalone marker.
+    size_t chars_to_skip = 0;
+  };
+
   // Tracks which text runs are on the same line.
   class LineHelper;
 
@@ -277,20 +304,19 @@ class PdfAccessibilityTreeBuilderHeuristic {
   ui::AXNodeData* CreateLineBreakingNode(ax::mojom::Role role,
                                          const std::string& language);
 
-  // Appends a list marker node with `name` and `bounds` to `item_node` and
-  // updates the bounds of `item_node` and the innermost list level.
-  void AddListMarkerToNode(const std::string& name,
-                           const gfx::RectF& bounds,
+  // Appends a list marker node for the run at `text_run_index` to `item_node`,
+  // records the marker characters in `consumed_list_marker_`, and updates
+  // `item_text_x` and bounds on the innermost list level.
+  void AddListMarkerForRun(size_t text_run_index,
+                           const ListMarkerKind& marker_kind,
                            ui::AXNodeData* item_node);
 
   // Appends inline text box and static text nodes for the text run at
-  // `text_run_index` to `parent_node`. For combined marker+text runs,
-  // `marker_prefix_char_count` is the number of leading characters to skip:
-  // the marker glyph and any whitespace surrounding it.
+  // `text_run_index` to `parent_node`, without the marker of a combined
+  // marker+text run in `consumed_list_marker_`.
   ui::AXNodeData* AddTextRunToNode(size_t text_run_index,
                                    ui::AXNodeData* parent_node,
-                                   StaticTextState* static_text_state,
-                                   size_t marker_prefix_char_count = 0);
+                                   StaticTextState* static_text_state);
 
   // Adds the text runs in [`start_text_run_index`, `end_text_run_index`] to
   // `ax_node`. `line_helper` is shared with `BuildPageTree()` so lines that
@@ -351,6 +377,20 @@ class PdfAccessibilityTreeBuilderHeuristic {
       LineHelper* line_helper,
       size_t* text_run_index);
 
+  // Creates a `kPdfActionableHighlight` node (with its text runs and optional
+  // popup note) as a child of `para_node`. `*text_run_index` is the first run
+  // not added yet and only moves forward. Returns true if the highlight added
+  // new runs and advanced `*text_run_index`, or false if it had no new runs to
+  // add.
+  // TODO(crbug.com/467180032): Rename to `AddHighlightToParaNode()` and remove
+  // the old one when `kPdfAccessibilityHeuristicEnhancements` is removed.
+  bool AddHighlightToParaNodeWithEnhancements(
+      const chrome_pdf::AccessibilityHighlightInfo& highlight,
+      ui::AXNodeData* para_node,
+      ui::AXNodeData** previous_on_line_node,
+      LineHelper* line_helper,
+      size_t* text_run_index);
+
   void AddRemainingAnnotations(
       base::span<const chrome_pdf::AccessibilityImageInfo> images,
       ui::AXNodeData* para_node
@@ -372,11 +412,14 @@ class PdfAccessibilityTreeBuilderHeuristic {
   const std::vector<chrome_pdf::AccessibilityFormGraphicInfo>
       filtered_graphics_;
 
-  // The page's tables. Backs `page_layout_.table_text_run_indices`.
+  // The page's tables. Backs `page_layout_.table_text_run_indices` and
+  // `page_layout_.above_table_text_run_indices`.
   const PageTables page_tables_;
 
   // The page's text runs and characters from `builder_`.
-  const PageLayoutData page_layout_;
+  // `active_cell_text_run_indices` is scoped to the active cell during
+  // `BuildTableNode()`.
+  PageLayoutData page_layout_;
 
   // Sequential index tracking for page objects.
   uint32_t current_link_index_ = 0;
@@ -391,6 +434,9 @@ class PdfAccessibilityTreeBuilderHeuristic {
   // List levels from outermost to innermost. Empty if the current block is not
   // in a list.
   std::vector<ListLevel> list_levels_;
+
+  // The current list item's marker. Unset outside list items.
+  std::optional<ConsumedListMarker> consumed_list_marker_;
 
   // Marker run whose ordered list lookahead was last recorded to UMA, so a
   // marker checked by both `BreakParagraph()` and `CreateBlockLevelNode()` is

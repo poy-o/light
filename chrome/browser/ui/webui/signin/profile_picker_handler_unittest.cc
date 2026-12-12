@@ -24,6 +24,7 @@
 #include "chrome/browser/themes/theme_service.h"
 #include "chrome/browser/themes/theme_service_factory.h"
 #include "chrome/browser/ui/profiles/profile_picker.h"
+#include "chrome/browser/ui/profiles/profile_picker_flow_delegate.h"
 #include "chrome/browser/ui/webui/signin/signin_ui_error.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/profile_waiter.h"
@@ -34,8 +35,6 @@
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/signin/public/identity_manager/primary_account_mutator.h"
 #include "components/supervised_user/core/browser/supervised_user_test_environment.h"
-#include "components/supervised_user/core/common/pref_names.h"
-#include "components/sync_preferences/pref_service_syncable.h"
 #include "content/public/test/browser_task_environment.h"
 #include "content/public/test/test_web_contents_factory.h"
 #include "content/public/test/test_web_ui.h"
@@ -140,17 +139,12 @@ class ProfilePickerHandlerTest : public testing::Test {
     VerifyProfileListWasPushed(ordered_profile_entries);
   }
 
-  // Creates a new testing profile, sets its supervision status
-  // and returns its `ProfileAttributesEntry`.
+  // Creates a new testing profile and returns its `ProfileAttributesEntry`.
   ProfileAttributesEntry* CreateTestingProfile(
-      const std::string& profile_name,
-      const bool is_supervised = false) {
+      const std::string& profile_name) {
     auto* profile = profile_manager()->CreateTestingProfile(
-        profile_name, std::unique_ptr<sync_preferences::PrefServiceSyncable>(),
-        base::UTF8ToUTF16(profile_name), /*avatar_id=*/0,
-        IdentityTestEnvironmentProfileAdaptor::
-            GetIdentityTestEnvironmentFactories(),
-        /*is_supervised_profile=*/is_supervised);
+        profile_name, IdentityTestEnvironmentProfileAdaptor::
+                          GetIdentityTestEnvironmentFactories());
     ProfileAttributesEntry* entry =
         profile_manager()
             ->profile_attributes_storage()
@@ -361,16 +355,38 @@ TEST_F(ProfilePickerHandlerTest, OmittedProfileOnInit) {
 // Tests the behavior of the profile picker handler in presence of supervised
 // profiles.
 class SupervisedProfilePickerHandlerTest : public ProfilePickerHandlerTest {
+ protected:
+  signin::IdentityManager* GetIdentityManagerForProfile(
+      const ProfileAttributesEntry* entry) {
+    Profile* profile = profile_manager()->profile_manager()->GetProfileByPath(
+        entry->GetPath());
+    CHECK(profile);
+    return IdentityManagerFactory::GetForProfile(profile);
+  }
 };
 
 TEST_F(SupervisedProfilePickerHandlerTest,
        AddSupervisedProfileDisablesGuestMode) {
   ProfileAttributesEntry* profile_a = CreateTestingProfile("A");
+  // During Profile Picker sign-in, a new profile is omitted from the picker
+  // until sign-in completes.
+  ProfileAttributesEntry* profile_b = CreateTestingProfile("B");
+  profile_b->SetIsEphemeral(true);
+  profile_b->SetIsOmitted(true);
+
   InitializeMainViewAndVerifyProfileList({profile_a});
   web_ui()->ClearTrackedCalls();
 
-  // Adding a new supervised profile should disable the guest mode.
-  CreateTestingProfile("B", /*is_supervised=*/true);
+  // Signing into a supervised account while the profile is still omitted keeps
+  // guest mode enabled until the profile is revealed.
+  supervised_user::SupervisedUserTestEnvironment::EnableSupervisedAccount(
+      GetIdentityManagerForProfile(profile_b));
+  VerifyIfGuestModeUpdateWasCalled(/*expected_guest_mode=*/true);
+  web_ui()->ClearTrackedCalls();
+
+  // Revealing the newly signed-in supervised profile should disable guest mode.
+  profile_b->SetIsOmitted(false);
+  VerifyProfileListWasPushed({profile_a, profile_b});
   VerifyIfGuestModeUpdateWasCalled(/*expected_guest_mode=*/false);
   web_ui()->ClearTrackedCalls();
 }
@@ -378,10 +394,12 @@ TEST_F(SupervisedProfilePickerHandlerTest,
 TEST_F(SupervisedProfilePickerHandlerTest,
        RemoveLastSupervisedProfileEnablesGuestMode) {
   ProfileAttributesEntry* profile_a = CreateTestingProfile("A");
-  ProfileAttributesEntry* profile_b =
-      CreateTestingProfile("B", /*is_supervised=*/true);
-  ProfileAttributesEntry* profile_c =
-      CreateTestingProfile("C", /*is_supervised=*/true);
+  ProfileAttributesEntry* profile_b = CreateTestingProfile("B");
+  ProfileAttributesEntry* profile_c = CreateTestingProfile("C");
+  supervised_user::SupervisedUserTestEnvironment::EnableSupervisedAccount(
+      GetIdentityManagerForProfile(profile_b));
+  supervised_user::SupervisedUserTestEnvironment::EnableSupervisedAccount(
+      GetIdentityManagerForProfile(profile_c));
 
   InitializeMainViewAndVerifyProfileList({profile_a, profile_b, profile_c});
   web_ui()->ClearTrackedCalls();
@@ -405,19 +423,13 @@ TEST_F(SupervisedProfilePickerHandlerTest,
        SettingSupervisedProfileRemovesGuestMode) {
   ProfileAttributesEntry* profile_a = CreateTestingProfile("A");
   ProfileAttributesEntry* profile_b = CreateTestingProfile("B");
-  Profile* profile_b_ptr =
-      profile_manager()->profile_manager()->GetProfileByPath(
-          profile_b->GetPath());
-  CHECK(profile_b_ptr);
 
   InitializeMainViewAndVerifyProfileList({profile_a, profile_b});
   web_ui()->ClearTrackedCalls();
 
   // Make Profile B supervised.
   supervised_user::SupervisedUserTestEnvironment::EnableSupervisedAccount(
-      IdentityManagerFactory::GetForProfile(profile_b_ptr));
-  profile_b->SetSupervisedUserId(
-      profile_b_ptr->GetPrefs()->GetString(prefs::kSupervisedUserId));
+      GetIdentityManagerForProfile(profile_b));
 
   // Guest mode should be set to disabled.
   VerifyIfGuestModeUpdateWasCalled(/*expected_guest_mode=*/false);
@@ -428,17 +440,12 @@ TEST_F(SupervisedProfilePickerHandlerTest,
 TEST_F(SupervisedProfilePickerHandlerTest,
        RemovingSupervisionFromProfileTriggersProfileUpdate) {
   ProfileAttributesEntry* profile = CreateTestingProfile("A");
-  Profile* profile_ptr = profile_manager()->profile_manager()->GetProfileByPath(
-      profile->GetPath());
-  CHECK(profile_ptr);
   signin::IdentityManager* identity_manager =
-      IdentityManagerFactory::GetForProfile(profile_ptr);
+      GetIdentityManagerForProfile(profile);
 
   // Make the profile supervised.
   supervised_user::SupervisedUserTestEnvironment::EnableSupervisedAccount(
       identity_manager);
-  profile->SetSupervisedUserId(
-      profile_ptr->GetPrefs()->GetString(prefs::kSupervisedUserId));
 
   InitializeMainViewAndVerifyProfileList({profile});
   web_ui()->ClearTrackedCalls();
@@ -446,8 +453,6 @@ TEST_F(SupervisedProfilePickerHandlerTest,
   // Remove supervision from the profile.
   supervised_user::SupervisedUserTestEnvironment::EnableRegularAccount(
       identity_manager);
-  profile->SetSupervisedUserId(
-      profile_ptr->GetPrefs()->GetString(prefs::kSupervisedUserId));
 
   // An update of of the profile was triggered.
   // The method contains checks for the avatar badge.
@@ -961,4 +966,156 @@ TEST_F(ProfilePickerHandlerOmniboxEverywhereVersionTest,
   web_ui()->HandleReceivedMessage("cancelProfileSwitch", base::ListValue());
 
   EXPECT_TRUE(web_ui()->call_data().empty());
+}
+
+namespace {
+
+class MockProfilePickerFlowDelegate : public ProfilePickerFlowDelegate {
+ public:
+  MOCK_METHOD(void,
+              PickProfile,
+              (const base::FilePath& profile_path,
+               ProfilePicker::ProfilePickingArgs args,
+               base::OnceCallback<void(bool)> pick_profile_complete_callback),
+              (override));
+  MOCK_METHOD(void,
+              SwitchToSignIn,
+              (ProfilePicker::ProfileInfo profile_info,
+               base::OnceCallback<void(bool)> switch_finished_callback),
+              (override));
+  MOCK_METHOD(
+      void,
+      SwitchToReauth,
+      (Profile * profile,
+       base::OnceCallback<void(bool)> switch_finished_callback,
+       base::OnceCallback<void(const ForceSigninUIError&)> on_error_callback),
+      (override));
+  MOCK_METHOD(void,
+              SwitchToSignedOutPostIdentityFlow,
+              (std::optional<SkColor> profile_color),
+              (override));
+  MOCK_METHOD(void, CancelSignInFlow, (), (override));
+  MOCK_METHOD(void,
+              ConfirmProfileSwitchToLockedProfile,
+              (const base::FilePath& profile_path),
+              (override));
+};
+
+}  // namespace
+
+TEST_F(ProfilePickerHandlerTest, DispatchesActionsToBoundFlowDelegate) {
+  ProfileAttributesEntry* unlocked_entry =
+      CreateTestingProfile("UnlockedProfile");
+  ProfileAttributesEntry* locked_entry = CreateTestingProfile("LockedProfile");
+  ProfileAttributesEntry* fresh_locked_entry =
+      CreateTestingProfile("FreshLockedProfile");
+  ProfileAttributesEntry* reauth_entry = CreateTestingProfile("ReauthProfile");
+  InitializeMainViewAndVerifyProfileList(
+      {fresh_locked_entry, locked_entry, reauth_entry, unlocked_entry});
+  web_ui()->ClearTrackedCalls();
+
+  // Without a bound delegate, flow messages are safe no-ops and do not record
+  // profile launch metrics.
+  ASSERT_EQ(
+      ProfilePickerFlowDelegate::FromWebContents(web_ui()->GetWebContents()),
+      nullptr);
+  {
+    base::HistogramTester histogram_tester;
+    base::ListValue args;
+    args.Append(base::Value());
+    web_ui()->HandleReceivedMessage("selectNewAccount", args);
+    web_ui()->HandleReceivedMessage("continueWithoutAccount", args);
+    web_ui()->HandleReceivedMessage("cancelProfileSwitch", base::ListValue());
+    ASSERT_TRUE(web_ui()->call_data().empty());
+    histogram_tester.ExpectTotalCount("ProfilePicker.UserAction", 0);
+  }
+
+  testing::StrictMock<MockProfilePickerFlowDelegate> delegate;
+  ProfilePickerFlowDelegate::ScopedBinding binding(web_ui()->GetWebContents(),
+                                                   &delegate);
+
+  // `launchSelectedProfile` routes to `PickProfile`.
+  EXPECT_CALL(delegate,
+              PickProfile(unlocked_entry->GetPath(), testing::_, testing::_));
+  {
+    base::ListValue args;
+    args.Append(base::FilePathToValue(unlocked_entry->GetPath()));
+    web_ui()->HandleReceivedMessage("launchSelectedProfile", args);
+  }
+
+  // `launchGuestProfile` routes to `PickProfile` for the guest path.
+  EXPECT_CALL(delegate, PickProfile(ProfileManager::GetGuestProfilePath(),
+                                    testing::_, testing::_));
+  web_ui()->HandleReceivedMessage("launchGuestProfile", base::ListValue());
+
+  // `selectNewAccount` routes to `SwitchToSignIn`.
+  EXPECT_CALL(delegate,
+              SwitchToSignIn(ProfilePicker::ProfileInfo(
+                                 std::optional<SkColor>(SK_ColorBLUE)),
+                             testing::_));
+  {
+    base::ListValue args;
+    args.Append(static_cast<int>(SK_ColorBLUE));
+    web_ui()->HandleReceivedMessage("selectNewAccount", args);
+  }
+
+  // `continueWithoutAccount` routes to `SwitchToSignedOutPostIdentityFlow`.
+  EXPECT_CALL(delegate, SwitchToSignedOutPostIdentityFlow(
+                            std::optional<SkColor>(SK_ColorGREEN)));
+  {
+    base::ListValue args;
+    args.Append(static_cast<int>(SK_ColorGREEN));
+    web_ui()->HandleReceivedMessage("continueWithoutAccount", args);
+  }
+
+  // `confirmProfileSwitch` routes to `PickProfile` for unlocked profiles and
+  // `ConfirmProfileSwitchToLockedProfile` for locked profiles.
+  EXPECT_CALL(delegate,
+              PickProfile(unlocked_entry->GetPath(), testing::_, testing::_));
+  {
+    base::ListValue args;
+    args.Append(base::FilePathToValue(unlocked_entry->GetPath()));
+    web_ui()->HandleReceivedMessage("confirmProfileSwitch", args);
+  }
+
+  signin_util::ScopedForceSigninSetterForTesting force_signin_setter{true};
+  locked_entry->SetActiveTimeToNow();
+  locked_entry->LockForceSigninProfile(true);
+  EXPECT_CALL(delegate,
+              ConfirmProfileSwitchToLockedProfile(locked_entry->GetPath()));
+  {
+    base::ListValue args;
+    args.Append(base::FilePathToValue(locked_entry->GetPath()));
+    web_ui()->HandleReceivedMessage("confirmProfileSwitch", args);
+  }
+
+  // Launching a never-active locked profile routes to `SwitchToSignIn` with the
+  // profile path.
+  ASSERT_TRUE(fresh_locked_entry->GetActiveTime().is_null());
+  fresh_locked_entry->LockForceSigninProfile(true);
+  EXPECT_CALL(
+      delegate,
+      SwitchToSignIn(ProfilePicker::ProfileInfo(fresh_locked_entry->GetPath()),
+                     testing::_));
+  {
+    base::ListValue args;
+    args.Append(base::FilePathToValue(fresh_locked_entry->GetPath()));
+    web_ui()->HandleReceivedMessage("launchSelectedProfile", args);
+  }
+
+  // Loading a signed-in locked profile for reauth routes to `SwitchToReauth`.
+  Profile* reauth_profile =
+      profile_manager()->profile_manager()->GetProfileByPath(
+          reauth_entry->GetPath());
+  ASSERT_TRUE(reauth_profile);
+  reauth_entry->SetActiveTimeToNow();
+  reauth_entry->SetAuthInfo(GaiaId("gaia_id"), u"reauth@gmail.com",
+                            /*is_consented_primary_account=*/false);
+  reauth_entry->LockForceSigninProfile(true);
+  EXPECT_CALL(delegate, SwitchToReauth(reauth_profile, testing::_, testing::_));
+  CallOnProfileLoadedForSwitchToReauth(reauth_profile);
+
+  // `cancelProfileSwitch` routes to `CancelSignInFlow`.
+  EXPECT_CALL(delegate, CancelSignInFlow());
+  web_ui()->HandleReceivedMessage("cancelProfileSwitch", base::ListValue());
 }

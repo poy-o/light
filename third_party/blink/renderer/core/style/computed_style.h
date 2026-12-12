@@ -67,6 +67,7 @@
 #include "third_party/blink/renderer/core/style/style_highlight_data.h"
 #include "third_party/blink/renderer/core/style/style_scrollbar_color.h"
 #include "third_party/blink/renderer/core/style/transform_origin.h"
+#include "third_party/blink/renderer/platform/fonts/font_data_lookup.h"
 #include "third_party/blink/renderer/platform/geometry/length.h"
 #include "third_party/blink/renderer/platform/geometry/length_box.h"
 #include "third_party/blink/renderer/platform/geometry/length_point.h"
@@ -135,6 +136,7 @@ class InternalForcedBackgroundColor;
 class InternalForcedBorderColor;
 class InternalForcedColor;
 class InternalForcedOutlineColor;
+class InternalForcedVisitedBackgroundColor;
 class InternalForcedVisitedColor;
 class InternalVisitedBackgroundColor;
 class InternalVisitedBorderBottomColor;
@@ -261,6 +263,7 @@ class ComputedStyle final : public ComputedStyleBase {
   friend class css_longhand::InternalForcedBorderColor;
   friend class css_longhand::InternalForcedColor;
   friend class css_longhand::InternalForcedOutlineColor;
+  friend class css_longhand::InternalForcedVisitedBackgroundColor;
   friend class css_longhand::InternalForcedVisitedColor;
   friend class css_longhand::InternalVisitedBackgroundColor;
   friend class css_longhand::InternalVisitedBorderBottomColor;
@@ -977,8 +980,6 @@ class ComputedStyle final : public ComputedStyleBase {
   inline bool IndependentInheritedEqual(const ComputedStyle&) const;
   inline bool NonIndependentInheritedEqual(const ComputedStyle&) const;
   bool InheritedEqualIncludingInheritedVariables(const ComputedStyle&) const;
-  InheritedPropertyHash FirstDifferingInheritedProperty(
-      const ComputedStyle&) const;
 
   bool HasChildDependentFlags() const { return ChildHasExplicitInheritance(); }
 
@@ -1290,6 +1291,11 @@ class ComputedStyle final : public ComputedStyleBase {
   float ComputedLineHeight() const;
   CORE_EXPORT LayoutUnit ComputedLineHeightAsFixed() const;
   LayoutUnit ComputedLineHeightAsFixed(const Font& font) const;
+
+  // Like ComputedLineHeightAsFixed(), but returns std::nullopt if font data is
+  // required to compute this value and is not already cached.
+  CORE_EXPORT std::optional<LayoutUnit> ComputedLineHeightAsFixedIfFontCached()
+      const;
 
   const Length& LogicalWidth() const {
     return IsHorizontalWritingMode() ? Width() : Height();
@@ -2474,7 +2480,8 @@ class ComputedStyle final : public ComputedStyleBase {
   bool HasBackgroundRelatedColorReferencingCurrentColor() const {
     if (BackgroundColor().IsCurrentColor() ||
         InternalVisitedBackgroundColor().IsCurrentColor() ||
-        InternalForcedBackgroundColor().IsCurrentColor()) {
+        InternalForcedBackgroundColor().IsCurrentColor() ||
+        InternalForcedVisitedBackgroundColor().IsCurrentColor()) {
       return true;
     }
     if (!BoxShadow()) {
@@ -2865,6 +2872,12 @@ class ComputedStyle final : public ComputedStyleBase {
       const gfx::SizeF& reference_box_size) const;
   PointAndTangent CalculatePointAndTangentOnPath(const Path& path,
                                                  float zoom) const;
+
+  // Returns std::nullopt only if `lookup` is kCachedOnly and the font data
+  // needed for `line-height: normal` is not cached.
+  std::optional<LayoutUnit> ComputedLineHeightAsFixedInternal(
+      const Font& font,
+      FontDataLookup lookup) const;
 
   bool DiffNeedsReshape(const ComputedStyle& other, uint64_t field_diff) const;
   bool DiffNeedsFullLayoutAndPaintInvalidation(const ComputedStyle& other,

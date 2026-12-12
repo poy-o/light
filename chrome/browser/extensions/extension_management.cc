@@ -139,12 +139,6 @@ ExtensionManagement::ExtensionManagement(Profile* profile)
   pref_change_registrar_.Add(pref_names::kExtensionUnpublishedAvailability,
                              pref_change_callback);
 
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
-  pref_change_registrar_.Add(
-      pref_names::kExtensionForceInstallWithSearchOrNewTabOverridesEnabled,
-      pref_change_callback);
-#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
-
   // Note that both |global_settings_| and |default_settings_| will be null
   // before first call to Refresh(), so in order to resolve this, Refresh() must
   // be called in the initialization of ExtensionManagement.
@@ -245,22 +239,22 @@ ManagedInstallationMode ExtensionManagement::GetConfiguredInstallationMode(
 }
 
 bool ExtensionManagement::IsForcedOrRecommendedInstallConfigured(
-    const Extension& extension) {
-  ManagedInstallationMode mode = GetConfiguredInstallationMode(extension);
-  return mode == ManagedInstallationMode::kForced ||
-         mode == ManagedInstallationMode::kRecommended;
+    const Extension& extension) const {
+  return IsForcedOrRecommendedInstallConfigured(extension.id());
 }
 
 bool ExtensionManagement::IsForcedOrRecommendedInstallConfigured(
-    const ExtensionId& extension_id) {
-  return IsForcedOrRecommendedInstallConfigured(extension_id, std::string());
-}
-
-bool ExtensionManagement::IsForcedOrRecommendedInstallConfigured(
-    const ExtensionId& extension_id,
-    const std::string& update_url) {
-  ManagedInstallationMode mode =
-      GetConfiguredInstallationMode(extension_id, update_url);
+    const ExtensionId& extension_id) const {
+  // Forced and recommended install modes are only valid in per-ID settings and
+  // are eagerly parsed into `settings_by_id_` during `Refresh()` (never
+  // deferred). Read `settings_by_id_` directly instead of calling
+  // `GetSettingsForId()`, which can lazily load `deferred_ids_` and
+  // synchronously notify observers mid-iteration.
+  auto iter = settings_by_id_.find(extension_id);
+  if (iter == settings_by_id_.end()) {
+    return false;
+  }
+  ManagedInstallationMode mode = iter->second->installation_mode;
   return mode == ManagedInstallationMode::kForced ||
          mode == ManagedInstallationMode::kRecommended;
 }
@@ -275,6 +269,18 @@ bool ExtensionManagement::IsPolicyInstalled(const Extension& extension) {
   return extension.location() ==
              mojom::ManifestLocation::kExternalPrefDownload &&
          IsForcedOrRecommendedInstallConfigured(extension);
+}
+
+bool ExtensionManagement::IsPolicyDownload(
+    mojom::ManifestLocation location,
+    const ExtensionId& extension_id) const {
+  if (location == mojom::ManifestLocation::kExternalPolicyDownload) {
+    return true;
+  }
+  // Verify policy settings because `kExternalPrefDownload` is shared with
+  // non-policy external installs (such as local registry or pref loaders).
+  return location == mojom::ManifestLocation::kExternalPrefDownload &&
+         IsForcedOrRecommendedInstallConfigured(extension_id);
 }
 
 base::DictValue ExtensionManagement::GetForceInstallList() const {
@@ -552,8 +558,7 @@ bool ExtensionManagement::IsLowTrustEnforcementActive() const {
 
 bool ExtensionManagement::IsDseNtpOverrideBlockingActive() const {
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
-  if (!base::FeatureList::IsEnabled(kBlockPolicyDseNtpOverridesInLowTrust) ||
-      global_settings_->allow_low_trust_dse_ntp_overrides) {
+  if (!base::FeatureList::IsEnabled(kBlockPolicyDseNtpOverridesInLowTrust)) {
     return false;
   }
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
@@ -744,11 +749,6 @@ void ExtensionManagement::Refresh() {
   const base::Value* unpublished_availability_pref =
       LoadPreference(pref_names::kExtensionUnpublishedAvailability,
                      /*force_managed=*/true, base::Value::Type::INTEGER);
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
-  const base::Value* allow_overrides_pref = LoadPreference(
-      pref_names::kExtensionForceInstallWithSearchOrNewTabOverridesEnabled,
-      /*force_managed=*/true, base::Value::Type::BOOLEAN);
-#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
 
   // Reset all settings.
   global_settings_ = std::make_unique<internal::GlobalSettings>();
@@ -840,13 +840,6 @@ void ExtensionManagement::Refresh() {
         static_cast<internal::GlobalSettings::UnpublishedAvailability>(
             unpublished_availability_pref->GetInt());
   }
-
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
-  if (allow_overrides_pref) {
-    global_settings_->allow_low_trust_dse_ntp_overrides =
-        allow_overrides_pref->GetBool();
-  }
-#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
 
   if (dict_pref) {
     // Parse new extension management preference.

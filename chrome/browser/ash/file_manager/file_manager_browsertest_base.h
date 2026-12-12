@@ -17,6 +17,7 @@
 #include "base/base_paths.h"
 #include "base/containers/flat_map.h"
 #include "base/files/file_path.h"
+#include "base/i18n/language_tag.h"
 #include "base/memory/raw_ptr.h"
 #include "base/process/kill.h"
 #include "base/test/metrics/histogram_tester.h"
@@ -35,6 +36,7 @@
 #include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/devtools_agent_host_observer.h"
 #include "storage/browser/file_system/file_system_url.h"
+#include "ui/shell_dialogs/select_file_dialog.h"
 
 class NotificationDisplayServiceTester;
 class SelectFileDialogExtensionTestFactory;
@@ -101,7 +103,7 @@ class FileManagerBrowserTestBase
     GuestMode guest_mode = NOT_IN_GUEST_MODE;
 
     // Locale used for this test to run.
-    std::string locale;
+    std::optional<base::i18n::LanguageTag> locale;
 
     // A stored permanent country in `VariationsService` for this test to run.
     std::string country;
@@ -158,9 +160,6 @@ class FileManagerBrowserTestBase
 
     // Whether test should enable the file transfer connector.
     bool enable_file_transfer_connector = false;
-
-    // Whether test should enable the new UX for the file transfer connector.
-    bool enable_file_transfer_connector_new_ux = false;
 
     // Whether test should use report-only mode for the file transfer connector.
     bool file_transfer_connector_report_only = false;
@@ -357,6 +356,7 @@ class FileManagerBrowserTestBase
 
   std::unique_ptr<NotificationDisplayServiceTester> display_service_;
   std::unique_ptr<MockFileTasksObserver> file_tasks_observer_;
+  std::optional<ui::ScopedSetSelectFileDialogFactory> scoped_select_factory_;
   raw_ptr<SelectFileDialogExtensionTestFactory> select_factory_;  // Not owned.
 
   base::HistogramTester histograms_;

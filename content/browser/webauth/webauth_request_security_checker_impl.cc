@@ -129,6 +129,13 @@ bool WebAuthRequestSecurityCheckerImpl::IsSameOriginWithAncestors(
 }
 
 blink::mojom::AuthenticatorStatus
+WebAuthRequestSecurityCheckerImpl::ValidateOrigin(
+    const url::Origin& caller_origin) {
+  return ToAuthenticatorStatus(
+      webauthn::OriginAllowedToMakeWebAuthnRequests(caller_origin));
+}
+
+blink::mojom::AuthenticatorStatus
 WebAuthRequestSecurityCheckerImpl::ValidateAncestorOrigins(
     const url::Origin& origin,
     RequestType type,
@@ -142,6 +149,13 @@ WebAuthRequestSecurityCheckerImpl::ValidateAncestorOrigins(
   }
 
   *is_cross_origin = !IsSameOriginWithAncestors(origin);
+
+  if (!GetContentClient()
+           ->browser()
+           ->GetWebAuthenticationDelegate()
+           ->IsWebAuthnAllowedForDocument(*render_frame_host_)) {
+    return blink::mojom::AuthenticatorStatus::NOT_ALLOWED_IN_FRAME_CONTEXT;
+  }
 
   if (uses_remote_client_data_json &&
       !render_frame_host_->IsFeatureEnabled(
@@ -196,6 +210,15 @@ WebAuthRequestSecurityCheckerImpl::ValidateDomainAndRelyingPartyID(
     RequestType request_type,
     const std::optional<RemoteDesktopParams>& remote_desktop_client_override,
     base::OnceCallback<void(blink::mojom::AuthenticatorStatus)> callback) {
+  if (!GetContentClient()
+           ->browser()
+           ->GetWebAuthenticationDelegate()
+           ->IsWebAuthnAllowedForDocument(*render_frame_host_)) {
+    std::move(callback).Run(
+        blink::mojom::AuthenticatorStatus::NOT_ALLOWED_IN_FRAME_CONTEXT);
+    return nullptr;
+  }
+
   if (remote_desktop_client_override.has_value()) {
     // SECURITY: the override origin comes from the renderer process and should
     // not be trusted by default. We only allow its use when the `caller_origin`
@@ -225,10 +248,10 @@ WebAuthRequestSecurityCheckerImpl::ValidateDomainAndRelyingPartyID(
   }
 #endif  // !BUILDFLAG(IS_ANDROID)
 
-  webauthn::ValidationStatus domain_validation =
-      webauthn::OriginAllowedToMakeWebAuthnRequests(caller_origin);
-  if (domain_validation != webauthn::ValidationStatus::kSuccess) {
-    std::move(callback).Run(ToAuthenticatorStatus(domain_validation));
+  blink::mojom::AuthenticatorStatus domain_validation =
+      ValidateOrigin(caller_origin);
+  if (domain_validation != blink::mojom::AuthenticatorStatus::SUCCESS) {
+    std::move(callback).Run(domain_validation);
     return nullptr;
   }
 

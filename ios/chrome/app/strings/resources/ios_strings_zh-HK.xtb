@@ -22,7 +22,6 @@
 <translation id="1049743911850919806">無痕</translation>
 <translation id="1053651653201045802">已登出。重新登入即可使用帳戶中的書籤、密碼和其他資料。</translation>
 <translation id="1054745118061919935">繼續即表示您同意《<ph name="BEGIN_LINK" />服務條款<ph name="END_LINK" />》。</translation>
-<translation id="1056818261333183659">我應該買哪一款？</translation>
 <translation id="10614374240317010">永不儲存</translation>
 <translation id="1062138828266376352">你的 PIN 並未變更。請檢查你的互聯網連線，然後再試一次</translation>
 <translation id="1063070031224282617">請選擇「<ph name="FILENAME" />」(<ph name="FILE_SIZE" />) 的儲存位置<ph name="BEGIN_BOLD" /><ph name="END_BOLD" /></translation>
@@ -58,7 +57,6 @@
 <translation id="1147031633655575115">已使用「<ph name="USER" />」的身分登入</translation>
 <translation id="1149401351239820326">到期月份</translation>
 <translation id="1150989369772528668">日曆</translation>
-<translation id="1158134713295836892">Chrome 版 Gemini</translation>
 <translation id="1159484622358475170">{count,plural, =1{你已檢查 1 個密碼}other{你已檢查 # 個密碼}}</translation>
 <translation id="1161444134753003495">登入</translation>
 <translation id="1161663161838091892">同步處理分頁和記錄即可繼續</translation>
@@ -79,7 +77,6 @@
 <translation id="1217294226280635614">分割檢視模式</translation>
 <translation id="1218730690561976633">切換強化版自動填入功能的使用者驗證</translation>
 <translation id="1219674500290482172">無法連線至互聯網。</translation>
-<translation id="1223498995510244364">總結</translation>
 <translation id="1227113644794103810">閒置分頁</translation>
 <translation id="1231733316453485619">要開啟同步處理功能嗎？</translation>
 <translation id="1238794841176717085">分享此頁面</translation>
@@ -111,7 +108,6 @@
 <translation id="1312168552565502328">Cookie 和網站數據</translation>
 <translation id="1312721752506309252">已開啟「強化保護功能」</translation>
 <translation id="1321993286294231467">儲存圖片時發生錯誤。</translation>
-<translation id="1322683976135389755">提示：總結呢篇文章，第 1 個，總共 3 個</translation>
 <translation id="1322735045095424339">您的機構要求使用無痕模式</translation>
 <translation id="1323735185997015385">刪除</translation>
 <translation id="132683371494960526">扲兩下就可以更改上層資料夾。</translation>
@@ -186,7 +182,6 @@
 <translation id="1513858653616922153">刪除密碼</translation>
 <translation id="1517166097004694782">隱藏「繼續使用此分頁」</translation>
 <translation id="1520027731907768768">接收已追蹤產品的減價通知。</translation>
-<translation id="1521366073263497277">前往分頁網格</translation>
 <translation id="1523567067736644845">解鎖即可查看密碼</translation>
 <translation id="1524563461097350801">不用了，謝謝</translation>
 <translation id="1531038290222364269">顯示分頁</translation>
@@ -205,6 +200,7 @@
 <translation id="1558391695376153246">關閉無痕式分頁</translation>
 <translation id="1560153516220021659">收埋咗次要工具列按鈕</translation>
 <translation id="1562601408588733317">管理 Gemini 尋找和填入資料的方式</translation>
+<translation id="156345786953026804">Gemini 在處理任務期間所用的頁面內容和網址會與 Google 分享。</translation>
 <translation id="1565371473877914088">新無痕式分頁</translation>
 <translation id="1567960978791353852">顯示「閱讀模式」</translation>
 <translation id="1571780780926010134">無痕式分頁</translation>
@@ -386,7 +382,6 @@
 <translation id="2096716221239095980">刪除所有資料</translation>
 <translation id="2097502812000646256"><ph name="SITE_DOMAIN" /> 的權限會在你離開該網站後重設為停用。</translation>
 <translation id="2102396546234652240">不允許網站使用麥克風</translation>
-<translation id="2104436223719117661">熱門搜尋</translation>
 <translation id="21133533946938348">固定分頁</translation>
 <translation id="2113761902638026426">允許 Gemini 前往 <ph name="SITE_DOMAIN" /> 嗎？</translation>
 <translation id="2117650889962717098">切換至無痕模式，確保瀏覽資料保密</translation>
@@ -423,7 +418,6 @@
 <translation id="222798989929574238">你使用了超過 20 張相片搜尋</translation>
 <translation id="2230173723195178503">已載入網頁</translation>
 <translation id="2236949375853147973">我的活動</translation>
-<translation id="2237869114829007407">取得任何網頁或主題的概覽和重要分析資料</translation>
 <translation id="2240256190924001613">有可用的設定描述檔</translation>
 <translation id="2245007488813216650">正在翻譯…</translation>
 <translation id="2246445006133863463">這樣就可以用語音與 Gemini 對話</translation>
@@ -444,7 +438,6 @@
 <translation id="2273327106802955778">[更多] 選單</translation>
 <translation id="2274179746480077483">自動填入來自 Gmail 和「相片」等應用程式的資料。由「個人化智能」提供技術。</translation>
 <translation id="2287614783861766820">{count,plural, =1{此地址將會從此裝置上刪除。}other{這些地址將會從此裝置上刪除。}}</translation>
-<translation id="2295236662082735391">長按網頁上的圖片，即可使用 Gemini 編輯</translation>
 <translation id="2297989278479054870">登出後，系統會將 Google 帳戶中的書籤、密碼和其他資料從此裝置移除。</translation>
 <translation id="2299218006564889602">您的密碼會先在裝置上加密，然後才儲存至 Google 密碼管理工具。</translation>
 <translation id="2306265833370324042">顯示 <ph name="SEARCH_ENGINE_NAME" /> 詳情</translation>
@@ -653,6 +646,7 @@
 <translation id="2965594942405840553">這項操作無法復原</translation>
 <translation id="2969979262385602596">無法登入，請稍後再試。</translation>
 <translation id="2975761176769946178">必須輸入網址</translation>
+<translation id="2976021065742004496">購物、規劃，以及詢問網頁上的任何內容</translation>
 <translation id="297667759942911166">在分頁群組中協作</translation>
 <translation id="2986080119218811913">返回 <ph name="ACTOR_NAME" /></translation>
 <translation id="298696743524648170">如要使用 Chrome 版 Gemini，請使用 Google 帳戶登入 Chrome</translation>
@@ -775,7 +769,6 @@
 <translation id="3378214228000661758">為以下網址建立密鑰：</translation>
 <translation id="3380352560400387991">此網站正在嘗試開啟某個應用程式，系統將會退出無痕模式。</translation>
 <translation id="3391765987934722383">緊貼降價消息</translation>
-<translation id="3392923070107623576">建立分頁群組以保持條理</translation>
 <translation id="3404232721752787413">儲存在「Google 相片」中</translation>
 <translation id="3406506285180498376">分享網頁…</translation>
 <translation id="340669334496430859">上次修改時間</translation>
@@ -790,7 +783,6 @@
 <translation id="3441673211568148613">確保瀏覽資料保密</translation>
 <translation id="3445288400492335833"><ph name="MINUTES" /> 分鐘</translation>
 <translation id="344589138074534176">進一步瞭解「Google 智能鏡頭」</translation>
-<translation id="3449029510150690417">為新分頁群組命名並選擇顏色，即可建立群組</translation>
 <translation id="345348365500626747">找到地址</translation>
 <translation id="3453878468834191501">發起新對話時，系統會與 Gemini 分享目前分頁。<ph name="BEGIN_LINK" />進一步瞭解 AI 和私隱權<ph name="END_LINK" /></translation>
 <translation id="3459644598174926977">「使用 Gemini Live」功能可讓你就網頁內容提問、盡情集思廣益，甚至與 Gemini 來回對話。</translation>
@@ -850,6 +842,7 @@
 <translation id="3610866916973186448">是，請刪除</translation>
 <translation id="3616161326314492065">拍攝相片並與 Gemini 分享，以製作圖片和改圖。</translation>
 <translation id="3622175633937495219">在記錄中搜尋 (找到 <ph name="COUNT" /> 個結果)</translation>
+<translation id="3622367523017909177">Gemini 需要你協助完成此步驟</translation>
 <translation id="3625008969091706597">只要在邊緣滑動即可返回上一個畫面。</translation>
 <translation id="362709345066740529">在此自訂資訊卡、動態消息等內容</translation>
 <translation id="3630104167004786843">不要接收更新</translation>
@@ -953,7 +946,6 @@
 <translation id="395377504920307820">不登入帳戶使用</translation>
 <translation id="3955740319737378355">完成</translation>
 <translation id="3955822496205734389">你有安全度低的密碼。</translation>
-<translation id="3957016963627617921">Chrome 版 Gemini 讓你事半功倍</translation>
 <translation id="3957737662589242353"><ph name="NAME" />，<ph name="EMAIL" />，Google 會員。</translation>
 <translation id="3958312024468322930">將圖示拖曳至主畫面底部的 Dock</translation>
 <translation id="3962326069546168954">儲存</translation>
@@ -1008,7 +1000,6 @@
 <translation id="4154753961803534698">透過相機搜尋</translation>
 <translation id="4158491215857439601">密碼管理工具</translation>
 <translation id="4159430626587776301">查看你最近瀏覽過的產品的評論</translation>
-<translation id="4161488339191275792">建立分頁群組來整理已開啟的分頁</translation>
 <translation id="4163699139741158298">{count,plural, =1{書籤已儲存至「{title}」，且只會儲存至此裝置。}other{{count} 個書籤已儲存至「{title}」，且只會儲存至此裝置。}}</translation>
 <translation id="4164514562270305824">自動刪除下載項目</translation>
 <translation id="4165986682804962316">網站設定</translation>
@@ -1019,6 +1010,7 @@
 <translation id="417273154673973994">{count,plural, =1{已關閉並儲存 1 個分頁群組}other{已關閉並儲存 {count} 個分頁群組}}</translation>
 <translation id="4180726336228139707">只儲存在此裝置上</translation>
 <translation id="4181841719683918333">語言</translation>
+<translation id="4182186201916145900">如關閉此分頁，工作將會結束。如要在瀏覽其他網站時繼續此工作，請開啟新分頁。</translation>
 <translation id="4183350924949589798">想增強安全性嗎？</translation>
 <translation id="4184063163998877398">{count,plural, =1{{count} 個安全度低的密碼}other{{count} 個安全度低的密碼}}</translation>
 <translation id="4196758674971560031">你建立的分頁群組會儲存在分頁群組部分，並會跨裝置更新。</translation>
@@ -1030,6 +1022,7 @@
 <translation id="422477017457571619">系統會根據你向 Google 傳送的瀏覽資料，即時採用 AI 技術防範危險的網站、下載內容和擴充程式</translation>
 <translation id="4231395118547300571">「安全檢查」通知已開啟</translation>
 <translation id="4232817129213135694">為此裝置設定密鑰</translation>
+<translation id="4235373062340853035">詢問網頁上的任何內容</translation>
 <translation id="4237377247299956313">輕按 [預設瀏覽器應用程式]<ph name="BEGIN_BOLD" /><ph name="END_BOLD" /></translation>
 <translation id="424063167283213501">儲存已知的旅客編號</translation>
 <translation id="4241893428331130998">沒有儲存任何密碼或密鑰</translation>
@@ -1100,7 +1093,6 @@
 <translation id="4431928532022419942">要從 Chrome 移除嗎？</translation>
 <translation id="4432122368769493392">設定：</translation>
 <translation id="443295142249850475">系統會使用已開啟分頁的網頁標題和網址，為你提供相關建議。</translation>
-<translation id="4439968635693513370">想規劃週末行程，就用</translation>
 <translation id="4442550905108052454">開啟「設定」<ph name="BEGIN_BOLD" /><ph name="END_BOLD" /></translation>
 <translation id="4445840280797509738">「<ph name="CELL_ACCESSIBILITY_LABEL" />」嘅其他選項</translation>
 <translation id="4455710003856931944">滑動邊緣即可前往上一個或下一個畫面。</translation>
@@ -1128,7 +1120,6 @@
 <translation id="452750746583162491">查看您已同步的資料</translation>
 <translation id="4532845899244822526">選擇資料夾</translation>
 <translation id="454217142158335225">你可以在「最近開啟的分頁」或「分頁群組」部分重新開啟已關閉的項目。固定分頁不會關閉。</translation>
-<translation id="4547181496285029457">返回最近分頁</translation>
 <translation id="4552042254369397518">正在複製…</translation>
 <translation id="4552089082226364758">Flash</translation>
 <translation id="4553044860350038560">更多密鑰</translation>
@@ -1173,7 +1164,6 @@
 <translation id="4668929960204016307">，</translation>
 <translation id="4669618761237477717">你的機構要求你私密瀏覽內容。在無痕模式下，系統不會同步分頁群組。
 <ph name="BEGIN_LINK" />瞭解詳情<ph name="END_LINK" /></translation>
-<translation id="4670422040696550256">想安心購物，就用</translation>
 <translation id="467189612236587057">撥打電話聯絡商家</translation>
 <translation id="4673565891421389203">登入受管帳戶後，就能將機構相關的瀏覽資料 (包括分頁、記錄和密碼) 與其他瀏覽資料分開。
 
@@ -1231,7 +1221,6 @@
 <translation id="4840495572919996524">您的書籤、記錄、密碼及其他設定將不會同步至您的 Google 帳戶。</translation>
 <translation id="484280513275854557">系統已將你登出並刪除瀏覽資料</translation>
 <translation id="484462545196658690">自動</translation>
-<translation id="4846662396507502151">全新工具列讓你加快瀏覽速度</translation>
 <translation id="4850669014075537160">捲動</translation>
 <translation id="4850886885716139402">檢視</translation>
 <translation id="4854068532375923088">允許「Gemini」使用相機</translation>
@@ -1284,7 +1273,6 @@
 <translation id="4985921635659180565">檔案預定刪除後，便無法取消操作。</translation>
 <translation id="4985969760619279130">{COUNT,plural, =1{1 個已分享的分頁}other{{COUNT} 個已分享的分頁}}</translation>
 <translation id="498624032394115435">任何擁有連結的人均可編輯所有分頁。</translation>
-<translation id="4986428648020277392">提示：我應該買邊款？第 2 個，總共 3 個</translation>
 <translation id="498768198683310172">開始使用 Gemini</translation>
 <translation id="4989163558385430922">查看全部</translation>
 <translation id="499122600724363620"><ph name="NAME" />，<ph name="EMAIL" />，該帳戶由你的機構管理。</translation>
@@ -1357,7 +1345,6 @@
 <translation id="518997337573684769">正在傳送當機報告…</translation>
 <translation id="519528950056409240">允許「錢包」分享資料</translation>
 <translation id="519530786644929958">下載失敗且無法重試。</translation>
-<translation id="519620255540220054">自訂首頁</translation>
 <translation id="5197255632782567636">互聯網</translation>
 <translation id="519726997675893421">將分頁整理成群組</translation>
 <translation id="5200894869889836319">設定權限選項</translation>
@@ -1448,7 +1435,6 @@
 <translation id="5501346139932663133">Google 應用程式</translation>
 <translation id="5506763544823940561">將圖片儲存至…</translation>
 <translation id="5511959326926949696">選用的瀏覽器極端保護功能。除非你認為自己有可能成為極危險網絡攻擊的目標，否則不建議採用功能。</translation>
-<translation id="5513681519188741830"><ph name="TIME" /> 小時前</translation>
 <translation id="5520668942302483373">離開群組</translation>
 <translation id="5524590039848017563">收合咗主要工具列按鈕</translation>
 <translation id="553151287733286479">{COUNT,plural, =1{{COUNT} 個安全度低的密碼}other{{COUNT} 個安全度低的密碼}}</translation>
@@ -1483,6 +1469,7 @@
 <translation id="5613297089029360427">按最新項目排序</translation>
 <translation id="561349411957324076">完成</translation>
 <translation id="5614553682702429503">要儲存密碼嗎？</translation>
+<translation id="5614666236296939157">自動搜尋</translation>
 <translation id="5617769621178348890">在「檔案」應用程式中開啟</translation>
 <translation id="5619871095170816857">此資訊卡會顯示所有已同步裝置在過去 24 小時內最後開啟的分頁。</translation>
 <translation id="5624120631404540903">管理密碼</translation>
@@ -1557,7 +1544,6 @@
 <translation id="583281660410589416">不明</translation>
 <translation id="5838430324585198889">在 iPad 上使用 Google 應用程式，解鎖更多功能</translation>
 <translation id="583923961930319521">在所有裝置上使用密碼</translation>
-<translation id="5841763734702350465">提示：將呢個加去日曆度，第 3 個，總共 3 個</translation>
 <translation id="5843013299019689749">黑色背景</translation>
 <translation id="5844284118433003733">當你登入後，這類資料會連結至 Google 帳戶，保護你在各項 Google 服務中的安全，例如在安全事件發生後提升 Gmail 的保護功能。</translation>
 <translation id="5854790677617711513">超過 30 天</translation>
@@ -1565,7 +1551,6 @@
 <translation id="5859715514067755465">繼續</translation>
 <translation id="5860491529813859533">開啟</translation>
 <translation id="5868644772996939262">自動填入密碼與密鑰</translation>
-<translation id="5873179562631407582">按住任何開啟的分頁</translation>
 <translation id="5887400589839399685">已儲存的付款卡</translation>
 <translation id="5888889603768021126">目前登入身分</translation>
 <translation id="5889333064153755823">刪除瀏覽資料</translation>
@@ -1574,7 +1559,6 @@
 <translation id="5898848375214731122">質量</translation>
 <translation id="5899314093904173337">如要與附近的使用者分享，請讓對方以相機或二維條碼掃瞄應用程式來掃瞄此二維條碼</translation>
 <translation id="5902752768726620872">{count,plural, =1{新增 {count} 個分頁}other{新增 {count} 個分頁}}</translation>
-<translation id="5906163261248594192">Dan 的生日</translation>
 <translation id="5911030830365207728">Google 翻譯</translation>
 <translation id="5912796581727968237">開啟「Google 錢包」</translation>
 <translation id="5922999516621365983">將分頁拖曳至此處以固定分頁。</translation>
@@ -1622,7 +1606,6 @@
 <translation id="6052269326659653305">切換個人檔案</translation>
 <translation id="605721222689873409">YY</translation>
 <translation id="6059830886158432458">請在這裡控制您的報導和活動</translation>
-<translation id="6063802271331271857">改圖</translation>
 <translation id="6066301408025741299">輕按以取消。</translation>
 <translation id="6074656473835429958">接收通知</translation>
 <translation id="607620096698446287">無法上載 <ph name="FILENAME" /> (<ph name="FILESIZE" />)</translation>
@@ -1638,7 +1621,6 @@
 <translation id="6099466082815574659">此 iPad 已設為由兒童使用</translation>
 <translation id="6100617279104942061">已使用 <ph name="USER_EMAIL" /> 的身分登入。開啟設定。</translation>
 <translation id="6100676328067737810">你的資料會儲存到 Google 帳戶 <ph name="USER_EMAIL" /></translation>
-<translation id="610083648014322104">根據當前頁面內容取得相關答案</translation>
 <translation id="6103540626693881831">裝置內置加密</translation>
 <translation id="611361228753138223">最近在此裝置上瀏覽過的網站</translation>
 <translation id="611705554202268369">長按即可新增至分頁群組</translation>
@@ -1668,7 +1650,6 @@
 <translation id="6187302354554850004">上次同步時間：<ph name="LAST_USED_TIME" /></translation>
 <translation id="6188737759358894319">建立時間：<ph name="DATE" /></translation>
 <translation id="6189413832092199491">未讀</translation>
-<translation id="6192388920090306326">東京之旅</translation>
 <translation id="6193448654517602979">選取分頁</translation>
 <translation id="6196207969502475924">語音搜尋</translation>
 <translation id="6198252989419008588">變更 PIN</translation>
@@ -1856,13 +1837,11 @@
 <translation id="667999046851023355">文件</translation>
 <translation id="6681791404926413601">{count,plural, =1{鍵盤上方顯示 {count} 個付款方法選項。}other{鍵盤上方顯示 {count} 個付款方法選項。}}</translation>
 <translation id="6682680306647339111">提醒已移除</translation>
-<translation id="6683022854667115063">耳機</translation>
 <translation id="6684262542644248484">登入網站</translation>
 <translation id="668475086425500258">網站設定</translation>
 <translation id="6685259053455152195">運用捷徑快速修改設定及使用網址列的功能。</translation>
 <translation id="6689342293888598653">白色背景</translation>
 <translation id="6689685206615181381">只能使用無痕模式</translation>
-<translation id="6705491067826837934">控制項隨手可用</translation>
 <translation id="6708501134077648845">密碼選項</translation>
 <translation id="6709964700841491574">鎖定模式</translation>
 <translation id="6710079714193676716">由您的機構管理。部分功能可能無法使用。<ph name="BEGIN_LINK" />瞭解詳情<ph name="END_LINK" /></translation>
@@ -1890,7 +1869,6 @@
 <translation id="6782311720357312958">問 Google</translation>
 <translation id="6782531425936234573">匯出資料</translation>
 <translation id="6789665473250283877">移除<ph name="TOOL_NAME" /></translation>
-<translation id="6791425686608802741">輕按 [將分頁加入新群組]</translation>
 <translation id="6794476726485507147">選擇要提醒自己再次瀏覽此頁的日期和時間</translation>
 <translation id="6797543908718012274">開啟「閱讀模式」</translation>
 <translation id="6806550742467879742">頁面工具</translation>
@@ -1930,7 +1908,6 @@
 <translation id="6903282483217634857">右移</translation>
 <translation id="6903907808598579934">開啟同步處理功能</translation>
 <translation id="6906448540340261898">請確保您可隨時使用 Google 帳戶中的密碼</translation>
-<translation id="6906978870282539723">輕鬆處理分頁和各種事宜</translation>
 <translation id="6908734251759299256">更新瀏覽器</translation>
 <translation id="6913136913033237761"><ph name="FOLDER_NAME" />。只係喺呢部裝置上面。</translation>
 <translation id="6914583639806229067">搜尋您複製的圖片</translation>
@@ -1956,7 +1933,6 @@
 <translation id="6979737339423435258">所有時間</translation>
 <translation id="6980507581230208647">玫瑰色主題</translation>
 <translation id="6983306615164277634">你亦可按住網址列以變更位置。</translation>
-<translation id="6989636517316575338">提出有關任何頁面的問題</translation>
 <translation id="6990519590575500580">FaceTime</translation>
 <translation id="6998236305642926573">所有任務</translation>
 <translation id="7004032350256606903">您的機構要求您私密瀏覽內容。
@@ -2002,6 +1978,7 @@
 <translation id="7154417656353909837">移除地址</translation>
 <translation id="715826717368497238">Better Together</translation>
 <translation id="7161230316646448869">將您的書籤、記錄等資料同步至所有裝置</translation>
+<translation id="7164359352230417740">比較多個分頁的內容並建立摘要</translation>
 <translation id="7165323152084385463">車輛識別碼</translation>
 <translation id="7171738306460065883">每當你瀏覽 <ph name="SITE_DOMAIN" /> 時，該網站都可取用你的鏡頭</translation>
 <translation id="7173114856073700355">開啟設定</translation>
@@ -2075,6 +2052,7 @@
 <translation id="741204030948306876">確認</translation>
 <translation id="7419565702166471774">一律使用安全連線</translation>
 <translation id="7423098979219808738">事先詢問</translation>
+<translation id="7424722281312397605">結束此工作</translation>
 <translation id="7425053386765766120">新增付款方法…</translation>
 <translation id="7425346204213733349">系統不會將您變更的書籤、記錄、密碼和其他設定繼續同步至您的 Google 帳戶，但 Google 帳戶內現有的資料仍會保留。</translation>
 <translation id="742664698522525515">要保留群組嗎？</translation>
@@ -2127,7 +2105,6 @@
 <translation id="754655535278952384">已在 <ph name="TIME" />檢查</translation>
 <translation id="7554645225856321710">全部關閉</translation>
 <translation id="7557508262441527045">已登出</translation>
-<translation id="7561196759112975576">永遠使用</translation>
 <translation id="7561982940498449837">關閉選單</translation>
 <translation id="7562347727679121642">將圖片加入搜尋</translation>
 <translation id="7566349809380613217">開啟「<ph name="GROUP_TITLE" />」，共享群組有 <ph name="NUMBER_OF_TABS" />，<ph name="CREATION_TEXT" /></translation>
@@ -2214,7 +2191,6 @@
 <translation id="7812377703891978671">揀「<ph name="HISTORY_BUTTON_ACCESSIBILITY_LABEL" />」就可以存取所有瀏覽記錄。</translation>
 <translation id="78146569776629510">下載</translation>
 <translation id="7815852444315004084">暫時隱藏</translation>
-<translation id="7825973332242257878">分頁群組</translation>
 <translation id="7828344837949522075">顯示建議</translation>
 <translation id="7839994177130598711">家庭成員現在透過「Google 密碼管理工具」登入 <ph name="BEGIN_BOLD" /><ph name="WEBSITE" /><ph name="END_BOLD" /> 時，可以使用你的使用者名稱和密碼。</translation>
 <translation id="7841180087127694526">搜尋已複製的文字</translation>
@@ -2358,8 +2334,8 @@
 <translation id="8232956427053453090">保留資料</translation>
 <translation id="8233237502828137700">關閉橫額宣傳</translation>
 <translation id="823339794112333264">開麥克風</translation>
-<translation id="8240217649914883113">加入我的日曆</translation>
 <translation id="8244387390464017490">自訂新分頁</translation>
+<translation id="824542549449245880">關閉 Gemini</translation>
 <translation id="8250920743982581267">文件</translation>
 <translation id="8258734532103758067">我已匯出資料</translation>
 <translation id="8258999165172757081">已新增</translation>
@@ -2628,7 +2604,6 @@
 <translation id="9029650858822697271">系統已將你登出</translation>
 <translation id="9030785788945687215">Gmail</translation>
 <translation id="9032405509996909363">確認刪除瀏覽資料</translation>
-<translation id="9038526468059454274">想總結內容，就用</translation>
 <translation id="9039373489628511875">頻寬</translation>
 <translation id="9042363670218758847">切換至專為快速搜尋而設的版面配置</translation>
 <translation id="9042893549633094279">私隱權和安全性</translation>
@@ -2650,12 +2625,10 @@
 <translation id="9090979472668095374">讀出搜尋結果</translation>
 <translation id="9094033019050270033">更新密碼</translation>
 <translation id="9098541895599151034">要刪除 <ph name="NUMBER_OF_ACCOUNTS" /> 個密碼嗎？</translation>
-<translation id="909874878420399003">自動提交</translation>
 <translation id="9099233023029360602">每次都詢問要使用哪個帳戶</translation>
 <translation id="9099821309562615674">請確保要翻譯的文字清晰且在框內。</translation>
 <translation id="9100610230175265781">請輸入複雜密碼</translation>
 <translation id="91023216973987714">付款方法</translation>
-<translation id="9106655997975673326">來自「<ph name="SOURCE_DEVICE" />」</translation>
 <translation id="9107664647686727385">檢查是否有被盜用的密碼</translation>
 <translation id="9115035712231910133">附加咗圖片「{title}」</translation>
 <translation id="9119764377203471454">無法新增附件</translation>
@@ -2669,7 +2642,6 @@
 <translation id="9144230693397287797">接收你在其他裝置上設定的提醒和分頁最新動態</translation>
 <translation id="914781932147356857">標示全部…</translation>
 <translation id="9148126808321036104">重新登入</translation>
-<translation id="914964947703922647">查看任務</translation>
 <translation id="9149866541089851383">編輯…</translation>
 <translation id="9152637745605628097">選擇主題、顏色或上載圖片</translation>
 <translation id="9153159728062222866">省卻複製貼上的麻煩</translation>
@@ -2681,7 +2653,6 @@
 <translation id="9183733013282108610">無痕搜尋</translation>
 <translation id="9186762474139509529">開始記錄</translation>
 <translation id="9191031968346938109">新增至…</translation>
-<translation id="9200875785104711666"><ph name="TIME" /> 天前</translation>
 <translation id="9203093465376646297">工作繼續</translation>
 <translation id="9203116392574189331">Handoff</translation>
 <translation id="9203951165704618409">你可將網址列從頂端移至底部，享受自訂瀏覽體驗。</translation>
@@ -2720,6 +2691,7 @@
 <translation id="973788791897303708">此分頁群組已滿</translation>
 <translation id="981498610235328462">您的機構只允許您透過特定帳戶登入。系統已隱藏不適用的帳戶。</translation>
 <translation id="984275831282074731">付款方法</translation>
+<translation id="98469283110283864">要關閉分頁並結束工作嗎？</translation>
 <translation id="985379595344853742">關閉所有無痕式分頁</translation>
 <translation id="988141524645182168">其他裝置</translation>
 <translation id="994184244350700431">在 <ph name="USER_EMAIL" /> 的「Google 錢包」中</translation>

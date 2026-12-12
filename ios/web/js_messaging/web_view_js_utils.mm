@@ -82,6 +82,10 @@ std::unique_ptr<base::Value> ValueResultFromWKResult(id wk_result,
   return result;
 }
 
+// Forward-declared for mutual recursion with `NSObjectFromValueResult`.
+NSDictionary<NSString*, id>* NSDictionaryFromValue(const base::DictValue& dict,
+                                                   int max_depth);
+
 // Converts base::Value to an equivalent Foundation object, parsing,
 // `value_result` up to a depth of `max_depth`.
 id NSObjectFromValueResult(const base::Value* value_result, int max_depth) {
@@ -112,15 +116,7 @@ id NSObjectFromValueResult(const base::Value* value_result, int max_depth) {
     result = [NSNull null];
     DCHECK([result isKindOfClass:[NSNull class]]);
   } else if (value_result->is_dict()) {
-    NSMutableDictionary* dictionary = [[NSMutableDictionary alloc] init];
-    for (const auto pair : value_result->GetDict()) {
-      NSString* key = base::SysUTF8ToNSString(pair.first);
-      id wk_result = NSObjectFromValueResult(&pair.second, max_depth - 1);
-      if (wk_result) {
-        [dictionary setValue:wk_result forKey:key];
-      }
-    }
-    result = [dictionary copy];
+    result = NSDictionaryFromValue(value_result->GetDict(), max_depth);
   } else if (value_result->is_list()) {
     NSMutableArray* array = [[NSMutableArray alloc] init];
     for (const base::Value& value : value_result->GetList()) {
@@ -134,6 +130,27 @@ id NSObjectFromValueResult(const base::Value* value_result, int max_depth) {
     NOTREACHED();  // Convert other types as needed.
   }
   return result;
+}
+
+// Converts `dict` to an equivalent `NSDictionary`, parsing up to a depth of
+// `max_depth`.
+NSDictionary<NSString*, id>* NSDictionaryFromValue(const base::DictValue& dict,
+                                                   int max_depth) {
+  if (max_depth < 0) {
+    DLOG(WARNING) << "JS maximum recursion depth exceeded.";
+    return nil;
+  }
+
+  NSMutableDictionary<NSString*, id>* dictionary =
+      [[NSMutableDictionary alloc] init];
+  for (const auto pair : dict) {
+    NSString* key = base::SysUTF8ToNSString(pair.first);
+    id wk_result = NSObjectFromValueResult(&pair.second, max_depth - 1);
+    if (wk_result) {
+      [dictionary setValue:wk_result forKey:key];
+    }
+  }
+  return [dictionary copy];
 }
 
 // Runs completion_handler with an error representing that no web view currently
@@ -168,8 +185,10 @@ id NSObjectFromValueResult(const base::Value* value_result) {
   return ::NSObjectFromValueResult(value_result, kMaximumParsingRecursionDepth);
 }
 
-id NSDictionaryFromValue(const base::DictValue& dict) {
-  NSMutableDictionary* dictionary = [[NSMutableDictionary alloc] init];
+NSDictionary<NSString*, id>* NSDictionaryFromValue(
+    const base::DictValue& dict) {
+  NSMutableDictionary<NSString*, id>* dictionary =
+      [[NSMutableDictionary alloc] init];
 
   for (const auto pair : dict) {
     NSString* key = base::SysUTF8ToNSString(pair.first);
@@ -186,7 +205,7 @@ void ExecuteJavaScript(WKWebView* web_view,
                        NSString* script,
                        void (^completion_handler)(id, NSError*),
                        const base::Location& location) {
-  DCHECK([script length]);
+  DCHECK([script length] > 0);
 
   if (!web_view) {
     if (completion_handler) {
@@ -275,8 +294,11 @@ void ExecuteAsyncJavaScript(WKWebView* web_view,
   DCHECK(frame_info);
 
   DCHECK([script length] > 0);
-  if (!web_view && completion_handler) {
-    NotifyCompletionHandlerNullWebView(completion_handler);
+
+  if (!web_view) {
+    if (completion_handler) {
+      NotifyCompletionHandlerNullWebView(completion_handler);
+    }
     return;
   }
 

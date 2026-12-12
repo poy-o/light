@@ -142,11 +142,20 @@ public class MediaNotificationManager {
     }
 
     private static boolean tryFallbackPromotion(@MediaTypeId int mediaTypeId, int excludeId) {
+        return tryFallbackPromotion(mediaTypeId, excludeId, /* skipDemoteNotify= */ false);
+    }
+
+    private static boolean tryFallbackPromotion(
+            @MediaTypeId int mediaTypeId, int excludeId, boolean skipDemoteNotify) {
         // Explicitly detach the old controller from FGS before searching for/promoting a new one
         // to prevent the OS from archiving the old notification.
         MediaNotificationController oldController = sControllers.get(excludeId);
         if (oldController != null) {
-            oldController.demote();
+            if (skipDemoteNotify) {
+                oldController.demoteWithoutNotify();
+            } else {
+                oldController.demote();
+            }
         }
 
         int newActiveId = getFallbackPlayingControllerId(mediaTypeId, excludeId);
@@ -185,8 +194,9 @@ public class MediaNotificationManager {
             MediaNotificationController controller,
             MediaNotificationInfo notificationInfo,
             @MediaTypeId int mediaTypeId,
-            int notificationId) {
-        if (tryFallbackPromotion(mediaTypeId, notificationId)) {
+            int notificationId,
+            boolean skipDemoteNotify) {
+        if (tryFallbackPromotion(mediaTypeId, notificationId, skipDemoteNotify)) {
             return;
         }
 
@@ -226,16 +236,33 @@ public class MediaNotificationManager {
                             .build();
         }
 
+        MediaNotificationController controller = sControllers.get(notificationId);
+        // In single-notification mode, multiple tabs share one controller and notificationId.
+        // Ignore paused updates that the shared controller will drop (such as another tab's
+        // attribution refresh) before handleFallbackOnPause() can demote the active tab's FGS.
+        if (controller != null
+                && !isMultipleMediaNotificationsEnabled()
+                && infoToShow.isPaused
+                && controller.shouldIgnoreMediaNotificationInfo(infoToShow)) {
+            return;
+        }
+
         // Create the final delegate with the resolved notificationId and mediaTypeId.
         MediaNotificationController.Delegate delegate =
                 delegateFactory.apply(notificationId, notificationInfo.id);
 
-        MediaNotificationController controller = sControllers.get(notificationId);
         boolean wasPaused = (controller == null) || controller.isPaused();
 
         if (controller == null) {
             controller = new MediaNotificationController(delegate);
             sControllers.put(notificationId, controller);
+        }
+
+        boolean optimizeUpdates =
+                MediaFeatureList.sOptimizeMediaNotificationUpdatesAndroid.isEnabled();
+        if (optimizeUpdates && controller.shouldIgnoreMediaNotificationInfo(infoToShow)) {
+            controller.schedulePendingIntentConstructionIfNeeded();
+            return;
         }
 
         int mediaTypeId = notificationInfo.id;
@@ -270,8 +297,17 @@ public class MediaNotificationManager {
                 }
             }
         } else if (notificationId == activeNotificationId) {
-            // Active controller is pausing. Look for another playing controller.
-            handleFallbackOnPause(controller, notificationInfo, mediaTypeId, notificationId);
+            // Active controller is pausing. Look for another playing controller. On a playing to
+            // paused transition whose update will be posted synchronously by queueNotification()
+            // right below, skip the intermediate notify() inside demote() to avoid rebuilding and
+            // posting twice.
+            boolean skipDemoteNotify =
+                    optimizeUpdates
+                            && !wasPaused
+                            && infoToShow.supportsSwipeAway()
+                            && controller.willShowNotificationImmediately();
+            handleFallbackOnPause(
+                    controller, notificationInfo, mediaTypeId, notificationId, skipDemoteNotify);
         }
 
         controller.queueNotification(infoToShow);

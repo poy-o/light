@@ -74,7 +74,7 @@ class CC_MOJO_EMBEDDER_EXPORT AsyncLayerTreeFrameSink
 
 #if BUILDFLAG(IS_MAC)
   enum class WorkgroupScope {
-    kBoundThread,               // Only the thread the sink is bound on.
+    kNone,                      // Do not join any os_workgroup.
     kProcessForegroundThreads,  // Every kDefault/kPresentation thread.
   };
 #endif
@@ -91,7 +91,7 @@ class CC_MOJO_EMBEDDER_EXPORT AsyncLayerTreeFrameSink
     base::PlatformThreadId io_thread_id = base::kInvalidThreadId;
     base::PlatformThreadId main_thread_id = base::kInvalidThreadId;
 #if BUILDFLAG(IS_MAC)
-    WorkgroupScope workgroup_scope = WorkgroupScope::kBoundThread;
+    WorkgroupScope workgroup_scope = WorkgroupScope::kNone;
 #endif
 
     // If `true`, the CompositorFrameSinkClient receiver will receive IPC
@@ -111,10 +111,6 @@ class CC_MOJO_EMBEDDER_EXPORT AsyncLayerTreeFrameSink
     // Note: SetNeedsBeginFrame(false) IPCs are sent regardless what value
     // `auto_needs_begin_frame` is.
     bool auto_needs_begin_frame = false;
-
-    // If true, the client will not receive DidReceiveCompositorFrameAck() and
-    // should not wait for it before submitting another CompositorFrame.
-    bool no_compositor_frame_acks = false;
 
     // If true, when `OnNeedsBeginFrames` is called a `ManualSourceId` will be
     // used to generate the first `OnBeginFrame`. Rather than waiting for
@@ -206,7 +202,7 @@ class CC_MOJO_EMBEDDER_EXPORT AsyncLayerTreeFrameSink
   base::PlatformThreadId main_thread_id_;
 #endif
 #if BUILDFLAG(IS_MAC)
-  WorkgroupScope workgroup_scope_ = WorkgroupScope::kBoundThread;
+  const WorkgroupScope workgroup_scope_ = WorkgroupScope::kNone;
 #endif
 
   // Message pipes that will be bound when BindToClient() is called.
@@ -232,9 +228,6 @@ class CC_MOJO_EMBEDDER_EXPORT AsyncLayerTreeFrameSink
 
   // Please see comment of `InitParams::auto_needs_begin_frame`.
   const bool auto_needs_begin_frame_;
-
-  // Please see comment of `InitParams::no_compositor_frame_acks`.
-  const bool no_compositor_frame_acks_;
 
   // Please see comment of `InitParams::manual_begin_frame`.
   const bool manual_begin_frame_;

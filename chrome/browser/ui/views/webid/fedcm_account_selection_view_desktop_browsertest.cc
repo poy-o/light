@@ -29,6 +29,7 @@
 #include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "components/actor/core/actor_surface_handle.h"
 #include "components/actor/core/task_id.h"
 #include "components/permissions/permission_request_manager.h"
 #include "components/tabs/public/tab_interface.h"
@@ -491,12 +492,11 @@ class FedCmActorBrowserTest : public FedCmBrowserTest {
         actor::TestTaskSourceInfo(), actor::NoEnterprisePolicyChecker());
     actor::ActorTask* task = actor_keyed_service->GetTask(task_id);
 
-    std::unique_ptr<actor::ToolRequest> click_on_nothing_action =
-        actor::MakeClickRequest(*task_tab, gfx::Point(1, 1));
-    actor::ActResultFuture click_result;
-    task->Act(actor::ToRequestList(click_on_nothing_action),
-              click_result.GetCallback());
-    actor::ExpectOkResult(click_result);
+    base::test::TestFuture<actor::mojom::ActionResultPtr> add_tab_result;
+    task->AddActorSurface(
+        actor::ActorSurfaceHandle::From(task_tab->GetHandle()),
+        /*stop_task_on_detach=*/false, add_tab_result.GetCallback());
+    actor::ExpectOkResult(*add_tab_result.Get());
   }
 
   // Have the given tab trigger a continuation popup that we expect to not be

@@ -87,6 +87,14 @@ bool RunTaskWithOrderNumber(SyncPointManager* sync_point_manager,
   return true;
 }
 
+WaitSequenceId ToWaitSequenceId(SequenceId id) {
+  return WaitSequenceId::FromUnsafeValue(id.GetUnsafeValue());
+}
+
+SequenceId FromWaitSequenceId(WaitSequenceId id) {
+  return SequenceId::FromUnsafeValue(id.GetUnsafeValue());
+}
+
 }  // namespace
 
 Scheduler::Task::Task(SequenceId sequence_id,
@@ -433,7 +441,7 @@ void SchedulerImpl::DestroySequence(SequenceId sequence_id) {
     base::AutoLock auto_lock(lock());
     auto sequence_it = scheduler_sequence_map_.find(sequence_id);
     CHECK(sequence_it != scheduler_sequence_map_.end());
-    auto* sequence = static_cast<Sequence*>(sequence_it->second);
+    auto* sequence = static_cast<Sequence*>(sequence_it->second.get());
     if (scoped_refptr<SchedulerTaskRunner> scheduler_task_runner =
             sequence->scheduler_task_runner_) {
       // Reject new tasks before the sequence goes away. This must not be called
@@ -448,7 +456,7 @@ void SchedulerImpl::DestroySequence(SequenceId sequence_id) {
       }
       sequence_it = scheduler_sequence_map_.find(sequence_id);
       CHECK(sequence_it != scheduler_sequence_map_.end());
-      sequence = static_cast<Sequence*>(sequence_it->second);
+      sequence = static_cast<Sequence*>(sequence_it->second.get());
     }
 
     auto per_thread_it = per_thread_state_map_.find(sequence->task_runner());
@@ -463,6 +471,30 @@ void SchedulerImpl::DestroySequence(SequenceId sequence_id) {
   }
 
   task_graph_.DestroySequence(sequence_id);
+}
+
+WaitSequenceId SchedulerImpl::CreateWaitSequence(
+    SchedulingPriority priority,
+    scoped_refptr<base::SingleThreadTaskRunner> task_runner) {
+  return ToWaitSequenceId(CreateSequence(priority, std::move(task_runner)));
+}
+
+void SchedulerImpl::DestroyWaitSequence(WaitSequenceId wait_sequence_id) {
+  const SequenceId sequence_id = FromWaitSequenceId(wait_sequence_id);
+  {
+    base::AutoLock auto_lock(lock());
+    Sequence* sequence = GetSequence(sequence_id);
+    CHECK(sequence);
+    CHECK(sequence->task_runner()->BelongsToCurrentThread());
+  }
+  DestroySequence(sequence_id);
+}
+
+void SchedulerImpl::WaitForSyncTokens(WaitSequenceId wait_sequence_id,
+                                      std::vector<SyncToken> sync_token_fences,
+                                      base::OnceClosure callback) {
+  ScheduleTask(Task(FromWaitSequenceId(wait_sequence_id), std::move(callback),
+                    std::move(sync_token_fences)));
 }
 
 SchedulerImpl::Sequence* SchedulerImpl::GetSequence(SequenceId sequence_id) {
@@ -577,7 +609,7 @@ SchedulerImpl::GetSortedRunnableSequences(PerThreadState& thread_state) {
 
   sorted_sequences.clear();
   for (const auto& [_, base_sequence] : scheduler_sequence_map_) {
-    auto* sequence = static_cast<Sequence*>(base_sequence);
+    auto* sequence = static_cast<Sequence*>(base_sequence.get());
     // Add any sequence that is enabled, not already running, and has any tasks.
     if (sequence->IsRunnable()) {
       SchedulingState scheduling_state = sequence->SetScheduled();
@@ -703,9 +735,6 @@ SchedulerImpl::Sequence* SchedulerImpl::FindNextTask() {
 
 // See comments in scheduler.h for a high-level overview of the algorithm.
 void SchedulerImpl::RunNextTask() {
-  SequenceId sequence_id;
-  DCHECK(sequence_id.is_null());
-
   {
     base::AutoLock auto_lock(lock());
     auto* task_runner = base::SingleThreadTaskRunner::GetCurrentDefault().get();
@@ -754,11 +783,11 @@ void SchedulerImpl::RunNextTask() {
     DCHECK(sequence->task_runner() == task_runner)
         << "FindNextTaskFromRoot returned sequence that does not belong to "
            "this thread.";
-    sequence_id = sequence->sequence_id();
-  }
 
-  // Now, execute the sequence's task.
-  ExecuteSequence(sequence_id);
+    // Now, execute the sequence's task without releasing `lock()` first so that
+    // a concurrent DestroySequence() cannot remove it before BeginTask().
+    ExecuteSequence(sequence->sequence_id());
+  }
 
   // Finally, reschedule RunNextTask if there is any potential remaining work.
   {
@@ -786,7 +815,6 @@ void SchedulerImpl::RunNextTask() {
 }
 
 void SchedulerImpl::ExecuteSequence(const SequenceId sequence_id) {
-  base::AutoLock auto_lock(lock());
   auto* task_runner = base::SingleThreadTaskRunner::GetCurrentDefault().get();
   auto& thread_state = GetThreadState(task_runner);
 

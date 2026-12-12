@@ -428,6 +428,53 @@ TEST_F(AccessibilityTest, SnapshotWithValidAriaOwnsInOwnedSubtree) {
   EXPECT_TRUE(inner_target_is_owned);
 }
 
+// A snapshot keeps the aria-owns relations of image map children.
+TEST_F(AccessibilityTest, SnapshotWithAriaOwnsInImageMap) {
+  SetBodyInnerHTML(R"HTML(
+    <map name="m"><a id="owner" href="#" aria-owns="target">Link</a></map>
+    <img usemap="#m">
+    <div id="target">Target</div>
+  )HTML");
+
+  AXID owner_id = GetElementById("owner")->GetDomNodeId();
+  AXID target_id = GetElementById("target")->GetDomNodeId();
+  Member<AXObjectCache> snapshot_cache = AXObjectCache::CreateSnapshotter(
+      GetDocument(), ui::AXMode(ui::AXMode::kPDFPrinting));
+  ui::AXTreeUpdate response;
+  ui::AXSerializationErrorFlagSet out_error;
+  snapshot_cache->SerializeEntireTreeAndDispose(
+      /*max_nodes=*/1000, base::TimeDelta::FiniteMax(), &response, &out_error);
+
+  EXPECT_TRUE(out_error.empty());
+  auto owner = std::ranges::find(response.nodes, owner_id, &ui::AXNodeData::id);
+  ASSERT_NE(owner, response.nodes.end());
+  EXPECT_NE(std::ranges::find(owner->child_ids, target_id),
+            owner->child_ids.end());
+}
+
+// A snapshot serializes an <area> with aria-owns as a child of its image.
+TEST_F(AccessibilityTest, SnapshotWithAriaOwnsOnImageMapArea) {
+  SetBodyInnerHTML(R"HTML(
+    <map name="m"><area id="area" href="#" aria-owns="target"></map>
+    <img id="img" usemap="#m">
+    <div id="target">Target</div>
+  )HTML");
+
+  AXID img_id = GetElementById("img")->GetDomNodeId();
+  AXID area_id = GetElementById("area")->GetDomNodeId();
+  Member<AXObjectCache> snapshot_cache = AXObjectCache::CreateSnapshotter(
+      GetDocument(), ui::AXMode(ui::AXMode::kPDFPrinting));
+  ui::AXTreeUpdate response;
+  ui::AXSerializationErrorFlagSet out_error;
+  snapshot_cache->SerializeEntireTreeAndDispose(
+      /*max_nodes=*/1000, base::TimeDelta::FiniteMax(), &response, &out_error);
+
+  EXPECT_TRUE(out_error.empty());
+  auto img = std::ranges::find(response.nodes, img_id, &ui::AXNodeData::id);
+  ASSERT_NE(img, response.nodes.end());
+  EXPECT_NE(std::ranges::find(img->child_ids, area_id), img->child_ids.end());
+}
+
 TEST_F(AccessibilityTest, SnapshotAccessibilityTreeRecordsHistograms) {
   SetBodyInnerHTML(R"HTML(
     <div>
@@ -3447,6 +3494,52 @@ TEST_F(AccessibilityTest, DisabledFocusedButtonRetainsFocusedObject) {
   ASSERT_NE(nullptr, btn_ax);
   EXPECT_TRUE(btn_ax->IsIncludedInTree());
   EXPECT_EQ(btn_ax, cache.FocusedObject());
+}
+
+// Hiding a focused element that stays included in the tree while ignored (such
+// as `<video>`) must fall back `FocusedObject()` to the document root instead
+// of returning the ignored node, and must not discard `aria-hidden` on an
+// ancestor before Blink's async focus fixup runs.
+TEST_F(AccessibilityTest,
+       FocusedObjectFallsBackToRootWhenIgnoredIncludedVideoIsHidden) {
+  SetBodyInnerHTML(R"HTML(
+    <div id="wrapper">
+      <div id="player">
+        <video id="vid" tabindex="0"></video>
+      </div>
+    </div>
+  )HTML");
+
+  AXObjectCacheImpl& cache = GetAXObjectCache();
+  Element* wrapper = GetElementById("wrapper");
+  Element* player = GetElementById("player");
+  Element* vid = GetElementById("vid");
+  ASSERT_NE(nullptr, wrapper);
+  ASSERT_NE(nullptr, player);
+  ASSERT_NE(nullptr, vid);
+
+  vid->Focus();
+  UpdateAllLifecyclePhasesForTest();
+  ASSERT_EQ(vid, GetDocument().FocusedElement());
+  ASSERT_EQ(GetAXObjectByElementId("vid"), cache.FocusedObject());
+
+  player->setAttribute(html_names::kStyleAttr,
+                       AtomicString("visibility: hidden"));
+  wrapper->setAttribute(html_names::kAriaHiddenAttr, AtomicString("true"));
+  UpdateAllLifecyclePhasesForTest();
+
+  // DOM focus is still on `vid` until `ClearFocusedElementTimerFired()` runs.
+  ASSERT_EQ(vid, GetDocument().FocusedElement());
+  AXObject* vid_ax = cache.Get(vid);
+  ASSERT_NE(nullptr, vid_ax);
+  EXPECT_TRUE(vid_ax->IsIgnored());
+  EXPECT_TRUE(vid_ax->IsIncludedInTree());
+  EXPECT_EQ(GetAXRootObject(), cache.FocusedObject());
+
+  AXObject* wrapper_ax = cache.Get(wrapper);
+  ASSERT_NE(nullptr, wrapper_ax);
+  EXPECT_FALSE(cache.HasBadAriaHidden(*wrapper_ax));
+  EXPECT_TRUE(wrapper_ax->IsAriaHidden());
 }
 
 namespace {

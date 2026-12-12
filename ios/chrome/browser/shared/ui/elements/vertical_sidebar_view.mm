@@ -206,12 +206,18 @@ void SetPillGroups(UIStackView* stack, NSArray<NSArray<UIView*>*>* groups) {
                                                ? kPillGap
                                                : 0];
   _noOverlapConstraint.active = YES;
+  // As in `-setOuterEdge:`, request a layout for the new pills and constraints,
+  // also when the groups are set again (e.g. to show or hide a view).
+  [self setNeedsLayout];
 }
 
 #pragma mark - UIView
 
 - (UIView*)hitTest:(CGPoint)point withEvent:(UIEvent*)event {
   UIView* hit = [super hitTest:point withEvent:event];
+  if (self.takesAllTouches) {
+    return hit;
+  }
   // Only the pills (and the views inside them) take touches, so that the views
   // under the column (e.g. the tab grid's scroll view) get the others.
   return hit == self || hit == _separator ? nil : hit;

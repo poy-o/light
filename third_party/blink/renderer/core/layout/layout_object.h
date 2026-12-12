@@ -495,6 +495,19 @@ class CORE_EXPORT LayoutObject : public GarbageCollected<LayoutObject>,
   // Return the nearest fragmentation context root, if any.
   LayoutBox* ContainingFragmentationContextRoot() const;
 
+  class InLayoutScope {
+    STACK_ALLOCATED();
+
+   public:
+    explicit InLayoutScope(LayoutObject* obj) : object_(obj) {
+      object_->SetBeingLaidOut(true);
+    }
+    ~InLayoutScope() { object_->SetBeingLaidOut(false); }
+
+   private:
+    LayoutObject* object_;
+  };
+
 #if DCHECK_IS_ON()
   void SetHasAXObject(bool flag) {
     NOT_DESTROYED();
@@ -1632,7 +1645,7 @@ class CORE_EXPORT LayoutObject : public GarbageCollected<LayoutObject>,
   // canvas transform in a canvas subtree.
   bool HasTransform() const {
     NOT_DESTROYED();
-    if (IsInCanvasSubtree() && IsBoxModelObject()) [[unlikely]] {
+    if (Style().IsInCanvasSubtree() && IsBoxModelObject()) [[unlikely]] {
       if (const auto* element = DynamicTo<Element>(GetNode())) {
         if (element->GetUsedCanvasTransform()) {
           return true;
@@ -1985,15 +1998,18 @@ class CORE_EXPORT LayoutObject : public GarbageCollected<LayoutObject>,
   // which is already marked for subtree recalc.
   void InvalidateSubtreePositionTry(bool mark_style_dirty);
 
-  // Delegates to `Element::IsCanvasOrInCanvasSubtree()` / `IsInCanvasSubtree()`
-  // for the nearest `Element` (walking up the layout tree and across local
-  // frames if needed).
-  // Warning: This delegates to the DOM tree and can be true for objects that
-  // do not draw into a canvas (e.g., objects in a <canvas> without
-  // `content=drawable`, objects outside a `[drawable]` subtree, or top-layer
-  // elements). See also `EffectPaintPropertyNode::IsInDrawableCanvasSubtree()`.
-  bool IsCanvasOrInCanvasSubtree() const;
-  bool IsInCanvasSubtree() const;
+  // Returns true if this object is in the flat-tree subtree of a <canvas>
+  // element (crossing rendered `LocalFrame` boundaries), but not that <canvas>
+  // element itself.
+  // Warning: This can be true for objects that do not draw into a canvas (e.g.,
+  // objects in a <canvas> without `content=drawable`, objects outside a
+  // `[drawable]` subtree, or top-layer elements). See also
+  // `LayoutObject::CanvasForDrawingLayoutObject()` and
+  // `EffectPaintPropertyNode::IsInDrawableCanvasSubtree()`.
+  bool IsInCanvasSubtree() const {
+    NOT_DESTROYED();
+    return Style().IsInCanvasSubtree();
+  }
 
  protected:
   enum PositionedState {
@@ -2090,19 +2106,6 @@ class CORE_EXPORT LayoutObject : public GarbageCollected<LayoutObject>,
   }
   virtual void ClearFirstInlineFragmentItemIndex() { NOT_DESTROYED(); }
   virtual void SetFirstInlineFragmentItemIndex(wtf_size_t) { NOT_DESTROYED(); }
-
-  // Gap decorations can take a list format for its styles. When the container
-  // fragments, the order of those styles must be maintained. This method
-  // returns the index of the gap within the container's decoration style
-  // pattern within the stitched container given the provided fragment relative
-  // `gap_index`.
-  virtual wtf_size_t StitchedRowGapIndex(
-      const PhysicalBoxFragment& fragment,
-      wtf_size_t gap_index,
-      std::optional<wtf_size_t> line_index) const {
-    NOT_DESTROYED();
-    return gap_index;
-  }
 
   void SetHasBoxDecorationBackground(bool);
 
@@ -3194,9 +3197,15 @@ class CORE_EXPORT LayoutObject : public GarbageCollected<LayoutObject>,
       layout_object_.needs_paint_property_update_ = true;
     }
 
+    // Same as LayoutObject::AddSubtreePaintPropertyUpdateReason(), but does not
+    // mark self or ancestors as needing a paint property update.
     void AddSubtreePaintPropertyUpdateReason(
         SubtreePaintPropertyUpdateReason reason) {
-      layout_object_.AddSubtreePaintPropertyUpdateReason(reason);
+      DCHECK(!layout_object_.GetDocument().InvalidationDisallowed());
+      DCHECK_LE(static_cast<unsigned>(reason),
+                1u << (kSubtreePaintPropertyUpdateReasonsBitfieldWidth - 1));
+      layout_object_.subtree_paint_property_update_reasons_ |=
+          static_cast<unsigned>(reason);
     }
 
     void UpdateInsideBlockingTouchEventHandler(bool inside) {
@@ -3365,6 +3374,19 @@ class CORE_EXPORT LayoutObject : public GarbageCollected<LayoutObject>,
     NOT_DESTROYED();
     auto* context = GetDisplayLockContext();
     return context && !context->ShouldPaintChildren();
+  }
+
+  void SetBeingLaidOut(bool b) {
+    NOT_DESTROYED();
+    if (RuntimeEnabledFeatures::ReentrantLayoutCheckEnabled()) {
+      CHECK_NE(being_laid_out_, b);
+    }
+    being_laid_out_ = b;
+  }
+
+  bool BeingLaidOut() const {
+    NOT_DESTROYED();
+    return being_laid_out_;
   }
 
   bool BeingDestroyed() const {
@@ -4015,6 +4037,9 @@ class CORE_EXPORT LayoutObject : public GarbageCollected<LayoutObject>,
   // observer.
   unsigned registered_as_first_line_image_observer_ : 1 = false;
 
+  // True if currently inside BlockNode::Layout().
+  unsigned being_laid_out_ : 1 = false;
+
   // True before calling `WillBeDestroyed()`.
   unsigned being_destroyed_ : 1 = false;
 
@@ -4173,11 +4198,12 @@ inline void LayoutObject::ClearNeedsLayoutWithoutPaintInvalidation() {
   if (!ChildLayoutBlockedByDisplayLock()) {
     SetChildNeedsFullLayout(false);
     SetNeedsSimplifiedLayout(false);
-  } else if (!ChildNeedsFullLayout() && !NeedsSimplifiedLayout()) {
+  } else if (!ChildNeedsFullLayout()) {
     // We aren't clearing the child dirty bits because the node is locked and
-    // layout for children is not done. If the children aren't dirty,  we need
-    // to notify the display lock that child traversal was blocked so that when
-    // the subtree gets updated/unlocked we will traverse the children.
+    // layout for children was skipped. If ChildNeedsFullLayout() is already
+    // set, the next unlocked layout is already guaranteed to perform full
+    // child layout. Otherwise, notify the display lock so it marks full child
+    // layout when the subtree is updated or unlocked.
     auto* context = GetDisplayLockContext();
     DCHECK(context);
     context->NotifyChildLayoutWasBlocked();

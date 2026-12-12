@@ -29,8 +29,21 @@ a:focus-visible {
 #urlVisits {
   background-color: var(--color-new-tab-page-module-item-background);
   border-radius: var(--ntp-module-item-border-radius);
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
   overflow: hidden;
   margin: 8px;
+}
+
+:host-context([widget-platform-enabled]) #urlVisits {
+  margin: 0;
+}
+
+#urlVisitsList {
+  flex: 1 1 auto;
+  min-height: 0;
 }
 
 .url-visit {
@@ -78,7 +91,8 @@ a:focus-visible {
 
 .url-visit-title,
 .url-visit-domain,
-.url-visit-device {
+.url-visit-device,
+#zeroState .url-visit-description {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -124,7 +138,25 @@ cr-icon-button {
     display: block;
 }
 
+#zeroState .icon {
+  align-items: center;
+  display: flex;
+  flex-shrink: 0;
+  justify-content: center;
+}
+
+#zeroStateIcon {
+  --iron-icon-height: 20px;
+  --iron-icon-width: 20px;
+  color: var(--color-new-tab-page-secondary-foreground);
+}
+
+#zeroState .url-visit-description {
+  display: block;
+}
+
 #seeMoreButtonContainer {
+  flex-shrink: 0;
   padding: 4px 0 8px 0;
 }
 
@@ -149,4 +181,11 @@ cr-icon-button {
 
 #seeMoreButtonContainer #hoverContainer {
   display: none;
+}
+
+/* In a height-constrained widget, only the visits list is clipped so that the
+ * rounded frame and the see more link stay visible. */
+:host-context([widget-platform-enabled]) #urlVisits,
+:host-context([widget-platform-enabled]) #urlVisitsList {
+  overflow: clip;
 }

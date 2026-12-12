@@ -65,6 +65,7 @@
 #include "ui/base/test/ui_controls.h"
 #include "ui/base/ui_base_switches.h"
 #include "ui/base/ui_base_types.h"
+#include "ui/views/controls/webview/webview.h"
 #include "ui/views/focus/focus_manager.h"
 #include "ui/views/interaction/element_tracker_views.h"
 #include "ui/views/test/widget_activation_waiter.h"
@@ -441,14 +442,14 @@ IN_PROC_BROWSER_TEST_P(ToolbarViewTest, BackButtonDistanceFromEdge) {
   const int default_margin =
       GetLayoutConstant(LayoutConstant::kToolbarIconDefaultMargin);
   if (features::IsWebUIBackForwardButtonEnabled()) {
-    // For WebUI: Verify that the internal #buttonWrapper element starts at
-    // one of valid boundary offsets depending on platform and rollout state:
+    // For WebUI: Verify that the back button host starts at one of valid
+    // boundary offsets depending on platform and rollout state:
     // - `expected_margin` (6px): Default unmaximized non-touch margin.
     // - `default_margin` (2px): Standard icon gap during intermediate rollout
     //   phases when adjacent container boundaries override edge spacing.
     // - `0`: Touch UI mode on Ash (where TOOLBAR_INTERIOR_MARGIN is 0) or
     //   when running under maximized window Fitts' law target stretching
-    //   where outer margins collapse directly into inner wrapper padding.
+    //   where outer margins collapse into the button's leading margin.
     RunTestSequence(
         std::move(restore_if_maximized), WaitForToolbarLoaded(),
         CheckJsResultAt(
@@ -458,8 +459,7 @@ IN_PROC_BROWSER_TEST_P(ToolbarViewTest, BackButtonDistanceFromEdge) {
             [expected_margin, default_margin]() {
               return base::StringPrintf(
                   "el => { const left = Math.round("
-                  "el.shadowRoot.querySelector('#buttonWrapper')"
-                  ".getBoundingClientRect().left); return left === %d || "
+                  "el.getBoundingClientRect().left); return left === %d || "
                   "left === %d || left === 0; }",
                   expected_margin, default_margin);
             }(),
@@ -573,14 +573,7 @@ IN_PROC_BROWSER_TEST_P(ToolbarViewTest,
 // assigned so that the menu can be located by tests when it is shown.
 //
 // The back button is just one example for which the menu identifier is defined.
-//
-// TODO: crbug.com/494279213 - Re-enable this test on Windows.
-#if BUILDFLAG(IS_WIN)
-#define MAYBE_BackButtonMenu DISABLED_BackButtonMenu
-#else
-#define MAYBE_BackButtonMenu BackButtonMenu
-#endif
-IN_PROC_BROWSER_TEST_P(ToolbarViewTest, MAYBE_BackButtonMenu) {
+IN_PROC_BROWSER_TEST_P(ToolbarViewTest, BackButtonMenu) {
   // TODO(crbug.com/470038385): Support WebUI back button in this test.
   if (features::IsWebUIBackForwardButtonEnabled()) {
     return;

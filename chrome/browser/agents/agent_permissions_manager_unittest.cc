@@ -1,0 +1,369 @@
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#include "chrome/browser/agents/agent_permissions_manager.h"
+
+#include <algorithm>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "base/containers/flat_map.h"
+#include "base/containers/map_util.h"
+#include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
+#include "base/test/gtest_util.h"
+#include "base/test/run_until.h"
+#include "base/test/task_environment.h"
+#include "base/test/test_future.h"
+#include "chrome/browser/agents/agent.h"
+#include "components/tabs/public/tab_interface.h"
+#include "testing/gtest/include/gtest/gtest.h"
+
+namespace agents {
+namespace {
+
+// Returns a callback that sets `*called` if it runs, and `*destroyed` once it
+// is destroyed, whether or not it ran.
+AgentPermissionsManager::RequestAccessCallback MakeTrackedCallback(
+    bool* called,
+    bool* destroyed) {
+  return base::BindOnce(
+      [](bool* called, base::ScopedClosureRunner, RequestAccessResult) {
+        *called = true;
+      },
+      called,
+      base::ScopedClosureRunner(base::BindOnce(
+          [](bool* destroyed) { *destroyed = true; }, destroyed)));
+}
+
+class AgentPermissionsManagerTest : public testing::Test {
+ protected:
+  const Agent::Conversation* FindConversation(std::string_view id) const {
+    auto it = std::ranges::find(conversations_, id, &Agent::Conversation::id);
+    return it == conversations_.end() ? nullptr : &*it;
+  }
+
+  AgentPermissionsManager::ConversationLookup MakeLookup() {
+    return base::BindRepeating(&AgentPermissionsManagerTest::FindConversation,
+                               base::Unretained(this));
+  }
+
+  std::optional<NavigableInfo> ResolveNavigable(
+      std::string_view navigable_id) const {
+    const NavigableInfo* info = base::FindOrNull(navigables_, navigable_id);
+    return info ? std::optional<NavigableInfo>(*info) : std::nullopt;
+  }
+
+  AgentPermissionsManager::NavigableResolver MakeResolver() {
+    return base::BindRepeating(&AgentPermissionsManagerTest::ResolveNavigable,
+                               base::Unretained(this));
+  }
+
+  Agent::Conversation& AddConversation(std::string id) {
+    Agent::Conversation conversation;
+    conversation.id = std::move(id);
+    return conversations_.emplace_back(std::move(conversation));
+  }
+
+  Agent::Conversation::Task& AddConversationWithTask(std::string id) {
+    return AddConversation(std::move(id)).active_task.emplace();
+  }
+
+  void RegisterAndAttach(std::string_view session_id,
+                         std::string_view conversation_id) {
+    ASSERT_TRUE(manager_.RegisterSession(session_id, MakeResolver()));
+    ASSERT_TRUE(manager_.AttachSession(session_id, conversation_id));
+  }
+
+  RequestAccessResult RequestAccess(std::string_view session_id,
+                                    const NavigableAccessLevels& navigables) {
+    base::test::TestFuture<RequestAccessResult> future;
+    manager_.RequestAccess(session_id, navigables, future.GetCallback());
+    return future.Take();
+  }
+
+  base::test::TaskEnvironment task_environment_;
+  std::vector<Agent::Conversation> conversations_;
+  base::flat_map<std::string, NavigableInfo> navigables_;
+  AgentPermissionsManager manager_{MakeLookup()};
+};
+
+// Registering a session gives it no access, and unregistering removes it.
+TEST_F(AgentPermissionsManagerTest, RegisterAndUnregisterSession) {
+  EXPECT_TRUE(manager_.RegisterSession("session-1"));
+  EXPECT_EQ(manager_.GetGrantedAccessForTesting("session-1"),
+            NavigableAccessLevels());
+
+  manager_.UnregisterSession("session-1");
+  EXPECT_EQ(manager_.GetGrantedAccessForTesting("session-1"), std::nullopt);
+}
+
+// `RegisterSession()` rejects empty and duplicate IDs without resetting an
+// existing session, and allows re-registering an ID after unregistering it.
+TEST_F(AgentPermissionsManagerTest, RegisterSessionRejectsEmptyAndDuplicate) {
+  EXPECT_FALSE(manager_.RegisterSession(""));
+  EXPECT_EQ(manager_.GetGrantedAccessForTesting(""), std::nullopt);
+
+  AddConversation("conv-1");
+  AddConversation("conv-2");
+  ASSERT_TRUE(manager_.RegisterSession("session-1"));
+  ASSERT_TRUE(manager_.AttachSession("session-1", "conv-1"));
+
+  EXPECT_FALSE(manager_.RegisterSession("session-1"));
+  // Still attached, so a second attach must fail.
+  EXPECT_FALSE(manager_.AttachSession("session-1", "conv-2"));
+
+  manager_.UnregisterSession("session-1");
+  EXPECT_TRUE(manager_.RegisterSession("session-1"));
+  EXPECT_EQ(manager_.GetGrantedAccessForTesting("session-1"),
+            NavigableAccessLevels());
+}
+
+// `AttachSession()` requires a registered, unattached session and an existing
+// conversation, allows multiple sessions to attach to the same conversation,
+// and allows attaching each session at most once until unregistered.
+TEST_F(AgentPermissionsManagerTest, AttachSession) {
+  AddConversation("conv-1");
+  AddConversation("conv-2");
+
+  EXPECT_FALSE(manager_.AttachSession("missing-session", "conv-1"));
+
+  ASSERT_TRUE(manager_.RegisterSession("session-1"));
+  EXPECT_FALSE(manager_.AttachSession("session-1", "missing-conv"));
+
+  EXPECT_TRUE(manager_.AttachSession("session-1", "conv-1"));
+  EXPECT_FALSE(manager_.AttachSession("session-1", "conv-1"));
+  EXPECT_FALSE(manager_.AttachSession("session-1", "conv-2"));
+
+  ASSERT_TRUE(manager_.RegisterSession("session-2"));
+  EXPECT_TRUE(manager_.AttachSession("session-2", "conv-1"));
+
+  manager_.UnregisterSession("session-1");
+  ASSERT_TRUE(manager_.RegisterSession("session-1"));
+  EXPECT_TRUE(manager_.AttachSession("session-1", "conv-2"));
+}
+
+// A session needs an attached conversation with an active task to get access.
+TEST_F(AgentPermissionsManagerTest, RefusesSessionWithoutActiveTask) {
+  AddConversation("conv-1");
+  navigables_["nav-1"] = {.tab = tabs::TabHandle(1)};
+  const NavigableAccessLevels requested = {{"nav-1", TabAccessLevel::kRead}};
+
+  ASSERT_TRUE(manager_.RegisterSession("unattached", MakeResolver()));
+  base::test::TestFuture<RequestAccessResult> future;
+  manager_.RequestAccess("unattached", requested, future.GetCallback());
+  // The reply is asynchronous.
+  EXPECT_FALSE(future.IsReady());
+  RequestAccessResult result = future.Take();
+  EXPECT_FALSE(result.approved);
+  EXPECT_TRUE(result.reason.has_value());
+
+  RegisterAndAttach("attached", "conv-1");
+  EXPECT_FALSE(RequestAccess("attached", requested).approved);
+  EXPECT_EQ(manager_.GetGrantedAccessForTesting("attached"),
+            NavigableAccessLevels());
+}
+
+// A read tab allows `kRead` only, and a write tab allows both levels.
+TEST_F(AgentPermissionsManagerTest, ApprovesLevelsThatTaskAllows) {
+  Agent::Conversation::Task& task = AddConversationWithTask("conv-1");
+  task.permissions.allowed_read_tabs = {tabs::TabHandle(1)};
+  task.permissions.allowed_write_tabs = {tabs::TabHandle(2)};
+  navigables_["read-nav"] = {.tab = tabs::TabHandle(1)};
+  navigables_["write-nav"] = {.tab = tabs::TabHandle(2)};
+  RegisterAndAttach("session-1", "conv-1");
+
+  EXPECT_EQ(RequestAccess("session-1", {{"read-nav", TabAccessLevel::kRead}}),
+            RequestAccessResult{.approved = true});
+  EXPECT_FALSE(
+      RequestAccess("session-1", {{"read-nav", TabAccessLevel::kWrite}})
+          .approved);
+  EXPECT_TRUE(RequestAccess("session-1", {{"write-nav", TabAccessLevel::kRead}})
+                  .approved);
+  // A later request raises the granted level and never lowers it.
+  EXPECT_TRUE(
+      RequestAccess("session-1", {{"write-nav", TabAccessLevel::kWrite}})
+          .approved);
+  EXPECT_TRUE(RequestAccess("session-1", {{"write-nav", TabAccessLevel::kRead}})
+                  .approved);
+
+  EXPECT_EQ(manager_.GetGrantedAccessForTesting("session-1"),
+            NavigableAccessLevels({{"read-nav", TabAccessLevel::kRead},
+                                   {"write-nav", TabAccessLevel::kWrite}}));
+}
+
+// A request is approved or refused as a whole.
+TEST_F(AgentPermissionsManagerTest, RefusesWholeRequest) {
+  Agent::Conversation::Task& task = AddConversationWithTask("conv-1");
+  task.permissions.allowed_read_tabs = {tabs::TabHandle(1)};
+  task.permissions.allowed_write_tabs = {tabs::TabHandle(2)};
+  navigables_["read-nav"] = {.tab = tabs::TabHandle(1)};
+  navigables_["write-nav"] = {.tab = tabs::TabHandle(2)};
+  RegisterAndAttach("session-1", "conv-1");
+
+  RequestAccessResult result =
+      RequestAccess("session-1", {{"read-nav", TabAccessLevel::kWrite},
+                                  {"write-nav", TabAccessLevel::kWrite}});
+  EXPECT_FALSE(result.approved);
+  EXPECT_TRUE(result.reason.has_value());
+  EXPECT_EQ(manager_.GetGrantedAccessForTesting("session-1"),
+            NavigableAccessLevels());
+
+  // `kNone` is not a level that a session can request.
+  EXPECT_FALSE(
+      RequestAccess("session-1", {{"write-nav", TabAccessLevel::kNone}})
+          .approved);
+}
+
+TEST_F(AgentPermissionsManagerTest,
+       RefusesUnlistedTabUnknownNavigableAndMissingResolver) {
+  AddConversationWithTask("conv-1").permissions.allowed_write_tabs = {
+      tabs::TabHandle(1)};
+  navigables_["listed"] = {.tab = tabs::TabHandle(1)};
+  navigables_["unlisted"] = {.tab = tabs::TabHandle(2)};
+  RegisterAndAttach("with-resolver", "conv-1");
+
+  EXPECT_FALSE(
+      RequestAccess("with-resolver", {{"unlisted", TabAccessLevel::kRead}})
+          .approved);
+  EXPECT_FALSE(
+      RequestAccess("with-resolver", {{"missing", TabAccessLevel::kRead}})
+          .approved);
+
+  ASSERT_TRUE(manager_.RegisterSession("without-resolver"));
+  ASSERT_TRUE(manager_.AttachSession("without-resolver", "conv-1"));
+  EXPECT_FALSE(
+      RequestAccess("without-resolver", {{"listed", TabAccessLevel::kRead}})
+          .approved);
+}
+
+TEST_F(AgentPermissionsManagerTest, RefusesNullTabHandle) {
+  AddConversationWithTask("conv-1").permissions.allowed_write_tabs = {
+      tabs::TabHandle::Null()};
+  navigables_["null-tab"] = NavigableInfo{};
+  RegisterAndAttach("session-1", "conv-1");
+
+  EXPECT_FALSE(RequestAccess("session-1", {{"null-tab", TabAccessLevel::kRead}})
+                   .approved);
+}
+
+// Unregistering a session drops its pending `RequestAccess()` callback without
+// affecting other active sessions.
+TEST_F(AgentPermissionsManagerTest, UnregisterDropsPendingCallback) {
+  constexpr char kUnregisteredId[] = "unregistered-session";
+  constexpr char kActiveId[] = "active-session";
+  ASSERT_TRUE(manager_.RegisterSession(kUnregisteredId));
+  ASSERT_TRUE(manager_.RegisterSession(kActiveId));
+
+  const NavigableAccessLevels requested = {{"nav-1", TabAccessLevel::kRead}};
+
+  bool unregistered_callback_called = false;
+  bool unregistered_callback_destroyed = false;
+  manager_.RequestAccess(kUnregisteredId, requested,
+                         MakeTrackedCallback(&unregistered_callback_called,
+                                             &unregistered_callback_destroyed));
+
+  base::test::TestFuture<RequestAccessResult> active_future;
+  manager_.RequestAccess(kActiveId, requested, active_future.GetCallback());
+
+  manager_.UnregisterSession(kUnregisteredId);
+
+  ASSERT_TRUE(
+      base::test::RunUntil([&] { return unregistered_callback_destroyed; }));
+  EXPECT_FALSE(unregistered_callback_called);
+  EXPECT_FALSE(active_future.Take().approved);
+}
+
+// Re-registering the same session ID after unregistering still drops pending
+// `RequestAccess()` callbacks from the old session while delivering replies for
+// the new session.
+TEST_F(AgentPermissionsManagerTest,
+       ReregisterWithSameIdDropsOldPendingCallback) {
+  constexpr char kSessionId[] = "session-1";
+  ASSERT_TRUE(manager_.RegisterSession(kSessionId));
+
+  bool first_callback_called = false;
+  bool first_callback_destroyed = false;
+  manager_.RequestAccess(
+      kSessionId, {{"nav-1", TabAccessLevel::kRead}},
+      MakeTrackedCallback(&first_callback_called, &first_callback_destroyed));
+
+  manager_.UnregisterSession(kSessionId);
+  ASSERT_TRUE(manager_.RegisterSession(kSessionId));
+
+  base::test::TestFuture<RequestAccessResult> second_future;
+  manager_.RequestAccess(kSessionId, {{"nav-2", TabAccessLevel::kWrite}},
+                         second_future.GetCallback());
+
+  ASSERT_TRUE(base::test::RunUntil([&] { return first_callback_destroyed; }));
+  EXPECT_FALSE(first_callback_called);
+  EXPECT_FALSE(second_future.Take().approved);
+}
+
+// If task permissions shrink for one navigable in a multi-navigable request
+// before the reply runs, the whole request is refused and `granted_access` is
+// not updated for any navigable.
+TEST_F(AgentPermissionsManagerTest,
+       PartialRevocationBeforeReplyLeavesGrantedAccessEmpty) {
+  Agent::Conversation::Task& task = AddConversationWithTask("conv-1");
+  task.permissions.allowed_write_tabs = {tabs::TabHandle(1)};
+  task.permissions.allowed_read_tabs = {tabs::TabHandle(2)};
+  navigables_["nav-1"] = {.tab = tabs::TabHandle(1)};
+  navigables_["nav-2"] = {.tab = tabs::TabHandle(2)};
+  RegisterAndAttach("session-1", "conv-1");
+
+  base::test::TestFuture<RequestAccessResult> future;
+  manager_.RequestAccess(
+      "session-1",
+      {{"nav-1", TabAccessLevel::kWrite}, {"nav-2", TabAccessLevel::kRead}},
+      future.GetCallback());
+  EXPECT_EQ(manager_.GetGrantedAccessForTesting("session-1"),
+            NavigableAccessLevels());
+
+  // Revoke tab 2 before the posted reply runs.
+  task.permissions.allowed_read_tabs.clear();
+
+  EXPECT_FALSE(future.Take().approved);
+  EXPECT_EQ(manager_.GetGrantedAccessForTesting("session-1"),
+            NavigableAccessLevels());
+}
+
+// Destroying the manager drops pending callbacks.
+TEST_F(AgentPermissionsManagerTest, DestructionDropsPendingCallback) {
+  auto manager = std::make_unique<AgentPermissionsManager>(MakeLookup());
+  constexpr char kSessionId[] = "session-1";
+  ASSERT_TRUE(manager->RegisterSession(kSessionId));
+
+  bool callback_called = false;
+  bool callback_destroyed = false;
+  manager->RequestAccess(
+      kSessionId, {{"nav-1", TabAccessLevel::kRead}},
+      MakeTrackedCallback(&callback_called, &callback_destroyed));
+
+  manager.reset();
+
+  ASSERT_TRUE(base::test::RunUntil([&] { return callback_destroyed; }));
+  EXPECT_FALSE(callback_called);
+}
+
+// `RequestAccess()` CHECK-fails for an unregistered session, and
+// `SetOnAccessChanged()` ignores it.
+TEST(AgentPermissionsManagerDeathTest,
+     RequestAccessForUnregisteredSessionCrashes) {
+  AgentPermissionsManager manager(base::BindRepeating(
+      [](std::string_view) -> const Agent::Conversation* { return nullptr; }));
+  constexpr char kSessionId[] = "session-1";
+  ASSERT_TRUE(manager.RegisterSession(kSessionId));
+  manager.UnregisterSession(kSessionId);
+
+  manager.SetOnAccessChanged(kSessionId, base::DoNothing());
+  EXPECT_CHECK_DEATH(manager.RequestAccess(kSessionId, {}, base::DoNothing()));
+}
+
+}  // namespace
+}  // namespace agents

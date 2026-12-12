@@ -4,7 +4,10 @@
 
 #include "chrome/browser/ui/webui/settings/glic_handler.h"
 
+#include <algorithm>
 #include <memory>
+#include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 
@@ -26,12 +29,14 @@
 #include "chrome/browser/glic/public/glic_keyed_service.h"
 #include "chrome/browser/glic/public/provider_features.h"
 #include "chrome/browser/glic/test_support/glic_test_environment.h"
+#include "chrome/browser/glic/test_support/scoped_geic_test_features.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/test/base/in_process_browser_test.h"
+#include "components/optimization_guide/core/feature_registry/feature_registration.h"
 #include "components/password_manager/core/browser/actor_login/actor_login_permissions_manager.h"
 #include "components/policy/core/common/management/scoped_management_service_override_for_testing.h"
 #include "components/prefs/pref_service.h"
@@ -98,6 +103,27 @@ class GlicHandlerBrowserTest : public InProcessBrowserTest {
   GlicHandler* glic_handler() { return glic_handler_.get(); }
   content::TestWebUI* web_ui() { return web_ui_.get(); }
 
+ protected:
+  bool CallBooleanWebUiMessage(const std::string& message,
+                               std::string_view callback_id) {
+    web_ui()->ClearTrackedCalls();
+    web_ui()->ProcessWebUIMessage(GURL(), message,
+                                  base::ListValue().Append(callback_id));
+    EXPECT_FALSE(web_ui()->call_data().empty());
+    if (web_ui()->call_data().empty()) {
+      return false;
+    }
+    const content::TestWebUI::CallData& data = *web_ui()->call_data().back();
+    EXPECT_EQ("cr.webUIResponse", data.function_name());
+    EXPECT_EQ(callback_id, data.arg1()->GetString());
+    EXPECT_TRUE(data.arg2()->GetBool());
+    EXPECT_TRUE(data.arg3() && data.arg3()->is_bool());
+    if (!data.arg3() || !data.arg3()->is_bool()) {
+      return false;
+    }
+    return data.arg3()->GetBool();
+  }
+
  private:
   glic::GlicTestEnvironment glic_test_environment_;
   std::unique_ptr<GlicHandler> glic_handler_;
@@ -150,6 +176,17 @@ class GlicHandlerSubscriptionTierBrowserTest : public GlicHandlerBrowserTest {
   base::test::ScopedFeatureList feature_list_;
   std::unique_ptr<policy::ScopedManagementServiceOverrideForTesting>
       browser_management_override_;
+};
+
+class GlicHandlerExperimentalTriggeringDisabledBrowserTest
+    : public GlicHandlerConsentBrowserTest {
+ public:
+  GlicHandlerExperimentalTriggeringDisabledBrowserTest() {
+    feature_list_.InitAndDisableFeature(features::kGlicExperimentalTriggering);
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
 };
 
 class GlicHandlerExperimentalTriggeringBrowserTest
@@ -605,10 +642,13 @@ IN_PROC_BROWSER_TEST_F(
 }
 
 IN_PROC_BROWSER_TEST_F(
-    GlicHandlerBrowserTest,
+    GlicHandlerExperimentalTriggeringDisabledBrowserTest,
     ShouldShowExperimentalTriggeringToggle_FeatureFlagDisabled) {
-  // 1. When kGlicExperimentalTriggering is disabled by default in
-  // GlicHandlerBrowserTest, it should return false.
+  auto& enabling =
+      glic::GlicKeyedService::Get(browser()->GetProfile())->enabling();
+  enabling.SetUserEnabledActuationOnWeb(true);
+  enabling.SetExperimentalTriggeringEnabled(true);
+
   EXPECT_FALSE(GlicHandler::ShouldShowExperimentalTriggeringToggle(
       browser()->GetProfile()));
 }
@@ -704,6 +744,119 @@ IN_PROC_BROWSER_TEST_F(GlicHandlerBrowserTest, SwitchAssistantSelection) {
   // Marked as user-initiated.
   EXPECT_FALSE(prefs->HasPrefPath(
       glic::prefs::kGlicProviderSwitchNoticeKnownProviderKey));
+}
+
+class GlicHandlerGeicActuationDisabledBrowserTest
+    : public GlicHandlerBrowserTest {
+ public:
+  GlicHandlerGeicActuationDisabledBrowserTest() {
+    feature_list_.InitWithFeaturesAndParameters(
+        {{features::kGlicWebActuationSetting, {}},
+         {features::kGlicActor,
+          {{features::kGlicActorEligibleTiers.name, "100,200"}}}},
+        /*disabled_features=*/{features::kGeicActuation});
+  }
+
+  void SetUpOnMainThread() override {
+    GlicHandlerBrowserTest::SetUpOnMainThread();
+    glic_handler()->RegisterMessages();
+  }
+
+ private:
+  glic::ScopedGeicTestFeatures geic_features_;
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(
+    GlicHandlerGeicActuationDisabledBrowserTest,
+    GetWebActuationVisibilityAndEnabled_HiddenWithPreservedPref) {
+  glic::GlicKeyedService::Get(browser()->GetProfile())
+      ->enabling()
+      .SetUserEnabledActuationOnWeb(true);
+
+  EXPECT_FALSE(CallBooleanWebUiMessage("getWebActuationToggleVisibility",
+                                       "visibility_cb"));
+  EXPECT_TRUE(CallBooleanWebUiMessage("getWebActuationEnabled", "enabled_cb"));
+}
+
+class GlicHandlerProviderSwitcherBrowserTest : public GlicHandlerBrowserTest {
+ public:
+  void SetUpOnMainThread() override {
+    GlicHandlerBrowserTest::SetUpOnMainThread();
+    glic_handler()->RegisterMessages();
+  }
+};
+
+// A consumer profile without the machine-level GeminiEnterpriseUrl policy
+// can't switch providers, so the Settings switcher is hidden.
+IN_PROC_BROWSER_TEST_F(GlicHandlerProviderSwitcherBrowserTest,
+                       GetShowGeicDevicePolicyToggle) {
+  EXPECT_FALSE(
+      CallBooleanWebUiMessage("getShowGeicDevicePolicyToggle", "switcher_cb"));
+}
+
+// Enablement changes, such as the GeminiSettings policy changing, tell the page
+// whether to show the Settings switcher.
+IN_PROC_BROWSER_TEST_F(GlicHandlerProviderSwitcherBrowserTest,
+                       FiresShowGeicDevicePolicyToggleChanged) {
+  glic_handler()->AllowJavascriptForTesting();
+  web_ui()->ClearTrackedCalls();
+
+  browser()->GetProfile()->GetPrefs()->SetInteger(
+      optimization_guide::prefs::kGeminiSettings,
+      std::to_underlying(
+          optimization_guide::prefs::GeminiSettingsPolicyState::kDisabled));
+
+  auto it = std::ranges::find_if(web_ui()->call_data(), [](const auto& call) {
+    return call->function_name() == "cr.webUIListenerCallback" &&
+           call->arg1()->GetString() ==
+               "show-geic-device-policy-toggle-changed";
+  });
+  ASSERT_NE(it, web_ui()->call_data().end());
+  EXPECT_FALSE((*it)->arg2()->GetBool());
+}
+
+// A Gemini Enterprise profile that can switch providers.
+class GlicHandlerSwitchableProviderBrowserTest
+    : public GlicHandlerProviderSwitcherBrowserTest {
+ private:
+  glic::ScopedGeicTestFeatures geic_features_;
+  base::test::ScopedFeatureList allow_switch_{
+      features::kGeicAllowAssistantSwitch};
+};
+
+// A profile that can switch to a provider it's eligible for shows the Settings
+// switcher.
+IN_PROC_BROWSER_TEST_F(GlicHandlerSwitchableProviderBrowserTest,
+                       GetShowGeicDevicePolicyToggle) {
+  // Makes the signed-out testing profile eligible for consumer Gemini.
+  glic::GlicEnabling::ScopedBypassEnablementChecksForTesting bypass;
+
+  EXPECT_TRUE(
+      CallBooleanWebUiMessage("getShowGeicDevicePolicyToggle", "switcher_cb"));
+}
+
+// Disabling consumer Gemini with the GeminiSettings policy hides the Settings
+// switcher.
+IN_PROC_BROWSER_TEST_F(GlicHandlerSwitchableProviderBrowserTest,
+                       HidesSwitcherWhenGeminiSettingsDisabled) {
+  glic::GlicEnabling::ScopedBypassEnablementChecksForTesting bypass;
+  ASSERT_TRUE(
+      CallBooleanWebUiMessage("getShowGeicDevicePolicyToggle", "switcher_cb"));
+  web_ui()->ClearTrackedCalls();
+
+  browser()->GetProfile()->GetPrefs()->SetInteger(
+      optimization_guide::prefs::kGeminiSettings,
+      std::to_underlying(
+          optimization_guide::prefs::GeminiSettingsPolicyState::kDisabled));
+
+  auto it = std::ranges::find_if(web_ui()->call_data(), [](const auto& call) {
+    return call->function_name() == "cr.webUIListenerCallback" &&
+           call->arg1()->GetString() ==
+               "show-geic-device-policy-toggle-changed";
+  });
+  ASSERT_NE(it, web_ui()->call_data().end());
+  EXPECT_FALSE((*it)->arg2()->GetBool());
 }
 
 }  // namespace settings

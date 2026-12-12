@@ -8,10 +8,13 @@
 #include "third_party/blink/renderer/bindings/core/v8/v8_intersection_observer_init.h"
 #include "third_party/blink/renderer/core/display_lock/display_lock_context.h"
 #include "third_party/blink/renderer/core/display_lock/display_lock_document_state.h"
+#include "third_party/blink/renderer/core/dom/range.h"
 #include "third_party/blink/renderer/core/dom/shadow_root.h"
 #include "third_party/blink/renderer/core/testing/core_unit_test_helper.h"
 #include "third_party/blink/renderer/core/testing/intersection_observer_test_helper.h"
 #include "third_party/blink/renderer/core/testing/page_test_base.h"
+#include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_set.h"
+#include "third_party/blink/renderer/platform/heap/member.h"
 #include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
 
 namespace blink {
@@ -344,6 +347,79 @@ TEST_F(DisplayLockUtilitiesTest, ContentVisibilityAutoIsNotHiddenSubtree) {
           IsKnownInContentVisibilityHiddenSubtreeCrossingFrames(*child));
 }
 
+TEST_F(DisplayLockUtilitiesTest,
+       ContentVisibilityAutoCrossingFramesIsNotHiddenSubtree) {
+  GetDocument().SetBaseURLOverride(KURL("http://test.com"));
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      .spacer { height: 10000px; }
+      #grandparent { contain-intrinsic-size: 100px; }
+    </style>
+    <div class="spacer"></div>
+    <div id="grandparent">
+      <iframe id="frame" src="http://test.com"></iframe>
+    </div>
+  )HTML");
+  SetChildFrameHTML(R"HTML(
+    <div style="content-visibility: hidden"></div>
+    <div id="host"><div id="parent"><div id="child"></div></div></div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  Element* grandparent = GetElementById("grandparent");
+  Element* host = ChildDocument().getElementById(AtomicString("host"));
+  Element* parent = ChildDocument().getElementById(AtomicString("parent"));
+  Element* child = ChildDocument().getElementById(AtomicString("child"));
+  ASSERT_TRUE(grandparent && host && parent && child);
+  ShadowRoot& shadow_root =
+      host->AttachShadowRootForTesting(ShadowRootMode::kOpen);
+  shadow_root.SetInnerHTMLWithoutTrustedTypes("<slot></slot>");
+  UpdateAllLifecyclePhasesForTest();
+
+  grandparent->setAttribute(html_names::kStyleAttr,
+                            AtomicString("content-visibility: auto"));
+  UpdateAllLifecyclePhasesForTest();
+  UpdateAllLifecyclePhasesForTest();
+  UpdateAllLifecyclePhasesForTest();
+  ASSERT_TRUE(ChildDocument().View()->IsDisplayLockThrottled());
+
+  // Dirty slot assignment in the throttled child frame and verify neither
+  // helper walks its flat tree.
+  parent->setAttribute(html_names::kSlotAttr, AtomicString("x"));
+  ASSERT_TRUE(shadow_root.NeedsSlotAssignmentRecalc());
+  EXPECT_TRUE(DisplayLockUtilities::IsInLockedSubtreeCrossingFrames(*child));
+  EXPECT_FALSE(
+      DisplayLockUtilities::
+          IsKnownInContentVisibilityHiddenSubtreeCrossingFrames(*child));
+  EXPECT_TRUE(shadow_root.NeedsSlotAssignmentRecalc());
+
+  // Switching the outer lock to hidden is detected by skipping straight to the
+  // parent frame without walking the throttled child frame.
+  grandparent->setAttribute(html_names::kStyleAttr,
+                            AtomicString("content-visibility: hidden"));
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_TRUE(
+      DisplayLockUtilities::
+          IsKnownInContentVisibilityHiddenSubtreeCrossingFrames(*child));
+  EXPECT_TRUE(shadow_root.NeedsSlotAssignmentRecalc());
+
+  // Non-display-lock throttled frames with dirty style also skip flat-tree
+  // walks.
+  grandparent->removeAttribute(html_names::kStyleAttr);
+  UpdateAllLifecyclePhasesForTest();
+  UpdateAllLifecyclePhasesForTest();
+  parent->setAttribute(html_names::kStyleAttr,
+                       AtomicString("content-visibility: hidden"));
+  UpdateAllLifecyclePhasesForTest();
+  ChildDocument().View()->UpdateRenderThrottlingStatus(
+      /*hidden_for_throttling=*/false, /*subtree_throttled=*/true,
+      /*display_locked=*/false);
+  parent->removeAttribute(html_names::kSlotAttr);
+  ASSERT_TRUE(shadow_root.NeedsSlotAssignmentRecalc());
+  EXPECT_FALSE(DisplayLockUtilities::IsInLockedSubtreeCrossingFrames(*child));
+  EXPECT_TRUE(shadow_root.NeedsSlotAssignmentRecalc());
+}
+
 TEST_F(DisplayLockUtilitiesTest, InteractionWithIntersectionObserver) {
   SetHtmlInnerHTML(R"HTML(
     <div id="container"><iframe id="frame"></iframe></div>
@@ -486,6 +562,68 @@ TEST_F(DisplayLockUtilitiesTest, MoveBeforeSlotWithSlottedIframe) {
   unlocked->moveBefore(slot, nullptr, ASSERT_NO_EXCEPTION);
   EXPECT_FALSE(ChildDocument().View()->IsDisplayLockThrottled());
   EXPECT_FALSE(ChildDocument().View()->ShouldThrottleRenderingForTest());
+}
+
+TEST_F(DisplayLockUtilitiesTest, InclusiveAncestorsOfRangeDeduplicates) {
+  SetHtmlInnerHTML(R"HTML(
+    <div id="host">
+      <div id="child1">a</div>
+      <div id="child2">b</div>
+    </div>
+  )HTML");
+  Element* host = GetElementById("host");
+  ShadowRoot& shadow_root =
+      host->AttachShadowRootForTesting(ShadowRootMode::kOpen);
+  shadow_root.SetInnerHTMLWithoutTrustedTypes(
+      "<slot id='slot' style='display: block; content-visibility: hidden'>"
+      "</slot>");
+  Element* slot = shadow_root.getElementById(AtomicString("slot"));
+  UpdateAllLifecyclePhasesForTest();
+
+  auto* range = Range::Create(GetDocument());
+  range->selectNodeContents(host, ASSERT_NO_EXCEPTION);
+  HeapHashSet<Member<Element>> unique_ancestors;
+  for (Element* element :
+       DisplayLockUtilities::InclusiveAncestorsOfRange(*range)) {
+    EXPECT_TRUE(unique_ancestors.insert(element).is_new_entry);
+  }
+  EXPECT_TRUE(unique_ancestors.Contains(slot));
+  EXPECT_TRUE(unique_ancestors.Contains(host));
+  EXPECT_TRUE(unique_ancestors.Contains(GetElementById("child1")));
+  EXPECT_TRUE(unique_ancestors.Contains(GetElementById("child2")));
+}
+
+TEST_F(DisplayLockUtilitiesTest, RangeForcedUpdateDoesNotLeakForcedCount) {
+  SetHtmlInnerHTML(R"HTML(
+    <div id="direct" style="content-visibility: hidden">
+      <div style="height: 10px"></div>
+    </div>
+    <div id="host">
+      <div style="height: 10px"></div>
+      <div style="height: 10px"></div>
+    </div>
+  )HTML");
+  Element* direct = GetElementById("direct");
+  Element* host = GetElementById("host");
+  ShadowRoot& shadow_root =
+      host->AttachShadowRootForTesting(ShadowRootMode::kOpen);
+  shadow_root.SetInnerHTMLWithoutTrustedTypes(
+      "<slot id='slot' style='display: block; content-visibility: hidden'>"
+      "</slot>");
+  Element* slot = shadow_root.getElementById(AtomicString("slot"));
+  UpdateAllLifecyclePhasesForTest();
+
+  auto* direct_range = Range::Create(GetDocument());
+  direct_range->selectNode(direct, ASSERT_NO_EXCEPTION);
+  direct_range->BoundingRect();
+  EXPECT_FALSE(direct->GetDisplayLockContext()->ShouldStyleChildren());
+  EXPECT_FALSE(direct->GetDisplayLockContext()->ShouldLayoutChildren());
+
+  auto* slotted_range = Range::Create(GetDocument());
+  slotted_range->selectNodeContents(host, ASSERT_NO_EXCEPTION);
+  slotted_range->BoundingRect();
+  EXPECT_FALSE(slot->GetDisplayLockContext()->ShouldStyleChildren());
+  EXPECT_FALSE(slot->GetDisplayLockContext()->ShouldLayoutChildren());
 }
 
 }  // namespace blink

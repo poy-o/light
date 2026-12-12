@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <optional>
 #include <utility>
 
 #include "base/check.h"
@@ -1043,8 +1044,7 @@ int ConfiguredProxyResolutionService::ResolveProxy(
 
   // Check if the request can be completed right away. (This is the case when
   // using a direct connection for example).
-  int rv = TryResolveSynchronously(url, /*bypass_override_rules=*/false,
-                                   net_log, result);
+  int rv = TryResolveSynchronously(url, net_log, result);
   if (rv != ERR_IO_PENDING) {
     rv = ProcessResolutionResult(url, network_anonymization_key, method, result,
                                  rv, net_log);
@@ -1058,14 +1058,13 @@ int ConfiguredProxyResolutionService::ResolveProxy(
   if (IsReady()) {
     // Start the resolve request.
     rv = req->Start();
-    if (rv != ERR_IO_PENDING)
+    if (rv != ERR_IO_PENDING) {
       return req->FinalizeRequestResult(rv);
+    }
+  } else if (IsPacReady()) {
+    req->PauseForDynamicRouting();
   } else {
-    req->BeginWaitEvent(
-        IsPacReady()
-            ? NetLogEventType::
-                  PROXY_RESOLUTION_SERVICE_WAITING_FOR_DYNAMIC_PROXY_CONFIGS
-            : NetLogEventType::PROXY_RESOLUTION_SERVICE_WAITING_FOR_INIT_PAC);
+    req->PauseForPacInit();
   }
 
   DCHECK_EQ(ERR_IO_PENDING, rv);
@@ -1080,7 +1079,6 @@ int ConfiguredProxyResolutionService::ResolveProxy(
 
 int ConfiguredProxyResolutionService::TryResolveSynchronously(
     const GURL& url,
-    bool bypass_override_rules,
     const NetLogWithSource& net_log,
     ProxyInfo* result) {
   DCHECK_NE(PacResolverState::kNone, pac_resolver_state_);
@@ -1090,33 +1088,56 @@ int ConfiguredProxyResolutionService::TryResolveSynchronously(
     return ERR_IO_PENDING;
   }
 
-  DCHECK(config_);
+  if (std::optional<int> override_rv =
+          TryResolveProxyOverrideRulesSynchronously(url, net_log, result)) {
+    return *override_rv;
+  }
 
-  if (!bypass_override_rules &&
-      !config_->value().proxy_override_rules().empty()) {
-    // Override rules are prioritized in the order that they are defined.
-    for (const auto& rule : config_->value().proxy_override_rules()) {
-      if (rule.MatchesDestination(url)) {
-        if (rule.dns_conditions.empty()) {
-          net_log.AddEvent(
-              NetLogEventType::PROXY_RESOLUTION_OVERRIDE_RULE_APPLIED,
-              [&] { return rule.ToDict(); });
+  if (TryResolveDynamicRoutingRules(url, net_log, result)) {
+    return OK;
+  }
 
-          result->UseProxyList(rule.proxy_list);
-          result->set_traffic_annotation(MutableNetworkTrafficAnnotationTag(
-              config_->traffic_annotation()));
-          return OK;
-        }
+  return TryResolveBaseProxySynchronously(url, result);
+}
 
-        // If the first matching rule requires any DNS resolution, go to the
-        // asynchronous path.
-        return ERR_IO_PENDING;
+std::optional<int>
+ConfiguredProxyResolutionService::TryResolveProxyOverrideRulesSynchronously(
+    const GURL& url,
+    const NetLogWithSource& net_log,
+    ProxyInfo* result) const {
+  CHECK(IsReady());
+  CHECK(config_);
+
+  // Override rules are prioritized in the order that they are defined.
+  for (const auto& rule : config_->value().proxy_override_rules()) {
+    if (rule.MatchesDestination(url)) {
+      if (rule.dns_conditions.empty()) {
+        net_log.AddEvent(
+            NetLogEventType::PROXY_RESOLUTION_OVERRIDE_RULE_APPLIED,
+            [&] { return rule.ToDict(); });
+
+        result->UseProxyList(rule.proxy_list);
+        result->set_traffic_annotation(
+            MutableNetworkTrafficAnnotationTag(config_->traffic_annotation()));
+        return OK;
       }
+
+      // If the first matching rule requires any DNS resolution, go to the
+      // asynchronous path.
+      return ERR_IO_PENDING;
     }
   }
 
-  // Next, evaluate dynamic routing rules (e.g. from enterprise Provisioning
-  // Domains).
+  return std::nullopt;
+}
+
+bool ConfiguredProxyResolutionService::TryResolveDynamicRoutingRules(
+    const GURL& url,
+    const NetLogWithSource& net_log,
+    ProxyInfo* result) const {
+  CHECK(IsReady());
+  CHECK(config_);
+
   for (const auto& rule :
        config_->value().dynamic_routing_config().routing_rules) {
     if (rule.MatchesDestination(url)) {
@@ -1126,9 +1147,18 @@ int ConfiguredProxyResolutionService::TryResolveSynchronously(
       result->UseProxyList(rule.proxy_list);
       result->set_traffic_annotation(
           MutableNetworkTrafficAnnotationTag(config_->traffic_annotation()));
-      return OK;
+      return true;
     }
   }
+
+  return false;
+}
+
+int ConfiguredProxyResolutionService::TryResolveBaseProxySynchronously(
+    const GURL& url,
+    ProxyInfo* result) {
+  CHECK(IsReady());
+  CHECK(config_);
 
   if (ShouldUseSystemProxyResolver(config_->value())) {
     if (ApplySystemImplicitBypassRules(url, result)) {
@@ -1142,8 +1172,9 @@ int ConfiguredProxyResolutionService::TryResolveSynchronously(
   if (permanent_error_ != OK) {
     // Before returning the permanent error check if the URL would have been
     // implicitly bypassed.
-    if (ApplyPacBypassRules(url, result))
+    if (ApplyPacBypassRules(url, result)) {
       return OK;
+    }
     return permanent_error_;
   }
 
@@ -1173,6 +1204,28 @@ int ConfiguredProxyResolutionService::TryResolveSynchronously(
   return OK;
 }
 
+int ConfiguredProxyResolutionService::ResolveBaseProxy(
+    const GURL& url,
+    const NetworkAnonymizationKey& network_anonymization_key,
+    ProxyInfo* results,
+    CompletionOnceCallback callback,
+    std::unique_ptr<ProxyResolver::Request>* resolve_job,
+    const NetLogWithSource& net_log) {
+  int rv = TryResolveBaseProxySynchronously(url, results);
+  if (rv != ERR_IO_PENDING) {
+    return rv;
+  }
+
+  if (!ShouldUseSystemProxyResolver(config_->value()) &&
+      ApplyPacBypassRules(url, results)) {
+    return OK;
+  }
+
+  return GetProxyResolver()->GetProxyForURL(url, network_anonymization_key,
+                                            results, std::move(callback),
+                                            resolve_job, net_log);
+}
+
 ConfiguredProxyResolutionService::~ConfiguredProxyResolutionService() {
   DCHECK_CALLED_ON_VALID_THREAD(thread_checker_);
   in_destruction_ = true;
@@ -1199,13 +1252,7 @@ void ConfiguredProxyResolutionService::SuspendAllPendingRequests() {
   }
 
   for (ConfiguredProxyResolutionRequest* req : pending_requests_) {
-    if (req->is_started()) {
-      req->CancelActiveJob();
-    } else {
-      req->ResetOverrideRulesEvaluated();
-    }
-    req->BeginWaitEvent(
-        NetLogEventType::PROXY_RESOLUTION_SERVICE_WAITING_FOR_INIT_PAC);
+    req->PauseForPacInit();
   }
 
   // Also cancel any pending DNS resolution requests.
@@ -1220,13 +1267,16 @@ void ConfiguredProxyResolutionService::SetPacReadyAndResumePendingRequests() {
   if (!IsReady()) {
     MaybeBeginDynamicRoutingPause();
     for (ConfiguredProxyResolutionRequest* req : pending_requests_) {
-      req->BeginWaitEvent(
-          NetLogEventType::
-              PROXY_RESOLUTION_SERVICE_WAITING_FOR_DYNAMIC_PROXY_CONFIGS);
+      req->PauseForDynamicRouting();
     }
     return;
   }
 
+  ResumeReadyPendingRequests();
+}
+
+void ConfiguredProxyResolutionService::ResumeReadyPendingRequests() {
+  CHECK(IsReady());
   MaybeEndDynamicRoutingPause();
 
   // TODO(lilyhoughton): This is necessary because a callback invoked by
@@ -1240,8 +1290,6 @@ void ConfiguredProxyResolutionService::SetPacReadyAndResumePendingRequests() {
     if (!ContainsPendingRequest(req) || req->is_started()) {
       continue;
     }
-
-    req->EndWaitEvent();
 
     // Note that we re-check for synchronous completion, in case we are
     // no longer using a ProxyResolver (can happen if we fell-back to manual.)
@@ -1778,7 +1826,8 @@ void ConfiguredProxyResolutionService::OnProxyConfigChanged(
   config_ =
       ProxyConfigWithAnnotation(new_config, config_->traffic_annotation());
 
-  if (!IsReady()) {
+  const bool is_dynamic_routing_ready = IsReady();
+  if (!is_dynamic_routing_ready) {
     MaybeBeginDynamicRoutingPause();
   }
 
@@ -1786,33 +1835,14 @@ void ConfiguredProxyResolutionService::OnProxyConfigChanged(
   // re-evaluate the updated higher-priority dynamic routing rules once ready,
   // while leaving any in-flight `ProxyOverrideRules` (POR) DNS probes running.
   for (ConfiguredProxyResolutionRequest* req : pending_requests_) {
-    req->CancelResolveJob();
-    if (!IsReady() && !req->is_started()) {
-      req->BeginWaitEvent(
-          NetLogEventType::
-              PROXY_RESOLUTION_SERVICE_WAITING_FOR_DYNAMIC_PROXY_CONFIGS);
-    }
+    req->OnDynamicRoutingUpdated(is_dynamic_routing_ready);
   }
 
-  if (!IsReady()) {
+  if (!is_dynamic_routing_ready) {
     return;
   }
 
-  MaybeEndDynamicRoutingPause();
-
-  base::WeakPtr<ConfiguredProxyResolutionService> weak_this =
-      weak_ptr_factory_.GetWeakPtr();
-  auto pending_requests_copy = pending_requests_;
-  for (ConfiguredProxyResolutionRequest* req : pending_requests_copy) {
-    if (!ContainsPendingRequest(req) || req->is_started()) {
-      continue;
-    }
-    req->EndWaitEvent();
-    req->ResumeOrCompleteSynchronously();
-    if (!weak_this || !IsReady()) {
-      return;  // Synchronous callback deleted `this` or reset readiness.
-    }
-  }
+  ResumeReadyPendingRequests();
 }
 
 bool ConfiguredProxyResolutionService::ApplyPacBypassRules(const GURL& url,

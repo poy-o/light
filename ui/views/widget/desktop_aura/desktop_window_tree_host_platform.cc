@@ -34,6 +34,7 @@
 #include "ui/display/screen.h"
 #include "ui/display/types/display_constants.h"
 #include "ui/gfx/geometry/dip_util.h"
+#include "ui/gfx/geometry/size_f.h"
 #include "ui/ozone/public/ozone_platform.h"
 #include "ui/platform_window/extensions/begin_frame_source_extension.h"
 #include "ui/platform_window/extensions/workspace_extension.h"
@@ -48,6 +49,7 @@
 #include "ui/views/widget/widget_activation_delegate.h"
 #include "ui/views/widget/widget_aura_utils.h"
 #include "ui/views/widget/widget_delegate.h"
+#include "ui/views/widget/widget_utils.h"
 #include "ui/views/window/native_frame_view.h"
 #include "ui/wm/core/window_properties.h"
 #include "ui/wm/core/window_util.h"
@@ -75,13 +77,16 @@ bool DetermineInactivity(ui::mojom::WindowShowState show_state) {
   if (show_state != ui::mojom::WindowShowState::kDefault &&
       show_state != ui::mojom::WindowShowState::kNormal &&
       show_state != ui::mojom::WindowShowState::kInactive &&
-      show_state != ui::mojom::WindowShowState::kMaximized) {
+      show_state != ui::mojom::WindowShowState::kMaximized &&
+      show_state != ui::mojom::WindowShowState::kMinimized) {
     // It will behave like SHOW_STATE_NORMAL.
     NOTIMPLEMENTED_LOG_ONCE();
   }
 
-  // See comment in PlatformWindow::Show().
-  return show_state == ui::mojom::WindowShowState::kInactive;
+  // See comment in PlatformWindow::Show(). A window shown minimized must not
+  // be activated.
+  return show_state == ui::mojom::WindowShowState::kInactive ||
+         show_state == ui::mojom::WindowShowState::kMinimized;
 }
 
 ui::PlatformWindowOpacity GetPlatformWindowOpacity(
@@ -150,7 +155,8 @@ ui::PlatformWindowInitProperties ConvertWidgetInitParamsToInitProperties(
   }
 
 #if BUILDFLAG(IS_OZONE)
-  if (ui::OzonePlatform::GetInstance()
+  if (properties.type != ui::PlatformWindowType::kWindow &&
+      ui::OzonePlatform::GetInstance()
           ->GetPlatformProperties()
           .set_parent_for_non_top_level_windows) {
     // If context has been set, use that as the parent_widget so that Wayland
@@ -853,7 +859,9 @@ void DesktopWindowTreeHostPlatform::SetFullscreen(bool fullscreen,
   if (!base::FeatureList::IsEnabled(features::kAsyncFullscreenWindowState)) {
     // The state must change synchronously to let media react on fullscreen
     // changes.
-    CHECK_EQ(fullscreen, IsFullscreen(), base::NotFatalUntil::M163);
+    // TODO(crbug.com/595650868): CHECK-exclusion: Convert to a CHECK once we
+    // are confident it won't be triggered.
+    DCHECK_EQ(fullscreen, IsFullscreen());
 
     if (IsFullscreen() == fullscreen) {
       ScheduleRelayout();
@@ -877,6 +885,13 @@ void DesktopWindowTreeHostPlatform::SetOpacity(float opacity) {
 void DesktopWindowTreeHostPlatform::SetAspectRatio(
     const gfx::SizeF& aspect_ratio,
     const gfx::Size& excluded_margin) {
+  if (aspect_ratio.IsEmpty()) {
+    platform_window()->SetAspectRatio(aspect_ratio);
+    return;
+  }
+  if (!IsValidAspectRatio(aspect_ratio)) {
+    return;
+  }
   // TODO(crbug.com/40887946): send `excluded_margin`.
   if (excluded_margin.width() > 0 || excluded_margin.height() > 0) {
     NOTIMPLEMENTED_LOG_ONCE();

@@ -12,24 +12,24 @@
 #include <string>
 #include <utility>
 
-#include "base/feature_list.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
-#include "base/metrics/field_trial.h"
 #include "base/supports_user_data.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "base/types/expected.h"
 #include "build/build_config.h"
+#include "chrome/browser/on_device_translation/component_update_util.h"
 #include "chrome/browser/on_device_translation/service_controller_manager_factory.h"
 #include "chrome/test/base/testing_profile.h"
 #include "components/component_updater/mock_component_updater_service.h"
 #include "components/keyed_service/core/keyed_service.h"
 #include "components/language/core/browser/pref_names.h"
 #include "components/on_device_translation/installer.h"
+#include "components/on_device_translation/public/language_pack.h"
 #include "components/on_device_translation/public/pref_names.h"
 #include "components/on_device_translation/service/service_launcher.h"
 #include "components/on_device_translation/service_controller.h"
@@ -50,6 +50,10 @@
 #include "url/gurl.h"
 #include "url/origin.h"
 
+#if BUILDFLAG(IS_ANDROID)
+#include "base/android/device_info.h"
+#endif  // BUILDFLAG(IS_ANDROID)
+
 namespace on_device_translation {
 namespace {
 
@@ -59,20 +63,19 @@ constexpr char kCreateTranslatorErrorHistogram[] =
 class FakeServiceControllerManager : public ServiceControllerManager {
  public:
   FakeServiceControllerManager()
-      : ServiceControllerManager(
-            /*local_state=*/nullptr,
-            base::BindRepeating(
-                []() -> std::unique_ptr<OnDeviceTranslationServiceLauncher> {
-                  return nullptr;
-                })) {}
+      : ServiceControllerManager(base::BindRepeating(
+            []() -> std::unique_ptr<OnDeviceTranslationServiceLauncher> {
+              return nullptr;
+            })) {}
   ~FakeServiceControllerManager() override = default;
 
-  void CreateTranslator(const url::Origin& origin,
-                        const std::string& source_lang,
-                        const std::string& target_lang,
-                        OnDeviceTranslationController::CreateTranslatorCallback
-                            callback) override {
-    ++create_translator_call_count_;
+  void PrepareTranslator(
+      const url::Origin& origin,
+      const std::string& source_lang,
+      const std::string& target_lang,
+      OnDeviceTranslationController::PrepareTranslatorCallback callback)
+      override {
+    ++prepare_translator_call_count_;
     pending_callback_future_.SetValue(std::move(callback));
   }
 
@@ -89,21 +92,21 @@ class FakeServiceControllerManager : public ServiceControllerManager {
     can_translate_result_ = result;
   }
 
-  OnDeviceTranslationController::CreateTranslatorCallback
+  OnDeviceTranslationController::PrepareTranslatorCallback
   TakePendingCallback() {
     return pending_callback_future_.Take();
   }
 
-  int create_translator_call_count() const {
-    return create_translator_call_count_;
+  int prepare_translator_call_count() const {
+    return prepare_translator_call_count_;
   }
 
  private:
-  int create_translator_call_count_ = 0;
+  int prepare_translator_call_count_ = 0;
   OnDeviceTranslationController::CanTranslateResult can_translate_result_ =
       OnDeviceTranslationController::CanTranslateResult::kReadily;
   base::test::TestFuture<
-      OnDeviceTranslationController::CreateTranslatorCallback>
+      OnDeviceTranslationController::PrepareTranslatorCallback>
       pending_callback_future_;
 };
 
@@ -247,7 +250,7 @@ TEST_F(TranslationManagerImplTest, RecordsCreateTranslatorError) {
     TestCreateTranslatorClient client;
     manager_remote_->CreateTranslator(client.BindNewPipeAndPassRemote(),
                                       MakeCreateOptions("en", "ja"));
-    OnDeviceTranslationController::CreateTranslatorCallback callback =
+    OnDeviceTranslationController::PrepareTranslatorCallback callback =
         controller_manager_->TakePendingCallback();
     std::move(callback).Run(base::unexpected(controller_error));
 
@@ -266,7 +269,7 @@ TEST_F(TranslationManagerImplTest, DoesNotRecordErrorWhenClientDisconnects) {
   TestCreateTranslatorClient client;
   manager_remote_->CreateTranslator(client.BindNewPipeAndPassRemote(),
                                     MakeCreateOptions("en", "ja"));
-  OnDeviceTranslationController::CreateTranslatorCallback callback =
+  OnDeviceTranslationController::PrepareTranslatorCallback callback =
       controller_manager_->TakePendingCallback();
 
   client.ResetReceiver();
@@ -287,7 +290,7 @@ TEST_F(TranslationManagerImplTest,
   TestCreateTranslatorClient client;
   manager_remote_->CreateTranslator(client.BindNewPipeAndPassRemote(),
                                     MakeCreateOptions("en", "ja"));
-  OnDeviceTranslationController::CreateTranslatorCallback callback =
+  OnDeviceTranslationController::PrepareTranslatorCallback callback =
       controller_manager_->TakePendingCallback();
 
   callback.Reset();
@@ -298,7 +301,7 @@ TEST_F(TranslationManagerImplTest,
 
 // Synchronous checks in `TranslationManagerImpl::CreateTranslator()` (such as
 // the `TranslatorAPIAllowed` policy check) reject before calling
-// `ServiceControllerManager::CreateTranslator()`, so `CreateTranslatorImpl()`
+// `ServiceControllerManager::PrepareTranslator()`, so `CreateTranslatorImpl()`
 // never runs to record the histogram.
 TEST_F(TranslationManagerImplTest, DoesNotRecordErrorOnEarlyPolicyRejection) {
   base::HistogramTester histogram_tester;
@@ -311,7 +314,7 @@ TEST_F(TranslationManagerImplTest, DoesNotRecordErrorOnEarlyPolicyRejection) {
   ASSERT_TRUE(result->is_error());
   EXPECT_EQ(result->get_error(),
             blink::mojom::CreateTranslatorError::kDisallowedByPolicy);
-  EXPECT_EQ(controller_manager_->create_translator_call_count(), 0);
+  EXPECT_EQ(controller_manager_->prepare_translator_call_count(), 0);
   histogram_tester.ExpectTotalCount(kCreateTranslatorErrorHistogram, 0);
 }
 
@@ -336,7 +339,7 @@ TEST_F(TranslationManagerImplTest,
           blink::mojom::TranslatorLanguageCode::New("en"),
           download_observer.BindNewPipeAndPassRemote()));
 
-  OnDeviceTranslationController::CreateTranslatorCallback callback =
+  OnDeviceTranslationController::PrepareTranslatorCallback callback =
       controller_manager_->TakePendingCallback();
   std::move(callback).Run(
       base::unexpected(OnDeviceTranslationController::CreateTranslatorError::
@@ -383,65 +386,132 @@ TEST_F(TranslationManagerImplTest, MaskedReadilyResultReportsDownloadBlocker) {
   }
 }
 
-TEST(TranslationManagerImplBindingTest, BindingNotAllowedByDefault) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithEmptyFeatureAndFieldTrialLists();
-  EXPECT_FALSE(TranslationManagerImpl::IsBindingAllowed(
-      /*requires_explicit_enable=*/true));
+TEST_F(TranslationManagerImplTest,
+       MaskedCreateTranslatorRejectsWhenDownloadBlocked) {
+  using BlinkError = blink::mojom::CreateTranslatorError;
+  FakeOnDeviceTranslationInstaller fake_installer(base::FilePath{});
+  fake_installer.InstallLanguagePackNow(LanguagePackKey::kEn_Fr);
+
+  EXPECT_CALL(component_updater_, AddObserver).Times(0);
+
+  for (const auto& [install_error, expected_error] :
+       std::to_array<std::pair<InstallError, BlinkError>>({
+           {InstallError::kNotEnoughDiskSpace, BlinkError::kNotEnoughDiskSpace},
+           {InstallError::kDataSaverEnabled, BlinkError::kDataSaverEnabled},
+           {InstallError::kMeteredConnectionBlocked,
+            BlinkError::kMeteredConnectionBlocked},
+       })) {
+    base::HistogramTester histogram_tester;
+    fake_installer.set_download_eligibility_error(install_error);
+    profile_.GetPrefs()->SetString(language::prefs::kAcceptLanguages, "en");
+
+    TestCreateTranslatorClient client;
+    TestDownloadObserver download_observer;
+    manager_remote_->CreateTranslator(
+        client.BindNewPipeAndPassRemote(),
+        blink::mojom::TranslatorCreateOptions::New(
+            blink::mojom::TranslatorLanguageCode::New("en"),
+            blink::mojom::TranslatorLanguageCode::New("fr"),
+            download_observer.BindNewPipeAndPassRemote()));
+    blink::mojom::CreateTranslatorResultPtr result = client.TakeResult();
+    ASSERT_TRUE(result->is_error());
+    EXPECT_EQ(result->get_error(), expected_error);
+    EXPECT_EQ(controller_manager_->prepare_translator_call_count(), 0);
+    EXPECT_EQ(download_observer.progress_update_count(), 0);
+    histogram_tester.ExpectUniqueSample(kCreateTranslatorErrorHistogram,
+                                        expected_error, 1);
+  }
+
+  // Unmasked (Accept-Language) installed pairs bypass the blocker check and
+  // reach the controller manager.
+  profile_.GetPrefs()->SetString(language::prefs::kAcceptLanguages, "en,fr");
+  {
+    TestCreateTranslatorClient client;
+    manager_remote_->CreateTranslator(client.BindNewPipeAndPassRemote(),
+                                      MakeCreateOptions("en", "fr"));
+    OnDeviceTranslationController::PrepareTranslatorCallback callback =
+        controller_manager_->TakePendingCallback();
+    EXPECT_EQ(controller_manager_->prepare_translator_call_count(), 1);
+    std::move(callback).Run(
+        base::unexpected(OnDeviceTranslationController::CreateTranslatorError::
+                             kFailedToCreateTranslator));
+    EXPECT_TRUE(client.TakeResult()->is_error());
+  }
+
+  // Missing pairs bypass the masked-installed check so `InstallLanguagePack()`
+  // runs and records `FreeDiskSpaceAtInstall` and `CreateTranslatorError`.
+  profile_.GetPrefs()->SetString(language::prefs::kAcceptLanguages, "en");
+  {
+    TestCreateTranslatorClient client;
+    manager_remote_->CreateTranslator(client.BindNewPipeAndPassRemote(),
+                                      MakeCreateOptions("en", "es"));
+    OnDeviceTranslationController::PrepareTranslatorCallback callback =
+        controller_manager_->TakePendingCallback();
+    EXPECT_EQ(controller_manager_->prepare_translator_call_count(), 2);
+    std::move(callback).Run(
+        base::unexpected(OnDeviceTranslationController::CreateTranslatorError::
+                             kNotEnoughDiskSpace));
+    EXPECT_TRUE(client.TakeResult()->is_error());
+  }
 }
 
-TEST(TranslationManagerImplBindingTest, BindingAllowedWhenFeatureEnabled) {
-  base::test::ScopedFeatureList feature_list(blink::features::kTranslationAPI);
-  EXPECT_TRUE(TranslationManagerImpl::IsBindingAllowed(
-      /*requires_explicit_enable=*/true));
-}
-
-TEST(TranslationManagerImplBindingTest, BindingNotAllowedWhenFeatureDisabled) {
+TEST(TranslationManagerImplBindTest, DropsReceiverWhenFeatureDisabled) {
   base::test::ScopedFeatureList feature_list;
   feature_list.InitAndDisableFeature(blink::features::kTranslationAPI);
-  EXPECT_FALSE(TranslationManagerImpl::IsBindingAllowed(
-      /*requires_explicit_enable=*/true));
+  content::BrowserTaskEnvironment task_environment;
+  TestingProfile profile;
+  content::MockRenderProcessHost process_host(&profile);
+  testing::NiceMock<component_updater::MockComponentUpdateService>
+      component_updater;
+  TestSupportsUserData context_user_data;
+
+  mojo::Remote<blink::mojom::TranslationManager> manager_remote;
+  base::test::TestFuture<void> disconnect_future;
+  auto pending_receiver = manager_remote.BindNewPipeAndPassReceiver();
+  manager_remote.set_disconnect_handler(disconnect_future.GetCallback());
+  TranslationManagerImpl::Bind(&process_host, &profile, &context_user_data,
+                               url::Origin::Create(GURL("https://example.com")),
+                               &component_updater, std::move(pending_receiver));
+  EXPECT_TRUE(disconnect_future.Wait());
 }
 
-TEST(TranslationManagerImplBindingTest,
-     BindingNotAllowedWhenFeatureUsesDefault) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitWithEmptyFeatureAndFieldTrialLists();
-
-  auto feature_list = std::make_unique<base::FeatureList>();
-  base::FieldTrial* trial =
-      base::FieldTrialList::CreateFieldTrial("TestTrial", "Default");
-  ASSERT_TRUE(trial);
-  feature_list->RegisterFieldTrialOverride(
-      blink::features::kTranslationAPI.name,
-      base::FeatureList::OVERRIDE_USE_DEFAULT, trial);
-  base::test::ScopedFeatureList trial_feature_list;
-  trial_feature_list.InitWithFeatureList(std::move(feature_list));
-
-  // Verify the gate rejects OVERRIDE_USE_DEFAULT even though the base feature
-  // defaults to enabled and has a field-trial override entry.
-  EXPECT_FALSE(TranslationManagerImpl::IsBindingAllowed(
-      /*requires_explicit_enable=*/true));
-  EXPECT_TRUE(base::FeatureList::IsEnabled(blink::features::kTranslationAPI));
-  EXPECT_TRUE(base::FeatureList::GetInstance()->IsFeatureOverridden(
-      blink::features::kTranslationAPI.name));
-}
-
-TEST(TranslationManagerImplBindingTest,
-     BindingAllowedWithoutExplicitEnableRequirement) {
-  {
-    base::test::ScopedFeatureList feature_list;
-    feature_list.InitWithEmptyFeatureAndFieldTrialLists();
-    EXPECT_TRUE(TranslationManagerImpl::IsBindingAllowed(
-        /*requires_explicit_enable=*/false));
+class ComponentUpdateUtilTest : public testing::Test {
+ protected:
+  void SetUp() override {
+#if BUILDFLAG(IS_ANDROID)
+    // Don't depend on the form factor of the device running the test.
+    base::android::device_info::set_is_automotive_for_testing(false);
+#endif  // BUILDFLAG(IS_ANDROID)
   }
-  {
-    base::test::ScopedFeatureList feature_list;
-    feature_list.InitAndDisableFeature(blink::features::kTranslationAPI);
-    EXPECT_TRUE(TranslationManagerImpl::IsBindingAllowed(
-        /*requires_explicit_enable=*/false));
+
+  void TearDown() override {
+#if BUILDFLAG(IS_ANDROID)
+    base::android::device_info::reset_is_automotive_for_testing();
+#endif  // BUILDFLAG(IS_ANDROID)
   }
+};
+
+TEST_F(ComponentUpdateUtilTest, ShouldRegisterLanguagePackUpdatesByDefault) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithEmptyFeatureAndFieldTrialLists();
+  EXPECT_TRUE(ShouldRegisterLanguagePackUpdates());
 }
+
+TEST_F(ComponentUpdateUtilTest,
+       ShouldNotRegisterLanguagePackUpdatesWhenFeatureDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(blink::features::kTranslationAPI);
+  EXPECT_FALSE(ShouldRegisterLanguagePackUpdates());
+}
+
+#if BUILDFLAG(IS_ANDROID)
+TEST_F(ComponentUpdateUtilTest,
+       ShouldNotRegisterLanguagePackUpdatesOnAutomotive) {
+  base::test::ScopedFeatureList feature_list(blink::features::kTranslationAPI);
+  base::android::device_info::set_is_automotive_for_testing(true);
+  EXPECT_FALSE(ShouldRegisterLanguagePackUpdates());
+}
+#endif  // BUILDFLAG(IS_ANDROID)
 
 }  // namespace
 }  // namespace on_device_translation

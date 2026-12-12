@@ -5,10 +5,13 @@
 #include "components/zucchini/imposed_ensemble_matcher.h"
 
 #include <algorithm>
+#include <optional>
 #include <sstream>
+#include <string>
 #include <utility>
 
 #include "base/functional/bind.h"
+#include "base/functional/callback.h"
 #include "base/logging.h"
 #include "components/zucchini/element_detection.h"
 #include "components/zucchini/io_utils.h"
@@ -25,7 +28,7 @@ ImposedMatchParser::Status ImposedMatchParser::Parse(
     std::string imposed_matches,
     ConstBufferView old_image,
     ConstBufferView new_image,
-    ElementDetector&& detector) {
+    const ElementDetector& detector) {
   CHECK(matches_.empty());
   CHECK(bad_matches_.empty());
 
@@ -103,8 +106,9 @@ ImposedMatchParser::Status ImposedMatchParser::Parse(
     // Keep match and remove gaps.
     matches_[read_idx].old_element.exe_type = old_element->exe_type;
     matches_[read_idx].new_element.exe_type = new_element->exe_type;
-    if (write_idx < read_idx)
+    if (write_idx < read_idx) {
       matches_[write_idx] = matches_[read_idx];
+    }
     ++write_idx;
   }
   matches_.resize(write_idx);
@@ -128,8 +132,9 @@ bool ImposedEnsembleMatcher::RunMatch(ConstBufferView old_image,
       parser.Parse(std::move(imposed_matches_), old_image, new_image,
                    base::BindRepeating(DetectElementFromDisassembler));
   // Print all warnings first.
-  for (const ElementMatch& bad_match : *parser.mutable_bad_matches())
+  for (const ElementMatch& bad_match : *parser.mutable_bad_matches()) {
     LOG(WARNING) << "Skipped match with unknown type: " << bad_match.ToString();
+  }
   if (status != ImposedMatchParser::kSuccess) {
     LOG(ERROR) << "Imposed match failed with error code " << status << ".";
     return false;

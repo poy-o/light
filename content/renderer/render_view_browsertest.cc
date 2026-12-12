@@ -212,7 +212,7 @@ blink::mojom::FrameReplicationStatePtr ReconstructReplicationStateForTesting(
   // can't recover result.scope - no way to get blink::mojom::TreeScopeType via
   // public blink API...
   result->name = frame->AssignedName().Utf8();
-  result->unique_name = test_render_frame->unique_name();
+  result->unique_name = frame->UniqueName().Utf8();
   // result.should_enforce_strict_mixed_content_checking is calculated in the
   // browser...
   result->origin = frame->GetSecurityOrigin();
@@ -1169,7 +1169,8 @@ TEST_F(RenderViewImplScaleFactorTest, DeviceScaleCorrectAfterCrossOriginNav) {
       blink::mojom::TreeScopeType::kDocument, std::move(replication_state),
       std::move(widget_params), blink::mojom::FrameOwnerProperties::New(),
       /*is_on_initial_empty_document=*/true, blink::DocumentToken(),
-      blink::InitiatorStateToken(), CreateStubPolicyContainer(),
+      base::UnguessableToken::Create(), blink::InitiatorStateToken(),
+      CreateStubPolicyContainer(),
       /*is_for_nested_main_frame=*/false);
 
   TestRenderFrame* provisional_frame =
@@ -1241,7 +1242,8 @@ TEST_F(RenderViewImplTest, DetachingProxyAlsoDestroysProvisionalFrame) {
       blink::mojom::TreeScopeType::kDocument, std::move(replication_state),
       /*widget_params=*/nullptr, blink::mojom::FrameOwnerProperties::New(),
       /*is_on_initial_empty_document=*/true, blink::DocumentToken(),
-      blink::InitiatorStateToken(), CreateStubPolicyContainer(),
+      base::UnguessableToken::Create(), blink::InitiatorStateToken(),
+      CreateStubPolicyContainer(),
       /*is_for_nested_main_frame=*/false);
   {
     TestRenderFrame* provisional_frame =

@@ -650,6 +650,9 @@ QuicSessionPool::QuicCryptoClientConfigOwner::QuicCryptoClientConfigOwner(
   }
   if (quic_session_pool_->ssl_config_service_->GetSSLContextConfig()
           .tls13_cipher_prefer_aes_256) {
+    // TODO(crbug.com/574464202): BoringSSL's compliance policy API is
+    // deprecated. Configure the TLS 1.3 cipher preferences directly once QUICHE
+    // supports it.
     config_.set_ssl_compliance_policy(ssl_compliance_policy_cnsa_202407);
   }
 }
@@ -2779,6 +2782,7 @@ void QuicSessionPool::ActivateSession(const QuicSessionAliasKey& key,
   ip_aliases_[peer_address].insert(session);
   DCHECK(!session_peer_ip_.contains(session));
   session_peer_ip_[session] = peer_address;
+  session->OnActivated();
 
   if (!active_jobs_.empty() &&
       base::FeatureList::IsEnabled(
@@ -3168,7 +3172,11 @@ QuicSessionPool::CreateCryptoConfigHandle(QuicCryptoClientConfigKey key) {
 
   std::set<std::string> hostnames_to_allow_unknown_roots =
       HostsFromSchemeHostPorts(params_.origins_to_force_quic_on);
-  if (params_.force_quic_everywhere) {
+  if (params_.force_quic_everywhere ||
+      params_.debug_allow_quic_for_local_trust_anchors) {
+    // In `ProofVerifierChromium::Job::ShouldAllowUnknownRootForHost()`, an
+    // empty string allows local trust anchors for all hosts (skipping only
+    // `ERR_QUIC_CERT_ROOT_NOT_KNOWN`; standard cert verification still runs).
     hostnames_to_allow_unknown_roots.insert("");
   }
 

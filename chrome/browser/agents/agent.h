@@ -5,15 +5,37 @@
 #ifndef CHROME_BROWSER_AGENTS_AGENT_H_
 #define CHROME_BROWSER_AGENTS_AGENT_H_
 
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "base/containers/flat_map.h"
+#include "base/containers/flat_set.h"
 #include "base/time/time.h"
+#include "components/tabs/public/tab_interface.h"
 #include "extensions/common/extension_id.h"
 #include "ui/base/models/image_model.h"
 #include "url/gurl.h"
+#include "url/origin.h"
 
 namespace agents {
+
+// Computed profile-wide UI state for a tab aggregated across all active tasks
+// (returned by `AgentService::GetTabActivityState()`).
+enum class TabActivityState {
+  // No active agent activity on the tab.
+  kIdle,
+  // An active agent task is reading or viewing the tab.
+  kReading,
+  // An active agent task is actively actuating the tab.
+  kWorking,
+  // An active agent task has write access to the tab, and the user has
+  // temporarily taken over control.
+  kPausedByUser,
+  // An active agent task has write access to the tab, and the agent paused
+  // actuation on it.
+  kPausedByAgent,
+};
 
 // Represents a single agent, backed by an extension.
 struct Agent {
@@ -30,6 +52,57 @@ struct Agent {
       kFailed,
     };
 
+    // High-level browser/UI-facing permissions scoped to a conversation's
+    // active task and exposed via `AgentService`. Distinct from
+    // `AgentPermissionsManager`, which tracks low-level per-session WebDriver
+    // BiDi ACLs keyed by navigable ID.
+    struct Permissions {
+      Permissions();
+      Permissions(const Permissions&);
+      Permissions& operator=(const Permissions&);
+      Permissions(Permissions&&);
+      Permissions& operator=(Permissions&&);
+      ~Permissions();
+
+      friend bool operator==(const Permissions&, const Permissions&) = default;
+
+      // Tabs the agent may capture screenshots from.
+      base::flat_set<tabs::TabHandle> allowed_read_tabs;
+      // Tabs the agent may actuate.
+      base::flat_set<tabs::TabHandle> allowed_write_tabs;
+      // Origins to which the agent may navigate.
+      base::flat_set<url::Origin> allowed_origins;
+    };
+
+    // An active task within a conversation, representing the high-level
+    // browser/UI-facing task state exposed via `AgentService`. Each
+    // conversation can have at most one active task; stopping it clears its
+    // task-scoped permissions.
+    struct Task {
+      // Agent-reported per-tab activity override set via
+      // `AgentService::SetTabStates()`.
+      enum class TabState {
+        kReading,
+        kWorking,
+        kPaused,
+      };
+
+      Task();
+      Task(const Task&);
+      Task& operator=(const Task&);
+      Task(Task&&);
+      Task& operator=(Task&&);
+      ~Task();
+
+      friend bool operator==(const Task&, const Task&) = default;
+
+      std::u16string title;
+      std::u16string description;
+      Permissions permissions;
+      // Per-tab activity overrides set via `AgentService::SetTabStates()`.
+      base::flat_map<tabs::TabHandle, TabState> tab_states;
+    };
+
     Conversation();
     Conversation(const Conversation&);
     Conversation& operator=(const Conversation&);
@@ -37,10 +110,21 @@ struct Agent {
     Conversation& operator=(Conversation&&);
     ~Conversation();
 
-    base::Time date;
+    friend bool operator==(const Conversation&, const Conversation&) = default;
+
+    // Identifies the conversation among its agent's conversations. Chosen by
+    // the agent.
+    std::string id;
+    // When the conversation last had activity, such as a new message.
+    base::Time last_activity_time;
     std::u16string title;
     std::u16string subtitle;
     Status status = Status::kOngoing;
+    // The currently active task in this conversation, if any.
+    std::optional<Task> active_task;
+    // Whether this completed (`kFinished`) conversation has not yet been seen
+    // by the user. Managed by `AgentService`.
+    bool unseen = false;
   };
 
   // An additional item shown in the agent's flyout menu.
@@ -52,11 +136,29 @@ struct Agent {
     Shortcut& operator=(Shortcut&&);
     ~Shortcut();
 
+    friend bool operator==(const Shortcut&, const Shortcut&) = default;
+
+    // Identifies the shortcut among its agent's shortcuts. Chosen by the agent.
+    std::string id;
     ui::ImageModel icon;
     std::u16string title;
   };
 
-  // Returns the placeholder icon used until agents provide their own.
+  // Highest-priority status across an agent's conversations, used to drive
+  // toolbar iconography and notifications.
+  enum class Status {
+    // No active work, pending user input, or unseen completed requests.
+    kIdle,
+    // At least one completed conversation has not yet been seen by the user.
+    kUnseenCompleted,
+    // At least one conversation is actively working.
+    kOngoing,
+    // At least one conversation is blocked waiting for user input.
+    kNeedsHumanInput,
+  };
+
+  // Returns the placeholder icon used while an agent's extension icon is
+  // loading, or when the extension declares none.
   static ui::ImageModel GetPlaceholderIcon();
 
   explicit Agent(extensions::ExtensionId extension_id);
@@ -65,6 +167,10 @@ struct Agent {
   Agent(Agent&&);
   Agent& operator=(Agent&&);
   ~Agent();
+
+  // Returns the highest-priority status across `conversations`:
+  // kNeedsHumanInput > kOngoing > kUnseenCompleted > kIdle.
+  Status GetStatus() const;
 
   extensions::ExtensionId extension_id;
   ui::ImageModel icon = GetPlaceholderIcon();

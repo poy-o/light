@@ -7,6 +7,7 @@
 #include <stddef.h>
 
 #include "base/functional/callback.h"
+#include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/bind.h"
@@ -14,6 +15,7 @@
 #include "ui/base/hit_test.h"
 #include "ui/base/mojom/dialog_button.mojom.h"
 #include "ui/base/mojom/window_show_state.mojom.h"
+#include "ui/base/ui_base_types.h"
 #include "ui/events/event_processor.h"
 #include "ui/gfx/native_ui_types.h"
 #include "ui/views/bubble/bubble_border.h"
@@ -26,6 +28,7 @@
 #include "ui/views/test/views_test_base.h"
 #include "ui/views/test/views_test_utils.h"
 #include "ui/views/test/widget_test.h"
+#include "ui/views/view_tracker.h"
 #include "ui/views/widget/widget.h"
 
 #if BUILDFLAG(IS_MAC)
@@ -507,6 +510,69 @@ TEST_F(DialogTest, CanOverrideShouldAllowKeyEventsDuringInputProtection) {
   EXPECT_FALSE(dialog()->ShouldAllowKeyEventsDuringInputProtection());
 }
 
+TEST_F(DialogTest, ForceTopLevelForChildModalClearsChildParam) {
+  auto delegate = std::make_unique<DialogDelegate>();
+  delegate->SetModalType(ui::mojom::ModalType::kChild);
+  EXPECT_FALSE(delegate->force_top_level_for_child_modal());
+  EXPECT_FALSE(delegate->use_desktop_widget_override());
+#if !BUILDFLAG(IS_APPLE)
+  Widget::InitParams default_params = DialogDelegate::GetDialogWidgetInitParams(
+      delegate.get(), gfx::NativeWindow(), parent_widget()->GetNativeView(),
+      gfx::Rect());
+  EXPECT_TRUE(default_params.child);
+#endif
+
+  delegate->set_force_top_level_for_child_modal(true);
+  EXPECT_TRUE(delegate->force_top_level_for_child_modal());
+  EXPECT_TRUE(delegate->use_desktop_widget_override());
+#if !BUILDFLAG(IS_APPLE)
+  Widget::InitParams top_level_params =
+      DialogDelegate::GetDialogWidgetInitParams(
+          delegate.get(), gfx::NativeWindow(), parent_widget()->GetNativeView(),
+          gfx::Rect());
+  EXPECT_FALSE(top_level_params.child);
+#endif
+}
+
+TEST_F(DialogTest, ForceTopLevelForChildModalInheritsParentZOrder) {
+  auto delegate = std::make_unique<DialogDelegate>();
+  delegate->SetModalType(ui::mojom::ModalType::kChild);
+  delegate->set_force_top_level_for_child_modal(true);
+
+  Widget::InitParams normal_params = DialogDelegate::GetDialogWidgetInitParams(
+      delegate.get(), gfx::NativeWindow(), parent_widget()->GetNativeView(),
+      gfx::Rect());
+  EXPECT_EQ(normal_params.EffectiveZOrderLevel(), ui::ZOrderLevel::kNormal);
+
+  parent_widget()->SetZOrderLevel(ui::ZOrderLevel::kFloatingWindow);
+#if !BUILDFLAG(IS_APPLE)
+  delegate->set_force_top_level_for_child_modal(false);
+  Widget::InitParams child_params = DialogDelegate::GetDialogWidgetInitParams(
+      delegate.get(), gfx::NativeWindow(), parent_widget()->GetNativeView(),
+      gfx::Rect());
+  EXPECT_TRUE(child_params.child);
+  EXPECT_EQ(child_params.EffectiveZOrderLevel(), ui::ZOrderLevel::kNormal);
+
+  delegate->set_force_top_level_for_child_modal(true);
+  Widget::InitParams floating_params =
+      DialogDelegate::GetDialogWidgetInitParams(
+          delegate.get(), gfx::NativeWindow(), parent_widget()->GetNativeView(),
+          gfx::Rect());
+  EXPECT_FALSE(floating_params.child);
+  EXPECT_EQ(floating_params.EffectiveZOrderLevel(),
+            ui::ZOrderLevel::kFloatingWindow);
+
+  delegate->SetModalType(ui::mojom::ModalType::kNone);
+  Widget::InitParams non_child_modal_params =
+      DialogDelegate::GetDialogWidgetInitParams(
+          delegate.get(), gfx::NativeWindow(), parent_widget()->GetNativeView(),
+          gfx::Rect());
+  EXPECT_FALSE(non_child_modal_params.child);
+  EXPECT_EQ(non_child_modal_params.EffectiveZOrderLevel(),
+            ui::ZOrderLevel::kNormal);
+#endif
+}
+
 using DialogDelegateCloseTest = ViewsTestBase;
 
 TEST_F(DialogDelegateCloseTest, AnyCallbackInhibitsDefaultClose) {
@@ -729,6 +795,83 @@ TEST_F(MakeCloseSynchronousTest, Accept) {
     synchronous_close_view_->GetWidget()->OnKeyEvent(&event);
   }
   EXPECT_FALSE(synchronous_close_widget_);
+}
+
+TEST_F(DialogTest, FrameSlotViewsSetBeforeWidgetCreation) {
+  auto delegate = std::make_unique<DialogDelegate>();
+  delegate->set_use_custom_frame(true);
+  delegate->SetOwnershipOfNewWidget(Widget::InitParams::CLIENT_OWNS_WIDGET);
+  delegate->SetContentsView(std::make_unique<View>());
+
+  View* replaced_title = delegate->SetTitleView(std::make_unique<View>());
+  ViewTracker replaced_title_tracker(replaced_title);
+  Checkbox* title = delegate->SetTitleView(std::make_unique<Checkbox>());
+  EXPECT_FALSE(replaced_title_tracker.view());
+
+  View* cleared_header = delegate->SetHeaderView(std::make_unique<View>());
+  ViewTracker cleared_header_tracker(cleared_header);
+  delegate->SetHeaderView(nullptr);
+  EXPECT_FALSE(cleared_header_tracker.view());
+  View* header = delegate->SetHeaderView(std::make_unique<View>());
+
+  View* cleared_footnote = delegate->SetFootnoteView(std::make_unique<View>());
+  ViewTracker cleared_footnote_tracker(cleared_footnote);
+  delegate->SetFootnoteView(nullptr);
+  EXPECT_FALSE(cleared_footnote_tracker.view());
+  EXPECT_EQ(delegate->GetFootnoteViewForTesting(), nullptr);
+  View* footnote = delegate->SetFootnoteView(std::make_unique<View>());
+  EXPECT_EQ(delegate->GetFootnoteViewForTesting(), footnote);
+
+  std::unique_ptr<Widget> widget =
+      base::WrapUnique(DialogDelegate::CreateDialogWidget(
+          delegate.get(), GetContext(), parent_widget()->GetNativeView()));
+  BubbleFrameView* frame = delegate->GetBubbleFrameView();
+  ASSERT_NE(frame, nullptr);
+  EXPECT_EQ(frame->title(), title);
+  EXPECT_EQ(frame->GetHeaderViewForTesting(), header);
+  EXPECT_EQ(frame->GetFootnoteView(), footnote);
+  EXPECT_EQ(delegate->GetFootnoteViewForTesting(), footnote);
+}
+
+TEST_F(DialogTest, FrameSlotViewsUpdatedAfterWidgetCreation) {
+  BubbleFrameView* frame = dialog()->GetBubbleFrameView();
+  ASSERT_NE(frame, nullptr);
+
+  View* first_title = dialog()->SetTitleView(std::make_unique<View>());
+  ViewTracker first_title_tracker(first_title);
+  EXPECT_EQ(frame->title(), first_title);
+
+  View* second_title = dialog()->SetTitleView(std::make_unique<View>());
+  EXPECT_FALSE(first_title_tracker.view());
+  EXPECT_EQ(frame->title(), second_title);
+
+  View* first_header = dialog()->SetHeaderView(std::make_unique<View>());
+  ViewTracker first_header_tracker(first_header);
+  EXPECT_EQ(frame->GetHeaderViewForTesting(), first_header);
+
+  dialog()->SetHeaderView(nullptr);
+  EXPECT_FALSE(first_header_tracker.view());
+  EXPECT_EQ(frame->GetHeaderViewForTesting(), nullptr);
+
+  View* second_header = dialog()->SetHeaderView(std::make_unique<View>());
+  EXPECT_EQ(frame->GetHeaderViewForTesting(), second_header);
+  dialog()->SetHeaderView(std::unique_ptr<View>());
+  EXPECT_EQ(frame->GetHeaderViewForTesting(), nullptr);
+
+  View* first_footnote = dialog()->SetFootnoteView(std::make_unique<View>());
+  ViewTracker first_footnote_tracker(first_footnote);
+  EXPECT_EQ(frame->GetFootnoteView(), first_footnote);
+  EXPECT_EQ(dialog()->GetFootnoteViewForTesting(), first_footnote);
+
+  dialog()->SetFootnoteView(nullptr);
+  EXPECT_FALSE(first_footnote_tracker.view());
+  EXPECT_EQ(frame->GetFootnoteView(), nullptr);
+  EXPECT_EQ(dialog()->GetFootnoteViewForTesting(), nullptr);
+
+  View* second_footnote = dialog()->SetFootnoteView(std::make_unique<View>());
+  EXPECT_EQ(frame->GetFootnoteView(), second_footnote);
+  dialog()->SetFootnoteView(std::unique_ptr<View>());
+  EXPECT_EQ(frame->GetFootnoteView(), nullptr);
 }
 
 TEST_F(DialogDelegateCloseTest, AsViewDistinguishesDialogDelegateView) {

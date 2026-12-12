@@ -49,6 +49,7 @@ import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileProvider;
 import org.chromium.chrome.browser.signin.services.BadgeConfig;
 import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
+import org.chromium.chrome.browser.signin.services.SigninManager;
 import org.chromium.chrome.browser.signin.services.SigninMetricsUtils;
 import org.chromium.chrome.browser.ui.device_lock.DeviceLockCoordinator;
 import org.chromium.chrome.browser.ui.enterprise_signals_disclaimer.EnterpriseSignalsDisclaimerCoordinator;
@@ -264,8 +265,13 @@ public class SigninFirstRunFragment extends Fragment
                             }
 
                             // AccountManagerFacade couldn't create intent, use SigninUtils to open
-                            // settings instead.
-                            SigninUtils.openSettingsForAllAccounts(getActivity());
+                            // settings instead, unless the device doesn't allow adding accounts.
+                            final Profile profile =
+                                    assertNonNull(getProfileSupplier().get()).getOriginalProfile();
+                            final SigninManager signinManager =
+                                    IdentityServicesProvider.get().getSigninManager(profile);
+                            SigninUtils.openDeviceSettingsForAllAccountsUnlessBlocked(
+                                    getActivity(), assertNonNull(signinManager));
                             mFullscreenSigninCoordinator.onAddAccountCanceled();
                         });
     }
@@ -371,6 +377,12 @@ public class SigninFirstRunFragment extends Fragment
         return true;
     }
 
+    /** Implements {@link FullscreenSigninCoordinator.Delegate}. */
+    @Override
+    public boolean shouldShowWelcomeScreenWhenNoAccountCanBeAdded() {
+        return true;
+    }
+
     @MainThread
     private void exitFirstRun() {
         // Make sure this function is called at most once.
@@ -382,13 +394,10 @@ public class SigninFirstRunFragment extends Fragment
                         mDelayedExitFirstRunCalledForTesting = true;
 
                         // If we've been detached, someone else has handled something, and it's no
-                        // longer clear that we should still be accepting the ToS and exiting the
-                        // FRE.
+                        // longer clear that we should still be exiting the FRE.
                         if (isDetached()) return;
 
-                        var pageDelegate = assumeNonNull(getPageDelegate());
-                        pageDelegate.acceptTermsOfService(false);
-                        pageDelegate.exitFirstRun();
+                        assumeNonNull(getPageDelegate()).exitFirstRun();
                     },
                     FirstRunUtils.getSkipTosExitDelayMs());
         }
@@ -421,9 +430,7 @@ public class SigninFirstRunFragment extends Fragment
     /** Implements {@link FullscreenSigninCoordinator.Delegate}. */
     @Override
     public void displayDeviceLockPage(CoreAccountId selectedAccountId) {
-        Profile profile =
-                ProfileProvider.getOrCreateProfile(
-                        assertNonNull(getProfileSupplier().get()), false);
+        final Profile profile = assertNonNull(getProfileSupplier().get()).getOriginalProfile();
 
         mDeviceLockCoordinator =
                 new DeviceLockCoordinator(
@@ -483,9 +490,7 @@ public class SigninFirstRunFragment extends Fragment
             CoreAccountId accountId, ConfirmManagedSyncDataDialogCoordinator.Listener listener) {
         if (!isAdded()) return;
 
-        Profile profile =
-                ProfileProvider.getOrCreateProfile(
-                        assertNonNull(getProfileSupplier().get()), false);
+        final Profile profile = assertNonNull(getProfileSupplier().get()).getOriginalProfile();
         mManagementNoticeListener = listener;
         mManagementNoticeCoordinator =
                 new EnterpriseSignalsDisclaimerCoordinator(

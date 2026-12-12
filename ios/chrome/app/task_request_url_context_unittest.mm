@@ -1275,12 +1275,8 @@ TEST_F(TaskRequestForURLContextTest,
 }
 
 // Tests that Google One deep links do not open the URL in a tab and invoke
-// GoogleOneCommands with the normalized HTTPS URL when
-// kSupportGoogleOneDeepLink is enabled.
-TEST_F(TaskRequestForURLContextTest, TestGoogleOneDeepLinkEnabled) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(kSupportGoogleOneDeepLink);
-
+// GoogleOneCommands with the normalized HTTPS URL.
+TEST_F(TaskRequestForURLContextTest, TestGoogleOneDeepLink) {
   CommandDispatcher* dispatcher = scene_state_.browserProviderInterface
                                       .currentBrowser->GetCommandDispatcher();
   id mock_google_one_handler = OCMProtocolMock(@protocol(GoogleOneCommands));
@@ -1330,36 +1326,6 @@ TEST_F(TaskRequestForURLContextTest, TestGoogleOneDeepLinkEnabled) {
   }
 
   [dispatcher stopDispatchingToTarget:mock_google_one_handler];
-}
-
-// Tests that Google One deep links open the URL normally when
-// kSupportGoogleOneDeepLink is disabled.
-TEST_F(TaskRequestForURLContextTest, TestGoogleOneDeepLinkDisabled) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndDisableFeature(kSupportGoogleOneDeepLink);
-
-  NSURL* url = [NSURL URLWithString:@"https://one.google.com/deeplink"];
-  UIOpenURLContext* context = CreateMockURLContext(url);
-
-  TaskRequestForURLContext* request =
-      [TaskRequestForURLContext taskRequestWithURLContext:context
-                                               sceneState:scene_state_
-                                              isColdStart:YES];
-  ASSERT_NE(request, nil);
-
-  TaskRequestURLContextTestTabOpener* tab_opener =
-      [[TaskRequestURLContextTestTabOpener alloc]
-          initWithSceneState:scene_state_];
-  scene_state_.controller = tab_opener;
-
-  [request executeWithCompletion:base::DoNothing()];
-
-  EXPECT_EQ(tab_opener.targetMode, ApplicationModeForTabOpening::UNDETERMINED);
-  EXPECT_EQ(tab_opener.urlLoadParams.web_params.url,
-            GURL("https://one.google.com/deeplink"));
-  EXPECT_EQ(tab_opener.completionAction,
-            TabOpeningPostOpeningAction::NO_ACTION);
-  EXPECT_TRUE(tab_opener.dismissOmnibox);
 }
 
 // Tests that X-Callback `/open` URLs open the `url` parameter in a new tab and
@@ -1782,11 +1748,8 @@ TEST_F(TaskRequestForURLContextTest, TestAppGroupCommandExecutedOnce) {
 }
 
 // Tests that Google One deep links with an email parameter resolve the matching
-// device identity's gaiaID when kSupportGoogleOneDeepLink is enabled.
+// device identity's gaiaID.
 TEST_F(TaskRequestForURLContextTest, TestGoogleOneDeepLinkGaiaID) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(kSupportGoogleOneDeepLink);
-
   FakeSystemIdentity* identity = [FakeSystemIdentity fakeIdentity1];
   FakeSystemIdentityManager::FromSystemIdentityManager(
       GetApplicationContext()->GetSystemIdentityManager())
@@ -1814,16 +1777,6 @@ TEST_F(TaskRequestForURLContextTest, TestGoogleOneDeepLinkGaiaID) {
                                               isColdStart:YES];
   ASSERT_NE(unknown_request, nil);
   EXPECT_NSEQ(nil, unknown_request.gaiaID);
-
-  // Disabled feature returns nil gaiaID even for a matching device identity.
-  base::test::ScopedFeatureList disabled_feature_list;
-  disabled_feature_list.InitAndDisableFeature(kSupportGoogleOneDeepLink);
-  TaskRequestForURLContext* disabled_request =
-      [TaskRequestForURLContext taskRequestWithURLContext:matching_context
-                                               sceneState:scene_state_
-                                              isColdStart:YES];
-  ASSERT_NE(disabled_request, nil);
-  EXPECT_NSEQ(nil, disabled_request.gaiaID);
 }
 
 namespace {
@@ -1961,19 +1914,21 @@ TEST_F(TaskRequestAppSwitcherParamsTest, TestNotAllowlistedSourceApp) {
   histogram_tester.ExpectTotalCount("IOS.AppSwitcher.FetchOutcome", 0);
 }
 
-// Tests that no fetch occurs when incognito is forced by policy.
+// Tests that no fetch occurs when incognito is forced by policy and that the
+// unforced requested mode is forwarded to SceneController.
 TEST_F(TaskRequestAppSwitcherParamsTest, TestForcedIncognitoPolicy) {
   base::HistogramTester histogram_tester;
   SetIncognitoPolicy(IncognitoModePrefs::kForced);
   TaskRequestURLContextTestTabOpener* tab_opener =
       ExecuteStandardURLRequest(GURL(kErrorUrl), kYouTubeSourceAppID);
 
-  EXPECT_EQ(tab_opener.targetMode, ApplicationModeForTabOpening::INCOGNITO);
+  EXPECT_EQ(tab_opener.targetMode, ApplicationModeForTabOpening::UNDETERMINED);
   histogram_tester.ExpectTotalCount("IOS.AppSwitcher.FetchOutcome", 0);
 }
 
-// Tests that the fetched incognito mode is neither applied nor recorded when
-// incognito is disabled by policy.
+// Tests that the fetched mode is forwarded unmodified and recorded when
+// incognito is disabled by policy, leaving policy resolution to
+// SceneController.
 TEST_F(TaskRequestAppSwitcherParamsTest, TestDisabledIncognitoPolicy) {
   TaskRequestDeferredModeFetcherTestHelper* mode_fetcher_helper =
       UseDeferredModeFetcher();
@@ -1984,8 +1939,10 @@ TEST_F(TaskRequestAppSwitcherParamsTest, TestDisabledIncognitoPolicy) {
 
   [mode_fetcher_helper completeWithIncognito:YES];
 
-  EXPECT_EQ(tab_opener.targetMode, ApplicationModeForTabOpening::NORMAL);
-  histogram_tester.ExpectTotalCount("IOS.AppModeFetching.Outcome", 0);
+  EXPECT_EQ(tab_opener.targetMode,
+            ApplicationModeForTabOpening::APP_SWITCHER_INCOGNITO);
+  histogram_tester.ExpectUniqueSample("IOS.AppModeFetching.Outcome",
+                                      kAppModeFetchingOutcomeIncognito, 1);
 }
 
 // Tests that no fetch occurs for a caller app only allowlisted for AI

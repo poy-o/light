@@ -3,14 +3,30 @@
   "version": "1.2",
   "manifest_version": 3,
   "description": "Enables seamless transitions to gemini.google.com",
+  "incognito": "not_allowed",
   "key": "MIGfMA0GCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDZI0bgiASzP89xOCIcg2Ej0S4/2Xoi8htu1qh4M1o4V0Q8GiqJ2nU2xJ9dJYxpMQff9OtNJ3giNman1xodSImQEWtm+YVUWJKu8V5ZyGWRJTtyo0tQiyNOx/kf3/f43CtsAKtsbFqJy9i9ux7JmF+KoORP1fjBJs0zpOGXWHbqIQIDAQAB",
   "background": {
     "service_worker": "background.js",
     "type": "module"
   },
+  // LINT.IfChange(GlicContextUploadHosts)
+  "host_permissions": [
+    "https://geminiweb-pa.googleapis.com/*",
+    "https://preprod-geminiweb-pa.sandbox.googleapis.com/*",
+    "https://autopush-geminiweb-pa-googleapis.sandbox.google.com/*",
+    "https://staging-geminiweb-pa-googleapis.sandbox.google.com/*",
+    "https://preprod-geminiweb-pa-googleapis.sandbox.google.com/*",
+    "https://geminiweb-pa.clients6.google.com/*",
+    "https://preprod-geminiweb-pa.clients6.google.com/*",
+    "https://push.clients6.google.com/*",
+    "https://contribution-qw.usercontent.google.com/*",
+    "https://contribution-rt.usercontent.google.com/*"
+  ],
+  // LINT.ThenChange(//chrome/browser/extensions/api/glic_private/glic_private_api.cc:GlicContextUploadHosts)
   "permissions": [
     "glicPrivate",
-    "glicPrivate.invoke"
+    "glicPrivate.invoke",
+    "storage"
   ],
   "externally_connectable": {
     "matches": [
@@ -23,5 +39,24 @@
       "https://*.corp.google.com/*",
       "https://*.prod.google.com/*"
     ]
-  }
+  },
+  // LINT.IfChange(GeminiWebOrigins)
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors https://gemini.google.com https://gemini.corp.google.com https://gemini-autopush.corp.google.com https://gemini-preprod.corp.google.com https://gemini-staging.corp.google.com;"
+  },
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "tab_picker.html"
+      ],
+      "matches": [
+        "https://gemini.google.com/*",
+        "https://gemini.corp.google.com/*",
+        "https://gemini-autopush.corp.google.com/*",
+        "https://gemini-preprod.corp.google.com/*",
+        "https://gemini-staging.corp.google.com/*"
+      ]
+    }
+  ]
+  // LINT.ThenChange(//chrome/browser/resources/glic/extension/gemini_origins.ts:GeminiWebOrigins)
 }

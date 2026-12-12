@@ -12,16 +12,10 @@
 #include <utility>
 #include <vector>
 
-#include "ash/accelerators/modifier_key_combo_recorder.h"
 #include "ash/accessibility/accessibility_event_handler_manager.h"
 #include "ash/ash_export.h"
-#include "ash/constants/ash_features.h"
-#include "ash/public/cpp/auth/active_session_auth_controller.h"
 #include "ash/public/cpp/session/session_observer.h"
 #include "ash/public/cpp/shelf_types.h"
-#include "ash/public/cpp/tab_strip_delegate.h"
-#include "ash/system/input_device_settings/touchscreen_metrics_recorder.h"
-#include "ash/system/toast/system_nudge_pause_manager_impl.h"
 #include "ash/wm/system_modal_container_event_filter_delegate.h"
 #include "base/functional/callback_forward.h"
 #include "base/gtest_prod_util.h"
@@ -30,13 +24,11 @@
 #include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
 #include "base/scoped_observation_traits.h"
-#include "chromeos/ui/frame/multitask_menu/multitask_menu_nudge_controller.h"
+#include "third_party/skia/include/core/SkColor.h"
 #include "ui/aura/window.h"
 #include "ui/base/mojom/menu_source_type.mojom-forward.h"
-#include "ui/display/screen.h"
 #include "ui/events/event_target.h"
 #include "ui/gfx/image/image_skia.h"
-#include "ui/wm/core/cursor_manager.h"
 #include "ui/wm/public/activation_change_observer.h"
 
 class PrefService;
@@ -83,6 +75,7 @@ namespace wm {
 class AcceleratorFilter;
 class ActivationClient;
 class CompoundEventFilter;
+class CursorManager;
 class DecorationController;
 class FocusController;
 class VisibilityController;
@@ -100,6 +93,7 @@ class AccessibilityController;
 class AccessibilityDelegate;
 class AccessibilityEventHandlerManager;
 class AccessibilityFocusRingControllerImpl;
+class ActiveSessionAuthController;
 class AdaptiveChargingController;
 class AmbientController;
 class AnchoredNudgeManagerImpl;
@@ -190,6 +184,7 @@ class MediaControllerImpl;
 class MediaNotificationProvider;
 class MessageCenterAshImpl;
 class MessageCenterController;
+class ModifierKeyComboRecorder;
 class MouseCursorEventFilter;
 class MouseKeysController;
 class MouseShakeToLocateController;
@@ -197,6 +192,7 @@ class MruWindowTracker;
 class MultiDeviceNotificationPresenter;
 class MultiDisplayMetricsController;
 class MultiUserWindowManager;
+class MultitaskMenuNudgeDelegateAsh;
 class NearbyShareControllerImpl;
 class NearbyShareDelegate;
 class NightLightControllerImpl;
@@ -263,6 +259,7 @@ class ToplevelWindowEventHandler;
 class ClipboardImageModelFactory;
 class ClipboardHistoryControllerImpl;
 class TouchDevicesController;
+class TouchscreenMetricsRecorder;
 class UnlockThroughputRecorder;
 class UserEducationController;
 class UserMetricsRecorder;
@@ -1110,8 +1107,7 @@ class ASH_EXPORT Shell : public SessionObserver,
   std::unique_ptr<MultiDeviceNotificationPresenter>
       multidevice_notification_presenter_;
   std::unique_ptr<MultiUserWindowManager> multi_user_window_manager_;
-  std::unique_ptr<chromeos::MultitaskMenuNudgeController::Delegate>
-      multitask_menu_nudge_delegate_;
+  std::unique_ptr<MultitaskMenuNudgeDelegateAsh> multitask_menu_nudge_delegate_;
   std::unique_ptr<NearbyShareControllerImpl> nearby_share_controller_;
   std::unique_ptr<NearbyShareDelegate> nearby_share_delegate_;
   std::unique_ptr<ParentAccessController> parent_access_controller_;

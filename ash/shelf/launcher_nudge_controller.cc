@@ -20,13 +20,16 @@
 #include "ash/shell.h"
 #include "base/command_line.h"
 #include "base/json/values_util.h"
+#include "base/time/clock.h"
 #include "base/time/time.h"
 #include "base/timer/wall_clock_timer.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
 #include "components/prefs/scoped_user_pref_update.h"
+#include "ui/display/screen.h"
 #include "ui/display/tablet_state.h"
 #include "ui/gfx/scoped_animation_duration_scale_mode.h"
+#include "ui/wm/core/cursor_manager.h"
 
 namespace ash {
 namespace {

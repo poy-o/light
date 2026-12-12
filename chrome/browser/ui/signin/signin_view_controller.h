@@ -35,7 +35,9 @@
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
 #include "chrome/browser/signin/cross_device_signin_promo_manager.h"
 #include "chrome/browser/signin/web_signin_interceptor.h"
+#include "chrome/browser/ui/profiles/signin_intercept_first_run_experience_options.h"
 #include "chrome/browser/ui/webui/signin/signin_email_confirmation_dialog.h"
+#include "components/signin/public/identity_manager/account_info.h"
 #endif
 
 #if BUILDFLAG(IS_ANDROID)
@@ -64,6 +66,7 @@ enum class SourceForRefreshTokenOperation;
 
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
 class DiceWebSigninInterceptionBubbleView;
+struct AccountSwitchingBubbleData;
 namespace signin {
 enum class AccountSwitchingPromoResult;
 }  // namespace signin
@@ -150,10 +153,14 @@ class SigninViewController {
 
   // Shows the modal signin intercept first run experience dialog as a
   // browser-modal dialog on top of the `browser_`'s window. `account_id`
-  // corresponds to the intercepted account.
+  // corresponds to the intercepted or newly signed-in account. If non-null,
+  // `on_close_callback` is posted asynchronously to the current task runner
+  // once the dialog closes (including on abort, replacement, or teardown).
   void ShowModalInterceptFirstRunExperienceDialog(
       const CoreAccountId& account_id,
-      bool is_forced_intercept);
+      signin_metrics::AccessPoint access_point,
+      const SigninInterceptFirstRunExperienceOptions& options = {},
+      base::OnceClosure on_close_callback = base::OnceClosure());
 
   // Possibly show a confirmation prompt and then sign the user out, open a
   // reauth tab, or do nothing depending on the user choice.
@@ -195,15 +202,22 @@ class SigninViewController {
       base::OnceClosure explicit_dismissal_callback = base::NullCallback());
 
   // Shows the Smart Account Switching prompt bubble offering to switch from
-  // `primary_account` to `target_account`, anchored to the profile avatar
-  // button. Invokes `callback` once with the outcome (including
+  // `bubble_data.primary` to `bubble_data.target`, anchored to the profile
+  // avatar button. Invokes `callback` once with the outcome (including
   // `kNotDisplayedNoAvatarButton` if no visible avatar button is available, or
   // `kNotDisplayed` if aborted before display). Returns a scoped handle that
   // closes or cancels this bubble session when run or destroyed.
   [[nodiscard]] base::ScopedClosureRunner ShowAccountSwitchingBubble(
-      const AccountInfo& primary_account,
-      const AccountInfo& target_account,
+      const AccountSwitchingBubbleData& bubble_data,
       base::OnceCallback<void(signin::AccountSwitchingPromoResult)> callback);
+
+  // Shows the Smart Account Switching post-switch confirmation bubble anchored
+  // to the profile avatar button for the profile's current primary account.
+  // `previous_account` is the account switched from (used by the bubble to
+  // render arm-specific illustration details when applicable). Does nothing if
+  // no eligible primary account or visible avatar button is available.
+  void ShowAccountSwitchingConfirmationBubble(
+      const AccountInfo& previous_account);
 
   // Shows the Dice web sign-in interception bubble and returns a handle that
   // closes the bubble when destroyed. Replaces any existing interception
@@ -314,8 +328,11 @@ class SigninViewController {
   friend class ChromeSignoutConfirmationPromptPixelTest;
 
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
-  // Shows the DICE-specific sign-in flow: opens a Gaia sign-in webpage in a new
-  // tab attached to |browser_|. |email_hint| may be empty.
+  // Shows the DICE-specific sign-in flow: reuses an existing matching sign-in
+  // tab or NTP in `browser_`, or opens a new tab (which `Navigate()` may
+  // redirect to another tabbed browser if `browser_` cannot host tabs). Does
+  // not attach sign-in tracking or record metrics if the navigation does not
+  // start or is cancelled synchronously. `email_hint` may be empty.
   // If `redirect_url` is empty, the Google search URL is used as continue_url.
   // Internal URLs such as the NTP are only supported when `signin_reason` is
   // `signin_metrics::Reason::kSigninPrimaryAccount`.
@@ -365,8 +382,14 @@ class SigninViewController {
       views::Widget::ClosedReason reason);
 
   void OnAccountSwitchingBubbleAnchorResolved(
-      const AccountInfo& primary_account,
-      const AccountInfo& target_account,
+      const AccountSwitchingBubbleData& bubble_data,
+      views::BubbleAnchor anchor,
+      base::ScopedClosureRunner keep_visible);
+
+  void OnAccountSwitchingConfirmationBubbleAnchorResolved(
+      const CoreAccountId& expected_account_id,
+      AccountInfo previous_account,
+      base::ScopedClosureRunner reset_pending,
       views::BubbleAnchor anchor,
       base::ScopedClosureRunner keep_visible);
 
@@ -439,6 +462,9 @@ class SigninViewController {
   // Switching prompt bubble.
   base::OnceCallback<void(signin::AccountSwitchingPromoResult)>
       pending_account_switching_bubble_callback_;
+  // True while waiting for the avatar anchor of the Smart Account Switching
+  // post-switch confirmation bubble.
+  bool is_pending_account_switching_confirmation_bubble_ = false;
 
   // State for the active or pending Dice web sign-in interception bubble.
   std::unique_ptr<PendingInterceptBubble> pending_intercept_bubble_;

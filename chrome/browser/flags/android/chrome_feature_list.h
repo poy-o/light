@@ -30,6 +30,7 @@ BASE_DECLARE_FEATURE(kAccountForSuppressedKeyboardInsets);
 BASE_DECLARE_FEATURE(kAccountPickerDialog);
 BASE_DECLARE_FEATURE(kActorLiveNotification);
 BASE_DECLARE_FEATURE(kActorNotificationIntentRouting);
+BASE_DECLARE_FEATURE(kActorNotificationOptInMessage);
 BASE_DECLARE_FEATURE(kActorSilenceNotificationsAfterFirstWorking);
 BASE_DECLARE_FEATURE(kActorStepProgressNotification);
 BASE_DECLARE_FEATURE(kAllocInstanceIdIncreasedDefaultRange);
@@ -69,8 +70,10 @@ BASE_DECLARE_FEATURE(kAndroidNewTabButtonTabstripWebUI);
 BASE_DECLARE_FEATURE(kAndroidOmniboxFocusedNewTabPage);
 BASE_DECLARE_FEATURE(kAndroidOpenIncognitoAsWindowRestrictions);
 BASE_DECLARE_FEATURE(kAndroidPageInfoAsAppMenuItem);
+BASE_DECLARE_FEATURE(kAndroidPrewarmPluralRules);
 BASE_DECLARE_FEATURE(kAndroidProgressBarCancelOnWindowInvisible);
 BASE_DECLARE_FEATURE(kAndroidProgressBarVisualUpdate);
+BASE_DECLARE_FEATURE(kAndroidRestoreOnStartupPolicy);
 BASE_DECLARE_FEATURE(kAndroidSaveCardNonBlockingDialog);
 BASE_DECLARE_FEATURE(kAndroidSetGoogleAccountInHelp);
 BASE_DECLARE_FEATURE(kAndroidSettingsUrl);
@@ -86,6 +89,7 @@ BASE_DECLARE_FEATURE(kAndroidThemeResourceProvider);
 BASE_DECLARE_FEATURE(kAndroidToolbarCaptureOnDesktop);
 BASE_DECLARE_FEATURE(kAndroidToolbarScrollAblation);
 BASE_DECLARE_FEATURE(kAndroidVerticalTabs);
+BASE_DECLARE_FEATURE(kAndroidWebUiTabGroupsPane);
 BASE_DECLARE_FEATURE(kAndroidXRUsesSurfaceControl);
 BASE_DECLARE_FEATURE(kAndroidXrImmersivePlayer);
 BASE_DECLARE_FEATURE(kAndroidZoomImmersive);
@@ -113,6 +117,7 @@ BASE_DECLARE_FEATURE(kBlockIntentsWhileLocked);
 BASE_DECLARE_FEATURE(kBookmarkPaneAndroid);
 BASE_DECLARE_FEATURE(kBookmarkWidgetV2);
 BASE_DECLARE_FEATURE(kBookmarksBarContextMenu);
+BASE_DECLARE_FEATURE(kBookmarksBarCutCopyPaste);
 BASE_DECLARE_FEATURE(kBookmarksBarNTP);
 BASE_DECLARE_FEATURE(kBottomControlsJankImprovement);
 BASE_DECLARE_FEATURE(kBottomSheetAsBrowserControls);
@@ -180,8 +185,6 @@ BASE_DECLARE_FEATURE(kCrossDeviceTaskHandoffPropagateFormFields);
 BASE_DECLARE_FEATURE(kCrossWindowTabGroupOperations);
 BASE_DECLARE_FEATURE(kDebugToolbarPositioning);
 BASE_DECLARE_FEATURE(kDedupeMediaRouterSessionRegistration);
-BASE_DECLARE_FEATURE(kDefaultBrowserPromoEntryPoint);
-BASE_DECLARE_FEATURE(kDefaultBrowserPromoFre);
 BASE_DECLARE_FEATURE(kDeferArchivedTabModelCreation);
 BASE_DECLARE_FEATURE(kDeferDetachedNativePageFreeze);
 BASE_DECLARE_FEATURE(kDeferNavigationStateChanged);
@@ -203,6 +206,7 @@ BASE_DECLARE_FEATURE(kDownloadToolbarButtonForDesktop);
 BASE_DECLARE_FEATURE(kEdgeToEdgeAutomotive);
 BASE_DECLARE_FEATURE(kEdgeToEdgeBottomChin);
 BASE_DECLARE_FEATURE(kEdgeToEdgeEverywhere);
+BASE_DECLARE_FEATURE(kEdgeToEdgeEverywhereFullRollout);
 BASE_DECLARE_FEATURE(kEdgeToEdgeExtraLogs);
 BASE_DECLARE_FEATURE(kEdgeToEdgeMonitorConfigurations);
 BASE_DECLARE_FEATURE(kEdgeToEdgeTablet);
@@ -264,10 +268,11 @@ BASE_DECLARE_FEATURE(kNotificationTrampolineNoNewTask);
 BASE_DECLARE_FEATURE(kNtpAurora);
 BASE_DECLARE_FEATURE(kNtpAuroraV2);
 BASE_DECLARE_FEATURE(kOctoberTestUXR);
+BASE_DECLARE_FEATURE(kOffloadStartupSettingsObservers);
 BASE_DECLARE_FEATURE(kOmahaMinSdkVersionAndroid);
+BASE_DECLARE_FEATURE(kOmniboxFuseboxUserEdTabPickerHeader);
 BASE_DECLARE_FEATURE(kOnDemandBackgroundTabContextCaptureOptimization);
 BASE_DECLARE_FEATURE(kOnStartupSettingsUiDesktop);
-BASE_DECLARE_FEATURE(kOnStartupWindowPolicy);
 BASE_DECLARE_FEATURE(kOneStepAimAccess);
 BASE_DECLARE_FEATURE(kOpenDownloadInPreferredApp);
 BASE_DECLARE_FEATURE(kOptimizeGeolocationHeaderGeneration);
@@ -280,7 +285,6 @@ BASE_DECLARE_FEATURE(kPersistAcrossReboots);
 BASE_DECLARE_FEATURE(kPersistAcrossRebootsDebugLogs);
 BASE_DECLARE_FEATURE(kPictureInPictureMovesToolbarAndroid);
 BASE_DECLARE_FEATURE(kPreconnectOnTabCreation);
-BASE_DECLARE_FEATURE(kPriceChangeModule);
 BASE_DECLARE_FEATURE(kPrintFallbackToPrimaryMainFrame);
 BASE_DECLARE_FEATURE(kPrintSelectionMenu);
 BASE_DECLARE_FEATURE(kProtectRecentlyVisibleTab);
@@ -290,6 +294,7 @@ BASE_DECLARE_FEATURE(kReadAloudIPHMenuButtonHighlightCCT);
 BASE_DECLARE_FEATURE(kReadAloudServerExperiments);
 BASE_DECLARE_FEATURE(kReaderModeBlurTransitionAnimation);
 BASE_DECLARE_FEATURE(kReaderModeCpaReentry);
+BASE_DECLARE_FEATURE(kReaderModeCpaSnoozePolicy);
 BASE_DECLARE_FEATURE(kReaderModeDelayBottomSheetPeek);
 BASE_DECLARE_FEATURE(kReaderModeToggleLinks);
 BASE_DECLARE_FEATURE(kRecoverFromUncreatableNativePage);
@@ -306,6 +311,7 @@ BASE_DECLARE_FEATURE(kSettingsInTabUrlNav);
 BASE_DECLARE_FEATURE(kSettingsSearchCollapsibleSearchBox);
 BASE_DECLARE_FEATURE(kShareCustomActionsInCCT);
 BASE_DECLARE_FEATURE(kSharingHubLinkToggle);
+BASE_DECLARE_FEATURE(kShowBottomChinOnSmallTablets);
 BASE_DECLARE_FEATURE(kShowTabListAnimations);
 BASE_DECLARE_FEATURE(kSidePanelTopHairlineRefactorAndroid);
 BASE_DECLARE_FEATURE(kSkipDetachedTabResizeOnSizeChanged);
@@ -314,7 +320,6 @@ BASE_DECLARE_FEATURE(kStartSurfaceReturnTime);
 BASE_DECLARE_FEATURE(kSubmenusInAppMenu);
 BASE_DECLARE_FEATURE(kSubmenusInAppMenuLff);
 BASE_DECLARE_FEATURE(kSuppressAccessibilityOnDeferredContentView);
-BASE_DECLARE_FEATURE(kSyncRestoreOnStartupPref);
 BASE_DECLARE_FEATURE(kTabBottomSheet);
 BASE_DECLARE_FEATURE(kTabBottomSheetEdgeToEdge);
 BASE_DECLARE_FEATURE(kTabBottomSheetFullHeight);
@@ -498,7 +503,7 @@ inline constexpr base::FeatureParam<bool>
     kOnDemandBackgroundTabContextCaptureEnableFirstPaint(
         &kOnDemandBackgroundTabContextCaptureOptimization,
         "enable_first_paint",
-        /*default_value=*/false);
+        /*default_value=*/true);
 
 // Whether TabContextCaptureRequest skips load completion and post-load paint
 // delays for the active/foreground tab, triggering capture immediately.
@@ -506,7 +511,7 @@ inline constexpr base::FeatureParam<bool>
     kOnDemandBackgroundTabContextCaptureSkipDelayForActiveTab(
         &kOnDemandBackgroundTabContextCaptureOptimization,
         "skip_delay_for_active_tab",
-        /*default_value=*/false);
+        /*default_value=*/true);
 
 // The overall flush timeout in seconds for TabContextualizationController to
 // flush pending page context callbacks for the active/foreground tab,
@@ -524,7 +529,7 @@ inline constexpr base::FeatureParam<bool>
     kOnDemandBackgroundTabContextCaptureBackgroundTabUseDomContentLoaded(
         &kOnDemandBackgroundTabContextCaptureOptimization,
         "background_tab_use_dom_content_loaded",
-        /*default_value=*/false);
+        /*default_value=*/true);
 
 inline constexpr base::FeatureParam<int> kProtectRecentlyVisibleTabDuration(
     &kProtectRecentlyVisibleTab,

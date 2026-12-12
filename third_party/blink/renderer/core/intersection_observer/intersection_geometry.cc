@@ -339,8 +339,8 @@ const LayoutObject* IntersectionGeometry::GetTargetLayoutObject(
       [[unlikely]] {
     return nullptr;
   }
-  // We may have dirty layout in a throttled frame when the frame is not
-  // required to update intersection. Assuming "not intersecting".
+  // Layout can still be dirty even in a non-throttled frame (e.g. if layout
+  // was invalidated after the layout phase). Treat as not intersecting.
   if (target->GetFrameView()->NeedsLayout()) [[unlikely]] {
     return nullptr;
   }
@@ -678,11 +678,9 @@ void IntersectionGeometry::ComputeGeometry(const RootGeometry& root_geometry,
 
   // This must be the last step after all calculations in zoomed coordinates.
   if (flags_.Has(kShouldConvertToCSSPixels)) {
-    AdjustForAbsoluteZoom::AdjustRectMaybeExcludingCSSZoom(target_rect_,
-                                                           *target);
-    AdjustForAbsoluteZoom::AdjustRectMaybeExcludingCSSZoom(intersection_rect_,
-                                                           *target);
-    AdjustForAbsoluteZoom::AdjustRectMaybeExcludingCSSZoom(root_rect_, *root);
+    absolute_zoom::AdjustRectMaybeExcludingCssZoom(target_rect_, *target);
+    absolute_zoom::AdjustRectMaybeExcludingCssZoom(intersection_rect_, *target);
+    absolute_zoom::AdjustRectMaybeExcludingCssZoom(root_rect_, *root);
   }
 }
 

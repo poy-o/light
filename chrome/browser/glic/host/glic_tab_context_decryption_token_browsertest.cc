@@ -11,7 +11,6 @@
 #include "base/strings/stringprintf.h"
 #include "base/test/scoped_feature_list.h"
 #include "chrome/browser/glic/host/host.h"
-#include "chrome/browser/glic/public/glic_keyed_service.h"
 #include "chrome/browser/glic/test_support/glic_browser_test.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
@@ -90,14 +89,14 @@ class GlicTabContextDecryptionTokenBrowserTest : public GlicBrowserTest {
       content::WebContents* guest_contents,
       const GURL& iframe_url) {
     EXPECT_TRUE(
-        content::ExecJs(guest_contents, content::JsReplace(R"(
+        content::ExecJs(guest_contents, content::JsReplace(R"js(
       new Promise((resolve) => {
         const f = document.createElement('iframe');
         f.src = $1;
         f.onload = () => resolve(true);
         document.body.appendChild(f);
       })
-    )",
+    )js",
                                                            iframe_url)));
     return content::ChildFrameAt(guest_contents->GetPrimaryMainFrame(), 0);
   }
@@ -109,7 +108,6 @@ class GlicTabContextDecryptionTokenBrowserTest : public GlicBrowserTest {
 
 IN_PROC_BROWSER_TEST_F(GlicTabContextDecryptionTokenBrowserTest,
                        AllowedOriginSubframeReceivesToken) {
-  ASSERT_TRUE(GlicKeyedService::IsNoWebviewEnabled(GetProfile()));
   ASSERT_OK_AND_ASSIGN(auto* instance, OpenGlicForActiveTab());
   ASSERT_OK(WaitForGlicClient(instance));
 
@@ -135,7 +133,7 @@ IN_PROC_BROWSER_TEST_F(GlicTabContextDecryptionTokenBrowserTest,
   const sync_tab_context::ContainerId container_id =
       CHECK_DEREF(GetSyncService()->CreateContainer());
   const std::string script = base::StringPrintf(
-      R"(
+      R"js(
       new Promise((resolve) => {
         chrome.getContainerDecryptionToken((buffer) => {
           if (!buffer) {
@@ -145,7 +143,7 @@ IN_PROC_BROWSER_TEST_F(GlicTabContextDecryptionTokenBrowserTest,
           resolve(new TextDecoder().decode(new Uint8Array(buffer)));
         }, "%s", "%s");
       });
-  )",
+  )js",
       primary_gaia_id.c_str(),
       container_id.value().AsLowercaseString().c_str());
 
@@ -155,7 +153,6 @@ IN_PROC_BROWSER_TEST_F(GlicTabContextDecryptionTokenBrowserTest,
 
 IN_PROC_BROWSER_TEST_F(GlicTabContextDecryptionTokenBrowserTest,
                        DisallowedOriginSubframeDoesNotExposeApi) {
-  ASSERT_TRUE(GlicKeyedService::IsNoWebviewEnabled(GetProfile()));
   ASSERT_OK_AND_ASSIGN(auto* instance, OpenGlicForActiveTab());
   ASSERT_OK(WaitForGlicClient(instance));
 
@@ -182,7 +179,6 @@ IN_PROC_BROWSER_TEST_F(GlicTabContextDecryptionTokenBrowserTest,
 
 IN_PROC_BROWSER_TEST_F(GlicTabContextDecryptionTokenBrowserTest,
                        GaiaIdMismatchReturnsNull) {
-  ASSERT_TRUE(GlicKeyedService::IsNoWebviewEnabled(GetProfile()));
   ASSERT_OK_AND_ASSIGN(auto* instance, OpenGlicForActiveTab());
   ASSERT_OK(WaitForGlicClient(instance));
 
@@ -200,13 +196,13 @@ IN_PROC_BROWSER_TEST_F(GlicTabContextDecryptionTokenBrowserTest,
   const sync_tab_context::ContainerId container_id =
       CHECK_DEREF(GetSyncService()->CreateContainer());
   const std::string script = base::StringPrintf(
-      R"(
+      R"js(
       new Promise((resolve) => {
         chrome.getContainerDecryptionToken((buffer) => {
           resolve(buffer ? buffer.byteLength : -1);
         }, "%s", "%s");
       });
-  )",
+  )js",
       kMismatchGaiaId, container_id.value().AsLowercaseString().c_str());
 
   EXPECT_EQ(-1, content::EvalJs(subframe, script).ExtractInt());

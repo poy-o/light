@@ -10,9 +10,11 @@
 #include "base/memory/raw_ptr.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/test/scoped_feature_list.h"
+#include "build/android_buildflags.h"
 #include "chrome/browser/glic/android/glic_helper_android.h"
 #include "chrome/browser/glic/glic_pref_names.h"
 #include "chrome/browser/glic/public/features.h"
+#include "chrome/browser/glic/public/glic_enabling.h"
 #include "chrome/browser/glic/public/glic_keyed_service.h"
 #include "chrome/browser/glic/public/glic_keyed_service_factory.h"
 #include "chrome/browser/glic/test_support/glic_api_test.h"
@@ -157,10 +159,16 @@ IN_PROC_BROWSER_TEST_F(GlicMicPermissionAndroidBrowserTest,
   EXPECT_EQ(1, mic_permission_ui().snackbar_count());
 }
 
+// The Glic microphone setting only gates the mic while GlicVoice is on, and
+// GlicVoice is only enabled on Android phones and tablets.
+#if !BUILDFLAG(IS_DESKTOP_ANDROID)
 // Glic microphone setting off, Android permission granted: Chrome's dialog is
 // shown, the Android prompt is skipped, and the setting is turned on.
 IN_PROC_BROWSER_TEST_F(GlicMicPermissionAndroidBrowserTest,
                        testMicAllowedAfterDialogWhenSettingDisabled) {
+  if (!GlicGlobalEnabling::IsGlicVoiceEnabled()) {
+    GTEST_SKIP() << "GlicVoice is only enabled on Android phones and tablets.";
+  }
   GetProfile()->GetPrefs()->SetBoolean(prefs::kGlicMicrophoneEnabled, false);
   ASSERT_OK(OpenGlicForActiveTab());
   ExecuteJsTest();
@@ -176,6 +184,9 @@ IN_PROC_BROWSER_TEST_F(GlicMicPermissionAndroidBrowserTest,
 // leaves the setting off.
 IN_PROC_BROWSER_TEST_F(GlicMicPermissionAndroidBrowserTest,
                        testMicDeniedAfterDialogDeclinedWhenSettingDisabled) {
+  if (!GlicGlobalEnabling::IsGlicVoiceEnabled()) {
+    GTEST_SKIP() << "GlicVoice is only enabled on Android phones and tablets.";
+  }
   GetProfile()->GetPrefs()->SetBoolean(prefs::kGlicMicrophoneEnabled, false);
   mic_permission_ui().set_dialog_result(false);
   ASSERT_OK(OpenGlicForActiveTab());
@@ -186,6 +197,7 @@ IN_PROC_BROWSER_TEST_F(GlicMicPermissionAndroidBrowserTest,
   EXPECT_FALSE(
       GetProfile()->GetPrefs()->GetBoolean(prefs::kGlicMicrophoneEnabled));
 }
+#endif  // !BUILDFLAG(IS_DESKTOP_ANDROID)
 
 }  // namespace
 

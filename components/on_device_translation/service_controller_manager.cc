@@ -5,11 +5,11 @@
 #include "components/on_device_translation/service_controller_manager.h"
 
 #include <algorithm>
+#include <memory>
 #include <utility>
 
 #include "base/check_is_test.h"
 #include "base/check_op.h"
-#include "base/functional/bind.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/types/expected.h"
 #include "components/on_device_translation/features.h"
@@ -21,13 +21,11 @@
 namespace on_device_translation {
 
 ServiceControllerManager::ServiceControllerManager(
-    PrefService* local_state,
     LauncherFactory launcher_factory)
     : max_service_count_(
           std::max<size_t>(1, GetTranslationAPIMaxServiceCount())),
       service_controllers_(ServiceControllerMap::NO_AUTO_EVICT),
-      launcher_factory_(std::move(launcher_factory)),
-      local_state_(local_state) {}
+      launcher_factory_(std::move(launcher_factory)) {}
 
 ServiceControllerManager::~ServiceControllerManager() = default;
 
@@ -78,24 +76,6 @@ ServiceControllerManager::GetOrCreateController(const url::Origin& origin) {
   auto it_inserted =
       service_controllers_.Put(origin, std::move(service_controller));
   return it_inserted->second.get();
-}
-
-// Creates a translator class that implements `mojom::Translator` for the
-// given language pair.
-void ServiceControllerManager::CreateTranslator(
-    const url::Origin& origin,
-    const std::string& source_lang,
-    const std::string& target_lang,
-    OnDeviceTranslationController::CreateTranslatorCallback callback) {
-  OnDeviceTranslationServiceController* controller =
-      GetOrCreateController(origin);
-  if (controller == nullptr) {
-    std::move(callback).Run(
-        base::unexpected(OnDeviceTranslationController::CreateTranslatorError::
-                             kExceedsServiceCountLimitation));
-    return;
-  }
-  controller->CreateTranslator(source_lang, target_lang, std::move(callback));
 }
 
 void ServiceControllerManager::PrepareTranslator(

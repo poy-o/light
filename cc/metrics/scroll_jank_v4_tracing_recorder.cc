@@ -60,6 +60,12 @@ constexpr perfetto::protos::pbzero::EventLatency::ScrollJankV4Result::
   switch (type) {
     CASE(kCurrentOsProvided, CURRENT_OS_PROVIDED);
     CASE(kPreviousDeadlineDerived, PREVIOUS_DEADLINE_DERIVED);
+    CASE(kCurrentDeadlineDerived, CURRENT_DEADLINE_DERIVED);
+    CASE(kBothDeadlineDerivedEqual, BOTH_DEADLINE_DERIVED_EQUAL);
+    CASE(kBothDeadlineDerivedPreviousGreater,
+         BOTH_DEADLINE_DERIVED_PREVIOUS_GREATER);
+    CASE(kBothDeadlineDerivedCurrentGreater,
+         BOTH_DEADLINE_DERIVED_CURRENT_GREATER);
   }
 #undef CASE
 }
@@ -68,13 +74,13 @@ void PopulateScrollUpdatesRealProto(
     const ScrollUpdates::Real& real,
     perfetto::protos::pbzero::EventLatency::ScrollJankV4Result::ScrollUpdates::
         Real& out) {
-  if (real.first_input_trace_id.has_value()) {
-    out.set_first_event_latency_id(real.first_input_trace_id->value());
+  if (real.first_input_trace_id().has_value()) {
+    out.set_first_event_latency_id(real.first_input_trace_id()->value());
   }
-  out.set_total_raw_delta_pixels(real.total_raw_delta_pixels);
-  if (real.has_inertial_input) {
+  out.set_total_raw_delta_pixels(real.total_raw_delta_pixels());
+  if (real.max_abs_inertial_raw_delta_pixels().has_value()) {
     out.set_max_abs_inertial_raw_delta_pixels(
-        real.max_abs_inertial_raw_delta_pixels);
+        *real.max_abs_inertial_raw_delta_pixels());
   }
 }
 
@@ -207,10 +213,10 @@ void RecordSubEvents(const ScrollUpdates& updates,
   }
   if (updates.real().has_value()) {
     TRACE_EVENT_BEGIN(kTracingCategory, "Real scroll update input generation",
-                      trace_track, updates.real()->first_input_generation_ts,
+                      trace_track, updates.real()->first_input_generation_ts(),
                       set_result_id_lambda);
     TRACE_EVENT_END(kTracingCategory, trace_track,
-                    updates.real()->last_input_generation_ts);
+                    updates.real()->last_input_generation_ts());
   }
   if (updates.synthetic().has_value()) {
     TRACE_EVENT_INSTANT(
@@ -278,8 +284,8 @@ void ScrollJankV4TracingRecorder::RecordTraceEvents(
     add_to_trace_event_range(*synthetic->extrapolated_input_generation_ts);
   }
   if (updates.real().has_value()) {
-    add_to_trace_event_range(updates.real()->first_input_generation_ts);
-    add_to_trace_event_range(updates.real()->last_input_generation_ts);
+    add_to_trace_event_range(updates.real()->first_input_generation_ts());
+    add_to_trace_event_range(updates.real()->last_input_generation_ts());
   }
   if (updates.synthetic().has_value()) {
     add_to_trace_event_range(updates.synthetic()->first_input_begin_frame_ts);

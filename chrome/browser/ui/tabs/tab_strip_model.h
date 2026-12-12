@@ -1524,9 +1524,7 @@ class TabStripModel {
 
   // Determine where to shift selection after a tab or collection is closed.
   std::optional<int> DetermineNewSelectedIndex(
-      std::variant<tabs::DanglingUntriagedTabInterface,
-                   tabs::DanglingUntriagedTabCollection> tab_or_collection)
-      const;
+      tabs::ChildPtr tab_or_collection) const;
 
   std::vector<tabs::TabHandle> GetTabHandlesInSplit(
       split_tabs::SplitTabId split_id) const;
@@ -1617,7 +1615,7 @@ class TabStripModel {
       UncheckedAndDanglingUntriaged observers_;
 
   // A profile associated with this TabStripModel.
-  raw_ptr<Profile, AcrossTasksDanglingUntriaged> profile_;
+  raw_ptr<Profile> profile_;
 
   // True if all tabs are currently being closed via CloseAllTabs.
   bool closing_all_ = false;

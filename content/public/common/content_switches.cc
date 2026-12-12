@@ -87,11 +87,6 @@ const char kDisableAcceleratedVideoEncode[] =
 // users with many windows/tabs and lots of memory.
 const char kDisableBackingStoreLimit[]      = "disable-backing-store-limit";
 
-// Disable backgrounding renders for occluded windows. Done for tests to avoid
-// nondeterministic behavior.
-const char kDisableBackgroundingOccludedWindowsForTesting[] =
-    "disable-backgrounding-occluded-windows";
-
 // Disable task throttling of timer tasks from background pages.
 const char kDisableBackgroundTimerThrottling[] =
     "disable-background-timer-throttling";
@@ -135,10 +130,6 @@ const char kDisableGpu[]                    = "disable-gpu";
 
 // Disable proactive early init of GPU process.
 const char kDisableGpuEarlyInit[]           = "disable-gpu-early-init";
-
-// Do not force that all compositor resources be backed by GPU memory buffers.
-const char kDisableGpuMemoryBufferCompositorResources[] =
-    "disable-gpu-memory-buffer-compositor-resources";
 
 // Disable GpuMemoryBuffer backed VideoFrames.
 const char kDisableGpuMemoryBufferVideoFrames[] =

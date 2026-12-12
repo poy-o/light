@@ -57,12 +57,15 @@ component("views_examples_lib") {
     "example_base.h",
     "example_combobox_model.cc",
     "example_combobox_model.h",
+    "example_descriptor.cc",
+    "example_descriptor.h",
     "examples_action_id.h",
     "examples_color_id.h",
     "examples_color_mixer.cc",
     "examples_color_mixer.h",
     "examples_window.cc",
     "examples_window.h",
+    "examples_window_internal.h",
     "fade_animation.cc",
     "fade_animation.h",
     "flex_layout_example.cc",
@@ -139,6 +142,7 @@ component("views_examples_lib") {
     "//ui/actions",
     "//ui/base",
     "//ui/color",
+    "//ui/display",
     "//ui/events",
     "//ui/gfx",
     "//ui/gfx/geometry",
@@ -492,20 +496,27 @@ test("views_examples_unittests") {
   use_xvfb = use_xvfb_in_this_config
 
   sources = [
+    "dialog_example_unittest.cc",
+    "example_descriptor_unittest.cc",
     "examples_unittest.cc",
     "examples_unittest_main.cc",
+    "examples_window_unittest.cc",
+    "label_example_unittest.cc",
   ]
 
   deps = [
     ":views_examples_lib",
     ":views_examples_proc",
+    ":views_examples_resources_grd",
     "//base",
     "//base/test:test_support",
     "//components/viz/host",
     "//components/viz/service",
     "//mojo/core/embedder",
+    "//ui/actions",
     "//ui/base",
     "//ui/base/ime/init",
+    "//ui/color",
     "//ui/compositor",
     "//ui/compositor:test_support",
     "//ui/gfx",
@@ -513,6 +524,7 @@ test("views_examples_unittests") {
     "//ui/gl/init",
     "//ui/resources:ui_test_pak",
     "//ui/snapshot",
+    "//ui/strings:ui_strings",
     "//ui/views",
     "//ui/views:test_support",
   ]
@@ -525,8 +537,12 @@ test("views_examples_unittests") {
   }
 
   if (is_fuchsia) {
+    test_runner_shard = "//build/config/fuchsia/test/elf_test_ambient_exec_runner.shard.test-cml"
+
     additional_manifest_fragments = [
       "//build/config/fuchsia/test/fonts.shard.test-cml",
+      "//build/config/fuchsia/test/mark_vmo_executable.shard.test-cml",
+      "//build/config/fuchsia/test/present_view.shard.test-cml",
       "//third_party/fuchsia-sdk/sdk/pkg/vulkan/client.shard.cml",
     ]
   }
@@ -544,6 +560,7 @@ executable("vector_icon_viewer") {
   testonly = true
   sources = [ "vector_icon_viewer.cc" ]
   deps = [
+    ":views_examples_resources_grd",
     "//base",
     "//base/test:test_support",
     "//ui/gfx",
@@ -559,6 +576,7 @@ executable("lottie_viewer") {
   deps = [
     ":views_examples_lib",
     ":views_examples_proc",
+    ":views_examples_resources_grd",
     "//base",
     "//base/test:test_support",
     "//cc/paint",

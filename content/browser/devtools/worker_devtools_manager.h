@@ -7,6 +7,7 @@
 
 #include <map>
 
+#include "base/memory/raw_ptr.h"
 #include "base/memory/singleton.h"
 #include "content/browser/devtools/devtools_agent_host_impl.h"
 #include "content/browser/devtools/devtools_throttle_handle.h"
@@ -27,6 +28,8 @@ class WorkerDevToolsManager {
 
   DedicatedWorkerDevToolsAgentHost* GetDevToolsHost(
       const DedicatedWorkerHost* host);
+  // `token` is the DevTools token of the worker. See
+  // DedicatedWorkerHost::GetDevToolsToken().
   DedicatedWorkerDevToolsAgentHost* GetDevToolsHostFromToken(
       const base::UnguessableToken& token);
   void WorkerCreated(
@@ -45,7 +48,7 @@ class WorkerDevToolsManager {
   ~WorkerDevToolsManager();
 
   // Retains agent hosts as long as the dedicated worker is alive.
-  std::map<const DedicatedWorkerHost*,
+  std::map<raw_ptr<const DedicatedWorkerHost>,
            scoped_refptr<DedicatedWorkerDevToolsAgentHost>>
       hosts_;
 };

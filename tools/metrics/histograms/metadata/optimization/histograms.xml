@@ -40,11 +40,15 @@ chromium-metrics-reviews@google.com.
 <variants name="BaseModel">
   <variant name="Classifier" summary="Classifier base model"/>
   <variant name="Gemma4" summary="Gemma4 base model"/>
+  <variant name="Gemma4_4B" summary="Gemma4 4B base model"/>
+  <variant name="Gemma4_12B" summary="Gemma4 12B base model"/>
   <variant name="LanguageDetection" summary="Language Detection base model"/>
   <variant name="LayaEnWint8" summary="Laya EN Wint8 base model"/>
   <variant name="LayaMlWint8" summary="Laya ML Wint8 base model"/>
   <variant name="ProofreaderSmallExpert"
       summary="Proofreader Small Expert base model"/>
+  <variant name="SpeechRecognitionPolisher"
+      summary="Speech Recognition Polisher postprocessor model"/>
   <variant name="SpeechRecognitionSmallExpert"
       summary="Speech Recognition Small Expert base model"/>
   <variant name="SummarizerSmallExpert"
@@ -264,6 +268,7 @@ chromium-metrics-reviews@google.com.
   <variant name="TextClassifier" summary="Smart text selection"/>
   <variant name="TextEmbedder" summary="Generic Text Embedding"/>
   <variant name="TextSafety" summary="Classifies safety of the text"/>
+  <variant name="TravelClassifier" summary="Travel classifier"/>
   <variant name="URLVisitResumptionRanker"
       summary="URL Visit resumption ranker"/>
   <variant name="VisualSearchClassification"
@@ -957,7 +962,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram
     name="OptimizationGuide.AnnotatedPageContent.TotalSize2.{AIPageContentMode}"
-    units="KB" expires_after="2027-04-04">
+    units="KB" expires_after="2027-06-06">
   <owner>khushalsagar@chromium.org</owner>
   <owner>abigailbklein@google.com</owner>
   <owner>gklassen@chromium.org</owner>
@@ -1218,6 +1223,19 @@ chromium-metrics-reviews@google.com.
     successfully received.
   </summary>
   <token key="ModelExecutionFeature" variants="ModelExecutionFeature"/>
+</histogram>
+
+<histogram name="OptimizationGuide.ModelExecution.AndroidConfigCompatibility"
+    enum="OptimizationGuideAndroidConfigCompatibility"
+    expires_after="2027-05-02">
+  <owner>holte@chromium.org</owner>
+  <owner>wittman@chromium.org</owner>
+  <owner>feich@microsoft.com</owner>
+  <summary>
+    Records whether the Android solution config delivered by Component Updater
+    matches the AICore model. Recorded for each selection attempt with a
+    component config; repeated attempts can record the same result.
+  </summary>
 </histogram>
 
 <histogram name="OptimizationGuide.ModelExecution.AndroidManifestLoadResult"
@@ -1981,6 +1999,25 @@ chromium-metrics-reviews@google.com.
   <token key="LogAiDataRequestFeature" variants="LogAiDataRequestFeature"/>
 </histogram>
 
+<histogram
+    name="OptimizationGuide.OnDeviceModel.ComponentDirectoryDeleteResult.{Operation}"
+    enum="PlatformFileError" expires_after="2027-06-01">
+  <owner>zekunjiang@google.com</owner>
+  <owner>wittman@chromium.org</owner>
+  <summary>
+    Records the negated base::File::Error (0 for OK) when component updater
+    attempts to delete an on-device model component version directory during
+    {Operation}. Recorded once per deletion attempt.
+  </summary>
+  <token key="Operation">
+    <variant name="DeleteUnselected"
+        summary="deleting unselected component version directories on
+                 registration"/>
+    <variant name="Uninstall"
+        summary="deleting component version directories during uninstallation"/>
+  </token>
+</histogram>
+
 <histogram name="OptimizationGuide.OnDeviceModel.DetectedVram" units="MB"
     expires_after="2027-04-14">
   <owner>zekunjiang@google.com</owner>
@@ -2048,6 +2085,79 @@ chromium-metrics-reviews@google.com.
     instantiated. This histogram helps compute the number of clients without an
     installed model, by subtracting from it the clients that have logged to
     `OptimizationGuide.OnDeviceModel.InstalledModel`.
+  </summary>
+</histogram>
+
+<histogram name="OptimizationGuide.OnDeviceModel.ManifestLoadOutcome"
+    enum="OnDeviceModelManifestLoadOutcome" expires_after="2027-06-10">
+  <owner>msw@chromium.org</owner>
+  <owner>wittman@chromium.org</owner>
+  <summary>
+    Records the outcome of reading, parsing, and validating the on-device model
+    manifest file. Recorded once per manifest load attempt when
+    `ManifestMonitor::OnManifestLoaded()` runs.
+  </summary>
+</histogram>
+
+<histogram name="OptimizationGuide.OnDeviceModel.MidSessionLowDiskDrop"
+    enum="OnDeviceModelMidSessionLowDiskDrop" expires_after="2027-06-01">
+  <owner>zekunjiang@google.com</owner>
+  <owner>wittman@chromium.org</owner>
+  <summary>
+    Records whether an on-device model was actively loaded in memory when free
+    disk space on the component install partition crossed from above the
+    low-disk threshold (5 GiB) to at or below it mid-session. Drops are detected
+    only when `ManifestAssetManager` evaluates disk space during registration
+    updates (not continuously). Emitted at most once per installed episode (any
+    period of time when at least one manifest component is installed that does
+    not span across browser restarts).
+  </summary>
+</histogram>
+
+<histogram
+    name="OptimizationGuide.OnDeviceModel.MidSessionLowDiskRecoveryTime.{Band}"
+    enum="OnDeviceModelMidSessionLowDiskRecoveryTime"
+    expires_after="2027-06-01">
+  <owner>zekunjiang@google.com</owner>
+  <owner>wittman@chromium.org</owner>
+  <summary>
+    Records the elapsed time bucket from a mid-session low-disk drop until
+    {Band}, within the same installed episode after
+    `OptimizationGuide.OnDeviceModel.MidSessionLowDiskDrop` was emitted.
+    Post-drop recovery is detected both during registration updates and via
+    increasing background polling checkpoints (10m, 30m, 1h, 2h, 6h, 24h, then
+    every 24h) while awaiting recovery. Emitted at most once per installed
+    episode (any period of time when at least one manifest component is
+    installed that does not span across browser restarts).
+  </summary>
+  <token key="Band">
+    <variant name="InstallBand"
+        summary="free disk space recovers to at least 20 GiB"/>
+    <variant name="RetainBand"
+        summary="free disk space recovers above 5 GiB and below 20 GiB"/>
+  </token>
+</histogram>
+
+<histogram
+    name="OptimizationGuide.OnDeviceModel.ModelBrokerConsumerWaitLatency"
+    units="ms" expires_after="2027-04-14">
+  <owner>holte@chromium.org</owner>
+  <owner>wittman@chromium.org</owner>
+  <summary>
+    Records the duration that the first consumer request waited for initial
+    `BrokerInit` completion across `ManifestBrokerState` and
+    `ModelBrokerAndroid` (or 0 ms if `BrokerInit` was already complete when the
+    first consumer request arrived). Triggered by consumer requests that queue
+    via `BrokerInit::QueueConsumerTask()` (such as `mojom::ModelBroker` calls
+    and `ManifestBrokerState::GetOnDeviceModelEligibilityAsync()`). Recorded at
+    most once per broker lifetime, excluding administrative
+    `OnDeviceModelControl` calls and legacy synchronous `OnDeviceCapability`
+    methods (`GetOnDeviceModelEligibility()`,
+    `AddOnDeviceModelAvailabilityChangeObserver()`, and `StartSession()`). Not
+    recorded if no qualifying consumer request occurs or if the browser shuts
+    down before initial `BrokerInit` completes (on desktop, compare against
+    `OptimizationGuide.OnDeviceModel.ManifestBrokerInstantiated` for total
+    broker instantiations).
   </summary>
 </histogram>
 
@@ -2167,6 +2277,18 @@ chromium-metrics-reviews@google.com.
   <summary>
     Records the score (0-100) produced by the On Device Category Classifier for
     the Shopping category. Recorded once for every page load.
+  </summary>
+</histogram>
+
+<histogram
+    name="OptimizationGuide.PageContentAnnotations.CategoryClassifier.TravelScore"
+    units="%" expires_after="2027-12-01">
+  <owner>sophiechang@chromium.org</owner>
+  <owner>chrome-intelligence-core@google.com</owner>
+  <summary>
+    Records the score (0-100) produced by the On Device Category Classifier for
+    the Travel category. Recorded once for every page load classified by the
+    Travel classifier.
   </summary>
 </histogram>
 
@@ -2576,6 +2698,84 @@ chromium-metrics-reviews@google.com.
     considered stable and extraction is triggered. Recorded once per automatic
     on-load extraction attempt. This metric is only recorded for cross-document
     navigations.
+  </summary>
+</histogram>
+
+<histogram
+    name="OptimizationGuide.PageContentExtraction.CachedContent.CompressedSize"
+    units="KB" expires_after="2027-06-01">
+  <owner>alexmt@chromium.org</owner>
+  <owner>chrome-intelligence-core@google.com</owner>
+  <summary>
+    Records the gzip-compressed size (in KB) of a cached AnnotatedPageContent
+    proto. Recorded on a background thread pool task each time compression
+    succeeds when the PageContentExtractionCompressCache feature is enabled.
+  </summary>
+</histogram>
+
+<histogram
+    name="OptimizationGuide.PageContentExtraction.CachedContent.CompressionLatency"
+    units="ms" expires_after="2027-06-01">
+  <owner>alexmt@chromium.org</owner>
+  <owner>chrome-intelligence-core@google.com</owner>
+  <summary>
+    Records the time spent serializing and gzip-compressing a cached
+    AnnotatedPageContent proto. Recorded on a background thread pool task each
+    time compression succeeds when the PageContentExtractionCompressCache
+    feature is enabled.
+  </summary>
+</histogram>
+
+<histogram
+    name="OptimizationGuide.PageContentExtraction.CachedContent.CompressionRatio"
+    units="%" expires_after="2027-06-01">
+  <owner>alexmt@chromium.org</owner>
+  <owner>chrome-intelligence-core@google.com</owner>
+  <summary>
+    Records the compression ratio as compressed_size * 100 / serialized_size
+    (capped at 100%) for a cached AnnotatedPageContent proto. Recorded on a
+    background thread pool task when compression succeeds for a non-empty
+    serialized proto and the PageContentExtractionCompressCache feature is
+    enabled.
+  </summary>
+</histogram>
+
+<histogram
+    name="OptimizationGuide.PageContentExtraction.CachedContent.CompressionResult"
+    enum="PageContentExtractionCachedContentCompressionResult"
+    expires_after="2027-06-01">
+  <owner>alexmt@chromium.org</owner>
+  <owner>chrome-intelligence-core@google.com</owner>
+  <summary>
+    Records the outcome of serializing and gzip-compressing a cached
+    AnnotatedPageContent proto. Recorded on a background thread pool task once
+    per compression attempt when the PageContentExtractionCompressCache feature
+    is enabled.
+  </summary>
+</histogram>
+
+<histogram
+    name="OptimizationGuide.PageContentExtraction.CachedContent.DecompressionLatency"
+    units="ms" expires_after="2027-06-01">
+  <owner>alexmt@chromium.org</owner>
+  <owner>chrome-intelligence-core@google.com</owner>
+  <summary>
+    Records the time spent gzip-decompressing and parsing a compressed cached
+    AnnotatedPageContent proto. Recorded on the UI thread each time cached
+    content is inflated from its compressed form and parsing succeeds.
+  </summary>
+</histogram>
+
+<histogram
+    name="OptimizationGuide.PageContentExtraction.CachedContent.DecompressionResult"
+    enum="PageContentExtractionCachedContentDecompressionResult"
+    expires_after="2027-06-01">
+  <owner>alexmt@chromium.org</owner>
+  <owner>chrome-intelligence-core@google.com</owner>
+  <summary>
+    Records the outcome of gzip-decompressing and parsing a compressed cached
+    AnnotatedPageContent proto. Recorded on the UI thread each time a caller
+    reads cached content that is stored in its compressed form.
   </summary>
 </histogram>
 

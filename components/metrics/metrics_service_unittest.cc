@@ -7,6 +7,7 @@
 #include <stdint.h>
 
 #include <algorithm>
+#include <atomic>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -21,20 +22,25 @@
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_snapshot_manager.h"
 #include "base/metrics/metrics_hashes.h"
+#include "base/metrics/persistent_histogram_allocator.h"
+#include "base/metrics/persistent_memory_allocator.h"
 #include "base/metrics/statistics_recorder.h"
 #include "base/metrics/user_metrics.h"
 #include "base/strings/to_string.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/run_until.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "base/threading/platform_thread.h"
 #include "build/build_config.h"
+#include "components/metrics/birth_year_offset_state.h"
 #include "components/metrics/clean_exit_beacon.h"
 #include "components/metrics/client_info.h"
 #include "components/metrics/cloned_install_detector.h"
 #include "components/metrics/environment_recorder.h"
 #include "components/metrics/log_decoder.h"
+#include "components/metrics/metrics_features.h"
 #include "components/metrics/metrics_log.h"
 #include "components/metrics/metrics_pref_names.h"
 #include "components/metrics/metrics_scheduler.h"
@@ -260,7 +266,10 @@ class MetricsServiceTest : public testing::Test {
     if (!metrics_state_manager_) {
       metrics_state_manager_ = MetricsStateManager::Create(
           GetLocalState(), enabled_state_provider_.get(), std::wstring(),
-          user_data_dir, startup_visibility);
+          user_data_dir, startup_visibility, EntropyParams{},
+          MetricsStateManager::StoreClientInfoCallback(),
+          MetricsStateManager::LoadClientInfoCallback(),
+          /*enable_birth_year_offset=*/true);
       metrics_state_manager_->InstantiateFieldTrialList();
     }
     return metrics_state_manager_.get();
@@ -2040,7 +2049,230 @@ TEST_F(MetricsServiceTest, PurgeLogsOnClonedInstallDetected) {
   EXPECT_FALSE(test_log_store->has_unsent_logs());
 }
 
+// Verifies that opting out while `IsTooEarlyToCloseLog()` is true and opting
+// back in during the same session replaces the stale `current_log_` stamped
+// with the old client ID rather than pairing the newly rolled birth-year offset
+// with the old suppressed client ID.
+TEST_F(MetricsServiceTest, EarlyOptOutAndReOptInReplacesStaleCurrentLog) {
+  constexpr char kRecoveredClientId[] = "11111111-1111-4111-8111-111111111111";
+  GetLocalState()->SetString(prefs::kMetricsClientID, kRecoveredClientId);
+  GetLocalState()->SetInteger(prefs::kMetricsUserDemographicsBirthYearOffset,
+                              BirthYearOffsetState::kUnavailableValue);
+
+  EnableMetricsReporting();
+  TestMetricsServiceClient client;
+  TestMetricsService service(GetMetricsStateManager(), &client,
+                             GetLocalState());
+  service.InitializeMetricsRecordingState();
+  service.Start();
+
+  ASSERT_EQ(TestMetricsService::INIT_TASK_SCHEDULED, service.state());
+  ASSERT_EQ(kRecoveredClientId, service.GetClientId());
+  ASSERT_NE(nullptr, service.GetCurrentLogForTest());
+  EXPECT_EQ(MetricsLog::Hash(kRecoveredClientId),
+            service.GetCurrentLogForTest()->uma_proto()->client_id());
+  EXPECT_EQ(BirthYearOffsetState::kUnavailableValue,
+            GetLocalState()->GetInteger(
+                prefs::kMetricsUserDemographicsBirthYearOffset));
+
+  // Opt out before `SENDING_LOGS` (`IsTooEarlyToCloseLog()` is true), mirroring
+  // MetricsServicesManager clearing `kMetricsClientID` and stopping the
+  // service.
+  SetMetricsReporting(false);
+  GetLocalState()->ClearPref(prefs::kMetricsClientID);
+  service.Stop();
+
+  // `current_log_` stayed open because it was too early to close logs.
+  ASSERT_NE(nullptr, service.GetCurrentLogForTest());
+  EXPECT_EQ(MetricsLog::Hash(kRecoveredClientId),
+            service.GetCurrentLogForTest()->uma_proto()->client_id());
+  EXPECT_EQ(BirthYearOffsetState::kUnavailableValue,
+            GetLocalState()->GetInteger(
+                prefs::kMetricsUserDemographicsBirthYearOffset));
+
+  // Re-opt-in in the same session: a fresh client ID and birth-year offset are
+  // minted, and `current_log_` must be replaced so it carries the new ID.
+  EnableMetricsReporting();
+  service.Start();
+
+  const std::string new_client_id = service.GetClientId();
+  EXPECT_FALSE(new_client_id.empty());
+  EXPECT_NE(kRecoveredClientId, new_client_id);
+  const int offset = GetLocalState()->GetInteger(
+      prefs::kMetricsUserDemographicsBirthYearOffset);
+  EXPECT_GE(offset, -BirthYearOffsetState::kRange);
+  EXPECT_LE(offset, BirthYearOffsetState::kRange);
+  ASSERT_NE(nullptr, service.GetCurrentLogForTest());
+  EXPECT_EQ(MetricsLog::Hash(new_client_id),
+            service.GetCurrentLogForTest()->uma_proto()->client_id());
+}
+
+// Verifies that opting out after `SENDING_LOGS` closes the current log under
+// the old suppressed client ID while keeping suppression intact and without
+// rolling a birth-year offset during `CloseCurrentLog()`.
+TEST_F(MetricsServiceTest,
+       OptOutAfterSendingLogsClosesLogWithoutRollingOffset) {
+  class BirthYearOffsetObserverProvider : public TestMetricsProvider {
+   public:
+    explicit BirthYearOffsetObserverProvider(PrefService* local_state)
+        : local_state_(local_state) {}
+
+    void ProvideCurrentSessionData(
+        ChromeUserMetricsExtension* uma_proto) override {
+      TestMetricsProvider::ProvideCurrentSessionData(uma_proto);
+      ++provide_calls_;
+      last_offset_ = local_state_->GetInteger(
+          prefs::kMetricsUserDemographicsBirthYearOffset);
+    }
+
+    int provide_calls() const { return provide_calls_; }
+    int last_offset() const { return last_offset_; }
+
+   private:
+    raw_ptr<PrefService> local_state_;
+    int provide_calls_ = 0;
+    int last_offset_ = 0;
+  };
+
+  constexpr char kRecoveredClientId[] = "11111111-1111-4111-8111-111111111111";
+  GetLocalState()->SetString(prefs::kMetricsClientID, kRecoveredClientId);
+  GetLocalState()->SetInteger(prefs::kMetricsUserDemographicsBirthYearOffset,
+                              BirthYearOffsetState::kUnavailableValue);
+
+  EnableMetricsReporting();
+  TestMetricsServiceClient client;
+  TestMetricsService service(GetMetricsStateManager(), &client,
+                             GetLocalState());
+  auto provider =
+      std::make_unique<BirthYearOffsetObserverProvider>(GetLocalState());
+  BirthYearOffsetObserverProvider* provider_ptr = provider.get();
+  service.RegisterMetricsProvider(std::move(provider));
+  service.InitializeMetricsRecordingState();
+  service.Start();
+
+  // Advance to `SENDING_LOGS` so opt-out closes `current_log_`.
+  const base::TimeDelta initialization_delay = service.GetInitializationDelay();
+  task_environment_.FastForwardBy(initialization_delay);
+  ASSERT_EQ(TestMetricsService::INIT_TASK_DONE, service.state());
+  task_environment_.FastForwardBy(
+      base::Seconds(MetricsScheduler::GetInitialIntervalSeconds()) -
+      initialization_delay);
+  ASSERT_EQ(TestMetricsService::SENDING_LOGS, service.state());
+  const int calls_before_opt_out = provider_ptr->provide_calls();
+
+  // Opt out after `SENDING_LOGS`: `Stop()` calls `DisableRecording()` ->
+  // `PushPendingLogsToPersistentStorage()` -> `CloseCurrentLog()`.
+  GetLocalState()->ClearPref(prefs::kMetricsClientID);
+  SetMetricsReporting(false);
+  service.Stop();
+
+  EXPECT_EQ(calls_before_opt_out + 1, provider_ptr->provide_calls());
+  EXPECT_EQ(BirthYearOffsetState::kUnavailableValue,
+            provider_ptr->last_offset());
+  EXPECT_EQ(BirthYearOffsetState::kUnavailableValue,
+            GetLocalState()->GetInteger(
+                prefs::kMetricsUserDemographicsBirthYearOffset));
+  EXPECT_EQ(nullptr, service.GetCurrentLogForTest());
+
+  // Decode the final closed log and confirm it carries the old client ID.
+  MetricsLogStore* log_store = service.LogStoreForTest();
+  ASSERT_TRUE(log_store->has_unsent_logs());
+  ChromeUserMetricsExtension last_log;
+  while (log_store->has_unsent_logs()) {
+    log_store->StageNextLog();
+    ASSERT_TRUE(DecodeLogDataToProto(log_store->staged_log(), &last_log));
+    log_store->DiscardStagedLog();
+  }
+  EXPECT_EQ(MetricsLog::Hash(kRecoveredClientId), last_log.client_id());
+}
+
+TEST_F(MetricsServiceTest, ClearLogRecordAndSessionIdPrefsResetsOnReEnable) {
+  GetLocalState()->SetInteger(prefs::kMetricsLogRecordId, 42);
+  GetLocalState()->SetInteger(prefs::kMetricsLogFinalizedRecordId, 41);
+  GetLocalState()->SetInteger(prefs::kMetricsSessionID, 10);
+
+  EnableMetricsReporting();
+  TestMetricsServiceClient client;
+  TestMetricsService service(GetMetricsStateManager(), &client,
+                             GetLocalState());
+  service.InitializeMetricsRecordingState();
+  service.Start();
+
+  ASSERT_TRUE(service.recording_active());
+  ASSERT_NE(nullptr, service.GetCurrentLogForTest());
+  EXPECT_EQ(11, service.GetCurrentLogForTest()->uma_proto()->session_id());
+
+  // Simulate opt-out while `IsTooEarlyToCloseLog()` keeps `current_log_` open:
+  // stop recording and clear log record and session IDs, keeping the same
+  // client ID to verify `current_log_` is still replaced when `session_id` was
+  // reset.
+  service.Stop();
+  service.ClearLogRecordAndSessionIdPrefs();
+  EXPECT_TRUE(GetLocalState()
+                  ->FindPreference(prefs::kMetricsLogRecordId)
+                  ->IsDefaultValue());
+  EXPECT_TRUE(GetLocalState()
+                  ->FindPreference(prefs::kMetricsLogFinalizedRecordId)
+                  ->IsDefaultValue());
+  EXPECT_TRUE(GetLocalState()
+                  ->FindPreference(prefs::kMetricsSessionID)
+                  ->IsDefaultValue());
+
+  // Re-enabling recording in the same session must discard the stale open log,
+  // start at session_id 0, and persist it.
+  service.Start();
+  ASSERT_NE(nullptr, service.GetCurrentLogForTest());
+  EXPECT_EQ(0, service.GetCurrentLogForTest()->uma_proto()->session_id());
+  EXPECT_EQ(1, service.GetCurrentLogForTest()->uma_proto()->record_id());
+  EXPECT_EQ(0, GetLocalState()->GetInteger(prefs::kMetricsSessionID));
+}
+
 #if BUILDFLAG(IS_CHROMEOS)
+TEST_F(MetricsServiceTest, ResetClientIdReplacesOpenCurrentLog) {
+  constexpr char kRecoveredClientId[] = "11111111-1111-4111-8111-111111111111";
+  GetLocalState()->SetString(prefs::kMetricsClientID, kRecoveredClientId);
+  GetLocalState()->SetInteger(prefs::kMetricsLogRecordId, 42);
+  GetLocalState()->SetInteger(prefs::kMetricsLogFinalizedRecordId, 41);
+  GetLocalState()->SetInteger(prefs::kMetricsSessionID, 10);
+  GetLocalState()->SetInteger(prefs::kMetricsUserDemographicsBirthYearOffset,
+                              BirthYearOffsetState::kUnavailableValue);
+
+  EnableMetricsReporting();
+  TestMetricsServiceClient client;
+  TestMetricsService service(GetMetricsStateManager(), &client,
+                             GetLocalState());
+  service.InitializeMetricsRecordingState();
+  service.Start();
+
+  ASSERT_TRUE(service.recording_active());
+  ASSERT_EQ(kRecoveredClientId, service.GetClientId());
+  ASSERT_NE(nullptr, service.GetCurrentLogForTest());
+  EXPECT_EQ(MetricsLog::Hash(kRecoveredClientId),
+            service.GetCurrentLogForTest()->uma_proto()->client_id());
+  EXPECT_EQ(11, service.GetCurrentLogForTest()->uma_proto()->session_id());
+
+  // Resetting the client ID while recording is active must discard the open log
+  // bound to the old ID and open a fresh log stamped with the new ID and
+  // reset session/record IDs.
+  service.ResetClientId();
+
+  const std::string new_client_id = service.GetClientId();
+  EXPECT_FALSE(new_client_id.empty());
+  EXPECT_NE(kRecoveredClientId, new_client_id);
+  const int offset = GetLocalState()->GetInteger(
+      prefs::kMetricsUserDemographicsBirthYearOffset);
+  EXPECT_GE(offset, -BirthYearOffsetState::kRange);
+  EXPECT_LE(offset, BirthYearOffsetState::kRange);
+  ASSERT_NE(nullptr, service.GetCurrentLogForTest());
+  EXPECT_EQ(MetricsLog::Hash(new_client_id),
+            service.GetCurrentLogForTest()->uma_proto()->client_id());
+  EXPECT_EQ(0, service.GetCurrentLogForTest()->uma_proto()->session_id());
+  EXPECT_EQ(0, GetLocalState()->GetInteger(prefs::kMetricsSessionID));
+  EXPECT_TRUE(GetLocalState()
+                  ->FindPreference(prefs::kMetricsLogFinalizedRecordId)
+                  ->IsDefaultValue());
+}
+
 TEST_F(MetricsServiceTest,
        OngoingLogNotFlushedBeforeInitialLogWhenUserLogStoreSet) {
   EnableMetricsReporting();
@@ -2201,5 +2433,82 @@ TEST_F(MetricsServiceTest, UnsettingLogStoreShouldDisableRecording) {
 }
 
 #endif  // BUILDFLAG(IS_CHROMEOS)
+
+TEST_F(MetricsServiceTest, FlushPersistentSystemProfileSkippedOnShutdown) {
+  class TestFlushTrackingAllocator
+      : public base::LocalPersistentMemoryAllocator {
+   public:
+    TestFlushTrackingAllocator()
+        : base::LocalPersistentMemoryAllocator(64 << 10, 0, "") {}
+
+    void FlushPartial(size_t length, bool sync) override {
+      if (sync) {
+        sync_flush_count_.fetch_add(1, std::memory_order_relaxed);
+      }
+    }
+
+    int sync_flush_count() const {
+      return sync_flush_count_.load(std::memory_order_relaxed);
+    }
+
+   private:
+    std::atomic<int> sync_flush_count_{0};
+  };
+
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(
+      features::kFlushPersistentSystemProfileOnWrite);
+
+  base::GlobalHistogramAllocator* old_allocator =
+      base::GlobalHistogramAllocator::ReleaseForTesting();
+  auto tracking_allocator = std::make_unique<TestFlushTrackingAllocator>();
+  TestFlushTrackingAllocator* raw_allocator = tracking_allocator.get();
+  base::GlobalHistogramAllocator::CreateWithAllocatorForTesting(
+      std::move(tracking_allocator));
+
+  EnableMetricsReporting();
+  TestMetricsServiceClient client;
+  TestMetricsService service(GetMetricsStateManager(), &client,
+                             GetLocalState());
+  service.InitializeMetricsRecordingState();
+
+  std::unique_ptr<MetricsLog> log =
+      service.CreateLogForTesting(MetricsLog::ONGOING_LOG);
+
+  // Explicit flush_persistent_system_profile=true schedules a sync flush.
+  service.RecordCurrentEnvironment(log.get(), /*complete=*/true,
+                                   /*flush_persistent_system_profile=*/true);
+  task_environment_.RunUntilIdle();
+  EXPECT_EQ(1, raw_allocator->sync_flush_count());
+
+  // Explicit flush_persistent_system_profile=false skips the flush.
+  service.RecordCurrentEnvironment(log.get(), /*complete=*/true,
+                                   /*flush_persistent_system_profile=*/false);
+  task_environment_.RunUntilIdle();
+  EXPECT_EQ(1, raw_allocator->sync_flush_count());
+
+  // Starting recording triggers a flush in EnableRecording(); advance mock time
+  // to SENDING_LOGS so Stop() exercises CloseCurrentLog(kServiceShutdown), then
+  // verify Stop() stores the ongoing log without scheduling a flush.
+  service.Start();
+  task_environment_.FastForwardBy(service.GetInitializationDelay());
+  task_environment_.FastForwardBy(
+      base::Seconds(MetricsScheduler::GetInitialIntervalSeconds()));
+  task_environment_.RunUntilIdle();
+  ASSERT_EQ(TestMetricsService::SENDING_LOGS, service.state());
+  const int flushes_before_stop = raw_allocator->sync_flush_count();
+  EXPECT_GT(flushes_before_stop, 1);
+  const size_t logs_before_stop =
+      service.LogStoreForTest()->ongoing_log_count();
+
+  service.Stop();
+  task_environment_.RunUntilIdle();
+  EXPECT_GT(service.LogStoreForTest()->ongoing_log_count(), logs_before_stop);
+  EXPECT_EQ(flushes_before_stop, raw_allocator->sync_flush_count());
+
+  raw_allocator = nullptr;
+  base::GlobalHistogramAllocator::ReleaseForTesting();
+  base::GlobalHistogramAllocator::Set(old_allocator);
+}
 
 }  // namespace metrics

@@ -178,11 +178,12 @@ class CONTENT_EXPORT RenderProcessHost : public IPC::Listener,
   // are counted by GetCurrentRenderProcessCountForTesting().
   enum class RenderProcessCountMode {
     // Counts all initialized, non-dead, non-spare RenderProcessHosts, including
-    // processes that only host prerendered frames or currently host no frames.
+    // processes that only host prerendered or idle prewarmed speculative frames
+    // or currently host no frames.
     kIncludePrerenderOnlyOrEmptyProcess,
 
-    // Excludes RenderProcessHosts that only host prerendered frames or
-    // currently host no RenderFrameHosts (i.e., where
+    // Excludes RenderProcessHosts that only host prerendered or idle prewarmed
+    // speculative frames, or currently host no RenderFrameHosts (i.e., where
     // IsOnlyHostingPrerenderedFramesOrEmpty() is true, such as transient
     // speculative/prewarm prerender processes or worker-only processes).
     kExcludePrerenderOnlyOrEmptyProcess,
@@ -295,8 +296,13 @@ class CONTENT_EXPORT RenderProcessHost : public IPC::Listener,
   // Indicates whether the current RenderProcessHost hosts privileged content
   // (a WebContents created with PrivilegedParams). Privileged content always
   // requires a dedicated process, so a process either hosts only privileged
-  // content or none. This is set when the process is created, before the
-  // process lock is applied, so it is reliable during process setup.
+  // content or none. Backed by ProcessLock::is_privileged(): for newly created
+  // processes, SetProcessLock() runs before Init() so this is already true
+  // during RenderProcessWillLaunch() and OnRenderProcessHostCreated(); for warm
+  // spare processes, this is false during spare warmup and becomes true when
+  // SetProcessLock() runs prior to
+  // ContentBrowserClient::OnRendererProcessLockedStateUpdated() (and remains
+  // false in --single-process mode where processes are not locked).
   virtual bool IsPrivileged() = 0;
 
   // Indicates whether the current RenderProcessHost is running with JavaScript
@@ -893,15 +899,16 @@ class CONTENT_EXPORT RenderProcessHost : public IPC::Listener,
   // a cost on every call.
   virtual uint64_t GetPrivateMemoryFootprint() = 0;
 
-  // Returns whether the process is only hosting RFHs in prerendered pages
-  // or no RFHs at all. This is for internal use only, and is only exposed here
-  // to support MockRenderProcessHost usage in tests.
+  // Returns whether the process is only hosting RFHs in prerendered pages,
+  // idle prewarmed speculative RFHs, or no RFHs at all. This is for internal
+  // use only, and is only exposed here to support MockRenderProcessHost usage
+  // in tests.
   virtual bool IsOnlyHostingPrerenderedFramesOrEmpty() = 0;
 
   // Returns whether the process is hosting any outermost main frame RFH that
-  // has not yet committed or any RFH that is currently loading. This is for
-  // internal use only, and is only exposed here to support
-  // MockRenderProcessHost usage in tests.
+  // has not yet committed or any RFH that is currently loading, excluding idle
+  // prewarmed speculative RFHs. This is for internal use only, and is only
+  // exposed here to support MockRenderProcessHost usage in tests.
   virtual bool HasLoadingFrames() const = 0;
 
   // Static management functions -----------------------------------------------

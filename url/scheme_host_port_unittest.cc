@@ -336,4 +336,55 @@ TEST_F(SchemeHostPortTest, InvalidSchemeWithAndroidWebViewHack) {
   }
 }
 
+TEST_F(SchemeHostPortTest, LocalNonStandardSchemeValidation) {
+  url::AddLocalScheme("local-nonstandard");
+
+  // Non-standard schemes are parsed as non-special URLs [1], which cannot have
+  // a port without a host [2].
+  //
+  // [1] https://url.spec.whatwg.org/#is-not-special
+  // [2] https://url.spec.whatwg.org/#cannot-have-a-username-password-port
+  EXPECT_FALSE(url::SchemeHostPort("local-nonstandard", "", 123).IsValid());
+  EXPECT_TRUE(url::SchemeHostPort("local-nonstandard", "host", 123).IsValid());
+
+  // Non-empty hosts must be canonical under non-special URL rules.
+  EXPECT_FALSE(url::SchemeHostPort("local-nonstandard", "\x15", 0).IsValid());
+  EXPECT_FALSE(url::SchemeHostPort("local-nonstandard", "a/b", 0).IsValid());
+  EXPECT_FALSE(url::SchemeHostPort("local-nonstandard", "a:b", 0).IsValid());
+  EXPECT_FALSE(url::SchemeHostPort("local-nonstandard", "a b", 0).IsValid());
+
+  // Test round-tripping of valid host/port pairs.
+  constexpr struct {
+    std::string_view host;
+    uint16_t port;
+  } kValidCases[] = {
+      {"", 0}, {"host", 0}, {"host", 123}, {"[::1]", 0}, {"%1F", 0},
+  };
+  for (const auto& test : kValidCases) {
+    SCOPED_TRACE(testing::Message() << test.host << ":" << test.port);
+    url::SchemeHostPort tuple("local-nonstandard", test.host, test.port);
+    EXPECT_TRUE(tuple.IsValid());
+    ExpectParsedUrlsEqual(GURL(tuple.Serialize()), tuple.GetURL());
+    EXPECT_EQ(tuple, url::SchemeHostPort(tuple.GetURL()));
+  }
+}
+
+TEST_F(SchemeHostPortTest, SerializePortWithoutDefaultPort) {
+  url::AddStandardScheme("host-port-only", url::SCHEME_WITH_HOST_AND_PORT);
+
+  url::SchemeHostPort with_port("host-port-only", "example.com", 123);
+  EXPECT_TRUE(with_port.IsValid());
+  EXPECT_EQ("host-port-only://example.com:123", with_port.Serialize());
+  ExpectParsedUrlsEqual(GURL("host-port-only://example.com:123/"),
+                        with_port.GetURL());
+  EXPECT_EQ(with_port, url::SchemeHostPort(with_port.GetURL()));
+
+  url::SchemeHostPort port_zero("host-port-only", "example.com", 0);
+  EXPECT_TRUE(port_zero.IsValid());
+  EXPECT_EQ("host-port-only://example.com", port_zero.Serialize());
+  ExpectParsedUrlsEqual(GURL("host-port-only://example.com/"),
+                        port_zero.GetURL());
+  EXPECT_EQ(port_zero, url::SchemeHostPort(port_zero.GetURL()));
+}
+
 }  // namespace url

@@ -370,6 +370,17 @@ chromium-metrics-reviews@google.com.
 
 <!-- LINT.ThenChange(//components/signin/core/browser/account_preview_heuristic.h:AccountSwitchingSelectionOutcome) -->
 
+<!-- LINT.IfChange(AccountSwitchingTag) -->
+
+<enum name="AccountSwitchingTag">
+  <int value="0" label="None (not recorded)"/>
+  <int value="1" label="Switched from"/>
+  <int value="2" label="Switched to"/>
+  <int value="3" label="Switched back"/>
+</enum>
+
+<!-- LINT.ThenChange(//components/signin/public/base/signin_prefs.h:AccountSwitchingTag) -->
+
 <!-- LINT.IfChange(AgeMismatchPromptMode) -->
 
 <enum name="AgeMismatchPromptMode">
@@ -410,11 +421,6 @@ chromium-metrics-reviews@google.com.
 <enum name="BooleanIsNewOptIn">
   <int value="0" label="Existing opt-in"/>
   <int value="1" label="New opt-in"/>
-</enum>
-
-<enum name="BooleanSignoutFromManagedAccount">
-  <int value="0" label="Cancel sign-out"/>
-  <int value="1" label="Continue with sign-out"/>
 </enum>
 
 <enum name="BoundSessionCredentialsCookieRotationGenerateAssertionResult">
@@ -1163,6 +1169,7 @@ chromium-metrics-reviews@google.com.
   <int value="109" label="Device Authorization Request"/>
   <int value="110" label="CMTG Device Key Provider"/>
   <int value="111" label="User Cloud Management Status Fetcher"/>
+  <int value="112" label="Glic Web Context Upload"/>
 </enum>
 
 <!-- LINT.ThenChange(//components/signin/public/base/oauth_consumer_id.h:OAuthConsumerId) -->
@@ -1429,6 +1436,7 @@ chromium-metrics-reviews@google.com.
   <int value="116" label="Other device tabs menu (Desktop only)"/>
   <int value="117" label="Account switching promo"/>
   <int value="118" label="Profile menu switch account (Desktop only)"/>
+  <int value="119" label="Gemini Magic Stack tip (iOS only)"/>
 </enum>
 
 <enum name="SigninAccountReconcilorState">
@@ -2156,7 +2164,7 @@ chromium-metrics-reviews@google.com.
   <int value="2" label="Dismissed by user"/>
 </enum>
 
-<!-- LINT.ThenChange(//chrome/android/java/src/org/chromium/chrome/browser/signin/WebSigninRedirectCoordinator.java:DialogState) -->
+<!-- LINT.ThenChange(//components/signin/public/base/signin_metrics.h:WebSigninLoadingDialogStatus) -->
 
 <!-- LINT.IfChange(WebSigninWaitOutcome) -->
 
@@ -2173,7 +2181,7 @@ chromium-metrics-reviews@google.com.
   <int value="9" label="OtherErrorWithDialog"/>
 </enum>
 
-<!-- LINT.ThenChange(//chrome/android/java/src/org/chromium/chrome/browser/signin/WebSigninRedirectCoordinator.java:WaitOutcome) -->
+<!-- LINT.ThenChange(//components/signin/public/base/signin_metrics.h:WebSigninWaitOutcome) -->
 
 </enums>
 

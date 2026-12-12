@@ -7,8 +7,10 @@
 #include <string>
 
 #include "base/auto_reset.h"
+#include "base/check.h"
 #include "base/memory/ptr_util.h"
 #include "base/metrics/histogram_macros.h"
+#include "base/not_fatal_until.h"
 #include "third_party/blink/renderer/core/accessibility/ax_object_cache.h"
 #include "third_party/blink/renderer/core/css/style_change_reason.h"
 #include "third_party/blink/renderer/core/css/style_engine.h"
@@ -18,6 +20,7 @@
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/dom_exception.h"
 #include "third_party/blink/renderer/core/dom/element.h"
+#include "third_party/blink/renderer/core/dom/flat_tree_traversal.h"
 #include "third_party/blink/renderer/core/editing/frame_selection.h"
 #include "third_party/blink/renderer/core/editing/selection_template.h"
 #include "third_party/blink/renderer/core/execution_context/agent.h"
@@ -51,12 +54,6 @@
 namespace blink {
 
 namespace {
-namespace rejection_names {
-const char* kContainmentNotSatisfied =
-    "Containment requirement is not satisfied.";
-const char* kUnsupportedDisplay =
-    "Element has unsupported display type (display: contents).";
-}  // namespace rejection_names
 
 ScrollableArea* GetScrollableArea(Node* node) {
   if (!node)
@@ -81,14 +78,31 @@ DisplayLockContext::DisplayLockContext(Element* element)
   DetermineIfDescendantIsViewTransitionElement();
 }
 
+void DisplayLockContext::UpdateStateForStyle(const ComputedStyle& style) {
+  base::AutoReset<bool> scope(&set_requested_state_scope_, true);
+  SetRequestedState(style.ContentVisibility());
+  if (!RequiresContainmentValidation()) {
+    return;
+  }
+  if (ShouldForceUnlockBasedOnStyle(style)) {
+    MarkForceUnlockedDueToContainment();
+  } else {
+    ClearForceUnlockDueToContainment();
+  }
+}
+
 void DisplayLockContext::SetRequestedState(EContentVisibility state) {
   if (state_ == state) {
     return;
   }
+  const bool was_style_allowed = ShouldStyleChildrenWithoutAccessibility();
+  const bool was_layout_allowed = ShouldLayoutChildrenWithoutAccessibility();
+  const bool was_prepaint_allowed = ShouldPrePaintChildren();
   state_ = state;
   base::AutoReset<bool> scope(&set_requested_state_scope_, true);
   switch (state_) {
     case EContentVisibility::kVisible:
+      is_force_unlocked_ = false;
       RequestUnlock();
       break;
     case EContentVisibility::kAuto:
@@ -120,6 +134,11 @@ void DisplayLockContext::SetRequestedState(EContentVisibility state) {
   // Note that we call this here since the |state_| change is a render affecting
   // state, but is tracked independently.
   NotifyRenderAffectingStateChanged();
+  if (RuntimeEnabledFeatures::
+          DisplayLockPropagateDirtyBitsWhenAllowedEnabled()) {
+    MarkNewlyAllowedLifecyclePhasesIfNeeded(
+        was_style_allowed, was_layout_allowed, was_prepaint_allowed);
+  }
 
   // Since our state changed, check if we need to create a scoped force update
   // object. This is only needed if a lock is requested: there is nothing to
@@ -204,10 +223,9 @@ void DisplayLockContext::UpdateActivationObservationIfNeeded() {
     return;
   }
 
-  // We require observation if we are in 'auto' mode and we're connected to a
+  // We require observation if we are actively in 'auto' mode and connected to a
   // view.
-  bool should_observe =
-      state_ == EContentVisibility::kAuto && ConnectedToView();
+  bool should_observe = IsAuto() && ConnectedToView();
   if (is_observed_ == should_observe)
     return;
   is_observed_ = should_observe;
@@ -272,6 +290,9 @@ void DisplayLockContext::Lock() {
     return;
   }
 
+  CHECK(CanDirtyStyle() || CanTransitionLockDuringStyleRecalc(),
+        base::NotFatalUntil::M165);
+
   // If there are any pending updates, we cancel them, as the fast updates
   // can't detect a locked display. See:
   // ../paint/README.md#Property-tree-update-optimization
@@ -306,37 +327,46 @@ void DisplayLockContext::Lock() {
   // Schedule ContentVisibilityAutoStateChange event if needed.
   ScheduleStateChangeEventIfNeeded();
 
-  if (!element_->GetLayoutObject()) {
-    return;
+  if (element_->GetLayoutObject()) {
+    if (CanDirtyStyle()) {
+      // TODO(vmpstr): Note when an 'auto' context gets locked, we should clear
+      // the ancestor scroll anchors. This is a workaround for a behavior that
+      // happens when the user quickly scrolls (e.g. scrollbar scrolls) into an
+      // area that only has locked content. We can get into a loop that will
+      // keep unlocking an element, which may shrink it to be out of the
+      // viewport, and thus relocking it again. It is is also possible that we
+      // selected the scroller itself or one of the locked elements as the
+      // anchor, so we don't actually shift the scroll and the loop continues
+      // indefinitely. The user can easily get out of the loop by scrolling
+      // since that triggers a new scroll anchor selection. The work-around for
+      // us is also to pick a new scroll anchor for the scroller that has a
+      // newly-locked context. The reason it works is that it causes us to pick
+      // an anchor while the element is still unlocked, so when it gets relocked
+      // we shift the scroll to whatever visible content we had. The TODO here
+      // is to figure out if there is a better way to solve this. In either
+      // case, we have to select a new scroll anchor to get out of this
+      // behavior.
+      element_->NotifyPriorityScrollAnchorStatusChanged();
+    }
+
+    // If this element is a scroller, then stash its current scroll offset, so
+    // that we can restore it when needed.
+    // Note that this only applies if the element itself is a scroller. Any
+    // subtree scrollers' scroll offsets are not affected.
+    StashScrollOffsetIfAvailable();
+
+    MarkNeedsRepaintAndPaintArtifactCompositorUpdate();
   }
 
-  if (CanDirtyStyle()) {
-    // TODO(vmpstr): Note when an 'auto' context gets locked, we should clear
-    // the ancestor scroll anchors. This is a workaround for a behavior that
-    // happens when the user quickly scrolls (e.g. scrollbar scrolls) into an
-    // area that only has locked content. We can get into a loop that will
-    // keep unlocking an element, which may shrink it to be out of the viewport,
-    // and thus relocking it again. It is is also possible that we selected the
-    // scroller itself or one of the locked elements as the anchor, so we don't
-    // actually shift the scroll and the loop continues indefinitely. The user
-    // can easily get out of the loop by scrolling since that triggers a new
-    // scroll anchor selection. The work-around for us is also to pick a new
-    // scroll anchor for the scroller that has a newly-locked context. The
-    // reason it works is that it causes us to pick an anchor while the element
-    // is still unlocked, so when it gets relocked we shift the scroll to
-    // whatever visible content we had. The TODO here is to figure out if there
-    // is a better way to solve this. In either case, we have to select a new
-    // scroll anchor to get out of this behavior.
-    element_->NotifyPriorityScrollAnchorStatusChanged();
+  // If a ScopedForcedUpdate is active (e.g. it started when no locks were
+  // locked and returned early before forcing this lock), force this lock now so
+  // the in-progress style/layout update still reaches its target.
+  DisplayLockDocumentState& document_state =
+      document_->GetDisplayLockDocumentState();
+  if (document_state.HasForcedScopes() &&
+      !document_state.ShouldDeferFlatTreeTraversal()) {
+    document_state.ForceLockIfNeeded(element_.Get());
   }
-
-  // If this element is a scroller, then stash its current scroll offset, so
-  // that we can restore it when needed.
-  // Note that this only applies if the element itself is a scroller. Any
-  // subtree scrollers' scroll offsets are not affected.
-  StashScrollOffsetIfAvailable();
-
-  MarkNeedsRepaintAndPaintArtifactCompositorUpdate();
 }
 
 // Did* function for the lifecycle phases. These functions, along with
@@ -344,6 +374,7 @@ void DisplayLockContext::Lock() {
 // lifecycle for self or for children.
 // =============================================================================
 void DisplayLockContext::DidStyleSelf() {
+  base::AutoReset<bool> scope(&is_in_did_style_self_, true);
   // If we don't have a style after styling self, it means that we should revert
   // to the default state of being visible. This will get updated when we gain
   // new style.
@@ -352,11 +383,11 @@ void DisplayLockContext::DidStyleSelf() {
     return;
   }
 
-  // TODO(vmpstr): This needs to be in the spec.
-  if (ForceUnlockIfNeeded())
+  if (is_force_unlocked_) {
     return;
+  }
 
-  if (!IsLocked() && state_ != EContentVisibility::kVisible) {
+  if (!IsLocked() && RequiresContainmentValidation()) {
     UpdateActivationObservationIfNeeded();
     NotifyRenderAffectingStateChanged();
   }
@@ -374,7 +405,7 @@ void DisplayLockContext::DidStyleChildren() {
 bool DisplayLockContext::ShouldActivateForScreenReader() const {
   return document_->GetStyleEngine().SkippedContainerRecalc() &&
          IsActivatable(DisplayLockActivationReason::kAccessibility) &&
-         IsScreenReaderActive();
+         ShouldAllowStyleForAccessibility(*document_);
 }
 
 void DisplayLockContext::DidLayoutChildren() {
@@ -492,28 +523,33 @@ void DisplayLockContext::UpgradeForcedScope(ForcedPhase old_phase,
   DCHECK_LT(static_cast<int>(old_phase), static_cast<int>(new_phase));
 
   auto old_forced_info = forced_info_;
+  const bool was_style_allowed = ShouldStyleChildrenWithoutAccessibility();
+  const bool was_layout_allowed = ShouldLayoutChildrenWithoutAccessibility();
+  const bool was_prepaint_allowed = ShouldPrePaintChildren();
   forced_info_.end(old_phase);
   forced_info_.start(new_phase);
   if (IsLocked()) {
-    // Now that the update is forced, we should ensure that style layout, and
-    // prepaint code can reach it via dirty bits. Note that paint isn't a part
-    // of this, since |forced_info_| doesn't force paint to happen. See
-    // ShouldPaint(). Also, we could have forced a lock from SetRequestedState
-    // during a style update. If that's the case, don't mark style as dirty
-    // from within style recalc. We rely on `TakeBlockedStyleRecalcChange`
-    // to be called from self style recalc.
-    if (CanDirtyStyle() &&
-        !old_forced_info.is_forced(ForcedPhase::kStyleAndLayoutTree) &&
-        forced_info_.is_forced(ForcedPhase::kStyleAndLayoutTree)) {
-      MarkForStyleRecalcIfNeeded();
-    }
-    if (!old_forced_info.is_forced(ForcedPhase::kLayout) &&
-        forced_info_.is_forced(ForcedPhase::kLayout)) {
-      MarkForLayoutIfNeeded();
-    }
-    if (!old_forced_info.is_forced(ForcedPhase::kPrePaint) &&
-        forced_info_.is_forced(ForcedPhase::kPrePaint)) {
-      MarkForPrePaintIfNeeded();
+    // Now that the update is forced, ensure that newly allowed style, layout,
+    // and pre-paint phases can reach this element via dirty bits. Note that
+    // paint isn't part of this since |forced_info_| doesn't force paint.
+    if (RuntimeEnabledFeatures::
+            DisplayLockPropagateDirtyBitsWhenAllowedEnabled()) {
+      MarkNewlyAllowedLifecyclePhasesIfNeeded(
+          was_style_allowed, was_layout_allowed, was_prepaint_allowed);
+    } else {
+      if (CanDirtyStyle() &&
+          !old_forced_info.is_forced(ForcedPhase::kStyleAndLayoutTree) &&
+          forced_info_.is_forced(ForcedPhase::kStyleAndLayoutTree)) {
+        MarkForStyleRecalcIfNeeded();
+      }
+      if (!old_forced_info.is_forced(ForcedPhase::kLayout) &&
+          forced_info_.is_forced(ForcedPhase::kLayout)) {
+        MarkForLayoutIfNeeded();
+      }
+      if (!old_forced_info.is_forced(ForcedPhase::kPrePaint) &&
+          forced_info_.is_forced(ForcedPhase::kPrePaint)) {
+        MarkForPrePaintIfNeeded();
+      }
     }
 
     if (emit_warnings && document_ &&
@@ -528,7 +564,7 @@ void DisplayLockContext::UpgradeForcedScope(ForcedPhase old_phase,
 }
 
 void DisplayLockContext::ScheduleStateChangeEventIfNeeded() {
-  if (state_ == EContentVisibility::kAuto && !state_change_task_pending_) {
+  if (IsAuto() && !state_change_task_pending_) {
     document_->GetExecutionContext()
         ->GetTaskRunner(TaskType::kMiscPlatformAPI)
         ->PostTask(
@@ -542,9 +578,9 @@ void DisplayLockContext::ScheduleStateChangeEventIfNeeded() {
 void DisplayLockContext::DispatchStateChangeEventIfNeeded() {
   DCHECK(state_change_task_pending_);
   state_change_task_pending_ = false;
-  // If we're not connected to view, reset the state that we reported so that we
-  // can report it again on insertion.
-  if (!ConnectedToView()) {
+  // If we're not connected to view (or force-unlocked), reset the state that we
+  // reported so that we can report it again when eligible.
+  if (!ConnectedToView() || is_force_unlocked_) {
     last_notified_skipped_state_.reset();
     return;
   }
@@ -578,6 +614,9 @@ void DisplayLockContext::Unlock() {
 
   if (!ConnectedToView())
     return;
+
+  CHECK(CanDirtyStyle() || CanTransitionLockDuringStyleRecalc(),
+        base::NotFatalUntil::M165);
 
   // There are a few ways we can get unlocked:
   // 1. A new content-visibility property needs us to be ulocked.
@@ -655,10 +694,18 @@ bool DisplayLockContext::MarkForStyleRecalcIfNeeded() {
     // Propagate to the ancestors, since the dirty bit in a locked subtree is
     // stopped at the locked ancestor.
     // See comment in IsElementDirtyForStyleRecalc.
+    const bool already_needs_style_recalc = element_->NeedsStyleRecalc();
     element_->SetNeedsStyleRecalc(
         kLocalStyleChange,
         StyleChangeReasonForTracing::Create(style_change_reason::kDisplayLock));
-    element_->MarkAncestorsWithChildNeedsStyleRecalc();
+    // Only mark ancestors explicitly if `element_` already needed style recalc;
+    // otherwise, SetNeedsStyleRecalc() above already called
+    // MarkAncestorsWithChildNeedsStyleRecalc(). Avoiding the redundant call
+    // also prevents a newly-created common root at `element_` from falling back
+    // to the document on the second walk stopping at `element_`'s parent.
+    if (already_needs_style_recalc) {
+      element_->MarkAncestorsWithChildNeedsStyleRecalc();
+    }
 
     // When we're forcing a lock, which is done in a CanDirtyStyle context, we
     // mark the top layers that don't have a computed style as needing a style
@@ -703,7 +750,7 @@ bool DisplayLockContext::MarkForLayoutIfNeeded() {
     // Ensure any layout-type specific caches are dirty.
     layout_object->SetGridPlacementDirty(true);
 
-    if (child_layout_was_blocked_ || HasStashedScrollOffset()) {
+    if (child_layout_was_blocked_ || NeedsLayoutDueToScrollOffsets()) {
       // We've previously blocked a child traversal when doing self-layout for
       // the locked element, so we're marking it with child-needs-layout so that
       // it will traverse to the locked element and do the child traversal
@@ -729,14 +776,54 @@ bool DisplayLockContext::MarkForLayoutIfNeeded() {
         layout_object->MarkContainerChainForLayout();
       }
     } else {
-      // Since the dirty layout propagation stops at the locked element, we need
-      // to mark its ancestors as dirty here so that it will be traversed to on
-      // the next layout.
+      // Ensure full child layout rather than simplified-only layout (so caches
+      // invalidated above are recomputed), then explicitly mark the container
+      // chain since SetChildNeedsLayout(kMarkContainerChain) skips ancestors
+      // when ChildNeedsFullLayout() was already true at the locked boundary.
+      layout_object->SetChildNeedsLayout(kMarkOnlyThis);
       layout_object->MarkContainerChainForLayout();
     }
     return true;
   }
   return false;
+}
+
+void DisplayLockContext::MarkNewlyAllowedLifecyclePhasesIfNeeded(
+    bool was_style_allowed,
+    bool was_layout_allowed,
+    bool was_prepaint_allowed) {
+  // Even while `is_locked_` remains true, individual child lifecycle phases can
+  // transition from blocked to allowed (for example, via forced scopes, forced
+  // activatable locks, or a content-visibility: auto lock under a
+  // scroll-marker-group scroller). Because Unlock() did not run, propagate any
+  // dirty bits that were previously blocked at this lock boundary.
+  // Note that we may be called during style recalc (or SetRequestedState); in
+  // that case CanDirtyStyle() is false and child style traversal relies on
+  // TakeBlockedStyleRecalcChange() from self style recalc.
+  if (!IsLocked() || !ConnectedToView()) {
+    return;
+  }
+  if (!was_style_allowed && ShouldStyleChildrenWithoutAccessibility() &&
+      CanDirtyStyle()) {
+    MarkForStyleRecalcIfNeeded();
+  }
+  if (!was_layout_allowed && ShouldLayoutChildrenWithoutAccessibility()) {
+    MarkForLayoutIfNeeded();
+  }
+  if (!was_prepaint_allowed && ShouldPrePaintChildren()) {
+    MarkForPrePaintIfNeeded();
+  }
+}
+
+void DisplayLockContext::NotifyStyleWasSkippedForContainer() {
+  // Forced update scopes upgrade to forcing layout elsewhere, but when a screen
+  // reader is active style recalc runs without a forced scope and a skipped
+  // size container flips ShouldActivateForScreenReader() to allow child layout.
+  // Propagate blocked layout dirty bits so layout visits the container and
+  // resumes style.
+  if (IsLocked() && ConnectedToView() && ShouldActivateForScreenReader()) {
+    MarkForLayoutIfNeeded();
+  }
 }
 
 bool DisplayLockContext::MarkForPrePaintIfNeeded() {
@@ -746,8 +833,7 @@ bool DisplayLockContext::MarkForPrePaintIfNeeded() {
 
   if (IsElementDirtyForPrePaint()) {
     auto* layout_object = element_->GetLayoutObject();
-    if (auto* parent = layout_object->Parent())
-      parent->SetSubtreeShouldCheckForPaintInvalidation();
+    layout_object->SetSubtreeShouldCheckForPaintInvalidation();
 
     // Note that if either we or our descendants are marked as needing this
     // update, then ensure to mark self as needing the update. This sets up the
@@ -759,10 +845,8 @@ bool DisplayLockContext::MarkForPrePaintIfNeeded() {
     if (!reasons.empty()) {
       layout_object->SetNeedsPrePaintSubtreeWalk(reasons);
     }
-    if (RuntimeEnabledFeatures::ClearDisplayLockPrePaintFlagsEnabled()) {
-      needs_pre_paint_subtree_walk_ = false;
-      pre_paint_subtree_walk_reasons_.Clear();
-    }
+    needs_pre_paint_subtree_walk_ = false;
+    pre_paint_subtree_walk_reasons_.Clear();
     return true;
   }
   return compositing_dirtied || visual_overflow_dirtied;
@@ -845,7 +929,7 @@ bool DisplayLockContext::IsElementDirtyForStyleRecalc() const {
 bool DisplayLockContext::IsElementDirtyForLayout() const {
   if (auto* layout_object = element_->GetLayoutObject()) {
     return layout_object->NeedsLayout() || child_layout_was_blocked_ ||
-           HasStashedScrollOffset();
+           NeedsLayoutDueToScrollOffsets();
   }
   return false;
 }
@@ -954,10 +1038,10 @@ void DisplayLockContext::WillStartLifecycleUpdate(const LocalFrameView& view) {
   }
 
   if (has_pending_subtree_checks_) {
+    has_pending_subtree_checks_ = false;
     DetermineIfSubtreeHasFocus();
     DetermineIfSubtreeHasSelection();
-
-    has_pending_subtree_checks_ = false;
+    DetermineIfDescendantIsViewTransitionElement();
     update_registration = true;
   }
 
@@ -1007,9 +1091,12 @@ void DisplayLockContext::NotifyWillDisconnect() {
 
 void DisplayLockContext::ElementDisconnected() {
   // We remove the style when disconnecting an element, so we should also unlock
-  // the context.
+  // the context and clear focus/view-transition tracking (which does not run
+  // for moveBefore()).
   DCHECK(!element_->GetComputedStyle());
   SetRequestedState(EContentVisibility::kVisible);
+  NotifySubtreeLostFocus();
+  ResetDescendantIsViewTransitionElement();
 
   if (auto* document_rules =
           DocumentSpeculationRules::FromIfExists(*document_)) {
@@ -1029,9 +1116,7 @@ void DisplayLockContext::ElementConnected() {
   // slot reassignment forbidden scope. However, walking the subtree may need
   // this reassignment. This is fine, since the state check can be deferred
   // until the beginning of the next frame.
-  has_pending_subtree_checks_ = true;
-  UpdateLifecycleNotificationRegistration();
-  ScheduleAnimation();
+  ScheduleSubtreeChecks();
 }
 
 void DisplayLockContext::DetachLayoutTree() {
@@ -1049,6 +1134,12 @@ void DisplayLockContext::ScheduleTopLayerCheck() {
   ScheduleAnimation();
 }
 
+void DisplayLockContext::ScheduleSubtreeChecks() {
+  has_pending_subtree_checks_ = true;
+  UpdateLifecycleNotificationRegistration();
+  ScheduleAnimation();
+}
+
 void DisplayLockContext::ScheduleAnimation() {
   DCHECK(element_);
   if (!ConnectedToView() || !document_ || !document_->GetPage())
@@ -1058,88 +1149,85 @@ void DisplayLockContext::ScheduleAnimation() {
   document_->GetPage()->Animator().ScheduleVisualUpdate(document_->GetFrame());
 }
 
-const char* DisplayLockContext::ShouldForceUnlock() const {
+bool DisplayLockContext::RequiresContainmentValidation() const {
+  if (state_ == EContentVisibility::kVisible) {
+    CHECK(!is_force_unlocked_);
+    return false;
+  }
+  return document_ != nullptr;
+}
+
+bool DisplayLockContext::ShouldForceUnlockBasedOnStyle(
+    const ComputedStyle& style) const {
   DCHECK(element_);
-  // This function is only called after style, layout tree, or lifecycle
-  // updates, so the style should be up-to-date, except in the case of nested
-  // locks, where the style recalc will never actually get to |element_|.
-  // TODO(vmpstr): We need to figure out what to do here, since we don't know
-  // what the style is and whether this element has proper containment. However,
-  // forcing an update from the ancestor locks seems inefficient. For now, we
-  // just optimistically assume that we have all of the right containment in
-  // place. See crbug.com/926276 for more information.
-  if (element_->NeedsStyleRecalc()) {
-    DCHECK(DisplayLockUtilities::LockedAncestorPreventingStyle(*element_));
-    return nullptr;
+
+  if (style.Display() == EDisplay::kContents) {
+    return true;
   }
 
-  if (element_->HasDisplayContentsStyle())
-    return rejection_names::kUnsupportedDisplay;
-
-  auto* style = element_->GetComputedStyle();
-  DCHECK(style);
-
   // We need style and layout containment in order to properly lock the subtree.
-  if (!style->ContainsStyle() || !style->ContainsLayout())
-    return rejection_names::kContainmentNotSatisfied;
+  if (!style.ContainsStyle() || !style.ContainsLayout()) {
+    return true;
+  }
 
   // Per https://www.w3.org/TR/css-contain-1/#containment-layout, layout
   // containment has no effect on SVG elements other than outermost <svg>.
   if (const auto* svg_element = DynamicTo<SVGElement>(*element_)) {
-    return svg_element->IsOutermostSVGSVGElement()
-               ? nullptr
-               : rejection_names::kContainmentNotSatisfied;
+    return !svg_element->IsOutermostSVGSVGElement();
   }
 
   // We allow replaced elements without fallback content to be locked. This
-  // check is similar to the check in DefinitelyNewFormattingContext() in
+  // check is similar to the check in `DefinitelyNewFormattingContext()` in
   // element.cc, but in this case we allow object element to get locked.
   if (const auto* object_element = DynamicTo<HTMLObjectElement>(*element_)) {
-    if (!object_element->UseFallbackContent())
-      return nullptr;
+    if (!object_element->UseFallbackContent()) {
+      return false;
+    }
   } else if (IsA<HTMLImageElement>(*element_) ||
              IsA<HTMLCanvasElement>(*element_) ||
              (element_->IsFormControlElement() &&
               !element_->IsOutputElement()) ||
              element_->IsMediaElement() || element_->IsFrameOwnerElement()) {
-    return nullptr;
+    return false;
   }
 
-  // From https://www.w3.org/TR/css-contain-1/#containment-layout
+  // From https://www.w3.org/TR/css-contain-1/#containment-layout:
   // If the element does not generate a principal box (as is the case with
-  // display: contents or display: none), or if the element is an internal
-  // table element other than display: table-cell, if the element is an
-  // internal ruby element, or if the element’s principal box is a
-  // non-atomic inline-level box, layout containment has no effect.
-  // (Note we're allowing display:none for display locked elements).
-  if ((style->IsDisplayTableType() &&
-       style->Display() != EDisplay::kTableCell) ||
-      style->Display() == EDisplay::kRubyText ||
-      style->IsNonAtomicInlineDisplayType()) {
-    return rejection_names::kContainmentNotSatisfied;
-  }
-  return nullptr;
-}
-
-bool DisplayLockContext::ForceUnlockIfNeeded() {
-  // We must have "contain: style layout", and disallow display:contents
-  // for display locking. Note that we should always guarantee this after
-  // every style or layout tree update. Otherwise, proceeding with layout may
-  // cause unexpected behavior. By rejecting the promise, the behavior can be
-  // detected by script.
-  // TODO(rakina): If this is after acquire's promise is resolved and update()
-  // commit() isn't in progress, the web author won't know that the element
-  // got unlocked. Figure out how to notify the author.
-  if (ShouldForceUnlock()) {
-    if (IsLocked()) {
-      Unlock();
-      // If we forced unlock, then we need to prevent subsequent calls to
-      // Lock() until the next frame.
-      SetRequestedState(EContentVisibility::kVisible);
-    }
+  // `display: contents` or `display: none`), or if the element is a table or
+  // internal table element other than `display: table-cell` (while
+  // `display: table-caption` is eligible), if the element is an internal ruby
+  // element, or if the element's principal box is a non-atomic inline-level
+  // box, containment has no effect.
+  // (Note we allow `display: none` here; `DidStyleSelf()` resets it when its
+  // `ComputedStyle` is cleared.)
+  if ((style.IsDisplayTableType() && style.Display() != EDisplay::kTableCell &&
+       style.Display() != EDisplay::kTableCaption) ||
+      style.Display() == EDisplay::kRubyText ||
+      style.IsNonAtomicInlineDisplayType()) {
     return true;
   }
   return false;
+}
+
+void DisplayLockContext::MarkForceUnlockedDueToContainment() {
+  CHECK_NE(state_, EContentVisibility::kVisible);
+  if (is_force_unlocked_) {
+    return;
+  }
+  is_force_unlocked_ = true;
+  needs_deferred_not_intersecting_signal_ = false;
+  UpdateLifecycleNotificationRegistration();
+  UpdateActivationObservationIfNeeded();
+  NotifyRenderAffectingStateChanged();
+}
+
+void DisplayLockContext::ClearForceUnlockDueToContainment() {
+  if (!is_force_unlocked_) {
+    return;
+  }
+  is_force_unlocked_ = false;
+  UpdateActivationObservationIfNeeded();
+  NotifyRenderAffectingStateChanged();
 }
 
 bool DisplayLockContext::ConnectedToView() const {
@@ -1152,6 +1240,11 @@ void DisplayLockContext::NotifySubtreeLostFocus() {
 
 void DisplayLockContext::NotifySubtreeGainedFocus() {
   SetRenderAffectingState(RenderAffectingState::kSubtreeHasFocus, true);
+}
+
+bool DisplayLockContext::SubtreeHasFocus() const {
+  return render_affecting_state_[static_cast<int>(
+      RenderAffectingState::kSubtreeHasFocus)];
 }
 
 void DisplayLockContext::DetermineIfSubtreeHasFocus() {
@@ -1178,7 +1271,7 @@ void DisplayLockContext::DetermineIfSubtreeHasTopLayerElement() {
   if (!ConnectedToView())
     return;
 
-  if (document_->GetDisplayLockDocumentState().ShouldDeferTopLayerCheck()) {
+  if (document_->GetDisplayLockDocumentState().ShouldDeferFlatTreeTraversal()) {
     ScheduleTopLayerCheck();
     return;
   }
@@ -1194,6 +1287,11 @@ void DisplayLockContext::DetermineIfSubtreeHasTopLayerElement() {
   HeapVector<Member<Element>> top_layer_elements =
       document_->TopLayerElements();
   for (auto& top_layer_element : top_layer_elements) {
+    // ::backdrop's originating element is already in `TopLayerElements()` and
+    // owns top-layer display-lock state.
+    if (top_layer_element->IsBackdropPseudoElement()) {
+      continue;
+    }
     auto* ancestor = top_layer_element.Get();
     do {
       if (ancestor == element_) {
@@ -1215,11 +1313,45 @@ void DisplayLockContext::DetermineIfSubtreeHasTopLayerElement() {
 }
 
 void DisplayLockContext::DetermineIfDescendantIsViewTransitionElement() {
-  ResetDescendantIsViewTransitionElement();
-  if (ConnectedToView()) {
-    document_->GetDisplayLockDocumentState()
-        .UpdateViewTransitionElementAncestorLocks();
+  if (!ConnectedToView() || element_->IsPseudoElement() ||
+      !ViewTransitionUtils::HasAnyActiveTransition(*document_)) {
+    ResetDescendantIsViewTransitionElement();
+    return;
   }
+
+  if (document_->GetDisplayLockDocumentState().ShouldDeferFlatTreeTraversal()) {
+    ScheduleSubtreeChecks();
+    return;
+  }
+
+  // Keep in sync with
+  // DisplayLockDocumentState::NotifyViewTransitionPseudoTreeChanged().
+  // A content-visibility: auto display lock should unlock for an active view
+  // transition when a participating element of any active transition
+  // (document-level or element-scoped) is a strict flat-tree descendant of
+  // `element_` (when `element_` itself is a participating element, it stays
+  // locked).
+  //
+  // TODO(https://github.com/w3c/csswg-drafts/issues/14969): Revisit whether
+  // locks at or above a scoped transition root should remain locked.
+  bool descendant_is_view_transition_element = false;
+  ViewTransitionUtils::ForEachTransitioningElement(
+      *document_, [&](Element& transitioning_element) {
+        if (descendant_is_view_transition_element) {
+          return;
+        }
+        for (Element* ancestor =
+                 FlatTreeTraversal::ParentElement(transitioning_element);
+             ancestor; ancestor = FlatTreeTraversal::ParentElement(*ancestor)) {
+          if (ancestor == element_) {
+            descendant_is_view_transition_element = true;
+            break;
+          }
+        }
+      });
+  SetRenderAffectingState(
+      RenderAffectingState::kDescendantIsViewTransitionElement,
+      descendant_is_view_transition_element);
 }
 
 void DisplayLockContext::ResetDescendantIsViewTransitionElement() {
@@ -1230,6 +1362,11 @@ void DisplayLockContext::ResetDescendantIsViewTransitionElement() {
 void DisplayLockContext::SetDescendantIsViewTransitionElement() {
   SetRenderAffectingState(
       RenderAffectingState::kDescendantIsViewTransitionElement, true);
+}
+
+bool DisplayLockContext::DescendantIsViewTransitionElement() const {
+  return render_affecting_state_[static_cast<int>(
+      RenderAffectingState::kDescendantIsViewTransitionElement)];
 }
 
 void DisplayLockContext::ClearHasTopLayerElement() {
@@ -1262,7 +1399,7 @@ void DisplayLockContext::DetachDescendantTopLayerElements() {
     return;
   }
 
-  if (document_->GetDisplayLockDocumentState().ShouldDeferTopLayerCheck()) {
+  if (document_->GetDisplayLockDocumentState().ShouldDeferFlatTreeTraversal()) {
     ScheduleTopLayerCheck();
     return;
   }
@@ -1291,9 +1428,9 @@ void DisplayLockContext::DetachDescendantTopLayerElements() {
     if (!top_layer_element->IsInTopLayer()) {
       continue;
     }
-    if (top_layer_element->IsBackdropPseudoElement() &&
-        top_layer_element->parentElement() == element_) {
-      // Keep rendering the ::backdrop for a content-visibility:hidden element.
+    // Skipping ::backdrop keeps a locked element's own ::backdrop rendered,
+    // while detaching a descendant top-layer element disposes its ::backdrop.
+    if (top_layer_element->IsBackdropPseudoElement()) {
       continue;
     }
     Element* ancestor = top_layer_element.Get();
@@ -1358,8 +1495,51 @@ void DisplayLockContext::SetRenderAffectingState(RenderAffectingState state,
     SetKeepUnlockedUntilLifecycleCount(1);
   }
 
-  render_affecting_state_[static_cast<int>(state)] = new_flag;
+  bool& current = render_affecting_state_[static_cast<int>(state)];
+  const bool changed = current != new_flag;
+  current = new_flag;
+  if (changed &&
+      (state == RenderAffectingState::kSubtreeHasFocus ||
+       state == RenderAffectingState::kDescendantIsViewTransitionElement)) {
+    CHECK(document_);
+    CHECK_EQ(document_.Get(), &element_->GetDocument());
+    DisplayLockDocumentState& document_state =
+        document_->GetDisplayLockDocumentState();
+    if (state == RenderAffectingState::kSubtreeHasFocus) {
+      if (new_flag) {
+        document_state.AddFocusedDisplayLockContext(this);
+      } else {
+        document_state.RemoveFocusedDisplayLockContext(this);
+      }
+    } else {
+      if (new_flag) {
+        document_state.AddViewTransitionDisplayLockContext(this);
+      } else {
+        document_state.RemoveViewTransitionDisplayLockContext(this);
+      }
+    }
+  }
   NotifyRenderAffectingStateChanged();
+}
+
+void DisplayLockContext::SetHasScrollerWithScrollMarkerGroup(bool flag) {
+  // This function marks layout dirty when layout becomes allowed, so it must
+  // only be called during style recalc (where child style continues in the
+  // current pass and layout invalidation is allowed).
+  CHECK(document_->InStyleRecalc());
+  CHECK(!document_->InvalidationDisallowed());
+  if (HasScrollerWithScrollMarkerGroup() == flag) {
+    return;
+  }
+  const bool was_layout_allowed = ShouldLayoutChildrenWithoutAccessibility();
+  render_affecting_state_[static_cast<int>(
+      RenderAffectingState::kHasScrollerWithScrollMarkerGroup)] = flag;
+  if (RuntimeEnabledFeatures::
+          DisplayLockPropagateDirtyBitsWhenAllowedEnabled() &&
+      IsLocked() && ConnectedToView() && !was_layout_allowed &&
+      ShouldLayoutChildrenWithoutAccessibility()) {
+    MarkForLayoutIfNeeded();
+  }
 }
 
 void DisplayLockContext::NotifyRenderAffectingStateChanged() {
@@ -1379,7 +1559,7 @@ void DisplayLockContext::NotifyRenderAffectingStateChanged() {
   //   not intersecting, subtree doesn't have focus, and subtree doesn't have
   //   selection, etc. See the condition for the full list.
   bool should_be_locked =
-      state(RenderAffectingState::kLockRequested) &&
+      !is_force_unlocked_ && state(RenderAffectingState::kLockRequested) &&
       (state_ != EContentVisibility::kAuto ||
        (!state(RenderAffectingState::kIntersectsViewport) &&
         !state(RenderAffectingState::kSubtreeHasFocus) &&
@@ -1474,12 +1654,10 @@ String DisplayLockContext::RenderAffectingStateToString() const {
   for (int i = 0;
        i < static_cast<int>(RenderAffectingState::kNumRenderAffectingStates);
        ++i) {
-    builder.Append(RenderAffectingStateName(i));
-    builder.Append(": ");
-    builder.Append(render_affecting_state_[i] ? "true" : "false");
-    builder.Append("\n");
+    FormatTo(builder, "{}: {}", RenderAffectingStateName(i),
+             render_affecting_state_[i]);
   }
-  return builder.ToString();
+  return builder.ReleaseString();
 }
 
 void DisplayLockContext::StashScrollOffsetIfAvailable() {
@@ -1512,6 +1690,12 @@ bool DisplayLockContext::HasStashedScrollOffset() const {
   return stashed_scroll_offset_.has_value();
 }
 
+bool DisplayLockContext::NeedsLayoutDueToScrollOffsets() const {
+  // Stashed scroll offsets are only restored in DidLayoutChildren() once
+  // unlocked.
+  return !is_locked_ && HasStashedScrollOffset();
+}
+
 bool DisplayLockContext::ActivatableDisplayLocksForced() const {
   return document_->GetDisplayLockDocumentState().ActivatableDisplayLocksForced(
       IsAuto());
@@ -1521,9 +1705,11 @@ void DisplayLockContext::SetAffectedByAnchorPositioning(bool val) {
   SetRenderAffectingState(RenderAffectingState::kDescendantIsAnchorTarget, val);
 }
 
-bool DisplayLockContext::IsScreenReaderActive() const {
-  return document_->ExistingAXObjectCache() &&
-         document_->ExistingAXObjectCache()->IsScreenReaderActive();
+// static
+bool DisplayLockContext::ShouldAllowStyleForAccessibility(
+    const Document& document) {
+  return document.ExistingAXObjectCache() &&
+         document.ExistingAXObjectCache()->IsScreenReaderActive();
 }
 
 }  // namespace blink

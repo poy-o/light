@@ -82,9 +82,7 @@
   E(kActionNewTabToRight, IDC_NEW_TAB_TO_RIGHT) \
   E(kActionSaveAutofillAddress, IDC_SAVE_AUTOFILL_ADDRESS) \
   E(kActionOffersAndRewardsForPage, IDC_OFFERS_AND_REWARDS_FOR_PAGE) \
-  E(kActionSharingHub, IDC_SHARING_HUB) \
   E(kActionFilledCardInformation, IDC_FILLED_CARD_INFORMATION) \
-  E(kActionSharingHubScreenshot, IDC_SHARING_HUB_SCREENSHOT) \
   E(kActionVirtualCardEnroll, IDC_VIRTUAL_CARD_ENROLL) \
   E(kActionAutofillMandatoryReauth, IDC_AUTOFILL_MANDATORY_REAUTH) \
   E(kActionShowMemorySaverChip) \
@@ -222,6 +220,7 @@
     IDC_RECENT_TABS_SEE_DEVICE_TABS) \
   E(kActionOpenRecentTab, IDC_OPEN_RECENT_TAB) \
   E(kActionOpenOtherDeviceTab, IDC_OPEN_OTHER_DEVICE_TAB) \
+  E(kActionOtherDeviceTabsSyncHistory, IDC_OTHER_DEVICE_TABS_SYNC_HISTORY) \
   E(kActionIndigo) \
   E(kActionAnchoredContextualCue) \
   E(kActionMultistepFilter) \
@@ -333,6 +332,7 @@
 #define SIDE_PANEL_ACTION_IDS \
   /* Side Panel items */ \
   E(kActionSidePanelShowAboutThisSite) \
+  E(kActionSidePanelShowActorTask) \
   E(kActionSidePanelShowAssistant) \
   E(kActionSidePanelShowBookmarks, IDC_SHOW_BOOKMARK_SIDE_PANEL) \
   E(kActionSidePanelShowComments, IDC_SHOW_COMMENTS_SIDE_PANEL) \
@@ -345,7 +345,6 @@
   E(kActionSidePanelShowGlic) \
   E(kActionSidePanelShowContextualTasks) \
   E(kActionSidePanelShowHistoryCluster, IDC_SHOW_HISTORY_CLUSTERS_SIDE_PANEL) \
-  E(kActionSidePanelShowHistory, IDC_SHOW_HISTORY_SIDE_PANEL) \
   E(kActionSidePanelShowLens) \
   E(kActionSidePanelShowLensOverlayResults) \
   E(kActionSidePanelShowReadAnything) \
@@ -421,7 +420,8 @@
   E(kActionDeveloperSubmenu, IDC_DEVELOPER_MENU)                               \
   E(kActionExtensionsSubmenu, IDC_EXTENSIONS_SUBMENU)                          \
   E(kActionSkillsAndExtensionsSubmenu, IDC_SKILLS_AND_EXTENSIONS_MENU)         \
-  E(kActionContextualTasksSubmenu, IDC_CONTEXTUAL_TASKS_MENU)
+  E(kActionContextualTasksSubmenu, IDC_CONTEXTUAL_TASKS_MENU)                  \
+  E(kActionUpgradeSubmenu)
 
 #define CHROME_ACTION_IDS \
     CHROME_COMMON_ACTION_IDS \

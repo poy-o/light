@@ -16,10 +16,6 @@ namespace base {
 // running USER_VISIBLE tasks.
 BASE_EXPORT BASE_DECLARE_FEATURE(kUseUtilityThreadGroup);
 
-// Under this feature, thread groups will be created for kAudioProcessing and
-// kPresentation ThreadTypes.
-BASE_EXPORT BASE_DECLARE_FEATURE(kUseHighPriorityThreadGroup);
-
 // Under this feature, a non-zero leeway is added to delayed tasks. Along with
 // DelayPolicy, this affects the time at which a delayed task runs.
 BASE_EXPORT BASE_DECLARE_FEATURE(kAddTaskLeewayFeature);
@@ -69,11 +65,6 @@ BASE_EXPORT BASE_DECLARE_FEATURE_PARAM(
 // Under this feature, ThreadPool inherits GetCurrentTaskImportance by default,
 // when TaskPriority isn't otherwise specified.
 BASE_EXPORT BASE_DECLARE_FEATURE(kInheritTaskImportanceByDefault);
-
-// Under this feature, thread pool initialization creates various thread groups'
-// initial threads asynchronously on the service thread instead of synchronously
-// on UI thread.
-BASE_EXPORT BASE_DECLARE_FEATURE(kAsyncThreadPoolInit);
 
 }  // namespace base
 

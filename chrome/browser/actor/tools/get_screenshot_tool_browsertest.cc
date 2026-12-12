@@ -12,7 +12,6 @@
 #include "base/test/bind.h"
 #include "base/test/run_until.h"
 #include "base/test/test_future.h"
-#include "chrome/browser/actor/actor_surface_handle.h"
 #include "chrome/browser/actor/actor_test_util.h"
 #include "chrome/browser/actor/execution_engine.h"
 #include "chrome/browser/actor/tools/get_screenshot_tool_request.h"
@@ -20,6 +19,7 @@
 #include "chrome/browser/actor/tools/tool_result.h"
 #include "chrome/browser/actor/tools/tools_test_util.h"
 #include "chrome/common/actor/action_result.h"
+#include "components/actor/core/actor_surface_handle.h"
 #include "components/actor/public/mojom/actor_types.mojom.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/render_frame_host.h"
@@ -136,8 +136,9 @@ IN_PROC_BROWSER_TEST_F(ActorGetScreenshotToolBrowserTest,
   content::WaitForCopyableViewInWebContents(web_contents());
 
   base::test::TestFuture<mojom::ActionResultPtr> add_tab_result;
-  actor_task().AddTab(active_tab()->GetHandle(), /*stop_task_on_detach=*/true,
-                      add_tab_result.GetCallback());
+  actor_task().AddActorSurface(
+      ActorSurfaceHandle::From(active_tab()->GetHandle()),
+      /*stop_task_on_detach=*/true, add_tab_result.GetCallback());
   ASSERT_TRUE(IsOk(*add_tab_result.Get()));
 
   content::TestNavigationManager nav_manager(web_contents(), url2);

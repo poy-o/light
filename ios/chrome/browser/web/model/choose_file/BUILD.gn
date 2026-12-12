@@ -21,6 +21,7 @@ source_set("choose_file") {
     "choose_file_util.h",
     "choose_file_util.mm",
   ]
+  public_deps = [ "//url" ]
   deps = [
     ":choose_file_file_utils",
     ":choose_file_js",
@@ -31,7 +32,10 @@ source_set("choose_file") {
     "//ios/web/public",
     "//ios/web/public/js_messaging",
   ]
-  frameworks = [ "Foundation.framework" ]
+  frameworks = [
+    "CoreGraphics.framework",
+    "Foundation.framework",
+  ]
 }
 
 source_set("choose_file_file_utils") {
@@ -78,10 +82,15 @@ source_set("unit_tests") {
     "//ios/chrome/browser/shared/model/profile/test",
     "//ios/chrome/browser/shared/public/commands",
     "//ios/chrome/browser/shared/public/features",
+    "//ios/web/public/js_messaging",
     "//ios/web/public/test",
+    "//ios/web/public/test/fakes",
+    "//ios/web/public/ui",
     "//testing/gtest",
     "//third_party/ocmock",
+    "//url",
   ]
+  frameworks = [ "CoreGraphics.framework" ]
 }
 
 source_set("test_support") {

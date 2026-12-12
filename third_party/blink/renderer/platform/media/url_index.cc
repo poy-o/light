@@ -156,6 +156,12 @@ bool UrlData::MergeFrom(const scoped_refptr<UrlData>& other) {
       other->HasOpaqueServiceWorkerResponse()) {
     return false;
   }
+
+  // HasOpaqueServiceWorkerSubstitution() is a subset of
+  // HasOpaqueServiceWorkerResponse - so these should both always be false.
+  CHECK(!HasOpaqueServiceWorkerSubstitution());
+  CHECK(!other->HasOpaqueServiceWorkerSubstitution());
+
   // Do not merge when the other UrlData has an incompatible origin, or if the
   // other UrlData is missing an origin while this UrlData has one already
   // configured.
@@ -274,6 +280,9 @@ void UrlData::RedirectTo(const scoped_refptr<UrlData>& url_data) {
   if (has_opaque_service_worker_response_) {
     url_data->has_opaque_service_worker_response_ = true;
   }
+  if (has_opaque_service_worker_substitution_) {
+    url_data->has_opaque_service_worker_substitution_ = true;
+  }
   if (passed_timing_allow_origin_check_.has_value()) {
     url_data->set_passed_timing_allow_origin_check(
         *passed_timing_allow_origin_check_);
@@ -391,6 +400,17 @@ bool UrlData::CanAcceptDataFrom(const KURL& origin,
   }
 
   if (cors_mode_ == UrlData::CORS_UNSPECIFIED && *data_origin_ != origin) {
+    // Once a no-cors load has followed a cross-origin redirect (e.g. a
+    // cross-site bounce-back where follow-up requests replay an untrusted
+    // cross-origin redirector), require exact response URL consistency so that
+    // redirector cannot splice two distinct resources on the same destination
+    // origin (crbug.com/592649364). Gated on
+    // `kDisallowMixedOpaqueMediaResponses` so Finch can roll back if needed.
+    if ((has_cross_origin_redirect_ || has_cross_origin_redirect) &&
+        base::FeatureList::IsEnabled(
+            media::kDisallowMixedOpaqueMediaResponses)) {
+      return false;
+    }
     // Compare URLs directly first so identical URLs whose origins serialize as
     // unique opaque nonces (e.g. `KURL()`, `data:` URLs from extension
     // `declarativeNetRequest` or Service Worker redirects, or `blob:null/...`

@@ -8,10 +8,12 @@
 #include <cstdint>
 #include <deque>
 #include <optional>
+#include <string>
 #include <string_view>
 
 #include "base/containers/flat_set.h"
 #include "base/containers/queue.h"
+#include "base/containers/span.h"
 #include "base/functional/callback_forward.h"
 #include "base/memory/weak_ptr.h"
 #include "base/types/expected.h"
@@ -42,6 +44,19 @@ class AILanguageModel : public AIContextBoundObject,
   // The minimum version of the model execution config for prompt API that
   // starts using proto instead of string value for the request.
   static constexpr uint32_t kMinVersionUsingProto = 2;
+
+  // Outcome of the repetition guard for an unconstrained prompt generation.
+  // These values are persisted to logs. Entries should not be renumbered and
+  // numeric values should never be reused.
+  // LINT.IfChange(AILanguageModelRepetitionGuardOutcome)
+  enum class RepetitionGuardOutcome {
+    kNoRepeats = 0,
+    kRepeatsCompleted = 1,
+    kRepeatsTruncated = 2,
+    kHalted = 3,
+    kMaxValue = kHalted,
+  };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/ai/enums.xml:AILanguageModelRepetitionGuardOutcome)
 
   // The Context class manages the history of prompt input and output. Context
   // is stored in a FIFO and kept below a limited number of tokens when overflow
@@ -150,6 +165,11 @@ class AILanguageModel : public AIContextBoundObject,
   // assistant role or a tool response outside the user role.
   static std::optional<std::string_view> GetInvalidToolRoleError(
       const std::vector<blink::mojom::AILanguageModelPromptPtr>& prompts);
+
+  // Returns an error message if any tool declaration violates Prompt API or
+  // on-device model tool limits.
+  static std::optional<std::string> GetInvalidToolsError(
+      base::span<const blink::mojom::AILanguageModelToolDeclarationPtr> tools);
 
   // Format the initial prompts, gets the token count, updates the session,
   // and reports to `create_client`. `thinking_effort` is the default for

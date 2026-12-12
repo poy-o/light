@@ -166,16 +166,6 @@ class TestPopupViewViews : public PopupViewViews {
         std::move(callback);
   }
 
-  void NotifyAXSelection(views::View& view) override {
-    if (destroy_on_notify_ax_selection_) {
-      GetWidget()->CloseNow();
-    } else {
-      PopupViewViews::NotifyAXSelection(view);
-    }
-  }
-
-  void DestroyOnNotifyAxSelection() { destroy_on_notify_ax_selection_ = true; }
-
  protected:
   gfx::Rect GetOptimalPositionAndPlaceArrowOnPopup(
       const gfx::Rect& element_bounds,
@@ -195,7 +185,6 @@ class TestPopupViewViews : public PopupViewViews {
  private:
   GetOptimalPositionAndPlaceArrowOnPopupOverride
       get_optimal_position_and_place_arrow_on_popup_override_;
-  bool destroy_on_notify_ax_selection_ = false;
 };
 
 class PopupViewViewsTest : public ChromeViewsTestBase {
@@ -2098,6 +2087,33 @@ TEST_F(PopupViewViewsTest, CellSubPopupResetAfterSuggestionsUpdates) {
       << "The cell's sub-popup should be closed.";
 }
 
+// Tests that no new sub-popup is opened if closing the previous one hides the
+// popup as well, e.g. because the controller hides its view while staying
+// alive.
+TEST_F(PopupViewViewsTest, NoSubPopupOpensIfClosingPreviousOneHidesPopup) {
+  controller().set_suggestions({
+      CreateSuggestionWithChildren(
+          SuggestionType::kPasswordEntry,
+          {Suggestion(u"Child #1",
+                      SuggestionType::kPasswordFieldByFieldFilling)}),
+      CreateSuggestionWithChildren(
+          SuggestionType::kPasswordEntry,
+          {Suggestion(u"Child #2",
+                      SuggestionType::kPasswordFieldByFieldFilling)}),
+  });
+  CreateAndShowView();
+  view().SetSelectedCell(CellIndex{0, CellType::kControl},
+                         PopupCellSelectionSource::kNonUserInput);
+  task_environment()->FastForwardBy(PopupViewViews::kNonMouseOpenSubPopupDelay);
+  ASSERT_EQ(test_api(view()).GetOpenSubPopupRow(), 0u);
+
+  EXPECT_CALL(controller(), HideSubPopup).WillOnce([this] { view().Hide(); });
+  EXPECT_CALL(controller(), OpenSubPopup).Times(0);
+  view().SetSelectedCell(CellIndex{1, CellType::kControl},
+                         PopupCellSelectionSource::kNonUserInput);
+  task_environment()->FastForwardBy(PopupViewViews::kNonMouseOpenSubPopupDelay);
+}
+
 // TODO(crbug.com/41487832): Enable on ChromeOS when test setup in the death
 // subprocess is fixed.
 #if !BUILDFLAG(IS_CHROMEOS)
@@ -3461,16 +3477,6 @@ TEST_F(PopupViewViewsTest, WarningOnShowA11yFocus) {
   ASSERT_TRUE(row_view);
 
   EXPECT_EQ(1, counter.GetCount(ax::mojom::Event::kFocus, *row_view));
-}
-
-TEST_F(PopupViewViewsTest, WarningOnShow_DestroyOnA11yFocus) {
-  CreateView();
-  controller().set_suggestions(
-      {SuggestionType::kInsecureContextPaymentDisabledMessage});
-  view().DestroyOnNotifyAxSelection();
-
-  // This should not crash!
-  ShowView(&view(), widget());
 }
 
 TEST_F(PopupViewViewsTest, Show_A11yAnnouncesPasswordRecovery) {

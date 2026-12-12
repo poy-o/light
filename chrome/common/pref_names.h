@@ -577,6 +577,11 @@ inline constexpr char kVoiceTypingHotkey[] = "browser.voice_typing_hotkey";
 inline constexpr char kVoiceTypingPressAndHoldHotkey[] =
     "browser.voice_typing_press_and_hold_hotkey";
 
+// Boolean pref indicating whether Dictation should use the on-device speech
+// recognition model.
+inline constexpr char kVoiceTypingOnDeviceEnabled[] =
+    "browser.voice_typing_on_device_enabled";
+
 // Comma separated list of domain names (e.g. "google.com,school.edu").
 // When this pref is set, the user will be able to access Google Apps
 // only using an account that belongs to one of the domains from this pref.
@@ -991,6 +996,9 @@ inline constexpr char kWebRTCIPHandlingUrl[] = "webrtc.ip_handling_url";
 // post-quantum key agreement for WebRTC.
 inline constexpr char kWebRTCPostQuantumKeyAgreement[] =
     "webrtc.post_quantum_key_agreement";
+// Controls RTP header encryption (cryptex) for WebRTC.
+inline constexpr char kWebRTCRtpHeaderEncryptionEnabled[] =
+    "webrtc.rtp_header_encryption_enabled";
 // Define the WebRTCDiagnosticLogCollectionAllowedForOrigins policy that
 // controls enabling diagnostic log collection for WebRTC.
 inline constexpr char kWebRTCDiagnosticLogCollectionAllowedForOrigins[] =
@@ -1138,8 +1146,7 @@ inline constexpr char kVerticalTabsEnabled[] = "vertical_tabs.enabled";
 inline constexpr char kVerticalTabsExpandOnHoverEnabled[] =
     "vertical_tabs.expand_on_hover";
 
-// Records whether the user has enabled vertical tabs for the first time. Only
-// used for metrics reporting purposes.
+// Records whether the user has enabled vertical tabs for the first time.
 inline constexpr char kVerticalTabsEnabledFirstTime[] =
     "vertical_tabs.enabled_first_time";
 
@@ -1561,6 +1568,11 @@ inline constexpr char kNtpCollapsedSnapshotDocument[] =
 
 // Keeps track of sync promo collapsed state in the Other Devices menu.
 inline constexpr char kNtpCollapsedSyncPromo[] = "ntp.collapsed_sync_promo";
+
+// Int64 time in ms since the Unix epoch when the user last reopened an entry
+// picked from a recently closed list.
+inline constexpr char kRecentlyClosedLastReopenTimeUnixEpochMillis[] =
+    "recently_closed.last_reopen_time_unix_epoch_millis";
 #endif  // BUILDFLAG(IS_ANDROID)
 
 // Number of times the user has opened the side panel with the customize chrome
@@ -1596,8 +1608,6 @@ inline constexpr char kNtpMicrosoftFilesModuleRetryAfterTime[] =
 inline constexpr char kNtpModulesOrder[] = "NewTabPage.ModulesOrder";
 // Whether NTP modules are visible.
 inline constexpr char kNtpModulesVisible[] = "NewTabPage.ModulesVisible";
-// Whether the AI action chips are visible in the NTP.
-inline constexpr char kNtpToolChipsVisible[] = "NewTabPage.ToolChipsVisible";
 // Dictionary of number of times a module has loaded.
 inline constexpr char kNtpModulesLoadedCountDict[] =
     "NewTabPage.ModulesLoadedCountDict";

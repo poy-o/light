@@ -25,18 +25,22 @@
 #include "base/test/test_future.h"
 #include "base/time/time.h"
 #include "base/types/expected.h"
-#include "chrome/browser/actor/actor_surface_handle.h"
 #include "chrome/browser/actor/actor_surface_impl.h"
+#include "chrome/browser/actor/actor_test_util.h"
+#include "chrome/browser/actor/tool_result_data.h"
 #include "chrome/browser/actor/tools/one_time_token/actor_login_flow_verifier.h"
 #include "chrome/browser/actor/tools/one_time_token/attempt_otp_filling_metrics.h"
+#include "chrome/browser/actor/tools/sensitive_data_taint.h"
 #include "chrome/browser/actor/tools/tool_delegate.h"
 #include "chrome/browser/actor/tools/tool_request.h"
+#include "chrome/browser/actor/tools/tool_result.h"
 #include "chrome/browser/autofill/actor/one_time_tokens/actor_login_context.h"
 #include "chrome/browser/autofill/actor/one_time_tokens/actor_one_time_token_filling_service.h"
 #include "chrome/common/actor.mojom.h"
 #include "chrome/common/actor_webui.mojom.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/test/base/testing_profile.h"
+#include "components/actor/core/actor_surface_handle.h"
 #include "components/actor/core/actor_switches.h"
 #include "components/actor/core/aggregated_journal.h"
 #include "components/actor/core/shared_types.h"
@@ -79,11 +83,14 @@ class MockActorOneTimeTokenFillingService
               (content::WebContents*,
                base::span<const autofill::FieldGlobalId>),
               (const, override));
-  MOCK_METHOD(
-      void,
-      OnPasswordFillingStarted,
-      (content::WebContents*, const url::Origin&, bool, base::span<const int>),
-      (override));
+  MOCK_METHOD(void,
+              OnPasswordFillingStarted,
+              (content::WebContents*,
+               const url::Origin&,
+               const url::Origin&,
+               bool,
+               base::span<const int>),
+              (override));
   MOCK_METHOD(void, AbortLoginTracking, (), (override));
   MOCK_METHOD(std::optional<autofill::ActorLoginContext>,
               ConsumeLoginContext,
@@ -91,6 +98,10 @@ class MockActorOneTimeTokenFillingService
               (override));
   MOCK_METHOD(std::optional<url::Origin>,
               GetLoginContextOrigin,
+              (),
+              (const, override));
+  MOCK_METHOD(std::optional<url::Origin>,
+              GetLoginContextFormOrigin,
               (),
               (const, override));
   MOCK_METHOD(bool,
@@ -141,6 +152,7 @@ class MockActorLoginFlowVerifier : public ActorLoginFlowVerifier {
                const url::Origin& otp_frame_origin,
                const url::Origin& main_frame_origin,
                std::optional<url::Origin> context_origin,
+               std::optional<url::Origin> login_form_origin,
                bool should_use_strong_matching,
                base::OnceCallback<std::optional<autofill::ActorLoginContext>()>
                    consume_context_callback,
@@ -207,6 +219,7 @@ class FakeToolDelegate : public ToolDelegate {
       std::vector<autofill::ActorFormFillingRequest> requests,
       base::WeakPtr<AutofillSelectionDialogEventHandler> event_handler,
       AutofillSuggestionSelectedCallback callback) override {}
+  bool CanInterruptForFocus() const override { return true; }
   void InterruptFromTool() override {}
   void InterruptFromTool(bool retain_user_control) override {}
   void UninterruptFromTool() override {}
@@ -224,8 +237,13 @@ class FakeToolDelegate : public ToolDelegate {
       override {
     return nullptr;
   }
+  BeginDeferredActionCompletionCallback
+  GetBeginDeferredActionCompletionCallback() override {
+    return base::NullCallback();
+  }
   void OnActionTargetFrameResolved(
       content::RenderFrameHost& target_frame) override {}
+  bool SupportsOffscreenTabCreation() const override { return false; }
 
  private:
   raw_ptr<Profile> profile_;
@@ -266,6 +284,9 @@ class AttemptOtpFillingToolTest : public testing::Test {
     ON_CALL(delegate_->mock_otp_service(), GetLoginContextOrigin())
         .WillByDefault(
             Return(url::Origin::Create(GURL("https://example.com"))));
+    ON_CALL(delegate_->mock_otp_service(), GetLoginContextFormOrigin())
+        .WillByDefault(
+            Return(url::Origin::Create(GURL("https://example.com"))));
     ON_CALL(delegate_->mock_otp_service(),
             GetLoginContextShouldUseStrongMatching())
         .WillByDefault(Return(false));
@@ -288,6 +309,7 @@ class AttemptOtpFillingToolTest : public testing::Test {
 
   autofill::ActorLoginContext CreateValidLoginContext() {
     return autofill::ActorLoginContext(
+        web_contents_->GetPrimaryMainFrame()->GetLastCommittedOrigin(),
         web_contents_->GetPrimaryMainFrame()->GetLastCommittedOrigin(),
         /*should_use_strong_matching=*/false,
         {{web_contents_->GetPrimaryMainFrame()->GetFrameTreeNodeId(), 1}});
@@ -730,9 +752,9 @@ TEST_F(AttemptOtpFillingToolTest,
     tool.Validate(validate_future.GetCallback());
     ASSERT_EQ(kOk, validate_future.Take()->code);
     SetupSuccessfulTimeOfUseValidation(tool, target);
-    TestFuture<ActionResultPtr> invoke_future;
+    TestFuture<ToolResult> invoke_future;
     tool.Invoke(invoke_future.GetCallback());
-    ASSERT_EQ(kOk, invoke_future.Take()->code);
+    ExpectOkResult(invoke_future.Take());
   }
 
   histogram_tester_.ExpectBucketCount(
@@ -766,6 +788,32 @@ TEST_F(AttemptOtpFillingToolTest, Invoke_DestroyedDuringLoginFlowVerification) {
       kAttemptOtpFillingToolHistogram,
       AttemptOtpFillingToolEvent::kCancelledDuringLoginFlowVerification, 1);
   histogram_tester_.ExpectTotalCount(kAttemptOtpFillingToolHistogram, 1);
+}
+
+// The tool passes the main frame origin where the login started and the login
+// form origin on to the verifier, each as its own argument.
+TEST_F(AttemptOtpFillingToolTest, Invoke_PassesLoginFormOriginToVerifier) {
+  const url::Origin context_origin =
+      url::Origin::Create(GURL("https://example.com"));
+  const url::Origin login_form_origin =
+      url::Origin::Create(GURL("https://login.example.com"));
+  ON_CALL(delegate().mock_otp_service(), GetLoginContextFormOrigin())
+      .WillByDefault(Return(login_form_origin));
+
+  auto verifier =
+      std::make_unique<testing::NiceMock<MockActorLoginFlowVerifier>>(
+          fake_affiliation_service_);
+  // Never replies, so the tool keeps waiting.
+  EXPECT_CALL(*verifier,
+              VerifyIsActorLoginFlow(_, _, _, testing::Optional(context_origin),
+                                     testing::Optional(login_form_origin), _, _,
+                                     _));
+  PageTarget target(gfx::Point(10, 10));
+  AttemptOtpFillingTool tool = CreateTool(
+      {target}, /*for_signin=*/true,
+      AttemptOtpFillingToolRequest::OtpType::kUnknown, std::move(verifier));
+  SetupSuccessfulTimeOfUseValidation(tool, target);
+  tool.Invoke(base::DoNothing());
 }
 
 // Destroying the tool during OTP retrieval records
@@ -993,10 +1041,10 @@ TEST_F(AttemptOtpFillingToolTest, Invoke_HappyPath) {
   base::HistogramTester histogram_tester;
   ukm::TestAutoSetUkmRecorder ukm_recorder;
 
-  TestFuture<ActionResultPtr> future;
+  TestFuture<ToolResult> future;
   tool.Invoke(future.GetCallback());
 
-  EXPECT_EQ(kOk, future.Take()->code);
+  ExpectOkResult(future.Take());
   histogram_tester_.ExpectBucketCount(
       kAttemptOtpFillingToolHistogram,
       AttemptOtpFillingToolEvent::kFillingOtpSuccess, 1);
@@ -1035,10 +1083,10 @@ TEST_F(AttemptOtpFillingToolTest,
                  AttemptOtpFillingToolRequest::OtpType::kEmail);
   SetupSuccessfulTimeOfUseValidation(tool, target);
 
-  TestFuture<ActionResultPtr> future;
+  TestFuture<ToolResult> future;
   tool.Invoke(future.GetCallback());
 
-  EXPECT_EQ(kOk, future.Take()->code);
+  ExpectOkResult(future.Take());
   histogram_tester_.ExpectBucketCount(
       kAttemptOtpFillingToolHistogram,
       AttemptOtpFillingToolEvent::kFillingOtpSuccess, 1);
@@ -1063,13 +1111,60 @@ TEST_F(AttemptOtpFillingToolTest, Invoke_ErrorFilling) {
   SetAutofillGmailOtpFillingEnabled(prefs(), true);
   SetupSuccessfulTimeOfUseValidation(tool, target);
 
-  TestFuture<ActionResultPtr> future;
+  TestFuture<ToolResult> future;
   tool.Invoke(future.GetCallback());
 
-  EXPECT_EQ(kOtpFillFailure, future.Take()->code);
+  ExpectErrorResult(future.Take(), kOtpFillFailure);
   histogram_tester_.ExpectBucketCount(
       kAttemptOtpFillingToolHistogram,
       AttemptOtpFillingToolEvent::kFillingOtpError, 1);
+}
+
+// `Invoke()` taints the page before filling the OTP into it.
+TEST_F(AttemptOtpFillingToolTest, Invoke_TaintsPageBeforeFilling) {
+  EXPECT_CALL(delegate().mock_otp_service(), ConsumeLoginContext())
+      .WillOnce(Return(CreateValidLoginContext()));
+  EXPECT_CALL(delegate().mock_otp_service(), RetrieveOtp)
+      .WillOnce(RunOnceCallback<5>(RetrievedOtp{.value = "123456"}));
+  EXPECT_CALL(delegate().mock_otp_service(), FillOtp(_, _, "123456", _))
+      .WillOnce([this](content::WebContents*,
+                       const std::vector<autofill::FieldGlobalId>&,
+                       const std::string&,
+                       base::OnceCallback<void(bool)> callback) {
+        EXPECT_TRUE(IsDocumentTainted(*web_contents_->GetPrimaryMainFrame()));
+        std::move(callback).Run(true);
+      });
+  PageTarget target(gfx::Point(10, 10));
+  AttemptOtpFillingTool tool = CreateTool({target});
+  SetAutofillGmailOtpFillingEnabled(prefs(), true);
+  SetupSuccessfulTimeOfUseValidation(tool, target);
+  EXPECT_FALSE(IsDocumentTainted(*web_contents_->GetPrimaryMainFrame()));
+
+  TestFuture<ToolResult> future;
+  tool.Invoke(future.GetCallback());
+
+  ExpectOkResult(future.Take());
+  EXPECT_TRUE(IsDocumentTainted(*web_contents_->GetPrimaryMainFrame()));
+}
+
+// `Invoke()` doesn't taint the page if it fails before filling.
+TEST_F(AttemptOtpFillingToolTest, Invoke_NoTaintIfNotFilled) {
+  EXPECT_CALL(delegate().mock_otp_service(), ConsumeLoginContext())
+      .WillOnce(Return(CreateValidLoginContext()));
+  EXPECT_CALL(delegate().mock_otp_service(), RetrieveOtp)
+      .WillOnce(RunOnceCallback<5>(base::unexpected(
+          one_time_tokens::OneTimeTokenRetrievalError::kSubscriptionExpired)));
+  EXPECT_CALL(delegate().mock_otp_service(), FillOtp).Times(0);
+  PageTarget target(gfx::Point(10, 10));
+  AttemptOtpFillingTool tool = CreateTool({target});
+  SetAutofillGmailOtpFillingEnabled(prefs(), true);
+  SetupSuccessfulTimeOfUseValidation(tool, target);
+
+  TestFuture<ToolResult> future;
+  tool.Invoke(future.GetCallback());
+
+  EXPECT_FALSE(future.Take().Ok());
+  EXPECT_FALSE(IsDocumentTainted(*web_contents_->GetPrimaryMainFrame()));
 }
 
 // Shared by the `Invoke_*_AllowPslMatching*` tests below. Invokes the tool and
@@ -1085,7 +1180,7 @@ void AttemptOtpFillingToolTest::InvokeAndExpectAllowPslMatching(
   SetAutofillGmailOtpFillingEnabled(prefs(), true);
   SetupSuccessfulTimeOfUseValidation(tool, target);
 
-  TestFuture<ActionResultPtr> future;
+  TestFuture<ToolResult> future;
   tool.Invoke(future.GetCallback());
   EXPECT_TRUE(future.Wait());
 }
@@ -1141,10 +1236,10 @@ TEST_F(AttemptOtpFillingToolTest,
   AttemptOtpFillingTool tool = CreateTool({target}, /*for_signin=*/false);
   SetupSuccessfulTimeOfUseValidation(tool, target);
 
-  TestFuture<ActionResultPtr> future;
+  TestFuture<ToolResult> future;
   tool.Invoke(future.GetCallback());
 
-  EXPECT_EQ(kOk, future.Take()->code);
+  ExpectOkResult(future.Take());
 }
 
 // Login flows bypass the confirmation dialog.
@@ -1163,10 +1258,10 @@ TEST_F(AttemptOtpFillingToolTest,
   AttemptOtpFillingTool tool = CreateTool({target}, /*for_signin=*/true);
   SetupSuccessfulTimeOfUseValidation(tool, target);
 
-  TestFuture<ActionResultPtr> future;
+  TestFuture<ToolResult> future;
   tool.Invoke(future.GetCallback());
 
-  EXPECT_EQ(kOk, future.Take()->code);
+  ExpectOkResult(future.Take());
 }
 
 struct RetrieveOtpErrorTestCase {
@@ -1195,12 +1290,13 @@ TEST_P(AttemptOtpFillingToolRetrieveOtpErrorTest, Invoke_RetrievalError) {
     AttemptOtpFillingTool tool = CreateTool({target});
     SetupSuccessfulTimeOfUseValidation(tool, target);
 
-    TestFuture<ActionResultPtr> future;
+    TestFuture<ToolResult> future;
     tool.Invoke(future.GetCallback());
 
-    ActionResultPtr action_result = future.Take();
-    EXPECT_EQ(test_case.expected_code, action_result->code);
-    EXPECT_EQ(test_case.expected_message, action_result->message);
+    ToolResult result = future.Take();
+    ExpectErrorResult(result, test_case.expected_code);
+    ASSERT_TRUE(result.error().has_value());
+    EXPECT_EQ(test_case.expected_message, result.error()->message);
   }
   histogram_tester_.ExpectUniqueSample(kAttemptOtpFillingToolHistogram,
                                        test_case.expected_event, 1);
@@ -1624,10 +1720,10 @@ TEST_F(AttemptOtpFillingToolTest, Invoke_NoTargetFrameWithOtpFound) {
   EXPECT_CALL(mock_tab(), GetContents()).WillRepeatedly(Return(nullptr));
   AttemptOtpFillingTool tool = CreateTool({PageTarget(gfx::Point(10, 10))});
 
-  TestFuture<ActionResultPtr> future;
+  TestFuture<ToolResult> future;
   tool.Invoke(future.GetCallback());
 
-  EXPECT_EQ(kOtpTargetFrameNotFound, future.Take()->code);
+  ExpectErrorResult(future.Take(), kOtpTargetFrameNotFound);
   histogram_tester_.ExpectBucketCount(
       kAttemptOtpFillingToolHistogram,
       AttemptOtpFillingToolEvent::kNoTargetFrameWithOtpFound, 1);
@@ -1661,6 +1757,7 @@ TEST_F(AttemptOtpFillingToolTest, Invoke_ActorLoginVerificationFailed) {
              const url::Origin& otp_frame_origin,
              const url::Origin& main_frame_origin,
              std::optional<url::Origin> context_origin,
+             std::optional<url::Origin> login_form_origin,
              bool should_use_strong_matching,
              base::OnceCallback<std::optional<autofill::ActorLoginContext>()>
                  consume_context_callback,
@@ -1686,10 +1783,10 @@ TEST_F(AttemptOtpFillingToolTest, Invoke_ActorLoginVerificationFailed) {
       AttemptOtpFillingToolRequest::OtpType::kUnknown, std::move(verifier));
   SetupSuccessfulTimeOfUseValidation(tool, target);
 
-  TestFuture<ActionResultPtr> future;
+  TestFuture<ToolResult> future;
   tool.Invoke(future.GetCallback());
 
-  EXPECT_EQ(kOtpUserDeclinedFillingConfirmation, future.Take()->code);
+  ExpectErrorResult(future.Take(), kOtpUserDeclinedFillingConfirmation);
   histogram_tester_.ExpectBucketCount(
       kAttemptOtpFillingToolHistogram,
       AttemptOtpFillingToolEvent::kGmailOtpConfirmationDeclinedByUser, 1);
@@ -1718,10 +1815,11 @@ TEST_F(AttemptOtpFillingToolTest, Invoke_InsecureBeforeFilling) {
   SetAutofillGmailOtpFillingEnabled(prefs(), true);
   SetupSuccessfulTimeOfUseValidation(tool, target);
 
-  TestFuture<ActionResultPtr> future;
+  TestFuture<ToolResult> future;
   tool.Invoke(future.GetCallback());
 
-  EXPECT_EQ(mojom::ActionResultCode::kOtpInsecureContext, future.Take()->code);
+  ExpectErrorResult(future.Take(),
+                    mojom::ActionResultCode::kOtpInsecureContext);
   histogram_tester_.ExpectBucketCount(
       kAttemptOtpFillingToolHistogram,
       AttemptOtpFillingToolEvent::kFormFillingNotSecureBeforeFilling, 1);
@@ -1750,11 +1848,11 @@ TEST_F(AttemptOtpFillingToolTest, Invoke_FormNotFoundBeforeFilling) {
   SetAutofillGmailOtpFillingEnabled(prefs(), true);
   SetupSuccessfulTimeOfUseValidation(tool, target);
 
-  TestFuture<ActionResultPtr> future;
+  TestFuture<ToolResult> future;
   tool.Invoke(future.GetCallback());
 
-  EXPECT_EQ(mojom::ActionResultCode::kFormFillingFieldNotFound,
-            future.Take()->code);
+  ExpectErrorResult(future.Take(),
+                    mojom::ActionResultCode::kFormFillingFieldNotFound);
   histogram_tester_.ExpectBucketCount(
       kAttemptOtpFillingToolHistogram,
       AttemptOtpFillingToolEvent::kFormNotFoundBeforeFilling, 1);
@@ -1787,10 +1885,10 @@ TEST_F(AttemptOtpFillingToolTest,
   AttemptOtpFillingTool tool = CreateTool({target}, /*for_signin=*/true);
   SetupSuccessfulTimeOfUseValidation(tool, target);
 
-  TestFuture<ActionResultPtr> future;
+  TestFuture<ToolResult> future;
   tool.Invoke(future.GetCallback());
 
-  EXPECT_EQ(mojom::ActionResultCode::kTabWentAway, future.Take()->code);
+  ExpectErrorResult(future.Take(), mojom::ActionResultCode::kTabWentAway);
   histogram_tester_.ExpectBucketCount(
       kAttemptOtpFillingToolHistogram,
       AttemptOtpFillingToolEvent::kTabNotAvailableBeforeFilling, 1);
@@ -1814,10 +1912,10 @@ TEST_F(AttemptOtpFillingToolTest, Invoke_DomNode_HappyPath) {
   SetAutofillGmailOtpFillingEnabled(prefs(), true);
   SetupSuccessfulTimeOfUseValidation(tool, target);
 
-  TestFuture<ActionResultPtr> future;
+  TestFuture<ToolResult> future;
   tool.Invoke(future.GetCallback());
 
-  EXPECT_EQ(kOk, future.Take()->code);
+  ExpectOkResult(future.Take());
 }
 
 TEST_F(AttemptOtpFillingToolTest, Invoke_NoLoginContextAvailable_Approved) {
@@ -1851,10 +1949,10 @@ TEST_F(AttemptOtpFillingToolTest, Invoke_NoLoginContextAvailable_Approved) {
   AttemptOtpFillingTool tool = CreateTool({target}, /*for_signin=*/true);
   SetupSuccessfulTimeOfUseValidation(tool, target);
 
-  TestFuture<ActionResultPtr> future;
+  TestFuture<ToolResult> future;
   tool.Invoke(future.GetCallback());
 
-  EXPECT_EQ(kOk, future.Take()->code);
+  ExpectOkResult(future.Take());
   histogram_tester_.ExpectBucketCount(
       kAttemptOtpFillingToolHistogram,
       AttemptOtpFillingToolEvent::kFillingOtpSuccess, 1);
@@ -1898,10 +1996,11 @@ TEST_F(AttemptOtpFillingToolTest, Invoke_ValidationFailsAfterConfirmation) {
   AttemptOtpFillingTool tool = CreateTool({target}, /*for_signin=*/true);
   SetupSuccessfulTimeOfUseValidation(tool, target);
 
-  TestFuture<ActionResultPtr> future;
+  TestFuture<ToolResult> future;
   tool.Invoke(future.GetCallback());
 
-  EXPECT_EQ(mojom::ActionResultCode::kOtpInsecureContext, future.Take()->code);
+  ExpectErrorResult(future.Take(),
+                    mojom::ActionResultCode::kOtpInsecureContext);
   histogram_tester_.ExpectUniqueSample(
       ValidateFormFillingContextHistogram("TimeOfUse"),
       autofill::FormFillingContextValidationResult::kSecure, 1);
@@ -1939,10 +2038,10 @@ TEST_F(AttemptOtpFillingToolTest, Invoke_NoLoginContextAvailable_Declined) {
     AttemptOtpFillingTool tool = CreateTool({target}, /*for_signin=*/true);
     SetupSuccessfulTimeOfUseValidation(tool, target);
 
-    TestFuture<ActionResultPtr> future;
+    TestFuture<ToolResult> future;
     tool.Invoke(future.GetCallback());
 
-    EXPECT_EQ(kOtpUserDeclinedFillingConfirmation, future.Take()->code);
+    ExpectErrorResult(future.Take(), kOtpUserDeclinedFillingConfirmation);
   }
   histogram_tester_.ExpectBucketCount(
       kAttemptOtpFillingToolHistogram,
@@ -1974,10 +2073,10 @@ TEST_F(AttemptOtpFillingToolTest,
   AttemptOtpFillingTool tool = CreateTool({target}, /*for_signin=*/true);
   SetupSuccessfulTimeOfUseValidation(tool, target);
 
-  TestFuture<ActionResultPtr> future;
+  TestFuture<ToolResult> future;
   tool.Invoke(future.GetCallback());
 
-  EXPECT_EQ(mojom::ActionResultCode::kOtpUnableToFill, future.Take()->code);
+  ExpectErrorResult(future.Take(), mojom::ActionResultCode::kOtpUnableToFill);
   histogram_tester_.ExpectBucketCount(
       kAttemptOtpFillingToolHistogram,
       AttemptOtpFillingToolEvent::kGmailOtpConfirmationResponseNotValid, 1);
@@ -2000,6 +2099,7 @@ TEST_F(AttemptOtpFillingToolTest, Invoke_FrameLostDuringVerification) {
               const url::Origin& otp_frame_origin,
               const url::Origin& main_frame_origin,
               std::optional<url::Origin> context_origin,
+              std::optional<url::Origin> login_form_origin,
               bool should_use_strong_matching,
               base::OnceCallback<std::optional<autofill::ActorLoginContext>()>
                   consume_context_callback,
@@ -2038,11 +2138,11 @@ TEST_F(AttemptOtpFillingToolTest, Invoke_FrameLostDuringVerification) {
         AttemptOtpFillingToolRequest::OtpType::kUnknown, std::move(verifier));
     SetupSuccessfulTimeOfUseValidation(tool, target);
 
-    TestFuture<ActionResultPtr> future;
+    TestFuture<ToolResult> future;
     tool.Invoke(future.GetCallback());
 
-    EXPECT_EQ(mojom::ActionResultCode::kOtpTargetFrameNotFound,
-              future.Take()->code);
+    ExpectErrorResult(future.Take(),
+                      mojom::ActionResultCode::kOtpTargetFrameNotFound);
   }
   histogram_tester_.ExpectBucketCount(
       kAttemptOtpFillingToolHistogram,
@@ -2070,10 +2170,10 @@ TEST_F(AttemptOtpFillingToolTest,
   AttemptOtpFillingTool tool = CreateTool({target}, /*for_signin=*/true);
   SetupSuccessfulTimeOfUseValidation(tool, target);
 
-  TestFuture<ActionResultPtr> future;
+  TestFuture<ToolResult> future;
   tool.Invoke(future.GetCallback());
 
-  EXPECT_EQ(mojom::ActionResultCode::kOtpUnableToFill, future.Take()->code);
+  ExpectErrorResult(future.Take(), mojom::ActionResultCode::kOtpUnableToFill);
   histogram_tester_.ExpectBucketCount(
       kAttemptOtpFillingToolHistogram,
       AttemptOtpFillingToolEvent::kGmailOtpConfirmationResponseNotValid, 1);
@@ -2106,9 +2206,9 @@ TEST_F(AttemptOtpFillingToolTest,
 
   SetupSuccessfulTimeOfUseValidation(tool, target);
 
-  TestFuture<ActionResultPtr> invoke_future;
+  TestFuture<ToolResult> invoke_future;
   tool.Invoke(invoke_future.GetCallback());
-  EXPECT_EQ(kOk, invoke_future.Take()->code);
+  ExpectOkResult(invoke_future.Take());
 
   histogram_tester_.ExpectBucketCount(
       kAttemptOtpFillingToolHistogram,

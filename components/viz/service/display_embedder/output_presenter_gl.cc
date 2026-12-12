@@ -50,11 +50,6 @@ void OutputPresenterGL::InitializeCapabilities(
 #if BUILDFLAG(IS_ANDROID)
   capabilities->supports_dynamic_frame_buffer_allocation = true;
 #endif
-  // MakeCurrent needs to be called if the platform can not rely on kernel (GPU
-  // fences) to sync. In configurations like this, the Presenter commonly waits
-  // on CPU for GPU to finish with a (EGL) fence + a worker thread.
-  capabilities->present_requires_make_current =
-      !presenter_->SupportsPlaneGpuFences();
 
   // TODO(crbug.com/40141277): only add supported formats base on
   // platform, driver, etc.
@@ -148,6 +143,8 @@ void OutputPresenterGL::ScheduleOverlayPlane(
 #if BUILDFLAG(IS_ANDROID)
   overlay_plane_data.desired_brightness_ratio =
       overlay_plane_candidate.desired_brightness_ratio;
+  overlay_plane_data.protected_video_type =
+      overlay_plane_candidate.protected_video_type;
 #endif
   presenter_->ScheduleOverlayPlane(std::move(overlay_image),
                                    std::move(acquire_fence),

@@ -89,6 +89,7 @@
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_delegate.h"
 #include "ui/wm/core/coordinate_conversion.h"
+#include "ui/wm/core/cursor_manager.h"
 
 using session_manager::SessionState;
 
@@ -190,8 +191,8 @@ void AshTestBase::SetUp() {
     init_params.post_subsystems_teardown_callback = base::BindOnce(
         &AshTestBase::OnSubsystemsTornDown, base::Unretained(this));
   }
-  ash_test_helper_ = std::make_unique<AshTestHelper>(
-      test_context_factories_->GetContextFactory());
+  init_params.context_factory = test_context_factories_->GetContextFactory();
+  ash_test_helper_ = std::make_unique<AshTestHelper>();
   ash_test_helper_->SetUp(std::move(init_params));
 
   // Call `StabilizeUI()` after the user session is activated (if any) in the

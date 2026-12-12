@@ -120,6 +120,9 @@ BASE_FEATURE(kActorBindCreatedTabToTask, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kGlicActorSkipScreenshot, base::FEATURE_DISABLED_BY_DEFAULT);
 
+BASE_FEATURE(kGlicActorWithholdEnterpriseBlockedObservations,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
 BASE_FEATURE(kActorRestartObservationDelayControllerOnNavigate,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
@@ -160,14 +163,14 @@ const base::FeatureParam<base::TimeDelta> kActorGetPointerToolIdleLimit{
     &kActorGetPointerTool, "idle_limit", base::Seconds(15)};
 const base::FeatureParam<int> kActorGetPointerToolMaxResults{
     &kActorGetPointerTool, "max_results", 1};
-const base::FeatureParam<bool> kActorGetPointerToolIncludeNodeIdentity{
-    &kActorGetPointerTool, "include_node_identity", false};
 const base::FeatureParam<base::TimeDelta> kActorGetPointerToolCaptureTimeout{
     &kActorGetPointerTool, "capture_timeout", base::Seconds(3)};
-const base::FeatureParam<bool> kActorGetPointerToolUseSelection{
-    &kActorGetPointerTool, "use_selection", false};
-const base::FeatureParam<bool> kActorGetPointerToolShowMark{
-    &kActorGetPointerTool, "show_mark", false};
+const base::FeatureParam<bool> kActorGetPointerToolSpeechCapture{
+    &kActorGetPointerTool, "speech_capture", false};
+const base::FeatureParam<base::TimeDelta> kActorGetPointerToolSpeechLag{
+    &kActorGetPointerTool, "speech_lag", base::Milliseconds(400)};
+const base::FeatureParam<int> kActorGetPointerToolMaxSnapshots{
+    &kActorGetPointerTool, "max_snapshots", 3};
 
 BASE_FEATURE(kGlicActorFileUploadTool, base::FEATURE_DISABLED_BY_DEFAULT);
 
@@ -182,6 +185,11 @@ const base::FeatureParam<std::string> kGlicActorFileUploadToolCredentialedHosts{
     &kGlicActorFileUploadTool, "credentialed_hosts",
     "contribution.usercontent.google.com,"
     "contribution-autopush.usercontent.corp.google.com"};
+
+BASE_FEATURE(kGlicActorFileUploadToolCredentialedHostsOnly,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
+BASE_FEATURE(kGlicActorBlockFilePicker, base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kGlicActorTransientTasks, base::FEATURE_DISABLED_BY_DEFAULT);
 const base::FeatureParam<bool> kGlicActorTransientTasksForceTransient{
@@ -276,11 +284,20 @@ const base::FeatureParam<bool> kActorBundleSameDocumentNavigationIsBoundary{
     &kActorStabilizeOncePerBundle, "same_document_navigation_is_boundary",
     true};
 
+const base::FeatureParam<base::TimeDelta> kActorBundleInterActionDelay{
+    &kActorStabilizeOncePerBundle, "inter_action_delay", base::TimeDelta()};
+
 // Experiment with different tool execution delays and timeouts for Actor.
 BASE_FEATURE(kActorPageToolTimeout, base::FEATURE_ENABLED_BY_DEFAULT);
 
 const base::FeatureParam<base::TimeDelta> kActorPageToolTimeoutParam{
     &kActorPageToolTimeout, "actor-page-tool-timeout", base::Seconds(30)};
+
+BASE_FEATURE(kActorNavigateToolTimeout, base::FEATURE_ENABLED_BY_DEFAULT);
+
+const base::FeatureParam<base::TimeDelta> kActorNavigateToolTimeoutParam{
+    &kActorNavigateToolTimeout, "actor-navigate-tool-timeout",
+    base::Seconds(30)};
 
 BASE_FEATURE(kActorClickDelay, base::FEATURE_ENABLED_BY_DEFAULT);
 
@@ -302,5 +319,7 @@ BASE_FEATURE_PARAM(base::TimeDelta,
                    kActorOffscreenFrameInterval,
                    &kActorThrottleOffscreenFrameRate,
                    base::Milliseconds(60));
+
+BASE_FEATURE(kActorTaskViewerDebugUI, base::FEATURE_DISABLED_BY_DEFAULT);
 
 }  // namespace actor

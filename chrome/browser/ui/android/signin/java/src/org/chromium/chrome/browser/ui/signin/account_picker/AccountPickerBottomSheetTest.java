@@ -12,6 +12,7 @@ import static androidx.test.espresso.assertion.ViewAssertions.matches;
 import static androidx.test.espresso.intent.Intents.intended;
 import static androidx.test.espresso.intent.Intents.intending;
 import static androidx.test.espresso.intent.matcher.IntentMatchers.hasAction;
+import static androidx.test.espresso.intent.matcher.IntentMatchers.hasExtra;
 import static androidx.test.espresso.intent.matcher.IntentMatchers.hasExtraWithKey;
 import static androidx.test.espresso.intent.matcher.IntentMatchers.hasPackage;
 import static androidx.test.espresso.matcher.ViewMatchers.Visibility.GONE;
@@ -44,6 +45,7 @@ import static org.mockito.Mockito.when;
 
 import static org.chromium.base.test.transit.MoreViewMatchers.isDescendantOf;
 import static org.chromium.base.test.transit.ViewElement.displayingAtLeastOption;
+import static org.chromium.base.test.transit.ViewElement.expectDisabledOption;
 import static org.chromium.base.test.transit.ViewFinder.waitForView;
 import static org.chromium.ui.test.util.MockitoHelper.doCallback;
 import static org.chromium.ui.test.util.ViewUtils.clickOnClickableSpan;
@@ -52,6 +54,7 @@ import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Intent;
 import android.graphics.Rect;
+import android.provider.Browser;
 import android.text.TextUtils;
 import android.view.View;
 
@@ -63,7 +66,9 @@ import androidx.test.espresso.intent.rule.IntentsRule;
 import androidx.test.filters.LargeTest;
 import androidx.test.filters.MediumTest;
 
+import org.hamcrest.Description;
 import org.hamcrest.Matcher;
+import org.hamcrest.TypeSafeMatcher;
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
@@ -81,6 +86,7 @@ import org.mockito.quality.Strictness;
 import org.chromium.base.Callback;
 import org.chromium.base.DeviceInfo;
 import org.chromium.base.FeatureOverrides;
+import org.chromium.base.IntentUtils;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.params.ParameterAnnotations.ClassParameter;
 import org.chromium.base.test.params.ParameterAnnotations.UseRunnerDelegate;
@@ -94,6 +100,8 @@ import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.base.test.util.Restriction;
+import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider.CustomTabsUiType;
+import org.chromium.chrome.browser.customtabs.CustomTabsIntentUtils;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
@@ -256,6 +264,7 @@ public class AccountPickerBottomSheetTest {
         when(mSigninManagerMock.extractDomainName(TestAccounts.ACCOUNT1.getEmail()))
                 .thenReturn(DOMAIN1);
         when(mSigninManagerMock.isSigninAllowed()).thenReturn(true);
+        when(mSigninManagerMock.canAddAccount()).thenReturn(true);
         // TODO(crbug.com/469772349): Use real implementation instead of stubbing
         // AccountPickerDelegate.
         when(mAccountPickerDelegateMock.getSigninFlowVariant()).thenReturn(FlowVariant.OTHER);
@@ -563,6 +572,32 @@ public class AccountPickerBottomSheetTest {
         waitForView(withText(R.string.signin_add_account_to_device));
         onView(withId(R.id.account_picker_selected_account)).check(matches(not(isDisplayed())));
         onView(withId(R.id.account_picker_dismiss_button)).check(matches(not(isDisplayed())));
+    }
+
+    @Test
+    @MediumTest
+    public void testAddAccountRowDisabledWhenAddingBlocked() {
+        when(mSigninManagerMock.canAddAccount()).thenReturn(false);
+        final var accountConsistencyHistogram =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecords(
+                                "Signin.AccountConsistencyPromoAction",
+                                AccountConsistencyPromoAction.SHOWN)
+                        .build();
+        buildAndShowCollapsedThenExpandedBottomSheet();
+
+        // isDisplayed() disambiguates from the same text in a hidden ViewFlipper child.
+        // expectDisabledOption() waits for the row and checks that it's disabled.
+        waitForView(
+                        allOf(withText(R.string.signin_add_account_to_device), isDisplayed()),
+                        expectDisabledOption())
+                .click();
+
+        // A tap on the disabled row doesn't start the add-account flow.
+        accountConsistencyHistogram.assertExpected();
+        // The row says why it's disabled.
+        onView(withText(R.string.signin_add_account_to_device_disabled_by_administrator))
+                .check(matches(isDisplayed()));
     }
 
     @Test
@@ -2078,7 +2113,22 @@ public class AccountPickerBottomSheetTest {
                 allOf(
                         hasAction(Intent.ACTION_VIEW),
                         hasPackage(mActivityTestRule.getActivity().getPackageName()),
-                        hasExtraWithKey(CustomTabsIntent.EXTRA_SESSION));
+                        hasExtraWithKey(CustomTabsIntent.EXTRA_SESSION),
+                        hasExtra(CustomTabsIntentUtils.EXTRA_UI_TYPE, CustomTabsUiType.INFO_PAGE),
+                        hasExtra(
+                                Browser.EXTRA_APPLICATION_ID,
+                                mActivityTestRule.getActivity().getPackageName()),
+                        new TypeSafeMatcher<Intent>() {
+                            @Override
+                            protected boolean matchesSafely(Intent intent) {
+                                return IntentUtils.isTrustedIntentFromSelf(intent);
+                            }
+
+                            @Override
+                            public void describeTo(Description description) {
+                                description.appendText("is trusted intent from self");
+                            }
+                        });
         intending(customTabIntentMatcher)
                 .respondWith(new Instrumentation.ActivityResult(Activity.RESULT_OK, null));
 

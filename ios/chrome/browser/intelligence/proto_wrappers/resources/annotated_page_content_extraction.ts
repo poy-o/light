@@ -4,10 +4,10 @@
 
 import {HAS_BEEN_PASSWORD_SYMBOL} from '//components/autofill/ios/form_util/resources/fill_constants.js';
 import {safeOwnerDocument} from '//components/autofill/ios/form_util/resources/unique_node_id.js';
-import {APC_NODE_DEPTH_COST, getRemoteFrameRemoteToken, NONCE_ATTR} from '//ios/chrome/browser/intelligence/proto_wrappers/resources/common.js';
+import {APC_NODE_DEPTH_COST, ApcCrashPhase, getRemoteFrameRemoteToken, NONCE_ATTR, setApcCrashPhase} from '//ios/chrome/browser/intelligence/proto_wrappers/resources/common.js';
 import {getNodeId, getOrCreateNodeId} from '//ios/chrome/browser/intelligence/proto_wrappers/resources/dom_node_ids.js';
-import {AxRole, FormControlType, PageContentAnchorRel, PageContentAnnotatedRole, PageContentAttributeType, PageContentClickabilityReason, PageContentCssPosition, PageContentInteractionDisabledReason, PageContentMediaType, PageContentRedactionDecision, PageContentTableRowType, PageContentTextSize} from '//ios/chrome/browser/intelligence/proto_wrappers/resources/page_content_types.js';
-import type {PageContent, PageContentAttributes, PageContentFormControlData, PageContentFormData, PageContentFrameData, PageContentFrameInteractionInfo, PageContentGeometry, PageContentMediaData, PageContentNode, PageContentNodeInteractionInfo, PageContentPageInteractionInfo, PageContentScrollerInfo, PageContentTableData, Point, Rect} from '//ios/chrome/browser/intelligence/proto_wrappers/resources/page_content_types.js';
+import {AxRole, FormControlType, PageContentAnchorRel, PageContentAnnotatedRole, PageContentAriaAutocomplete, PageContentAttributeType, PageContentClickabilityReason, PageContentCssPosition, PageContentInteractionDisabledReason, PageContentMediaType, PageContentRedactionDecision, PageContentTableRowType, PageContentTextSize} from '//ios/chrome/browser/intelligence/proto_wrappers/resources/page_content_types.js';
+import type {PageContent, PageContentAttributes, PageContentFormControlData, PageContentFormData, PageContentFrameData, PageContentFrameInteractionInfo, PageContentGeometry, PageContentMediaData, PageContentNode, PageContentNodeInteractionInfo, PageContentPageInteractionInfo, PageContentRangeData, PageContentScrollerInfo, PageContentTableData, Point, Rect} from '//ios/chrome/browser/intelligence/proto_wrappers/resources/page_content_types.js';
 
 // TODO(crbug.com/504261632): Report metrics from here down to the native
 // browser side so they can be uma-reported.
@@ -51,6 +51,10 @@ const tabIndexGetter =
     Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'tabIndex')?.get;
 const shadowRootGetter =
     Object.getOwnPropertyDescriptor(Element.prototype, 'shadowRoot')?.get;
+const ariaLabelledByElementsGetter =
+    Object
+        .getOwnPropertyDescriptor(Element.prototype, 'ariaLabelledByElements')
+        ?.get;
 const tableCaptionGetter =
     Object.getOwnPropertyDescriptor(HTMLTableElement.prototype, 'caption')?.get;
 
@@ -146,6 +150,17 @@ function safeGetAttribute(element: Element, name: string): string|null {
 // `Element` prototype to prevent clobbering.
 function safeShadowRoot(element: Element): ShadowRoot|null {
   return shadowRootGetter ? shadowRootGetter.call(element) : element.shadowRoot;
+}
+
+// Returns the equivalent of `element.ariaLabelledByElements` by calling the
+// `Element` prototype getter directly to prevent DOM clobbering. Returns null
+// if the property is unsupported, unset, or not an array.
+function safeAriaLabelledByElements(element: Element): readonly Element[]|null {
+  if (!ariaLabelledByElementsGetter) {
+    return null;
+  }
+  const result = ariaLabelledByElementsGetter.call(element);
+  return Array.isArray(result) ? result : null;
 }
 
 // Returns the equivalent of `element.hasAttribute(name)` but directly calls the
@@ -551,19 +566,13 @@ const ATTR_VALUE_CURSOR_AUTO = 'auto';
 const ATTR_VALUE_CURSOR_NOT_ALLOWED = 'not-allowed';
 const ATTR_VALUE_CURSOR_POINTER = 'pointer';
 const ATTR_VALUE_POINTER_EVENTS_NONE = 'none';
-const ATTR_VALUE_ROLE_BUTTON = 'button';
-const ATTR_VALUE_ROLE_LINK = 'link';
 const ATTR_VALUE_ROLE_CHECKBOX = 'checkbox';
-const ATTR_VALUE_ROLE_MENUITEM = 'menuitem';
 const ATTR_VALUE_ROLE_MENUITEMCHECKBOX = 'menuitemcheckbox';
 const ATTR_VALUE_ROLE_MENUITEMRADIO = 'menuitemradio';
-const ATTR_VALUE_ROLE_OPTION = 'option';
 const ATTR_VALUE_ROLE_RADIO = 'radio';
 const ATTR_VALUE_ROLE_SWITCH = 'switch';
-const ATTR_VALUE_ROLE_TAB = 'tab';
 const ATTR_VALUE_ROLE_SEARCHBOX = 'searchbox';
 const ATTR_VALUE_ROLE_TEXTBOX = 'textbox';
-const ATTR_VALUE_ROLE_COMBOBOX = 'combobox';
 const ATTR_VALUE_ROLE_BANNER = 'banner';
 const ATTR_VALUE_ROLE_NAVIGATION = 'navigation';
 const ATTR_VALUE_ROLE_SEARCH = 'search';
@@ -572,8 +581,6 @@ const ATTR_VALUE_ROLE_ARTICLE = 'article';
 const ATTR_VALUE_ROLE_REGION = 'region';
 const ATTR_VALUE_ROLE_COMPLEMENTARY = 'complementary';
 const ATTR_VALUE_ROLE_CONTENT_INFO = 'contentinfo';
-const ATTR_VALUE_ROLE_NONE = 'none';
-const ATTR_VALUE_ROLE_PRESENTATION = 'presentation';
 
 // Style values.
 const ATTR_POSITION_ABSOLUTE = 'absolute';
@@ -591,7 +598,6 @@ const ATTR_DISPLAY_TABLE_HEADER_GROUP = 'table-header-group';
 const ATTR_DISPLAY_TABLE_FOOTER_GROUP = 'table-footer-group';
 const ATTR_DISPLAY_TABLE_ROW_GROUP = 'table-row-group';
 const ATTR_DISPLAY_TABLE_CAPTION = 'table-caption';
-const ATTR_VISIBILITY_HIDDEN = 'hidden';
 const ATTR_VISIBILITY_VISIBLE = 'visible';
 const ATTR_TRANSFORM_UPPERCASE = 'uppercase';
 const ATTR_TRANSFORM_LOWERCASE = 'lowercase';
@@ -602,18 +608,27 @@ const ATTR_MASKING_SQUARE = 'square';
 const ATTR_WHITESPACE_NORMAL = 'normal';
 const ATTR_WHITESPACE_NOWRAP = 'nowrap';
 
-// Set of AxRoles that imply interactivity.
+// Set of AxRoles that imply interactivity (matching concrete ARIA roles in
+// Blink's `ui::IsClickable()`).
 const INTERACTIVE_AX_ROLES = new Set([
   AxRole.AX_ROLE_BUTTON,
   AxRole.AX_ROLE_LINK,
   AxRole.AX_ROLE_CHECK_BOX,
+  AxRole.AX_ROLE_DOC_BACK_LINK,
+  AxRole.AX_ROLE_DOC_BIBLIO_REF,
+  AxRole.AX_ROLE_DOC_GLOSS_REF,
+  AxRole.AX_ROLE_DOC_NOTE_REF,
+  AxRole.AX_ROLE_LIST_BOX,
+  AxRole.AX_ROLE_LIST_BOX_OPTION,
   AxRole.AX_ROLE_MENU_ITEM,
   AxRole.AX_ROLE_MENU_ITEM_CHECK_BOX,
   AxRole.AX_ROLE_MENU_ITEM_RADIO,
-  AxRole.AX_ROLE_LIST_BOX_OPTION,
   AxRole.AX_ROLE_RADIO_BUTTON,
+  AxRole.AX_ROLE_SEARCH_BOX,
+  AxRole.AX_ROLE_SPIN_BUTTON,
   AxRole.AX_ROLE_SWITCH,
   AxRole.AX_ROLE_TAB,
+  AxRole.AX_ROLE_TEXT_FIELD,
 ]);
 
 const BASIC_CONTENT_ATTRIBUTES: PageContentAttributes = {
@@ -642,6 +657,7 @@ const SECOND_TO_MS_RATIO = 1000;
 
 // ARIA Constants.
 const ARIA_LABELLEDBY = 'aria-labelledby';
+const ARIA_LABELEDBY = 'aria-labeledby';
 const ARIA_LABEL = 'aria-label';
 // Regex used to split aria strings.
 const SPACE_SEPARATOR = /\s+/;
@@ -760,6 +776,143 @@ function getAnnotatedRoleForAriaRole(ariaRoleAttr: string):
   return undefined;
 }
 
+// Concrete ARIA role mappings matching Blink's `AriaRoleToInternalRole()`
+// generated from `third_party/blink/renderer/core/html/aria_properties.json5`.
+const ARIA_ROLE_TO_AX_ROLE: ReadonlyMap<string, AxRole> = new Map([
+  ['alert', AxRole.AX_ROLE_ALERT],
+  ['alertdialog', AxRole.AX_ROLE_ALERT_DIALOG],
+  ['application', AxRole.AX_ROLE_APPLICATION],
+  ['article', AxRole.AX_ROLE_ARTICLE],
+  ['banner', AxRole.AX_ROLE_BANNER],
+  ['blockquote', AxRole.AX_ROLE_BLOCKQUOTE],
+  ['button', AxRole.AX_ROLE_BUTTON],
+  ['caption', AxRole.AX_ROLE_CAPTION],
+  ['cell', AxRole.AX_ROLE_CELL],
+  ['checkbox', AxRole.AX_ROLE_CHECK_BOX],
+  ['code', AxRole.AX_ROLE_CODE],
+  ['columnheader', AxRole.AX_ROLE_COLUMN_HEADER],
+  ['combobox', AxRole.AX_ROLE_COMBO_BOX_GROUPING],
+  ['comment', AxRole.AX_ROLE_COMMENT],
+  ['complementary', AxRole.AX_ROLE_COMPLEMENTARY],
+  ['contentinfo', AxRole.AX_ROLE_CONTENT_INFO],
+  ['definition', AxRole.AX_ROLE_DEFINITION],
+  ['deletion', AxRole.AX_ROLE_CONTENT_DELETION],
+  ['dialog', AxRole.AX_ROLE_DIALOG],
+  ['directory', AxRole.AX_ROLE_LIST],
+  ['doc-abstract', AxRole.AX_ROLE_DOC_ABSTRACT],
+  ['doc-acknowledgments', AxRole.AX_ROLE_DOC_ACKNOWLEDGMENTS],
+  ['doc-afterword', AxRole.AX_ROLE_DOC_AFTERWORD],
+  ['doc-appendix', AxRole.AX_ROLE_DOC_APPENDIX],
+  ['doc-backlink', AxRole.AX_ROLE_DOC_BACK_LINK],
+  ['doc-biblioentry', AxRole.AX_ROLE_DOC_BIBLIO_ENTRY],
+  ['doc-bibliography', AxRole.AX_ROLE_DOC_BIBLIOGRAPHY],
+  ['doc-biblioref', AxRole.AX_ROLE_DOC_BIBLIO_REF],
+  ['doc-chapter', AxRole.AX_ROLE_DOC_CHAPTER],
+  ['doc-colophon', AxRole.AX_ROLE_DOC_COLOPHON],
+  ['doc-conclusion', AxRole.AX_ROLE_DOC_CONCLUSION],
+  ['doc-cover', AxRole.AX_ROLE_DOC_COVER],
+  ['doc-credit', AxRole.AX_ROLE_DOC_CREDIT],
+  ['doc-credits', AxRole.AX_ROLE_DOC_CREDITS],
+  ['doc-dedication', AxRole.AX_ROLE_DOC_DEDICATION],
+  ['doc-endnote', AxRole.AX_ROLE_DOC_ENDNOTE],
+  ['doc-endnotes', AxRole.AX_ROLE_DOC_ENDNOTES],
+  ['doc-epigraph', AxRole.AX_ROLE_DOC_EPIGRAPH],
+  ['doc-epilogue', AxRole.AX_ROLE_DOC_EPILOGUE],
+  ['doc-errata', AxRole.AX_ROLE_DOC_ERRATA],
+  ['doc-example', AxRole.AX_ROLE_DOC_EXAMPLE],
+  ['doc-footnote', AxRole.AX_ROLE_DOC_FOOTNOTE],
+  ['doc-foreword', AxRole.AX_ROLE_DOC_FOREWORD],
+  ['doc-glossary', AxRole.AX_ROLE_DOC_GLOSSARY],
+  ['doc-glossref', AxRole.AX_ROLE_DOC_GLOSS_REF],
+  ['doc-index', AxRole.AX_ROLE_DOC_INDEX],
+  ['doc-introduction', AxRole.AX_ROLE_DOC_INTRODUCTION],
+  ['doc-noteref', AxRole.AX_ROLE_DOC_NOTE_REF],
+  ['doc-notice', AxRole.AX_ROLE_DOC_NOTICE],
+  ['doc-pagebreak', AxRole.AX_ROLE_DOC_PAGE_BREAK],
+  ['doc-pagefooter', AxRole.AX_ROLE_DOC_PAGE_FOOTER],
+  ['doc-pageheader', AxRole.AX_ROLE_DOC_PAGE_HEADER],
+  ['doc-pagelist', AxRole.AX_ROLE_DOC_PAGE_LIST],
+  ['doc-part', AxRole.AX_ROLE_DOC_PART],
+  ['doc-preface', AxRole.AX_ROLE_DOC_PREFACE],
+  ['doc-prologue', AxRole.AX_ROLE_DOC_PROLOGUE],
+  ['doc-pullquote', AxRole.AX_ROLE_DOC_PULLQUOTE],
+  ['doc-qna', AxRole.AX_ROLE_DOC_QNA],
+  ['doc-subtitle', AxRole.AX_ROLE_DOC_SUBTITLE],
+  ['doc-tip', AxRole.AX_ROLE_DOC_TIP],
+  ['doc-toc', AxRole.AX_ROLE_DOC_TOC],
+  ['document', AxRole.AX_ROLE_DOCUMENT],
+  ['emphasis', AxRole.AX_ROLE_EMPHASIS],
+  ['feed', AxRole.AX_ROLE_FEED],
+  ['figure', AxRole.AX_ROLE_FIGURE],
+  ['form', AxRole.AX_ROLE_FORM],
+  ['generic', AxRole.AX_ROLE_GENERIC_CONTAINER],
+  ['graphics-document', AxRole.AX_ROLE_GRAPHICS_DOCUMENT],
+  ['graphics-object', AxRole.AX_ROLE_GRAPHICS_OBJECT],
+  ['graphics-symbol', AxRole.AX_ROLE_GRAPHICS_SYMBOL],
+  ['grid', AxRole.AX_ROLE_GRID],
+  ['gridcell', AxRole.AX_ROLE_GRID_CELL],
+  ['group', AxRole.AX_ROLE_GROUP],
+  ['heading', AxRole.AX_ROLE_HEADING],
+  ['image', AxRole.AX_ROLE_IMAGE],
+  ['img', AxRole.AX_ROLE_IMAGE],
+  ['insertion', AxRole.AX_ROLE_CONTENT_INSERTION],
+  ['link', AxRole.AX_ROLE_LINK],
+  ['list', AxRole.AX_ROLE_LIST],
+  ['listbox', AxRole.AX_ROLE_LIST_BOX],
+  ['listitem', AxRole.AX_ROLE_LIST_ITEM],
+  ['log', AxRole.AX_ROLE_LOG],
+  ['main', AxRole.AX_ROLE_MAIN],
+  ['mark', AxRole.AX_ROLE_MARK],
+  ['marquee', AxRole.AX_ROLE_MARQUEE],
+  ['math', AxRole.AX_ROLE_MATH],
+  ['menu', AxRole.AX_ROLE_MENU],
+  ['menubar', AxRole.AX_ROLE_MENU_BAR],
+  ['menuitem', AxRole.AX_ROLE_MENU_ITEM],
+  ['menuitemcheckbox', AxRole.AX_ROLE_MENU_ITEM_CHECK_BOX],
+  ['menuitemradio', AxRole.AX_ROLE_MENU_ITEM_RADIO],
+  ['meter', AxRole.AX_ROLE_METER],
+  ['navigation', AxRole.AX_ROLE_NAVIGATION],
+  ['none', AxRole.AX_ROLE_NONE],
+  ['note', AxRole.AX_ROLE_NOTE],
+  ['option', AxRole.AX_ROLE_LIST_BOX_OPTION],
+  ['paragraph', AxRole.AX_ROLE_PARAGRAPH],
+  ['presentation', AxRole.AX_ROLE_NONE],
+  ['progressbar', AxRole.AX_ROLE_PROGRESS_INDICATOR],
+  ['radio', AxRole.AX_ROLE_RADIO_BUTTON],
+  ['radiogroup', AxRole.AX_ROLE_RADIO_GROUP],
+  ['region', AxRole.AX_ROLE_REGION],
+  ['row', AxRole.AX_ROLE_ROW],
+  ['rowgroup', AxRole.AX_ROLE_ROW_GROUP],
+  ['rowheader', AxRole.AX_ROLE_ROW_HEADER],
+  ['scrollbar', AxRole.AX_ROLE_SCROLL_BAR],
+  ['search', AxRole.AX_ROLE_SEARCH],
+  ['searchbox', AxRole.AX_ROLE_SEARCH_BOX],
+  ['sectionfooter', AxRole.AX_ROLE_SECTION_FOOTER],
+  ['sectionheader', AxRole.AX_ROLE_SECTION_HEADER],
+  ['separator', AxRole.AX_ROLE_SPLITTER],
+  ['slider', AxRole.AX_ROLE_SLIDER],
+  ['spinbutton', AxRole.AX_ROLE_SPIN_BUTTON],
+  ['status', AxRole.AX_ROLE_STATUS],
+  ['strong', AxRole.AX_ROLE_STRONG],
+  ['subscript', AxRole.AX_ROLE_SUBSCRIPT],
+  ['suggestion', AxRole.AX_ROLE_SUGGESTION],
+  ['superscript', AxRole.AX_ROLE_SUPERSCRIPT],
+  ['switch', AxRole.AX_ROLE_SWITCH],
+  ['tab', AxRole.AX_ROLE_TAB],
+  ['table', AxRole.AX_ROLE_TABLE],
+  ['tablist', AxRole.AX_ROLE_TAB_LIST],
+  ['tabpanel', AxRole.AX_ROLE_TAB_PANEL],
+  ['term', AxRole.AX_ROLE_TERM],
+  ['textbox', AxRole.AX_ROLE_TEXT_FIELD],
+  ['time', AxRole.AX_ROLE_TIME],
+  ['timer', AxRole.AX_ROLE_TIMER],
+  ['toolbar', AxRole.AX_ROLE_TOOLBAR],
+  ['tooltip', AxRole.AX_ROLE_TOOLTIP],
+  ['tree', AxRole.AX_ROLE_TREE],
+  ['treegrid', AxRole.AX_ROLE_TREE_GRID],
+  ['treeitem', AxRole.AX_ROLE_TREE_ITEM],
+]);
+
 /**
  * Maps an ARIA role attribute value to its corresponding AxRole enum.
  *
@@ -770,51 +923,20 @@ function getAXRoleForAriaRole(roleString: string): AxRole {
   const roles = roleString.trim().split(SPACE_SEPARATOR);
 
   for (const role of roles) {
-    switch (role.toLowerCase()) {
-      case ATTR_VALUE_ROLE_BANNER:
-        return AxRole.AX_ROLE_BANNER;
-      case ATTR_VALUE_ROLE_BUTTON:
-        return AxRole.AX_ROLE_BUTTON;
-      case ATTR_VALUE_ROLE_CHECKBOX:
-        return AxRole.AX_ROLE_CHECK_BOX;
-      case ATTR_VALUE_ROLE_LINK:
-        return AxRole.AX_ROLE_LINK;
-      case ATTR_VALUE_ROLE_MENUITEM:
-        return AxRole.AX_ROLE_MENU_ITEM;
-      case ATTR_VALUE_ROLE_MENUITEMCHECKBOX:
-        return AxRole.AX_ROLE_MENU_ITEM_CHECK_BOX;
-      case ATTR_VALUE_ROLE_MENUITEMRADIO:
-        return AxRole.AX_ROLE_MENU_ITEM_RADIO;
-      case ATTR_VALUE_ROLE_OPTION:
-        return AxRole.AX_ROLE_LIST_BOX_OPTION;
-      case ATTR_VALUE_ROLE_RADIO:
-        return AxRole.AX_ROLE_RADIO_BUTTON;
-      case ATTR_VALUE_ROLE_SWITCH:
-        return AxRole.AX_ROLE_SWITCH;
-      case ATTR_VALUE_ROLE_TAB:
-        return AxRole.AX_ROLE_TAB;
-      case ATTR_VALUE_ROLE_NAVIGATION:
-        return AxRole.AX_ROLE_NAVIGATION;
-      case ATTR_VALUE_ROLE_SEARCH:
-        return AxRole.AX_ROLE_SEARCH;
-      case ATTR_VALUE_ROLE_MAIN:
-        return AxRole.AX_ROLE_MAIN;
-      case ATTR_VALUE_ROLE_ARTICLE:
-        return AxRole.AX_ROLE_ARTICLE;
-      case ATTR_VALUE_ROLE_REGION:
-        return AxRole.AX_ROLE_REGION;
-      case ATTR_VALUE_ROLE_COMPLEMENTARY:
-        return AxRole.AX_ROLE_COMPLEMENTARY;
-      case ATTR_VALUE_ROLE_CONTENT_INFO:
-        return AxRole.AX_ROLE_CONTENT_INFO;
-      case ATTR_VALUE_ROLE_NONE:
-      case ATTR_VALUE_ROLE_PRESENTATION:
-        return AxRole.AX_ROLE_NONE;
-      default:
-        continue;
+    const axRole = ARIA_ROLE_TO_AX_ROLE.get(role.toLowerCase());
+    if (axRole !== undefined) {
+      return axRole;
     }
   }
   return AxRole.AX_ROLE_UNKNOWN;
+}
+
+/**
+ * Returns the explicit ARIA role for `element`, or `AX_ROLE_UNKNOWN` if none.
+ */
+function getExplicitAriaRole(element: Element): AxRole {
+  const roleStr = safeGetAttribute(element, ATTR_KEY_ROLE);
+  return roleStr ? getAXRoleForAriaRole(roleStr) : AxRole.AX_ROLE_UNKNOWN;
 }
 
 
@@ -980,7 +1102,6 @@ function getFormControlTypeForAriaRole(activeRole: string): FormControlType|
     case ATTR_VALUE_ROLE_SEARCHBOX:
       return FormControlType.INPUT_SEARCH;
     case ATTR_VALUE_ROLE_TEXTBOX:
-    case ATTR_VALUE_ROLE_COMBOBOX:
       return FormControlType.INPUT_TEXT;
     default:
       return undefined;
@@ -1024,8 +1145,7 @@ function ariaRoleSupportsRequired(role: string): boolean {
       normalizedRole === ATTR_VALUE_ROLE_SWITCH ||
       normalizedRole === ATTR_VALUE_ROLE_RADIO ||
       normalizedRole === ATTR_VALUE_ROLE_SEARCHBOX ||
-      normalizedRole === ATTR_VALUE_ROLE_TEXTBOX ||
-      normalizedRole === ATTR_VALUE_ROLE_COMBOBOX;
+      normalizedRole === ATTR_VALUE_ROLE_TEXTBOX;
 }
 
 /**
@@ -1044,13 +1164,44 @@ function getActiveAriaRole(roleAttr: string): string|undefined {
       case ATTR_VALUE_ROLE_MENUITEMRADIO:
       case ATTR_VALUE_ROLE_SEARCHBOX:
       case ATTR_VALUE_ROLE_TEXTBOX:
-      case ATTR_VALUE_ROLE_COMBOBOX:
         return normalizedRole;
       default:
         break;
     }
   }
   return undefined;
+}
+
+// FormControlTypes that support text entry and `aria-autocomplete`, matching
+// Blink's `TextControlElement::IsTextControl()`.
+const TEXT_CONTROL_TYPES = new Set<FormControlType>([
+  FormControlType.INPUT_TEXT,
+  FormControlType.INPUT_SEARCH,
+  FormControlType.INPUT_EMAIL,
+  FormControlType.INPUT_TELEPHONE,
+  FormControlType.INPUT_URL,
+  FormControlType.INPUT_PASSWORD,
+  FormControlType.INPUT_NUMBER,
+  FormControlType.TEXT_AREA,
+]);
+
+/**
+ * Parses an explicit `aria-autocomplete` token on `element`.
+ */
+function getAriaAutocomplete(element: Element): PageContentAriaAutocomplete|
+    undefined {
+  switch (normalizeAriaValue(safeGetAttribute(element, 'aria-autocomplete'))) {
+    case 'none':
+      return PageContentAriaAutocomplete.NONE;
+    case 'inline':
+      return PageContentAriaAutocomplete.INLINE;
+    case 'list':
+      return PageContentAriaAutocomplete.LIST;
+    case 'both':
+      return PageContentAriaAutocomplete.BOTH;
+    default:
+      return undefined;
+  }
 }
 
 /**
@@ -1101,6 +1252,10 @@ function getAriaFormControlData(element: HTMLElement):
     if (placeholder) {
       formControlData.placeholder = placeholder;
     }
+    const ariaAutocomplete = getAriaAutocomplete(element);
+    if (ariaAutocomplete !== undefined) {
+      formControlData.ariaAutocomplete = ariaAutocomplete;
+    }
   }
 
   if (formControlType === FormControlType.INPUT_CHECKBOX ||
@@ -1110,6 +1265,153 @@ function getAriaFormControlData(element: HTMLElement):
   }
 
   return formControlData;
+}
+
+// Matches strict HTML floating-point number syntax (HTML spec §2.3.4.3 /
+// WebKit `parseToDoubleForNumberType`): no leading/trailing whitespace, no
+// leading `+`, and no trailing decimal point (e.g. "42", "-1.5", ".5", "1e-3").
+const STRICT_HTML_FLOAT_REGEX = /^-?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+// Matches finite base-10 decimal literals after trimming leading/trailing
+// whitespace for ARIA numeric attributes: e.g. "42", "-1.5", "+0.5", ".5",
+// "1e-3". Rejects empty strings, "Infinity", "NaN", and non-decimal literals
+// (e.g. "0x10", "0b10") that `Number()` would otherwise coerce or accept.
+const FINITE_DECIMAL_REGEX = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+// Parses an HTML numeric attribute (`min`, `max`, `step`) using strict HTML
+// floating-point syntax without trimming whitespace.
+function parseStrictHtmlFloat(value: string|null): number|undefined {
+  if (value === null || !STRICT_HTML_FLOAT_REGEX.test(value)) {
+    return undefined;
+  }
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+// Parses an ARIA numeric attribute string into a finite base-10 number.
+// Returns `undefined` for null, empty, non-decimal, or non-finite values.
+function parseFiniteNumber(value: string|null): number|undefined {
+  if (value === null) {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  if (!FINITE_DECIMAL_REGEX.test(trimmed)) {
+    return undefined;
+  }
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+function isNativeRangeFormControlType(formControlType?: FormControlType):
+    boolean {
+  return formControlType === FormControlType.INPUT_RANGE ||
+      formControlType === FormControlType.INPUT_NUMBER;
+}
+
+function isRedactedDecision(redactionDecision?: PageContentRedactionDecision):
+    boolean {
+  switch (redactionDecision) {
+    case undefined:
+    case PageContentRedactionDecision.NO_REDACTION_NECESSARY:
+    case PageContentRedactionDecision.UNREDACTED_EMPTY_PASSWORD:
+    case PageContentRedactionDecision.UNREDACTED_EMPTY_CUSTOM_PASSWORD:
+      return false;
+    case PageContentRedactionDecision.REDACTED_HAS_BEEN_PASSWORD:
+    case PageContentRedactionDecision.REDACTED_CUSTOM_PASSWORD_CSS:
+    case PageContentRedactionDecision.REDACTED_CUSTOM_PASSWORD_JS:
+      return true;
+    default:
+      return false;
+  }
+}
+
+function getNativeInputRangeData(
+    inputElement: HTMLInputElement,
+    redactionDecision?: PageContentRedactionDecision): PageContentRangeData|
+    undefined {
+  const inputType = inputElement.type;
+  if (inputType !== 'range' && inputType !== 'number') {
+    return undefined;
+  }
+
+  const rangeData: PageContentRangeData = {};
+  let minValue = parseStrictHtmlFloat(safeGetAttribute(inputElement, 'min'));
+  let maxValue = parseStrictHtmlFloat(safeGetAttribute(inputElement, 'max'));
+  if (inputType === 'range') {
+    if (minValue === undefined) {
+      minValue = 0;
+    }
+    if (maxValue === undefined) {
+      maxValue = 100;
+    }
+  }
+  if (minValue !== undefined && maxValue !== undefined && maxValue < minValue) {
+    maxValue = minValue;
+  }
+  if (minValue !== undefined) {
+    rangeData.minValue = minValue;
+  }
+  if (maxValue !== undefined) {
+    rangeData.maxValue = maxValue;
+  }
+
+  const stepAttr = safeGetAttribute(inputElement, 'step');
+  if (!stepAttr || stepAttr.toLowerCase() !== 'any') {
+    const parsedStep = parseStrictHtmlFloat(stepAttr);
+    rangeData.step =
+        parsedStep !== undefined && parsedStep > 0 ? parsedStep : 1;
+  }
+
+  if (!isRedactedDecision(redactionDecision) &&
+      Number.isFinite(inputElement.valueAsNumber)) {
+    rangeData.currentValue = inputElement.valueAsNumber;
+  }
+
+  if (rangeData.minValue === undefined && rangeData.maxValue === undefined &&
+      rangeData.currentValue === undefined && rangeData.step === undefined) {
+    return undefined;
+  }
+  return rangeData;
+}
+
+function isAriaRangeAxRole(axRole?: AxRole): boolean {
+  return axRole === AxRole.AX_ROLE_METER ||
+      axRole === AxRole.AX_ROLE_PROGRESS_INDICATOR ||
+      axRole === AxRole.AX_ROLE_SCROLL_BAR ||
+      axRole === AxRole.AX_ROLE_SLIDER || axRole === AxRole.AX_ROLE_SPIN_BUTTON;
+}
+
+function getAriaRangeData(
+    element: Element, axRole?: AxRole,
+    styleCache?: StyleCache): PageContentRangeData|undefined {
+  if (!isAriaRangeAxRole(axRole) || isTextSecurityMasked(element, styleCache)) {
+    return undefined;
+  }
+
+  const rangeData: PageContentRangeData = {};
+  const minValue =
+      parseFiniteNumber(safeGetAttribute(element, 'aria-valuemin'));
+  let maxValue = parseFiniteNumber(safeGetAttribute(element, 'aria-valuemax'));
+  if (minValue !== undefined && maxValue !== undefined && maxValue < minValue) {
+    maxValue = minValue;
+  }
+  if (minValue !== undefined) {
+    rangeData.minValue = minValue;
+  }
+  if (maxValue !== undefined) {
+    rangeData.maxValue = maxValue;
+  }
+  const currentValue =
+      parseFiniteNumber(safeGetAttribute(element, 'aria-valuenow'));
+  if (currentValue !== undefined) {
+    rangeData.currentValue = currentValue;
+  }
+
+  if (rangeData.minValue === undefined && rangeData.maxValue === undefined &&
+      rangeData.currentValue === undefined) {
+    return undefined;
+  }
+  return rangeData;
 }
 
 /**
@@ -1445,20 +1747,25 @@ function createViewportGeometry(viewportBox: Rect): PageContentGeometry {
 /**
  * Determines if an element should be treated as a generic container.
  * This is a fallback classification for elements that don't match specific
- * types but have structural significance (e.g., scrolling, positioning).
+ * types but have structural significance (e.g., scrolling, positioning, or
+ * interesting ARIA semantics in actionable mode).
  *
  * @param element The element to check.
  * @param interactiveNodeIds The set of interactive node IDs.
  * @param interactionInfo The pre-calculated interaction info for the element.
  * @param annotatedRoles The annotated roles for the element.
+ * @param ariaRole The pre-calculated explicit ARIA role (populated only in
+ *     actionable mode).
+ * @param ariaLabel The pre-calculated explicit ARIA label (populated only in
+ *     actionable mode).
  * @param styleCache The style cache to use for computing styles.
  * @return True if the element is a generic container, false otherwise.
  */
 function isGenericContainer(
     element: HTMLElement, interactiveNodeIds: InteractiveNodeIds,
     interactionInfo: PageContentNodeInteractionInfo|undefined,
-    annotatedRoles: PageContentAnnotatedRole[],
-    styleCache?: StyleCache): boolean {
+    annotatedRoles: PageContentAnnotatedRole[], ariaRole: AxRole|undefined,
+    ariaLabel: string|undefined, styleCache?: StyleCache): boolean {
   // Check if the element is an interactive node.
   const nodeId = getNodeId(element);
   const tagName = getStandardTagName(element);
@@ -1499,6 +1806,20 @@ function isGenericContainer(
         interactionInfo.isFocusable || hasOtherDisabledReasons) {
       return true;
     }
+  }
+
+  // In actionable mode (when `ariaRole` / `ariaLabel` are provided), preserve
+  // elements with a non-empty explicit ARIA label or an explicit ARIA role,
+  // excluding presentational (`role="none"` / `role="presentation"`) and
+  // generic (`role="generic"`) wrappers. Matches Blink's
+  // `ShouldSkipSingleNode()`.
+  if (ariaLabel) {
+    return true;
+  }
+  if (ariaRole !== undefined && ariaRole !== AxRole.AX_ROLE_UNKNOWN &&
+      ariaRole !== AxRole.AX_ROLE_NONE &&
+      ariaRole !== AxRole.AX_ROLE_GENERIC_CONTAINER) {
+    return true;
   }
 
   const style = getComputedStyleForElement(element, styleCache);
@@ -1800,7 +2121,7 @@ function getNodeInteractionInfo(
       safeHasAttribute(element, ATTR_KEY_HREF) :
       safeTabIndex(element) >= 0;
 
-  if (!isDisabled && style?.visibility === ATTR_VISIBILITY_VISIBLE &&
+  if (!isDisabled && isVisibilityVisible(style) &&
       (isImplicitlyFocusable || safeHasAttribute(element, ATTR_KEY_TABINDEX) ||
        safeIsContentEditable(element))) {
     interactionInfo.isFocusable = true;
@@ -2419,8 +2740,9 @@ function getContentForIframeNode(
 
 /**
  * Populates the `label` attribute by extracting the accessible name
- * from `aria-labelledby` or `aria-label`, following the W3C spec where
- * `aria-labelledby` takes precedence.
+ * from `ariaLabelledByElements`, `aria-labelledby` / `aria-labeledby`, or
+ * `aria-label`, following the W3C spec where labelledby takes precedence.
+ * Note that `ElementInternals` is inaccessible from injected JS and skipped.
  *
  * TODO(crbug.com/494224739): Remove the following note when desktop's
  * implementation is updated to follow the W3C spec.
@@ -2436,25 +2758,42 @@ function getAriaLabel(element: HTMLElement, styleCache?: StyleCache): string|
     undefined {
   const accumulatedTexts: string[] = [];
 
-  // Process aria-labelledby.
-  const labelledBy = safeGetAttribute(element, ARIA_LABELLEDBY)?.trim();
-  if (labelledBy) {
-    const ids = labelledBy.split(SPACE_SEPARATOR);
-    // This will only work if the labelElement and the element share the same
-    // root. It won't work if the two elements are in different shadow DOMs.
-    // This follows the web standard.
-    const rootNode = safeGetRootNode(element) as Document | ShadowRoot;
-
-    for (const id of ids) {
-      if (!id) {
-        continue;
+  // Prefer IDL-reflected `ariaLabelledByElements` when set or reflected;
+  // otherwise resolve IDs from `aria-labelledby` (or the legacy
+  // `aria-labeledby` spelling when `aria-labelledby` is absent).
+  let labelElements: readonly Element[]|null =
+      safeAriaLabelledByElements(element);
+  if (labelElements === null) {
+    const labelledByAttr = safeHasAttribute(element, ARIA_LABELLEDBY) ?
+        safeGetAttribute(element, ARIA_LABELLEDBY) :
+        safeGetAttribute(element, ARIA_LABELEDBY);
+    const labelledBy = labelledByAttr?.trim();
+    if (labelledBy) {
+      const ids = labelledBy.split(SPACE_SEPARATOR);
+      // This will only work if the labelElement and the element share the same
+      // root. It won't work if the two elements are in different shadow DOMs.
+      // This follows the web standard.
+      const rootNode = safeGetRootNode(element) as Document | ShadowRoot;
+      const resolvedElements: Element[] = [];
+      for (const id of ids) {
+        if (!id) {
+          continue;
+        }
+        const labelElement = rootNode.getElementById?.(id);
+        if (labelElement) {
+          resolvedElements.push(labelElement);
+        }
       }
+      labelElements = resolvedElements;
+    }
+  }
 
-      const labelElement = rootNode.getElementById?.(id);
+  if (labelElements) {
+    for (const labelElement of labelElements) {
       // We use textContent instead of innerText
       // because elements referenced by aria-labelledby may not be visible.
-      let textContent = labelElement ? safeTextContent(labelElement) : '';
-      if (labelElement && textContent.trim().length > 0) {
+      let textContent = safeTextContent(labelElement);
+      if (textContent.trim().length > 0) {
         const style = getComputedStyleForElement(labelElement, styleCache);
         // TODO(crbug.com/513835087): Consider covering nested blocks with
         // similar text protections. Though note that this would appear to go
@@ -2467,7 +2806,7 @@ function getAriaLabel(element: HTMLElement, styleCache?: StyleCache): string|
     }
   }
 
-  // Process aria-label if aria-labelledby is not present.
+  // Process aria-label if labelledby produced no non-whitespace text.
   if (accumulatedTexts.length === 0) {
     let ariaLabel = safeGetAttribute(element, ARIA_LABEL);
     if (ariaLabel && ariaLabel.trim().length > 0) {
@@ -2599,6 +2938,15 @@ function isLikelyJSCustomPasswordField(fieldValue: string): boolean {
   return codePointCount >= 2;
 }
 
+// Returns true if the element's text is visually masked via
+// `-webkit-text-security` (e.g. `disc`, `circle`, or `square`).
+function isTextSecurityMasked(
+    element: Element, styleCache?: StyleCache): boolean {
+  const style = getComputedStyleForElement(element, styleCache);
+  const textSecurity = style?.getPropertyValue('-webkit-text-security');
+  return Boolean(textSecurity && textSecurity !== 'none');
+}
+
 /**
  * Checks if the element is a custom password field (e.g. using CSS
  * text-security or JS masking).
@@ -2619,9 +2967,7 @@ function isCustomPasswordField(
     return true;
   }
 
-  const style = getComputedStyleForElement(element, styleCache);
-  const textSecurity = style?.getPropertyValue('-webkit-text-security');
-  return Boolean(textSecurity && textSecurity !== 'none');
+  return isTextSecurityMasked(element, styleCache);
 }
 
 /**
@@ -2714,7 +3060,13 @@ function getFormControlData(
           getCustomPasswordRedactionDecision(domNode, needRedaction);
     }
     if (!needRedaction) {
-      formControlData.fieldValue = value;
+      const valueText =
+          (formControlData.redactionDecision ===
+               PageContentRedactionDecision.NO_REDACTION_NECESSARY &&
+           isNativeRangeFormControlType(formControlType)) ?
+          safeGetAttribute(domNode as Element, 'aria-valuetext') :
+          null;
+      formControlData.fieldValue = valueText || value;
     }
   }
 
@@ -2737,11 +3089,23 @@ function getFormControlData(
     formControlData.isReadonly = true;
   }
 
-  // Checkbox and Radio.
+  // Checkbox/Radio and datalist.
   if (tagName === TAG_INPUT) {
     const inputElement = domNode as HTMLInputElement;
     if (inputElement.type === 'checkbox' || inputElement.type === 'radio') {
       formControlData.isChecked = inputElement.checked;
+    }
+    const listElement = inputElement.list;
+    if (listElement && getStandardTagName(listElement) === TAG_DATALIST) {
+      formControlData.hasDatalist = true;
+    }
+  }
+
+  // Explicit aria-autocomplete on text-entry controls (including <textarea>).
+  if (TEXT_CONTROL_TYPES.has(formControlType)) {
+    const ariaAutocomplete = getAriaAutocomplete(domNode as Element);
+    if (ariaAutocomplete !== undefined) {
+      formControlData.ariaAutocomplete = ariaAutocomplete;
     }
   }
 
@@ -3060,12 +3424,17 @@ function getBasicContentForNonGenericElement(
           });
         }
       }
+      const rangeData = tagName === TAG_INPUT ?
+          getNativeInputRangeData(
+              domNode as HTMLInputElement, formControlData.redactionDecision) :
+          undefined;
       return {
         childrenNodes: childrenNodes,
         contentAttributes: {
           ...BASIC_CONTENT_ATTRIBUTES,
           attributeType: PageContentAttributeType.FORM_CONTROL,
           formControlData: formControlData,
+          ...(rangeData ? {rangeData: rangeData} : {}),
         },
       };
     }
@@ -3238,12 +3607,17 @@ function getContentForCustomTableElement(
  * @param actionableMode Whether to extract actionable information.
  * @param annotatedRoles Pre-calculated annotated roles, if available.
  * @param styleCache The style cache to use for computing styles.
+ * @param precomputedAriaRole Pre-calculated explicit ARIA role, if available.
+ * @param precomputedAriaLabel Pre-calculated explicit ARIA label, if available
+ *     (`''` indicates already computed with no label; `undefined` indicates
+ *     not yet computed).
  */
 function populateCommonAttributes(
     element: HTMLElement, attributes: PageContentAttributes,
     interactionInfo: PageContentNodeInteractionInfo|undefined,
     paidContentContext: PaidContentExtractionContext, actionableMode: boolean,
-    annotatedRoles?: PageContentAnnotatedRole[], styleCache?: StyleCache) {
+    annotatedRoles?: PageContentAnnotatedRole[], styleCache?: StyleCache,
+    precomputedAriaRole?: AxRole, precomputedAriaLabel?: string) {
   if (interactionInfo) {
     attributes.nodeInteractionInfo = interactionInfo;
   }
@@ -3258,9 +3632,7 @@ function populateCommonAttributes(
     attributes.annotatedRoles.push(...rolesToAdd);
   }
   if (actionableMode) {
-    const roleStr = safeGetAttribute(element, ATTR_KEY_ROLE);
-    const ariaRole =
-        roleStr ? getAXRoleForAriaRole(roleStr) : AxRole.AX_ROLE_UNKNOWN;
+    const ariaRole = precomputedAriaRole ?? getExplicitAriaRole(element);
     // Match Blink: omit missing, empty, or invalid roles, but preserve explicit
     // presentational roles as AX_ROLE_NONE.
     if (ariaRole !== AxRole.AX_ROLE_UNKNOWN) {
@@ -3268,7 +3640,7 @@ function populateCommonAttributes(
     }
   }
 
-  const ariaLabel = getAriaLabel(element, styleCache);
+  const ariaLabel = precomputedAriaLabel ?? getAriaLabel(element, styleCache);
   if (ariaLabel) {
     attributes.label = ariaLabel;
   }
@@ -3355,17 +3727,24 @@ function getContentForElementNode(
   }
 
   // 4. Fallback: Generic Container.
-  if (!contentNode &&
-      isGenericContainer(
-          domNode, interactiveNodeIds, interactionInfo, annotatedRoles,
-          styleCache)) {
-    contentNode = {
-      childrenNodes: [],
-      contentAttributes: {
-        attributeType: PageContentAttributeType.CONTAINER,
-        isAdRelated: false,
-      },
-    };
+  let precomputedAriaRole: AxRole|undefined = undefined;
+  let precomputedAriaLabel: string|undefined = undefined;
+  if (!contentNode) {
+    if (actionableMode) {
+      precomputedAriaRole = getExplicitAriaRole(domNode);
+      precomputedAriaLabel = getAriaLabel(domNode, styleCache) ?? '';
+    }
+    if (isGenericContainer(
+            domNode, interactiveNodeIds, interactionInfo, annotatedRoles,
+            precomputedAriaRole, precomputedAriaLabel, styleCache)) {
+      contentNode = {
+        childrenNodes: [],
+        contentAttributes: {
+          attributeType: PageContentAttributeType.CONTAINER,
+          isAdRelated: false,
+        },
+      };
+    }
   }
 
   // TODO(crbug.com/468852704): Populate the rest of the attributes on top of
@@ -3374,7 +3753,27 @@ function getContentForElementNode(
   if (contentNode) {
     populateCommonAttributes(
         domNode, contentNode.contentAttributes, interactionInfo,
-        paidContentContext, actionableMode, annotatedRoles, styleCache);
+        paidContentContext, actionableMode, annotatedRoles, styleCache,
+        precomputedAriaRole, precomputedAriaLabel);
+    const attrs = contentNode.contentAttributes;
+    const redactionDecision = attrs.formControlData?.redactionDecision;
+    const allowAriaRangeData = redactionDecision === undefined ||
+        redactionDecision ===
+            PageContentRedactionDecision.NO_REDACTION_NECESSARY;
+    if (!attrs.rangeData && allowAriaRangeData &&
+        !isNativeRangeFormControlType(attrs.formControlData?.formControlType)) {
+      let ariaRole = attrs.ariaRole;
+      if (ariaRole === undefined) {
+        const roleAttr = safeGetAttribute(domNode, ATTR_KEY_ROLE);
+        if (roleAttr !== null) {
+          ariaRole = getAXRoleForAriaRole(roleAttr);
+        }
+      }
+      const ariaRangeData = getAriaRangeData(domNode, ariaRole, styleCache);
+      if (ariaRangeData) {
+        attrs.rangeData = ariaRangeData;
+      }
+    }
     if (labelForDOMNodeID !== undefined) {
       contentNode.contentAttributes.labelForDomNodeId = labelForDOMNodeID;
     }
@@ -4226,6 +4625,18 @@ function maybeGenerateContentNode(
 }
 
 /**
+ * Checks if `style` makes the element's own content visible. Matches Blink's
+ * `IsVisible()`, which only treats `visibility: visible` as visible, so both
+ * `hidden` and `collapse` (which renders like `hidden` outside of tables) are
+ * invisible.
+ * @param style The computed style of the element, if any.
+ * @return True if the element's own content is visible.
+ */
+function isVisibilityVisible(style?: CSSStyleDeclaration): boolean {
+  return style?.visibility === ATTR_VISIBILITY_VISIBLE;
+}
+
+/**
  * Checks if a node should be accepted for extraction.
  * @param node The node to check.
  * @param styleCache The style cache to use for computing styles.
@@ -4253,7 +4664,7 @@ function shouldAcceptNode(node: Node, styleCache?: StyleCache): number {
       // corresponding LayoutObject in blink.
       return NodeFilter.FILTER_REJECT;
     }
-    if (style.visibility === ATTR_VISIBILITY_HIDDEN) {
+    if (!isVisibilityVisible(style)) {
       // Strictly skip invisible leaf nodes.
       if (TAGS_TO_STRICTLY_REJECT_IF_HIDDEN.includes(tagName)) {
         return NodeFilter.FILTER_REJECT;
@@ -4272,7 +4683,7 @@ function shouldAcceptNode(node: Node, styleCache?: StyleCache): number {
     }
     const style = getComputedStyleForElement(parent, styleCache);
     if (!style || style.display === ATTR_DISPLAY_NONE ||
-        style.visibility === ATTR_VISIBILITY_HIDDEN) {
+        !isVisibilityVisible(style)) {
       return NodeFilter.FILTER_REJECT;
     }
   }
@@ -4400,7 +4811,7 @@ function generateAndPushContentNode(
   // Re-check visibility for stack logic.
   const element = node as Element;
   const style = getComputedStyleForElement(element, styleCache);
-  const isVisible = style?.visibility === ATTR_VISIBILITY_VISIBLE;
+  const isVisible = isVisibilityVisible(style);
 
   ancestorStack.push({
     domNode: node,
@@ -4923,6 +5334,14 @@ export function extractAnnotatedPageContent(
     return null;
   }
 
+  const isTopLevel = depth === 0;
+  const setPhase = (phase: ApcCrashPhase): void => {
+    if (isTopLevel) {
+      setApcCrashPhase(phase);
+    }
+  };
+  setPhase(ApcCrashPhase.APC_INIT);
+
   const documentWindow = document.defaultView;
   if (!documentWindow || !document.documentElement) {
     // A document without a window or root has no content to extract.
@@ -4963,9 +5382,13 @@ export function extractAnnotatedPageContent(
   const hasCanvas = document.querySelector('canvas') !== null;
 
   // Perform pre-walk extraction of paid content globals and specific nodes.
+  if (extractPaidContent) {
+    setPhase(ApcCrashPhase.PAID_CONTENT);
+  }
   const paidContentContext = extractContainsPaidContent(
       document, extractPaidContent, attemptPaidContentJsonFixing);
 
+  setPhase(ApcCrashPhase.ROOT_SETUP);
   const domNodeId = getOrCreateNodeId(root);
   if (domNodeId === null) {
     // If the root node can't be assigned an ID, it can't be processed.
@@ -5060,22 +5483,28 @@ export function extractAnnotatedPageContent(
   // Collect interactive nodes (focused element, selection start/end).
   const interactiveNodeIds = getInteractiveNodeIds(document);
 
+  setPhase(ApcCrashPhase.TREE_WALK);
   walkTreeAndPopulate(
       root, ancestorStack, document, nonce, maxDepth, interactiveNodeIds,
       actionableMode, paidContentContext, hasCanvas,
       includeSensitivePaymentsForRedaction, extractAutofillOtpRedactions,
       extractPasswordScreenshotRedactions, styleCache);
 
+  setPhase(ApcCrashPhase.PAGE_INTERACTION);
   const pageInteractionInfo = extractPageInteractionInfo(document);
 
   if (actionableMode) {
+    setPhase(ApcCrashPhase.Z_ORDER);
     computeZOrder(rootNode, document);
   }
+
+  setPhase(ApcCrashPhase.FRAME_DATA);
+  const frameData = extractFrameData(document, paidContentContext);
 
   return {
     rootNode,
     pageInteractionInfo,
-    frameData: extractFrameData(document, paidContentContext),
+    frameData,
     viewportGeometry,
     visibleBoundingBoxesForPasswordRedaction: [],
   };

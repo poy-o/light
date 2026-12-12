@@ -499,7 +499,6 @@ void WaylandWindow::Show(bool inactive) {
   // Initially send the window geometry. After this, we only update window
   // geometry when the value in latched_state_ updates.
   SetWindowGeometry(latched_state_);
-  frame_manager_->OnWindowVisibilityChanged();
   frame_manager_->MaybeProcessPendingFrame();
 }
 
@@ -1218,26 +1217,6 @@ const WaylandWindow* WaylandWindow::GetRootParentWindow() const {
   return parent_window_ ? parent_window_->GetRootParentWindow() : this;
 }
 
-void WaylandWindow::OnEnteredOutput() {
-  // Wayland does weird things for menus so instead of tracking outputs that
-  // we entered or left, we take that from the parent window and ignore this
-  // event.
-  if (AsWaylandPopup()) {
-    return;
-  }
-  OnEnteredOutputScaleChanged();
-}
-
-void WaylandWindow::OnLeftOutput() {
-  // Wayland does weird things for menus so instead of tracking outputs that
-  // we entered or left, we take that from the parent window and ignore this
-  // event.
-  if (AsWaylandPopup()) {
-    return;
-  }
-  OnEnteredOutputScaleChanged();
-}
-
 WaylandWindow* WaylandWindow::GetTopMostChildWindow() {
   return child_popup_ ? child_popup_->GetTopMostChildWindow() : this;
 }
@@ -1553,6 +1532,9 @@ void WaylandWindow::ProcessPendingConfigureState(uint32_t serial) {
   }
   if (pending_configure_state_.tiled_edges.has_value()) {
     state.tiled_edges = pending_configure_state_.tiled_edges.value();
+  }
+  if (pending_configure_state_.wm_capabilities.has_value()) {
+    state.wm_capabilities = pending_configure_state_.wm_capabilities.value();
   }
 
   if (state.bounds_dip.IsEmpty() &&
@@ -1932,7 +1914,12 @@ void WaylandWindow::MaybeApplyLatestStateRequest(bool force) {
   auto reentrant_requests = std::move(reentrant_requests_);
   reentrant_requests_.clear();
   for (const auto& [req_state, req_serial, req_force] : reentrant_requests) {
+    // Each replayed request may call `OnStateUpdate()`, which may destroy
+    // `this`.
     RequestState(req_state, req_serial, req_force);
+    if (!weak_this) {
+      return;
+    }
   }
 
   // If we have state requests which don't require synchronization to latch, or
@@ -1942,6 +1929,9 @@ void WaylandWindow::MaybeApplyLatestStateRequest(bool force) {
   // to re-map -1 to a large number to handle GPU process crashes.
   constexpr int64_t kLatchAllWithoutVizSeq = -2;
   ProcessSequencePoint(kLatchAllWithoutVizSeq);
+  if (!weak_this) {
+    return;
+  }
 
   // Latch in tests immediately if the test config is set.
   // Otherwise, such tests as interactive_ui_tests fail.

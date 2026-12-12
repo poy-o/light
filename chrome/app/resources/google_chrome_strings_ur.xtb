@@ -33,6 +33,7 @@
 <translation id="1278833599417554002">‏Chrome&amp; کو اپ ڈیٹ کرنے کیلئے بند کر کے دوبارہ چلائیں</translation>
 <translation id="1289911795790071537">‏‫Chrome کے ساتھ تلاش کھولیں</translation>
 <translation id="1290883685122687410">سیٹ اپ میں خرابی: <ph name="METAINSTALLER_EXIT_CODE" />. <ph name="WINDOWS_ERROR" /></translation>
+<translation id="1294709357058979305">‏اس پروفائل کو Chrome میں تلاش کے ساتھ استعمال کرنے کے لیے، Chrome کھولیں اور سائن ان کریں</translation>
 <translation id="1330562121671411446">زبان کا پتا لگائیں</translation>
 <translation id="1333654552732143316">‏‫Chrome شروع کریں</translation>
 <translation id="1341711321000856656">‏آپ دوسرے Chrome پروفائل سے پاس ورڈز دیکھنے کے لیے سوئچ کر سکتے ہیں</translation>
@@ -229,6 +230,7 @@
 <translation id="3100998948628680988">‏اپنی Chrome پروفائل کو نام دیں</translation>
 <translation id="310459126943037700">ٹاسک (ٹاسکس) ختم کرنے میں ناکام۔</translation>
 <translation id="3112458742631356345">‏Chrome نے اس ڈاؤن لوڈ کو مسدود کر دیا کیونکہ فائل عام طور پر ڈاؤن لوڈ نہیں ہوتی ہے اور یہ خطرناک ہو سکتی ہے</translation>
+<translation id="3119234755690025886">‏‫Chrome سائٹ کے شارٹ کٹس دکھائیں</translation>
 <translation id="3119573284443908657">‏Chrome نے اس ڈاؤن لوڈ کو مسدود کر دیا کیونکہ آرکائیو فائل میں دوسری فائلز شامل ہیں جو میلوئیر کو چھپا سکتی ہیں</translation>
 <translation id="3124332159330678621">‏اپنے براؤزر کو نئی شکل دینے کے لیے Chrome کو حسب ضرورت بنائیں</translation>
 <translation id="3125851611828811913">‏‫Chrome کے چھوٹا کیے جانے پر بھی کہیں سے بھی تلاش کریں اور سوالات پوچھیں۔ ‫Chrome کو پس منظر میں چلنے کی اجازت دیتا ہے۔</translation>
@@ -646,7 +648,6 @@ Google Chrome آپ کی ترتیبات کو بازیافت کرنے سے قاص�
 <translation id="7288567540154601580">ٹیبز اور ایکسٹینشز</translation>
 <translation id="7290997427370476749">‏ٹول بار پر "Google تلاش پینل" بٹن سے، آپ براؤز کرتے وقت سوالات پوچھنے کے لیے Google تلاش پینل کو دوبارہ کھول سکتے ہیں</translation>
 <translation id="7299899569525778554">ڈیسک ٹاپ سے تلاش کریں</translation>
-<translation id="7302361266603927550">‏آپ کا کچھ Chrome ڈیٹا ابھی تک آپ کے Google اکاؤنٹ میں محفوظ نہیں ہوا ہے۔ سائن آؤٹ کرنے سے پہلے کچھ منٹ انتظار کر کے دیکھیں۔ اگر آپ ابھی سائن آؤٹ کرتے ہیں تو یہ ڈیٹا حذف ہو جائے گا۔</translation>
 <translation id="7306401458628386911">‏فوری طور پر براؤزنگ شروع کریں: Windows شروع ہونے پر Chrome اب لانچ ہو سکتا ہے۔</translation>
 <translation id="7352651011704765696">کچھ غلط ہو گیا</translation>
 <translation id="7371412052245999753">‏‫Chrome کی میموری کو آپ کے کمپیوٹر پر موجود دیگر ایپلیکیشنز سے محفوظ رکھتا ہے۔</translation>

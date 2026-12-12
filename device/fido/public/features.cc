@@ -58,6 +58,10 @@ BASE_FEATURE(kPasskeyUnlockICloudRecovery, base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kWebAuthUseNativeWinApi,
              "WebAuthenticationUseNativeWinApi",
              base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Enabled in M161. Remove in or after M164.
+BASE_FEATURE(kWebAuthnWinApiCacheBindingFailures,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 #endif  // BUILDFLAG(IS_WIN)
 
 // This is used to enable an experiment to reject WebAuthn requests
@@ -127,18 +131,8 @@ BASE_FEATURE(kWebAuthnRemoteClientDataJson, base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kWebAuthnHybridUseFrameNetworkContext,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
-// Enabled by default in M148. Remove in or after M152.
-BASE_FEATURE(kWebAuthnDoNotAlwaysTerminateStateMachineDuringIdentityChange,
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enabled by default in M149. Remove in or after M152.
-COMPONENT_EXPORT(FIDO_PUBLIC)
-BASE_FEATURE(kWebAuthnCreatePinWhenSystemUvDisabled,
-             base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enabled by default in M150. Remove in or after M153.
-COMPONENT_EXPORT(FIDO_PUBLIC)
-BASE_FEATURE(kWebAuthnGpmPinResetUsesAccountIndex,
+// Kill switch, enabled by default in M160. Remove in or after M163.
+BASE_FEATURE(kWebAuthnRemoteDesktopAllowedOriginsMachinePolicy,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
 #if BUILDFLAG(IS_WIN)
@@ -155,10 +149,6 @@ BASE_FEATURE(kWebAuthnGpmPasskeyEmbeddedRecoveryUrl,
 COMPONENT_EXPORT(FIDO_PUBLIC)
 BASE_FEATURE(kWebAuthnEnclaveUseAuthDataFromEnclave,
              base::FEATURE_ENABLED_BY_DEFAULT);
-
-// Enabled by default in M152. Remove in or after M155.
-COMPONENT_EXPORT(FIDO_PUBLIC)
-BASE_FEATURE(kWebAuthnModalProviderIcons, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Enabled by default in M157. Remove in or after M160.
 COMPONENT_EXPORT(FIDO_PUBLIC)
@@ -192,4 +182,12 @@ constexpr base::FeatureParam<LocalGpmPasskeysMode>
 // Enabled by default in M160. Remove in or after M163.
 BASE_FEATURE(kWebAuthnOmitExtensionsInSilentGetAssertion,
              base::FEATURE_ENABLED_BY_DEFAULT);
+
+// Not yet enabled by default.
+// When removing this flag, also clean up the temporary wrappers in
+// `device/fido/large_blob_compression.{h,cc}` (and
+// `DataDecoder::{Deflate,Inflate}` if no other callers remain); see
+// `device/fido/large_blob_compression.h` for details.
+BASE_FEATURE(kWebAuthnLargeBlobRustCompression,
+             base::FEATURE_DISABLED_BY_DEFAULT);
 }  // namespace device

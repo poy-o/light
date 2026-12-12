@@ -8,6 +8,7 @@ import static com.google.common.truth.Truth.assertThat;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -67,16 +68,20 @@ public class FuseboxAttachmentModelListUnitTest {
         return FuseboxAttachment.forFile(
                 title + ".txt",
                 "mime/" + title,
-                title.getBytes(),
                 SystemClock.elapsedRealtime(),
                 FuseboxAttachmentButtonType.FILES);
+    }
+
+    private boolean addTestFile(FuseboxAttachment attachment) {
+        return mFuseboxAttachmentModelList.addFile(
+                attachment, attachment.title.replace(".txt", "").getBytes());
     }
 
     private FuseboxAttachment addTestAttachment() {
         when(mComposeboxQueryControllerBridge.addFile(anyString(), anyString(), any()))
                 .thenReturn("test-token");
         FuseboxAttachment attachment = createTestAttachment("test");
-        mFuseboxAttachmentModelList.add(attachment);
+        addTestFile(attachment);
         return attachment;
     }
 
@@ -136,15 +141,15 @@ public class FuseboxAttachmentModelListUnitTest {
         when(mComposeboxQueryControllerBridge.addFile(anyString(), anyString(), any()))
                 .thenReturn("valid-token");
 
-        assertFalse(mFuseboxAttachmentModelList.isSessionStarted());
+        assertTrue(mFuseboxAttachmentModelList.isEmpty());
         FuseboxAttachment attachment = createTestAttachment("test");
-        mFuseboxAttachmentModelList.add(attachment);
+        addTestFile(attachment);
 
         verify(mComposeboxQueryControllerBridge).notifySessionStarted();
         verify(mComposeboxQueryControllerBridge)
                 .addFile(eq("test.txt"), eq("mime/test"), eq("test".getBytes()));
         assertEquals(1, mFuseboxAttachmentModelList.size());
-        assertTrue(mFuseboxAttachmentModelList.isSessionStarted());
+        assertFalse(mFuseboxAttachmentModelList.isEmpty());
         assertEquals("valid-token", attachment.getToken());
         assertFalse(attachment.isUploadComplete());
 
@@ -157,14 +162,14 @@ public class FuseboxAttachmentModelListUnitTest {
                 .thenReturn(null);
 
         FuseboxAttachment attachment = createTestAttachment("test");
-        mFuseboxAttachmentModelList.add(attachment);
+        addTestFile(attachment);
 
         verify(mComposeboxQueryControllerBridge).notifySessionStarted();
         verify(mComposeboxQueryControllerBridge)
                 .addFile(eq("test.txt"), eq("mime/test"), eq("test".getBytes()));
         verify(mComposeboxQueryControllerBridge).notifySessionAbandoned();
         assertEquals(0, mFuseboxAttachmentModelList.size());
-        assertFalse(mFuseboxAttachmentModelList.isSessionStarted());
+        assertTrue(mFuseboxAttachmentModelList.isEmpty());
         verifyNoMoreInteractions(mComposeboxQueryControllerBridge);
     }
 
@@ -179,7 +184,7 @@ public class FuseboxAttachmentModelListUnitTest {
                         .build();
 
         FuseboxAttachment attachment = createTestAttachment("test");
-        mFuseboxAttachmentModelList.add(attachment);
+        addTestFile(attachment);
 
         verify(mAttachmentUploadFailedListener).run();
         watcher.assertExpected();
@@ -191,14 +196,14 @@ public class FuseboxAttachmentModelListUnitTest {
                 .thenReturn("");
 
         FuseboxAttachment attachment = createTestAttachment("test");
-        mFuseboxAttachmentModelList.add(attachment);
+        addTestFile(attachment);
 
         verify(mComposeboxQueryControllerBridge).notifySessionStarted();
         verify(mComposeboxQueryControllerBridge)
                 .addFile(eq("test.txt"), eq("mime/test"), eq("test".getBytes()));
         verify(mComposeboxQueryControllerBridge).notifySessionAbandoned();
         assertEquals(0, mFuseboxAttachmentModelList.size());
-        assertFalse(mFuseboxAttachmentModelList.isSessionStarted());
+        assertTrue(mFuseboxAttachmentModelList.isEmpty());
         verifyNoMoreInteractions(mComposeboxQueryControllerBridge);
     }
 
@@ -209,11 +214,11 @@ public class FuseboxAttachmentModelListUnitTest {
         mFuseboxAttachmentModelList.setComposeboxQueryControllerBridge(null);
         verify(mComposeboxQueryControllerBridge).setContextUploadObserver(null);
 
-        assertFalse(mFuseboxAttachmentModelList.isSessionStarted());
-        mFuseboxAttachmentModelList.add(attachment);
+        assertTrue(mFuseboxAttachmentModelList.isEmpty());
+        addTestFile(attachment);
 
         assertEquals(0, mFuseboxAttachmentModelList.size());
-        assertFalse(mFuseboxAttachmentModelList.isSessionStarted());
+        assertTrue(mFuseboxAttachmentModelList.isEmpty());
         verify(mComposeboxQueryControllerBridge, never()).addFile(anyString(), anyString(), any());
         verify(mComposeboxQueryControllerBridge, never()).notifySessionStarted();
         verifyNoMoreInteractions(mComposeboxQueryControllerBridge);
@@ -224,7 +229,7 @@ public class FuseboxAttachmentModelListUnitTest {
         when(mComposeboxQueryControllerBridge.addFile(anyString(), anyString(), any()))
                 .thenReturn("test-token");
         FuseboxAttachment attachment = createTestAttachment("test");
-        mFuseboxAttachmentModelList.add(attachment);
+        addTestFile(attachment);
 
         mFuseboxAttachmentModelList.remove(attachment, /* isFailure= */ false);
         verify(mComposeboxQueryControllerBridge).notifySessionStarted();
@@ -233,7 +238,7 @@ public class FuseboxAttachmentModelListUnitTest {
         verify(mComposeboxQueryControllerBridge).removeAttachment("test-token");
         verify(mComposeboxQueryControllerBridge).notifySessionAbandoned();
         assertEquals(0, mFuseboxAttachmentModelList.size());
-        assertFalse(mFuseboxAttachmentModelList.isSessionStarted());
+        assertTrue(mFuseboxAttachmentModelList.isEmpty());
         verifyNoMoreInteractions(mComposeboxQueryControllerBridge);
     }
 
@@ -243,12 +248,12 @@ public class FuseboxAttachmentModelListUnitTest {
                 .thenReturn("token1", "token2");
         FuseboxAttachment firstAttachment = createTestAttachment("first");
         FuseboxAttachment secondAttachment = createTestAttachment("second");
-        mFuseboxAttachmentModelList.add(firstAttachment);
-        mFuseboxAttachmentModelList.add(secondAttachment);
+        addTestFile(firstAttachment);
+        addTestFile(secondAttachment);
 
         mFuseboxAttachmentModelList.remove(firstAttachment, /* isFailure= */ false);
         verify(mComposeboxQueryControllerBridge, never()).notifySessionAbandoned();
-        assertTrue(mFuseboxAttachmentModelList.isSessionStarted());
+        assertFalse(mFuseboxAttachmentModelList.isEmpty());
 
         mFuseboxAttachmentModelList.remove(secondAttachment, /* isFailure= */ false);
         verify(mComposeboxQueryControllerBridge).notifySessionStarted();
@@ -259,7 +264,7 @@ public class FuseboxAttachmentModelListUnitTest {
         verify(mComposeboxQueryControllerBridge).removeAttachment("token1");
         verify(mComposeboxQueryControllerBridge).removeAttachment("token2");
         verify(mComposeboxQueryControllerBridge).notifySessionAbandoned();
-        assertFalse(mFuseboxAttachmentModelList.isSessionStarted());
+        assertTrue(mFuseboxAttachmentModelList.isEmpty());
         verifyNoMoreInteractions(mComposeboxQueryControllerBridge);
     }
 
@@ -270,8 +275,8 @@ public class FuseboxAttachmentModelListUnitTest {
         FuseboxAttachment firstAttachment = createTestAttachment("first");
         FuseboxAttachment secondAttachment = createTestAttachment("second");
 
-        mFuseboxAttachmentModelList.add(firstAttachment);
-        mFuseboxAttachmentModelList.add(secondAttachment);
+        addTestFile(firstAttachment);
+        addTestFile(secondAttachment);
 
         mFuseboxAttachmentModelList.clear();
 
@@ -284,7 +289,7 @@ public class FuseboxAttachmentModelListUnitTest {
         verify(mComposeboxQueryControllerBridge).removeAttachment("token2");
         verify(mComposeboxQueryControllerBridge).notifySessionAbandoned();
         assertEquals(0, mFuseboxAttachmentModelList.size());
-        assertFalse(mFuseboxAttachmentModelList.isSessionStarted());
+        assertTrue(mFuseboxAttachmentModelList.isEmpty());
         verifyNoMoreInteractions(mComposeboxQueryControllerBridge);
     }
 
@@ -297,9 +302,9 @@ public class FuseboxAttachmentModelListUnitTest {
         FuseboxAttachment attachment2 = createTestAttachment("second");
         FuseboxAttachment attachment3 = createTestAttachment("third");
 
-        mFuseboxAttachmentModelList.add(attachment1);
-        mFuseboxAttachmentModelList.add(attachment2);
-        mFuseboxAttachmentModelList.add(attachment3);
+        addTestFile(attachment1);
+        addTestFile(attachment2);
+        addTestFile(attachment3);
 
         verify(mComposeboxQueryControllerBridge).notifySessionStarted();
         verify(mComposeboxQueryControllerBridge)
@@ -309,7 +314,7 @@ public class FuseboxAttachmentModelListUnitTest {
         verify(mComposeboxQueryControllerBridge)
                 .addFile(eq("third.txt"), eq("mime/third"), eq("third".getBytes()));
         assertEquals(3, mFuseboxAttachmentModelList.size());
-        assertTrue(mFuseboxAttachmentModelList.isSessionStarted());
+        assertFalse(mFuseboxAttachmentModelList.isEmpty());
         verifyNoMoreInteractions(mComposeboxQueryControllerBridge);
     }
 
@@ -318,7 +323,7 @@ public class FuseboxAttachmentModelListUnitTest {
         when(mComposeboxQueryControllerBridge.addFile(anyString(), anyString(), any()))
                 .thenReturn("test-token");
         FuseboxAttachment attachment = createTestAttachment("test");
-        mFuseboxAttachmentModelList.add(attachment);
+        addTestFile(attachment);
         assertEquals(1, mFuseboxAttachmentModelList.size());
 
         mFuseboxAttachmentModelList.setComposeboxQueryControllerBridge(null);
@@ -338,7 +343,7 @@ public class FuseboxAttachmentModelListUnitTest {
         when(mComposeboxQueryControllerBridge.addFile(anyString(), anyString(), any()))
                 .thenReturn("test-token");
         FuseboxAttachment attachment = createTestAttachment("test");
-        mFuseboxAttachmentModelList.add(attachment);
+        addTestFile(attachment);
         assertEquals(1, mFuseboxAttachmentModelList.size());
 
         mFuseboxAttachmentModelList.destroy();
@@ -361,8 +366,8 @@ public class FuseboxAttachmentModelListUnitTest {
         FuseboxAttachment fileAttachment = createTestAttachment("file");
         FuseboxAttachment tabAttachment = createTestAttachment("tab");
 
-        mFuseboxAttachmentModelList.add(fileAttachment);
-        mFuseboxAttachmentModelList.add(tabAttachment);
+        addTestFile(fileAttachment);
+        addTestFile(tabAttachment);
 
         mFuseboxAttachmentModelList.clear();
 
@@ -375,7 +380,7 @@ public class FuseboxAttachmentModelListUnitTest {
         verify(mComposeboxQueryControllerBridge).removeAttachment("tab-token");
         verify(mComposeboxQueryControllerBridge).notifySessionAbandoned();
         assertEquals(0, mFuseboxAttachmentModelList.size());
-        assertFalse(mFuseboxAttachmentModelList.isSessionStarted());
+        assertTrue(mFuseboxAttachmentModelList.isEmpty());
         verifyNoMoreInteractions(mComposeboxQueryControllerBridge);
     }
 
@@ -384,15 +389,15 @@ public class FuseboxAttachmentModelListUnitTest {
         when(mComposeboxQueryControllerBridge.addFile(anyString(), anyString(), any()))
                 .thenReturn("uploaded-token");
 
-        assertFalse(mFuseboxAttachmentModelList.isSessionStarted());
+        assertTrue(mFuseboxAttachmentModelList.isEmpty());
         FuseboxAttachment attachment = createTestAttachment("test");
-        mFuseboxAttachmentModelList.add(attachment);
+        addTestFile(attachment);
 
         verify(mComposeboxQueryControllerBridge).notifySessionStarted();
         verify(mComposeboxQueryControllerBridge)
                 .addFile(eq("test.txt"), eq("mime/test"), eq("test".getBytes()));
         assertEquals(1, mFuseboxAttachmentModelList.size());
-        assertTrue(mFuseboxAttachmentModelList.isSessionStarted());
+        assertFalse(mFuseboxAttachmentModelList.isEmpty());
         assertEquals("uploaded-token", attachment.getToken());
         assertFalse(attachment.isUploadComplete());
 
@@ -417,14 +422,14 @@ public class FuseboxAttachmentModelListUnitTest {
                 .thenReturn(null);
 
         FuseboxAttachment attachment = createTestAttachment("test");
-        mFuseboxAttachmentModelList.add(attachment);
+        addTestFile(attachment);
 
         verify(mComposeboxQueryControllerBridge).notifySessionStarted();
         verify(mComposeboxQueryControllerBridge)
                 .addFile(eq("test.txt"), eq("mime/test"), eq("test".getBytes()));
         verify(mComposeboxQueryControllerBridge).notifySessionAbandoned();
         assertEquals(0, mFuseboxAttachmentModelList.size());
-        assertFalse(mFuseboxAttachmentModelList.isSessionStarted());
+        assertTrue(mFuseboxAttachmentModelList.isEmpty());
         verifyNoMoreInteractions(mComposeboxQueryControllerBridge);
     }
 
@@ -438,10 +443,10 @@ public class FuseboxAttachmentModelListUnitTest {
         AtomicBoolean uploadFailedNotified = new AtomicBoolean(false);
         mFuseboxAttachmentModelList.setAttachmentUploadFailedListener(
                 () -> uploadFailedNotified.set(true));
-        mFuseboxAttachmentModelList.add(preTokenizedAttachment);
-        mFuseboxAttachmentModelList.add(uploadedAttachment);
+        addTestFile(preTokenizedAttachment);
+        addTestFile(uploadedAttachment);
         assertEquals(2, mFuseboxAttachmentModelList.size());
-        assertTrue(mFuseboxAttachmentModelList.isSessionStarted());
+        assertFalse(mFuseboxAttachmentModelList.isEmpty());
         verify(mComposeboxQueryControllerBridge).notifySessionStarted();
         verify(mComposeboxQueryControllerBridge)
                 .addFile(
@@ -492,8 +497,8 @@ public class FuseboxAttachmentModelListUnitTest {
                 () -> PageClassification.ANDROID_SHORTCUTS_WIDGET);
         when(mComposeboxQueryControllerBridge.addFile(anyString(), anyString(), any()))
                 .thenReturn("ok-token", "fail-token");
-        mFuseboxAttachmentModelList.add(createTestAttachment("ok"));
-        mFuseboxAttachmentModelList.add(createTestAttachment("fail"));
+        addTestFile(createTestAttachment("ok"));
+        addTestFile(createTestAttachment("fail"));
 
         var watcher =
                 HistogramWatcher.newBuilder()
@@ -524,11 +529,11 @@ public class FuseboxAttachmentModelListUnitTest {
                 .thenReturn("pretokenized-token", "uploaded-token");
         for (int i = 0; i < FuseboxAttachmentModelList.MAX_ATTACHMENTS; i++) {
             FuseboxAttachment attachment = createTestAttachment("pretokenized");
-            assertTrue(mFuseboxAttachmentModelList.add(attachment));
+            assertTrue(addTestFile(attachment));
         }
 
         FuseboxAttachment attachment = createTestAttachment("pretokenized");
-        assertFalse(mFuseboxAttachmentModelList.add(attachment));
+        assertFalse(addTestFile(attachment));
     }
 
     @Test
@@ -554,7 +559,7 @@ public class FuseboxAttachmentModelListUnitTest {
         FuseboxAttachment tab2 = createTabAttachment(2, "tab-token-2");
 
         mFuseboxAttachmentModelList.add(tab1);
-        mFuseboxAttachmentModelList.add(file);
+        addTestFile(file);
         mFuseboxAttachmentModelList.add(tab2);
         assertEquals(2, mFuseboxAttachmentModelList.getAttachedTabIds().size());
 
@@ -646,7 +651,7 @@ public class FuseboxAttachmentModelListUnitTest {
 
         try (var token = mFuseboxAttachmentModelList.beginBatchEdit()) {
             FuseboxAttachment attachment = createTestAttachment("test");
-            mFuseboxAttachmentModelList.add(attachment);
+            addTestFile(attachment);
             verify(mListener, never()).onAttachmentListChanged();
         }
 
@@ -660,8 +665,8 @@ public class FuseboxAttachmentModelListUnitTest {
                 .thenReturn("token1", "token2");
 
         try (var token = mFuseboxAttachmentModelList.beginBatchEdit()) {
-            mFuseboxAttachmentModelList.add(createTestAttachment("first"));
-            mFuseboxAttachmentModelList.add(createTestAttachment("second"));
+            addTestFile(createTestAttachment("first"));
+            addTestFile(createTestAttachment("second"));
             verify(mListener, never()).onAttachmentListChanged();
         }
 
@@ -683,10 +688,10 @@ public class FuseboxAttachmentModelListUnitTest {
                 .thenReturn("token1", "token2");
 
         try (var outerToken = mFuseboxAttachmentModelList.beginBatchEdit()) {
-            mFuseboxAttachmentModelList.add(createTestAttachment("first"));
+            addTestFile(createTestAttachment("first"));
 
             try (var innerToken = mFuseboxAttachmentModelList.beginBatchEdit()) {
-                mFuseboxAttachmentModelList.add(createTestAttachment("second"));
+                addTestFile(createTestAttachment("second"));
             }
             verify(mListener, never()).onAttachmentListChanged();
         }
@@ -703,12 +708,12 @@ public class FuseboxAttachmentModelListUnitTest {
         FuseboxAttachment attachment2 = createTestAttachment("second");
 
         // Add an attachment before starting the batch edit.
-        mFuseboxAttachmentModelList.add(attachment1);
+        addTestFile(attachment1);
         // Clear invocations on listener to ignore the notification from the previous add.
         clearInvocations(mListener);
 
         try (var token = mFuseboxAttachmentModelList.beginBatchEdit()) {
-            mFuseboxAttachmentModelList.add(attachment2);
+            addTestFile(attachment2);
             mFuseboxAttachmentModelList.remove(attachment1, /* isFailure= */ false);
             verify(mListener, never()).onAttachmentListChanged();
         }
@@ -728,7 +733,7 @@ public class FuseboxAttachmentModelListUnitTest {
             when(mComposeboxQueryControllerBridge.addFile(anyString(), anyString(), any()))
                     .thenReturn("token1");
             FuseboxAttachment attachment = createTestAttachment("test");
-            mFuseboxAttachmentModelList.add(attachment);
+            addTestFile(attachment);
             mFuseboxAttachmentModelList.onContextUploadStatusChanged(
                     "token1",
                     ContextUploadStatus.UPLOAD_SUCCESSFUL,
@@ -746,7 +751,7 @@ public class FuseboxAttachmentModelListUnitTest {
             when(mComposeboxQueryControllerBridge.addFile(anyString(), anyString(), any()))
                     .thenReturn("token1");
             FuseboxAttachment attachment = createTestAttachment("test");
-            mFuseboxAttachmentModelList.add(attachment);
+            addTestFile(attachment);
             mFuseboxAttachmentModelList.remove(attachment, /* isFailure= */ true);
         }
     }
@@ -761,7 +766,7 @@ public class FuseboxAttachmentModelListUnitTest {
             when(mComposeboxQueryControllerBridge.addFile(anyString(), anyString(), any()))
                     .thenReturn("token1");
             FuseboxAttachment attachment = createTestAttachment("test");
-            mFuseboxAttachmentModelList.add(attachment);
+            addTestFile(attachment);
             mFuseboxAttachmentModelList.remove(attachment, /* isFailure= */ false);
         }
     }
@@ -857,7 +862,7 @@ public class FuseboxAttachmentModelListUnitTest {
         when(mComposeboxQueryControllerBridge.addFile(anyString(), anyString(), any()))
                 .thenReturn("token-file");
         for (int i = 0; i < FuseboxAttachmentModelList.MAX_ATTACHMENTS; i++) {
-            mFuseboxAttachmentModelList.add(createTestAttachment("file" + i));
+            addTestFile(createTestAttachment("file" + i));
         }
 
         var watcher =
@@ -1096,7 +1101,7 @@ public class FuseboxAttachmentModelListUnitTest {
         when(mComposeboxQueryControllerBridge.addFile(anyString(), anyString(), any()))
                 .thenReturn("test-token");
         FuseboxAttachment attachment = createTestAttachment("test");
-        mFuseboxAttachmentModelList.add(attachment);
+        addTestFile(attachment);
 
         mFuseboxAttachmentModelList.remove(attachment, /* isFailure= */ false);
         clearInvocations(mComposeboxQueryControllerBridge, mListener);
@@ -1115,7 +1120,7 @@ public class FuseboxAttachmentModelListUnitTest {
         when(mComposeboxQueryControllerBridge.addFile(anyString(), anyString(), any()))
                 .thenReturn("test-token");
         FuseboxAttachment attachment = createTestAttachment("test");
-        mFuseboxAttachmentModelList.add(attachment);
+        addTestFile(attachment);
 
         mFuseboxAttachmentModelList.clear();
         clearInvocations(mComposeboxQueryControllerBridge, mListener);
@@ -1159,5 +1164,19 @@ public class FuseboxAttachmentModelListUnitTest {
         mFuseboxAttachmentModelList.clear();
 
         watcher.assertExpected();
+    }
+
+    @Test
+    public void testAdd_fileAttachmentWithoutBytes_throwsAssertionError() {
+        FuseboxAttachment attachment = createTestAttachment("file");
+        assertThrows(AssertionError.class, () -> mFuseboxAttachmentModelList.add(attachment));
+    }
+
+    @Test
+    public void testAddFile_tabAttachmentWithBytes_throwsAssertionError() {
+        FuseboxAttachment tabAttachment = createTabAttachment(mTab);
+        assertThrows(
+                AssertionError.class,
+                () -> mFuseboxAttachmentModelList.addFile(tabAttachment, new byte[] {1, 2, 3}));
     }
 }

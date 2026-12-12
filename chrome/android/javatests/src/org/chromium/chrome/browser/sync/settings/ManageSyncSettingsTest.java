@@ -101,11 +101,11 @@ import org.chromium.chrome.browser.device_reauth.ReauthenticatorBridge;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.incognito.IncognitoUtils;
+import org.chromium.chrome.browser.intents.BrowserIntentUtils;
 import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.NewWindowAppSource;
 import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
 import org.chromium.chrome.browser.password_manager.PasswordManagerUtilBridge;
 import org.chromium.chrome.browser.password_manager.PasswordManagerUtilBridgeJni;
-import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.browser.regional_capabilities.RegionalCapabilitiesServiceFactory;
 import org.chromium.chrome.browser.settings.MainSettings;
 import org.chromium.chrome.browser.settings.SettingsActivityInterface;
@@ -268,7 +268,8 @@ public class ManageSyncSettingsTest {
                     Mockito.when(
                                     mUnifiedConsentServiceBridgeMock
                                             .isUrlKeyedAnonymizedDataCollectionEnabled(
-                                                    ProfileManager.getLastUsedRegularProfile()))
+                                                    mCtaTestRule.getProfile(
+                                                            /* incognito= */ false)))
                             .thenReturn(true);
                 });
         ServiceLoaderUtil.setInstanceForTesting(
@@ -1562,7 +1563,7 @@ public class ManageSyncSettingsTest {
                     Criteria.checkThat(pill, notNullValue());
                     Criteria.checkThat(pill.getVisibility(), is(View.GONE));
                     Criteria.checkThat(
-                            getCentralAccountCard(fragment).getContentDescription(), nullValue());
+                            getCentralAccountTexts(fragment).getContentDescription(), nullValue());
                 });
 
         // Resolve the error while the page is open. This also leaves no error for later tests.
@@ -1598,10 +1599,10 @@ public class ManageSyncSettingsTest {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     TextView pill = getAiTierPill(fragment);
-                    View card = getCentralAccountCard(fragment);
+                    View texts = getCentralAccountTexts(fragment);
                     Assert.assertEquals(
                             AiSubscriptionTierNames.getShortName(1), pill.getText().toString());
-                    // Screen readers get the tier from the card's description, not from the pill.
+                    // Screen readers get the tier from the card's texts, not from the pill.
                     Assert.assertEquals(
                             View.IMPORTANT_FOR_ACCESSIBILITY_NO,
                             pill.getImportantForAccessibility());
@@ -1612,9 +1613,9 @@ public class ManageSyncSettingsTest {
                                     TestAccounts.ACCOUNT1.getFullName(),
                                     TestAccounts.ACCOUNT1.getEmail(),
                                     AiSubscriptionTierNames.getFullName(1)),
-                            card.getContentDescription().toString());
-                    Assert.assertTrue(card.isScreenReaderFocusable());
-                    Assert.assertFalse(card.isFocusable());
+                            texts.getContentDescription().toString());
+                    Assert.assertTrue(texts.isScreenReaderFocusable());
+                    Assert.assertFalse(texts.isFocusable());
                 });
     }
 
@@ -1628,7 +1629,7 @@ public class ManageSyncSettingsTest {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     PrefService prefService =
-                            UserPrefs.get(ProfileManager.getLastUsedRegularProfile());
+                            UserPrefs.get(mCtaTestRule.getProfile(/* incognito= */ false));
                     prefService.setBoolean(SyncPrefNames.SYNC_MANAGED, true);
                     Assert.assertTrue(syncService.isSyncDisabledByEnterprisePolicy());
                 });
@@ -1770,9 +1771,9 @@ public class ManageSyncSettingsTest {
         return fragment.getActivity().findViewById(R.id.central_account_ai_tier_pill);
     }
 
-    /** Returns the central account card. Must be called on the UI thread. */
-    private static View getCentralAccountCard(ManageSyncSettings fragment) {
-        return fragment.getActivity().findViewById(R.id.central_account_card);
+    /** Returns the texts container of the central account card. Must be called on the UI thread. */
+    private static View getCentralAccountTexts(ManageSyncSettings fragment) {
+        return fragment.getActivity().findViewById(R.id.central_account_texts);
     }
 
     /** Returns whether the image shown by the central account card has the AI tier ring. */
@@ -1834,7 +1835,8 @@ public class ManageSyncSettingsTest {
                 /* openAsWindow= */ false,
                 allOf(
                         IntentMatchers.hasData(UrlConstantResolver.getOriginalNtpUrl()),
-                        IntentMatchers.hasExtra(IntentHandler.EXTRA_OPEN_NEW_INCOGNITO_TAB, true)));
+                        IntentMatchers.hasExtra(
+                                BrowserIntentUtils.EXTRA_OPEN_NEW_INCOGNITO_TAB, true)));
     }
 
     @Test
@@ -1845,7 +1847,7 @@ public class ManageSyncSettingsTest {
                 /* openAsWindow= */ true,
                 allOf(
                         IntentMatchers.hasExtra(
-                                IntentHandler.EXTRA_OPEN_NEW_INCOGNITO_WINDOW, true),
+                                BrowserIntentUtils.EXTRA_OPEN_NEW_INCOGNITO_WINDOW, true),
                         IntentMatchers.hasExtra(
                                 IntentHandler.EXTRA_NEW_WINDOW_APP_SOURCE,
                                 NewWindowAppSource.SETTINGS)));
@@ -1891,7 +1893,7 @@ public class ManageSyncSettingsTest {
                     allOf(
                             IntentMatchers.hasData(ManageSyncSettings.INCOGNITO_HELP_URL),
                             IntentMatchers.hasExtra(
-                                    IntentHandler.EXTRA_OPEN_NEW_INCOGNITO_TAB, false)));
+                                    BrowserIntentUtils.EXTRA_OPEN_NEW_INCOGNITO_TAB, false)));
         } finally {
             Intents.release();
         }
@@ -2063,6 +2065,6 @@ public class ManageSyncSettingsTest {
     /** Returns whether the extensions sync item should be shown. */
     private boolean shouldShowExtensionsItem() {
         return ThreadUtils.runOnUiThreadBlocking(
-                () -> ExtensionUi.isEnabled(ProfileManager.getLastUsedRegularProfile()));
+                () -> ExtensionUi.isEnabled(mCtaTestRule.getProfile(/* incognito= */ false)));
     }
 }

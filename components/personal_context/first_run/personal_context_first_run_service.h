@@ -19,28 +19,6 @@ namespace personal_context {
 class PersonalContextFirstRunService : public KeyedService {
  public:
   ~PersonalContextFirstRunService() override = default;
-
-  // Called when the user has acknowledged the Personal Context notice in
-  // Autofill.
-  // TODO(b:517579158): Wire the notice UIs into this function.
-  virtual void MarkPersonalContextAmbientAutofillNoticeAsAcknowledged() = 0;
-
-  // Returns true if the Personal Context notice should be shown in Autofill.
-  // TODO(b:517579158): Wire the notice UIs into this function.
-  virtual bool ShouldShowPersonalContextAmbientAutofillNotice() const = 0;
-
-  // Records an impression for the Ambient Autofill notice.
-  virtual void RecordAmbientAutofillNoticeImpression(uint32_t session_id) = 0;
-
-  // Called when the user has acknowledged the Personal Context notice in
-  // At Memory.
-  virtual void MarkPersonalContextInAtMemoryNoticeAsAcknowledged() = 0;
-
-  // Returns true if the Personal Context notice should be shown in At Memory.
-  virtual bool ShouldShowPersonalContextAtMemoryNotice() const = 0;
-
-  // Records an impression for the AtMemory notice.
-  virtual void RecordAtMemoryNoticeImpression(uint32_t session_id) = 0;
 };
 
 }  // namespace personal_context

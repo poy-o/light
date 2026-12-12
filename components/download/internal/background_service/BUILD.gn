@@ -20,8 +20,6 @@ if (use_blink) {
     ]
 
     sources = [
-      "blob_task_proxy.cc",
-      "blob_task_proxy.h",
       "controller_impl.cc",
       "controller_impl.h",
       "download_driver.h",
@@ -51,9 +49,10 @@ if (use_blink) {
       "//base",
       "//components/download/network",
       "//components/download/public/background_service:public",
+      "//components/download/public/common:public",
       "//net",
       "//services/network/public/cpp",
-      "//storage/browser",
+      "//url",
     ]
 
     if (is_android) {
@@ -138,14 +137,9 @@ source_set("common") {
   deps = [
     ":storage",
     "//base",
-    "//build:blink_buildflags",
     "//components/download/public/background_service:public",
     "//services/network/public/cpp",
   ]
-
-  if (use_blink) {
-    deps += [ "//storage/browser" ]
-  }
 }
 
 source_set("storage") {
@@ -227,7 +221,6 @@ source_set("unit_tests") {
       "//components/download/public/background_service/test:test_support",
       "//components/leveldb_proto:test_support",
       "//services/network:test_support",
-      "//storage/browser",
     ]
   }
 }

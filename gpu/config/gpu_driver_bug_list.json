@@ -60,19 +60,6 @@
       ]
     },
     {
-      "id": 68,
-      "description": "Disable partial swaps on Mesa drivers (detected with GL_RENDERER)",
-      "cr_bugs": [339493],
-      "os": {
-        "type": "linux"
-      },
-      "gl_type": "angle_gl",
-      "gl_renderer": ".*Mesa.*",
-      "features": [
-        "disable_post_sub_buffers_for_onscreen_surfaces"
-      ]
-    },
-    {
       "id": 70,
       "description": "Disable D3D11 on older nVidia drivers",
       "cr_bugs": [349929],
@@ -448,18 +435,6 @@
       ]
     },
     {
-      "id": 168,
-      "description": "VirtualBox driver doesn't correctly support partial swaps.",
-      "cr_bugs": [613722],
-      "os": {
-        "type": "linux"
-      },
-      "vendor_id": "0x80ee",
-      "features": [
-        "disable_post_sub_buffers_for_onscreen_surfaces"
-      ]
-    },
-    {
       "id": 180,
       "cr_bugs": [579060,632461],
       "description": "eglCreateImageKHR fails for one component textures on PowerVR",
@@ -486,19 +461,6 @@
       "vendor_id": "0x10de",
       "features": [
         "disable_dxgi_zero_copy_video"
-      ]
-    },
-    {
-      "id": 190,
-      "description": "Disable partial swaps on Mesa drivers (detected with GL_VERSION)",
-      "cr_bugs": [339493],
-      "os": {
-        "type": "linux"
-      },
-      "gl_type": "angle_gl",
-      "gl_version_string": ".*Mesa.*",
-      "features": [
-        "disable_post_sub_buffers_for_onscreen_surfaces"
       ]
     },
     {
@@ -3221,22 +3183,6 @@
       ]
     },
     {
-      "id": 500,
-      "cr_bugs": [556576976],
-      "description": "Older intel iHD drivers allocate too few tiles for AV1 decode, leading to potential memory corruption.",
-      "os": {
-        "type": "linux"
-      },
-      "vendor_id": "0x8086",
-      "driver_version": {
-        "op": "<",
-        "value": "23.2.4"
-      },
-      "features": [
-        "disable_accelerated_av1_decode"
-      ]
-    },
-    {
       "id": 501,
       "description": "Older PowerVR drivers mishandle large 3D NPOT sizes in texStorage3D",
       "cr_bugs": [551673541],
@@ -3443,6 +3389,59 @@
       },
       "features": [
         "dont_use_d3d11_initial_data"
+      ]
+    },
+    {
+      "id": 516,
+      "cr_bugs": [580651940],
+      "description": "DirectComposition video overlays cause presentation deadlock / viewport freeze on Intel Iris Xe",
+      "os": {
+        "type": "win"
+      },
+      "vendor_id": "0x8086",
+      "device_id": ["0x46a6"],
+      "multi_gpu_category": "any",
+      "features": [
+        "disable_direct_composition_video_overlays"
+      ]
+    },
+    {
+      "id": 517,
+      "cr_bugs": [587969381],
+      "description": "Disable MSAA for GPU tile rasterization on Mali-G720 in Ganesh, where repeatedly rasterizing MSAA tiles with large display lists can trigger RESOURCE_EVICTION_TIMEOUT in the driver.",
+      "os": {
+        "type": "android"
+      },
+      "gl_vendor": ".*ARM.*",
+      "gl_renderer": ".*Mali-G720.*",
+      "features": [
+        "disable_ganesh_msaa"
+      ]
+    },
+    {
+      "id": 518,
+      "cr_bugs": [40275246],
+      "description": "D3D12 HEVC hardware encoding produces corrupted L1T3 bitstream on NVidia GPUs.",
+      "os": {
+        "type": "win"
+      },
+      "vendor_id": "0x10de",
+      "multi_gpu_category": "active",
+      "features": [
+        "disable_d3d12_hevc_l1t3_encoding"
+      ]
+    },
+    {
+      "id": 519,
+      "cr_bugs": [40275246],
+      "description": "D3D12 H.264 hardware encoding mis-predicts the last T2 of each L1T3 group on Intel GPUs.",
+      "os": {
+        "type": "win"
+      },
+      "vendor_id": "0x8086",
+      "multi_gpu_category": "active",
+      "features": [
+        "disable_d3d12_h264_l1t3_encoding"
       ]
     }
   ]

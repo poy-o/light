@@ -20,11 +20,11 @@ import org.chromium.base.Log;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
-import org.chromium.chrome.browser.IntentHandler;
 import org.chromium.chrome.browser.SnackbarActivity;
 import org.chromium.chrome.browser.app.tabwindow.TabWindowManagerSingleton;
 import org.chromium.chrome.browser.incognito.IncognitoWindowNightModeStateProvider;
 import org.chromium.chrome.browser.incognito_window.PreAttachIntentObserver;
+import org.chromium.chrome.browser.intents.BrowserIntentUtils;
 import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
 import org.chromium.chrome.browser.night_mode.NightModeStateProvider;
 import org.chromium.chrome.browser.tabwindow.TabWindowManager;
@@ -76,6 +76,9 @@ public class ChromeItemPickerActivity extends SnackbarActivity implements PreAtt
         boolean includePdfTabs =
                 IntentUtils.safeGetBooleanExtra(
                         getIntent(), ChromeItemPickerExtras.EXTRA_INCLUDE_PDF_TABS, false);
+        boolean includeNtpTabs =
+                IntentUtils.safeGetBooleanExtra(
+                        getIntent(), ChromeItemPickerExtras.EXTRA_INCLUDE_NTP_TABS, false);
         boolean shouldShowSelectTabsIph =
                 IntentUtils.safeGetBooleanExtra(
                         getIntent(),
@@ -93,6 +96,7 @@ public class ChromeItemPickerActivity extends SnackbarActivity implements PreAtt
                         preselectedIds,
                         allowedSelectionCount,
                         includePdfTabs,
+                        includeNtpTabs,
                         shouldShowSelectTabsIph);
 
         mItemPickerCoordinator.showTabItemPicker(this::handlePickerShowAttempt);
@@ -196,7 +200,7 @@ public class ChromeItemPickerActivity extends SnackbarActivity implements PreAtt
         int windowId =
                 IntentUtils.safeGetIntExtra(
                         getIntent(),
-                        IntentHandler.EXTRA_WINDOW_ID,
+                        BrowserIntentUtils.EXTRA_WINDOW_ID,
                         TabWindowManager.INVALID_WINDOW_ID);
         if (windowId != TabWindowManager.INVALID_WINDOW_ID) {
             return windowId;

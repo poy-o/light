@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/check.h"
 #include "base/containers/adapters.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
@@ -240,9 +241,7 @@ class BubbleDialogDelegate::AnchorViewObserver : public ViewObserver {
   AnchorViewObserver(const AnchorViewObserver&) = delete;
   AnchorViewObserver& operator=(const AnchorViewObserver&) = delete;
 
-  ~AnchorViewObserver() override {
-    RemoveFromAnchorVector();
-  }
+  ~AnchorViewObserver() override { RemoveFromAnchorVector(); }
 
   View* anchor_view() const { return anchor_view_; }
 
@@ -408,11 +407,6 @@ class BubbleDialogDelegate::BubbleWidgetObserver : public WidgetObserver {
   }
   ~BubbleWidgetObserver() override = default;
 
-  void OnWidgetClosing(Widget* widget) override {
-    owner_->OnBubbleWidgetClosing();
-    owner_->OnWidgetClosing(widget);
-  }
-
   void OnWidgetDestroying(Widget* widget) override {
     owner_->OnWidgetDestroying(widget);
   }
@@ -420,6 +414,8 @@ class BubbleDialogDelegate::BubbleWidgetObserver : public WidgetObserver {
   void OnWidgetDestroyed(Widget* widget) override {
     CHECK(observation_.IsObservingSource(widget), base::NotFatalUntil::M163);
     observation_.Reset();
+    // Backstop if a subclass skips `WidgetDelegate::WindowClosing()`.
+    owner_->HandleBubbleWidgetClosing();
     owner_->OnWidgetDestroyed(widget);
   }
 
@@ -537,7 +533,23 @@ BubbleDialogDelegate::BubbleDialogDelegate(BubbleAnchor anchor,
                 bubble_created_time));
       },
       base::Unretained(this), *bubble_created_time_));
+  // Run close cleanup synchronously on `Widget::Close()`, or during
+  // `WindowClosing()` on `Widget::CloseNow()` and native teardown.
+  // SAFETY: `WidgetDelegate` owns both callbacks.
+  RegisterWindowWillCloseCallback(
+      RegisterWillCloseCallbackPassKey(),
+      base::BindOnce(&BubbleDialogDelegate::HandleBubbleWidgetClosing,
+                     base::Unretained(this)));
+  RegisterWindowClosingCallback(
+      base::BindOnce(&BubbleDialogDelegate::HandleBubbleWidgetClosing,
+                     base::Unretained(this)));
 }
+
+BubbleDialogDelegate::BubbleDialogDelegate(BubbleAnchor anchor)
+    : BubbleDialogDelegate(anchor, BubbleBorder::TOP_LEFT) {}
+
+BubbleDialogDelegate::BubbleDialogDelegate(View* anchor_view)
+    : BubbleDialogDelegate(BubbleAnchor(anchor_view)) {}
 
 BubbleDialogDelegate::BubbleDialogDelegate(View* anchor_view,
                                            BubbleBorder::Arrow arrow,
@@ -598,6 +610,40 @@ Widget* BubbleDialogDelegate::CreateBubbleDeprecated(
 }
 
 // static
+ScopedWidget BubbleDialogDelegate::CreateScopedBubble(
+    std::unique_ptr<BubbleDialogDelegate> delegate,
+    ScopedWidget::OnCloseCallback on_close) {
+  CHECK(delegate);
+  CHECK(!delegate->owned_by_widget())
+      << "BubbleDialogDelegate is already owned by Widget.";
+
+  if (delegate->AsView(WidgetDelegate::AsViewPassKey())) {
+    // The bubble widget's View tree takes ownership of View-derived delegates.
+    return CreateScopedBubbleWithUnownedDelegate(delegate.release(),
+                                                 std::move(on_close));
+  }
+
+  std::unique_ptr<Widget> widget = base::WrapUnique(CreateBubbleInternal(
+      delegate.get(), Widget::InitParams::CLIENT_OWNS_WIDGET));
+
+  return ScopedWidget::Adopt(ScopedWidget::AdoptPassKey(), std::move(widget),
+                             std::move(delegate), std::move(on_close));
+}
+
+// static
+ScopedWidget BubbleDialogDelegate::CreateScopedBubbleWithUnownedDelegate(
+    BubbleDialogDelegate* delegate,
+    ScopedWidget::OnCloseCallback on_close) {
+  CHECK(delegate);
+
+  std::unique_ptr<Widget> widget = base::WrapUnique(
+      CreateBubbleInternal(delegate, Widget::InitParams::CLIENT_OWNS_WIDGET));
+
+  return ScopedWidget::AdoptWithUnownedDelegate(
+      ScopedWidget::AdoptPassKey(), std::move(widget), std::move(on_close));
+}
+
+// static
 std::unique_ptr<Widget> BubbleDialogDelegate::CreateBubble(
     BubbleDialogDelegate* delegate,
     base::OnceCallback<void(Widget::ClosedReason)> on_close) {
@@ -611,6 +657,9 @@ Widget* BubbleDialogDelegateView::CreateBubble(
     Widget::InitParams::Ownership ownership) {
   return CreateBubble(base::WrapUnique(delegate_view), ownership);
 }
+
+BubbleDialogDelegateView::BubbleDialogDelegateView(BubbleAnchor anchor)
+    : BubbleDialogDelegateView(anchor, BubbleBorder::TOP_LEFT) {}
 
 BubbleDialogDelegateView::BubbleDialogDelegateView(BubbleAnchor anchor,
                                                    BubbleBorder::Arrow arrow,
@@ -644,8 +693,7 @@ std::unique_ptr<FrameView> BubbleDialogDelegate::CreateFrameView(
   const FrameMargins& margin = frame_margins();
   auto frame = std::make_unique<BubbleDialogFrameView>(margin.title);
 
-  frame->SetFootnoteMargins(margin.footnote);
-  frame->SetFootnoteView(DisownFootnoteView());
+  ConfigureBubbleFrameView(frame.get());
   frame->set_use_anchor_window_bounds(use_anchor_window_bounds_);
   if (available_screen_bounds_callback_) {
     frame->set_available_screen_bounds_callback(
@@ -703,6 +751,15 @@ const View* BubbleDialogDelegateView::AsView(AsViewPassKey) const {
   return this;
 }
 
+void BubbleDialogDelegate::HandleBubbleWidgetClosing() {
+  if (bubble_widget_closing_handled_) {
+    return;
+  }
+
+  bubble_widget_closing_handled_ = true;
+  OnBubbleWidgetClosing();
+}
+
 void BubbleDialogDelegate::OnBubbleWidgetClosing() {
   // To prevent keyboard focus traversal issues, the anchor view's
   // kAnchoredDialogKey property is cleared immediately upon Close(). This
@@ -752,6 +809,12 @@ void BubbleDialogDelegate::OnAnchorWidgetBoundsChanged() {
   if (GetBubbleFrameView()) {
     SizeToContents();
   }
+}
+
+void BubbleDialogDelegate::SetAutosize(bool autosize) {
+  CHECK(!GetWidget())
+      << "SetAutosize() must be called before the bubble's widget is created.";
+  autosize_ = autosize;
 }
 
 BubbleBorder::Shadow BubbleDialogDelegate::GetShadow() const {
@@ -1289,23 +1352,7 @@ BubbleDialogDelegate* BubbleDialogDelegate::GetAnchoredDialog(
 }
 
 bool BubbleDialogDelegate::IsSameAnchor(BubbleAnchor anchor) const {
-  // Normalize `anchor` similar to how SetAnchor would.
-  if (ui::TrackedElement* tracked_element = anchor.GetIfElement()) {
-    if (auto* element_views = tracked_element->AsA<TrackedElementViews>()) {
-      anchor = BubbleAnchor(element_views->view());
-    }
-  }
-
-  BubbleAnchor lhs = GetAnchor();
-
-  if (ui::TrackedElement* rhs_element = anchor.GetIfElement()) {
-    return rhs_element == lhs.GetIfElement();
-  } else if (views::View* rhs_view = anchor.GetIfView()) {
-    return rhs_view == lhs.GetIfView();
-  } else {
-    CHECK(anchor.IsNull(), base::NotFatalUntil::M163);
-    return lhs.IsNull();
-  }
+  return GetAnchor().IsSameAnchor(anchor);
 }
 
 void BubbleDialogDelegate::SetUseAnchorWindowBounds(bool use_anchor_bounds) {

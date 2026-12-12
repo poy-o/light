@@ -260,7 +260,18 @@ bool DecryptPasswordSpecifics(const Cryptographer& cryptographer,
     LogPasswordNotesState(PasswordNotesStateForUMA::kUnset);
     return true;
   }
-  // It is guaranteed that if `encrypted()` is decryptable, then
+  // Require both blobs to be encrypted with the same non-empty key name.
+  // Because `NigoriKeyBag` retains older keys across passphrase transitions,
+  // decrypting a backup encrypted under a different key than `encrypted` could
+  // combine payloads across encryption boundaries. Ignore only the backup
+  // rather than dropping the entire password update.
+  if (in.encrypted().key_name().empty() ||
+      in.encrypted().key_name() != in.encrypted_notes_backup().key_name()) {
+    LogPasswordNotesState(
+        PasswordNotesStateForUMA::kSetOnlyInBackupWithDifferentKey);
+    return true;
+  }
+  // Since both blobs share the same key name and `encrypted()` is decryptable,
   // `encrypted_notes_backup()` must be decryptable too. Failure to decrypt
   // `encrypted_notes_backup()` indicates a data corruption.
   if (!cryptographer.Decrypt(in.encrypted_notes_backup(),
@@ -270,10 +281,6 @@ bool DecryptPasswordSpecifics(const Cryptographer& cryptographer,
     return false;
   }
   LogPasswordNotesState(PasswordNotesStateForUMA::kSetOnlyInBackup);
-  // TODO(crbug.com/40225853): Properly handle the case when both blobs are
-  // decryptable but with different keys. Ideally the password should be
-  // re-uploaded potentially by setting needs_reupload boolean in
-  // UpdateResponseData or EntityData.
   return true;
 }
 
@@ -1496,8 +1503,8 @@ void DataTypeWorker::EncryptOutgoingPasswordSharingInvitations(
     specifics->clear_client_only_unencrypted_data();
     CHECK(success);
 
-    std::optional<std::vector<uint8_t>> encrypted_data =
-        cryptographer_->AuthEncryptForCrossUserSharing(
+    std::optional<Cryptographer::CrossUserSharingAuthEncryptedData>
+        encrypted_data = cryptographer_->AuthEncryptForCrossUserSharing(
             base::as_byte_span(serialized_password_data),
             base::as_byte_span(
                 entity_data->recipient_public_key.x25519_public_key()));
@@ -1506,9 +1513,10 @@ void DataTypeWorker::EncryptOutgoingPasswordSharingInvitations(
     // empty specifics (no unencrypted data will be committed to the server).
     if (encrypted_data) {
       specifics->set_encrypted_password_sharing_invitation_data(
-          encrypted_data->data(), encrypted_data->size());
+          encrypted_data->ciphertext.data(), encrypted_data->ciphertext.size());
       specifics->set_recipient_key_version(
           entity_data->recipient_public_key.version());
+      specifics->set_sender_key_version(encrypted_data->sender_key_version);
     } else {
       DLOG(ERROR) << "Failed to encrypt outgoing password sharing invitation";
     }

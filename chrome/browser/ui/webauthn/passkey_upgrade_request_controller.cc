@@ -34,12 +34,15 @@
 #include "components/keyed_service/core/service_access_type.h"
 #include "components/password_manager/core/browser/features/password_manager_features_util.h"
 #include "components/password_manager/core/browser/form_parsing/form_data_parser.h"
+#include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/browser/password_form_digest.h"
+#include "components/password_manager/core/browser/password_manager_util.h"
 #include "components/password_manager/core/browser/password_store/password_store.h"
 #include "components/password_manager/core/browser/password_store/password_store_backend_error.h"
 #include "components/password_manager/core/browser/password_store/password_store_consumer.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
 #include "components/password_manager/core/browser/password_store/password_store_util.h"
+#include "components/password_manager/core/browser/password_string.h"
 #include "components/password_manager/core/browser/password_sync_util.h"
 #include "components/password_manager/core/common/password_manager_pref_names.h"
 #include "components/signin/public/identity_manager/account_info.h"
@@ -47,19 +50,16 @@
 #include "components/sync/service/sync_service.h"
 #include "components/trusted_vault/trusted_vault_connection.h"
 #include "components/trusted_vault/trusted_vault_server_constants.h"
+#include "components/webauthn/core/browser/webauthn_metrics_util.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "device/fido/fido_discovery_base.h"
 #include "device/fido/fido_discovery_factory.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
+#include "url/scheme_host_port.h"
 
 using RenderFrameHost = content::RenderFrameHost;
-
-void RecordPasskeyUpgradeResultHistogram(PasskeyUpgradeResult result) {
-  base::UmaHistogramEnumeration(
-      "WebAuthentication.AutomaticPasskeyUpgrade.Result", result);
-}
 
 PasskeyUpgradeRequestController::PasskeyUpgradeRequestController(
     RenderFrameHost* rfh,
@@ -71,11 +71,12 @@ PasskeyUpgradeRequestController::PasskeyUpgradeRequestController(
           EnclaveManagerFactory::GetAsEnclaveManagerForProfile(profile_)),
       enclave_request_callback_(enclave_request_callback) {
   if (profile_->IsOffTheRecord() || profile_->IsGuestSession()) {
-    FinishRequest(PasskeyUpgradeResult::kOffTheRecord);
+    FinishRequest(webauthn::metrics::PasskeyUpgradeResult::kOffTheRecord);
     return;
   }
   if (!enclave_manager_) {
-    FinishRequest(PasskeyUpgradeResult::kEnclaveNotInitialized);
+    FinishRequest(
+        webauthn::metrics::PasskeyUpgradeResult::kEnclaveNotInitialized);
     return;
   }
   if (cmtg_key_requested) {
@@ -114,7 +115,7 @@ void PasskeyUpgradeRequestController::TryUpgradePasswordToPasskey(
 
   if (!profile()->GetPrefs()->GetBoolean(
           password_manager::prefs::kAutomaticPasskeyUpgrades)) {
-    FinishRequest(PasskeyUpgradeResult::kOptOut);
+    FinishRequest(webauthn::metrics::PasskeyUpgradeResult::kOptOut);
     return;
   }
 
@@ -155,13 +156,13 @@ void PasskeyUpgradeRequestController::ContinuePendingUpgradeRequest() {
   }
 
   if (!password_store) {
-    FinishRequest(PasskeyUpgradeResult::kPasswordStoreError);
+    FinishRequest(webauthn::metrics::PasskeyUpgradeResult::kPasswordStoreError);
     return;
   }
 
   content::RenderFrameHost* rfh = MaybeGetRenderFrameHost();
   if (!rfh) {
-    FinishRequest(PasskeyUpgradeResult::kPasswordStoreError);
+    FinishRequest(webauthn::metrics::PasskeyUpgradeResult::kPasswordStoreError);
     return;
   }
 
@@ -178,7 +179,7 @@ void PasskeyUpgradeRequestController::OnGetPasswordStoreResultsOrErrorFrom(
                    password_manager::PasswordStoreBackendError>
         results_or_error) {
   if (!results_or_error) {
-    FinishRequest(PasskeyUpgradeResult::kPasswordStoreError);
+    FinishRequest(webauthn::metrics::PasskeyUpgradeResult::kPasswordStoreError);
     return;
   }
   std::vector<password_manager::StoredCredential> result =
@@ -191,7 +192,16 @@ void PasskeyUpgradeRequestController::OnGetPasswordStoreResultsOrErrorFrom(
   base::TimeDelta kLastUsedThreshold = base::Minutes(5);
   const auto min_last_used = base::Time::Now() - kLastUsedThreshold;
   for (const password_manager::StoredCredential& credential : result) {
-    if (credential.username_value != username_) {
+    // Exclude credentials matched only via UI grouping (`kGrouped`) as well as
+    // non-password or empty-username entries.
+    if (!credential.match_type.has_value() ||
+        password_manager_util::GetMatchType(credential) ==
+            password_manager_util::GetLoginMatchType::kGrouped ||
+        credential.blocked_by_user || credential.federation_origin.IsValid() ||
+        credential.scheme != password_manager::PasswordForm::Scheme::kHtml ||
+        credential.username_value.empty() ||
+        credential.password_value.empty() ||
+        credential.username_value != username_) {
       continue;
     }
     // Consider multiple last use attributes for robustness. N.B.
@@ -207,9 +217,10 @@ void PasskeyUpgradeRequestController::OnGetPasswordStoreResultsOrErrorFrom(
   }
 
   if (!upgrade_eligible) {
-    FinishRequest(match_not_recent
-                      ? PasskeyUpgradeResult::kNoRecentlyUsedPassword
-                      : PasskeyUpgradeResult::kNoMatchingPassword);
+    FinishRequest(
+        match_not_recent
+            ? webauthn::metrics::PasskeyUpgradeResult::kNoRecentlyUsedPassword
+            : webauthn::metrics::PasskeyUpgradeResult::kNoMatchingPassword);
     return;
   }
 
@@ -243,7 +254,7 @@ void PasskeyUpgradeRequestController::StartEnclaveTransaction() {
 }
 
 void PasskeyUpgradeRequestController::HandleEnclaveTransactionError() {
-  FinishRequest(PasskeyUpgradeResult::kEnclaveError);
+  FinishRequest(webauthn::metrics::PasskeyUpgradeResult::kEnclaveError);
 }
 
 void PasskeyUpgradeRequestController::BuildUVKeyOptions(
@@ -260,7 +271,7 @@ void PasskeyUpgradeRequestController::HandlePINValidationResult(
 
 void PasskeyUpgradeRequestController::OnPasskeyCreated(
     const sync_pb::WebauthnCredentialSpecifics& passkey) {
-  FinishRequest(PasskeyUpgradeResult::kSuccess);
+  FinishRequest(webauthn::metrics::PasskeyUpgradeResult::kSuccess);
 
   // Show the confirmation bubble.
   content::RenderFrameHost* rfh = MaybeGetRenderFrameHost();
@@ -286,7 +297,8 @@ PasskeyUpgradeRequestController::MaybeGetRenderFrameHost() const {
 void PasskeyUpgradeRequestController::OnEnclaveLoaded() {
   CHECK(enclave_manager_->IsLoaded());
   if (!enclave_manager_->IsReady()) {
-    FinishRequest(PasskeyUpgradeResult::kEnclaveNotInitialized);
+    FinishRequest(
+        webauthn::metrics::PasskeyUpgradeResult::kEnclaveNotInitialized);
     return;
   }
 
@@ -295,7 +307,7 @@ void PasskeyUpgradeRequestController::OnEnclaveLoaded() {
 
   auto* rfh = MaybeGetRenderFrameHost();
   if (!rfh) {
-    FinishRequest(PasskeyUpgradeResult::kEnclaveError);
+    FinishRequest(webauthn::metrics::PasskeyUpgradeResult::kEnclaveError);
     return;
   }
   // The identity manager is expected to be available because we know we're not
@@ -345,11 +357,12 @@ void PasskeyUpgradeRequestController::OnAccountStateDownloaded(
     return;
   }
 
-  FinishRequest(PasskeyUpgradeResult::kSecurityDomainStateStale);
+  FinishRequest(
+      webauthn::metrics::PasskeyUpgradeResult::kSecurityDomainStateStale);
 }
 
 void PasskeyUpgradeRequestController::FinishRequest(
-    PasskeyUpgradeResult result) {
+    webauthn::metrics::PasskeyUpgradeResult result) {
   if (!pending_request_) {
     enclave_state_ = EnclaveState::kError;
     error_reason_ = result;
@@ -360,9 +373,9 @@ void PasskeyUpgradeRequestController::FinishRequest(
   FIDO_LOG(ERROR) << "Passkey upgrade request complete: "
                   << static_cast<int>(result);
 
-  RecordPasskeyUpgradeResultHistogram(result);
+  webauthn::metrics::RecordPasskeyUpgradeResultHistogram(result);
 
-  if (result == PasskeyUpgradeResult::kSuccess) {
+  if (result == webauthn::metrics::PasskeyUpgradeResult::kSuccess) {
     delegate_->PasskeyUpgradeSucceeded();
   } else {
     delegate_->PasskeyUpgradeFailed();

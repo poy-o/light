@@ -25,7 +25,6 @@
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/numerics/safe_conversions.h"
-#include "base/rand_util.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/stringprintf.h"
 #include "base/threading/thread_restrictions.h"
@@ -33,11 +32,13 @@
 #include "base/uuid.h"
 #include "build/branding_buildflags.h"
 #include "build/build_config.h"
+#include "components/metrics/birth_year_offset_state.h"
 #include "components/metrics/clean_exit_beacon.h"
 #include "components/metrics/cloned_install_detector.h"
 #include "components/metrics/enabled_state_provider.h"
 #include "components/metrics/entropy_state.h"
 #include "components/metrics/metrics_features.h"
+#include "components/metrics/metrics_service.h"
 #include "components/metrics/metrics_log.h"
 #include "components/metrics/metrics_pref_names.h"
 #include "components/metrics/metrics_provider.h"
@@ -210,12 +211,14 @@ MetricsStateManager::MetricsStateManager(
     EntropyParams entropy_params,
     StartupVisibility startup_visibility,
     StoreClientInfoCallback store_client_info,
-    LoadClientInfoCallback retrieve_client_info)
+    LoadClientInfoCallback retrieve_client_info,
+    bool enable_birth_year_offset)
     : local_state_(local_state),
       enabled_state_provider_(enabled_state_provider),
       entropy_params_(entropy_params),
       store_client_info_(std::move(store_client_info)),
       load_client_info_(std::move(retrieve_client_info)),
+      birth_year_offset_state_(local_state, enable_birth_year_offset),
       clean_exit_beacon_(backup_registry_key, user_data_dir, local_state),
       entropy_state_(local_state),
       entropy_source_returned_(ENTROPY_SOURCE_NONE),
@@ -372,6 +375,20 @@ void MetricsStateManager::LogHasSessionShutdownCleanly(
 }
 
 void MetricsStateManager::ForceClientIdCreation() {
+  ForceClientIdCreationInternal(/*allow_backup_recovery=*/true);
+}
+
+#if BUILDFLAG(IS_CHROMEOS)
+void MetricsStateManager::ResetClientId() {
+  local_state_->ClearPref(prefs::kMetricsClientID);
+  local_state_->ClearPref(prefs::kMetricsProvisionalClientID);
+  client_id_.clear();
+  ForceClientIdCreationInternal(/*allow_backup_recovery=*/false);
+}
+#endif  // BUILDFLAG(IS_CHROMEOS)
+
+void MetricsStateManager::ForceClientIdCreationInternal(
+    bool allow_backup_recovery) {
   // TODO(asvitkine): Ideally, all tests would actually set up consent properly,
   // so the command-line checks wouldn't be needed here.
   // Currently, kForceEnableMetricsReporting is used by Java UkmTest and
@@ -384,6 +401,9 @@ void MetricsStateManager::ForceClientIdCreation() {
     if (!client_id_from_prefs.empty() && client_id_from_prefs == client_id_) {
       base::UmaHistogramEnumeration("UMA.ClientIdSource",
                                     ClientIdSource::kClientIdMatches);
+      if (birth_year_offset_state_.EnsureOffset()) {
+        local_state_->CommitPendingWrite();
+      }
 #if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_IOS)
       MaybeRepairClientInfoBackup();
 #endif  // BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_IOS)
@@ -395,13 +415,22 @@ void MetricsStateManager::ForceClientIdCreation() {
   if (!client_id_.empty()) {
     base::UmaHistogramEnumeration("UMA.ClientIdSource",
                                   ClientIdSource::kClientIdFromLocalState);
+    if (birth_year_offset_state_.EnsureOffset()) {
+      local_state_->CommitPendingWrite();
+    }
 #if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_IOS)
     MaybeRepairClientInfoBackup();
 #endif  // BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_IOS)
     return;
   }
 
-  const std::unique_ptr<ClientInfo> client_info_backup = LoadClientInfo();
+  // Skip backup recovery when `metrics_ids_were_reset_` is true because
+  // `ResetMetricsIDsIfNecessary()` clears the external backup asynchronously;
+  // reading it here could restore the stale client ID and overwrite a preserved
+  // birth-year offset with `BirthYearOffsetState::kUnavailableValue`.
+  const std::unique_ptr<ClientInfo> client_info_backup =
+      (allow_backup_recovery && !metrics_ids_were_reset_) ? LoadClientInfo()
+                                                          : nullptr;
   if (client_info_backup) {
     client_id_ = client_info_backup->client_id;
 
@@ -420,6 +449,9 @@ void MetricsStateManager::ForceClientIdCreation() {
                            client_info_backup->reporting_enabled_date != 0
                                ? client_info_backup->reporting_enabled_date
                                : now.ToTimeT());
+    if (birth_year_offset_state_.OnClientIdBackupRecovered()) {
+      local_state_->CommitPendingWrite();
+    }
 
     base::TimeDelta recovered_installation_age;
     if (client_info_backup->installation_date != 0) {
@@ -458,6 +490,16 @@ void MetricsStateManager::ForceClientIdCreation() {
   // Record the timestamp of when the user opted in to UMA.
   local_state_->SetInt64(prefs::kMetricsReportingEnabledTimestamp,
                          base::Time::Now().ToTimeT());
+
+  // A brand-new, unlinked client ID can safely report demographics again.
+  // Preserve suppression across cloned-install resets that had a prior client
+  // ID because the new ID is linked to `previous_client_id_` via
+  // `cloned_install_info.cloned_from_client_id`.
+  if (birth_year_offset_state_.OnNewClientIdCreated(
+          /*clear_suppression=*/!metrics_ids_were_reset_ ||
+          previous_client_id_.empty())) {
+    local_state_->CommitPendingWrite();
+  }
 
   BackUpCurrentClientInfo();
 #if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_IOS)
@@ -509,7 +551,8 @@ std::unique_ptr<MetricsStateManager> MetricsStateManager::Create(
     StartupVisibility startup_visibility,
     EntropyParams entropy_params,
     StoreClientInfoCallback store_client_info,
-    LoadClientInfoCallback retrieve_client_info) {
+    LoadClientInfoCallback retrieve_client_info,
+    bool enable_birth_year_offset) {
   std::unique_ptr<MetricsStateManager> result;
   // Note: |instance_exists_| is updated in the constructor and destructor.
   if (!instance_exists_) {
@@ -520,7 +563,8 @@ std::unique_ptr<MetricsStateManager> MetricsStateManager::Create(
                                     : std::move(store_client_info),
         retrieve_client_info.is_null()
             ? base::BindRepeating(&NoOpLoadClientInfoBackup)
-            : std::move(retrieve_client_info)));
+            : std::move(retrieve_client_info),
+        enable_birth_year_offset));
   }
   return result;
 }
@@ -539,6 +583,7 @@ void MetricsStateManager::RegisterPrefs(PrefRegistrySimple* registry) {
   EntropyState::RegisterPrefs(registry);
   ClonedInstallDetector::RegisterPrefs(registry);
   CleanExitBeacon::RegisterPrefs(registry);
+  BirthYearOffsetState::RegisterPrefs(registry);
 }
 
 void MetricsStateManager::BackUpCurrentClientInfo() {
@@ -644,12 +689,15 @@ void MetricsStateManager::ResetMetricsIDsIfNecessary() {
   metrics_ids_were_reset_ = true;
   previous_client_id_ = ReadClientId(local_state_);
 
+  birth_year_offset_state_.OnMetricsIdsReset(
+      /*had_prior_client_id=*/!previous_client_id_.empty());
+
   base::UmaHistogramBoolean("UMA.MetricsIDsReset", true);
 
   DCHECK(client_id_.empty());
 
   local_state_->ClearPref(prefs::kMetricsClientID);
-  local_state_->ClearPref(prefs::kMetricsLogRecordId);
+  MetricsService::ClearLogRecordAndSessionIdPrefs(local_state_);
   local_state_->ClearPref(prefs::kInstallDate);
   EntropyState::ClearPrefs(local_state_);
 

@@ -29,6 +29,7 @@ import org.chromium.base.Callback;
 import org.chromium.base.ResettersForTesting;
 import org.chromium.base.Token;
 import org.chromium.base.ValueChangedCallback;
+import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.metrics.RecordUserAction;
 import org.chromium.base.supplier.LazyOneshotSupplier;
 import org.chromium.base.supplier.NonNullObservableSupplier;
@@ -72,6 +73,7 @@ import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelObserver;
 import org.chromium.chrome.browser.tabmodel.TabModelUtils;
 import org.chromium.chrome.browser.tabmodel.undo.UndoBarCallbackHost;
+import org.chromium.chrome.browser.tabmodel.undo.UndoBarCallbackHost.UndoBarCallback;
 import org.chromium.chrome.browser.tabmodel.undo.UndoClosureSnapshot;
 import org.chromium.chrome.browser.tasks.tab_management.TabGridContextMenuCoordinator.ShowTabListEditor;
 import org.chromium.chrome.browser.tasks.tab_management.TabGridItemLongPressOrchestrator.CancelLongPressTabItemEventListener;
@@ -123,8 +125,12 @@ import org.chromium.ui.text.EmptyTextWatcher;
 import org.chromium.ui.widget.ViewRectProvider;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -239,9 +245,29 @@ public class TabGridDialogMediator
         @Nullable View getAnimationSourceViewForTabGroup(Token tabGroupId);
     }
 
+    /**
+     * Tracking state of a legacy (non-rework) undo snackbar held by {@link SnackbarManager}. Uses
+     * identity equality so distinct entries never collide in {@link SnackbarManager#showSnackbar}
+     * or {@link SnackbarManager#dismissSnackbars}.
+     */
+    @VisibleForTesting
+    static final class LegacyUndoEntry {
+        final Set<@TabId Integer> mRemainingTabIds;
+        final int mUmaType;
+        boolean mAnyUndoneExternally;
+
+        LegacyUndoEntry(Collection<@TabId Integer> tabIds) {
+            mRemainingTabIds = new LinkedHashSet<>(tabIds);
+            mUmaType =
+                    tabIds.size() == 1
+                            ? Snackbar.UMA_TAB_CLOSE_UNDO
+                            : Snackbar.UMA_TAB_CLOSE_MULTIPLE_UNDO;
+        }
+    }
+
     private final Callback<@Nullable TabModel> mOnTabModelChanged =
             new ValueChangedCallback<>(this::onTabModelChanged);
-    private final Callback<UndoClosureSnapshot> mUndoBarCallback = this::onUndoableClosure;
+    private final UndoBarCallback mUndoBarCallback = this::onUndoableClosure;
     private final Callback<@Nullable String> mOnCollaborationIdChanged =
             this::onCollaborationIdChanged;
     private final Callback<@Nullable Integer> mOnGroupSharedStateChanged =
@@ -274,6 +300,10 @@ public class TabGridDialogMediator
     private final BottomSheetObserver mBottomSheetObserver;
     private final Handler mHandler = new Handler(Looper.getMainLooper());
     private final Runnable mDeferredKeyboardHiddenRunnable = this::onDeferredKeyboardHidden;
+    // Undo bars currently held by SnackbarManager under the legacy (non-rework) closure path
+    // (populated only when ChromeFeatureList.sUndoableTabClosureRework is disabled).
+    // Insertion-ordered so bars resolved together are dismissed in the order they were shown.
+    private final Set<LegacyUndoEntry> mShownLegacyBars = new LinkedHashSet<>();
 
     private @Nullable Token mCurrentTabGroupId;
     private TabGridDialogMenuCoordinator mTabGridDialogMenuCoordinator;
@@ -398,7 +428,7 @@ public class TabGridDialogMediator
                         if (ChromeFeatureList.sUndoableTabClosureRework.isEnabled()) return;
                         // Allow this to update when invisible so the undo bar is handled correctly.
                         updateDialog();
-                        dismissSingleTabSnackbar(tab.getId());
+                        onLegacyTabsResolvedExternally(List.of(tab.getId()), /* undone= */ true);
                     }
 
                     @Override
@@ -459,41 +489,35 @@ public class TabGridDialogMediator
                             boolean isAllTabs,
                             @TabClosingSource int closingSource) {
                         if (ChromeFeatureList.sUndoableTabClosureRework.isEnabled()) return;
-                        if (!isVisible() || mSnackbarManager == null) return;
+                        if (!isVisible() || mSnackbarManager == null || closedTabs.isEmpty()) {
+                            return;
+                        }
 
                         // TODO(b/338447134): This shouldn't show a snackbar if the tabs aren't in
                         // this group. However, background closures are currently not-undoable so
                         // this is fine for now...
-                        if (closedTabs.size() == 1) {
-                            Tab closedTab = closedTabs.get(0);
-                            showUndoSnackbar(
-                                    /* tabCount= */ 1, closedTab.getTitle(), closedTab.getId());
-                            return;
-                        }
-
-                        assert !isAllTabs;
+                        assert closedTabs.size() == 1 || !isAllTabs;
+                        @Nullable String singleTabTitle =
+                                closedTabs.size() == 1 ? closedTabs.get(0).getTitle() : null;
                         showUndoSnackbar(
                                 closedTabs.size(),
-                                /* singleTabTitle= */ null,
-                                TabModelUtils.getTabIds(closedTabs));
+                                singleTabTitle,
+                                new LegacyUndoEntry(TabModelUtils.getTabIds(closedTabs)));
                     }
 
                     @Override
                     public void tabClosureCommitted(Tab tab) {
                         if (ChromeFeatureList.sUndoableTabClosureRework.isEnabled()) return;
                         // Allow this to update while invisible so the snackbar updates correctly.
-                        dismissSingleTabSnackbar(tab.getId());
+                        onLegacyTabsResolvedExternally(List.of(tab.getId()), /* undone= */ false);
                     }
 
                     @Override
                     public void onFinishingMultipleTabClosure(List<Tab> tabs, boolean canRestore) {
                         if (ChromeFeatureList.sUndoableTabClosureRework.isEnabled()) return;
                         // Allow this to update while invisible so the snackbar updates correctly.
-                        if (tabs.size() == 1) {
-                            dismissSingleTabSnackbar(tabs.get(0).getId());
-                            return;
-                        }
-                        dismissMultipleTabSnackbar(TabModelUtils.getTabIds(tabs));
+                        Set<@TabId Integer> tabIds = new HashSet<>(TabModelUtils.getTabIds(tabs));
+                        onLegacyTabsResolvedExternally(tabIds, /* undone= */ false);
                     }
 
                     @Override
@@ -501,30 +525,6 @@ public class TabGridDialogMediator
                         mReselectableSnapshot = null;
                         // Allow this to update while invisible so the snackbar updates correctly.
                         dismissAllSnackbars();
-                    }
-
-                    /**
-                     * Dismisses the multi-tab closure snackbar whose action data is {@code tabIds}.
-                     *
-                     * @param tabIds The ids of the closed tabs, in the same order as the action
-                     *     data passed to {@link Snackbar#setAction}.
-                     */
-                    private void dismissMultipleTabSnackbar(List<Integer> tabIds) {
-                        if (mSnackbarManager == null) return;
-                        PostTask.postTask(
-                                TaskTraits.UI_DEFAULT,
-                                () ->
-                                        mSnackbarManager.dismissSnackbars(
-                                                TabGridDialogMediator.this, tabIds));
-                    }
-
-                    private void dismissSingleTabSnackbar(int tabId) {
-                        if (mSnackbarManager == null) return;
-                        PostTask.postTask(
-                                TaskTraits.UI_DEFAULT,
-                                () ->
-                                        mSnackbarManager.dismissSnackbars(
-                                                TabGridDialogMediator.this, tabId));
                     }
 
                     private void dismissAllSnackbars() {
@@ -556,8 +556,8 @@ public class TabGridDialogMediator
 
                     @Override
                     public void didChangeTabGroupColor(
-                            Token tabGroupId, @TabGroupColorId int newColor) {
-                        if (currentTabGroupIdMatches(TabGroupId.fromRawToken(tabGroupId))) {
+                            TabGroupId tabGroupId, @TabGroupColorId int newColor) {
+                        if (currentTabGroupIdMatches(tabGroupId)) {
                             mModel.set(TabGridDialogProperties.TAB_GROUP_COLOR_ID, newColor);
                         }
                     }
@@ -1214,6 +1214,7 @@ public class TabGridDialogMediator
                 HelpAndFeedbackLauncherFactory.getForProfile(mOriginalProfile);
         String tag = mActivity.getPackageName() + SHARE_FEEDBACK_CATEGORY_SUFFIX;
         launcher.showFeedback(mActivity, /* url= */ null, tag);
+        RecordUserAction.record("TabGridDialog.SendFeedback");
     }
 
     private void handleShareClick() {
@@ -1356,12 +1357,20 @@ public class TabGridDialogMediator
         mCurrentGroupModifiedTitle = null;
     }
 
-    private void onUndoableClosure(UndoClosureSnapshot snapshot) {
-        if (!ChromeFeatureList.sUndoableTabClosureRework.isEnabled()) return;
+    private boolean onUndoableClosure(UndoClosureSnapshot snapshot) {
+        if (!ChromeFeatureList.sUndoableTabClosureRework.isEnabled()) return false;
         mReselectableSnapshot = null;
 
-        if (!isVisible() || mSnackbarManager == null || snapshot.tabs.isEmpty()) return;
-        if (mCurrentTabGroupId == null || !snapshot.groups.containsKey(mCurrentTabGroupId)) return;
+        if (!isVisible()
+                || mSnackbarManager == null
+                || !mSnackbarManager.canShowSnackbar()
+                || snapshot.tabs.isEmpty()) {
+            return false;
+        }
+        if (mCurrentTabGroupId == null
+                || !snapshot.groups.containsKey(TabGroupId.fromRawToken(mCurrentTabGroupId))) {
+            return false;
+        }
 
         mReselectableSnapshot = snapshot.hasSelectedTab() ? snapshot : null;
 
@@ -1369,11 +1378,45 @@ public class TabGridDialogMediator
                 snapshot.tabs.size(),
                 snapshot.tabs.size() == 1 ? snapshot.tabs.get(0).title : null,
                 snapshot);
+        return true;
+    }
+
+    private void onLegacyTabsResolvedExternally(Collection<@TabId Integer> tabIds, boolean undone) {
+        if (mShownLegacyBars.isEmpty()) return;
+
+        List<LegacyUndoEntry> resolvedBars = new ArrayList<>();
+        for (Iterator<LegacyUndoEntry> iterator = mShownLegacyBars.iterator();
+                iterator.hasNext(); ) {
+            LegacyUndoEntry entry = iterator.next();
+            if (entry.mRemainingTabIds.removeAll(tabIds) && undone) {
+                entry.mAnyUndoneExternally = true;
+            }
+            if (!entry.mRemainingTabIds.isEmpty()) continue;
+
+            iterator.remove();
+            if (entry.mAnyUndoneExternally) {
+                RecordHistogram.recordSparseHistogram(
+                        "Tab.CloseUndoBar.UndoneExternally", entry.mUmaType);
+            } else {
+                RecordHistogram.recordSparseHistogram("Tab.CloseUndoBar.Dismissed", entry.mUmaType);
+            }
+            resolvedBars.add(entry);
+        }
+
+        // Dismiss after iterating, as the dismissal re-enters onDismissNoAction(), which returns
+        // early for untracked bars (no histogram, no commit).
+        if (mSnackbarManager == null) return;
+        for (LegacyUndoEntry entry : resolvedBars) {
+            mSnackbarManager.dismissSnackbars(TabGridDialogMediator.this, entry);
+        }
     }
 
     private void showUndoSnackbar(
             int tabCount, @Nullable String singleTabTitle, Object actionData) {
-        if (mSnackbarManager == null) return;
+        if (mSnackbarManager == null || !mSnackbarManager.canShowSnackbar()) return;
+        if (actionData instanceof LegacyUndoEntry entry) {
+            mShownLegacyBars.add(entry);
+        }
         boolean singleTab = tabCount == 1;
         @Nullable String content =
                 singleTab ? singleTabTitle : String.format(Locale.getDefault(), "%d", tabCount);
@@ -1394,6 +1437,8 @@ public class TabGridDialogMediator
         assumeNonNull(actionData);
         TabModel model = assumeNonNull(mCurrentTabModelSupplier.get());
         if (actionData instanceof UndoClosureSnapshot snapshot) {
+            RecordHistogram.recordSparseHistogram(
+                    "Tab.CloseUndoBar.Undone", getUndoBarUmaType(snapshot));
             // Reference equality is intentional: each closure creates a distinct snapshot
             // instance, and only the most recently queued closure may reselect a tab.
             boolean reselect = !model.isIncognitoBranded() && snapshot == mReselectableSnapshot;
@@ -1407,43 +1452,41 @@ public class TabGridDialogMediator
                     mDataSharingTabManager.getTabGroupUiActionHandler());
             return;
         }
-        if (actionData instanceof Integer tabId) {
+        LegacyUndoEntry entry = (LegacyUndoEntry) actionData;
+        if (!mShownLegacyBars.remove(entry)) return;
+        RecordHistogram.recordSparseHistogram("Tab.CloseUndoBar.Undone", entry.mUmaType);
+        for (@TabId int tabId : entry.mRemainingTabIds) {
             model.cancelTabClosure(tabId);
-        } else {
-            // actionData is List<Integer> of tab ids in else branch.
-            @SuppressWarnings("unchecked")
-            List<Integer> tabIds = (List<Integer>) actionData;
-            if (tabIds.isEmpty()) return;
-
-            for (int tabId : tabIds) {
-                model.cancelTabClosure(tabId);
-            }
         }
     }
 
     @Override
     public void onDismissNoAction(@Nullable Object actionData) {
         assumeNonNull(actionData);
-        // Snapshot closures are committed at close time, so there is nothing to commit here.
+        // Snapshot closures are committed at close time, so there is nothing to commit here, but
+        // run any deferred cleanup attached to the snapshot.
         if (actionData instanceof UndoClosureSnapshot snapshot) {
+            RecordHistogram.recordSparseHistogram(
+                    "Tab.CloseUndoBar.Dismissed", getUndoBarUmaType(snapshot));
             if (snapshot == mReselectableSnapshot) {
                 mReselectableSnapshot = null;
             }
+            snapshot.cleanup();
             return;
         }
+        LegacyUndoEntry entry = (LegacyUndoEntry) actionData;
+        if (!mShownLegacyBars.remove(entry)) return;
+        RecordHistogram.recordSparseHistogram("Tab.CloseUndoBar.Dismissed", entry.mUmaType);
         TabModel model = assumeNonNull(mCurrentTabModelSupplier.get());
-        if (actionData instanceof Integer tabId) {
+        for (@TabId int tabId : entry.mRemainingTabIds) {
             model.commitTabClosure(tabId);
-        } else {
-            // actionData is List<Integer> of tab ids in else branch.
-            @SuppressWarnings("unchecked")
-            List<Integer> tabIds = (List<Integer>) actionData;
-            if (tabIds.isEmpty()) return;
-
-            for (int tabId : tabIds) {
-                model.commitTabClosure(tabId);
-            }
         }
+    }
+
+    private static int getUndoBarUmaType(UndoClosureSnapshot snapshot) {
+        return snapshot.tabs.size() == 1
+                ? Snackbar.UMA_TAB_CLOSE_UNDO
+                : Snackbar.UMA_TAB_CLOSE_MULTIPLE_UNDO;
     }
 
     // OnLongPressTabItemEventListener implementation
@@ -1607,7 +1650,10 @@ public class TabGridDialogMediator
         int tabsClosed = 0;
         for (PersistentMessage message : tombstonedMessages) {
             if (message.collaborationEvent != CollaborationEvent.TAB_REMOVED) continue;
-            if (!mCurrentTabGroupId.equals(MessageUtils.extractTabGroupId(message))) continue;
+            if (!mCurrentTabGroupId.equals(
+                    TabGroupId.toOptionalToken(MessageUtils.extractTabGroupId(message)))) {
+                continue;
+            }
             tabsClosed++;
         }
 
@@ -1627,6 +1673,8 @@ public class TabGridDialogMediator
                                 removeCollaborationActivityMessageCard();
 
                                 dismissAllDirtyTabMessagesForCurrentGroup();
+                                RecordUserAction.record(
+                                        "TabGridDialog.CollaborationActivityCard.Dismissed");
                             });
         }
         mCollaborationActivityPropertyModel.updateDescriptionText(mActivity, tabsAdded, tabsClosed);
@@ -1638,6 +1686,7 @@ public class TabGridDialogMediator
     }
 
     private void showRecentActivityOrDismissActivityMessageCard() {
+        RecordUserAction.record("TabGridDialog.CollaborationActivityCard.Clicked");
         assert mTransitiveSharedGroupObserver != null;
         String collaborationId = mTransitiveSharedGroupObserver.getCollaborationIdSupplier().get();
         if (TabShareUtils.isCollaborationIdValid(collaborationId)) {

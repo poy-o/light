@@ -40,6 +40,8 @@ target("component", "cpp") {
     "perfetto/perfetto_config.cc",
     "perfetto/perfetto_config.h",
     "perfetto/perfetto_data_source_names.h",
+    "perfetto/perfetto_file_util.cc",
+    "perfetto/perfetto_file_util.h",
     "perfetto/trace_string_lookup.cc",
     "perfetto/trace_string_lookup.h",
     "perfetto/track_name_recorder.cc",
@@ -69,6 +71,7 @@ target("component", "cpp") {
   public_deps = [
     ":perfetto_interning_index",
     "//base",
+    "//build:chromecast_buildflags",
     "//components/tracing:tracing_config",
   ]
 
@@ -114,7 +117,6 @@ target("component", "cpp") {
     ]
 
     deps += [
-      "//build:chromecast_buildflags",
       "//third_party/perfetto/protos/perfetto/trace/chrome:minimal_complete_lite",
       "//third_party/snappy",
     ]

@@ -4,6 +4,8 @@
 
 #include "components/discardable_memory/service/discardable_shared_memory_manager.h"
 
+#include <stddef.h>
+
 #include <algorithm>
 #include <memory>
 #include <optional>
@@ -11,19 +13,15 @@
 
 #include "base/atomic_sequence_num.h"
 #include "base/byte_size.h"
-#include "base/command_line.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/logging.h"
 #include "base/memory/discardable_memory.h"
-#include "base/memory/shared_memory_tracker.h"
 #include "base/memory_coordinator/memory_consumer.h"
-#include "base/memory_coordinator/memory_coordinator_features.h"
+#include "base/memory_coordinator/memory_limit.h"
 #include "base/memory_coordinator/traits.h"
-#include "base/memory_coordinator/utils.h"
 #include "base/numerics/safe_conversions.h"
-#include "base/numerics/safe_math.h"
 #include "base/process/memory.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/stringprintf.h"
@@ -40,7 +38,6 @@
 #include "build/build_config.h"
 #include "build/chromecast_buildflags.h"
 #include "components/crash/core/common/crash_key.h"
-#include "components/discardable_memory/common/discardable_shared_memory_heap.h"
 #include "mojo/public/cpp/bindings/self_owned_receiver.h"
 
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
@@ -85,8 +82,8 @@ class MojoDiscardableSharedMemoryManagerImpl
       AllocateLockedDiscardableSharedMemoryCallback callback) override {
     base::UnsafeSharedMemoryRegion region;
     if (manager_) {
-      manager_->AllocateLockedDiscardableSharedMemoryForClient(client_id_, size,
-                                                               id, &region);
+      manager_->AllocateLockedDiscardableSharedMemoryForClient(
+          client_id_, base::ByteSize(size), id, &region);
     }
     std::move(callback).Run(std::move(region));
   }
@@ -154,7 +151,6 @@ class DiscardableMemoryImpl : public base::DiscardableMemory {
     base::trace_event::MemoryAllocatorDump* dump =
         pmd->CreateAllocatorDump(name);
     dump->AddScalar(base::trace_event::MemoryAllocatorDump::kNameSize,
-                    base::trace_event::MemoryAllocatorDump::kUnitsBytes,
                     shared_memory_->mapped_size());
     return dump;
   }
@@ -342,19 +338,19 @@ std::unique_ptr<base::DiscardableMemory>
 DiscardableSharedMemoryManager::AllocateLockedDiscardableMemory(
     base::ByteSize size) {
   DCHECK(!size.is_zero());
-  const size_t size_in_bytes = base::checked_cast<size_t>(size.InBytes());
 
   int32_t new_id = g_next_discardable_shared_memory_id.GetNext();
 
   // Note: Use DiscardableSharedMemoryHeap for in-process allocation
   // of discardable memory if the cost of each allocation is too high.
   base::UnsafeSharedMemoryRegion region;
-  AllocateLockedDiscardableSharedMemory(kInvalidUniqueClientID, size_in_bytes,
-                                        new_id, &region);
+  AllocateLockedDiscardableSharedMemory(kInvalidUniqueClientID, size, new_id,
+                                        &region);
   std::unique_ptr<base::DiscardableSharedMemory> memory(
       new base::DiscardableSharedMemory(std::move(region)));
-  if (!memory->Map(size_in_bytes)) {
-    base::TerminateBecauseOutOfMemory(size_in_bytes);
+  if (!memory->Map(size)) {
+    base::TerminateBecauseOutOfMemory(
+        base::checked_cast<size_t>(size.InBytes()));
   }
   // Close file descriptor to avoid running out.
   memory->Close();
@@ -373,8 +369,7 @@ bool DiscardableSharedMemoryManager::OnMemoryDump(
     base::trace_event::MemoryAllocatorDump* total_dump =
         pmd->CreateAllocatorDump("discardable");
     total_dump->AddScalar(base::trace_event::MemoryAllocatorDump::kNameSize,
-                          base::trace_event::MemoryAllocatorDump::kUnitsBytes,
-                          GetAllocatedSize().InBytes());
+                          GetAllocatedSize());
     return true;
   }
 
@@ -385,23 +380,21 @@ bool DiscardableSharedMemoryManager::OnMemoryDump(
     for (const auto& segment_entry : client_segments) {
       const int segment_id = segment_entry.first;
       const MemorySegment* segment = segment_entry.second.get();
-      if (!segment->memory()->mapped_size())
+      if (segment->memory()->mapped_size().is_zero()) {
         continue;
+      }
 
       std::string dump_name = base::StringPrintf(
           "discardable/process_%x/segment_%d", client_id, segment_id);
       base::trace_event::MemoryAllocatorDump* dump =
           pmd->CreateAllocatorDump(dump_name);
 
-      dump->AddScalar("virtual_size",
-                      base::trace_event::MemoryAllocatorDump::kUnitsBytes,
-                      segment->memory()->mapped_size());
+      dump->AddScalar("virtual_size", segment->memory()->mapped_size());
 
       // Host can only tell if whole segment is locked or not.
-      dump->AddScalar(
-          "locked_size", base::trace_event::MemoryAllocatorDump::kUnitsBytes,
-          segment->memory()->IsMemoryLocked() ? segment->memory()->mapped_size()
-                                              : 0u);
+      dump->AddScalar("locked_size", segment->memory()->IsMemoryLocked()
+                                         ? segment->memory()->mapped_size()
+                                         : base::ByteSize());
 
       segment->memory()->CreateSharedMemoryOwnershipEdge(dump, pmd,
                                                          /*is_owned=*/false);
@@ -413,7 +406,7 @@ bool DiscardableSharedMemoryManager::OnMemoryDump(
 void DiscardableSharedMemoryManager::
     AllocateLockedDiscardableSharedMemoryForClient(
         int client_id,
-        size_t size,
+        base::ByteSize size,
         int32_t id,
         base::UnsafeSharedMemoryRegion* shared_memory_region) {
   AllocateLockedDiscardableSharedMemory(client_id, size, id,
@@ -478,7 +471,7 @@ void DiscardableSharedMemoryManager::WillDestroyCurrentMessageLoop() {
 
 void DiscardableSharedMemoryManager::AllocateLockedDiscardableSharedMemory(
     int client_id,
-    size_t size,
+    base::ByteSize size,
     int32_t id,
     base::UnsafeSharedMemoryRegion* shared_memory_region) {
   base::AutoLock lock(lock_);
@@ -500,9 +493,8 @@ void DiscardableSharedMemoryManager::AllocateLockedDiscardableSharedMemory(
   // |bytes_allocated_| to temporarily be larger than |max_bytes_|. The
   // error is minimized by incrementing |bytes_allocated_| with the actual
   // mapped size rather than |size| below.
-  if (base::ByteSize(size) < effective_max_bytes) {
-    required_max_bytes =
-        (effective_max_bytes - base::ByteSize(size)).AsByteSize();
+  if (size < effective_max_bytes) {
+    required_max_bytes = (effective_max_bytes - size).AsByteSize();
   }
 
   if (bytes_allocated_ > required_max_bytes) {
@@ -516,16 +508,7 @@ void DiscardableSharedMemoryManager::AllocateLockedDiscardableSharedMemory(
     return;
   }
 
-  base::CheckedNumeric<size_t> checked_bytes_allocated =
-      bytes_allocated_.InBytes();
-  checked_bytes_allocated += memory->mapped_size();
-  if (!checked_bytes_allocated.IsValid()) {
-    *shared_memory_region = base::UnsafeSharedMemoryRegion();
-    return;
-  }
-
-  bytes_allocated_ =
-      base::ByteSize(static_cast<size_t>(checked_bytes_allocated.ValueOrDie()));
+  bytes_allocated_ += memory->mapped_size();
   BytesAllocatedChanged(bytes_allocated_);
 
   *shared_memory_region = memory->DuplicateRegion();
@@ -609,8 +592,9 @@ void DiscardableSharedMemoryManager::ReduceMemoryUsageUntilWithinBytes(
     // Simply drop the reference and continue if memory has already been
     // unmapped. This happens when a memory segment has been deleted by
     // the client.
-    if (!segment->memory()->mapped_size())
+    if (segment->memory()->mapped_size().is_zero()) {
       continue;
+    }
 
     // Attempt to purge LRU segment. When successful, released the memory.
     if (segment->memory()->Purge(current_time)) {
@@ -632,7 +616,7 @@ void DiscardableSharedMemoryManager::ReleaseMemory(
     base::DiscardableSharedMemory* memory) {
   lock_.AssertAcquired();
 
-  const base::ByteSize size(memory->mapped_size());
+  const base::ByteSize size = memory->mapped_size();
   DCHECK_GE(bytes_allocated_, size);
   bytes_allocated_ -= size;
 

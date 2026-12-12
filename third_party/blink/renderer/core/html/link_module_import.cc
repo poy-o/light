@@ -9,6 +9,7 @@
 #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_css_style_sheet.h"
 #include "third_party/blink/renderer/core/css/css_style_sheet.h"
+#include "third_party/blink/renderer/core/css/media_list.h"
 #include "third_party/blink/renderer/core/css/style_engine.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/tree_scope.h"
@@ -21,6 +22,7 @@
 #include "third_party/blink/renderer/core/script/modulator.h"
 #include "third_party/blink/renderer/core/script/module_script.h"
 #include "third_party/blink/renderer/core/script/value_wrapper_synthetic_module_script.h"
+#include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
 #include "third_party/blink/renderer/platform/loader/fetch/script_fetch_options.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
 
@@ -80,16 +82,22 @@ LinkModuleImport::LinkModuleImport(HTMLLinkElement* owner)
 LinkModuleImport::~LinkModuleImport() = default;
 
 void LinkModuleImport::Process(LinkLoadParameters::Reason reason) {
-  // If this link is no longer a module stylesheet (e.g. rel or import changed),
-  // clear the association when reprocessed.
-  // TODO(448174611): Switch the resource type when needed.
-  if (!owner_->IsModuleStyleSheetLink()) {
-    Reset();
+  CHECK(owner_->IsModuleStyleSheetLink());
+
+  UseCounter::Count(GetDocument(), WebFeature::kLinkRelStyleSheetImport);
+
+  UpdateMediaQueries();
+  if (reason == LinkLoadParameters::Reason::kMediaChange) {
+    if (sheet_) {
+      GetDocument().GetStyleEngine().ModifiedStyleSheetCandidateNode(*owner_);
+    }
     return;
   }
 
-  if (reason == LinkLoadParameters::Reason::kMediaChange) {
-    // TODO(448174611): Support media queries.
+  if (owner_->IsInAtomicMoveSubtree()) {
+    // Keep the existing module-map association and pending client without
+    // refetching or firing another event.
+    SetSheet(sheet_.Get());
     return;
   }
 
@@ -190,6 +198,7 @@ void LinkModuleImport::OwnerRemoved() {
 
 void LinkModuleImport::Reset() {
   CancelPendingRequest();
+  media_queries_ = nullptr;
   SetSheet(nullptr);
   resolved_url_ = KURL();
   loaded_ = false;
@@ -235,6 +244,13 @@ void LinkModuleImport::SetSheet(CSSStyleSheet* sheet) {
   }
 }
 
+void LinkModuleImport::UpdateMediaQueries() {
+  const AtomicString& media = owner_->FastGetAttribute(html_names::kMediaAttr);
+  media_queries_ = media.empty()
+                       ? nullptr
+                       : MediaQuerySet::Create(media, GetExecutionContext());
+}
+
 void LinkModuleImport::NotifyModuleLoadFinished(ModuleClient* client,
                                                 ModuleScript* module_script) {
   if (pending_ != client) {
@@ -250,6 +266,7 @@ void LinkModuleImport::NotifyModuleLoadFinished(ModuleClient* client,
 void LinkModuleImport::Trace(Visitor* visitor) const {
   visitor->Trace(sheet_);
   visitor->Trace(sheet_tree_scope_);
+  visitor->Trace(media_queries_);
   visitor->Trace(pending_);
   LinkResource::Trace(visitor);
 }

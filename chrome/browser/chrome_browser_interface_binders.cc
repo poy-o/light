@@ -14,7 +14,6 @@
 #include "chrome/browser/accessibility/accessibility_labels_service_factory.h"
 #include "chrome/browser/actor/actor_script_tool_receiver.h"
 #include "chrome/browser/buildflags.h"
-#include "chrome/browser/glic/host/glic_page_handler.h"
 #include "chrome/browser/glic/host/guest_util.h"
 #include "chrome/browser/glic/public/features.h"
 #include "chrome/browser/navigation_predictor/navigation_predictor.h"
@@ -36,6 +35,7 @@
 #include "chrome/browser/translate/translate_frame_binder.h"
 #include "chrome/browser/ui/search_engines/search_engine_tab_helper.h"
 #include "chrome/common/buildflags.h"
+#include "chrome/common/open_search_description_document_handler.mojom.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/services/speech/buildflags/buildflags.h"
 #include "components/autofill/content/browser/content_autofill_client.h"
@@ -66,6 +66,7 @@
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/content_features.h"
 #include "content/public/common/url_constants.h"
+#include "extensions/buildflags/buildflags.h"
 #include "mojo/public/cpp/bindings/binder_map.h"
 #include "mojo/public/cpp/bindings/message.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
@@ -77,6 +78,7 @@
 #include "third_party/blink/public/common/features_generated.h"
 #include "third_party/blink/public/mojom/credentialmanagement/credential_manager.mojom.h"
 #include "third_party/blink/public/mojom/facilitated_payments/payment_link_handler.mojom.h"
+#include "third_party/blink/public/mojom/frame/frame.mojom.h"
 #include "third_party/blink/public/mojom/lcp_critical_path_predictor/lcp_critical_path_predictor.mojom.h"
 #include "third_party/blink/public/mojom/loader/navigation_predictor.mojom.h"
 #include "third_party/blink/public/mojom/payments/payment_request.mojom.h"
@@ -90,6 +92,10 @@
 #include "url/origin.h"
 #include "url/url_constants.h"
 
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+#include "chrome/browser/extensions/tab_helper.h"
+#endif
+
 #if BUILDFLAG(ENABLE_UNHANDLED_TAP)
 #include "chrome/browser/android/contextualsearch/unhandled_tap_notifier_impl.h"  // nogncheck crbug.com/40147906
 #include "chrome/browser/android/contextualsearch/unhandled_tap_web_contents_observer.h"  // nogncheck crbug.com/40147906
@@ -102,19 +108,19 @@
 #endif
 
 #if BUILDFLAG(ENABLE_SCREEN_AI_SERVICE)
-#include "chrome/browser/screen_ai/main_content_extraction_service_handler.h"
-#include "chrome/browser/screen_ai/main_content_extraction_service_handler_factory.h"
-#include "chrome/browser/screen_ai/ocr_service_handler.h"
-#include "chrome/browser/screen_ai/ocr_service_handler_factory.h"
 #include "chrome/browser/text_detection/text_detection_impl.h"
+#include "components/accessibility/main_content_extraction/main_content_extraction_service_handler.h"
+#include "components/accessibility/main_content_extraction/main_content_extraction_service_handler_factory.h"
+#include "components/accessibility/ocr/ocr_service_handler.h"
+#include "components/accessibility/ocr/ocr_service_handler_factory.h"
 #include "services/shape_detection/public/mojom/textdetection.mojom.h"
 #endif  // BUILDFLAG(ENABLE_SCREEN_AI_SERVICE)
 
 #if BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/facilitated_payments/payment_link_handler_binder.h"
 #include "chrome/browser/offline_pages/android/offline_page_auto_fetcher.h"
-#include "chrome/browser/reader_mode/reader_mode_ui_handle_android.h"
 #include "chrome/common/offline_page_auto_fetcher.mojom.h"
+#include "components/web_distiller/core/web_distiller_features.h"
 #include "services/service_manager/public/cpp/interface_provider.h"
 #include "third_party/blink/public/mojom/digital_goods/digital_goods.mojom.h"
 #include "third_party/blink/public/mojom/installedapp/installed_app_provider.mojom.h"
@@ -238,6 +244,13 @@ void BindDistillabilityService(
     content::RenderFrameHost* const frame_host,
     mojo::PendingReceiver<web_distiller::mojom::DistillabilityService>
         receiver) {
+#if BUILDFLAG(IS_ANDROID)
+  if (base::FeatureList::IsEnabled(
+          web_distiller::kReaderModeEligibilityDecider) &&
+      !web_distiller::ShouldStartDistillabilityService()) {
+    return;
+  }
+#endif
   auto* web_contents = content::WebContents::FromRenderFrameHost(frame_host);
   if (!web_contents) {
     return;
@@ -295,11 +308,6 @@ void BindDistillerJavaScriptService(
   if (!web_distiller_service) {
     return;
   }
-#if BUILDFLAG(IS_ANDROID)
-  static_cast<reader_mode::android::ReaderModeUIHandleAndroid*>(
-      web_distiller_service->GetDistillerUIHandle())
-      ->set_render_frame_host(frame_host);
-#endif
   CreateDistillerJavaScriptService(
       *frame_host, web_distiller_service->GetWeakPtr(), std::move(receiver));
 }
@@ -682,6 +690,14 @@ void PopulateChromeFrameBinders(
   if (base::FeatureList::IsEnabled(blink::features::kPaymentLinkDetection)) {
     map->Add<payments::facilitated::mojom::PaymentLinkHandler>(
         &BindPaymentLinkHandler);
+  }
+#endif
+
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+  if (base::FeatureList::IsEnabled(
+          blink::features::kExtensionDynamicScriptMonitoring)) {
+    map->Add<blink::mojom::InjectedScriptHost>(
+        &extensions::TabHelper::BindInjectedScriptHost);
   }
 #endif
 

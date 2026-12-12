@@ -185,8 +185,12 @@ void MultipleRequestPaymentsNetworkInterfaceBase::RequestOperation::
                                       std::string("Bearer ") + access_token);
 
   // Start request:
-  simple_url_loader_ = network::SimpleURLLoader::Create(
-      std::move(resource_request), kTrafficAnnotation);
+  // User is always signed-in to be able to upload card to Google Payments.
+  simple_url_loader_ = variations::CreateSimpleURLLoaderWithVariationsHeader(
+      std::move(resource_request),
+      variations::InIncognitoFromBool(
+          payments_network_interface_->is_off_the_record()),
+      variations::SignedIn::kYes, kTrafficAnnotation);
   simple_url_loader_->AttachStringForUpload(request_->GetRequestContent(),
                                             request_->GetRequestContentType());
 
@@ -216,16 +220,6 @@ MultipleRequestPaymentsNetworkInterfaceBase::RequestOperation::
   resource_request->load_flags = net::LOAD_DISABLE_CACHE;
   resource_request->credentials_mode = network::mojom::CredentialsMode::kOmit;
   resource_request->method = "POST";
-
-  // Add Chrome experiment state to the request headers.
-  net::HttpRequestHeaders headers;
-  // User is always signed-in to be able to upload card to Google Payments.
-  variations::AppendVariationsHeader(
-      resource_request->url,
-      payments_network_interface_->is_off_the_record()
-          ? variations::InIncognito::kYes
-          : variations::InIncognito::kNo,
-      variations::SignedIn::kYes, resource_request.get());
   return resource_request;
 }
 
@@ -278,20 +272,11 @@ void MultipleRequestPaymentsNetworkInterfaceBase::RequestOperation::
       std::optional<base::Value> message_value =
           base::JSONReader::Read(data, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
       if (message_value && message_value->is_dict()) {
-        const auto* found_error_code =
-            message_value->GetDict().FindStringByDottedPath("error.code");
-        if (found_error_code) {
-          error_code = *found_error_code;
-        }
-
-        const auto* found_error_reason =
-            message_value->GetDict().FindStringByDottedPath(
-                "error.api_error_reason");
-        if (found_error_reason) {
-          error_api_error_reason = *found_error_reason;
-        }
-
-        request_->ParseResponse(message_value->GetDict());
+        const base::DictValue& dict = message_value->GetDict();
+        error_code = dict.FindStrByDottedPath("error.code").value_or("");
+        error_api_error_reason =
+            dict.FindStrByDottedPath("error.api_error_reason").value_or("");
+        request_->ParseResponse(dict);
       }
 
       // Note that `error_api_error_reason` for virtual cards are mapped with
@@ -365,7 +350,16 @@ void MultipleRequestPaymentsNetworkInterfaceBase::RequestOperation::
 void MultipleRequestPaymentsNetworkInterfaceBase::RequestOperation::
     ReportOperationResult(PaymentsRpcResult result) {
   CHECK(request_);
+  // The delegate may synchronously destroy the `payments_network_interface_`
+  // that owns `this` (e.g. the Android server card editor destroys the
+  // AutofillPaymentMethodsDelegate, which owns the network interface, from
+  // within the virtual card enrollment response callback). Do not touch `this`
+  // afterwards in that case.
+  base::WeakPtr<RequestOperation> weak_this = weak_ptr_factory_.GetWeakPtr();
   request_->RespondToDelegate(result);
+  if (!weak_this) {
+    return;
+  }
   payments_network_interface_->OnRequestFinished(request_operation_id_);
 }
 

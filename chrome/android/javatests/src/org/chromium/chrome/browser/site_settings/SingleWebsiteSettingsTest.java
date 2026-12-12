@@ -9,7 +9,9 @@ import static androidx.test.espresso.action.ViewActions.click;
 import static androidx.test.espresso.assertion.ViewAssertions.doesNotExist;
 import static androidx.test.espresso.assertion.ViewAssertions.matches;
 import static androidx.test.espresso.matcher.RootMatchers.isDialog;
+import static androidx.test.espresso.matcher.ViewMatchers.hasDescendant;
 import static androidx.test.espresso.matcher.ViewMatchers.hasSibling;
+import static androidx.test.espresso.matcher.ViewMatchers.isDescendantOfA;
 import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
 import static androidx.test.espresso.matcher.ViewMatchers.withChild;
 import static androidx.test.espresso.matcher.ViewMatchers.withContentDescription;
@@ -29,14 +31,18 @@ import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import android.view.View;
 
+import androidx.annotation.StringRes;
 import androidx.preference.Preference;
 import androidx.preference.PreferenceFragmentCompat;
 import androidx.preference.PreferenceScreen;
 import androidx.test.InstrumentationRegistry;
+import androidx.test.espresso.contrib.RecyclerViewActions;
 import androidx.test.filters.LargeTest;
 import androidx.test.filters.SmallTest;
 
@@ -65,7 +71,7 @@ import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.LeakCanaryChecker.LeakCheckHook;
 import org.chromium.chrome.R;
-import org.chromium.chrome.browser.profiles.ProfileManager;
+import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.settings.SettingsActivity;
 import org.chromium.chrome.test.ChromeJUnit4RunnerDelegate;
 import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
@@ -118,6 +124,7 @@ public class SingleWebsiteSettingsTest {
     @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
 
     @Mock private SiteSettingsDelegate mSiteSettingsDelegate;
+    @Mock private ChromeSiteSettingsDelegate.Natives mChromeSiteSettingsDelegateJni;
 
     @Before
     public void setUp() {
@@ -305,7 +312,7 @@ public class SingleWebsiteSettingsTest {
         runGeolocationTest(allowSetting, blockSetting, "Allowed • Approximate", "Not allowed");
     }
 
-    private static void runGeolocationTest(
+    private void runGeolocationTest(
             GeolocationSetting allowSetting,
             GeolocationSetting blockSetting,
             String allowedText,
@@ -654,11 +661,11 @@ public class SingleWebsiteSettingsTest {
                 .perform(click());
     }
 
-    private static GeolocationSetting getGeolocationSetting(Website website) {
+    private GeolocationSetting getGeolocationSetting(Website website) {
         return ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     return website.getPermissionInfo(ContentSettingsType.GEOLOCATION_WITH_OPTIONS)
-                            .getGeolocationSetting(ProfileManager.getLastUsedRegularProfile());
+                            .getGeolocationSetting(mCtaTestRule.getProfile(/* incognito= */ false));
                 });
     }
 
@@ -761,6 +768,110 @@ public class SingleWebsiteSettingsTest {
         activity.finish();
     }
 
+    private Website createWebsiteWithFileEditingGrant() {
+        when(mSiteSettingsDelegate.getFileSystemAccessGrants(EXAMPLE_ADDRESS))
+                .thenReturn(new String[][] {{"path1"}, {"display1"}});
+        WebsiteAddress address = WebsiteAddress.create(EXAMPLE_ADDRESS);
+        Website website = new Website(address, address);
+        website.setFileEditingInfo(new FileEditingInfo(mSiteSettingsDelegate, EXAMPLE_ADDRESS));
+        return website;
+    }
+
+    private static void scrollToAndClickPreference(@StringRes int textResId) {
+        onView(allOf(withId(R.id.recycler_view), isDescendantOfA(withId(R.id.preferences_detail))))
+                .perform(RecyclerViewActions.scrollTo(hasDescendant(withText(textResId))));
+        onView(withText(textResId)).perform(click());
+    }
+
+    private void assertFileEditingGrantsRevoked(SettingsActivity activity) {
+        onView(withText("Files this site can view or edit")).check(doesNotExist());
+        onView(withText("display1")).check(doesNotExist());
+        Profile profile =
+                ThreadUtils.runOnUiThreadBlocking(
+                        () -> {
+                            SingleWebsiteSettings websitePreferences =
+                                    (SingleWebsiteSettings) activity.getMainFragment();
+                            assertTrue(
+                                    websitePreferences
+                                            .getSite()
+                                            .getFileEditingInfo()
+                                            .getGrants()
+                                            .isEmpty());
+                            return mCtaTestRule.getProfile(/* incognito= */ false);
+                        });
+        verify(mChromeSiteSettingsDelegateJni)
+                .revokeFileSystemAccessGrants(eq(profile), eq(EXAMPLE_ADDRESS));
+        verify(mChromeSiteSettingsDelegateJni, never())
+                .revokeFileSystemAccessGrant(any(), any(), any());
+    }
+
+    @Test
+    @SmallTest
+    public void testResetSiteRemovesFileEditingGrants() {
+        ChromeSiteSettingsDelegate.Natives originalJni = ChromeSiteSettingsDelegateJni.get();
+        ChromeSiteSettingsDelegateJni.setInstanceForTesting(mChromeSiteSettingsDelegateJni);
+        SettingsActivity activity = null;
+        try {
+            Website website = createWebsiteWithFileEditingGrant();
+            website.addChosenObjectInfo(
+                    new ChosenObjectInfo(
+                            ContentSettingsType.USB_CHOOSER_DATA,
+                            EXAMPLE_ADDRESS,
+                            "A managed device",
+                            "not needed",
+                            /* isManaged= */ true));
+
+            activity = SiteSettingsTestUtils.startSingleWebsitePreferences(website);
+            onView(withText("Files this site can view or edit")).check(matches(isDisplayed()));
+            onView(withText("display1")).check(matches(isDisplayed()));
+            onView(withText("A managed device")).check(matches(isDisplayed()));
+
+            scrollToAndClickPreference(R.string.website_reset_full);
+            onView(withText("Delete & reset")).inRoot(isDialog()).perform(click());
+
+            onView(withText("A managed device")).check(matches(isDisplayed()));
+            assertFileEditingGrantsRevoked(activity);
+        } finally {
+            if (activity != null) {
+                activity.finish();
+            }
+            ChromeSiteSettingsDelegateJni.setInstanceForTesting(originalJni);
+        }
+    }
+
+    @Test
+    @SmallTest
+    public void testResetPermissionsOnlyDialogRevokesFileEditingGrants() {
+        ChromeSiteSettingsDelegate.Natives originalJni = ChromeSiteSettingsDelegateJni.get();
+        ChromeSiteSettingsDelegateJni.setInstanceForTesting(mChromeSiteSettingsDelegateJni);
+        SettingsActivity activity = null;
+        try {
+            activity =
+                    SiteSettingsTestUtils.startSingleWebsitePreferences(
+                            createWebsiteWithFileEditingGrant());
+            SettingsActivity launchedActivity = activity;
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> {
+                        SingleWebsiteSettings websitePreferences =
+                                (SingleWebsiteSettings) launchedActivity.getMainFragment();
+                        websitePreferences.setHideNonPermissionPreferences(true);
+                        websitePreferences.refreshSitePermissions();
+                    });
+            onView(withText("Files this site can view or edit")).check(matches(isDisplayed()));
+            onView(withText("display1")).check(matches(isDisplayed()));
+
+            scrollToAndClickPreference(R.string.page_info_permissions_reset);
+            onView(withText(R.string.reset)).inRoot(isDialog()).perform(click());
+
+            assertFileEditingGrantsRevoked(activity);
+        } finally {
+            if (activity != null) {
+                activity.finish();
+            }
+            ChromeSiteSettingsDelegateJni.setInstanceForTesting(originalJni);
+        }
+    }
+
     @Test
     @SmallTest
     @DisableIf.Device(DeviceFormFactor.AUTOMOTIVE) // crbug.com/573749542
@@ -808,7 +919,7 @@ public class SingleWebsiteSettingsTest {
         activity.finish();
     }
 
-    private static int getStorageAccessSetting(
+    private int getStorageAccessSetting(
             @ContentSettingsType.EnumType int contentSettingType,
             GURL primaryUrl,
             GURL secondaryUrl) {
@@ -817,7 +928,7 @@ public class SingleWebsiteSettingsTest {
                 () -> {
                     result[0] =
                             WebsitePreferenceBridge.getContentSetting(
-                                    ProfileManager.getLastUsedRegularProfile(),
+                                    mCtaTestRule.getProfile(/* incognito= */ false),
                                     contentSettingType,
                                     primaryUrl,
                                     secondaryUrl);
@@ -1310,7 +1421,7 @@ public class SingleWebsiteSettingsTest {
     }
 
     /** Test case class that check whether a toggle exists for a given content setting. */
-    private static class SingleExceptionTestCase {
+    private class SingleExceptionTestCase {
         @ContentSetting final int mContentSettingValue;
         @ContentSettingsType.EnumType final int mContentSettingsType;
 
@@ -1397,7 +1508,7 @@ public class SingleWebsiteSettingsTest {
                 type, value, ProviderType.PREF_PROVIDER, false);
     }
 
-    private static Website createWebsiteWithGeolocationPermission(
+    private Website createWebsiteWithGeolocationPermission(
             GeolocationSetting setting, boolean isOneTime) {
         WebsiteAddress address = WebsiteAddress.create(EXAMPLE_ADDRESS);
         Website website = new Website(address, address);
@@ -1412,12 +1523,12 @@ public class SingleWebsiteSettingsTest {
                     if (isOneTime) {
                         WebsitePreferenceBridgeJni.get()
                                 .setGeolocationEphemeralGrantForTesting(
-                                        ProfileManager.getLastUsedRegularProfile(),
+                                        mCtaTestRule.getProfile(/* incognito= */ false),
                                         new GURL(website.getAddress().getOrigin()),
                                         setting);
                     } else {
                         info.setGeolocationSetting(
-                                ProfileManager.getLastUsedRegularProfile(), setting);
+                                mCtaTestRule.getProfile(/* incognito= */ false), setting);
                     }
                 });
         InstrumentationRegistry.getInstrumentation().waitForIdleSync();
@@ -1425,7 +1536,7 @@ public class SingleWebsiteSettingsTest {
         return website;
     }
 
-    private static Website createWebsiteWithGeolocationPermission(
+    private Website createWebsiteWithGeolocationPermission(
             @ContentSetting int setting, boolean isOneTime) {
         WebsiteAddress address = WebsiteAddress.create(EXAMPLE_ADDRESS);
         Website website = new Website(address, address);
@@ -1440,12 +1551,13 @@ public class SingleWebsiteSettingsTest {
                     if (isOneTime) {
                         WebsitePreferenceBridgeJni.get()
                                 .setEphemeralGrantForTesting(
-                                        ProfileManager.getLastUsedRegularProfile(),
+                                        mCtaTestRule.getProfile(/* incognito= */ false),
                                         ContentSettingsType.GEOLOCATION,
                                         new GURL(website.getAddress().getOrigin()),
                                         new GURL(website.getAddress().getOrigin()));
                     } else {
-                        info.setContentSetting(ProfileManager.getLastUsedRegularProfile(), setting);
+                        info.setContentSetting(
+                                mCtaTestRule.getProfile(/* incognito= */ false), setting);
                     }
                 });
         InstrumentationRegistry.getInstrumentation().waitForIdleSync();
@@ -1453,7 +1565,7 @@ public class SingleWebsiteSettingsTest {
         return website;
     }
 
-    private static Website createWebsiteWithNotificationPermission(@ContentSetting int setting) {
+    private Website createWebsiteWithNotificationPermission(@ContentSetting int setting) {
         WebsiteAddress address = WebsiteAddress.create(EXAMPLE_ADDRESS);
         Website website = new Website(address, address);
         PermissionInfo info =
@@ -1464,13 +1576,14 @@ public class SingleWebsiteSettingsTest {
                         /* isEmbargoed= */ false);
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    info.setContentSetting(ProfileManager.getLastUsedRegularProfile(), setting);
+                    info.setContentSetting(
+                            mCtaTestRule.getProfile(/* incognito= */ false), setting);
                 });
         website.setPermissionInfo(info);
         return website;
     }
 
-    private static Website createWebsiteWithStorageAccessPermission(
+    private Website createWebsiteWithStorageAccessPermission(
             String origin,
             String embedder,
             @ContentSetting int setting,
@@ -1489,14 +1602,15 @@ public class SingleWebsiteSettingsTest {
         // Set setting explicitly to write it to prefs.
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    info.setContentSetting(ProfileManager.getLastUsedRegularProfile(), setting);
+                    info.setContentSetting(
+                            mCtaTestRule.getProfile(/* incognito= */ false), setting);
                 });
         InstrumentationRegistry.getInstrumentation().waitForIdleSync();
         website.addEmbeddedPermission(info);
         return website;
     }
 
-    private static Website createWebsiteWithStorageAccessPermission(
+    private Website createWebsiteWithStorageAccessPermission(
             String origin, String embedder, @ContentSetting int setting) {
         return createWebsiteWithStorageAccessPermission(
                 origin, embedder, setting, ProviderType.NONE);

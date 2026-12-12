@@ -134,7 +134,7 @@ BASE_FEATURE(kOzoneBubblesUsePlatformWidgets, base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE(kWaylandTextInputV3, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Controls whether Wayland session management protocol is enabled.
-BASE_FEATURE(kWaylandSessionManagement, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kWaylandSessionManagement, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Controls whether external begin frames are driven by Wayland frame callbacks.
 BASE_FEATURE(kWaylandExternalBeginFrameSource,
@@ -147,7 +147,7 @@ BASE_FEATURE(kWaylandTextScaleTextOnly, base::FEATURE_DISABLED_BY_DEFAULT);
 
 #if BUILDFLAG(IS_LINUX)
 BASE_FEATURE(kGlobalShortcutsPortalPreferredTrigger,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+             base::FEATURE_ENABLED_BY_DEFAULT);
 #endif
 
 // When enabled, the feature will query the OS for a default cursor size,
@@ -523,7 +523,13 @@ BASE_FEATURE(kRoundedIcons, base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE(kWebUIRoundedIcons, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Updates the default dark neutrals for the theme palette.
-BASE_FEATURE(kChromeDarkNeutrals26, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kChromeDarkNeutrals26,
+#if !BUILDFLAG(IS_ANDROID)
+             base::FEATURE_ENABLED_BY_DEFAULT
+#else
+             base::FEATURE_DISABLED_BY_DEFAULT
+#endif
+);
 
 BASE_FEATURE(kDarkModeSurfaceTokens, base::FEATURE_DISABLED_BY_DEFAULT);
 

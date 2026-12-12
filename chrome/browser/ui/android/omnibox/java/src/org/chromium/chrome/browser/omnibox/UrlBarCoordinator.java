@@ -218,6 +218,11 @@ public class UrlBarCoordinator
         mUrlBar.setBoundsEllipsisEnabled(enabled);
     }
 
+    /** Sets the fallback hint text for accessibility services when the visual hint is hidden. */
+    public void setAccessibilityHintText(@Nullable CharSequence accessibilityHintText) {
+        mMediator.setAccessibilityHintText(accessibilityHintText);
+    }
+
     /** Sets the accessibility warning text. */
     public void setAccessibilityWarning(@Nullable String warning) {
         mMediator.setAccessibilityWarning(warning);
@@ -306,7 +311,7 @@ public class UrlBarCoordinator
     // KeyboardVisibilityListener implementation.
     @Override
     public void keyboardObscuringChanged(boolean isObscuring) {
-        if (OmniboxFeatures.isDebounceKeyboardVisibilityEnabled()) {
+        if (OmniboxFeatures.shouldDebounceKeyboardVisibilityInUrlBar()) {
             // When the OS notifies us that the keyboard visibility has changed (e.g. user
             // dismissed via back gesture or IME completed showing), any pending debounce
             // transition in the same direction is obsolete because the OS has reached a steady
@@ -369,7 +374,7 @@ public class UrlBarCoordinator
      * @param showKeyboard Whether the soft keyboard should be shown.
      */
     public void setKeyboardVisibility(boolean showKeyboard) {
-        if (OmniboxFeatures.isDebounceKeyboardVisibilityEnabled()) {
+        if (OmniboxFeatures.shouldDebounceKeyboardVisibilityInUrlBar()) {
             setKeyboardVisibilityDebounced(showKeyboard);
         } else if (showKeyboard) {
             mKeyboardVisibilityDelegate.showKeyboard(mUrlBar);

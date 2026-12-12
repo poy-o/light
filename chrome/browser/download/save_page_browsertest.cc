@@ -51,6 +51,7 @@
 #include "components/history/core/browser/download_row.h"
 #include "components/prefs/pref_member.h"
 #include "components/prefs/pref_service.h"
+#include "components/safe_browsing/buildflags.h"
 #include "components/security_state/core/security_state.h"
 #include "components/services/quarantine/test_support.h"
 #include "content/public/browser/download_manager.h"
@@ -804,12 +805,11 @@ IN_PROC_BROWSER_TEST_F(SavePageBrowserTest, MAYBE_SavePageAsMHTML) {
       base::BindRepeating(&DownloadStoredProperly, url, full_file_name, -1,
                           history::DownloadState::COMPLETE));
 
-  FakeSelectFileDialog::Factory* select_file_dialog_factory =
-      FakeSelectFileDialog::RegisterFactory();
+  ui::FakeSelectFileDialog::ScopedFactory select_file_dialog_factory;
   // Save page and run until the fake select file dialog opens.
   {
     base::RunLoop run_loop;
-    select_file_dialog_factory->SetOpenCallback(run_loop.QuitClosure());
+    select_file_dialog_factory.SetOpenCallback(run_loop.QuitClosure());
     chrome::SavePage(browser());
     run_loop.Run();
   }
@@ -817,17 +817,17 @@ IN_PROC_BROWSER_TEST_F(SavePageBrowserTest, MAYBE_SavePageAsMHTML) {
 // On ChromeOS, the default should be MHTML.
 #if BUILDFLAG(IS_CHROMEOS)
   ASSERT_EQ("mhtml",
-            select_file_dialog_factory->GetLastDialog()->default_extension());
+            select_file_dialog_factory.GetLastDialog()->default_extension());
 #else
   ASSERT_EQ("html",
-            select_file_dialog_factory->GetLastDialog()->default_extension());
+            select_file_dialog_factory.GetLastDialog()->default_extension());
 #endif
 
   // Save the file as MHTML. Run until save completes.
   base::RunLoop run_loop;
   content::SavePackageFinishedObserver observer(
       browser()->GetProfile()->GetDownloadManager(), run_loop.QuitClosure());
-  ASSERT_TRUE(select_file_dialog_factory->GetLastDialog()->CallFileSelected(
+  ASSERT_TRUE(select_file_dialog_factory.GetLastDialog()->CallFileSelected(
       full_file_name, "mhtml"));
   run_loop.Run();
 
@@ -908,6 +908,7 @@ IN_PROC_BROWSER_TEST_F(SavePageBrowserTest,
 // If a save-page-complete operation results in creating subresources that would
 // otherwise be considered dangerous, such files should get a .download
 // extension appended so that they won't be accidentally executed by the user.
+#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
 IN_PROC_BROWSER_TEST_F(SavePageBrowserTest, DangerousSubresources) {
   GURL url =
       embedded_test_server()->GetURL("/save_page/dubious-subresources.html");
@@ -922,6 +923,7 @@ IN_PROC_BROWSER_TEST_F(SavePageBrowserTest, DangerousSubresources) {
   EXPECT_TRUE(base::PathExists(full_file_name));
   EXPECT_TRUE(base::PathExists(dir.AppendASCII("not-a-crx.crx.download")));
 }
+#endif  // BUILDFLAG(SAFE_BROWSING_AVAILABLE)
 
 // Test that we don't crash when the page contains an iframe that
 // was handled as a download (http://crbug.com/41136499).
@@ -1869,21 +1871,18 @@ IN_PROC_BROWSER_TEST_F(SavePageBrowserTest,
   };
 
   SavePackageFilePicker::SetShouldPromptUser(true);
-  FakeSelectFileDialog::Factory* dialog_factory =
-      FakeSelectFileDialog::RegisterFactory();
-  base::ScopedClosureRunner reset_factory(
-      base::BindOnce([]() { ui::SelectFileDialog::SetFactory(nullptr); }));
+  ui::FakeSelectFileDialog::ScopedFactory dialog_factory;
 
   base::RunLoop run_loop;
-  dialog_factory->SetOpenCallback(run_loop.QuitClosure());
+  dialog_factory.SetOpenCallback(run_loop.QuitClosure());
   chrome::SavePage(browser());
   run_loop.Run();
 
   EXPECT_EQ("rejected", request_fullscreen());
   EXPECT_FALSE(web_contents->IsFullscreen());
 
-  ASSERT_NE(nullptr, dialog_factory->GetLastDialog());
-  dialog_factory->GetLastDialog()->CallFileSelectionCanceled();
+  ASSERT_NE(nullptr, dialog_factory.GetLastDialog());
+  dialog_factory.GetLastDialog()->CallFileSelectionCanceled();
 
   EXPECT_EQ("entered", request_fullscreen());
 }

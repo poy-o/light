@@ -4,8 +4,11 @@
 
 #include "chrome/browser/ui/autofill/chrome_autofill_client.h"
 
+#include <algorithm>
 #include <optional>
+#include <string>
 #include <utility>
+#include <variant>
 
 #include "base/check.h"
 #include "base/command_line.h"
@@ -31,7 +34,6 @@
 #include "chrome/browser/account_settings/account_setting_service_factory.h"
 #include "chrome/browser/actor/actor_critical_action_logger.h"
 #include "chrome/browser/actor/actor_keyed_service.h"
-#include "chrome/browser/actor/actor_surface_handle.h"
 #include "chrome/browser/actor/actor_task.h"
 #include "chrome/browser/affiliations/affiliation_service_factory.h"
 #include "chrome/browser/autofill/address_normalizer_factory.h"
@@ -106,6 +108,7 @@
 #include "chrome/common/url_constants.h"
 #include "chrome/common/webui_url_constants.h"
 #include "components/account_settings/account_setting_service.h"
+#include "components/actor/core/actor_surface_handle.h"
 #include "components/application_locale_storage/application_locale_storage.h"
 #include "components/autofill/content/browser/content_autofill_driver.h"
 #include "components/autofill/content/browser/content_autofill_driver_factory.h"
@@ -119,6 +122,7 @@
 #include "components/autofill/core/browser/data_manager/personal_data_manager.h"
 #include "components/autofill/core/browser/data_manager/valuables/valuables_data_manager.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
+#include "components/autofill/core/browser/data_model/autofill_ai/entity_instance.h"
 #include "components/autofill/core/browser/data_model/autofill_ai/entity_type.h"
 #include "components/autofill/core/browser/data_model/autofill_ai/entity_type_names.h"
 #include "components/autofill/core/browser/filling/filling_product.h"
@@ -292,6 +296,31 @@ ui::ElementIdentifier GetElementId(AutofillClient::IphFeature iph_feature) {
   NOTREACHED();
 }
 #endif  // !BUILDFLAG(IS_ANDROID)
+
+#if BUILDFLAG(IS_ANDROID)
+std::u16string GetVerificationSheetSubtitle(const EntityInstance& entity,
+                                            const GURL& source_url) {
+  using Payload = EntityInstance::PersonalContextRecordTypePayload;
+  if (const Payload* payload = std::get_if<Payload>(&entity.record_type_data());
+      payload && source_url.is_valid()) {
+    if (auto it = std::ranges::find(payload->sources, source_url,
+                                    &Payload::Source::url);
+        it != payload->sources.end()) {
+      switch (it->type()) {
+        case Payload::Source::Type::kPhotos:
+          return l10n_util::GetStringUTF16(
+              IDS_AUTOFILL_AI_ATTRIBUTION_VERIFICATION_SHEET_SUBTITLE_PHOTOS);
+        case Payload::Source::Type::kGmail:
+          return l10n_util::GetStringUTF16(
+              IDS_AUTOFILL_AI_ATTRIBUTION_VERIFICATION_SHEET_SUBTITLE_GMAIL);
+      }
+      NOTREACHED();
+    }
+  }
+  return l10n_util::GetStringUTF16(
+      IDS_AUTOFILL_AI_ATTRIBUTION_VERIFICATION_SHEET_SUBTITLE);
+}
+#endif  // BUILDFLAG(IS_ANDROID)
 
 void ShowEmailVerificationSettings(
     base::WeakPtr<content::WebContents> web_contents) {
@@ -516,6 +545,11 @@ personal_context::PersonalContextFirstRunService*
 ChromeAutofillClient::GetPersonalContextFirstRunService() {
   Profile* profile = GetProfile();
   return PersonalContextFirstRunServiceFactory::GetForProfile(profile);
+}
+
+PersonalContextNoticeTracker*
+ChromeAutofillClient::GetPersonalContextNoticeTracker() {
+  return &personal_context_notice_tracker_;
 }
 
 SingleFieldFillRouter& ChromeAutofillClient::GetSingleFieldFillRouter() {
@@ -1083,6 +1117,17 @@ bool ChromeAutofillClient::IsAutofillEnabled() const {
     return true;
   }
 
+  // Offers and loyalty cards are controlled separately from payments once they
+  // move to their own settings page, so forms must still be parsed if only
+  // they are enabled.
+  if (base::FeatureList::IsEnabled(
+          features::kAutofillEnableOffersAndLoyaltyCardsSettings) &&
+      !IsAutofillTypeBlockedByPolicy(
+          GetLastCommittedPrimaryMainFrameURL(),
+          AutofillPolicyDataCategory::kDealsAndRewards)) {
+    return true;
+  }
+
   if (base::FeatureList::IsEnabled(
           features::kAutofillEnableAutofillSettingsEnterprisePolicy)) {
     const GURL& url = GetLastCommittedPrimaryMainFrameURL();
@@ -1344,6 +1389,7 @@ void ChromeAutofillClient::NotifyIphFeatureUsed(
 
 ChromeAutofillClient::ChromeAutofillClient(content::WebContents* web_contents)
     : ContentAutofillClient(web_contents),
+      personal_context_notice_tracker_(GetProfile()->GetPrefs()),
       ablation_study_(g_browser_process->local_state()),
       identity_credential_delegate_(web_contents),
       otp_field_detector_(std::make_unique<OtpFieldDetector>(this)),
@@ -1506,8 +1552,10 @@ void ChromeAutofillClient::ShowAutofillSuggestionsImpl(
     const PopupOpenArgs& open_args,
     base::WeakPtr<AutofillSuggestionDelegate> delegate,
     FieldGlobalId expected_field_id) {
-  if (expected_field_id &&
-      (!delegate || delegate->GetQueriedFieldId() != expected_field_id) &&
+  if (!delegate) {
+    return;
+  }
+  if (expected_field_id && delegate->GetQueriedFieldId() != expected_field_id &&
       base::FeatureList::IsEnabled(
           features::kAutofillCheckTriggeringFieldDoesNotChangeDuringFilling)) {
     return;
@@ -1527,6 +1575,10 @@ void ChromeAutofillClient::ShowAutofillSuggestionsImpl(
           open_args.show_tabbed_popup,
           open_args.prefer_prev_arrow_side_on_suggestions_update),
       open_args.form_control_ax_id, open_args.trigger_source);
+  // Recycling may hide and invalidate the controller.
+  if (!suggestion_controller_) {
+    return;
+  }
 
   suggestion_controller_->Show(
       session_id, open_args.suggestions, open_args.trigger_source,
@@ -1847,6 +1899,10 @@ void ChromeAutofillClient::ShowAutofillAiAttributionVerification(
             web_contents());
   }
   autofill_ai_attribution_verification_sheet_bridge_->RequestShowContent(
+      l10n_util::GetStringFUTF16(
+          IDS_AUTOFILL_AI_ATTRIBUTION_VERIFICATION_SHEET_TITLE,
+          entity.type().GetNameForI18n()),
+      GetVerificationSheetSubtitle(entity, source_url),
       EntityAttributeUpdateDetails::GetUpdatedAttributesDetails(
           entity, /*old_entity=*/std::nullopt, GetAppLocale()),
       std::move(decision_cb));
@@ -1907,10 +1963,8 @@ void ChromeAutofillClient::OnActorTaskStateChange(actor::ActorTask& task) {
           .conversation_id = task.source_info().id.value_or(""),
           .task_id = task_id,
           .is_under_user_control = task.IsUnderUserControl(),
-          .critical_action_logger_supports_task_source =
-              actor::ActorCriticalActionLogger::IsTaskSourceSupported(
-                  task.source_info().type),
-          .skip_history_recording = task.skip_history_recording(),
+          .should_log_critical_actions =
+              actor::ActorCriticalActionLogger::ShouldLogForTask(task),
       });
 
   // If the task was just created, known forms should be reparsed to ensure that

@@ -4,6 +4,8 @@
 
 #include "content/browser/background_fetch/background_fetch_data_manager.h"
 
+#include <cstdint>
+#include <limits>
 #include <memory>
 #include <string>
 #include <utility>
@@ -11,14 +13,18 @@
 
 #include "base/barrier_closure.h"
 #include "base/command_line.h"
+#include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/memory/ref_counted_memory.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/task/thread_pool/thread_pool_instance.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/test_future.h"
+#include "base/time/time.h"
 #include "base/uuid.h"
 #include "content/browser/background_fetch/background_fetch.pb.h"
 #include "content/browser/background_fetch/background_fetch_data_manager_observer.h"
@@ -39,6 +45,8 @@
 #include "mojo/public/cpp/bindings/remote.h"
 #include "mojo/public/cpp/system/data_pipe.h"
 #include "mojo/public/cpp/system/data_pipe_drainer.h"
+#include "net/http/http_response_headers.h"
+#include "net/http/http_version.h"
 #include "services/network/public/mojom/data_pipe_getter.mojom.h"
 #include "services/network/public/mojom/fetch_api.mojom.h"
 #include "storage/browser/blob/blob_data_builder.h"
@@ -53,6 +61,7 @@
 #include "third_party/blink/public/mojom/fetch/fetch_api_request.mojom.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "url/gurl.h"
 #include "url/origin.h"
 
 namespace content {
@@ -73,6 +82,7 @@ const char kAlternativeUniqueId[] = "bb48a9fb-c21f-4c2d-a9ae-58bd48a9fb53";
 const char kInitialTitle[] = "Initial Title";
 
 constexpr size_t kResponseSize = 42u;
+constexpr char kCrossOriginUrl[] = "https://other.example";
 
 class StringDataPipeReader : public mojo::DataPipeDrainer::Client {
  public:
@@ -695,15 +705,79 @@ class BackgroundFetchDataManagerTest
 
     std::string response_data(
         over_quota ? kBackgroundFetchMaxQuotaBytes + 1 : kResponseSize, 'x');
-    auto blob_builder = std::make_unique<storage::BlobDataBuilder>(
-        base::Uuid::GenerateRandomV4().AsLowercaseString());
-    blob_builder->AppendData(response_data);
-    auto handle = background_fetch_data_manager_->blob_storage_context()
-                      ->context()
-                      ->AddFinishedBlob(std::move(blob_builder));
     request_info->SetResult(std::make_unique<BackgroundFetchResult>(
-        std::move(response), base::Time::Now(), base::FilePath(),
-        std::move(*handle), /* file_size= */ 0u));
+        std::move(response), base::Time::Now(),
+        base::MakeRefCounted<base::RefCountedString>(
+            std::move(response_data))));
+  }
+
+  void VerifyCompletedRequestProducesNullResponseWithFetchError(
+      const url::Origin& request_origin,
+      scoped_refptr<net::HttpResponseHeaders> headers,
+      BackgroundFetchResult::FailureReason failure_reason) {
+    int64_t sw_id = RegisterServiceWorker();
+    ASSERT_NE(blink::mojom::kInvalidServiceWorkerRegistrationId, sw_id);
+
+    BackgroundFetchRegistrationId registration_id(
+        sw_id, storage_key(), kExampleDeveloperId, kExampleUniqueId);
+    auto requests = CreateValidRequests(request_origin, /*num_requests=*/1u);
+    blink::mojom::BackgroundFetchError error;
+
+    EXPECT_CALL(*this,
+                OnRegistrationCreated(registration_id, _, _, _, _, _, _));
+    CreateRegistration(registration_id, CloneRequestVector(requests),
+                       blink::mojom::BackgroundFetchOptions::New(), SkBitmap(),
+                       &error);
+    ASSERT_EQ(error, blink::mojom::BackgroundFetchError::NONE);
+
+    scoped_refptr<BackgroundFetchRequestInfo> request_info;
+    PopNextRequest(registration_id, &error, &request_info);
+    ASSERT_EQ(error, blink::mojom::BackgroundFetchError::NONE);
+    ASSERT_TRUE(request_info);
+
+    request_info->PopulateWithResponse(
+        std::make_unique<BackgroundFetchResponse>(
+            std::vector<GURL>{requests[0]->url}, headers));
+    if (failure_reason == BackgroundFetchResult::FailureReason::NONE) {
+      request_info->SetResult(std::make_unique<BackgroundFetchResult>(
+          std::make_unique<BackgroundFetchResponse>(
+              std::vector<GURL>{requests[0]->url}, headers),
+          base::Time::Now(), base::FilePath(), /*file_size=*/10u));
+    } else {
+      request_info->SetResult(std::make_unique<BackgroundFetchResult>(
+          std::make_unique<BackgroundFetchResponse>(
+              std::vector<GURL>{requests[0]->url}, headers),
+          base::Time::Now(), failure_reason));
+    }
+
+    blink::mojom::FetchAPIResponsePtr completed_response;
+    EXPECT_CALL(*this, OnRequestCompleted(kExampleUniqueId, _, _))
+        .WillOnce([&](const std::string&, blink::mojom::FetchAPIRequestPtr,
+                      blink::mojom::FetchAPIResponsePtr response) {
+          completed_response = std::move(response);
+        });
+    MarkRequestAsComplete(registration_id, request_info.get(), &error);
+    EXPECT_EQ(error, blink::mojom::BackgroundFetchError::NONE);
+    EXPECT_FALSE(completed_response);
+    EXPECT_FALSE(MatchCache(requests[0]));
+
+    std::vector<blink::mojom::BackgroundFetchSettledFetchPtr> settled_fetches;
+    MatchRequests(registration_id, /*request_to_match=*/nullptr,
+                  /*cache_query_options=*/nullptr, /*match_all=*/true, &error,
+                  &settled_fetches);
+    ASSERT_EQ(error, blink::mojom::BackgroundFetchError::NONE);
+    ASSERT_EQ(settled_fetches.size(), 1u);
+    EXPECT_FALSE(settled_fetches[0]->response);
+
+    blink::mojom::BackgroundFetchFailureReason registration_failure_reason;
+    MarkRegistrationForDeletion(registration_id, /*check_for_failure=*/true,
+                                &error, &registration_failure_reason);
+    EXPECT_EQ(error, blink::mojom::BackgroundFetchError::NONE);
+    EXPECT_EQ(registration_failure_reason,
+              blink::mojom::BackgroundFetchFailureReason::FETCH_ERROR);
+
+    DeleteRegistration(registration_id, &error);
+    EXPECT_EQ(error, blink::mojom::BackgroundFetchError::NONE);
   }
 
   // BackgroundFetchDataManagerObserver mocks:
@@ -849,7 +923,7 @@ class BackgroundFetchDataManagerTest
   blink::mojom::SerializedBlobPtr BuildBlob(const std::string data) {
     auto blob_data = std::make_unique<storage::BlobDataBuilder>(
         "blob-id:" + base::Uuid::GenerateRandomV4().AsLowercaseString());
-    blob_data->AppendData(data);
+    blob_data->AppendDataForTesting(data);
     std::unique_ptr<storage::BlobDataHandle> blob_handle =
         background_fetch_data_manager_->blob_storage_context_->context()
             ->AddFinishedBlob(std::move(blob_data));
@@ -958,6 +1032,35 @@ TEST_F(BackgroundFetchDataManagerTest, ExceedingQuotaFailsCreation) {
   CreateRegistration(registration_id, std::move(requests), std::move(options),
                      SkBitmap(), &error);
   ASSERT_EQ(error, blink::mojom::BackgroundFetchError::QUOTA_EXCEEDED);
+}
+
+TEST_F(BackgroundFetchDataManagerTest, HugeDownloadTotalFailsCreation) {
+  // Tests that a download total that does not fit in an int64_t, which web
+  // content can provide (e.g. `downloadTotal: -1`), is treated as exceeding
+  // the available quota.
+
+  int64_t service_worker_registration_id = RegisterServiceWorker();
+  ASSERT_NE(blink::mojom::kInvalidServiceWorkerRegistrationId,
+            service_worker_registration_id);
+
+  BackgroundFetchRegistrationId registration_id(
+      service_worker_registration_id, storage_key(), kExampleDeveloperId,
+      kExampleUniqueId);
+
+  for (uint64_t download_total :
+       {static_cast<uint64_t>(std::numeric_limits<int64_t>::max()),
+        static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) + 1,
+        std::numeric_limits<uint64_t>::max()}) {
+    SCOPED_TRACE(download_total);
+    auto options = blink::mojom::BackgroundFetchOptions::New();
+    options->download_total = download_total;
+
+    blink::mojom::BackgroundFetchError error;
+    CreateRegistration(registration_id,
+                       CreateValidRequests(storage_key().origin()),
+                       std::move(options), SkBitmap(), &error);
+    EXPECT_EQ(error, blink::mojom::BackgroundFetchError::QUOTA_EXCEEDED);
+  }
 }
 
 TEST_F(BackgroundFetchDataManagerTest, RegistrationLimitIsEnforced) {
@@ -2584,6 +2687,72 @@ TEST_F(BackgroundFetchDataManagerTest, IsolationInfo) {
     ASSERT_EQ(data.size(), 1u);
     ASSERT_TRUE(data[0].isolation_info);
     ASSERT_TRUE(data[0].isolation_info->IsEqualForTesting(isolation_info));
+  }
+}
+
+TEST_F(BackgroundFetchDataManagerTest,
+       FailedDownloadAfterOkHeadersMarkedAsFetchError) {
+  auto ok_headers =
+      net::HttpResponseHeaders::Builder(net::HttpVersion(1, 1), "200 OK")
+          .Build();
+  VerifyCompletedRequestProducesNullResponseWithFetchError(
+      storage_key().origin(), std::move(ok_headers),
+      BackgroundFetchResult::FailureReason::NETWORK);
+}
+
+TEST_F(BackgroundFetchDataManagerTest,
+       CrossOriginFailedDownloadAfterOkHeadersSendsNullResponse) {
+  auto ok_headers =
+      net::HttpResponseHeaders::Builder(net::HttpVersion(1, 1), "200 OK")
+          .AddHeader("Access-Control-Allow-Origin", "*")
+          .Build();
+  VerifyCompletedRequestProducesNullResponseWithFetchError(
+      url::Origin::Create(GURL(kCrossOriginUrl)), std::move(ok_headers),
+      BackgroundFetchResult::FailureReason::NETWORK);
+}
+
+TEST_F(BackgroundFetchDataManagerTest,
+       FailedDownloadWithoutResponseHeadersMarkedAsFetchError) {
+  VerifyCompletedRequestProducesNullResponseWithFetchError(
+      storage_key().origin(), /*headers=*/nullptr,
+      BackgroundFetchResult::FailureReason::NETWORK);
+}
+
+TEST_F(BackgroundFetchDataManagerTest,
+       FailedDownloadAfterPartialContentHeadersMarkedAsFetchError) {
+  auto partial_headers = net::HttpResponseHeaders::Builder(
+                             net::HttpVersion(1, 1), "206 Partial Content")
+                             .AddHeader("Content-Range", "bytes 5-9/10")
+                             .Build();
+  VerifyCompletedRequestProducesNullResponseWithFetchError(
+      storage_key().origin(), std::move(partial_headers),
+      BackgroundFetchResult::FailureReason::NETWORK);
+}
+
+TEST_F(BackgroundFetchDataManagerTest,
+       CrossOriginResponseBlockedByCorsSendsNullResponse) {
+  const url::Origin cross_origin = url::Origin::Create(GURL(kCrossOriginUrl));
+
+  {
+    SCOPED_TRACE("Failed 404 cross-origin response without ACAO");
+    auto error_headers = net::HttpResponseHeaders::Builder(
+                             net::HttpVersion(1, 1), "404 Not Found")
+                             .Build();
+    EXPECT_NO_FATAL_FAILURE(
+        VerifyCompletedRequestProducesNullResponseWithFetchError(
+            cross_origin, std::move(error_headers),
+            BackgroundFetchResult::FailureReason::NETWORK));
+  }
+
+  {
+    SCOPED_TRACE("Succeeded 200 cross-origin response without ACAO");
+    auto ok_headers =
+        net::HttpResponseHeaders::Builder(net::HttpVersion(1, 1), "200 OK")
+            .Build();
+    EXPECT_NO_FATAL_FAILURE(
+        VerifyCompletedRequestProducesNullResponseWithFetchError(
+            cross_origin, std::move(ok_headers),
+            BackgroundFetchResult::FailureReason::NONE));
   }
 }
 

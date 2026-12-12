@@ -5,15 +5,15 @@
 #include "chrome/browser/glic/host/glic_drag_and_drop_util.h"
 
 #include <optional>
-#include <string>
 #include <utility>
-#include <vector>
 
+#include "base/containers/span.h"
 #include "base/feature_list.h"
 #include "base/memory/weak_ptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/no_destructor.h"
 #include "base/unguessable_token.h"
+#include "chrome/browser/glic/host/context/glic_sharing_utils.h"
 #include "chrome/browser/glic/host/glic.mojom.h"
 #include "chrome/browser/glic/public/features.h"
 #include "chrome/browser/glic/public/glic_enabling.h"
@@ -32,10 +32,10 @@
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/global_routing_id.h"
 #include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/render_process_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/drop_data.h"
-#include "mojo/public/cpp/base/big_buffer.h"
-#include "net/base/filename_util.h"
+#include "url/gurl.h"
 
 namespace glic {
 namespace {
@@ -70,6 +70,13 @@ struct DragSourceInfo {
   // frame remains in the back/forward cache).
   content::GlobalRenderFrameHostToken source_rfh_token;
   tabs::TabHandle source_tab_handle;
+  // The image's HTTP(S) `src` URL captured at drag start before the OS
+  // pasteboard strips `DropData::file_contents_source_url`. Passed in
+  // `AdditionalContext::name` (matching `GlicShareImageHandler`) for DLP's
+  // `ClipboardPolicyTask` image markup rather than `DropData::url_infos`, which
+  // holds the enclosing link URL when a dragged image is wrapped in an `<a>`
+  // tag.
+  GURL file_contents_source_url;
 };
 
 // Tracks the drag-start page context eligibility and source routing metadata
@@ -103,46 +110,23 @@ class GlicDragEligibilityMonitor {
 
 // Constructs the `glic::mojom::AdditionalContext` containing the dropped data.
 // Needed to bundle all relevant multimodal web content (raw file bytes,
-// source tab IDs, filenames, and metadata) into a single payload conforming to
-// Glic's Mojo protocol before triggering the Glic Invoke flow. `TabContext` is
+// source tab IDs, and metadata) into a single payload conforming to Glic's
+// Mojo protocol before triggering the Glic Invoke flow. `ContextData::filename`
+// is deliberately omitted to leave naming up to the web client. `TabContext` is
 // deliberately omitted: it was previously attached only so the web client could
 // validate page context eligibility on the dropped content, which is no longer
 // needed now that Chrome enforces eligibility before invoking.
 glic::mojom::AdditionalContextPtr BuildDragDropAdditionalContext(
     const content::DropData& drop_data,
-    tabs::TabHandle source_tab_handle) {
-  auto context = glic::mojom::AdditionalContext::New();
-  context->source = glic::mojom::AdditionalContextSource::kWebDragDrop;
-
-  std::vector<glic::mojom::AdditionalContextPartPtr> parts;
-
-  auto context_data = mojom::ContextData::New();
+    tabs::TabHandle source_tab_handle,
+    const GURL& image_src_url) {
   // TODO(b/448726704): update to use an Image part. The real type is available
   // on every platform via `drop_data.file_contents_filename_extension`; on
   // Android it is the extension the source renderer encoded the image with.
-  context_data->mime_type = "image/png";
-  context_data->data =
-      mojo_base::BigBuffer(base::as_byte_span(drop_data.file_contents));
-
-  std::string suggested_filename;
-  if (std::optional<base::FilePath> filename =
-          drop_data.GetSafeFilenameForImageFileContents()) {
-    suggested_filename = filename->AsUTF8Unsafe();
-  } else {
-    suggested_filename = "image.png";
-  }
-  context_data->filename = std::move(suggested_filename);
-
-  parts.push_back(
-      mojom::AdditionalContextPart::NewData(std::move(context_data)));
-
-  if (!drop_data.url_infos.empty()) {
-    context->name = drop_data.url_infos.front().url.spec();
-  }
-
-  context->tab_id = source_tab_handle.raw_value();
-  context->parts = std::move(parts);
-  return context;
+  return CreateImageAdditionalContext(
+      mojom::AdditionalContextSource::kWebDragDrop,
+      base::as_byte_span(drop_data.file_contents), "image/png",
+      source_tab_handle, image_src_url);
 }
 
 // Resolves Glic instance, configures invocation options,
@@ -201,35 +185,6 @@ void NotifyDropBlocked(content::WebContents* target_web_contents,
         mojom::DataTransferActionsBlockedNotice::New(
             mojom::DataTransferAction::kDrop, reason));
   }
-}
-
-// Restores drag-and-drop metadata (original source URL and file extensions)
-// that operating systems frequently strip during drag-and-drop actions. Needed
-// because OS pasteboards / clipboards are lossy channels (often stripping
-// source URLs for privacy or converting image formats to generic types like
-// TIFF). When `url_infos` is present on `drop_data`, this recovers the source
-// URL and infers the missing file extension from it.
-content::DropData RestoreDragMetadata(const content::DropData& drop_data) {
-  content::DropData augmented_drop_data = drop_data;
-  if (!drop_data.url_infos.empty()) {
-    augmented_drop_data.file_contents_source_url =
-        drop_data.url_infos.front().url;
-    if (augmented_drop_data.file_contents_filename_extension.empty()) {
-      base::FilePath path =
-          net::GenerateFileName(augmented_drop_data.file_contents_source_url,
-                                /*content_disposition=*/std::string(),
-                                /*referrer_charset=*/std::string(),
-                                /*suggested_name=*/std::string(),
-                                /*mime_type=*/std::string(),
-                                /*default_name=*/std::string());
-      base::FilePath::StringType ext = path.Extension();
-      if (!ext.empty() && ext[0] == '.') {
-        ext = ext.substr(1);
-      }
-      augmented_drop_data.file_contents_filename_extension = ext;
-    }
-  }
-  return augmented_drop_data;
 }
 
 // Returns the content type of the drag. Note that web drags of images or files
@@ -325,12 +280,24 @@ void GlicWebDragObserver::DidStartDrag(content::RenderFrameHost* source_rfh,
         (status == optimization_guide::PageContextEligibilityStatus::kEligible);
   }
 
+  GURL file_contents_source_url;
+  if (!drop_data.file_contents.empty() &&
+      drop_data.file_contents_source_url.SchemeIsHTTPOrHTTPS()) {
+    GURL candidate_url = drop_data.file_contents_source_url;
+    if (source_rfh->GetProcess()->FilterURL(/*empty_allowed=*/false,
+                                            &candidate_url) ==
+        content::RenderProcessHost::FilterURLResult::kAllowed) {
+      file_contents_source_url = std::move(candidate_url);
+    }
+  }
+
   GlicDragEligibilityMonitor::GetInstance()->RecordDragStart(DragSourceInfo{
       .drag_id = *drop_data.drag_id,
       .is_eligible = is_eligible,
       .source_browser_context = source_browser_context->GetWeakPtr(),
       .source_rfh_token = source_rfh->GetGlobalFrameToken(),
       .source_tab_handle = tab().GetHandle(),
+      .file_contents_source_url = std::move(file_contents_source_url),
   });
 }
 
@@ -431,9 +398,8 @@ void StartDragAndDropInvoke(content::WebContents* target_web_contents,
     return;
   }
 
-  content::DropData augmented_drop_data = RestoreDragMetadata(drop_data);
-  auto context = BuildDragDropAdditionalContext(augmented_drop_data,
-                                                info->source_tab_handle);
+  auto context = BuildDragDropAdditionalContext(
+      drop_data, info->source_tab_handle, info->file_contents_source_url);
   TriggerDragDropInvoke(target_web_contents, source_rfh->GetGlobalId(),
                         info->source_tab_handle, std::move(context), reporter);
 }

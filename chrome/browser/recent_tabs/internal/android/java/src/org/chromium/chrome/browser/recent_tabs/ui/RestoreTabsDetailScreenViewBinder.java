@@ -8,8 +8,8 @@ import static org.chromium.chrome.browser.recent_tabs.RestoreTabsProperties.CURR
 import static org.chromium.chrome.browser.recent_tabs.RestoreTabsProperties.DETAIL_SCREEN_BACK_CLICK_HANDLER;
 import static org.chromium.chrome.browser.recent_tabs.RestoreTabsProperties.DETAIL_SCREEN_MODEL_LIST;
 import static org.chromium.chrome.browser.recent_tabs.RestoreTabsProperties.DETAIL_SCREEN_TITLE;
+import static org.chromium.chrome.browser.recent_tabs.RestoreTabsProperties.NUM_RESTORABLE_TABS;
 import static org.chromium.chrome.browser.recent_tabs.RestoreTabsProperties.NUM_TABS_DESELECTED;
-import static org.chromium.chrome.browser.recent_tabs.RestoreTabsProperties.REVIEW_TABS_MODEL_LIST;
 import static org.chromium.chrome.browser.recent_tabs.RestoreTabsProperties.REVIEW_TABS_SCREEN_DELEGATE;
 import static org.chromium.chrome.browser.recent_tabs.RestoreTabsProperties.ScreenType.DEVICE_SCREEN;
 import static org.chromium.chrome.browser.recent_tabs.RestoreTabsProperties.ScreenType.HOME_SCREEN;
@@ -48,7 +48,11 @@ public class RestoreTabsDetailScreenViewBinder {
         }
 
         public void setAdapter(RecyclerView.Adapter adapter, ViewHolder view) {
-            getRecyclerView(view).setAdapter(adapter);
+            RecyclerView recyclerView = getRecyclerView(view);
+            if (recyclerView.getAdapter() instanceof SimpleRecyclerViewAdapter oldAdapter) {
+                oldAdapter.destroy();
+            }
+            recyclerView.setAdapter(adapter);
         }
     }
 
@@ -129,25 +133,33 @@ public class RestoreTabsDetailScreenViewBinder {
                         TabItemViewBinder.bind(
                                 tabModel, tabView, tabPropertyKey, view.mBindContext);
                     });
+            adapter.registerType(
+                    DetailItemType.TAB_GROUP,
+                    TabGroupItemViewBinder::create,
+                    TabGroupItemViewBinder::bind);
+            adapter.registerType(
+                    DetailItemType.TAB_GROUP_CHILD,
+                    TabItemViewBinder::createGroupChild,
+                    (tabModel, tabView, tabPropertyKey) -> {
+                        TabItemViewBinder.bindGroupChild(
+                                tabModel, tabView, tabPropertyKey, view.mBindContext);
+                    });
             view.setAdapter(adapter, view);
         } else if (propertyKey == REVIEW_TABS_SCREEN_DELEGATE) {
             getChangeAllTabsSelectionStateButton(view).setVisibility(View.VISIBLE);
             getOpenSelectedTabsButton(view).setVisibility(View.VISIBLE);
-        } else if (propertyKey == NUM_TABS_DESELECTED) {
             getChangeAllTabsSelectionStateButton(view)
                     .setOnClickListener(
-                            (v) -> {
-                                delegate.onChangeSelectionStateForAllTabs();
-                            });
+                            delegate == null
+                                    ? null
+                                    : (v) -> delegate.onChangeSelectionStateForAllTabs());
             getOpenSelectedTabsButton(view)
                     .setOnClickListener(
-                            (v) -> {
-                                delegate.onSelectedTabsChosen();
-                            });
-
-            int numSelectedTabs =
-                    model.get(REVIEW_TABS_MODEL_LIST).size() - model.get(NUM_TABS_DESELECTED);
-            getOpenSelectedTabsButton(view).setEnabled(numSelectedTabs != 0);
+                            delegate == null ? null : (v) -> delegate.onSelectedTabsChosen());
+        } else if (propertyKey == NUM_TABS_DESELECTED || propertyKey == NUM_RESTORABLE_TABS) {
+            int numRestorableTabs = model.get(NUM_RESTORABLE_TABS);
+            int numSelectedTabs = Math.max(0, numRestorableTabs - model.get(NUM_TABS_DESELECTED));
+            getOpenSelectedTabsButton(view).setEnabled(numSelectedTabs > 0);
             getOpenSelectedTabsButton(view)
                     .setText(
                             view.mContentView
@@ -158,10 +170,12 @@ public class RestoreTabsDetailScreenViewBinder {
                                             numSelectedTabs,
                                             numSelectedTabs));
 
+            boolean allTabsSelected = numRestorableTabs > 0 && model.get(NUM_TABS_DESELECTED) == 0;
             int allTabsSelectionString =
-                    (model.get(NUM_TABS_DESELECTED) == 0)
+                    allTabsSelected
                             ? R.string.restore_tabs_review_tabs_screen_deselect_all
                             : R.string.restore_tabs_review_tabs_screen_select_all;
+            getChangeAllTabsSelectionStateButton(view).setEnabled(numRestorableTabs > 0);
             getChangeAllTabsSelectionStateButton(view)
                     .setText(view.mContentView.getContext().getString(allTabsSelectionString));
         }

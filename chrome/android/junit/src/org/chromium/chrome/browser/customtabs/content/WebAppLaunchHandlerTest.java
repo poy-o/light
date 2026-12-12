@@ -26,6 +26,7 @@ import static org.robolectric.Shadows.shadowOf;
 
 import android.app.Activity;
 import android.app.ComponentCaller;
+import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
@@ -77,16 +78,20 @@ import org.chromium.chrome.browser.browserservices.ui.controller.Verifier;
 import org.chromium.chrome.browser.customtabs.CustomTabIntentDataProvider;
 import org.chromium.chrome.browser.customtabs.CustomTabsConnection;
 import org.chromium.chrome.browser.flags.ActivityType;
+import org.chromium.components.embedder_support.util.Origin;
 import org.chromium.components.webapps.WebApkDistributor;
 import org.chromium.content_public.browser.test.mock.MockWebContents;
+import org.chromium.url.GURL;
 import org.chromium.url.JUnitTestGURLs;
 
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /** Tests for {@link WebAppLaunchHandler}. */
@@ -97,9 +102,24 @@ public class WebAppLaunchHandlerTest {
     private static class TestActivity extends Activity {
         private final Map<Uri, Integer> mGrantedUriModes = new HashMap<>();
         private final Map<Uri, Integer> mGrantedFullUriModes = new HashMap<>();
+        private final Set<Uri> mSelfGrantedReadUris = new HashSet<>();
+        private final Set<Uri> mSelfThrowingUris = new HashSet<>();
+        private boolean mAllowSelfUriChecks;
         private @Nullable Integer mExpectedPid;
         private int mExpectedUid = -1;
         private @Nullable ComponentCaller mCaller;
+
+        void setAllowSelfUriChecks(boolean allow) {
+            mAllowSelfUriChecks = allow;
+        }
+
+        void grantSelfReadUriPermission(Uri uri) {
+            mSelfGrantedReadUris.add(uri);
+        }
+
+        void throwOnSelfUriCheck(Uri uri) {
+            mSelfThrowingUris.add(uri);
+        }
 
         void setUriPermission(Uri uri, int grantedModeFlags) {
             mGrantedUriModes.put(uri, grantedModeFlags);
@@ -117,6 +137,15 @@ public class WebAppLaunchHandlerTest {
         public int checkUriPermission(Uri uri, int pid, int uid, int modeFlags) {
             if (modeFlags == 0) {
                 return PackageManager.PERMISSION_DENIED;
+            }
+            if (mAllowSelfUriChecks && pid == Process.myPid() && uid == Process.myUid()) {
+                if (mSelfThrowingUris.contains(uri)) {
+                    throw new SecurityException("Simulated self check failure");
+                }
+                return modeFlags == Intent.FLAG_GRANT_READ_URI_PERMISSION
+                                && mSelfGrantedReadUris.contains(uri)
+                        ? PackageManager.PERMISSION_GRANTED
+                        : PackageManager.PERMISSION_DENIED;
             }
             if (mExpectedPid != null && pid != mExpectedPid) {
                 return PackageManager.PERMISSION_DENIED;
@@ -194,10 +223,20 @@ public class WebAppLaunchHandlerTest {
         CustomTabsConnection.setInstanceForTesting(mCustomTabsConnectionMock);
 
         when(mVerifierMock.verify(any())).thenReturn(Promise.fulfilled(true));
+        when(mVerifierMock.wasPreviouslyVerified(any())).thenReturn(true);
+        when(mVerifierMock.getVerifiedScope(any()))
+                .thenAnswer(
+                        invocation -> {
+                            String url = invocation.getArgument(0);
+                            Origin origin = Origin.create(url);
+                            return origin != null ? origin.toString() : url;
+                        });
         when(mCurrentPageVerifierMock.getState())
                 .thenReturn(
                         new CurrentPageVerifier.VerificationState(
-                                "", "", CurrentPageVerifier.VerificationStatus.SUCCESS));
+                                Origin.createOrThrow(INITIAL_URL).toString(),
+                                INITIAL_URL,
+                                CurrentPageVerifier.VerificationStatus.SUCCESS));
 
         when(mCustomTabsConnectionMock.getClientUidForSession(any())).thenReturn(12345);
         when(mCustomTabsConnectionMock.getClientPidForSession(any())).thenReturn(67890);
@@ -451,6 +490,159 @@ public class WebAppLaunchHandlerTest {
                 OTHER_URL,
                 /* expectedLoadUrl= */ true,
                 /* expectedNotifyQueue= */ true);
+    }
+
+    @Test
+    public void focusExisting_inScopeVerified_enqueuesNonNavigating() {
+        String committedUrl = "https://initial.com/app/index.html";
+        String targetUrl = "https://initial.com/app/open?item=1";
+        when(mWebContentsMock.getLastCommittedUrl()).thenReturn(new GURL(committedUrl));
+        mFileHandlingData = new FileHandlingData(Arrays.asList(Uri.parse(CONTENT_URI)));
+        mExpectedFileList = new String[] {CONTENT_URI};
+        mExpectedCanWriteList = new boolean[] {true};
+
+        doTestHandleIntent(
+                LaunchHandlerClientMode.FOCUS_EXISTING,
+                targetUrl,
+                /* expectedLoadUrl= */ false,
+                /* expectedNotifyQueue= */ true);
+        verify(mVerifierMock, times(1)).wasPreviouslyVerified(eq(committedUrl));
+        verify(mVerifierMock, times(1)).wasPreviouslyVerified(eq(targetUrl));
+        Assert.assertNull(shadowOf(mActivity).getNextStartedActivity());
+    }
+
+    @Test
+    public void focusExisting_verifiedScopeMismatch_navigatesAndVerifiesTarget() {
+        String committedUrl = "https://www.example.com/app/index.html";
+        String targetUrl = "https://www.example.com/app/open?item=1";
+        when(mWebContentsMock.getLastCommittedUrl()).thenReturn(new GURL(committedUrl));
+        // CurrentPageVerifier state still reflects INITIAL_URL's origin instead of committedUrl.
+        when(mCurrentPageVerifierMock.getState())
+                .thenReturn(
+                        new CurrentPageVerifier.VerificationState(
+                                Origin.createOrThrow(INITIAL_URL).toString(),
+                                INITIAL_URL,
+                                CurrentPageVerifier.VerificationStatus.SUCCESS));
+        when(mVerifierMock.verify(targetUrl)).thenReturn(Promise.fulfilled(false));
+        mFileHandlingData = new FileHandlingData(Arrays.asList(Uri.parse(CONTENT_URI)));
+        mExpectedFileList = new String[] {CONTENT_URI};
+        mExpectedCanWriteList = new boolean[] {true};
+
+        WebAppLaunchHandler launchHandler = createWebAppLaunchHandler();
+        launchHandler.handleNewIntent(
+                createIntentDataProvider(LaunchHandlerClientMode.FOCUS_EXISTING, targetUrl));
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        verify(mWebAppLaunchHandlerJniMock, never())
+                .enqueueNonNavigating(any(), any(), any(), any(), any(), any());
+        verify(mVerifierMock, times(1)).verify(eq(targetUrl));
+        verify(mWebAppLaunchHandlerJniMock, times(1))
+                .prepareForLaunch(
+                        any(),
+                        anyLong(),
+                        eq(targetUrl),
+                        eq(TEST_PACKAGE_NAME),
+                        eq(mExpectedFileList),
+                        eq(mExpectedCanWriteList),
+                        eq("https://www.example.com/app/"),
+                        eq(false));
+        verify(mWebAppLaunchHandlerJniMock, times(1)).onLaunchVerified(any(), anyLong(), eq(false));
+        verify(mNavigationControllerMock, times(1)).navigate(any(), any());
+        Assert.assertNull(shadowOf(mActivity).getNextStartedActivity());
+    }
+
+    @Test
+    public void focusExisting_unverifiedCommittedOrigin_navigatesAndVerifiesTarget() {
+        String committedUrl = "https://www.example.com/app/index.html";
+        String targetUrl = "https://www.example.com/app/open?item=1";
+        when(mWebContentsMock.getLastCommittedUrl()).thenReturn(new GURL(committedUrl));
+        when(mCurrentPageVerifierMock.getState())
+                .thenReturn(
+                        new CurrentPageVerifier.VerificationState(
+                                Origin.createOrThrow(committedUrl).toString(),
+                                committedUrl,
+                                CurrentPageVerifier.VerificationStatus.SUCCESS));
+        when(mVerifierMock.wasPreviouslyVerified(committedUrl)).thenReturn(false);
+        when(mVerifierMock.verify(targetUrl)).thenReturn(Promise.fulfilled(false));
+
+        WebAppLaunchHandler launchHandler = createWebAppLaunchHandler();
+        launchHandler.handleNewIntent(
+                createIntentDataProvider(LaunchHandlerClientMode.FOCUS_EXISTING, targetUrl));
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        verify(mWebAppLaunchHandlerJniMock, never())
+                .enqueueNonNavigating(any(), any(), any(), any(), any(), any());
+        verify(mVerifierMock, times(1)).verify(eq(targetUrl));
+        verify(mWebAppLaunchHandlerJniMock, times(1)).onLaunchVerified(any(), anyLong(), eq(false));
+        verify(mNavigationControllerMock, times(1)).navigate(any(), any());
+        Assert.assertNull(shadowOf(mActivity).getNextStartedActivity());
+    }
+
+    @Test
+    public void focusExisting_nonHttpCommittedUrl_navigatesInsteadOfReusing() {
+        String targetUrl = "https://initial.com/app/open?item=1";
+        when(mWebContentsMock.getLastCommittedUrl()).thenReturn(new GURL("about:blank"));
+
+        doTestHandleIntent(
+                LaunchHandlerClientMode.FOCUS_EXISTING,
+                targetUrl,
+                /* expectedLoadUrl= */ true,
+                /* expectedNotifyQueue= */ true);
+        verify(mWebAppLaunchHandlerJniMock, never())
+                .enqueueNonNavigating(any(), any(), any(), any(), any(), any());
+        Assert.assertNull(shadowOf(mActivity).getNextStartedActivity());
+    }
+
+    @Test
+    public void navigateExisting_nonHttpTargetUrl_skipsLaunchQueue() {
+        String targetUrl = "about:blank";
+
+        WebAppLaunchHandler launchHandler = createWebAppLaunchHandler();
+        launchHandler.handleNewIntent(
+                createIntentDataProvider(LaunchHandlerClientMode.NAVIGATE_EXISTING, targetUrl));
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        verifyNoInteractions(mWebAppLaunchHandlerJniMock);
+        verifyNoInteractions(mVerifierMock);
+        verify(mWebContentsMock, never()).getLastCommittedUrl();
+        verify(mNavigationControllerMock, times(1)).navigate(any(), any());
+        Assert.assertNull(shadowOf(mActivity).getNextStartedActivity());
+    }
+
+    @Test
+    public void focusExisting_emptyTargetUrl_doesNotEnqueue() {
+        WebAppLaunchHandler launchHandler = createWebAppLaunchHandler();
+        launchHandler.handleNewIntent(
+                createIntentDataProvider(LaunchHandlerClientMode.FOCUS_EXISTING, ""));
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        verifyNoInteractions(mWebAppLaunchHandlerJniMock);
+        verifyNoInteractions(mNavigationControllerMock);
+        Assert.assertNull(shadowOf(mActivity).getNextStartedActivity());
+    }
+
+    @Test
+    public void navigateExisting_canonicalizesTargetUrlForVerification() {
+        String rawUrl = "HTTPS://WWW.EXAMPLE.COM:443/app/open";
+        String canonicalUrl = "https://www.example.com/app/open";
+
+        WebAppLaunchHandler launchHandler = createWebAppLaunchHandler();
+        launchHandler.handleNewIntent(
+                createIntentDataProvider(LaunchHandlerClientMode.NAVIGATE_EXISTING, rawUrl));
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        verify(mVerifierMock, times(1)).verify(eq(canonicalUrl));
+        verify(mWebAppLaunchHandlerJniMock, times(1))
+                .prepareForLaunch(
+                        any(),
+                        anyLong(),
+                        eq(canonicalUrl),
+                        eq(TEST_PACKAGE_NAME),
+                        eq(mExpectedFileList),
+                        eq(mExpectedCanWriteList),
+                        eq("https://www.example.com/app/"),
+                        eq(false));
+        verify(mWebAppLaunchHandlerJniMock, times(1)).onLaunchVerified(any(), anyLong(), eq(true));
     }
 
     @Test
@@ -1344,6 +1536,27 @@ public class WebAppLaunchHandlerTest {
         Assert.assertTrue(verifyAfterFirstRun(intent).uris.isEmpty());
     }
 
+    private static void assertShareUriReadGrants(Intent intent, Uri... expectedUris) {
+        int allGrantFlags =
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION;
+        ClipData clipData = intent.getClipData();
+        if (expectedUris.length == 0) {
+            Assert.assertNull(clipData);
+            Assert.assertEquals(0, intent.getFlags() & allGrantFlags);
+            return;
+        }
+        Assert.assertNotNull(clipData);
+        Assert.assertEquals(expectedUris.length, clipData.getItemCount());
+        for (int i = 0; i < expectedUris.length; i++) {
+            Assert.assertEquals(expectedUris[i], clipData.getItemAt(i).getUri());
+        }
+        Assert.assertEquals(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION, intent.getFlags() & allGrantFlags);
+    }
+
     @Test
     public void testCopyShareDataPermissionsForWebApk_InvalidUrisFiltered() throws Exception {
         Intent sourceIntent = new Intent();
@@ -1359,17 +1572,21 @@ public class WebAppLaunchHandlerTest {
                 new ArrayList<>(Arrays.asList(internalUri, fileSchemeUri, validUri)));
 
         shadowOf(mActivity.getPackageManager()).setPackagesForUid(12345, TEST_PACKAGE_NAME);
+        mActivity.setAllowSelfUriChecks(true);
         mActivity.mExpectedUid = 12345;
         mActivity.setUriPermission(validUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        mActivity.grantSelfReadUriPermission(validUri);
 
         Intent targetIntent = new Intent();
-        WebAppLaunchHandler.copyShareDataPermissionsForWebApk(
-                mActivity, sourceIntent, targetIntent, TEST_PACKAGE_NAME);
+        assertTrue(
+                WebAppLaunchHandler.copyShareDataPermissionsForWebApk(
+                        mActivity, sourceIntent, targetIntent, TEST_PACKAGE_NAME));
 
         ShareData result = WebAppLaunchHandler.getVerifiedShareDataForTesting(targetIntent);
         Assert.assertNotNull(result);
         Assert.assertEquals(1, result.uris.size());
         Assert.assertEquals(validUri, result.uris.get(0));
+        assertShareUriReadGrants(targetIntent, validUri);
     }
 
     @Test
@@ -1379,16 +1596,25 @@ public class WebAppLaunchHandlerTest {
         sourceIntent.putExtra(Intent.EXTRA_STREAM, new ArrayList<>(Arrays.asList(unauthorizedUri)));
 
         shadowOf(mActivity.getPackageManager()).setPackagesForUid(12345, TEST_PACKAGE_NAME);
+        mActivity.setAllowSelfUriChecks(true);
         mActivity.mExpectedUid = 12345;
         mActivity.denyUriPermission(unauthorizedUri);
 
         Intent targetIntent = new Intent();
-        WebAppLaunchHandler.copyShareDataPermissionsForWebApk(
-                mActivity, sourceIntent, targetIntent, TEST_PACKAGE_NAME);
+        targetIntent.setClipData(ClipData.newRawUri("stale", Uri.parse("content://stale/item")));
+        targetIntent.addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+        assertFalse(
+                WebAppLaunchHandler.copyShareDataPermissionsForWebApk(
+                        mActivity, sourceIntent, targetIntent, TEST_PACKAGE_NAME));
 
         ShareData result = WebAppLaunchHandler.getVerifiedShareDataForTesting(targetIntent);
         Assert.assertNotNull(result);
         Assert.assertTrue(result.uris.isEmpty());
+        assertShareUriReadGrants(targetIntent);
     }
 
     @Test
@@ -1401,18 +1627,22 @@ public class WebAppLaunchHandlerTest {
                 new ArrayList<>(Arrays.asList(authorizedUri, unauthorizedUri)));
 
         shadowOf(mActivity.getPackageManager()).setPackagesForUid(12345, TEST_PACKAGE_NAME);
+        mActivity.setAllowSelfUriChecks(true);
         mActivity.mExpectedUid = 12345;
         mActivity.setUriPermission(authorizedUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        mActivity.grantSelfReadUriPermission(authorizedUri);
         mActivity.denyUriPermission(unauthorizedUri);
 
         Intent targetIntent = new Intent();
-        WebAppLaunchHandler.copyShareDataPermissionsForWebApk(
-                mActivity, sourceIntent, targetIntent, TEST_PACKAGE_NAME);
+        assertTrue(
+                WebAppLaunchHandler.copyShareDataPermissionsForWebApk(
+                        mActivity, sourceIntent, targetIntent, TEST_PACKAGE_NAME));
 
         ShareData result = WebAppLaunchHandler.getVerifiedShareDataForTesting(targetIntent);
         Assert.assertNotNull(result);
         Assert.assertEquals(1, result.uris.size());
         Assert.assertEquals(authorizedUri, result.uris.get(0));
+        assertShareUriReadGrants(targetIntent, authorizedUri);
     }
 
     @Test
@@ -1422,12 +1652,20 @@ public class WebAppLaunchHandlerTest {
         sourceIntent.putExtra(Intent.EXTRA_TEXT, "Shared Text");
 
         Intent targetIntent = new Intent();
-        WebAppLaunchHandler.copyShareDataPermissionsForWebApk(
-                mActivity, sourceIntent, targetIntent, TEST_PACKAGE_NAME);
+        targetIntent.setClipData(ClipData.newRawUri("stale", Uri.parse("content://stale/item")));
+        targetIntent.addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                        | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+        assertFalse(
+                WebAppLaunchHandler.copyShareDataPermissionsForWebApk(
+                        mActivity, sourceIntent, targetIntent, TEST_PACKAGE_NAME));
 
         Assert.assertFalse(
                 targetIntent.hasExtra(WebAppLaunchHandler.EXTRA_VERIFIED_SHARE_DATA_TOKEN));
         Assert.assertNull(WebAppLaunchHandler.getVerifiedShareDataForTesting(targetIntent));
+        assertShareUriReadGrants(targetIntent);
     }
 
     @Test
@@ -1466,12 +1704,122 @@ public class WebAppLaunchHandlerTest {
         sourceIntent.putExtra(Intent.EXTRA_STREAM, new ArrayList<>(Arrays.asList(uri)));
 
         Intent targetIntent = new Intent();
-        WebAppLaunchHandler.copyShareDataPermissionsForWebApk(
-                mActivity, sourceIntent, targetIntent, "unknown.pkg");
+        assertFalse(
+                WebAppLaunchHandler.copyShareDataPermissionsForWebApk(
+                        mActivity, sourceIntent, targetIntent, "unknown.pkg"));
 
         ShareData result = WebAppLaunchHandler.getVerifiedShareDataForTesting(targetIntent);
         Assert.assertNotNull(result);
         Assert.assertTrue(result.uris.isEmpty());
+        assertShareUriReadGrants(targetIntent);
+    }
+
+    @Test
+    public void testCopyShareDataPermissionsForWebApk_MultipleUrisDeduplicatesAndDetaches() {
+        Intent sourceIntent = new Intent();
+        Uri firstUri = Uri.parse("content://com.example/first.jpg");
+        Uri secondUri = Uri.parse("content://com.example/second.jpg");
+        sourceIntent.putExtra(
+                Intent.EXTRA_STREAM, new ArrayList<>(Arrays.asList(firstUri, secondUri, firstUri)));
+
+        shadowOf(mActivity.getPackageManager()).setPackagesForUid(12345, TEST_PACKAGE_NAME);
+        mActivity.setAllowSelfUriChecks(true);
+        mActivity.mExpectedUid = 12345;
+        mActivity.setUriPermission(firstUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        mActivity.setUriPermission(secondUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        mActivity.grantSelfReadUriPermission(firstUri);
+        mActivity.grantSelfReadUriPermission(secondUri);
+
+        Intent targetIntent = new Intent();
+        assertTrue(
+                WebAppLaunchHandler.copyShareDataPermissionsForWebApk(
+                        mActivity, sourceIntent, targetIntent, TEST_PACKAGE_NAME));
+
+        ShareData result = WebAppLaunchHandler.getVerifiedShareDataForTesting(targetIntent);
+        Assert.assertNotNull(result);
+        Assert.assertEquals(Arrays.asList(firstUri, secondUri, firstUri), result.uris);
+        assertShareUriReadGrants(targetIntent, firstUri, secondUri);
+
+        WebAppLaunchHandler.detachShareUriReadGrants(targetIntent);
+        assertShareUriReadGrants(targetIntent);
+        Assert.assertNotNull(WebAppLaunchHandler.getVerifiedShareDataForTesting(targetIntent));
+    }
+
+    @Test
+    public void testCopyShareDataPermissionsForWebApk_MixedSelfReadability() {
+        Uri readableUri = Uri.parse("content://com.example/readable.jpg");
+        Uri unreadableByChromeUri = Uri.parse("content://com.example/webapk_only.jpg");
+        Intent sourceIntent = new Intent();
+        sourceIntent.putExtra(
+                Intent.EXTRA_STREAM,
+                new ArrayList<>(Arrays.asList(readableUri, unreadableByChromeUri)));
+
+        shadowOf(mActivity.getPackageManager()).setPackagesForUid(12345, TEST_PACKAGE_NAME);
+        mActivity.setAllowSelfUriChecks(true);
+        mActivity.mExpectedUid = 12345;
+        mActivity.setUriPermission(readableUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        mActivity.grantSelfReadUriPermission(readableUri);
+        mActivity.setUriPermission(unreadableByChromeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+
+        // One readable URI and one Chrome-unreadable URI: both stay in verifiedShareData, but only
+        // the readable URI gets ClipData + FLAG_GRANT_READ_URI_PERMISSION.
+        Intent targetIntent = new Intent();
+        assertTrue(
+                WebAppLaunchHandler.copyShareDataPermissionsForWebApk(
+                        mActivity, sourceIntent, targetIntent, TEST_PACKAGE_NAME));
+
+        ShareData result = WebAppLaunchHandler.getVerifiedShareDataForTesting(targetIntent);
+        Assert.assertNotNull(result);
+        Assert.assertEquals(Arrays.asList(readableUri, unreadableByChromeUri), result.uris);
+        assertShareUriReadGrants(targetIntent, readableUri);
+
+        // Neither URI readable by Chrome: verifiedShareData stays intact, no grants attached.
+        Uri firstWebApkOnlyUri = Uri.parse("content://com.example/webapk_only_1.jpg");
+        Uri secondWebApkOnlyUri = Uri.parse("content://com.example/webapk_only_2.jpg");
+        mActivity.setUriPermission(firstWebApkOnlyUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        mActivity.setUriPermission(secondWebApkOnlyUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        Intent noneGrantableSource = new Intent();
+        noneGrantableSource.putExtra(
+                Intent.EXTRA_STREAM,
+                new ArrayList<>(Arrays.asList(firstWebApkOnlyUri, secondWebApkOnlyUri)));
+        Intent noneGrantableTarget = new Intent();
+        assertFalse(
+                WebAppLaunchHandler.copyShareDataPermissionsForWebApk(
+                        mActivity, noneGrantableSource, noneGrantableTarget, TEST_PACKAGE_NAME));
+
+        ShareData noneGrantableResult =
+                WebAppLaunchHandler.getVerifiedShareDataForTesting(noneGrantableTarget);
+        Assert.assertNotNull(noneGrantableResult);
+        Assert.assertEquals(
+                Arrays.asList(firstWebApkOnlyUri, secondWebApkOnlyUri), noneGrantableResult.uris);
+        assertShareUriReadGrants(noneGrantableTarget);
+    }
+
+    @Test
+    public void testCopyShareDataPermissionsForWebApk_SelfCheckExceptionSkipsOnlyFailingUri() {
+        Uri readableUri = Uri.parse("content://com.example/readable.jpg");
+        Uri throwingUri = Uri.parse("content://com.example/throwing.jpg");
+        Intent sourceIntent = new Intent();
+        sourceIntent.putExtra(
+                Intent.EXTRA_STREAM, new ArrayList<>(Arrays.asList(throwingUri, readableUri)));
+
+        shadowOf(mActivity.getPackageManager()).setPackagesForUid(12345, TEST_PACKAGE_NAME);
+        mActivity.setAllowSelfUriChecks(true);
+        mActivity.mExpectedUid = 12345;
+        mActivity.setUriPermission(throwingUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        mActivity.setUriPermission(readableUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        mActivity.throwOnSelfUriCheck(throwingUri);
+        mActivity.grantSelfReadUriPermission(readableUri);
+
+        Intent targetIntent = new Intent();
+        assertTrue(
+                WebAppLaunchHandler.copyShareDataPermissionsForWebApk(
+                        mActivity, sourceIntent, targetIntent, TEST_PACKAGE_NAME));
+
+        ShareData result = WebAppLaunchHandler.getVerifiedShareDataForTesting(targetIntent);
+        Assert.assertNotNull(result);
+        Assert.assertEquals(Arrays.asList(throwingUri, readableUri), result.uris);
+        assertShareUriReadGrants(targetIntent, readableUri);
     }
 
     @Test

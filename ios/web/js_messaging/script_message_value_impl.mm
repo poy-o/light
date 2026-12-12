@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#import <optional>
+#import <string_view>
 #import <variant>
 
 #import "base/check.h"
@@ -80,6 +82,15 @@ const ScriptMessageListValue& ScriptMessageValue::GetList() const {
 
 const ScriptMessageDictValue* ScriptMessageValue::GetIfDict() const {
   return std::get_if<ScriptMessageDictValue>(&data_);
+}
+
+const ScriptMessageListValue* ScriptMessageValue::GetIfList() const {
+  return std::get_if<ScriptMessageListValue>(&data_);
+}
+
+std::optional<std::string_view> ScriptMessageValue::GetIfStr() const {
+  const base::Value* value = std::get_if<base::Value>(&data_);
+  return value ? value->GetIfStr() : std::nullopt;
 }
 
 std::unique_ptr<base::Value> ScriptMessageValue::ConvertToValue() const {

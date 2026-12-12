@@ -47,6 +47,10 @@
 #include "chromeos/ash/experiences/arc/mojom/intent_helper.mojom-forward.h"  // nogncheck https://crbug.com/784179
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
+namespace agents {
+class AgentToolbarButtonsContainer;
+}  // namespace agents
+
 namespace glic {
 class GlicActivityListBubble;
 }
@@ -196,6 +200,10 @@ class ToolbarView : public views::AccessiblePaneView,
   ExtensionsToolbarButton* GetExtensionsButton() const;
   ReloadButton* reload_button() const { return reload_; }
   LocationBarView* location_bar_view() const { return location_bar_view_; }
+  agents::AgentToolbarButtonsContainer* agent_buttons_container_for_testing()
+      const {
+    return agent_buttons_container_;
+  }
   LocationBar* location_bar() const { return location_bar_; }
   CustomTabBarView* custom_tab_bar() { return custom_tab_bar_; }
   BatterySaverButton* battery_saver_button() const {
@@ -278,7 +286,14 @@ class ToolbarView : public views::AccessiblePaneView,
   void SetGlicSecondaryButtonPressedState(bool pressed) override;
   void UpdateGlicSplitButtonUi(
       const glic::GlicSplitButtonUiState& state) override;
+  bool CanPlayGlicWayfindingCue() const override;
+  void SetHoldingGlicWayfindingOpenLook(bool hold) override;
+  void PlayGlicWayfindingCue() override;
   void ShowActivityListBubble() override;
+  // Updates the currently showing activity list bubble in place, or closes it
+  // if the anchor icon can no longer host it or no rows remain. Does nothing
+  // when the bubble is not showing.
+  void UpdateActivityListBubble() override;
   void CloseActivityListBubble() override;
   bool IsActivityListBubbleShowing() override;
 
@@ -316,6 +331,8 @@ class ToolbarView : public views::AccessiblePaneView,
   // ToolbarButtonProvider:
   ExtensionsContainerViews* GetExtensionsContainerViews() override;
   PinnedToolbarActions* GetPinnedToolbarActions() override;
+  agents::AgentToolbarButtonsContainer* GetAgentToolbarButtonsContainer()
+      override;
   gfx::Size GetToolbarButtonSize() const override;
   views::BubbleAnchor GetDefaultExtensionDialogAnchor() override;
   page_actions::PageActionViewInterface* GetPageActionViewInterface(
@@ -404,6 +421,8 @@ class ToolbarView : public views::AccessiblePaneView,
   raw_ptr<WebUIToolbarWebView> toolbar_webview_ = nullptr;
   raw_ptr<HomeButton> home_ = nullptr;
   raw_ptr<SplitTabsToolbarButton> split_tabs_ = nullptr;
+  raw_ptr<agents::AgentToolbarButtonsContainer> agent_buttons_container_ =
+      nullptr;
   raw_ptr<CustomTabBarView> custom_tab_bar_ = nullptr;
   raw_ptr<LocationBarView> location_bar_view_ = nullptr;
 

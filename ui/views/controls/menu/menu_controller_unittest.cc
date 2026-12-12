@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <functional>
+#include <memory>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -30,10 +31,12 @@
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "ui/accessibility/ax_action_data.h"
+#include "ui/accessibility/ax_enums.mojom.h"
 #include "ui/accessibility/ax_mode.h"
 #include "ui/accessibility/ax_node_data.h"
 #include "ui/accessibility/platform/ax_platform_for_test.h"
 #include "ui/accessibility/platform/ax_platform_node.h"
+#include "ui/accessibility/platform/ax_platform_node_delegate.h"
 #include "ui/base/dragdrop/mojom/drag_drop_types.mojom.h"
 #include "ui/base/ime/composition_text.h"
 #include "ui/base/ime/input_method.h"
@@ -58,6 +61,7 @@
 #include "ui/views/accessibility/ax_update_notifier.h"
 #include "ui/views/accessibility/ax_update_observer.h"
 #include "ui/views/accessibility/view_accessibility.h"
+#include "ui/views/controls/button/button.h"
 #include "ui/views/controls/button/image_button.h"
 #include "ui/views/controls/button/label_button.h"
 #include "ui/views/controls/button/menu_button.h"
@@ -68,6 +72,7 @@
 #include "ui/views/controls/menu/menu_host.h"
 #include "ui/views/controls/menu/menu_host_root_view.h"
 #include "ui/views/controls/menu/menu_item_view.h"
+#include "ui/views/controls/menu/menu_runner.h"
 #include "ui/views/controls/menu/menu_scroll_view_container.h"
 #include "ui/views/controls/menu/menu_types.h"
 #include "ui/views/controls/menu/submenu_view.h"
@@ -76,6 +81,8 @@
 #include "ui/views/test/ax_event_counter.h"
 #include "ui/views/test/menu_test_utils.h"
 #include "ui/views/test/views_test_base.h"
+#include "ui/views/view_tracker.h"
+#include "ui/views/view_utils.h"
 #include "ui/views/widget/root_view.h"
 #include "ui/views/widget/widget_utils.h"
 
@@ -138,6 +145,41 @@ gfx::Size GetPreferredSizeForSubmenu(SubmenuView& submenu) {
   size.Enlarge(insets.width(), insets.height());
   return size;
 }
+
+// Registers an accessibility event callback for `target` on `view` and clears
+// it on destruction if `view` is still alive.
+class ScopedAXEventCallback {
+ public:
+  ScopedAXEventCallback(View* view,
+                        ax::mojom::Event target,
+                        base::RepeatingClosure callback,
+                        bool once = true)
+      : view_tracker_(view) {
+    view->GetViewAccessibility().set_accessibility_events_callback(
+        base::BindRepeating(
+            [](ax::mojom::Event target, base::RepeatingClosure callback,
+               bool once, bool* fired, const ui::AXPlatformNodeDelegate*,
+               const ax::mojom::Event event_type) {
+              if (event_type == target && (!once || !*fired)) {
+                *fired = true;
+                callback.Run();
+              }
+            },
+            target, std::move(callback), once,
+            base::Owned(std::make_unique<bool>(false))));
+  }
+  ScopedAXEventCallback(const ScopedAXEventCallback&) = delete;
+  ScopedAXEventCallback& operator=(const ScopedAXEventCallback&) = delete;
+  ~ScopedAXEventCallback() {
+    if (View* view = view_tracker_.view()) {
+      view->GetViewAccessibility().set_accessibility_events_callback(
+          base::NullCallback());
+    }
+  }
+
+ private:
+  ViewTracker view_tracker_;
+};
 
 // Unfortunately a macro rather than a function, to work around ASSERT_ not
 // working in non-void functions.
@@ -377,6 +419,7 @@ class MenuControllerTest : public ViewsTestBase,
   // ViewsTestBase:
   void SetUp() override;
   void TearDown() override;
+  std::unique_ptr<TestViewsDelegate> CreateTestViewsDelegate() override;
 
   void ReleaseTouchId(int id);
 
@@ -463,6 +506,8 @@ class MenuControllerTest : public ViewsTestBase,
   void SetPendingStateItem(MenuItemView* item, bool submenu_open = true);
 
   void SetState(MenuItemView* item);
+
+  void SetSelectionImmediately(MenuItemView* item);
 
   void IncrementSelection();
 
@@ -624,12 +669,16 @@ class MenuControllerTest : public ViewsTestBase,
 #endif
 };
 
+std::unique_ptr<TestViewsDelegate>
+MenuControllerTest::CreateTestViewsDelegate() {
+  return std::make_unique<test::ReleaseRefTestViewsDelegate>();
+}
+
 void MenuControllerTest::SetUp() {
   if (testing::UnitTest::GetInstance()->current_test_info()->value_param()) {
     scoped_rtl_.emplace(GetParam());
   }
 
-  set_views_delegate(std::make_unique<test::ReleaseRefTestViewsDelegate>());
   ViewsTestBase::SetUp();
   ASSERT_TRUE(base::CurrentUIThread::IsSet());
 
@@ -953,6 +1002,11 @@ void MenuControllerTest::SetState(MenuItemView* item) {
   SetPendingStateItem(item);
   menu_controller_->state_.item = item;
   menu_controller_->state_.submenu_open = true;
+}
+
+void MenuControllerTest::SetSelectionImmediately(MenuItemView* item) {
+  menu_controller_->SetSelection(item,
+                                 MenuController::SELECTION_UPDATE_IMMEDIATELY);
 }
 
 void MenuControllerTest::IncrementSelection() {
@@ -1892,6 +1946,43 @@ TEST_F(MenuControllerTest, ChildButtonHotTrackedWhenNested) {
   EXPECT_FALSE(button1->IsHotTracked());
   EXPECT_TRUE(button2->IsHotTracked());
   EXPECT_EQ(button2, hot_button());
+}
+
+TEST_F(MenuControllerTest, SetHotTrackedButtonScrollsIntoView) {
+  CreateMenu();
+  MenuItemView* const top_item = menu_item()->GetSubmenu()->GetMenuItemAt(0);
+  auto* const top_button = top_item->AddChildView(
+      std::make_unique<LabelButton>(Button::PressedCallback(), u"Top"));
+  top_button->SetFocusBehavior(View::FocusBehavior::ALWAYS);
+
+  // Add enough items so shrinking the menu height still leaves plenty of
+  // viewport for `top_button` while clipping `bottom_button` out of view.
+  for (int i = 10; i < 20; ++i) {
+    menu_item()->AppendMenuItem(i, u"Item");
+  }
+
+  MenuItemView* const bottom_item = AddButtonMenuItems(/*single_child=*/true);
+  GET_CHILD_BUTTON(bottom_button, bottom_item, 0);
+
+  SubmenuView* const submenu = menu_item()->GetSubmenu();
+  MenuHost::InitParams params;
+  params.parent = owner();
+  params.bounds = gfx::Rect(GetPreferredSizeForSubmenu(*submenu));
+  params.bounds.set_height(params.bounds.height() / 2);
+  submenu->ShowAt(params);
+
+  // Initially, `top_button` is fully visible and `bottom_button` is clipped.
+  ASSERT_EQ(top_button->GetVisibleBounds(), top_button->GetLocalBounds());
+  ASSERT_NE(bottom_button->GetVisibleBounds(), bottom_button->GetLocalBounds());
+
+  // Hot-tracking `bottom_button` should scroll it fully into view.
+  SetHotTrackedButton(bottom_button);
+  EXPECT_EQ(bottom_button->GetVisibleBounds(), bottom_button->GetLocalBounds());
+  EXPECT_NE(top_button->GetVisibleBounds(), top_button->GetLocalBounds());
+
+  // Hot-tracking `top_button` should scroll it back into view.
+  SetHotTrackedButton(top_button);
+  EXPECT_EQ(top_button->GetVisibleBounds(), top_button->GetLocalBounds());
 }
 
 // Tests that destroying a non-root MenuItemView subtree notifies the
@@ -4927,6 +5018,56 @@ TEST_F(MenuControllerTest, GetForOwnerWidgetAndCancelAllActive) {
   EXPECT_EQ(MenuController::ExitType::kAll, menu_controller()->exit_type());
 }
 
+// Tests that menus are closed when the owner's window is moved or resized, e.g.
+// when the window manager tiles the window, instead of staying detached at
+// their old position.
+TEST_F(MenuControllerTest, OwnerBoundsChangeCancelsMenu) {
+  CreateMenu();
+  EXPECT_EQ(MenuController::ExitType::kNone, menu_controller()->exit_type());
+
+  // A notification with unchanged bounds keeps the menu open.
+  gfx::Rect bounds = owner()->GetWindowBoundsInScreen();
+  menu_controller()->OnWidgetBoundsChanged(owner(), bounds);
+  EXPECT_EQ(MenuController::ExitType::kNone, menu_controller()->exit_type());
+
+  bounds.Offset(10, 10);
+  bounds.set_width(bounds.width() + 20);
+  owner()->SetBounds(bounds);
+  EXPECT_EQ(MenuController::ExitType::kAll, menu_controller()->exit_type());
+}
+
+// Tests that for a menu owned by a widget anchored to another window (e.g. a
+// bubble), moving the owner keeps the menu open but moving its primary window
+// closes it.
+TEST_F(MenuControllerTest, PrimaryWindowBoundsChangeCancelsMenu) {
+  class AnchoredWidget : public Widget {
+   public:
+    explicit AnchoredWidget(Widget* primary) : primary_(primary) {}
+    Widget* GetPrimaryWindowWidget() override { return primary_; }
+
+   private:
+    raw_ptr<Widget> primary_;
+  };
+  AnchoredWidget bubble(owner());
+  bubble.Init(CreateParams(Widget::InitParams::CLIENT_OWNS_WIDGET,
+                           Widget::InitParams::TYPE_WINDOW_FRAMELESS));
+  bubble.SetBounds(gfx::Rect(0, 0, 100, 100));
+  bubble.Show();
+
+  CreateMenu({.show = false});
+  menu_controller()->Run(&bubble, nullptr, menu_item(), gfx::Rect(),
+                         MenuAnchorPosition::kTopLeft,
+                         ui::mojom::MenuSourceType::kNone);
+  bubble.SetBounds(gfx::Rect(10, 10, 120, 120));
+  EXPECT_EQ(MenuController::ExitType::kNone, menu_controller()->exit_type());
+
+  gfx::Rect bounds = owner()->GetWindowBoundsInScreen();
+  bounds.Offset(10, 10);
+  owner()->SetBounds(bounds);
+  EXPECT_EQ(MenuController::ExitType::kAll, menu_controller()->exit_type());
+  bubble.CloseNow();
+}
+
 TEST_F(MenuControllerTest, SelectChildButtonViewByMnemonic) {
   if (!MenuConfig::instance().use_mnemonics) {
     GTEST_SKIP() << "Mnemonics are not enabled on this platform";
@@ -5953,6 +6094,332 @@ TEST_F(MenuControllerTest,
     }
     DestroyMenuController();
   }
+}
+
+// Defers removed target destruction and clears refs during commit.
+TEST_F(MenuControllerTest,
+       SetSelectionDefersRemovedItemDestructionDuringCommit) {
+  CreateMenu();
+  MenuItemView* const submenu_item = menu_item()->AppendSubMenu(10, u"Submenu");
+  MenuItemView* const sub_child = submenu_item->AppendMenuItem(11, u"SubChild");
+  MenuItemView* const target_item = menu_item()->AppendMenuItem(12, u"Target");
+
+  SetSelectionImmediately(sub_child);
+  ASSERT_TRUE(submenu_item->SubmenuIsShowing());
+  SetDropMenuItem(target_item, MenuDelegate::DropPosition::kOn);
+  ASSERT_EQ(target_item, GetDropTarget());
+
+  ViewTracker target_tracker(target_item);
+  bool popup_end_fired = false;
+  bool active_descendant_fired_after_removal = false;
+
+  ScopedAXEventCallback active_descendant_guard(
+      menu_item()->GetSubmenu(), ax::mojom::Event::kActiveDescendantChanged,
+      base::BindLambdaForTesting([&] {
+        if (popup_end_fired) {
+          active_descendant_fired_after_removal = true;
+        }
+      }),
+      /*once=*/false);
+
+  ScopedAXEventCallback popup_end_guard(
+      submenu_item->GetSubmenu(), ax::mojom::Event::kMenuPopupEnd,
+      base::BindLambdaForTesting([&] {
+        popup_end_fired = true;
+        menu_item()->RemoveMenuItem(target_item);
+        menu_item()->ChildrenChanged();
+        // Alive until unwind, but controller refs are cleared.
+        EXPECT_NE(nullptr, target_tracker.view());
+        EXPECT_EQ(nullptr, GetDropTarget());
+      }));
+
+  SetSelectionImmediately(target_item);
+
+  EXPECT_TRUE(popup_end_fired);
+  EXPECT_FALSE(active_descendant_fired_after_removal);
+  EXPECT_EQ(nullptr, target_tracker.view());
+  EXPECT_EQ(nullptr, GetDropTarget());
+  EXPECT_NE(nullptr, menu_controller());
+  EXPECT_EQ(menu_item(), pending_state_item());
+}
+
+// Defers removed `new_path` submenu during `CloseMenu()` and aborts open.
+TEST_F(MenuControllerTest,
+       CommitPendingSelectionDefersRemovedNewPathSubmenuDuringClose) {
+  CreateMenu();
+  MenuItemView* const submenu1 = menu_item()->AppendSubMenu(10, u"Submenu1");
+  MenuItemView* const sub1_child = submenu1->AppendMenuItem(11, u"Sub1Child");
+  MenuItemView* const submenu2 = menu_item()->AppendSubMenu(20, u"Submenu2");
+  MenuItemView* const sub2_child = submenu2->AppendMenuItem(21, u"Sub2Child");
+
+  SetSelectionImmediately(sub1_child);
+  ASSERT_TRUE(submenu1->SubmenuIsShowing());
+
+  ViewTracker submenu2_tracker(submenu2);
+  ViewTracker sub2_child_tracker(sub2_child);
+  bool popup_end_fired = false;
+
+  ScopedAXEventCallback popup_end_guard(
+      submenu1->GetSubmenu(), ax::mojom::Event::kMenuPopupEnd,
+      base::BindLambdaForTesting([&] {
+        popup_end_fired = true;
+        menu_item()->RemoveMenuItem(submenu2);
+        menu_item()->ChildrenChanged();
+        EXPECT_NE(nullptr, submenu2_tracker.view());
+        EXPECT_NE(nullptr, sub2_child_tracker.view());
+      }));
+
+  SetSelectionImmediately(sub2_child);
+
+  EXPECT_TRUE(popup_end_fired);
+  EXPECT_EQ(nullptr, submenu2_tracker.view());
+  EXPECT_EQ(nullptr, sub2_child_tracker.view());
+  EXPECT_NE(nullptr, menu_controller());
+  EXPECT_EQ(menu_item(), pending_state_item());
+}
+
+// Skips active descendant update if controller is destroyed during commit.
+TEST_F(MenuControllerTest,
+       SetSelectionSkipsActiveDescendantWhenControllerDestroyedDuringCommit) {
+  CreateMenu();
+  MenuItemView* const submenu_item = menu_item()->AppendSubMenu(10, u"Submenu");
+  MenuItemView* const sub_child = submenu_item->AppendMenuItem(11, u"SubChild");
+  MenuItemView* const target_item = menu_item()->AppendMenuItem(12, u"Target");
+
+  SetSelectionImmediately(sub_child);
+  ASSERT_TRUE(submenu_item->SubmenuIsShowing());
+
+  bool popup_end_fired = false;
+  bool active_descendant_fired_after_destroy = false;
+
+  ScopedAXEventCallback active_descendant_guard(
+      menu_item()->GetSubmenu(), ax::mojom::Event::kActiveDescendantChanged,
+      base::BindLambdaForTesting([&] {
+        if (popup_end_fired) {
+          active_descendant_fired_after_destroy = true;
+        }
+      }),
+      /*once=*/false);
+
+  ScopedAXEventCallback popup_end_guard(submenu_item->GetSubmenu(),
+                                        ax::mojom::Event::kMenuPopupEnd,
+                                        base::BindLambdaForTesting([&] {
+                                          popup_end_fired = true;
+                                          DestroyMenuController();
+                                        }));
+
+  SetSelectionImmediately(target_item);
+
+  EXPECT_TRUE(popup_end_fired);
+  EXPECT_FALSE(active_descendant_fired_after_destroy);
+  EXPECT_EQ(nullptr, menu_controller());
+}
+
+// Clears stacked `hot_button` when its item is removed during a nested run.
+TEST_F(MenuControllerTest, RemovingItemClearsNestedHotButtonReference) {
+  CreateMenu();
+  MenuItemView* const hosting_item = AddButtonMenuItems(/*single_child=*/true);
+  Button* const button = Button::AsButton(hosting_item->children().front());
+  ASSERT_NE(nullptr, button);
+  SetHotTrackedButton(button);
+  ASSERT_EQ(button, hot_button());
+
+  auto nested_delegate = std::make_unique<TestMenuControllerDelegate>();
+  auto nested_menu_delegate = std::make_unique<test::TestMenuDelegate>();
+  auto nested_root = std::make_unique<MenuItemView>(nested_menu_delegate.get());
+  nested_root->SetController(menu_controller());
+  nested_root->AppendMenuItem(100, u"Nested");
+  menu_controller()->AddNestedDelegate(nested_delegate.get());
+  menu_controller()->Run(owner(), nullptr, nested_root.get(), {},
+                         MenuAnchorPosition::kTopLeft);
+  ASSERT_EQ(nullptr, hot_button());
+
+  menu_item()->RemoveMenuItem(hosting_item);
+  menu_item()->ChildrenChanged();
+
+  menu_controller()->Cancel(MenuController::ExitType::kOutermost);
+  EXPECT_EQ(nullptr, hot_button());
+}
+
+// Guards controller/runner during `ChildrenChanged()` ->
+// `UpdateSubmenuSelection()`.
+TEST_F(MenuControllerTest,
+       ChildrenChangedDefersRunnerDestructionDuringUpdateSubmenuSelection) {
+  test::TestMenuDelegate delegate;
+  auto root = std::make_unique<MenuItemView>(&delegate);
+  MenuItemView* const root_ptr = root.get();
+  MenuItemView* const extra = root_ptr->AppendMenuItem(1, u"Extra");
+  root_ptr->AppendMenuItem(2, u"Item");
+
+  auto runner = std::make_unique<MenuRunner>(std::move(root), /*run_types=*/0);
+  runner->RunMenuAt(owner(), /*button_controller=*/nullptr, {},
+                    MenuAnchorPosition::kTopLeft,
+                    ui::mojom::MenuSourceType::kNone);
+  ASSERT_TRUE(runner->IsRunning());
+
+  // Put cursor over row 0 so removing `extra` moves `Item` under it.
+  event_generator()->MoveMouseTo(extra->GetBoundsInScreen().CenterPoint());
+
+  ViewTracker root_tracker(root_ptr);
+  ViewTracker extra_tracker(extra);
+  bool active_descendant_fired = false;
+
+  ScopedAXEventCallback active_descendant_guard(
+      root_ptr->GetSubmenu(), ax::mojom::Event::kActiveDescendantChanged,
+      base::BindLambdaForTesting([&] {
+        active_descendant_fired = true;
+        runner.reset();
+        EXPECT_NE(nullptr, root_tracker.view());
+        EXPECT_NE(nullptr, extra_tracker.view());
+      }));
+
+  root_ptr->RemoveMenuItem(extra);
+  root_ptr->ChildrenChanged();
+
+  EXPECT_TRUE(active_descendant_fired);
+  EXPECT_EQ(nullptr, root_tracker.view());
+  EXPECT_EQ(nullptr, extra_tracker.view());
+  EXPECT_EQ(nullptr, MenuController::GetActiveInstance());
+}
+
+// Aborts `SetSelection()` before storing a target item removed mid-selection.
+TEST_F(MenuControllerTest, SetSelectionDoesNotStoreRemovedTargetItem) {
+  CreateMenu();
+  MenuItemView* const submenu_item = menu_item()->AppendSubMenu(10, u"Submenu");
+  MenuItemView* const sub_child = submenu_item->AppendMenuItem(11, u"SubChild");
+  MenuItemView* const target_item = menu_item()->AppendMenuItem(12, u"Target");
+
+  SetSelectionImmediately(sub_child);
+  ASSERT_TRUE(submenu_item->SubmenuIsShowing());
+
+  ViewTracker target_tracker(target_item);
+  bool selection_fired = false;
+
+  ScopedAXEventCallback selection_guard(
+      target_item, ax::mojom::Event::kSelection,
+      base::BindLambdaForTesting([&] {
+        selection_fired = true;
+        menu_item()->RemoveMenuItem(target_item);
+        menu_item()->ChildrenChanged();
+        EXPECT_NE(nullptr, target_tracker.view());
+      }));
+
+  SetSelectionImmediately(target_item);
+
+  EXPECT_TRUE(selection_fired);
+  EXPECT_EQ(nullptr, target_tracker.view());
+  EXPECT_EQ(menu_item(), pending_state_item());
+}
+
+// Clears stacked `EmptyMenuMenuItem` selection when its submenu is removed.
+TEST_F(MenuControllerTest,
+       RemovingSubmenuClearsSelectedEmptyMenuMenuItemInMenuStack) {
+  CreateMenu();
+  MenuItemView* const submenu_item = menu_item()->AppendSubMenu(10, u"Submenu");
+  submenu_item->CreateSubmenu();
+  menu_controller()->SelectItemAndOpenSubmenu(submenu_item);
+  ASSERT_TRUE(submenu_item->SubmenuIsShowing());
+  auto* const empty_item = AsViewClass<EmptyMenuMenuItem>(
+      submenu_item->GetSubmenu()->children().front());
+  ASSERT_NE(nullptr, empty_item);
+  SetSelectionImmediately(empty_item);
+  ASSERT_EQ(empty_item, pending_state_item());
+
+  auto nested_delegate = std::make_unique<TestMenuControllerDelegate>();
+  auto nested_menu_delegate = std::make_unique<test::TestMenuDelegate>();
+  auto nested_root = std::make_unique<MenuItemView>(nested_menu_delegate.get());
+  nested_root->SetController(menu_controller());
+  nested_root->AppendMenuItem(100, u"Nested");
+  menu_controller()->AddNestedDelegate(nested_delegate.get());
+  menu_controller()->Run(owner(), nullptr, nested_root.get(), {},
+                         MenuAnchorPosition::kTopLeft);
+
+  ViewTracker empty_tracker(empty_item);
+  menu_item()->RemoveMenuItem(submenu_item);
+  menu_item()->ChildrenChanged();
+  EXPECT_EQ(nullptr, empty_tracker.view());
+
+  menu_controller()->Cancel(MenuController::ExitType::kOutermost);
+  EXPECT_EQ(nullptr, pending_state_item());
+}
+
+// Clears stacked selection for items pending in a removed submenu's
+// `removed_items_`.
+TEST_F(MenuControllerTest,
+       RemovingSubmenuClearsStackedSelectionInRemovedItems) {
+  CreateMenu();
+  MenuItemView* const submenu_item = menu_item()->AppendSubMenu(10, u"Submenu");
+  MenuItemView* const sub_child = submenu_item->AppendMenuItem(11, u"SubChild");
+  SetSelectionImmediately(sub_child);
+
+  auto nested_delegate = std::make_unique<TestMenuControllerDelegate>();
+  auto nested_menu_delegate = std::make_unique<test::TestMenuDelegate>();
+  auto nested_root = std::make_unique<MenuItemView>(nested_menu_delegate.get());
+  nested_root->SetController(menu_controller());
+  nested_root->AppendMenuItem(100, u"Nested");
+  menu_controller()->AddNestedDelegate(nested_delegate.get());
+  menu_controller()->Run(owner(), nullptr, nested_root.get(), {},
+                         MenuAnchorPosition::kTopLeft);
+
+  ViewTracker sub_child_tracker(sub_child);
+  submenu_item->RemoveMenuItem(sub_child);
+  menu_item()->RemoveMenuItem(submenu_item);
+  menu_item()->ChildrenChanged();
+  EXPECT_EQ(nullptr, sub_child_tracker.view());
+
+  menu_controller()->Cancel(MenuController::ExitType::kOutermost);
+  EXPECT_EQ(nullptr, pending_state_item());
+}
+
+// Flushes `removed_items_` even when the controller is destroyed during
+// `ChildrenChanged()`.
+TEST_F(MenuControllerTest,
+       ChildrenChangedFlushesRemovedItemsWhenControllerDestroyed) {
+  CreateMenu();
+  MenuItemView* const submenu_item = menu_item()->AppendSubMenu(10, u"Submenu");
+  MenuItemView* const sub_child = submenu_item->AppendMenuItem(11, u"SubChild");
+  MenuItemView* const extra = menu_item()->AppendMenuItem(12, u"Extra");
+  SetSelectionImmediately(sub_child);
+  ASSERT_TRUE(submenu_item->SubmenuIsShowing());
+
+  ViewTracker extra_tracker(extra);
+  bool popup_end_fired = false;
+
+  ScopedAXEventCallback popup_end_guard(submenu_item->GetSubmenu(),
+                                        ax::mojom::Event::kMenuPopupEnd,
+                                        base::BindLambdaForTesting([&] {
+                                          popup_end_fired = true;
+                                          DestroyMenuController();
+                                        }));
+
+  menu_item()->RemoveMenuItem(extra);
+  menu_item()->ChildrenChanged();
+
+  EXPECT_TRUE(popup_end_fired);
+  EXPECT_EQ(nullptr, menu_controller());
+  EXPECT_EQ(nullptr, extra_tracker.view());
+}
+
+// Does not overwrite `pending_state_.item` when `SetSelected()` re-entrantly
+// selects another still-attached item.
+TEST_F(MenuControllerTest, SetSelectionDoesNotOverwriteReentrantSelection) {
+  CreateMenu();
+  MenuItemView* const first = menu_item()->AppendMenuItem(10, u"First");
+  MenuItemView* const second = menu_item()->AppendMenuItem(11, u"Second");
+  MenuItemView* const third = menu_item()->AppendMenuItem(12, u"Third");
+  SetSelectionImmediately(first);
+
+  bool selection_fired = false;
+  ScopedAXEventCallback selection_guard(second, ax::mojom::Event::kSelection,
+                                        base::BindLambdaForTesting([&] {
+                                          selection_fired = true;
+                                          SetSelectionImmediately(third);
+                                        }));
+
+  SetSelectionImmediately(second);
+
+  EXPECT_TRUE(selection_fired);
+  EXPECT_EQ(third, pending_state_item());
 }
 
 }  // namespace views

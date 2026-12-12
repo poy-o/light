@@ -9,6 +9,7 @@
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
+#include "build/build_config.h"
 #include "components/collaboration/internal/collaboration_controller.h"
 #include "components/collaboration/public/pref_names.h"
 #include "components/collaboration/test_support/mock_collaboration_controller_delegate.h"
@@ -43,9 +44,7 @@ namespace collaboration {
 namespace {
 
 constexpr GaiaId::Literal kUserGaia("gaia_id");
-constexpr GaiaId::Literal kOtherUserGaia("other_gaia_id");
 constexpr char kConsumerUserEmail[] = "test@email.com";
-constexpr char kOtherConsumerUserEmail[] = "other.test@email.com";
 constexpr char kManagedUserEmail[] = "test@google.com";
 constexpr char kGroupId[] = "/?-group_id";
 constexpr char kAccessToken[] = "/?-access_token";
@@ -238,11 +237,14 @@ TEST_F(CollaborationServiceImplTest, GetServiceStatus_ManagedAccount) {
   EXPECT_EQ(service_->GetServiceStatus().collaboration_status,
             CollaborationStatus::kDisabledForPolicy);
 
-  // Signin a consumer account re-enable the feature.
+#if !BUILDFLAG(IS_CHROMEOS)
+  // Sign in a consumer account to re-enable the feature.
+  identity_test_env_.ClearPrimaryAccount();
   identity_test_env_.MakePrimaryAccountAvailable(kConsumerUserEmail,
                                                  signin::ConsentLevel::kSignin);
   EXPECT_EQ(service_->GetServiceStatus().collaboration_status,
             CollaborationStatus::kEnabledCreateAndJoin);
+#endif  // !BUILDFLAG(IS_CHROMEOS)
 }
 
 TEST_F(CollaborationServiceImplTest, StartJoinFlow) {
@@ -476,6 +478,104 @@ TEST_F(CollaborationServiceImplTest, CancelAllFlows) {
   }));
 }
 
+// Tests that `CancelAllFlows()` safely handles a `Cancel()` call that
+// synchronously re-enters `StartJoinFlow()` without invalidating map iterators,
+// cancelling both the original and re-entrant flows while keeping the outer
+// flow active.
+TEST_F(CollaborationServiceImplTest, CancelAllFlows_ReentrantStartJoinFlow) {
+  GURL url = GURL(data_sharing::features::kDataSharingURL.Get() +
+                  "?g=" + kGroupId + "&t=" + kAccessToken);
+
+  auto first_delegate = std::make_unique<MockCollaborationControllerDelegate>();
+  MockCollaborationControllerDelegate* first_delegate_ptr =
+      first_delegate.get();
+  EXPECT_CALL(*first_delegate_ptr, OnFlowFinished());
+  service_->StartJoinFlow(std::move(first_delegate), url);
+  ASSERT_EQ(service_->GetJoinControllersForTesting().size(), 1u);
+
+  auto reentrant_delegate =
+      std::make_unique<MockCollaborationControllerDelegate>();
+  MockCollaborationControllerDelegate* reentrant_delegate_ptr =
+      reentrant_delegate.get();
+  EXPECT_CALL(*reentrant_delegate_ptr, OnFlowFinished());
+
+  bool first_cancel_called = false;
+  bool reentrant_cancel_called = false;
+  EXPECT_CALL(*reentrant_delegate_ptr, Cancel(_))
+      .WillOnce([&](CollaborationControllerDelegate::ResultCallback result) {
+        reentrant_cancel_called = true;
+        std::move(result).Run(
+            CollaborationControllerDelegate::Outcome::kSuccess);
+      });
+  EXPECT_CALL(*first_delegate_ptr, Cancel(_))
+      .WillOnce([&](CollaborationControllerDelegate::ResultCallback result) {
+        first_cancel_called = true;
+        service_->StartJoinFlow(std::move(reentrant_delegate), url);
+        std::move(result).Run(
+            CollaborationControllerDelegate::Outcome::kSuccess);
+      });
+
+  auto outer_delegate = std::make_unique<MockCollaborationControllerDelegate>();
+  EXPECT_CALL(*outer_delegate, Cancel(_)).Times(0);
+  service_->StartJoinFlow(std::move(outer_delegate), url);
+
+  EXPECT_TRUE(first_cancel_called);
+  EXPECT_TRUE(reentrant_cancel_called);
+  EXPECT_EQ(service_->GetJoinControllersForTesting().size(), 1u);
+  EXPECT_EQ(service_->GetDeletingControllersCountForTesting(), 2);
+  EXPECT_TRUE(base::test::RunUntil([&]() {
+    return service_->GetDeletingControllersCountForTesting() == 0;
+  }));
+}
+
+// Tests that `CancelAllFlows()` also cancels a join flow started re-entrantly
+// while cancelling a share/manage flow.
+TEST_F(CollaborationServiceImplTest,
+       CancelAllFlows_ReentrantStartJoinFlowFromShareCancel) {
+  GURL url = GURL(data_sharing::features::kDataSharingURL.Get() +
+                  "?g=" + kGroupId + "&t=" + kAccessToken);
+
+  auto share_delegate = std::make_unique<MockCollaborationControllerDelegate>();
+  MockCollaborationControllerDelegate* share_delegate_ptr =
+      share_delegate.get();
+  EXPECT_CALL(*share_delegate_ptr, OnFlowFinished());
+  service_->StartShareOrManageFlow(
+      std::move(share_delegate), tab_groups::test::GenerateRandomTabGroupID(),
+      CollaborationServiceShareOrManageEntryPoint::kUnknown);
+
+  auto reentrant_delegate =
+      std::make_unique<MockCollaborationControllerDelegate>();
+  MockCollaborationControllerDelegate* reentrant_delegate_ptr =
+      reentrant_delegate.get();
+  EXPECT_CALL(*reentrant_delegate_ptr, OnFlowFinished());
+
+  bool share_cancel_called = false;
+  bool reentrant_cancel_called = false;
+  EXPECT_CALL(*reentrant_delegate_ptr, Cancel(_))
+      .WillOnce([&](CollaborationControllerDelegate::ResultCallback result) {
+        reentrant_cancel_called = true;
+        std::move(result).Run(
+            CollaborationControllerDelegate::Outcome::kSuccess);
+      });
+  EXPECT_CALL(*share_delegate_ptr, Cancel(_))
+      .WillOnce([&](CollaborationControllerDelegate::ResultCallback result) {
+        share_cancel_called = true;
+        service_->StartJoinFlow(std::move(reentrant_delegate), url);
+        std::move(result).Run(
+            CollaborationControllerDelegate::Outcome::kSuccess);
+      });
+
+  service_->CancelAllFlows();
+
+  EXPECT_TRUE(share_cancel_called);
+  EXPECT_TRUE(reentrant_cancel_called);
+  EXPECT_TRUE(service_->GetJoinControllersForTesting().empty());
+  EXPECT_EQ(service_->GetDeletingControllersCountForTesting(), 2);
+  EXPECT_TRUE(base::test::RunUntil([&]() {
+    return service_->GetDeletingControllersCountForTesting() == 0;
+  }));
+}
+
 TEST_F(CollaborationServiceImplTest,
        OnPrimaryAccountChanged_NoChange_DoesntCancelJoin) {
   // Start a join flow.
@@ -562,84 +662,6 @@ TEST_F(CollaborationServiceImplTest,
 
   // Process the event.
   service_->OnPrimaryAccountChanged(event_details);
-}
-
-TEST_F(CollaborationServiceImplTest,
-       OnPrimaryAccountChanged_SwitchingAccount_CancelsJoin) {
-  // Start a join flow.
-  GURL url = GURL(data_sharing::features::kDataSharingURL.Get() +
-                  "?g=" + kGroupId + "&t=" + kAccessToken);
-  std::unique_ptr<MockCollaborationControllerDelegate> mock_delegate =
-      std::make_unique<MockCollaborationControllerDelegate>();
-  MockCollaborationControllerDelegate* delegate_ptr = mock_delegate.get();
-  service_->StartJoinFlow(std::move(mock_delegate), url);
-  bool cancel_called = false;
-  EXPECT_CALL(*delegate_ptr, Cancel(_))
-      .WillOnce([&](CollaborationControllerDelegate::ResultCallback result) {
-        cancel_called = true;
-        std::move(result).Run(
-            CollaborationControllerDelegate::Outcome::kSuccess);
-        return true;
-      });
-  // Prepare a kSet event, switching accounts.
-  CoreAccountInfo account_info_1;
-  account_info_1.gaia = kUserGaia;
-  account_info_1.account_id = CoreAccountId::FromGaiaId(account_info_1.gaia);
-  account_info_1.email = kConsumerUserEmail;
-  PrimaryAccountChangeEvent::State previous_state(
-      account_info_1, signin::ConsentLevel::kSignin);
-  CoreAccountInfo account_info_2;
-  account_info_2.gaia = kOtherUserGaia;
-  account_info_2.account_id = CoreAccountId::FromGaiaId(account_info_2.gaia);
-  account_info_2.email = kOtherConsumerUserEmail;
-  PrimaryAccountChangeEvent::State current_state(account_info_2,
-                                                 signin::ConsentLevel::kSignin);
-  PrimaryAccountChangeEvent event_details(
-      previous_state, current_state, signin_metrics::AccessPoint::kStartPage);
-
-  // Process the event.
-  service_->OnPrimaryAccountChanged(event_details);
-
-  EXPECT_TRUE(cancel_called);
-}
-
-TEST_F(CollaborationServiceImplTest,
-       OnPrimaryAccountChanged_SwitchingAccount_CancelsShare) {
-  // Start a share flow.
-  std::unique_ptr<MockCollaborationControllerDelegate> mock_delegate =
-      std::make_unique<MockCollaborationControllerDelegate>();
-  MockCollaborationControllerDelegate* delegate_ptr = mock_delegate.get();
-  service_->StartShareOrManageFlow(
-      std::move(mock_delegate), tab_groups::test::GenerateRandomTabGroupID(),
-      CollaborationServiceShareOrManageEntryPoint::kUnknown);
-  bool cancel_called = false;
-  EXPECT_CALL(*delegate_ptr, Cancel(_))
-      .WillOnce([&](CollaborationControllerDelegate::ResultCallback result) {
-        cancel_called = true;
-        std::move(result).Run(
-            CollaborationControllerDelegate::Outcome::kSuccess);
-        return true;
-      });
-  // Prepare a kSet event, switching accounts.
-  CoreAccountInfo account_info_1;
-  account_info_1.gaia = kUserGaia;
-  account_info_1.account_id = CoreAccountId::FromGaiaId(account_info_1.gaia);
-  account_info_1.email = kConsumerUserEmail;
-  PrimaryAccountChangeEvent::State previous_state(
-      account_info_1, signin::ConsentLevel::kSignin);
-  CoreAccountInfo account_info_2;
-  account_info_2.gaia = kOtherUserGaia;
-  account_info_2.account_id = CoreAccountId::FromGaiaId(account_info_2.gaia);
-  account_info_2.email = kOtherConsumerUserEmail;
-  PrimaryAccountChangeEvent::State current_state(account_info_2,
-                                                 signin::ConsentLevel::kSignin);
-  PrimaryAccountChangeEvent event_details(
-      previous_state, current_state, signin_metrics::AccessPoint::kStartPage);
-
-  // Process the event.
-  service_->OnPrimaryAccountChanged(event_details);
-
-  EXPECT_TRUE(cancel_called);
 }
 
 TEST_F(CollaborationServiceImplTest,

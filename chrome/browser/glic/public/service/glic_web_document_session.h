@@ -12,10 +12,14 @@
 
 #include "base/callback_list.h"
 #include "base/functional/callback.h"
+#include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "chrome/browser/glic/host/glic.mojom-forward.h"
+#include "chrome/browser/glic/public/context/glic_sharing_manager.h"
 #include "chrome/browser/glic/public/glic_instance_id.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/document_user_data.h"
+#include "mojo/public/cpp/bindings/pending_remote.h"
 
 namespace content {
 class RenderFrameHost;
@@ -58,6 +62,34 @@ class GlicWebDocumentSession
   std::optional<std::string> conversation_id() const;
   GlicSharingManager* sharing_manager() const;
   std::vector<tabs::TabHandle> GetInstanceWebTabHandles() const;
+
+  base::CallbackListSubscription AddPinnedTabsChangedCallback(
+      GlicSharingManagerInternal::PinnedTabsChangedCallback callback);
+  base::CallbackListSubscription AddPinnedTabDataChangedCallback(
+      GlicSharingManagerInternal::PinnedTabDataChangedCallback callback);
+  // Subscribes to throttled pin-candidate change notifications on the
+  // currently attached instance. Returns an empty subscription when detached,
+  // does not fire an initial notification, and does not survive instance
+  // rebinding (`SwitchConversation()` / `RegisterConversation()`) — callers
+  // must drop and re-register on `AddInstanceChangedCallback()`.
+  base::CallbackListSubscription AddPinCandidatesChangedCallback(
+      base::RepeatingClosure callback);
+  void SubscribeToTabFavicon(
+      tabs::TabHandle tab_handle,
+      mojo::PendingRemote<mojom::TabFaviconHandler> remote);
+  void UnpinAllTabs(GlicUnpinTrigger trigger);
+  // Delegates directly to the attached instance's
+  // `GlicPinCandidateProvider::GetPinCandidates()`. Note that the provider
+  // scores queries against URL-fallback tab titles, hostnames, and tab-group
+  // titles, and retains non-matching tabs in MRU order; callers exposing
+  // results to web surfaces should account for ranking-order URL/domain
+  // signals in addition to stripping URL/domain fields from responses.
+  std::vector<raw_ptr<tabs::TabInterface>> GetPinCandidates(
+      const mojom::GetPinCandidatesOptions& options) const;
+  void GetContextFromTab(
+      tabs::TabHandle tab_handle,
+      const mojom::TabContextOptions& options,
+      base::OnceCallback<void(GlicGetContextResult)> callback);
 
   // Switches this web tab session to `conversation_id` (or rotates to a new
   // blank zero-state instance if nullopt/empty) without opening Side Panel.

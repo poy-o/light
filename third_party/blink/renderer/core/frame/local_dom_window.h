@@ -53,6 +53,7 @@
 #include "third_party/blink/renderer/core/frame/window_or_worker_global_scope.h"
 #include "third_party/blink/renderer/core/html/closewatcher/close_watcher.h"
 #include "third_party/blink/renderer/core/loader/frame_loader.h"
+#include "third_party/blink/renderer/platform/bindings/union_base.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_map.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_set.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
@@ -98,6 +99,7 @@ class SourceLocation;
 class StyleMedia;
 class TrustedTypePolicyFactory;
 class V8FrameRequestCallback;
+class V8UnionEventOrUndefined;
 struct WebPictureInPictureWindowOptions;
 class WindowAgent;
 
@@ -223,7 +225,6 @@ class CORE_EXPORT LocalDOMWindow final : public DOMWindow,
       // If source_file is set to empty string,
       // current JS file would be used as source_file instead.
       const String& source_file = g_empty_string) const final;
-  void SetIsInBackForwardCache(bool) final;
   net::StorageAccessApiStatus GetStorageAccessApiStatus() const final;
   std::optional<mojom::blink::PolicyDisposition> GetGuardrailsPolicyState()
       const final;
@@ -486,9 +487,9 @@ class CORE_EXPORT LocalDOMWindow final : public DOMWindow,
   void AcceptLanguagesChanged();
 
   // https://dom.spec.whatwg.org/#dom-window-event
-  ScriptValue event(ScriptState*);
-  Event* CurrentEvent() const;
-  void SetCurrentEvent(Event*);
+  // Current event state is stored per ScriptStateImpl (1:1 with Window realm /
+  // DOMWrapperWorld).
+  bindings::OptimizedReturnProxy<V8UnionEventOrUndefined> event(ScriptState*);
 
   TrustedTypePolicyFactory* GetTrustedTypesForWorld(
       const DOMWrapperWorld&) const;
@@ -581,11 +582,6 @@ class CORE_EXPORT LocalDOMWindow final : public DOMWindow,
   void ActivateDigitalCredentialsGetTokenForTesting() {
     digital_credentials_get_token_.Activate();
   }
-
-  // Called when a network request buffered an additional `num_bytes` while this
-  // frame is in back-forward cache.
-  void DidBufferLoadWhileInBackForwardCache(bool update_process_wide_count,
-                                            size_t num_bytes);
 
   // Whether the window is credentialless or not.
   bool credentialless() const;
@@ -708,10 +704,6 @@ class CORE_EXPORT LocalDOMWindow final : public DOMWindow,
   DelegatedCapabilityRequestToken digital_credentials_get_token_;
   DelegatedCapabilityRequestToken popup_request_token_;
 
-  // https://dom.spec.whatwg.org/#window-current-event
-  // We represent the "undefined" value as nullptr.
-  Member<Event> current_event_;
-
   // Store TrustedTypesPolicyFactory, per DOMWrapperWorld.
   mutable HeapHashMap<Member<const DOMWrapperWorld>,
                       Member<TrustedTypePolicyFactory>>
@@ -761,11 +753,6 @@ class CORE_EXPORT LocalDOMWindow final : public DOMWindow,
 
   // Fire "online" and "offline" events.
   Member<NetworkStateObserver> network_state_observer_;
-
-  // The total bytes buffered by all network requests in this frame while frozen
-  // due to back-forward cache. This number gets reset when the frame gets out
-  // of the back-forward cache.
-  size_t total_bytes_buffered_while_in_back_forward_cache_ = 0;
 
   Member<CrashReportContext> crash_report_storage_;
 

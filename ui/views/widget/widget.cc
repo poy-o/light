@@ -45,6 +45,8 @@
 #include "ui/events/event_utils.h"
 #include "ui/gfx/geometry/insets.h"
 #include "ui/gfx/geometry/rect.h"
+#include "ui/gfx/geometry/size.h"
+#include "ui/gfx/geometry/size_f.h"
 #include "ui/gfx/image/image_skia.h"
 #include "ui/gfx/native_ui_types.h"
 #include "ui/views/accessibility/tree/widget_ax_manager.h"
@@ -81,6 +83,10 @@
 
 #if BUILDFLAG(IS_OZONE)
 #include "ui/ozone/public/ozone_platform.h"
+#endif
+
+#if defined(USE_AURA)
+#include "ui/aura/window_occlusion_tracker.h"
 #endif
 
 namespace views {
@@ -225,6 +231,34 @@ class Widget::PaintAsActiveLockImpl : public Widget::PaintAsActiveLock {
     Widget* const widget = widget_.get();
     if (widget) {
       widget->UnlockPaintAsActive();
+    }
+  }
+
+ private:
+  base::WeakPtr<Widget> widget_;
+};
+
+////////////////////////////////////////////////////////////////////////////////
+// Widget, TreeActiveLock / TreeActiveLockImpl:
+
+class Widget::TreeActiveLock {
+ public:
+  TreeActiveLock(const TreeActiveLock&) = delete;
+  TreeActiveLock& operator=(const TreeActiveLock&) = delete;
+  virtual ~TreeActiveLock() = default;
+
+ protected:
+  TreeActiveLock() = default;
+};
+
+class Widget::TreeActiveLockImpl : public Widget::TreeActiveLock {
+ public:
+  explicit TreeActiveLockImpl(base::WeakPtr<Widget>&& widget)
+      : widget_(widget) {}
+
+  ~TreeActiveLockImpl() override {
+    if (Widget* const widget = widget_.get()) {
+      widget->UnlockTreeActive();
     }
   }
 
@@ -523,12 +557,15 @@ void Widget::Init(InitParams params) {
     parent_ = GetWidgetForNativeView(params.parent)->GetWeakPtr();
   }
 
-  // Subscribe to parent's paint-as-active change and theme changes.
+  // Subscribe to parent's paint-as-active, tree-active, and theme changes.
   if (parent_) {
     parent_paint_as_active_subscription_ =
         parent_->RegisterPaintAsActiveChangedCallback(
             base::BindRepeating(&Widget::OnParentShouldPaintAsActiveChanged,
                                 base::Unretained(this)));
+    parent_tree_active_subscription_ =
+        parent_->RegisterTreeActiveChangedCallback(base::BindRepeating(
+            &Widget::OnParentIsTreeActiveChanged, GetWeakPtr()));
     if (base::FeatureList::IsEnabled(::features::kThemeChangeOptimization)) {
       parent_theme_observer_ =
           std::make_unique<ParentThemeObserver>(this, parent_.get());
@@ -642,11 +679,9 @@ void Widget::Init(InitParams params) {
       saved_show_state_ = ui::mojom::WindowShowState::kMinimized;
     }
 
-#if BUILDFLAG(IS_CHROMEOS)
-    // In ChromeOS, rounding window can involve rounding its client view and the
-    // contents. Therefore, wait till the contents are set.
-    // Since on ChromeOS, window can be square or rounded based on the window
-    // state, wait till window is maximized or minimized.
+#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX)
+    // Rounding a window can involve rounding its client view and contents, so
+    // wait until contents are set and initial window state is applied.
     non_client_view_->frame_view()->UpdateWindowRoundedCorners();
 #endif
   } else if (delegate) {
@@ -1192,8 +1227,17 @@ void Widget::ShowInactive() {
     CHECK(weak_this);
     saved_show_state_ = ui::mojom::WindowShowState::kNormal;
   }
-  native_widget_->Show(ui::mojom::WindowShowState::kInactive, gfx::Rect());
+  // Honor the initial minimized state. Some platforms activate the window
+  // when showing it minimized, as Show() does.
+  const bool minimized =
+      saved_show_state_ == ui::mojom::WindowShowState::kMinimized;
+  native_widget_->Show(minimized ? ui::mojom::WindowShowState::kMinimized
+                                 : ui::mojom::WindowShowState::kInactive,
+                       gfx::Rect());
   CHECK(weak_this);
+  if (minimized) {
+    saved_show_state_ = ui::mojom::WindowShowState::kNormal;
+  }
 
   HandleShowRequested();
 }
@@ -1212,6 +1256,15 @@ void Widget::Deactivate() {
 
 bool Widget::IsActive() const {
   return native_widget_ ? native_widget_->IsActive() : false;
+}
+
+bool Widget::IsTreeActive() const {
+  if (widget_closed_) {
+    return false;
+  }
+
+  return native_widget_active_ || tree_active_refcount_ ||
+         (parent() && parent()->IsTreeActive());
 }
 
 bool Widget::ShouldViewsStyleFollowWidgetActivation() const {
@@ -1364,6 +1417,14 @@ void Widget::SetOpacity(float opacity) {
 
 void Widget::SetAspectRatio(const gfx::SizeF& aspect_ratio) {
   if (!native_widget_) {
+    return;
+  }
+
+  if (aspect_ratio.IsEmpty()) {
+    native_widget_->SetAspectRatio(aspect_ratio, gfx::Size());
+    return;
+  }
+  if (!IsValidAspectRatio(aspect_ratio)) {
     return;
   }
 
@@ -1881,6 +1942,11 @@ base::CallbackListSubscription Widget::RegisterPaintAsActiveChangedCallback(
   return paint_as_active_callbacks_.Add(std::move(callback));
 }
 
+base::CallbackListSubscription Widget::RegisterTreeActiveChangedCallback(
+    TreeActiveCallbackList::CallbackType callback) {
+  return tree_active_callbacks_.Add(std::move(callback));
+}
+
 std::unique_ptr<Widget::PaintAsActiveLock> Widget::LockPaintAsActive() {
   const bool was_paint_as_active = ShouldPaintAsActive();
   ++paint_as_active_refcount_;
@@ -1948,6 +2014,70 @@ void Widget::NotifyPaintAsActiveChanged() {
   if (native_widget_) {
     native_widget_->PaintAsActiveChanged();
   }
+}
+
+std::unique_ptr<Widget::TreeActiveLock> Widget::LockTreeActive() {
+  const bool was_tree_active = IsTreeActive();
+  ++tree_active_refcount_;
+  auto weak_this = weak_ptr_factory_.GetWeakPtr();
+  // Lock the parent even if this widget is already tree-active through it, so
+  // that the parent stays tree-active if it later deactivates.
+  if (parent() && !parent_tree_active_lock_) {
+    auto lock = parent()->LockTreeActive();
+    if (!weak_this) {
+      return nullptr;
+    }
+    parent_tree_active_lock_ = std::move(lock);
+  }
+  if (IsTreeActive() != was_tree_active) {
+    NotifyTreeActiveChanged();
+    if (!weak_this) {
+      return nullptr;
+    }
+  }
+  return std::make_unique<TreeActiveLockImpl>(std::move(weak_this));
+}
+
+void Widget::UnlockTreeActive() {
+  const bool was_tree_active = IsTreeActive();
+  CHECK_GT(tree_active_refcount_, 0U);
+
+  if (tree_active_refcount_ == 1 && !native_widget_active_) {
+    auto weak_this = GetWeakPtr();
+    parent_tree_active_lock_.reset();
+    if (!weak_this) {
+      return;
+    }
+  }
+
+  --tree_active_refcount_;
+
+  if (IsTreeActive() != was_tree_active) {
+    NotifyTreeActiveChanged();
+  }
+}
+
+void Widget::OnParentIsTreeActiveChanged() {
+  if (!native_widget_) {
+    return;
+  }
+
+  // Notification is handled in OnNativeWidgetActivationChanged() while
+  // `native_widget_active_` is being updated.
+  if (native_widget_active_ != native_widget_->IsActive()) {
+    return;
+  }
+
+  if (!(native_widget_active_ || tree_active_refcount_)) {
+    NotifyTreeActiveChanged();
+  }
+}
+
+void Widget::NotifyTreeActiveChanged() {
+  if (widget_closed_) {
+    return;
+  }
+  tree_active_callbacks_.Notify();
 }
 
 void Widget::SetNativeTheme(ui::NativeTheme* native_theme) {
@@ -2108,8 +2238,10 @@ bool Widget::OnNativeWidgetActivationChanged(bool active) {
   }
 
   const bool was_paint_as_active = ShouldPaintAsActive();
+  const bool was_tree_active = IsTreeActive();
 
-  // Widgets in a widget tree should share the same ShouldPaintAsActive().
+  // Widgets in a widget tree should share the same ShouldPaintAsActive() and
+  // IsTreeActive().
   // Lock the parent as paint-as-active when this widget becomes active (if not
   // already locked).
   // If we're in the process of closing the widget, delay resetting the
@@ -2133,9 +2265,22 @@ bool Widget::OnNativeWidgetActivationChanged(bool active) {
       }
       parent_paint_as_active_lock_ = std::move(new_lock);
     }
+    if (parent() && !parent_tree_active_lock_) {
+      auto new_lock = parent()->LockTreeActive();
+      if (!weak_this) {
+        return false;
+      }
+      parent_tree_active_lock_ = std::move(new_lock);
+    }
   } else {
     if (!paint_as_active_refcount_ && !widget_closed_) {
       parent_paint_as_active_lock_.reset();
+      if (!weak_this) {
+        return false;
+      }
+    }
+    if (!tree_active_refcount_ && !widget_closed_) {
+      parent_tree_active_lock_.reset();
       if (!weak_this) {
         return false;
       }
@@ -2145,9 +2290,18 @@ bool Widget::OnNativeWidgetActivationChanged(bool active) {
   native_widget_active_ = active;
 
   // Notify controls (e.g. LabelButton) and children widgets about the
-  // paint-as-active change.
+  // paint-as-active and tree-active changes.
   if (ShouldPaintAsActive() != was_paint_as_active) {
     NotifyPaintAsActiveChanged();
+    if (!weak_this) {
+      return false;
+    }
+  }
+  if (IsTreeActive() != was_tree_active) {
+    NotifyTreeActiveChanged();
+    if (!weak_this) {
+      return false;
+    }
   }
 
   return true;
@@ -2276,9 +2430,9 @@ void Widget::OnNativeWidgetSizeChanged(const gfx::Size& new_size) {
 
 #if BUILDFLAG(IS_WIN)
   ui::mojom::WindowShowState show_state = GetShowState(this);
-  if (saved_show_state_ != show_state) {
+  if (last_show_state_ != show_state) {
     OnNativeWidgetWindowShowStateChanged();
-    saved_show_state_ = show_state;
+    last_show_state_ = show_state;
   }
 #endif
 }
@@ -2971,6 +3125,7 @@ void Widget::HandleNativeWidgetReparented(Widget* parent) {
 
   Widget* old_parent = parent_.get();
   CHECK(!is_traversing_widget_tree_);
+  const bool was_tree_active = IsTreeActive();
   parent_ = parent ? parent->GetWeakPtr() : nullptr;
 
   // A number of operations in this method can cause callbacks that could
@@ -2985,7 +3140,16 @@ void Widget::HandleNativeWidgetReparented(Widget* parent) {
   }
   parent_paint_as_active_subscription_ = base::CallbackListSubscription();
 
-  // Lock and subscribe to parent's paint-as-active and theme changes.
+  // Release the tree-active lock on the old parent.
+  bool has_tree_active_lock_on_parent = !!parent_tree_active_lock_;
+  parent_tree_active_lock_.reset();
+  if (!weak_this) {
+    return;
+  }
+  parent_tree_active_subscription_ = base::CallbackListSubscription();
+
+  // Lock and subscribe to parent's paint-as-active, tree-active, and theme
+  // changes.
   if (parent_) {
     if (has_lock_on_parent || native_widget_active_) {
       auto lock = parent->LockPaintAsActive();
@@ -2998,6 +3162,22 @@ void Widget::HandleNativeWidgetReparented(Widget* parent) {
         parent->RegisterPaintAsActiveChangedCallback(
             base::BindRepeating(&Widget::OnParentShouldPaintAsActiveChanged,
                                 base::Unretained(this)));
+    if (has_tree_active_lock_on_parent || native_widget_active_) {
+      auto lock = parent->LockTreeActive();
+      if (!weak_this) {
+        return;
+      }
+      parent_tree_active_lock_ = std::move(lock);
+    }
+    parent_tree_active_subscription_ =
+        parent->RegisterTreeActiveChangedCallback(base::BindRepeating(
+            &Widget::OnParentIsTreeActiveChanged, GetWeakPtr()));
+  }
+  if (IsTreeActive() != was_tree_active) {
+    NotifyTreeActiveChanged();
+    if (!weak_this) {
+      return;
+    }
   }
   if (base::FeatureList::IsEnabled(::features::kThemeChangeOptimization)) {
     parent_theme_observer_ =
@@ -3096,6 +3276,12 @@ void Widget::MaybeNotifyParentAboutWindowModalVisibilityChanged(bool visible) {
 }
 
 void Widget::HandleShowRequested() {
+#if defined(USE_AURA)
+  // Defer occlusion notifications until after sublevel ordering and
+  // `OnAnyWidgetShown()` complete so occlusion observers cannot destroy `this`
+  // before `OnAnyWidgetShown()` runs.
+  aura::WindowOcclusionTracker::ScopedPause pause_occlusion;
+#endif
   sublevel_manager_->EnsureOwnerSublevel();
   internal::AnyWidgetObserverSingleton::GetInstance()->OnAnyWidgetShown(this);
 }
@@ -3114,9 +3300,6 @@ void Widget::HandleWidgetDestroying() {
   }
   ClearFocusManagerFromWidget();
   observers_.Notify(&WidgetObserver::OnWidgetDestroying, this);
-  if (non_client_view_) {
-    non_client_view_->WindowClosing();
-  }
   if (widget_delegate_) {
     widget_delegate_->WindowClosing();
   }
@@ -3164,6 +3347,12 @@ void Widget::HandleWidgetDestroyed() {
   // WIDGET_OWNS_NATIVE_WIDGET the NativeWidget will be cleaned up through
   // |owned_native_widget_|
   native_widget_.reset();
+  native_widget_active_ = false;
+  // Release the parent lock retained since Close() (see
+  // OnNativeWidgetActivationChanged()).
+  if (!tree_active_refcount_) {
+    parent_tree_active_lock_.reset();
+  }
 }
 
 void Widget::OnChildAdded(Widget* child_widget) {

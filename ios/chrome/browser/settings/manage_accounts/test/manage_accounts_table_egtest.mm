@@ -120,21 +120,21 @@ using chrome_test_util::SettingsSignInRowMatcher;
   // Remove the identity that belongs to another profile.
   [SigninEarlGrey forgetFakeIdentity:fakeManagedIdentity];
 
-  // Check that fakeIdentity1 is still there, but fakeManagedIdentity isn't
-  // available anymore.
+  // Forgetting an identity is asynchronous and not tracked by EarlGrey, so
+  // wait for the table to reload without `fakeManagedIdentity`.
+  [ChromeEarlGrey
+      waitForUIElementToDisappearWithMatcher:
+          grey_allOf(grey_accessibilityLabel(fakeManagedIdentity.userEmail),
+                     grey_text(fakeManagedIdentity.userEmail),
+                     grey_sufficientlyVisible(), nil)];
+
+  // Check that fakeIdentity1 is still there.
   [[EarlGrey
       selectElementWithMatcher:grey_allOf(grey_accessibilityLabel(
                                               fakeIdentity1.userEmail),
                                           grey_text(fakeIdentity1.userEmail),
                                           grey_sufficientlyVisible(), nil)]
       assertWithMatcher:grey_notNil()];
-  [[EarlGrey
-      selectElementWithMatcher:grey_allOf(
-                                   grey_accessibilityLabel(
-                                       fakeManagedIdentity.userEmail),
-                                   grey_text(fakeManagedIdentity.userEmail),
-                                   grey_sufficientlyVisible(), nil)]
-      assertWithMatcher:grey_nil()];
 
   // Check fakeIdentity1 is still signed-in.
   [SigninEarlGrey verifySignedInWithFakeIdentity:fakeIdentity1];
@@ -172,10 +172,17 @@ using chrome_test_util::SettingsSignInRowMatcher;
                  chrome_test_util::ActionSheetItemWithAccessibilityLabelId(
                      IDS_IOS_REMOVE_ACCOUNT_LABEL)] performAction:grey_tap()];
 
-  // Check that the user is signed out and the Main Settings screen is shown.
-  [ChromeEarlGrey
-      waitForSufficientlyVisibleElementWithMatcher:SettingsSignInRowMatcher()];
+  // Forgetting the identity and the resulting sign-out are asynchronous and not
+  // tracked by EarlGrey, so wait for the sign-out first.
   [SigninEarlGrey verifySignedOut];
+
+  // The sign-out has already triggered closing the account settings screen, so
+  // only wait for its dismissal and pop animations to finish, allowing extra
+  // time for the Main Settings screen to be shown.
+  [ChromeEarlGrey
+      waitForUIElementToAppearWithMatcher:SettingsSignInRowMatcher()
+                                  timeout:base::test::ios::
+                                              kWaitForActionTimeout];
 
   [[EarlGrey selectElementWithMatcher:SettingsDoneButton()]
       performAction:grey_tap()];

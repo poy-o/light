@@ -1022,6 +1022,9 @@ void PartitionRoot::Init(PartitionOptions opts) {
     settings_.memory_tagging_enabled_ =
         opts.memory_tagging.enabled == PartitionOptions::kEnabled &&
         internal::base::CPU::GetInstanceNoAllocation().has_mte();
+    if (settings_.memory_tagging_enabled_) {
+      internal::EnableMemoryTagging();
+    }
 
     settings_.memory_tagging_reporting_mode_ =
         settings_.memory_tagging_enabled_
@@ -2049,6 +2052,16 @@ void PartitionRoot::ReconfigureSchedulerLoopQuarantineForCurrentThread(
   PA_CHECK(internal::ThreadCache::IsValid(thread_cache));
   thread_cache->GetSchedulerLoopQuarantineBranch().Configure(
       scheduler_loop_quarantine_root_, config);
+}
+
+void PartitionRoot::ActivateSchedulerLoopQuarantineForCurrentThread() {
+  internal::ThreadCache* thread_cache =
+      settings_.scheduler_loop_quarantine_thread_local_config.activate_lazily
+          ? this->EnsureThreadCache()
+          : this->GetThreadCache();
+  if (internal::ThreadCache::IsValid(thread_cache)) {
+    thread_cache->GetSchedulerLoopQuarantineBranch().Activate();
+  }
 }
 
 #if PA_BUILDFLAG(ENABLE_BACKUP_REF_PTR_SUPPORT)

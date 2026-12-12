@@ -9,12 +9,14 @@ import {assertNotReachedCase} from '//resources/js/assert.js';
 import {TrackedElementManager} from '//resources/js/tracked_element/tracked_element_manager.js';
 import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
 import type {PropertyValues} from '//resources/lit/v3_0/lit.rollup.js';
+import {MenuSourceType} from '//resources/mojo/ui/base/mojom/menu_source_type.mojom-webui.js';
 import {getExtensionActionKey, isExtensionAction, isExtensionsMenuButton, isRequestAccessButton} from '/shared/extension_action_id.js';
 import {FlatEdge} from '/shared/extensions_bar_data_model.mojom-webui.js';
 import type {ExtensionActionInfo} from '/shared/extensions_bar_data_model.mojom-webui.js';
 import {HelpBubbleRegistrationTracker} from '/shared/help_bubble_registration_tracker.js';
-import {getContextMenuSourceType} from '/shared/toolbar_button.js';
+import {BUTTON_RIGHT, getContextMenuSourceType, HighlightTracker} from '/shared/toolbar_button.js';
 import type {OverflowMenuItem} from '/shared/toolbar_ui_api.mojom-webui.js';
+import {ExtensionHoverCardUpdateType} from '/shared/toolbar_ui_api_data_model.mojom-webui.js';
 
 import {BrowserProxyImpl} from './browser_proxy.js';
 import {getCss} from './extension.css.js';
@@ -31,7 +33,7 @@ const initialState: ExtensionActionInfo = {
   forceVisible: false,
   icon: {handleId: 0n},
   isPinnedByDefaultIphAnchor: false,
-  highlighted: false,
+  isContextMenuVisible: false,
   text: '',
   flatEdge: FlatEdge.kNone,
 };
@@ -68,25 +70,41 @@ export class ExtensionElement extends ExtensionElementBase {
   // pinned-by-default IPH to the inner button instead.
   private pinnedByDefaultIphTracker_ = new HelpBubbleRegistrationTracker(this, {
     getAnchor: () => this.$.button,
-    getOptions: () => ({
-      secondaryId: this.getSecondaryElementId(),
-      onHelpBubbleShown:
-          () => {
-            this.hasHelpBubble = true;
-          },
-      // Another anchor registered on `this` (ToolbarActionMixin) may still have
-      // an open help bubble.
-      onHelpBubbleHidden:
-          () => {
-            this.hasHelpBubble = this.isHelpBubbleShowing();
-          },
-    }),
+    getOptions:
+        () => {
+          return {
+            secondaryId: this.getSecondaryElementId(),
+            onHelpBubbleShown: () => {
+              this.hasHelpBubble = true;
+            },
+            // Another anchor registered on `this` (ToolbarActionMixin) may
+            // still have an open help bubble.
+            onHelpBubbleHidden: () => {
+              this.hasHelpBubble = this.isHelpBubbleShowing();
+            },
+          };
+        },
     onReset:
         () => {
           this.hasHelpBubble = this.isHelpBubbleShowing();
           this.classList.toggle('help-anchor-highlight', this.hasHelpBubble);
         },
   });
+
+  // Tracks whether this action's context menu is showing.
+  contextMenuTracker: HighlightTracker = new HighlightTracker(BUTTON_RIGHT);
+
+  // Tracks whether a pointer press is in progress on this button, so that
+  // pointer-induced `focusin` does not show the hover card even when
+  // `:focus-visible` matches due to the always-show-focus accessibility
+  // setting.
+  private isPointerDown_: boolean = false;
+
+  private clearPointerDown_ = () => {
+    this.isPointerDown_ = false;
+    window.removeEventListener('pointerup', this.clearPointerDown_);
+    window.removeEventListener('pointercancel', this.clearPointerDown_);
+  };
 
   override connectedCallback() {
     super.connectedCallback();
@@ -98,11 +116,17 @@ export class ExtensionElement extends ExtensionElementBase {
 
   override disconnectedCallback() {
     super.disconnectedCallback();
+    this.clearPointerDown_();
     this.pinnedByDefaultIphTracker_.onDisconnected();
   }
 
   override willUpdate(changedProperties: PropertyValues<this>) {
     super.willUpdate(changedProperties);
+
+    if (changedProperties.has('state')) {
+      this.contextMenuTracker.onHighlightChanged(
+          this.state.isContextMenuVisible);
+    }
 
     if (changedProperties.has('state') ||
         changedProperties.has('trackedHighlighted')) {
@@ -157,16 +181,113 @@ export class ExtensionElement extends ExtensionElementBase {
     return 'ext:' + getExtensionActionKey(this.state.id);
   }
 
+  protected onPointerdown_(e: PointerEvent) {
+    this.highlightTracker.onPointerdown(e);
+    this.contextMenuTracker.onPointerdown(e);
+    if (isExtensionAction(this.state.id)) {
+      this.isPointerDown_ = true;
+      window.addEventListener('pointerup', this.clearPointerDown_);
+      window.addEventListener('pointercancel', this.clearPointerDown_);
+      this.browserProxy_.toolbarUIHandler.updateExtensionHoverCard(
+          null, ExtensionHoverCardUpdateType.kEvent);
+    }
+  }
+
+  protected onMouseenter_() {
+    if (!isExtensionAction(this.state.id)) {
+      return;
+    }
+    this.browserProxy_.toolbarUIHandler.updateExtensionHoverCard(
+        this.state.id.extensionId!, ExtensionHoverCardUpdateType.kHover);
+  }
+
+  protected onMouseleave_() {
+    if (!isExtensionAction(this.state.id)) {
+      return;
+    }
+    this.browserProxy_.toolbarUIHandler.updateExtensionHoverCard(
+        null, ExtensionHoverCardUpdateType.kHover);
+  }
+
+  protected onFocusin_() {
+    if (!isExtensionAction(this.state.id)) {
+      return;
+    }
+    const isPointerFocus = this.isPointerDown_;
+    this.clearPointerDown_();
+    // Only show the hover card for keyboard focus, not mouse/pointer clicks
+    // (which also focus the button in HTML, and still match :focus-visible
+    // when the always-show-focus accessibility setting is enabled). Clear
+    // focus state in case focus moved from another keyboard-focused extension
+    // button.
+    if (isPointerFocus || !this.$.button.$.button.matches(':focus-visible')) {
+      this.browserProxy_.toolbarUIHandler.updateExtensionHoverCard(
+          null, ExtensionHoverCardUpdateType.kFocus);
+      return;
+    }
+    this.browserProxy_.toolbarUIHandler.updateExtensionHoverCard(
+        this.state.id.extensionId!, ExtensionHoverCardUpdateType.kFocus);
+  }
+
+  protected onFocusout_(e: FocusEvent) {
+    if (!isExtensionAction(this.state.id)) {
+      return;
+    }
+    this.clearPointerDown_();
+    // If focus is moving to another extension action button, let that button's
+    // focusin update the hover card directly so it can transition without
+    // closing.
+    if (e.relatedTarget instanceof ExtensionElement &&
+        isExtensionAction(e.relatedTarget.state.id)) {
+      return;
+    }
+    this.browserProxy_.toolbarUIHandler.updateExtensionHoverCard(
+        null, ExtensionHoverCardUpdateType.kFocus);
+  }
+
   protected onClick_(e: PointerEvent) {
     if (this.highlightTracker.shouldSkipClick(e)) {
       return;
     }
+    this.activate_();
+  }
+
+  private activate_() {
     TrackedElementManager.getInstance().notifyElementActivated(this);
     this.browserProxy_.toolbarUIHandler.executeExtensionAction(this.state.id);
   }
 
-  protected onContextmenu_(e: Event) {
+  override onKeydown(e: KeyboardEvent) {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (isExtensionAction(this.state.id)) {
+        // Matches Views' ToolbarActionView::OnKeyPressed and
+        // MenuButtonController::OnKeyPressed: Down opens the extension's
+        // context menu, and Up activates the extension action.
+        e.preventDefault();
+        if (e.key === 'ArrowDown') {
+          this.browserProxy_.toolbarUIHandler.showExtensionContextMenu(
+              this.state.id, MenuSourceType.kKeyboard);
+        } else {
+          this.activate_();
+        }
+        return;
+      }
+      if (isExtensionsMenuButton(this.state.id)) {
+        // Matches Views' MenuButtonController::OnKeyPressed: Up and Down open
+        // the extensions menu on keydown.
+        e.preventDefault();
+        this.activate_();
+        return;
+      }
+    }
+    super.onKeydown(e);
+  }
+
+  protected onContextmenu_(e: PointerEvent) {
     e.preventDefault();
+    if (this.contextMenuTracker.shouldSkipClick(e)) {
+      return;
+    }
     if (!isExtensionAction(this.state.id)) {
       return;
     }

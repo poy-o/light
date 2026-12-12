@@ -104,6 +104,8 @@ class CORE_EXPORT HTMLFormElement final : public HTMLElement {
   void Disassociate(HTMLImageElement&);
   void DidAssociateNonDescendantByParser();
 
+  bool CheckAndReportErrorIfSubmissionBlockedBySandbox();
+
   // For native form controls, pass the submit button as submitter. For custom
   // elements with `HTMLSubmitButtonBehavior`, pass the custom element as
   // submitter.
@@ -114,7 +116,7 @@ class CORE_EXPORT HTMLFormElement final : public HTMLElement {
   void reset();
 
   void AttachLayoutTree(AttachContext& context) override;
-  void DetachLayoutTree(bool performing_reattach) override;
+  void DetachLayoutTree(DetachReason reason) override;
 
   void SubmitImplicitly(const Event&, bool from_implicit_submission_trigger);
 

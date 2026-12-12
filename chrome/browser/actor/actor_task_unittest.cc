@@ -8,6 +8,7 @@
 #include <optional>
 
 #include "base/callback_list.h"
+#include "base/check_deref.h"
 #include "base/memory/weak_ptr.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
@@ -17,12 +18,12 @@
 #include "chrome/browser/actor/actor_keyed_service.h"
 #include "chrome/browser/actor/actor_keyed_service_factory.h"
 #include "chrome/browser/actor/actor_keyed_service_fake.h"
-#include "chrome/browser/actor/actor_surface.h"
-#include "chrome/browser/actor/actor_surface_handle.h"
 #include "chrome/browser/actor/actor_surface_registry.h"
 #include "chrome/browser/actor/actor_surface_tab_helper.h"
 #include "chrome/browser/actor/actor_task_options.h"
 #include "chrome/browser/actor/actor_test_util.h"
+#include "chrome/browser/actor/actuation_flow_logger.h"
+#include "chrome/browser/actor/actuation_flow_test_util.h"
 #include "chrome/browser/actor/execution_engine.h"
 #include "chrome/browser/actor/tools/fake_tool_request.h"
 #include "chrome/browser/actor/tools/tool_callbacks.h"
@@ -32,8 +33,12 @@
 #include "chrome/common/chrome_features.h"
 #include "chrome/test/base/testing_profile.h"
 #include "components/actor/core/actor_features.h"
+#include "components/actor/core/actor_surface.h"
+#include "components/actor/core/actor_surface_handle.h"
 #include "components/actor/core/actor_ui_mode.h"
 #include "components/actor/core/task_id.h"
+#include "components/actor/core/task_source_info.h"
+#include "components/browser_actuator/public/features.h"
 #include "components/tabs/public/mock_tab_interface.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_task_environment.h"
@@ -57,6 +62,15 @@ using testing::Eq;
 using testing::Field;
 using testing::Property;
 using testing::VariantWith;
+
+using Step = browser_actuator::BrowserActuatorFlow::Step;
+using ActuationTurnMetadata = Step::ActuationTurnMetadata;
+
+constexpr char kFlowSessionId[] = "actor-task-session";
+
+TaskSourceInfo BrowserActuatorSource() {
+  return TaskSourceInfo(TaskSourceInfo::Client::kBrowserActuator, std::nullopt);
+}
 
 class ActorTaskTest : public testing::Test {
  public:
@@ -152,8 +166,10 @@ class ActorTaskTest : public testing::Test {
     registry().OnTabCreated(tab);
     ExpectTabAddedNotification(tab.GetHandle());
     AddTabToTask(tab, *task_);
-    EXPECT_TRUE(task_->HasTab(tab.GetHandle()));
-    EXPECT_TRUE(task_->GetTabs().contains(tab.GetHandle()));
+    EXPECT_TRUE(
+        task_->HasActorSurface(ActorSurfaceHandle::From(tab.GetHandle())));
+    EXPECT_TRUE(task_->GetActorSurfaces().contains(
+        ActorSurfaceHandle::From(tab.GetHandle())));
   }
 
   ActorSurfaceRegistry& registry() {
@@ -162,9 +178,11 @@ class ActorTaskTest : public testing::Test {
 
   void RemoveTabAndVerify(tabs::TabInterface& tab) {
     ExpectTabRemovedNotification(tab.GetHandle());
-    task_->RemoveTab(tab.GetHandle());
-    EXPECT_FALSE(task_->HasTab(tab.GetHandle()));
-    EXPECT_FALSE(task_->GetTabs().contains(tab.GetHandle()));
+    task_->RemoveActorSurface(ActorSurfaceHandle::From(tab.GetHandle()));
+    EXPECT_FALSE(
+        task_->HasActorSurface(ActorSurfaceHandle::From(tab.GetHandle())));
+    EXPECT_FALSE(task_->GetActorSurfaces().contains(
+        ActorSurfaceHandle::From(tab.GetHandle())));
   }
 
   void ExpectState(ActorTask::State state,
@@ -224,6 +242,26 @@ class ActorTaskTest : public testing::Test {
     return service->GetTask(task_id);
   }
 
+  // Creates a task with browser actuator flow logging options. Only tasks
+  // from the browser actuator get a flow logger.
+  ActorTask& CreateTaskWithFlowLogging(
+      TaskSourceInfo source_info,
+      ActuationFlowLogger::FlowSink sink,
+      std::optional<int32_t> initial_turn_index = 0) {
+    auto dispatcher =
+        std::make_unique<testing::NiceMock<ui::MockUiEventDispatcher>>();
+    ConfigureMockDispatcher(*dispatcher);
+    ActorTaskOptions options;
+    options.transport_session_id = kFlowSessionId;
+    options.initial_flow_turn_index = initial_turn_index;
+    options.flow_log_sink = std::move(sink);
+    auto* service = ActorKeyedService::Get(profile_.get());
+    TaskId task_id = service->CreateTaskForTesting(
+        std::move(dispatcher), std::move(source_info),
+        NoEnterprisePolicyChecker(), std::move(options));
+    return CHECK_DEREF(service->GetTask(task_id));
+  }
+
   std::unique_ptr<content::WebContents> CreateTestWebContents() {
     content::WebContents::CreateParams params(profile_.get());
     params.enable_wake_locks = false;
@@ -235,7 +273,8 @@ class ActorTaskTest : public testing::Test {
                                            tabs::TabHandle tab_handle,
                                            bool stop_task_on_detach = true) {
     base::test::TestFuture<mojom::ActionResultPtr> future;
-    task.AddTab(tab_handle, stop_task_on_detach, future.GetCallback());
+    task.AddActorSurface(ActorSurfaceHandle::From(tab_handle),
+                         stop_task_on_detach, future.GetCallback());
     return future.Take()->code;
   }
 
@@ -405,8 +444,8 @@ TEST_F(ActorTaskTest,
   // Re-adding the same last-actuated tab does not fire a redundant update.
   {
     base::test::TestFuture<mojom::ActionResultPtr> future;
-    task_->AddTab(tab1.tab.GetHandle(), /*stop_task_on_detach=*/false,
-                  future.GetCallback());
+    task_->AddActorSurface(ActorSurfaceHandle::From(tab1.tab.GetHandle()),
+                           /*stop_task_on_detach=*/false, future.GetCallback());
     ExpectOkResult(future);
   }
   EXPECT_EQ(update_count, 1);
@@ -417,8 +456,8 @@ TEST_F(ActorTaskTest,
   EXPECT_EQ(update_count, 2);
   {
     base::test::TestFuture<mojom::ActionResultPtr> future;
-    task_->AddTab(tab1.tab.GetHandle(), /*stop_task_on_detach=*/false,
-                  future.GetCallback());
+    task_->AddActorSurface(ActorSurfaceHandle::From(tab1.tab.GetHandle()),
+                           /*stop_task_on_detach=*/false, future.GetCallback());
     ExpectOkResult(future);
   }
   EXPECT_EQ(update_count, 3);
@@ -442,6 +481,44 @@ TEST_F(ActorTaskTest,
       OnActorTaskSyncChange(VariantWith<ui::UiEventDispatcher::StopTask>(_)));
   task_->Stop(ActorTask::StoppedReason::kTaskComplete);
   EXPECT_EQ(update_count, 5);
+}
+
+TEST_F(ActorTaskTest, OnActorSurfaceWillDetachRemovesSurfaceWithoutStopping) {
+  auto web_contents = CreateTestWebContents();
+  TestTabState tab_state(web_contents.get());
+  const ActorSurfaceHandle surface =
+      ActorSurfaceHandle::From(tab_state.tab.GetHandle());
+
+  int update_count = 0;
+  base::CallbackListSubscription sub =
+      ActorKeyedService::Get(profile_.get())
+          ->AddTaskSurfacesChangedCallback(
+              base::BindLambdaForTesting([&](ActorTask& updated) {
+                EXPECT_EQ(updated.id(), task_->id());
+                ++update_count;
+              }));
+
+  {
+    ExpectTabAddedNotification(tab_state.tab.GetHandle());
+    base::test::TestFuture<mojom::ActionResultPtr> future;
+    task_->AddActorSurface(surface, /*stop_task_on_detach=*/false,
+                           future.GetCallback());
+    ExpectOkResult(future);
+  }
+  EXPECT_TRUE(task_->HasActorSurface(surface));
+  EXPECT_EQ(update_count, 1);
+
+  ExpectTabRemovedNotification(tab_state.tab.GetHandle());
+  task_->OnActorSurfaceWillDetach(surface);
+
+  EXPECT_FALSE(task_->IsCompleted());
+  EXPECT_FALSE(task_->HasActorSurface(surface));
+  EXPECT_EQ(update_count, 2);
+
+  // Detaching a surface not in `controlled_tabs_` is a no-op.
+  task_->OnActorSurfaceWillDetach(surface);
+  EXPECT_FALSE(task_->IsCompleted());
+  EXPECT_EQ(update_count, 2);
 }
 
 TEST_F(ActorTaskTest, SetStepProgressSendsEveryUpdateToUi) {
@@ -550,12 +627,159 @@ TEST_F(ActorTaskTest, PauseAndResume) {
   ExpectState(ActorTask::State::kPausedByUser);
 }
 
+TEST_F(ActorTaskTest, TakeOverPausesTaskAsUser) {
+  task_->SetState(ActorTask::State::kReflecting);
+
+  ExpectStateChangeNotification(ActorTask::State::kPausedByUser);
+  task_->TakeOver();
+  ExpectState(ActorTask::State::kPausedByUser);
+  EXPECT_TRUE(task_->IsTakenOver());
+}
+
+TEST_F(ActorTaskTest, TakeOverKeepsStateWhenUserHasPage) {
+  task_->SetState(ActorTask::State::kReflecting);
+  task_->Pause(/*from_actor=*/true);
+  int state_changes = 0;
+  base::CallbackListSubscription subscription =
+      ActorKeyedService::Get(profile_.get())
+          ->AddTaskStateChangedCallback(base::BindLambdaForTesting(
+              [&](ActorTask& task) { ++state_changes; }));
+
+  // The state doesn't change, so the UI gets no state change.
+  EXPECT_CALL(*mock_ui_event_dispatcher_,
+              OnActorTaskSyncChange(VariantWith<ChangeTaskState>(_)))
+      .Times(0);
+  task_->TakeOver();
+  ExpectState(ActorTask::State::kPausedByActor);
+  EXPECT_TRUE(task_->IsTakenOver());
+  EXPECT_EQ(state_changes, 1);
+}
+
+TEST_F(ActorTaskTest, ResumeEndsTakeOver) {
+  task_->SetState(ActorTask::State::kReflecting);
+  task_->TakeOver();
+  ASSERT_TRUE(task_->IsTakenOver());
+
+  task_->Resume();
+  EXPECT_FALSE(task_->IsTakenOver());
+}
+
+TEST_F(ActorTaskTest, PauseByUserIsNotTakeOver) {
+  task_->SetState(ActorTask::State::kReflecting);
+  task_->Pause(/*from_actor=*/false);
+  ExpectState(ActorTask::State::kPausedByUser);
+  EXPECT_FALSE(task_->IsTakenOver());
+}
+
+TEST_F(ActorTaskTest, TakeOverDoesNothingOnceCompleted) {
+  task_->Stop(ActorTask::StoppedReason::kTaskComplete);
+  int state_changes = 0;
+  base::CallbackListSubscription subscription =
+      ActorKeyedService::Get(profile_.get())
+          ->AddTaskStateChangedCallback(base::BindLambdaForTesting(
+              [&](ActorTask& task) { ++state_changes; }));
+
+  task_->TakeOver();
+  ExpectState(ActorTask::State::kFinished);
+  EXPECT_FALSE(task_->IsTakenOver());
+  EXPECT_EQ(state_changes, 0);
+}
+
+TEST_F(ActorTaskTest, UninterruptEndsTakeOver) {
+  task_->SetState(ActorTask::State::kReflecting);
+  task_->Interrupt(/*retain_user_control=*/true,
+                   ActorTask::InterruptReason::kWaitingUserTakeOver);
+  task_->TakeOver();
+  ExpectState(ActorTask::State::kWaitingOnUser,
+              /*interrupted_needs_user_control=*/true);
+  ASSERT_TRUE(task_->IsTakenOver());
+
+  task_->Uninterrupt(ActorTask::State::kActing);
+  EXPECT_FALSE(task_->IsTakenOver());
+}
+
+TEST_F(ActorTaskTest, StopEndsTakeOver) {
+  task_->SetState(ActorTask::State::kReflecting);
+  task_->TakeOver();
+  ASSERT_TRUE(task_->IsTakenOver());
+
+  task_->Stop(ActorTask::StoppedReason::kStoppedByUser);
+  ExpectState(ActorTask::State::kCancelled);
+  EXPECT_FALSE(task_->IsTakenOver());
+}
+
+TEST_F(ActorTaskTest, RepeatTakeOverDoesNotNotifyAgain) {
+  task_->SetState(ActorTask::State::kReflecting);
+  task_->TakeOver();
+  ASSERT_TRUE(task_->IsTakenOver());
+
+  int state_changes = 0;
+  base::CallbackListSubscription subscription =
+      ActorKeyedService::Get(profile_.get())
+          ->AddTaskStateChangedCallback(base::BindLambdaForTesting(
+              [&](ActorTask& task) { ++state_changes; }));
+
+  task_->TakeOver();
+  ExpectState(ActorTask::State::kPausedByUser);
+  EXPECT_TRUE(task_->IsTakenOver());
+  EXPECT_EQ(state_changes, 0);
+}
+
+TEST_F(ActorTaskTest, TakeOverIsVisibleInStateChangeCallback) {
+  task_->SetState(ActorTask::State::kReflecting);
+
+  std::optional<bool> taken_over_in_callback;
+  base::CallbackListSubscription subscription =
+      ActorKeyedService::Get(profile_.get())
+          ->AddTaskStateChangedCallback(
+              base::BindLambdaForTesting([&](ActorTask& task) {
+                taken_over_in_callback = task.IsTakenOver();
+              }));
+
+  ExpectStateChangeNotification(ActorTask::State::kPausedByUser);
+  task_->TakeOver();
+  EXPECT_EQ(taken_over_in_callback, true);
+}
+
+TEST_F(ActorTaskTest, TakeOverFromActorControlledInterruptPausesTask) {
+  task_->SetState(ActorTask::State::kReflecting);
+  task_->Interrupt(/*retain_user_control=*/false,
+                   ActorTask::InterruptReason::kWaitingUserConfirmation);
+  ExpectState(ActorTask::State::kWaitingOnUser);
+
+  ExpectStateChangeNotification(ActorTask::State::kPausedByUser);
+  task_->TakeOver();
+  ExpectState(ActorTask::State::kPausedByUser);
+  EXPECT_TRUE(task_->IsTakenOver());
+}
+
+TEST_F(ActorTaskTest, PauseAndResumeAfterInterruptedTakeOverEndsTakeOver) {
+  task_->SetState(ActorTask::State::kReflecting);
+  task_->Interrupt(/*retain_user_control=*/true,
+                   ActorTask::InterruptReason::kWaitingUserTakeOver);
+  task_->TakeOver();
+  ExpectState(ActorTask::State::kWaitingOnUser,
+              /*interrupted_needs_user_control=*/true);
+  ASSERT_TRUE(task_->IsTakenOver());
+
+  ExpectStateChangeNotification(ActorTask::State::kPausedByUser);
+  task_->Pause(/*from_actor=*/false);
+  ExpectState(ActorTask::State::kPausedByUser);
+  EXPECT_TRUE(task_->IsTakenOver());
+
+  ExpectStateChangeNotification(ActorTask::State::kReflecting);
+  task_->Resume();
+  ExpectState(ActorTask::State::kReflecting);
+  EXPECT_FALSE(task_->IsTakenOver());
+}
+
 TEST_F(ActorTaskTest, TabManagement) {
   tabs::MockTabInterface mock_tab;
 
   // Initial state has no tabs.
-  EXPECT_TRUE(task_->GetTabs().empty());
-  EXPECT_FALSE(task_->HasTab(mock_tab.GetHandle()));
+  EXPECT_TRUE(task_->GetActorSurfaces().empty());
+  EXPECT_FALSE(
+      task_->HasActorSurface(ActorSurfaceHandle::From(mock_tab.GetHandle())));
 
   // Add and verify.
   AddTabAndVerify(mock_tab);
@@ -564,111 +788,107 @@ TEST_F(ActorTaskTest, TabManagement) {
   RemoveTabAndVerify(mock_tab);
 }
 
-TEST_F(ActorTaskTest, ObserveTabOnceAndActing) {
+TEST_F(ActorTaskTest, ObserveActorSurfaceOnceAndActing) {
   tabs::MockTabInterface mock_tab;
 
   // Before adding, it's not acting.
-  EXPECT_FALSE(task_->IsActingOnTab(mock_tab.GetHandle()));
+  EXPECT_FALSE(task_->IsActingOnActorSurface(
+      ActorSurfaceHandle::From(mock_tab.GetHandle())));
 
   // Add tab.
   AddTabAndVerify(mock_tab);
 
   // Under actor control, it is acting on the tab.
-  EXPECT_TRUE(task_->IsActingOnTab(mock_tab.GetHandle()));
+  EXPECT_TRUE(task_->IsActingOnActorSurface(
+      ActorSurfaceHandle::From(mock_tab.GetHandle())));
 
-  // Transitively verify ObserveTabOnce does not double add if already present.
-  task_->ObserveTabOnce(mock_tab.GetHandle());
+  // Transitively verify ObserveActorSurfaceOnce does not double add if already
+  // present.
+  task_->ObserveActorSurfaceOnce(
+      ActorSurfaceHandle::From(mock_tab.GetHandle()));
   EXPECT_TRUE(task_->GetLastActedActorSurfaces().contains(
       ActorSurfaceHandle::From(mock_tab.GetHandle())));
 }
 
-TEST_F(ActorTaskTest, GetLastActuatedTabPreservedAfterTaskCompleted) {
+TEST_F(ActorTaskTest, GetLastActuatedActorSurfacePreservedAfterTaskCompleted) {
   tabs::MockTabInterface mock_tab;
 
   AddTabAndVerify(mock_tab);
-  EXPECT_EQ(task_->GetLastActuatedTab(), &mock_tab);
-  EXPECT_EQ(task_->GetLastActuatedTabHandle().raw_value(),
-            mock_tab.GetHandle().raw_value());
+  EXPECT_EQ(task_->GetLastActuatedActorSurface(),
+            ActorSurfaceHandle::From(mock_tab.GetHandle()));
 
-  // Stop task. controlled_tabs_ should be cleared, but GetLastActuatedTab()
-  // should still return mock_tab.
+  // Stop task. controlled_tabs_ should be cleared, but
+  // GetLastActuatedActorSurface() should still return mock_tab's surface.
   ExpectStopNotification(ActorTask::State::kFinished);
   ExpectTabRemovedNotification(mock_tab.GetHandle());
   task_->Stop(ActorTask::StoppedReason::kTaskComplete);
 
-  EXPECT_TRUE(task_->GetTabs().empty());
+  EXPECT_TRUE(task_->GetActorSurfaces().empty());
   EXPECT_TRUE(task_->GetLastActedActorSurfaces().empty());
-  EXPECT_EQ(task_->GetLastActuatedTab(), &mock_tab);
-  EXPECT_EQ(task_->GetLastActuatedTabHandle().raw_value(),
-            mock_tab.GetHandle().raw_value());
+  EXPECT_EQ(task_->GetLastActuatedActorSurface(),
+            ActorSurfaceHandle::From(mock_tab.GetHandle()));
 }
 
-TEST_F(ActorTaskTest, GetLastActuatedTabFiltersDestroyedTabsAfterStop) {
+TEST_F(ActorTaskTest,
+       GetLastActuatedActorSurfaceFiltersDestroyedTabsAfterStop) {
   auto mock_tab = std::make_unique<tabs::MockTabInterface>();
   tabs::TabHandle handle = mock_tab->GetHandle();
 
   AddTabAndVerify(*mock_tab);
-  EXPECT_EQ(task_->GetLastActuatedTab(), mock_tab.get());
-  EXPECT_EQ(task_->GetLastActuatedTabHandle().raw_value(), handle.raw_value());
+  EXPECT_EQ(task_->GetLastActuatedActorSurface(),
+            ActorSurfaceHandle::From(handle));
 
   ExpectStopNotification(ActorTask::State::kFinished);
   ExpectTabRemovedNotification(handle);
   task_->Stop(ActorTask::StoppedReason::kTaskComplete);
 
-  EXPECT_EQ(task_->GetLastActuatedTab(), mock_tab.get());
-  EXPECT_EQ(task_->GetLastActuatedTabHandle().raw_value(), handle.raw_value());
+  EXPECT_EQ(task_->GetLastActuatedActorSurface(),
+            ActorSurfaceHandle::From(handle));
 
   // Destroy the tab.
   mock_tab.reset();
 
   // After tab destruction, handle.Get() is null, so it shouldn't be returned.
-  EXPECT_EQ(task_->GetLastActuatedTab(), nullptr);
-  EXPECT_EQ(task_->GetLastActuatedTabHandle().Get(), nullptr);
+  EXPECT_EQ(task_->GetLastActuatedActorSurface().GetTabHandle().Get(), nullptr);
 }
 
-TEST_F(ActorTaskTest, GetLastActuatedTabWhileActingAndPaused) {
+TEST_F(ActorTaskTest, GetLastActuatedActorSurfaceWhileActingAndPaused) {
   tabs::MockTabInterface mock_tab;
 
   // Add tab to task.
   AddTabAndVerify(mock_tab);
-  EXPECT_EQ(task_->GetLastActuatedTab(), &mock_tab);
-  EXPECT_EQ(task_->GetLastActuatedTabHandle().raw_value(),
-            mock_tab.GetHandle().raw_value());
+  EXPECT_EQ(task_->GetLastActuatedActorSurface(),
+            ActorSurfaceHandle::From(mock_tab.GetHandle()));
 
   // Transition to Acting state.
   ExpectStateChangeNotification(ActorTask::State::kActing);
   task_->SetState(ActorTask::State::kActing);
-  EXPECT_EQ(task_->GetLastActuatedTab(), &mock_tab);
-  EXPECT_EQ(task_->GetLastActuatedTabHandle().raw_value(),
-            mock_tab.GetHandle().raw_value());
+  EXPECT_EQ(task_->GetLastActuatedActorSurface(),
+            ActorSurfaceHandle::From(mock_tab.GetHandle()));
 
   // Pause task from actor.
   ExpectStateChangeNotification(ActorTask::State::kPausedByActor);
   task_->Pause(/*from_actor=*/true);
-  EXPECT_EQ(task_->GetLastActuatedTab(), &mock_tab);
-  EXPECT_EQ(task_->GetLastActuatedTabHandle().raw_value(),
-            mock_tab.GetHandle().raw_value());
+  EXPECT_EQ(task_->GetLastActuatedActorSurface(),
+            ActorSurfaceHandle::From(mock_tab.GetHandle()));
 
   // Resume task.
   ExpectStateChangeNotification(ActorTask::State::kReflecting);
   task_->Resume();
-  EXPECT_EQ(task_->GetLastActuatedTab(), &mock_tab);
-  EXPECT_EQ(task_->GetLastActuatedTabHandle().raw_value(),
-            mock_tab.GetHandle().raw_value());
+  EXPECT_EQ(task_->GetLastActuatedActorSurface(),
+            ActorSurfaceHandle::From(mock_tab.GetHandle()));
 
   // Transition back to Acting state.
   ExpectStateChangeNotification(ActorTask::State::kActing);
   task_->SetState(ActorTask::State::kActing);
-  EXPECT_EQ(task_->GetLastActuatedTab(), &mock_tab);
-  EXPECT_EQ(task_->GetLastActuatedTabHandle().raw_value(),
-            mock_tab.GetHandle().raw_value());
+  EXPECT_EQ(task_->GetLastActuatedActorSurface(),
+            ActorSurfaceHandle::From(mock_tab.GetHandle()));
 
   // Pause task from user.
   ExpectStateChangeNotification(ActorTask::State::kPausedByUser);
   task_->Pause(/*from_actor=*/false);
-  EXPECT_EQ(task_->GetLastActuatedTab(), &mock_tab);
-  EXPECT_EQ(task_->GetLastActuatedTabHandle().raw_value(),
-            mock_tab.GetHandle().raw_value());
+  EXPECT_EQ(task_->GetLastActuatedActorSurface(),
+            ActorSurfaceHandle::From(mock_tab.GetHandle()));
 
   // Stop task to clean up controlled tabs before mock_tab is destroyed.
   ExpectStopNotification(ActorTask::State::kFinished);
@@ -676,27 +896,24 @@ TEST_F(ActorTaskTest, GetLastActuatedTabWhileActingAndPaused) {
   task_->Stop(ActorTask::StoppedReason::kTaskComplete);
 }
 
-TEST_F(ActorTaskTest, GetLastActuatedTabSwitchesBetweenTabs) {
+TEST_F(ActorTaskTest, GetLastActuatedActorSurfaceSwitchesBetweenTabs) {
   tabs::MockTabInterface tab_a;
   tabs::MockTabInterface tab_b;
 
   // 1. Actuate on Tab A.
   AddTabAndVerify(tab_a);
-  EXPECT_EQ(task_->GetLastActuatedTab(), &tab_a);
-  EXPECT_EQ(task_->GetLastActuatedTabHandle().raw_value(),
-            tab_a.GetHandle().raw_value());
+  EXPECT_EQ(task_->GetLastActuatedActorSurface(),
+            ActorSurfaceHandle::From(tab_a.GetHandle()));
 
   // 2. Actuate on Tab B.
   AddTabAndVerify(tab_b);
-  EXPECT_EQ(task_->GetLastActuatedTab(), &tab_b);
-  EXPECT_EQ(task_->GetLastActuatedTabHandle().raw_value(),
-            tab_b.GetHandle().raw_value());
+  EXPECT_EQ(task_->GetLastActuatedActorSurface(),
+            ActorSurfaceHandle::From(tab_b.GetHandle()));
 
   // 3. Actuate on Tab A again (which is already controlled).
   AddTabToTask(tab_a, *task_);
-  EXPECT_EQ(task_->GetLastActuatedTab(), &tab_a);
-  EXPECT_EQ(task_->GetLastActuatedTabHandle().raw_value(),
-            tab_a.GetHandle().raw_value());
+  EXPECT_EQ(task_->GetLastActuatedActorSurface(),
+            ActorSurfaceHandle::From(tab_a.GetHandle()));
 
   // 4. Stop task; the last actuated tab (Tab A) is preserved.
   ExpectStopNotification(ActorTask::State::kFinished);
@@ -704,10 +921,9 @@ TEST_F(ActorTaskTest, GetLastActuatedTabSwitchesBetweenTabs) {
   ExpectTabRemovedNotification(tab_b.GetHandle());
   task_->Stop(ActorTask::StoppedReason::kTaskComplete);
 
-  EXPECT_TRUE(task_->GetTabs().empty());
-  EXPECT_EQ(task_->GetLastActuatedTab(), &tab_a);
-  EXPECT_EQ(task_->GetLastActuatedTabHandle().raw_value(),
-            tab_a.GetHandle().raw_value());
+  EXPECT_TRUE(task_->GetActorSurfaces().empty());
+  EXPECT_EQ(task_->GetLastActuatedActorSurface(),
+            ActorSurfaceHandle::From(tab_a.GetHandle()));
 }
 
 TEST_F(ActorTaskTest, AdditionalTabObservations) {
@@ -805,15 +1021,79 @@ TEST_F(ActorTaskTest, ResumeEdgeCases) {
 }
 
 TEST_F(ActorTaskTest, InterruptEdgeCases) {
-  // Interrupt when not active (e.g., Created is not Acting/Reflecting) has no
-  // effect.
-  ExpectState(ActorTask::State::kCreated);
-  task_->Interrupt();
-  ExpectState(ActorTask::State::kCreated);
-
   // Uninterrupt when not waiting has no effect.
+  ExpectState(ActorTask::State::kCreated);
   task_->Uninterrupt(ActorTask::State::kActing);
   ExpectState(ActorTask::State::kCreated);
+
+  // Interrupting from kCreated (e.g., a first-turn elicitation before any
+  // actions run) transitions to kWaitingOnUser and can be uninterrupted.
+  ExpectStateChangeNotification(ActorTask::State::kWaitingOnUser);
+  task_->Interrupt(/*retain_user_control=*/false,
+                   ActorTask::InterruptReason::kWaitingUserConfirmation);
+  ExpectState(ActorTask::State::kWaitingOnUser);
+
+  ExpectStateChangeNotification(ActorTask::State::kReflecting);
+  task_->Uninterrupt(ActorTask::State::kReflecting);
+  ExpectState(ActorTask::State::kReflecting);
+
+  // Interrupt when paused or stopped has no effect.
+  ExpectStateChangeNotification(ActorTask::State::kPausedByUser);
+  task_->Pause(/*from_actor=*/false);
+  ExpectState(ActorTask::State::kPausedByUser);
+  task_->Interrupt();
+  ExpectState(ActorTask::State::kPausedByUser);
+
+  ExpectStopNotification(ActorTask::State::kFinished);
+  task_->Stop(ActorTask::StoppedReason::kTaskComplete);
+  ExpectState(ActorTask::State::kFinished);
+  task_->Interrupt();
+  ExpectState(ActorTask::State::kFinished);
+}
+
+TEST_F(ActorTaskTest, UninterruptDefaultsToReflectingWhenIdle) {
+  task_->SetState(ActorTask::State::kReflecting);
+  ASSERT_FALSE(task_->GetExecutionEngine().IsExecutingActCall());
+
+  ExpectStateChangeNotification(ActorTask::State::kWaitingOnUser);
+  task_->Interrupt(/*retain_user_control=*/false,
+                   ActorTask::InterruptReason::kWaitingUserConfirmation);
+  ExpectState(ActorTask::State::kWaitingOnUser);
+
+  ExpectStateChangeNotification(ActorTask::State::kReflecting);
+  task_->Uninterrupt(std::nullopt);
+  ExpectState(ActorTask::State::kReflecting);
+  EXPECT_EQ(task_->GetInterruptReason(), std::nullopt);
+}
+
+TEST_F(ActorTaskTest, UninterruptDefaultsToActingDuringActCall) {
+  std::vector<std::unique_ptr<ToolRequest>> actions;
+  base::test::TestFuture<DeprecatedToolCallback> on_invoke_future;
+  actions.push_back(std::make_unique<FakeToolRequest>(
+      base::BindLambdaForTesting([&](DeprecatedToolCallback callback) {
+        on_invoke_future.SetValue(std::move(callback));
+      }),
+      /*on_destroy=*/base::DoNothing()));
+
+  ActResultFuture future;
+  task_->Act(std::move(actions), future.GetCallback());
+  ASSERT_TRUE(on_invoke_future.Wait());
+  ASSERT_TRUE(task_->GetExecutionEngine().IsExecutingActCall());
+
+  ExpectStateChangeNotification(ActorTask::State::kWaitingOnUser);
+  task_->Interrupt(/*retain_user_control=*/false,
+                   ActorTask::InterruptReason::kWaitingUserConfirmation);
+  ExpectState(ActorTask::State::kWaitingOnUser);
+
+  ExpectStateChangeNotification(ActorTask::State::kActing);
+  task_->Uninterrupt(std::nullopt);
+  ExpectState(ActorTask::State::kActing);
+  EXPECT_EQ(task_->GetInterruptReason(), std::nullopt);
+
+  ExpectStateChangeNotification(ActorTask::State::kReflecting);
+  std::move(on_invoke_future.Take()).Run(MakeOkResult());
+  ASSERT_TRUE(future.Wait());
+  ExpectState(ActorTask::State::kReflecting);
 }
 
 TEST_F(ActorTaskTest, MultipleActions) {
@@ -1147,13 +1427,16 @@ TEST_F(ActorTaskCompletionMetricsTest,
 TEST_F(ActorTaskTest, AddTab_RejectsNonExistentTab) {
   tabs::TabHandle non_existent_handle(99999);
   base::test::TestFuture<mojom::ActionResultPtr> add_tab_future;
-  task_->AddTab(non_existent_handle, /*stop_task_on_detach=*/true,
-                add_tab_future.GetCallback());
+  task_->AddActorSurface(ActorSurfaceHandle::From(non_existent_handle),
+                         /*stop_task_on_detach=*/true,
+                         add_tab_future.GetCallback());
   auto result = add_tab_future.Take();
   ASSERT_TRUE(result);
   EXPECT_EQ(result->code, mojom::ActionResultCode::kTabWentAway);
-  EXPECT_FALSE(task_->HasTab(non_existent_handle));
-  EXPECT_FALSE(task_->GetTabs().contains(non_existent_handle));
+  EXPECT_FALSE(
+      task_->HasActorSurface(ActorSurfaceHandle::From(non_existent_handle)));
+  EXPECT_FALSE(task_->GetActorSurfaces().contains(
+      ActorSurfaceHandle::From(non_existent_handle)));
 }
 
 TEST_F(ActorTaskTest, AddTab_RejectsCrossProfileTab) {
@@ -1161,15 +1444,18 @@ TEST_F(ActorTaskTest, AddTab_RejectsCrossProfileTab) {
       CreateCrossProfileMockTab();
 
   base::test::TestFuture<mojom::ActionResultPtr> add_tab_future;
-  task_->AddTab(cross_profile_tab->GetHandle(), /*stop_task_on_detach=*/true,
-                add_tab_future.GetCallback());
+  task_->AddActorSurface(
+      ActorSurfaceHandle::From(cross_profile_tab->GetHandle()),
+      /*stop_task_on_detach=*/true, add_tab_future.GetCallback());
   auto result = add_tab_future.Take();
   ASSERT_TRUE(result);
   // The tab has no surface in this task's profile, so it can't be added and is
   // reported as gone.
   EXPECT_EQ(result->code, mojom::ActionResultCode::kTabWentAway);
-  EXPECT_FALSE(task_->HasTab(cross_profile_tab->GetHandle()));
-  EXPECT_FALSE(task_->GetTabs().contains(cross_profile_tab->GetHandle()));
+  EXPECT_FALSE(task_->HasActorSurface(
+      ActorSurfaceHandle::From(cross_profile_tab->GetHandle())));
+  EXPECT_FALSE(task_->GetActorSurfaces().contains(
+      ActorSurfaceHandle::From(cross_profile_tab->GetHandle())));
 }
 
 TEST_F(ActorTaskTest, AddTab_RejectsCrossProfileTabEvenWithNullContents) {
@@ -1179,15 +1465,18 @@ TEST_F(ActorTaskTest, AddTab_RejectsCrossProfileTabEvenWithNullContents) {
       .WillByDefault(::testing::Return(nullptr));
 
   base::test::TestFuture<mojom::ActionResultPtr> add_tab_future;
-  task_->AddTab(cross_profile_tab->GetHandle(), /*stop_task_on_detach=*/true,
-                add_tab_future.GetCallback());
+  task_->AddActorSurface(
+      ActorSurfaceHandle::From(cross_profile_tab->GetHandle()),
+      /*stop_task_on_detach=*/true, add_tab_future.GetCallback());
   auto result = add_tab_future.Take();
   ASSERT_TRUE(result);
   // The tab has no surface in this task's profile, so it can't be added and is
   // reported as gone.
   EXPECT_EQ(result->code, mojom::ActionResultCode::kTabWentAway);
-  EXPECT_FALSE(task_->HasTab(cross_profile_tab->GetHandle()));
-  EXPECT_FALSE(task_->GetTabs().contains(cross_profile_tab->GetHandle()));
+  EXPECT_FALSE(task_->HasActorSurface(
+      ActorSurfaceHandle::From(cross_profile_tab->GetHandle())));
+  EXPECT_FALSE(task_->GetActorSurfaces().contains(
+      ActorSurfaceHandle::From(cross_profile_tab->GetHandle())));
 }
 
 TEST_F(ActorTaskTest, AddActorSurface_RejectsNonExistentSurface) {
@@ -1235,19 +1524,21 @@ TEST_F(ActorTaskTest, AddActorSurface_RejectsCrossProfileSurface) {
   auto result = add_actor_surface_future.Take();
   ASSERT_TRUE(result);
   EXPECT_EQ(result->code, mojom::ActionResultCode::kActionTargetCrossProfile);
-  EXPECT_FALSE(task_->HasTab(cross_profile_tab->GetHandle()));
+  EXPECT_FALSE(task_->HasActorSurface(actor_surface_handle));
 }
 
-TEST_F(ActorTaskTest, ObserveTabOnce_RejectsNonExistentAndCrossProfileTab) {
+TEST_F(ActorTaskTest,
+       ObserveActorSurfaceOnce_RejectsNonExistentAndCrossProfileTab) {
   tabs::TabHandle non_existent_handle(99999);
-  task_->ObserveTabOnce(non_existent_handle);
+  task_->ObserveActorSurfaceOnce(ActorSurfaceHandle::From(non_existent_handle));
   EXPECT_FALSE(task_->GetLastActedActorSurfaces().contains(
       ActorSurfaceHandle::From(non_existent_handle)));
 
   std::unique_ptr<tabs::MockTabInterface> cross_profile_tab =
       CreateCrossProfileMockTab();
 
-  task_->ObserveTabOnce(cross_profile_tab->GetHandle());
+  task_->ObserveActorSurfaceOnce(
+      ActorSurfaceHandle::From(cross_profile_tab->GetHandle()));
   EXPECT_FALSE(task_->GetLastActedActorSurfaces().contains(
       ActorSurfaceHandle::From(cross_profile_tab->GetHandle())));
 }
@@ -1316,8 +1607,9 @@ TEST_F(ActorTaskSurfaceTest, SurfaceApis) {
               ::testing::UnorderedElementsAre(actor_surface_handle));
 }
 
-TEST_F(ActorTaskSurfaceTest, ObserveTabOnceThroughSurface) {
-  task_->ObserveTabOnce(mock_tab_.GetHandle());
+TEST_F(ActorTaskSurfaceTest, ObserveActorSurfaceOnceThroughSurface) {
+  task_->ObserveActorSurfaceOnce(
+      ActorSurfaceHandle::From(mock_tab_.GetHandle()));
   EXPECT_TRUE(registry().GetForTab(mock_tab_.GetHandle()));
   EXPECT_TRUE(web_contents_->IsBeingCaptured());
 
@@ -1521,9 +1813,11 @@ TEST_F(ActorTaskTest, AddTab_RejectsTabOwnedByAnotherActiveOrPausedTask) {
 
   EXPECT_EQ(AddTabAndGetCode(*second_task, tab.GetHandle()),
             mojom::ActionResultCode::kTabOwnedByAnotherTask);
-  EXPECT_FALSE(second_task->HasTab(tab.GetHandle()));
-  EXPECT_TRUE(second_task->GetTabs().empty());
-  EXPECT_EQ(second_task->GetLastActuatedTabHandle(), tabs::TabHandle::Null());
+  EXPECT_FALSE(
+      second_task->HasActorSurface(ActorSurfaceHandle::From(tab.GetHandle())));
+  EXPECT_TRUE(second_task->GetActorSurfaces().empty());
+  EXPECT_EQ(second_task->GetLastActuatedActorSurface().GetTabHandle(),
+            tabs::TabHandle::Null());
 
   ExpectStateChangeNotification(ActorTask::State::kPausedByActor);
   task_->Pause(/*from_actor=*/true);
@@ -1531,7 +1825,8 @@ TEST_F(ActorTaskTest, AddTab_RejectsTabOwnedByAnotherActiveOrPausedTask) {
 
   EXPECT_EQ(AddTabAndGetCode(*second_task, tab.GetHandle()),
             mojom::ActionResultCode::kTabOwnedByAnotherTask);
-  EXPECT_FALSE(second_task->HasTab(tab.GetHandle()));
+  EXPECT_FALSE(
+      second_task->HasActorSurface(ActorSurfaceHandle::From(tab.GetHandle())));
 }
 
 TEST_F(ActorTaskSurfaceTest,
@@ -1579,12 +1874,14 @@ TEST_F(ActorTaskTest, Act_RejectsTabOwnedByAnotherTaskOnTurn1AndTurn2) {
       mojom::ActionResultCode::kTabOwnedByAnotherTask);
   EXPECT_FALSE(turn1_invoked);
   EXPECT_EQ(second_task->GetState(), ActorTask::State::kCreated);
-  EXPECT_FALSE(second_task->HasTab(tab1.tab.GetHandle()));
+  EXPECT_FALSE(second_task->HasActorSurface(
+      ActorSurfaceHandle::From(tab1.tab.GetHandle())));
 
   EXPECT_EQ(ActOnTabAndGetCode(*second_task, tab2.tab.GetHandle()),
             mojom::ActionResultCode::kOk);
   EXPECT_EQ(second_task->GetState(), ActorTask::State::kReflecting);
-  EXPECT_TRUE(second_task->HasTab(tab2.tab.GetHandle()));
+  EXPECT_TRUE(second_task->HasActorSurface(
+      ActorSurfaceHandle::From(tab2.tab.GetHandle())));
 
   bool turn2_invoked = false;
   EXPECT_EQ(
@@ -1592,7 +1889,8 @@ TEST_F(ActorTaskTest, Act_RejectsTabOwnedByAnotherTaskOnTurn1AndTurn2) {
       mojom::ActionResultCode::kTabOwnedByAnotherTask);
   EXPECT_FALSE(turn2_invoked);
   EXPECT_EQ(second_task->GetState(), ActorTask::State::kReflecting);
-  EXPECT_FALSE(second_task->HasTab(tab1.tab.GetHandle()));
+  EXPECT_FALSE(second_task->HasActorSurface(
+      ActorSurfaceHandle::From(tab1.tab.GetHandle())));
 }
 
 TEST_F(ActorTaskTest, Pause_WhileAddingTabsInReflecting) {
@@ -1654,7 +1952,8 @@ TEST_F(ActorTaskTest, AddTab_SucceedsAfterOwningTaskRemovesTabOrStops) {
 
   EXPECT_EQ(AddTabAndGetCode(*second_task, tab.GetHandle()),
             mojom::ActionResultCode::kOk);
-  EXPECT_TRUE(second_task->HasTab(tab.GetHandle()));
+  EXPECT_TRUE(
+      second_task->HasActorSurface(ActorSurfaceHandle::From(tab.GetHandle())));
 
   ActorTask* third_task = CreateAdditionalTask();
   ASSERT_NE(third_task, nullptr);
@@ -1664,7 +1963,8 @@ TEST_F(ActorTaskTest, AddTab_SucceedsAfterOwningTaskRemovesTabOrStops) {
 
   EXPECT_EQ(AddTabAndGetCode(*third_task, tab.GetHandle()),
             mojom::ActionResultCode::kOk);
-  EXPECT_TRUE(third_task->HasTab(tab.GetHandle()));
+  EXPECT_TRUE(
+      third_task->HasActorSurface(ActorSurfaceHandle::From(tab.GetHandle())));
 }
 
 TEST_F(ActorTaskTest, Act_StaysActingWhenCallbackStartsAnotherAct) {
@@ -1728,12 +2028,14 @@ TEST_F(ActorTaskTest, Act_RemovesTabsOnCompletionWhenNotRetainingTabs) {
       base::BindLambdaForTesting(
           [&](std::vector<ToolResultWithLatencyInfo> results,
               TabObservationStrategy strategy) {
-            had_tab_in_callback = non_retaining_task->HasTab(tab_handle);
+            had_tab_in_callback = non_retaining_task->HasActorSurface(
+                ActorSurfaceHandle::From(tab_handle));
             act_future.GetCallback().Run(std::move(results),
                                          std::move(strategy));
           }));
   ASSERT_TRUE(on_invoke_future.Wait());
-  EXPECT_TRUE(non_retaining_task->IsActingOnTab(tab_handle));
+  EXPECT_TRUE(non_retaining_task->IsActingOnActorSurface(
+      ActorSurfaceHandle::From(tab_handle)));
   EXPECT_TRUE(web_contents->IsBeingCaptured());
   EXPECT_EQ(AddTabAndGetCode(*task_, tab_handle),
             mojom::ActionResultCode::kTabOwnedByAnotherTask);
@@ -1744,7 +2046,7 @@ TEST_F(ActorTaskTest, Act_RemovesTabsOnCompletionWhenNotRetainingTabs) {
             mojom::ActionResultCode::kOk);
   EXPECT_FALSE(had_tab_in_callback);
   EXPECT_EQ(non_retaining_task->GetState(), ActorTask::State::kReflecting);
-  EXPECT_TRUE(non_retaining_task->GetTabs().empty());
+  EXPECT_TRUE(non_retaining_task->GetActorSurfaces().empty());
   EXPECT_FALSE(web_contents->IsBeingCaptured());
 
   ExpectTabAddedNotification(tab_handle);
@@ -1782,7 +2084,7 @@ TEST_F(ActorTaskTest, Act_RemovesAddedTabsOnEarlyAddFailureWhenNotRetaining) {
   ASSERT_TRUE(act_future.Wait());
   EXPECT_EQ(act_future.Get()[0].tool_result.deprecated_action_result()->code,
             mojom::ActionResultCode::kTabOwnedByAnotherTask);
-  EXPECT_TRUE(non_retaining_task->GetTabs().empty());
+  EXPECT_TRUE(non_retaining_task->GetActorSurfaces().empty());
   EXPECT_FALSE(web_contents->IsBeingCaptured());
 }
 
@@ -1836,17 +2138,20 @@ TEST_F(ActorTaskTest, Pause_RemovesTabsWhenNotRetainingTabs) {
   ActResultFuture act_future;
   non_retaining_task->Act(std::move(actions), act_future.GetCallback());
   ASSERT_TRUE(on_invoke_future.Wait());
-  EXPECT_TRUE(non_retaining_task->HasTab(tab_handle));
+  EXPECT_TRUE(non_retaining_task->HasActorSurface(
+      ActorSurfaceHandle::From(tab_handle)));
 
   non_retaining_task->Pause(/*from_actor=*/true);
   ASSERT_TRUE(act_future.Wait());
   EXPECT_EQ(act_future.Get()[0].tool_result.deprecated_action_result()->code,
             mojom::ActionResultCode::kTaskPaused);
-  EXPECT_FALSE(non_retaining_task->HasTab(tab_handle));
+  EXPECT_FALSE(non_retaining_task->HasActorSurface(
+      ActorSurfaceHandle::From(tab_handle)));
   EXPECT_FALSE(web_contents->IsBeingCaptured());
 
   non_retaining_task->Resume();
-  EXPECT_FALSE(non_retaining_task->HasTab(tab_handle));
+  EXPECT_FALSE(non_retaining_task->HasActorSurface(
+      ActorSurfaceHandle::From(tab_handle)));
   EXPECT_FALSE(web_contents->IsBeingCaptured());
 }
 
@@ -1870,13 +2175,327 @@ TEST_F(ActorTaskTest, Pause_RemovesTabsBeingAddedWhenNotRetainingTabs) {
   ActResultFuture act_future;
   non_retaining_task->Act(std::move(actions), act_future.GetCallback());
   ASSERT_EQ(non_retaining_task->GetState(), ActorTask::State::kCreated);
-  ASSERT_TRUE(non_retaining_task->HasTab(tab_handle));
+  ASSERT_TRUE(non_retaining_task->HasActorSurface(
+      ActorSurfaceHandle::From(tab_handle)));
 
   non_retaining_task->Pause(/*from_actor=*/true);
   ASSERT_TRUE(act_future.Wait());
   EXPECT_EQ(act_future.Get()[0].tool_result.deprecated_action_result()->code,
             mojom::ActionResultCode::kTaskPaused);
-  EXPECT_FALSE(non_retaining_task->HasTab(tab_handle));
+  EXPECT_FALSE(non_retaining_task->HasActorSurface(
+      ActorSurfaceHandle::From(tab_handle)));
+}
+
+// Sets the flow logging feature state. Listed as the first base class of
+// `ActorTaskFlowLoggingTest` so that the feature state is set before
+// `ActorTaskTest` starts the `BrowserTaskEnvironment` threads.
+class WithFlowLoggingFeature {
+ protected:
+  explicit WithFlowLoggingFeature(bool enabled) {
+    if (enabled) {
+      feature_list_.InitAndEnableFeature(
+          browser_actuator::kBrowserActuatorFlowLogging);
+    } else {
+      feature_list_.InitWithFeatures(
+          {browser_actuator::kBrowserActuator},
+          {browser_actuator::kBrowserActuatorFlowLogging});
+    }
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+class ActorTaskFlowLoggingTest : private WithFlowLoggingFeature,
+                                 public ActorTaskTest {
+ public:
+  ActorTaskFlowLoggingTest() : ActorTaskFlowLoggingTest(/*enabled=*/true) {}
+
+ protected:
+  explicit ActorTaskFlowLoggingTest(bool enabled)
+      : WithFlowLoggingFeature(enabled) {}
+};
+
+class ActorTaskFlowLoggingDisabledTest : public ActorTaskFlowLoggingTest {
+ public:
+  ActorTaskFlowLoggingDisabledTest()
+      : ActorTaskFlowLoggingTest(/*enabled=*/false) {}
+};
+
+TEST_F(ActorTaskFlowLoggingTest, NonBrowserActuatorTaskHasNoFlowLogger) {
+  FlowRecorder recorder;
+
+  for (TaskSourceInfo::Client client :
+       {TaskSourceInfo::Client::kGlic, TaskSourceInfo::Client::kTtc,
+        TaskSourceInfo::Client::kTest}) {
+    ActorTask& task = CreateTaskWithFlowLogging(TaskSourceInfo(client, "id"),
+                                                recorder.GetSink());
+    EXPECT_EQ(task.flow_logger(), nullptr);
+    ActorKeyedService::Get(profile_.get())
+        ->StopTask(task.id(), ActorTask::StoppedReason::kTaskComplete);
+  }
+  EXPECT_TRUE(recorder.batches().empty());
+}
+
+TEST_F(ActorTaskFlowLoggingDisabledTest,
+       BrowserActuatorTaskHasNoFlowLoggerWhenFlowLoggingOff) {
+  FlowRecorder recorder;
+  ActorTask& task =
+      CreateTaskWithFlowLogging(BrowserActuatorSource(), recorder.GetSink());
+  EXPECT_EQ(task.flow_logger(), nullptr);
+
+  ActorKeyedService::Get(profile_.get())
+      ->StopTask(task.id(), ActorTask::StoppedReason::kTaskComplete);
+  EXPECT_TRUE(recorder.batches().empty());
+}
+
+TEST_F(ActorTaskFlowLoggingTest,
+       BrowserActuatorTaskLogsPauseResumeAndBrowserStop) {
+  FlowRecorder recorder;
+  ActorTask& task =
+      CreateTaskWithFlowLogging(BrowserActuatorSource(), recorder.GetSink());
+  ASSERT_NE(task.flow_logger(), nullptr);
+
+  task.Pause(/*from_actor=*/false);
+  ASSERT_EQ(recorder.batches().size(), 1u);
+  EXPECT_EQ(recorder.batches()[0].session_id, kFlowSessionId);
+  EXPECT_EQ(recorder.batches()[0].task_id, task.id().value());
+  EXPECT_THAT(
+      recorder.flow(0).steps(),
+      ElementsAre(AllOf(HasType(Step::ACTUATION_TURN_FLOW_START),
+                        HasTurnIndex(0), HasTaskStepIndex(1)),
+                  AllOf(HasType(Step::ACTUATION_TURN_TASK_PAUSED_BY_USER),
+                        HasTaskStepIndex(1))));
+
+  task.Resume();
+  ActorKeyedService::Get(profile_.get())
+      ->StopTask(task.id(), ActorTask::StoppedReason::kTabDetached);
+
+  ASSERT_EQ(recorder.batches().size(), 2u);
+  EXPECT_EQ(recorder.batches()[1].session_id, kFlowSessionId);
+  EXPECT_THAT(
+      recorder.flow(1).steps(),
+      ElementsAre(
+          AllOf(HasType(Step::ACTUATION_TURN_FLOW_START), HasTaskStepIndex(2)),
+          HasType(Step::ACTUATION_TURN_TASK_RESUMED_BY_USER),
+          AllOf(HasType(Step::ACTUATION_TURN_TASK_STOPPED_BY_USER),
+                HasTaskDisposition(ActuationTurnMetadata::BROWSER_STOP))));
+}
+
+TEST_F(ActorTaskFlowLoggingTest,
+       BrowserActuatorTaskLogsFailedWithUnknownReason) {
+  FlowRecorder recorder;
+  ActorTask& task =
+      CreateTaskWithFlowLogging(BrowserActuatorSource(), recorder.GetSink(),
+                                /*initial_turn_index=*/2);
+
+  ActorKeyedService::Get(profile_.get())
+      ->StopTask(task.id(), ActorTask::StoppedReason::kChromeFailure);
+
+  ASSERT_EQ(recorder.batches().size(), 1u);
+  EXPECT_THAT(
+      recorder.flow(0).steps(),
+      ElementsAre(
+          AllOf(HasType(Step::ACTUATION_TURN_FLOW_START), HasTurnIndex(2),
+                HasTaskStepIndex(1)),
+          AllOf(HasType(Step::ACTUATION_TURN_FAILED), HasTurnIndex(2),
+                HasTaskStepIndex(1),
+                HasFailureReason(ActuationTurnMetadata::UNKNOWN_FAILURE_REASON),
+                HasFailureCode("UNKNOWN"))));
+}
+
+TEST_F(ActorTaskFlowLoggingTest, BrowserActuatorTaskLogsTimeoutAsFailure) {
+  FlowRecorder recorder;
+  ActorTask& task =
+      CreateTaskWithFlowLogging(BrowserActuatorSource(), recorder.GetSink());
+
+  ActorKeyedService::Get(profile_.get())
+      ->StopTask(task.id(), ActorTask::StoppedReason::kTimeout);
+
+  ASSERT_EQ(recorder.batches().size(), 1u);
+  EXPECT_THAT(
+      recorder.flow(0).steps(),
+      ElementsAre(
+          AllOf(HasType(Step::ACTUATION_TURN_FLOW_START), HasTurnIndex(0),
+                HasTaskStepIndex(1)),
+          AllOf(HasType(Step::ACTUATION_TURN_FAILED), HasTurnIndex(0),
+                HasTaskStepIndex(1),
+                HasFailureReason(ActuationTurnMetadata::UNKNOWN_FAILURE_REASON),
+                HasFailureCode("UNKNOWN"))));
+}
+
+TEST_F(ActorTaskFlowLoggingTest,
+       BrowserActuatorTaskLogsCompletedOnTaskComplete) {
+  FlowRecorder recorder;
+  ActorTask& task =
+      CreateTaskWithFlowLogging(BrowserActuatorSource(), recorder.GetSink());
+
+  ActorKeyedService::Get(profile_.get())
+      ->StopTask(task.id(), ActorTask::StoppedReason::kTaskComplete);
+
+  ASSERT_EQ(recorder.batches().size(), 1u);
+  EXPECT_THAT(
+      recorder.flow(0).steps(),
+      ElementsAre(
+          AllOf(HasType(Step::ACTUATION_TURN_FLOW_START), HasTurnIndex(0),
+                HasTaskStepIndex(1)),
+          AllOf(HasType(Step::ACTUATION_TURN_TASK_COMPLETED_RESPONSE_RECEIVED),
+                HasTurnIndex(0), HasTaskStepIndex(1))));
+}
+
+TEST_F(ActorTaskFlowLoggingTest,
+       BrowserActuatorTaskActorPauseAndResumeEmitNoPauseFlow) {
+  FlowRecorder recorder;
+  ActorTask& task =
+      CreateTaskWithFlowLogging(BrowserActuatorSource(), recorder.GetSink());
+
+  task.Pause(/*from_actor=*/true);
+  EXPECT_TRUE(recorder.batches().empty());
+
+  task.Resume();
+  EXPECT_TRUE(recorder.batches().empty());
+
+  ActorKeyedService::Get(profile_.get())
+      ->StopTask(task.id(), ActorTask::StoppedReason::kTaskComplete);
+  ASSERT_EQ(recorder.batches().size(), 1u);
+  EXPECT_THAT(
+      recorder.flow(0).steps(),
+      ElementsAre(
+          AllOf(HasType(Step::ACTUATION_TURN_FLOW_START), HasTaskStepIndex(1)),
+          AllOf(HasType(Step::ACTUATION_TURN_TASK_COMPLETED_RESPONSE_RECEIVED),
+                HasTaskStepIndex(1))));
+}
+
+TEST_F(ActorTaskFlowLoggingTest,
+       BrowserActuatorTaskLogsStopDispositionsAndPausedStop) {
+  const struct {
+    ActorTask::StoppedReason reason;
+    ActuationTurnMetadata::TaskDisposition expected_disposition;
+  } kCases[] = {
+      {ActorTask::StoppedReason::kStoppedByUser,
+       ActuationTurnMetadata::USER_STOP_BUTTON},
+      {ActorTask::StoppedReason::kUserStartedNewChat,
+       ActuationTurnMetadata::USER_START_NEW_CHAT},
+      {ActorTask::StoppedReason::kUserLoadedPreviousChat,
+       ActuationTurnMetadata::USER_SWITCH_TO_PREVIOUS_CHAT},
+      {ActorTask::StoppedReason::kUserNavigatedAway,
+       ActuationTurnMetadata::BROWSER_STOP},
+      {ActorTask::StoppedReason::kShutdown,
+       ActuationTurnMetadata::BROWSER_STOP},
+  };
+
+  for (const auto& test_case : kCases) {
+    FlowRecorder recorder;
+    ActorTask& task =
+        CreateTaskWithFlowLogging(BrowserActuatorSource(), recorder.GetSink());
+    ActorKeyedService::Get(profile_.get())
+        ->StopTask(task.id(), test_case.reason);
+    ASSERT_EQ(recorder.batches().size(), 1u);
+    EXPECT_THAT(
+        recorder.flow(0).steps(),
+        ElementsAre(AllOf(HasType(Step::ACTUATION_TURN_FLOW_START),
+                          HasTaskStepIndex(1)),
+                    AllOf(HasType(Step::ACTUATION_TURN_TASK_STOPPED_BY_USER),
+                          HasTaskDisposition(test_case.expected_disposition),
+                          HasTaskStepIndex(1))));
+  }
+
+  // Stopping a user-paused task emits the stop disposition after the pause.
+  FlowRecorder paused_recorder;
+  ActorTask& paused_task = CreateTaskWithFlowLogging(BrowserActuatorSource(),
+                                                     paused_recorder.GetSink());
+  paused_task.Pause(/*from_actor=*/false);
+  ASSERT_EQ(paused_recorder.batches().size(), 1u);
+  ActorKeyedService::Get(profile_.get())
+      ->StopTask(paused_task.id(), ActorTask::StoppedReason::kStoppedByUser);
+  ASSERT_EQ(paused_recorder.batches().size(), 2u);
+  EXPECT_THAT(paused_recorder.flow(1).steps(),
+              ElementsAre(AllOf(
+                  HasType(Step::ACTUATION_TURN_TASK_STOPPED_BY_USER),
+                  HasTaskDisposition(ActuationTurnMetadata::USER_STOP_BUTTON),
+                  HasTaskStepIndex(1))));
+}
+
+TEST_F(ActorTaskFlowLoggingTest, BrowserActuatorTaskLogsRepeatedUserPauseOnce) {
+  FlowRecorder recorder;
+  ActorTask& task =
+      CreateTaskWithFlowLogging(BrowserActuatorSource(), recorder.GetSink());
+
+  task.Pause(/*from_actor=*/false);
+  ASSERT_EQ(recorder.batches().size(), 1u);
+
+  // A second user pause does not change the state, so it logs no step.
+  task.Pause(/*from_actor=*/false);
+  EXPECT_EQ(task.GetState(), ActorTask::State::kPausedByUser);
+  ASSERT_EQ(recorder.batches().size(), 1u);
+  EXPECT_THAT(
+      recorder.flow(0).steps(),
+      ElementsAre(
+          AllOf(HasType(Step::ACTUATION_TURN_FLOW_START), HasTaskStepIndex(1)),
+          AllOf(HasType(Step::ACTUATION_TURN_TASK_PAUSED_BY_USER),
+                HasTaskStepIndex(1))));
+}
+
+TEST_F(ActorTaskFlowLoggingTest,
+       BrowserActuatorTaskInterruptAndUninterruptEmitNoPauseOrResume) {
+  FlowRecorder recorder;
+  ActorTask& task =
+      CreateTaskWithFlowLogging(BrowserActuatorSource(), recorder.GetSink());
+
+  task.Interrupt(/*retain_user_control=*/false,
+                 ActorTask::InterruptReason::kWaitingUserInput);
+  EXPECT_EQ(task.GetState(), ActorTask::State::kWaitingOnUser);
+  EXPECT_TRUE(recorder.batches().empty());
+
+  task.Uninterrupt(ActorTask::State::kActing);
+  EXPECT_EQ(task.GetState(), ActorTask::State::kActing);
+  EXPECT_TRUE(recorder.batches().empty());
+
+  task.Interrupt(/*retain_user_control=*/true,
+                 ActorTask::InterruptReason::kWaitingUserTakeOver);
+  task.Uninterrupt(ActorTask::State::kReflecting);
+  EXPECT_EQ(task.GetState(), ActorTask::State::kReflecting);
+  EXPECT_TRUE(recorder.batches().empty());
+
+  ActorKeyedService::Get(profile_.get())
+      ->StopTask(task.id(), ActorTask::StoppedReason::kTaskComplete);
+  ASSERT_EQ(recorder.batches().size(), 1u);
+  EXPECT_THAT(
+      recorder.flow(0).steps(),
+      ElementsAre(
+          AllOf(HasType(Step::ACTUATION_TURN_FLOW_START), HasTaskStepIndex(1)),
+          AllOf(HasType(Step::ACTUATION_TURN_TASK_COMPLETED_RESPONSE_RECEIVED),
+                HasTaskStepIndex(1))));
+}
+
+TEST_F(ActorTaskFlowLoggingTest, BrowserActuatorTaskActEmitsNoResume) {
+  FlowRecorder recorder;
+  ActorTask& task =
+      CreateTaskWithFlowLogging(BrowserActuatorSource(), recorder.GetSink());
+  ASSERT_EQ(task.GetState(), ActorTask::State::kCreated);
+
+  // `Act()` moves the task from kCreated to kActing, then to kReflecting.
+  std::vector<std::unique_ptr<ToolRequest>> actions;
+  actions.push_back(std::make_unique<FakeToolRequest>(
+      base::BindLambdaForTesting([](DeprecatedToolCallback callback) {
+        std::move(callback).Run(MakeOkResult());
+      }),
+      /*on_destroy=*/base::DoNothing()));
+  ActResultFuture future;
+  task.Act(std::move(actions), future.GetCallback());
+  ASSERT_TRUE(future.Wait());
+  EXPECT_EQ(task.GetState(), ActorTask::State::kReflecting);
+  EXPECT_TRUE(recorder.batches().empty());
+
+  ActorKeyedService::Get(profile_.get())
+      ->StopTask(task.id(), ActorTask::StoppedReason::kTaskComplete);
+  ASSERT_EQ(recorder.batches().size(), 1u);
+  EXPECT_THAT(
+      recorder.flow(0).steps(),
+      ElementsAre(
+          AllOf(HasType(Step::ACTUATION_TURN_FLOW_START), HasTaskStepIndex(1)),
+          AllOf(HasType(Step::ACTUATION_TURN_TASK_COMPLETED_RESPONSE_RECEIVED),
+                HasTaskStepIndex(1))));
 }
 
 }  // namespace

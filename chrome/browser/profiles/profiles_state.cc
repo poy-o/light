@@ -4,6 +4,9 @@
 
 #include "chrome/browser/profiles/profiles_state.h"
 
+#include <algorithm>
+#include <string>
+
 #include "base/check.h"
 #include "base/check_op.h"
 #include "base/command_line.h"
@@ -12,6 +15,7 @@
 #include "base/files/file_util.h"
 #include "base/logging.h"
 #include "base/not_fatal_until.h"
+#include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "build/build_config.h"
 #include "build/chromeos_buildflags.h"
@@ -40,6 +44,8 @@
 
 #if BUILDFLAG(IS_ANDROID)
 #include "base/android/shared_preferences/shared_preferences_manager.h"
+#include "base/json/values_util.h"
+#include "base/values.h"
 #include "chrome/browser/flags/android/chrome_feature_list.h"
 #include "chrome/browser/preferences/android/chrome_shared_preferences.h"
 #else
@@ -53,7 +59,6 @@
 #include "chromeos/ash/components/login/login_state/login_state.h"
 #include "chromeos/components/kiosk/kiosk_utils.h"
 #else
-#include <algorithm>
 #include <optional>
 #include <string_view>
 
@@ -88,6 +93,24 @@ bool IsMultipleProfilesEnabled() {
 #endif
 }
 
+#if BUILDFLAG(IS_ANDROID)
+bool IsProfileDirectoryEphemeralOrDeleted(const PrefService& local_state,
+                                          const base::FilePath& base_name) {
+  if (base_name.value() == chrome::kInitialProfile) {
+    return false;
+  }
+  if (const base::DictValue* entry =
+          local_state.GetDict(prefs::kProfileAttributes)
+              .FindDict(base_name.AsUTF8Unsafe());
+      entry && entry->FindBool(ProfileAttributesEntry::kProfileIsEphemeral)
+                   .value_or(false)) {
+    return true;
+  }
+  return std::ranges::contains(local_state.GetList(prefs::kProfilesDeleted),
+                               base::FilePathToValue(base_name));
+}
+#endif
+
 base::FilePath GetDefaultProfileDir(const base::FilePath& user_data_dir) {
   base::FilePath default_profile_dir(user_data_dir);
   default_profile_dir =
@@ -96,31 +119,65 @@ base::FilePath GetDefaultProfileDir(const base::FilePath& user_data_dir) {
 }
 
 base::FilePath GetLastUsedProfileBaseName(const PrefService& local_state) {
-  const base::FilePath initial_profile =
-      base::FilePath::FromASCII(chrome::kInitialProfile);
   base::FilePath base_name = local_state.GetFilePath(prefs::kProfileLastUsed);
   if (base_name.empty() || base_name.value() == chrome::kSystemProfileDir) {
-    return initial_profile;
+    return base::FilePath::FromASCII(chrome::kInitialProfile);
   }
-
-#if BUILDFLAG(IS_ANDROID)
-  // With AndroidMultiprofile, the startup profile is chosen from this value, so
-  // require a `ProfileAttributesStorage` entry. This also rejects deleted
-  // profiles and values that are not profile directory names, such as "..".
-  if (IsMultipleProfilesEnabled() &&
-      !DoesProfileExist(local_state, base_name)) {
-    return initial_profile;
-  }
-#endif
-
   return base_name;
 }
 
+#if BUILDFLAG(IS_ANDROID)
+base::FilePath GetLastUsedProfileBaseNameForStartup(
+    const PrefService& local_state) {
+  const base::FilePath initial_profile =
+      base::FilePath::FromASCII(chrome::kInitialProfile);
+  if (!IsMultipleProfilesEnabled()) {
+    return initial_profile;
+  }
+  base::FilePath base_name = GetLastUsedProfileBaseName(local_state);
+  // The startup profile is chosen from this value, so require a
+  // `ProfileAttributesStorage` entry and reject secondary profiles that are
+  // ephemeral or deleted. Values that are not profile directory names, such as
+  // "..", are also rejected since they have no entry.
+  if (!DoesProfileExist(local_state, base_name) ||
+      IsProfileDirectoryEphemeralOrDeleted(local_state, base_name)) {
+    return initial_profile;
+  }
+  return base_name;
+}
+
+bool ReconcileLastUsedProfileForAndroidStartup(
+    const base::FilePath& startup_profile,
+    const base::FilePath& command_line_profile) {
+  if (!command_line_profile.empty() &&
+      command_line_profile == startup_profile) {
+    SetLastUsedProfile(startup_profile);
+    return true;
+  }
+
+  PrefService* local_state = g_browser_process->local_state();
+  CHECK(local_state);
+  if (GetLastUsedProfileBaseName(*local_state) != startup_profile) {
+    SetLastUsedProfile(startup_profile);
+  }
+  return false;
+}
+#endif
+
 bool IsValidProfileDirectoryName(const base::FilePath& base_name) {
-  return !base_name.empty() && !base_name.IsAbsolute() &&
-         !base_name.EndsWithSeparator() && !base_name.ReferencesParent() &&
-         base_name.BaseName() == base_name &&
-         base_name.value() != base::FilePath::kCurrentDirectory;
+  if (base_name.empty() || base_name.IsAbsolute() ||
+      base_name.EndsWithSeparator() || base_name.ReferencesParent() ||
+      base_name.BaseName() != base_name ||
+      base_name.value() == base::FilePath::kCurrentDirectory) {
+    return false;
+  }
+  // Require a lossless UTF-8 round-trip so the name can be used as a Local
+  // State dictionary key without collapsing to empty (e.g., invalid bytes for
+  // the current POSIX locale) or changing code units (e.g., unpaired UTF-16
+  // surrogates on Windows).
+  const std::string utf8 = base_name.AsUTF8Unsafe();
+  return !utf8.empty() && base::IsStringUTF8AllowingNoncharacters(utf8) &&
+         base::FilePath::FromUTF8Unsafe(utf8).value() == base_name.value();
 }
 
 base::FilePath GetProfileDirFromCommandLine(
@@ -186,8 +243,10 @@ void SetLastUsedProfile(const base::FilePath& profile_dir) {
   // whose base name `StartupData` writes at startup.
   if (IsMultipleProfilesEnabled()) {
     // Record the profile that Chrome will start with, which falls back to the
-    // initial profile if `profile_dir` isn't a known profile.
-    WriteLastUsedProfileBaseName(GetLastUsedProfileBaseName(*local_state));
+    // initial profile if `profile_dir` isn't a known profile or is an
+    // ephemeral/deleted secondary profile.
+    WriteLastUsedProfileBaseName(
+        GetLastUsedProfileBaseNameForStartup(*local_state));
   }
 #endif
 }

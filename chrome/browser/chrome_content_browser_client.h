@@ -55,6 +55,7 @@
 #include "services/network/public/mojom/network_context.mojom.h"
 #include "services/network/public/mojom/url_loader_factory.mojom.h"
 #include "third_party/blink/public/common/tokens/tokens.h"
+#include "third_party/blink/public/mojom/choosers/file_chooser.mojom-forward.h"
 #include "third_party/blink/public/mojom/on_device_translation/translation_manager.mojom-forward.h"
 #include "third_party/blink/public/mojom/worker/shared_worker_info.mojom.h"
 #include "third_party/blink/public/public_buildflags.h"
@@ -180,6 +181,13 @@ class ChromeContentBrowserClient : public content::ContentBrowserClient {
   GetPopupNavigationDelegateFactoryForTesting();
 
   ChromeContentBrowserClient();
+#if BUILDFLAG(IS_WIN)
+  // `launched_from_main_dll_loader` is true when the process was launched via
+  // `MainDllLoader` (`ChromeMain()` in `chrome.dll`), where `chrome.dll`,
+  // `chrome_elf.dll`, and optionally `chrome_renderer.dll` exist as separate
+  // DLLs rather than a monolithic test/fuzzer binary.
+  explicit ChromeContentBrowserClient(bool launched_from_main_dll_loader);
+#endif
 
   ChromeContentBrowserClient(const ChromeContentBrowserClient&) = delete;
   ChromeContentBrowserClient& operator=(const ChromeContentBrowserClient&) =
@@ -274,8 +282,7 @@ class ChromeContentBrowserClient : public content::ContentBrowserClient {
       std::vector<std::string>* additional_schemes) override;
   network::mojom::IPAddressSpace DetermineAddressSpaceFromURL(
       const GURL& url) override;
-  void LogWebUIUsage(
-      std::variant<content::WebUI*, GURL> webui_variant) override;
+  void LogWebUIUsage(const GURL& web_ui_url, content::WebUI* web_ui) override;
   bool IsWebUIAllowedToMakeNetworkRequests(const url::Origin& origin) override;
   bool ShouldAllowMojoJsBindingsForFrame(
       content::RenderFrameHost& render_frame_host) override;
@@ -338,7 +345,6 @@ class ChromeContentBrowserClient : public content::ContentBrowserClient {
   bool ShouldUrlUseApplicationIsolationLevel(
       content::BrowserContext* browser_context,
       const GURL& url) override;
-  bool IsInitialWebUIURL(const GURL& url) override;
   bool IsTopChromeWebUIURL(const GURL& url) override;
   bool IsMultiCaptureAllowed(
       content::RenderFrameHost* render_frame_host) override;
@@ -983,6 +989,12 @@ class ChromeContentBrowserClient : public content::ContentBrowserClient {
   bool IsDragAllowedByPolicy(const content::ClipboardEndpoint& source,
                              const content::DropData& drop_data) override;
 
+  void CheckFileChooserFilesAllowedByPolicy(
+      content::RenderFrameHost* render_frame_host,
+      std::vector<blink::mojom::FileChooserFileInfoPtr> files,
+      blink::mojom::FileChooserParams_Mode mode,
+      CheckFileChooserFilesAllowedCallback callback) override;
+
 #if BUILDFLAG(ENABLE_VR)
   content::XrIntegrationClient* GetXrIntegrationClient() override;
 #endif
@@ -1478,6 +1490,11 @@ class ChromeContentBrowserClient : public content::ContentBrowserClient {
   std::unique_ptr<MainThreadStackSamplingProfiler> sampling_profiler_;
 
 #if BUILDFLAG(IS_WIN)
+  // True when the process was launched via `MainDllLoader` (`ChromeMain()` in
+  // `chrome.dll`) rather than a monolithic test/fuzzer binary. Immutable after
+  // construction so `PreSpawnChild()` can safely read it on the
+  // PROCESS_LAUNCHER thread while UI-thread methods also read it.
+  const bool launched_from_main_dll_loader_ = false;
   std::unique_ptr<WindowsSystemTracingClient> windows_system_tracing_client_;
 #endif
 

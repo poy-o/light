@@ -15,6 +15,8 @@
 #include "ash/app_list/views/app_list_view.h"
 #include "ash/app_list/views/paged_apps_grid_view.h"
 #include "ash/public/cpp/shell_window_ids.h"
+#include "ash/shelf/hotseat_widget.h"
+#include "ash/shelf/shelf_layout_manager.h"
 #include "ash/shell.h"
 #include "ash/test/ash_test_base.h"
 #include "ash/wm/tablet_mode/tablet_mode_controller.h"
@@ -27,6 +29,7 @@
 #include "ui/aura/window.h"
 #include "ui/aura/window_occlusion_tracker.h"
 #include "ui/display/display.h"
+#include "ui/display/screen.h"
 #include "ui/events/test/event_generator.h"
 #include "ui/gfx/scoped_animation_duration_scale_mode.h"
 

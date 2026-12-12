@@ -287,8 +287,7 @@ constexpr char kPreviewGaiaId[] = "preview_gaia";
   // No-op in catalog preview.
 }
 
-- (void)showWhatsNewWithPromosUIHandler:
-    (id<PromosManagerUIHandler>)promosUIHandler {
+- (void)showWhatsNewPromo {
   // No-op in catalog preview.
 }
 
@@ -402,6 +401,10 @@ constexpr char kPreviewGaiaId[] = "preview_gaia";
       // Not registered in `PromosManagerCoordinator` (`Test` is unit-test-only,
       // and `PostRestoreSignInFullscreen` / `DockingPromo` are legacy enum
       // values without coordinator handlers), so no catalog rows are shown.
+      NOTREACHED();
+    case promos_manager::Promo::DeferredFirstRun:
+      // Replays the First Run screens deferred in Local State, so it can't
+      // be previewed on its own and has no catalog row.
       NOTREACHED();
   }
 }

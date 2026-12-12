@@ -9,6 +9,8 @@
 
 #include <array>
 #include <memory>
+#include <optional>
+#include <ostream>
 #include <string>
 #include <string_view>
 
@@ -29,6 +31,7 @@
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "net/base/address_list.h"
 #include "net/base/features.h"
+#include "net/base/host_port_pair.h"
 #include "net/base/network_anonymization_key.h"
 #include "net/dns/mock_host_resolver.h"
 #include "net/socket/socket_test_util.h"
@@ -822,6 +825,27 @@ namespace {
 
 constexpr uint16_t kStunPort = 3478;
 
+constexpr uint16_t kRestrictedLocalhostPort = 5000;
+
+// `ip_address` is the IP address that `hostname` resolves to.
+P2PHostAndIPEndPoint MakeRemoteAddress(std::string_view hostname,
+                                       std::string_view ip_address,
+                                       uint16_t port) {
+  return P2PHostAndIPEndPoint(std::string(hostname),
+                              ParseAddress(std::string(ip_address), port));
+}
+
+P2PHostAndIPEndPoint MakeRemoteAddress(std::string_view hostname,
+                                       uint16_t port) {
+  return MakeRemoteAddress(hostname, kTestIpAddress1, port);
+}
+
+// Returns the `test_name` of a parameterized test case as its test name.
+template <typename TestCase>
+std::string TestCaseName(const testing::TestParamInfo<TestCase>& info) {
+  return std::string(info.param.test_name);
+}
+
 // Initializes a P2P TCP client socket for `dest` and expects it to be rejected
 // without attempting to connect.
 void InitAndExpectRejection(const P2PHostAndIPEndPoint& dest) {
@@ -904,6 +928,215 @@ void InitAndExpectConnection(const P2PHostAndIPEndPoint& dest,
 
 }  // namespace
 
+TEST(P2PSocketTcpBaseTest,
+     GetAllowedDestinationReturnsIpAddressWithoutHostname) {
+  EXPECT_EQ(P2PSocketTcpBase::GetAllowedDestination(
+                MakeRemoteAddress("", kTestIpAddress1, kStunPort)),
+            net::HostPortPair(kTestIpAddress1, kStunPort));
+}
+
+TEST(P2PSocketTcpBaseTest,
+     GetAllowedDestinationRejectsEmptyIpAddressWithoutHostname) {
+  EXPECT_EQ(P2PSocketTcpBase::GetAllowedDestination(P2PHostAndIPEndPoint(
+                "", net::IPEndPoint(net::IPAddress(), kStunPort))),
+            std::nullopt);
+}
+
+struct ValidHostnameTestCase {
+  std::string_view test_name;
+  std::string_view hostname;
+  // The IP address that the renderer resolved `hostname` to.
+  std::string_view ip_address;
+  std::string_view expected_host;
+};
+
+const ValidHostnameTestCase kValidHostnameTestCases[] = {
+    {"Hostname", "foo.test", kTestIpAddress1, "foo.test"},
+    {"MixedCaseHostname", "FOO.Test", kTestIpAddress1, "foo.test"},
+    {"HostnameWithUnderscore", "turn_1.foo.test", kTestIpAddress1,
+     "turn_1.foo.test"},
+    {"Ipv4", "1.2.3.4", "1.2.3.4", "1.2.3.4"},
+    {"HexIpv4ResolvedToSameAddress", "0x7f000001", "127.0.0.1", "127.0.0.1"},
+    // WebRTC passes IPv6 literals without brackets.
+    {"Ipv6", "2001:db8::1", "2001:db8::1", "2001:db8::1"},
+    {"MixedCaseIpv6", "2001:DB8::1", "2001:db8::1", "2001:db8::1"},
+    {"Ipv4MappedIpv6", "::ffff:192.0.2.128", "::ffff:192.0.2.128",
+     "::ffff:c000:280"},
+};
+
+class P2PSocketTcpBaseValidHostnameTest
+    : public testing::TestWithParam<ValidHostnameTestCase> {};
+
+INSTANTIATE_TEST_SUITE_P(/* no prefix */,
+                         P2PSocketTcpBaseValidHostnameTest,
+                         testing::ValuesIn(kValidHostnameTestCases),
+                         TestCaseName<ValidHostnameTestCase>);
+
+TEST_P(P2PSocketTcpBaseValidHostnameTest,
+       GetAllowedDestinationReturnsCanonicalHost) {
+  EXPECT_EQ(P2PSocketTcpBase::GetAllowedDestination(MakeRemoteAddress(
+                GetParam().hostname, GetParam().ip_address, kStunPort)),
+            net::HostPortPair(GetParam().expected_host, kStunPort));
+}
+
+struct InvalidHostnameTestCase {
+  std::string_view test_name;
+  std::string_view hostname;
+};
+
+constexpr InvalidHostnameTestCase kInvalidHostnameTestCases[] = {
+    {"BracketAndUserInfoInjection", "::1]@127.0.0.1:6667#"},
+    {"HostnameWithPort", "foo.test:25"},
+    {"Ipv4WithPort", "1.2.3.4:80"},
+    {"Path", "foo.test/path"},
+    {"Query", "foo.test?query"},
+    {"Fragment", "foo.test#ref"},
+    {"UserInfo", "user@foo.test"},
+    {"BackslashPath", "foo.test\\path"},
+    {"Space", "foo test"},
+    {"PercentEncodedPort", "foo.test%3A25"},
+    {"PercentEncodedUserInfo", "foo.test%40127.0.0.1"},
+    {"PercentEncodedBracketedIpv6", "%5b%3a%3a1%5d"},
+    {"PercentEncodedIpv4", "%31%32%37%2e%30%2e%30%2e%31"},
+    {"PercentEncodedLocalhost", "%6c%6f%63%61%6c%68%6f%73%74"},
+    {"HexIpv4", "0x7f000001"},
+    {"ShortIpv4", "127.1"},
+    {"OctalIpv4", "0177.0.0.1"},
+    {"DecimalIpv4", "2130706433"},
+    {"Ipv4WithTrailingDot", "127.0.0.1."},
+    {"OctalIpv4InIpv6", "::ffff:0177.0.0.1"},
+    {"HexIpv4InIpv6", "::ffff:0x7f.0.0.1"},
+    {"FullwidthIpv6", "::\uff11"},
+    {"FullwidthLocalhost",
+     "\uff4c\uff4f\uff43\uff41\uff4c\uff48\uff4f\uff53\uff54"},
+    {"FullwidthPercentEncodedIpv6", "\uff055b\uff053a\uff053a1\uff055d"},
+    {"SmallPercentEncodedIpv4", "\ufe6a31\ufe6a32\ufe6a37.0.0.1"},
+    {"IdeographicFullStopsInIpv4InIpv6", "::ffff:0177\u30020\u30020\u30021"},
+    {"SoftHyphenInLocalhost", "lo\u00adcalhost"},
+    {"BracketedIpv6", "[2001:db8::1]"},
+    {"EmbeddedNul", std::string_view("foo\0test", 8)},
+};
+
+class P2PSocketTcpBaseInvalidHostnameTest
+    : public testing::TestWithParam<InvalidHostnameTestCase> {};
+
+INSTANTIATE_TEST_SUITE_P(/* no prefix */,
+                         P2PSocketTcpBaseInvalidHostnameTest,
+                         testing::ValuesIn(kInvalidHostnameTestCases),
+                         TestCaseName<InvalidHostnameTestCase>);
+
+TEST_P(P2PSocketTcpBaseInvalidHostnameTest,
+       GetAllowedDestinationRejectsHostname) {
+  // Without an IP address, as when the renderer failed to resolve the hostname.
+  EXPECT_EQ(P2PSocketTcpBase::GetAllowedDestination(P2PHostAndIPEndPoint(
+                std::string(GetParam().hostname),
+                net::IPEndPoint(net::IPAddress(), kStunPort))),
+            std::nullopt);
+}
+
+// IP literal hostnames must name the address that the renderer resolved them
+// to.
+TEST(P2PSocketTcpBaseTest,
+     GetAllowedDestinationRejectsIpLiteralWithDifferentIpAddress) {
+  EXPECT_EQ(P2PSocketTcpBase::GetAllowedDestination(
+                MakeRemoteAddress("1.2.3.4", kTestIpAddress1, kStunPort)),
+            std::nullopt);
+}
+
+// The renderer may parse a leading zero as decimal instead of octal.
+TEST(P2PSocketTcpBaseTest,
+     GetAllowedDestinationRejectsOctalIpv4ResolvedAsDecimal) {
+  EXPECT_EQ(P2PSocketTcpBase::GetAllowedDestination(
+                MakeRemoteAddress("0177.0.0.1", "177.0.0.1", kStunPort)),
+            std::nullopt);
+}
+
+TEST(P2PSocketTcpBaseTest,
+     GetAllowedDestinationRejectsOctalIpv4InIpv6ResolvedAsDecimal) {
+  EXPECT_EQ(P2PSocketTcpBase::GetAllowedDestination(MakeRemoteAddress(
+                "::ffff:0177.0.0.1", "::ffff:177.0.0.1", kStunPort)),
+            std::nullopt);
+}
+
+TEST(P2PSocketTcpBaseTest,
+     GetAllowedDestinationRejectsPortRestrictedForAllHosts) {
+  EXPECT_EQ(P2PSocketTcpBase::GetAllowedDestination(
+                MakeRemoteAddress("foo.test", 25)),
+            std::nullopt);
+}
+
+TEST(P2PSocketTcpBaseTest, GetAllowedDestinationRejectsPortZero) {
+  EXPECT_EQ(
+      P2PSocketTcpBase::GetAllowedDestination(MakeRemoteAddress("foo.test", 0)),
+      std::nullopt);
+}
+
+// Restricts `kRestrictedLocalhostPort` on localhost during each test.
+class P2PSocketTcpBaseLocalhostPortTest : public testing::Test {
+ private:
+  ScopedRestrictedLocalhostPort restricted_port_{kRestrictedLocalhostPort};
+};
+
+TEST_F(P2PSocketTcpBaseLocalhostPortTest,
+       GetAllowedDestinationRejectsIpv4LoopbackLiteral) {
+  EXPECT_EQ(P2PSocketTcpBase::GetAllowedDestination(MakeRemoteAddress(
+                "127.0.0.1", "127.0.0.1", kRestrictedLocalhostPort)),
+            std::nullopt);
+}
+
+TEST_F(P2PSocketTcpBaseLocalhostPortTest,
+       GetAllowedDestinationRejectsIpv6LoopbackLiteral) {
+  EXPECT_EQ(P2PSocketTcpBase::GetAllowedDestination(
+                MakeRemoteAddress("::1", "::1", kRestrictedLocalhostPort)),
+            std::nullopt);
+}
+
+TEST_F(P2PSocketTcpBaseLocalhostPortTest,
+       GetAllowedDestinationRejectsLocalhostName) {
+  EXPECT_EQ(P2PSocketTcpBase::GetAllowedDestination(
+                MakeRemoteAddress("localhost", kRestrictedLocalhostPort)),
+            std::nullopt);
+}
+
+TEST_F(P2PSocketTcpBaseLocalhostPortTest,
+       GetAllowedDestinationRejectsLoopbackIpAddressWithoutHostname) {
+  EXPECT_EQ(P2PSocketTcpBase::GetAllowedDestination(P2PHostAndIPEndPoint(
+                "", net::IPEndPoint(net::IPAddress::IPv4Localhost(),
+                                    kRestrictedLocalhostPort))),
+            std::nullopt);
+}
+
+TEST_F(P2PSocketTcpBaseLocalhostPortTest,
+       GetAllowedDestinationAllowsNonLocalhostName) {
+  EXPECT_EQ(P2PSocketTcpBase::GetAllowedDestination(
+                MakeRemoteAddress("foo.test", kRestrictedLocalhostPort)),
+            net::HostPortPair("foo.test", kRestrictedLocalhostPort));
+}
+
+// The IP address is not checked if the hostname is not an IP literal, as it is
+// not used.
+TEST_F(P2PSocketTcpBaseLocalhostPortTest,
+       GetAllowedDestinationIgnoresIpAddressWithHostname) {
+  EXPECT_EQ(P2PSocketTcpBase::GetAllowedDestination(P2PHostAndIPEndPoint(
+                "foo.test", net::IPEndPoint(net::IPAddress::IPv4Localhost(),
+                                            kRestrictedLocalhostPort))),
+            net::HostPortPair("foo.test", kRestrictedLocalhostPort));
+}
+
+TEST_F(P2PSocketTcpBaseLocalhostPortTest,
+       GetAllowedDestinationAllowsUnrestrictedLoopbackPort) {
+  EXPECT_EQ(P2PSocketTcpBase::GetAllowedDestination(
+                MakeRemoteAddress("127.0.0.1", "127.0.0.1", kStunPort)),
+            net::HostPortPair("127.0.0.1", kStunPort));
+}
+
+TEST_F(P2PSocketTcpBaseLocalhostPortTest,
+       GetAllowedDestinationAllowsUnrestrictedLocalhostPort) {
+  EXPECT_EQ(P2PSocketTcpBase::GetAllowedDestination(
+                MakeRemoteAddress("localhost", kStunPort)),
+            net::HostPortPair("localhost", kStunPort));
+}
+
 // Regression test for crbug.com/574301146: the hostname must not be able to
 // make the socket connect to an endpoint other than the validated one.
 TEST(P2PSocketTcpBaseTest, InitRejectsInvalidHostname) {
@@ -919,17 +1152,25 @@ TEST(P2PSocketTcpBaseTest, InitRejectsInvalidHostname) {
   for (std::string_view hostname : kInvalidHostnames) {
     SCOPED_TRACE(hostname);
     // The IP address and port pass the port restrictions.
-    InitAndExpectRejection(P2PHostAndIPEndPoint(
-        std::string(hostname), ParseAddress(kTestIpAddress1, kStunPort)));
+    InitAndExpectRejection(
+        MakeRemoteAddress(hostname, kTestIpAddress1, kStunPort));
   }
+}
+
+// Localhost port restrictions apply to the hostname, which is connected to.
+TEST(P2PSocketTcpBaseTest, InitRejectsRestrictedLocalhostPortInHostname) {
+  base::test::TaskEnvironment task_environment;
+  base::test::ScopedFeatureList feature_list(kEnforceP2PSocketPortRestrictions);
+  ScopedRestrictedLocalhostPort restricted_port(kRestrictedLocalhostPort);
+  InitAndExpectRejection(MakeRemoteAddress("localhost", kTestIpAddress1,
+                                           kRestrictedLocalhostPort));
 }
 
 TEST(P2PSocketTcpBaseTest, InitConnectsToHostname) {
   base::test::TaskEnvironment task_environment;
   base::test::ScopedFeatureList feature_list(kEnforceP2PSocketPortRestrictions);
   InitAndExpectConnection(
-      P2PHostAndIPEndPoint("foo.test",
-                           ParseAddress(kTestIpAddress2, kStunPort)),
+      MakeRemoteAddress("foo.test", kTestIpAddress2, kStunPort),
       ParseAddress(kTestIpAddress1, kStunPort));
 }
 
@@ -937,17 +1178,15 @@ TEST(P2PSocketTcpBaseTest, InitConnectsToIpv6LiteralHostname) {
   base::test::TaskEnvironment task_environment;
   base::test::ScopedFeatureList feature_list(kEnforceP2PSocketPortRestrictions);
   InitAndExpectConnection(
-      P2PHostAndIPEndPoint("2001:db8::1",
-                           ParseAddress(kTestIpAddress2, kStunPort)),
+      MakeRemoteAddress("2001:db8::1", "2001:db8::1", kStunPort),
       ParseAddress("2001:db8::1", kStunPort));
 }
 
 TEST(P2PSocketTcpBaseTest, InitConnectsToIpv4LiteralHostname) {
   base::test::TaskEnvironment task_environment;
   base::test::ScopedFeatureList feature_list(kEnforceP2PSocketPortRestrictions);
-  InitAndExpectConnection(
-      P2PHostAndIPEndPoint("1.2.3.4", ParseAddress(kTestIpAddress2, kStunPort)),
-      ParseAddress("1.2.3.4", kStunPort));
+  InitAndExpectConnection(MakeRemoteAddress("1.2.3.4", "1.2.3.4", kStunPort),
+                          ParseAddress("1.2.3.4", kStunPort));
 }
 
 // Without a hostname, the IP address is what is connected to, so it must not
@@ -964,8 +1203,29 @@ TEST(P2PSocketTcpBaseTest, InitRejectsEmptyAddressWithoutHostname) {
 TEST(P2PSocketTcpBaseTest, InitRejectsRestrictedPortWithHostname) {
   base::test::TaskEnvironment task_environment;
   base::test::ScopedFeatureList feature_list(kEnforceP2PSocketPortRestrictions);
-  InitAndExpectRejection(
-      P2PHostAndIPEndPoint("foo.test", ParseAddress(kTestIpAddress1, 25)));
+  InitAndExpectRejection(MakeRemoteAddress("foo.test", kTestIpAddress1, 25));
+}
+
+// Without the feature, the hostname is connected to without checks.
+TEST(P2PSocketTcpBaseTest, InitConnectsToHostnameWithoutPortRestrictions) {
+  base::test::TaskEnvironment task_environment;
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(kEnforceP2PSocketPortRestrictions);
+  ScopedRestrictedLocalhostPort restricted_port(kRestrictedLocalhostPort);
+  InitAndExpectConnection(
+      MakeRemoteAddress("127.0.0.1", kTestIpAddress2, kRestrictedLocalhostPort),
+      ParseAddress("127.0.0.1", kRestrictedLocalhostPort));
+}
+
+// Without the feature, the IP address is connected to without checks.
+TEST(P2PSocketTcpBaseTest, InitConnectsToIpAddressWithoutPortRestrictions) {
+  base::test::TaskEnvironment task_environment;
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(kEnforceP2PSocketPortRestrictions);
+  ScopedRestrictedLocalhostPort restricted_port(kRestrictedLocalhostPort);
+  InitAndExpectConnection(
+      MakeRemoteAddress("", "127.0.0.1", kRestrictedLocalhostPort),
+      ParseAddress("127.0.0.1", kRestrictedLocalhostPort));
 }
 
 }  // namespace network

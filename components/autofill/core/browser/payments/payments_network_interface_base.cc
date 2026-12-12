@@ -123,15 +123,6 @@ void PaymentsNetworkInterfaceBase::InitializeResourceRequest() {
   resource_request_->load_flags = net::LOAD_DISABLE_CACHE;
   resource_request_->credentials_mode = network::mojom::CredentialsMode::kOmit;
   resource_request_->method = "POST";
-
-  // Add Chrome experiment state to the request headers.
-  net::HttpRequestHeaders headers;
-  // User is always signed-in to be able to upload card to Google Payments.
-  variations::AppendVariationsHeader(
-      resource_request_->url,
-      is_off_the_record_ ? variations::InIncognito::kYes
-                         : variations::InIncognito::kNo,
-      variations::SignedIn::kYes, resource_request_.get());
 }
 
 void PaymentsNetworkInterfaceBase::OnSimpleLoaderComplete(
@@ -183,20 +174,11 @@ void PaymentsNetworkInterfaceBase::OnSimpleLoaderCompleteInternal(
       std::optional<base::Value> message_value =
           base::JSONReader::Read(data, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
       if (message_value && message_value->is_dict()) {
-        const auto* found_error_code =
-            message_value->GetDict().FindStringByDottedPath("error.code");
-        if (found_error_code) {
-          error_code = *found_error_code;
-        }
-
-        const auto* found_error_reason =
-            message_value->GetDict().FindStringByDottedPath(
-                "error.api_error_reason");
-        if (found_error_reason) {
-          error_api_error_reason = *found_error_reason;
-        }
-
-        request_->ParseResponse(message_value->GetDict());
+        const base::DictValue& dict = message_value->GetDict();
+        error_code = dict.FindStrByDottedPath("error.code").value_or("");
+        error_api_error_reason =
+            dict.FindStrByDottedPath("error.api_error_reason").value_or("");
+        request_->ParseResponse(dict);
       }
 
       // Note that `error_api_error_reason` for virtual cards are mapped with
@@ -430,8 +412,11 @@ void PaymentsNetworkInterfaceBase::SetOAuth2TokenAndStartRequest() {
             }
           }
         })");
-  simple_url_loader_ = network::SimpleURLLoader::Create(
-      std::move(resource_request_), traffic_annotation);
+  // User is always signed-in to be able to upload card to Google Payments.
+  simple_url_loader_ = variations::CreateSimpleURLLoaderWithVariationsHeader(
+      std::move(resource_request_),
+      variations::InIncognitoFromBool(is_off_the_record_),
+      variations::SignedIn::kYes, traffic_annotation);
   simple_url_loader_->AttachStringForUpload(request_->GetRequestContent(),
                                             request_->GetRequestContentType());
 

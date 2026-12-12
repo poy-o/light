@@ -17,7 +17,13 @@
 
 namespace features {
 
-BASE_FEATURE(kGlicExperimentalTriggering, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kGlicExperimentalTriggering,
+#if BUILDFLAG(IS_ANDROID)
+             base::FEATURE_DISABLED_BY_DEFAULT
+#else
+             base::FEATURE_ENABLED_BY_DEFAULT
+#endif
+);
 glic::GlicExperimentalTriggeringFeatureParams
 PopulateExperimentalTriggeringFeatureParams(const base::Feature& feature) {
   glic::GlicExperimentalTriggeringFeatureParams params;
@@ -29,18 +35,10 @@ PopulateExperimentalTriggeringFeatureParams(const base::Feature& feature) {
   return params;
 }
 
-BASE_FEATURE(kAutoOpenGlicForPdf, base::FEATURE_DISABLED_BY_DEFAULT);
-glic::GlicPdfAutoOpenFeatureParams PopulatePdfAutoOpenFeatureParams(
-    const base::Feature& feature) {
-  glic::GlicPdfAutoOpenFeatureParams defaults;
-  return {
-      .with_onboarding = base::GetFieldTrialParamByFeatureAsBool(
-          feature, kAutoOpenGlicForPdfWithOnboardingParam,
-          defaults.with_onboarding),
-      .cooldown = base::GetFieldTrialParamByFeatureAsTimeDelta(
-          feature, kAutoOpenGlicCooldownParam, defaults.cooldown),
-  };
-}
+// Default-enabled platforms: all (killswitch; gated by
+// kGlicExperimentalTriggering).
+BASE_FEATURE(kGlicExperimentalTriggeringScreenshot,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 #if BUILDFLAG(ENABLE_PDF)
 BASE_FEATURE(kPdfGlicSummarize, base::FEATURE_DISABLED_BY_DEFAULT);
@@ -48,8 +46,6 @@ glic::GlicPdfSummarizeFeatureParams PopulatePdfSummarizeFeatureParams(
     const base::Feature& feature) {
   glic::GlicPdfSummarizeFeatureParams defaults;
   return {
-      .arm = base::GetFieldTrialParamByFeatureAsInt(
-          feature, kPdfGlicSummarizeArmParam, defaults.arm),
       .use_long_button_text = base::GetFieldTrialParamByFeatureAsBool(
           feature, kPdfGlicSummarizeUseLongButtonTextParam,
           defaults.use_long_button_text),
@@ -170,4 +166,24 @@ BASE_FEATURE(kGlicLiveMode,
              base::FEATURE_ENABLED_BY_DEFAULT
 #endif
 );
+
+BASE_FEATURE(kGlicNetworkWarmup, base::FEATURE_DISABLED_BY_DEFAULT);
+glic::GlicNetworkWarmupFeatureParams PopulateNetworkWarmupFeatureParams(
+    const base::Feature& feature) {
+  if (!base::FeatureList::IsEnabled(feature)) {
+    return {};
+  }
+  glic::GlicNetworkWarmupFeatureParams params;
+  params.enabled = true;
+  params.interval = base::GetFieldTrialParamByFeatureAsTimeDelta(
+      feature, kGlicNetworkWarmupIntervalParam, params.interval);
+  params.startup_delay = base::GetFieldTrialParamByFeatureAsTimeDelta(
+      feature, kGlicNetworkWarmupStartupDelayParam, params.startup_delay);
+  params.allow_cellular = base::GetFieldTrialParamByFeatureAsBool(
+      feature, kGlicNetworkWarmupAllowCellularParam, params.allow_cellular);
+  params.use_performance_manager = base::GetFieldTrialParamByFeatureAsBool(
+      feature, kGlicNetworkWarmupUsePerformanceManagerParam,
+      params.use_performance_manager);
+  return params;
+}
 }  // namespace features

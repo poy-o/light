@@ -6,6 +6,10 @@
 
 #include <utility>
 
+#include "base/feature_list.h"
+#include "base/time/time.h"
+#include "services/device/public/cpp/device_features.h"
+
 namespace {
 
 using ::testing::_;
@@ -57,9 +61,7 @@ PlatformSensorConfiguration FakePlatformSensor::GetDefaultConfiguration() {
 }
 
 mojom::ReportingMode FakePlatformSensor::GetReportingMode() {
-  // Set the ReportingMode as ON_CHANGE, so we can test the
-  // SensorReadingChanged() mojo interface.
-  return mojom::ReportingMode::ON_CHANGE;
+  return reporting_mode_;
 }
 
 double FakePlatformSensor::GetMaximumSupportedFrequency() {
@@ -71,7 +73,16 @@ double FakePlatformSensor::GetMinimumSupportedFrequency() {
 }
 
 void FakePlatformSensor::AddNewReading(const SensorReading& reading) {
-  UpdateSharedBufferAndNotifyClients(reading);
+  SensorReading stamped_reading = reading;
+  if (stamped_reading.raw.timestamp == 0.0) {
+    stamped_reading.raw.timestamp =
+        (base::TimeTicks::Now() - base::TimeTicks()).InSecondsF();
+  }
+  if (base::FeatureList::IsEnabled(features::kSensorsOverMojo)) {
+    PostNewReading(stamped_reading);
+  } else {
+    UpdateSharedBufferAndNotifyClients(stamped_reading);
+  }
 }
 
 FakePlatformSensorProvider::FakePlatformSensorProvider() {

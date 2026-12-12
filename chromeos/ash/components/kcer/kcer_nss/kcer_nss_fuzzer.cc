@@ -77,6 +77,11 @@ const char kPkcs8Key[] =
     "IASO1uOTsaurAhPuyUTR+8EXu2OSP3RoaJ5buwUb8yL2b8Q075WCSp+eXdU6ZmEYdfnKX+"
     "63I9QIWvTFsREZybFR4tPgsQJGq/L8jNIxDxG9D0P1I2Zxrfd";
 
+// The max number of RSA keys that can be generated for a single input. RSA key
+// generation is expensive and inputs that repeatedly generate keys cause
+// timeouts without exercising any new code.
+constexpr size_t kMaxRsaKeyGenerations = 5;
+
 enum class Method {
   kGenerateRsaKey,
   kGenerateEcKey,
@@ -655,6 +660,9 @@ class KcerFuzzer {
   bool keep_fuzzing_ = true;
   bool user_token_available_ = false;
   bool device_token_available_ = false;
+  // Number of RSA keys generated so far for the current input, limited by
+  // `kMaxRsaKeyGenerations`.
+  size_t rsa_keys_generated_ = 0;
 
   // Tracks whether the key from `kPkcs8Key` was already imported.
   bool example_pkcs8_key_used_ = false;
@@ -772,6 +780,12 @@ void KcerFuzzer::RunGenerateRsaKey() {
   // TODO(miersh): Generating software-backed keys requires d-bus communication
   // with Chaps. Figure out how to simulate that for the fuzzer.
   bool hardware_backed = true;
+
+  if (rsa_keys_generated_ >= kMaxRsaKeyGenerations) {
+    return;
+  }
+  ++rsa_keys_generated_;
+
   base::test::TestFuture<base::expected<PublicKey, Error>> generate_waiter;
   kcer_->GenerateRsaKey(token, modulus_length_bits, hardware_backed,
                         generate_waiter.GetCallback());
@@ -1533,8 +1547,10 @@ void KcerFuzzer::RunSetCertProvisioningProfileId() {
   expected_key->cert_provisioning_profile_id = cert_prov_id;
   // Tests share the attribute id for `cert_provisioning_profile_id` and
   // `browser_enterprise_client_cert_tag` custom attributes, so their values are
-  // unfortunately populated together.
-  expected_key->browser_enterprise_client_cert_tag = true;
+  // unfortunately populated together. Match the decoding logic in
+  // GetBrowserEnterpriseClientCertTagOnWorkerThread().
+  expected_key->browser_enterprise_client_cert_tag =
+      !cert_prov_id.empty() && cert_prov_id[0] != '\0';
 }
 
 void KcerFuzzer::RunSetBrowserEnterpriseClientCertTag() {

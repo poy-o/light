@@ -250,6 +250,21 @@ TEST_F(GlicProviderChangeGeicLatchedTest, InvalidPolicyIsGeicToGemini) {
   EXPECT_EQ(GetPendingProviderChange(), GlicProviderChange::kGeicToGemini);
 }
 
+// Selecting consumer Gemini on a Finch-configured profile only reports a
+// pending change when `kGeicAllowAssistantSwitch` is enabled.
+TEST_F(GlicProviderChangeGeicLatchedTest,
+       ConsumerSelectionWithAllowAssistantSwitchTogglesPendingGeicToGemini) {
+  SetAssistantSelection(prefs::AssistantSelection::kConsumer);
+  EXPECT_EQ(GetPendingProviderChange(), GlicProviderChange::kNone);
+
+  base::test::ScopedFeatureList allow_switch;
+  allow_switch.InitAndEnableFeature(features::kGeicAllowAssistantSwitch);
+  ASSERT_EQ(GetPendingProviderChange(), GlicProviderChange::kGeicToGemini);
+
+  SetAssistantSelection(prefs::AssistantSelection::kAuto);
+  EXPECT_EQ(GetPendingProviderChange(), GlicProviderChange::kNone);
+}
+
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
     BUILDFLAG(IS_CHROMEOS)
 // Selecting consumer Gemini reports the change, until it's reverted.
@@ -338,6 +353,54 @@ class GlicProviderChangeGeicEnabledParamFalseTest
 // isn't a pending change.
 TEST_F(GlicProviderChangeGeicEnabledParamFalseTest, PolicyAddedIsNone) {
   SetPolicyUrl(kGeicAPolicyUrl);
+  EXPECT_EQ(GetPendingProviderChange(), GlicProviderChange::kNone);
+}
+
+TEST_F(GlicProviderChangeGeminiLatchedTest,
+       PolicyForEnterpriseGeminiIsGeminiToGeic) {
+  SetPolicyUrl("https://enterprise.gemini.google.com/cid/a");
+  EXPECT_EQ(GetPendingProviderChange(), GlicProviderChange::kGeminiToGeic);
+}
+
+TEST_F(GlicProviderChangeGeicLatchedTest,
+       PolicyForEnterpriseGeminiWithSameCidIsGeicToOtherGeic) {
+  SetPolicyUrl("https://enterprise.gemini.google.com/cid/a");
+  EXPECT_EQ(GetPendingProviderChange(), GlicProviderChange::kGeicToOtherGeic);
+}
+
+// Profiles latched to a `/cid/<cid>` URL treat `/cid/<cid>/side-panel`,
+// trailing slashes, and locale params on the same origin as identical, while a
+// different Gemini Enterprise origin reports `kGeicToOtherGeic`.
+TEST_F(GlicProviderChangeTest,
+       EnterpriseGeminiCanonicalVariantsMatchAndOriginDiffers) {
+  InitFeatures("https://enterprise.gemini.google.com/cid/a");
+  helper_.SetUp();
+  ASSERT_EQ(GlicProviderLatch::GetProviderForTesting(*profile()),
+            GlicProvider::kGeminiEnterprise);
+
+  scoped_command_line_.GetProcessCommandLine()->AppendSwitchASCII(
+      kGeicGuestUrlSwitch,
+      "https://enterprise.gemini.google.com/cid/a/side-panel/?hl=fr");
+  EXPECT_EQ(GetPendingProviderChange(), GlicProviderChange::kNone);
+
+  scoped_command_line_.GetProcessCommandLine()->RemoveSwitch(
+      kGeicGuestUrlSwitch);
+  scoped_command_line_.GetProcessCommandLine()->AppendSwitchASCII(
+      kGeicGuestUrlSwitch, "https://enterprise.gemini.cloud.google/cid/a");
+  EXPECT_EQ(GetPendingProviderChange(), GlicProviderChange::kGeicToOtherGeic);
+}
+
+TEST_F(GlicProviderChangeTest, EnterpriseGeminiByoidIdpChangeIsNone) {
+  InitFeatures("https://enterprise.gemini.cloud.google/cid/a/side-panel");
+  helper_.SetUp();
+  ASSERT_EQ(GlicProviderLatch::GetProviderForTesting(*profile()),
+            GlicProvider::kGeminiEnterprise);
+
+  scoped_command_line_.GetProcessCommandLine()->AppendSwitchASCII(
+      kGeicGuestUrlSwitch,
+      "https://auth.cloud.google/signin/locations/global/workforcePools/"
+      "pool-1/providers/idp-1?continueUrl=https%3A%2F%2F"
+      "enterprise.gemini.cloud.google%2Fcid%2Fa%2Fside-panel%2F");
   EXPECT_EQ(GetPendingProviderChange(), GlicProviderChange::kNone);
 }
 

@@ -5,6 +5,7 @@
 #ifndef CHROME_BROWSER_GLIC_GEMINI_ENTERPRISE_GEIC_GUEST_URL_H_
 #define CHROME_BROWSER_GLIC_GEMINI_ENTERPRISE_GEIC_GUEST_URL_H_
 
+#include <string>
 #include <string_view>
 
 #include "base/types/expected.h"
@@ -49,7 +50,8 @@ enum class GuestUrlError {
 
 // Rewrites standalone Gemini Enterprise landing URLs (e.g.
 // `/[<location>/]home/cid/<id>` or `/[work/][.../]cid/<id>`) to their
-// side-panel equivalents; returns empty if invalid.
+// side-panel equivalents and strips a trailing slash from `.../side-panel/`
+// paths; returns empty if invalid.
 GURL CanonicalizeGuestUrl(const GURL& input_url);
 
 // A validated and canonicalized GEiC guest URL. Instances are created by the
@@ -81,6 +83,11 @@ class GeicGuestUrl {
 
   // Returns the Gemini Enterprise web app's Skills page URL for `url()`.
   GURL SkillsUrl() const;
+
+  // Returns the key of a Gemini Enterprise profile latched with this URL (see
+  // `glic::GlicProviderSpec::GetGuestUrlKey()`): `url()` without query params
+  // that don't identify the GE instance, e.g. `hl`. Persisted.
+  std::string GetGuestUrlKey() const;
 
   // Classifies which GEiC web client `url()` represents from its path shape
   // and, for bare `/side-panel`, whether `url().host()` serves Gemini Agent at

@@ -5,6 +5,8 @@
 #ifndef GPU_COMMAND_BUFFER_SERVICE_SHARED_IMAGE_SHARED_IMAGE_FORMAT_SERVICE_UTILS_H_
 #define GPU_COMMAND_BUFFER_SERVICE_SHARED_IMAGE_SHARED_IMAGE_FORMAT_SERVICE_UTILS_H_
 
+#include <vector>
+
 #include "build/build_config.h"
 #include "components/viz/common/resources/shared_image_format.h"
 #include "gpu/command_buffer/common/gl2_types.h"
@@ -88,8 +90,13 @@ ToClosestSkColorTypeExternalSampler(viz::SharedImageFormat format);
 class GPU_GLES2_EXPORT GLFormatCaps {
  public:
   // For default values of feature info capabilities.
-  GLFormatCaps() = default;
+  GLFormatCaps();
   explicit GLFormatCaps(const gles2::FeatureInfo* feature_info);
+  GLFormatCaps(const GLFormatCaps&);
+  GLFormatCaps& operator=(const GLFormatCaps&);
+  GLFormatCaps(GLFormatCaps&&);
+  GLFormatCaps& operator=(GLFormatCaps&&);
+  ~GLFormatCaps();
 
   // Following functions return the appropriate GL type/format for a
   // SharedImageFormat.
@@ -112,6 +119,25 @@ class GPU_GLES2_EXPORT GLFormatCaps {
   }
   bool is_atleast_gles3() const { return is_atleast_gles3_; }
 
+  // These comes from FeatureInfo and is used for the legacy cases. Prefer them
+  // over checking FeatureInfo directly, but avoid adding new usages as it's not
+  // correct way to check for the format support.
+  const std::vector<GLenum>& valid_pixel_types() const {
+    return valid_pixel_types_;
+  }
+  const std::vector<GLenum>& valid_texture_internal_formats() const {
+    return valid_texture_internal_formats_;
+  }
+  const std::vector<GLenum>& valid_texture_storage_internal_formats() const {
+    return valid_texture_storage_internal_formats_;
+  }
+  const std::vector<GLenum>& valid_texture_formats() const {
+    return valid_texture_formats_;
+  }
+  const std::vector<GLenum>& valid_compressed_texture_formats() const {
+    return valid_compressed_texture_formats_;
+  }
+
  private:
   // Return fallback gl format if the GL data, internal, tex storage format is
   // not supported.
@@ -123,6 +149,12 @@ class GPU_GLES2_EXPORT GLFormatCaps {
   bool ext_texture_norm16_ = false;
   bool enable_texture_half_float_linear_ = false;
   bool is_atleast_gles3_ = false;
+
+  std::vector<GLenum> valid_pixel_types_;
+  std::vector<GLenum> valid_texture_internal_formats_;
+  std::vector<GLenum> valid_texture_storage_internal_formats_;
+  std::vector<GLenum> valid_texture_formats_;
+  std::vector<GLenum> valid_compressed_texture_formats_;
 };
 
 // Following functions return the appropriate Vulkan format for a
@@ -149,6 +181,10 @@ SupportedVkImageUsage(viz::SharedImageFormat format, bool is_yuv_plane);
 // Formats supported with no GpuMemoryBufferHandle.
 GPU_GLES2_EXPORT DXGI_FORMAT ToDXGIFormat(viz::SharedImageFormat format);
 #endif  // BUILDFLAG(IS_WIN)
+
+// Returns true if `format`'s GL texture storage (from GLFormatCaps) is
+// compatible with Dawn's OpenGL/OpenGLES backend via ToDawnFormat().
+GPU_GLES2_EXPORT bool IsFormatSupportedForDawnGL(viz::SharedImageFormat format);
 
 // Following functions return the appropriate Dawn format for a
 // SharedImageFormat. Returns wgpu::TextureFormat format for given `format`.

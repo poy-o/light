@@ -11,7 +11,6 @@
 #include "base/trace_event/trace_event.h"
 #include "base/types/pass_key.h"
 #include "chrome/browser/actor/actor_keyed_service.h"
-#include "chrome/browser/actor/actor_surface_handle.h"
 #include "chrome/browser/actor/execution_engine.h"
 #include "chrome/browser/actor/ui/actor_ui_tab_controller_interface.h"
 #include "chrome/browser/actor/ui/states/handoff_button_state.h"
@@ -25,6 +24,7 @@
 #include "chrome/common/actor_webui.mojom.h"
 #include "chrome/common/chrome_features.h"
 #include "components/actor/core/actor_features.h"
+#include "components/actor/core/actor_surface_handle.h"
 #include "components/actor/public/mojom/actor_types.mojom.h"
 #include "components/prefs/pref_service.h"
 #include "components/tabs/public/tab_interface.h"
@@ -132,6 +132,13 @@ bool MaybeShowToastViaController(BrowserWindowInterface* bwi) {
 
 }  // namespace
 
+StoppedTaskInfo::StoppedTaskInfo() = default;
+StoppedTaskInfo::StoppedTaskInfo(const StoppedTaskInfo&) = default;
+StoppedTaskInfo& StoppedTaskInfo::operator=(const StoppedTaskInfo&) = default;
+StoppedTaskInfo::StoppedTaskInfo(StoppedTaskInfo&&) = default;
+StoppedTaskInfo& StoppedTaskInfo::operator=(StoppedTaskInfo&&) = default;
+StoppedTaskInfo::~StoppedTaskInfo() = default;
+
 // static
 ActorUiStateManager* ActorUiStateManager::Get(
     content::BrowserContext* context) {
@@ -169,10 +176,23 @@ glic::mojom::FeatureMode ActorUiStateManager::GetFeatureMode(TaskId task_id) {
   return glic::mojom::FeatureMode::kUnspecified;
 }
 
+std::optional<TaskSourceInfo> ActorUiStateManager::GetActorTaskSourceInfo(
+    TaskId id) {
+  if (ActorTask* task = actor_service_->GetTask(id)) {
+    return task->source_info();
+  }
+  if (auto stopped_task = stopped_task_info_.find(id);
+      stopped_task != stopped_task_info_.end()) {
+    return stopped_task->second.source_info;
+  }
+  return std::nullopt;
+}
+
 ActorTask::TaskDuration ActorUiStateManager::GetDuration(
     const tabs::TabInterface* tab) {
   if (tab) {
-    if (ActorTask* task = actor_service_->GetTaskFromTab(*tab)) {
+    if (ActorTask* task = actor_service_->GetTaskFromActorSurface(
+            ActorSurfaceHandle::From(tab->GetHandle()))) {
       return task->get_task_duration();
     }
   }
@@ -196,7 +216,9 @@ UiTabState ActorUiStateManager::GetActorControlledUiTabState(TaskId task_id) {
 
 UiTabState ActorUiStateManager::GetActorControlledUiTabState(
     const tabs::TabInterface* tab) {
-  if (ActorTask* task = tab ? actor_service_->GetTaskFromTab(*tab) : nullptr) {
+  if (ActorTask* task = tab ? actor_service_->GetTaskFromActorSurface(
+                                  ActorSurfaceHandle::From(tab->GetHandle()))
+                            : nullptr) {
     return GetActorControlledUiTabState(task->id());
   }
   return kDefaultActorState;
@@ -367,15 +389,14 @@ void ActorUiStateManager::OnUiEvent(SyncUiEvent event) {
               NotifyActorTaskStopped(e.task_id);
               return;
             }
-            stopped_task_info_.emplace(
-                e.task_id,
-                StoppedTaskInfo{
-                    .final_state = e.final_state,
-                    .title = e.title,
-                    .last_acted_on_tab_handle = e.last_acted_on_tab_handle,
-                    .duration = e.duration,
-                    .feature_mode = e.feature_mode,
-                });
+            StoppedTaskInfo info;
+            info.final_state = e.final_state;
+            info.title = e.title;
+            info.last_acted_on_tab_handle = e.last_acted_on_tab_handle;
+            info.duration = e.duration;
+            info.feature_mode = e.feature_mode;
+            info.source_info = e.source_info;
+            stopped_task_info_.emplace(e.task_id, std::move(info));
             NotifyActorTaskStopped(e.task_id);
 
             // After expiry, remove the task and notify observers.
@@ -640,6 +661,11 @@ void ActorUiStateManager::UpdateCursorChip(const SyncUiEvent& event) {
             if (e.state != kActing && e.state != kWaitingOnUser) {
               step_progress_.erase(e.task_id);
             }
+            // Keep the chip visible while reflecting; later state changes or
+            // task stop update or clear it.
+            if (e.state == kReflecting) {
+              return;
+            }
             auto it = step_progress_.find(e.task_id);
             const bool show = e.state == kActing && it != step_progress_.end();
             SetCursorChipForTask(e.task_id, show ? it->second.text : "");
@@ -675,7 +701,8 @@ void ActorUiStateManager::SetCursorChipForTask(TaskId task_id,
   if (!task) {
     return;
   }
-  const tabs::TabHandle target = task->GetLastActuatedTabHandle();
+  const tabs::TabHandle target =
+      task->GetLastActuatedActorSurface().GetTabHandle();
   for (tabs::TabInterface* tab : GetTabs(task_id)) {
     if (auto* tab_controller = ActorUiTabControllerInterface::From(tab)) {
       tab_controller->SetCursorChipText(tab->GetHandle() == target ? text : "");

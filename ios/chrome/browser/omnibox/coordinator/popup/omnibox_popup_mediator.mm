@@ -77,6 +77,10 @@ const NSUInteger kMaxSuggestTileTypePosition = 15;
 @implementation OmniboxPopupMediator {
   /// omnibox images/favicons fetcher.
   OmniboxImageFetcher* _omniboxImageFetcher;
+  /// Template URL service.
+  raw_ptr<TemplateURLService> _templateURLService;
+  /// FET reference.
+  raw_ptr<feature_engagement::Tracker> _tracker;
 }
 @synthesize consumer = _consumer;
 @synthesize incognito = _incognito;
@@ -94,12 +98,33 @@ const NSUInteger kMaxSuggestTileTypePosition = 15;
   return self;
 }
 
+- (void)disconnect {
+  self.templateURLService = nullptr;
+  self.tracker = nullptr;
+}
+
 - (void)setOpen:(BOOL)open {
   // When closing the popup.
   if (_open && !open) {
     [_omniboxImageFetcher clearCache];
   }
   _open = open;
+}
+
+- (TemplateURLService*)templateURLService {
+  return _templateURLService.get();
+}
+
+- (void)setTemplateURLService:(TemplateURLService*)templateURLService {
+  _templateURLService = templateURLService;
+}
+
+- (feature_engagement::Tracker*)tracker {
+  return _tracker.get();
+}
+
+- (void)setTracker:(feature_engagement::Tracker*)tracker {
+  _tracker = tracker;
 }
 
 #pragma mark - OmniboxAutocompleteControllerDelegate
@@ -602,12 +627,13 @@ const NSUInteger kMaxSuggestTileTypePosition = 15;
   [self.sceneHandler openURLInNewTab:command];
 }
 
-/// Opens suggestAction in a new tab.
+/// Opens suggestAction in a new tab, in the same mode (regular or incognito)
+/// as the current one.
 - (void)openNewTabWithSuggestAction:(SuggestAction*)suggestAction {
   DCHECK(self.sceneHandler);
   OpenNewTabCommand* command =
       [OpenNewTabCommand commandWithURLFromChrome:suggestAction.actionURI
-                                      inIncognito:NO];
+                                      inIncognito:self.incognito];
   [self.sceneHandler openURLInNewTab:command];
 }
 

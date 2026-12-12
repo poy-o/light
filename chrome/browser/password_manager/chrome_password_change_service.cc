@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "base/command_line.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/task/single_thread_task_runner.h"
@@ -37,12 +38,12 @@
 #include "url/gurl.h"
 
 #if !BUILDFLAG(IS_ANDROID)
-#include "chrome/browser/actor/actor_surface.h"
-#include "chrome/browser/actor/actor_surface_handle.h"
 #include "chrome/browser/password_manager/password_change/change_password_form_waiter.h"
 #include "chrome/browser/password_manager/password_change/features.h"
 #include "chrome/browser/password_manager/password_change/model_quality_logs_uploader.h"
 #include "chrome/browser/password_manager/password_change_delegate_impl.h"
+#include "components/actor/core/actor_surface.h"
+#include "components/actor/core/actor_surface_handle.h"
 #endif  // BUILDFLAG(IS_ANDROID)
 
 namespace {
@@ -79,6 +80,10 @@ void PopulateChangePasswordUrl(
     details.change_password_url_match->change_password_url =
         std::move(change_pwd_url);
   } else {
+    // TODO(crbug.com/592152421): When `kPasswordChangeWithGlic` is enabled or a
+    // URL override is set, this leaves affiliations and the ePSL empty.
+    // Fix this so they are passed from `AffiliationService` even without a
+    // change-password URL.
     details.change_password_url_match.emplace(std::move(change_pwd_url));
   }
 }
@@ -89,7 +94,7 @@ void PopulateChangePasswordUrl(
 using Logger = password_manager::BrowserSavePasswordProgressLogger;
 
 optimization_guide::prefs::FeatureOptInState GetFeatureState(
-    PrefService* pref_service) {
+    const PrefService* pref_service) {
   return static_cast<optimization_guide::prefs::FeatureOptInState>(
       pref_service->GetInteger(
           optimization_guide::prefs::GetSettingEnabledPrefName(
@@ -190,14 +195,32 @@ bool ChromePasswordChangeService::IsPasswordChangeSupported(
 #endif  // BUILDFLAG(IS_ANDROID)
 }
 
+// static
+bool ChromePasswordChangeService::IsPasswordChangeOptedIn(
+    const PrefService* pref_service) {
+  if (!pref_service) {
+    return false;
+  }
+#if !BUILDFLAG(IS_ANDROID)
+  if (pref_service->GetBoolean(
+          password_manager::prefs::
+              kPasswordChangeWithPrivateInferenceNoticeAgreement) &&
+      base::FeatureList::IsEnabled(
+          password_change::features::
+              kPasswordChangeWithPrivateInferenceLoginCheck)) {
+    return true;
+  }
+#endif  // !BUILDFLAG(IS_ANDROID)
+  return GetFeatureState(pref_service) ==
+         optimization_guide::prefs::FeatureOptInState::kEnabled;
+}
+
 bool ChromePasswordChangeService::UserIsActivePasswordChangeUser() const {
   auto [log_manager, logger] = CreateLoggerPair(log_router_);
 
   // The feature becomes enabled when user accepts to change a compromised
   // password.
-  if (!pref_service_ ||
-      (GetFeatureState(pref_service_) !=
-       optimization_guide::prefs::FeatureOptInState::kEnabled)) {
+  if (!IsPasswordChangeOptedIn(pref_service_)) {
     if (logger) {
       logger->LogMessage(Logger::STRING_PASSWORD_CHANGE_USER_IS_NOT_ACTIVE);
     }
@@ -281,13 +304,21 @@ password_manager::PasswordChangeCredentialsProvider*
 ChromePasswordChangeService::GetCredentialsProviderForActorSurface(
     int32_t actor_surface_id) {
 #if !BUILDFLAG(IS_ANDROID)
+  // `ScriptPasswordChangeActuator` does not act through an `ActorSurface` and
+  // can never reach here; only `GlicPasswordChangeActuator` uses this lookup.
+  if (!base::FeatureList::IsEnabled(
+          password_change::features::kPasswordChangeWithGlic)) {
+    return nullptr;
+  }
   actor::ActorSurface* surface =
       actor::ActorSurfaceHandle::FromRawValue(actor_surface_id).Get();
-  if (!surface) {
+  content::WebContents* web_contents =
+      surface ? surface->GetWebContents() : nullptr;
+  if (!web_contents) {
     return nullptr;
   }
   for (const auto& delegate : password_change_delegates_) {
-    if (delegate->IsPasswordChangeOngoing(surface->GetWebContents())) {
+    if (delegate->IsPasswordChangeExecutor(web_contents)) {
       return delegate.get();
     }
   }

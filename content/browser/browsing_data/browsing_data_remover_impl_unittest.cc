@@ -39,6 +39,7 @@
 #include "content/browser/btm/btm_storage.h"
 #include "content/browser/btm/btm_test_utils.h"
 #include "content/browser/btm/btm_utils.h"
+#include "content/common/features.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
@@ -57,6 +58,7 @@
 #include "content/public/test/test_browser_context.h"
 #include "content/public/test/test_storage_partition.h"
 #include "content/public/test/test_utils.h"
+#include "mojo/public/cpp/bindings/equals_traits.h"
 #include "net/cookies/canonical_cookie.h"
 #include "net/cookies/cookie_access_params.h"
 #include "net/cookies/cookie_deletion_info.h"
@@ -65,6 +67,7 @@
 #include "net/http/http_transaction_factory.h"
 #include "services/network/cookie_manager.h"
 #include "services/network/public/cpp/features.h"
+#include "services/network/public/mojom/clear_data_filter.mojom.h"
 #include "services/network/public/mojom/network_context.mojom.h"
 #include "services/network/test/test_network_context.h"
 #include "storage/browser/test/mock_special_storage_policy.h"
@@ -535,7 +538,7 @@ TEST_F(BrowsingDataRemoverImplTest, RemoveCookieForever) {
   EXPECT_EQ(removal_data.remove_mask,
             StoragePartition::REMOVE_DATA_MASK_COOKIES |
                 StoragePartition::REMOVE_DATA_MASK_INTEREST_GROUPS |
-                StoragePartition::REMOVE_KEEPALIVE_LOADS_ATTEMPTING_RETRY);
+                StoragePartition::REMOVE_DATA_MASK_KEEPALIVE_LOADS);
   EXPECT_EQ(removal_data.remove_begin, GetBeginTime());
 }
 
@@ -552,7 +555,7 @@ TEST_F(BrowsingDataRemoverImplTest, RemoveCookieLastHour) {
   EXPECT_EQ(removal_data.remove_mask,
             StoragePartition::REMOVE_DATA_MASK_COOKIES |
                 StoragePartition::REMOVE_DATA_MASK_INTEREST_GROUPS |
-                StoragePartition::REMOVE_KEEPALIVE_LOADS_ATTEMPTING_RETRY);
+                StoragePartition::REMOVE_DATA_MASK_KEEPALIVE_LOADS);
   EXPECT_EQ(removal_data.remove_begin, GetBeginTime());
 }
 
@@ -577,7 +580,7 @@ TEST_F(BrowsingDataRemoverImplTest, RemoveCookiesDomainPreserveList) {
   EXPECT_EQ(removal_data.remove_mask,
             StoragePartition::REMOVE_DATA_MASK_COOKIES |
                 StoragePartition::REMOVE_DATA_MASK_INTEREST_GROUPS |
-                StoragePartition::REMOVE_KEEPALIVE_LOADS_ATTEMPTING_RETRY);
+                StoragePartition::REMOVE_DATA_MASK_KEEPALIVE_LOADS);
   EXPECT_EQ(removal_data.remove_begin, GetBeginTime());
   const url::Origin kTestOrigin1 = url::Origin::Create(kTestUrl1);
   const url::Origin kTestOrigin2 =
@@ -766,7 +769,7 @@ TEST_F(BrowsingDataRemoverImplTest, RemoveMultipleTypes) {
   EXPECT_EQ(removal_data.remove_mask,
             StoragePartition::REMOVE_DATA_MASK_COOKIES |
                 StoragePartition::REMOVE_DATA_MASK_INTEREST_GROUPS |
-                StoragePartition::REMOVE_KEEPALIVE_LOADS_ATTEMPTING_RETRY);
+                StoragePartition::REMOVE_DATA_MASK_KEEPALIVE_LOADS);
 }
 
 TEST_F(BrowsingDataRemoverImplTest,
@@ -1378,7 +1381,69 @@ TEST_F(BrowsingDataRemoverImplTest, RemoveCache) {
       removal_data[0].remove_mask,
       StoragePartition::REMOVE_DATA_MASK_SHADER_CACHE |
           StoragePartition::REMOVE_DATA_MASK_INTEREST_GROUP_PERMISSIONS_CACHE |
-          StoragePartition::REMOVE_KEEPALIVE_LOADS_ATTEMPTING_RETRY);
+          StoragePartition::REMOVE_DATA_MASK_KEEPALIVE_LOADS);
+}
+
+TEST_F(BrowsingDataRemoverImplTest,
+       AvoidClosingConnectionsOnlyRemovesInactiveKeepAliveLoads) {
+  BlockUntilBrowsingDataRemoved(
+      base::Time(), base::Time::Max(),
+      BrowsingDataRemover::DATA_TYPE_COOKIES |
+          BrowsingDataRemover::DATA_TYPE_AVOID_CLOSING_CONNECTIONS,
+      false);
+  StoragePartitionRemovalData cookie_removal_data =
+      GetStoragePartitionRemovalData();
+  EXPECT_EQ(cookie_removal_data.remove_mask &
+                StoragePartition::REMOVE_DATA_MASK_ACTIVE_KEEPALIVE_LOADS,
+            0u);
+  EXPECT_NE(cookie_removal_data.remove_mask &
+                StoragePartition::REMOVE_DATA_MASK_INACTIVE_KEEPALIVE_LOADS,
+            0u);
+
+  BlockUntilBrowsingDataRemoved(
+      base::Time(), base::Time::Max(),
+      BrowsingDataRemover::DATA_TYPE_CACHE |
+          BrowsingDataRemover::DATA_TYPE_AVOID_CLOSING_CONNECTIONS,
+      false);
+  auto cache_removal_data = GetStoragePartitionRemovalDataListAndReset();
+  ASSERT_EQ(cache_removal_data.size(), 2u);
+  EXPECT_EQ(cache_removal_data[0].remove_mask &
+                StoragePartition::REMOVE_DATA_MASK_ACTIVE_KEEPALIVE_LOADS,
+            0u);
+  EXPECT_NE(cache_removal_data[0].remove_mask &
+                StoragePartition::REMOVE_DATA_MASK_INACTIVE_KEEPALIVE_LOADS,
+            0u);
+}
+
+TEST_F(BrowsingDataRemoverImplTest,
+       IfPartitionedCookiesOnlyDontRemoveKeepAliveLoads) {
+  std::unique_ptr<BrowsingDataFilterBuilder> builder(
+      BrowsingDataFilterBuilder::Create(
+          BrowsingDataFilterBuilder::Mode::kPreserve));
+  builder->SetPartitionedCookiesOnly(true);
+
+  BlockUntilOriginDataRemoved(base::Time(), base::Time::Max(),
+                              BrowsingDataRemover::DATA_TYPE_COOKIES,
+                              std::move(builder));
+
+  StoragePartitionRemovalData removal_data = GetStoragePartitionRemovalData();
+  EXPECT_EQ(removal_data.remove_mask &
+                StoragePartition::REMOVE_DATA_MASK_KEEPALIVE_LOADS,
+            0u);
+}
+
+TEST_F(BrowsingDataRemoverImplTest,
+       IfProtectedWebOnlyDontRemoveKeepAliveLoadsForCookies) {
+  BlockUntilOriginDataRemoved(base::Time(), base::Time::Max(),
+                              BrowsingDataRemover::DATA_TYPE_LOCAL_STORAGE |
+                                  BrowsingDataRemover::DATA_TYPE_COOKIES,
+                              BrowsingDataFilterBuilder::Create(
+                                  BrowsingDataFilterBuilder::Mode::kPreserve),
+                              BrowsingDataRemover::ORIGIN_TYPE_PROTECTED_WEB);
+
+  StoragePartitionRemovalData removal_data = GetStoragePartitionRemovalData();
+  EXPECT_EQ(removal_data.remove_mask,
+            StoragePartition::REMOVE_DATA_MASK_LOCAL_STORAGE);
 }
 
 TEST_F(BrowsingDataRemoverImplTest, RemoveDeviceBoundSessions) {
@@ -1742,6 +1807,13 @@ class MockNetworkContext : public network::TestNetworkContext {
            base::Time,
            network::mojom::ClearDataFilterPtr,
            network::mojom::NetworkContext::ClearHttpCacheLogicallyCallback));
+  MOCK_METHOD(void,
+              ClearClientCertCache,
+              (base::Time,
+               base::Time,
+               network::mojom::ClearDataFilterPtr,
+               network::mojom::NetworkContext::ClearClientCertCacheCallback),
+              (override));
 };
 }  // namespace
 
@@ -1772,6 +1844,122 @@ TEST_F(BrowsingDataRemoverImplTest, ClearsHttpCachePhysicallyByDefault) {
                                 /*include_protected_origins=*/false);
   set_network_context_override(nullptr);
 }
+
+namespace {
+
+struct ClientCertCacheTestCase {
+  const char* name;
+  uint64_t remove_mask = BrowsingDataRemover::DATA_TYPE_COOKIES;
+  uint64_t origin_type_mask = BrowsingDataRemover::ORIGIN_TYPE_UNPROTECTED_WEB;
+  bool partial_time_range = false;
+  // If set, the filter builder uses this mode with a site. Otherwise, it
+  // matches all sites.
+  std::optional<BrowsingDataFilterBuilder::Mode> site_filter_mode;
+  bool partitioned_cookies_only = false;
+  bool kill_switch_disabled = false;
+  bool expect_clear = true;
+};
+
+class BrowsingDataRemoverImplClientCertCacheTest
+    : public BrowsingDataRemoverImplTest,
+      public testing::WithParamInterface<ClientCertCacheTestCase> {};
+
+}  // namespace
+
+TEST_P(BrowsingDataRemoverImplClientCertCacheTest, ClearClientCertCache) {
+  const ClientCertCacheTestCase& test_case = GetParam();
+  base::test::ScopedFeatureList feature_list;
+  if (test_case.kill_switch_disabled) {
+    feature_list.InitAndDisableFeature(
+        features::kClearClientCertCacheWithCookies);
+  }
+  // Other data types, such as DATA_TYPE_CACHE, may call other mocked methods.
+  testing::NiceMock<MockNetworkContext> context;
+  set_network_context_override(&context);
+
+  // Without a site filter, all decisions are cleared (a null filter).
+  network::mojom::ClearDataFilterPtr expected_filter;
+  auto builder =
+      BrowsingDataFilterBuilder::Create(test_case.site_filter_mode.value_or(
+          BrowsingDataFilterBuilder::Mode::kPreserve));
+  if (test_case.site_filter_mode) {
+    builder->AddRegisterableDomain("host1.com");
+    expected_filter = network::mojom::ClearDataFilter::New(
+        *test_case.site_filter_mode == BrowsingDataFilterBuilder::Mode::kDelete
+            ? network::mojom::ClearDataFilter::Type::DELETE_MATCHES
+            : network::mojom::ClearDataFilter::Type::KEEP_MATCHES,
+        std::vector<std::string>{"host1.com"}, std::vector<url::Origin>());
+  }
+  builder->SetPartitionedCookiesOnly(test_case.partitioned_cookies_only);
+
+  // An unbounded start time is passed as base::Time::Min().
+  const base::Time delete_begin = test_case.partial_time_range
+                                      ? base::Time::Now() - base::Hours(1)
+                                      : base::Time();
+  const base::Time expected_begin =
+      test_case.partial_time_range ? delete_begin : base::Time::Min();
+
+  if (test_case.expect_clear) {
+    EXPECT_CALL(
+        context,
+        ClearClientCertCache(
+            expected_begin, base::Time::Max(),
+            Truly([&](const network::mojom::ClearDataFilterPtr& filter) {
+              return mojo::Equals(filter, expected_filter);
+            }),
+            _))
+        .WillOnce(RunOnceClosure<3>());
+  } else {
+    EXPECT_CALL(context, ClearClientCertCache(_, _, _, _)).Times(0);
+  }
+
+  BlockUntilOriginDataRemoved(delete_begin, base::Time::Max(),
+                              test_case.remove_mask, std::move(builder),
+                              test_case.origin_type_mask);
+  set_network_context_override(nullptr);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    BrowsingDataRemoverImplClientCertCacheTest,
+    testing::Values(
+        ClientCertCacheTestCase{.name = "AllTime"},
+        ClientCertCacheTestCase{.name = "PartialTimeRange",
+                                .partial_time_range = true},
+        ClientCertCacheTestCase{
+            .name = "DeleteSite",
+            .site_filter_mode = BrowsingDataFilterBuilder::Mode::kDelete},
+        ClientCertCacheTestCase{
+            .name = "PreserveSite",
+            .site_filter_mode = BrowsingDataFilterBuilder::Mode::kPreserve},
+        ClientCertCacheTestCase{
+            .name = "Downloads",
+            .remove_mask = BrowsingDataRemover::DATA_TYPE_DOWNLOADS,
+            .expect_clear = false},
+        ClientCertCacheTestCase{
+            .name = "Cache",
+            .remove_mask = BrowsingDataRemover::DATA_TYPE_CACHE,
+            .expect_clear = false},
+        // Like cookies, decisions aren't separated between origin types.
+        ClientCertCacheTestCase{
+            .name = "ProtectedWebOnly",
+            .origin_type_mask = BrowsingDataRemover::ORIGIN_TYPE_PROTECTED_WEB,
+            .expect_clear = false},
+        // Decisions aren't partitioned.
+        ClientCertCacheTestCase{
+            .name = "SitePartitionedCookiesOnly",
+            .site_filter_mode = BrowsingDataFilterBuilder::Mode::kDelete,
+            .partitioned_cookies_only = true,
+            .expect_clear = false},
+        ClientCertCacheTestCase{.name = "AllSitesPartitionedCookiesOnly",
+                                .partitioned_cookies_only = true,
+                                .expect_clear = false},
+        ClientCertCacheTestCase{.name = "KillSwitchDisabled",
+                                .kill_switch_disabled = true,
+                                .expect_clear = false}),
+    [](const testing::TestParamInfo<ClientCertCacheTestCase>& info) {
+      return info.param.name;
+    });
 
 TEST_F(BrowsingDataRemoverImplTest, ClearsTrustTokens) {
   MockNetworkContext context;

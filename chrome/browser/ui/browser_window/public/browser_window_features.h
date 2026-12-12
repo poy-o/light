@@ -34,11 +34,11 @@
 #include "ui/base/unowned_user_data/user_data_factory.h"
 
 class ActorBorderViewController;
+class ActorTaskSidePanelCoordinator;
 class ActorUiWindowController;
 class AvatarToolbarIphController;
 class BookmarkBarController;
 class BookmarksSidePanelCoordinator;
-class BookmarksServiceFeature;
 class BreadcrumbManagerBrowserAgent;
 
 class BrowserActions;
@@ -84,7 +84,6 @@ class FindBarController;
 class FindBarOwner;
 class FullscreenControlHost;
 class HistoryClustersSidePanelCoordinator;
-class HistorySidePanelCoordinator;
 class ImmersiveModeController;
 class IncognitoClearBrowsingDataDialogCoordinator;
 class InitialWebUIManager;
@@ -94,6 +93,7 @@ class IOSPromoController;
 class LocationBarModel;
 class MemorySaverOptInIPHController;
 class OmniboxLatencyTracker;
+class PickUpCujController;
 class ProfileMenuCoordinator;
 class OrganizerPanelController;
 class ReadingListSidePanelCoordinator;
@@ -149,6 +149,12 @@ class OverscrollPrefManager;
 #if BUILDFLAG(USE_ON_DEVICE_MODEL_SERVICE) && BUILDFLAG(GOOGLE_CHROME_BRANDING)
 class AIPageActionController;
 #endif
+
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+namespace agents {
+class AgentWindowController;
+}  // namespace agents
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 
 #if BUILDFLAG(IS_CHROMEOS)
 namespace ash::boca {
@@ -230,10 +236,6 @@ class SessionRestoreInfobarController;
 }  // namespace session_restore_infobar
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 
-namespace sharing_hub {
-class SharingHubWindowController;
-}  // namespace sharing_hub
-
 namespace skills {
 class SkillsUiWindowController;
 }  // namespace skills
@@ -314,6 +316,8 @@ class BrowserWindowFeatures {
   // Members owned by all browser window types.
   std::unique_ptr<UnloadController> unload_controller_;
   std::unique_ptr<ActorBorderViewController> actor_border_view_controller_;
+  std::unique_ptr<ActorTaskSidePanelCoordinator>
+      actor_task_side_panel_coordinator_;
   std::unique_ptr<ttc::AiOverlayDialogController> ai_overlay_dialog_controller_;
 
   // Helper which handles bookmark app specific browser configuration.
@@ -324,7 +328,6 @@ class BrowserWindowFeatures {
   std::unique_ptr<AvatarToolbarIphController> avatar_toolbar_iph_controller_;
 
   std::unique_ptr<BookmarkBarController> bookmark_bar_controller_;
-  std::unique_ptr<BookmarksServiceFeature> bookmarks_service_feature_;
   std::unique_ptr<BookmarksSidePanelCoordinator>
       bookmarks_side_panel_coordinator_;
 
@@ -394,11 +397,12 @@ class BrowserWindowFeatures {
   std::unique_ptr<extensions::BrowserExtensionWindowController>
       extension_window_controller_;
 
+  // Must outlive `find_bar_controller_` (whose `FindBarHost` borrows it).
+  std::unique_ptr<FindBarOwner> find_bar_owner_;
+
   // The Find Bar. This may be NULL if there is no Find Bar, and if it is
   // non-NULL, it may or may not be visible.
   std::unique_ptr<FindBarController> find_bar_controller_;
-
-  std::unique_ptr<FindBarOwner> find_bar_owner_;
   std::unique_ptr<BrowserWindowFullscreenController> fullscreen_controller_;
   std::unique_ptr<glic::GlicIphController> glic_iph_controller_;
   std::unique_ptr<glic::SelectionToolbarController>
@@ -407,7 +411,6 @@ class BrowserWindowFeatures {
       glic_split_button_controller_;
   std::unique_ptr<HistoryClustersSidePanelCoordinator>
       history_clusters_side_panel_coordinator_;
-  std::unique_ptr<HistorySidePanelCoordinator> history_side_panel_coordinator_;
   std::unique_ptr<IncognitoClearBrowsingDataDialogCoordinator>
       incognito_clear_browsing_data_dialog_coordinator_;
   std::unique_ptr<InitialWebUIManager> initial_web_ui_manager_;
@@ -433,6 +436,7 @@ class BrowserWindowFeatures {
       memory_saver_bubble_controller_;
   std::unique_ptr<tab_groups::MostRecentSharedTabUpdateStore>
       most_recent_shared_tab_update_store_;
+  std::unique_ptr<PickUpCujController> pick_up_cuj_controller_;
   std::unique_ptr<ProfileMenuCoordinator> profile_menu_coordinator_;
   std::unique_ptr<OrganizerPanelController> organizer_panel_controller_;
   std::unique_ptr<ReadingListSidePanelCoordinator>
@@ -443,8 +447,6 @@ class BrowserWindowFeatures {
   std::unique_ptr<SessionServiceBrowserHelper> session_service_browser_helper_;
   std::unique_ptr<tab_groups::SessionServiceTabGroupSyncObserver>
       session_service_tab_group_sync_observer_;
-  std::unique_ptr<sharing_hub::SharingHubWindowController>
-      sharing_hub_window_controller_;
   std::unique_ptr<SharingWindowController> sharing_window_controller_;
   std::unique_ptr<SidePanelRegistry> side_panel_registry_;
   std::unique_ptr<SigninViewController> signin_view_controller_;
@@ -557,6 +559,10 @@ class BrowserWindowFeatures {
 #if defined(USE_AURA)
   std::unique_ptr<OverscrollPrefManager> overscroll_pref_manager_;
 #endif  // defined(USE_AURA)
+
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+  std::unique_ptr<agents::AgentWindowController> agent_window_controller_;
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 
 #if BUILDFLAG(ENABLE_EXTENSIONS)
   std::unique_ptr<extensions::ExtensionBrowserWindowHelper>

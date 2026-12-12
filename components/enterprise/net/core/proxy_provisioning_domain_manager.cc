@@ -77,6 +77,7 @@ ProvisioningDomainProxyConfig::State ClassifyFetchError(
       CHECK(error.token_fetch_error.has_value());
       switch (*error.token_fetch_error) {
         case TokenFetchError::kTransientError:
+        case TokenFetchError::kTimeout:
           return ProvisioningDomainProxyConfig::State::kFailedTransient;
         case TokenFetchError::kNoPrimaryAccount:
         case TokenFetchError::kUnmanagedUser:
@@ -95,6 +96,14 @@ ProvisioningDomainProxyConfig::State ClassifyFetchError(
     case ProvisioningDomainFetchResultStatus::kSuccess:
       NOTREACHED();
   }
+}
+
+bool ShouldClearCachedRoutes(const ProvisioningDomainFetchError& error) {
+  return error.status ==
+             ProvisioningDomainFetchResultStatus::kTokenFetchError &&
+         error.token_fetch_error.has_value() &&
+         (*error.token_fetch_error == TokenFetchError::kNoPrimaryAccount ||
+          *error.token_fetch_error == TokenFetchError::kUnmanagedUser);
 }
 
 std::string_view FetchResultStatusToString(
@@ -169,10 +178,7 @@ ProvisioningDomainConfig ParsePolicyFromValue(const base::Value& policy_val) {
   }
 
   // Fallback: If parsing fails, try to retrieve pvd_id if available.
-  const std::string* pvd_id = dict->FindString("pvd_id");
-  if (pvd_id) {
-    fallback_policy.pvd_id = *pvd_id;
-  }
+  fallback_policy.pvd_id = dict->FindStr("pvd_id").value_or("");
   return fallback_policy;
 }
 
@@ -277,6 +283,15 @@ void ProxyProvisioningDomainManager::CancelRefreshInternal() {
   weak_factory_.InvalidateWeakPtrs();
   is_initial_refresh_pending_ = false;
   fetcher_.reset();
+}
+
+bool ProxyProvisioningDomainManager::ShouldEvictCachedConfig() const {
+  if (state() == ProvisioningDomainProxyConfig::State::kFailedPermanent) {
+    return true;
+  }
+  return state() == ProvisioningDomainProxyConfig::State::kFailedBlocked &&
+         last_failure_.has_value() && last_failure_->fetch_error.has_value() &&
+         ShouldClearCachedRoutes(*last_failure_->fetch_error);
 }
 
 base::DictValue ProxyProvisioningDomainManager::ToDict() const {
@@ -415,6 +430,10 @@ void ProxyProvisioningDomainManager::OnRefreshComplete(
           << "Failed to fetch configuration for PvD '" << policy_.pvd_id
           << "': " << FormatFetchError(error) << ". Transitioning to "
           << ProvisioningDomainStateToString(error_state) << ".";
+      if (ShouldClearCachedRoutes(error)) {
+        fetched_config_ = ProvisioningDomainProxyConfig();
+        fetched_config_.pvd_id = policy_.pvd_id;
+      }
       TransitionToState(error_state);
     }
   }

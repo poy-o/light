@@ -22,6 +22,7 @@
 #import "components/autofill/core/browser/data_manager/test_personal_data_manager.h"
 #import "components/autofill/core/browser/payments/autofill_error_dialog_context.h"
 #import "components/autofill/core/browser/payments/card_unmask_challenge_option.h"
+#import "components/autofill/core/browser/payments/card_unmask_delegate.h"
 #import "components/autofill/core/browser/payments/mandatory_reauth_manager.h"
 #import "components/autofill/core/browser/payments/otp_unmask_delegate.h"
 #import "components/autofill/core/browser/payments/otp_unmask_result.h"
@@ -31,6 +32,7 @@
 #import "components/autofill/core/browser/single_field_fillers/autocomplete/mock_autocomplete_history_manager.h"
 #import "components/autofill/core/browser/strike_databases/payments/test_strike_database.h"
 #import "components/autofill/core/browser/test_utils/autofill_test_util.h"
+#import "components/autofill/core/browser/ui/payments/card_unmask_prompt_options.h"
 #import "components/autofill/core/common/autofill_features.h"
 #import "components/autofill/core/common/autofill_prefs.h"
 #import "components/autofill/core/common/form_data.h"
@@ -56,9 +58,14 @@
 #import "components/password_manager/ios/shared_password_controller.h"
 #import "components/prefs/pref_registry_simple.h"
 #import "components/prefs/testing_pref_service.h"
+#import "components/security_state/core/security_state.h"
 #import "components/sync/test/test_sync_service.h"
 #import "ios/web/public/js_messaging/web_frames_manager.h"
+#import "ios/web/public/navigation/navigation_item.h"
+#import "ios/web/public/security/security_style.h"
+#import "ios/web/public/security/ssl_status.h"
 #import "ios/web/public/test/fakes/fake_browser_state.h"
+#import "ios/web/public/test/fakes/fake_navigation_manager.h"
 #import "ios/web/public/test/fakes/fake_web_frame.h"
 #import "ios/web/public/test/fakes/fake_web_frames_manager.h"
 #import "ios/web/public/test/fakes/fake_web_state.h"
@@ -79,12 +86,15 @@
 #import "ios/web_view/internal/passwords/web_view_password_manager_client.h"
 #import "ios/web_view/internal/web_view_browser_state.h"
 #import "ios/web_view/public/cwv_autofill_controller_delegate.h"
+#import "ios/web_view/public/cwv_credit_card_saver.h"
+#import "ios/web_view/public/cwv_credit_card_verifier.h"
 #import "net/base/apple/url_conversions.h"
 #import "testing/gtest/include/gtest/gtest.h"
 #import "testing/gtest_mac.h"
 #import "testing/platform_test.h"
 #import "third_party/ocmock/OCMock/OCMock.h"
 #import "third_party/ocmock/gtest_support.h"
+#import "url/gurl.h"
 
 using autofill::FieldRendererId;
 using autofill::FormRendererId;
@@ -284,6 +294,9 @@ class CWVAutofillControllerTestBase : public web::WebTest {
 
   void TearDown() override {
     password_manager_client_ = nullptr;
+    if (autofill_controller_.webState) {
+      [autofill_controller_ webStateDestroyed:&web_state_];
+    }
     [password_controller_ stopMocking];
     autofill_controller_ = nil;
     web::WebTest::TearDown();
@@ -1243,6 +1256,97 @@ TEST_P(CWVAutofillControllerTest, LoadRiskDataViaDelegate) {
   [delegate verify];
 }
 
+// Tests that only the save flow's risk data request reaches the
+// `CWVCreditCardSaver`; later requests reach the delegate even if the prompt is
+// dismissed without a decision while the embedder still retains the saver.
+TEST_P(CWVAutofillControllerTest, LoadRiskDataViaDelegateAfterSaverRequest) {
+  id delegate = OCMProtocolMock(@protocol(CWVAutofillControllerDelegate));
+  autofill_controller_.delegate = delegate;
+  __block CWVCreditCardSaver* saver = nil;
+  OCMStub([delegate autofillController:autofill_controller_
+               saveCreditCardWithSaver:[OCMArg checkWithBlock:^BOOL(id obj) {
+                 saver = obj;
+                 return YES;
+               }]]);
+  autofill::CreditCard credit_card = autofill::test::GetCreditCard();
+  autofill::LegalMessageLines legal_message_lines;
+  autofill::payments::PaymentsAutofillClient::SaveCreditCardOptions options;
+  [autofill_controller_ showSaveCreditCardToCloud:credit_card
+                                legalMessageLines:legal_message_lines
+                            saveCreditCardOptions:options
+                                         callback:base::DoNothing()];
+  ASSERT_NE(saver, nil);
+  base::test::TestFuture<std::string> save_risk_data_future;
+  [autofill_controller_
+      loadRiskData:save_risk_data_future.GetCallback<const std::string&>()];
+
+  OCMExpect([delegate
+      autofillControllerLoadRiskData:autofill_controller_
+                     riskDataHandler:[OCMArg checkWithBlock:^BOOL(void (
+                                         ^riskDataHandler)(NSString*)) {
+                       riskDataHandler(@"unmask_risk_data");
+                       return YES;
+                     }]]);
+  base::test::TestFuture<std::string> unmask_risk_data_future;
+  [autofill_controller_
+      loadRiskData:unmask_risk_data_future.GetCallback<const std::string&>()];
+
+  EXPECT_EQ("unmask_risk_data", unmask_risk_data_future.Get());
+  EXPECT_OCMOCK_VERIFY(delegate);
+  EXPECT_FALSE(save_risk_data_future.IsReady());
+  [saver acceptWithCardHolderFullName:@"John Doe"
+                      expirationMonth:@"08"
+                       expirationYear:@"2021"
+                             riskData:@"save_risk_data"
+                    completionHandler:^(BOOL cardSaved){
+                    }];
+  EXPECT_EQ("save_risk_data", save_risk_data_future.Get());
+}
+
+// Tests that only the unmask flow's risk data request reaches the
+// `CWVCreditCardVerifier`; later requests reach the delegate even if the
+// embedder still retains the verifier.
+TEST_P(CWVAutofillControllerTest, LoadRiskDataViaDelegateAfterVerifierRequest) {
+  id delegate = OCMProtocolMock(@protocol(CWVAutofillControllerDelegate));
+  autofill_controller_.delegate = delegate;
+  __block CWVCreditCardVerifier* verifier = nil;
+  OCMStub([delegate autofillController:autofill_controller_
+          verifyCreditCardWithVerifier:[OCMArg checkWithBlock:^BOOL(id obj) {
+            verifier = obj;
+            return YES;
+          }]]);
+  [autofill_controller_
+      showUnmaskPromptForCard:autofill::test::GetMaskedServerCard()
+      cardUnmaskPromptOptions:autofill::CardUnmaskPromptOptions()
+                     delegate:nullptr];
+  ASSERT_NE(verifier, nil);
+  base::test::TestFuture<std::string> unmask_risk_data_future;
+  [autofill_controller_
+      loadRiskData:unmask_risk_data_future.GetCallback<const std::string&>()];
+
+  OCMExpect([delegate
+      autofillControllerLoadRiskData:autofill_controller_
+                     riskDataHandler:[OCMArg checkWithBlock:^BOOL(void (
+                                         ^riskDataHandler)(NSString*)) {
+                       riskDataHandler(@"later_risk_data");
+                       return YES;
+                     }]]);
+  base::test::TestFuture<std::string> later_risk_data_future;
+  [autofill_controller_
+      loadRiskData:later_risk_data_future.GetCallback<const std::string&>()];
+
+  EXPECT_EQ("later_risk_data", later_risk_data_future.Get());
+  EXPECT_OCMOCK_VERIFY(delegate);
+  EXPECT_FALSE(unmask_risk_data_future.IsReady());
+  [verifier verifyWithCVC:@"123"
+          expirationMonth:@""
+           expirationYear:@""
+                 riskData:@"unmask_risk_data"
+        completionHandler:^(NSError* error){
+        }];
+  EXPECT_EQ("unmask_risk_data", unmask_risk_data_future.Get());
+}
+
 // Tests that the delegate is called for VCN enrollment and handles acceptance.
 TEST_P(CWVAutofillControllerTest, VirtualCardEnrollmentAccepted) {
   id delegate = OCMProtocolMock(@protocol(CWVAutofillControllerDelegate));
@@ -1547,6 +1651,25 @@ TEST_P(CWVAutofillControllerTest, MethodsNoOpAfterWebStateDestroyed) {
                                      accept_completion_was_called = YES;
                                    }];
   EXPECT_FALSE(accept_completion_was_called);
+}
+
+// Tests that `-webStateDestroyed:` disconnects the password controller before
+// resetting the password manager.
+TEST_P(CWVAutofillControllerTest,
+       WebStateDestroyedDisconnectsPasswordController) {
+  __weak CWVAutofillController* weak_controller = autofill_controller_;
+  __block bool manager_alive_during_disconnect = false;
+  OCMExpect([password_controller_ disconnect])
+      .andDo(^(NSInvocation* invocation) {
+        manager_alive_during_disconnect =
+            weak_controller.passwordManager != nullptr;
+      });
+
+  [autofill_controller_ webStateDestroyed:&web_state_];
+
+  EXPECT_OCMOCK_VERIFY(password_controller_);
+  EXPECT_TRUE(manager_alive_during_disconnect);
+  EXPECT_EQ(autofill_controller_.passwordManager, nullptr);
 }
 
 // Tests that suggestions fetched for a field focused with a user gesture are
@@ -2639,6 +2762,34 @@ TEST_F(CWVAutofillControllerMandatoryReauthTest,
       CreateClientBridgedToController();
   client->GetPaymentsAutofillClient()->ShowAutofillErrorDialog(
       autofill::AutofillErrorDialogContext());
+}
+
+// Tests that `GetSecurityLevelForUmaHistograms()` uses the committed item
+// rather than the visible item.
+TEST_F(CWVAutofillControllerTestBase,
+       GetSecurityLevelForUmaHistogramsUsesCommittedItem) {
+  auto* client = autofill::WebViewAutofillClientIOS::FromWebState(&web_state_);
+  ASSERT_TRUE(client);
+
+  auto http_item = web::NavigationItem::Create();
+  http_item->SetURL(GURL("http://example.test"));
+  http_item->GetSSL().security_style = web::SECURITY_STYLE_UNAUTHENTICATED;
+  auto blank_item = web::NavigationItem::Create();
+
+  auto navigation_manager = std::make_unique<web::FakeNavigationManager>();
+  web::FakeNavigationManager* navigation_manager_ptr = navigation_manager.get();
+  web_state_.SetNavigationManager(std::move(navigation_manager));
+
+  navigation_manager_ptr->SetLastCommittedItem(http_item.get());
+  navigation_manager_ptr->SetVisibleItem(blank_item.get());
+  EXPECT_EQ(client->GetSecurityLevelForUmaHistograms(),
+            security_state::WARNING);
+
+  navigation_manager_ptr->SetLastCommittedItem(blank_item.get());
+  navigation_manager_ptr->SetVisibleItem(http_item.get());
+  EXPECT_EQ(client->GetSecurityLevelForUmaHistograms(), security_state::NONE);
+
+  web_state_.SetNavigationManager(nullptr);
 }
 
 }  // namespace

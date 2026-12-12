@@ -24,14 +24,12 @@
 #include "chrome/browser/glic/host/context/glic_share_image_handler.h"
 #include "chrome/browser/glic/host/glic_features.mojom.h"
 #include "chrome/browser/glic/host/guest_util.h"
-#include "chrome/browser/glic/public/glic_keyed_service.h"
 #include "chrome/browser/glic/public/provider_features.h"
 #include "chrome/browser/glic/test_support/interactive_glic_test.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_test_util.h"
 #include "chrome/browser/renderer_context_menu/render_view_context_menu_browsertest_util.h"
 #include "chrome/browser/renderer_context_menu/render_view_context_menu_test_util.h"
-#include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/interaction/browser_elements.h"
 #include "chrome/browser/ui/startup/startup_types.h"
@@ -52,7 +50,6 @@
 #include "components/custom_handlers/protocol_handler.h"
 #include "components/custom_handlers/protocol_handler_registry.h"
 #include "components/prefs/pref_service.h"
-#include "components/signin/public/identity_manager/identity_test_utils.h"
 #include "content/public/browser/context_menu_params.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
@@ -205,11 +202,6 @@ class GlicInteractiveContextMenuTestBase
   void SetUpOnMainThread() override {
     glic::test::InteractiveGlicTest::SetUpOnMainThread();
     host_resolver()->AddRule("*", "127.0.0.1");
-    signin::IdentityManager* identity_manager =
-        IdentityManagerFactory::GetForProfile(browser()->GetProfile());
-    signin::MakePrimaryAccountAvailable(identity_manager, "foo@google.com",
-                                        signin::ConsentLevel::kSignin);
-    signin::SetRefreshTokenForPrimaryAccount(identity_manager);
   }
 
   void SetUpCommandLine(base::CommandLine* command_line) override {
@@ -232,34 +224,14 @@ class GlicInteractiveContextMenuTestBase
   }
 
   auto PollForAndInstrumentGlic() {
-    if (glic::GlicKeyedService::IsNoWebviewEnabled(browser()->GetProfile())) {
-      return Steps(UninstrumentWebContents(glic::kGlicContentsElementId, false),
-                   UninstrumentWebContents(glic::kGlicHostElementId, false),
-                   WaitForGlicViewWebContents(),
-                   InAnyContext(Steps(
-                       InstrumentNonTabWebView(glic::kGlicContentsElementId,
-                                               kGlicViewElementId),
-                       InstrumentNonTabWebView(glic::kGlicHostElementId,
-                                               kGlicViewElementId),
-                       WaitForWebContentsReady(glic::kGlicContentsElementId),
-                       // TODO(b:448604727): State observation is currently
-                       // unsupported with multi- instance, so we will poll.
-                       PollUntil(
-                           [this]() {
-                             if (auto* instance = GetGlicInstanceImpl()) {
-                               return instance->host().IsWebClientConnected();
-                             }
-                             return false;
-                           },
-                           "polling until web client is ready"))));
-    }
     return Steps(UninstrumentWebContents(glic::kGlicContentsElementId, false),
                  UninstrumentWebContents(glic::kGlicHostElementId, false),
+                 WaitForGlicViewWebContents(),
                  InAnyContext(Steps(
+                     InstrumentNonTabWebView(glic::kGlicContentsElementId,
+                                             kGlicViewElementId),
                      InstrumentNonTabWebView(glic::kGlicHostElementId,
                                              kGlicViewElementId),
-                     InstrumentInnerWebContents(glic::kGlicContentsElementId,
-                                                glic::kGlicHostElementId, 0),
                      WaitForWebContentsReady(glic::kGlicContentsElementId),
                      // TODO(b:448604727): State observation is currently
                      // unsupported with multi- instance, so we will poll.
@@ -593,7 +565,7 @@ class GlicInteractiveContextMenuPolicyTest
  protected:
   // enterprise_connectors::ContentAnalysisDialogController::TestObserver
   void ViewsFirstShown(
-      enterprise_connectors::ContentAnalysisDialogDelegate* dialog,
+      enterprise_connectors::ContentAnalysisDialogDelegateBase* dialog,
       base::TimeTicks timestamp) override {
     content_analysis_dialog_shown_ = true;
   }

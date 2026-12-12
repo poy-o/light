@@ -10,6 +10,7 @@
 #import <memory>
 #import <optional>
 #import <string>
+#import <string_view>
 #import <utility>
 #import <vector>
 
@@ -34,6 +35,7 @@
 #import "chrome/browser/enterprise/platform_auth/extensible_enterprise_sso_auth_controller_delegate.h"
 #import "chrome/browser/enterprise/platform_auth/extensible_enterprise_sso_entra.h"
 #import "chrome/browser/enterprise/platform_auth/extensible_enterprise_sso_metadata.h"
+#import "chrome/browser/enterprise/platform_auth/extensible_enterprise_sso_ping.h"
 #import "chrome/browser/enterprise/platform_auth/extensible_enterprise_sso_policy_handler.h"
 #import "chrome/browser/enterprise/platform_auth/extensible_enterprise_sso_prefs_handler.h"
 #import "chrome/browser/enterprise/platform_auth/platform_auth_features.h"
@@ -70,6 +72,16 @@ void OnDataFetched(SSOServiceAuthControllerDelegate*) {
                                     "SSOServiceAuthControllerDelegate";
 }
 
+std::optional<std::string_view> GetIdpHistogramName(std::string_view idp_name) {
+  if (idp_name == kMicrosoftIdentityProvider) {
+    return "Entra";
+  }
+  if (idp_name == kPingIdentityProvider) {
+    return "Ping";
+  }
+  return std::nullopt;
+}
+
 void RecordMetrics(
     std::unique_ptr<ExtensibleEnterpriseSSOProvider::Metrics> metrics) {
   if (metrics->failure_reason.has_value()) {
@@ -101,12 +113,23 @@ void RecordMetrics(
             ? "Enterprise.ExtensibleEnterpriseSSO.Supported.Success.Duration"
             : "Enterprise.ExtensibleEnterpriseSSO.Supported.Failure.Duration",
         duration);
+
+    if (std::optional<std::string_view> idp_histogram_name =
+            GetIdpHistogramName(metrics->idp_name)) {
+      base::UmaHistogramBoolean(
+          base::StrCat({"Enterprise.ExtensibleEnterpriseSSO.",
+                        *idp_histogram_name, ".Result"}),
+          metrics->success);
+      base::UmaHistogramTimes(
+          base::StrCat(
+              {"Enterprise.ExtensibleEnterpriseSSO.", *idp_histogram_name,
+               metrics->success ? ".Success.Duration" : ".Failure.Duration"}),
+          duration);
+    }
   } else {
     base::UmaHistogramTimes(
         "Enterprise.ExtensibleEnterpriseSSO.NotSupported.Duration", duration);
   }
-
-  // TODO(b/564412659): Add IdP specific metrics.
 }
 
 // Function that takes all the possible idp handlers' results and records
@@ -118,8 +141,11 @@ void OnAuthorizationDone(
     std::unique_ptr<ExtensibleEnterpriseSSOProvider::DelegateResult> result) {
   net::HttpRequestHeaders headers;
   metrics->success = result && result->success;
-  if (result && result->success && !result->headers.IsEmpty()) {
-    headers = result->headers;
+  if (result) {
+    metrics->idp_name = result->name;
+    if (result->success && !result->headers.IsEmpty()) {
+      headers = result->headers;
+    }
   }
   metrics->end_time = base::Time::Now();
   RecordMetrics(std::move(metrics));
@@ -152,8 +178,10 @@ void FetchHeadersForEntra(ASAuthorizationSingleSignOnProvider* provider,
 
 void FetchHeadersForPing(ASAuthorizationSingleSignOnProvider* provider,
                          DelegateCallback on_authorization_done) {
-  // TODO(b/564412659): Implement Ping SSO header fetching.
-  std::move(on_authorization_done).Run(nullptr);
+  SSOServiceAuthControllerDelegate* delegate =
+      [[SSOServicePingAuthControllerDelegate alloc]
+          initWithAuthorizationSingleSignOnProvider:provider];
+  FetchHeadersWithDelegate(delegate, std::move(on_authorization_done));
 }
 
 void FetchHeadersForConfiguredIdP(const base::ListValue& supported_idps,

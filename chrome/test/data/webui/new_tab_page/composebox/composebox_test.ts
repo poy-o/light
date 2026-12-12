@@ -705,7 +705,7 @@ suite('NewTabPageComposeboxTest', () => {
 
           let chip = testProxy.element.shadowRoot
                          .querySelector<ComposeboxToolChipElement>(
-                             '#toolChipsContainer cr-composebox-tool-chip');
+                             '#contextMenuContainer cr-composebox-tool-chip');
           assertTrue(
               !!chip!.shadowRoot.querySelector('#leftCloseIcon'),
               'ImageGen should render the legacy layout when isAndroid is' +
@@ -725,7 +725,7 @@ suite('NewTabPageComposeboxTest', () => {
 
           chip = testProxy.element.shadowRoot
                      .querySelector<ComposeboxToolChipElement>(
-                         '#toolChipsContainer cr-composebox-tool-chip');
+                         '#contextMenuContainer cr-composebox-tool-chip');
           assertTrue(
               !!chip!.shadowRoot.querySelector('.chip-close-icon'),
               'ImageGen should render the Clank close icon when isAndroid is' +
@@ -744,7 +744,7 @@ suite('NewTabPageComposeboxTest', () => {
 
           chip = testProxy.element.shadowRoot
                      .querySelector<ComposeboxToolChipElement>(
-                         '#toolChipsContainer cr-composebox-tool-chip');
+                         '#contextMenuContainer cr-composebox-tool-chip');
           assertTrue(
               !!chip!.shadowRoot.querySelector('.chip-close-icon'),
               'Canvas should render the Clank close icon when isAndroid is' +
@@ -1534,56 +1534,64 @@ suite('NewTabPageComposeboxTest', () => {
       await microtasksFinished();
     }
 
-    test('hides suggestions until focus returns', async () => {
-      const composebox = await createComposebox();
-      const queryId = composebox.activeQueryId;
-      assertTrue(queryId >= 0);
-      assertTrue(composebox.hasAttribute('should-remain-folded_'));
-      composebox.focused = false;
-      composebox.input = 'a\nb';
-      await composebox.updateComplete;
-      assertFalse(composebox.hasAttribute('should-remain-folded_'));
-      composebox.focused = true;
-      composebox.input = '';
-      await composebox.updateComplete;
+    test(
+        'clears suggestions on blur and requeries when focus returns',
+        async () => {
+          const composebox = await createComposebox();
+          const queryId = composebox.activeQueryId;
+          assertTrue(queryId >= 0);
+          assertTrue(composebox.hasAttribute('should-remain-folded_'));
+          composebox.focused = false;
+          composebox.input = 'a\nb';
+          await composebox.updateComplete;
+          assertFalse(composebox.hasAttribute('should-remain-folded_'));
+          composebox.focused = true;
+          composebox.input = '';
+          await composebox.updateComplete;
 
-      await sendTwoMatches(queryId);
-      assertTrue(composebox.showDropdown);
-      assertFalse(composebox.hasAttribute('should-remain-folded_'));
-      const stopCount =
-          testProxy.searchboxHandler.getCallCount('stopAutocomplete');
-      const queryCount =
-          testProxy.searchboxHandler.getCallCount('queryAutocomplete');
+          await sendTwoMatches(composebox.activeQueryId);
+          assertTrue(composebox.showDropdown);
+          assertFalse(composebox.hasAttribute('should-remain-folded_'));
+          const stopCount =
+              testProxy.searchboxHandler.getCallCount('stopAutocomplete');
+          const queryCount =
+              testProxy.searchboxHandler.getCallCount('queryAutocomplete');
+          const activeQueryIdBeforeBlur = composebox.activeQueryId;
 
-      composebox.focused = false;
-      await composebox.updateComplete;
+          composebox.focused = false;
+          await composebox.updateComplete;
 
-      assertFalse(composebox.showDropdown);
-      assertTrue(composebox.hasAttribute('should-remain-folded_'));
-      assertEquals(queryId, composebox.activeQueryId);
-      assertEquals(
-          stopCount,
-          testProxy.searchboxHandler.getCallCount('stopAutocomplete'));
+          assertFalse(composebox.showDropdown);
+          assertTrue(composebox.hasAttribute('should-remain-folded_'));
+          assertEquals(-1, composebox.activeQueryId);
+          assertEquals(null, composebox.result);
+          assertEquals(
+              stopCount + 1,
+              testProxy.searchboxHandler.getCallCount('stopAutocomplete'));
 
-      await sendTwoMatches(queryId, /*sequenceId=*/ 7);
-      assertFalse(composebox.showDropdown);
-      assertTrue(!!composebox.result);
-      assertEquals(7, composebox.result.sequenceId);
+          // Stale results arriving for the previous query are ignored.
+          await sendTwoMatches(activeQueryIdBeforeBlur, /*sequenceId=*/ 7);
+          assertFalse(composebox.showDropdown);
+          assertEquals(null, composebox.result);
 
-      composebox.input = 'draft';
-      await composebox.updateComplete;
-      assertFalse(composebox.showDropdown);
-      assertFalse(composebox.hasAttribute('should-remain-folded_'));
+          composebox.input = 'draft';
+          await composebox.updateComplete;
+          assertFalse(composebox.showDropdown);
+          assertFalse(composebox.hasAttribute('should-remain-folded_'));
 
-      composebox.focused = true;
-      await composebox.updateComplete;
-      assertTrue(composebox.showDropdown);
-      assertFalse(composebox.hasAttribute('should-remain-folded_'));
-      assertEquals('', composebox.lastQueriedInput);
-      assertEquals(
-          queryCount,
-          testProxy.searchboxHandler.getCallCount('queryAutocomplete'));
-    });
+          composebox.focused = true;
+          await composebox.updateComplete;
+          // Dropdown stays hidden until fresh suggestions arrive.
+          assertFalse(composebox.showDropdown);
+          assertFalse(composebox.hasAttribute('should-remain-folded_'));
+          assertEquals('draft', composebox.lastQueriedInput);
+          assertEquals(
+              queryCount + 1,
+              testProxy.searchboxHandler.getCallCount('queryAutocomplete'));
+
+          await sendTwoMatches(composebox.activeQueryId);
+          assertTrue(composebox.showDropdown);
+        });
 
     test('folds without matches when the flag is off', async () => {
       loadTimeData.overrideValues({[FLAG]: false});

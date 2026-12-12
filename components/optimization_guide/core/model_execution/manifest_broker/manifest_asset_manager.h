@@ -13,6 +13,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/byte_size.h"
 #include "base/containers/flat_set.h"
 #include "base/files/file_path.h"
 #include "base/memory/raw_ptr.h"
@@ -23,6 +24,7 @@
 #include "base/sequence_checker.h"
 #include "base/thread_annotations.h"
 #include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "base/version.h"
 #include "components/component_updater/component_updater_service.h"
 #include "components/optimization_guide/core/model_execution/component_download_observer.h"
@@ -95,6 +97,36 @@ class ManifestAssetManager : public UsageTracker::Observer,
   };
   // LINT.ThenChange(//tools/metrics/histograms/metadata/optimization/enums.xml:OnDeviceModelUpdateAttemptOutcome)
 
+  // Whether an on-device model was actively loaded in memory when free disk
+  // space crossed into the low-disk band mid-session.
+  // These values are persisted to logs. Entries should not be renumbered and
+  // numeric values should never be reused.
+  // LINT.IfChange(OnDeviceModelMidSessionLowDiskDrop)
+  enum class MidSessionLowDiskDrop {
+    kModelLoaded = 0,
+    kModelNotLoaded = 1,
+    kMaxValue = kModelNotLoaded,
+  };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/optimization/enums.xml:OnDeviceModelMidSessionLowDiskDrop)
+
+  // Elapsed time bucket from a mid-session low-disk drop until free disk space
+  // recovers above the low-disk threshold (5 GiB). Buckets match the
+  // recovery polling checkpoints.
+  // These values are persisted to logs. Entries should not be renumbered and
+  // numeric values should never be reused.
+  // LINT.IfChange(OnDeviceModelMidSessionLowDiskRecoveryTime)
+  enum class MidSessionLowDiskRecoveryTime {
+    kWithin10Minutes = 0,
+    kWithin30Minutes = 1,
+    kWithin1Hour = 2,
+    kWithin2Hours = 3,
+    kWithin6Hours = 4,
+    kWithin24Hours = 5,
+    kOver24Hours = 6,
+    kMaxValue = kOver24Hours,
+  };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/optimization/enums.xml:OnDeviceModelMidSessionLowDiskRecoveryTime)
+
   // Constructs a ManifestAssetManager, and begins provide assets to the given
   // `factory`. `model_observers` (and other referenced objects) are retained
   // and must outlive `ManifestAssetManager`.
@@ -133,6 +165,10 @@ class ManifestAssetManager : public UsageTracker::Observer,
   // Refreshes all solutions for the current factory, if any.
   void RefreshSolutions();
 
+  // Ensures disk space status is fresh and registrations are updated before
+  // running `on_complete`.
+  void EnsureDiskSpaceEvaluated(base::OnceClosure on_complete);
+
   // Returns a list of assets for the broker state info.
   std::vector<mojom::BrokerAssetInfoPtr> GetBrokerAssets() const;
 
@@ -140,10 +176,11 @@ class ManifestAssetManager : public UsageTracker::Observer,
   std::vector<std::pair<mojom::BrokerModelInfoPtr, base::FilePath>>
   GetBrokerModels() const;
 
-  // Returns base models in the manifest and their install directories (empty
-  // if not `kReady`).
+  // Returns capabilities from the manifest that have a known model ID and valid
+  // UI metadata, along with their install directories (empty if not `kReady`).
+  // Deduplicated by model ID; does not apply feature-flag filtering.
   std::vector<std::pair<OnDeviceModelControl::ModelInfo, base::FilePath>>
-  GetBaseModels() const;
+  GetCapabilities() const;
 
   // Returns the ledger-tracked installation status for `base_model`.
   static OnDeviceModelControl::ModelInstallState GetModelInstallState(
@@ -174,14 +211,15 @@ class ManifestAssetManager : public UsageTracker::Observer,
   // registrations.
   void UninstallAllAssets();
 
-  // Requests installation for all use cases requiring the base model asset
-  // identified by `base_model` and recomputes asset priorities. No-op unless
-  // the model is currently in `kDownloadable` status.
+  // Requests installation (by raising priority to `kUserBlocking`) for all use
+  // cases requiring a manifest component matching `base_model` that is
+  // currently in `kDownloadable` status, updating asset priorities and
+  // registrations.
   void InstallCapability(OnDeviceBaseModel base_model);
 
-  // Requests uninstall for all use cases requiring the base model asset
-  // identified by `base_model` and recomputes asset priorities. No-op unless
-  // the model is currently in `kReady` status.
+  // Requests uninstall for all use cases requiring a manifest component
+  // matching `base_model` that is currently in `kReady` status, then recomputes
+  // asset priorities and updates registrations.
   void UninstallCapability(OnDeviceBaseModel base_model);
 
  private:
@@ -196,6 +234,7 @@ class ManifestAssetManager : public UsageTracker::Observer,
   // UsageTracker::Observer:
   void OnPriorityIncrease(const std::string& use_case_name,
                           UsageTracker::Priority previous_priority) override;
+  void OnUserBlockingUsageRequested(const std::string& use_case_name) override;
 
   // Scans disk for installed assets not tracked in the ledger.
   void ScanForOrphanedAssets();
@@ -224,6 +263,21 @@ class ManifestAssetManager : public UsageTracker::Observer,
       const std::string& version,
       bool is_already_installed) const;
 
+  // 3-state latch tracking mid-session low-disk drops and same-session
+  // recoveries.
+  enum class MidSessionLowDiskState {
+    kNotDropped,
+    kDroppedAwaitingRecovery,
+    kRecovered,
+  };
+
+  bool HasReadyComponent() const;
+  void OnReadyComponentStateChanged();
+  void UpdateMidSessionLowDiskState(std::optional<base::ByteSize> free_space);
+  void ScheduleLowDiskRecoveryPoll(MidSessionLowDiskRecoveryTime bucket);
+  void PollDiskSpaceForLowDiskRecovery();
+  void OnLowDiskRecoveryPollEvaluated(std::optional<base::ByteSize> free_space);
+
   // Policy predicates governing component installation, retention, and
   // foreground updates.
   // Assuming the component is already registered for (or has installed) the
@@ -232,12 +286,22 @@ class ManifestAssetManager : public UsageTracker::Observer,
   bool ShouldRegisterNewVersion(const ComponentContext& context) const;
   bool ShouldInstallOrRetain(const ComponentContext& context,
                              const proto::OnDemandComponent* component) const;
+  // Returns whether `context` is already retained at `target_version` or has
+  // enough free disk space to register and download on demand, ignoring usage
+  // priority and power state. Returns `false` if `component` is null.
+  bool CouldDownloadIgnoringUsage(
+      const ComponentContext& context,
+      const proto::OnDemandComponent* component) const;
   bool ShouldRequestForegroundDownload(const ComponentContext& context) const;
   bool AnyAssetIsUserBlockingAndNotReady() const;
+  void MaybeStartForegroundDownload(const std::string& public_key,
+                                    ComponentContext& context);
+  void UpdateRetryTimer();
+  void OnRetryTimerFired();
 
   bool IsEvictionEnabled() const;
 
-  void RecordRegistrationMode(const std::string& asset_id,
+  void RecordRegistrationMode(ComponentContext& context,
                               RegistrationMode mode) const;
   void RecordEvictableAssetsCount() const;
   Manifest::UninstallReason RecordUninstallReason(
@@ -281,11 +345,36 @@ class ManifestAssetManager : public UsageTracker::Observer,
 
   DiskSpaceStatus disk_space_status_ GUARDED_BY_CONTEXT(sequence_checker_);
 
+  // Most recent non-empty free disk space observation used to detect
+  // mid-session downward crossings into the low-disk band.
+  std::optional<base::ByteSize> last_observed_free_disk_space_
+      GUARDED_BY_CONTEXT(sequence_checker_);
+
+  // Tracks the disk space state with respect to the model retain threshold.
+  // State is reset on browser restart or when all models are uninstalled.
+  MidSessionLowDiskState mid_session_low_disk_state_ GUARDED_BY_CONTEXT(
+      sequence_checker_) = MidSessionLowDiskState::kNotDropped;
+
+  // One-shot timer active strictly while `mid_session_low_disk_state_` is
+  // `kDroppedAwaitingRecovery`, polling at increasing checkpoints (10m, 30m,
+  // 1h, etc.) to detect post-drop disk space recovery.
+  base::OneShotTimer low_disk_recovery_timer_
+      GUARDED_BY_CONTEXT(sequence_checker_);
+  // Recovery-time bucket corresponding to the currently scheduled poll
+  // checkpoint (valid strictly while `mid_session_low_disk_state_` is
+  // `kDroppedAwaitingRecovery`).
+  MidSessionLowDiskRecoveryTime pending_low_disk_recovery_bucket_
+      GUARDED_BY_CONTEXT(sequence_checker_) =
+          MidSessionLowDiskRecoveryTime::kWithin10Minutes;
+
   // The solution factory to provide assets to. This provides the manifest.
   std::unique_ptr<ManifestSolutionFactory> factory_
       GUARDED_BY_CONTEXT(sequence_checker_);
 
   AssetPriorities asset_priorities_ GUARDED_BY_CONTEXT(sequence_checker_);
+  base::OneShotTimer retry_timer_ GUARDED_BY_CONTEXT(sequence_checker_);
+  std::optional<base::TimeTicks> scheduled_retry_time_
+      GUARDED_BY_CONTEXT(sequence_checker_);
 
   PrefChangeRegistrar pref_change_registrar_;
   base::ScopedObservation<UsageTracker, UsageTracker::Observer>

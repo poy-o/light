@@ -7,17 +7,19 @@
 #include <memory>
 #include <utility>
 
+#include "base/check.h"
+#include "base/feature_list.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/ref_counted_memory.h"
 #include "base/memory/weak_ptr.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/test/scoped_feature_list.h"
 #include "components/download/content/factory/download_service_factory_helper.h"
 #include "components/download/public/background_service/background_download_service.h"
-#include "components/download/public/background_service/blob_context_getter_factory.h"
 #include "components/download/public/background_service/clients.h"
 #include "components/download/public/background_service/download_metadata.h"
 #include "components/download/public/background_service/download_params.h"
@@ -28,38 +30,15 @@
 #include "content/public/browser/background_fetch_description.h"
 #include "content/public/browser/background_fetch_response.h"
 #include "content/public/browser/browser_context.h"
-#include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/network_service_instance.h"
 #include "content/public/browser/storage_partition.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "services/network/public/cpp/resource_request_body.h"
+#include "services/network/public/mojom/fetch_api.mojom-shared.h"
 #include "ui/gfx/geometry/size.h"
 
 namespace content {
-
-// Provides BlobContextGetter from a BrowserContext.
-class TestBlobContextGetterFactory : public download::BlobContextGetterFactory {
- public:
-  TestBlobContextGetterFactory(content::BrowserContext* browser_context)
-      : browser_context_(browser_context) {}
-
-  TestBlobContextGetterFactory(const TestBlobContextGetterFactory&) = delete;
-  TestBlobContextGetterFactory& operator=(const TestBlobContextGetterFactory&) =
-      delete;
-
-  ~TestBlobContextGetterFactory() override = default;
-
- private:
-  // download::BlobContextGetterFactory implementation.
-  void RetrieveBlobContextGetter(
-      download::BlobContextGetterCallback callback) override {
-    auto blob_context_getter = browser_context_->GetBlobStorageContext();
-    std::move(callback).Run(blob_context_getter);
-  }
-
-  raw_ptr<content::BrowserContext> browser_context_;
-};
 
 // Provides URLLoaderFactory from a BrowserContext.
 class TestURLLoaderFactoryGetter : public download::URLLoaderFactoryGetter {
@@ -197,10 +176,16 @@ class WebTestBackgroundFetchDelegate::WebTestBackgroundFetchDownloadClient
     if (!client_)
       return;
 
-    std::unique_ptr<BackgroundFetchResult> result =
-        std::make_unique<BackgroundFetchResult>(
-            std::move(guid_to_response_[guid]), base::Time::Now(), info.path,
-            info.blob_handle, info.bytes_downloaded);
+    std::unique_ptr<BackgroundFetchResult> result;
+    if (info.in_memory_data) {
+      result = std::make_unique<BackgroundFetchResult>(
+          std::move(guid_to_response_[guid]), base::Time::Now(),
+          info.in_memory_data);
+    } else {
+      result = std::make_unique<BackgroundFetchResult>(
+          std::move(guid_to_response_[guid]), base::Time::Now(), info.path,
+          info.bytes_downloaded);
+    }
 
     // Inform the client about the successful |result|. Then remove the mapping
     // as no further communication is expected from the download service.
@@ -303,11 +288,13 @@ void WebTestBackgroundFetchDelegate::CreateDownloadJob(
       download_service_ = download::BuildInMemoryDownloadService(
           simple_key, std::move(clients), GetNetworkConnectionTracker(),
           base::FilePath(),
-          std::make_unique<TestBlobContextGetterFactory>(browser_context_),
-          GetIOThreadTaskRunner({}),
           std::make_unique<TestURLLoaderFactoryGetter>(browser_context_));
     }
   }
+
+  CHECK(fetch_description);
+  const std::string job_id = fetch_description->job_unique_id;
+  job_descriptions_.insert_or_assign(job_id, std::move(fetch_description));
 }
 
 void WebTestBackgroundFetchDelegate::DownloadUrl(
@@ -332,7 +319,18 @@ void WebTestBackgroundFetchDelegate::DownloadUrl(
   params.request_params.method = method;
   params.request_params.url = url;
   params.request_params.request_headers = headers;
-  params.request_params.fetch_request_mode = request_mode;
+  params.request_params.credentials_mode = credentials_mode;
+  if (base::FeatureList::IsEnabled(download::kBackgroundFetchCorsEnforcement)) {
+    CHECK(request_mode != network::mojom::RequestMode::kNoCors &&
+          request_mode != network::mojom::RequestMode::kNavigate);
+    params.request_params.fetch_request_mode = request_mode;
+  }
+  params.request_params.update_first_party_url_on_redirect = false;
+  if (auto it = job_descriptions_.find(job_unique_id);
+      it != job_descriptions_.end()) {
+    params.request_params.initiator = it->second->origin;
+    params.request_params.isolation_info = it->second->isolation_info;
+  }
   params.request_params.url_loader_factory = std::move(url_loader_factory);
   params.traffic_annotation =
       net::MutableNetworkTrafficAnnotationTag(traffic_annotation);
@@ -342,11 +340,15 @@ void WebTestBackgroundFetchDelegate::DownloadUrl(
 
 void WebTestBackgroundFetchDelegate::Abort(const std::string& job_unique_id) {
   DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  job_descriptions_.erase(job_unique_id);
   // TODO(peter): Implement the ability to abort the |job_unique_id|.
 }
 
 void WebTestBackgroundFetchDelegate::MarkJobComplete(
-    const std::string& job_unique_id) {}
+    const std::string& job_unique_id) {
+  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  job_descriptions_.erase(job_unique_id);
+}
 
 void WebTestBackgroundFetchDelegate::UpdateUI(
     const std::string& job_unique_id,

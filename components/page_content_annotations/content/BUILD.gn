@@ -15,8 +15,27 @@ source_set("metrics") {
 }
 
 source_set("producer") {
-  sources = [ "producer.h" ]
+  sources = [
+    "logical_page_handle.cc",
+    "logical_page_handle.h",
+    "producer.h",
+  ]
+  public_deps = [ "//base" ]
+  deps = [ "//content/public/browser" ]
+}
+
+source_set("page_context") {
+  visibility = [
+    ":content",
+    ":producer_unit_tests",
+    ":unit_tests",
+  ]
+  sources = [
+    "page_context.cc",
+    "page_context.h",
+  ]
   public_deps = [
+    ":producer",
     "//base",
     "//content/public/browser",
   ]
@@ -63,6 +82,7 @@ source_set("content") {
   ]
 
   deps = [
+    ":page_context",
     "//components/continuous_search/browser",
     "//components/optimization_guide/content/browser:page_context_eligibility",
     "//components/optimization_guide/core:page_content",
@@ -71,6 +91,7 @@ source_set("content") {
     "//components/performance_manager/scenario_api",
     "//components/services/paint_preview_compositor/public/mojom",
     "//pdf:buildflags",
+    "//third_party/zlib/google:compression_utils",
   ]
 
   if (enable_pdf) {
@@ -139,13 +160,19 @@ source_set("test_support") {
 
 source_set("producer_unit_tests") {
   testonly = true
-  sources = [ "producer_unittest.cc" ]
+  sources = [
+    "logical_page_handle_unittest.cc",
+    "page_context_unittest.cc",
+    "producer_unittest.cc",
+  ]
   deps = [
+    ":page_context",
     ":producer",
     "//base/test:test_support",
     "//content/test:test_support",
     "//testing/gmock",
     "//testing/gtest",
+    "//url",
   ]
 }
 
@@ -162,6 +189,7 @@ source_set("unit_tests") {
   deps = [
     ":content",
     ":metrics",
+    ":page_context",
     ":page_embeddings",
     ":producer",
     ":producer_unit_tests",
@@ -185,6 +213,7 @@ source_set("unit_tests") {
     "//testing/gmock",
     "//testing/gtest",
     "//ui/base",
+    "//url",
   ]
   if (enable_pdf) {
     deps += [

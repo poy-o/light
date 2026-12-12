@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 
+#include "base/auto_reset.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr_exclusion.h"
 #include "base/memory/raw_ref.h"
@@ -27,21 +28,12 @@ namespace image_fetcher {
 class ImageFetcher;
 }  // namespace image_fetcher
 
-namespace user_prefs {
-class PrefRegistrySyncable;
-}  // namespace user_prefs
-
 // The controller for a settings overridden dialog that manages settings
 // overridden by an extension. The user has the option to acknowledge or
 // disable the extension.
 class ExtensionSettingsOverriddenDialog
     : public SettingsOverriddenDialogController {
  public:
-  // Preference key to store the timestamp when the simple override enforcement
-  // began. Used to grandfather in existing installations.
-  static constexpr char kSimpleOverrideBeginConfirmationTimestamp[] =
-      "extensions.simple_override_begin_confirmation_timestamp";
-
   struct Params {
     // Chromium style requires an explicit ctor - which means we need more than
     // one : (
@@ -83,8 +75,6 @@ class ExtensionSettingsOverriddenDialog
   ExtensionSettingsOverriddenDialog& operator=(
       const ExtensionSettingsOverriddenDialog&) = delete;
   ~ExtensionSettingsOverriddenDialog() override;
-
-  static void RegisterProfilePrefs(user_prefs::PrefRegistrySyncable* registry);
 
   // Returns true if the extension with the given `id` has already been
   // acknowledged.
@@ -128,6 +118,11 @@ class ExtensionSettingsOverriddenDialog
       "Closed without user action";
 
  private:
+  // Returns true when the explicit-choice feature is enabled and the dialog
+  // parameters contain the information required for an explicit choice dialog
+  // (not all dialogs utilize the explicit choice UI).
+  bool UsesExplicitChoiceUi() const;
+
   // Disables the extension that controls the setting.
   void DisableControllingExtension();
 
@@ -135,12 +130,17 @@ class ExtensionSettingsOverriddenDialog
   // prompting.
   void AcknowledgeControllingExtension();
 
+  // Configuration, display content, and metrics metadata for the dialog.
   const Params params_;
 
   // The profile associated with the controller.
   const raw_ref<Profile> profile_;
 
   DialogResultCallback dialog_result_callback_;
+
+  // Holds the process-wide active-dialog lock while an explicit-choice dialog
+  // is open.
+  std::optional<base::AutoReset<bool>> active_dialog_reset_;
 
   // Time the dialog was shown.
   base::TimeTicks show_time_;

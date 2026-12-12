@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "ash/accelerators/modifier_key_combo_recorder.h"
 #include "ash/accelerators/rapid_key_sequence_recorder.h"
 #include "ash/accelerators/shortcut_input_handler.h"
 #include "ash/constants/ash_features.h"
@@ -31,6 +32,7 @@
 #include "base/check.h"
 #include "base/check_deref.h"
 #include "base/command_line.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
@@ -42,6 +44,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/path_service.h"
+#include "base/process/process.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/system/sys_info.h"
@@ -51,6 +54,7 @@
 #include "base/task/thread_pool/thread_pool_instance.h"
 #include "base/timer/elapsed_timer.h"
 #include "build/branding_buildflags.h"
+#include "build/chromeos_buildflags.h"
 #include "build/config/chromebox_for_meetings/buildflags.h"  // PLATFORM_CFM
 #include "build/config/cuttlefish/buildflags.h"  // PLATFORM_CUTTLEFISH
 #include "build/config/squid/buildflags.h"       // PLATFORM_SQUID
@@ -141,11 +145,11 @@
 #include "chrome/browser/ash/mahi/web_contents/mahi_web_contents_manager_impl.h"
 #include "chrome/browser/ash/net/apn_migrator.h"
 #include "chrome/browser/ash/net/bluetooth_pref_state_observer.h"
+#include "chrome/browser/ash/net/client_cert_store_kcer.h"
 #include "chrome/browser/ash/net/network_health/network_health_manager.h"
 #include "chrome/browser/ash/net/network_pref_state_observer.h"
 #include "chrome/browser/ash/net/network_throttling_observer.h"
 #include "chrome/browser/ash/net/rollback_network_config/rollback_network_config_service.h"
-#include "chrome/browser/ash/net/system_client_cert_network_observer.h"
 #include "chrome/browser/ash/net/system_proxy_manager.h"
 #include "chrome/browser/ash/network_change_manager/network_change_manager_client.h"
 #include "chrome/browser/ash/note_taking/note_taking_helper.h"
@@ -184,7 +188,6 @@
 #include "chrome/browser/ash/video_conference/video_conference_manager_client.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/browser_process_platform_part_ash.h"
-#include "chrome/browser/component_updater/cros_component_installer_chromeos.h"
 #include "chrome/browser/defaults.h"
 #include "chrome/browser/device_identity/device_oauth2_token_service_factory.h"
 #include "chrome/browser/device_reauth/chromeos/authenticator_chromeos.h"
@@ -197,11 +200,9 @@
 #include "chrome/browser/memory/oom_kills_monitor.h"
 #include "chrome/browser/metrics/chrome_feature_list_creator.h"
 #include "chrome/browser/metrics/structured/chrome_structured_metrics_delegate.h"
-#include "chrome/browser/net/chrome_network_delegate.h"
 #include "chrome/browser/net/system_network_context_manager.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
-#include "chrome/browser/startup_data.h"
 #include "chrome/browser/task_manager/task_manager_interface.h"
 #include "chrome/browser/tracing/chrome_tracing_delegate.h"
 #include "chrome/browser/ui/ash/assistant/assistant_browser_delegate_impl.h"
@@ -257,6 +258,7 @@
 #include "chromeos/ash/components/settings/cros_settings_names.h"
 #include "chromeos/ash/components/settings/user_login_permission_tracker.h"
 #include "chromeos/ash/components/system/statistics_provider.h"
+#include "chromeos/ash/components/system_client_cert/system_client_cert_network_observer.h"
 #include "chromeos/ash/components/tpm/tpm_token_loader.h"
 #include "chromeos/ash/components/wifi_p2p/wifi_p2p_controller.h"
 #include "chromeos/ash/experiences/arc/arc_features.h"
@@ -339,6 +341,10 @@
 #include "chrome/browser/ash/printing/local_printer_impl.h"
 #endif
 
+#if BUILDFLAG(IS_CHROMEOS_DEVICE)
+#include "components/crash/core/app/crashpad.h"
+#endif  // BUILDFLAG(IS_CHROMEOS_DEVICE)
+
 namespace ash {
 
 namespace {
@@ -389,6 +395,12 @@ void ShillSetPropertyErrorCallback(std::string_view property_name,
                                    const std::string& error_message) {
   NET_LOG(ERROR) << "Failed to set shill property " << property_name
                  << ", error:" << error_name << ", message: " << error_message;
+}
+
+void RecordLogoutDone() {
+  BootTimesRecorder* const boot_times_recorder = BootTimesRecorder::Get();
+  boot_times_recorder->AddLogoutTimeMarker("LogoutDone", false);
+  boot_times_recorder->WriteLogoutTimes();
 }
 
 }  // namespace
@@ -692,15 +704,14 @@ ChromeBrowserMainPartsAsh::ChromeBrowserMainPartsAsh(bool is_integration_test,
                                                      StartupData* startup_data)
     : ChromeBrowserMainPartsLinux(is_integration_test, startup_data),
       feature_list_accessor_(
-          startup_data->chrome_feature_list_creator()
+          ChromeFeatureListCreator::GetInstance()
               ->GetAndClearFeatureListAccessor(
                   base::PassKey<ChromeBrowserMainPartsAsh>())) {}
 
 ChromeBrowserMainPartsAsh::~ChromeBrowserMainPartsAsh() {
-  // To be precise, logout (browser shutdown) is not yet done, but the
-  // remaining work is negligible, hence we say LogoutDone here.
-  BootTimesRecorder::Get()->AddLogoutTimeMarker("LogoutDone", false);
-  BootTimesRecorder::Get()->WriteLogoutTimes();
+  // Fallback for teardown paths that do not terminate at
+  // `ShutdownPhase::kDone` (such as tests, sanitizers, or kill-switch runs).
+  RecordLogoutDone();
 }
 
 // content::BrowserMainParts and ChromeBrowserMainExtraParts overrides ---------
@@ -1034,7 +1045,7 @@ void ChromeBrowserMainPartsAsh::PreProfileInit() {
               UpdateAccumulatedStatsNetworkForRoute(
                   content::GlobalRenderFrameHostId(), recv_bytes, sent_bytes);
         }),
-        SystemClientCertNetworkObserver::CreateDefaultClientCertStoreFactory());
+        base::BindRepeating(&ClientCertStoreKcer::CreateForDevice));
     g_browser_process->system_network_context_manager()
         ->SetDefaultURLLoaderNetworkObserverBinder(base::BindRepeating(
             &SystemClientCertNetworkObserver::BindReceiver,
@@ -1745,6 +1756,14 @@ void ChromeBrowserMainPartsAsh::PostMainMessageLoopRun() {
   browser_shutdown::SetShutdownPhase(
       browser_shutdown::ShutdownPhase::kAshPreShell);
 
+  // Cache while `MetricsService` is still active (before
+  // `ChromeBrowserMainParts::PostMainMessageLoopRun()` calls
+  // `MetricsService::Stop()`) so `kExitAtShutdownDone` activates in UMA before
+  // `PostDestroyThreads()` runs.
+  exit_at_shutdown_done_ = browser_shutdown::ShouldTerminateAtShutdownDone(
+      is_integration_test(), result_code(),
+      *base::CommandLine::ForCurrentProcess());
+
   video_conference_manager_client_.reset();
 
   apn_migrator_.reset();
@@ -2083,6 +2102,17 @@ void ChromeBrowserMainPartsAsh::PostDestroyThreads() {
   attestation::AttestationFeatures::Shutdown();
 
   browser_shutdown::SetShutdownPhase(browser_shutdown::ShutdownPhase::kDone);
+
+  if (exit_at_shutdown_done_) {
+    browser_shutdown::RecordShutdownMetrics();
+    RecordLogoutDone();
+#if BUILDFLAG(IS_CHROMEOS_DEVICE)
+    // Normal teardown deletes the crashpad ready file from `AtExitManager`.
+    crash_reporter::DeleteCrashpadIsReadyFile();
+#endif  // BUILDFLAG(IS_CHROMEOS_DEVICE)
+    base::Process::TerminateCurrentProcessImmediately(
+        content::RESULT_CODE_NORMAL_EXIT);
+  }
 }
 
 }  //  namespace ash

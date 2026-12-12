@@ -67,7 +67,7 @@ public class NtpSyncedThemeManager
     // is applied with, so that this doesn't depend on how the data is consumed.
     private final Context mContext;
     private final NtpCustomizationConfigManager mNtpCustomizationConfigManager;
-    // The profile this manager is attached to. Only used to skip re-attaching to the same profile.
+    // The profile this manager is attached to.
     private @Nullable Profile mProfile;
     private @Nullable ImageFetcher mImageFetcher;
     private @Nullable NtpSyncedThemeBridge mNtpSyncedThemeBridge;
@@ -243,7 +243,8 @@ public class NtpSyncedThemeManager
                         /* backgroundImageInfo= */ null,
                         /* bitmap= */ null,
                         primaryColor,
-                        /* fileIdHash= */ null);
+                        /* fileIdHash= */ null,
+                        getProfileBaseName());
         if (NtpCustomizationUtils.isSyncedBackgroundPersisted(candidate)) {
             // Native sends its stored theme again at startup. Skip it if this device already uses
             // that theme. With daily refresh, native's copy holds the next image it pre-fetched,
@@ -367,15 +368,17 @@ public class NtpSyncedThemeManager
         }
 
         // 3b. Custom Hex Color Theme
+        // Custom color sync is not supported yet; keep it local to this device.
         // TODO(crbug.com/488439751): Support syncing custom hex colors across devices.
         if (data instanceof NtpBackgroundDataCustomizedColor
                 || data.getBackgroundType() == NtpBackgroundType.COLOR_FROM_HEX) {
+            mNtpSyncedThemeBridge.selectLocalTheme();
             return;
         }
 
         // 4. Local Uploaded Image
         if (data instanceof NtpBackgroundDataUploadImage) {
-            mNtpSyncedThemeBridge.selectLocalBackgroundImage();
+            mNtpSyncedThemeBridge.selectLocalTheme();
             return;
         }
 
@@ -461,7 +464,8 @@ public class NtpSyncedThemeManager
                         bitmap,
                         syncedPrimaryColor,
                         /* fileIdHash= */ NtpCustomizationUtils.getFileIdHashFromUrl(
-                                info.backgroundUrl));
+                                info.backgroundUrl),
+                        getProfileBaseName());
         mNtpCustomizationConfigManager.onSyncedThemeCollectionImageChanged(
                 mContext, themeCollectionData);
         maybeNotifyReadinessCallbacks();
@@ -479,7 +483,17 @@ public class NtpSyncedThemeManager
         NtpCustomizationUtils.saveDailyRefreshBackgroundInfo(
                 info,
                 bitmap,
-                NtpCustomizationUtils.getDefaultBackgroundImageInfo(mContext, bitmap));
+                NtpCustomizationUtils.getDefaultBackgroundImageInfo(mContext, bitmap),
+                getProfileBaseName());
+    }
+
+    /**
+     * Returns the base name of the attached profile. Only called while attached, i.e. from the
+     * {@link NtpSyncedThemeBridge} observer or a download callback, which are both released in
+     * {@link #destroy()}.
+     */
+    private String getProfileBaseName() {
+        return assumeNonNull(mProfile).getBaseName();
     }
 
     /**

@@ -5,11 +5,12 @@
 import 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
 
 import type {HelpBubbleClientRemote, HelpBubbleHandlerInterface} from 'chrome://resources/cr_components/help_bubble/help_bubble.mojom-webui.js';
+import {MenuSourceType} from 'chrome://resources/mojo/ui/base/mojom/menu_source_type.mojom-webui.js';
 import type {TrackedElementIdentifier} from 'chrome://resources/mojo/ui/webui/resources/js/tracked_element/tracked_element.mojom-webui.js';
 import {assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {TestBrowserProxy} from 'chrome://webui-test/test_browser_proxy.js';
 import {microtasksFinished} from 'chrome://webui-test/test_util.js';
-import {AnimationTracker, BrowserProxyImpl, FlatEdge, helpBubbleBrowserProxyFactory, TrackedElementManager} from 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
+import {AnimationTracker, BrowserProxyImpl, ExtensionHoverCardUpdateType, FlatEdge, helpBubbleBrowserProxyFactory, TrackedElementManager} from 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
 import type {ExtensionActionId, ExtensionActionInfo, ExtensionsElement} from 'chrome://webui-toolbar.top-chrome/webui_toolbar.js';
 
 class TestHelpBubbleHandler extends TestBrowserProxy implements
@@ -39,9 +40,13 @@ suite('Extensions', function() {
   let container: ExtensionsElement;
   let helpBubbleRemote: HelpBubbleClientRemote;
   let executeCalls: ExtensionActionId[] = [];
-  let contextMenuCalls: ExtensionActionId[] = [];
+  let contextMenuCalls: Array<{id: ExtensionActionId, source: MenuSourceType}> =
+      [];
   let moveCalls: Array<{extensionId: string, index: number}> = [];
   let moveByCalls: Array<{extensionId: string, delta: number}> = [];
+  let hoverCardCalls: Array<
+      {extensionId: string | null, updateType: ExtensionHoverCardUpdateType}> =
+      [];
   let startTrackingCalls:
       Array<[HTMLElement, string, {secondaryId?: string} | undefined]> = [];
   let stopTrackingCalls: HTMLElement[] = [];
@@ -87,6 +92,7 @@ suite('Extensions', function() {
     contextMenuCalls = [];
     moveCalls = [];
     moveByCalls = [];
+    hoverCardCalls = [];
     startTrackingCalls = [];
     stopTrackingCalls = [];
 
@@ -94,15 +100,21 @@ suite('Extensions', function() {
       executeExtensionAction: (id: ExtensionActionId) => {
         executeCalls.push(id);
       },
-      showExtensionContextMenu: (id: ExtensionActionId) => {
-        contextMenuCalls.push(id);
-      },
+      showExtensionContextMenu:
+          (id: ExtensionActionId, source: MenuSourceType) => {
+            contextMenuCalls.push({id, source});
+          },
       moveExtensionAction: (extensionId: string, index: number) => {
         moveCalls.push({extensionId, index});
       },
       moveExtensionActionBy: (extensionId: string, delta: number) => {
         moveByCalls.push({extensionId, delta});
       },
+      updateExtensionHoverCard:
+          (extensionId: string|null,
+           updateType: ExtensionHoverCardUpdateType) => {
+            hoverCardCalls.push({extensionId, updateType});
+          },
     };
     BrowserProxyImpl.setInstance({toolbarUIHandler: mockHandler} as any);
 
@@ -138,7 +150,7 @@ suite('Extensions', function() {
         forceVisible: false,
         icon: {handleId: 1n},
         isPinnedByDefaultIphAnchor: false,
-        highlighted: false,
+        isContextMenuVisible: false,
         text: '',
         flatEdge: FlatEdge.kNone,
       },
@@ -150,7 +162,7 @@ suite('Extensions', function() {
         forceVisible: false,
         icon: {handleId: 2n},
         isPinnedByDefaultIphAnchor: false,
-        highlighted: false,
+        isContextMenuVisible: false,
         text: '',
         flatEdge: FlatEdge.kNone,
       },
@@ -162,7 +174,7 @@ suite('Extensions', function() {
         forceVisible: true,
         icon: {handleId: 3n},
         isPinnedByDefaultIphAnchor: false,
-        highlighted: false,
+        isContextMenuVisible: false,
         text: '',
         flatEdge: FlatEdge.kNone,
       },
@@ -214,7 +226,7 @@ suite('Extensions', function() {
         forceVisible: false,
         icon: {handleId: 2n},
         isPinnedByDefaultIphAnchor: false,
-        highlighted: false,
+        isContextMenuVisible: false,
         text: '',
         flatEdge: FlatEdge.kNone,
       },
@@ -226,7 +238,7 @@ suite('Extensions', function() {
         forceVisible: false,
         icon: {handleId: 1n},
         isPinnedByDefaultIphAnchor: false,
-        highlighted: false,
+        isContextMenuVisible: false,
         text: '',
         flatEdge: FlatEdge.kNone,
       },
@@ -238,7 +250,7 @@ suite('Extensions', function() {
         forceVisible: true,
         icon: {handleId: 3n},
         isPinnedByDefaultIphAnchor: false,
-        highlighted: false,
+        isContextMenuVisible: false,
         text: '',
         flatEdge: FlatEdge.kNone,
       },
@@ -699,7 +711,7 @@ suite('Extensions', function() {
         forceVisible: false,
         icon: {handleId: 1n},
         isPinnedByDefaultIphAnchor: false,
-        highlighted: false,
+        isContextMenuVisible: false,
         text: '',
         flatEdge: FlatEdge.kNone,
       },
@@ -711,7 +723,7 @@ suite('Extensions', function() {
         forceVisible: false,
         icon: {handleId: 2n},
         isPinnedByDefaultIphAnchor: false,
-        highlighted: false,
+        isContextMenuVisible: false,
         text: '',
         flatEdge: FlatEdge.kNone,
       },
@@ -723,7 +735,7 @@ suite('Extensions', function() {
         forceVisible: false,
         icon: {handleId: 4n},
         isPinnedByDefaultIphAnchor: false,
-        highlighted: false,
+        isContextMenuVisible: false,
         text: '',
         flatEdge: FlatEdge.kNone,
       },
@@ -735,7 +747,7 @@ suite('Extensions', function() {
         forceVisible: true,
         icon: {handleId: 3n},
         isPinnedByDefaultIphAnchor: false,
-        highlighted: false,
+        isContextMenuVisible: false,
         text: '',
         flatEdge: FlatEdge.kNone,
       },
@@ -784,7 +796,7 @@ suite('Extensions', function() {
             forceVisible: false,
             icon: {handleId: 1n},
             isPinnedByDefaultIphAnchor: false,
-            highlighted: false,
+            isContextMenuVisible: false,
             text: '',
             flatEdge: FlatEdge.kNone,
           },
@@ -796,7 +808,7 @@ suite('Extensions', function() {
             forceVisible: false,
             icon: {handleId: 2n},
             isPinnedByDefaultIphAnchor: false,
-            highlighted: false,
+            isContextMenuVisible: false,
             text: '',
             flatEdge: FlatEdge.kNone,
           },
@@ -808,7 +820,7 @@ suite('Extensions', function() {
             forceVisible: false,
             icon: {handleId: 4n},
             isPinnedByDefaultIphAnchor: false,
-            highlighted: false,
+            isContextMenuVisible: false,
             text: '',
             flatEdge: FlatEdge.kNone,
           },
@@ -820,7 +832,7 @@ suite('Extensions', function() {
             forceVisible: true,
             icon: {handleId: 3n},
             isPinnedByDefaultIphAnchor: false,
-            highlighted: false,
+            isContextMenuVisible: false,
             text: '',
             flatEdge: FlatEdge.kNone,
           },
@@ -881,7 +893,7 @@ suite('Extensions', function() {
             forceVisible: false,
             icon: {handleId: 1n},
             isPinnedByDefaultIphAnchor: false,
-            highlighted: false,
+            isContextMenuVisible: false,
             text: '',
             flatEdge: FlatEdge.kNone,
           },
@@ -893,7 +905,7 @@ suite('Extensions', function() {
             forceVisible: false,
             icon: {handleId: 2n},
             isPinnedByDefaultIphAnchor: false,
-            highlighted: false,
+            isContextMenuVisible: false,
             text: '',
             flatEdge: FlatEdge.kNone,
           },
@@ -905,7 +917,7 @@ suite('Extensions', function() {
             forceVisible: true,
             icon: {handleId: 3n},
             isPinnedByDefaultIphAnchor: false,
-            highlighted: false,
+            isContextMenuVisible: false,
             text: '',
             flatEdge: FlatEdge.kNone,
           },
@@ -948,7 +960,7 @@ suite('Extensions', function() {
         forceVisible: false,
         icon: {handleId: 1n},
         isPinnedByDefaultIphAnchor: false,
-        highlighted: false,
+        isContextMenuVisible: false,
         text: '',
         flatEdge: FlatEdge.kNone,
       },
@@ -960,7 +972,7 @@ suite('Extensions', function() {
         forceVisible: false,
         icon: {handleId: 2n},
         isPinnedByDefaultIphAnchor: false,
-        highlighted: false,
+        isContextMenuVisible: false,
         text: '',
         flatEdge: FlatEdge.kNone,
       },
@@ -972,7 +984,7 @@ suite('Extensions', function() {
         forceVisible: true,
         icon: {handleId: 3n},
         isPinnedByDefaultIphAnchor: false,
-        highlighted: false,
+        isContextMenuVisible: false,
         text: '',
         flatEdge: FlatEdge.kNone,
       },
@@ -1034,7 +1046,7 @@ suite('Extensions', function() {
             forceVisible: false,
             icon: {handleId: 2n},
             isPinnedByDefaultIphAnchor: false,
-            highlighted: false,
+            isContextMenuVisible: false,
             text: '',
             flatEdge: FlatEdge.kNone,
           },
@@ -1046,7 +1058,7 @@ suite('Extensions', function() {
             forceVisible: false,
             icon: {handleId: 1n},
             isPinnedByDefaultIphAnchor: false,
-            highlighted: false,
+            isContextMenuVisible: false,
             text: '',
             flatEdge: FlatEdge.kNone,
           },
@@ -1058,7 +1070,7 @@ suite('Extensions', function() {
             forceVisible: true,
             icon: {handleId: 3n},
             isPinnedByDefaultIphAnchor: false,
-            highlighted: false,
+            isContextMenuVisible: false,
             text: '',
             flatEdge: FlatEdge.kNone,
           },
@@ -1131,7 +1143,7 @@ suite('Extensions', function() {
         forceVisible: false,
         icon: {handleId: 2n},
         isPinnedByDefaultIphAnchor: false,
-        highlighted: false,
+        isContextMenuVisible: false,
         text: '',
         flatEdge: FlatEdge.kNone,
       },
@@ -1143,7 +1155,7 @@ suite('Extensions', function() {
         forceVisible: true,
         icon: {handleId: 3n},
         isPinnedByDefaultIphAnchor: false,
-        highlighted: false,
+        isContextMenuVisible: false,
         text: '',
         flatEdge: FlatEdge.kNone,
       },
@@ -1169,7 +1181,7 @@ suite('Extensions', function() {
         forceVisible: false,
         icon: {handleId: 1n},
         isPinnedByDefaultIphAnchor: false,
-        highlighted: false,
+        isContextMenuVisible: false,
         text: '',
         flatEdge: FlatEdge.kNone,
       },
@@ -1445,6 +1457,56 @@ suite('Extensions', function() {
     assertEquals(3, executeCalls.length);
   });
 
+  test(
+      'Skips reopening context menu when right-click dismissed it',
+      async () => {
+        const firstAction =
+            container.shadowRoot.querySelector('webui-toolbar-extension')!;
+        const button =
+            firstAction.shadowRoot.querySelector('toolbar-chip-button')!;
+        const rightClick = (pointerType: string = 'mouse') => {
+          button.dispatchEvent(new PointerEvent(
+              'pointerdown', {button: 2, pointerType: 'mouse', bubbles: true}));
+          button.dispatchEvent(new PointerEvent('contextmenu', {
+            button: 2,
+            pointerType,
+            bubbles: true,
+            cancelable: true,
+          }));
+        };
+        const setContextMenuVisible = async (isContextMenuVisible: boolean) => {
+          container.states = container.states.map(
+              (state, i) => i === 0 ? {...state, isContextMenuVisible} : state);
+          await container.updateComplete;
+          await firstAction.updateComplete;
+        };
+
+        // When the context menu isn't showing, a right-click opens it.
+        rightClick();
+        assertEquals(1, contextMenuCalls.length);
+
+        // A right-click while the context menu is showing doesn't reopen it.
+        await setContextMenuVisible(true);
+        rightClick();
+        assertEquals(1, contextMenuCalls.length);
+
+        // Nor does a right-click arriving just after the menu closed.
+        await setContextMenuVisible(false);
+        rightClick();
+        assertEquals(1, contextMenuCalls.length);
+
+        // A right-click well after the menu closed opens it again.
+        firstAction.contextMenuTracker.lastUnhighlightedTime =
+            performance.now() - 200;
+        rightClick();
+        assertEquals(2, contextMenuCalls.length);
+
+        // Keyboard-initiated context menus are never skipped.
+        await setContextMenuVisible(true);
+        rightClick(/*pointerType=*/ '');
+        assertEquals(3, contextMenuCalls.length);
+      });
+
   test('Extension buttons have aria-haspopup menu', () => {
     const actionElements =
         container.shadowRoot.querySelectorAll('webui-toolbar-extension');
@@ -1468,7 +1530,7 @@ suite('Extensions', function() {
         forceVisible: false,
         icon: {handleId: 0n},
         isPinnedByDefaultIphAnchor: false,
-        highlighted: false,
+        isContextMenuVisible: false,
         text: 'Allow 1?',
         flatEdge: FlatEdge.kEnd,
       },
@@ -1513,6 +1575,72 @@ suite('Extensions', function() {
     button.click();
     assertEquals(1, executeCalls.length);
     assertEquals(1, executeCalls[0]!.requestAccessButton);
+
+    // Arrow keys do not open a context menu or activate the request access
+    // button.
+    for (const key of ['ArrowDown', 'ArrowUp']) {
+      const event = new KeyboardEvent(
+          'keydown', {key, bubbles: true, cancelable: true, composed: true});
+      button.dispatchEvent(event);
+      assertFalse(event.defaultPrevented);
+    }
+    assertEquals(0, contextMenuCalls.length);
+    assertEquals(1, executeCalls.length);
+  });
+
+  test(
+      'ArrowDown opens context menu and ArrowUp activates extension action',
+      () => {
+        const actionElements =
+            container.shadowRoot.querySelectorAll('webui-toolbar-extension');
+        assertEquals(3, actionElements.length);
+        const firstAction = actionElements[0]!;
+        const button =
+            firstAction.shadowRoot.querySelector('toolbar-chip-button')!;
+
+        const downEvent = new KeyboardEvent('keydown', {
+          key: 'ArrowDown',
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+        });
+        button.dispatchEvent(downEvent);
+        assertTrue(downEvent.defaultPrevented);
+        assertEquals(1, contextMenuCalls.length);
+        assertEquals('action-1', contextMenuCalls[0]!.id.extensionId);
+        assertEquals(MenuSourceType.kKeyboard, contextMenuCalls[0]!.source);
+        assertEquals(0, executeCalls.length);
+
+        const upEvent = new KeyboardEvent('keydown', {
+          key: 'ArrowUp',
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+        });
+        button.dispatchEvent(upEvent);
+        assertTrue(upEvent.defaultPrevented);
+        assertEquals(1, contextMenuCalls.length);
+        assertEquals(1, executeCalls.length);
+        assertEquals('action-1', executeCalls[0]!.extensionId);
+      });
+
+  test('ArrowUp and ArrowDown open extensions menu on menu button', () => {
+    const actionElements =
+        container.shadowRoot.querySelectorAll('webui-toolbar-extension');
+    assertEquals(3, actionElements.length);
+    const menuButton = actionElements[2]!;
+    const button = menuButton.shadowRoot.querySelector('toolbar-chip-button')!;
+
+    for (const key of ['ArrowDown', 'ArrowUp']) {
+      const event = new KeyboardEvent(
+          'keydown', {key, bubbles: true, cancelable: true, composed: true});
+      button.dispatchEvent(event);
+      assertTrue(event.defaultPrevented);
+    }
+    assertEquals(2, executeCalls.length);
+    assertTrue(executeCalls[0]!.extensionsMenuButton !== undefined);
+    assertTrue(executeCalls[1]!.extensionsMenuButton !== undefined);
+    assertEquals(0, contextMenuCalls.length);
   });
 
   function createExtensionsStates(): ExtensionActionInfo[] {
@@ -1525,7 +1653,7 @@ suite('Extensions', function() {
         forceVisible: false,
         icon: {handleId: 1n},
         isPinnedByDefaultIphAnchor: false,
-        highlighted: false,
+        isContextMenuVisible: false,
         text: '',
         flatEdge: FlatEdge.kNone,
       },
@@ -1537,7 +1665,7 @@ suite('Extensions', function() {
         forceVisible: true,
         icon: {handleId: 3n},
         isPinnedByDefaultIphAnchor: false,
-        highlighted: false,
+        isContextMenuVisible: false,
         text: '',
         flatEdge: FlatEdge.kNone,
       },
@@ -1683,4 +1811,116 @@ suite('Extensions', function() {
         await microtasksFinished();
         assertFalse(firstAction.hasHelpBubble);
       });
+
+  test('Hovering extension actions updates hover card', () => {
+    const actionElements =
+        container.shadowRoot.querySelectorAll('webui-toolbar-extension');
+    assertEquals(3, actionElements.length);
+    const firstButton = actionElements[0]!.$.button;
+    const secondButton = actionElements[1]!.$.button;
+    const menuButton = actionElements[2]!.$.button;
+
+    firstButton.dispatchEvent(new MouseEvent('mouseenter'));
+    assertEquals(1, hoverCardCalls.length);
+    assertEquals('action-1', hoverCardCalls[0]!.extensionId);
+    assertEquals(
+        ExtensionHoverCardUpdateType.kHover, hoverCardCalls[0]!.updateType);
+
+    firstButton.dispatchEvent(new MouseEvent('mouseleave'));
+    assertEquals(2, hoverCardCalls.length);
+    assertEquals(null, hoverCardCalls[1]!.extensionId);
+    assertEquals(
+        ExtensionHoverCardUpdateType.kHover, hoverCardCalls[1]!.updateType);
+
+    secondButton.dispatchEvent(new MouseEvent('mouseenter'));
+    assertEquals(3, hoverCardCalls.length);
+    assertEquals('action-2', hoverCardCalls[2]!.extensionId);
+    assertEquals(
+        ExtensionHoverCardUpdateType.kHover, hoverCardCalls[2]!.updateType);
+
+    // Extensions menu button should not trigger hover card updates.
+    hoverCardCalls = [];
+    menuButton.dispatchEvent(new MouseEvent('mouseenter'));
+    menuButton.dispatchEvent(new MouseEvent('mouseleave'));
+    assertEquals(0, hoverCardCalls.length);
+  });
+
+  test('Focusing extension actions updates hover card', () => {
+    const actionElements =
+        container.shadowRoot.querySelectorAll('webui-toolbar-extension');
+    assertEquals(3, actionElements.length);
+    const firstAction = actionElements[0]!;
+    const secondAction = actionElements[1]!;
+    const menuAction = actionElements[2]!;
+
+    // Focus first extension action.
+    firstAction.focus({focusVisible: true} as FocusOptions);
+    assertEquals(1, hoverCardCalls.length);
+    assertEquals('action-1', hoverCardCalls[0]!.extensionId);
+    assertEquals(
+        ExtensionHoverCardUpdateType.kFocus, hoverCardCalls[0]!.updateType);
+
+    // Move focus to second extension action: should transition directly
+    // without sending a null focus-clear update in between.
+    secondAction.focus({focusVisible: true} as FocusOptions);
+    assertEquals(2, hoverCardCalls.length);
+    assertEquals('action-2', hoverCardCalls[1]!.extensionId);
+    assertEquals(
+        ExtensionHoverCardUpdateType.kFocus, hoverCardCalls[1]!.updateType);
+
+    // Move focus to the extensions menu button: should dismiss hover card.
+    menuAction.focus({focusVisible: true} as FocusOptions);
+    assertEquals(3, hoverCardCalls.length);
+    assertEquals(null, hoverCardCalls[2]!.extensionId);
+    assertEquals(
+        ExtensionHoverCardUpdateType.kFocus, hoverCardCalls[2]!.updateType);
+  });
+
+  test('Pointerdown on extension action dismisses hover card', () => {
+    const actionElements =
+        container.shadowRoot.querySelectorAll('webui-toolbar-extension');
+    assertEquals(3, actionElements.length);
+    const firstButton = actionElements[0]!.$.button;
+    const menuButton = actionElements[2]!.$.button;
+
+    firstButton.dispatchEvent(new PointerEvent('pointerdown'));
+    assertEquals(1, hoverCardCalls.length);
+    assertEquals(null, hoverCardCalls[0]!.extensionId);
+    assertEquals(
+        ExtensionHoverCardUpdateType.kEvent, hoverCardCalls[0]!.updateType);
+
+    // Menu button should not send hover card updates.
+    hoverCardCalls = [];
+    menuButton.dispatchEvent(new PointerEvent('pointerdown'));
+    assertEquals(0, hoverCardCalls.length);
+  });
+
+  test('Pointer-induced focus does not show hover card', () => {
+    const actionElements =
+        container.shadowRoot.querySelectorAll('webui-toolbar-extension');
+    assertEquals(3, actionElements.length);
+    const firstAction = actionElements[0]!;
+    const secondAction = actionElements[1]!;
+
+    // Simulate pointerdown on first action followed by focusin (even with
+    // focusVisible: true, e.g. under always-show-focus accessibility setting).
+    firstAction.$.button.dispatchEvent(new PointerEvent('pointerdown'));
+    firstAction.focus({focusVisible: true} as FocusOptions);
+    window.dispatchEvent(new PointerEvent('pointerup'));
+    assertEquals(2, hoverCardCalls.length);
+    assertEquals(null, hoverCardCalls[0]!.extensionId);
+    assertEquals(
+        ExtensionHoverCardUpdateType.kEvent, hoverCardCalls[0]!.updateType);
+    assertEquals(null, hoverCardCalls[1]!.extensionId);
+    assertEquals(
+        ExtensionHoverCardUpdateType.kFocus, hoverCardCalls[1]!.updateType);
+
+    // Subsequent keyboard focus on second action should show its hover card.
+    hoverCardCalls = [];
+    secondAction.focus({focusVisible: true} as FocusOptions);
+    assertEquals(1, hoverCardCalls.length);
+    assertEquals('action-2', hoverCardCalls[0]!.extensionId);
+    assertEquals(
+        ExtensionHoverCardUpdateType.kFocus, hoverCardCalls[0]!.updateType);
+  });
 });

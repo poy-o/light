@@ -337,7 +337,7 @@ chromium-metrics-reviews@google.com.
   <int value="3" label="OS_CHOOSER"/>
 </enum>
 
-<!-- LINT.ThenChange(//chrome/android/java/src/org/chromium/chrome/browser/download/DownloadMetrics.java:DownloadOpenTarget) -->
+<!-- LINT.ThenChange(//chrome/browser/download/android/java/src/org/chromium/chrome/browser/download/DownloadMetrics.java:DownloadOpenTarget) -->
 
 <!-- LINT.IfChange(AndroidDownloadToolbarButtonState) -->
 
@@ -529,7 +529,7 @@ chromium-metrics-reviews@google.com.
 <enum name="AndroidPdfHyperlinkClickResult">
   <int value="0" label="Success: Load initiated"/>
   <int value="1" label="Blocked: Invalid scheme"/>
-  <int value="2" label="Ignored: V2 disabled"/>
+  <int value="2" label="(Obsolete) Ignored: V2 disabled"/>
 </enum>
 
 <!-- LINT.ThenChange(//chrome/browser/ui/android/pdf/java/src/org/chromium/chrome/browser/pdf/PdfUtils.java:PdfHyperlinkClickResult) -->
@@ -1231,6 +1231,9 @@ chromium-metrics-reviews@google.com.
   <int value="257" label="WebDownload.isExplicitDownload"/>
   <int value="258" label="WebDownload.isForMainFrame"/>
   <int value="259" label="WebDownload.hasGesture"/>
+  <int value="260" label="Page.getCanonicalUrl"/>
+  <int value="261" label="WebStorageCompat.deleteBrowsingDataWithOptions"/>
+  <int value="262" label="WebStorageCompat.getBrowsingDataSites"/>
 <!-- LINT.ThenChange(/android_webview/support_library/java/src/org/chromium/support_lib_glue/SupportLibWebViewChromiumFactory.java:ApiCall) -->
 
 </enum>
@@ -1285,8 +1288,8 @@ chromium-metrics-reviews@google.com.
   <int value="34" label="Chrome signals reporting task"/>
   <int value="35" label="UMA upload task"/>
   <int value="36" label="UKM upload task"/>
-  <int value="37" label="DWA upload task"/>
-  <int value="38" label="PUMA upload task"/>
+  <int value="37" label="DWA upload task (deprecated)"/>
+  <int value="38" label="PUMA upload task (deprecated)"/>
   <int value="39" label="Structured Metrics upload task"/>
   <int value="40" label="In-app update restart task"/>
 </enum>
@@ -1506,7 +1509,7 @@ chromium-metrics-reviews@google.com.
   <int value="7" label="Open image"/>
   <int value="8" label="Open image in new tab"/>
   <int value="9" label="Search by image"/>
-  <int value="10" label="Load original image"/>
+  <int value="10" label="(Obsolete) Load original image"/>
   <int value="11" label="Save video"/>
   <int value="12" label="Share image"/>
   <int value="13" label="Open in new/other window"/>
@@ -1527,7 +1530,7 @@ chromium-metrics-reviews@google.com.
   <int value="28" label="Search Image with Google Lens"/>
   <int value="29" label="Copy image"/>
   <int value="30" label="Shop Similar Products"/>
-  <int value="31" label="Shop image with Google Lens"/>
+  <int value="31" label="(Obsolete) Shop image with Google Lens"/>
   <int value="32" label="Search Similar Products"/>
   <int value="33" label="Read later"/>
   <int value="34" label="Shop with Google Lens Chip"/>
@@ -1559,6 +1562,8 @@ chromium-metrics-reviews@google.com.
   <int value="60" label="Ask Gemini (Image)"/>
   <int value="61" label="Ask Google about this page"/>
   <int value="62" label="Ask Google about this image"/>
+  <int value="63" label="Search tab with Google Lens"/>
+  <int value="64" label="Open link in split view"/>
 </enum>
 
 <!-- LINT.ThenChange(//chrome/android/java/src/org/chromium/chrome/browser/contextmenu/ChromeContextMenuPopulator.java:ContextMenuUma.Action) -->
@@ -1795,6 +1800,17 @@ chromium-metrics-reviews@google.com.
 
 <!-- LINT.ThenChange(//chrome/android/features/tab_ui/java/src/org/chromium/chrome/browser/tasks/tab_management/GroupWindowState.java:GroupWindowState) -->
 
+<!-- LINT.IfChange(HandoffFormExtractionOutcome) -->
+
+<enum name="HandoffFormExtractionOutcome">
+  <int value="0" label="Populatable"/>
+  <int value="1" label="Empty form data"/>
+  <int value="2" label="URL mismatch"/>
+  <int value="3" label="Exceeds max payload size"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/android/handoff/handoff_bridge.h:HandoffFormExtractionOutcome) -->
+
 <!-- LINT.IfChange(HandoffScrollAttachmentStatus) -->
 
 <enum name="HandoffScrollAttachmentStatus">
@@ -1804,7 +1820,7 @@ chromium-metrics-reviews@google.com.
   <int value="3" label="No text"/>
 </enum>
 
-<!-- LINT.ThenChange(//chrome/android/java/src/org/chromium/chrome/browser/handoff/HandoffController.java:HandoffScrollAttachmentStatus) -->
+<!-- LINT.ThenChange(//chrome/android/java/src/org/chromium/chrome/browser/handoff/HandoffScrollDelegate.java:HandoffScrollAttachmentStatus) -->
 
 <enum name="HasSeenNonZeroNavBarState">
   <int value="0" label="GestureNav First NavBar Missing"/>
@@ -1853,9 +1869,35 @@ chromium-metrics-reviews@google.com.
   <int value="3" label="Incognito loupe"/>
   <int value="4" label="Tab groups searchbox"/>
   <int value="5" label="Tab groups loupe"/>
+  <int value="6" label="Regular keyboard shortcut"/>
+  <int value="7" label="Incognito keyboard shortcut"/>
+  <int value="8" label="Tab groups keyboard shortcut"/>
 </enum>
 
 <!-- LINT.ThenChange(//chrome/browser/hub/internal/android/java/src/org/chromium/chrome/browser/hub/HubToolbarMediator.java:HubSearchEntrypoint) -->
+
+<!-- LINT.IfChange(HubShowReason) -->
+
+<enum name="HubShowReason">
+  <int value="0" label="ToolbarButton"/>
+  <int value="1" label="BottomBarButton"/>
+  <int value="2" label="ToolbarSwipe"/>
+  <int value="3" label="TabClosed"/>
+  <int value="4" label="TabsAllClosing"/>
+  <int value="5" label="EmptyTabModelSwitch"/>
+  <int value="6" label="IncognitoReauth"/>
+  <int value="7" label="QuickDelete"/>
+  <int value="8" label="EducationalTip"/>
+  <int value="9" label="TipsNotification"/>
+  <int value="10" label="HubSearchTabGroup"/>
+  <int value="11" label="DataSharing"/>
+  <int value="12" label="SendTabToSelf"/>
+  <int value="13" label="ActivityRecreation"/>
+  <int value="14" label="OmniboxUrl"/>
+  <int value="15" label="Intent"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/tab_ui/android/java/src/org/chromium/chrome/browser/tab_ui/TabSwitcherUtils.java:HubShowReason) -->
 
 <!-- LINT.IfChange(ImmersiveModeEntryMethod) -->
 
@@ -2154,6 +2196,7 @@ chromium-metrics-reviews@google.com.
   <int value="82" label="EmailVerificationError"/>
   <int value="83" label="EmailVerificationLoading"/>
   <int value="84" label="InAppUpdate"/>
+  <int value="85" label="ActorNotificationOptIn"/>
 </enum>
 
 <!-- LINT.ThenChange(//components/messages/android/message_enums.h:MessageIdentifier) -->
@@ -2193,6 +2236,20 @@ chromium-metrics-reviews@google.com.
   <int value="12" label="OUTSIDE"/>
   <int value="13" label="SCROLL"/>
 </enum>
+
+<!-- LINT.IfChange(MoveToWindowResult) -->
+
+<enum name="MoveToWindowResult">
+  <int value="0" label="New window"/>
+  <int value="1" label="Existing active window"/>
+  <int value="2" label="Existing inactive window"/>
+  <int value="3" label="Target selector canceled"/>
+  <int value="4" label="Max instances exceeded"/>
+  <int value="5" label="Pre-API 31"/>
+  <int value="6" label="Destination unavailable"/>
+</enum>
+
+<!-- LINT.ThenChange(//chrome/browser/ui/android/multiwindow/java/src/org/chromium/chrome/browser/multiwindow/MultiWindowMetricsUtils.java:MoveToWindowResult) -->
 
 <enum name="MultipleUserProfilesState">
   <int value="0" label="Unknown"/>
@@ -2306,6 +2363,7 @@ chromium-metrics-reviews@google.com.
   <int value="4" label="Dropped: zero-prefix input"/>
   <int value="5" label="Dropped: suggestions not for the current text"/>
   <int value="6" label="Dropped: per-session prefetch limit reached"/>
+  <int value="7" label="Dropped: non-conventional request type"/>
 </enum>
 
 <!-- LINT.ThenChange(//chrome/browser/ui/android/omnibox/java/src/org/chromium/chrome/browser/omnibox/OmniboxMetrics.java:ImeActionKeyDownResult) -->
@@ -2979,6 +3037,7 @@ chromium-metrics-reviews@google.com.
   <int value="16" label="PositiveEventAndDownTimeDelta"/>
   <int value="17" label="XrIsActive"/>
   <int value="18" label="HasActiveTouchInterceptors"/>
+  <int value="19" label="UnboundedSurfaceActive"/>
 </enum>
 
 <!-- LINT.ThenChange(//content/public/browser/android/transfer_input_to_viz_result.h:TransferInputToVizResult)-->

@@ -11,12 +11,12 @@
 #include "base/memory/weak_ptr.h"
 #include "base/timer/timer.h"
 #include "base/types/expected.h"
-#include "chrome/browser/actor/actor_surface_handle.h"
 #include "chrome/browser/actor/tools/tool.h"
 #include "chrome/browser/actor/tools/tool_callbacks.h"
 #include "chrome/browser/actor/tools/tool_request.h"
 #include "chrome/common/actor.mojom-forward.h"
 #include "chrome/common/chrome_render_frame.mojom.h"
+#include "components/actor/core/actor_surface_handle.h"
 #include "components/optimization_guide/content/browser/page_content_proto_util.h"
 #include "components/optimization_guide/proto/features/actions_data.pb.h"
 #include "content/public/browser/weak_document_ptr.h"
@@ -66,12 +66,13 @@ class PageTool : public Tool {
 
   void OnTimeout();
 
-  void FinishInvoke(mojom::ActionResultPtr result);
+  void Finish(mojom::ActionResultPtr result);
 
   content::RenderFrameHost* GetFrame() const;
 
-  void OnInitializeToolComplete(DeprecatedToolCallback callback,
-                                mojom::InitializeToolResultPtr result);
+  void InitializeToolInRenderer(content::RenderFrameHost& frame,
+                                mojom::ToolInvocationPtr invocation);
+  void OnInitializeToolComplete(mojom::InitializeToolResultPtr result);
 
   mojom::ToolInvocationPtr CreateToolInvocation(
       content::RenderFrameHost& frame);
@@ -84,7 +85,7 @@ class PageTool : public Tool {
       const optimization_guide::proto::AnnotatedPageContent* last_observation,
       content::RenderFrameHost* frame);
 
-  DeprecatedToolCallback invoke_callback_;
+  DeprecatedToolCallback pending_callback_;
   std::unique_ptr<PageToolRequest> request_;
   ActorSurfaceHandle actor_surface_handle_;
 

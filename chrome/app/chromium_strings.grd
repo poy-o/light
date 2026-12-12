@@ -301,9 +301,6 @@ If you update this file, be sure also to update google_chrome_strings.grd. -->
           </message>
         </else>
       </if>
-      <message name="IDS_APP_MENU_YOUR_CHROME_HEADER" desc="Header title for the Your Chromium section in the main App Menu">
-        Your Light
-      </message>
       <if expr="is_win">
         <message name="IDS_SXS_SHORTCUT_NAME" desc="Unused in Chromium builds" translateable="false">
         </message>
@@ -1410,6 +1407,16 @@ Light is unable to recover your settings.
         <message name="IDS_ACCOUNT_SWITCHING_IN_PROFILE_CONFIRMATION_BUBBLE_BODY" desc="Secondary body paragraph of the Smart Account Switching confirmation bubble shown after an in-profile account switch.">
           You can always manage your account in Chromium from this menu.
         </message>
+        <!-- Smart Account Switching Startup Prompt & Confirmation Bubble Branded Strings -->
+        <message name="IDS_ACCOUNT_SWITCHING_BUBBLE_TITLE" desc="Title of the Smart Account Switching startup prompt bubble inviting the user to use their recommended Google Account.">
+          Get more of your saved Chromium info
+        </message>
+        <message name="IDS_ACCOUNT_SWITCHING_BUBBLE_INTRO_DESC" desc="Introductory body paragraph of the Smart Account Switching startup prompt bubble explaining the benefit of using the same account across devices.">
+          When you use the same account in Chromium on all your devices, you can get more of your data and pick up where you left off.
+        </message>
+        <message name="IDS_ACCOUNT_SWITCHING_IN_PROFILE_CONFIRMATION_BUBBLE_BODY" desc="Primary body paragraph of the Smart Account Switching confirmation bubble shown after an in-profile account switch.">
+          You can always manage your account in Chromium from this menu.
+        </message>
         <!-- Account Preview Settings Signin Promo Subtitles -->
         <message name="IDS_ACCOUNT_PREVIEW_SETTINGS_PROMO_SUBTITLE_PASSWORDS_WITH_DEVICE" desc="Subtitle of a sign-in promo in Settings informing the user they can access their passwords from their other device.">
           To get your passwords and more from <ph name="DEVICE">$1<ex>your phone</ex></ph>, sign in to Light
@@ -1467,9 +1474,6 @@ Light is unable to recover your settings.
               =1 {Light needs to verify it’s you before some data can be saved in your Google Account and used on all your devices. If you sign out now, this data (1 item) will be deleted.}
               other {Light needs to verify it’s you before some data can be saved in your Google Account and used on all your devices. If you sign out now, this data ({count} items) will be deleted.}}
         </message>
-        <message name="IDS_CHROME_SIGNOUT_CONFIRMATION_PROMPT_UNSYNCED_BODY"  desc="This is the subtitle of an error message dialog that appears when the user opens the Chromium Profile Menu and chooses 'Sign out of Chromium'. The error message appears when the user tries to sign out immediately after having saved saved some data (like a password or payment method) to Chromium and Chromium hasn't had time to save that data to the user's Google Account yet. This subtitle is after the 'Some data isn't saved yet' string. The tone should be cautionary, because we want to explain to the user that their data is not saved to their Google Account. This string asks the user to wait a few minutes before trying to sign out again.">
-          Some of your Light data hasn't been saved in your Google Account yet. Try waiting a few minutes before signing out. If you sign out now, this data will be deleted.
-        </message>
         <message name="IDS_CHROME_SIGNOUT_CONFIRMATION_PROMPT_UNSYNCED_BODY_WITH_COUNT"  desc="This is the subtitle of an error message dialog that appears when the user opens the Chromium Profile Menu and chooses 'Sign out of Chromium'. The error message appears when the user tries to sign out immediately after having saved saved some data (like a password or payment method) to Chromium and Chromium hasn't had time to save that data to the user's Google Account yet. This subtitle is after the 'Some data isn't saved yet' string. The tone should be cautionary, because we want to explain to the user that their data is not saved to their Google Account. This string asks the user to wait a few minutes before trying to sign out again.">
           {count, plural,
               =1 {Some of your Light data hasn't been saved in your Google Account yet. Try waiting a few minutes before signing out. If you sign out now, this data (1 item) will be deleted.}
@@ -1524,7 +1528,7 @@ Light is unable to recover your settings.
         <message name="IDS_PROFILE_MENU_SIGN_OUT_WHEN_SIGNIN_PENDING" desc="The text label of the Sign out of Chromium button in the Profile Menu when the user is in sign in pending state.">
           Remove account from Light
         </message>
-        <message name="IDS_PROFILE_MENU_PROFILES_LIST_TITLE" desc="Title in the profile menu for the list of 'other Chromium profiles'.">
+        <message name="IDS_PROFILE_MENU_PROFILES_LIST_TITLE" desc="Title in the profile menu for the list of 'other Chromium profiles'." formatter_data="android_java">
           Other Light profiles
         </message>
         <message name="IDS_PROFILE_MENU_MANAGE_PROFILES" desc="The text label of the Manage Chromium Profiles item in the Profile Menu.">
@@ -1563,6 +1567,12 @@ Light is unable to recover your settings.
       </message>
       <message name="IDS_QR_CODE_BUBBLE_SIGNIN_ON_PHONE_QR_CODE_ALT_TEXT" desc="Accessibility label for the QR code image in the cross-device sign-in promo bubble.">
         QR code to sign in to Light as <ph name="USER_NAME">$1<ex>Elisa Beckett</ex></ph>
+      </message>
+      <message name="IDS_QR_CODE_BUBBLE_SIGNIN_ON_PHONE_SUBTITLE_BOOKMARKS" desc="Subtitle of the cross-device sign-in QR Code bubble shown right after saving a bookmark.">
+        To always get back to sites you've bookmarked, scan the QR code with your phone's camera to sign in to Chromium.
+      </message>
+      <message name="IDS_QR_CODE_BUBBLE_SIGNIN_ON_PHONE_SUBTITLE_PASSWORDS" desc="Subtitle of the cross-device sign-in QR Code bubble shown right after saving a password.">
+        To use your saved passwords across devices, scan the QR code with your phone's camera to sign in to Chromium.
       </message>
       <message name="IDS_QR_CODE_BUBBLE_SIGNIN_ON_PHONE_SUBTITLE_BOOKMARKS" desc="Subtitle of the cross-device sign-in QR Code bubble shown right after saving a bookmark.">
         To always get back to sites you've bookmarked, scan the QR code with your phone's camera to sign in to Chromium.
@@ -2108,6 +2118,11 @@ Light is unable to recover your settings.
           is_accessibility_with_no_ui="true">
           Close feedback dialog
         </message>
+        <message name="IDS_LENS_OVERLAY_CLOSE_BUTTON_ACCESSIBILITY_LABEL"
+          desc="Accessibility label for the button that closes the Lens Overlay."
+          is_accessibility_with_no_ui="true">
+          Close Image Search
+        </message>
         <message name="IDS_LENS_OVERLAY_MORE_OPTIONS_BUTTON_LABEL"
           desc="Text that is shown in the tooltip of the more options button in the Lens Overlay.">
           More options
@@ -2247,6 +2262,11 @@ Light is unable to recover your settings.
         <message name="IDS_LENS_OVERLAY_SEARCH_SCREENSHOT_ACCESSIBILITY_LABEL"
           desc="Spoken by screen readers when the screenshot gets focus, but not visually rendered. Informs the user that the screenshot will be searched when activated.">
           Search this screenshot
+        </message>
+        <message name="IDS_LENS_OVERLAY_ASK_ABOUT_THIS_PAGE_BUTTON_LABEL"
+          meaning="Button label"
+          desc="Label for a button in the Lens Overlay that, when clicked, lets the user ask a question about the current page.">
+          Ask about this page
         </message>
 
 
@@ -2581,6 +2601,9 @@ Light is unable to recover your settings.
         </message>
         <message name="IDS_PROFILE_PICKER_FORCE_SIGN_IN_ERROR_DIALOG_NOT_SUPPORTED_BY_GLIC_FLOW_BODY" desc="Body of the force sign in error dialog, the dialog is shown when the user attempts to reauth a profile while in the Glic version. This flow is not supported in this version of the picker. The overall purpose of the dialog is to redirect the user to the regular picker to finalize the reauth." translateable="false">
           To use this profile with Glic, open Light and sign in
+        </message>
+        <message name="IDS_PROFILE_PICKER_FORCE_SIGN_IN_ERROR_DIALOG_NOT_SUPPORTED_BY_OMNIBOX_EVERYWHERE_FLOW_BODY" desc="Body of the force sign in error dialog, shown when the user attempts to reauth a profile while in the Omnibox Everywhere (Search with Chromium) version. This flow is not supported in this version of the picker, so the dialog asks the user to sign in from the regular browser.">
+          To use this profile with Search with Chromium, open Chromium and sign in
         </message>
         <message name="IDS_PROFILE_PICKER_FORCE_SIGN_IN_ERROR_DIALOG_NOT_SUPPORTED_BY_OMNIBOX_EVERYWHERE_FLOW_BODY" desc="Body of the force sign in error dialog, shown when the user attempts to reauth a profile while in the Omnibox Everywhere (Search with Chromium) version. This flow is not supported in this version of the picker, so the dialog asks the user to sign in from the regular browser.">
           To use this profile with Search with Chromium, open Chromium and sign in
@@ -3196,6 +3219,12 @@ Light is unable to recover your settings.
       <message name="IDS_OMNIBOX_EVERYWHERE_CONTEXT_MENU_SHOW_SHORTCUTS" desc="In Title Case: Label for the toggle option in the Loomnibox (Omnibox Everywhere) 3-dot settings menu to show Chromium site shortcuts.">
         Show Chromium Site Shortcuts
       </message>
+      <message name="IDS_OMNIBOX_EVERYWHERE_CONTEXT_MENU_SHOW_SHORTCUTS" desc="In Title Case: Label for the toggle option in the Loomnibox (Omnibox Everywhere) 3-dot settings menu to show Chromium site shortcuts.">
+        Show Chromium Site Shortcuts
+      </message>
+      <message name="IDS_OMNIBOX_EVERYWHERE_OTHER_CHROME_PROFILES" desc="Section header in the Omnibox Everywhere profile menu above the list of other available Chromium profiles.">
+        Other Chromium profiles
+      </message>
       <message name="IDS_SETTINGS_OMNIBOX_EVERYWHERE_SHOW_SHORTCUTS_SUBLABEL" desc="Description for the toggle to show shortcuts in Omnibox Everywhere.">
         Easy access to websites below the address bar
       </message>
@@ -3377,6 +3406,21 @@ Light is unable to recover your settings.
         <message name="IDS_IOS_DESKTOP_SAFETY_PROMO_REMINDER_CONFIRMATION" desc="Body text of the promo bubble that appears after the user chooses to be reminded of safety features on their iOS device.">
           Next time you open Chromium on your <ph name="DEVICE_TYPE">$1<ex>iPhone</ex></ph>, you’ll see a prompt to get Chromium’s best safety features.
         </message>
+        <message name="IDS_IOS_DESKTOP_SAFETY_PROMO_BUBBLE_DESCRIPTION_QR" desc="The description for the iOS desktop Safety promo bubble with a QR code.">
+          Scan the QR code with your phone to download Chromium and sign in to your Google Account.
+        </message>
+        <message name="IDS_IOS_DESKTOP_SAFETY_PROMO_BUBBLE_TITLE_QR" desc="The title for the iOS desktop Safety promo bubble with a QR code.">
+          Get Chromium’s best safety features on the go, with the Chromium app on your phone
+        </message>
+        <message name="IDS_IOS_DESKTOP_SAFETY_PROMO_BUBBLE_DESCRIPTION_REMINDER" desc="The description for the iOS desktop Safety promo bubble with a reminder.">
+          Get Chromium’s best safety features on the go with Chromium
+        </message>
+        <message name="IDS_IOS_DESKTOP_SAFETY_PROMO_BUBBLE_TITLE_REMINDER" desc="The title for the iOS desktop Safety promo bubble with a reminder.">
+          Take the safety of Chromium on the go with the Chromium app on your <ph name="DEVICE_TYPE">$1<ex>iPhone</ex></ph>
+        </message>
+        <message name="IDS_IOS_DESKTOP_SAFETY_PROMO_REMINDER_CONFIRMATION" desc="Body text of the promo bubble that appears after the user chooses to be reminded of safety features on their iOS device.">
+          Next time you open Chromium on your <ph name="DEVICE_TYPE">$1<ex>iPhone</ex></ph>, you’ll see a prompt to get Chromium’s best safety features.
+        </message>
       </if>
 
       <!--Default Search Engine Reset Notification-->
@@ -3426,6 +3470,16 @@ If this page isn’t working as expected, try allowing optimization.
       </message>
       <message name="IDS_SEND_TAB_TO_SELF_NO_TARGET_DEVICE_LABEL" desc="Text shown when a user with no available target devices attempts to use send-tab-to-self.">
         To send this tab to another device, sign in to Light there
+      </message>
+      <!-- Delight Dino Bookmark IPH -->
+      <message name="IDS_DELIGHT_DINO_BOOKMARK_IPH_BODY" desc="Body text shown on the in-product help bubble after losing the offline Chromium Dino game, encouraging the user to click the bookmark star to save chrome://dino." translateable="false">
+        Click the star to add the Chromium Dino game to your bookmarks bar
+      </message>
+      <message name="IDS_DELIGHT_DINO_BOOKMARK_IPH_SCREENREADER" desc="Screen reader text for the in-product help bubble after losing the offline Chromium Dino game, describing how to bookmark chrome://dino via the address bar." translateable="false">
+        Select the bookmark star in the address bar to add the Chromium Dino game to your bookmarks bar
+      </message>
+      <message name="IDS_DELIGHT_DINO_BOOKMARK_TITLE" desc="Default title for the chrome://dino bookmark created when clicking the bookmark star from the Dino game-over in-product help prompt." translateable="false">
+        Chromium Dino Game
       </message>
       <!-- Delight Dino Bookmark IPH -->
       <message name="IDS_DELIGHT_DINO_BOOKMARK_IPH_BODY" desc="Body text shown on the in-product help bubble after losing the offline Chromium Dino game, encouraging the user to click the bookmark star to save chrome://dino." translateable="false">
@@ -3535,6 +3589,14 @@ If this page isn’t working as expected, try allowing optimization.
       <message name="IDS_ENTERPRISE_DEVICE_SIGNALS_DISCLAIMER_SUBTITLE" desc="Subtitle of an enterprise device signals collection disclaimer modal dialog. The dialog is shown on Chrome startup to managed Chrome users who have not previously acknowledged device signals collection.">
         To secure your work on Light, your organization will be able to view or manage certain information when you’re signed-in to Light.
       </message>
+
+      <!-- Agent install dialog strings -->
+      <!-- TODO(crbug.com/593046030): Make this string translatable once final copy is ready. -->
+      <if expr="not is_android">
+        <message name="IDS_AGENTS_INSTALL_DIALOG_TITLE" desc="Placeholder title of the custom install dialog shown when installing an agent extension." translateable="false">
+          Add <ph name="AGENT_NAME">$1<ex>Example Agent</ex></ph> to Chromium
+        </message>
+      </if>
     </messages>
   </release>
 </grit>

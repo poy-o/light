@@ -4,12 +4,14 @@
 
 #import "ios/chrome/browser/intelligence/bwg/test/gemini_actuation_worklog_app_interface.h"
 
+#import <memory>
+#import <optional>
 #import <vector>
 
 #import "base/functional/bind.h"
+#import "base/memory/weak_ptr.h"
 #import "base/no_destructor.h"
 #import "base/strings/sys_string_conversions.h"
-#import "base/task/sequenced_task_runner.h"
 #import "base/test/ios/wait_util.h"
 #import "components/actor/core/task_source_info.h"
 #import "components/password_manager/core/browser/actor_login/actor_login_types.h"
@@ -17,7 +19,9 @@
 #import "ios/chrome/browser/intelligence/actor/model/actor_service.h"
 #import "ios/chrome/browser/intelligence/actor/model/actor_service_factory.h"
 #import "ios/chrome/browser/intelligence/actor/public/actor_task_intervention_delegate.h"
+#import "ios/chrome/browser/intelligence/actor/public/actor_task_options.h"
 #import "ios/chrome/browser/intelligence/actor/public/actor_types.h"
+#import "ios/chrome/browser/intelligence/actor/public/enterprise_policy_checker.h"
 #import "ios/chrome/browser/intelligence/actor/tools/model/actor_form_suggestion.h"
 #import "ios/chrome/browser/intelligence/actor/ui/actuation_worklog_view_controller.h"
 #import "ios/chrome/browser/intelligence/bwg/test/gemini_actuation_worklog_test_helper.h"
@@ -33,6 +37,26 @@ namespace {
 std::vector<actor::ActorTaskId>& GetCreatedTaskIds() {
   static base::NoDestructor<std::vector<actor::ActorTaskId>> task_ids;
   return *task_ids;
+}
+
+// Returns storage for the opt-out policy checker used by worklog EG test tasks.
+// Reset in `stopActuationWorklogCoordinatorOnMinimalUI` so `WeakPtrFactory`
+// state does not outlive test runs.
+std::unique_ptr<actor::NullEnterprisePolicyChecker>& GetPolicyCheckerStorage() {
+  static base::NoDestructor<std::unique_ptr<actor::NullEnterprisePolicyChecker>>
+      policy_checker;
+  return *policy_checker;
+}
+
+// Returns a weak pointer to the opt-out policy checker for worklog EG tests.
+base::WeakPtr<actor::EnterprisePolicyChecker> GetPolicyChecker() {
+  std::unique_ptr<actor::NullEnterprisePolicyChecker>& policy_checker =
+      GetPolicyCheckerStorage();
+  if (!policy_checker) {
+    policy_checker = std::make_unique<actor::NullEnterprisePolicyChecker>();
+  }
+
+  return policy_checker->GetWeakPtr();
 }
 
 }  // namespace
@@ -87,6 +111,7 @@ std::vector<actor::ActorTaskId>& GetCreatedTaskIds() {
     }
   }
   GetCreatedTaskIds().clear();
+  GetPolicyCheckerStorage().reset();
 }
 
 + (void)stopObservingWorklogTask {
@@ -128,29 +153,29 @@ std::vector<actor::ActorTaskId>& GetCreatedTaskIds() {
       actor::ActorServiceFactory::GetForProfile(profile);
   CHECK(actorService);
 
+  NSMutableArray<NSNumber*>* taskCreatedResults = [NSMutableArray array];
   actor::ActorTaskId taskID = actorService->CreateTask(
-      "Test Task",
-      actor::TaskSourceInfo(actor::TaskSourceInfo::Client::kTest,
-                            /*id=*/std::nullopt),
-      /*allow_incognito_web_states=*/false);
+      actor::ActorTaskOptions(
+          "Test Task",
+          actor::TaskSourceInfo(actor::TaskSourceInfo::Client::kTest,
+                                /*id=*/std::nullopt),
+          GetPolicyChecker()),
+      base::BindOnce([](NSMutableArray<NSNumber*>* results, actor::ActorTaskId,
+                        bool success) { [results addObject:@(success)]; },
+                     taskCreatedResults));
   GetCreatedTaskIds().push_back(taskID);
 
   GeminiActuationWorklogTestHelper* worklogHelper =
       [GeminiActuationWorklogAppInterface sharedWorklogHelper];
   [worklogHelper startObservingTaskWithID:taskID actorService:actorService];
 
-  // Wait for the asynchronous task observer registration snapshot (which pushes
-  // the initial "Task started" item) to be delivered on this sequence before
-  // requesting the suggestion intervention.
-  __block BOOL snapshotDelivered = NO;
-  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE, base::BindOnce(^{
-        snapshotDelivered = YES;
-      }));
+  // Wait for task creation to finish; the observer's registration snapshot is
+  // posted before the creation callback, so it has already been delivered.
   CHECK(base::test::ios::WaitUntilConditionOrTimeout(
       base::test::ios::kWaitForActionTimeout, ^bool {
-        return snapshotDelivered;
+        return taskCreatedResults.count > 0;
       }));
+  CHECK(taskCreatedResults.firstObject.boolValue);
 
   NSMutableArray<ActorFormSuggestion*>* suggestions = [NSMutableArray array];
   int64_t IDCounter = 1;

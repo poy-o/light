@@ -54,7 +54,6 @@ import org.chromium.chrome.test.transit.hub.RegularTabSwitcherStation;
 import org.chromium.chrome.test.transit.page.CctPageStation;
 import org.chromium.chrome.test.transit.page.CtaPageStation;
 import org.chromium.chrome.test.transit.tabmodel.TabCountChangedCondition;
-import org.chromium.chrome.test.util.ChromeTabUtils;
 import org.chromium.chrome.test.util.MenuUtils;
 import org.chromium.components.safe_browsing.SafeBrowsingApiBridge;
 import org.chromium.content_public.browser.LoadUrlParams;
@@ -168,8 +167,7 @@ public class TabSuspensionTest {
         startLoadingUrl(mTab, mStartingUrl);
         waitForSuspendedTabToShow(mTab, STARTING_FQDN);
 
-        startLoadingUrl(mTab, mDifferentUrl);
-        ChromeTabUtils.waitForTabPageLoaded(mTab, mDifferentUrl);
+        mPage = mPage.loadWebPageProgrammatically(mDifferentUrl);
         assertSuspendedTabHidden(mTab);
     }
 
@@ -355,16 +353,15 @@ public class TabSuspensionTest {
     @MediumTest
     public void testTabAddedInBackground() throws ExecutionException {
         Tab bgTab =
-                ThreadUtils.runOnUiThreadBlocking(
-                        () -> {
-                            return mActivity
-                                    .getCurrentTabCreator()
-                                    .createNewTab(
-                                            new LoadUrlParams(mStartingUrl),
-                                            TabLaunchType.FROM_LONGPRESS_BACKGROUND,
-                                            mTab);
-                        });
-        ChromeTabUtils.waitForTabPageLoaded(bgTab, mStartingUrl);
+                mPage.runOnUiThreadTo(
+                                () ->
+                                        mActivity
+                                                .getCurrentTabCreator()
+                                                .createNewTab(
+                                                        new LoadUrlParams(mStartingUrl),
+                                                        TabLaunchType.FROM_LONGPRESS_BACKGROUND,
+                                                        mTab))
+                        .reach(mPage.backgroundTabLoaded(mStartingUrl));
 
         suspendDomain(STARTING_FQDN);
         assertSuspendedTabHidden(bgTab);
@@ -461,8 +458,7 @@ public class TabSuspensionTest {
     private void assertSuspendedTabState(Tab tab, boolean showing, String fqdn) {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    SuspendedTab suspendedTab =
-                            SuspendedTab.from(tab, mActivity.getTabContentManagerSupplier());
+                    SuspendedTab suspendedTab = SuspendedTab.from(tab);
                     assertEquals(suspendedTab.isShowing(), showing);
                     assertEquals(suspendedTab.isViewAttached(), showing);
                     assertTrue(
@@ -488,8 +484,7 @@ public class TabSuspensionTest {
     private void waitForSuspendedTabToShow(Tab tab, String fqdn) {
         CriteriaHelper.pollUiThread(
                 () -> {
-                    return SuspendedTab.from(tab, mActivity.getTabContentManagerSupplier())
-                            .isShowing();
+                    return SuspendedTab.from(tab).isShowing();
                 },
                 "Suspended tab should be showing",
                 10000,
@@ -500,7 +495,7 @@ public class TabSuspensionTest {
 
     private void waitForSuspendedTabToHide(Tab tab) {
         CriteriaHelper.pollUiThread(
-                () -> !SuspendedTab.from(tab, mActivity.getTabContentManagerSupplier()).isShowing(),
+                () -> !SuspendedTab.from(tab).isShowing(),
                 "Suspended tab should be hidden",
                 10000,
                 50);

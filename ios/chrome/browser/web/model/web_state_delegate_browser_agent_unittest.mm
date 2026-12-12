@@ -77,6 +77,7 @@
 #import "ui/base/l10n/l10n_util.h"
 #import "ui/base/models/image_model.h"
 #import "ui/base/mojom/window_open_disposition.mojom-shared.h"
+#import "url/origin.h"
 
 const char kURL1[] = "https://www.some.url.com";
 const char kURL2[] = "https://www.some.url2.com";
@@ -589,11 +590,75 @@ TEST_F(WebStateDelegateBrowserAgentTest,
   base::test::TestFuture<web::PermissionDecision> decision_future;
   delegate()->HandlePermissionsDecisionRequest(
       web_state, @[ @(web::PermissionCamera) ],
+      url::Origin::Create(web_state->GetLastCommittedURL()),
       base::CallbackToBlock(decision_future.GetCallback()));
   EXPECT_EQ(web::PermissionDecisionGrant, decision_future.Get());
   histogram_tester.ExpectUniqueSample(
       kPermissionRequestResolutionCameraHistogram,
       IOSPermissionRequestResolution::kAllowedBySavedSetting, 1);
+}
+
+// Tests that HandlePermissionsDecisionRequest denies a request from a
+// document that hasn't committed yet, e.g. a popup scripted by its opener while
+// its first navigation is pending, without showing a prompt.
+TEST_F(WebStateDelegateBrowserAgentTest,
+       HandlePermissionsDecisionRequestDeniedBeforeFirstCommit) {
+  base::HistogramTester histogram_tester;
+  web::FakeWebState* web_state = InsertFakeWebState(GURL());
+
+  base::test::TestFuture<web::PermissionDecision> decision_future;
+  delegate()->HandlePermissionsDecisionRequest(
+      web_state, @[ @(web::PermissionMicrophone) ],
+      url::Origin::Create(GURL(kURL1)),
+      base::CallbackToBlock(decision_future.GetCallback()));
+
+  EXPECT_EQ(web::PermissionDecisionDeny, decision_future.Get());
+  EXPECT_EQ(0U, OverlayRequestQueue::FromWebState(
+                    web_state, OverlayModality::kWebContentArea)
+                    ->size());
+  histogram_tester.ExpectUniqueSample(
+      kPermissionRequestResolutionMicrophoneHistogram,
+      IOSPermissionRequestResolution::kDeniedOriginMismatch, 1);
+}
+
+// Tests that HandlePermissionsDecisionRequest denies a request whose origin
+// no longer matches the committed document, e.g. because the requesting
+// document was replaced while the request was in flight.
+TEST_F(WebStateDelegateBrowserAgentTest,
+       HandlePermissionsDecisionRequestDeniedForOtherOrigin) {
+  base::HistogramTester histogram_tester;
+  web::FakeWebState* web_state = InsertFakeWebState(GURL(kURL1));
+
+  base::test::TestFuture<web::PermissionDecision> decision_future;
+  delegate()->HandlePermissionsDecisionRequest(
+      web_state, @[ @(web::PermissionCamera) ],
+      url::Origin::Create(GURL("https://requester.example.com")),
+      base::CallbackToBlock(decision_future.GetCallback()));
+
+  EXPECT_EQ(web::PermissionDecisionDeny, decision_future.Get());
+  EXPECT_EQ(0U, OverlayRequestQueue::FromWebState(
+                    web_state, OverlayModality::kWebContentArea)
+                    ->size());
+  histogram_tester.ExpectUniqueSample(
+      kPermissionRequestResolutionCameraHistogram,
+      IOSPermissionRequestResolution::kDeniedOriginMismatch, 1);
+}
+
+// Tests that HandlePermissionsDecisionRequest prompts for a request from the
+// committed document's origin.
+TEST_F(WebStateDelegateBrowserAgentTest,
+       HandlePermissionsDecisionRequestPromptsForCommittedOrigin) {
+  web::FakeWebState* web_state = InsertFakeWebState(GURL(kURL1));
+
+  delegate()->HandlePermissionsDecisionRequest(
+      web_state, @[ @(web::PermissionCamera) ],
+      url::Origin::Create(GURL(kURL1)),
+      ^(web::PermissionDecision decision){
+      });
+
+  EXPECT_EQ(1U, OverlayRequestQueue::FromWebState(
+                    web_state, OverlayModality::kWebContentArea)
+                    ->size());
 }
 
 // Tests that HandlePermissionsDecisionRequest immediately denies permission
@@ -616,6 +681,7 @@ TEST_F(WebStateDelegateBrowserAgentTest,
   base::test::TestFuture<web::PermissionDecision> decision_future;
   delegate()->HandlePermissionsDecisionRequest(
       web_state, @[ @(web::PermissionMicrophone) ],
+      url::Origin::Create(web_state->GetLastCommittedURL()),
       base::CallbackToBlock(decision_future.GetCallback()));
   EXPECT_EQ(web::PermissionDecisionDeny, decision_future.Get());
   histogram_tester.ExpectUniqueSample(
@@ -646,6 +712,7 @@ TEST_F(WebStateDelegateBrowserAgentTest,
   base::test::TestFuture<web::PermissionDecision> decision_future;
   delegate()->HandlePermissionsDecisionRequest(
       web_state, @[ @(web::PermissionCamera), @(web::PermissionMicrophone) ],
+      url::Origin::Create(web_state->GetLastCommittedURL()),
       base::CallbackToBlock(decision_future.GetCallback()));
   EXPECT_EQ(web::PermissionDecisionDeny, decision_future.Get());
   histogram_tester.ExpectUniqueSample(
@@ -673,8 +740,11 @@ TEST_F(WebStateDelegateBrowserAgentTest,
       GURL(kURL1), GURL(kURL1), ContentSettingsType::MEDIASTREAM_CAMERA,
       CONTENT_SETTING_ALLOW);
 
+  const url::Origin origin =
+      url::Origin::Create(web_state->GetLastCommittedURL());
   delegate()->HandlePermissionsDecisionRequest(
       web_state, @[ @(web::PermissionCamera), @(web::PermissionMicrophone) ],
+      origin,
       ^(web::PermissionDecision decision){
       });
 
@@ -686,12 +756,17 @@ TEST_F(WebStateDelegateBrowserAgentTest,
       IOSPermissionRequestResolution::kPromptShown, 1);
 }
 
-// Tests that when kDomainLevelSitePermissions is disabled, configured content
-// settings are bypassed and the dialog is presented.
+// Tests that when kDomainLevelSitePermissions and kDenyPermissionsInBackground
+// are disabled, configured content settings are bypassed and the dialog is
+// presented.
 TEST_F(WebStateDelegateBrowserAgentTest,
        HandlePermissionsDecisionRequestFeatureDisabledFallsBackToDialog) {
   base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndDisableFeature(kDomainLevelSitePermissions);
+  base::test::ScopedFeatureList killswitch_list;
+  feature_list.InitFromCommandLine(
+      /*enable_features=*/"",
+      /*disable_features=*/"DenyPermissionsInBackground,"
+                           "kDomainLevelSitePermissions");
   base::HistogramTester histogram_tester;
 
   web::FakeWebState* web_state = InsertFakeWebState(GURL(kURL1));
@@ -702,8 +777,10 @@ TEST_F(WebStateDelegateBrowserAgentTest,
       GURL(kURL1), GURL(kURL1), ContentSettingsType::MEDIASTREAM_CAMERA,
       CONTENT_SETTING_ALLOW);
 
+  const url::Origin origin =
+      url::Origin::Create(web_state->GetLastCommittedURL());
   delegate()->HandlePermissionsDecisionRequest(
-      web_state, @[ @(web::PermissionCamera) ],
+      web_state, @[ @(web::PermissionCamera) ], origin,
       ^(web::PermissionDecision decision){
       });
 
@@ -736,6 +813,7 @@ TEST_F(WebStateDelegateBrowserAgentTest,
   base::test::TestFuture<web::PermissionDecision> decision_future;
   delegate()->HandlePermissionsDecisionRequest(
       web_state, @[ @(web::PermissionCamera) ],
+      url::Origin::Create(web_state->GetLastCommittedURL()),
       base::CallbackToBlock(decision_future.GetCallback()));
   EXPECT_EQ(web::PermissionDecisionDeny, decision_future.Get());
   histogram_tester.ExpectUniqueSample(
@@ -762,6 +840,7 @@ TEST_F(WebStateDelegateBrowserAgentTest,
   base::test::TestFuture<web::PermissionDecision> decision_future;
   delegate()->HandlePermissionsDecisionRequest(
       web_state, @[ @(web::PermissionCamera), @(web::PermissionMicrophone) ],
+      url::Origin::Create(web_state->GetLastCommittedURL()),
       base::CallbackToBlock(decision_future.GetCallback()));
   EXPECT_EQ(web::PermissionDecisionDeny, decision_future.Get());
   histogram_tester.ExpectUniqueSample(
@@ -982,6 +1061,7 @@ TEST_F(WebStateDelegateBrowserAgentTest,
   base::test::TestFuture<web::PermissionDecision> decision_future;
   delegate()->HandlePermissionsDecisionRequest(
       web_state, @[ @(web::PermissionCamera) ],
+      url::Origin::Create(web_state->GetLastCommittedURL()),
       base::CallbackToBlock(decision_future.GetCallback()));
   EXPECT_EQ(web::PermissionDecisionDeny, decision_future.Get());
   EXPECT_EQ(0, overlay_request_count);
@@ -1004,6 +1084,7 @@ TEST_F(WebStateDelegateBrowserAgentTest,
   base::test::TestFuture<web::PermissionDecision> decision_future;
   delegate()->HandlePermissionsDecisionRequest(
       web_state, @[ @(web::PermissionMicrophone) ],
+      url::Origin::Create(web_state->GetLastCommittedURL()),
       base::CallbackToBlock(decision_future.GetCallback()));
   EXPECT_EQ(web::PermissionDecisionDeny, decision_future.Get());
   histogram_tester.ExpectUniqueSample(
@@ -1025,6 +1106,7 @@ TEST_F(WebStateDelegateBrowserAgentTest,
   base::test::TestFuture<web::PermissionDecision> decision_future;
   delegate()->HandlePermissionsDecisionRequest(
       web_state, @[ @(web::PermissionCamera), @(web::PermissionMicrophone) ],
+      url::Origin::Create(web_state->GetLastCommittedURL()),
       base::CallbackToBlock(decision_future.GetCallback()));
   EXPECT_EQ(web::PermissionDecisionDeny, decision_future.Get());
   histogram_tester.ExpectUniqueSample(
@@ -1048,8 +1130,10 @@ TEST_F(WebStateDelegateBrowserAgentTest,
       InstallCountingOverlayRequestInstaller(
           web_state, OverlayModality::kWebContentArea, &overlay_request_count);
 
+  const url::Origin origin =
+      url::Origin::Create(web_state->GetLastCommittedURL());
   delegate()->HandlePermissionsDecisionRequest(
-      web_state, @[ @(web::PermissionCamera) ],
+      web_state, @[ @(web::PermissionCamera) ], origin,
       ^(web::PermissionDecision decision){
       });
   EXPECT_EQ(1, overlay_request_count);
@@ -1075,8 +1159,10 @@ TEST_F(WebStateDelegateBrowserAgentTest,
       InstallCountingOverlayRequestInstaller(
           web_state, OverlayModality::kWebContentArea, &overlay_request_count);
 
+  const url::Origin origin =
+      url::Origin::Create(web_state->GetLastCommittedURL());
   delegate()->HandlePermissionsDecisionRequest(
-      web_state, @[ @(web::PermissionCamera) ],
+      web_state, @[ @(web::PermissionCamera) ], origin,
       ^(web::PermissionDecision decision){
       });
   EXPECT_EQ(1, overlay_request_count);
@@ -1104,8 +1190,10 @@ TEST_F(WebStateDelegateBrowserAgentTest,
       InstallCountingOverlayRequestInstaller(
           web_state, OverlayModality::kWebContentArea, &overlay_request_count);
 
+  const url::Origin origin =
+      url::Origin::Create(web_state->GetLastCommittedURL());
   delegate()->HandlePermissionsDecisionRequest(
-      web_state, @[ @(web::PermissionCamera) ],
+      web_state, @[ @(web::PermissionCamera) ], origin,
       ^(web::PermissionDecision decision){
       });
   EXPECT_EQ(1, overlay_request_count);
@@ -1228,6 +1316,60 @@ TEST_F(WebStateDelegateBrowserAgentTest,
       web_state, GURL(kURL1),
       base::CallbackToBlock(decision_future.GetCallback()));
   EXPECT_EQ(web::PermissionDecisionShowDefaultPrompt, decision_future.Get());
+  histogram_tester.ExpectTotalCount(kActorDialogSuppressedHistogram, 0);
+}
+
+// Tests that when `kDomainLevelSitePermissions` has an explicit ALLOW rule,
+// `HandlePermissionsDecisionRequest()` still denies during actuation without
+// recording dialog suppression metrics.
+TEST_F(WebStateDelegateBrowserAgentTest,
+       HandlePermissionsDecisionRequest_DomainLevelAllowStillDeniesNoMetrics) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(kDomainLevelSitePermissions);
+  base::HistogramTester histogram_tester;
+
+  web::FakeWebState* web_state = InsertFakeWebState(GURL(kURL1));
+  AttachActorTabHelper(web_state, actor::ActorControlState::kActorControlled);
+
+  scoped_refptr<HostContentSettingsMap> settings_map =
+      ios::HostContentSettingsMapFactory::GetForProfile(profile_.get());
+  settings_map->SetContentSettingDefaultScope(
+      GURL(kURL1), GURL(kURL1), ContentSettingsType::MEDIASTREAM_CAMERA,
+      CONTENT_SETTING_ALLOW);
+
+  base::test::TestFuture<web::PermissionDecision> decision_future;
+  delegate()->HandlePermissionsDecisionRequest(
+      web_state, @[ @(web::PermissionCamera) ],
+      url::Origin::Create(web_state->GetLastCommittedURL()),
+      base::CallbackToBlock(decision_future.GetCallback()));
+  EXPECT_EQ(web::PermissionDecisionDeny, decision_future.Get());
+  histogram_tester.ExpectUniqueSample(
+      kPermissionRequestResolutionCameraHistogram,
+      IOSPermissionRequestResolution::kDeniedDuringActuation, 1);
+  histogram_tester.ExpectTotalCount(kActorDialogSuppressedHistogram, 0);
+}
+
+// Tests that when `kDomainLevelSitePermissions` denies a backgrounded tab,
+// `HandlePermissionsDecisionRequest()` does not record actor dialog metrics.
+TEST_F(WebStateDelegateBrowserAgentTest,
+       HandlePermissionsDecisionRequest_BackgroundedTabRecordsNoDialogMetrics) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(kDomainLevelSitePermissions);
+  base::HistogramTester histogram_tester;
+
+  web::FakeWebState* web_state = InsertFakeWebState(GURL(kURL1));
+  web_state->WasHidden();
+  AttachActorTabHelper(web_state, actor::ActorControlState::kActorControlled);
+
+  base::test::TestFuture<web::PermissionDecision> decision_future;
+  delegate()->HandlePermissionsDecisionRequest(
+      web_state, @[ @(web::PermissionCamera) ],
+      url::Origin::Create(web_state->GetLastCommittedURL()),
+      base::CallbackToBlock(decision_future.GetCallback()));
+  EXPECT_EQ(web::PermissionDecisionDeny, decision_future.Get());
+  histogram_tester.ExpectUniqueSample(
+      kPermissionRequestResolutionCameraHistogram,
+      IOSPermissionRequestResolution::kDeniedInBackground, 1);
   histogram_tester.ExpectTotalCount(kActorDialogSuppressedHistogram, 0);
 }
 

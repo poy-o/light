@@ -21,6 +21,9 @@ constexpr CGFloat kLandscapeColumnHeight = 466;
 // System bar region of the column on the right in folded portrait, measured on
 // the simulator.
 constexpr CGRect kPortraitBarRegion = {{12, 174}, {48, 470}};
+// X coordinate of the pills' centers, in the middle of `kPortraitBarRegion`.
+constexpr CGFloat kPillsCenterX =
+    kPortraitBarRegion.origin.x + kPortraitBarRegion.size.width / 2;
 
 // Size of the placeholder buttons, larger than a sidebar item.
 constexpr CGFloat kButtonSize = 44;
@@ -123,13 +126,13 @@ TEST_F(VerticalSidebarViewTest, FollowsPortraitBarRegion) {
   // Buttons keep their own size, centered in their cells on the region's axis.
   EXPECT_DOUBLE_EQ(kButtonSize, top[0].bounds.size.width);
   CGPoint first = CenterInSidebar(top[0], sidebar_);
-  EXPECT_DOUBLE_EQ(36, first.x);
+  EXPECT_DOUBLE_EQ(kPillsCenterX, first.x);
   EXPECT_DOUBLE_EQ(174 + kFirstCellCenter, first.y);
   // Cells within a pill are on a 52pt pitch.
   EXPECT_DOUBLE_EQ(first.y + kCellPitch, CenterInSidebar(top[1], sidebar_).y);
 
   CGPoint last = CenterInSidebar(overflow[0], sidebar_);
-  EXPECT_DOUBLE_EQ(36, last.x);
+  EXPECT_DOUBLE_EQ(kPillsCenterX, last.x);
   EXPECT_DOUBLE_EQ(644 + kPillOverhangBelowRegion - kFirstCellCenter, last.y);
   EXPECT_DOUBLE_EQ(kColumnHeight - kColumnEndMargin - kFirstCellCenter, last.y);
   // Bottom pills are 28pt apart: the cell centers are separated by half a
@@ -202,7 +205,7 @@ TEST_F(VerticalSidebarViewTest, FollowsOuterEdge) {
   sidebar_.outerEdge = UIRectEdgeRight;
   SetBarRegion(sidebar_, kPortraitBarRegion);
   [sidebar_ layoutIfNeeded];
-  EXPECT_DOUBLE_EQ(36, CenterInSidebar(top[0], sidebar_).x);
+  EXPECT_DOUBLE_EQ(kPillsCenterX, CenterInSidebar(top[0], sidebar_).x);
   EXPECT_DOUBLE_EQ(0, Separator(sidebar_).frame.origin.x);
 }
 
@@ -242,14 +245,34 @@ TEST_F(VerticalSidebarViewTest, PassesThroughTouchesOutsidePills) {
   EXPECT_EQ(top[0], [sidebar_ hitTest:CenterInSidebar(top[0], sidebar_)
                             withEvent:nil]);
   // On the separator, and in the pills' column below the pill.
-  EXPECT_FALSE([sidebar_ hitTest:CGPointMake(0.5, kColumnHeight / 2)
+  EXPECT_FALSE([sidebar_ hitTest:CenterInSidebar(Separator(sidebar_), sidebar_)
                        withEvent:nil]);
-  EXPECT_FALSE([sidebar_ hitTest:CGPointMake(36, kColumnHeight / 2)
+  EXPECT_FALSE([sidebar_ hitTest:CGPointMake(kPillsCenterX, kColumnHeight / 2)
                        withEvent:nil]);
   // In the gap between two pills of a group.
   CGFloat gap_center = CenterInSidebar(overflow[0], sidebar_).y -
                        kFirstCellCenter - kPillGap / 2;
-  EXPECT_FALSE([sidebar_ hitTest:CGPointMake(36, gap_center) withEvent:nil]);
+  EXPECT_FALSE([sidebar_ hitTest:CGPointMake(kPillsCenterX, gap_center)
+                       withEvent:nil]);
+}
+
+// Tests that with `takesAllTouches`, the column takes the touches outside the
+// pills, while the pills keep theirs.
+TEST_F(VerticalSidebarViewTest, TakesAllTouches) {
+  NSArray<UIView*>* top = Buttons(1);
+  [sidebar_ setTopGroups:@[ top ] bottomGroups:@[]];
+  sidebar_.takesAllTouches = YES;
+  [sidebar_ layoutIfNeeded];
+
+  EXPECT_EQ(top[0], [sidebar_ hitTest:CenterInSidebar(top[0], sidebar_)
+                            withEvent:nil]);
+  // On the separator, and in the pills' column below the pill.
+  EXPECT_EQ(Separator(sidebar_),
+            [sidebar_ hitTest:CenterInSidebar(Separator(sidebar_), sidebar_)
+                    withEvent:nil]);
+  EXPECT_EQ(sidebar_,
+            [sidebar_ hitTest:CGPointMake(kPillsCenterX, kColumnHeight / 2)
+                    withEvent:nil]);
 }
 
 // Tests that touches anywhere in a view's share of the pill go to that view,
@@ -350,9 +373,10 @@ TEST_F(VerticalSidebarViewTest, FollowsLandscapeRightBarRegion) {
                    CenterInSidebar(overflow[0], sidebar_).y);
 }
 
-// Tests that the browser's current 5 views (back and forward; new tab and tab
-// grid; menu) fit in both folded landscape regions: the bottom stack stays a
-// pill gap below the top one, and both stay in the region (less the margins).
+// Tests that the browser's views (back and forward; the assistant, while shown,
+// new tab and tab grid; menu) fit in both folded landscape regions: the bottom
+// stack stays a pill gap below the top one, and both stay in the region (less
+// the margins).
 TEST_F(VerticalSidebarViewTest, FitsCurrentViewsInLandscape) {
   const struct {
     UIRectEdge outer_edge;
@@ -361,31 +385,33 @@ TEST_F(VerticalSidebarViewTest, FitsCurrentViewsInLandscape) {
       {UIRectEdgeRight, CGRectMake(12, 2, 48, 382)},
       {UIRectEdgeLeft, CGRectMake(24, 82, 48, 350)},
   };
+  sidebar_.frame = CGRectMake(0, 0, kColumnWidth, kLandscapeColumnHeight);
   for (const auto& test_case : kCases) {
-    sidebar_.frame = CGRectMake(0, 0, kColumnWidth, kLandscapeColumnHeight);
     sidebar_.outerEdge = test_case.outer_edge;
     SetBarRegion(sidebar_, test_case.region);
-    NSArray<UIView*>* top = Buttons(2);
-    NSArray<UIView*>* tabs = Buttons(2);
-    NSArray<UIView*>* overflow = Buttons(1);
-    [sidebar_ setTopGroups:@[ top ] bottomGroups:@[ tabs, overflow ]];
-    [sidebar_ layoutIfNeeded];
+    for (NSUInteger tabs_count : {2u, 3u}) {
+      NSArray<UIView*>* top = Buttons(2);
+      NSArray<UIView*>* tabs = Buttons(tabs_count);
+      NSArray<UIView*>* overflow = Buttons(1);
+      [sidebar_ setTopGroups:@[ top ] bottomGroups:@[ tabs, overflow ]];
+      [sidebar_ layoutIfNeeded];
 
-    CGFloat top_pill_top =
-        CenterInSidebar(top[0], sidebar_).y - kFirstCellCenter;
-    CGFloat top_pill_bottom =
-        CenterInSidebar(top[1], sidebar_).y + kFirstCellCenter;
-    CGFloat tabs_pill_top =
-        CenterInSidebar(tabs[0], sidebar_).y - kFirstCellCenter;
-    CGFloat overflow_pill_bottom =
-        CenterInSidebar(overflow[0], sidebar_).y + kFirstCellCenter;
-    EXPECT_GE(top_pill_top,
-              std::max(kColumnEndMargin, CGRectGetMinY(test_case.region)));
-    EXPECT_GE(tabs_pill_top - top_pill_bottom, kPillGap);
-    EXPECT_DOUBLE_EQ(
-        std::min(kLandscapeColumnHeight - kColumnEndMargin,
-                 CGRectGetMaxY(test_case.region) + kPillOverhangBelowRegion),
-        overflow_pill_bottom);
+      CGFloat top_pill_top =
+          CenterInSidebar(top[0], sidebar_).y - kFirstCellCenter;
+      CGFloat top_pill_bottom =
+          CenterInSidebar(top[1], sidebar_).y + kFirstCellCenter;
+      CGFloat tabs_pill_top =
+          CenterInSidebar(tabs[0], sidebar_).y - kFirstCellCenter;
+      CGFloat overflow_pill_bottom =
+          CenterInSidebar(overflow[0], sidebar_).y + kFirstCellCenter;
+      EXPECT_GE(top_pill_top,
+                std::max(kColumnEndMargin, CGRectGetMinY(test_case.region)));
+      EXPECT_GE(tabs_pill_top - top_pill_bottom, kPillGap);
+      EXPECT_DOUBLE_EQ(
+          std::min(kLandscapeColumnHeight - kColumnEndMargin,
+                   CGRectGetMaxY(test_case.region) + kPillOverhangBelowRegion),
+          overflow_pill_bottom);
+    }
   }
 }
 

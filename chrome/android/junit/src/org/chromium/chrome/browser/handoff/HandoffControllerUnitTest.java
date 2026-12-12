@@ -14,6 +14,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -44,6 +45,7 @@ import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
+import org.mockito.quality.Strictness;
 import org.robolectric.Robolectric;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowLooper;
@@ -59,19 +61,16 @@ import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.base.test.util.UserActionTester;
 import org.chromium.blink.mojom.TextFragmentReceiver;
 import org.chromium.build.annotations.Nullable;
-import org.chromium.cc.mojom.RootScrollOffsetUpdateFrequency;
 import org.chromium.chrome.browser.ActivityTabProvider;
 import org.chromium.chrome.browser.ExternalIntentUrlChecker;
 import org.chromium.chrome.browser.ExternalIntentUrlCheckerJni;
 import org.chromium.chrome.browser.IntentHandler;
 import org.chromium.chrome.browser.browserservices.intents.WebappConstants;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.handoff.HandoffController.HandoffScrollAttachmentStatus;
 import org.chromium.chrome.browser.intents.BrowserIntentUtils;
 import org.chromium.chrome.browser.share.send_tab_to_self.PageContextBridge;
 import org.chromium.chrome.browser.share.send_tab_to_self.PageContextBridgeJni;
 import org.chromium.chrome.browser.tab.Tab;
-import org.chromium.chrome.browser.tab.TabSelectionType;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.content.browser.GestureListenerManagerImpl;
 import org.chromium.content.browser.RenderCoordinatesImpl;
@@ -81,7 +80,6 @@ import org.chromium.content_public.browser.WebContents;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.url.GURL;
 
-import java.util.Collections;
 import java.util.concurrent.TimeUnit;
 
 /** Unit tests for {@link HandoffController}. */
@@ -93,7 +91,8 @@ import java.util.concurrent.TimeUnit;
 public class HandoffControllerUnitTest {
     private static final String FORM_URL = "https://example.com/form";
 
-    @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
+    @Rule
+    public final MockitoRule mMockitoRule = MockitoJUnit.rule().strictness(Strictness.STRICT_STUBS);
 
     @Mock private TabModelSelector mTabModelSelector;
     @Mock private Tab mTab;
@@ -126,19 +125,13 @@ public class HandoffControllerUnitTest {
 
         mActivity = Robolectric.buildActivity(Activity.class).get();
         mCurrentTabSupplier = ObservableSuppliers.createNullable();
-        when(mTabModelSelector.getCurrentTabSupplier()).thenReturn(mCurrentTabSupplier);
-
         mActivityTabProvider = new ActivityTabProvider();
 
-        when(mTabModelSelector.isIncognitoBrandedModelSelected()).thenReturn(false);
-        when(mTabModelSelector.getModels()).thenReturn(Collections.emptyList());
-        when(mTab.isOffTheRecord()).thenReturn(false);
-        when(mTab.isIncognitoBranded()).thenReturn(false);
-        when(mTab.getUrl()).thenReturn(new GURL("https://example.com"));
-        when(mTab.getContext()).thenReturn(mActivity);
+        lenient().when(mTab.getUrl()).thenReturn(new GURL("https://example.com"));
 
         // By default, standard web URLs are safe.
-        when(mExternalIntentUrlCheckerJni.validateUrl(any()))
+        lenient()
+                .when(mExternalIntentUrlCheckerJni.validateUrl(any()))
                 .thenAnswer(
                         invocation -> {
                             GURL url = invocation.getArgument(0);
@@ -150,6 +143,7 @@ public class HandoffControllerUnitTest {
     }
 
     private void initializeController() {
+        when(mTabModelSelector.getCurrentTabSupplier()).thenReturn(mCurrentTabSupplier);
         mController =
                 new HandoffController(
                         mActivity, mTabModelSelector, mActivityTabProvider, mDelegate);
@@ -170,7 +164,7 @@ public class HandoffControllerUnitTest {
 
     private void simulateExtractedTextFragment(String selector) {
         ShadowLooper.idleMainLooper(
-                HandoffController.FETCH_TEXT_DEBOUNCE_MS, TimeUnit.MILLISECONDS);
+                HandoffScrollDelegate.FETCH_TEXT_DEBOUNCE_MS, TimeUnit.MILLISECONDS);
         ArgumentCaptor<TextFragmentReceiver.RequestSelectorForViewportCenter_Response> captor =
                 ArgumentCaptor.forClass(
                         TextFragmentReceiver.RequestSelectorForViewportCenter_Response.class);
@@ -198,17 +192,13 @@ public class HandoffControllerUnitTest {
     @Test
     public void testUpdateHandoffState_StandardWebUrl_Enabled() {
         when(mTab.getUrl()).thenReturn(new GURL("https://google.com"));
-        mController =
-                new HandoffController(
-                        mActivity, mTabModelSelector, mActivityTabProvider, mDelegate);
-        ShadowLooper.idleMainLooper();
+        initializeController();
 
         verify(mDelegate, atLeastOnce()).setHandoffEnabled(eq(mActivity), eq(true));
     }
 
     @Test
     public void testUpdateHandoffState_Initialization_Incognito_Disabled() {
-        when(mTabModelSelector.isIncognitoBrandedModelSelected()).thenReturn(true);
         when(mTab.isIncognitoBranded()).thenReturn(true);
         HistogramWatcher watcher =
                 HistogramWatcher.newBuilder()
@@ -256,10 +246,7 @@ public class HandoffControllerUnitTest {
     @Test
     public void testUpdateHandoffState_UnsafeUrl_Disabled() {
         when(mTab.getUrl()).thenReturn(new GURL("chrome://settings"));
-        mController =
-                new HandoffController(
-                        mActivity, mTabModelSelector, mActivityTabProvider, mDelegate);
-        ShadowLooper.idleMainLooper();
+        initializeController();
 
         verify(mDelegate, atLeastOnce()).setHandoffEnabled(eq(mActivity), eq(false));
     }
@@ -267,10 +254,7 @@ public class HandoffControllerUnitTest {
     @Test
     public void testUpdateHandoffState_SafeInternalUrl_Enabled() {
         when(mTab.getUrl()).thenReturn(new GURL("chrome://dino"));
-        mController =
-                new HandoffController(
-                        mActivity, mTabModelSelector, mActivityTabProvider, mDelegate);
-        ShadowLooper.idleMainLooper();
+        initializeController();
 
         verify(mDelegate, atLeastOnce()).setHandoffEnabled(eq(mActivity), eq(true));
     }
@@ -278,10 +262,7 @@ public class HandoffControllerUnitTest {
     @Test
     public void testUpdateHandoffState_FileUrl_Disabled() {
         when(mTab.getUrl()).thenReturn(new GURL("file:///sdcard/test.html"));
-        mController =
-                new HandoffController(
-                        mActivity, mTabModelSelector, mActivityTabProvider, mDelegate);
-        ShadowLooper.idleMainLooper();
+        initializeController();
 
         verify(mDelegate, atLeastOnce()).setHandoffEnabled(eq(mActivity), eq(false));
     }
@@ -289,10 +270,7 @@ public class HandoffControllerUnitTest {
     @Test
     public void testUpdateHandoffState_ContentUrl_Disabled() {
         when(mTab.getUrl()).thenReturn(new GURL("content://com.example.provider/file"));
-        mController =
-                new HandoffController(
-                        mActivity, mTabModelSelector, mActivityTabProvider, mDelegate);
-        ShadowLooper.idleMainLooper();
+        initializeController();
 
         verify(mDelegate, atLeastOnce()).setHandoffEnabled(eq(mActivity), eq(false));
     }
@@ -304,10 +282,7 @@ public class HandoffControllerUnitTest {
                         new GURL(
                                 "chrome-native://pdf/"
                                     + "link?url=content%3A%2F%2Fcom.example.provider%2Ffile.pdf"));
-        mController =
-                new HandoffController(
-                        mActivity, mTabModelSelector, mActivityTabProvider, mDelegate);
-        ShadowLooper.idleMainLooper();
+        initializeController();
 
         verify(mDelegate, atLeastOnce()).setHandoffEnabled(eq(mActivity), eq(false));
     }
@@ -323,15 +298,10 @@ public class HandoffControllerUnitTest {
     @Test
     public void testOnHandoffActivityDataRequested_Success() {
         initializeController();
-        HistogramWatcher watcher =
-                HistogramWatcher.newSingleRecordWatcher(
-                        "Android.Handoff.ScrollPosition.AttachmentStatus",
-                        HandoffScrollAttachmentStatus.NO_SCROLL);
         requestHandoffData();
 
         verifyHandoffDataWithoutPageContext("https://example.com/");
         assertTrue(mUserActionTester.getActions().contains("HandoffDataRequested"));
-        watcher.assertExpected();
     }
 
     @Test
@@ -417,279 +387,27 @@ public class HandoffControllerUnitTest {
         // 1. Simulate a scrolled tab (scrollY = 50) where Blink extracts "hello%20world".
         setUpExtractableWebContents();
         initializeController();
-        HistogramWatcher fetchWatcher =
-                HistogramWatcher.newBuilder()
-                        .expectAnyRecord("Android.Handoff.ScrollPosition.FetchDuration")
-                        .build();
         simulateExtractedTextFragment("hello%20world");
-        fetchWatcher.assertExpected();
 
         // 2. Request Handoff payload and verify "#:~:text=hello%20world" is appended to the URL.
-        HistogramWatcher attachWatcher =
-                HistogramWatcher.newSingleRecordWatcher(
-                        "Android.Handoff.ScrollPosition.AttachmentStatus",
-                        HandoffScrollAttachmentStatus.TEXT_ATTACHED);
         requestHandoffData();
 
         verifyHandoffDataWithoutPageContext("https://example.com/#:~:text=hello%20world");
-        attachWatcher.assertExpected();
     }
 
     @Test
-    public void testOnHandoffActivityDataRequested_MissedDueToDebounceAndNoText() {
-        // 1. Switching to a scrolled tab schedules a debounced fetch; requesting Handoff before the
-        // 300ms debounce expires records MISSED_DUE_TO_DEBOUNCE.
-        initializeController();
-        mActivityTabProvider.setForTesting(null);
-        setUpExtractableWebContents();
-        mActivityTabProvider.setForTesting(mTab);
-
-        HistogramWatcher switchDebounceWatcher =
-                HistogramWatcher.newSingleRecordWatcher(
-                        "Android.Handoff.ScrollPosition.AttachmentStatus",
-                        HandoffScrollAttachmentStatus.MISSED_DUE_TO_DEBOUNCE);
-        requestHandoffData();
-        verifyHandoffDataWithoutPageContext("https://example.com/");
-        switchDebounceWatcher.assertExpected();
-
-        // 2. Scrolling also schedules a debounced fetch (MISSED_DUE_TO_DEBOUNCE), and once the
-        // Mojo IPC completes with an empty selector, NO_TEXT is recorded.
-        mController.getGestureStateListenerForTesting().onScrollEnded(50, 100);
-        HistogramWatcher scrollDebounceWatcher =
-                HistogramWatcher.newSingleRecordWatcher(
-                        "Android.Handoff.ScrollPosition.AttachmentStatus",
-                        HandoffScrollAttachmentStatus.MISSED_DUE_TO_DEBOUNCE);
-        requestHandoffData();
-        scrollDebounceWatcher.assertExpected();
-
-        simulateExtractedTextFragment("");
-        HistogramWatcher noTextWatcher =
-                HistogramWatcher.newSingleRecordWatcher(
-                        "Android.Handoff.ScrollPosition.AttachmentStatus",
-                        HandoffScrollAttachmentStatus.NO_TEXT);
-        requestHandoffData();
-        noTextWatcher.assertExpected();
-    }
-
-    @Test
-    public void testUnscrolledTab_SkipsMojoFetch() {
-        // 1. Tab is at the top of the page (scrollY = 0).
-        setUpExtractableWebContents();
-        when(mRenderCoordinates.getScrollYPixInt()).thenReturn(0);
-
-        // 2. Advance past the 300ms debounce window and verify no Mojo IPC was sent to Blink.
-        HistogramWatcher fetchWatcher =
-                HistogramWatcher.newBuilder()
-                        .expectNoRecords("Android.Handoff.ScrollPosition.FetchDuration")
-                        .build();
-        initializeController();
-        ShadowLooper.idleMainLooper(
-                HandoffController.FETCH_TEXT_DEBOUNCE_MS, TimeUnit.MILLISECONDS);
-
-        verifyNoMoreInteractions(mTextFragmentReceiver);
-        fetchWatcher.assertExpected();
-    }
-
-    @Test
-    public void testOnHandoffActivityDataRequested_PreservesExistingUrlHash() {
-        // 1. Start on a URL that already has an HTML "#section-1" anchor and extract a selector.
-        when(mTab.getUrl()).thenReturn(new GURL("https://example.com/page#section-1"));
-        setUpExtractableWebContents();
-        initializeController();
-        simulateExtractedTextFragment("hello%20world");
-
-        // 2. Verify ":~:text=hello%20world" is appended after "#section-1" without overwriting it.
-        requestHandoffData();
-
-        verifyHandoffDataWithoutPageContext(
-                "https://example.com/page#section-1:~:text=hello%20world");
-    }
-
-    @Test
-    public void testOnScroll_RetainsPreviousTextFragmentUntilRefetchAndClearsAtTop() {
-        // 1. Extract an initial selector, then start a new scroll without finishing the 300ms
-        // debounce; Handoff should fall back to the prior selector until the new fetch completes.
-        setUpExtractableWebContents();
-        initializeController();
-        simulateExtractedTextFragment("prior%20fragment");
-        mController.getGestureStateListenerForTesting().onScrollStarted(50, 100, false);
-        mController.getGestureStateListenerForTesting().onScrollEnded(80, 100);
-
-        requestHandoffData();
-
-        verifyHandoffDataWithoutPageContext("https://example.com/#:~:text=prior%20fragment");
-
-        // 2. Scrolling back to the top of the page (scrollY == 0) immediately clears the selector.
-        mController.getGestureStateListenerForTesting().onScrollEnded(0, 100);
-        requestHandoffData();
-        verifyHandoffDataWithoutPageContext("https://example.com/");
-
-        // 3. Navigating to a new URL clears the cached selector from the previous page.
-        mController.getGestureStateListenerForTesting().onScrollEnded(50, 100);
-        simulateExtractedTextFragment("restored%20fragment");
-        when(mTab.getUrl()).thenReturn(new GURL("https://example.com/other"));
-        mController.getActiveTabObserverForTesting().onUrlUpdated(mTab);
-        requestHandoffData();
-        verifyHandoffDataWithoutPageContext("https://example.com/other");
-    }
-
-    @Test
-    public void testOnHandoffActivityDataRequested_EmptyFragment_StripsExistingTextDirective() {
-        // 1. Tab URL has both "#section-1" and a stale ":~:text=old%20quote", and is unscrolled.
-        when(mTab.getUrl())
-                .thenReturn(new GURL("https://example.com/page#section-1:~:text=old%20quote"));
+    public void testDestroy_CleansUpRetentionDelegates() {
+        when(mTab.getWebContents()).thenReturn(mWebContents);
         initializeController();
 
-        // 2. Verify the stale ":~:text=" suffix is stripped while "#section-1" is preserved.
-        requestHandoffData();
+        mController.destroy();
 
-        verifyHandoffDataWithoutPageContext("https://example.com/page#section-1");
-    }
-
-    @Test
-    public void testOnHandoffActivityDataRequested_ReplacesExistingTextDirective() {
-        // 1. Tab URL has an old ":~:text=old%20quote", and the user scrolls to "new%20quote".
-        when(mTab.getUrl())
-                .thenReturn(new GURL("https://example.com/page#section-1:~:text=old%20quote"));
-        setUpExtractableWebContents();
-        initializeController();
-        simulateExtractedTextFragment("new%20quote");
-
-        // 2. Verify ":~:text=old%20quote" is replaced by ":~:text=new%20quote".
-        requestHandoffData();
-
-        verifyHandoffDataWithoutPageContext(
-                "https://example.com/page#section-1:~:text=new%20quote");
-    }
-
-    @Test
-    public void testOnHandoffActivityDataRequested_EmptyFragment_StripsStandaloneTextDirective() {
-        // 1. Tab URL has a standalone "#:~:text=old%20quote" (no "#anchor" before it) at top.
-        when(mTab.getUrl()).thenReturn(new GURL("https://example.com/page#:~:text=old%20quote"));
-        initializeController();
-
-        // 2. Verify the entire "#:~:text=" fragment is removed so no trailing "#" remains.
-        requestHandoffData();
-
-        verifyHandoffDataWithoutPageContext("https://example.com/page");
-    }
-
-    @Test
-    public void testScrollAndFlingGestures_RefetchTextFragment() {
-        // 1. Extract an initial selector before flinging.
-        setUpExtractableWebContents();
-        initializeController();
-        simulateExtractedTextFragment("initial");
-
-        // 2. Fling start cancels the prior state, and fling end schedules a fresh extraction.
-        mController.getGestureStateListenerForTesting().onFlingStartGesture(0, 100, false);
-        mController.getGestureStateListenerForTesting().onFlingEndGesture(50, 100);
-        simulateExtractedTextFragment("after%20fling");
-
-        // 3. Verify the outgoing URL uses the post-fling selector.
-        requestHandoffData();
-
-        verifyHandoffDataWithoutPageContext("https://example.com/#:~:text=after%20fling");
-    }
-
-    @Test
-    public void testTabHiddenAndShown_SkipsWhileHiddenAndRefetchesOnShow() {
-        // 1. Scrolling while the tab is hidden skips the Mojo IPC during the debounce callback.
-        setUpExtractableWebContents();
-        initializeController();
-        clearInvocations(mTextFragmentReceiver);
-
-        when(mTab.isHidden()).thenReturn(true);
-        mController.getGestureStateListenerForTesting().onScrollEnded(50, 100);
-        ShadowLooper.idleMainLooper(
-                HandoffController.FETCH_TEXT_DEBOUNCE_MS, TimeUnit.MILLISECONDS);
-        verifyNoMoreInteractions(mTextFragmentReceiver);
-
-        // 2. Showing the tab again re-triggers the pending selector extraction.
-        when(mTab.isHidden()).thenReturn(false);
-        mController.getActiveTabObserverForTesting().onShown(mTab, TabSelectionType.FROM_USER);
-        simulateExtractedTextFragment("shown%20fragment");
-
-        requestHandoffData();
-        verifyHandoffDataWithoutPageContext("https://example.com/#:~:text=shown%20fragment");
-    }
-
-    @Test
-    public void testOnContentChanged_RebindsListenerAndClearsTextFragment() {
-        // 1. Extract an initial selector on the original WebContents.
-        setUpExtractableWebContents();
-        initializeController();
-        simulateExtractedTextFragment("initial%20fragment");
-        verify(mGestureListenerManager)
-                .addListener(
-                        eq(mController.getGestureStateListenerForTesting()),
-                        eq(RootScrollOffsetUpdateFrequency.ON_SCROLL_END));
-        clearInvocations(mGestureListenerManager, mTextFragmentReceiver);
-
-        // 2. Swap WebContents on the active tab (unscrolled) and fire onContentChanged.
-        WebContents newWebContents = mock(WebContents.class);
-        when(mTab.getWebContents()).thenReturn(newWebContents);
-        when(mRenderCoordinates.getScrollYPixInt()).thenReturn(0);
-        mController.getActiveTabObserverForTesting().onContentChanged(mTab);
-
-        // 3. Verify the gesture listener is detached from the old WebContents and attached to the
-        // new one, and the cached text fragment is cleared.
-        InOrder inOrder = inOrder(mGestureListenerManager);
-        inOrder.verify(mGestureListenerManager)
-                .removeListener(eq(mController.getGestureStateListenerForTesting()));
-        inOrder.verify(mGestureListenerManager)
-                .addListener(
-                        eq(mController.getGestureStateListenerForTesting()),
-                        eq(RootScrollOffsetUpdateFrequency.ON_SCROLL_END));
-
-        requestHandoffData();
-        verifyHandoffDataWithoutPageContext("https://example.com/");
-    }
-
-    @Test
-    public void testOnPageLoadFinished_SchedulesFetchWhenScrolled() {
-        // 1. Initialize at scrollY == 0 so no extraction is scheduled before loading finishes.
-        setUpExtractableWebContents();
-        when(mRenderCoordinates.getScrollYPixInt()).thenReturn(0);
-        initializeController();
-
-        // 2. Restore scroll position (scrollY > 0) when page load finishes and verify extraction.
-        when(mRenderCoordinates.getScrollYPixInt()).thenReturn(50);
-        mController
-                .getActiveTabObserverForTesting()
-                .onPageLoadFinished(mTab, new GURL("https://example.com"));
-        simulateExtractedTextFragment("loaded%20fragment");
-
-        requestHandoffData();
-        verifyHandoffDataWithoutPageContext("https://example.com/#:~:text=loaded%20fragment");
-    }
-
-    @Test
-    public void testStaleMojoCallbackAfterScroll_IsIgnored() {
-        // 1. Capture the in-flight Mojo callback before the renderer replies.
-        setUpExtractableWebContents();
-        initializeController();
-        ShadowLooper.idleMainLooper(
-                HandoffController.FETCH_TEXT_DEBOUNCE_MS, TimeUnit.MILLISECONDS);
-
-        ArgumentCaptor<TextFragmentReceiver.RequestSelectorForViewportCenter_Response> captor =
-                ArgumentCaptor.forClass(
-                        TextFragmentReceiver.RequestSelectorForViewportCenter_Response.class);
-        verify(mTextFragmentReceiver).requestSelectorForViewportCenter(captor.capture());
-
-        // 2. Starting a new scroll increments mFetchGeneration, so the late callback is ignored.
-        mController.getGestureStateListenerForTesting().onScrollStarted(0, 100, false);
-        captor.getValue().call("stale%20selector", /* error= */ 0, /* readyStatus= */ 0);
-
-        requestHandoffData();
-
-        verifyHandoffDataWithoutPageContext("https://example.com/");
+        verify(mGestureListenerManager).removeListener(any());
     }
 
     @Test
     public void testOnHandoffActivityDataRequested_IncognitoTab_ReturnsNull() {
         initializeController();
-        when(mTab.isOffTheRecord()).thenReturn(true);
         when(mTab.isIncognitoBranded()).thenReturn(true);
 
         assertNull(requestHandoffData());
@@ -717,7 +435,6 @@ public class HandoffControllerUnitTest {
         when(mDelegate.isHandoffEnabled(mActivity)).thenReturn(true);
 
         // Change state to incognito
-        when(mTabModelSelector.isIncognitoBrandedModelSelected()).thenReturn(true);
         when(mTab.isIncognitoBranded()).thenReturn(true);
 
         // Trigger observer
@@ -782,13 +499,13 @@ public class HandoffControllerUnitTest {
         clearInvocations(mDelegate);
 
         // 2. Toggle incognito (disables handoff)
-        when(mTabModelSelector.isIncognitoBrandedModelSelected()).thenReturn(true);
+        when(mTab.isIncognitoBranded()).thenReturn(true);
         mCurrentTabSupplier.set(mTab);
         verify(mDelegate, atLeastOnce()).setHandoffEnabled(eq(mActivity), eq(false));
         clearInvocations(mDelegate);
 
         // 3. Toggle back (enables handoff)
-        when(mTabModelSelector.isIncognitoBrandedModelSelected()).thenReturn(false);
+        when(mTab.isIncognitoBranded()).thenReturn(false);
         when(mDelegate.isHandoffEnabled(mActivity)).thenReturn(false);
         mCurrentTabSupplier.set(null);
         mCurrentTabSupplier.set(mTab);
@@ -822,12 +539,18 @@ public class HandoffControllerUnitTest {
 
     @Test
     public void testMaybeRestoreHandoffState_ValidIntent_FillsAndRemovesExtra() {
+        when(mTab.getContext()).thenReturn(mActivity);
         when(mTab.getWebContents()).thenReturn(mWebContents);
         String url = FORM_URL + "?#sec:~:text=hello%20world";
         Intent intent = createTrustedHandoffIntent(url);
 
+        var histogramWatcher =
+                HistogramWatcher.newSingleRecordWatcher(
+                        "Android.Handoff.FormPropagation.ReceivedWithPageContext", true);
+
         HandoffController.maybeRestoreHandoffState(mTab, intent, new LoadUrlParams(url));
 
+        histogramWatcher.assertExpected();
         verify(mPageContextBridgeJni)
                 .fillWebContents(
                         eq(mWebContents),
@@ -836,14 +559,41 @@ public class HandoffControllerUnitTest {
         assertFalse(intent.hasExtra(IntentHandler.EXTRA_HANDOFF_TRUST_TOKEN));
         assertFalse(intent.hasExtra(IntentHandler.EXTRA_HANDOFF_PAGE_CONTEXT));
 
-        // Replaying the same Intent after scrubbing must not fill again.
+        // Replaying the same Intent after scrubbing must not fill again. Checked after
+        // histogramWatcher because production does not replay scrubbed Handoff intents through
+        // processUrlViewIntent.
         HandoffController.maybeRestoreHandoffState(mTab, intent, new LoadUrlParams(url));
         verify(mPageContextBridgeJni, times(1)).fillWebContents(any(), any(), any());
     }
 
     @Test
-    public void testMaybeRestoreHandoffState_UntrustedIntent_DoesNotFillAndRemovesExtras() {
-        when(mTab.getWebContents()).thenReturn(mWebContents);
+    public void testMaybeRestoreHandoffState_WithoutPageContext_RecordsFalseAndDoesNotFill() {
+        when(mTab.getContext()).thenReturn(mActivity);
+        Intent intent = createHandoffIntent(FORM_URL);
+        intent.removeExtra(IntentHandler.EXTRA_HANDOFF_PAGE_CONTEXT);
+
+        var histogramWatcher =
+                HistogramWatcher.newSingleRecordWatcher(
+                        "Android.Handoff.FormPropagation.ReceivedWithPageContext", false);
+
+        HandoffController.maybeRestoreHandoffState(mTab, intent, new LoadUrlParams(FORM_URL));
+
+        histogramWatcher.assertExpected();
+        verify(mPageContextBridgeJni, never()).fillWebContents(any(), any(), any());
+        verify(mTab, never()).addObserver(any());
+    }
+
+    @Test
+    public void testMaybeRestoreHandoffState_NonHandoffIntent_DoesNotRecordOrFill() {
+        Intent intent = createHandoffIntent(FORM_URL);
+        intent.removeExtra(IntentHandler.EXTRA_INVOKED_FROM_HANDOFF);
+        intent.removeExtra(IntentHandler.EXTRA_HANDOFF_PAGE_CONTEXT);
+        assertRestoreSkippedAndExtrasRemoved(mTab, intent, FORM_URL);
+    }
+
+    @Test
+    public void testMaybeRestoreHandoffState_UntrustedIntent_RecordsFalseAndDoesNotFill() {
+        when(mTab.getContext()).thenReturn(mActivity);
         Intent[] untrustedIntents = {
             // 1. Missing EXTRA_HANDOFF_TRUST_TOKEN (e.g. direct launch of ChromeTabbedActivity).
             createHandoffIntent(FORM_URL),
@@ -857,80 +607,75 @@ public class HandoffControllerUnitTest {
                             Uri.parse("https://evil.example")),
         };
         for (Intent intent : untrustedIntents) {
+            var histogramWatcher =
+                    HistogramWatcher.newSingleRecordWatcher(
+                            "Android.Handoff.FormPropagation.ReceivedWithPageContext", false);
             HandoffController.maybeRestoreHandoffState(mTab, intent, new LoadUrlParams(FORM_URL));
-            assertNotFilledAndExtrasRemoved(intent);
+            histogramWatcher.assertExpected();
+            assertFalse(intent.hasExtra(IntentHandler.EXTRA_HANDOFF_TRUST_TOKEN));
+            assertFalse(intent.hasExtra(IntentHandler.EXTRA_HANDOFF_PAGE_CONTEXT));
         }
+        verify(mPageContextBridgeJni, never()).fillWebContents(any(), any(), any());
+        verify(mTab, never()).addObserver(any());
     }
 
     @Test
     public void testMaybeRestoreHandoffState_UrlMismatch_DoesNotFillAndRemovesExtra() {
-        when(mTab.getWebContents()).thenReturn(mWebContents);
+        when(mTab.getContext()).thenReturn(mActivity);
         Intent intent = createTrustedHandoffIntent(FORM_URL);
-        HandoffController.maybeRestoreHandoffState(
-                mTab, intent, new LoadUrlParams("https://evil.example/phish"));
-        assertNotFilledAndExtrasRemoved(intent);
+        assertRestoreSkippedAndExtrasRemoved(mTab, intent, "https://evil.example/phish");
     }
 
     @Test
     public void testMaybeRestoreHandoffState_IncognitoTab_DoesNotFillAndRemovesExtra() {
-        when(mTab.getWebContents()).thenReturn(mWebContents);
         when(mTab.isOffTheRecord()).thenReturn(true);
         Intent intent = createTrustedHandoffIntent(FORM_URL);
-        HandoffController.maybeRestoreHandoffState(mTab, intent, new LoadUrlParams(FORM_URL));
-        assertNotFilledAndExtrasRemoved(intent);
+        assertRestoreSkippedAndExtrasRemoved(mTab, intent, FORM_URL);
     }
 
     @Test
     @DisableFeatures(ChromeFeatureList.CROSS_DEVICE_TASK_HANDOFF_PROPAGATE_FORM_FIELDS)
     public void
             testMaybeRestoreHandoffState_PropagateFormFieldsDisabled_DoesNotFillAndRemovesExtra() {
-        when(mTab.getWebContents()).thenReturn(mWebContents);
+        when(mTab.getContext()).thenReturn(mActivity);
         Intent intent = createTrustedHandoffIntent(FORM_URL);
-        HandoffController.maybeRestoreHandoffState(mTab, intent, new LoadUrlParams(FORM_URL));
-        assertNotFilledAndExtrasRemoved(intent);
+        assertRestoreSkippedAndExtrasRemoved(mTab, intent, FORM_URL);
     }
 
     @Test
     public void testMaybeRestoreHandoffState_PolicyDisabled_DoesNotFillAndRemovesExtra() {
-        when(mTab.getWebContents()).thenReturn(mWebContents);
+        when(mTab.getContext()).thenReturn(mActivity);
         disallowHandoffByPolicy();
         Intent intent = createTrustedHandoffIntent(FORM_URL);
-        HandoffController.maybeRestoreHandoffState(mTab, intent, new LoadUrlParams(FORM_URL));
-        assertNotFilledAndExtrasRemoved(intent);
+        assertRestoreSkippedAndExtrasRemoved(mTab, intent, FORM_URL);
     }
 
     @Test
     public void testMaybeRestoreHandoffState_MissingCreateNewTab_DoesNotFillAndRemovesExtra() {
-        when(mTab.getWebContents()).thenReturn(mWebContents);
         Intent intent = createTrustedHandoffIntent(FORM_URL);
         intent.removeExtra(Browser.EXTRA_CREATE_NEW_TAB);
-        HandoffController.maybeRestoreHandoffState(mTab, intent, new LoadUrlParams(FORM_URL));
-        assertNotFilledAndExtrasRemoved(intent);
+        assertRestoreSkippedAndExtrasRemoved(mTab, intent, FORM_URL);
     }
 
     @Test
     public void testMaybeRestoreHandoffState_NullTab_DoesNotThrowAndRemovesExtras() {
         Intent intent = createTrustedHandoffIntent(FORM_URL);
-        HandoffController.maybeRestoreHandoffState(null, intent, new LoadUrlParams(FORM_URL));
-        assertNotFilledAndExtrasRemoved(intent);
+        assertRestoreSkippedAndExtrasRemoved(null, intent, FORM_URL);
     }
 
     @Test
     public void testMaybeRestoreHandoffState_NonOpenNewTab_DoesNotFillAndRemovesExtra() {
-        when(mTab.getWebContents()).thenReturn(mWebContents);
         Intent intent = createTrustedHandoffIntent(FORM_URL);
         intent.putExtra(WebappConstants.REUSE_URL_MATCHING_TAB_ELSE_NEW_TAB, true);
-        HandoffController.maybeRestoreHandoffState(mTab, intent, new LoadUrlParams(FORM_URL));
-        assertNotFilledAndExtrasRemoved(intent);
+        assertRestoreSkippedAndExtrasRemoved(mTab, intent, FORM_URL);
     }
 
     @Test
     public void testMaybeRestoreHandoffState_NonHttpScheme_DoesNotFillAndRemovesExtra() {
-        when(mTab.getWebContents()).thenReturn(mWebContents);
+        when(mTab.getContext()).thenReturn(mActivity);
         String fileUrl = "file:///etc/passwd";
         Intent intent = createTrustedHandoffIntent(fileUrl);
-        HandoffController.maybeRestoreHandoffState(mTab, intent, new LoadUrlParams(fileUrl));
-        assertNotFilledAndExtrasRemoved(intent);
+        assertRestoreSkippedAndExtrasRemoved(mTab, intent, fileUrl);
     }
 
     private static Intent createHandoffIntent(String url) {
@@ -949,7 +694,14 @@ public class HandoffControllerUnitTest {
                 .putExtra(IntentHandler.EXTRA_HANDOFF_TRUST_TOKEN, trustToken);
     }
 
-    private void assertNotFilledAndExtrasRemoved(Intent intent) {
+    private void assertRestoreSkippedAndExtrasRemoved(
+            @Nullable Tab tab, Intent intent, String url) {
+        var histogramWatcher =
+                HistogramWatcher.newBuilder()
+                        .expectNoRecords("Android.Handoff.FormPropagation.ReceivedWithPageContext")
+                        .build();
+        HandoffController.maybeRestoreHandoffState(tab, intent, new LoadUrlParams(url));
+        histogramWatcher.assertExpected();
         verify(mPageContextBridgeJni, never()).fillWebContents(any(), any(), any());
         verify(mTab, never()).addObserver(any());
         assertFalse(intent.hasExtra(IntentHandler.EXTRA_HANDOFF_TRUST_TOKEN));

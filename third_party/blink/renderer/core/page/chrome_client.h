@@ -136,6 +136,12 @@ class CORE_EXPORT ChromeClient : public GarbageCollected<ChromeClient> {
 
   virtual bool IsPopup() { return false; }
 
+  // Returns true if this client hosts a compositor (e.g. a composited WebView
+  // or popup). Non-composited pages (such as SVGImage, DevTools/validation
+  // overlays, WebViewPlugin, print frames, and default DummyPageHolder tests)
+  // return false.
+  virtual bool DoesComposite() const { return false; }
+
   virtual Element* GetPopupClientOwnerElement() { return nullptr; }
 
   virtual void ChromeDestroyed() = 0;
@@ -222,19 +228,6 @@ class CORE_EXPORT ChromeClient : public GarbageCollected<ChromeClient> {
   // local main frames.
   virtual void BeginLifecycleUpdates(LocalFrame& main_frame) = 0;
 
-  // Notifies clients immediately before the compositor commit state is
-  // snapshotted, while compositor animation state can still be updated.
-  struct CORE_EXPORT CommitObserver : public GarbageCollectedMixin {
-    virtual void WillSnapshotCommitState() {}
-
-   protected:
-    virtual ~CommitObserver() = default;
-  };
-
-  virtual void RegisterForCommitObservation(CommitObserver*) = 0;
-  virtual void UnregisterFromCommitObservation(CommitObserver*) = 0;
-
-  virtual void WillSnapshotCommitState() = 0;
   virtual void RequestFrameWithoutVSyncFromRoot(LocalFrame& frame) {}
 
   virtual bool StartDeferringCommits(LocalFrame& main_frame,
@@ -271,6 +264,9 @@ class CORE_EXPORT ChromeClient : public GarbageCollected<ChromeClient> {
   virtual bool AcceptsLoadDrops() const = 0;
 
   virtual std::optional<bool> GetWebRTCPostQuantumKeyAgreement() const {
+    return std::nullopt;
+  }
+  virtual std::optional<bool> GetWebRTCRtpHeaderEncryptionEnabled() const {
     return std::nullopt;
   }
 
@@ -438,7 +434,7 @@ class CORE_EXPORT ChromeClient : public GarbageCollected<ChromeClient> {
 
   virtual void OpenTextDataListChooser(HTMLInputElement&) = 0;
 
-  virtual void OpenFileChooser(LocalFrame*, scoped_refptr<FileChooser>) = 0;
+  virtual void OpenFileChooser(LocalFrame*, FileChooser*) = 0;
 
   // Pass nullptr as the cc::Layer to detach the root layer.
   // This sets the cc::Layer for the LocalFrame's WebWidget, if it has

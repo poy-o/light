@@ -29,10 +29,21 @@ namespace {
 
 SubprocessMetricsProvider* g_subprocess_metrics_provider = nullptr;
 
+// Keep BEST_EFFORT priority (preserving the kMaxBestEffortTasks concurrency cap
+// and startup ScopedBestEffortExecutionFence) while forcing foreground thread
+// execution to avoid priority inversion on Windows: background/utility workers
+// run with lowered CPU/IO priority (IoPriorityVeryLow / EcoQoS), so acquiring
+// SparseHistogram::lock_ (a non-priority-inheriting SRWLOCK) while writing to
+// the memory-mapped BrowserMetrics-active.pma file can stall foreground threads
+// (such as the UI thread recording Variations.FeatureAccess) during file
+// flushes.
+constexpr base::ThreadPolicy kMergeThreadPolicy =
+    base::ThreadPolicy::MUST_USE_FOREGROUND;
+
 scoped_refptr<base::TaskRunner> CreateTaskRunner() {
   // This task runner must block shutdown to ensure metrics are not lost.
   return base::ThreadPool::CreateTaskRunner(
-      {base::TaskPriority::BEST_EFFORT,
+      {base::TaskPriority::BEST_EFFORT, kMergeThreadPolicy,
        base::TaskShutdownBehavior::BLOCK_SHUTDOWN});
 }
 
@@ -140,7 +151,7 @@ void SubprocessMetricsProvider::DeregisterSubprocessAllocator(
           &SubprocessMetricsProvider::MergeHistogramDeltasFromAllocator, id,
           // Unretained is needed to pass a refcounted class as a raw pointer.
           // It is safe because it is kept alive by the reply task.
-          base::Unretained(allocator_ptr)),
+          base::Unretained(allocator_ptr), /*is_final_merge=*/true),
       base::BindOnce(
           &SubprocessMetricsProvider::OnMergeHistogramDeltasFromAllocator,
           std::move(allocator)));
@@ -163,7 +174,7 @@ void SubprocessMetricsProvider::MergeHistogramDeltas(
     // |task_runner_|.
     base::ThreadPool::PostTaskAndReply(
         FROM_HERE,
-        {base::TaskPriority::BEST_EFFORT,
+        {base::TaskPriority::BEST_EFFORT, kMergeThreadPolicy,
          base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
         base::BindOnce(&MergeHistogramDeltasFromAllocators, allocators_ptr),
         base::BindOnce(
@@ -291,14 +302,20 @@ std::string_view SubprocessMetricsProvider::GetHistogramNameForMerging(
 // static
 void SubprocessMetricsProvider::MergeHistogramDeltasFromAllocator(
     content::ChildProcessId id,
-    RefCountedAllocator* allocator) {
+    RefCountedAllocator* allocator,
+    bool is_final_merge) {
   DCHECK(allocator);
 
   int histogram_count = 0;
   base::PersistentHistogramAllocator* allocator_ptr = allocator->allocator();
   base::PersistentHistogramAllocator::Iterator hist_iter(allocator_ptr);
   while (true) {
-    std::unique_ptr<base::HistogramBase> histogram = hist_iter.GetNext();
+    // Periodic merges skip records with empty unlogged metadata to avoid
+    // reconstructing empty histograms. Final exit merges use `GetNext()` to
+    // recover samples left in buckets by a mid-`Add()` exit or reordering.
+    std::unique_ptr<base::HistogramBase> histogram =
+        is_final_merge ? hist_iter.GetNext()
+                       : hist_iter.GetNextWithUnloggedSamples();
     if (!histogram) {
       break;
     }
@@ -345,7 +362,8 @@ void SubprocessMetricsProvider::MergeHistogramDeltasFromAllocator(
 void SubprocessMetricsProvider::MergeHistogramDeltasFromAllocators(
     AllocatorByIdMap* allocators) {
   for (const auto& iter : *allocators) {
-    MergeHistogramDeltasFromAllocator(iter.first, iter.second.get());
+    MergeHistogramDeltasFromAllocator(iter.first, iter.second.get(),
+                                      /*is_final_merge=*/false);
   }
 }
 

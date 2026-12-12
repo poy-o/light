@@ -125,6 +125,69 @@ enum class TableCandidateOutcome {
 };
 // LINT.ThenChange(//tools/metrics/histograms/enums.xml:PdfAccessibilityTableCandidateOutcome)
 
+// LINT.IfChange(PdfAccessibilityTableDetectionLimitExceeded)
+// A size limit exceeded on a page of an untagged PDF, which drops possible
+// table borders or grids.
+// These values are persisted to logs. Entries should not be renumbered and
+// numeric values should never be reused.
+enum class TableDetectionLimitExceeded {
+  // A path had more than `kMaxSegmentsPerPath` segments (in
+  // pdf/pdfium/pdfium_page.cc), so it was skipped.
+  kMaxSegmentsPerPath = 0,
+  // The page's stroked or filled paths had more than `kMaxSegmentsPerPage`
+  // segments in total, so the rest were skipped.
+  kMaxSegmentsPerPage = 1,
+  // The page had more than `kMaxRulingLinesPerDirection` horizontal or vertical
+  // ruling lines (in pdf_accessibility_table_detector.cc), so no grids were
+  // detected.
+  kMaxRulingLinesPerDirection = 2,
+
+  kMaxValue = kMaxRulingLinesPerDirection,
+};
+// LINT.ThenChange(//tools/metrics/histograms/enums.xml:PdfAccessibilityTableDetectionLimitExceeded)
+
+// LINT.IfChange(PdfAccessibilityImageClassification)
+// The first matching trait, in the order below, of an image added to the
+// accessibility tree of a PDF page that Chrome didn't OCR.
+// These values are persisted to logs. Entries should not be renumbered and
+// numeric values should never be reused.
+enum class ImageClassification {
+  // None of the traits below.
+  kNormalImage = 0,
+  // Below 5px in width or height, but kept because it has alt text.
+  kSmallWithAltText = 1,
+  // Covers >= 80% of the page area or >= 85% of the page height, the same as
+  // full-page form graphics (e.g. slide background, full-page scan, or
+  // sidebar).
+  kFullPageBackground = 2,
+  // Contains the center of a text run, e.g. a scan under an OCR text layer, or
+  // a banner or watermark behind text.
+  kOverlapsText = 3,
+  // Aspect ratio >= 10:1 at any size (e.g. rule, divider, or scan slice).
+  kThinStrip = 4,
+  // Not a thin strip, and max side < 32px (e.g. bullet, checkbox, or small
+  // logo).
+  kTinyIcon = 5,
+  // Fully inside the top 10% or bottom 10% of the page (e.g. logo).
+  kInHeaderOrFooterMargin = 6,
+
+  kMaxValue = kInHeaderOrFooterMargin,
+};
+// LINT.ThenChange(//tools/metrics/histograms/enums.xml:PdfAccessibilityImageClassification)
+
+// LINT.IfChange(PdfAccessibilityImageBoundsRepetition)
+// Whether an image's page-relative bounds match an image on another page of a
+// multi-page untagged PDF.
+// These values are persisted to logs. Entries should not be renumbered and
+// numeric values should never be reused.
+enum class ImageBoundsRepetition {
+  kUnique = 0,
+  kRepeating = 1,
+
+  kMaxValue = kRepeating,
+};
+// LINT.ThenChange(//tools/metrics/histograms/enums.xml:PdfAccessibilityImageBoundsRepetition)
+
 }  // namespace pdf
 
 #endif  // COMPONENTS_PDF_RENDERER_PDF_ACCESSIBILITY_METRICS_H_

@@ -622,7 +622,7 @@ CGFloat ButtonAlphaForProgress(CGFloat progress) {
 
 - (void)viewWillLayoutSubviews {
   [super viewWillLayoutSubviews];
-  if (!IsGlassToolbarEnabled()) {
+  if (!_hasOmnibox || !IsGlassToolbarEnabled()) {
     return;
   }
 
@@ -677,10 +677,26 @@ CGFloat ButtonAlphaForProgress(CGFloat progress) {
 
 #pragma mark - ToolbarConsumer
 
-- (void)setAssistantButtonVisible:(BOOL)visible enabled:(BOOL)enabled {
+- (void)setAssistantButtonVisible:(BOOL)visible
+                          enabled:(BOOL)enabled
+                          invoked:(BOOL)invoked {
+  if (!_assistantButton) {
+    return;
+  }
+  BOOL visibilityChanged = _assistantButton.forceHidden != !visible;
+  BOOL invokedChanged = _assistantButton.showsActiveHighlight != invoked;
+  if (!visibilityChanged && _assistantButton.enabled == enabled &&
+      !invokedChanged) {
+    return;
+  }
   _assistantButton.forceHidden = !visible;
   _assistantButton.enabled = enabled;
-  if (self.isViewLoaded) {
+  if (invokedChanged) {
+    _assistantButton.showsActiveHighlight = invoked;
+    _assistantButton.accessibilityLabel = l10n_util::GetNSString(
+        invoked ? IDS_IOS_APP_BAR_CLOSE_GEMINI : IDS_IOS_APP_BAR_ASK_GEMINI);
+  }
+  if (visibilityChanged && self.isViewLoaded) {
     [self updateLayoutGuides];
   }
 }
@@ -785,6 +801,9 @@ CGFloat ButtonAlphaForProgress(CGFloat progress) {
   }
   [self loadViewIfNeeded];
   [self updateToolbarElementsVisibility];
+  if (_hasOmnibox) {
+    [self updateForFullscreenProgress:_fullscreenProgress];
+  }
   [self updateTabGroupIndicatorAvailability];
   [self updateLayoutGuides];
 }
@@ -1018,6 +1037,27 @@ CGFloat ButtonAlphaForProgress(CGFloat progress) {
     _isFullscreen = YES;
   }
   _fullscreenProgress = progress;
+
+  CGFloat alphaValue = fmax(progress * 2 - 1, 0);
+  _tabGroupIndicatorView.alpha = alphaValue;
+  if (_bannerPromoVisible) {
+    _bannerPromoBackground.alpha = alphaValue;
+  }
+  if (_bannerPromoBackgroundHeightConstraint) {
+    CGFloat bannerPromoHeight =
+        [self bannerPromoBackgroundHeightForFullscreenProgress:progress];
+    if (_bannerPromoBackgroundHeightConstraint.constant != bannerPromoHeight) {
+      _bannerPromoBackgroundHeightConstraint.constant = bannerPromoHeight;
+    }
+  }
+
+  // All remaining toolbar elements (location bar, glass pill, buttons, and
+  // collapsed tap target) are hidden when this toolbar does not host the
+  // omnibox; skip updating them until `-setHasOmnibox:YES` activates it.
+  if (!_hasOmnibox) {
+    return;
+  }
+
   CGFloat locationBarExpandedHeight;
   if (IsGlassToolbarEnabled()) {
     locationBarExpandedHeight = kGlassLocationBarExpandedHeight;
@@ -1059,20 +1099,11 @@ CGFloat ButtonAlphaForProgress(CGFloat progress) {
 
   [self updateVerticalPositionForFullscreenProgress:progress];
 
-  _bannerPromoBackgroundHeightConstraint.constant =
-      [self bannerPromoBackgroundHeightForFullscreenProgress:progress];
-
   [self updateButtonsForFullscreenProgress:progress];
 
   if (IsGlassToolbarEnabled()) {
     _glassBackgroundOverlay.backgroundColor =
         ToolbarElementBackgroundColor(_incognito, 1 - progress);
-  }
-
-  CGFloat alphaValue = fmax(progress * 2 - 1, 0);
-  _tabGroupIndicatorView.alpha = alphaValue;
-  if (_bannerPromoVisible) {
-    _bannerPromoBackground.alpha = alphaValue;
   }
 
   CGFloat offset = 0;
@@ -1111,7 +1142,7 @@ CGFloat ButtonAlphaForProgress(CGFloat progress) {
   // location bar's own constraint updates. Only request a layout pass, which
   // re-applies the interpolation with the new content, and only while
   // collapsed, as the pill geometry is otherwise unaffected.
-  if (_fullscreenProgress < kFullscreenProgressThreshold) {
+  if (_hasOmnibox && _fullscreenProgress < kFullscreenProgressThreshold) {
     [self.view setNeedsLayout];
   }
 }
@@ -2359,6 +2390,8 @@ CGFloat ButtonAlphaForProgress(CGFloat progress) {
     _glassBackgroundContainer.hidden = !_hasOmnibox;
     _glassBackgroundView.hidden = !_hasOmnibox;
   }
+  _collapsedToolbarButton.hidden =
+      !_hasOmnibox || _fullscreenProgress > kFullscreenCollapsedThreshold;
   [self updateSeparatorVisibility];
   [self.toolbarHeightDelegate toolbarsHeightChanged];
 }

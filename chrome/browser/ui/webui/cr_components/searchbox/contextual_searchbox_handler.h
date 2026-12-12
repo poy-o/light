@@ -9,6 +9,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 #include "base/callback_list.h"
 #include "base/containers/flat_map.h"
@@ -32,6 +33,7 @@
 #include "components/contextual_search/contextual_search_metrics_recorder.h"
 #include "components/contextual_search/contextual_search_session_handle.h"
 #include "components/contextual_search/contextual_search_types.h"
+#include "components/contextual_search/footprints/public/drive_disclaimer_controller.h"
 #include "components/contextual_search/input_state_model.h"
 #include "components/contextual_tasks/public/contextual_task_context.h"
 #include "components/contextual_tasks/public/contextual_tasks_service.h"
@@ -50,9 +52,10 @@
 #include "ui/base/mojom/window_open_disposition.mojom-forward.h"
 #include "ui/webui/resources/cr_components/composebox/composebox.mojom.h"
 
-#if !BUILDFLAG(IS_ANDROID)
+#if BUILDFLAG(IS_ANDROID)
+#include "third_party/jni_zero/jni_zero.h"
+#else
 #include "chrome/browser/ui/views/drive_picker_host/drive_picker_result_handler.mojom.h"
-#include "components/contextual_search/footprints/public/drive_disclaimer_controller.h"
 #endif
 
 class BrowserWindowInterface;
@@ -66,6 +69,7 @@ class ComposeboxDriveSignInPromoController;
 #endif
 
 namespace content {
+struct DesktopMediaID;
 class NavigationHandle;
 }
 
@@ -228,6 +232,10 @@ class ContextualSearchboxHandler
       CaptureRegionScreenshotCallback callback) override;
   void ShowScreenshotMenu(const gfx::Rect& anchor_rect) override;
   bool CancelChromeDefaultPicker();
+  // See `ContextualSearchboxScreenshareController`.
+  void CaptureWindow(const content::DesktopMediaID& window,
+                     StartScreenshareCallback callback);
+  bool IsScreenshareInProgress() const;
 
   // ContextualSearchboxScreenshareController::Host:
   void UploadScreenshot(
@@ -298,12 +306,14 @@ class ContextualSearchboxHandler
 
   virtual bool SessionHandleHasPreviousSubmittedThreadContext();
 
-  // Continues the process of adding tab context for a given `tab_id`.
-  // This method is used when a `context_token` has already been generated
-  // (e.g., by a composebox handler's AddTabContext) and the tab context needs
-  // to be associated with that specific token. This differs from
+  // Continues the process of adding tab context for a given `tab_id` belonging
+  // to `profile_`. This method is used when a `context_token` has already been
+  // generated (e.g., by a composebox handler's AddTabContext) and the tab
+  // context needs to be associated with that specific token. This differs from
   // `AddTabContext` since `AddTabContext` generates a new context token
-  // associated with a session handle.
+  // associated with a session handle. If `tab_id` does not resolve to a
+  // contextualizable tab in `profile_`, removes `context_token` from the
+  // session handle and fails via `callback`.
   void ContinueAddTabContext(int32_t tab_id,
                              bool delay_upload,
                              base::UnguessableToken context_token,
@@ -389,7 +399,7 @@ class ContextualSearchboxHandler
 
   // Turns on dynamic AIM fulfillment for each input state model this handler
   // uses. Called by the NTP and Omnibox popup when their feature is enabled.
-  void OptInToDynamicAimFulfillment();
+  void EnableDynamicAimFulfillment();
 
   // Returns the input state model that a handler in `web_contents` uses for
   // `session_handle`, creating it if needed. For the Omnibox popup, that's the
@@ -436,7 +446,7 @@ class ContextualSearchboxHandler
       std::map<std::string, std::string> additional_params,
       bool is_voice_search);
 
-  // When this handler opted in to dynamic AIM fulfillment, opens AIM or the
+  // When dynamic AIM fulfillment is enabled for this handler, opens AIM or the
   // Search results page as the input state model and `additional_params`
   // decide.
   void ComputeAndOpenQueryUrl(
@@ -501,6 +511,9 @@ class ContextualSearchboxHandler
   // state changes mid-session.
   virtual bool IsContextualSearchTabSharingEligible() const;
 
+  // Resolves `tab_id` and returns the tab only if it belongs to `profile_`.
+  tabs::TabInterface* GetTabForProfile(int32_t tab_id);
+
   base::WeakPtr<contextual_search::InputStateModel>
   GetOrCreateInputStateModel();
 
@@ -523,7 +536,6 @@ class ContextualSearchboxHandler
       std::unique_ptr<lens::ContextualInputData> page_content_data);
 
   struct TabContextFetch {
-    base::OneShotTimer timer;
     int32_t tab_id = 0;
     base::WeakPtr<contextual_search::ContextualSearchSessionHandle> session;
     AddTabContextCallback add_tab_context_callback;
@@ -604,8 +616,6 @@ class ContextualSearchboxHandler
   base::flat_map<base::UnguessableToken, std::unique_ptr<TabContextFetch>>
       pending_tab_context_fetches_;
 
-  base::TimeDelta tab_context_fetch_timeout_ = base::Seconds(60);
-
   base::ScopedObservation<TabListInterface, TabListInterfaceObserver>
       tab_list_observation_{this};
 
@@ -613,11 +623,11 @@ class ContextualSearchboxHandler
   base::CallbackListSubscription aim_eligibility_subscription_;
 
   // Passes the server SRP input mode from `AimEligibilityService` to the
-  // `InputStateModel` if opted in to dynamic AIM fulfillment.
+  // `InputStateModel` if dynamic AIM fulfillment is enabled.
   void UpdateServerSrpInputMode();
 
-  // Whether `OptInToDynamicAimFulfillment()` was called.
-  bool opted_in_to_dynamic_aim_fulfillment_ = false;
+  // Whether `EnableDynamicAimFulfillment()` was called.
+  bool dynamic_aim_fulfillment_enabled_ = false;
 
  protected:
   std::optional<bool> smart_tab_sharing_active_for_thread_;
@@ -627,30 +637,49 @@ class ContextualSearchboxHandler
   // Gets the `ActiveTaskContextProvider` to update tab underlines.
   contextual_tasks::ActiveTaskContextProvider* GetActiveTaskContextProvider();
 
-
   // Cleans up the drive picker controller and result handler receiver.
   // Declared virtual to allow subclasses (such as OmniboxEverywhereHandler) to
   // hook into the cleanup lifetime and coordinate widget focus/dismissal state.
   virtual void CleanupDrivePicker();
 
-#if !BUILDFLAG(IS_ANDROID)
+  // Updates `input_state_model_` with platform-specific Drive picker
+  // availability.
+  void UpdateDrivePickerAvailability();
+
+#if BUILDFLAG(IS_ANDROID)
+  // Callback invoked when the user finishes picking files in the Android Drive
+  // picker.
+  void OnDriveFilesPicked(const jni_zero::JavaRef<jobject>& j_files);
+  // Registers picked Drive files for upload and replies to the WebUI callback.
+  void ProcessPickedDriveFiles(
+      const std::vector<
+          contextual_search::ContextualSearchSessionHandle::DriveUploadParams>&
+          files);
+  void CancelAndroidDrivePicker();
+#else
   // Returns true if the user is signed in to the primary account with a valid
   // refresh token that is not in a persistent error state.
   bool IsSignedInWithValidCredentials() const;
   void OnDrivePickerDisconnected();
+#endif  // BUILDFLAG(IS_ANDROID)
   void UpdateDriveConsentPref(
       drive_picker::DriveDisclaimerController::DisclaimerStatus status);
+  // Starts the Drive picker flow (or bails out if restricted/unavailable).
   void ShowDrivePicker(
       drive_picker::DriveDisclaimerController::DisclaimerStatus status);
   drive_picker::DriveDisclaimerController* GetDriveDisclaimerController();
 
+  std::unique_ptr<drive_picker::DriveDisclaimerController>
+      drive_disclaimer_controller_;
+
+#if BUILDFLAG(IS_ANDROID)
+  // The Java `DrivePickerBridge` while the Android Drive picker flow is open.
+  jni_zero::ScopedJavaGlobalRef<jobject> drive_picker_bridge_;
+#else
   mojo::Receiver<drive_picker_host::mojom::DrivePickerResultHandler>
       drive_picker_result_handler_receiver_{this};
 
   std::unique_ptr<DrivePickerHostController> drive_picker_controller_;
-
-  std::unique_ptr<drive_picker::DriveDisclaimerController>
-      drive_disclaimer_controller_;
 
   // Keeps the AIM popup open while the Google Drive picker is active.
   std::unique_ptr<OmniboxPopupDeactivationBlocker>
@@ -660,8 +689,7 @@ class ContextualSearchboxHandler
   std::unique_ptr<ComposeboxDriveSignInPromoController>
       composebox_drive_signin_promo_controller_;
 #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
-
-#endif  // !BUILDFLAG(IS_ANDROID)
+#endif  // BUILDFLAG(IS_ANDROID)
 
   std::unique_ptr<ContextualSearchboxScreenshareController>
       screenshare_controller_;

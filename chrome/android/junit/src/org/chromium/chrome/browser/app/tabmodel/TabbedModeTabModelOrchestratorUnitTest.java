@@ -13,11 +13,17 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import android.app.ActivityManager;
+import android.content.Context;
+import android.content.ContextWrapper;
 import android.util.Pair;
+
+import androidx.test.core.app.ApplicationProvider;
 
 import org.jni_zero.JniUniquePtr;
 import org.junit.After;
@@ -31,6 +37,8 @@ import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.robolectric.Robolectric;
+import org.robolectric.shadow.api.Shadow;
+import org.robolectric.shadows.ShadowContextImpl;
 import org.robolectric.shadows.ShadowLooper;
 
 import org.chromium.base.Holder;
@@ -47,7 +55,6 @@ import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.DeferredStartupHandler;
 import org.chromium.chrome.browser.app.tabwindow.TabWindowManagerSingleton;
-import org.chromium.chrome.browser.crypto.CipherFactory;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
 import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.PersistedInstanceType;
@@ -59,6 +66,7 @@ import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileProvider;
 import org.chromium.chrome.browser.recent_tabs.RecentlyClosedBridge;
 import org.chromium.chrome.browser.recent_tabs.RecentlyClosedBridgeJni;
+import org.chromium.chrome.browser.session_crypto.SessionStateCryptor;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabArchiveSettings;
 import org.chromium.chrome.browser.tab.TabStateStorageService;
@@ -110,7 +118,7 @@ public class TabbedModeTabModelOrchestratorUnitTest {
     private ChromeTabbedActivity mChromeActivity;
     private final OneshotSupplierImpl<ProfileProvider> mProfileProviderSupplier =
             new OneshotSupplierImpl<>();
-    private CipherFactory mCipherFactory;
+    private SessionStateCryptor mSessionStateCryptor;
     private final List<TabModelJniBridge> mInitializedTabModels = new ArrayList<>();
     private long mNextTabModelBridgePtr = 1L;
     private JniUniquePtr<RecentlyClosedBridge.NativeRecentlyClosedTabsBridge>
@@ -125,7 +133,7 @@ public class TabbedModeTabModelOrchestratorUnitTest {
             super(
                     /* tabMergingEnabled= */ false,
                     mActivityLifecycleDispatcher,
-                    mCipherFactory,
+                    mSessionStateCryptor,
                     ObservableSuppliers.createNonNull(false),
                     /* isFromRecreating= */ false,
                     mDeferredStartupPostedSupplier);
@@ -149,7 +157,7 @@ public class TabbedModeTabModelOrchestratorUnitTest {
                 .thenReturn(ObservableSuppliers.createMonotonic(mTabModel));
         when(mTabModelSelector.getProfile(anyBoolean())).thenReturn(mProfile);
         when(mArchivedTabModelOrchestrator.acquireLease(anyInt())).thenReturn(mDeclutterLease);
-        mCipherFactory = new CipherFactory();
+        mSessionStateCryptor = new SessionStateCryptor();
         TabModelJniBridgeJni.setInstanceForTesting(mTabModelJniBridgeJni);
         when(mTabModelJniBridgeJni.init(any(), any(), anyInt(), any(), anyInt()))
                 .thenAnswer(
@@ -250,6 +258,36 @@ public class TabbedModeTabModelOrchestratorUnitTest {
         List<Pair<AsyncTask<DataInputStream>, String>> tabStatesToMerge =
                 tabPersistentStore.getTabListToMergeTasksForTesting();
         assertTrue("Should not have any tab state file to merge", tabStatesToMerge.isEmpty());
+    }
+
+    @Test
+    @Feature({"TabPersistentStore"})
+    public void testCreateTabModels_migrationAlreadyRan_skipsGetAppTasks() {
+        MultiWindowTestUtils.enableMultiInstance();
+        MultiWindowTestUtils.createPersistedInstanceWithoutAppTaskCache(
+                /* instanceId= */ 1, /* taskId= */ 42);
+        ActivityManager activityManager = mock(ActivityManager.class);
+        ShadowContextImpl shadowContext =
+                Shadow.extract(
+                        ((ContextWrapper) ApplicationProvider.getApplicationContext())
+                                .getBaseContext());
+        shadowContext.setSystemService(Context.ACTIVITY_SERVICE, activityManager);
+        ChromeSharedPreferences.getInstance()
+                .writeBoolean(
+                        ChromePreferenceKeys.TABMODEL_HAS_RUN_MULTI_INSTANCE_FILE_MIGRATION, true);
+        TabbedModeTabModelOrchestrator orchestrator = new TabbedModeTabModelOrchestratorApi31();
+
+        orchestrator.createTabModels(
+                mChromeActivity,
+                mModalDialogManager,
+                mProfileProviderSupplier,
+                mTabCreatorManager,
+                mNextTabPolicySupplier,
+                mMismatchedIndicesHandler,
+                0,
+                SupportedProfileType.MIXED);
+
+        verify(activityManager, never()).getAppTasks();
     }
 
     @Test

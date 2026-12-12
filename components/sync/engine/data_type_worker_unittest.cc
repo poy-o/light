@@ -95,6 +95,18 @@ sync_pb::EntitySpecifics EncryptPasswordSpecificsWithNthKey(
   return encrypted_specifics;
 }
 
+void EncryptPasswordNotesBackupWithNthKey(
+    int n,
+    const std::string& note_value,
+    sync_pb::EntitySpecifics* encrypted_specifics) {
+  sync_pb::PasswordSpecificsData_Notes notes_backup;
+  notes_backup.add_note()->set_value(note_value);
+  FakeCryptographer::FromSinglePrimaryKey(GetNthKeyName(n))
+      ->EncryptString(notes_backup.SerializeAsString(),
+                      encrypted_specifics->mutable_password()
+                          ->mutable_encrypted_notes_backup());
+}
+
 sync_pb::CrossUserSharingPublicKey PublicKeyToProto(
     base::span<const uint8_t> raw_public_key,
     uint32_t version) {
@@ -137,13 +149,13 @@ CreateIncomingPasswordSharingInvitation(const std::string& invitation_guid,
 
   std::array<uint8_t, 32> raw_public_key =
       cryptographer->GetCrossUserSharingRawPublicKey();
-  std::optional<std::vector<uint8_t>> encrypted_data =
-      cryptographer->AuthEncryptForCrossUserSharing(
+  std::optional<Cryptographer::CrossUserSharingAuthEncryptedData>
+      encrypted_data = cryptographer->AuthEncryptForCrossUserSharing(
           base::as_byte_span(serialized_data), raw_public_key);
   CHECK(encrypted_data);
 
   invitation.set_encrypted_password_sharing_invitation_data(
-      encrypted_data->data(), encrypted_data->size());
+      encrypted_data->ciphertext.data(), encrypted_data->ciphertext.size());
   invitation.mutable_sender_info()
       ->mutable_cross_user_sharing_public_key()
       ->CopyFrom(PublicKeyToProto(raw_public_key, /*version=*/0));
@@ -3158,6 +3170,266 @@ TEST_F(DataTypeWorkerPasswordsTest,
       entity.specifics().password().encrypted_notes_backup().blob().empty());
 }
 
+TEST_F(DataTypeWorkerPasswordsTest,
+       ShouldIgnoreNotesBackupEncryptedWithNewerKey) {
+  base::HistogramTester histogram_tester;
+  const std::string kPasswordNoteBackup = "Note Backup";
+  NormalInitialize();
+
+  // Install two keys in the cryptographer so both blobs are individually
+  // decryptable under different keys.
+  AddPendingKey();
+  DecryptPendingKey();
+  AddPendingKey();
+  DecryptPendingKey();
+
+  sync_pb::PasswordSpecificsData unencrypted_password;
+  unencrypted_password.set_password_value(kPassword);
+  sync_pb::EntitySpecifics encrypted_specifics =
+      EncryptPasswordSpecificsWithNthKey(1, unencrypted_password);
+  EncryptPasswordNotesBackupWithNthKey(2, kPasswordNoteBackup,
+                                       &encrypted_specifics);
+
+  SyncEntity entity = server()->UpdateFromServer(
+      /*version_offset=*/10, kHash1, encrypted_specifics);
+  worker()->ProcessGetUpdatesResponse(server()->GetProgress(),
+                                      server()->GetContext(), {&entity},
+                                      status_controller());
+  worker()->ApplyUpdates(status_controller(), /*cycle_done=*/true);
+
+  ASSERT_TRUE(processor()->HasUpdateResponse(kHash1));
+  EXPECT_FALSE(worker()->BlockForEncryption());
+  const UpdateResponseData& update = processor()->GetUpdateResponse(kHash1);
+  ASSERT_TRUE(
+      update.entity.specifics.password().has_client_only_encrypted_data());
+  EXPECT_EQ(kPassword, update.entity.specifics.password()
+                           .client_only_encrypted_data()
+                           .password_value());
+  EXPECT_FALSE(update.entity.specifics.password()
+                   .client_only_encrypted_data()
+                   .has_notes());
+  histogram_tester.ExpectUniqueSample(
+      "Sync.PasswordNotesStateInUpdate",
+      syncer::PasswordNotesStateForUMA::kSetOnlyInBackupWithDifferentKey, 1);
+  histogram_tester.ExpectTotalCount("Sync.DataTypeUpdateDrop.FailedToDecrypt",
+                                    0);
+}
+
+TEST_F(DataTypeWorkerPasswordsTest,
+       ShouldIgnoreNotesBackupEncryptedWithOlderKey) {
+  base::HistogramTester histogram_tester;
+  const std::string kPasswordNoteBackup = "Note Backup";
+  NormalInitialize();
+
+  AddPendingKey();
+  DecryptPendingKey();
+  AddPendingKey();
+  DecryptPendingKey();
+
+  sync_pb::PasswordSpecificsData unencrypted_password;
+  unencrypted_password.set_password_value(kPassword);
+  sync_pb::EntitySpecifics encrypted_specifics =
+      EncryptPasswordSpecificsWithNthKey(2, unencrypted_password);
+  EncryptPasswordNotesBackupWithNthKey(1, kPasswordNoteBackup,
+                                       &encrypted_specifics);
+
+  SyncEntity entity = server()->UpdateFromServer(
+      /*version_offset=*/10, kHash1, encrypted_specifics);
+  worker()->ProcessGetUpdatesResponse(server()->GetProgress(),
+                                      server()->GetContext(), {&entity},
+                                      status_controller());
+  worker()->ApplyUpdates(status_controller(), /*cycle_done=*/true);
+
+  ASSERT_TRUE(processor()->HasUpdateResponse(kHash1));
+  EXPECT_FALSE(worker()->BlockForEncryption());
+  const UpdateResponseData& update = processor()->GetUpdateResponse(kHash1);
+  ASSERT_TRUE(
+      update.entity.specifics.password().has_client_only_encrypted_data());
+  EXPECT_EQ(kPassword, update.entity.specifics.password()
+                           .client_only_encrypted_data()
+                           .password_value());
+  EXPECT_FALSE(update.entity.specifics.password()
+                   .client_only_encrypted_data()
+                   .has_notes());
+  histogram_tester.ExpectUniqueSample(
+      "Sync.PasswordNotesStateInUpdate",
+      syncer::PasswordNotesStateForUMA::kSetOnlyInBackupWithDifferentKey, 1);
+  histogram_tester.ExpectTotalCount("Sync.DataTypeUpdateDrop.FailedToDecrypt",
+                                    0);
+}
+
+TEST_F(DataTypeWorkerPasswordsTest, ShouldIgnoreNotesBackupWithEmptyKeyName) {
+  base::HistogramTester histogram_tester;
+  NormalInitialize();
+
+  AddPendingKey();
+  DecryptPendingKey();
+
+  sync_pb::PasswordSpecificsData unencrypted_password;
+  unencrypted_password.set_password_value(kPassword);
+  sync_pb::EntitySpecifics encrypted_specifics =
+      EncryptPasswordSpecificsWithNthKey(1, unencrypted_password);
+  EncryptPasswordNotesBackupWithNthKey(1, "Note Backup", &encrypted_specifics);
+  encrypted_specifics.mutable_password()
+      ->mutable_encrypted_notes_backup()
+      ->clear_key_name();
+
+  SyncEntity entity = server()->UpdateFromServer(
+      /*version_offset=*/10, kHash1, encrypted_specifics);
+  worker()->ProcessGetUpdatesResponse(server()->GetProgress(),
+                                      server()->GetContext(), {&entity},
+                                      status_controller());
+  worker()->ApplyUpdates(status_controller(), /*cycle_done=*/true);
+
+  ASSERT_TRUE(processor()->HasUpdateResponse(kHash1));
+  const UpdateResponseData& update = processor()->GetUpdateResponse(kHash1);
+  ASSERT_TRUE(
+      update.entity.specifics.password().has_client_only_encrypted_data());
+  EXPECT_EQ(kPassword, update.entity.specifics.password()
+                           .client_only_encrypted_data()
+                           .password_value());
+  EXPECT_FALSE(update.entity.specifics.password()
+                   .client_only_encrypted_data()
+                   .has_notes());
+  histogram_tester.ExpectUniqueSample(
+      "Sync.PasswordNotesStateInUpdate",
+      syncer::PasswordNotesStateForUMA::kSetOnlyInBackupWithDifferentKey, 1);
+}
+
+TEST_F(DataTypeWorkerPasswordsTest,
+       ShouldIgnoreMismatchedKeyNotesBackupWhenNotesInPasswordSpecificsData) {
+  base::HistogramTester histogram_tester;
+  const std::string kPasswordInSpecificsNote = "Note Value";
+  const std::string kPasswordNoteBackup = "Note Backup";
+  NormalInitialize();
+
+  AddPendingKey();
+  DecryptPendingKey();
+  AddPendingKey();
+  DecryptPendingKey();
+
+  sync_pb::PasswordSpecificsData unencrypted_password;
+  unencrypted_password.set_password_value(kPassword);
+  unencrypted_password.mutable_notes()->add_note()->set_value(
+      kPasswordInSpecificsNote);
+  sync_pb::EntitySpecifics encrypted_specifics =
+      EncryptPasswordSpecificsWithNthKey(1, unencrypted_password);
+  EncryptPasswordNotesBackupWithNthKey(2, kPasswordNoteBackup,
+                                       &encrypted_specifics);
+
+  SyncEntity entity = server()->UpdateFromServer(
+      /*version_offset=*/10, kHash1, encrypted_specifics);
+  worker()->ProcessGetUpdatesResponse(server()->GetProgress(),
+                                      server()->GetContext(), {&entity},
+                                      status_controller());
+  worker()->ApplyUpdates(status_controller(), /*cycle_done=*/true);
+
+  ASSERT_TRUE(processor()->HasUpdateResponse(kHash1));
+  const UpdateResponseData& update = processor()->GetUpdateResponse(kHash1);
+  ASSERT_TRUE(
+      update.entity.specifics.password().has_client_only_encrypted_data());
+  ASSERT_EQ(1, update.entity.specifics.password()
+                   .client_only_encrypted_data()
+                   .notes()
+                   .note_size());
+  EXPECT_EQ(kPasswordInSpecificsNote, update.entity.specifics.password()
+                                          .client_only_encrypted_data()
+                                          .notes()
+                                          .note(0)
+                                          .value());
+  histogram_tester.ExpectUniqueSample(
+      "Sync.PasswordNotesStateInUpdate",
+      syncer::PasswordNotesStateForUMA::kSetInSpecificsData, 1);
+}
+
+TEST_F(DataTypeWorkerPasswordsTest,
+       ShouldIgnoreNotesBackupWithDifferentKeyAfterKeyArrives) {
+  base::HistogramTester histogram_tester;
+  const std::string kPasswordNoteBackup = "Note Backup";
+  NormalInitialize();
+
+  // Only key 1 is known initially.
+  AddPendingKey();
+  DecryptPendingKey();
+
+  // Encrypt the password specifics without notes using key 2 (not yet known),
+  // and encrypt the notes backup using key 1.
+  sync_pb::PasswordSpecificsData unencrypted_password;
+  unencrypted_password.set_password_value(kPassword);
+  sync_pb::EntitySpecifics encrypted_specifics =
+      EncryptPasswordSpecificsWithNthKey(2, unencrypted_password);
+  EncryptPasswordNotesBackupWithNthKey(1, kPasswordNoteBackup,
+                                       &encrypted_specifics);
+
+  SyncEntity entity = server()->UpdateFromServer(
+      /*version_offset=*/10, kHash1, encrypted_specifics);
+  worker()->ProcessGetUpdatesResponse(server()->GetProgress(),
+                                      server()->GetContext(), {&entity},
+                                      status_controller());
+  worker()->ApplyUpdates(status_controller(), /*cycle_done=*/true);
+
+  ASSERT_FALSE(processor()->HasUpdateResponse(kHash1));
+  ASSERT_TRUE(worker()->BlockForEncryption());
+
+  // Make key 2 available. DecryptStoredEntities() should deliver the password
+  // without adopting the mismatched backup and unblock the worker.
+  AddPendingKey();
+  DecryptPendingKey();
+
+  ASSERT_TRUE(processor()->HasUpdateResponse(kHash1));
+  EXPECT_FALSE(worker()->BlockForEncryption());
+  const UpdateResponseData& update = processor()->GetUpdateResponse(kHash1);
+  ASSERT_TRUE(
+      update.entity.specifics.password().has_client_only_encrypted_data());
+  EXPECT_EQ(kPassword, update.entity.specifics.password()
+                           .client_only_encrypted_data()
+                           .password_value());
+  EXPECT_FALSE(update.entity.specifics.password()
+                   .client_only_encrypted_data()
+                   .has_notes());
+  histogram_tester.ExpectUniqueSample(
+      "Sync.PasswordNotesStateInUpdate",
+      syncer::PasswordNotesStateForUMA::kSetOnlyInBackupWithDifferentKey, 1);
+}
+
+TEST_F(DataTypeWorkerPasswordsTest,
+       ShouldRejectBackupWhenKeyNameDoesNotMatchCiphertextKey) {
+  base::HistogramTester histogram_tester;
+  NormalInitialize();
+
+  AddPendingKey();
+  DecryptPendingKey();
+  AddPendingKey();
+  DecryptPendingKey();
+
+  sync_pb::PasswordSpecificsData unencrypted_password;
+  unencrypted_password.set_password_value(kPassword);
+  sync_pb::EntitySpecifics encrypted_specifics =
+      EncryptPasswordSpecificsWithNthKey(1, unencrypted_password);
+
+  // Encrypt the notes backup with key 2, then overwrite its `key_name` field
+  // with key 1 to verify decryption still fails.
+  EncryptPasswordNotesBackupWithNthKey(2, "Backup Note", &encrypted_specifics);
+  encrypted_specifics.mutable_password()
+      ->mutable_encrypted_notes_backup()
+      ->set_key_name(GetNthKeyName(1));
+
+  SyncEntity entity = server()->UpdateFromServer(
+      /*version_offset=*/10, kHash1, encrypted_specifics);
+  worker()->ProcessGetUpdatesResponse(server()->GetProgress(),
+                                      server()->GetContext(), {&entity},
+                                      status_controller());
+  worker()->ApplyUpdates(status_controller(), /*cycle_done=*/true);
+
+  EXPECT_FALSE(processor()->HasUpdateResponse(kHash1));
+  EXPECT_FALSE(worker()->BlockForEncryption());
+  histogram_tester.ExpectUniqueSample(
+      "Sync.PasswordNotesStateInUpdate",
+      syncer::PasswordNotesStateForUMA::kSetOnlyInBackupButCorrupted, 1);
+  histogram_tester.ExpectUniqueSample("Sync.DataTypeUpdateDrop.FailedToDecrypt",
+                                      DataTypeHistogramValue(PASSWORDS), 1);
+}
+
 class DataTypeWorkerSendTabToSelfTest : public DataTypeWorkerTest {
  protected:
   DataTypeWorkerSendTabToSelfTest()
@@ -3617,7 +3889,9 @@ TEST_F(DataTypeWorkerTest, DropHintsAtServer_WithOtherInvalidations) {
 }
 
 TEST_F(DataTypeWorkerTest, ShouldEncryptOutgoingPasswordSharingInvitation) {
+  constexpr uint32_t kSenderKeyVersion = 5;
   InitializeCommitOnly(OUTGOING_PASSWORD_SHARING_INVITATION);
+  cryptographer()->SelectPrimaryCrossUserSharingKeyVersion(kSenderKeyVersion);
 
   EntitySpecifics specifics;
   specifics.mutable_outgoing_password_sharing_invitation()
@@ -3638,6 +3912,13 @@ TEST_F(DataTypeWorkerTest, ShouldEncryptOutgoingPasswordSharingInvitation) {
   EXPECT_FALSE(entity.specifics()
                    .outgoing_password_sharing_invitation()
                    .has_client_only_unencrypted_data());
+  EXPECT_TRUE(entity.specifics()
+                  .outgoing_password_sharing_invitation()
+                  .has_sender_key_version());
+  EXPECT_EQ(entity.specifics()
+                .outgoing_password_sharing_invitation()
+                .sender_key_version(),
+            kSenderKeyVersion);
 }
 
 class DataTypeWorkerIncomingPasswordSharingInvitationTest

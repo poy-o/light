@@ -16,8 +16,8 @@
 #include "testing/platform_test.h"
 #include "ui/accessibility/platform/ax_platform_for_test.h"
 #include "ui/base/ui_base_features.h"
-#include "ui/views/test/scoped_views_test_helper.h"
 #include "ui/views/test/test_views_delegate.h"
+#include "ui/views/test/views_test_helper.h"
 #include "ui/views/widget/widget.h"
 
 #if BUILDFLAG(IS_WIN)
@@ -25,7 +25,7 @@
 #endif
 
 #if defined(USE_AURA)
-#include "ui/aura/test/aura_test_helper.h"
+#include "ui/aura/window.h"
 #include "ui/aura/window_tree_host.h"
 #endif
 
@@ -122,24 +122,22 @@ class ViewsTestBase : public PlatformTest {
     native_widget_type_ = native_widget_type;
   }
 
-  template <typename T>
-  T* set_views_delegate(std::unique_ptr<T> views_delegate) {
-    DCHECK(!setup_called_);
-    T* const ret = views_delegate.get();
-    views_delegate_for_setup_ = std::move(views_delegate);
-    return ret;
-  }
+  // Creates and initializes the platform-specific `ViewsTestHelper`. Override
+  // to provide a custom helper (e.g., backed by `ash::Shell` on ChromeOS).
+  // Defaults to `ViewsTestHelper::Create()`.
+  virtual std::unique_ptr<ViewsTestHelper> CreateViewsTestHelper(
+      std::unique_ptr<TestViewsDelegate> views_delegate);
+
+  // Creates a custom `TestViewsDelegate` to be owned by `ViewsTestHelper`.
+  // Returning nullptr uses the `ViewsTestHelper`'s default delegate.
+  virtual std::unique_ptr<TestViewsDelegate> CreateTestViewsDelegate();
 
 #if defined(USE_AURA)
-  aura::Window* root_window() {
-    return aura::test::AuraTestHelper::GetInstance()->GetContext();
-  }
+  aura::Window* root_window() { return GetContext(); }
 
   ui::EventSink* GetEventSink() { return host()->GetEventSink(); }
 
-  aura::WindowTreeHost* host() {
-    return aura::test::AuraTestHelper::GetInstance()->GetHost();
-  }
+  aura::WindowTreeHost* host() { return GetContext()->GetHost(); }
 #endif
 
   // Returns a context view. In aura builds, this will be the RootWindow.
@@ -184,8 +182,7 @@ class ViewsTestBase : public PlatformTest {
   // value is ignored.
   NativeWidgetType native_widget_type_ = NativeWidgetType::kDefault;
 
-  std::unique_ptr<TestViewsDelegate> views_delegate_for_setup_;
-  std::unique_ptr<ScopedViewsTestHelper> test_helper_;
+  std::unique_ptr<ViewsTestHelper> test_helper_;
   bool interactive_setup_called_ = false;
   bool setup_called_ = false;
   bool teardown_called_ = false;

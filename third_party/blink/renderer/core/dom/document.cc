@@ -254,7 +254,6 @@
 #include "third_party/blink/renderer/core/html/forms/autofill_event.h"
 #include "third_party/blink/renderer/core/html/forms/email_input_type.h"
 #include "third_party/blink/renderer/core/html/forms/form_controller.h"
-#include "third_party/blink/renderer/core/html/forms/html_form_control_element_with_state.h"
 #include "third_party/blink/renderer/core/html/forms/html_form_element.h"
 #include "third_party/blink/renderer/core/html/forms/html_input_element.h"
 #include "third_party/blink/renderer/core/html/forms/html_select_element.h"
@@ -364,6 +363,7 @@
 #include "third_party/blink/renderer/core/scroll/scrollbar_theme.h"
 #include "third_party/blink/renderer/core/scroll/snap_event.h"
 #include "third_party/blink/renderer/core/speculation_rules/document_speculation_rules.h"
+#include "third_party/blink/renderer/core/svg/graphics/svg_image.h"
 #include "third_party/blink/renderer/core/svg/svg_document_extensions.h"
 #include "third_party/blink/renderer/core/svg/svg_foreign_object_element.h"
 #include "third_party/blink/renderer/core/svg/svg_script_element.h"
@@ -425,6 +425,7 @@
 #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
 #include "third_party/blink/renderer/platform/wtf/hash_functions.h"
+#include "third_party/blink/renderer/platform/wtf/text/ascii_ctype.h"
 #include "third_party/blink/renderer/platform/wtf/text/character_names.h"
 #include "third_party/blink/renderer/platform/wtf/text/character_visitor.h"
 #include "third_party/blink/renderer/platform/wtf/text/code_point_iterator.h"
@@ -1146,7 +1147,8 @@ Document::Document(const DocumentInit& initializer,
   // objects, else this new Document would have a new ExecutionContext which
   // suspended state would not match the one from the parent, and could start
   // loading resources ignoring the defersLoading flag.
-  CHECK(!ParentDocument() || !ParentDocument()->domWindow()->IsContextPaused());
+  DCHECK(!ParentDocument() ||
+         !ParentDocument()->domWindow()->IsContextPaused());
 
 #if DCHECK_IS_ON()
   LiveDocumentSet().insert(this);
@@ -1339,7 +1341,7 @@ void HandleFrameOwnerInterestForFocusEvent(FocusEvent* focus_event,
 void Document::DefaultEventHandler(Event& event) {
   HandleFrameOwnerInterestForFocusEvent(DynamicTo<FocusEvent>(event),
                                         LocalOwner(), *this);
-  Node::DefaultEventHandler(event);
+  ContainerNode::DefaultEventHandler(event);
 }
 
 bool Document::IsInMainFrame() const {
@@ -1709,7 +1711,11 @@ ProcessingInstruction* Document::createProcessingInstruction(
     const String& target,
     const String& data,
     ExceptionState& exception_state) {
-  if (!IsValidName(target)) {
+  const bool valid_target =
+      RuntimeEnabledFeatures::ProcessingInstructionXmlValidationEnabled()
+          ? MatchesXMLName(target)
+          : IsValidName(target);
+  if (!valid_target) {
     exception_state.ThrowDOMException(
         DOMExceptionCode::kInvalidCharacterError,
         StrCat({"The target provided ('", target, "') is not a valid name."}));
@@ -1966,6 +1972,36 @@ void Document::SetContentLanguage(const AtomicString& language) {
   GetStyleEngine().MarkViewportStyleDirty();
   GetStyleEngine().MarkAllElementsForStyleRecalc(
       StyleChangeReasonForTracing::Create(style_change_reason::kLanguage));
+}
+
+// https://www.w3.org/TR/xml/#NT-EncName
+// [81] EncName ::= [A-Za-z] ([A-Za-z0-9._] | '-')*
+bool Document::IsValidXMLEncodingName(const StringView& encoding) {
+  if (encoding.empty()) {
+    return false;
+  }
+  return VisitCharacters(encoding, [](auto chars) {
+    if (!IsAsciiAlpha(chars.front())) {
+      return false;
+    }
+    for (auto c : chars.subspan(1u)) {
+      if (!IsAsciiAlphanumeric(c) && c != '.' && c != '_' && c != '-') {
+        return false;
+      }
+    }
+    return true;
+  });
+}
+
+void Document::SetXMLEncoding(const String& encoding) {
+  if (encoding.empty()) {
+    xml_encoding_ = String();
+    return;
+  }
+  if (!IsValidXMLEncodingName(encoding)) {
+    return;
+  }
+  xml_encoding_ = encoding;
 }
 
 void Document::setXMLVersion(const String& version,
@@ -2672,7 +2708,7 @@ static void AssertLayoutTreeUpdated(
 #if EXPENSIVE_DCHECKS_ARE_ON()
 void Document::AssertLayoutTreeUpdatedAfterLayout() {
   AssertLayoutTreeUpdated(*this, /*allow_dirty_container_subtrees=*/false);
-  DCHECK(!GetStyleEngine().SkippedContainerRecalc());
+  CHECK(!GetStyleEngine().SkippedContainerRecalc());
 }
 #endif
 
@@ -2719,14 +2755,18 @@ void Document::UpdateStyleAndLayoutTree(LayoutUpgrade& upgrade) {
   // layout to clear that flag again.
   //
   // [1] LayoutUpgrade::ShouldUpgrade
-  DCHECK(!GetStyleEngine().SkippedContainerRecalc());
+  CHECK(!GetStyleEngine().SkippedContainerRecalc());
 }
 
 void Document::UpdateStyleAndLayoutTreeForThisDocument() {
   DCHECK(IsMainThread());
   DCHECK(ThreadState::Current()->IsAllocationAllowed());
-  if (!IsActive() || !View() || View()->ShouldThrottleRendering() ||
-      Lifecycle().LifecyclePostponed()) {
+  if (!IsActive() || !View()) {
+    return;
+  }
+  CHECK(!View()->IsComputingIntersections());
+  CHECK(!StatePreservingAtomicMoveInProgress());
+  if (View()->ShouldThrottleRendering() || Lifecycle().LifecyclePostponed()) {
     return;
   }
 
@@ -2803,7 +2843,7 @@ void Document::UpdateStyleAndLayoutTreeForThisDocument() {
   // least after InStyleRecalc() check below in order to avoid superfluous
   // check, which would be the cause of web tests timeout when dcheck is on.
 
-  SlotAssignmentRecalcForbiddenScope forbid_slot_recalc(*this);
+  SlotAssignmentRecalcForbiddenScope forbid_slot_recalc;
 
   if (InStyleRecalc()) {
     NOTREACHED() << "We should not re-enter style recalc for the same document";
@@ -3200,6 +3240,7 @@ void Document::UpdateStyleAndLayout(DocumentUpdateReason reason) {
   if (Lifecycle().LifecyclePostponed()) {
     return;
   }
+  CHECK(!StatePreservingAtomicMoveInProgress());
   TRACE_EVENT("blink", "Document::UpdateStyleAndLayout");
   LocalFrameView* frame_view = View();
 
@@ -3264,9 +3305,10 @@ void Document::LayoutUpdated() {
 }
 
 void Document::AttachCompositorTimeline(cc::AnimationTimeline* timeline) const {
-  if (!Platform::Current()->IsThreadedAnimationEnabled() ||
-      !GetSettings()->GetAcceleratedCompositingEnabled())
+  if (!Platform::Current()->IsThreadedAnimationEnabled() || !GetPage() ||
+      !GetPage()->DoesComposite()) {
     return;
+  }
 
   if (cc::AnimationHost* host =
           GetPage()->GetChromeClient().GetCompositorAnimationHost(
@@ -3336,6 +3378,15 @@ void Document::UnscheduleUseShadowTreeUpdate(SVGUseElement& element) {
 
 void Document::UpdateUseShadowTreesIfNeeded() {
   ScriptForbiddenScope forbid_script;
+  std::optional<EventDispatchForbiddenScope> forbid_event_dispatch;
+  // Prevent synchronous event dispatch (which can still invoke
+  // `NativeEventListener` such as `Observable` under `ScriptForbiddenScope`)
+  // while rebuilding `<use>` shadow trees. Removable once
+  // `ScriptForbiddenScope` blocks all script execution or
+  // `OmitBlurEventOnElementRemoval` ships.
+  if (RuntimeEnabledFeatures::OmitBlurEventWhenScriptForbiddenEnabled()) {
+    forbid_event_dispatch.emplace();
+  }
 
   // Breadth-first search since nested use elements add to the queue.
   while (!use_elements_needing_update_.empty()) {
@@ -3534,7 +3585,7 @@ void Document::Shutdown() {
   }
 
   {
-    SlotAssignmentRecalcForbiddenScope forbid_slot_recalc(*this);
+    SlotAssignmentRecalcForbiddenScope forbid_slot_recalc;
     DetachLayoutTree();
   }
   layout_view_ = nullptr;
@@ -4536,6 +4587,17 @@ void Document::FetchDictionaryFromLinkHeader() {
 bool Document::CheckCompletedInternal() {
   if (!ShouldComplete())
     return false;
+
+  // Defer completion when script is forbidden (except for isolated SVG images,
+  // which disable script execution and expect synchronous data: URL loads
+  // during style recalc) or during style recalc / layout.
+  if (RuntimeEnabledFeatures::DeferCheckCompletedWhenScriptForbiddenEnabled() &&
+      ((ScriptForbiddenScope::IsScriptForbidden() &&
+        !SVGImage::IsInSVGImage(this)) ||
+       InStyleRecalc() || (View() && View()->IsInPerformLayout()))) {
+    CheckLoadEventSoon();
+    return false;
+  }
 
   if (GetFrame() && !UnloadStarted()) {
     GetFrame()->Client()->RunScriptsAtDocumentIdle();
@@ -5899,7 +5961,7 @@ void Document::RemoveFocusedElementOfSubtree(Node& node,
   const auto& focused_element = *node.GetTreeScope().AdjustedFocusedElement();
   if (focused_element.IsDescendantOf(&node) ||
       (!among_children_only && node == focused_element)) {
-    if (StatePreservingAtomicMoveInProgress()) {
+    if (!among_children_only && IsNodeBeingAtomicallyMoved(node)) {
       // With state-preserving atomic move (moveBefore), we don't actually
       // unfocus the element, but we have to make sure the selection UI catches
       // up with the new node's position in the DOM.
@@ -5911,10 +5973,21 @@ void Document::RemoveFocusedElementOfSubtree(Node& node,
       // computed before clearing the focused element.
       const bool set_pending_focus_reset =
           RuntimeEnabledFeatures::FocusResetEventEnabled() && hasFocus();
+      // Synchronous blur/change dispatch while script is forbidden (including
+      // collateral removals and `RemoveChildren()` during `moveBefore()`) can
+      // still invoke `NativeEventListener` (e.g. `Observable`) and re-enter
+      // callers that rely on `ScriptForbiddenScope`.
+      const bool should_omit_blur =
+          RuntimeEnabledFeatures::OmitBlurEventOnElementRemovalEnabled() ||
+          StatePreservingAtomicMoveInProgress() ||
+          (RuntimeEnabledFeatures::OmitBlurEventWhenScriptForbiddenEnabled() &&
+           ScriptForbiddenScope::IsScriptForbidden()) ||
+          (RuntimeEnabledFeatures::
+               OmitBlurEventOnUserAgentShadowElementRemovalEnabled() &&
+           node.IsInUserAgentShadowRoot());
       BlurEventBehavior blur_event_behavior =
-          RuntimeEnabledFeatures::OmitBlurEventOnElementRemovalEnabled()
-              ? BlurEventBehavior::kDropWhenRemoving
-              : BlurEventBehavior::kFire;
+          should_omit_blur ? BlurEventBehavior::kDropWhenRemoving
+                           : BlurEventBehavior::kFire;
       ClearFocusedElement(blur_event_behavior);
       // SetFocusedElement() clears the flag, so set it afterwards. If a
       // (legacy) blur handler moved focus elsewhere, the focused area is no
@@ -7003,9 +7076,22 @@ void Document::WillChangeFrameOwnerProperties(
   GetStyleEngine().SetOwnerColorScheme(color_scheme, preferred_color_scheme);
 }
 
-String Document::cookie(ExceptionState& exception_state) const {
+namespace {
+
+constexpr char kCookiesDisabledInWorldMessage[] =
+    "Cookies are disabled in this isolated world.";
+
+}  // namespace
+
+String Document::cookie(ScriptState* script_state,
+                        ExceptionState& exception_state) const {
   if (!dom_window_ || !GetSettings()->GetCookieEnabled())
     return String();
+
+  if (script_state->World().IsRestrictedIsolatedWorld()) {
+    exception_state.ThrowSecurityError(kCookiesDisabledInWorldMessage);
+    return String();
+  }
 
   CountUse(WebFeature::kCookieGet);
 
@@ -7033,9 +7119,16 @@ String Document::cookie(ExceptionState& exception_state) const {
   return cookie_jar_->Cookies();
 }
 
-void Document::setCookie(const String& value, ExceptionState& exception_state) {
+void Document::setCookie(ScriptState* script_state,
+                         const String& value,
+                         ExceptionState& exception_state) {
   if (!dom_window_ || !GetSettings()->GetCookieEnabled())
     return;
+
+  if (script_state->World().IsRestrictedIsolatedWorld()) {
+    exception_state.ThrowSecurityError(kCookiesDisabledInWorldMessage);
+    return;
+  }
 
   UseCounter::Count(*this, WebFeature::kCookieSet);
 
@@ -7897,8 +7990,10 @@ KURL Document::OpenSearchDescriptionURL() {
         !EqualIgnoringAsciiCase(link_element->Rel(), kOpenSearchRelation)) {
       continue;
     }
-    if (link_element->Href().IsEmpty())
+    if (link_element->Href().IsEmpty() ||
+        link_element->Href().PotentiallyDanglingMarkup()) {
       continue;
+    }
 
     // Count usage; perhaps we can lock this to secure contexts.
     WebFeature osd_disposition;
@@ -8866,6 +8961,15 @@ void Document::RemoveFromTopLayerImmediately(Element* element) {
   if (!element->IsInTopLayer()) {
     return;
   }
+  // Remove any ::backdrop from the top layer before notifying observers so
+  // `top_layer_elements_` does not transiently contain a ::backdrop without its
+  // originating element.
+  if (PseudoElement* backdrop =
+          element->GetPseudoElement(PseudoId::kPseudoIdBackdrop,
+                                    /*pseudo_argument=*/g_null_atom)) {
+    CHECK(backdrop->IsInTopLayer());
+    RemoveFromTopLayerImmediately(backdrop);
+  }
   wtf_size_t position = top_layer_elements_.Find(element);
   DCHECK_NE(position, kNotFound);
   top_layer_elements_.EraseAt(position);
@@ -8884,16 +8988,6 @@ void Document::RemoveFromTopLayerImmediately(Element* element) {
   }
 
   probe::TopLayerElementsChanged(this);
-
-  // In case a top layer element is being synchronously removed and re-added,
-  // we need to do the same to the backdrop in order to keep it next to this
-  // element in the top layer list.
-  if (PseudoElement* backdrop =
-          element->GetPseudoElement(PseudoId::kPseudoIdBackdrop,
-                                    /*pseudo_argument=*/g_null_atom)) {
-    CHECK(backdrop->IsInTopLayer());
-    RemoveFromTopLayerImmediately(backdrop);
-  }
 }
 
 std::optional<Document::TopLayerReason> Document::IsScheduledForTopLayerRemoval(
@@ -9079,7 +9173,7 @@ void Document::AdjustQuadsForScrollAndAbsoluteZoom(
   }
 
   for (auto& quad : quads)
-    AdjustForAbsoluteZoom::AdjustQuadMaybeExcludingCSSZoom(quad, layout_object);
+    absolute_zoom::AdjustQuadMaybeExcludingCssZoom(quad, layout_object);
 }
 
 void Document::AdjustRectForScrollAndAbsoluteZoom(
@@ -9089,7 +9183,7 @@ void Document::AdjustRectForScrollAndAbsoluteZoom(
     return;
   }
 
-  AdjustForAbsoluteZoom::AdjustRectMaybeExcludingCSSZoom(rect, layout_object);
+  absolute_zoom::AdjustRectMaybeExcludingCssZoom(rect, layout_object);
 }
 
 void Document::SetForceSynchronousParsingForTesting(bool enabled) {
@@ -9257,6 +9351,12 @@ bool Document::HaveRenderBlockingStylesheetsLoaded() const {
 bool Document::HaveRenderBlockingResourcesLoaded() const {
   return !render_blocking_resource_manager_ ||
          !render_blocking_resource_manager_->HasRenderBlockingResources();
+}
+
+bool Document::IsRenderBlockedOnlyOnParsing() const {
+  return render_blocking_resource_manager_ &&
+         render_blocking_resource_manager_
+             ->IsRenderBlockedOnlyOnDocumentParsing();
 }
 
 Locale& Document::GetCachedLocale(const AtomicString& locale) {
@@ -9762,7 +9862,7 @@ void Document::Trace(Visitor* visitor) const {
   visitor->Trace(property_registry_);
   visitor->Trace(policy_);
   visitor->Trace(slot_assignment_engine_);
-  visitor->Trace(form_controls_needing_suggested_value_clear_);
+  visitor->Trace(elements_needing_canvas_sensitive_state_clear_);
   visitor->Trace(viewport_data_);
   visitor->Trace(lazy_load_media_observer_);
   visitor->Trace(mime_handler_view_before_unload_event_listener_);
@@ -9782,6 +9882,7 @@ void Document::Trace(Visitor* visitor) const {
   visitor->Trace(focused_element_change_observers_);
   visitor->Trace(pending_link_header_preloads_);
   visitor->Trace(elements_needing_shadow_tree_);
+  visitor->Trace(state_preserving_atomic_move_node_);
 #if BUILDFLAG(IS_ANDROID)
   visitor->Trace(payment_link_handler_);
 #endif  // BUILDFLAG(IS_ANDROID)
@@ -9795,6 +9896,23 @@ void Document::Trace(Visitor* visitor) const {
   ContainerNode::Trace(visitor);
 }
 
+bool Document::IsInAtomicMoveSubtreeSlow(const Node& node) const {
+  CHECK(state_preserving_atomic_move_node_);
+  // Walk shadow-including DOM ancestors (`ParentOrShadowHostNode`) rather than
+  // flat-tree ancestors: `moveBefore()` moves a shadow-including DOM subtree
+  // (matching `NotifyNodeRemoved()`/`NotifyNodeInsertedInternal()`), whereas
+  // flat-tree traversal would wrongly include light-DOM children slotted into
+  // a moving `<slot>`, omit unslotted children of a moving shadow host, and
+  // could trigger forbidden slot assignment recalc.
+  for (const Node* curr = node.ParentOrShadowHostNode(); curr;
+       curr = curr->ParentOrShadowHostNode()) {
+    if (curr == state_preserving_atomic_move_node_) {
+      return true;
+    }
+  }
+  return false;
+}
+
 SlotAssignmentEngine& Document::GetSlotAssignmentEngine() {
   if (!slot_assignment_engine_)
     slot_assignment_engine_ = MakeGarbageCollected<SlotAssignmentEngine>();
@@ -9806,38 +9924,33 @@ bool Document::IsSlotAssignmentDirty() const {
          slot_assignment_engine_->HasPendingSlotAssignmentRecalc();
 }
 
-void Document::ScheduleClearSuggestedValueForCanvas(
-    HTMLFormControlElementWithState& control) {
-  form_controls_needing_suggested_value_clear_.insert(&control);
+void Document::ScheduleClearSensitiveStateForCanvas(Element& element) {
+  elements_needing_canvas_sensitive_state_clear_.insert(&element);
   if (LocalFrameView* view = View()) {
     view->ScheduleAnimation();
   }
 }
 
-void Document::UnscheduleClearSuggestedValueForCanvas(
-    HTMLFormControlElementWithState& control) {
-  if (!form_controls_needing_suggested_value_clear_.empty()) {
-    form_controls_needing_suggested_value_clear_.erase(&control);
-  }
-}
-
-bool Document::ClearScheduledSuggestedValuesForCanvas() {
-  if (form_controls_needing_suggested_value_clear_.empty()) {
+bool Document::ClearScheduledSensitiveStateForCanvas() {
+  if (elements_needing_canvas_sensitive_state_clear_.empty()) {
     return false;
   }
-  // Clearing can run script, which can queue more controls.
-  HeapVector<Member<HTMLFormControlElementWithState>> controls;
-  for (HTMLFormControlElementWithState* control :
-       form_controls_needing_suggested_value_clear_) {
-    controls.push_back(control);
+  // Check HasInCanvasSubtreeStyle() before clearing any element, since
+  // clearing can dirty style, mutate the DOM, and run script (which can queue
+  // more elements).
+  HeapVector<Member<Element>> elements;
+  for (Element* element : elements_needing_canvas_sensitive_state_clear_) {
+    if (&element->GetDocument() == this && element->HasInCanvasSubtreeStyle()) {
+      elements.push_back(element);
+    }
   }
-  form_controls_needing_suggested_value_clear_.clear();
+  elements_needing_canvas_sensitive_state_clear_.clear();
   bool changed = false;
-  for (HTMLFormControlElementWithState* control : controls) {
-    if (&control->GetDocument() != this) {
+  for (Element* element : elements) {
+    if (&element->GetDocument() != this) {
       continue;
     }
-    if (control->RunScheduledClearSuggestedValueForCanvas()) {
+    if (element->ClearSensitiveStateForCanvas()) {
       changed = true;
     }
   }
@@ -10174,7 +10287,8 @@ const Node* Document::GetFindInPageActiveMatchNode() const {
 }
 
 void Document::ActivateForPrerendering(
-    const mojom::blink::PrerenderPageActivationParams& params) {
+    const mojom::blink::PrerenderPageActivationParams& params,
+    bool should_unblock_scripts) {
   TRACE_EVENT("navigation", "Document::ActivateForPrerendering",
               perfetto::Flow::FromPointer(this));
   DCHECK(is_prerendering_);
@@ -10183,7 +10297,9 @@ void Document::ActivateForPrerendering(
   if (DocumentLoader* loader = Loader()) {
     loader->NotifyPrerenderingDocumentActivated(params);
   }
-  UnblockScriptExecutionForPrerenderActivation();
+  if (should_unblock_scripts) {
+    UnblockScriptExecutionForPrerenderActivation();
+  }
   Vector<base::OnceClosure> callbacks;
   callbacks.swap(will_dispatch_prerenderingchange_callbacks_);
   for (auto& callback : callbacks) {

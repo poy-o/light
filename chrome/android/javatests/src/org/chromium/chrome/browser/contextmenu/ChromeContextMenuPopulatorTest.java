@@ -96,6 +96,8 @@ import org.chromium.chrome.browser.glic.GlicEnabling;
 import org.chromium.chrome.browser.glic.GlicKeyedService;
 import org.chromium.chrome.browser.glic.GlicKeyedService.GlicInvocationSource;
 import org.chromium.chrome.browser.glic.GlicKeyedServiceFactory;
+import org.chromium.chrome.browser.glic.GlicMetrics;
+import org.chromium.chrome.browser.glic.GlicMetricsJni;
 import org.chromium.chrome.browser.gsa.GSAUtils;
 import org.chromium.chrome.browser.incognito.IncognitoUtils;
 import org.chromium.chrome.browser.lens.LensEntryPoint;
@@ -125,9 +127,11 @@ import org.chromium.components.embedder_support.contextmenu.ContextMenuNativeDel
 import org.chromium.components.embedder_support.contextmenu.ContextMenuParams;
 import org.chromium.components.embedder_support.util.EmbedderSupportFeatures;
 import org.chromium.components.externalauth.ExternalAuthUtils;
+import org.chromium.components.prefs.PrefService;
 import org.chromium.components.search_engines.TemplateUrlService;
 import org.chromium.components.signin.identitymanager.IdentityManager;
 import org.chromium.components.signin.test.util.TestAccounts;
+import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.content_public.browser.RenderFrameHost;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.content_public.browser.test.NativeLibraryTestUtils;
@@ -206,6 +210,7 @@ public class ChromeContextMenuPopulatorTest {
     @Mock private TranslateBridge.Natives mTranslateBridgeMock;
     @Mock private KeyboardShortcuts.Natives mKeyboardShortcutsJniMock;
     @Mock private GlicKeyedService mGlicKeyedService;
+    @Mock private GlicMetrics.Natives mGlicMetricsJni;
     @Captor private ArgumentCaptor<Callback<Uri>> mImageSavedCallbackCaptor;
     @Captor private ArgumentCaptor<Callback<Boolean>> mPolicyCallbackCaptor;
 
@@ -221,6 +226,7 @@ public class ChromeContextMenuPopulatorTest {
         mAutomotiveRule.setIsAutomotive(false);
         DownloadUtils.setIsDownloadRestrictedByPolicyForTesting(TriState.FALSE);
         NativeLibraryTestUtils.loadNativeLibraryNoBrowserProcess();
+        UserPrefs.setPrefServiceForTesting(mProfile, PrefService.createForTesting());
         GlicEnabling.setEnabledForTesting(false);
         ExternalAuthUtils.setInstanceForTesting(mExternalAuthUtils);
         SendTabToSelfAndroidBridgeJni.setInstanceForTesting(mSendTabToSelfAndroidBridgeNatives);
@@ -259,6 +265,8 @@ public class ChromeContextMenuPopulatorTest {
                             return mUserDataHost;
                         });
         when(mWebContents.getMainFrame()).thenReturn(mRenderFrameHost);
+        when(mNativeDelegate.getRenderFrameHost()).thenReturn(mRenderFrameHost);
+        when(mRenderFrameHost.isOutermostMainFrame()).thenReturn(true);
         when(mWebContents.getTopLevelNativeWindow()).thenReturn(mWindowAndroid);
         when(mItemDelegate.canCurrentTabGoBack()).thenReturn(true);
         when(mItemDelegate.canCurrentTabGoForward()).thenReturn(true);
@@ -267,6 +275,9 @@ public class ChromeContextMenuPopulatorTest {
         when(mTemplateUrlService.isDefaultSearchEngineGoogle()).thenReturn(true);
         ProfileJni.setInstanceForTesting(mProfileNatives);
         when(mProfileNatives.fromWebContents(eq(mWebContents))).thenReturn(mProfile);
+        GlicMetricsJni.setInstanceForTesting(mGlicMetricsJni);
+        when(mGlicMetricsJni.getMetricsInfix(any())).thenReturn("Consumer");
+        when(mProfile.getOriginalProfile()).thenReturn(mProfile);
 
         IdentityServicesProvider.setInstanceForTests(mIdentityServicesProvider);
         when(mIdentityServicesProvider.getIdentityManager(any())).thenReturn(mIdentityManager);
@@ -2657,6 +2668,82 @@ public class ChromeContextMenuPopulatorTest {
         checkMenuOptions(otherExpected);
         initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.THIN_WEB_VIEW, params);
         checkMenuOptions(otherExpected);
+
+        // Subframes, fenced frames, and blocklisted URLs should omit SHARE_HIGHLIGHT.
+        int[] withoutShareExpected = {
+            R.id.contextmenu_remove_highlight, R.id.contextmenu_learn_more
+        };
+        RenderFrameHost subframeRfh = Mockito.mock(RenderFrameHost.class);
+        when(subframeRfh.isOutermostMainFrame()).thenReturn(false);
+        when(mNativeDelegate.getRenderFrameHost()).thenReturn(subframeRfh);
+        initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.NORMAL, params);
+        checkMenuOptions(withoutShareExpected);
+
+        when(mNativeDelegate.getRenderFrameHost()).thenReturn(mRenderFrameHost);
+        when(mRenderFrameHost.isOutermostMainFrame()).thenReturn(false);
+        initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.NORMAL, params);
+        checkMenuOptions(withoutShareExpected);
+        when(mRenderFrameHost.isOutermostMainFrame()).thenReturn(true);
+
+        ContextMenuParams blocklistedParams =
+                new ContextMenuParams(
+                        /* nativePtr= */ null,
+                        /* menuModelBridge= */ mMenuModelBridge,
+                        ContextMenuDataMediaType.NONE,
+                        ContextMenuDataMediaFlags.MEDIA_NONE,
+                        /* pageUrl= */ new GURL("https://mail.google.com/mail/u/0/"),
+                        /* linkUrl= */ GURL.emptyGURL(),
+                        /* linkText= */ "",
+                        /* unfilteredLinkUrl= */ GURL.emptyGURL(),
+                        /* srcUrl= */ GURL.emptyGURL(),
+                        /* titleText= */ "",
+                        /* referrer= */ null,
+                        /* canSaveMedia= */ false,
+                        /* triggeringTouchXDp= */ 0,
+                        /* triggeringTouchYDp= */ 0,
+                        MenuSourceType.TOUCH,
+                        /* openedFromHighlight= */ true,
+                        /* openedFromInterestFor= */ false,
+                        /* additionalNavigationParams= */ null);
+        initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.NORMAL, blocklistedParams);
+        checkMenuOptions(withoutShareExpected);
+    }
+
+    @Test
+    @SmallTest
+    @UiThreadTest
+    public void testOnItemSelected_shareHighlightUsesPageUrl() {
+        setAllMandatoryFlowsComplete();
+
+        GURL pageUrl = new GURL(PAGE_URL);
+        ContextMenuParams params =
+                new ContextMenuParams(
+                        /* nativePtr= */ null,
+                        /* menuModelBridge= */ mMenuModelBridge,
+                        ContextMenuDataMediaType.NONE,
+                        ContextMenuDataMediaFlags.MEDIA_NONE,
+                        /* pageUrl= */ pageUrl,
+                        /* linkUrl= */ new GURL(LINK_URL),
+                        /* linkText= */ LINK_TEXT,
+                        /* unfilteredLinkUrl= */ new GURL(LINK_URL),
+                        /* srcUrl= */ GURL.emptyGURL(),
+                        /* titleText= */ "",
+                        /* referrer= */ null,
+                        /* canSaveMedia= */ false,
+                        /* triggeringTouchXDp= */ 0,
+                        /* triggeringTouchYDp= */ 0,
+                        MenuSourceType.TOUCH,
+                        /* openedFromHighlight= */ true,
+                        /* openedFromInterestFor= */ false,
+                        /* additionalNavigationParams= */ null);
+        initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.NORMAL, params);
+        mPopulator.onItemSelected(R.id.contextmenu_share_highlight);
+
+        ArgumentCaptor<ShareParams> shareParamsCaptor = ArgumentCaptor.forClass(ShareParams.class);
+        verify(mShareDelegate)
+                .share(shareParamsCaptor.capture(), any(), eq(ShareOrigin.MOBILE_ACTION_MODE));
+        assertEquals(pageUrl.getSpec(), shareParamsCaptor.getValue().getUrl());
+        assertNull(shareParamsCaptor.getValue().getText());
     }
 
     @Test
@@ -3742,6 +3829,19 @@ public class ChromeContextMenuPopulatorTest {
 
     @Test
     @SmallTest
+    public void testOnItemSelected_openInSplitView() {
+        ContextMenuParams params = getHttpLinkParams();
+        initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.NORMAL, params);
+        mPopulator.onItemSelected(R.id.contextmenu_open_in_split_view);
+        verify(mItemDelegate)
+                .onOpenInSplitView(
+                        params.getUrl(),
+                        params.getReferrer(),
+                        params.takeAdditionalNavigationParams());
+    }
+
+    @Test
+    @SmallTest
     public void testOnItemSelected_openInEphemeralTab() {
         ContextMenuParams params = getHttpLinkParams();
         initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.NORMAL, params);
@@ -4095,16 +4195,25 @@ public class ChromeContextMenuPopulatorTest {
      */
     private ListItem findItemWithId(List<ModelList> menuState, int itemId) {
         for (ModelList group : menuState) {
-            for (ListItem item : group) {
-                if (item.type == MENU_ITEM
-                        || item.type == ContextMenuItemType.CONTEXT_MENU_ITEM_WITH_ICON_BUTTON) {
-                    if (item.model.get(MENU_ITEM_ID) == itemId) {
-                        return item;
-                    }
-                }
+            int index = findItemIndex(group, itemId);
+            if (index != -1) {
+                return group.get(index);
             }
         }
         return null;
+    }
+
+    private int findItemIndex(ModelList group, int itemId) {
+        for (int i = 0; i < group.size(); i++) {
+            ListItem item = group.get(i);
+            if (item.type == MENU_ITEM
+                    || item.type == ContextMenuItemType.CONTEXT_MENU_ITEM_WITH_ICON_BUTTON) {
+                if (item.model.get(MENU_ITEM_ID) == itemId) {
+                    return i;
+                }
+            }
+        }
+        return -1;
     }
 
     private CustomContentAction createSimpleContentAction(int actionId) {
@@ -4403,6 +4512,61 @@ public class ChromeContextMenuPopulatorTest {
     @Test
     @SmallTest
     @UiThreadTest
+    @EnableFeatures({ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU, ChromeFeatureList.TAB_BOTTOM_SHEET})
+    public void testBuildContextMenu_askGeminiLink_defaultPosition() {
+        setAllMandatoryFlowsComplete();
+        GlicEnabling.setEnabledForTesting(true);
+        ContextMenuParams params = getHttpLinkParams();
+        initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.NORMAL, params);
+        ModelList linkGroup = mPopulator.buildContextMenu().get(0);
+        int askGeminiIndex = findItemIndex(linkGroup, R.id.contextmenu_ask_gemini);
+        int copyLinkAddressIndex = findItemIndex(linkGroup, R.id.contextmenu_copy_link_address);
+        assertTrue(askGeminiIndex > 0);
+        assertEquals(copyLinkAddressIndex - 1, askGeminiIndex);
+    }
+
+    @Test
+    @SmallTest
+    @UiThreadTest
+    @EnableFeatures({
+        ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU + ":link_menu_position/after_copy",
+        ChromeFeatureList.TAB_BOTTOM_SHEET
+    })
+    public void testBuildContextMenu_askGeminiLink_afterCopyPosition() {
+        setAllMandatoryFlowsComplete();
+        GlicEnabling.setEnabledForTesting(true);
+        ContextMenuParams params = getHttpLinkParams();
+        initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.NORMAL, params);
+        ModelList linkGroup = mPopulator.buildContextMenu().get(0);
+        int askGeminiIndex = findItemIndex(linkGroup, R.id.contextmenu_ask_gemini);
+        int copyLinkTextIndex = findItemIndex(linkGroup, R.id.contextmenu_copy_link_text);
+        int saveLinkIndex = findItemIndex(linkGroup, R.id.contextmenu_save_link_as);
+        assertEquals(copyLinkTextIndex + 1, askGeminiIndex);
+        assertEquals(saveLinkIndex - 1, askGeminiIndex);
+    }
+
+    @Test
+    @SmallTest
+    @UiThreadTest
+    @EnableFeatures({
+        ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU + ":link_menu_position/bottom",
+        ChromeFeatureList.TAB_BOTTOM_SHEET
+    })
+    public void testBuildContextMenu_askGeminiLink_bottomPosition() {
+        setAllMandatoryFlowsComplete();
+        GlicEnabling.setEnabledForTesting(true);
+        ContextMenuParams params = getHttpLinkParams();
+        initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.NORMAL, params);
+        ModelList linkGroup = mPopulator.buildContextMenu().get(0);
+        int askGeminiIndex = findItemIndex(linkGroup, R.id.contextmenu_ask_gemini);
+        int shareLinkIndex = findItemIndex(linkGroup, R.id.contextmenu_share_link);
+        assertEquals(linkGroup.size() - 1, askGeminiIndex);
+        assertEquals(shareLinkIndex + 1, askGeminiIndex);
+    }
+
+    @Test
+    @SmallTest
+    @UiThreadTest
     @EnableFeatures({
         ChromeFeatureList.CLANK_GLIC_CONTEXT_MENU + ":show_on_page/true",
         ChromeFeatureList.ENABLE_ANDROID_SIDE_PANEL
@@ -4579,6 +4743,10 @@ public class ChromeContextMenuPopulatorTest {
                                 ChromeContextMenuPopulator.ContextMenuUma.Action.ASK_GEMINI_IMAGE)
                         .expectIntRecord(
                                 "Glic.EntryPoint.Click.Other", GlicInvocationSource.SHARED_IMAGE)
+                        .expectIntRecord(
+                                "Glic.Consumer.EntryPoint.Click.Other",
+                                GlicInvocationSource.SHARED_IMAGE)
+                        .expectNoRecords("Glic.Enterprise.EntryPoint.Click.Other")
                         .build();
 
         mPopulator.onItemSelected(R.id.contextmenu_ask_gemini_image);
@@ -4603,6 +4771,10 @@ public class ChromeContextMenuPopulatorTest {
                         .expectIntRecord(
                                 "Glic.EntryPoint.Click.Other",
                                 GlicInvocationSource.WEB_CONTENTS_CONTEXT_MENU_LINK)
+                        .expectIntRecord(
+                                "Glic.Consumer.EntryPoint.Click.Other",
+                                GlicInvocationSource.WEB_CONTENTS_CONTEXT_MENU_LINK)
+                        .expectNoRecords("Glic.Enterprise.EntryPoint.Click.Other")
                         .build();
 
         mPopulator.onItemSelected(R.id.contextmenu_ask_gemini);
@@ -4630,6 +4802,10 @@ public class ChromeContextMenuPopulatorTest {
                         .expectIntRecord(
                                 "Glic.EntryPoint.Click.Other",
                                 GlicInvocationSource.WEB_CONTENTS_CONTEXT_MENU_PAGE)
+                        .expectIntRecord(
+                                "Glic.Consumer.EntryPoint.Click.Other",
+                                GlicInvocationSource.WEB_CONTENTS_CONTEXT_MENU_PAGE)
+                        .expectNoRecords("Glic.Enterprise.EntryPoint.Click.Other")
                         .build();
 
         mPopulator.onItemSelected(R.id.contextmenu_ask_gemini);
@@ -5024,5 +5200,22 @@ public class ChromeContextMenuPopulatorTest {
         verify(mDataProtectionBridgeMock, never())
                 .verifyCopyTextIsAllowedByPolicy(any(), any(), any());
         verify(mItemDelegate, never()).onSaveToClipboard(any(), anyInt());
+    }
+
+    @Test
+    @SmallTest
+    @UiThreadTest
+    public void testOpenInSplitView_shownOnlyWhenSupported() {
+        setAllMandatoryFlowsComplete();
+        ContextMenuParams params = getHttpLinkParams();
+        when(mItemDelegate.supportsOpenInSplitView()).thenReturn(false);
+        initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.NORMAL, params);
+        assertNull(
+                findItemWithId(mPopulator.buildContextMenu(), R.id.contextmenu_open_in_split_view));
+
+        when(mItemDelegate.supportsOpenInSplitView()).thenReturn(true);
+        initializePopulator(ChromeContextMenuPopulator.ContextMenuMode.NORMAL, params);
+        assertNotNull(
+                findItemWithId(mPopulator.buildContextMenu(), R.id.contextmenu_open_in_split_view));
     }
 }

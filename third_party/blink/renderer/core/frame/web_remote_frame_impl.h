@@ -69,6 +69,7 @@ class CORE_EXPORT WebRemoteFrameImpl final
   WebLocalFrame* CreateLocalChild(
       mojom::blink::TreeScopeType,
       const WebString& name,
+      const WebString& unique_name,
       const FramePolicy&,
       WebLocalFrameClient*,
       InterfaceRegistry*,
@@ -79,13 +80,13 @@ class CORE_EXPORT WebRemoteFrameImpl final
       const DocumentToken& document_token,
       const InitiatorStateToken& initiator_state_token,
       CrossVariantMojoRemote<mojom::BrowserInterfaceBrokerInterfaceBase>,
-      std::unique_ptr<blink::WebPolicyContainer> policy_container) override;
+      std::unique_ptr<blink::WebPolicyContainer> policy_container,
+      const base::UnguessableToken& devtools_navigation_token) override;
   void SetReplicatedOrigin(
       const WebSecurityOrigin&,
       bool is_potentially_trustworthy_opaque_origin) override;
   void DidStartLoading() override;
   v8::Local<v8::Object> GlobalProxy(v8::Isolate*) const override;
-  WebString UniqueName() const override;
   const FrameVisualProperties& GetPendingVisualPropertiesForTesting()
       const override;
   bool IsAdFrame() const override;

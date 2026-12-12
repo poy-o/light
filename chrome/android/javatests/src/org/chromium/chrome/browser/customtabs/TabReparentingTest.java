@@ -8,9 +8,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
 
 import android.content.Context;
-import android.content.ContextWrapper;
 import android.content.Intent;
-import android.content.pm.PackageManager;
 
 import androidx.test.core.app.ApplicationProvider;
 import androidx.test.filters.SmallTest;
@@ -48,8 +46,7 @@ import org.chromium.chrome.test.transit.page.CctPageStation;
 import org.chromium.chrome.test.transit.page.WebPageStation;
 import org.chromium.chrome.test.util.browser.LocationSettingsTestUtil;
 import org.chromium.content_public.browser.test.transit.HtmlElement;
-import org.chromium.content_public.browser.test.transit.WebContentsElementProvider;
-import org.chromium.content_public.browser.test.transit.WebPageFacility;
+import org.chromium.content_public.browser.test.transit.WebPage;
 import org.chromium.content_public.browser.test.util.WebContentsUtils;
 import org.chromium.net.test.EmbeddedTestServer;
 
@@ -65,33 +62,20 @@ public class TabReparentingTest {
 
     @Rule public CctTransitTestRule mCustomTabActivityTestRule = new CctTransitTestRule();
 
-    private static class SelectPageFacility extends WebPageFacility {
+    private static class SelectPage extends WebPage {
         public final HtmlElement select = declareHtmlElement("#select");
 
         /** Clicks the select element and waits for its popup to show. */
         public void clickSelectToShowPopup() {
-            WebContentsElementProvider host = (WebContentsElementProvider) mHostStation;
             select.clickTo()
                     .waitFor(
                             SimpleConditions.uiThreadCondition(
                                     "Select popup is visible",
-                                    host.getWebContentsElement(),
+                                    this::getWebContents,
                                     webContents ->
                                             Condition.whether(
                                                     WebContentsUtils.isSelectPopupVisible(
                                                             webContents))));
-        }
-    }
-
-    private static class TestContext extends ContextWrapper {
-        public TestContext(Context baseContext) {
-            super(baseContext);
-        }
-
-        @Override
-        public PackageManager getPackageManager() {
-            return CustomTabsTestUtils.getDefaultBrowserOverridingPackageManager(
-                    getPackageName(), super.getPackageManager());
         }
     }
 
@@ -109,8 +93,9 @@ public class TabReparentingTest {
         mTestServer = EmbeddedTestServer.createAndStartServer(appContext);
         mTestPage = mTestServer.getURL(TEST_PAGE);
         LibraryLoader.getInstance().ensureInitialized();
-        TestContext testContext = new TestContext(ContextUtils.getApplicationContext());
-        ContextUtils.initApplicationContextForTests(testContext);
+        ContextUtils.initApplicationContextForTests(
+                CustomTabsTestUtils.createDefaultBrowserOverridingContext(
+                        ContextUtils.getApplicationContext()));
     }
 
     @After
@@ -208,18 +193,18 @@ public class TabReparentingTest {
     @Test
     public void testTabReparentingSelectPopup() {
         LocationSettingsTestUtil.setSystemLocationSettingEnabled(true);
-        SelectPageFacility cctSelectPage = new SelectPageFacility();
+        SelectPage cctSelectPage = new SelectPage();
         CctPageStation cctPage =
                 mCustomTabActivityTestRule.startCustomTabActivityWithIntent(
                         CustomTabsIntentTestUtils.createMinimalCustomTabIntent(
                                 ApplicationProvider.getApplicationContext(),
                                 mTestServer.getURL(SELECT_POPUP_PAGE)),
-                        CctPageStation.newBuilder().withFacility(cctSelectPage));
+                        CctPageStation.newBuilder().withState(cctSelectPage));
 
         cctSelectPage.clickSelectToShowPopup();
 
-        SelectPageFacility ctaSelectPage = new SelectPageFacility();
-        reparentAndVerifyTab(cctPage, WebPageStation.newBuilder().withFacility(ctaSelectPage));
+        SelectPage ctaSelectPage = new SelectPage();
+        reparentAndVerifyTab(cctPage, WebPageStation.newBuilder().withState(ctaSelectPage));
         ctaSelectPage.clickSelectToShowPopup();
     }
 }

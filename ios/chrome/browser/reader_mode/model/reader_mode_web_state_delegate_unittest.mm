@@ -7,26 +7,14 @@
 #import <memory>
 
 #import "base/functional/callback_helpers.h"
-#import "base/memory/raw_ptr.h"
 #import "ios/web/public/test/fakes/fake_web_state.h"
 #import "ios/web/public/ui/context_menu_params.h"
 #import "testing/gmock/include/gmock/gmock.h"
 #import "testing/gtest/include/gtest/gtest.h"
 #import "testing/platform_test.h"
+#import "url/origin.h"
 
 namespace {
-
-// FakeWebState subclass that tracks its WebStateDelegate.
-class FakeWebStateWithDelegate : public web::FakeWebState {
- public:
-  web::WebStateDelegate* GetDelegate() override { return delegate_; }
-  void SetDelegate(web::WebStateDelegate* delegate) override {
-    delegate_ = delegate;
-  }
-
- private:
-  raw_ptr<web::WebStateDelegate> delegate_ = nullptr;
-};
 
 class MockWebStateDelegate : public web::WebStateDelegate {
  public:
@@ -53,6 +41,7 @@ class MockWebStateDelegate : public web::WebStateDelegate {
               HandlePermissionsDecisionRequest,
               (web::WebState*,
                NSArray<NSNumber*>*,
+               const url::Origin&,
                web::WebStatePermissionDecisionHandler),
               (override));
   MOCK_METHOD(void,
@@ -106,7 +95,7 @@ class ReaderModeWebStateDelegateTest : public PlatformTest {
   }
 
   testing::StrictMock<MockWebStateDelegate> mock_web_state_delegate_;
-  FakeWebStateWithDelegate original_web_state_;
+  web::FakeWebState original_web_state_;
   ReaderModeWebStateDelegate reader_mode_web_state_delegate_;
 };
 
@@ -172,8 +161,9 @@ TEST_F(ReaderModeWebStateDelegateTest, OnClientCertAuthRequiredNotForwarded) {
 // Tests that HandlePermissionsDecisionRequest is not forwarded.
 TEST_F(ReaderModeWebStateDelegateTest,
        HandlePermissionsDecisionRequestNotForwarded) {
-  EXPECT_CALL(mock_web_state_delegate_, HandlePermissionsDecisionRequest(
-                                            testing::_, testing::_, testing::_))
+  EXPECT_CALL(mock_web_state_delegate_,
+              HandlePermissionsDecisionRequest(testing::_, testing::_,
+                                               testing::_, testing::_))
       .Times(0);
   __block bool callback_called = false;
   web::WebStatePermissionDecisionHandler handler =
@@ -181,7 +171,8 @@ TEST_F(ReaderModeWebStateDelegateTest,
         callback_called = true;
       };
   reader_mode_web_state_delegate_.HandlePermissionsDecisionRequest(
-      nullptr, @[], std::move(handler));
+      nullptr, @[], url::Origin::Create(GURL("https://example.com")),
+      std::move(handler));
   EXPECT_TRUE(callback_called);
 }
 
@@ -233,7 +224,7 @@ TEST_F(ReaderModeWebStateDelegateTest, DidFinishClipboardReadForwarded) {
 // pointer when the original delegate is destroyed.
 TEST_F(ReaderModeWebStateDelegateTest,
        ForwardsToUpdatedHostDelegateAfterDelegateChange) {
-  FakeWebStateWithDelegate host_web_state;
+  web::FakeWebState host_web_state;
   auto first_delegate =
       std::make_unique<testing::StrictMock<MockWebStateDelegate>>();
   host_web_state.SetDelegate(first_delegate.get());

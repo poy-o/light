@@ -19,7 +19,6 @@
 #include "build/build_config.h"
 #include "chrome/browser/actor/actor_metrics.h"
 #include "chrome/browser/actor/actor_proto_conversion.h"
-#include "chrome/browser/actor/actor_surface_handle.h"
 #include "chrome/browser/actor/actor_tab_data.h"
 #include "chrome/browser/actor/actor_util.h"
 #include "chrome/browser/glic/host/context/glic_pdf_content_analysis.h"
@@ -28,6 +27,7 @@
 #include "chrome/browser/glic/host/glic.mojom.h"
 #include "chrome/browser/glic/host/glic_mojom_traits.h"
 #include "chrome/browser/page_content_annotations/multi_source_page_context_fetcher.h"
+#include "components/actor/core/actor_surface_handle.h"
 #include "components/actor/core/aggregated_journal.h"
 #include "components/actor/core/journal_details_builder.h"
 #include "components/content_extraction/content/browser/inner_text.h"
@@ -313,7 +313,8 @@ void FetchPageContext(
     FetchPageContextCallback callback,
     std::unique_ptr<page_content_annotations::FetchPageProgressListener>
         progress_listener,
-    bool is_screenshot_annotated) {
+    bool is_screenshot_annotated,
+    UrlChangePolicy url_change_policy) {
   CHECK(tab);
   CHECK(callback);
 
@@ -403,6 +404,9 @@ void FetchPageContext(
         url::Origin::Create(web_contents->GetLastCommittedURL());
   }
 #endif
+
+  options.fail_on_same_document_url_change =
+      url_change_policy == UrlChangePolicy::kFailOnChange;
 
   FetchContextState state{
       .tab = tab->GetWeakPtr(),

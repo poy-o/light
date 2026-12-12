@@ -9,6 +9,7 @@
 
 namespace ttc {
 
+// Errors that end a TTC session.
 enum class ErrorCode {
   // The 0-1000 errors map to the ServerErrorNotification frame's ErrorCode in
   // the
@@ -47,9 +48,6 @@ enum class ErrorCode {
   // The user's account does not have permission to access TTC.
   kPermissionDenied = 1008,
 };
-
-// Whether an error is fatal to the session. Fatal errors end the session.
-bool IsFatal(ErrorCode error);
 
 std::ostream& operator<<(std::ostream& os, ErrorCode error);
 

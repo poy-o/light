@@ -46,20 +46,12 @@ public class OmniboxMetrics {
     public static final String HISTOGRAM_SUGGESTIONS_REQUEST_TO_UI_MODEL_LAST =
             "Android.Omnibox.SuggestionList.RequestToUiModel.Last";
 
-    /** Android.Omnibox.OmniboxAction.* histograms */
-    @VisibleForTesting
-    public static final String HISTOGRAM_OMNIBOX_ACTION_USED = "Android.Omnibox.OmniboxAction.Used";
-
-    @VisibleForTesting
-    public static final String HISTOGRAM_OMNIBOX_ACTION_VALID =
-            "Android.Omnibox.OmniboxAction.Valid";
-
     @VisibleForTesting
     public static final String HISTOGRAM_ZERO_SUGGEST_SUPPRESSED_ON_INCOGNITO_NTP =
             "NewTabPage.Incognito.OmniboxAutofocus.OnFocus.ZeroSuggestSuppressed";
 
     public static final String HISTOGRAM_FOCUS_TO_IME_ANIMATION_START =
-            "Android.Omnibox.SuggestionList.FocusToImeAnimationStart";
+            "Android.Omnibox.SuggestionList.FocusToImeAnimationStart2";
 
     /**
      * The amount of time it takes to process a touch down event. A touch down event can send a
@@ -147,6 +139,7 @@ public class OmniboxMetrics {
         ImeActionKeyDownResult.DROPPED_ZERO_PREFIX,
         ImeActionKeyDownResult.DROPPED_STALE_SUGGESTIONS,
         ImeActionKeyDownResult.DROPPED_PREFETCH_LIMIT_REACHED,
+        ImeActionKeyDownResult.DROPPED_NON_CONVENTIONAL_REQUEST,
         ImeActionKeyDownResult.COUNT
     })
     @Retention(RetentionPolicy.SOURCE)
@@ -177,7 +170,10 @@ public class OmniboxMetrics {
         /// The per-session limit of touch down events forwarded for prefetch was reached.
         int DROPPED_PREFETCH_LIMIT_REACHED = 6;
 
-        int COUNT = 7;
+        /// The input was for a non-conventional request type (e.g. AI Mode or Image Generation).
+        int DROPPED_NON_CONVENTIONAL_REQUEST = 7;
+
+        int COUNT = 8;
         // LINT.ThenChange(//tools/metrics/histograms/metadata/android/enums.xml:OmniboxImeActionKeyDownResult)
     }
 
@@ -507,28 +503,6 @@ public class OmniboxMetrics {
                 "Android.Omnibox.ActionInSuggest.IntentResult",
                 intentResult,
                 ActionInSuggestIntentResult.COUNT);
-    }
-
-    /**
-     * Record whether an OmniboxAction was still valid when the user finished the interaction with
-     * the Omnibox.
-     *
-     * <p>Recorded once for every action currently offered to the user at the time when the user
-     * completed the interaction with the Omnibox.
-     */
-    public static void recordOmniboxActionIsValid(boolean isValid) {
-        RecordHistogram.recordBooleanHistogram(HISTOGRAM_OMNIBOX_ACTION_VALID, isValid);
-    }
-
-    /**
-     * Record whether any OmniboxAction was used by the User to complete interaction with the
-     * Omnibox.
-     *
-     * <p>Recorded once for *every interaction with the Omnibox* where OmniboxActions were shown to
-     * the user at the final stage of interaction.
-     */
-    public static void recordOmniboxActionIsUsed(boolean wasUsed) {
-        RecordHistogram.recordBooleanHistogram(HISTOGRAM_OMNIBOX_ACTION_USED, wasUsed);
     }
 
     /**

@@ -144,7 +144,7 @@ void RecordHistogramForPermissionRequestForWKMediaCaptureType(
       [[CRWPermissionRequest alloc] initWithPresenter:self
                                       decisionHandler:decisionHandler
                                          onTaskRunner:self.mainTaskRunner];
-  GURL securityOrigin = web::GURLOriginWithWKSecurityOrigin(origin);
+  url::Origin securityOrigin = web::OriginWithWKSecurityOrigin(origin);
   if (web::GetWebClient()->EnableFullscreenAPI()) {
     if (@available(iOS 16, *)) {
       if (webView.fullscreenState == WKFullscreenStateInFullscreen ||
@@ -356,7 +356,10 @@ void RecordHistogramForPermissionRequestForWKMediaCaptureType(
          "webView:runOpenPanelWithParameters:initiatedByFrame:"
          "completionHandler:] was called while "
          "web::GetWebClient()->CanRunOpenPanel() returned false.";
-  web::GetWebClient()->RunOpenPanel(self.webStateImpl, parameters, frame,
+  const url::Origin frameOrigin =
+      web::OriginWithWKSecurityOrigin(frame.securityOrigin);
+  web::GetWebClient()->RunOpenPanel(self.webStateImpl, parameters, frameOrigin,
+                                    static_cast<bool>(frame.mainFrame),
                                     base::BindOnce(completionHandler));
 }
 

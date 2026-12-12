@@ -275,9 +275,19 @@ id<GREYAction> grey_longPressWithDuration(base::TimeDelta duration);
 // Returns YES if running on an iPhone Duo simulator.
 - (BOOL)isDuoSimulator;
 
+// Returns YES if the key window uses the iPhone Duo folded layout, where the
+// vertical sidebar hosts the toolbar buttons.
+- (BOOL)isDuoFoldedLayout;
+
 // Sets the simulated `hingeStatus` posture on an iPhone Duo simulator.
 - (void)setSimulatedDuoHingeStatus:(UIHingeStatus)hingeStatus
     API_AVAILABLE(ios(27.1));
+
+// Unfolds an iPhone Duo simulator to its full inner display so tests that
+// require Regular x Regular size classes can run instead of skipping on the
+// compact cover screen. No-op on other devices or iOS versions earlier than
+// 27.1.
+- (void)unfoldDuoIfNeeded;
 
 // Sets the simulated device `orientation` on an iPhone Duo simulator.
 - (void)setSimulatedDuoOrientation:(UIDeviceOrientation)orientation;
@@ -1041,9 +1051,6 @@ id<GREYAction> grey_longPressWithDuration(base::TimeDelta duration);
 // Returns YES if kTestFeature is enabled.
 - (BOOL)isTestFeatureEnabled;
 
-// Returns YES if kOverflowMenuHomeCustomizationEntrypoint is enabled.
-- (BOOL)isOverflowMenuHomeCustomizationEntrypointEnabled;
-
 // Returns YES if Fullscreen smooth scrolling is supported.
 - (BOOL)isFullscreenSmoothScrollingSupported;
 
@@ -1079,6 +1086,16 @@ id<GREYAction> grey_longPressWithDuration(base::TimeDelta duration);
 
 // Returns whether the 5-button App Bar layout is enabled.
 - (BOOL)isFiveButtonAppBarLayoutEnabled;
+
+// Returns whether the toolbar's forward button is hidden, rather than shown
+// disabled, while there's no forward history.
+- (BOOL)isForwardButtonHiddenWhenDisabled;
+
+// Returns whether the App Bar hosts the toolbar buttons, including the Tab Grid
+// ones. This is the case with Chrome Next outside Regular x Regular size
+// classes and outside the iPhone Duo folded layout, where the vertical sidebar
+// replaces the App Bar.
+- (BOOL)isAppBarLayout;
 
 // Returns whether overflow menu refactoring on the NTP is enabled.
 - (BOOL)isOverflowMenuNTPRefactorEnabled;

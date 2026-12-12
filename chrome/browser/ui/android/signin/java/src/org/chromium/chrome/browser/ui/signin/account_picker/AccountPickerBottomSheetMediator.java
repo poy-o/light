@@ -9,9 +9,6 @@ import static org.chromium.build.NullUtil.assertNonNull;
 import android.accounts.AccountManager;
 import android.app.Activity;
 import android.content.Intent;
-import android.net.Uri;
-
-import androidx.browser.customtabs.CustomTabsIntent;
 
 import org.chromium.base.Callback;
 import org.chromium.base.CallbackController;
@@ -345,8 +342,9 @@ public class AccountPickerBottomSheetMediator
                 intent -> {
                     if (intent == null) {
                         // AccountManagerFacade couldn't create intent, use SigninUtils to open
-                        // settings instead.
-                        SigninUtils.openSettingsForAllAccounts(mActivity);
+                        // settings instead, unless the device doesn't allow adding accounts.
+                        SigninUtils.openDeviceSettingsForAllAccountsUnlessBlocked(
+                                mActivity, mSigninManager);
                         return;
                     }
 
@@ -481,13 +479,7 @@ public class AccountPickerBottomSheetMediator
     /** Implements {@link EnterpriseSignalsDisclaimerCoordinator.Delegate}. */
     @Override
     public void showInfoPage(String url) {
-        assert url.startsWith("https://") : "URL must start with https://";
-        // Open the page in a Chrome custom tab on top of the sign-in UI, so that the user can
-        // return to the management notice after reading it.
-        CustomTabsIntent customTabsIntent =
-                new CustomTabsIntent.Builder().setShowTitle(true).build();
-        customTabsIntent.intent.setPackage(mActivity.getPackageName());
-        customTabsIntent.launchUrl(mActivity, Uri.parse(url));
+        SigninUtils.showInfoPage(mActivity, url);
     }
 
     /** Implements {@link EnterpriseSignalsDisclaimerCoordinator.Delegate}. */

@@ -8,6 +8,8 @@
 #include "base/test/run_until.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/app/vector_icons/vector_icons.h"
+#include "chrome/browser/context_hub/record_replay/skill_recording_service.h"
+#include "chrome/browser/context_hub/record_replay/skill_recording_service_factory.h"
 #include "chrome/browser/glic/browser_ui/glic_split_button_ui_state.h"
 #include "chrome/browser/glic/glic_pref_names.h"
 #include "chrome/browser/glic/public/features.h"
@@ -26,16 +28,19 @@
 #include "chrome/browser/themes/theme_service.h"
 #include "chrome/browser/themes/theme_service_factory.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
+#include "chrome/browser/ui/layout_constants.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/glic/glic_button_interface.h"
 #include "chrome/browser/ui/views/interaction/browser_elements_views.h"
 #include "chrome/browser/ui/views/tabs/glic/tab_strip_glic_button.h"
 #include "chrome/browser/ui/views/tabs/tab_strip_action_container.h"
+#include "chrome/browser/ui/views/tabs/tab_strip_control_button.h"
 #include "chrome/browser/ui/views/toolbar/test_support/glic_button_test_accessor.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_glic_actor_task_icon.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_glic_button.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
+#include "chrome/browser/ui/webui/context_hub/context_hub.mojom-features.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/grit/branded_strings.h"
@@ -52,13 +57,16 @@
 #include "ui/base/resource/resource_bundle.h"
 #include "ui/base/ui_base_features.h"
 #include "ui/events/event_constants.h"
+#include "ui/gfx/animation/animation_test_api.h"
 #include "ui/gfx/color_utils.h"
 #include "ui/gfx/image/image_skia.h"
 #include "ui/gfx/scoped_animation_duration_scale_mode.h"
 #include "ui/gfx/vector_icon_types.h"
 #include "ui/views/controls/button/button.h"
 #include "ui/views/controls/button/label_button.h"
+#include "ui/views/controls/label.h"
 #include "ui/views/mouse_watcher.h"
+#include "ui/views/test/views_test_utils.h"
 #include "ui/views/view_utils.h"
 #include "ui/views/widget/widget.h"
 
@@ -182,6 +190,102 @@ IN_PROC_BROWSER_TEST_F(GlicButtonTest, UnpinCommand) {
 
   glic_button()->ExecuteCommand(IDC_GLIC_TOGGLE_PIN, ui::EF_NONE);
   EXPECT_FALSE(profile_prefs->GetBoolean(glic::prefs::kGlicPinnedToTabstrip));
+}
+
+std::optional<size_t> FindMenuItemIndex(const ui::MenuModel* menu_model,
+                                        int command_id) {
+  for (size_t i = 0; i < menu_model->GetItemCount(); ++i) {
+    if (menu_model->GetCommandIdAt(i) == command_id) {
+      return i;
+    }
+  }
+  return std::nullopt;
+}
+
+IN_PROC_BROWSER_TEST_F(GlicButtonTest, ContextMenuHidesRecordReplayByDefault) {
+  browser()->GetProfile()->GetPrefs()->SetBoolean(
+      glic::prefs::kGlicPinnedToTabstrip, true);
+
+  glic_button()->ShowContextMenuForViewImpl(glic_button(), gfx::Point(),
+                                            ui::mojom::MenuSourceType::kMouse);
+  ASSERT_TRUE(glic_button()->IsContextMenuShowingForTest());
+  const ui::MenuModel* menu_model = glic_button()->GetMenuModelForTesting();
+  ASSERT_TRUE(menu_model);
+  EXPECT_FALSE(FindMenuItemIndex(
+                   menu_model, TabStripGlicButton::kRecordReplayToggleCommandId)
+                   .has_value());
+}
+
+class GlicButtonRecordReplayTest : public GlicButtonTest {
+ private:
+  base::test::ScopedFeatureList record_replay_feature_list_{
+      browser::context_hub::mojom::kRecordReplay};
+};
+
+IN_PROC_BROWSER_TEST_F(GlicButtonRecordReplayTest,
+                       ContextMenuTogglesSkillRecording) {
+  Profile* profile = browser()->GetProfile();
+  profile->GetPrefs()->SetBoolean(glic::prefs::kGlicPinnedToTabstrip, true);
+
+  context_hub::SkillRecordingService* service =
+      SkillRecordingServiceFactory::GetForProfile(profile);
+  ASSERT_TRUE(service);
+  EXPECT_FALSE(service->is_recording());
+
+  glic_button()->ShowContextMenuForViewImpl(glic_button(), gfx::Point(),
+                                            ui::mojom::MenuSourceType::kMouse);
+  ASSERT_TRUE(glic_button()->IsContextMenuShowingForTest());
+  const ui::MenuModel* menu_model = glic_button()->GetMenuModelForTesting();
+  ASSERT_TRUE(menu_model);
+  std::optional<size_t> item_index = FindMenuItemIndex(
+      menu_model, TabStripGlicButton::kRecordReplayToggleCommandId);
+  ASSERT_TRUE(item_index.has_value());
+  EXPECT_EQ(menu_model->GetLabelAt(*item_index),
+            l10n_util::GetStringUTF16(IDS_GLIC_BUTTON_CXMENU_RECORD_SKILL));
+
+  glic_button()->ExecuteCommand(
+      TabStripGlicButton::kRecordReplayToggleCommandId, ui::EF_NONE);
+  EXPECT_TRUE(service->is_recording());
+
+  glic_button()->ShowContextMenuForViewImpl(glic_button(), gfx::Point(),
+                                            ui::mojom::MenuSourceType::kMouse);
+  menu_model = glic_button()->GetMenuModelForTesting();
+  ASSERT_TRUE(menu_model);
+  item_index = FindMenuItemIndex(
+      menu_model, TabStripGlicButton::kRecordReplayToggleCommandId);
+  ASSERT_TRUE(item_index.has_value());
+  EXPECT_EQ(menu_model->GetLabelAt(*item_index),
+            l10n_util::GetStringUTF16(IDS_GLIC_BUTTON_CXMENU_STOP_RECORDING));
+
+  glic_button()->ExecuteCommand(
+      TabStripGlicButton::kRecordReplayToggleCommandId, ui::EF_NONE);
+  EXPECT_FALSE(service->is_recording());
+}
+
+IN_PROC_BROWSER_TEST_F(GlicButtonRecordReplayTest,
+                       ContextMenuHidesRecordReplayWithoutGlicConsent) {
+  Profile* profile = browser()->GetProfile();
+  profile->GetPrefs()->SetBoolean(glic::prefs::kGlicPinnedToTabstrip, true);
+  SetFRECompletion(profile, prefs::FreStatus::kNotStarted);
+
+  context_hub::SkillRecordingService* service =
+      SkillRecordingServiceFactory::GetForProfile(profile);
+  ASSERT_TRUE(service);
+  EXPECT_FALSE(service->is_recording());
+
+  glic_button()->ShowContextMenuForViewImpl(glic_button(), gfx::Point(),
+                                            ui::mojom::MenuSourceType::kMouse);
+  ASSERT_TRUE(glic_button()->IsContextMenuShowingForTest());
+  const ui::MenuModel* menu_model = glic_button()->GetMenuModelForTesting();
+  ASSERT_TRUE(menu_model);
+  EXPECT_FALSE(
+      FindMenuItemIndex(menu_model,
+                        TabStripGlicButton::kRecordReplayToggleCommandId)
+          .has_value());
+
+  glic_button()->ExecuteCommand(
+      TabStripGlicButton::kRecordReplayToggleCommandId, ui::EF_NONE);
+  EXPECT_FALSE(service->is_recording());
 }
 
 IN_PROC_BROWSER_TEST_F(GlicButtonTest, TooltipAndA11yTextForOpening) {
@@ -587,6 +691,201 @@ IN_PROC_BROWSER_TEST_F(ToolbarGlicActivityHubTest,
   state.secondary_action = GlicSplitButtonUiState::SecondaryAction::kNone;
   UpdateGlicSplitButtonUi(state);
   EXPECT_FALSE(secondary_button->GetVisible());
+}
+
+class TabStripGlicButtonAgentsTest : public InProcessBrowserTest {
+ public:
+  TabStripGlicButtonAgentsTest()
+      : glic_test_env_({}, GetEnabledFeatures(), GetDisabledFeatures()) {}
+
+ protected:
+  TabStripGlicButton* glic_button() {
+    return views::AsViewClass<TabStripGlicButton>(
+        GlicButtonInterface::FromBrowser(browser()));
+  }
+
+ private:
+  static std::vector<base::test::FeatureRef> GetEnabledFeatures() {
+    std::vector<base::test::FeatureRef> enabled =
+        GetDefaultEnabledGlicTestFeatures();
+    enabled.push_back(features::kAgents);
+    return enabled;
+  }
+
+  static std::vector<base::test::FeatureRef> GetDisabledFeatures() {
+    std::vector<base::test::FeatureRef> disabled =
+        GetDefaultDisabledGlicTestFeatures();
+    disabled.push_back(features::kGlicHorizontalTabToolbarButton);
+    return disabled;
+  }
+
+  GlicTestEnvironment glic_test_env_;
+};
+
+IN_PROC_BROWSER_TEST_F(TabStripGlicButtonAgentsTest,
+                       IconOnlyAndShapedLikeTabSearchButton) {
+  TabStripGlicButton* button = glic_button();
+  ASSERT_TRUE(button);
+  views::test::RunScheduledLayout(
+      BrowserView::GetBrowserViewForBrowser(browser()));
+
+  EXPECT_TRUE(button->GetText().empty());
+  EXPECT_EQ(button->GetContentsBounds().size(),
+            TabStripControlButton::kButtonSize);
+  EXPECT_EQ(button->GetLeftCornerRadius(), 10);
+  EXPECT_EQ(button->GetRightCornerRadius(), 10);
+  EXPECT_EQ(button->GetViewAccessibility().GetCachedName(),
+            l10n_util::GetStringUTF16(IDS_GLIC_TAB_STRIP_BUTTON_TOOLTIP));
+}
+
+class ToolbarGlicButtonAgentsTest : public InProcessBrowserTest {
+ public:
+  ToolbarGlicButtonAgentsTest()
+      : glic_test_env_({}, GetEnabledFeatures(), GetDisabledFeatures()) {}
+
+ protected:
+  ToolbarGlicButton* glic_button() {
+    return views::AsViewClass<ToolbarGlicButton>(
+        GlicButtonInterface::FromBrowser(browser()));
+  }
+
+ private:
+  static std::vector<base::test::FeatureRef> GetEnabledFeatures() {
+    std::vector<base::test::FeatureRef> enabled =
+        GetDefaultEnabledGlicTestFeatures();
+    enabled.push_back(features::kGlicHorizontalTabToolbarButton);
+    enabled.push_back(features::kAgents);
+    return enabled;
+  }
+
+  static std::vector<base::test::FeatureRef> GetDisabledFeatures() {
+    std::vector<base::test::FeatureRef> disabled =
+        GetDefaultDisabledGlicTestFeatures();
+    disabled.push_back(features::kWebUIGlicButton);
+    disabled.push_back(features::kWebUIToolbar);
+    return disabled;
+  }
+
+  GlicTestEnvironment glic_test_env_;
+};
+
+IN_PROC_BROWSER_TEST_F(ToolbarGlicButtonAgentsTest,
+                       IconOnlyByDefaultAndExpandsForNudge) {
+  auto disable_rich_animations =
+      gfx::AnimationTestApi::SetRichAnimationRenderMode(
+          gfx::Animation::RichAnimationRenderMode::FORCE_DISABLED);
+  gfx::ScopedAnimationDurationScaleMode disable_animations(
+      gfx::ScopedAnimationDurationScaleMode::ZERO_DURATION);
+  ToolbarGlicButton* button = glic_button();
+  ASSERT_TRUE(button);
+  views::test::RunScheduledLayout(
+      BrowserView::GetBrowserViewForBrowser(browser()));
+
+  const int toolbar_button_height =
+      GetLayoutConstant(LayoutConstant::kToolbarButtonHeight);
+  EXPECT_TRUE(button->GetText().empty());
+  EXPECT_EQ(button->GetPreferredSize(),
+            gfx::Size(toolbar_button_height, toolbar_button_height));
+  EXPECT_EQ(button->size(),
+            gfx::Size(toolbar_button_height, toolbar_button_height));
+  EXPECT_EQ(button->GetRoundedCornerRadius(), toolbar_button_height / 2);
+
+  // Accessible name stays populated when toggling open/closed.
+  button->SetGlicPanelIsOpen(true);
+  EXPECT_EQ(button->GetViewAccessibility().GetCachedName(),
+            l10n_util::GetStringUTF16(IDS_GLIC_TAB_STRIP_BUTTON_TOOLTIP_CLOSE));
+  button->SetGlicPanelIsOpen(false);
+  EXPECT_EQ(button->GetViewAccessibility().GetCachedName(),
+            l10n_util::GetStringUTF16(IDS_GLIC_TAB_STRIP_BUTTON_TOOLTIP));
+
+  // Showing a contextual nudge expands the toolbar button and hiding it
+  // returns to icon-only square dimensions.
+  button->SetNudgeLabel("Ask about this page");
+  button->SetIsShowingNudge(true);
+  views::test::RunScheduledLayout(
+      BrowserView::GetBrowserViewForBrowser(browser()));
+  EXPECT_TRUE(button->GetIsShowingNudge());
+  EXPECT_EQ(button->GetText(), u"Ask about this page");
+  const int first_nudge_width = button->GetPreferredSize().width();
+  EXPECT_GT(first_nudge_width, toolbar_button_height);
+  EXPECT_EQ(button->size().width(), first_nudge_width);
+
+  // Updating the nudge text while already nudging keeps the expanded width
+  // accurate (including label side spacing).
+  button->SetNudgeLabel("Ask about this page");
+  EXPECT_EQ(button->GetPreferredSize().width(), first_nudge_width);
+
+  // Snapping a nudging button to its icon-only minimum hides the label;
+  // widening restores it.
+  views::Label* label = nullptr;
+  for (views::View* child : button->children()) {
+    if (auto* child_label = views::AsViewClass<views::Label>(child)) {
+      label = child_label;
+      break;
+    }
+  }
+  ASSERT_TRUE(label);
+  EXPECT_TRUE(label->GetVisible());
+  button->SetSize(gfx::Size(toolbar_button_height, toolbar_button_height));
+  EXPECT_FALSE(label->GetVisible());
+  button->SetSize(gfx::Size(first_nudge_width, toolbar_button_height));
+  EXPECT_TRUE(label->GetVisible());
+
+  button->SetIsShowingNudge(false);
+  views::test::RunScheduledLayout(
+      BrowserView::GetBrowserViewForBrowser(browser()));
+  EXPECT_FALSE(button->GetIsShowingNudge());
+  EXPECT_TRUE(button->GetText().empty());
+  EXPECT_FALSE(label->GetVisible());
+  EXPECT_EQ(button->GetPreferredSize(),
+            gfx::Size(toolbar_button_height, toolbar_button_height));
+  EXPECT_EQ(button->size(),
+            gfx::Size(toolbar_button_height, toolbar_button_height));
+
+  // Triggering a second nudge after hiding (with animations disabled) still
+  // expands to the full nudge width rather than subtracting stale label bounds.
+  button->SetNudgeLabel("Ask about this page");
+  button->SetIsShowingNudge(true);
+  views::test::RunScheduledLayout(
+      BrowserView::GetBrowserViewForBrowser(browser()));
+  EXPECT_TRUE(button->GetIsShowingNudge());
+  EXPECT_EQ(button->GetText(), u"Ask about this page");
+  EXPECT_EQ(button->GetPreferredSize().width(), first_nudge_width);
+  EXPECT_EQ(button->size().width(), first_nudge_width);
+
+  button->SetIsShowingNudge(false);
+  views::test::RunScheduledLayout(
+      BrowserView::GetBrowserViewForBrowser(browser()));
+  EXPECT_FALSE(button->GetIsShowingNudge());
+  EXPECT_TRUE(button->GetText().empty());
+  EXPECT_EQ(button->GetPreferredSize(),
+            gfx::Size(toolbar_button_height, toolbar_button_height));
+
+  // Collapse()/Expand() (e.g. split secondary button) keeps the icon-only
+  // width instead of expanding to kCollapsedWidth (41px).
+  button->Collapse();
+  views::test::RunScheduledLayout(
+      BrowserView::GetBrowserViewForBrowser(browser()));
+  EXPECT_TRUE(button->GetText().empty());
+  EXPECT_EQ(button->GetPreferredSize(),
+            gfx::Size(toolbar_button_height, toolbar_button_height));
+
+  button->SetIsSplit(true);
+  views::test::RunScheduledLayout(
+      BrowserView::GetBrowserViewForBrowser(browser()));
+  const int split_width = button->GetPreferredSize().width();
+  EXPECT_LT(split_width, 41);
+  EXPECT_GT(split_width, toolbar_button_height);
+
+  button->Expand();
+  button->SetIsSplit(false);
+  views::test::RunScheduledLayout(
+      BrowserView::GetBrowserViewForBrowser(browser()));
+  EXPECT_TRUE(button->GetText().empty());
+  EXPECT_EQ(button->GetPreferredSize(),
+            gfx::Size(toolbar_button_height, toolbar_button_height));
+  EXPECT_EQ(button->size(),
+            gfx::Size(toolbar_button_height, toolbar_button_height));
 }
 
 }  // namespace

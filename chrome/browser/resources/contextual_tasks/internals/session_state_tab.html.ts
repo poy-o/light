@@ -133,7 +133,7 @@ ${this.webContentsDebugStates_.map(wc => html`
               </span>
             </div>
             <div class="kv-item">
-              <span class="kv-label">TabHandle ↔ SessionID</span>
+              <span class="kv-label">TabHandle &#x2194; SessionID</span>
               <span class="mono-value">
                 ${wc.userDataState.tabIdMappings.length > 0 ?
                     wc.userDataState.tabIdMappings
@@ -218,10 +218,11 @@ ${this.webContentsDebugStates_.map(wc => html`
               <span class="mono-value">
                 ${wc.userDataState.extensionFrames.length > 0 ?
                     wc.userDataState.extensionFrames
-                        .map(
-                            f => `#${f.index}[bound=${
-                                String(f.isPageBound)}, hs=${
-                                String(f.isHandshakeComplete)}]`)
+                        .map(f => {
+                          return `#${f.index}[bound=${
+                              String(f.isPageBound)}, hs=${
+                              String(f.isHandshakeComplete)}]`;
+                        })
                         .join(', ') :
                     'None'}
               </span>
@@ -535,10 +536,11 @@ ${this.webContentsDebugStates_.map(wc => html`
               <span class="mono-value">
                 ${wc.sessionHandleState.urlResources.length > 0 ?
                     wc.sessionHandleState.urlResources
-                        .map(
-                            r => `[${r.resourceType}] tab=${
-                                r.tabId ?? 'N/A'} ctx=${
-                                r.contextId ?? 'N/A'} ${r.title || r.url}`)
+                        .map(r => {
+                          return `[${r.resourceType}] tab=${
+                              r.tabId ?? 'N/A'} ctx=${
+                              r.contextId ?? 'N/A'} ${r.title || r.url}`;
+                        })
                         .join('; ') :
                     '[]'}
               </span>

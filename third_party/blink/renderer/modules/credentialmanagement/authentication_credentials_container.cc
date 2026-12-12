@@ -4,14 +4,17 @@
 
 #include "third_party/blink/renderer/modules/credentialmanagement/authentication_credentials_container.h"
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <utility>
+#include <vector>
 
 #include "base/metrics/histogram_functions.h"
 #include "base/notreached.h"
 #include "base/types/expected.h"
 #include "build/build_config.h"
+#include "device/fido/public/cose_algorithm_bitfield.h"
 #include "device/fido/public/fido_constants.h"
 #include "mojo/public/mojom/base/values.mojom-blink.h"
 #include "services/network/public/cpp/is_potentially_trustworthy.h"
@@ -118,8 +121,6 @@ using mojom::blink::GetAssertionAuthenticatorResponsePtr;
 using mojom::blink::Mediation;
 using mojom::blink::RequestTokenStatus;
 using payments::mojom::blink::PaymentCredentialStorageStatus;
-
-constexpr size_t kMaxLargeBlobSize = 2048;  // 2kb.
 
 void RecordWebAuthnCspMetric(ExecutionContext* context,
                              const String& rp_id,
@@ -702,10 +703,13 @@ void OnMakePublicKeyCredentialComplete(
         ConvertTo<blink::AuthenticationExtensionsPaymentOutputs*>(
             credential->payment));
   }
-  if (credential->cmtg_key) {
-    extension_outputs->setCmtgKey(
-        ConvertTo<blink::AuthenticationExtensionsCmtgKeyOutputs*>(
-            std::move(credential->cmtg_key)));
+  if (credential->cmtg_keys) {
+    HeapVector<Member<AuthenticationExtensionsCmtgKeyOutputs>> keys;
+    for (const auto& cmtg_key : *credential->cmtg_keys) {
+      keys.push_back(
+          ConvertTo<blink::AuthenticationExtensionsCmtgKeyOutputs*>(cmtg_key));
+    }
+    extension_outputs->setCmtgKeys(std::move(keys));
   }
   if (credential->echo_prf) {
     auto* prf_outputs = AuthenticationExtensionsPRFOutputs::Create();
@@ -1143,6 +1147,23 @@ void LogResidentKeyRequirement(PublicKeyCredentialCreationOptions* public_key) {
       GetResidentKeyRequirementForLogging(public_key));
 }
 
+void LogRelyingPartySupportedAlgorithms(
+    ScriptState* script_state,
+    const PublicKeyCredentialCreationOptions& public_key) {
+  std::vector<int32_t> algorithms;
+  for (const auto& param : public_key.pubKeyCredParams()) {
+    if (param->type() == "public-key") {
+      algorithms.push_back(param->alg());
+    }
+  }
+  base::UmaHistogramSparse(
+      "WebAuthentication.MakeCredential."
+      "RelyingPartySupportedAlgorithmsBitfield",
+      device::CoseAlgorithmsToBitfield(algorithms));
+  CredentialMetrics::From(script_state)
+      .RecordRelyingPartySupportedAlgorithms(algorithms);
+}
+
 bool HasCredentialTypeInRequest(const CredentialRequestOptions* options) {
   return options->hasFederated() || options->hasIdentity() ||
          options->password() || options->hasOtp() || options->hasPublicKey() ||
@@ -1245,7 +1266,7 @@ void RecordCreateExtensionsUseCounters(
   if (extensions.hasPrf()) {
     UseCounter::Count(context, WebFeature::kWebAuthnPrfRegisterExtension);
   }
-  if (extensions.hasCmtgKey()) {
+  if (extensions.hasCmtgKeys()) {
     UseCounter::Count(context, WebFeature::kWebAuthnCmtgKeyRegisterExtension);
   }
   if (extensions.hasRemoteDesktopClientOverride()) {
@@ -1278,7 +1299,7 @@ void RecordGetExtensionsUseCounters(
   if (extensions.hasPrf()) {
     UseCounter::Count(context, WebFeature::kWebAuthnPrfGetExtension);
   }
-  if (extensions.hasCmtgKey() && extensions.cmtgKey()) {
+  if (extensions.hasCmtgKeys() && extensions.cmtgKeys()) {
     UseCounter::Count(context, WebFeature::kWebAuthnCmtgKeyGetExtension);
   }
   if (extensions.hasRemoteDesktopClientOverride()) {
@@ -1477,6 +1498,10 @@ DOMException* AuthenticatorStatusToDOMException(
           DOMExceptionCode::kOperationError,
           "crossDeviceFallbackUrl: The authenticator processed the fallback "
           "URL.");
+    case AuthenticatorStatus::NOT_ALLOWED_IN_FRAME_CONTEXT:
+      return MakeGarbageCollected<DOMException>(
+          DOMExceptionCode::kNotAllowedError,
+          "WebAuthn is not allowed in this browsing context.");
   }
   return nullptr;
 }
@@ -2102,6 +2127,7 @@ AuthenticationCredentialsContainer::create(
   RecordWebAuthnCspMetric(context, mojo_options->relying_party->id, "Create");
 
   LogResidentKeyRequirement(options->publicKey());
+  LogRelyingPartySupportedAlgorithms(script_state, *options->publicKey());
 
   auto* authenticator =
       CredentialManagerProxy::From(script_state)->Authenticator();
@@ -2343,7 +2369,7 @@ void AuthenticationCredentialsContainer::ForwardRequestToAuthenticator(
           const size_t write_size = AsSpan<SharedBufferPolicy::kDisallow>(
                                         *extensions->largeBlob()->write())
                                         .size();
-          if (write_size > kMaxLargeBlobSize) {
+          if (write_size > mojom::blink::kMaxLargeBlobWriteSize) {
             resolver->Reject(MakeGarbageCollected<DOMException>(
                 DOMExceptionCode::kNotSupportedError,
                 "The 'largeBlob' extension's 'write' parameter exceeds the "

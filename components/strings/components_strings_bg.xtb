@@ -138,7 +138,6 @@
 <translation id="1227224963052638717">Неизвестно правило.</translation>
 <translation id="1227677022489889280">Посочете причина за преместването (задължително)</translation>
 <translation id="1228893227497259893">Грешен идентификатор на обект</translation>
-<translation id="122989279399348496">Докато сте влезли в профила си, <ph name="DOMAIN" /> може да потвърждава <ph name="EMAIL" /> в поддържаните сайтове, за да не се налага да проверявате входящата си поща</translation>
 <translation id="1230244617745022071"><ph name="SOURCE" /> (автоматично установено)</translation>
 <translation id="1232569758102978740">Неозаглавен</translation>
 <translation id="1234539281285007945">Полето „<ph name="FIELD_1" />“ е задължително</translation>
@@ -204,7 +203,6 @@
 <ph name="LIST_ITEM" />доставчика ви на интернет услуги.
 <ph name="END_LIST" /></translation>
 <translation id="133753543318803399">Държава на издаване</translation>
-<translation id="1337692097987160377">Споделяне на този раздел</translation>
 <translation id="1339601241726513588">Домейн за записване:</translation>
 <translation id="1340482604681802745">Адрес за вземане</translation>
 <translation id="1343830902827845050">Вход в Chrome</translation>
@@ -547,7 +545,6 @@
 <translation id="1919367280705858090">Получаване на помощ за конкретно съобщение за грешка</translation>
 <translation id="1919526244108283799">400 x 600 мм</translation>
 <translation id="192020519938775529">{COUNT,plural, =0{Няма}=1{1 сайт}other{# сайта}}</translation>
-<translation id="192095259937375524">Бутон за споделяне на раздела. Активирайте, за да споделите този раздел чрез изпращане на връзка, създаване на QR код, предаване и др.</translation>
 <translation id="1924727005275031552">Нов</translation>
 <translation id="1927930548546198515">Chrome записва как използвате функцията, например заявките и поведението ви, когато приемате или пренебрегвате предложения</translation>
 <translation id="1932098463447129402">Не преди</translation>
@@ -861,6 +858,7 @@
 <translation id="2413528052993050574">Сървърът не можа да докаже, че е <ph name="DOMAIN" />; възможно е сертификатът му за сигурност да е оттеглен. Това може да се дължи на неправилно конфигуриране или на прихващане на връзката ви от атакуващ.</translation>
 <translation id="2414676293664737497">Markdown</translation>
 <translation id="2414886740292270097">Тъмно</translation>
+<translation id="2425492359998362660">Без подпис</translation>
 <translation id="2429702686644080813">Влезте в профила си, за да запазите видеоклипа си</translation>
 <translation id="2429716554270894715">Текстил (водоустойчив)</translation>
 <translation id="2436186046335138073">Да се разреши ли на <ph name="HANDLER_HOSTNAME" /> да отваря всички връзки от типа „<ph name="PROTOCOL" />“?</translation>
@@ -1024,6 +1022,7 @@
 <translation id="2679659833697380">Информацията ви се запазва на устройството ви</translation>
 <translation id="2683195745483370038">Намерени са други резултати</translation>
 <translation id="2686919536310834199">Изпращане на отзиви за функцията за помощ при писане.</translation>
+<translation id="2687416458665007743">Научете повече и управлявайте в настройките</translation>
 <translation id="2687555958734450033">Напасване</translation>
 <translation id="2688186765492306706">500 x 760 мм</translation>
 <translation id="2688969097326701645">Да, продължаване</translation>
@@ -1174,6 +1173,7 @@
 <translation id="2962073860865348475">12 x 18 инча</translation>
 <translation id="2965779286557330949">Само още няколко секунди...</translation>
 <translation id="2967098518029543669">запазете я в профила си в Google</translation>
+<translation id="2970246374182665350">Докато сте влезли в профила си, <ph name="DOMAIN" /> може да потвърждава <ph name="EMAIL" /> в поддържаните сайтове, за да не се налага да проверявате входящата си поща. <ph name="SETTINGS_LINK" /></translation>
 <translation id="2972581237482394796">&amp;Възстановяване</translation>
 <translation id="2974468223369775963">Този IBAN номер не бе запазен в профила ви в Google. Вместо това е запазен в Chrome на това устройство. Chrome ще ви попита отново следващия път, когато използвате този IBAN номер.</translation>
 <translation id="297667759942911166">Сътрудничество в групи раздели</translation>
@@ -1312,7 +1312,6 @@
 <translation id="3196374699162453920">Код на резервацията</translation>
 <translation id="3196902089458890316">Винаги ли да се споделят подходящите раздели за по-добри отговори?</translation>
 <translation id="3197136577151645743">Може да поиска разрешение да разпознава кога използвате устройството активно</translation>
-<translation id="3201749168732432347">Оферти и карти за лоялност</translation>
 <translation id="3202497928925179914"><ph name="MANAGE_SYNC_FOCUSED_FRIENDLY_MATCH_TEXT" />. Натиснете Tab и след това Enter, за да управлявате данните, които да се синхронизират, от настройките на Chrome</translation>
 <translation id="3203025201812691413">URL адресът трябва да се попълни</translation>
 <translation id="320323717674993345">Анулиране на плащането</translation>
@@ -2104,7 +2103,6 @@
 <translation id="447665707681730621"><ph name="BUBBLE_MESSAGE" />. <ph name="LEARN_MORE_TEXT" /></translation>
 <translation id="4477350412780666475">Следващ запис</translation>
 <translation id="4480760608050410381">Видеоклип във формат MP4</translation>
-<translation id="4487815908577379452">Попълване на оферти и карти за лоялност</translation>
 <translation id="4489023393592172404">Плик Kaku 4</translation>
 <translation id="4489977488133295402">Потвърдете, че сте вие, за да се попълват автоматично начините на плащане</translation>
 <translation id="4490717597759821841">A7</translation>
@@ -2916,6 +2914,7 @@
 <translation id="5841007907672481419">От <ph name="TYPE_1" /></translation>
 <translation id="5843987376989109187">Този език още не се поддържа.
     <ph name="BEGIN_LINK" />Научете повече<ph name="END_LINK" /></translation>
+<translation id="5847430652732393677">Организацията ви наблюдава трафика в мрежата</translation>
 <translation id="5848445080378515710">След като прегледате поръчката си, трябва да влезете в профила си в(ъв) <ph name="BNPL_ISSUER_NAME" /> или да си създадете такъв. Този профил автоматично ще бъде свързан в Google Wallet.</translation>
 <translation id="5848916806551637625">Профилът в Pix ще бъде свързан с(ъс) <ph name="ACCOUNT_EMAIL" />. За да изключите разпознаването на кода за Pix, отворете <ph name="BEGIN_LINK1" />настройките на Chrome<ph name="END_LINK1" />.</translation>
 <translation id="5851548754964597211">Списък с раздели</translation>
@@ -3344,6 +3343,7 @@
 <translation id="654687379535971584"><ph name="ORIGIN" /> – <ph name="DESTINATION" /></translation>
 <translation id="6547208576736763147">Двойно перфориране отляво</translation>
 <translation id="6550245281449521513">Заключването на мишката е забранено</translation>
+<translation id="6550289909915742225">Оферти и награди</translation>
 <translation id="6551737294564628267"><ph name="ATTRIBUTE_NAME" />, ново</translation>
 <translation id="6552244083450538912">Активността ви може да е видима за: уебсайтовете, които посещавате, работодателя или учебното ви заведение и доставчика ви на интернет услуги</translation>
 <translation id="6552566579578780089">Плащания</translation>
@@ -3832,7 +3832,6 @@
 <translation id="7399616692258236448">Заявките за местоположение се блокират автоматично за всички сайтове освен за онези, за които ги разрешите</translation>
 <translation id="7400418766976504921">URL адрес</translation>
 <translation id="7402375256128852434">Добавяне на скорошни раздели</translation>
-<translation id="7403392780200267761">Споделяне на този раздел чрез изпращане на връзката, създаване на QR код, предаване и др.</translation>
 <translation id="7403591733719184120">Устройството ви <ph name="DEVICE_NAME" /> е управлявано</translation>
 <translation id="7404785524901232736">{NUM_SOURCES,plural, =1{Предложението бе премахнато. Оригиналният източник няма да бъде изтрит.}other{Предложението бе премахнато. Оригиналните източници няма да бъдат изтрити.}}</translation>
 <translation id="7405878640835614059">От <ph name="ENROLLMENT_DOMAIN" /> са инсталирали приложения за допълнителни функции. Приложенията имат достъп до част от данните ви.</translation>
@@ -4635,6 +4634,7 @@
 <translation id="8755125092386286553">A4 x 9</translation>
 <translation id="875657606603537618">вградено съдържание</translation>
 <translation id="8757526089434340176">Има налична оферта от Google Pay</translation>
+<translation id="8757610766390556726">Попълване на оферти и награди</translation>
 <translation id="8758529215314160755">Можете да редактирате името си <ph name="BEGIN_LINK" />в профила си в Google<ph name="END_LINK" /> <ph name="ACCOUNT" />.</translation>
 <translation id="8759274551635299824">Тази карта е изтекла</translation>
 <translation id="87601671197631245">Този сайт използва остаряла конфигурация за сигурност, която може да разкрие информацията ви (например пароли, съобщения или кредитни карти) при изпращането ѝ до него.</translation>
@@ -4785,7 +4785,6 @@
 <translation id="901834265349196618">имейл</translation>
 <translation id="90196294733273307">Показан бе диалогов прозорец с данни за кредитна карта</translation>
 <translation id="9020742383383852663">A8</translation>
-<translation id="9021429684248523859"><ph name="SHARE_THIS_PAGE_FOCUSED_FRIENDLY_MATCH_TEXT" />. Натиснете Tab и след това Enter, за да споделите този раздел чрез изпращане на връзката, създаване на QR код, предаване и др.</translation>
 <translation id="902590795160480390">PDF файлът се зарежда</translation>
 <translation id="9026253329950610248">Google Сайтове</translation>
 <translation id="9027020981272345766">Изпробване на Chrome Enterprise Core</translation>

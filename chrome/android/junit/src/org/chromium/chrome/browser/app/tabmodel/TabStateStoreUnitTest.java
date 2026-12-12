@@ -35,9 +35,9 @@ import org.chromium.base.Callback;
 import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.SettableNullableObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
-import org.chromium.chrome.browser.crypto.CipherFactory;
 import org.chromium.chrome.browser.price_tracking.PriceTrackingFeatures;
 import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.session_crypto.SessionStateCryptor;
 import org.chromium.chrome.browser.tab.MockTab;
 import org.chromium.chrome.browser.tab.ScopedStorageBatch;
 import org.chromium.chrome.browser.tab.StorageLoadWarningCode;
@@ -85,7 +85,7 @@ public class TabStateStoreUnitTest {
     @Mock private TabCreator mTabCreator;
     @Mock private TabPersistencePolicy mTabPersistencePolicy;
     @Mock private PersistentStoreMigrationManager mMigrationManager;
-    @Mock private CipherFactory mCipherFactory;
+    @Mock private SessionStateCryptor mSessionStateCryptor;
     @Mock private TabStateStorageService mTabStateStorageService;
     @Mock private ScopedStorageBatch mScopedStorageBatch;
     @Mock private TabPersistentStoreObserver mObserver;
@@ -128,7 +128,7 @@ public class TabStateStoreUnitTest {
                         mTabCreatorManager,
                         mTabPersistencePolicy,
                         mMigrationManager,
-                        mCipherFactory,
+                        mSessionStateCryptor,
                         mTabCountTracker,
                         mModelTrackingOrchestratorFactory,
                         mActiveTabCacheFactory,
@@ -136,6 +136,34 @@ public class TabStateStoreUnitTest {
                         /* isFromRecreating= */ false);
         mTabStateStore.addObserver(mObserver);
         when(mMigrationManager.shouldRazeStoreForWindow(false)).thenReturn(false);
+    }
+
+    private void loadAndRestoreNonAuthoritativeStore() {
+        createNonAuthoritativeStore();
+        mTabStateStore.onNativeLibraryReady();
+        when(mSessionStateCryptor.getKeyForTabStateStorage()).thenReturn(new byte[1]);
+        clearInvocations(
+                mMigrationManager,
+                mModelTrackingOrchestrator,
+                mTabStateStorageService,
+                mScopedStorageBatch,
+                mTabCountTracker,
+                mActiveTabCache);
+
+        mTabStateStore.loadState(
+                /* ignoreIncognitoFiles= */ false, /* ignoreRegularFiles= */ false);
+
+        verify(mTabStateStorageService, times(2))
+                .loadAllData(eq(WINDOW_TAG), anyBoolean(), mCallbackCaptor.capture());
+
+        List<Callback<StorageLoadedData>> callbacks = mCallbackCaptor.getAllValues();
+        callbacks.get(0).onResult(mRegularData);
+        callbacks.get(1).onResult(mIncognitoData);
+
+        verify(mObserver).onInitialized(0);
+
+        mTabStateStore.restoreTabs(true);
+        ShadowLooper.runUiThreadTasks();
     }
 
     @Before
@@ -160,7 +188,7 @@ public class TabStateStoreUnitTest {
                         mTabCreatorManager,
                         mTabPersistencePolicy,
                         mMigrationManager,
-                        mCipherFactory,
+                        mSessionStateCryptor,
                         mTabCountTracker,
                         mModelTrackingOrchestratorFactory,
                         mActiveTabCacheFactory,
@@ -250,8 +278,8 @@ public class TabStateStoreUnitTest {
 
         verify(mModelTrackingOrchestrator).onAuthoritativeStateLoaded();
         verify(mModelTrackingOrchestrator).onRestoreFinished();
-        verify(mTabStateStorageService).clearWindow(WINDOW_TAG);
-        verify(mMigrationManager).onShadowStoreRazed();
+        verify(mTabStateStorageService, never()).clearWindow(any());
+        verify(mMigrationManager, never()).onShadowStoreRazed();
     }
 
     @Test
@@ -271,8 +299,8 @@ public class TabStateStoreUnitTest {
         verify(mObserver).onStateLoaded();
         verify(mModelTrackingOrchestrator).setLoadIncognitoTabsOnStart(false);
         verify(mModelTrackingOrchestrator).onRestoreFinished();
-        verify(mTabStateStorageService).clearWindow(WINDOW_TAG);
-        verify(mMigrationManager).onShadowStoreRazed();
+        verify(mTabStateStorageService, never()).clearWindow(any());
+        verify(mMigrationManager, never()).onShadowStoreRazed();
 
         // A second call is a no-op.
         clearInvocations(
@@ -419,7 +447,7 @@ public class TabStateStoreUnitTest {
                         mTabCreatorManager,
                         mTabPersistencePolicy,
                         mMigrationManager,
-                        mCipherFactory,
+                        mSessionStateCryptor,
                         mTabCountTracker,
                         mModelTrackingOrchestratorFactory,
                         mActiveTabCacheFactory,
@@ -446,7 +474,7 @@ public class TabStateStoreUnitTest {
                         mTabCreatorManager,
                         mTabPersistencePolicy,
                         mMigrationManager,
-                        mCipherFactory,
+                        mSessionStateCryptor,
                         mTabCountTracker,
                         mModelTrackingOrchestratorFactory,
                         mActiveTabCacheFactory,
@@ -473,7 +501,7 @@ public class TabStateStoreUnitTest {
                         mTabCreatorManager,
                         mTabPersistencePolicy,
                         mMigrationManager,
-                        mCipherFactory,
+                        mSessionStateCryptor,
                         mTabCountTracker,
                         mModelTrackingOrchestratorFactory,
                         mActiveTabCacheFactory,
@@ -500,7 +528,7 @@ public class TabStateStoreUnitTest {
                         mTabCreatorManager,
                         mTabPersistencePolicy,
                         mMigrationManager,
-                        mCipherFactory,
+                        mSessionStateCryptor,
                         mTabCountTracker,
                         mModelTrackingOrchestratorFactory,
                         mActiveTabCacheFactory,
@@ -520,7 +548,7 @@ public class TabStateStoreUnitTest {
     @Test
     public void testOnNativeLibraryReady_withKey() {
         byte[] key = new byte[] {1, 2, 3};
-        when(mCipherFactory.getKeyForTabStateStorage()).thenReturn(key);
+        when(mSessionStateCryptor.getKeyForTabStateStorage()).thenReturn(key);
 
         mTabStateStore.onNativeLibraryReady();
 
@@ -533,7 +561,7 @@ public class TabStateStoreUnitTest {
     public void testOnNativeLibraryReady_generatesKey() {
         mTabStateStore.onNativeLibraryReady();
         byte[] newKey = new byte[] {4, 5, 6};
-        when(mCipherFactory.getKeyForTabStateStorage()).thenReturn(null);
+        when(mSessionStateCryptor.getKeyForTabStateStorage()).thenReturn(null);
         when(mTabStateStorageService.generateKey(WINDOW_TAG)).thenReturn(newKey);
 
         mTabStateStore =
@@ -544,7 +572,7 @@ public class TabStateStoreUnitTest {
                         mTabCreatorManager,
                         mTabPersistencePolicy,
                         mMigrationManager,
-                        mCipherFactory,
+                        mSessionStateCryptor,
                         mTabCountTracker,
                         mModelTrackingOrchestratorFactory,
                         mActiveTabCacheFactory,
@@ -552,7 +580,7 @@ public class TabStateStoreUnitTest {
                         /* isFromRecreating= */ false);
         mTabStateStore.onNativeLibraryReady();
 
-        verify(mCipherFactory).setKeyForTabStateStorage(newKey);
+        verify(mSessionStateCryptor).setKeyForTabStateStorage(newKey);
         verify(mTabStateStorageService, never()).setKey(any(), any());
     }
 
@@ -737,7 +765,7 @@ public class TabStateStoreUnitTest {
     public void testLoadAndRestore_Success() {
         mTabStateStore.onNativeLibraryReady();
         Assert.assertFalse(mTabStateStore.hasLoadWarnings());
-        when(mCipherFactory.getKeyForTabStateStorage()).thenReturn(new byte[1]);
+        when(mSessionStateCryptor.getKeyForTabStateStorage()).thenReturn(new byte[1]);
 
         mTabStateStore.loadState(
                 /* ignoreIncognitoFiles= */ false, /* ignoreRegularFiles= */ false);
@@ -766,7 +794,7 @@ public class TabStateStoreUnitTest {
     @Test
     public void testLoadAndRestore_Cancel() {
         mTabStateStore.onNativeLibraryReady();
-        when(mCipherFactory.getKeyForTabStateStorage()).thenReturn(new byte[1]);
+        when(mSessionStateCryptor.getKeyForTabStateStorage()).thenReturn(new byte[1]);
         when(mTabCreatorManager.getTabCreator(anyBoolean())).thenReturn(mTabCreator);
 
         TabState tabState = new TabState();
@@ -793,7 +821,7 @@ public class TabStateStoreUnitTest {
     @Test
     public void testLoadAndRestore_WillCloseAllTabs_CancelsLoading() {
         mTabStateStore.onNativeLibraryReady();
-        when(mCipherFactory.getKeyForTabStateStorage()).thenReturn(new byte[1]);
+        when(mSessionStateCryptor.getKeyForTabStateStorage()).thenReturn(new byte[1]);
         when(mTabCreatorManager.getTabCreator(anyBoolean())).thenReturn(mTabCreator);
 
         TabState tabState = new TabState();
@@ -865,7 +893,7 @@ public class TabStateStoreUnitTest {
                         mTabCreatorManager,
                         mTabPersistencePolicy,
                         mMigrationManager,
-                        mCipherFactory,
+                        mSessionStateCryptor,
                         mTabCountTracker,
                         mModelTrackingOrchestratorFactory,
                         mActiveTabCacheFactory,
@@ -897,9 +925,11 @@ public class TabStateStoreUnitTest {
 
         Assert.assertTrue(mTabStateStore.hasLoadWarnings());
 
-        verify(mTabStateStorageService).clearUnusedNodesForWindow(WINDOW_TAG, false, null);
+        verify(mTabStateStorageService, never())
+                .clearUnusedNodesForWindow(any(), anyBoolean(), any());
         verify(mTabCountTracker).clearTabCount(false);
         verify(mActiveTabCache).clearActiveTab(false);
+        verify(mMigrationManager).onShadowStoreRazed();
         verify(mRegularData).destroy();
     }
 
@@ -913,7 +943,7 @@ public class TabStateStoreUnitTest {
                         mTabCreatorManager,
                         mTabPersistencePolicy,
                         mMigrationManager,
-                        mCipherFactory,
+                        mSessionStateCryptor,
                         mTabCountTracker,
                         mModelTrackingOrchestratorFactory,
                         mActiveTabCacheFactory,
@@ -951,7 +981,7 @@ public class TabStateStoreUnitTest {
     @Test
     public void testTabCountTracker_getRestoredTabCount() {
         mTabStateStore.onNativeLibraryReady();
-        when(mCipherFactory.getKeyForTabStateStorage()).thenReturn(new byte[1]);
+        when(mSessionStateCryptor.getKeyForTabStateStorage()).thenReturn(new byte[1]);
 
         mTabStateStore.loadState(
                 /* ignoreIncognitoFiles= */ false, /* ignoreRegularFiles= */ false);
@@ -963,7 +993,7 @@ public class TabStateStoreUnitTest {
     @Test
     public void testTabCountTracker_clearTabCount() {
         mTabStateStore.onNativeLibraryReady();
-        when(mCipherFactory.getKeyForTabStateStorage()).thenReturn(new byte[1]);
+        when(mSessionStateCryptor.getKeyForTabStateStorage()).thenReturn(new byte[1]);
 
         mTabStateStore.loadState(/* ignoreIncognitoFiles= */ true, /* ignoreRegularFiles= */ false);
 
@@ -975,7 +1005,7 @@ public class TabStateStoreUnitTest {
     @Test
     public void testClearCurrentWindowOnRestore_Authoritative() {
         mTabStateStore.onNativeLibraryReady();
-        when(mCipherFactory.getKeyForTabStateStorage()).thenReturn(new byte[1]);
+        when(mSessionStateCryptor.getKeyForTabStateStorage()).thenReturn(new byte[1]);
         reset(
                 mMigrationManager,
                 mModelTrackingOrchestrator,
@@ -1016,44 +1046,7 @@ public class TabStateStoreUnitTest {
 
     @Test
     public void testClearCurrentWindowOnRestore_NonAuthoritative() {
-        mTabStateStore =
-                new TabStateStore(
-                        TabOrchestratorType.TABBED,
-                        mTabModelSelector,
-                        WINDOW_TAG,
-                        mTabCreatorManager,
-                        mTabPersistencePolicy,
-                        mMigrationManager,
-                        mCipherFactory,
-                        mTabCountTracker,
-                        mModelTrackingOrchestratorFactory,
-                        mActiveTabCacheFactory,
-                        /* isAuthoritative= */ false,
-                        /* isFromRecreating= */ false);
-        mTabStateStore.addObserver(mObserver);
-
-        mTabStateStore.onNativeLibraryReady();
-        when(mCipherFactory.getKeyForTabStateStorage()).thenReturn(new byte[1]);
-        reset(
-                mMigrationManager,
-                mModelTrackingOrchestrator,
-                mTabStateStorageService,
-                mTabCountTracker);
-
-        mTabStateStore.loadState(
-                /* ignoreIncognitoFiles= */ false, /* ignoreRegularFiles= */ false);
-
-        verify(mTabStateStorageService, times(2))
-                .loadAllData(eq(WINDOW_TAG), anyBoolean(), mCallbackCaptor.capture());
-
-        List<Callback<StorageLoadedData>> callbacks = mCallbackCaptor.getAllValues();
-        callbacks.get(0).onResult(mRegularData);
-        callbacks.get(1).onResult(mIncognitoData);
-
-        verify(mObserver).onInitialized(0);
-
-        mTabStateStore.restoreTabs(true);
-        ShadowLooper.runUiThreadTasks();
+        loadAndRestoreNonAuthoritativeStore();
 
         verify(mObserver).onStateLoaded();
         verify(mModelTrackingOrchestrator, never()).onRestoreFinished();
@@ -1064,16 +1057,42 @@ public class TabStateStoreUnitTest {
 
         when(mModelTrackingOrchestrator.isSynchronizerPresent(false)).thenReturn(true);
         when(mRegularTabModel.getCount()).thenReturn(2);
+        mRegularTabSupplier.set(createMockTabWithParentCollection(1, mProfile));
+        clearInvocations(mTabStateStorageService, mScopedStorageBatch, mModelTrackingOrchestrator);
 
         mTabStateStore.onAuthoritativeStateLoaded();
 
+        InOrder inOrder =
+                inOrder(mTabStateStorageService, mScopedStorageBatch, mModelTrackingOrchestrator);
+        inOrder.verify(mTabStateStorageService).createBatch();
+        inOrder.verify(mModelTrackingOrchestrator).onRestoreFinished();
+        inOrder.verify(mTabStateStorageService).clearUnusedNodesForWindow(WINDOW_TAG, true, null);
+        inOrder.verify(mScopedStorageBatch).close();
+
         verify(mModelTrackingOrchestrator).onAuthoritativeStateLoaded();
-        verify(mModelTrackingOrchestrator).onRestoreFinished();
-        verify(mTabStateStorageService).clearWindow(WINDOW_TAG);
-        verify(mTabCountTracker).clearCurrentWindow();
-        verify(mActiveTabCache).clearCurrentWindow();
-        verify(mMigrationManager).onShadowStoreRazed();
+        verify(mTabStateStorageService, never()).clearWindow(WINDOW_TAG);
+        verify(mMigrationManager, never()).onShadowStoreRazed();
         verify(mTabCountTracker).updateTabCount(false, 2);
+        verify(mActiveTabCache, never()).clearActiveTab(false);
+        verify(mTabCountTracker).clearTabCount(true);
+        verify(mActiveTabCache).clearActiveTab(true);
+    }
+
+    @Test
+    public void testShadowCatchUp_ZeroTabsClearsActiveTabCache() {
+        loadAndRestoreNonAuthoritativeStore();
+
+        when(mModelTrackingOrchestrator.isSynchronizerPresent(false)).thenReturn(true);
+        when(mRegularTabModel.getCount()).thenReturn(0);
+        mRegularTabSupplier.set(null);
+
+        mTabStateStore.onAuthoritativeStateLoaded();
+
+        verify(mTabCountTracker).updateTabCount(false, 0);
+        verify(mActiveTabCache).clearActiveTab(false);
+        verify(mTabStateStorageService).clearUnusedNodesForWindow(WINDOW_TAG, true, null);
+        verify(mTabCountTracker).clearTabCount(true);
+        verify(mActiveTabCache).clearActiveTab(true);
     }
 
     @Test
@@ -1086,7 +1105,7 @@ public class TabStateStoreUnitTest {
                         mTabCreatorManager,
                         mTabPersistencePolicy,
                         mMigrationManager,
-                        mCipherFactory,
+                        mSessionStateCryptor,
                         mTabCountTracker,
                         mModelTrackingOrchestratorFactory,
                         mActiveTabCacheFactory,
@@ -1095,7 +1114,7 @@ public class TabStateStoreUnitTest {
         mTabStateStore.addObserver(mObserver);
 
         mTabStateStore.onNativeLibraryReady();
-        when(mCipherFactory.getKeyForTabStateStorage()).thenReturn(new byte[1]);
+        when(mSessionStateCryptor.getKeyForTabStateStorage()).thenReturn(new byte[1]);
         reset(
                 mMigrationManager,
                 mModelTrackingOrchestrator,
@@ -1126,10 +1145,14 @@ public class TabStateStoreUnitTest {
 
         verify(mObserver).onStateLoaded();
         verify(mModelTrackingOrchestrator).onRestoreFinished();
-        verify(mTabStateStorageService).clearWindow(WINDOW_TAG);
-        verify(mTabCountTracker).clearCurrentWindow();
-        verify(mActiveTabCache).clearCurrentWindow();
-        verify(mMigrationManager).onShadowStoreRazed();
+        verify(mTabStateStorageService, never()).clearWindow(WINDOW_TAG);
+        verify(mMigrationManager, never()).onShadowStoreRazed();
+        verify(mTabStateStorageService).clearUnusedNodesForWindow(WINDOW_TAG, false, null);
+        verify(mTabStateStorageService).clearUnusedNodesForWindow(WINDOW_TAG, true, null);
+        verify(mTabCountTracker).clearTabCount(false);
+        verify(mTabCountTracker).clearTabCount(true);
+        verify(mActiveTabCache).clearActiveTab(false);
+        verify(mActiveTabCache).clearActiveTab(true);
 
         // restoreTabs() after the cancelled restore must not raze the caught up shadow store.
         clearInvocations(mMigrationManager, mModelTrackingOrchestrator);
@@ -1148,7 +1171,7 @@ public class TabStateStoreUnitTest {
                         mTabCreatorManager,
                         mTabPersistencePolicy,
                         mMigrationManager,
-                        mCipherFactory,
+                        mSessionStateCryptor,
                         mTabCountTracker,
                         mModelTrackingOrchestratorFactory,
                         mActiveTabCacheFactory,
@@ -1157,7 +1180,7 @@ public class TabStateStoreUnitTest {
         mTabStateStore.addObserver(mObserver);
 
         mTabStateStore.onNativeLibraryReady();
-        when(mCipherFactory.getKeyForTabStateStorage()).thenReturn(new byte[1]);
+        when(mSessionStateCryptor.getKeyForTabStateStorage()).thenReturn(new byte[1]);
         when(mTabCreatorManager.getTabCreator(anyBoolean())).thenReturn(mTabCreator);
         reset(
                 mMigrationManager,
@@ -1204,7 +1227,7 @@ public class TabStateStoreUnitTest {
                         mTabCreatorManager,
                         mTabPersistencePolicy,
                         mMigrationManager,
-                        mCipherFactory,
+                        mSessionStateCryptor,
                         mTabCountTracker,
                         mModelTrackingOrchestratorFactory,
                         mActiveTabCacheFactory,
@@ -1213,7 +1236,7 @@ public class TabStateStoreUnitTest {
         mTabStateStore.addObserver(mObserver);
 
         mTabStateStore.onNativeLibraryReady();
-        when(mCipherFactory.getKeyForTabStateStorage()).thenReturn(new byte[1]);
+        when(mSessionStateCryptor.getKeyForTabStateStorage()).thenReturn(new byte[1]);
         when(mTabCreatorManager.getTabCreator(anyBoolean())).thenReturn(mTabCreator);
         reset(
                 mMigrationManager,
@@ -1249,10 +1272,14 @@ public class TabStateStoreUnitTest {
 
         verify(mModelTrackingOrchestrator).onAuthoritativeStateLoaded();
         verify(mModelTrackingOrchestrator).onRestoreFinished();
-        verify(mTabStateStorageService).clearWindow(WINDOW_TAG);
-        verify(mTabCountTracker).clearCurrentWindow();
-        verify(mActiveTabCache).clearCurrentWindow();
-        verify(mMigrationManager).onShadowStoreRazed();
+        verify(mTabStateStorageService, never()).clearWindow(WINDOW_TAG);
+        verify(mMigrationManager, never()).onShadowStoreRazed();
+        verify(mTabStateStorageService).clearUnusedNodesForWindow(WINDOW_TAG, false, null);
+        verify(mTabStateStorageService, times(2)).clearUnusedNodesForWindow(WINDOW_TAG, true, null);
+        verify(mTabCountTracker).clearTabCount(false);
+        verify(mTabCountTracker, times(2)).clearTabCount(true);
+        verify(mActiveTabCache).clearActiveTab(false);
+        verify(mActiveTabCache, times(2)).clearActiveTab(true);
     }
 
     @Test
@@ -1265,7 +1292,7 @@ public class TabStateStoreUnitTest {
                         mTabCreatorManager,
                         mTabPersistencePolicy,
                         mMigrationManager,
-                        mCipherFactory,
+                        mSessionStateCryptor,
                         mTabCountTracker,
                         mModelTrackingOrchestratorFactory,
                         mActiveTabCacheFactory,
@@ -1274,7 +1301,7 @@ public class TabStateStoreUnitTest {
         mTabStateStore.addObserver(mObserver);
 
         mTabStateStore.onNativeLibraryReady();
-        when(mCipherFactory.getKeyForTabStateStorage()).thenReturn(new byte[1]);
+        when(mSessionStateCryptor.getKeyForTabStateStorage()).thenReturn(new byte[1]);
         when(mTabCreatorManager.getTabCreator(anyBoolean())).thenReturn(mTabCreator);
         clearInvocations(
                 mMigrationManager,
@@ -1314,10 +1341,10 @@ public class TabStateStoreUnitTest {
         inOrder.verify(mTabCountTracker).updateTabCount(true, 0);
         inOrder.verify(mObserver).onStateLoaded();
 
-        verify(mTabStateStorageService).clearWindow(WINDOW_TAG);
-        verify(mTabCountTracker).clearCurrentWindow();
-        verify(mActiveTabCache).clearCurrentWindow();
-        verify(mMigrationManager).onShadowStoreRazed();
+        verify(mTabStateStorageService, never()).clearWindow(WINDOW_TAG);
+        verify(mMigrationManager, never()).onShadowStoreRazed();
+        verify(mActiveTabCache).clearActiveTab(false);
+        verify(mActiveTabCache, times(2)).clearActiveTab(true);
     }
 
     @Test
@@ -1344,7 +1371,7 @@ public class TabStateStoreUnitTest {
                         mTabCreatorManager,
                         mTabPersistencePolicy,
                         mMigrationManager,
-                        mCipherFactory,
+                        mSessionStateCryptor,
                         mTabCountTracker,
                         mModelTrackingOrchestratorFactory,
                         mActiveTabCacheFactory,
@@ -1366,7 +1393,7 @@ public class TabStateStoreUnitTest {
     @Test
     public void testLoadState_IgnoreRegular() {
         mTabStateStore.onNativeLibraryReady();
-        when(mCipherFactory.getKeyForTabStateStorage()).thenReturn(new byte[1]);
+        when(mSessionStateCryptor.getKeyForTabStateStorage()).thenReturn(new byte[1]);
 
         mTabStateStore.loadState(/* ignoreIncognitoFiles= */ false, /* ignoreRegularFiles= */ true);
 
@@ -1380,7 +1407,7 @@ public class TabStateStoreUnitTest {
     @Test
     public void testLoadState_NoIgnoreRegular() {
         mTabStateStore.onNativeLibraryReady();
-        when(mCipherFactory.getKeyForTabStateStorage()).thenReturn(new byte[1]);
+        when(mSessionStateCryptor.getKeyForTabStateStorage()).thenReturn(new byte[1]);
 
         mTabStateStore.loadState(
                 /* ignoreIncognitoFiles= */ false, /* ignoreRegularFiles= */ false);
@@ -1394,7 +1421,7 @@ public class TabStateStoreUnitTest {
     @Test
     public void testLoadState_IgnoreIncognito() {
         mTabStateStore.onNativeLibraryReady();
-        when(mCipherFactory.getKeyForTabStateStorage()).thenReturn(new byte[1]);
+        when(mSessionStateCryptor.getKeyForTabStateStorage()).thenReturn(new byte[1]);
 
         mTabStateStore.loadState(/* ignoreIncognitoFiles= */ true, /* ignoreRegularFiles= */ false);
 
@@ -1409,7 +1436,7 @@ public class TabStateStoreUnitTest {
     @Test
     public void testLoadState_LoadIncognito() {
         mTabStateStore.onNativeLibraryReady();
-        when(mCipherFactory.getKeyForTabStateStorage()).thenReturn(new byte[1]);
+        when(mSessionStateCryptor.getKeyForTabStateStorage()).thenReturn(new byte[1]);
 
         mTabStateStore.loadState(
                 /* ignoreIncognitoFiles= */ false, /* ignoreRegularFiles= */ false);
@@ -1422,8 +1449,8 @@ public class TabStateStoreUnitTest {
     }
 
     @Test
-    public void testLoadState_NoCipherFactory() {
-        // Create a new TabStateStore instance without a CipherFactory
+    public void testLoadState_NoSessionStateCryptor() {
+        // Create a new TabStateStore instance without a SessionStateCryptor
         TabStateStore noCipherTabStateStore =
                 new TabStateStore(
                         TabOrchestratorType.TABBED,
@@ -1432,7 +1459,7 @@ public class TabStateStoreUnitTest {
                         mTabCreatorManager,
                         mTabPersistencePolicy,
                         mMigrationManager,
-                        /* cipherFactory= */ null,
+                        /* sessionStateCryptor= */ null,
                         mTabCountTracker,
                         mModelTrackingOrchestratorFactory,
                         mActiveTabCacheFactory,
@@ -1457,36 +1484,35 @@ public class TabStateStoreUnitTest {
         mTabStateStore.onNativeLibraryReady();
         mTabStateStore.clearCurrentWindow();
 
-        verify(mTabStateStorageService).clearWindow(WINDOW_TAG);
-        verify(mTabCountTracker).clearCurrentWindow();
-        verify(mActiveTabCache).clearCurrentWindow();
-        verify(mMigrationManager).onWindowCleared();
+        InOrder inOrder =
+                inOrder(
+                        mMigrationManager,
+                        mTabStateStorageService,
+                        mTabCountTracker,
+                        mActiveTabCache);
+        inOrder.verify(mMigrationManager).onWindowCleared();
+        inOrder.verify(mTabStateStorageService).clearWindow(WINDOW_TAG);
+        inOrder.verify(mTabCountTracker).clearCurrentWindow();
+        inOrder.verify(mActiveTabCache).clearCurrentWindow();
     }
 
     @Test
     public void testClearCurrentWindow_NonAuthoritative() {
-        mTabStateStore =
-                new TabStateStore(
-                        TabOrchestratorType.TABBED,
-                        mTabModelSelector,
-                        WINDOW_TAG,
-                        mTabCreatorManager,
-                        mTabPersistencePolicy,
-                        mMigrationManager,
-                        mCipherFactory,
-                        mTabCountTracker,
-                        mModelTrackingOrchestratorFactory,
-                        mActiveTabCacheFactory,
-                        /* isAuthoritative= */ false,
-                        /* isFromRecreating= */ false);
+        createNonAuthoritativeStore();
 
         mTabStateStore.onNativeLibraryReady();
         mTabStateStore.clearCurrentWindow();
 
-        verify(mTabStateStorageService).clearWindow(WINDOW_TAG);
-        verify(mTabCountTracker).clearCurrentWindow();
-        verify(mActiveTabCache).clearCurrentWindow();
-        verify(mMigrationManager).onShadowStoreRazed();
+        InOrder inOrder =
+                inOrder(
+                        mMigrationManager,
+                        mTabStateStorageService,
+                        mTabCountTracker,
+                        mActiveTabCache);
+        inOrder.verify(mMigrationManager).onShadowStoreRazed();
+        inOrder.verify(mTabStateStorageService).clearWindow(WINDOW_TAG);
+        inOrder.verify(mTabCountTracker).clearCurrentWindow();
+        inOrder.verify(mActiveTabCache).clearCurrentWindow();
     }
 
     @Test
@@ -1531,7 +1557,7 @@ public class TabStateStoreUnitTest {
     @Test
     public void testLoadAndRestore_WillCloseOnlyIncognito_Authoritative() {
         mTabStateStore.onNativeLibraryReady();
-        when(mCipherFactory.getKeyForTabStateStorage()).thenReturn(new byte[1]);
+        when(mSessionStateCryptor.getKeyForTabStateStorage()).thenReturn(new byte[1]);
         when(mTabCreatorManager.getTabCreator(anyBoolean())).thenReturn(mTabCreator);
 
         LoadedTabState regularTab = new LoadedTabState(0, new TabState());
@@ -1571,7 +1597,7 @@ public class TabStateStoreUnitTest {
     public void testLoadAndRestore_WillCloseOnlyIncognito_NonAuthoritative() {
         createNonAuthoritativeStore();
         mTabStateStore.onNativeLibraryReady();
-        when(mCipherFactory.getKeyForTabStateStorage()).thenReturn(new byte[1]);
+        when(mSessionStateCryptor.getKeyForTabStateStorage()).thenReturn(new byte[1]);
         when(mTabCreatorManager.getTabCreator(anyBoolean())).thenReturn(mTabCreator);
 
         LoadedTabState regularTab = new LoadedTabState(0, new TabState());

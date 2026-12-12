@@ -396,11 +396,6 @@ void HTMLSelectElement::SetSuggestedOption(HTMLOptionElement* option) {
   if (option && option->OwnerSelectElement() != this) {
     return;
   }
-  if (IsCanvasOrInCanvasSubtree()) {
-    // Hide suggested values when under canvas, to prevent leaking this
-    // information to javascript.
-    option = nullptr;
-  }
   if (suggested_option_ == option) {
     return;
   }
@@ -409,6 +404,9 @@ void HTMLSelectElement::SetSuggestedOption(HTMLOptionElement* option) {
                           : WebAutofillState::kNotFilled);
 
   select_type_->DidSetSuggestedOption(option);
+  SetNeedsStyleRecalc(
+      kLocalStyleChange,
+      StyleChangeReasonForTracing::Create(style_change_reason::kControlValue));
 }
 
 bool HTMLSelectElement::IsPresentationAttribute(
@@ -730,39 +728,36 @@ void HTMLSelectElement::RecalcListItems() const {
   for (Element* current_element = ElementTraversal::FirstWithin(*this);
        current_element && list_items_.size() < kMaxListItems;) {
     auto* current_html_element = DynamicTo<HTMLElement>(current_element);
-    if (!current_html_element) {
-      current_element = ElementTraversal::Next(*current_element, this);
-      continue;
-    }
-
-    // If there is a nested <select>, then its descendant <option>s belong to
-    // it, not this.
-    if (IsA<HTMLSelectElement>(current_html_element)) {
-      current_element =
-          ElementTraversal::NextSkippingChildren(*current_element, this);
-      continue;
-    }
-
     bool skip_children = false;
-    // If the parser is allowed to have more than just <option>s and
-    // <optgroup>s, then we need to iterate over all descendants.
-    if (auto* current_optgroup =
-            DynamicTo<HTMLOptGroupElement>(*current_html_element)) {
-      if (current_ancestor_optgroup) {
-        // For compat, don't look at descendants of a nested <optgroup>.
+    // Every element must go through the traversal below so that
+    // current_ancestor_optgroup is cleared once its end is reached.
+    if (!current_html_element) {
+      // Not a list item, but HTML descendants can still be.
+    } else if (IsA<HTMLSelectElement>(current_html_element)) {
+      // If there is a nested <select>, then its descendant <option>s belong to
+      // it, not this.
+      skip_children = true;
+    } else {
+      // If the parser is allowed to have more than just <option>s and
+      // <optgroup>s, then we need to iterate over all descendants.
+      if (auto* current_optgroup =
+              DynamicTo<HTMLOptGroupElement>(*current_html_element)) {
+        if (current_ancestor_optgroup) {
+          // For compat, don't look at descendants of a nested <optgroup>.
+          skip_children = true;
+        } else {
+          current_ancestor_optgroup = current_optgroup;
+          list_items_.push_back(current_html_element);
+        }
+      } else if (ShouldIgnoreDescendantsForElementTraversals(
+                     current_html_element)) {
         skip_children = true;
-      } else {
-        current_ancestor_optgroup = current_optgroup;
+      }
+
+      if (IsA<HTMLHRElement>(current_html_element) ||
+          IsA<HTMLOptionElement>(current_html_element)) {
         list_items_.push_back(current_html_element);
       }
-    } else if (ShouldIgnoreDescendantsForElementTraversals(
-                   current_html_element)) {
-      skip_children = true;
-    }
-
-    if (IsA<HTMLHRElement>(current_html_element) ||
-        IsA<HTMLOptionElement>(current_html_element)) {
-      list_items_.push_back(current_html_element);
     }
 
     Element* (*next_element_fn)(const Node&, const Node*) =
@@ -933,27 +928,6 @@ int HTMLSelectElement::SelectedListIndex() const {
     ++index;
   }
   return -1;
-}
-
-void HTMLSelectElement::DidChangeIsInCanvasSubtree(
-    CanvasSubtreePropagation propagation_behavior) {
-  HTMLFormControlElementWithState::DidChangeIsInCanvasSubtree(
-      propagation_behavior);
-  if (IsInCanvasSubtree() && suggested_option_) {
-    // Hide suggested values when under canvas, to prevent leaking this
-    // information to javascript. SetSuggestedOption() updates the user-agent
-    // shadow tree, which is not allowed during slot assignment recalc, so it
-    // runs later in the document lifecycle, before paint.
-    ScheduleClearSuggestedValueForCanvas();
-  }
-}
-
-bool HTMLSelectElement::ClearSuggestedValueForCanvas() {
-  if (!suggested_option_) {
-    return false;
-  }
-  SetSuggestedOption(nullptr);
-  return true;
 }
 
 void HTMLSelectElement::OptionSelectionStateChanged(HTMLOptionElement* option,
@@ -1217,6 +1191,9 @@ void HTMLSelectElement::SelectOptionFromPopoverPickerOrListbox(
       }
     }
     SetNeedsValidityCheck();
+    if (UsesMenuList()) {
+      last_on_change_option_ = SelectedOption();
+    }
     DispatchInputEvent();
     DispatchChangeEvent();
     if (!IsMultiple()) {
@@ -1568,10 +1545,13 @@ void HTMLSelectElement::ChildrenChanged(const ChildrenChange& change) {
     if (IsA<HTMLButtonElement>(change.sibling_changed)) {
       button_changed = true;
     } else if (auto* option =
-                   DynamicTo<HTMLOptionElement>(change.sibling_changed)) {
+                   DynamicTo<HTMLOptionElement>(change.sibling_changed);
+               option && !GetDocument().IsNodeBeingAtomicallyMoved(*option)) {
       // OptionRemoved is normally called in HTMLOptionElement::RemovedFrom,
       // but as a direct child we call OptionRemoved here in order to avoid
-      // https://issues.chromium.org/issues/444330901
+      // https://issues.chromium.org/issues/444330901. For atomic moves,
+      // HTMLOptionElement::RemovedFrom already called OptionRemoved() before
+      // re-insertion.
       OptionRemoved(*option, option);
     }
   } else if (change.type == ChildrenChangeType::kAllChildrenRemoved) {
@@ -1652,17 +1632,19 @@ void HTMLSelectElement::SelectOptionByAccessKey(HTMLOptionElement* option) {
   if (!option || option->OwnerSelectElement() != this)
     return;
   EventQueueScope scope;
-  // If this index is already selected, unselect. otherwise update the
-  // selected index.
-  SelectOptionFlags flags = kDispatchInputAndChangeEventFlag |
-                            (IsMultiple() ? 0 : kDeselectOtherOptionsFlag);
-  if (option->Selected()) {
-    if (UsesMenuList())
-      SelectOption(nullptr, flags);
-    else
+  // https://html.spec.whatwg.org/multipage/interactive-elements.html#option-command
+  // Toggle the option in a select with multiple, otherwise pick it.
+  if (IsMultiple() && UsesMenuList()) {
+    SelectOptionFromPopoverPickerOrListbox(option);
+  } else if (IsMultiple()) {
+    if (option->Selected()) {
       option->SetSelectedState(false);
+    } else {
+      SelectOption(option, kDispatchInputAndChangeEventFlag);
+    }
   } else {
-    SelectOption(option, flags);
+    SelectOption(option,
+                 kDispatchInputAndChangeEventFlag | kDeselectOtherOptionsFlag);
   }
   option->SetDirty(true);
 
@@ -1907,8 +1889,8 @@ void HTMLSelectElement::AttachLayoutTree(AttachContext& context) {
   }
 }
 
-void HTMLSelectElement::DetachLayoutTree(bool performing_reattach) {
-  HTMLFormControlElementWithState::DetachLayoutTree(performing_reattach);
+void HTMLSelectElement::DetachLayoutTree(DetachReason reason) {
+  HTMLFormControlElementWithState::DetachLayoutTree(reason);
   select_type_->DidDetachLayoutTree();
 }
 
@@ -1930,7 +1912,8 @@ void HTMLSelectElement::CloneNonAttributePropertiesFrom(const Element& source,
                                                         NodeCloningData& data) {
   const auto& source_element = static_cast<const HTMLSelectElement&>(source);
   interacted_state_ = source_element.interacted_state_;
-  HTMLFormControlElement::CloneNonAttributePropertiesFrom(source, data);
+  HTMLFormControlElementWithState::CloneNonAttributePropertiesFrom(source,
+                                                                   data);
 }
 
 void HTMLSelectElement::ChangeRendering() {
@@ -2000,7 +1983,8 @@ void HTMLSelectElement::showPicker(ExceptionState& exception_state) {
 
 bool HTMLSelectElement::IsValidBuiltinCommand(HTMLElement& invoker,
                                               CommandEventType command) {
-  bool parent_is_valid = HTMLElement::IsValidBuiltinCommand(invoker, command);
+  bool parent_is_valid =
+      HTMLFormControlElementWithState::IsValidBuiltinCommand(invoker, command);
   if (!RuntimeEnabledFeatures::HTMLCommandActionsV2Enabled()) {
     return parent_is_valid;
   }
@@ -2012,7 +1996,8 @@ bool HTMLSelectElement::HandleCommandInternal(HTMLElement& invoker,
                                               UIEvent* activate_event) {
   CHECK(IsValidBuiltinCommand(invoker, command));
 
-  if (HTMLElement::HandleCommandInternal(invoker, command, activate_event)) {
+  if (HTMLFormControlElementWithState::HandleCommandInternal(invoker, command,
+                                                             activate_event)) {
     return true;
   }
 

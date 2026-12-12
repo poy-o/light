@@ -15,9 +15,9 @@
 #include "base/strings/utf_string_conversions.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/bookmarks/browser/bookmark_node.h"
+#include "components/bookmarks/browser/bookmark_node_iterator.h"
 #include "components/bookmarks/browser/bookmark_utils.h"
 #include "components/power_bookmarks/core/proto/power_bookmark_meta.pb.h"
-#include "ui/base/models/tree_node_iterator.h"
 #include "url/gurl.h"
 
 namespace power_bookmarks {
@@ -93,8 +93,11 @@ bool DoBookmarkTagsContainWords(const std::unique_ptr<PowerBookmarkMeta>& meta,
   for (const std::u16string& word : words) {
     bool found_tag_for_word = false;
     for (const PowerBookmarkMeta_Tag& tag : meta->tags()) {
-      if (base::i18n::StringSearchIgnoringCaseAndAccents(
-              word, base::UTF8ToUTF16(tag.display_name()), nullptr, nullptr)) {
+      // Falls back to symmetric case- and accent-insensitive matching when
+      // `base::i18n::kAsymmetricDiacriticStringSearch` is disabled.
+      if (base::i18n::StringSearch(word, base::UTF8ToUTF16(tag.display_name()),
+                                   base::i18n::StringSearchSensitivity::
+                                       kCaseInsensitiveAsymmetricAccents)) {
         found_tag_for_word = true;
         break;
       }
@@ -222,9 +225,8 @@ std::vector<const bookmarks::BookmarkNode*> GetBookmarksMatchingProperties(
         iterator, model, query, query_words, max_count);
   }
 
-  ui::TreeNodeIterator<const bookmarks::BookmarkNode> iterator(search_folder);
-  return GetBookmarksMatchingPropertiesImpl<
-      ui::TreeNodeIterator<const bookmarks::BookmarkNode>>(
+  bookmarks::BookmarkNodeIterator iterator(search_folder);
+  return GetBookmarksMatchingPropertiesImpl<bookmarks::BookmarkNodeIterator>(
       iterator, model, query, query_words, max_count);
 }
 

@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "base/containers/flat_map.h"
+#include "base/files/file_path.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/location.h"
@@ -50,8 +51,9 @@ class ActivityService final : public update_client::ActivityDataService {
   void GetActiveBits(const std::vector<std::string>& ids,
                      base::OnceCallback<void(const std::set<std::string>&)>
                          callback) const override {
-    // update_client calls this only with the apps in the current update check,
-    // and `ActivityReporterImpl` starts update checks only for active apps.
+    // `update_client` calls this only with the apps in the current update
+    // check, and `ActivityReporterImpl` starts update checks only for active
+    // apps.
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE,
         base::BindOnce(std::move(callback),
@@ -174,24 +176,26 @@ ActivityReporterConfigurator::GetNetworkFetcherFactory() {
 scoped_refptr<update_client::CrxDownloaderFactory>
 ActivityReporterConfigurator::GetCrxDownloaderFactory() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  // Since this module calls with CheckForUpdate only, even if the server
-  // returns an update, update_client should not try to apply it.
+  // Every component that the reporter passes to `update_client` has updates
+  // disabled, so `update_client` never runs a pipeline or asks for a
+  // downloader.
   NOTREACHED();
 }
 
 scoped_refptr<update_client::UnzipperFactory>
 ActivityReporterConfigurator::GetUnzipperFactory() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  // Since this module calls with CheckForUpdate only, even if the server
-  // returns an update, update_client should not try to apply it.
+  // Every component that the reporter passes to `update_client` has updates
+  // disabled, so `update_client` never runs a pipeline or asks for an
+  // unzipper.
   NOTREACHED();
 }
 
 scoped_refptr<update_client::PatcherFactory>
 ActivityReporterConfigurator::GetPatcherFactory() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  // Since this module calls with CheckForUpdate only, even if the server
-  // returns an update, update_client should not try to apply it.
+  // Every component that the reporter passes to `update_client` has updates
+  // disabled, so `update_client` never runs a pipeline or asks for a patcher.
   NOTREACHED();
 }
 
@@ -232,11 +236,12 @@ std::optional<bool> ActivityReporterConfigurator::IsMachineExternallyManaged()
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   policy::PlatformManagementService* service =
       policy::PlatformManagementService::GetInstance();
-  // Use GetManagementAuthorityTrustworthinessForPolicyLoading() instead of
-  // GetManagementAuthorityTrustworthiness(): on Windows, the latter counts
+  // Use `GetManagementAuthorityTrustworthinessForPolicyLoading()` instead of
+  // `GetManagementAuthorityTrustworthiness()`: on Windows, the latter counts
   // per-user Azure AD workplace joins (personal devices with a linked
   // work/school account), whereas this reports machine-level management
-  // (device-level join). >= TRUSTED also excludes LOW-trust local policies.
+  // (device-level join). Requiring trusted or higher management also excludes
+  // low-trust local policies.
   return service &&
          service->GetManagementAuthorityTrustworthinessForPolicyLoading() >=
              policy::ManagementAuthorityTrustworthiness::TRUSTED;
@@ -256,6 +261,12 @@ ActivityReporterConfigurator::GetCrxCache() const {
   return base::MakeRefCounted<update_client::CrxCache>(std::nullopt);
 }
 
+std::optional<base::FilePath>
+ActivityReporterConfigurator::GetDownloadCacheRoot() const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  return std::nullopt;
+}
+
 #if BUILDFLAG(CHROME_FOR_TESTING)
 std::vector<std::string> ActivityReporterConfigurator::GetRequiredComponents()
     const {
@@ -267,8 +278,13 @@ std::vector<std::string> ActivityReporterConfigurator::GetRequiredComponents()
 
 bool ActivityReporterConfigurator::IsConnectionMetered() const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  // activity_reporter won't apply updates, so it does not matter what this
+  // `activity_reporter` won't apply updates, so it does not matter what this
   // returns.
+  return false;
+}
+
+bool ActivityReporterConfigurator::IsVisiblePageLoading() const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   return false;
 }
 

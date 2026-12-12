@@ -14,6 +14,16 @@ with the [`gerrit-cli` skill](/agents/shared/skills/gerrit-cli/SKILL.md). If the
 change is not applied locally and checkout edits are allowed, run
 `git cl patch`.
 
+## Link Directly to Gerrit (Extends Step 4)
+
+Link touched files to Gerrit instead of `file://` using short filenames as link
+text (such as `file.cc:42`, or `dir/file.cc:42` when ambiguous):
+`https://<host>/c/<project>/+/<change>/<patchset>/<path>#<line>` (use `#b<line>`
+for base/deleted lines; omit `#<line>` for whole files). Put these links in the
+review summary and suggested comment headers; keep draft comment bodies free of
+Gerrit or `file://` links. Use plain repo-relative `path:line` for untouched
+files.
+
 ## 6. (Optional) Prototype Architectural Changes
 
 If better architectures or simplifications exist, you can prototype, build, and

@@ -30,7 +30,9 @@
 #include "chrome/test/base/chrome_test_path_utils.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "components/safe_browsing/buildflags.h"
 #include "components/safe_browsing/core/common/safe_browsing_prefs.h"
+#include "content/public/browser/download_manager.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/scoped_accessibility_mode_override.h"
@@ -332,6 +334,7 @@ IN_PROC_BROWSER_TEST_F(DownloadToolbarUIControllerBrowserTest,
       << ", contents: " << contents_bounds.ToString();
 }
 
+#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
 IN_PROC_BROWSER_TEST_F(DownloadToolbarUIControllerBrowserTest,
                        OpenSecurityDialog) {
   // Disable SafeBrowsing and make a download dangerous so that showing the
@@ -352,14 +355,18 @@ IN_PROC_BROWSER_TEST_F(DownloadToolbarUIControllerBrowserTest,
       ui::mojom::WindowOpenDisposition::kNewBackgroundTab,
       ui_test_utils::BROWSER_TEST_NO_WAIT);
   dangerous_observer->WaitForFinished();
-  std::vector<raw_ptr<download::DownloadItem, DanglingUntriaged>>
-      download_items;
-  GetDownloads(browser(), &download_items);
-  ASSERT_EQ(1UL, download_items.size());
+  // Only keep the ContentId around: the DISCARD command below deletes the
+  // download item, so no pointer to it may outlive this scope.
+  offline_items_collection::ContentId content_id;
+  {
+    content::DownloadManager::DownloadVector download_items;
+    GetDownloads(browser(), &download_items);
+    ASSERT_EQ(1UL, download_items.size());
+    content_id =
+        OfflineItemUtils::GetContentIdForDownload(download_items[0].get());
+  }
   PinnedActionTestAccessor::WaitForAnimation(browser());
 
-  offline_items_collection::ContentId content_id =
-      OfflineItemUtils::GetContentIdForDownload(download_items[0].get());
   controller(browser())->OpenSecuritySubpage(content_id);
   EXPECT_EQ(controller(browser())->bubble_contents_for_testing()->VisiblePage(),
             DownloadBubbleContentsView::Page::kSecurity);
@@ -373,6 +380,7 @@ IN_PROC_BROWSER_TEST_F(DownloadToolbarUIControllerBrowserTest,
       ->ProcessSecuritySubpageButtonPress(content_id,
                                           DownloadCommands::Command::DISCARD);
 }
+#endif  // BUILDFLAG(SAFE_BROWSING_AVAILABLE)
 
 IN_PROC_BROWSER_TEST_F(DownloadToolbarUIControllerBrowserTest,
                        ProgressRingVisibleDuringDownload) {

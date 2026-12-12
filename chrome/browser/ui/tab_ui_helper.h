@@ -79,6 +79,17 @@ class TabUIHelper : public tabs::ContentsObservingTabFeature {
   // Returns true if the tab is crashed and false otherwise.
   bool IsCrashed();
 
+  struct DomainData {
+    std::u16string domain;
+    bool is_domain_url = false;
+  };
+
+  // Formats `url` for compact domain display in tab hover cards and split-view
+  // mini toolbars. Returns an empty domain when `should_display_url` is false
+  // or `url` is an NTP URL. `is_domain_url` is true when `domain` is a
+  // formatted URL rather than a localized label or `about:blank`.
+  static DomainData FormatDomain(const GURL& url, bool should_display_url);
+
   bool ShouldDisplayURL();
 
   GURL GetVisibleURL();
@@ -139,6 +150,8 @@ class TabUIHelper : public tabs::ContentsObservingTabFeature {
     ui::ImageModel favicon;
     std::unique_ptr<base::CancelableTaskTracker> favicon_tracker;
   };
+
+  ui::ImageModel GetDefaultFavicon();
 
   void OnGetPendingNavigationFaviconImageResult(
       const favicon_base::FaviconImageResult& result);

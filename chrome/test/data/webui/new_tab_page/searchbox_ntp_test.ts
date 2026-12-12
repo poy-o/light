@@ -1190,7 +1190,98 @@ suite('SearchboxTest', () => {
         assertEquals(0, testProxy.handler.getCallCount('queryAutocomplete'));
       });
 
+  test(
+      'arrow up/down keys reopen dropdown after Escape in multi-line ' +
+          'realbox next',
+      async () => {
+        realbox = await createAndAppendRealbox({
+          multiLineEnabled: true,
+          ntpRealboxNextEnabled: true,
+        });
+
+        // Click realbox to open zero-prefix suggestions.
+        realbox.$.input.inputElement.dispatchEvent(
+            new MouseEvent('mousedown', {button: 0}));
+        await testProxy.handler.whenCalled('queryAutocomplete');
+
+        const matches = [createSearchMatch(), createUrlMatch()];
+        testProxy.callbackRouterRemote.autocompleteResultChanged(
+            createAutocompleteResult({
+              queryId: realbox.activeQueryId,
+              input: '',
+              matches: matches,
+            }));
+        assertTrue(await areMatchesShowing());
+
+        // Press Escape to close the dropdown.
+        const escapeEvent = new KeyboardEvent('keydown', {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          key: 'Escape',
+        });
+        realbox.$.input.inputElement.dispatchEvent(escapeEvent);
+        await microtasksFinished();
+        assertFalse(await areMatchesShowing());
+        testProxy.handler.reset();
+
+        // Pressing ArrowDown on single-line empty input should query
+        // autocomplete and reopen the dropdown.
+        const arrowDownEvent = arrowDown(realbox);
+        assertTrue(arrowDownEvent.defaultPrevented);
+        let args = await testProxy.handler.whenCalled('queryAutocomplete');
+        assertEquals('', args.input);
+        assertTrue(args.isOnFocus);
+
+        testProxy.callbackRouterRemote.autocompleteResultChanged(
+            createAutocompleteResult({
+              queryId: realbox.activeQueryId,
+              input: '',
+              matches: matches,
+            }));
+        assertTrue(await areMatchesShowing());
+
+        // Close again with Escape, then verify ArrowUp also reopens it.
+        realbox.$.input.inputElement.dispatchEvent(
+            new KeyboardEvent('keydown', {
+              bubbles: true,
+              cancelable: true,
+              composed: true,
+              key: 'Escape',
+            }));
+        await microtasksFinished();
+        assertFalse(await areMatchesShowing());
+        testProxy.handler.reset();
+
+        const arrowUpEvent = new KeyboardEvent('keydown', {
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+          key: 'ArrowUp',
+        });
+        realbox.$.input.inputElement.dispatchEvent(arrowUpEvent);
+        assertTrue(arrowUpEvent.defaultPrevented);
+        args = await testProxy.handler.whenCalled('queryAutocomplete');
+        assertEquals('', args.input);
+        assertTrue(args.isOnFocus);
+
+        // Verify genuinely multiline input still suppresses ArrowDown so the
+        // user can navigate lines with the caret.
+        testProxy.handler.reset();
+        realbox.$.input.inputElement.value = 'first line\nsecond line';
+        realbox.$.input.inputElement.dispatchEvent(new InputEvent('input'));
+        await microtasksFinished();
+        testProxy.handler.reset();
+
+        const multilineArrowDown = arrowDown(realbox);
+        await microtasksFinished();
+        assertFalse(multilineArrowDown.defaultPrevented);
+        assertEquals(0, testProxy.handler.getCallCount('queryAutocomplete'));
+      });
+
   test('onOpenDriveUpload_ handles accepted disclaimer', async () => {
+    const iconUrl =
+        'https://drive-thirdparty.googleusercontent.com/16/type/image/png';
     testProxy.handler.setResultFor('getDriveDisclaimerStatus', Promise.resolve({
       status: DriveDisclaimerStatus.kAccepted,
     }));
@@ -1200,8 +1291,7 @@ suite('SearchboxTest', () => {
           token: {high: 1n, low: 1n},
           mimeType: 'image/png',
           fileName: 'file.png',
-          thumbnailUrl: 'thumb',
-          iconUrl: {url: 'icon'},
+          iconUrl,
         }],
         error: null,
       },
@@ -1220,8 +1310,7 @@ suite('SearchboxTest', () => {
     assertEquals(1n, event.detail.files[0].token.low);
     assertEquals('image/png', event.detail.files[0].mimeType);
     assertEquals('file.png', event.detail.files[0].fileName);
-    assertEquals('thumb', event.detail.files[0].thumbnailUrl);
-    assertEquals('icon', event.detail.files[0].iconUrl.url);
+    assertEquals(iconUrl, event.detail.files[0].iconUrl);
     assertEquals(1, testProxy.handler.getCallCount('onDriveUploadClicked'));
   });
 

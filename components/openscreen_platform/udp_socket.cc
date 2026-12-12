@@ -8,6 +8,8 @@
 
 #include "base/containers/span.h"
 #include "base/functional/bind.h"
+#include "base/logging.h"
+#include "base/metrics/histogram_functions.h"
 #include "components/openscreen_platform/network_util.h"
 #include "components/openscreen_platform/socket_factory.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
@@ -143,8 +145,12 @@ void UdpSocket::SendMessage(ByteView data, const IPEndpoint& dest) {
       base::BindOnce(&UdpSocket::SendCallback, weak_ptr_factory_.GetWeakPtr()));
 }
 
-// mojom::UDPSocket doesn't have a concept of DSCP, so this is a noop.
-void UdpSocket::SetDscp(openscreen::UdpSocket::DscpMode state) {}
+void UdpSocket::SetDscp(openscreen::UdpSocket::DscpMode state) {
+  udp_socket_->SetDiffServCodePoint(
+      static_cast<uint8_t>(state),
+      base::BindOnce(&UdpSocket::SetDscpCallback,
+                     weak_ptr_factory_.GetWeakPtr()));
+}
 
 void UdpSocket::OnReceived(
     int32_t net_result,
@@ -201,6 +207,15 @@ void UdpSocket::SendCallback(int32_t result) {
   if (result != net::OK) {
     client_->OnSendError(this, Error(Error::Code::kSocketSendFailure,
                                      net::ErrorToString(result)));
+  }
+}
+
+void UdpSocket::SetDscpCallback(int32_t result) {
+  base::UmaHistogramSparse("CastStreaming.Sender.Dscp.SetResult", -result);
+  // DSCP marking is best effort. Some platforms do not support it, so a
+  // failure here must not tear down the session.
+  if (result != net::OK) {
+    DVLOG(1) << "Failed to set DSCP: " << net::ErrorToString(result);
   }
 }
 

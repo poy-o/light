@@ -5,7 +5,9 @@
 #include "components/bookmarks/managed/managed_bookmarks_tracker.h"
 
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 
 #include "base/check.h"
 #include "base/functional/bind.h"
@@ -136,7 +138,8 @@ void ManagedBookmarksTracker::UpdateBookmarks(const BookmarkNode* folder,
 
     // Look for a bookmark at `folder_index` or ahead that matches the current
     // bookmark from the pref.
-    const auto matches_current = [&title, &url, children](const auto& node) {
+    const auto matches_current = [&title, &url,
+                                  children](const BookmarkNode* node) {
       return node->GetTitle() == title &&
              (children ? node->is_folder() : (node->url() == url));
     };
@@ -145,7 +148,7 @@ void ManagedBookmarksTracker::UpdateBookmarks(const BookmarkNode* folder,
     if (j != folder->children().cend()) {
       // Reuse the existing node. The Move() is a nop if `existing` is already
       // at `folder_index`.
-      const BookmarkNode* existing = j->get();
+      const BookmarkNode* existing = *j;
       model_->Move(existing, folder, folder_index);
       if (children)
         UpdateBookmarks(existing, *children);
@@ -162,7 +165,7 @@ void ManagedBookmarksTracker::UpdateBookmarks(const BookmarkNode* folder,
 
   // Remove any extra children of `folder` that haven't been reused.
   while (folder->children().size() != folder_index)
-    model_->Remove(folder->children()[folder_index].get(),
+    model_->Remove(folder->children()[folder_index],
                    metrics::BookmarkEditSource::kOther, FROM_HERE);
 }
 
@@ -179,8 +182,8 @@ bool ManagedBookmarksTracker::LoadBookmark(const base::ListValue& list,
     // Should never happen after policy validation.
     NOTREACHED();
   }
-  const std::string* name = dict->FindString(kName);
-  const std::string* spec = dict->FindString(kUrl);
+  std::optional<std::string_view> name = dict->FindStr(kName);
+  std::optional<std::string_view> spec = dict->FindStr(kUrl);
   const base::ListValue* children_list = dict->FindList(kChildren);
   if (!name || (!spec && !children_list)) {
     // Should never happen after policy validation.

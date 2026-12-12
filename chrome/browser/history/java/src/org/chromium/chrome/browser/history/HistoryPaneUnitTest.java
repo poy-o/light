@@ -10,6 +10,8 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 import org.jni_zero.JniUniquePtr;
 import org.junit.Before;
@@ -30,6 +32,7 @@ import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.hub.LoadHint;
+import org.chromium.chrome.browser.hub.PaneHubController;
 import org.chromium.chrome.browser.incognito.IncognitoUtils;
 import org.chromium.chrome.browser.incognito.IncognitoUtilsJni;
 import org.chromium.chrome.browser.profiles.Profile;
@@ -47,7 +50,6 @@ import org.chromium.components.browser_ui.device_lock.DeviceLockActivityLauncher
 import org.chromium.components.favicon.LargeIconBridge;
 import org.chromium.components.favicon.LargeIconBridgeJni;
 import org.chromium.components.prefs.PrefChangeRegistrar;
-import org.chromium.components.prefs.PrefChangeRegistrarJni;
 import org.chromium.components.prefs.PrefService;
 import org.chromium.components.signin.SigninFeatures;
 import org.chromium.components.signin.identitymanager.IdentityManager;
@@ -99,15 +101,16 @@ public class HistoryPaneUnitTest {
     @Mock private ProfileProvider mProfileProvider;
     @Mock private Profile mProfile;
     @Mock private Tab mCurrentTab;
+    @Mock private PaneHubController mPaneHubController;
     @Mock private BrowsingHistoryBridge.Natives mBrowsingHistoryBridgeNatives;
     @Mock private PrefService mPrefService;
+    @Mock private PrefChangeRegistrar mPrefChangeRegistrar;
     @Mock private UserPrefs.Natives mUserPrefsNatives;
     @Mock private LargeIconBridge.Natives mLargeIconBridgeNatives;
     @Mock private SigninManager mSigninManager;
     @Mock private IdentityServicesProvider mIdentityService;
     @Mock private IdentityManager mIdentityManager;
     @Mock private SyncService mSyncService;
-    @Mock private PrefChangeRegistrar.Natives mPrefChangeRegistrarNatives;
     @Mock private IncognitoUtils.Natives mIncognitoUtilsNatives;
     @Mock private AsyncTabLauncher mRegularAsyncTabLauncher;
     @Mock private AsyncTabLauncher mIncognitoAsyncTabLauncher;
@@ -136,13 +139,13 @@ public class HistoryPaneUnitTest {
                 .when(mBrowsingHistoryBridgeNatives)
                 .init(any(), any());
         doReturn(mPrefService).when(mUserPrefsNatives).get(any());
+        doReturn(mPrefChangeRegistrar).when(mPrefService).createPrefChangeRegistrar();
         UserPrefsJni.setInstanceForTesting(mUserPrefsNatives);
         LargeIconBridgeJni.setInstanceForTesting(mLargeIconBridgeNatives);
         IdentityServicesProvider.setInstanceForTests(mIdentityService);
         doReturn(mSigninManager).when(mIdentityService).getSigninManager(mProfile);
         doReturn(mIdentityManager).when(mIdentityService).getIdentityManager(mProfile);
         SyncServiceFactory.setInstanceForTesting(mSyncService);
-        PrefChangeRegistrarJni.setInstanceForTesting(mPrefChangeRegistrarNatives);
         IncognitoUtilsJni.setInstanceForTesting(mIncognitoUtilsNatives);
         doReturn(mSigninCoordinator)
                 .when(mSigninAndHistorySyncActivityLauncher)
@@ -191,6 +194,23 @@ public class HistoryPaneUnitTest {
         mHistoryPane.notifyLoadHint(LoadHint.COLD);
         mHistoryPane.destroy();
         assertEquals(0, mHistoryPane.getRootView().getChildCount());
+    }
+
+    @Test
+    public void testHistoryItemOpened_HidesHub() {
+        mHistoryPane.setPaneHubController(mPaneHubController);
+        mHistoryPane.onHistoryItemOpenedForTesting();
+        verify(mPaneHubController).selectTabAndHideHub(Tab.INVALID_TAB_ID);
+    }
+
+    @Test
+    public void testHistoryItemOpened_AfterPaneHubControllerCleared() {
+        mHistoryPane.setPaneHubController(mPaneHubController);
+        // E.g. the pane lost focus, or the Hub was hidden, while a Gemini conversation was being
+        // opened.
+        mHistoryPane.setPaneHubController(null);
+        mHistoryPane.onHistoryItemOpenedForTesting();
+        verify(mPaneHubController, never()).selectTabAndHideHub(anyInt());
     }
 
     @Test

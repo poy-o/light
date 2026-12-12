@@ -261,6 +261,10 @@ void ActionAppMenuMetrics::LogMenuActionWithId(actions::ActionId action_id) {
     case kActionOpenOtherDeviceTab:
       RecordAction(MENU_ACTION_OTHER_DEVICE_TAB, "OpenOtherDeviceTab");
       break;
+    case kActionOtherDeviceTabsSyncHistory:
+      RecordAction(MENU_ACTION_OTHER_DEVICE_TABS_SYNC_HISTORY,
+                   "OtherDeviceTabsSyncHistory");
+      break;
     case kActionRecentTabsSeeDeviceTabs:
       RecordAction(MENU_ACTION_RECENT_TABS_SEE_DEVICE_TABS, "SeeDeviceTabs");
       break;
@@ -347,7 +351,6 @@ void ActionAppMenuMetrics::LogMenuActionWithId(actions::ActionId action_id) {
     case kActionShowChromeLabs:
       RecordAction(MENU_ACTION_SHOW_CHROME_LABS, "ShowChromeLabs");
       break;
-    case kActionSidePanelShowHistory:
     case kActionSidePanelShowHistoryCluster:
       RecordAction(MENU_ACTION_SHOW_HISTORY_CLUSTER_SIDE_PANEL,
                    "ShowHistoryClustersSidePanel");
@@ -611,9 +614,6 @@ void ActionAppMenuMetrics::LogMenuActionWithId(actions::ActionId action_id) {
       RecordAction(MENU_ACTION_REPORT_UNSAFE_SITE, "ReportUnsafeSite");
       break;
 
-    case kActionSharingHubScreenshot:
-      RecordAction(MENU_ACTION_SHARING_HUB_SCREENSHOT, "SharingHubScreenshot");
-      break;
     case kActionTakeScreenshot:
       RecordAction(MENU_ACTION_TAKE_SCREENSHOT, "TakeScreenshot");
       break;

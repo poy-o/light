@@ -161,12 +161,15 @@ class NoStatePrefetchManager : public content::RenderProcessHostObserver,
   // Clears the data indicated by which bits of clear_flags are set.
   //
   // If the CLEAR_PRERENDER_CONTENTS bit is set, all active prerenders are
-  // cancelled and then deleted, and any WebContents queued for destruction are
-  // destroyed as well.
+  // cancelled and then deleted, any WebContents queued for destruction are
+  // destroyed, and the records of recent prefetches used to suppress
+  // duplicate prefetches are cleared.
   //
   // If the CLEAR_PRERENDER_HISTORY bit is set, the prerender history is
   // cleared, including any entries newly created by destroying them in
-  // response to the CLEAR_PRERENDER_CONTENTS flag.
+  // response to the CLEAR_PRERENDER_CONTENTS flag. The records of recent
+  // prefetches and navigations used for duplicate-prefetch and
+  // recently-visited suppression are cleared as well.
   //
   // Intended to be used when clearing the cache or history.
   void ClearData(int clear_flags);

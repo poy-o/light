@@ -47,7 +47,6 @@ class FileList;
 class OpaqueRange;
 class HTMLDataListElement;
 class HTMLImageLoader;
-class HTMLRangeGroupElement;
 class InputType;
 class InputTypeView;
 class KURL;
@@ -171,7 +170,7 @@ class CORE_EXPORT HTMLInputElement
 
   String Value() const override;
   void SetValue(
-      const String&,
+      const String,
       TextFieldEventBehavior = TextFieldEventBehavior::kDispatchNoEvent,
       TextControlSetValueSelection =
           TextControlSetValueSelection::kSetSelectionToEnd,
@@ -218,7 +217,7 @@ class CORE_EXPORT HTMLInputElement
   // This function dispatches 'input' event for non-textfield types. Callers
   // need to handle any DOM structure changes by event handlers, or need to
   // delay the 'input' event with EventQueueScope.
-  void SetValueFromRenderer(const String&);
+  void SetValueFromRenderer(const String);
 
   std::optional<uint32_t> selectionStartForBinding(ExceptionState&) const;
   std::optional<uint32_t> selectionEndForBinding(ExceptionState&) const;
@@ -242,7 +241,7 @@ class CORE_EXPORT HTMLInputElement
 
   bool LayoutObjectIsNeeded(const DisplayStyle&) const final;
   LayoutObject* CreateLayoutObject(const ComputedStyle&) override;
-  void DetachLayoutTree(bool performing_reattach) final;
+  void DetachLayoutTree(DetachReason reason) final;
   void UpdateSelectionOnFocus(SelectionBehaviorOnFocus,
                               const FocusOptions*) final;
 
@@ -532,7 +531,6 @@ class CORE_EXPORT HTMLInputElement
   bool RecalcWillValidate() const final;
   void RequiredAttributeChanged() final;
   void DisabledAttributeChanged(DisabledChangedReason) final;
-  void NotifyRangeGroupMembershipChanged(HTMLRangeGroupElement*);
 
   void InitializeTypeInParsing();
   void UpdateType(const AtomicString&);
@@ -549,9 +547,6 @@ class CORE_EXPORT HTMLInputElement
   void AddToRadioButtonGroup();
   void RemoveFromRadioButtonGroup();
   void AdjustStyle(ComputedStyleBuilder&) override;
-
-  void DidChangeIsInCanvasSubtree(CanvasSubtreePropagation) final;
-  bool ClearSuggestedValueForCanvas() final;
 
   static constexpr int kDefaultSize = 20;
 

@@ -83,6 +83,7 @@ source_set("impl") {
     "//chrome/browser:primitives",
     "//chrome/browser/app_mode",
     "//chrome/browser/enterprise",
+    "//chrome/browser/metrics/critical_user_journeys:browser_utils",
     "//chrome/browser/pdf:pdf_pref_names",
     "//chrome/browser/printing",
     "//chrome/browser/printing:impl",
@@ -92,9 +93,7 @@ source_set("impl") {
     "//chrome/browser/ui:chrome_pages",
     "//chrome/browser/ui:ui_features",
     "//chrome/browser/ui/browser_window",
-    "//chrome/browser/ui/interaction",
     "//chrome/browser/ui/select_file_policy",
-    "//chrome/browser/ui/tabs:tab_strip",
     "//chrome/browser/ui/webui",
     "//chrome/browser/ui/webui:managed_ui_handler",
     "//chrome/browser/ui/webui:metrics_handler",
@@ -145,6 +144,7 @@ source_set("impl") {
   if (enable_pdf) {
     deps += [
       "//chrome/browser/pdf",
+      "//chrome/browser/ui/pdf:edit_pdf_cuj_controller",
       "//pdf:features",
     ]
   }
@@ -176,7 +176,12 @@ source_set("impl") {
     ]
   } else {
     sources += [ "local_printer_handler_default.cc" ]
-    deps += [ "//chrome/browser/resources/print_preview:resources" ]
+    deps += [
+      "//base/i18n:language_tag",
+      "//chrome/browser:global_features",
+      "//chrome/browser/resources/print_preview:resources",
+      "//components/application_locale_storage",
+    ]
   }
 }
 
@@ -206,6 +211,13 @@ source_set("unit_tests") {
     "//chrome/browser/printing",
     "//chrome/browser/printing:impl",
     "//chrome/browser/printing:test_support",
+    "//chrome/browser/ui:browser_element_identifiers",
+    "//chrome/browser/ui/browser_window/test:test_support",
+    "//chrome/browser/ui/interaction",
+    "//chrome/browser/ui/pdf:edit_pdf_cuj_controller",
+    "//chrome/browser/ui/tabs:tab_model",
+    "//chrome/browser/ui/tabs:tab_strip",
+    "//chrome/browser/ui/tabs:test_support",
     "//chrome/common",
     "//chrome/common:constants",
     "//chrome/common/printing",
@@ -219,6 +231,7 @@ source_set("unit_tests") {
     "//components/prefs:test_support",
     "//components/printing/common:mojo_interfaces",
     "//components/sync_preferences:test_support",
+    "//components/tabs:test_support",
     "//components/url_formatter",
     "//components/version_info",
     "//components/web_modal",
@@ -237,6 +250,9 @@ source_set("unit_tests") {
     "//services/device/public/mojom:usb",
     "//testing/gmock",
     "//testing/gtest",
+    "//ui/base/interaction",
+    "//ui/base/interaction:test_support",
+    "//ui/base/unowned_user_data",
     "//ui/gfx/geometry",
   ]
 

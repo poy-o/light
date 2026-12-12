@@ -22,6 +22,7 @@
 #include "ash/constants/ash_features.h"
 #include "ash/constants/devicetype.h"
 #include "ash/debug.h"
+#include "ash/display/window_tree_host_manager.h"
 #include "ash/ime/ime_controller_impl.h"
 #include "ash/ime/ime_switch_type.h"
 #include "ash/public/cpp/accelerator_actions.h"
@@ -51,6 +52,7 @@
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/accelerators/accelerator_manager.h"
 #include "ui/base/ui_base_features.h"
+#include "ui/display/manager/display_manager.h"
 #include "ui/display/screen.h"
 #include "ui/events/ash/keyboard_capability.h"
 #include "ui/events/ash/keyboard_layout_util.h"
@@ -639,6 +641,14 @@ bool AcceleratorControllerImpl::AcceleratorPressed(
 
   if (!action || !CanPerformAction(*action, accelerator)) {
     return false;
+  }
+
+  // `CanPerformAction()` returns true for
+  // `RESTRICTION_PREVENT_PROCESSING_AND_PROPAGATION` so the key event is
+  // consumed. Return before deprecated-accelerator handling so restricted
+  // actions neither show a notification nor run `PerformAction()`.
+  if (GetAcceleratorProcessingRestriction(*action) != RESTRICTION_NONE) {
+    return ShouldActionConsumeKeyEvent(*action);
   }
 
   // Handling the deprecated accelerators (if any) only if action can be

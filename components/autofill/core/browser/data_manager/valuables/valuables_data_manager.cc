@@ -22,6 +22,7 @@
 #include "components/autofill/core/browser/ui/autofill_image_fetcher_base.h"
 #include "components/autofill/core/browser/webdata/autofill_webdata_service.h"
 #include "components/autofill/core/common/autofill_prefs.h"
+#include "components/prefs/pref_change_registrar.h"
 #include "components/sync/base/data_type.h"
 #include "components/webdata/common/web_data_results.h"
 #include "components/webdata/common/web_data_service_base.h"
@@ -36,6 +37,16 @@ ValuablesDataManager::ValuablesDataManager(
     : image_fetcher_(image_fetcher),
       webdata_service_(std::move(webdata_service)),
       pref_service_(pref_service) {
+  if (pref_service_) {
+    // `IsAutofillLoyaltyCardsAndOffersEnabled()` depends on these prefs, so
+    // observers must be notified when they change.
+    pref_registrar_.Init(pref_service_);
+    pref_registrar_.AddMultiple(
+        {prefs::kAutofillOffersAndLoyaltyCardsEnabled,
+         prefs::kAutofillCreditCardEnabled, prefs::kAutofillTypesBlocked},
+        base::BindRepeating(&ValuablesDataManager::NotifyObservers,
+                            base::Unretained(this)));
+  }
   if (!webdata_service_) {
     // In some tests, there are no dbs.
     return;
@@ -47,15 +58,27 @@ ValuablesDataManager::ValuablesDataManager(
 ValuablesDataManager::~ValuablesDataManager() = default;
 
 std::vector<LoyaltyCard> ValuablesDataManager::GetLoyaltyCards() const {
-  if (!IsAutofillPaymentMethodsEnabled()) {
+  if (!IsAutofillLoyaltyCardsAndOffersEnabled()) {
     return {};
   }
   return loyalty_cards_;
 }
 
-std::vector<LoyaltyCard> ValuablesDataManager::GetLoyaltyCardsToSuggest()
+std::vector<LoyaltyCard> ValuablesDataManager::GetLoyaltyCardsForSettings()
     const {
-  if (!IsAutofillPaymentMethodsEnabled()) {
+  return loyalty_cards_;
+}
+
+std::vector<LoyaltyCard> ValuablesDataManager::GetLoyaltyCardsToSuggestForUrl(
+    const GURL& url) const {
+  std::vector<LoyaltyCard> loyalty_cards = GetLoyaltyCards();
+  // `GetLoyaltyCards()` only checks global policy rules, so check
+  // site-specific ones for `url` here.
+  if (pref_service_ &&
+      AutofillPolicyService::IsAutofillTypeBlockedByPolicyFromPref(
+          *pref_service_, url,
+          AutofillPolicyService::
+              GetOffersAndLoyaltyCardsPolicyDataCategory())) {
     return {};
   }
   // Compare function used when sorting loyalty cards by merchant name.
@@ -66,14 +89,13 @@ std::vector<LoyaltyCard> ValuablesDataManager::GetLoyaltyCardsToSuggest()
     }
     return a.loyalty_card_number() < b.loyalty_card_number();
   };
-  std::vector<LoyaltyCard> loyalty_cards = GetLoyaltyCards();
   std::ranges::sort(loyalty_cards, CompareByMerchantName);
   return loyalty_cards;
 }
 
 std::optional<LoyaltyCard> ValuablesDataManager::GetLoyaltyCardById(
     const ValuableId& id) const {
-  if (!IsAutofillPaymentMethodsEnabled()) {
+  if (!IsAutofillLoyaltyCardsAndOffersEnabled()) {
     return std::nullopt;
   }
   auto it = std::ranges::find(loyalty_cards_, id, &LoyaltyCard::id);
@@ -107,18 +129,18 @@ const gfx::Image* ValuablesDataManager::GetCachedValuableImageForUrl(
       image_url, AutofillImageFetcherBase::ImageType::kValuableImage);
 }
 
-bool ValuablesDataManager::IsAutofillPaymentMethodsEnabled() const {
+bool ValuablesDataManager::IsAutofillLoyaltyCardsAndOffersEnabled() const {
   if (!pref_service_) {
     return false;
   }
   return !AutofillPolicyService::IsAutofillTypeBlockedByPolicyFromPref(
       *pref_service_, GURL(),
-      AutofillClient::AutofillPolicyDataCategory::kPayments);
+      AutofillPolicyService::GetOffersAndLoyaltyCardsPolicyDataCategory());
 }
 
 base::optional_ref<LoyaltyCard> ValuablesDataManager::GetMutableLoyaltyCardById(
     const ValuableId& id) {
-  if (!IsAutofillPaymentMethodsEnabled()) {
+  if (!IsAutofillLoyaltyCardsAndOffersEnabled()) {
     return std::nullopt;
   }
   auto it = std::ranges::find(loyalty_cards_, id, &LoyaltyCard::id);

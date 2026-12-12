@@ -8,27 +8,29 @@ import type {BackForwardButtonElement} from './back_forward_button.js';
 
 export function getHtml(this: BackForwardButtonElement) {
   return html`<!--_html_template_start_-->
-<!-- buttonWrapper expands the clickable hit target to window edges
-  (Fitts' law). The title attribute is duplicated on buttonWrapper so hovering
-  over the expanded padding area properly displays the native browser
-  tooltip (browsers prioritize the identical inner button title when hovered
-  directly). Note: Because <div> has no native disabled behavior, ?disabled
-  is applied strictly as a CSS selector hook for styling disabled states. -->
-<div id="buttonWrapper" title="${this.getTooltip_()}"
-    ?disabled="${!this.state.enabled}" @pointerdown="${this.onPointerdown_}"
-    @pointerup="${this.onPointerup_}" @pointercancel="${this.onPointercancel_}"
-    @pointerleave="${this.onPointerleave_}"
+<!-- In maximized windows, the back button's leading margin expands the
+  clickable hit target to the window edge (Fitts' law; see
+  back_forward_button.css), and its pointer events reach the handlers below.
+  The host also gets the tooltip as its title (see updated()), because
+  toolbar-chip-button sets the title only on its inner button, and a disabled
+  chip ignores pointer events, so the tooltip would never show while disabled.
+  Disable the pressed highlight when Glow Up is enabled to avoid visual
+  clashing with the interactive SMIL icon animation and glow styling. -->
+<toolbar-chip-button id="button"
+    class="icon-button ${this.hasHelpBubble ? 'help-anchor-highlight' : ''}"
+    .buttonTabIndex="${0}" ?disabled="${!this.state.enabled}"
+    ?disable-pressed-highlight="${this.glowUpEnabled}"
+    .ariaLabel="${this.getAriaLabel_()}" .tooltip="${this.getTooltip_()}"
+    .ariaDescription="${this.getAriaDescription_()}"
+    ?is-menu-open="${this.state.isContextMenuVisible}"
+    @pointerdown="${this.onPointerdown_}" @pointerup="${this.onPointerup_}"
+    @pointercancel="${this.onPointercancel_}"
     @pointerenter="${this.onPointerenter_}"
     @contextmenu="${this.pressHandler_.onContextmenu}"
     @click="${this.onClick_}">
-  <!-- Disable standard ink ripple when Glow Up is enabled to avoid visual
-    clashing with the interactive SMIL icon animation and glow styling. -->
-  <cr-icon-button id="button" class="iph-visual-target"
-      iron-icon="${this.getIronIcon_()}" ?disabled="${!this.state.enabled}"
-      ?noink="${this.glowUpEnabled}" aria-label="${this.getAriaLabel_()}"
-      title="${this.getTooltip_()}"
-      ?is-menu-open="${this.state.isContextMenuVisible}">
-  </cr-icon-button>
-</div>
+  <cr-icon id="icon" slot="prefix-icon" icon="${this.getIronIcon_()}"
+      flip-in-rtl>
+  </cr-icon>
+</toolbar-chip-button>
 <!--_html_template_end_-->`;
 }

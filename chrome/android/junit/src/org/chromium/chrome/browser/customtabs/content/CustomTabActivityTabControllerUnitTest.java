@@ -17,6 +17,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
@@ -49,29 +50,53 @@ import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.util.Features.DisableFeatures;
+import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.chrome.browser.IntentHandler;
 import org.chromium.chrome.browser.app.tabmodel.AsyncTabParamsManagerSingleton;
 import org.chromium.chrome.browser.autofill.AndroidAutofillAvailabilityStatus;
 import org.chromium.chrome.browser.autofill.AutofillClientProviderUtils;
+import org.chromium.chrome.browser.compositor.CompositorView;
+import org.chromium.chrome.browser.compositor.CompositorViewHolder;
 import org.chromium.chrome.browser.cookies.CookiesFetcher;
 import org.chromium.chrome.browser.cookies.CookiesFetcherJni;
 import org.chromium.chrome.browser.customtabs.CustomTabResumeManager;
 import org.chromium.chrome.browser.customtabs.HiddenTabHolder.HiddenTab;
+import org.chromium.chrome.browser.customtabs.apptabs.AppTabsPlaceholder;
 import org.chromium.chrome.browser.flags.ActivityType;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.price_tracking.PriceTrackingFeatures;
 import org.chromium.chrome.browser.privacy.settings.PrivacyPreferencesManagerImpl;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
+import org.chromium.chrome.browser.tab.TabAssociatedApp;
+import org.chromium.chrome.browser.tab.TabCreationState;
+import org.chromium.chrome.browser.tab.TabHidingType;
 import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.chrome.browser.tab.TabObserver;
+import org.chromium.chrome.browser.tab.TabSelectionType;
+import org.chromium.chrome.browser.tab.TabState;
+import org.chromium.chrome.browser.tab.TabStateAttributes;
+import org.chromium.chrome.browser.tab.TabStateAttributes.DirtinessState;
+import org.chromium.chrome.browser.tab.TabStateAttributesRegistry;
+import org.chromium.chrome.browser.tab.TabTestUtils;
+import org.chromium.chrome.browser.tab.WebContentsState;
 import org.chromium.chrome.browser.tabmodel.AsyncTabParams;
+import org.chromium.chrome.browser.tabmodel.TabClosureParams;
+import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
+import org.chromium.chrome.browser.tabmodel.TabPersistentStoreImpl;
+import org.chromium.chrome.browser.tabmodel.TabRemover;
 import org.chromium.chrome.browser.tabmodel.TabReparentingParams;
 import org.chromium.components.prefs.PrefService;
 import org.chromium.components.user_prefs.UserPrefsJni;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.net.NetId;
 
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 /** Tests for {@link CustomTabActivityTabController}. */
 @RunWith(BaseRobolectricTestRunner.class)
@@ -261,7 +286,7 @@ public class CustomTabActivityTabControllerUnitTest {
         env.isOffTheRecord = true;
         Tab savedTab = env.prepareTab();
         env.saveTab(savedTab);
-        when(env.cipherFactory.restoreFromBundle(any())).thenReturn(true);
+        when(env.sessionStateCryptor.restoreFromBundle(any())).thenReturn(true);
         mTabController.setUpInitialTab(null);
         mTabController.finishNativeInitialization();
         assertEquals(savedTab, env.tabProvider.getTab());
@@ -273,7 +298,7 @@ public class CustomTabActivityTabControllerUnitTest {
         env.isOffTheRecord = true;
         Tab savedTab = env.prepareTab();
         env.saveTab(savedTab);
-        when(env.cipherFactory.restoreFromBundle(any())).thenReturn(false);
+        when(env.sessionStateCryptor.restoreFromBundle(any())).thenReturn(false);
         mTabController.setUpInitialTab(null);
         mTabController.finishNativeInitialization();
         assertEquals(env.tabFromFactory, env.tabProvider.getTab());
@@ -287,7 +312,7 @@ public class CustomTabActivityTabControllerUnitTest {
         env.saveTab(savedTab);
         mTabController = env.createTabController();
         when(env.intentDataProvider.isOffTheRecord()).thenReturn(true);
-        when(env.cipherFactory.restoreFromBundle(any())).thenReturn(false);
+        when(env.sessionStateCryptor.restoreFromBundle(any())).thenReturn(false);
         env.setOffTheRecordProfileExists(true);
         env.addTabAwaitingReparenting(savedTab);
 
@@ -303,7 +328,7 @@ public class CustomTabActivityTabControllerUnitTest {
         env.isOffTheRecord = true;
         mTabController = env.createTabController();
         when(env.intentDataProvider.isOffTheRecord()).thenReturn(true);
-        when(env.cipherFactory.restoreFromBundle(any())).thenReturn(true);
+        when(env.sessionStateCryptor.restoreFromBundle(any())).thenReturn(true);
 
         CookiesFetcher mockFetcher = mock(CookiesFetcher.class);
         mTabController.setCookiesFetcherForTesting(mockFetcher);
@@ -330,7 +355,7 @@ public class CustomTabActivityTabControllerUnitTest {
         env.saveTab(savedTab);
         mTabController = env.createTabController();
         when(env.intentDataProvider.isOffTheRecord()).thenReturn(true);
-        when(env.cipherFactory.restoreFromBundle(any())).thenReturn(true);
+        when(env.sessionStateCryptor.restoreFromBundle(any())).thenReturn(true);
 
         CookiesFetcher mockFetcher = mock(CookiesFetcher.class);
         mTabController.setCookiesFetcherForTesting(mockFetcher);
@@ -537,14 +562,14 @@ public class CustomTabActivityTabControllerUnitTest {
                 .thenReturn(webContents);
         mTabController.setUpInitialTab(null);
         mTabController.finishNativeInitialization();
-        // CustomTabActivityTabController#takeWebContents is the only entrypoint that can correctly
+        // CustomTabActivityTabController#createTab is the only entrypoint that can correctly
         // handle IntentDataProvider#targetNetwork. As such, we expect it to always create a
         // WebContents, targeting that network, when a network is specified in the intent.
         // What does this mean? In practice, with the current code layout, we expect
         // CustomTabActivityTabFactory#createTab to
         // be called with a pre-existing WebContents. More specifically, we expect
         // WebContentsFactory#createWebContentsWithWarmRenderer, within
-        // CustomTabActivityTabController#takeWebContents to have handled that (for the reasons
+        // CustomTabActivityTabController#createTab to have handled that (for the reasons
         // stated above).
         // Note: This is a lot of ifs and poking into internal implementation details, which is
         // definitely not ideal. Unfortunately, this is the best we could come up to confirm that
@@ -563,11 +588,16 @@ public class CustomTabActivityTabControllerUnitTest {
     }
 
     @Test
-    public void usesTransferredWebContents_IfAvailable() {
-        WebContents transferredWebcontents = env.prepareTransferredWebcontents();
+    public void preservesTabReparentingParams_WhenFallbackCreatesWebContents() {
+        Tab tab = env.prepareTransferredTab();
+        env.saveTab(tab);
+        when(env.tabModelOrchestrator.getCurrentTab()).thenReturn(null);
+
         mTabController.setUpInitialTab(null);
         mTabController.finishNativeInitialization();
-        assertEquals(transferredWebcontents, env.webContentsCaptor.getValue());
+
+        assertEquals(env.tabFromFactory, env.tabProvider.getTab());
+        assertTrue(AsyncTabParamsManagerSingleton.getInstance().hasParamsForTabId(tab.getId()));
     }
 
     // This is important so that the tab doesn't get hidden, see ChromeActivity#onStopWithNative
@@ -683,7 +713,7 @@ public class CustomTabActivityTabControllerUnitTest {
 
         Tab restoredTab = env.prepareTab();
         env.resumeManager =
-                spy(new CustomTabResumeManager(env.intentDataProvider, env.cipherFactory));
+                spy(new CustomTabResumeManager(env.intentDataProvider, env.sessionStateCryptor));
         doReturn(restoredTab)
                 .when(env.resumeManager)
                 .maybeRestoreTab(
@@ -800,6 +830,9 @@ public class CustomTabActivityTabControllerUnitTest {
 
     @Test
     public void retainTabsOnFinish_savesRetiresAndReleasesAppTabModelOrchestrator() {
+        Tab realTab = env.prepareTab();
+        setUpRegularTabModelForRetain(new ArrayList<>(List.of(realTab)));
+
         mTabController.retainTabsOnFinish();
 
         InOrder inOrder =
@@ -807,5 +840,700 @@ public class CustomTabActivityTabControllerUnitTest {
         inOrder.verify(env.tabModelOrchestrator).saveState();
         inOrder.verify(env.tabPersistencePolicy).retireMetadataStateFileAsync();
         inOrder.verify(env.tabFactory).releaseAppTabModelOrchestrator();
+    }
+
+    @Test
+    public void retainTabsOnFinish_nullSelector_releasesOrchestratorWithoutSavingOrDeleting() {
+        when(env.tabFactory.getTabModelSelectorIfInitialized()).thenReturn(null);
+
+        mTabController.retainTabsOnFinish();
+
+        verify(env.tabFactory).releaseAppTabModelOrchestrator();
+        verify(env.tabModelOrchestrator, never()).saveState();
+        verify(env.tabModelOrchestrator, never()).clearCurrentWindow();
+        verify(env.tabPersistencePolicy, never()).retireMetadataStateFileAsync();
+        verify(env.tabPersistencePolicy, never()).deleteMetadataStateFileAsync();
+    }
+
+    @Test
+    public void retainTabsOnFinish_uninitializedTabState_retiresAndReleasesWithoutSaving() {
+        when(env.tabFactory.getTabModelSelectorIfInitialized()).thenReturn(env.tabModelSelector);
+        when(env.tabModelSelector.isTabStateInitialized()).thenReturn(false);
+
+        mTabController.retainTabsOnFinish();
+
+        InOrder inOrder = inOrder(env.tabPersistencePolicy, env.tabFactory);
+        inOrder.verify(env.tabPersistencePolicy).retireMetadataStateFileAsync();
+        inOrder.verify(env.tabFactory).releaseAppTabModelOrchestrator();
+        verify(env.tabModelOrchestrator, never()).saveState();
+        verify(env.tabModelOrchestrator, never()).clearCurrentWindow();
+        verify(env.tabPersistencePolicy, never()).deleteMetadataStateFileAsync();
+    }
+
+    @Test
+    public void retainTabsOnFinish_onlyPlaceholderTab_deletesMetadataInsteadOfRetiring() {
+        Tab placeholderTab = env.prepareTab();
+        AppTabsPlaceholder.mark(placeholderTab);
+        List<Tab> tabs = new ArrayList<>(List.of(placeholderTab));
+        TabRemover tabRemover = setUpRegularTabModelForRetain(tabs);
+
+        mTabController.retainTabsOnFinish();
+
+        verify(tabRemover)
+                .closeTabs(
+                        eq(
+                                TabClosureParams.closeTabs(List.of(placeholderTab))
+                                        .allowUndo(false)
+                                        .saveToTabRestoreService(false)
+                                        .allowUnloadHandlers(false)
+                                        .build()),
+                        eq(false));
+        InOrder inOrder =
+                inOrder(env.tabModelOrchestrator, env.tabPersistencePolicy, env.tabFactory);
+        inOrder.verify(env.tabModelOrchestrator).clearCurrentWindow();
+        inOrder.verify(env.tabPersistencePolicy).deleteMetadataStateFileAsync();
+        inOrder.verify(env.tabFactory).releaseAppTabModelOrchestrator();
+        verify(env.tabModelOrchestrator, never()).saveState();
+        verify(env.tabPersistencePolicy, never()).retireMetadataStateFileAsync();
+    }
+
+    @Test
+    public void retainTabsOnFinish_stripsPlaceholderAndRetiresRealTabs() {
+        Tab realTab = env.prepareTab();
+        Tab placeholderTab = env.prepareTab();
+        AppTabsPlaceholder.mark(placeholderTab);
+        List<Tab> tabs = new ArrayList<>(List.of(realTab, placeholderTab));
+        TabRemover tabRemover = setUpRegularTabModelForRetain(tabs);
+
+        mTabController.retainTabsOnFinish();
+
+        verify(tabRemover)
+                .closeTabs(
+                        eq(
+                                TabClosureParams.closeTabs(List.of(placeholderTab))
+                                        .allowUndo(false)
+                                        .saveToTabRestoreService(false)
+                                        .allowUnloadHandlers(false)
+                                        .build()),
+                        eq(false));
+        InOrder inOrder =
+                inOrder(env.tabModelOrchestrator, env.tabPersistencePolicy, env.tabFactory);
+        inOrder.verify(env.tabModelOrchestrator).saveState();
+        inOrder.verify(env.tabPersistencePolicy).retireMetadataStateFileAsync();
+        inOrder.verify(env.tabFactory).releaseAppTabModelOrchestrator();
+        verify(env.tabModelOrchestrator, never()).clearCurrentWindow();
+        verify(env.tabPersistencePolicy, never()).deleteMetadataStateFileAsync();
+    }
+
+    @Test
+    public void retainTabsOnFinish_onlyRealTabs_retiresWithoutClosing() {
+        Tab realTab = env.prepareTab();
+        List<Tab> tabs = new ArrayList<>(List.of(realTab));
+        TabRemover tabRemover = setUpRegularTabModelForRetain(tabs);
+
+        mTabController.retainTabsOnFinish();
+
+        verify(tabRemover, never()).closeTabs(any(), anyBoolean());
+        verify(env.tabModelOrchestrator).saveState();
+        verify(env.tabPersistencePolicy).retireMetadataStateFileAsync();
+        verify(env.tabFactory).releaseAppTabModelOrchestrator();
+        verify(env.tabPersistencePolicy, never()).deleteMetadataStateFileAsync();
+    }
+
+    private TabRemover setUpRegularTabModelForRetain(List<Tab> tabs) {
+        when(env.tabFactory.getTabModelSelectorIfInitialized()).thenReturn(env.tabModelSelector);
+        when(env.tabModelSelector.isTabStateInitialized()).thenReturn(true);
+        TabRemover tabRemover = mock(TabRemover.class);
+        when(env.tabModel.getTabRemover()).thenReturn(tabRemover);
+        when(env.tabModel.iterator()).thenAnswer(inv -> new ArrayList<>(tabs).iterator());
+        when(env.tabModel.getCount()).thenAnswer(inv -> tabs.size());
+        doAnswer(
+                        inv -> {
+                            TabClosureParams params = inv.getArgument(0);
+                            if (params.tabs != null) {
+                                tabs.removeAll(params.tabs);
+                            }
+                            return null;
+                        })
+                .when(tabRemover)
+                .closeTabs(any(), anyBoolean());
+        return tabRemover;
+    }
+
+    @Test
+    public void selectTab_switchesToForegroundAndSavesState() {
+        Tab tab = env.prepareTab();
+        when(env.tabModel.indexOf(tab)).thenReturn(1);
+        when(env.tabModel.index()).thenReturn(0);
+
+        mTabController.selectTab(tab);
+
+        verify(env.tabModel).setIndex(1, TabSelectionType.FROM_USER);
+        verify(env.tabModelOrchestrator).saveState();
+    }
+
+    @Test
+    public void selectTab_alreadySelected_isNoOp() {
+        Tab tab = env.prepareTab();
+        when(env.tabModel.indexOf(tab)).thenReturn(0);
+        when(env.tabModel.index()).thenReturn(0);
+
+        mTabController.selectTab(tab);
+
+        verify(env.tabModel, never()).setIndex(anyInt(), anyInt());
+        verify(env.tabModelOrchestrator, never()).saveState();
+    }
+
+    @Test
+    public void selectTab_notInModel_isNoOp() {
+        Tab tab = env.prepareTab();
+        when(env.tabModel.indexOf(tab)).thenReturn(TabModel.INVALID_TAB_INDEX);
+
+        mTabController.selectTab(tab);
+
+        verify(env.tabModel, never()).setIndex(anyInt(), anyInt());
+        verify(env.tabModelOrchestrator, never()).saveState();
+    }
+
+    @Test
+    public void detachTabsForMove_entersReparentingModeDetachesAllAndClearsTabProvider() {
+        Tab openerTab = env.prepareTab();
+        Tab activeTab = env.prepareTab();
+        env.tabProvider.setInitialTab(activeTab, TabCreationMode.DEFAULT);
+        when(openerTab.isHidden()).thenReturn(true);
+        when(activeTab.isHidden()).thenReturn(false);
+
+        mTabController.detachTabsForMove(List.of(openerTab, activeTab));
+
+        // Detaching via detachTabForReparenting(tab) before ReparentingTask#detach() prevents
+        // TabModelSelector from falling back to TabRemover#removeTab() (which would call show() on
+        // doomed sibling tabs). Observers must also be removed before hide() so
+        // CustomTabObserver#onHidden() does not schedule a navigation-info capture on the departing
+        // tab.
+        InOrder order =
+                inOrder(
+                        env.tabModelSelector,
+                        env.tabObserverRegistrar,
+                        activeTab,
+                        env.reparentingTask,
+                        env.customTabObserver);
+        order.verify(env.tabModelSelector).enterReparentingMode();
+        order.verify(env.tabObserverRegistrar).removeObserversForTab(activeTab);
+        order.verify(activeTab).hide(TabHidingType.CHANGED_TABS);
+        order.verify(env.tabModelSelector).detachTabForReparenting(activeTab);
+        order.verify(env.reparentingTask).detach();
+        order.verify(env.customTabObserver).destroy();
+
+        verify(openerTab, never()).hide(anyInt());
+        verify(env.tabObserverRegistrar).removeObserversForTab(openerTab);
+        verify(env.reparentingTask, times(2)).detach();
+        verify(env.tabModelSelector).detachTabForReparenting(openerTab);
+        verify(env.tabModelSelector).detachTabForReparenting(activeTab);
+        assertNull(env.tabProvider.getTab());
+        verify(openerTab, never()).show(anyInt());
+        verify(activeTab, never()).show(anyInt());
+        verify(openerTab, never()).destroy();
+        verify(activeTab, never()).destroy();
+    }
+
+    @Test
+    public void detachTabsForMove_emptyList_isNoOp() {
+        mTabController.detachTabsForMove(List.of());
+
+        verify(env.tabModelSelector, never()).enterReparentingMode();
+        verify(env.reparentingTask, never()).detach();
+    }
+
+    @Test
+    public void detachTabsForMove_removesClientDataHeaderObserver() {
+        Tab tab = env.prepareTab();
+        when(tab.getId()).thenReturn(1);
+        when(tab.getParentId()).thenReturn(Tab.INVALID_TAB_ID);
+        when(tab.isHidden()).thenReturn(true);
+        when(env.tabModel.getCount()).thenReturn(1);
+        when(env.tabModel.indexOf(tab)).thenReturn(0);
+        when(env.tabModel.index()).thenReturn(0);
+
+        mTabController.adoptReparentedTabs(List.of(tab), tab);
+        verify(tab).addObserver(mTabObserverCaptor.capture());
+
+        mTabController.detachTabsForMove(List.of(tab));
+
+        verify(tab).removeObserver(mTabObserverCaptor.getValue());
+    }
+
+    @Test
+    public void adoptReparentedTabs_attachesClearsExternalParentAddsSelectsAndSavesState() {
+        Tab tab = env.prepareTab();
+        when(tab.getId()).thenReturn(10);
+        when(tab.getParentId()).thenReturn(99);
+        View tabView = new View(ApplicationProvider.getApplicationContext());
+        tabView.setFocusableInTouchMode(true);
+        when(tab.getView()).thenReturn(tabView);
+        when(env.tabModel.getCount()).thenReturn(1);
+        when(env.tabModel.indexOf(tab)).thenReturn(1);
+        when(env.tabModel.index()).thenReturn(0);
+
+        mTabController.adoptReparentedTabs(List.of(tab), tab);
+
+        verify(env.reparentingTask)
+                .finish(env.compositorViewHolder, null, env.customTabDelegateFactory, null);
+        verify(tab).setParentId(Tab.INVALID_TAB_ID);
+        verify(mTabController, never()).updateIntentInTab(eq(tab), anyBoolean());
+        verify(env.connection).setClientDataHeaderForNewTab(env.session, tab.getWebContents());
+        verify(env.tabObserverRegistrar).registerTabObserver(env.customTabObserver);
+        verify(env.tabObserverRegistrar).registerTabObserver(env.navigationEventObserver);
+        verify(env.tabModel)
+                .addTab(
+                        tab,
+                        1,
+                        TabLaunchType.FROM_REPARENTING_BACKGROUND,
+                        TabCreationState.LIVE_IN_BACKGROUND);
+        verify(env.tabModel).setIndex(1, TabSelectionType.FROM_USER);
+        verify(tab, never()).show(anyInt());
+        assertTrue(tabView.isFocused());
+        verify(env.tabModelOrchestrator).saveState();
+    }
+
+    @Test
+    public void adoptReparentedTabs_multipleTabs_preservesInternalParentIdAndSelectsTarget() {
+        Tab openerTab = env.prepareTab();
+        Tab childTab = env.prepareTab();
+        when(openerTab.getId()).thenReturn(10);
+        when(openerTab.getParentId()).thenReturn(99);
+        when(childTab.getId()).thenReturn(11);
+        when(childTab.getParentId()).thenReturn(10);
+        View openerView = new View(ApplicationProvider.getApplicationContext());
+        openerView.setFocusableInTouchMode(true);
+        when(openerTab.getView()).thenReturn(openerView);
+        View childView = new View(ApplicationProvider.getApplicationContext());
+        childView.setFocusableInTouchMode(true);
+        when(childTab.getView()).thenReturn(childView);
+        when(env.tabModel.getCount()).thenReturn(1, 2);
+        when(env.tabModel.indexOf(childTab)).thenReturn(2);
+        when(env.tabModel.index()).thenReturn(0);
+
+        mTabController.adoptReparentedTabs(List.of(openerTab, childTab), childTab);
+
+        verify(env.reparentingTask, times(2))
+                .finish(env.compositorViewHolder, null, env.customTabDelegateFactory, null);
+        verify(openerTab).setParentId(Tab.INVALID_TAB_ID);
+        verify(childTab, never()).setParentId(anyInt());
+        verify(env.tabModel)
+                .addTab(
+                        openerTab,
+                        1,
+                        TabLaunchType.FROM_REPARENTING_BACKGROUND,
+                        TabCreationState.LIVE_IN_BACKGROUND);
+        verify(env.tabModel)
+                .addTab(
+                        childTab,
+                        2,
+                        TabLaunchType.FROM_REPARENTING_BACKGROUND,
+                        TabCreationState.LIVE_IN_BACKGROUND);
+        verify(env.tabModel).setIndex(2, TabSelectionType.FROM_USER);
+        assertFalse(openerView.isFocused());
+        assertTrue(childView.isFocused());
+        verify(env.tabModelOrchestrator).saveState();
+    }
+
+    @Test
+    public void adoptReparentedTabs_withResumeManager_doesNotRegisterForResumption() {
+        env.resumeManager = mock(CustomTabResumeManager.class);
+        mTabController = spy(env.createTabController());
+        Tab tab = env.prepareTab();
+        when(tab.getId()).thenReturn(10);
+        when(tab.getParentId()).thenReturn(Tab.INVALID_TAB_ID);
+        when(env.tabModel.getCount()).thenReturn(1);
+        when(env.tabModel.indexOf(tab)).thenReturn(1);
+        when(env.tabModel.index()).thenReturn(0);
+
+        mTabController.adoptReparentedTabs(List.of(tab), tab);
+
+        verify(env.resumeManager, never()).registerTabIfResumptionEnabled(any());
+        verify(env.resumeManager).requestFocus(tab);
+    }
+
+    @Test
+    public void adoptReparentedTabs_alreadySelected_skipsRedundantSetIndex() {
+        Tab tab = env.prepareTab();
+        when(tab.getId()).thenReturn(10);
+        when(tab.getParentId()).thenReturn(Tab.INVALID_TAB_ID);
+        View tabView = new View(ApplicationProvider.getApplicationContext());
+        tabView.setFocusableInTouchMode(true);
+        when(tab.getView()).thenReturn(tabView);
+        when(env.tabModel.getCount()).thenReturn(1);
+        when(env.tabModel.indexOf(tab)).thenReturn(1);
+        when(env.tabModel.index()).thenReturn(1);
+
+        mTabController.adoptReparentedTabs(List.of(tab), tab);
+
+        verify(env.tabModel, never()).setIndex(anyInt(), anyInt());
+        verify(tab, never()).show(anyInt());
+        assertTrue(tabView.isFocused());
+        verify(env.tabModelOrchestrator).saveState();
+    }
+
+    @Test
+    public void applyInitialTabBackground_detachesAndClearsBackgroundOnActivityDetach() {
+        when(env.intentDataProvider.isTrustedIntent()).thenReturn(true);
+        when(env.colorProvider.getInitialBackgroundColor()).thenReturn(Color.BLUE);
+
+        mTabController.setUpInitialTab(null);
+        mTabController.finishNativeInitialization();
+
+        Tab tab = env.tabProvider.getTab();
+        assertNotNull(tab);
+        View tabView = tab.getView();
+        assertNotNull(tabView);
+        assertTrue(tabView.getBackground() instanceof ColorDrawable);
+
+        verify(tab, atLeastOnce()).addObserver(mTabObserverCaptor.capture());
+        List<TabObserver> observers = new ArrayList<>(mTabObserverCaptor.getAllValues());
+        for (TabObserver observer : observers) {
+            observer.onActivityAttachmentChanged(tab, null);
+        }
+
+        assertNull(tabView.getBackground());
+        for (TabObserver observer : observers) {
+            verify(tab).removeObserver(observer);
+        }
+    }
+
+    @Test
+    public void applyInitialTabBackground_nullCompositorViewHolder_doesNotCrashOnFirstPaint() {
+        when(env.intentDataProvider.isTrustedIntent()).thenReturn(true);
+        when(env.colorProvider.getInitialBackgroundColor()).thenReturn(Color.BLUE);
+
+        mTabController.setUpInitialTab(null);
+        mTabController.finishNativeInitialization();
+
+        Tab tab = env.tabProvider.getTab();
+        assertNotNull(tab);
+        when(tab.isInitialized()).thenReturn(true);
+        View tabView = tab.getView();
+        assertNotNull(tabView);
+        assertTrue(tabView.getBackground() instanceof ColorDrawable);
+
+        env.compositorViewHolder = null;
+        verify(tab, atLeastOnce()).addObserver(mTabObserverCaptor.capture());
+        for (TabObserver observer : new ArrayList<>(mTabObserverCaptor.getAllValues())) {
+            observer.didFirstVisuallyNonEmptyPaint(tab);
+        }
+
+        assertNull(tabView.getBackground());
+    }
+
+    @Test
+    public void applyInitialTabBackground_reparentBeforeFrameSwap_clearsBackgroundAndDetaches() {
+        when(env.intentDataProvider.isTrustedIntent()).thenReturn(true);
+        when(env.colorProvider.getInitialBackgroundColor()).thenReturn(Color.BLUE);
+        AtomicReference<Runnable> pendingRedrawCallback = new AtomicReference<>();
+        env.compositorViewHolder =
+                new CompositorViewHolder(env.activity, /* attrs= */ null) {
+                    private final CompositorView mCompositorView =
+                            new CompositorView(env.activity, /* host= */ this) {
+                                @Override
+                                public void surfaceRedrawNeededAsync(Runnable drawingFinished) {
+                                    pendingRedrawCallback.set(drawingFinished);
+                                }
+                            };
+
+                    @Override
+                    public CompositorView getCompositorView() {
+                        return mCompositorView;
+                    }
+                };
+
+        mTabController.setUpInitialTab(null);
+        mTabController.finishNativeInitialization();
+
+        Tab tab = env.tabProvider.getTab();
+        assertNotNull(tab);
+        when(tab.isInitialized()).thenReturn(true);
+        View tabView = tab.getView();
+        assertNotNull(tabView);
+        assertTrue(tabView.getBackground() instanceof ColorDrawable);
+
+        verify(tab, atLeastOnce()).addObserver(mTabObserverCaptor.capture());
+        List<TabObserver> observers = new ArrayList<>(mTabObserverCaptor.getAllValues());
+        for (TabObserver observer : observers) {
+            observer.didFirstVisuallyNonEmptyPaint(tab);
+        }
+
+        // Observer stays attached while awaiting the compositor frame swap.
+        assertNotNull(pendingRedrawCallback.get());
+        assertTrue(tabView.getBackground() instanceof ColorDrawable);
+        verify(tab, never()).removeObserver(any());
+
+        // Detaching before the frame swap must clear the background and unregister the observer.
+        for (TabObserver observer : observers) {
+            observer.onActivityAttachmentChanged(tab, null);
+        }
+        assertNull(tabView.getBackground());
+        for (TabObserver observer : observers) {
+            verify(tab).removeObserver(observer);
+        }
+
+        // Running the deferred callback after the source activity finishes is a safe no-op.
+        env.activity.finish();
+        pendingRedrawCallback.get().run();
+        assertNull(tabView.getBackground());
+        for (TabObserver observer : observers) {
+            verify(tab, times(1)).removeObserver(observer);
+        }
+    }
+
+    @Test
+    public void runWhenTabViewAvailable_detachesOnActivityDetach() {
+        when(env.intentDataProvider.isTrustedIntent()).thenReturn(true);
+        when(env.colorProvider.getInitialBackgroundColor()).thenReturn(Color.RED);
+
+        Tab savedTab = env.prepareTab();
+        when(savedTab.getView()).thenReturn(null);
+        env.saveTab(savedTab);
+        mTabController.setUpInitialTab(null);
+        mTabController.finishNativeInitialization();
+
+        verify(savedTab, atLeastOnce()).addObserver(mTabObserverCaptor.capture());
+        List<TabObserver> observers = new ArrayList<>(mTabObserverCaptor.getAllValues());
+        for (TabObserver observer : observers) {
+            observer.onActivityAttachmentChanged(savedTab, null);
+            verify(savedTab).removeObserver(observer);
+        }
+    }
+
+    @Test
+    @DisableFeatures(ChromeFeatureList.LOAD_ALL_TABS_AT_STARTUP)
+    public void
+            restoreFrozenAppTab_loadAllTabsAtStartupDisabled_restoresLazyTabAddsSelectsAndSaves() {
+        PriceTrackingFeatures.setIsSignedInAndSyncEnabledForTesting(
+                /* isSignedInAndSyncEnabled= */ false);
+        PriceTrackingFeatures.setPriceAnnotationsEnabledForTesting(/* enabled= */ false);
+        TabTestUtils.mockTabJni();
+
+        when(env.tabModel.getCount()).thenReturn(1);
+        when(env.tabModel.indexOf(any(Tab.class))).thenReturn(1);
+        when(env.tabModel.index()).thenReturn(0);
+
+        Tab restored =
+                mTabController.restoreFrozenAppTab(
+                        /* tabId= */ 42,
+                        /* tabState= */ null,
+                        "https://frozen42.example.com/",
+                        "com.example.client");
+
+        assertNotNull(restored);
+        assertTrue(restored.isFrozen());
+        assertEquals(42, restored.getId());
+        assertEquals(Tab.INVALID_TAB_ID, restored.getParentId());
+        assertEquals("com.example.client", TabAssociatedApp.getAppId(restored));
+        verify(mTabController)
+                .createRestoredAppTab(
+                        any(Profile.class),
+                        eq(42),
+                        isNull(),
+                        eq("https://frozen42.example.com/"),
+                        /* deferContentView= */ eq(false),
+                        eq("com.example.client"));
+        verify(mTabController, never()).updateIntentInTab(eq(restored), anyBoolean());
+        verify(env.tabObserverRegistrar).registerTabObserver(env.customTabObserver);
+        verify(env.tabObserverRegistrar).registerTabObserver(env.navigationEventObserver);
+        verify(env.tabModel)
+                .addTab(
+                        eq(restored),
+                        eq(1),
+                        eq(TabLaunchType.FROM_RESTORE),
+                        eq(TabCreationState.FROZEN_FOR_LAZY_LOAD));
+        verify(env.tabModel).setIndex(1, TabSelectionType.FROM_USER);
+        verify(env.tabModelOrchestrator).saveState();
+        restored.destroy();
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.LOAD_ALL_TABS_AT_STARTUP)
+    public void restoreFrozenAppTab_loadAllTabsAtStartupEnabled_defersContentViewAndSkipsResume() {
+        env.resumeManager = mock(CustomTabResumeManager.class);
+        mTabController = spy(env.createTabController());
+        Tab restoredTab = env.prepareTab();
+        doReturn(restoredTab)
+                .when(mTabController)
+                .createRestoredAppTab(
+                        any(Profile.class),
+                        eq(42),
+                        isNull(),
+                        eq("https://frozen42.example.com/"),
+                        /* deferContentView= */ eq(true),
+                        eq("com.example.client"));
+        when(env.tabModel.getCount()).thenReturn(1);
+        when(env.tabModel.indexOf(restoredTab)).thenReturn(1);
+        when(env.tabModel.index()).thenReturn(0);
+
+        Tab restored =
+                mTabController.restoreFrozenAppTab(
+                        /* tabId= */ 42,
+                        /* tabState= */ null,
+                        "https://frozen42.example.com/",
+                        "com.example.client");
+
+        assertEquals(restoredTab, restored);
+        assertEquals("com.example.client", TabAssociatedApp.getAppId(restored));
+        verify(restoredTab).setParentId(Tab.INVALID_TAB_ID);
+        verify(env.resumeManager, never()).registerTabIfResumptionEnabled(any());
+        verify(env.resumeManager).requestFocus(restoredTab);
+        verify(env.tabModel)
+                .addTab(
+                        eq(restoredTab),
+                        eq(1),
+                        eq(TabLaunchType.FROM_RESTORE),
+                        eq(TabCreationState.FROZEN_FOR_LAZY_LOAD));
+        verify(env.tabModel).setIndex(1, TabSelectionType.FROM_USER);
+        verify(env.tabModelOrchestrator).saveState();
+    }
+
+    @Test
+    @DisableFeatures(ChromeFeatureList.LOAD_ALL_TABS_AT_STARTUP)
+    public void restoreFrozenAppTab_withValidTabState_usesFrozenOnRestoreAndClearsParentId() {
+        PriceTrackingFeatures.setIsSignedInAndSyncEnabledForTesting(
+                /* isSignedInAndSyncEnabled= */ false);
+        PriceTrackingFeatures.setPriceAnnotationsEnabledForTesting(/* enabled= */ false);
+        TabTestUtils.mockTabJni();
+
+        TabState tabState = new TabState();
+        tabState.parentId = 99;
+        tabState.openerAppId = "com.stale.app";
+        WebContentsState contentsState = mock(WebContentsState.class);
+        when(contentsState.getMetadata())
+                .thenReturn(
+                        new WebContentsState.WebContentsStateMetadata(
+                                "Title", "https://frozen43.example.com/", false));
+        when(contentsState.getVirtualUrlFromState()).thenReturn("https://frozen43.example.com/");
+        when(contentsState.getDisplayTitleFromState()).thenReturn("Title");
+        tabState.contentsState = contentsState;
+
+        when(env.tabModel.getCount()).thenReturn(1);
+        when(env.tabModel.indexOf(any(Tab.class))).thenReturn(1);
+        when(env.tabModel.index()).thenReturn(0);
+        AtomicReference<Tab> addedTab = new AtomicReference<>();
+        doAnswer(
+                        inv -> {
+                            addedTab.set(inv.getArgument(0));
+                            return null;
+                        })
+                .when(env.tabModel)
+                .addTab(any(Tab.class), anyInt(), anyInt(), anyInt());
+        AtomicBoolean dirtyBeforeSetIndex = new AtomicBoolean();
+        doAnswer(
+                        inv -> {
+                            Tab tab = addedTab.get();
+                            assertNotNull(tab);
+                            TabStateAttributes attrs =
+                                    TabStateAttributesRegistry.getAttributesFor(
+                                            tab, TabPersistentStoreImpl.class);
+                            dirtyBeforeSetIndex.set(
+                                    attrs != null
+                                            && attrs.getDirtinessState() == DirtinessState.DIRTY);
+                            return null;
+                        })
+                .when(env.tabModel)
+                .setIndex(1, TabSelectionType.FROM_USER);
+
+        Tab restored =
+                mTabController.restoreFrozenAppTab(
+                        /* tabId= */ 43,
+                        tabState,
+                        "https://frozen43.example.com/",
+                        "com.example.client");
+
+        assertNotNull(restored);
+        assertTrue(restored.isFrozen());
+        assertEquals(43, restored.getId());
+        assertEquals(Tab.INVALID_TAB_ID, restored.getParentId());
+        assertEquals("com.example.client", TabAssociatedApp.getAppId(restored));
+        assertTrue(dirtyBeforeSetIndex.get());
+        verify(contentsState).setFallbackUrlForRestorationFailure("https://frozen43.example.com/");
+        verify(env.tabModel)
+                .addTab(
+                        eq(restored),
+                        eq(1),
+                        eq(TabLaunchType.FROM_RESTORE),
+                        eq(TabCreationState.FROZEN_ON_RESTORE));
+        verify(env.tabModel).setIndex(1, TabSelectionType.FROM_USER);
+        verify(env.tabModelOrchestrator).saveState();
+        restored.destroy();
+    }
+
+    @Test
+    public void restoreFrozenAppTab_invalidPreconditions_returnsNull() {
+        // Missing both TabState and fallback URL returns null.
+        assertNull(
+                mTabController.restoreFrozenAppTab(
+                        /* tabId= */ 44,
+                        /* tabState= */ null,
+                        /* fallbackUrl= */ "",
+                        "com.example.client"));
+
+        // Shutting-down profile returns null.
+        when(env.profileProvider.getOriginalProfile().shutdownStarted()).thenReturn(true);
+        assertNull(
+                mTabController.restoreFrozenAppTab(
+                        /* tabId= */ 44,
+                        /* tabState= */ null,
+                        "https://frozen44.example.com/",
+                        "com.example.client"));
+        when(env.profileProvider.getOriginalProfile().shutdownStarted()).thenReturn(false);
+
+        // Tab ID already live in regular TabModel returns null.
+        Tab existingTab = mock(Tab.class);
+        when(env.tabModel.getTabById(44)).thenReturn(existingTab);
+        assertNull(
+                mTabController.restoreFrozenAppTab(
+                        /* tabId= */ 44,
+                        /* tabState= */ null,
+                        "https://frozen44.example.com/",
+                        "com.example.client"));
+        when(env.tabModel.getTabById(44)).thenReturn(null);
+
+        // Off-the-record CCT returns null.
+        when(env.intentDataProvider.isOffTheRecord()).thenReturn(true);
+        assertNull(
+                mTabController.restoreFrozenAppTab(
+                        /* tabId= */ 44,
+                        /* tabState= */ null,
+                        "https://frozen44.example.com/",
+                        "com.example.client"));
+
+        verify(env.tabModel, never()).addTab(any(), anyInt(), anyInt(), anyInt());
+        verify(env.tabModelOrchestrator, never()).saveState();
+    }
+
+    @Test
+    public void finishNativeInitialization_skipsAddingEarlyTab_whenReparented() {
+        env.warmUp();
+        mTabController.setUpInitialTab(null);
+        CustomTabActivityTabProvider.Observer observer =
+                spy(new CustomTabActivityTabProvider.Observer() {});
+        env.tabProvider.addObserver(observer);
+
+        verify(env.tabFromFactory, atLeastOnce()).addObserver(mTabObserverCaptor.capture());
+        List<TabObserver> observers = new ArrayList<>(mTabObserverCaptor.getAllValues());
+        for (TabObserver obs : observers) {
+            obs.onActivityAttachmentChanged(env.tabFromFactory, null);
+        }
+
+        for (TabObserver obs : observers) {
+            verify(env.tabFromFactory, atLeastOnce()).removeObserver(obs);
+        }
+        verify(env.tabObserverRegistrar).removeObserversForTab(env.tabFromFactory);
+        verify(env.customTabObserver).destroy();
+        assertNull(env.tabProvider.getTab());
+        verify(observer).onAllTabsClosed();
+
+        clearInvocations(env.tabFactory);
+        mTabController.finishNativeInitialization();
+
+        verify(env.tabModel, never()).addTab(any(), anyInt(), anyInt(), anyInt());
+        verify(env.tabFactory, never()).createTab(any(), any(), any());
+        verify(env.tabModelSelector).markTabStateInitialized();
     }
 }

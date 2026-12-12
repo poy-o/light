@@ -11,20 +11,26 @@
 #include <utility>
 #include <vector>
 
+#include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/run_loop.h"
+#include "base/scoped_observation.h"
+#include "base/supports_user_data.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/bind.h"
 #include "base/test/task_environment.h"
 #include "chrome/browser/tab/collection_storage_observer.h"
 #include "chrome/browser/tab/node_hash_cache.h"
 #include "chrome/browser/tab/protocol/children.pb.h"
+#include "chrome/browser/tab/protocol/tab_state.pb.h"
+#include "chrome/browser/tab/protocol/tab_strip_collection_state.pb.h"
 #include "chrome/browser/tab/restore_entity_tracker.h"
 #include "chrome/browser/tab/storage_collection_synchronizer.h"
+#include "chrome/browser/tab/storage_database_connection.h"
 #include "chrome/browser/tab/storage_id.h"
 #include "chrome/browser/tab/storage_loaded_data.h"
 #include "chrome/browser/tab/storage_package.h"
@@ -44,6 +50,9 @@
 #include "components/tabs/public/tab_interface.h"
 #include "components/tabs/public/tab_strip_collection.h"
 #include "components/tabs/public/unpinned_tab_collection.h"
+#include "sql/database.h"
+#include "sql/statement.h"
+#include "sql/test/test_helpers.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
 
@@ -114,6 +123,9 @@ class TestRestoreEntityTracker : public RestoreEntityTracker {
   ~TestRestoreEntityTracker() override = default;
 
   void SetLoadingContext(StorageLoadingContext* context) override {}
+  void Reset(base::PassKey<TabStateStorageDatabase>) override {
+    registered_collection_children_.clear();
+  }
   void RegisterCollection(StorageId storage_id,
                           TabStorageType type,
                           const tabs_pb::Children& children,
@@ -163,6 +175,21 @@ struct LoadedWindowNodes {
   raw_ptr<TestRestoreEntityTracker> tracker = nullptr;
 };
 
+base::FilePath GetTabDbPath(const base::ScopedTempDir& db_dir) {
+  return db_dir.GetPath()
+      .Append(FILE_PATH_LITERAL("Tabs"))
+      .Append(FILE_PATH_LITERAL("TabDB"));
+}
+
+std::unique_ptr<StorageDatabaseConnection> CreateDatabaseConnection(
+    const base::ScopedTempDir& db_dir,
+    StorageDatabaseConnection::OnRecoveryCallback on_recovery =
+        base::NullCallback()) {
+  return std::make_unique<StorageDatabaseConnection>(
+      GetTabDbPath(db_dir), sql::DatabaseOptions(),
+      sql::Database::Tag("TabStateStorage"), std::move(on_recovery));
+}
+
 std::unique_ptr<TabStateStorageDatabase> CreateInitializedDatabase(
     base::ScopedTempDir& db_dir) {
   if (!db_dir.CreateUniqueTempDir()) {
@@ -170,13 +197,142 @@ std::unique_ptr<TabStateStorageDatabase> CreateInitializedDatabase(
     return nullptr;
   }
   auto db = std::make_unique<TabStateStorageDatabase>(
-      db_dir.GetPath(), /*support_off_the_record_data=*/false);
+      CreateDatabaseConnection(db_dir),
+      /*support_off_the_record_data=*/false);
   if (!db->Initialize()) {
     ADD_FAILURE() << "Failed to initialize TabStateStorageDatabase.";
     return nullptr;
   }
   return db;
 }
+
+std::vector<uint8_t> SerializeChildrenIds(const std::vector<StorageId>& ids) {
+  tabs_pb::Children proto;
+  for (const auto& id : ids) {
+    StorageIdToTokenProto(id, proto.add_storage_id());
+  }
+  std::vector<uint8_t> bytes(proto.ByteSizeLong());
+  proto.SerializeToArray(bytes.data(), bytes.size());
+  return bytes;
+}
+
+std::vector<uint8_t> SerializeTabStatePayload(int tab_id) {
+  tabs_pb::TabState proto;
+  proto.set_tab_id(tab_id);
+  std::vector<uint8_t> bytes(proto.ByteSizeLong());
+  proto.SerializeToArray(bytes.data(), bytes.size());
+  return bytes;
+}
+
+std::vector<uint8_t> SerializeTabStripPayload(StorageId active_id) {
+  tabs_pb::TabStripCollectionState proto;
+  StorageIdToTokenProto(active_id, proto.mutable_active_tab_storage_id());
+  std::vector<uint8_t> bytes(proto.ByteSizeLong());
+  proto.SerializeToArray(bytes.data(), bytes.size());
+  return bytes;
+}
+
+void SeedSingleTabTree(TabStateStorageDatabase& db,
+                       std::string_view window_tag,
+                       int tab_id) {
+  StorageId root_id = StorageId::Create();
+  StorageId unpinned_id = StorageId::Create();
+  StorageId tab_storage_id = StorageId::Create();
+  auto* tx = db.CreateTransaction();
+  EXPECT_TRUE(db.SaveNode(tx, root_id, window_tag, false,
+                          TabStorageType::kTabStrip,
+                          SerializeTabStripPayload(tab_storage_id),
+                          SerializeChildrenIds({unpinned_id})));
+  EXPECT_TRUE(db.SaveNode(tx, unpinned_id, window_tag, false,
+                          TabStorageType::kUnpinned, {},
+                          SerializeChildrenIds({tab_storage_id})));
+  EXPECT_TRUE(db.SaveNode(tx, tab_storage_id, window_tag, false,
+                          TabStorageType::kTab,
+                          SerializeTabStatePayload(tab_id), {}));
+  EXPECT_TRUE(db.CloseTransaction(tx));
+}
+
+struct WindowTabSeed {
+  std::string_view window_tag;
+  int tab_id;
+};
+
+std::unique_ptr<TabStateStorageDatabase> SeedAndCorruptIndexDatabase(
+    base::ScopedTempDir& db_dir,
+    const std::vector<WindowTabSeed>& seeds,
+    std::vector<bool>* recovery_razed_events) {
+  {
+    std::unique_ptr<TabStateStorageDatabase> db =
+        CreateInitializedDatabase(db_dir);
+    if (!db) {
+      return nullptr;
+    }
+    for (const auto& seed : seeds) {
+      SeedSingleTabTree(*db, seed.window_tag, seed.tab_id);
+    }
+  }
+  if (!sql::test::CorruptIndexRootPage(GetTabDbPath(db_dir),
+                                       "nodes_window_index")) {
+    ADD_FAILURE() << "Failed to corrupt nodes_window_index.";
+    return nullptr;
+  }
+  auto recovered_db = std::make_unique<TabStateStorageDatabase>(
+      CreateDatabaseConnection(
+          db_dir,
+          base::BindLambdaForTesting([recovery_razed_events](bool razed) {
+            recovery_razed_events->push_back(razed);
+          })),
+      /*support_off_the_record_data=*/false);
+  if (!recovered_db->Initialize()) {
+    ADD_FAILURE() << "Failed to initialize recovered database.";
+    return nullptr;
+  }
+  return recovered_db;
+}
+
+RestoreEntityTrackerFactory CreateTestTrackerFactory() {
+  return base::BindRepeating(
+      [](OnTabAssociation,
+         OnCollectionAssociation) -> std::unique_ptr<RestoreEntityTracker> {
+        return std::make_unique<TestRestoreEntityTracker>();
+      });
+}
+
+class RecordingServiceObserver : public TabStateStorageService::Observer {
+ public:
+  void OnDatabaseRazed() override { ++razed_count_; }
+  void OnDatabaseRecovered() override { ++recovered_count_; }
+
+  int razed_count() const { return razed_count_; }
+  int recovered_count() const { return recovered_count_; }
+
+ private:
+  int razed_count_ = 0;
+  int recovered_count_ = 0;
+};
+
+class UserDataObserverBridge : public base::SupportsUserData::Data,
+                               public TabStateStorageService::Observer {
+ public:
+  UserDataObserverBridge(TabStateStorageService* service,
+                         bool* destroyed_flag,
+                         RecordingServiceObserver* recording)
+      : destroyed_flag_(destroyed_flag), recording_(recording) {
+    observation_.Observe(service);
+  }
+
+  ~UserDataObserverBridge() override { *destroyed_flag_ = true; }
+
+  void OnDatabaseRazed() override { recording_->OnDatabaseRazed(); }
+  void OnDatabaseRecovered() override { recording_->OnDatabaseRecovered(); }
+
+ private:
+  raw_ptr<bool> destroyed_flag_;
+  raw_ptr<RecordingServiceObserver> recording_;
+  base::ScopedObservation<TabStateStorageService,
+                          TabStateStorageService::Observer>
+      observation_{this};
+};
 
 LoadedWindowNodes LoadWindowNodes(TabStateStorageDatabase& db,
                                   std::string_view window_tag) {
@@ -1019,6 +1175,520 @@ TEST_F(TabStateStorageServiceTest,
   EXPECT_TRUE(loaded.tracker->HasRegisteredCollection(collection_id));
   EXPECT_EQ(loaded.tracker->GetRegisteredChildren(collection_id),
             std::vector<StorageId>{tab_id});
+}
+
+TEST_F(TabStateStorageServiceTest,
+       FailedOpen_TransactionAndLoadFailGracefully) {
+  base::ScopedTempDir db_dir;
+  ASSERT_TRUE(db_dir.CreateUniqueTempDir());
+  // Create a regular file where the Tabs directory would be so opening fails.
+  ASSERT_TRUE(base::WriteFile(
+      db_dir.GetPath().Append(FILE_PATH_LITERAL("Tabs")), "blocking file"));
+
+  TabStateStorageDatabase db(CreateDatabaseConnection(db_dir),
+                             /*support_off_the_record_data=*/false);
+  EXPECT_FALSE(db.Initialize());
+  EXPECT_EQ(db.CreateTransaction(), nullptr);
+  EXPECT_EQ(db.CountTabsForWindow("test_window", false), 0);
+  db.ClearAllNodes();
+  db.ClearWindow("test_window");
+  EXPECT_FALSE(db.ClearAllWindowsExcept({"test_window"}));
+
+  TabStateStorageUpdaterBuilder updater_builder(*service(), packager());
+  bool callback_invoked = false;
+  updater_builder.AddCallback(base::BindLambdaForTesting(
+      [&callback_invoked]() { callback_invoked = true; }));
+  EXPECT_FALSE(updater_builder.Build()->Execute(&db));
+  EXPECT_FALSE(callback_invoked);
+
+  LoadedWindowNodes loaded = LoadWindowNodes(db, "test_window");
+  ASSERT_NE(loaded.data, nullptr);
+  EXPECT_TRUE(loaded.data->GetLoadedTabs().empty());
+  ASSERT_EQ(loaded.data->GetLoadingContext().warnings().size(), 1u);
+  EXPECT_EQ(loaded.data->GetLoadingContext().warnings()[0].status,
+            StorageLoadWarningCode::kDatabaseError);
+}
+
+TEST_F(TabStateStorageServiceTest,
+       LoadAllNodes_QueryFailure_EmitsDatabaseError) {
+  base::ScopedTempDir db_dir;
+  ASSERT_TRUE(db_dir.CreateUniqueTempDir());
+  const base::FilePath db_path = GetTabDbPath(db_dir);
+
+  {
+    TabStateStorageDatabase db(CreateDatabaseConnection(db_dir),
+                               /*support_off_the_record_data=*/false);
+    ASSERT_TRUE(db.Initialize());
+    auto* tx = db.CreateTransaction();
+    ASSERT_NE(tx, nullptr);
+    ASSERT_TRUE(db.SaveNode(tx, StorageId::Create(), "test_window", false,
+                            TabStorageType::kTab, {}, {}));
+    ASSERT_TRUE(db.CloseTransaction(tx));
+  }
+
+  auto connection = std::make_unique<StorageDatabaseConnection>(
+      db_path, sql::DatabaseOptions().set_exclusive_locking(false),
+      sql::Database::Tag("TabStateStorage"));
+  TabStateStorageDatabase db(std::move(connection),
+                             /*support_off_the_record_data=*/false);
+  ASSERT_TRUE(db.Initialize());
+  // Warm the cached query statement before acquiring an exclusive lock so
+  // LoadAllNodes fails at query step time rather than statement preparation.
+  LoadedWindowNodes warm = LoadWindowNodes(db, "other_window");
+  ASSERT_NE(warm.data, nullptr);
+  EXPECT_TRUE(warm.data->GetLoadingContext().warnings().empty());
+
+  sql::Database locking_db(sql::DatabaseOptions().set_exclusive_locking(false),
+                           sql::test::kTestTag);
+  ASSERT_TRUE(locking_db.Open(db_path));
+  ASSERT_TRUE(locking_db.Execute("BEGIN EXCLUSIVE"));
+
+  LoadedWindowNodes loaded = LoadWindowNodes(db, "test_window");
+  ASSERT_NE(loaded.data, nullptr);
+  EXPECT_TRUE(loaded.data->GetLoadedTabs().empty());
+  ASSERT_EQ(loaded.data->GetLoadingContext().warnings().size(), 1u);
+  EXPECT_EQ(loaded.data->GetLoadingContext().warnings()[0].status,
+            StorageLoadWarningCode::kDatabaseError);
+
+  ASSERT_TRUE(locking_db.Execute("COMMIT"));
+  locking_db.Close();
+}
+
+TEST_F(TabStateStorageServiceTest,
+       DatabaseRecovery_CorruptIndexMidTransaction_RollsBackSafelyAndReopens) {
+  base::ScopedTempDir db_dir;
+  std::vector<bool> recovery_razed_events;
+  std::unique_ptr<TabStateStorageDatabase> recovered_db =
+      SeedAndCorruptIndexDatabase(db_dir, {{"test_window", 55}},
+                                  &recovery_razed_events);
+  ASSERT_NE(recovered_db, nullptr);
+
+  auto* tx = recovered_db->CreateTransaction();
+  ASSERT_NE(tx, nullptr);
+  ASSERT_FALSE(tx->HasFailed());
+  EXPECT_FALSE(
+      recovered_db->ClearNodesForWindowExcept(tx, "test_window", false, {}));
+  tx->MarkFailed();
+  EXPECT_FALSE(recovered_db->CloseTransaction(tx));
+  EXPECT_EQ(recovery_razed_events, std::vector<bool>{false});
+
+  EXPECT_EQ(1, recovered_db->CountTabsForWindow("test_window", false));
+}
+
+TEST_F(
+    TabStateStorageServiceTest,
+    ClearAllNodes_CorruptDatabase_DeletesAndRecreatesCleanDatabaseWithoutCallback) {
+  base::ScopedTempDir db_dir;
+  ASSERT_TRUE(db_dir.CreateUniqueTempDir());
+  base::FilePath blocking_file =
+      db_dir.GetPath().Append(FILE_PATH_LITERAL("Tabs"));
+  ASSERT_TRUE(base::WriteFile(blocking_file, "blocking file"));
+
+  std::vector<bool> recovery_razed_events;
+  TabStateStorageDatabase db(
+      CreateDatabaseConnection(db_dir,
+                               base::BindLambdaForTesting([&](bool razed) {
+                                 recovery_razed_events.push_back(razed);
+                               })),
+      /*support_off_the_record_data=*/false);
+  EXPECT_FALSE(db.Initialize());
+
+  ASSERT_TRUE(base::DeleteFile(blocking_file));
+  ASSERT_TRUE(base::CreateDirectory(GetTabDbPath(db_dir).DirName()));
+  ASSERT_TRUE(base::WriteFile(GetTabDbPath(db_dir),
+                              "not a valid sqlite database header"));
+
+  db.ClearAllNodes();
+  EXPECT_TRUE(recovery_razed_events.empty());
+  EXPECT_EQ(0, db.CountTabsForWindow("test_window", false));
+
+  SeedSingleTabTree(db, "test_window", 102);
+  EXPECT_EQ(1, db.CountTabsForWindow("test_window", false));
+}
+
+TEST_F(TabStateStorageServiceTest,
+       ClearAllDivergentNodes_CorruptIndex_RecoversWithoutCallback) {
+  base::ScopedTempDir db_dir;
+  {
+    std::unique_ptr<TabStateStorageDatabase> db =
+        CreateInitializedDatabase(db_dir);
+    ASSERT_NE(db, nullptr);
+    SeedSingleTabTree(*db, "test_window", 103);
+    auto* tx = db->CreateTransaction();
+    ASSERT_NE(tx, nullptr);
+    ASSERT_TRUE(db->SaveDivergentNode(tx, StorageId::Create(), "test_window",
+                                      false, SerializeChildrenIds({})));
+    ASSERT_TRUE(db->CloseTransaction(tx));
+  }
+  ASSERT_TRUE(sql::test::CorruptIndexRootPage(GetTabDbPath(db_dir),
+                                              "divergent_nodes_window_index"));
+
+  std::vector<bool> recovery_razed_events;
+  {
+    TabStateStorageDatabase db(
+        CreateDatabaseConnection(db_dir,
+                                 base::BindLambdaForTesting([&](bool razed) {
+                                   recovery_razed_events.push_back(razed);
+                                 })),
+        /*support_off_the_record_data=*/false);
+    ASSERT_TRUE(db.Initialize());
+
+    db.ClearAllDivergentNodes();
+    EXPECT_TRUE(recovery_razed_events.empty());
+    EXPECT_EQ(1, db.CountTabsForWindow("test_window", false));
+  }
+
+  sql::Database check_db(sql::test::kTestTag);
+  ASSERT_TRUE(check_db.Open(GetTabDbPath(db_dir)));
+  size_t divergent_count = 1;
+  ASSERT_TRUE(sql::test::CountTableRows(&check_db, "divergent_nodes",
+                                        &divergent_count));
+  EXPECT_EQ(0u, divergent_count);
+}
+
+TEST_F(TabStateStorageServiceTest,
+       ClearAllNodes_HealthyDatabase_PreservesDivergentNodes) {
+  base::ScopedTempDir db_dir;
+  std::unique_ptr<TabStateStorageDatabase> db =
+      CreateInitializedDatabase(db_dir);
+  ASSERT_NE(db, nullptr);
+
+  SeedSingleTabTree(*db, "test_window", 105);
+  StorageId divergent_id = StorageId::Create();
+  auto* tx = db->CreateTransaction();
+  ASSERT_NE(tx, nullptr);
+  ASSERT_TRUE(db->SaveDivergentNode(tx, divergent_id, "test_window", false,
+                                    SerializeChildrenIds({})));
+  ASSERT_TRUE(db->CloseTransaction(tx));
+
+  db->ClearAllNodes();
+  EXPECT_EQ(0, db->CountTabsForWindow("test_window", false));
+  db.reset();
+
+  const base::FilePath db_path = GetTabDbPath(db_dir);
+  {
+    sql::Database check_db(sql::test::kTestTag);
+    ASSERT_TRUE(check_db.Open(db_path));
+    size_t divergent_count = 0;
+    ASSERT_TRUE(sql::test::CountTableRows(&check_db, "divergent_nodes",
+                                          &divergent_count));
+    EXPECT_EQ(1u, divergent_count);
+  }
+
+  db = std::make_unique<TabStateStorageDatabase>(
+      CreateDatabaseConnection(db_dir), /*support_off_the_record_data=*/false);
+  ASSERT_TRUE(db->Initialize());
+  LoadedWindowNodes loaded = LoadWindowNodes(*db, "test_window");
+  ASSERT_NE(loaded.data, nullptr);
+  db.reset();
+
+  // ReconcileDivergentNodes should clear the preserved divergent row during
+  // load.
+  {
+    sql::Database check_db(sql::test::kTestTag);
+    ASSERT_TRUE(check_db.Open(db_path));
+    size_t divergent_count = 1;
+    ASSERT_TRUE(sql::test::CountTableRows(&check_db, "divergent_nodes",
+                                          &divergent_count));
+    EXPECT_EQ(0u, divergent_count);
+  }
+}
+
+TEST_F(TabStateStorageServiceTest,
+       CountTabsForWindow_CorruptIndex_RecoversAndReturnsCount) {
+  base::ScopedTempDir db_dir;
+  std::vector<bool> recovery_razed_events;
+  std::unique_ptr<TabStateStorageDatabase> db = SeedAndCorruptIndexDatabase(
+      db_dir, {{"test_window", 401}}, &recovery_razed_events);
+  ASSERT_NE(db, nullptr);
+  EXPECT_TRUE(recovery_razed_events.empty());
+
+  EXPECT_EQ(1, db->CountTabsForWindow("test_window", false));
+  EXPECT_EQ(recovery_razed_events, std::vector<bool>{false});
+}
+
+TEST_F(
+    TabStateStorageServiceTest,
+    ClearDivergenceWindow_CorruptIndex_SalvagesSiblingWindowAndClearsTargetWindow) {
+  base::ScopedTempDir db_dir;
+  {
+    std::unique_ptr<TabStateStorageDatabase> db =
+        CreateInitializedDatabase(db_dir);
+    ASSERT_NE(db, nullptr);
+    SeedSingleTabTree(*db, "target_window", 501);
+    SeedSingleTabTree(*db, "sibling_window", 502);
+    auto* tx = db->CreateTransaction();
+    ASSERT_NE(tx, nullptr);
+    ASSERT_TRUE(db->SaveDivergentNode(tx, StorageId::Create(), "target_window",
+                                      false, SerializeChildrenIds({})));
+    ASSERT_TRUE(db->SaveDivergentNode(tx, StorageId::Create(), "sibling_window",
+                                      false, SerializeChildrenIds({})));
+    ASSERT_TRUE(db->CloseTransaction(tx));
+  }
+  ASSERT_TRUE(sql::test::CorruptIndexRootPage(GetTabDbPath(db_dir),
+                                              "divergent_nodes_window_index"));
+
+  std::vector<bool> recovery_razed_events;
+  {
+    TabStateStorageDatabase db(
+        CreateDatabaseConnection(db_dir,
+                                 base::BindLambdaForTesting([&](bool razed) {
+                                   recovery_razed_events.push_back(razed);
+                                 })),
+        /*support_off_the_record_data=*/false);
+    ASSERT_TRUE(db.Initialize());
+
+    db.ClearDivergenceWindow("target_window");
+    EXPECT_EQ(recovery_razed_events, std::vector<bool>{false});
+    EXPECT_EQ(1, db.CountTabsForWindow("target_window", false));
+    EXPECT_EQ(1, db.CountTabsForWindow("sibling_window", false));
+  }
+
+  sql::Database check_db(sql::test::kTestTag);
+  ASSERT_TRUE(check_db.Open(GetTabDbPath(db_dir)));
+  sql::Statement count_stmt(check_db.GetUniqueStatement(
+      "SELECT COUNT(*) FROM divergent_nodes WHERE window_tag = ?"));
+  count_stmt.BindString(0, "target_window");
+  ASSERT_TRUE(count_stmt.Step());
+  EXPECT_EQ(0, count_stmt.ColumnInt(0));
+
+  count_stmt.Reset(/*clear_bound_vars=*/true);
+  count_stmt.BindString(0, "sibling_window");
+  ASSERT_TRUE(count_stmt.Step());
+  EXPECT_EQ(1, count_stmt.ColumnInt(0));
+}
+
+TEST_F(TabStateStorageServiceTest,
+       ClearWindow_CorruptIndex_SalvagesSiblingWindowAndClearsTargetWindow) {
+  base::ScopedTempDir db_dir;
+  std::vector<bool> recovery_razed_events;
+  std::unique_ptr<TabStateStorageDatabase> db = SeedAndCorruptIndexDatabase(
+      db_dir, {{"target_window", 201}, {"sibling_window", 202}},
+      &recovery_razed_events);
+  ASSERT_NE(db, nullptr);
+
+  db->ClearWindow("target_window");
+  EXPECT_EQ(recovery_razed_events, std::vector<bool>{false});
+  EXPECT_EQ(0, db->CountTabsForWindow("target_window", false));
+  EXPECT_EQ(1, db->CountTabsForWindow("sibling_window", false));
+}
+
+TEST_F(TabStateStorageServiceTest,
+       ClearAllWindowsExcept_CorruptIndex_SalvagesKeptWindow) {
+  base::ScopedTempDir db_dir;
+  std::vector<bool> recovery_razed_events;
+  std::unique_ptr<TabStateStorageDatabase> db = SeedAndCorruptIndexDatabase(
+      db_dir, {{"drop_window", 301}, {"keep_window", 302}},
+      &recovery_razed_events);
+  ASSERT_NE(db, nullptr);
+
+  EXPECT_TRUE(db->ClearAllWindowsExcept({"keep_window"}));
+  EXPECT_EQ(recovery_razed_events, std::vector<bool>{false});
+  EXPECT_EQ(0, db->CountTabsForWindow("drop_window", false));
+  EXPECT_EQ(1, db->CountTabsForWindow("keep_window", false));
+}
+
+TEST_F(
+    TabStateStorageServiceTest,
+    LoadAllNodes_MidQueryUnrecoverableError_ResetsPartialRowsAndEmitsDatabaseError) {
+  base::ScopedTempDir db_dir;
+  {
+    std::unique_ptr<TabStateStorageDatabase> db =
+        CreateInitializedDatabase(db_dir);
+    ASSERT_NE(db, nullptr);
+    SeedSingleTabTree(*db, "test_window", 42);
+    auto* tx = db->CreateTransaction();
+    ASSERT_NE(tx, nullptr);
+    ASSERT_TRUE(db->SaveDivergentNode(tx, StorageId::Create(), "test_window",
+                                      false, SerializeChildrenIds({})));
+    ASSERT_TRUE(db->CloseTransaction(tx));
+  }
+  ASSERT_TRUE(sql::test::CorruptIndexRootPage(GetTabDbPath(db_dir),
+                                              "divergent_nodes_window_index"));
+
+  std::vector<bool> recovery_razed_events;
+  auto connection = std::make_unique<StorageDatabaseConnection>(
+      GetTabDbPath(db_dir), sql::DatabaseOptions().set_exclusive_locking(false),
+      sql::Database::Tag("TabStateStorage"),
+      base::BindLambdaForTesting(
+          [&](bool razed) { recovery_razed_events.push_back(razed); }));
+  TabStateStorageDatabase recovered_db(std::move(connection),
+                                       /*support_off_the_record_data=*/false);
+  ASSERT_TRUE(recovered_db.Initialize());
+
+  // Removing the meta version row causes kRecoverWithMetaVersionOrRaze to fail
+  // and raze the database when the query hits the corrupt divergent index after
+  // streaming the intact `nodes` rows.
+  sql::Database helper_db(sql::DatabaseOptions().set_exclusive_locking(false),
+                          sql::test::kTestTag);
+  ASSERT_TRUE(helper_db.Open(GetTabDbPath(db_dir)));
+  ASSERT_TRUE(helper_db.Execute("DELETE FROM meta WHERE key = 'version'"));
+  helper_db.Close();
+
+  LoadedWindowNodes loaded = LoadWindowNodes(recovered_db, "test_window");
+  EXPECT_EQ(recovery_razed_events, std::vector<bool>{true});
+  ASSERT_NE(loaded.data, nullptr);
+  EXPECT_TRUE(loaded.data->GetLoadedTabs().empty());
+  ASSERT_NE(loaded.tracker, nullptr);
+  EXPECT_EQ(0u, loaded.tracker->registered_collection_count());
+  ASSERT_EQ(loaded.data->GetLoadingContext().warnings().size(), 1u);
+  EXPECT_EQ(loaded.data->GetLoadingContext().warnings()[0].status,
+            StorageLoadWarningCode::kDatabaseError);
+}
+
+TEST_F(TabStateStorageServiceTest,
+       LoadAllNodes_CorruptIndex_SalvagesIntactRowsAndNotifiesRecovered) {
+  base::ScopedTempDir db_dir;
+  std::vector<bool> recovery_razed_events;
+  std::unique_ptr<TabStateStorageDatabase> recovered_db =
+      SeedAndCorruptIndexDatabase(db_dir, {{"test_window", 42}},
+                                  &recovery_razed_events);
+  ASSERT_NE(recovered_db, nullptr);
+
+  LoadedWindowNodes loaded = LoadWindowNodes(*recovered_db, "test_window");
+  EXPECT_EQ(recovery_razed_events, std::vector<bool>{false});
+  ASSERT_NE(loaded.data, nullptr);
+  EXPECT_TRUE(loaded.data->GetLoadingContext().warnings().empty());
+  ASSERT_EQ(loaded.data->GetLoadedTabs().size(), 1u);
+  EXPECT_EQ(loaded.data->GetLoadedTabs()[0].tab_id(), 42);
+
+  SeedSingleTabTree(*recovered_db, "other_window", 43);
+  EXPECT_EQ(1, recovered_db->CountTabsForWindow("test_window", false));
+  EXPECT_EQ(1, recovered_db->CountTabsForWindow("other_window", false));
+}
+
+TEST_F(TabStateStorageServiceTest,
+       LoadAllNodes_CorruptDivergentIndex_RetriesWithoutDuplicateNodesWarning) {
+  base::ScopedTempDir db_dir;
+  {
+    std::unique_ptr<TabStateStorageDatabase> db =
+        CreateInitializedDatabase(db_dir);
+    ASSERT_NE(db, nullptr);
+    SeedSingleTabTree(*db, "test_window", 42);
+    auto* tx = db->CreateTransaction();
+    ASSERT_NE(tx, nullptr);
+    ASSERT_TRUE(db->SaveDivergentNode(tx, StorageId::Create(), "test_window",
+                                      false, SerializeChildrenIds({})));
+    ASSERT_TRUE(db->CloseTransaction(tx));
+  }
+  ASSERT_TRUE(sql::test::CorruptIndexRootPage(GetTabDbPath(db_dir),
+                                              "divergent_nodes_window_index"));
+
+  std::vector<bool> recovery_razed_events;
+  TabStateStorageDatabase recovered_db(
+      CreateDatabaseConnection(db_dir,
+                               base::BindLambdaForTesting([&](bool razed) {
+                                 recovery_razed_events.push_back(razed);
+                               })),
+      /*support_off_the_record_data=*/false);
+  ASSERT_TRUE(recovered_db.Initialize());
+
+  LoadedWindowNodes loaded = LoadWindowNodes(recovered_db, "test_window");
+  EXPECT_EQ(recovery_razed_events, std::vector<bool>{false});
+  ASSERT_NE(loaded.data, nullptr);
+  EXPECT_TRUE(loaded.data->GetLoadingContext().warnings().empty());
+  ASSERT_EQ(loaded.data->GetLoadedTabs().size(), 1u);
+  EXPECT_EQ(loaded.data->GetLoadedTabs()[0].tab_id(), 42);
+}
+
+TEST_F(TabStateStorageServiceTest,
+       CorruptHeader_NotifiesServiceObserverDatabaseRazed) {
+  base::ScopedTempDir db_dir;
+  {
+    std::unique_ptr<TabStateStorageDatabase> db =
+        CreateInitializedDatabase(db_dir);
+    ASSERT_NE(db, nullptr);
+    SeedSingleTabTree(*db, "test_window", 77);
+  }
+  ASSERT_TRUE(base::WriteFile(GetTabDbPath(db_dir),
+                              "not a valid sqlite database header"));
+
+  TabStateStorageService razed_service(
+      db_dir.GetPath(), /*support_off_the_record_data=*/false,
+      std::make_unique<TestTabStoragePackager>(), CreateTestTrackerFactory());
+  RecordingServiceObserver observer;
+  razed_service.AddObserver(&observer);
+
+  base::RunLoop loop;
+  razed_service.WaitForAllPendingOperations(loop.QuitClosure());
+  loop.Run();
+
+  EXPECT_EQ(observer.razed_count(), 1);
+  EXPECT_EQ(observer.recovered_count(), 0);
+  razed_service.RemoveObserver(&observer);
+  razed_service.Shutdown();
+}
+
+TEST_F(TabStateStorageServiceTest,
+       CorruptIndex_NotifiesServiceObserverDatabaseRecovered) {
+  base::ScopedTempDir db_dir;
+  {
+    std::unique_ptr<TabStateStorageDatabase> db =
+        CreateInitializedDatabase(db_dir);
+    ASSERT_NE(db, nullptr);
+    SeedSingleTabTree(*db, "test_window", 88);
+  }
+  ASSERT_TRUE(sql::test::CorruptIndexRootPage(GetTabDbPath(db_dir),
+                                              "nodes_window_index"));
+
+  TabStateStorageService recovered_service(
+      db_dir.GetPath(), /*support_off_the_record_data=*/false,
+      std::make_unique<TestTabStoragePackager>(), CreateTestTrackerFactory());
+  RecordingServiceObserver observer;
+  recovered_service.AddObserver(&observer);
+
+  EXPECT_EQ(CountTabsForWindow(recovered_service, "test_window"), 1);
+  base::RunLoop loop;
+  recovered_service.WaitForAllPendingOperations(loop.QuitClosure());
+  loop.Run();
+
+  EXPECT_EQ(observer.recovered_count(), 1);
+  EXPECT_EQ(observer.razed_count(), 0);
+
+  recovered_service.RemoveObserver(&observer);
+  recovered_service.Shutdown();
+}
+
+TEST_F(TabStateStorageServiceTest,
+       ShutdownAndDestruction_SuppressesPendingRecoveryAndDetachesUserData) {
+  base::ScopedTempDir db_dir;
+  {
+    std::unique_ptr<TabStateStorageDatabase> db =
+        CreateInitializedDatabase(db_dir);
+    ASSERT_NE(db, nullptr);
+    SeedSingleTabTree(*db, "test_window", 99);
+  }
+  ASSERT_TRUE(base::WriteFile(GetTabDbPath(db_dir),
+                              "not a valid sqlite database header"));
+
+  auto test_service = std::make_unique<TabStateStorageService>(
+      db_dir.GetPath(), /*support_off_the_record_data=*/false,
+      std::make_unique<TestTabStoragePackager>(), CreateTestTrackerFactory());
+
+  bool user_data_destroyed = false;
+  RecordingServiceObserver observer;
+  static constexpr char kTestUserDataKey[] = "test_observer_bridge";
+  test_service->SetUserData(
+      kTestUserDataKey,
+      std::make_unique<UserDataObserverBridge>(
+          test_service.get(), &user_data_destroyed, &observer));
+
+  // Shutdown suppresses pending recovery notifications while keeping UserData
+  // attached until service destruction.
+  test_service->Shutdown();
+  EXPECT_FALSE(user_data_destroyed);
+
+  base::RunLoop loop;
+  test_service->WaitForAllPendingOperations(loop.QuitClosure());
+  loop.Run();
+
+  EXPECT_EQ(observer.razed_count(), 0);
+  EXPECT_EQ(observer.recovered_count(), 0);
+  EXPECT_FALSE(user_data_destroyed);
+
+  // Destructor clears UserData so ScopedObservation detaches cleanly.
+  test_service.reset();
+  EXPECT_TRUE(user_data_destroyed);
 }
 
 }  // namespace

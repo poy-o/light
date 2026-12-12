@@ -111,6 +111,10 @@ class OmniboxEditModel {
 
   void SetQueryContextualizerForTesting(
       std::unique_ptr<contextual_tasks::QueryContextualizer> contextualizer);
+  contextual_search::ContextualSearchSessionHandle*
+  GetOrCreateContextualSearchSessionHandleForTesting(Profile* profile) {
+    return GetOrCreateContextualSearchSessionHandle(profile);
+  }
 
   explicit OmniboxEditModel(OmniboxController* controller);
   OmniboxEditModel(const OmniboxEditModel&) = delete;
@@ -413,6 +417,12 @@ class OmniboxEditModel {
   // rerun autocomplete, so the popup and its selection don't change. Otherwise,
   // returns false and does nothing.
   bool AcceptAdditionalText();
+
+  // Sets `text` as the user text, stopping autocomplete so that the matches,
+  // and the popup's selection, don't change. Unlike `SetUserText()`, keeps the
+  // keyword mode and the current match. Used to accept additional text. Doesn't
+  // update the view's text.
+  void SetUserTextKeepingMatches(const std::u16string& text);
 
   // Called when the view is gaining focus.  |control_down| is whether the
   // control key is down (at the time we're gaining focus).

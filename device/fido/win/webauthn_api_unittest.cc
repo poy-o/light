@@ -5,6 +5,7 @@
 #include "device/fido/win/webauthn_api.h"
 
 #include <memory>
+#include <string_view>
 
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
@@ -17,6 +18,48 @@
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace device {
+
+class WinWebAuthnApiBindingFailureTest : public testing::TestWithParam<bool> {};
+
+TEST_P(WinWebAuthnApiBindingFailureTest, IsAvailableAfterPartialBindFailure) {
+  const bool cache_binding_failures = GetParam();
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatureStates(
+      {{kWebAuthUseNativeWinApi, true},
+       {kWebAuthnWinApiCacheBindingFailures, cache_binding_failures}});
+
+  if (!WinWebAuthnApi::CreateForTesting({}, {})->IsAvailable()) {
+    GTEST_SKIP() << "webauthn.dll is not available on this machine";
+  }
+
+  bool fail_lookup = true;
+  int failed_lookups = 0;
+  auto api = WinWebAuthnApi::CreateForTesting(
+      {}, {},
+      base::BindRepeating(
+          [](bool* fail_lookup, int* failed_lookups, HMODULE library,
+             const char* name) -> FARPROC {
+            if (*fail_lookup &&
+                std::string_view(name) == "WebAuthNFreeAssertion") {
+              ++*failed_lookups;
+              return nullptr;
+            }
+            return GetProcAddress(library, name);
+          },
+          &fail_lookup, &failed_lookups));
+
+  EXPECT_FALSE(api->IsAvailable());
+  EXPECT_FALSE(api->IsAvailable());
+  EXPECT_FALSE(api->IsAvailable());
+  EXPECT_EQ(failed_lookups, cache_binding_failures ? 1 : 3);
+
+  fail_lookup = false;
+  EXPECT_EQ(api->IsAvailable(), !cache_binding_failures);
+}
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         WinWebAuthnApiBindingFailureTest,
+                         testing::Bool());
 
 // Regression test for a race where a thread calling `IsAvailable()` while
 // another thread was still binding webauthn.dll observed the API as bound but

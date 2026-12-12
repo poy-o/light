@@ -23,6 +23,7 @@
 #include "third_party/blink/renderer/core/style/computed_style_constants.h"
 #include "third_party/blink/renderer/core/style/style_difference.h"
 #include "third_party/blink/renderer/core/svg/svg_resource_client.h"
+#include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/heap/member.h"
 #include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
@@ -35,58 +36,53 @@ namespace blink {
 
 class CompositorFilterOperations;
 class ComputedStyle;
+class Filter;
 class FilterEffectBuilder;
 class LayoutObject;
 class ReferenceFilterOperation;
 class SVGElement;
-class SVGElementResourceClient;
 
-// Holds a set of resources associated with a LayoutObject
-class SVGResources {
-  STATIC_ONLY(SVGResources);
+// Functions for managing resources associated with a LayoutObject.
+namespace svg_resources {
 
- public:
-  static SVGElementResourceClient* GetClient(const LayoutObject&);
+// Control what reference box is returned by ReferenceBoxForEffects() for a
+// <foreignObject> element.
+enum class ForeignObjectQuirk {
+  // The reference box for <foreignObject> will have <0, 0> as its
+  // origin. This is to be used when the local space of the effect already
+  // includes the paint offset (== 'x' and 'y' for a <foreignObject>), and it
+  // isn't easy to undo that.
+  kEnabled,
 
-  // Control what reference box is returned by ReferenceBoxForEffects() for a
-  // <foreignObject> element.
-  enum class ForeignObjectQuirk {
-    // The reference box for <foreignObject> will have <0, 0> as its
-    // origin. This is to be used when the local space of the effect already
-    // includes the paint offset (== 'x' and 'y' for a <foreignObject>), and it
-    // isn't easy to undo that.
-    kEnabled,
-
-    // The reference box for <foreignObject> will be "correct" i.e include the
-    // 'x' and 'y' from the element and can thus be different from <0, 0>. This
-    // should be used if the local space does not already include this offset.
-    kDisabled,
-  };
-  static gfx::RectF ReferenceBoxForEffects(
-      const LayoutObject&,
-      GeometryBox geometry_box = GeometryBox::kFillBox,
-      ForeignObjectQuirk foreign_object_quirk = ForeignObjectQuirk::kEnabled);
-
-  static void UpdateEffects(LayoutObject&,
-                            StyleDifference,
-                            const ComputedStyle* old_style);
-  static void ClearEffects(const LayoutObject&, const ComputedStyle* style);
-  static void UpdatePaints(const LayoutObject&,
-                           const ComputedStyle* old_style,
-                           const ComputedStyle& style);
-  static void ClearPaints(const LayoutObject&, const ComputedStyle* style);
-  static void UpdateMarkers(const LayoutObject&,
-                            const ComputedStyle* old_style);
-  static void ClearMarkers(const LayoutObject&, const ComputedStyle* style);
-
- private:
-  static SVGElementResourceClient& EnsureClient(const LayoutObject&);
+  // The reference box for <foreignObject> will be "correct" i.e include the
+  // 'x' and 'y' from the element and can thus be different from <0, 0>. This
+  // should be used if the local space does not already include this offset.
+  kDisabled,
 };
+gfx::RectF ReferenceBoxForEffects(
+    const LayoutObject&,
+    GeometryBox geometry_box = GeometryBox::kFillBox,
+    ForeignObjectQuirk foreign_object_quirk = ForeignObjectQuirk::kEnabled);
+
+void UpdateEffects(LayoutObject&,
+                   StyleDifference,
+                   const ComputedStyle* old_style);
+void ClearEffects(const LayoutObject&, const ComputedStyle* style);
+void UpdatePaints(const LayoutObject&,
+                  const ComputedStyle* old_style,
+                  const ComputedStyle& style);
+void ClearPaints(const LayoutObject&, const ComputedStyle* style);
+void UpdateMarkers(const LayoutObject&, const ComputedStyle* old_style);
+void ClearMarkers(const LayoutObject&, const ComputedStyle* style);
+
+}  // namespace svg_resources
 
 class SVGElementResourceClient final
     : public GarbageCollected<SVGElementResourceClient>,
       public SVGResourceClient {
  public:
+  static SVGElementResourceClient* From(const LayoutObject&);
+
   explicit SVGElementResourceClient(SVGElement*);
 
   void ResourceContentChanged(SVGResource*) override;
@@ -99,6 +95,12 @@ class SVGElementResourceClient final
   void InvalidateFilterData();
   void MarkFilterDataDirty();
 
+  // The reference filters built for this element by the last
+  // UpdateFilterData(), in the order of the reference filter operations.
+  const HeapVector<Member<Filter>>& ReferenceFilters() const {
+    return reference_filters_;
+  }
+
   void Trace(Visitor*) const override;
 
  private:
@@ -110,6 +112,7 @@ class SVGElementResourceClient final
 
   Member<SVGElement> element_;
   Member<FilterData> filter_data_;
+  HeapVector<Member<Filter>> reference_filters_;
   bool filter_data_dirty_ = false;
 };
 

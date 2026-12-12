@@ -7,6 +7,7 @@
 #include "base/check.h"
 #include "base/files/file_util.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/types/pass_key.h"
 #include "components/policy/core/common/policy_types.h"
 #include "components/pref_registry/pref_registry_syncable.h"
 #include "components/prefs/pref_registry_simple.h"
@@ -15,7 +16,8 @@
 #include "ios/chrome/browser/policy/model/configuration_policy_handler_list_factory.h"
 #include "ios/chrome/browser/policy/model/profile_policy_connector.h"
 #include "ios/chrome/browser/prefs/model/ios_chrome_pref_service_factory.h"
-#include "ios/chrome/browser/shared/model/prefs/browser_prefs.h"
+#include "ios/chrome/browser/shared/model/prefs/local_state_prefs.h"
+#include "ios/chrome/browser/shared/model/prefs/profile_prefs.h"
 #include "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 
@@ -63,7 +65,8 @@ EnterprisePolicyTestHelper::EnterprisePolicyTestHelper(
           /*async=*/false);
 
   TestProfileIOS::Builder builder;
-  builder.SetPrefService(std::move(pref_service));
+  builder.SetPrefService(base::PassKey<EnterprisePolicyTestHelper>{},
+                         std::move(pref_service));
   profile_ = std::move(builder).Build(data_dir);
 }
 

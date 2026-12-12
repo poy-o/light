@@ -29,6 +29,8 @@
 #import "components/tab_groups/tab_group_visual_data.h"
 #import "ios/chrome/browser/commerce/model/shopping_persisted_data_tab_helper.h"
 #import "ios/chrome/browser/drag_and_drop/model/drag_item_util.h"
+#import "ios/chrome/browser/intelligence/actor/model/actor_tab_helper.h"
+#import "ios/chrome/browser/intelligence/actor/public/actor_control_state.h"
 #import "ios/chrome/browser/main/model/browser_web_state_list_delegate.h"
 #import "ios/chrome/browser/saved_tab_groups/model/tab_group_service.h"
 #import "ios/chrome/browser/saved_tab_groups/model/tab_group_sync_service_factory.h"
@@ -69,6 +71,8 @@
 #import "ios/web/public/web_state.h"
 #import "ios/web/public/web_state_id.h"
 #import "testing/gtest_mac.h"
+#import "third_party/ocmock/OCMock/OCMock.h"
+#import "third_party/ocmock/gtest_support.h"
 #import "ui/base/l10n/l10n_util_mac.h"
 #import "url/gurl.h"
 
@@ -350,6 +354,29 @@ TEST_P(BaseGridMediatorTest, CloseItemCommand) {
   [mediator_ closeItemWithID:identifier];
   EXPECT_EQ(2, browser_->GetWebStateList()->count());
   EXPECT_EQ(2UL, consumer_.items.size());
+}
+
+// Tests that only the tabs that an actor task is actuating are reported as
+// actuated, so that the user is asked to confirm closing them.
+TEST_P(BaseGridMediatorTest, IsItemActuated) {
+  WebStateList* web_state_list = browser_->GetWebStateList();
+  web::WebState* actuated_web_state = web_state_list->GetWebStateAt(0);
+  ActorTabHelper::CreateForWebState(actuated_web_state);
+  ActorTabHelper::FromWebState(actuated_web_state)
+      ->SetControlState(actor::ActorControlState::kActorControlled);
+  // The task of this tab is paused.
+  web::WebState* paused_web_state = web_state_list->GetWebStateAt(1);
+  ActorTabHelper::CreateForWebState(paused_web_state);
+  ActorTabHelper::FromWebState(paused_web_state)
+      ->SetControlState(actor::ActorControlState::kUserControlled);
+  web::WebState* other_web_state = web_state_list->GetWebStateAt(2);
+
+  EXPECT_TRUE([mediator_
+      isItemActuated:[GridItemIdentifier tabIdentifier:actuated_web_state]]);
+  EXPECT_FALSE([mediator_
+      isItemActuated:[GridItemIdentifier tabIdentifier:paused_web_state]]);
+  EXPECT_FALSE([mediator_
+      isItemActuated:[GridItemIdentifier tabIdentifier:other_web_state]]);
 }
 
 // Tests that when `-addNewItem` is called, the WebStateList count is
@@ -846,53 +873,37 @@ TEST_P(BaseGridMediatorTest, SelectedTabAndGroupWithGroup) {
   EXPECT_NSEQ(@"My group", groups.children[0].title);
 }
 
-// Tests that ungrouping a group correctly deletes the group.
-TEST_P(BaseGridMediatorTest, UnGroup) {
-  WebStateList* web_state_list = browser_->GetWebStateList();
-  TabGroupId tab_group_id = TabGroupId::GenerateNew();
-  web_state_list->CreateGroup({1}, {}, tab_group_id);
-  const TabGroup* group = web_state_list->GetGroupOfWebStateAt(1);
-
-  std::optional<SavedTabGroup> saved_group =
-      tab_group_sync_service_->GetGroup(tab_group_id);
-  ASSERT_TRUE(saved_group.has_value());
-  ASSERT_EQ(tab_group_id, saved_group->local_group_id().value());
-  EXPECT_EQ(1u, web_state_list->GetGroups().size());
-  EXPECT_EQ(3, web_state_list->count());
-
-  [mediator_ ungroupTabGroup:group];
-  std::optional<SavedTabGroup> updated_group =
-      tab_group_sync_service_->GetGroup(saved_group->saved_guid());
-  ASSERT_FALSE(updated_group.has_value());
-  EXPECT_EQ(0u, web_state_list->GetGroups().size());
-  EXPECT_EQ(3, web_state_list->count());
-}
-
-// Tests that ungrouping a group from another browser (e.g from Search)
-// correctly deletes the group.
-TEST_P(BaseGridMediatorTest, UnGroupFromAnotherBrowser) {
-  mode_holder_.mode = TabGridMode::kSearch;
-
+// Tests that `didConfirmTabGroupActionWithSearchItem:` removes the item from
+// the consumer only in search mode.
+TEST_P(BaseGridMediatorTest, DidPerformActionOnTabGroupSearchItem) {
   WebStateList* other_web_state_list = other_browser_->GetWebStateList();
   WebStateListBuilderFromDescription builder(other_web_state_list);
   ASSERT_TRUE(builder.BuildWebStateListFromDescription(
-      "| a b c d e f g", other_browser_->GetProfile()));
+      "| [ 0 a ]", other_browser_->GetProfile()));
+  const TabGroup* group = builder.GetTabGroupForIdentifier('0');
+  GridItemIdentifier* item = [GridItemIdentifier groupIdentifier:group];
 
-  TabGroupId tab_group_id = TabGroupId::GenerateNew();
-  other_web_state_list->CreateGroup({1}, {}, tab_group_id);
-  const TabGroup* group = other_web_state_list->GetGroupOfWebStateAt(1);
-  std::optional<SavedTabGroup> saved_group =
-      tab_group_sync_service_->GetGroup(tab_group_id);
-  ASSERT_TRUE(saved_group.has_value());
-  EXPECT_EQ(1u, other_web_state_list->GetGroups().size());
-  EXPECT_EQ(7, other_web_state_list->count());
+  // Track `removeItemWithIdentifier:selectedItemIdentifier:` calls by setting
+  // a sentinel selected item on `consumer_`.
+  GridItemIdentifier* sentinel =
+      [GridItemIdentifier inactiveTabsButtonIdentifier];
+  consumer_.selectedItem = sentinel;
 
-  [mediator_ ungroupTabGroup:group];
-  std::optional<SavedTabGroup> updated_group =
-      tab_group_sync_service_->GetGroup(saved_group->saved_guid());
-  ASSERT_FALSE(updated_group.has_value());
-  EXPECT_EQ(0u, other_web_state_list->GetGroups().size());
-  EXPECT_EQ(7, other_web_state_list->count());
+  // Outside search mode, `removeItemWithIdentifier:selectedItemIdentifier:` is
+  // not called.
+  mode_holder_.mode = TabGridMode::kNormal;
+  [mediator_ didConfirmTabGroupActionWithSearchItem:item];
+  EXPECT_EQ(sentinel, consumer_.selectedItem);
+
+  // In search mode with a `nil` item, removal is not called.
+  mode_holder_.mode = TabGridMode::kSearch;
+  [mediator_ didConfirmTabGroupActionWithSearchItem:nil];
+  EXPECT_EQ(sentinel, consumer_.selectedItem);
+
+  // In search mode with a non-nil item, `removeItemWithIdentifier:` is called
+  // with `selectedItemIdentifier:nil`, clearing `consumer_.selectedItem`.
+  [mediator_ didConfirmTabGroupActionWithSearchItem:item];
+  EXPECT_EQ(nil, consumer_.selectedItem);
 }
 
 // Tests that closing the last tab of a selected group clears the selection.
@@ -1525,3 +1536,291 @@ INSTANTIATE_TEST_SUITE_P(
     BaseGridMediatorWithPriceDropIndicatorsTest,
     ::testing::Values(GridMediatorType::TEST_REGULAR_MEDIATOR,
                       GridMediatorType::TEST_INCOGNITO_MEDIATOR));
+
+#pragma mark - Actor actuation tests
+
+// Test fixture for actor actuation observation and state in BaseGridMediator.
+class BaseGridMediatorActorTest : public GridMediatorTestClass {
+ public:
+  void SetUp() override {
+    GridMediatorTestClass::SetUp();
+    WebStateList* web_state_list = browser_->GetWebStateList();
+    for (int i = 0; i < web_state_list->count(); ++i) {
+      ActorTabHelper::CreateForWebState(web_state_list->GetWebStateAt(i));
+    }
+    mode_holder_ = [[TabGridModeHolder alloc] initWithTabGridState:nil];
+    share_kit_service_ = std::make_unique<TestShareKitService>(
+        nullptr, nullptr, nullptr, tab_group_service_);
+    mediator_ = [[RegularGridMediator alloc]
+         initWithModeHolder:mode_holder_
+        tabGroupSyncService:tab_group_sync_service_.get()
+            shareKitService:share_kit_service_.get()
+           messagingService:nil];
+    mediator_.consumer = consumer_;
+    mediator_.browser = browser_.get();
+    mediator_.toolbarsMutator = fake_toolbars_mediator_;
+    [mediator_ currentlySelectedGrid:YES];
+  }
+
+  void TearDown() override {
+    [mediator_ disconnect];
+    mediator_ = nil;
+    GridMediatorTestClass::TearDown();
+  }
+
+ protected:
+  // Sets the actor control state on `web_state`.
+  void SetTabControlState(web::WebState* web_state,
+                          actor::ActorControlState state) {
+    ActorTabHelper* helper = ActorTabHelper::FromWebState(web_state);
+    ASSERT_NE(nullptr, helper);
+    helper->SetControlState(state);
+  }
+
+  std::unique_ptr<ShareKitService> share_kit_service_;
+  RegularGridMediator* mediator_ = nil;
+  TabGridModeHolder* mode_holder_ = nil;
+};
+
+// Tests that `isItemActuated:` reflects `ActorTabHelper` states across multiple
+// simultaneous actuating tabs and ignores non-tab items.
+TEST_F(BaseGridMediatorActorTest,
+       IsItemActuatedForTabsAndMultipleActuatingTabs) {
+  WebStateList* web_state_list = browser_->GetWebStateList();
+  web::WebState* web_state_0 = web_state_list->GetWebStateAt(0);
+  web::WebState* web_state_1 = web_state_list->GetWebStateAt(1);
+  web::WebState* web_state_2 = web_state_list->GetWebStateAt(2);
+  GridItemIdentifier* item_0 = [GridItemIdentifier tabIdentifier:web_state_0];
+  GridItemIdentifier* item_1 = [GridItemIdentifier tabIdentifier:web_state_1];
+  GridItemIdentifier* item_2 = [GridItemIdentifier tabIdentifier:web_state_2];
+  ASSERT_FALSE([mediator_ isItemActuated:item_0]);
+  ASSERT_FALSE([mediator_ isItemActuated:item_1]);
+
+  ASSERT_NO_FATAL_FAILURE(SetTabControlState(
+      web_state_0, actor::ActorControlState::kActorControlled));
+  ASSERT_NO_FATAL_FAILURE(SetTabControlState(
+      web_state_1, actor::ActorControlState::kActorControlled));
+  EXPECT_TRUE([mediator_ isItemActuated:item_0]);
+  EXPECT_TRUE([mediator_ isItemActuated:item_1]);
+  EXPECT_FALSE([mediator_ isItemActuated:item_2]);
+
+  ASSERT_NO_FATAL_FAILURE(
+      SetTabControlState(web_state_0, actor::ActorControlState::kInactive));
+  EXPECT_FALSE([mediator_ isItemActuated:item_0]);
+  EXPECT_TRUE([mediator_ isItemActuated:item_1]);
+
+  ASSERT_NO_FATAL_FAILURE(SetTabControlState(
+      web_state_1, actor::ActorControlState::kUserControlled));
+  EXPECT_FALSE([mediator_ isItemActuated:item_1]);
+
+  EXPECT_FALSE([mediator_
+      isItemActuated:[GridItemIdentifier inactiveTabsButtonIdentifier]]);
+  EXPECT_FALSE([mediator_
+      isItemActuated:[GridItemIdentifier suggestedActionsIdentifier]]);
+  EXPECT_FALSE([mediator_
+      isItemActuated:[GridItemIdentifier activitySummaryIdentifier]]);
+}
+
+// Tests that `ActorTabHelper` control state changes trigger consumer
+// `replaceItem:` updates when entering or leaving `kActorControlled`, while
+// ignoring transitions between non-actuated states.
+TEST_F(BaseGridMediatorActorTest, LiveObservationControlStateTransitions) {
+  web::WebState* web_state = browser_->GetWebStateList()->GetWebStateAt(0);
+  GridItemIdentifier* item = [GridItemIdentifier tabIdentifier:web_state];
+  ASSERT_FALSE([mediator_ isItemActuated:item]);
+
+  id mock_consumer = OCMPartialMock(consumer_);
+  OCMExpect([mock_consumer replaceItem:item withReplacementItem:item])
+      .andForwardToRealObject();
+  ASSERT_NO_FATAL_FAILURE(SetTabControlState(
+      web_state, actor::ActorControlState::kActorControlled));
+  EXPECT_OCMOCK_VERIFY(mock_consumer);
+  EXPECT_TRUE([mediator_ isItemActuated:item]);
+
+  OCMExpect([mock_consumer replaceItem:item withReplacementItem:item])
+      .andForwardToRealObject();
+  ASSERT_NO_FATAL_FAILURE(
+      SetTabControlState(web_state, actor::ActorControlState::kUserControlled));
+  EXPECT_OCMOCK_VERIFY(mock_consumer);
+  EXPECT_FALSE([mediator_ isItemActuated:item]);
+
+  // Transitioning between non-actuated states (`kUserControlled` <->
+  // `kInactive`) should not refresh the consumer.
+  OCMReject([mock_consumer replaceItem:[OCMArg any]
+                   withReplacementItem:[OCMArg any]]);
+  ASSERT_NO_FATAL_FAILURE(
+      SetTabControlState(web_state, actor::ActorControlState::kInactive));
+  ASSERT_NO_FATAL_FAILURE(
+      SetTabControlState(web_state, actor::ActorControlState::kUserControlled));
+  EXPECT_OCMOCK_VERIFY(mock_consumer);
+  [mock_consumer stopMocking];
+}
+
+// Tests that realizing an unrealized `WebState` subscribes to `ActorTabHelper`
+// and refreshes the consumer if the tab is already controlled by an actor.
+TEST_F(BaseGridMediatorActorTest,
+       UnrealizedTabRealizationSubscribesAndRefreshesConsumer) {
+  std::unique_ptr<web::FakeWebState> unrealized_tab =
+      CreateFakeWebStateWithURL(GURL("https://unrealized.com"));
+  web::FakeWebState* unrealized_tab_ptr = unrealized_tab.get();
+  ActorTabHelper::CreateForWebState(unrealized_tab_ptr);
+  ASSERT_NO_FATAL_FAILURE(SetTabControlState(
+      unrealized_tab_ptr, actor::ActorControlState::kActorControlled));
+  unrealized_tab_ptr->SetIsRealized(false);
+  ASSERT_FALSE(unrealized_tab_ptr->IsRealized());
+
+  browser_->GetWebStateList()->InsertWebState(
+      std::move(unrealized_tab), WebStateList::InsertionParams::AtIndex(0));
+  GridItemIdentifier* item =
+      [GridItemIdentifier tabIdentifier:unrealized_tab_ptr];
+  EXPECT_FALSE([mediator_ isItemActuated:item]);
+
+  id mock_consumer = OCMPartialMock(consumer_);
+  OCMExpect([mock_consumer replaceItem:item withReplacementItem:item])
+      .andForwardToRealObject();
+  unrealized_tab_ptr->ForceRealized();
+  EXPECT_OCMOCK_VERIFY(mock_consumer);
+  EXPECT_TRUE([mediator_ isItemActuated:item]);
+
+  OCMExpect([mock_consumer replaceItem:item withReplacementItem:item])
+      .andForwardToRealObject();
+  ASSERT_NO_FATAL_FAILURE(SetTabControlState(
+      unrealized_tab_ptr, actor::ActorControlState::kUserControlled));
+  EXPECT_OCMOCK_VERIFY(mock_consumer);
+  EXPECT_FALSE([mediator_ isItemActuated:item]);
+  [mock_consumer stopMocking];
+}
+
+// Tests that `BaseGridMediator` re-subscribes to `ActorTabHelper` updates
+// after a `WebStateList` batch operation completes.
+TEST_F(BaseGridMediatorActorTest,
+       BatchOperationResubscribesActorControlStateObservation) {
+  WebStateList* web_state_list = browser_->GetWebStateList();
+  web::WebState* existing_tab = web_state_list->GetWebStateAt(0);
+
+  std::unique_ptr<web::FakeWebState> batch_tab =
+      CreateFakeWebStateWithURL(GURL("https://batch-tab.com"));
+  web::FakeWebState* batch_tab_ptr = batch_tab.get();
+  ActorTabHelper::CreateForWebState(batch_tab_ptr);
+
+  {
+    WebStateList::ScopedBatchOperation lock =
+        web_state_list->StartBatchOperation();
+    web_state_list->InsertWebState(std::move(batch_tab),
+                                   WebStateList::InsertionParams::AtIndex(1));
+  }
+
+  GridItemIdentifier* existing_item =
+      [GridItemIdentifier tabIdentifier:existing_tab];
+  GridItemIdentifier* batch_item =
+      [GridItemIdentifier tabIdentifier:batch_tab_ptr];
+  ASSERT_FALSE([mediator_ isItemActuated:existing_item]);
+  ASSERT_FALSE([mediator_ isItemActuated:batch_item]);
+
+  id mock_consumer = OCMPartialMock(consumer_);
+  OCMExpect([mock_consumer replaceItem:existing_item
+                   withReplacementItem:existing_item])
+      .andForwardToRealObject();
+  ASSERT_NO_FATAL_FAILURE(SetTabControlState(
+      existing_tab, actor::ActorControlState::kActorControlled));
+  EXPECT_OCMOCK_VERIFY(mock_consumer);
+  EXPECT_TRUE([mediator_ isItemActuated:existing_item]);
+
+  OCMExpect([mock_consumer replaceItem:batch_item
+                   withReplacementItem:batch_item])
+      .andForwardToRealObject();
+  ASSERT_NO_FATAL_FAILURE(SetTabControlState(
+      batch_tab_ptr, actor::ActorControlState::kActorControlled));
+  EXPECT_OCMOCK_VERIFY(mock_consumer);
+  EXPECT_TRUE([mediator_ isItemActuated:batch_item]);
+  [mock_consumer stopMocking];
+}
+
+// Tests that a collapsed tab group reflects actuation while any child tab is
+// actuating, reconfigures on child transitions, and clears when all stop.
+TEST_F(BaseGridMediatorActorTest, CollapsedTabGroupActuationAndObservation) {
+  WebStateList* web_state_list = browser_->GetWebStateList();
+  web::WebState* web_state_0 = web_state_list->GetWebStateAt(0);
+  web::WebState* web_state_1 = web_state_list->GetWebStateAt(1);
+  const TabGroup* group = web_state_list->CreateGroup(
+      {0, 1},
+      tab_groups::TabGroupVisualData(u"Group",
+                                     tab_groups::TabGroupColorId::kBlue),
+      TabGroupId::GenerateNew());
+  GridItemIdentifier* group_item = [GridItemIdentifier groupIdentifier:group];
+  ASSERT_FALSE([mediator_ isItemActuated:group_item]);
+
+  id mock_consumer = OCMPartialMock(consumer_);
+  OCMExpect([mock_consumer replaceItem:group_item
+                   withReplacementItem:group_item])
+      .andForwardToRealObject();
+  ASSERT_NO_FATAL_FAILURE(SetTabControlState(
+      web_state_0, actor::ActorControlState::kActorControlled));
+  EXPECT_OCMOCK_VERIFY(mock_consumer);
+  EXPECT_TRUE([mediator_ isItemActuated:group_item]);
+
+  OCMExpect([mock_consumer replaceItem:group_item
+                   withReplacementItem:group_item])
+      .andForwardToRealObject();
+  ASSERT_NO_FATAL_FAILURE(SetTabControlState(
+      web_state_1, actor::ActorControlState::kActorControlled));
+  EXPECT_OCMOCK_VERIFY(mock_consumer);
+  EXPECT_TRUE([mediator_ isItemActuated:group_item]);
+
+  OCMExpect([mock_consumer replaceItem:group_item
+                   withReplacementItem:group_item])
+      .andForwardToRealObject();
+  ASSERT_NO_FATAL_FAILURE(
+      SetTabControlState(web_state_0, actor::ActorControlState::kInactive));
+  EXPECT_OCMOCK_VERIFY(mock_consumer);
+  EXPECT_TRUE([mediator_ isItemActuated:group_item]);
+
+  OCMExpect([mock_consumer replaceItem:group_item
+                   withReplacementItem:group_item])
+      .andForwardToRealObject();
+  ASSERT_NO_FATAL_FAILURE(SetTabControlState(
+      web_state_1, actor::ActorControlState::kUserControlled));
+  EXPECT_OCMOCK_VERIFY(mock_consumer);
+  EXPECT_FALSE([mediator_ isItemActuated:group_item]);
+  [mock_consumer stopMocking];
+}
+
+// Tests that `isItemActuated:` ignores both tabs and groups belonging to
+// another regular browser window even when their tabs are controlled by an
+// actor.
+TEST_F(BaseGridMediatorActorTest, IsItemActuatedIgnoresCrossWindowItems) {
+  WebStateList* other_web_state_list = other_browser_->GetWebStateList();
+  std::unique_ptr<web::FakeWebState> other_tab =
+      CreateFakeWebStateWithURL(GURL("https://other-tab.com"));
+  web::WebState* other_tab_ptr = other_tab.get();
+  ActorTabHelper::CreateForWebState(other_tab_ptr);
+  other_web_state_list->InsertWebState(
+      std::move(other_tab), WebStateList::InsertionParams::AtIndex(0));
+
+  std::unique_ptr<web::FakeWebState> other_group_tab =
+      CreateFakeWebStateWithURL(GURL("https://other-group-tab.com"));
+  web::WebState* other_group_tab_ptr = other_group_tab.get();
+  ActorTabHelper::CreateForWebState(other_group_tab_ptr);
+  other_web_state_list->InsertWebState(
+      std::move(other_group_tab), WebStateList::InsertionParams::AtIndex(1));
+  const TabGroup* other_group = other_web_state_list->CreateGroup(
+      {1},
+      tab_groups::TabGroupVisualData(u"Other Group",
+                                     tab_groups::TabGroupColorId::kGreen),
+      TabGroupId::GenerateNew());
+
+  GridItemIdentifier* other_tab_item =
+      [GridItemIdentifier tabIdentifier:other_tab_ptr];
+  GridItemIdentifier* other_group_item =
+      [GridItemIdentifier groupIdentifier:other_group];
+  ASSERT_FALSE([mediator_ isItemActuated:other_tab_item]);
+  ASSERT_FALSE([mediator_ isItemActuated:other_group_item]);
+
+  ASSERT_NO_FATAL_FAILURE(SetTabControlState(
+      other_tab_ptr, actor::ActorControlState::kActorControlled));
+  ASSERT_NO_FATAL_FAILURE(SetTabControlState(
+      other_group_tab_ptr, actor::ActorControlState::kActorControlled));
+
+  EXPECT_FALSE([mediator_ isItemActuated:other_tab_item]);
+  EXPECT_FALSE([mediator_ isItemActuated:other_group_item]);
+}

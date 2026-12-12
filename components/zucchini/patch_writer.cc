@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <utility>
 
 #include "base/numerics/checked_math.h"
 #include "base/numerics/safe_conversions.h"
@@ -50,8 +51,9 @@ size_t SerializedElementMatchSize(const ElementMatch& element_match) {
 bool SerializeBuffer(const std::vector<uint8_t>& buffer, BufferSink* sink) {
   // buffer.size() is not encoded as varint to simplify SerializedBufferSize().
   base::CheckedNumeric<uint32_t> size = buffer.size();
-  if (!size.IsValid())
+  if (!size.IsValid()) {
     return false;
+  }
   return sink->PutValue<uint32_t>(size.ValueOrDie()) &&
          sink->PutRange(buffer.begin(), buffer.end());
 }
@@ -71,6 +73,7 @@ EquivalenceSink::EquivalenceSink(const std::vector<uint8_t>& src_skip,
     : src_skip_(src_skip), dst_skip_(dst_skip), copy_count_(copy_count) {}
 
 EquivalenceSink::EquivalenceSink(EquivalenceSink&&) = default;
+EquivalenceSink& EquivalenceSink::operator=(EquivalenceSink&&) = default;
 EquivalenceSink::~EquivalenceSink() = default;
 
 void EquivalenceSink::PutNext(const Equivalence& equivalence) {
@@ -115,6 +118,7 @@ ExtraDataSink::ExtraDataSink(const std::vector<uint8_t>& extra_data)
     : extra_data_(extra_data) {}
 
 ExtraDataSink::ExtraDataSink(ExtraDataSink&&) = default;
+ExtraDataSink& ExtraDataSink::operator=(ExtraDataSink&&) = default;
 ExtraDataSink::~ExtraDataSink() = default;
 
 void ExtraDataSink::PutNext(ConstBufferView region) {
@@ -137,6 +141,7 @@ RawDeltaSink::RawDeltaSink(const std::vector<uint8_t>& raw_delta_skip,
     : raw_delta_skip_(raw_delta_skip), raw_delta_diff_(raw_delta_diff) {}
 
 RawDeltaSink::RawDeltaSink(RawDeltaSink&&) = default;
+RawDeltaSink& RawDeltaSink::operator=(RawDeltaSink&&) = default;
 RawDeltaSink::~RawDeltaSink() = default;
 
 void RawDeltaSink::PutNext(const RawDeltaUnit& delta) {
@@ -168,6 +173,8 @@ ReferenceDeltaSink::ReferenceDeltaSink(
     : reference_delta_(reference_delta) {}
 
 ReferenceDeltaSink::ReferenceDeltaSink(ReferenceDeltaSink&&) = default;
+ReferenceDeltaSink& ReferenceDeltaSink::operator=(ReferenceDeltaSink&&) =
+    default;
 ReferenceDeltaSink::~ReferenceDeltaSink() = default;
 
 void ReferenceDeltaSink::PutNext(int32_t diff) {
@@ -189,6 +196,7 @@ TargetSink::TargetSink(const std::vector<uint8_t>& extra_targets)
     : extra_targets_(extra_targets) {}
 
 TargetSink::TargetSink(TargetSink&&) = default;
+TargetSink& TargetSink::operator=(TargetSink&&) = default;
 TargetSink::~TargetSink() = default;
 
 void TargetSink::PutNext(uint32_t target) {
@@ -216,6 +224,8 @@ PatchElementWriter::PatchElementWriter(ElementMatch element_match)
     : element_match_(element_match) {}
 
 PatchElementWriter::PatchElementWriter(PatchElementWriter&&) = default;
+PatchElementWriter& PatchElementWriter::operator=(PatchElementWriter&&) =
+    default;
 PatchElementWriter::~PatchElementWriter() = default;
 
 size_t PatchElementWriter::SerializedSize() const {
@@ -225,8 +235,9 @@ size_t PatchElementWriter::SerializedSize() const {
       raw_delta_->SerializedSize() + reference_delta_->SerializedSize();
 
   serialized_size += sizeof(uint32_t);
-  for (const auto& extra_symbols : extra_targets_)
+  for (const auto& extra_symbols : extra_targets_) {
     serialized_size += extra_symbols.second.SerializedSize() + 1;
+  }
   return serialized_size;
 }
 
@@ -235,17 +246,21 @@ bool PatchElementWriter::SerializeInto(BufferSink* sink) const {
       patch::SerializeElementMatch(element_match_, sink) &&
       equivalences_->SerializeInto(sink) && extra_data_->SerializeInto(sink) &&
       raw_delta_->SerializeInto(sink) && reference_delta_->SerializeInto(sink);
-  if (!ok)
+  if (!ok) {
     return false;
+  }
 
   if (!sink->PutValue<uint32_t>(
-          base::checked_cast<uint32_t>(extra_targets_.size())))
+          base::checked_cast<uint32_t>(extra_targets_.size()))) {
     return false;
+  }
   for (const auto& extra_target_sink : extra_targets_) {
-    if (!sink->PutValue<uint8_t>(extra_target_sink.first.value()))
+    if (!sink->PutValue<uint8_t>(extra_target_sink.first.value())) {
       return false;
-    if (!extra_target_sink.second.SerializeInto(sink))
+    }
+    if (!extra_target_sink.second.SerializeInto(sink)) {
       return false;
+    }
   }
   return true;
 }
@@ -272,7 +287,7 @@ EnsemblePatchWriter::EnsemblePatchWriter(ConstBufferView old_image,
   header_.new_crc = CalculateCrc32(new_image);
 }
 
-void EnsemblePatchWriter::AddElement(PatchElementWriter&& patch_element) {
+void EnsemblePatchWriter::AddElement(PatchElementWriter patch_element) {
   DCHECK(patch_element.new_element().offset == current_dst_offset_);
   current_dst_offset_ = patch_element.new_element().EndOffset();
   elements_.push_back(std::move(patch_element));
@@ -291,12 +306,14 @@ bool EnsemblePatchWriter::SerializeInto(BufferSink* sink) const {
   bool ok =
       sink->PutValue<PatchHeader>(header_) &&
       sink->PutValue<uint32_t>(base::checked_cast<uint32_t>(elements_.size()));
-  if (!ok)
+  if (!ok) {
     return false;
+  }
 
   for (const auto& element : elements_) {
-    if (!element.SerializeInto(sink))
+    if (!element.SerializeInto(sink)) {
       return false;
+    }
   }
   return true;
 }

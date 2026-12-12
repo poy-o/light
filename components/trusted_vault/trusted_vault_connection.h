@@ -206,7 +206,8 @@ struct MemberKeys {
   std::vector<uint8_t> proof;
 };
 
-// A vault member public key and its member keys.
+// A vault member public key and its member keys. `member_keys` are sorted by
+// ascending `version` upon construction.
 struct VaultMember {
   VaultMember(std::unique_ptr<SecureBoxPublicKey> public_key,
               std::vector<MemberKeys> member_keys);
@@ -217,6 +218,7 @@ struct VaultMember {
   ~VaultMember();
 
   std::unique_ptr<SecureBoxPublicKey> public_key;
+  // Ordered by ascending `version`.
   std::vector<MemberKeys> member_keys;
 };
 
@@ -357,14 +359,19 @@ class TrustedVaultConnection {
       const SecureBoxPublicKey& device_public_key,
       RegisterAuthenticationFactorCallback callback) = 0;
 
-  // Asynchronously attempts to download new vault keys (e.g. keys with version
-  // greater than the on in |last_trusted_vault_key_and_version|) from the
-  // trusted vault server. Caller should hold returned request object until
-  // |callback| call or until request needs to be cancelled.
+  // Asynchronously attempts to download new vault keys (i.e. keys with version
+  // greater than `known_trusted_vault_keys.back().version`) from the trusted
+  // vault server, verifying that all returned keys have contiguous versions at
+  // or above `known_trusted_vault_keys.front().version` and match
+  // `known_trusted_vault_keys` within the locally known version range.
+  // `known_trusted_vault_keys` must be non-empty and have strictly ascending,
+  // contiguous versions. `device_key_pair` must not be null. Caller should hold
+  // the returned request object until `callback` is invoked or until the
+  // request needs to be cancelled.
   [[nodiscard]] virtual std::unique_ptr<Request> DownloadNewKeys(
       const CoreAccountInfo& account_info,
       SecurityDomainId security_domain,
-      const TrustedVaultKeyAndVersion& last_trusted_vault_key_and_version,
+      const std::vector<TrustedVaultKeyAndVersion>& known_trusted_vault_keys,
       std::unique_ptr<SecureBoxKeyPair> device_key_pair,
       DownloadNewKeysCallback callback) = 0;
 
@@ -414,11 +421,12 @@ class TrustedVaultConnection {
   // Enumerates the members of the security domain and determines the
   // recoverability of the security domain. (See the values of
   // `DownloadAuthenticationFactorsRegistrationStateResult`.)
-  // If |AuthenticationFactorType| is non-empty, then only information from the
+  // If `recovery_factor_filter` is non-empty, then only information from the
   // authentication factor types in that set is fetched and taken into account
-  // when constructing the result. |keep_alive_callback| will be called whenever
-  // there's a partial response from the server, i.e. we got a response but we
-  // still need more data.
+  // when constructing the result. If `force_strong_read` is true, requests a
+  // strong read from the server to avoid stale replica responses.
+  // `keep_alive_callback` will be called whenever there's a partial response
+  // from the server, i.e. we got a response but we still need more data.
   // TODO(crbug.com/406191378): Rename to ...RecoveryFactor.
   [[nodiscard]] virtual std::unique_ptr<Request>
   DownloadAuthenticationFactorsRegistrationState(
@@ -426,6 +434,7 @@ class TrustedVaultConnection {
       SecurityDomainId security_domain,
       std::set<trusted_vault_pb::SecurityDomainMember_MemberType>
           recovery_factor_filter,
+      bool force_strong_read,
       DownloadAuthenticationFactorsRegistrationStateCallback callback,
       base::RepeatingClosure keep_alive_callback) = 0;
 };

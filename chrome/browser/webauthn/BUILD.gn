@@ -3,6 +3,7 @@
 # found in the LICENSE file.
 
 import("//build/config/ui.gni")
+import("//components/guest_view/buildflags/buildflags.gni")
 
 source_set("webauthn") {
   public = [
@@ -61,6 +62,7 @@ source_set("webauthn") {
       "gpm/local_change_pin_controller_impl.h",
       "gpm/local_gpm_passkeys_util.h",
       "gpm/local_gpm_pin_crypto.h",
+      "gpm/local_user_verification.h",
       "gpm_enclave_controller.h",
       "gpm_enclave_transaction.h",
       "gpm_pin_availability.h",
@@ -121,6 +123,7 @@ source_set("impl") {
     "//components/password_manager/core/browser:password_form",
     "//components/password_manager/core/browser/password_store:password_store_interface",
     "//content/public/browser",
+    "//net",
     "//services/metrics/public/cpp:ukm_builders",
     "//url",
   ]
@@ -169,6 +172,7 @@ source_set("impl") {
       "gpm/local_change_pin_controller_impl.cc",
       "gpm/local_gpm_passkeys_util.cc",
       "gpm/local_gpm_pin_crypto.cc",
+      "gpm/local_user_verification.cc",
       "gpm_enclave_controller.cc",
       "gpm_enclave_transaction.cc",
       "gpm_pin_crypto.cc",
@@ -209,12 +213,14 @@ source_set("impl") {
       "//components/prefs",
       "//components/signin/public/identity_manager",
       "//components/sync/service",
+      "//components/tabs:public",
       "//components/trusted_vault",
       "//components/trusted_vault/proto",
       "//components/user_prefs",
       "//components/vector_icons",
       "//components/webauthn/content/browser",
       "//components/webauthn/core/browser",
+      "//components/webauthn/core/browser:metrics",
       "//services/network/public/cpp",
       "//services/network/public/mojom",
       "//ui/base",
@@ -225,17 +231,32 @@ source_set("impl") {
   if (is_mac) {
     sources += [
       "chrome_authenticator_request_delegate_mac.mm",
+      "gpm/local_user_verification_mac.mm",
       "icloud_recovery.cc",
+    ]
+    deps += [
+      "//components/os_crypt/common:switches",
+      "//device/fido/strings",
+    ]
+    frameworks = [
+      "Foundation.framework",
+      "LocalAuthentication.framework",
     ]
   }
 
   if (is_win) {
-    deps += [ ":local_credential_management" ]
+    deps += [
+      ":local_credential_management",
+      "//ui/views",
+    ]
   }
 
   if (is_chromeos) {
     deps += [
       "//ash",
+      "//ash/constants",
+      "//ash/public/cpp",
+      "//chromeos/ash/components/osauth/impl",
       "//chromeos/components/webauthn",
     ]
   }
@@ -273,6 +294,7 @@ if (is_android) {
       "//components/password_manager/content/browser",
       "//components/webauthn/android",
       "//components/webauthn/core/browser",
+      "//components/webauthn/core/browser:metrics",
     ]
   }
 }
@@ -319,12 +341,17 @@ source_set("chrome_web_authentication_delegate") {
       "//components/content_settings/core/browser",
       "//components/content_settings/core/common",
       "//components/device_event_log",
+      "//components/guest_view/buildflags",
       "//components/permissions",
       "//components/webauthn/core/browser",
       "//components/webauthn/core/browser:signal_api_utils",
       "//services/network/public/mojom:mojom_permissions_policy",
       "//url",
     ]
+
+    if (enable_guest_view) {
+      deps += [ "//components/guest_view/browser" ]
+    }
 
     if (is_chromeos) {
       deps += [
@@ -534,6 +561,7 @@ source_set("unit_tests") {
       "//components/content_settings/core/browser",
       "//components/content_settings/core/common",
       "//components/device_reauth:test_support",
+      "//components/os_crypt/common:switches",
       "//components/permissions",
       "//components/signin/public/identity_manager",
       "//components/signin/public/identity_manager:test_support",
@@ -557,6 +585,7 @@ source_set("unit_tests") {
         "local_credential_management_mac_unittest.mm",
         "unexportable_key_utils_mac_unittest.mm",
       ]
+      deps += [ "//device/fido:icloud_keychain_test_support" ]
     }
 
     if (is_win) {
@@ -626,6 +655,7 @@ if (!is_android) {
       "//components/trusted_vault:test_support",
       "//components/ukm:test_support",
       "//components/webauthn/core/browser",
+      "//components/webauthn/core/browser:metrics",
       "//components/webauthn/core/browser:passkey_model",
       "//components/webauthn/core/browser:signal_api_utils",
       "//components/webauthn/core/browser:test_support",
@@ -644,8 +674,13 @@ if (!is_android) {
 
     if (!is_chromeos) {
       deps += [
+        "//chrome/browser/affiliations",
         "//chrome/browser/ui:browser_tabstrip",
         "//chrome/browser/ui:browser_window_header",
+        "//components/affiliations/core/browser:affiliations",
+        "//components/affiliations/core/browser:test_support",
+        "//components/keyed_service/content",
+        "//components/keyed_service/core",
       ]
       sources += [
         "change_pin_controller_impl_browsertest.cc",

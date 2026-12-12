@@ -216,7 +216,7 @@ IN_PROC_BROWSER_TEST_F(AutofillUtilTestForWalletDirectOffers,
                        GenerateWalletDirectOfferList) {
   autofill::TestPaymentsDataManager paydm;
   paydm.SetAutofillWalletImportEnabled(true);
-  paydm.SetAutofillPaymentMethodsEnabled(true);
+  paydm.SetAutofillOffersEnabled(true);
   autofill::AutofillOfferData offer = autofill::test::GetPromoCodeOfferData(
       GURL("https://www.example.com"), /*is_expired=*/false,
       /*offer_id=*/"1");
@@ -228,20 +228,20 @@ IN_PROC_BROWSER_TEST_F(AutofillUtilTestForWalletDirectOffers,
   const api::autofill_private::WalletDirectOfferEntry& entry = offer_list[0];
   EXPECT_EQ(entry.offer_id, "1");
   EXPECT_EQ(entry.issuer_name, offer.issuer_name());
-  EXPECT_EQ(entry.short_title, offer.GetOfferShortTitle());
-  EXPECT_EQ(entry.promo_code, offer.GetPromoCode());
+  EXPECT_EQ(entry.short_title, offer.offer_short_title());
+  EXPECT_EQ(entry.promo_code, offer.promo_code());
   EXPECT_EQ(entry.expiration_date,
-            base::UTF16ToUTF8(base::TimeFormatShortDate(offer.GetExpiry())));
+            base::UTF16ToUTF8(base::TimeFormatShortDate(offer.expiry())));
   EXPECT_EQ(entry.offer_details_url, chrome::kWalletPassesPageURL);
 }
 
-// Tests that expired offers are not included, and that the order of the active
-// offers is kept.
+// Tests that expired offers are included, so that users can see all offers
+// stored on the client, and that the order of the offers is kept.
 IN_PROC_BROWSER_TEST_F(AutofillUtilTestForWalletDirectOffers,
-                       GenerateWalletDirectOfferList_ExcludesExpiredOffers) {
+                       GenerateWalletDirectOfferList_IncludesExpiredOffers) {
   autofill::TestPaymentsDataManager paydm;
   paydm.SetAutofillWalletImportEnabled(true);
-  paydm.SetAutofillPaymentMethodsEnabled(true);
+  paydm.SetAutofillOffersEnabled(true);
   paydm.AddAutofillOfferData(autofill::test::GetPromoCodeOfferData(
       GURL("https://www.example.com"), /*is_expired=*/false,
       /*offer_id=*/"active1"));
@@ -254,9 +254,28 @@ IN_PROC_BROWSER_TEST_F(AutofillUtilTestForWalletDirectOffers,
 
   WalletDirectOfferEntryList offer_list = GenerateWalletDirectOfferList(paydm);
 
-  ASSERT_EQ(offer_list.size(), 2u);
+  ASSERT_EQ(offer_list.size(), 3u);
   EXPECT_EQ(offer_list[0].offer_id, "active1");
-  EXPECT_EQ(offer_list[1].offer_id, "active2");
+  EXPECT_EQ(offer_list[1].offer_id, "expired");
+  EXPECT_EQ(offer_list[2].offer_id, "active2");
+}
+
+// Tests that offers are still listed if filling offers is disabled, so that
+// settings show the same list either way.
+IN_PROC_BROWSER_TEST_F(AutofillUtilTestForWalletDirectOffers,
+                       GenerateWalletDirectOfferList_OffersFillingDisabled) {
+  autofill::TestPaymentsDataManager paydm;
+  paydm.SetAutofillWalletImportEnabled(true);
+  paydm.SetAutofillPaymentMethodsEnabled(false);
+  ASSERT_FALSE(paydm.IsAutofillPaymentMethodsEnabled());
+  paydm.AddAutofillOfferData(autofill::test::GetPromoCodeOfferData(
+      GURL("https://www.example.com"), /*is_expired=*/false,
+      /*offer_id=*/"active"));
+
+  WalletDirectOfferEntryList offer_list = GenerateWalletDirectOfferList(paydm);
+
+  ASSERT_EQ(offer_list.size(), 1u);
+  EXPECT_EQ(offer_list[0].offer_id, "active");
 }
 
 class AutofillUtilTestForWalletDirectOffersDisabled : public AutofillUtilTest {
@@ -280,7 +299,7 @@ IN_PROC_BROWSER_TEST_F(AutofillUtilTestForWalletDirectOffersDisabled,
                        GenerateWalletDirectOfferList) {
   autofill::TestPaymentsDataManager paydm;
   paydm.SetAutofillWalletImportEnabled(true);
-  paydm.SetAutofillPaymentMethodsEnabled(true);
+  paydm.SetAutofillOffersEnabled(true);
   paydm.AddAutofillOfferData(autofill::test::GetPromoCodeOfferData(
       GURL("https://www.example.com"), /*is_expired=*/false,
       /*offer_id=*/"active"));

@@ -79,6 +79,7 @@ struct SlotSpanMetadata;
 struct PartitionDirectMapExtent;
 class InSlotMetadata;
 class FreelistEntry;
+class QuarantineCoordinator;
 class ThreadCache;
 
 }  // namespace partition_alloc::internal
@@ -561,12 +562,6 @@ class alignas(internal::kPartitionCachelineSize)
       internal::BucketSizeDetails size_details,
       Hint... hint);
 
-#if PA_BUILDFLAG(ENABLE_BACKUP_REF_PTR_SUPPORT)
-  // Actual free operation on BRP dequarantine.
-  PA_ALWAYS_INLINE static void FreeAfterBRPQuarantine(
-      SlotAddressAndSize slot_and_size);
-#endif  // PA_BUILDFLAG(ENABLE_BACKUP_REF_PTR_SUPPORT)
-
   // Since this is primarily used internally, it does not check for
   // Checked Span's "smuggled requested size" (4 bytes), returning the
   // _entire_ usable size of the slot. This is fine for
@@ -667,7 +662,8 @@ class alignas(internal::kPartitionCachelineSize)
       SlotStart slot_start,
       internal::BucketSizeDetails size_details,
       SlotSpanMetadata* slot_span,
-      internal::ThreadCache* thread_cache);
+      internal::ThreadCache* thread_cache,
+      uint16_t active_bucket_count);
 
 #if PA_BUILDFLAG(HAS_MEMORY_TAGGING)
   // Sets a new MTE tag on the slot and returns the newly tagged `SlotStart`.
@@ -801,6 +797,9 @@ class alignas(internal::kPartitionCachelineSize)
 
   PA_NOINLINE void ReconfigureSchedulerLoopQuarantineForCurrentThread(
       const internal::SchedulerLoopQuarantineConfig& config);
+  // Activates the lazily configured SchedulerLoopQuarantine branch for the
+  // current thread, if any.
+  PA_NOINLINE void ActivateSchedulerLoopQuarantineForCurrentThread();
 
 #if PA_CONFIG(MOVE_METADATA_OUT_OF_GIGACAGE)
   PA_ALWAYS_INLINE std::ptrdiff_t MetadataOffset() const;
@@ -948,7 +947,17 @@ class alignas(internal::kPartitionCachelineSize)
   internal::ThreadCache* ForceInitThreadCache()
       PA_LOCKS_EXCLUDED(thread_cache_construction_lock_);
 
-  // May return an invalid thread cache.
+  struct ActiveThreadCache {
+    internal::ThreadCache* thread_cache = nullptr;
+    uint16_t active_bucket_count = 0;
+  };
+
+  // Returns the current thread's active `ThreadCache` together with its loaded
+  // `active_bucket_count_` (avoiding a second atomic load on fast paths), or
+  // `{nullptr, 0}` if thread cache is disabled or unavailable.
+  PA_ALWAYS_INLINE ActiveThreadCache GetActiveThreadCache() const;
+  PA_ALWAYS_INLINE ActiveThreadCache GetOrCreateActiveThreadCache();
+  // May return nullptr if thread cache is disabled or unavailable.
   PA_ALWAYS_INLINE internal::ThreadCache* GetOrCreateThreadCache();
   PA_ALWAYS_INLINE internal::ThreadCache* GetThreadCache();
   // Similar to `GetOrCreateThreadCache()`, but this creates a new thread cache
@@ -999,6 +1008,7 @@ class alignas(internal::kPartitionCachelineSize)
 
   std::atomic<uint64_t> intended_leak_size_;
 
+  friend class internal::QuarantineCoordinator;
   friend class internal::ThreadCache;
   template <internal::QuarantineTarget>
   friend class internal::BatchFreeQueue;

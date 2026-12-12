@@ -1082,10 +1082,8 @@ class GeminiContainerMediatorTabHelperObserver
   [self.containerHandler
       setAssistantContainerGrabberHidden:!containerUIState.hasGrabber
                                 animated:YES];
-  // TODO(crbug.com/591851941): Switching to Live, starting a new chat or
-  // cancelling a response clears `actuating` while the task still runs, which
-  // shows the input plate again.
   ios::provider::SetShouldShowInputPlate(containerUIState.InputPlateVisible());
+  ios::provider::SetShouldShowHeader(containerUIState.HeaderVisible());
 }
 
 #pragma mark - GeminiContainerMutator
@@ -1115,6 +1113,14 @@ class GeminiContainerMediatorTabHelperObserver
   if (_stateManager.currentUIState.detent == kMedium) {
     [self.containerHandler animateAssistantContainerToDetent:kMedium];
   }
+}
+
+- (void)containerDidRequestActuationIntervention {
+  if (!_stateManager.currentUIState.actuating) {
+    return;
+  }
+  // The medium detent fits the compact worklog and the intervention.
+  [self.containerHandler animateAssistantContainerToDetent:kMedium];
 }
 
 #pragma mark - TabGridStateObserving

@@ -103,6 +103,7 @@ import org.chromium.chrome.browser.tab.TabUtils;
 import org.chromium.chrome.browser.tabmodel.SupportedProfileType;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelectorTabModelObserver;
+import org.chromium.chrome.browser.ui.android.split_view.SplitViewEnabledFn;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
@@ -841,6 +842,11 @@ public class ContextMenuTest {
                         new Integer[] {R.id.contextmenu_open_in_new_window});
         expectedItems =
                 addItemsIf(
+                        SplitViewEnabledFn.isEnabled(),
+                        expectedItems,
+                        new Integer[] {R.id.contextmenu_open_in_split_view});
+        expectedItems =
+                addItemsIf(
                         EphemeralTabCoordinator.isSupported(),
                         expectedItems,
                         new Integer[] {R.id.contextmenu_open_in_ephemeral_tab});
@@ -974,6 +980,11 @@ public class ContextMenuTest {
                         VERSION.SDK_INT >= VERSION_CODES.S && !DeviceInfo.isAutomotive(),
                         expectedItems,
                         new Integer[] {R.id.contextmenu_open_in_new_window});
+        expectedItems =
+                addItemsIf(
+                        SplitViewEnabledFn.isEnabled(),
+                        expectedItems,
+                        new Integer[] {R.id.contextmenu_open_in_split_view});
         expectedItems =
                 addItemsIf(EphemeralTabCoordinator.isSupported(), expectedItems, featureItems);
         expectedItems = maybeAddInspectElementItem(expectedItems);
@@ -1174,7 +1185,11 @@ public class ContextMenuTest {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     contextMenuHelper.showContextMenuForTesting(
-                            populatorFactory, params, null, tab.getView(), 0);
+                            populatorFactory,
+                            params,
+                            tab.getWebContents().getMainFrame(),
+                            tab.getView(),
+                            0);
                 });
 
         menuShownHelper.waitForCallback(0);
@@ -1404,14 +1419,11 @@ public class ContextMenuTest {
                 ThreadUtils.runOnUiThreadBlocking(
                         () -> !TabUtils.isUsingDesktopUserAgent(tab.getWebContents()));
 
-        if (needsSwitch) {
-            // Switching the user agent reloads the same URL.
-            Triggers.runOnUiThreadTo(
-                            () -> TabUtils.switchUserAgent(tab, /* switchToDesktop= */ true))
-                    .reach(WebPageStation.at(mTestUrl).loadedIn(tab));
-        } else {
-            ChromeTabUtils.waitForInteractable(tab);
-        }
+        if (!needsSwitch) return;
+
+        // Switching the user agent reloads the same URL.
+        Triggers.runOnUiThreadTo(() -> TabUtils.switchUserAgent(tab, /* switchToDesktop= */ true))
+                .reach(WebPageStation.at(mTestUrl).loadedIn(tab));
         mActivityTestRule.assertWaitForPageScaleFactorMatch(PAGE_SCALE_FACTOR);
     }
 

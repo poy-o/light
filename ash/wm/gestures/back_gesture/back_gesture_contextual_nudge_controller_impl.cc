@@ -15,6 +15,7 @@
 #include "base/time/time.h"
 #include "components/prefs/pref_service.h"
 #include "ui/aura/client/window_types.h"
+#include "ui/display/screen.h"
 #include "ui/display/tablet_state.h"
 #include "ui/wm/public/activation_client.h"
 
@@ -80,10 +81,13 @@ void BackGestureContextualNudgeControllerImpl::OnWindowActivated(
 
   // If another window is activated when the nudge is waiting to be shown or
   // is currently being shown, cancel the animation.
-  if (nudge_)
+  if (nudge_) {
     nudge_->CancelAnimationOrFadeOutToHide();
+  }
 
-  if (!nudge_ || !nudge_->ShouldNudgeCountAsShown()) {
+  // `CancelAnimationOrFadeOutToHide()` may synchronously finish dismissal and
+  // stop window monitoring, resetting `nudge_delegate_`.
+  if (nudge_delegate_ && (!nudge_ || !nudge_->ShouldNudgeCountAsShown())) {
     // Start tracking |gained_active|'s navigation status and show the
     // contextual nudge ui if applicable.
     nudge_delegate_->MaybeStartTrackingNavigation(gained_active);
@@ -94,10 +98,15 @@ void BackGestureContextualNudgeControllerImpl::NavigationEntryChanged(
     aura::Window* window) {
   // If navigation entry changed when the nudge is waiting to be shown or is
   // currently being shown, cancel the animation.
-  if (nudge_)
+  if (nudge_) {
     nudge_->CancelAnimationOrFadeOutToHide();
+  }
 
-  MaybeShowNudgeUi(window);
+  // `CancelAnimationOrFadeOutToHide()` may synchronously finish dismissal and
+  // stop window monitoring.
+  if (is_monitoring_windows_) {
+    MaybeShowNudgeUi(window);
+  }
 }
 
 void BackGestureContextualNudgeControllerImpl::OnShelfConfigUpdated() {

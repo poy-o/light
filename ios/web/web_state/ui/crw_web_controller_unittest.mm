@@ -7,10 +7,13 @@
 #import <WebKit/WebKit.h>
 
 #import <memory>
+#import <string_view>
 #import <utility>
 
+#import "base/apple/bridging.h"
 #import "base/apple/bundle_locations.h"
 #import "base/apple/foundation_util.h"
+#import "base/apple/scoped_cftyperef.h"
 #import "base/scoped_observation.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/strings/utf_string_conversions.h"
@@ -48,6 +51,7 @@
 #import "ios/web/public/webui/web_ui_ios_controller.h"
 #import "ios/web/public/webui/web_ui_ios_controller_factory.h"
 #import "ios/web/security/wk_web_view_security_util.h"
+#import "ios/web/test/cert_test_util.h"
 #import "ios/web/test/fakes/crw_fake_back_forward_list.h"
 #import "ios/web/test/fakes/crw_fake_web_view_content_view.h"
 #import "ios/web/test/fakes/crw_fake_wk_navigation_action.h"
@@ -73,10 +77,12 @@
 #import "third_party/ocmock/gtest_support.h"
 #import "third_party/ocmock/ocmock_extensions.h"
 #import "url/scheme_host_port.h"
+#import "url/url_constants.h"
 
 @interface CRWWebController (Testing)
 @property(nonatomic, readonly) CRWWKNavigationHandler* navigationHandler;
 - (void)setWebView:(WKWebView*)webView;
+- (void)webViewSecurityFeaturesDidChange;
 @end
 
 @interface CRWWKNavigationHandler (Testing)
@@ -219,6 +225,49 @@ class CRWWebControllerTest : public WebTestWithWebController {
     test_url_ = [NSURL URLWithString:url_string];
   }
 
+  // Sets the server trust of the web view to a trust for the test certificate
+  // `cert_file_name` and `host`, and returns the certificate. If
+  // `trust_test_root` is true, the trust is anchored to the test root
+  // certificate so that its evaluation succeeds.
+  scoped_refptr<net::X509Certificate> SetWebViewServerTrust(
+      std::string_view cert_file_name,
+      NSString* host,
+      bool trust_test_root) {
+    scoped_refptr<net::X509Certificate> cert =
+        net::ImportCertFromFile(net::GetTestCertsDirectory(), cert_file_name);
+    base::apple::ScopedCFTypeRef<CFMutableArrayRef> chain(
+        net::x509_util::CreateSecCertificateArrayForX509Certificate(
+            cert.get()));
+    server_trust_ = CreateServerTrustFromChain(
+        base::apple::CFToNSPtrCast(chain.get()), host);
+    if (trust_test_root) {
+      scoped_refptr<net::X509Certificate> root = net::ImportCertFromFile(
+          net::GetTestCertsDirectory(), "root_ca_cert.pem");
+      base::apple::ScopedCFTypeRef<CFMutableArrayRef> anchors(
+          net::x509_util::CreateSecCertificateArrayForX509Certificate(
+              root.get()));
+      SecTrustSetAnchorCertificates(server_trust_.get(), anchors.get());
+    }
+    return cert;
+  }
+
+  // Commits a navigation to `url` and waits until the SSL status of its item
+  // is computed.
+  NavigationItem* CommitNavigationAndWaitForSSLStatus(NSString* url) {
+    SetWebViewURL(url);
+    [navigation_delegate_ webView:mock_web_view_
+        didStartProvisionalNavigation:nil];
+    [fake_wk_list_ setCurrentURL:url];
+    [navigation_delegate_ webView:mock_web_view_ didCommitNavigation:nil];
+    NavigationItem* item =
+        web_state()->GetNavigationManager()->GetLastCommittedItem();
+    EXPECT_TRUE(base::test::ios::WaitUntilConditionOrTimeout(
+        base::test::ios::kWaitForActionTimeout, ^{
+          return item->GetSSL().security_style != SECURITY_STYLE_UNKNOWN;
+        }));
+    return item;
+  }
+
   // Creates WebView mock.
   UIView* CreateMockWebView(CRWFakeBackForwardList* wk_list) {
     CRWWebView* result = [OCMockObject mockForClass:[CRWWebView class]];
@@ -231,7 +280,10 @@ class CRWWebControllerTest : public WebTestWithWebController {
     });
     OCMStub([result
         setNavigationDelegate:AssignValueToVariable(navigation_delegate_)]);
-    OCMStub([result serverTrust]);
+    OCMStub([result serverTrust]).andDo(^(NSInvocation* invocation) {
+      SecTrustRef trust = server_trust_.get();
+      [invocation setReturnValue:&trust];
+    });
     OCMStub([result setUIDelegate:AssignValueToVariable(ui_delegate_)]);
     OCMStub([result UIDelegate]).andDo(^(NSInvocation* invocation) {
       id<WKUIDelegate> ui_delegate = ui_delegate_;
@@ -282,6 +334,7 @@ class CRWWebControllerTest : public WebTestWithWebController {
 
   __weak id<WKNavigationDelegate> navigation_delegate_;
   __weak id<WKUIDelegate> ui_delegate_;
+  base::apple::ScopedCFTypeRef<SecTrustRef> server_trust_;
   NSString* custom_user_agent_;
   UIEdgeInsets mock_web_view_obscured_content_insets_ = UIEdgeInsetsZero;
   UIScrollView* scroll_view_;
@@ -311,6 +364,101 @@ TEST_F(CRWWebControllerTest, CancelCommittedNavigation) {
                       withError:error];
 }
 
+// Tests that a server trust change notified before the commit of a new
+// document, as WebKit does, does not update the SSL status of the previous
+// document's item.
+TEST_F(CRWWebControllerTest, ServerTrustChangeBeforeCommitIgnoresPreviousItem) {
+  [static_cast<WKWebView*>([[mock_web_view_ stub] andReturn:@""]) title];
+  scoped_refptr<net::X509Certificate> cert_a = SetWebViewServerTrust(
+      "ok_cert.pem", @"127.0.0.1", /*trust_test_root=*/true);
+  NavigationItem* item_a =
+      CommitNavigationAndWaitForSSLStatus(@"https://127.0.0.1/");
+  ASSERT_TRUE(item_a);
+  ASSERT_EQ(SECURITY_STYLE_AUTHENTICATED, item_a->GetSSL().security_style);
+  ASSERT_TRUE(item_a->GetSSL().certificate);
+  ASSERT_TRUE(item_a->GetSSL().certificate->EqualsExcludingChain(cert_a.get()));
+
+  // Renderer-initiated navigation to b.test, with WebKit's ordering of the
+  // server trust KVO before `webView:didCommitNavigation:`.
+  SetWebViewURL(@"https://b.test/");
+  [navigation_delegate_ webView:mock_web_view_
+      didStartProvisionalNavigation:nil];
+  scoped_refptr<net::X509Certificate> cert_b = SetWebViewServerTrust(
+      "expired_cert.pem", @"b.test", /*trust_test_root=*/false);
+  [web_controller() webViewSecurityFeaturesDidChange];
+  [fake_wk_list_ setCurrentURL:@"https://b.test/"];
+  [navigation_delegate_ webView:mock_web_view_ didCommitNavigation:nil];
+  NavigationItem* item_b =
+      web_state()->GetNavigationManager()->GetLastCommittedItem();
+  ASSERT_NE(item_a, item_b);
+  ASSERT_TRUE(base::test::ios::WaitUntilConditionOrTimeout(
+      base::test::ios::kWaitForActionTimeout, /*run_message_loop=*/true, ^{
+        return item_b->GetSSL().security_style != SECURITY_STYLE_UNKNOWN;
+      }));
+  EXPECT_EQ("b.test", item_b->GetURL().GetHost());
+  ASSERT_TRUE(item_b->GetSSL().certificate);
+  EXPECT_TRUE(item_b->GetSSL().certificate->EqualsExcludingChain(cert_b.get()));
+  ASSERT_TRUE(item_a->GetSSL().certificate);
+  EXPECT_TRUE(item_a->GetSSL().certificate->EqualsExcludingChain(cert_a.get()));
+}
+
+// Tests that a server trust change for the current document updates the SSL
+// status of the last committed item on the next run loop iteration when
+// `kDeferSSLStatusUpdateOnSecurityFeaturesChange` is enabled.
+TEST_F(CRWWebControllerTest, ServerTrustChangeUpdatesCurrentItem) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(
+      web::features::kDeferSSLStatusUpdateOnSecurityFeaturesChange);
+  [static_cast<WKWebView*>([[mock_web_view_ stub] andReturn:@""]) title];
+  scoped_refptr<net::X509Certificate> initial_cert = SetWebViewServerTrust(
+      "ok_cert.pem", @"127.0.0.1", /*trust_test_root=*/true);
+  NavigationItem* item =
+      CommitNavigationAndWaitForSSLStatus(@"https://127.0.0.1/");
+  ASSERT_TRUE(item);
+  ASSERT_EQ(SECURITY_STYLE_AUTHENTICATED, item->GetSSL().security_style);
+  ASSERT_TRUE(item->GetSSL().certificate);
+  ASSERT_TRUE(
+      item->GetSSL().certificate->EqualsExcludingChain(initial_cert.get()));
+
+  scoped_refptr<net::X509Certificate> new_cert = SetWebViewServerTrust(
+      "expired_cert.pem", @"127.0.0.1", /*trust_test_root=*/false);
+  [web_controller() webViewSecurityFeaturesDidChange];
+  EXPECT_TRUE(
+      item->GetSSL().certificate->EqualsExcludingChain(initial_cert.get()));
+
+  EXPECT_TRUE(base::test::ios::WaitUntilConditionOrTimeout(
+      base::test::ios::kWaitForActionTimeout, /*run_message_loop=*/true, ^{
+        return item->GetSSL().certificate &&
+               item->GetSSL().certificate->EqualsExcludingChain(new_cert.get());
+      }));
+}
+
+// Tests that a server trust change for the current document synchronously
+// updates the SSL status of the last committed item when
+// `kDeferSSLStatusUpdateOnSecurityFeaturesChange` is disabled.
+TEST_F(CRWWebControllerTest,
+       ServerTrustChangeUpdatesCurrentItemSynchronouslyWhenFeatureDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      web::features::kDeferSSLStatusUpdateOnSecurityFeaturesChange);
+  [static_cast<WKWebView*>([[mock_web_view_ stub] andReturn:@""]) title];
+  scoped_refptr<net::X509Certificate> initial_cert = SetWebViewServerTrust(
+      "ok_cert.pem", @"127.0.0.1", /*trust_test_root=*/true);
+  NavigationItem* item =
+      CommitNavigationAndWaitForSSLStatus(@"https://127.0.0.1/");
+  ASSERT_TRUE(item);
+  ASSERT_EQ(SECURITY_STYLE_AUTHENTICATED, item->GetSSL().security_style);
+  ASSERT_TRUE(item->GetSSL().certificate);
+  ASSERT_TRUE(
+      item->GetSSL().certificate->EqualsExcludingChain(initial_cert.get()));
+
+  scoped_refptr<net::X509Certificate> new_cert = SetWebViewServerTrust(
+      "expired_cert.pem", @"127.0.0.1", /*trust_test_root=*/false);
+  [web_controller() webViewSecurityFeaturesDidChange];
+  ASSERT_TRUE(item->GetSSL().certificate);
+  EXPECT_TRUE(item->GetSSL().certificate->EqualsExcludingChain(new_cert.get()));
+}
+
 // Tests returning pending item stored in navigation context.
 TEST_F(CRWWebControllerTest, TestPendingItem) {
   ASSERT_FALSE([web_controller() lastPendingItemForNewNavigation]);
@@ -323,6 +471,38 @@ TEST_F(CRWWebControllerTest, TestPendingItem) {
 
   ASSERT_TRUE(item);
   EXPECT_EQ(kTestURLString, item->GetURL());
+}
+
+// Tests that loading a `javascript:` URL leaves `about:blank`, not the
+// `javascript:` URL, on the pending item.
+TEST_F(CRWWebControllerTest, LoadCurrentURLWithJavaScriptURLLoadsAboutBlank) {
+  NavigationManager::WebLoadParams params(GURL("javascript:alert(1)"));
+  params.transition_type = ui::PAGE_TRANSITION_TYPED;
+  web_state()->GetNavigationManager()->LoadURLWithParams(params);
+
+  EXPECT_FALSE(web_state()->GetVisibleURL().SchemeIs(url::kJavaScriptScheme));
+  NavigationItem* pending_item =
+      web_state()->GetNavigationManager()->GetPendingItem();
+  ASSERT_TRUE(pending_item);
+  EXPECT_EQ(GURL(url::kAboutBlankURL), pending_item->GetURL());
+  EXPECT_EQ(GURL(url::kAboutBlankURL), pending_item->GetVirtualURL());
+}
+
+// Tests that loading a `view-source:javascript:` URL does not unwrap it into a
+// `javascript:` URL on the pending item.
+TEST_F(CRWWebControllerTest,
+       LoadCurrentURLWithViewSourceJavaScriptURLDoesNotUnwrapJavaScript) {
+  const GURL view_source_js_url("view-source:javascript:alert(1)");
+  NavigationManager::WebLoadParams params(view_source_js_url);
+  params.transition_type = ui::PAGE_TRANSITION_TYPED;
+  web_state()->GetNavigationManager()->LoadURLWithParams(params);
+
+  EXPECT_FALSE(web_state()->GetVisibleURL().SchemeIs(url::kJavaScriptScheme));
+  NavigationItem* pending_item =
+      web_state()->GetNavigationManager()->GetPendingItem();
+  ASSERT_TRUE(pending_item);
+  EXPECT_EQ(view_source_js_url, pending_item->GetURL());
+  EXPECT_EQ(view_source_js_url, pending_item->GetVirtualURL());
 }
 
 // Tests allowsBackForwardNavigationGestures default value and negating this
@@ -1412,6 +1592,29 @@ TEST_F(CRWWebControllerPolicyDeciderTest,
   NSMutableURLRequest* url_request = [NSMutableURLRequest requestWithURL:url];
   url_request.mainDocumentURL = url;
 
+  WKNavigationActionPolicy expected_policy = WKNavigationActionPolicyAllow;
+#if BUILDFLAG(BLOCK_UNIVERSAL_LINKS_IN_OFF_THE_RECORD_MODE)
+  expected_policy = kNavigationActionPolicyAllowAndBlockUniversalLinks;
+#endif  // BUILDFLAG(BLOCK_UNIVERSAL_LINKS_IN_OFF_THE_RECORD_MODE)
+
+  EXPECT_TRUE(
+      VerifyDecidePolicyForNavigationAction(url_request, expected_policy));
+}
+
+// Tests that Universal Links are blocked on a regular (non-OffTheRecord)
+// `WebState` when `WebClient::ShouldBlockUniversalLinksForURL` returns true,
+// and allowed when it returns false.
+TEST_F(CRWWebControllerPolicyDeciderTest,
+       BlockUniversalLinksWhenWebClientRequestsIt) {
+  NSURL* url = [NSURL URLWithString:@(kTestURLString)];
+  NSMutableURLRequest* url_request = [NSMutableURLRequest requestWithURL:url];
+  url_request.mainDocumentURL = url;
+
+  GetWebClient()->SetBlockUniversalLinks(false);
+  EXPECT_TRUE(VerifyDecidePolicyForNavigationAction(
+      url_request, WKNavigationActionPolicyAllow));
+
+  GetWebClient()->SetBlockUniversalLinks(true);
   WKNavigationActionPolicy expected_policy = WKNavigationActionPolicyAllow;
 #if BUILDFLAG(BLOCK_UNIVERSAL_LINKS_IN_OFF_THE_RECORD_MODE)
   expected_policy = kNavigationActionPolicyAllowAndBlockUniversalLinks;

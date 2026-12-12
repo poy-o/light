@@ -30,6 +30,7 @@
   --ntp-module-layout-width: 360px;
   --ntp-module-border-radius: 16px;
   --ntp-module-item-border-radius: 12px;
+  --ntp-module-padding: 0;
   --ntp-protected-icon-background-color: transparent;
   --ntp-protected-icon-background-color-hovered: rgba(255, 255, 255, 0.1);
   --ntp-scrim-opacity_: 1;
@@ -50,6 +51,7 @@
  * page so they are not tabbable.
  */
 :host([page-content-hidden_]) cr-most-visited,
+:host([page-content-hidden_]) ntp-onboarding-banner,
 :host([page-content-hidden_]) ntp-modules,
 :host([page-content-hidden_]) #backgroundImageAttribution,
 :host([page-content-hidden_]) ntp-customize-buttons,
@@ -62,6 +64,12 @@
 :host([ntp-realbox-next-enabled_]) {
   --cr-searchbox-height: 56px;
   --ntp-scrim-opacity_: 0.5;
+}
+
+:host([widget-platform-enabled]) {
+  --ntp-module-border-radius: 24px;
+  --ntp-module-item-border-radius: 16px;
+  --ntp-module-padding: 16px;
 }
 
 @container rhsWrapper (min-width: 560px) {
@@ -239,6 +247,16 @@ ntp-action-chips,
   translate: 0 -12px;
 }
 
+/* Cap at 916px with 24px inline gutters; width: 100% plus margin-inline
+ * would exceed 100% and overflow #rhsContent. */
+#onboardingBanner {
+  width: min(916px, calc(100% - 48px));
+}
+
+#onboardingBanner[shown] {
+  margin-block: 28px 12px;
+}
+
 #modules:not([hidden]) {
   /* We use animation instead of transition to allow a fade-in out of
      display: none. */
@@ -279,7 +297,7 @@ ntp-searchbox[shown] {
 
 #backgroundImageAttribution {
   border-radius: 8px;
-  bottom: 16px;
+  bottom: var(--ntp-bottom-controls-inset_);
   color: var(--color-new-tab-page-attribution-foreground);
   /* 100cqw = width of the rhsWrapper (query container). */
   inset-inline-start: calc(100% - 100cqw + var(--ntp-bottom-controls-inset_));
@@ -290,13 +308,6 @@ ntp-searchbox[shown] {
   z-index: -1;
   background-color: var(--ntp-protected-icon-background-color);
   text-shadow: none;
-}
-
-/* With the LHS present, center the attribution on the customize buttons (32px
- * tall), whatever its own height is. */
-:host([enable-threads-rail_]) #backgroundImageAttribution {
-  bottom: calc(var(--ntp-bottom-controls-inset_) + 16px);
-  translate: 0 50%;
 }
 
 #backgroundImageAttribution:hover {

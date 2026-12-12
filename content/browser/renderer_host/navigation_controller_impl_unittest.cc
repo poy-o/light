@@ -21,6 +21,7 @@
 #include "base/test/bind.h"
 #include "base/test/gtest_util.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
@@ -74,6 +75,7 @@
 #include "third_party/blink/public/mojom/frame/frame_owner_properties.mojom.h"
 #include "third_party/blink/public/mojom/frame/remote_frame.mojom.h"
 #include "third_party/blink/public/mojom/frame/user_activation_update_types.mojom.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/gfx/skia_util.h"
 
 using base::Time;
@@ -2336,9 +2338,9 @@ TEST_F(NavigationControllerTest, AutoSubframe) {
       TestRenderFrameHost::CreateStubAssociatedInterfaceProviderReceiver(),
       blink::mojom::TreeScopeType::kDocument, std::string(), unique_name0,
       false, blink::LocalFrameToken(), base::UnguessableToken::Create(),
-      blink::DocumentToken(), blink::InitiatorStateToken(),
-      blink::FramePolicy(), blink::mojom::FrameOwnerProperties(), kOwnerType,
-      ukm::kInvalidSourceId);
+      blink::DocumentToken(), base::UnguessableToken::Create(),
+      blink::InitiatorStateToken(), blink::FramePolicy(),
+      blink::mojom::FrameOwnerProperties(), kOwnerType, ukm::kInvalidSourceId);
   TestRenderFrameHost* subframe =
       static_cast<TestRenderFrameHost*>(contents()
                                             ->GetPrimaryFrameTree()
@@ -2382,9 +2384,9 @@ TEST_F(NavigationControllerTest, AutoSubframe) {
       TestRenderFrameHost::CreateStubAssociatedInterfaceProviderReceiver(),
       blink::mojom::TreeScopeType::kDocument, std::string(), unique_name1,
       false, blink::LocalFrameToken(), base::UnguessableToken::Create(),
-      blink::DocumentToken(), blink::InitiatorStateToken(),
-      blink::FramePolicy(), blink::mojom::FrameOwnerProperties(), kOwnerType,
-      ukm::kInvalidSourceId);
+      blink::DocumentToken(), base::UnguessableToken::Create(),
+      blink::InitiatorStateToken(), blink::FramePolicy(),
+      blink::mojom::FrameOwnerProperties(), kOwnerType, ukm::kInvalidSourceId);
   TestRenderFrameHost* subframe2 =
       static_cast<TestRenderFrameHost*>(contents()
                                             ->GetPrimaryFrameTree()
@@ -2428,9 +2430,9 @@ TEST_F(NavigationControllerTest, AutoSubframe) {
       TestRenderFrameHost::CreateStubAssociatedInterfaceProviderReceiver(),
       blink::mojom::TreeScopeType::kDocument, std::string(), unique_name2,
       false, blink::LocalFrameToken(), base::UnguessableToken::Create(),
-      blink::DocumentToken(), blink::InitiatorStateToken(),
-      blink::FramePolicy(), blink::mojom::FrameOwnerProperties(), kOwnerType,
-      ukm::kInvalidSourceId);
+      blink::DocumentToken(), base::UnguessableToken::Create(),
+      blink::InitiatorStateToken(), blink::FramePolicy(),
+      blink::mojom::FrameOwnerProperties(), kOwnerType, ukm::kInvalidSourceId);
   TestRenderFrameHost* subframe3 =
       static_cast<TestRenderFrameHost*>(contents()
                                             ->GetPrimaryFrameTree()
@@ -2488,8 +2490,9 @@ TEST_F(NavigationControllerTest, BackSubframe) {
       TestRenderFrameHost::CreateStubAssociatedInterfaceProviderReceiver(),
       blink::mojom::TreeScopeType::kDocument, std::string(), unique_name, false,
       blink::LocalFrameToken(), base::UnguessableToken::Create(),
-      blink::DocumentToken(), blink::InitiatorStateToken(),
-      blink::FramePolicy(), blink::mojom::FrameOwnerProperties(),
+      blink::DocumentToken(), base::UnguessableToken::Create(),
+      blink::InitiatorStateToken(), blink::FramePolicy(),
+      blink::mojom::FrameOwnerProperties(),
       blink::FrameOwnerElementType::kIframe, ukm::kInvalidSourceId);
   FrameTreeNode* subframe =
       contents()->GetPrimaryFrameTree().root()->child_at(0);
@@ -3538,8 +3541,9 @@ TEST_F(NavigationControllerTest, SameSubframe) {
       TestRenderFrameHost::CreateStubAssociatedInterfaceProviderReceiver(),
       blink::mojom::TreeScopeType::kDocument, std::string(), unique_name, false,
       blink::LocalFrameToken(), base::UnguessableToken::Create(),
-      blink::DocumentToken(), blink::InitiatorStateToken(),
-      blink::FramePolicy(), blink::mojom::FrameOwnerProperties(),
+      blink::DocumentToken(), base::UnguessableToken::Create(),
+      blink::InitiatorStateToken(), blink::FramePolicy(),
+      blink::mojom::FrameOwnerProperties(),
       blink::FrameOwnerElementType::kIframe, ukm::kInvalidSourceId);
   TestRenderFrameHost* subframe =
       static_cast<TestRenderFrameHost*>(contents()
@@ -3622,9 +3626,51 @@ TEST_F(NavigationControllerTest, LazyReload) {
       controller.GetLastCommittedEntry()->GetTransitionType(),
       ui::PAGE_TRANSITION_RELOAD));
 
-  // Set the controller as active, triggering the requested reload.
+  // Set the controller as active, triggering the requested reload. The
+  // reload is posted, since the controller has already committed a
+  // navigation.
   controller.SetActive(true);
-  ASSERT_FALSE(controller.NeedsReload());
+  EXPECT_TRUE(controller.NeedsReload());
+  EXPECT_FALSE(controller.GetPendingEntry());
+  ASSERT_TRUE(
+      base::test::RunUntil([&]() { return !controller.NeedsReload(); }));
+  EXPECT_TRUE(ui::PageTransitionTypeIncludingQualifiersIs(
+      controller.GetPendingEntry()->GetTransitionType(),
+      ui::PAGE_TRANSITION_RELOAD));
+}
+
+// Test that the posted lazy reload still runs if the controller is made
+// inactive again before the posted task runs. This happens e.g. when a crashed
+// tab is activated, since showing the sad tab hides the WebContents' view.
+TEST_F(NavigationControllerTest, LazyReloadRunsIfMadeInactiveBeforeLoad) {
+  NavigationControllerImpl& controller = controller_impl();
+  NavigateAndCommit(GURL("http://foo"));
+  controller.SetNeedsReload();
+
+  controller.SetActive(true);
+  // Showing a crashed tab shows the sad tab, which hides the WebContents' view
+  // again in the same task.
+  controller.SetActive(false);
+  EXPECT_TRUE(controller.NeedsReload());
+
+  ASSERT_TRUE(
+      base::test::RunUntil([&]() { return !controller.NeedsReload(); }));
+  EXPECT_TRUE(ui::PageTransitionTypeIncludingQualifiersIs(
+      controller.GetPendingEntry()->GetTransitionType(),
+      ui::PAGE_TRANSITION_RELOAD));
+}
+
+// Test that the lazy reload starts synchronously in SetActive() when
+// kPostLoadIfNecessaryOnSetActive is disabled.
+TEST_F(NavigationControllerTest, LazyReloadIsSynchronousWithoutFeature) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(features::kPostLoadIfNecessaryOnSetActive);
+  NavigationControllerImpl& controller = controller_impl();
+  NavigateAndCommit(GURL("http://foo"));
+  controller.SetNeedsReload();
+
+  controller.SetActive(true);
+  EXPECT_FALSE(controller.NeedsReload());
   EXPECT_TRUE(ui::PageTransitionTypeIncludingQualifiersIs(
       controller.GetPendingEntry()->GetTransitionType(),
       ui::PAGE_TRANSITION_RELOAD));
@@ -3663,7 +3709,8 @@ TEST_F(NavigationControllerTest, LazyReloadWithOnlyInitialAndPendingEntry) {
       controller.GetPendingEntry()->GetTransitionType(),
       ui::PAGE_TRANSITION_TYPED));
 
-  // Set the controller as active, triggering the requested reload.
+  // Set the controller as active, triggering the requested reload. Since
+  // nothing has committed yet, the load starts synchronously.
   controller.SetActive(true);
   ASSERT_FALSE(controller.NeedsReload());
   EXPECT_TRUE(ui::PageTransitionTypeIncludingQualifiersIs(
@@ -3696,8 +3743,9 @@ TEST_F(NavigationControllerTest, SubframeWhilePending) {
       TestRenderFrameHost::CreateStubAssociatedInterfaceProviderReceiver(),
       blink::mojom::TreeScopeType::kDocument, std::string(), unique_name, false,
       blink::LocalFrameToken(), base::UnguessableToken::Create(),
-      blink::DocumentToken(), blink::InitiatorStateToken(),
-      blink::FramePolicy(), blink::mojom::FrameOwnerProperties(),
+      blink::DocumentToken(), base::UnguessableToken::Create(),
+      blink::InitiatorStateToken(), blink::FramePolicy(),
+      blink::mojom::FrameOwnerProperties(),
       blink::FrameOwnerElementType::kIframe, ukm::kInvalidSourceId);
   TestRenderFrameHost* subframe =
       static_cast<TestRenderFrameHost*>(contents()
@@ -4484,8 +4532,9 @@ TEST_F(NavigationControllerTest, SubFrameNavigationUIData) {
       TestRenderFrameHost::CreateStubAssociatedInterfaceProviderReceiver(),
       blink::mojom::TreeScopeType::kDocument, std::string(), unique_name, false,
       blink::LocalFrameToken(), base::UnguessableToken::Create(),
-      blink::DocumentToken(), blink::InitiatorStateToken(),
-      blink::FramePolicy(), blink::mojom::FrameOwnerProperties(),
+      blink::DocumentToken(), base::UnguessableToken::Create(),
+      blink::InitiatorStateToken(), blink::FramePolicy(),
+      blink::mojom::FrameOwnerProperties(),
       blink::FrameOwnerElementType::kIframe, ukm::kInvalidSourceId);
   TestRenderFrameHost* subframe =
       static_cast<TestRenderFrameHost*>(contents()
@@ -4631,7 +4680,7 @@ TEST_F(NavigationControllerTest,
   const GURL kUrl1("http://foo1");
   const int kPrecursorData = 73;
   OpenURLParams open_params(kUrl1, Referrer(),
-                            WindowOpenDisposition::kCurrentTab,
+                            ui::mojom::WindowOpenDisposition::kCurrentTab,
                             ui::PAGE_TRANSITION_TYPED,
                             /*is_renderer_initiated=*/false);
   open_params.navigation_ui_data =

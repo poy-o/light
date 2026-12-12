@@ -31,6 +31,7 @@
 #include "base/metrics/field_trial_params.h"
 #include "base/notreached.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
@@ -41,12 +42,12 @@
 #include "base/version_info/channel.h"
 #include "base/version_info/version_info.h"
 #include "build/build_config.h"
-#include "chrome/browser/context_hub/auto_todos/auto_todo_entry.h"
 #include "chrome/browser/context_hub/context_hub_service.h"
 #include "chrome/browser/context_hub/context_hub_service_factory.h"
 #include "chrome/browser/context_hub/features.h"
 #include "chrome/browser/context_hub/memory_bank/memory_bank_chat_types.h"
 #include "chrome/browser/context_hub/memory_bank/memory_bank_entry.h"
+#include "chrome/browser/context_hub/project_resume/project_resume_fetcher.h"
 #include "chrome/browser/context_hub/topics/topics_feedback_exporter.h"
 #include "chrome/browser/favicon/favicon_service_factory.h"
 #include "chrome/browser/history/history_service_factory.h"
@@ -65,6 +66,7 @@
 #include "components/keyed_service/core/service_access_type.h"
 #include "components/page_image_service/image_service.h"
 #include "components/page_image_service/mojom/page_image_service.mojom.h"
+#include "components/personal_context/proto/features/project_resume.pb.h"
 #include "components/sessions/core/session_id.h"
 #include "content/public/browser/web_contents.h"
 #include "mojo/public/cpp/bindings/message.h"
@@ -508,9 +510,6 @@ ContextHubPageHandler::ContextHubPageHandler(
       ContextHubServiceFactory::GetForProfile(profile_);
   if (service) {
     service_observation_.Observe(service);
-    if (service->IsGeneratingFirstPartyAutoTodos()) {
-      page_->OnFirstPartyAutoTodosGenerationStateChanged(true);
-    }
   }
 #if !BUILDFLAG(IS_ANDROID)
   // Proactively prune stale clipboard staging directories (>1 hour old)
@@ -566,22 +565,6 @@ GURL ContextHubPageHandler::TabProvider::ResolveTopicUrl(
   return url;
 }
 #endif
-
-void ContextHubPageHandler::OnAutoTodosChanged(
-    base::span<const context_hub::AutoTodoEntry> entries) {
-  page_->OnAutoTodosChanged(
-      std::vector<context_hub::AutoTodoEntry>(entries.begin(), entries.end()));
-}
-
-void ContextHubPageHandler::OnFirstPartyAutoTodosGenerationStateChanged(
-    bool is_generating) {
-  page_->OnFirstPartyAutoTodosGenerationStateChanged(is_generating);
-}
-
-void ContextHubPageHandler::OnThirdPartyAutoTodosGenerationStateChanged(
-    bool is_generating) {
-  page_->OnThirdPartyAutoTodosGenerationStateChanged(is_generating);
-}
 
 void ContextHubPageHandler::OnMemoryBankEntryAdded(
     const context_hub::MemoryBankEntry& entry) {
@@ -682,88 +665,6 @@ void ContextHubPageHandler::SetAutoTabGroupsPreferences(
     return;
   }
   std::move(callback).Run(service->SetAutoTabGroupsPreferences(text));
-}
-
-void ContextHubPageHandler::GenerateFirstPartyAutoTodos(
-    GenerateFirstPartyAutoTodosCallback callback) {
-  context_hub::ContextHubService* service =
-      ContextHubServiceFactory::GetForProfile(profile_);
-  if (!service) {
-    std::move(callback).Run(false);
-    return;
-  }
-
-  service->GenerateFirstPartyAutoTodos(std::move(callback));
-}
-
-void ContextHubPageHandler::GetAutoTodos(GetAutoTodosCallback callback) {
-  context_hub::ContextHubService* service =
-      ContextHubServiceFactory::GetForProfile(profile_);
-  if (!service) {
-    std::move(callback).Run({}, {}, context_hub::AutoTodosGenerationMetadata(),
-                            context_hub::AutoTodosGenerationMetadata());
-    return;
-  }
-
-  context_hub::AutoTodosGenerationMetadata first_party_metadata =
-      service->GetFirstPartyGenerationMetadata();
-  context_hub::AutoTodosGenerationMetadata third_party_metadata =
-      service->GetThirdPartyGenerationMetadata();
-
-  service->GetAutoTodos(base::BindOnce(
-      [](GetAutoTodosCallback callback,
-         context_hub::AutoTodosGenerationMetadata first_party_metadata,
-         context_hub::AutoTodosGenerationMetadata third_party_metadata,
-         std::vector<context_hub::AutoTodoEntry> entries) {
-        std::vector<context_hub::AutoTodoEntry> first_party_todos;
-        std::vector<context_hub::AutoTodoEntry> third_party_todos;
-        for (context_hub::AutoTodoEntry& entry : entries) {
-          if (entry.is_first_party()) {
-            first_party_todos.push_back(std::move(entry));
-          } else if (entry.is_third_party()) {
-            third_party_todos.push_back(std::move(entry));
-          }
-        }
-        std::move(callback).Run(std::move(first_party_todos),
-                                std::move(third_party_todos),
-                                first_party_metadata, third_party_metadata);
-      },
-      std::move(callback), first_party_metadata, third_party_metadata));
-}
-
-void ContextHubPageHandler::UpdateAutoTodo(
-    const context_hub::AutoTodoEntry& todo,
-    UpdateAutoTodoCallback callback) {
-  context_hub::ContextHubService* service =
-      ContextHubServiceFactory::GetForProfile(profile_);
-  if (!service) {
-    std::move(callback).Run(false);
-    return;
-  }
-
-  service->UpdateAutoTodo(todo, std::move(callback));
-}
-
-void ContextHubPageHandler::ClearFirstPartyAutoTodos(
-    ClearFirstPartyAutoTodosCallback callback) {
-  context_hub::ContextHubService* service =
-      ContextHubServiceFactory::GetForProfile(profile_);
-  if (service) {
-    service->ClearFirstPartyAutoTodos(std::move(callback));
-    return;
-  }
-  std::move(callback).Run(false);
-}
-
-void ContextHubPageHandler::ClearThirdPartyAutoTodos(
-    ClearThirdPartyAutoTodosCallback callback) {
-  context_hub::ContextHubService* service =
-      ContextHubServiceFactory::GetForProfile(profile_);
-  if (service) {
-    service->ClearThirdPartyAutoTodos(std::move(callback));
-    return;
-  }
-  std::move(callback).Run(false);
 }
 
 void ContextHubPageHandler::SetTodoFeedback(
@@ -1059,9 +960,97 @@ void CloseRecordReplaySidePanelForBrowser(Profile* profile,
   }
 }
 
-void MaybeInvokeGlicWithSkillInstructions(Profile* profile,
-                                          content::WebContents* web_contents,
-                                          std::string_view skill_instructions) {
+std::string BuildGlicSkillPrompt(
+    const context_hub::GeneratedSkill& generated_skill) {
+  const bool has_parameters = !generated_skill.parameters.empty();
+  const bool has_followups = !generated_skill.followup_questions.empty();
+
+  // Unlocalized LLM prompt prefix used to seed Glic skill creation for the
+  // experimental Record and Replay feature.
+  // TODO(crbug.com/587049387): Move to a localized GRD string resource once GRD
+  // strings are added.
+  std::string_view prefix;
+  if (has_parameters && has_followups) {
+    prefix =
+        "Help me create and save a Chrome skill given the below steps, "
+        "parameters, and follow-up questions:\n\n";
+  } else if (has_parameters) {
+    prefix =
+        "Help me create and save a Chrome skill given the below steps and "
+        "parameters:\n\n";
+  } else if (has_followups) {
+    prefix =
+        "Help me create and save a Chrome skill given the below steps and "
+        "follow-up questions:\n\n";
+  } else {
+    prefix =
+        "Help me create and save a Chrome skill given the below steps:\n\n";
+  }
+
+  std::string prompt =
+      base::StrCat({prefix, generated_skill.skill_instructions});
+
+  if (has_parameters) {
+    // Include structured parameters even though `skill_markdown` may already
+    // contain an optional (and potentially localized) parameters section, so
+    // Glic always has a consistent list to verify with the user.
+    base::StrAppend(&prompt, {"\n\nParameters:"});
+    for (const context_hub::CompiledSkillParameter& parameter :
+         generated_skill.parameters) {
+      base::StrAppend(&prompt, {"\n- ", parameter.name});
+      if (!parameter.description.empty()) {
+        base::StrAppend(&prompt, {": ", parameter.description});
+      }
+      if (!parameter.default_value.empty()) {
+        base::StrAppend(&prompt, {" (default: ", parameter.default_value, ")"});
+      }
+    }
+  }
+
+  if (has_followups) {
+    base::StrAppend(&prompt, {"\n\nFollow-up Questions:"});
+    for (size_t i = 0; i < generated_skill.followup_questions.size(); ++i) {
+      const context_hub::CompiledSkillFollowupQuestion& followup =
+          generated_skill.followup_questions[i];
+      base::StrAppend(&prompt, {"\n", base::NumberToString(i + 1), ". ",
+                                followup.question});
+      for (const std::string& option : followup.options) {
+        base::StrAppend(&prompt, {"\n  - ", option});
+      }
+    }
+  }
+
+  if (has_parameters && has_followups) {
+    base::StrAppend(
+        &prompt,
+        {"\n\nBefore creating the skill, check with the user if the parameters "
+         "are correct and ask the follow-up questions listed above one by one "
+         "until they are sufficiently answered. Once done, modify the draft "
+         "steps and parameters if needed based on the user's responses and "
+         "then proceed to saving the final skill."});
+  } else if (has_parameters) {
+    base::StrAppend(
+        &prompt,
+        {"\n\nBefore creating the skill, check with the user if the parameters "
+         "are correct. Once done, modify the draft steps and parameters if "
+         "needed based on the user's responses and then proceed to saving the "
+         "final skill."});
+  } else if (has_followups) {
+    base::StrAppend(
+        &prompt,
+        {"\n\nBefore creating the skill, ask the follow-up questions listed "
+         "above one by one until they are sufficiently answered. Once done, "
+         "modify the draft steps if needed based on the user's responses and "
+         "then proceed to saving the final skill."});
+  }
+
+  return prompt;
+}
+
+void MaybeInvokeGlicWithSkillInstructions(
+    Profile* profile,
+    content::WebContents* web_contents,
+    const context_hub::GeneratedSkill& generated_skill) {
   if (!web_contents ||
       !skills::SkillsServiceFactory::IsSkillsEnabledForProfile(profile)) {
     return;
@@ -1090,15 +1079,7 @@ void MaybeInvokeGlicWithSkillInstructions(Profile* profile,
       glic::Target(*tab, glic::NewConversation()),
       glic::mojom::InvocationSource::kContextHubRecordReplay);
 
-  // Unlocalized LLM prompt prefix used to seed Glic skill creation for the
-  // experimental Record and Replay feature.
-  // TODO(crbug.com/587049387): Move to a localized GRD string resource once GRD
-  // strings are added.
-  std::string prompt =
-      base::StrCat({"Help me create and save a Chrome skill with the following "
-                    "instructions:\n\n",
-                    skill_instructions});
-  options.prompts.push_back(std::move(prompt));
+  options.prompts.push_back(BuildGlicSkillPrompt(generated_skill));
   options.pin_on_bind = false;
   options.disable_zss = true;
   options.wait_for_panel_open = true;
@@ -1134,25 +1115,6 @@ bool ReportUnsupportedOnAndroid(
 #endif
 
 }  // namespace
-
-void ContextHubPageHandler::GenerateTabBasedTodos(
-    GenerateTabBasedTodosCallback callback) {
-  context_hub::ContextHubService* service =
-      ContextHubServiceFactory::GetForProfile(profile_);
-  if (!service || !tab_provider_) {
-    std::move(callback).Run(false);
-    return;
-  }
-
-  std::vector<base::WeakPtr<content::WebContents>> tab_contents;
-  for (content::WebContents* wc : tab_provider_->GetTabs()) {
-    if (wc) {
-      tab_contents.push_back(wc->GetWeakPtr());
-    }
-  }
-
-  service->GenerateTabBasedTodos(std::move(tab_contents), std::move(callback));
-}
 
 void ContextHubPageHandler::GetTabs(GetTabsCallback callback) {
   std::move(callback).Run(
@@ -1274,11 +1236,6 @@ void ContextHubPageHandler::SwitchToTab(int64_t tab_id) {
 void ContextHubPageHandler::CloseTab(int64_t tab_id) {
   if (tab_provider_) {
     tab_provider_->CloseTab(tab_id);
-    context_hub::ContextHubService* service =
-        ContextHubServiceFactory::GetForProfile(profile_);
-    if (service) {
-      service->DeleteAutoTodoByTabId(tab_id, base::DoNothing());
-    }
   }
 }
 
@@ -1515,17 +1472,46 @@ void ContextHubPageHandler::ExecuteSmartSearch(
   service->ExecuteSmartSearch(query, std::move(callback));
 }
 
+void ContextHubPageHandler::GetProjectResume(
+    bool force_refresh,
+    GetProjectResumeCallback callback) {
+  context_hub::ContextHubService* service =
+      ContextHubServiceFactory::GetForProfile(profile_);
+  if (!service) {
+    std::move(callback).Run(
+        browser::context_hub::mojom::ProjectResumeResult::New(
+            std::vector<personal_context::proto::ProjectCard>{}, std::nullopt,
+            /*has_error=*/true));
+    return;
+  }
+
+  service->FetchProjectResume(
+      force_refresh,
+      base::BindOnce(
+          [](GetProjectResumeCallback callback,
+             context_hub::ProjectResumeFetchResult result) {
+            std::optional<base::Time> last_updated_time;
+            if (!result.last_generation_time.is_null()) {
+              last_updated_time = result.last_generation_time;
+            }
+            std::move(callback).Run(
+                browser::context_hub::mojom::ProjectResumeResult::New(
+                    std::move(result.cards), last_updated_time,
+                    result.has_error));
+          },
+          std::move(callback)));
+}
+
 void ContextHubPageHandler::OpenUrlsInTabGroup(
     const std::string& group_label,
     const std::vector<GURL>& urls,
     OpenUrlsInTabGroupCallback callback) {
-  if (!base::FeatureList::IsEnabled(browser::context_hub::mojom::kAutoTodos) &&
-      !base::FeatureList::IsEnabled(browser::context_hub::mojom::kTopics) &&
+  if (!base::FeatureList::IsEnabled(browser::context_hub::mojom::kTopics) &&
       !base::FeatureList::IsEnabled(
           browser::context_hub::mojom::kSmartSearch)) {
     receiver_.ReportBadMessage(
-        "OpenUrlsInTabGroup cannot be called without AutoTodos, Topics, or "
-        "SmartSearch enabled.");
+        "OpenUrlsInTabGroup cannot be called without Topics or SmartSearch "
+        "enabled.");
     return;
   }
 
@@ -2172,8 +2158,9 @@ void ContextHubPageHandler::OnCopyAttachmentsToClipboardWritten(
 
 void ContextHubPageHandler::OnSkillGeneratedForGlic(
     GenerateSkillFromRecordingCallback callback,
-    std::optional<std::string> skill_instructions) {
-  if (!skill_instructions.has_value() || skill_instructions->empty()) {
+    std::optional<context_hub::GeneratedSkill> generated_skill) {
+  if (!generated_skill.has_value() ||
+      generated_skill->skill_instructions.empty()) {
     std::move(callback).Run(std::string());
     return;
   }
@@ -2181,9 +2168,9 @@ void ContextHubPageHandler::OnSkillGeneratedForGlic(
   // Resolve `callback` before closing the Record & Replay side panel and
   // invoking Glic, since closing the side panel synchronously may destroy
   // `this` and its `WebContents`.
-  std::move(callback).Run(skill_instructions.value());
+  std::move(callback).Run(generated_skill->skill_instructions);
   MaybeInvokeGlicWithSkillInstructions(profile_, web_contents_,
-                                       skill_instructions.value());
+                                       generated_skill.value());
 }
 #endif  // !BUILDFLAG(IS_ANDROID)
 

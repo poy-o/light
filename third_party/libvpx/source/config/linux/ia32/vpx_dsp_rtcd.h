@@ -252,7 +252,8 @@ void vpx_dc_top_predictor_8x8_sse2(uint8_t *dst, ptrdiff_t stride, const uint8_t
 
 void vpx_fdct16x16_c(const int16_t *input, tran_low_t *output, int stride);
 void vpx_fdct16x16_sse2(const int16_t *input, tran_low_t *output, int stride);
-#define vpx_fdct16x16 vpx_fdct16x16_sse2
+void vpx_fdct16x16_avx2(const int16_t *input, tran_low_t *output, int stride);
+RTCD_EXTERN void (*vpx_fdct16x16)(const int16_t *input, tran_low_t *output, int stride);
 
 void vpx_fdct16x16_1_c(const int16_t *input, tran_low_t *output, int stride);
 void vpx_fdct16x16_1_sse2(const int16_t *input, tran_low_t *output, int stride);
@@ -1197,7 +1198,8 @@ void vpx_highbd_dc_top_predictor_8x8_sse2(uint16_t *dst, ptrdiff_t stride, const
 
 void vpx_highbd_fdct16x16_c(const int16_t *input, tran_low_t *output, int stride);
 void vpx_highbd_fdct16x16_sse2(const int16_t *input, tran_low_t *output, int stride);
-#define vpx_highbd_fdct16x16 vpx_highbd_fdct16x16_sse2
+void vpx_highbd_fdct16x16_avx2(const int16_t *input, tran_low_t *output, int stride);
+RTCD_EXTERN void (*vpx_highbd_fdct16x16)(const int16_t *input, tran_low_t *output, int stride);
 
 void vpx_highbd_fdct16x16_1_c(const int16_t *input, tran_low_t *output, int stride);
 #define vpx_highbd_fdct16x16_1 vpx_highbd_fdct16x16_1_c
@@ -1967,7 +1969,8 @@ RTCD_EXTERN unsigned int (*vpx_sad32x64_avg)(const uint8_t *src_ptr, int src_str
 
 void vpx_sad32x64x4d_c(const uint8_t *src_ptr, int src_stride, const uint8_t *const ref_array[4], int ref_stride, uint32_t sad_array[4]);
 void vpx_sad32x64x4d_sse2(const uint8_t *src_ptr, int src_stride, const uint8_t *const ref_array[4], int ref_stride, uint32_t sad_array[4]);
-#define vpx_sad32x64x4d vpx_sad32x64x4d_sse2
+void vpx_sad32x64x4d_avx2(const uint8_t *src_ptr, int src_stride, const uint8_t *const ref_array[4], int ref_stride, uint32_t sad_array[4]);
+RTCD_EXTERN void (*vpx_sad32x64x4d)(const uint8_t *src_ptr, int src_stride, const uint8_t *const ref_array[4], int ref_stride, uint32_t sad_array[4]);
 
 unsigned int vpx_sad4x4_c(const uint8_t *src_ptr, int src_stride, const uint8_t *ref_ptr, int ref_stride);
 unsigned int vpx_sad4x4_sse2(const uint8_t *src_ptr, int src_stride, const uint8_t *ref_ptr, int ref_stride);
@@ -2005,7 +2008,8 @@ RTCD_EXTERN unsigned int (*vpx_sad64x32_avg)(const uint8_t *src_ptr, int src_str
 
 void vpx_sad64x32x4d_c(const uint8_t *src_ptr, int src_stride, const uint8_t *const ref_array[4], int ref_stride, uint32_t sad_array[4]);
 void vpx_sad64x32x4d_sse2(const uint8_t *src_ptr, int src_stride, const uint8_t *const ref_array[4], int ref_stride, uint32_t sad_array[4]);
-#define vpx_sad64x32x4d vpx_sad64x32x4d_sse2
+void vpx_sad64x32x4d_avx2(const uint8_t *src_ptr, int src_stride, const uint8_t *const ref_array[4], int ref_stride, uint32_t sad_array[4]);
+RTCD_EXTERN void (*vpx_sad64x32x4d)(const uint8_t *src_ptr, int src_stride, const uint8_t *const ref_array[4], int ref_stride, uint32_t sad_array[4]);
 
 unsigned int vpx_sad64x64_c(const uint8_t *src_ptr, int src_stride, const uint8_t *ref_ptr, int ref_stride);
 unsigned int vpx_sad64x64_sse2(const uint8_t *src_ptr, int src_stride, const uint8_t *ref_ptr, int ref_stride);
@@ -2517,6 +2521,8 @@ static void setup_rtcd_internal(void)
     if (flags & HAS_SSSE3) vpx_d63_predictor_4x4 = vpx_d63_predictor_4x4_ssse3;
     vpx_d63_predictor_8x8 = vpx_d63_predictor_8x8_c;
     if (flags & HAS_SSSE3) vpx_d63_predictor_8x8 = vpx_d63_predictor_8x8_ssse3;
+    vpx_fdct16x16 = vpx_fdct16x16_sse2;
+    if (flags & HAS_AVX2) vpx_fdct16x16 = vpx_fdct16x16_avx2;
     vpx_get16x16var = vpx_get16x16var_sse2;
     if (flags & HAS_AVX2) vpx_get16x16var = vpx_get16x16var_avx2;
     vpx_get8x8var = vpx_get8x8var_sse2;
@@ -2855,6 +2861,8 @@ static void setup_rtcd_internal(void)
     if (flags & HAS_AVX2) vpx_highbd_d63_predictor_32x32 = vpx_highbd_d63_predictor_32x32_avx2;
     vpx_highbd_d63_predictor_8x8 = vpx_highbd_d63_predictor_8x8_c;
     if (flags & HAS_SSSE3) vpx_highbd_d63_predictor_8x8 = vpx_highbd_d63_predictor_8x8_ssse3;
+    vpx_highbd_fdct16x16 = vpx_highbd_fdct16x16_sse2;
+    if (flags & HAS_AVX2) vpx_highbd_fdct16x16 = vpx_highbd_fdct16x16_avx2;
     vpx_highbd_hadamard_16x16 = vpx_highbd_hadamard_16x16_c;
     if (flags & HAS_AVX2) vpx_highbd_hadamard_16x16 = vpx_highbd_hadamard_16x16_avx2;
     vpx_highbd_hadamard_32x32 = vpx_highbd_hadamard_32x32_c;
@@ -3011,10 +3019,14 @@ static void setup_rtcd_internal(void)
     if (flags & HAS_AVX2) vpx_sad32x64 = vpx_sad32x64_avx2;
     vpx_sad32x64_avg = vpx_sad32x64_avg_sse2;
     if (flags & HAS_AVX2) vpx_sad32x64_avg = vpx_sad32x64_avg_avx2;
+    vpx_sad32x64x4d = vpx_sad32x64x4d_sse2;
+    if (flags & HAS_AVX2) vpx_sad32x64x4d = vpx_sad32x64x4d_avx2;
     vpx_sad64x32 = vpx_sad64x32_sse2;
     if (flags & HAS_AVX2) vpx_sad64x32 = vpx_sad64x32_avx2;
     vpx_sad64x32_avg = vpx_sad64x32_avg_sse2;
     if (flags & HAS_AVX2) vpx_sad64x32_avg = vpx_sad64x32_avg_avx2;
+    vpx_sad64x32x4d = vpx_sad64x32x4d_sse2;
+    if (flags & HAS_AVX2) vpx_sad64x32x4d = vpx_sad64x32x4d_avx2;
     vpx_sad64x64 = vpx_sad64x64_sse2;
     if (flags & HAS_AVX2) vpx_sad64x64 = vpx_sad64x64_avx2;
     vpx_sad64x64_avg = vpx_sad64x64_avg_sse2;

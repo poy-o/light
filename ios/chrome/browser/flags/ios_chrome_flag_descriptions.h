@@ -24,35 +24,21 @@ inline constexpr char kAIHubNewBadgeName[] = "AI Hub New Badge";
 inline constexpr char kAIHubNewBadgeDescription[] =
     "Enables showing a new badge on the AI Hub button in the toolbar.";
 
-inline constexpr char kAIMEligibilityRefreshNTPModulesName[] =
-    "AIMEligibilityRefreshNTPModules";
-inline constexpr char kAIMEligibilityRefreshNTPModulesDescription[] =
-    "Enables the AIMEligibilityRefreshNTPModules feature.";
-
-inline constexpr char kAIMEligibilityServiceStartWithProfileName[] =
-    "AIMEligibilityServiceStartWithProfile";
-inline constexpr char kAIMEligibilityServiceStartWithProfileDescription[] =
-    "Start the AIM eligibility service with the profile.";
-
-inline constexpr char kAIMNTPEntrypointTabletName[] = "AIMNTPEntrypointTablet";
-inline constexpr char kAIMNTPEntrypointTabletDescription[] =
-    "Enables the AIMNTPEntrypointTablet feature.";
-
 inline constexpr char kAIOmniboxAskPlaceholderName[] =
     "AI Omnibox Ask Placeholder";
 inline constexpr char kAIOmniboxAskPlaceholderDescription[] =
     "Enables the placeholder text to be 'Ask...' instead of 'Search...' when "
     "AI Omnibox is available.";
 
-inline constexpr char kActorBackgroundedSceneRenderingModeName[] =
-    "Actor Backgrounded Scene Rendering Mode";
-inline constexpr char kActorBackgroundedSceneRenderingModeDescription[] =
-    "When enabled, keeps tabs controlled by an actor task rendering while "
-    "backgrounded. Requires iOS Actor Tools (kActorTools) to be enabled.";
-
 inline constexpr char kActorServiceLoggingName[] = "ActorServiceLogging";
 inline constexpr char kActorServiceLoggingDescription[] =
     "Enables Actor logging, which is for debugging only.";
+
+inline constexpr char kActorSustainedPageModeName[] =
+    "Actor Sustained Page Mode";
+inline constexpr char kActorSustainedPageModeDescription[] =
+    "When enabled, uses sustained page mode for tabs controlled by an actor "
+    "task. Requires iOS Actor Tools (kActorTools) to be enabled.";
 
 inline constexpr char kAiSubscriptionAvatarRingFollowupIosName[] =
     "AiAvatarFollowupRing";
@@ -119,12 +105,6 @@ inline constexpr char kAppBackgroundRefreshName[] =
 inline constexpr char kAppBackgroundRefreshDescription[] =
     "Schedules app background refresh after some minimum period of time has "
     "passed after the last refresh.";
-
-inline constexpr char kAppBarAssistantCustomizationName[] =
-    "AppBar Assistant Customization";
-inline constexpr char kAppBarAssistantCustomizationDescription[] =
-    "When enabled, long pressing the AppBar assistant button shows a menu to "
-    "choose which entry point the button shows.";
 
 inline constexpr char kAppBarDisableLongPressName[] =
     "Disable App Bar long press";
@@ -421,6 +401,11 @@ inline constexpr char kBWGPromoConsentDescription[] =
     "Whether the promo consent flow is composed of a single or a double screen "
     "view.";
 
+inline constexpr char kBackToOpenerName[] = "Back to opener tab";
+inline constexpr char kBackToOpenerDescription[] =
+    "Enables the Back button on newly opened tabs to close the new tab and "
+    "return to its opener tab.";
+
 inline constexpr char kBestFeaturesScreenInFirstRunName[] =
     "Display Best Features screen in the FRE";
 inline constexpr char kBestFeaturesScreenInFirstRunDescription[] =
@@ -466,12 +451,6 @@ inline constexpr char
         "Enables server model for scam detection on iOS. Requires "
         "#client-side-detection-ios to be enabled.";
 
-inline constexpr char kCollaborationMessagingName[] = "Collaboration Messaging";
-inline constexpr char kCollaborationMessagingDescription[] =
-    "Enables the messaging framework within the collaboration feature, "
-    "including features such as recent activity, dirty dots, and description "
-    "action chips.";
-
 inline constexpr char kComposeboxAIMNudgeName[] = "ComposeboxAIMNudge";
 inline constexpr char kComposeboxAIMNudgeDescription[] =
     "Enables the AIM nudge button in the composebox, tapping on the button "
@@ -489,11 +468,6 @@ inline constexpr char kComposeboxCloseButtonTopAlignDescription[] =
     "If the user preference is set to top, enabling this feature aligns the "
     "compose box close button with the top edge of the input plate instead of "
     "centering.";
-
-inline constexpr char kComposeboxConditionalPlusButtonName[] =
-    "Composebox Conditional Plus Button";
-inline constexpr char kComposeboxConditionalPlusButtonDescription[] =
-    "When enabled, hides the plus button when typing a URL in compact mode.";
 
 inline constexpr char kComposeboxConnectedAppsSettingName[] =
     "Enable Composebox connected apps setting";
@@ -597,14 +571,6 @@ inline constexpr char kDataSharingDebugLogsDescription[] =
     "Enables the data sharing infrastructure to log and save debug messages "
     "that can be shown in the internals page.";
 
-inline constexpr char kDataSharingJoinOnlyName[] = "Data Sharing Join Only";
-inline constexpr char kDataSharingJoinOnlyDescription[] =
-    "Enabled Data Sharing Joining flow related UI and features.";
-
-inline constexpr char kDataSharingName[] = "Data Sharing";
-inline constexpr char kDataSharingDescription[] =
-    "Enabled Data Sharing related UI and features.";
-
 inline constexpr char kDataSharingSharedDataTypesEnabled[] =
     "Version out-of-date, no UI";
 inline constexpr char kDataSharingSharedDataTypesEnabledWithUi[] =
@@ -631,12 +597,6 @@ inline constexpr char kDefaultBrowserOffCyclePromoName[] =
 inline constexpr char kDefaultBrowserOffCyclePromoDescription[] =
     "When enabled, an off-cycle default browser promo will be shown.";
 
-inline constexpr char kDefaultBrowserPipTextVideoName[] =
-    "Default Browser PiP Text Video";
-inline constexpr char kDefaultBrowserPipTextVideoDescription[] =
-    "When enabled, displays a text video in the default browser "
-    "picture-in-picture instead of the current one.";
-
 inline constexpr char kDefaultBrowserPromoOverflowMenuName[] =
     "Default Browser Promo in Overflow Menu";
 inline constexpr char kDefaultBrowserPromoOverflowMenuDescription[] =
@@ -659,12 +619,6 @@ inline constexpr char kDisableAutofillStrikeSystemName[] =
 inline constexpr char kDisableAutofillStrikeSystemDescription[] =
     "When enabled, the Autofill strike system will not block a feature from "
     "being offered.";
-
-inline constexpr char kDisableComposeboxFromAIMNTPName[] =
-    "DisableComposeboxFromAIMNTP";
-inline constexpr char kDisableComposeboxFromAIMNTPDescription[] =
-    "When enabled, the NTP entrypoint will always lead to the AIM webpage even "
-    "when composebox is enabled.";
 
 inline constexpr char kDisableFeedbackForIneligibleUsersName[] =
     "Disable Feedback For Ineligible Users";
@@ -964,6 +918,12 @@ inline constexpr char kFullscreenTransitionSpeedDescription[] =
     "When enabled, the speed of the fullscreen' transition is "
     "increased-decreased.";
 
+inline constexpr char kGeminiActorFREName[] = "Gemini Actor FRE";
+inline constexpr char kGeminiActorFREDescription[] =
+    "When enabled, Gemini presents a half-sheet asking the user for consent "
+    "before starting a task for the first time; if the user does not consent, "
+    "the task will not be started. Requires Gemini Actor to be enabled.";
+
 inline constexpr char kGeminiActorName[] = "Gemini Actor";
 inline constexpr char kGeminiActorDescription[] = "Enables the Gemini Actor.";
 
@@ -996,15 +956,6 @@ inline constexpr char kGeminiExperimentalGuidedOnboardingName[] =
 inline constexpr char kGeminiExperimentalGuidedOnboardingDescription[] =
     "Enables the experimental Gemini guided onboarding. Meant for "
     "experiments only.";
-
-inline constexpr char kGeminiFREExperimentName[] = "Gemini FRE Experiment";
-
-inline constexpr char kGeminiFREExperimentDescription[] =
-    "Enables the experimental Gemini First Run Experience";
-
-inline constexpr char kGeminiFRERefactorName[] = "Gemini FRE Refactor";
-inline constexpr char kGeminiFRERefactorDescription[] =
-    "Enables the refactored Gemini First Run Experience UI.";
 
 inline constexpr char kGeminiHostExperimentIDsName[] =
     "Gemini Host Experiment IDs";
@@ -1108,16 +1059,6 @@ inline constexpr char kIOSActorToolsName[] = "iOS Actor Tools";
 inline constexpr char kIOSActorToolsDescription[] =
     "Enables all actor tools on iOS.";
 
-inline constexpr char kIOSBackendPromoCustomUIName[] =
-    "IOS Backend Promo Custom UI";
-inline constexpr char kIOSBackendPromoCustomUIDescription[] =
-    "Enables custom UI presentation for Backend Promo (GNP) messages.";
-
-inline constexpr char kIOSBackendPromoServiceIntegrationName[] =
-    "IOS Backend Promo Service Integration";
-inline constexpr char kIOSBackendPromoServiceIntegrationDescription[] =
-    "Enables Backend Promo Service integration.";
-
 inline constexpr char kIOSBackgroundMetricsName[] = "iOS Background Metrics";
 inline constexpr char kIOSBackgroundMetricsDescription[] =
     "Enables periodic UMA metrics log rotation and uploading in the "
@@ -1174,11 +1115,6 @@ inline constexpr char kIOSEnableRealtimeEventReportingDescription[] =
 inline constexpr char kIOSExpandedSetupListName[] = "Expanded Setup List";
 inline constexpr char kIOSExpandedSetupListDescription[] =
     "Enables a feature that adds new items in the Setup List.";
-
-inline constexpr char kIOSExpandedTipsName[] = "Expanded Tips Notifications";
-inline constexpr char kIOSExpandedTipsDescription[] =
-    "Enables a feature that adds several new Tips Notifications that can be "
-    "sent.";
 
 inline constexpr char kIOSGeminiBottomSheetMigrationName[] =
     "iOS Gemini Bottom Sheet Migration";
@@ -1399,11 +1335,6 @@ inline constexpr char kLensUseSeparateRequestIdForViewportImagesName[] =
 inline constexpr char kLensUseSeparateRequestIdForViewportImagesDescription[] =
     "Enables using separate request IDs for page contents vs page viewport "
     "uploads.";
-
-inline constexpr char kLightAppBarName[] = "Light App Bar";
-inline constexpr char kLightAppBarDescription[] =
-    "When enabled, the App Bar adapts its appearance to follow the user's "
-    "preferred light or dark interface style.";
 
 inline constexpr char kLocationBarBadgeMigrationName[] =
     "LocationBarBadgeMigration";
@@ -1712,12 +1643,6 @@ inline constexpr char kOptimizationGuideDebugLogsDescription[] =
     "Enables the optimization guide to log and save debug messages that can be "
     "shown in the internals page.";
 
-inline constexpr char kOverflowMenuHomeCustomizationEntrypointName[] =
-    "Enable Overflow Menu Entrypoint for Home Customization ";
-inline constexpr char kOverflowMenuHomeCustomizationEntrypointDescription[] =
-    "When enabled, the entrypoint for home customization on the NTP is moved "
-    "from the NTP header to the overflow menu.";
-
 inline constexpr char kOverflowMenuNTPRefactorName[] =
     "NTP Overflow Menu Refactor";
 inline constexpr char kOverflowMenuNTPRefactorDescription[] =
@@ -1974,11 +1899,6 @@ inline constexpr char kStartSurfaceUserSettingName[] =
 inline constexpr char kStartSurfaceUserSettingDescription[] =
     "Enables the user setting toggle to control the Start Surface.";
 
-inline constexpr char kSupportGoogleOneDeepLinkName[] =
-    "Support Google One Deep Link";
-inline constexpr char kSupportGoogleOneDeepLinkDescription[] =
-    "Enables deep linking to Google One management screen on startup.";
-
 inline constexpr char kSuspiciousSiteWarningsName[] =
     "Suspicious Site Warnings";
 inline constexpr char kSuspiciousSiteWarningsDescription[] =
@@ -2099,6 +2019,18 @@ inline constexpr char kVoiceSearchEvolutionPhase1Description[] =
     "Enables the redesigned Voice Search plate with modern waveform visualizer "
     "and manual endpointing controls.";
 
+inline constexpr char kVoiceSearchRemoveTextToSpeechName[] =
+    "Voice Search Remove Text-To-Speech";
+inline constexpr char kVoiceSearchRemoveTextToSpeechDescription[] =
+    "When enabled, removes the voice search spoken answers (Text-To-Speech) "
+    "setting and playback.";
+
+inline constexpr char kVoiceSearchServerSideEndpointingName[] =
+    "Voice Search Server-Side Endpointing";
+inline constexpr char kVoiceSearchServerSideEndpointingDescription[] =
+    "Enables server-side shortform endpointing for auto-submit Voice Search "
+    "sessions when Voice Search Evolution Phase 1 is enabled.";
+
 inline constexpr char kWaitThresholdMillisecondsForCapabilitiesApiName[] =
     "Maximum wait time (in seconds) for a response from the Account "
     "Capabilities API";
@@ -2116,11 +2048,10 @@ inline constexpr char kWalletServiceUseSandboxName[] =
 inline constexpr char kWalletServiceUseSandboxDescription[] =
     "Uses the sandbox service for Google Payments API calls.";
 
-inline constexpr char kWebBackgroundedSceneRenderingModeName[] =
-    "Web Backgrounded Scene Rendering Mode";
-inline constexpr char kWebBackgroundedSceneRenderingModeDescription[] =
-    "When enabled, allows embedders to keep individual tabs rendering while "
-    "the scene that hosts them is in the background.";
+inline constexpr char kWebFrameAlternativeJavaScriptEvaluationName[] =
+    "Use different method for evaluating JavaScript in iframes";
+inline constexpr char kWebFrameAlternativeJavaScriptEvaluationDescription[] =
+    "When enabled, switches the method used to evaluate JavaScript in iframes.";
 
 inline constexpr char kWebFrameTreeName[] = "WebFrame Tree Structure";
 inline constexpr char kWebFrameTreeDescription[] =
@@ -2135,6 +2066,11 @@ inline constexpr char kWebPageAlternativeTextZoomDescription[] =
 inline constexpr char kWebPageTextZoomIPadName[] = "Enable text zoom on iPad";
 inline constexpr char kWebPageTextZoomIPadDescription[] =
     "When enabled, text zoom works on iPad";
+
+inline constexpr char kWebSustainedPageModeName[] = "Web Sustained Page Mode";
+inline constexpr char kWebSustainedPageModeDescription[] =
+    "When enabled, allows embedders to enable sustained page mode for "
+    "individual web views.";
 
 inline constexpr char kZeroStateSuggestionsCentralizationName[] =
     "Zero-State Suggestions Centralization";

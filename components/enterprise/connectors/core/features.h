@@ -5,6 +5,7 @@
 #ifndef COMPONENTS_ENTERPRISE_CONNECTORS_CORE_FEATURES_H_
 #define COMPONENTS_ENTERPRISE_CONNECTORS_CORE_FEATURES_H_
 
+#include "base/feature.h"
 #include "base/feature_list.h"
 #include "base/metrics/field_trial_params.h"
 #include "base/time/time.h"
@@ -101,6 +102,19 @@ BASE_DECLARE_FEATURE(kEnterpriseGlicActorAttribution);
 // enterprise warn and block dialogs and pages, such as keeping the buttons
 // visible when the message is long and showing the company logo.
 BASE_DECLARE_FEATURE(kEnterpriseCustomMessageImprovements);
+
+// Controls whether the active content area account of a Google web page is
+// taken from the page's `og-profile-acct` meta tag for content analysis
+// requests, Data Controls and their reporting events, instead of being inferred
+// from the tab URL and the Gaia cookie jar. When disabled, or when the meta tag
+// is missing or invalid, the URL-based heuristic is used.
+BASE_DECLARE_FEATURE(kEnterpriseActiveAccountMetaTag);
+
+// Controls whether cloud content scanning uploaders release memory-mapped
+// upload files on a blocking worker before invoking completion and verdict
+// callbacks. On Windows, callbacks wait for the blocking unmap to finish; on
+// other platforms, unmapping runs asynchronously without delaying callbacks.
+BASE_DECLARE_FEATURE(kUnmapUploadFileBeforeCompletionCallback);
 
 }  // namespace enterprise_connectors
 

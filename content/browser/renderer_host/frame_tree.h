@@ -20,6 +20,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/safe_ref.h"
 #include "base/memory/weak_ptr.h"
+#include "base/unguessable_token.h"
 #include "content/browser/renderer_host/frame_tree_node.h"
 #include "content/browser/renderer_host/navigator.h"
 #include "content/browser/renderer_host/navigator_delegate.h"
@@ -400,7 +401,10 @@ class CONTENT_EXPORT FrameTree {
   // |policy_container_bind_params|. |is_dummy_frame_for_inner_tree| is true if
   // the added frame is only to serve as a placeholder for an inner frame tree
   // (e.g. fenced frames) and will not have a live RenderFrame of its
-  // own.
+  // own. |devtools_navigation_token| must be non-empty and identifies the
+  // initial empty document for DevTools (pre-allocated on the IO thread for
+  // renderer-created child frames, or freshly created for dummy placeholder
+  // frames).
   FrameTreeNode* AddFrame(
       RenderFrameHostImpl* parent,
       int process_id,
@@ -418,6 +422,7 @@ class CONTENT_EXPORT FrameTree {
       const blink::LocalFrameToken& frame_token,
       const base::UnguessableToken& devtools_frame_token,
       const blink::DocumentToken& document_token,
+      const base::UnguessableToken& devtools_navigation_token,
       const blink::InitiatorStateToken& initiator_state_token,
       const blink::FramePolicy& frame_policy,
       const blink::mojom::FrameOwnerProperties& frame_owner_properties,
@@ -705,7 +710,7 @@ class CONTENT_EXPORT FrameTree {
   // This map does not cover all RenderViewHosts in a FrameTree. See
   // `speculative_render_view_host_`.
   using RenderViewHostMap =
-      std::unordered_map<RenderViewHostMapId, RenderViewHostImpl*>;
+      std::unordered_map<RenderViewHostMapId, raw_ptr<RenderViewHostImpl>>;
   // Map of RenderViewHostMapId to RenderViewHost. This allows us to look up the
   // RenderViewHost for a given SiteInstance when creating RenderFrameHosts.
   // Each RenderViewHost maintains a refcount and is deleted when there are no

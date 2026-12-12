@@ -22,6 +22,7 @@
 #include "build/build_config.h"
 #include "components/cbor/reader.h"
 #include "components/cbor/values.h"
+#include "components/webauthn/core/browser/webauthn_request_outcome_enums.h"
 #include "content/browser/renderer_host/frame_tree_node.h"
 #include "content/browser/renderer_host/render_frame_host_impl.h"
 #include "content/browser/webauth/authenticator_environment.h"
@@ -338,10 +339,12 @@ TEST_F(ResidentKeyAuthenticatorImplTest, MakeCredentialRkRequired) {
 
     EXPECT_EQ(AuthenticatorStatus::SUCCESS, result.status);
     EXPECT_TRUE(HasUV(result.response));
-    ASSERT_EQ(1u,
-              virtual_device_factory_->mutable_state()->registrations.size());
+    ASSERT_EQ(1u, virtual_device_factory_->mutable_state()->NumRegistrations());
     const device::VirtualFidoDevice::RegistrationData& registration =
-        virtual_device_factory_->mutable_state()->registrations.begin()->second;
+        *virtual_device_factory_->mutable_state()
+             ->GetAllRegistrations()
+             .front()
+             .second;
     EXPECT_TRUE(registration.is_resident);
     ASSERT_TRUE(registration.user.has_value());
     const auto options = make_credential_options();
@@ -367,10 +370,12 @@ TEST_F(ResidentKeyAuthenticatorImplTest, MakeCredentialRkPreferred) {
 
     ASSERT_EQ(AuthenticatorStatus::SUCCESS, result.status);
     EXPECT_TRUE(HasUV(result.response));
-    ASSERT_EQ(1u,
-              virtual_device_factory_->mutable_state()->registrations.size());
+    ASSERT_EQ(1u, virtual_device_factory_->mutable_state()->NumRegistrations());
     const device::VirtualFidoDevice::RegistrationData& registration =
-        virtual_device_factory_->mutable_state()->registrations.begin()->second;
+        *virtual_device_factory_->mutable_state()
+             ->GetAllRegistrations()
+             .front()
+             .second;
     EXPECT_EQ(registration.is_resident, supports_rk);
   }
 }
@@ -406,10 +411,12 @@ TEST_F(ResidentKeyAuthenticatorImplTest, MakeCredentialRkPreferredStorageFull) {
 
     ASSERT_EQ(AuthenticatorStatus::SUCCESS, result.status);
     EXPECT_TRUE(HasUV(result.response));
-    ASSERT_EQ(1u,
-              virtual_device_factory_->mutable_state()->registrations.size());
+    ASSERT_EQ(1u, virtual_device_factory_->mutable_state()->NumRegistrations());
     const device::VirtualFidoDevice::RegistrationData& registration =
-        virtual_device_factory_->mutable_state()->registrations.begin()->second;
+        *virtual_device_factory_->mutable_state()
+             ->GetAllRegistrations()
+             .front()
+             .second;
     EXPECT_EQ(registration.is_resident, false);
     // In CTAP 2.0, the first request with rk=false fails due to exhausted
     // storage and then needs to be retried with rk=false, requiring a second
@@ -448,10 +455,12 @@ TEST_F(ResidentKeyAuthenticatorImplTest,
     ASSERT_EQ(AuthenticatorStatus::SUCCESS, result.status);
     EXPECT_TRUE(result.response->echo_large_blob);
     EXPECT_FALSE(result.response->supports_large_blob);
-    EXPECT_EQ(1u,
-              virtual_device_factory_->mutable_state()->registrations.size());
+    EXPECT_EQ(1u, virtual_device_factory_->mutable_state()->NumRegistrations());
     const device::VirtualFidoDevice::RegistrationData& registration =
-        virtual_device_factory_->mutable_state()->registrations.begin()->second;
+        *virtual_device_factory_->mutable_state()
+             ->GetAllRegistrations()
+             .front()
+             .second;
     EXPECT_FALSE(registration.is_resident);
     EXPECT_FALSE(registration.large_blob);
     EXPECT_FALSE(registration.large_blob_key);
@@ -471,9 +480,12 @@ TEST_F(ResidentKeyAuthenticatorImplTest, MakeCredentialRkPreferredSetsPIN) {
 
   EXPECT_EQ(AuthenticatorStatus::SUCCESS, result.status);
   EXPECT_TRUE(HasUV(result.response));
-  ASSERT_EQ(1u, virtual_device_factory_->mutable_state()->registrations.size());
+  ASSERT_EQ(1u, virtual_device_factory_->mutable_state()->NumRegistrations());
   const device::VirtualFidoDevice::RegistrationData& registration =
-      virtual_device_factory_->mutable_state()->registrations.begin()->second;
+      *virtual_device_factory_->mutable_state()
+           ->GetAllRegistrations()
+           .front()
+           .second;
   EXPECT_EQ(registration.is_resident, true);
   EXPECT_EQ(virtual_device_factory_->mutable_state()->pin, kTestPIN);
 }
@@ -496,8 +508,9 @@ TEST_F(ResidentKeyAuthenticatorImplTest, StorageFull) {
           kStorageFull;
   EXPECT_EQ(AuthenticatorMakeCredential(make_credential_options()).status,
             AuthenticatorStatus::NOT_ALLOWED_ERROR);
-  VerifyMakeCredentialOutcomeUkm(0, MakeCredentialOutcome::kStorageFull,
-                                 AuthenticationRequestMode::kModalWebAuthn);
+  VerifyMakeCredentialOutcomeUkm(
+      0, webauthn::MakeCredentialOutcome::kStorageFull,
+      webauthn::AuthenticationRequestMode::kModalWebAuthn);
 }
 
 TEST_F(ResidentKeyAuthenticatorImplTest,
@@ -734,11 +747,12 @@ TEST_F(ResidentKeyAuthenticatorImplTest, MakeCredentialLargeBlob) {
     if (test.request_success) {
       ASSERT_EQ(AuthenticatorStatus::SUCCESS, result.status);
       ASSERT_EQ(1u,
-                virtual_device_factory_->mutable_state()->registrations.size());
+                virtual_device_factory_->mutable_state()->NumRegistrations());
       const device::VirtualFidoDevice::RegistrationData& registration =
-          virtual_device_factory_->mutable_state()
-              ->registrations.begin()
-              ->second;
+          *virtual_device_factory_->mutable_state()
+               ->GetAllRegistrations()
+               .front()
+               .second;
       EXPECT_EQ(test.did_create_large_blob && !test.large_blob_extension,
                 registration.large_blob_key.has_value());
       EXPECT_EQ(test.large_blob_enable != BlobNotRequested,
@@ -748,9 +762,9 @@ TEST_F(ResidentKeyAuthenticatorImplTest, MakeCredentialLargeBlob) {
     } else {
       ASSERT_EQ(AuthenticatorStatus::NOT_ALLOWED_ERROR, result.status);
       ASSERT_EQ(0u,
-                virtual_device_factory_->mutable_state()->registrations.size());
+                virtual_device_factory_->mutable_state()->NumRegistrations());
     }
-    virtual_device_factory_->mutable_state()->registrations.clear();
+    virtual_device_factory_->mutable_state()->ClearRegistrations();
     virtual_device_factory_->mutable_state()->ClearLargeBlobs();
   }
 }
@@ -792,14 +806,16 @@ TEST_F(ResidentKeyAuthenticatorImplTest, GetAssertionLargeBlobRead) {
 
     if (test.large_blob_set) {
       virtual_device_factory_->mutable_state()->InjectLargeBlob(
-          &virtual_device_factory_->mutable_state()
-               ->registrations.begin()
-               ->second,
+          virtual_device_factory_->mutable_state()
+              ->GetAllRegistrations()
+              .front()
+              .second,
           CompressLargeBlob(large_blob));
     } else if (test.large_blob_key_set) {
       virtual_device_factory_->mutable_state()
-          ->registrations.begin()
-          ->second.large_blob_key = {{0}};
+          ->GetAllRegistrations()
+          .front()
+          .second->large_blob_key = {{0}};
     }
 
     PublicKeyCredentialRequestOptionsPtr options = get_credential_options();
@@ -814,7 +830,7 @@ TEST_F(ResidentKeyAuthenticatorImplTest, GetAssertionLargeBlobRead) {
     } else {
       EXPECT_FALSE(result.response->extensions->large_blob.has_value());
     }
-    virtual_device_factory_->mutable_state()->registrations.clear();
+    virtual_device_factory_->mutable_state()->ClearRegistrations();
     virtual_device_factory_->mutable_state()->ClearLargeBlobs();
   }
 }
@@ -857,14 +873,16 @@ TEST_F(ResidentKeyAuthenticatorImplTest, GetAssertionLargeBlobWrite) {
 
     if (test.large_blob_set) {
       virtual_device_factory_->mutable_state()->InjectLargeBlob(
-          &virtual_device_factory_->mutable_state()
-               ->registrations.begin()
-               ->second,
+          virtual_device_factory_->mutable_state()
+              ->GetAllRegistrations()
+              .front()
+              .second,
           CompressLargeBlob(large_blob));
     } else if (test.large_blob_key_set) {
       virtual_device_factory_->mutable_state()
-          ->registrations.begin()
-          ->second.large_blob_key = {{0}};
+          ->GetAllRegistrations()
+          .front()
+          .second->large_blob_key = {{0}};
     }
 
     PublicKeyCredentialRequestOptionsPtr options = get_credential_options();
@@ -882,12 +900,13 @@ TEST_F(ResidentKeyAuthenticatorImplTest, GetAssertionLargeBlobWrite) {
     if (test.did_write_large_blob) {
       std::optional<device::LargeBlob> compressed_blob =
           virtual_device_factory_->mutable_state()->GetLargeBlob(
-              virtual_device_factory_->mutable_state()
-                  ->registrations.begin()
-                  ->second);
+              *virtual_device_factory_->mutable_state()
+                   ->GetAllRegistrations()
+                   .front()
+                   .second);
       EXPECT_EQ(large_blob, UncompressLargeBlob(*compressed_blob));
     }
-    virtual_device_factory_->mutable_state()->registrations.clear();
+    virtual_device_factory_->mutable_state()->ClearRegistrations();
     virtual_device_factory_->mutable_state()->ClearLargeBlobs();
   }
 }
@@ -979,8 +998,9 @@ TEST_F(ResidentKeyAuthenticatorImplTest, GetAssertionLargeBlobExtension) {
   // Corrupt the large blob data and attempt to read it back. The invalid
   // large blob should be ignored.
   virtual_device_factory_->mutable_state()
-      ->registrations.begin()
-      ->second.large_blob->compressed_data = {1, 2, 3, 4};
+      ->GetAllRegistrations()
+      .front()
+      .second->large_blob->compressed_data = {1, 2, 3, 4};
 
   {
     PublicKeyCredentialRequestOptionsPtr options = get_credential_options();
@@ -993,6 +1013,151 @@ TEST_F(ResidentKeyAuthenticatorImplTest, GetAssertionLargeBlobExtension) {
     EXPECT_FALSE(result.response->extensions->echo_large_blob_written);
     ASSERT_FALSE(result.response->extensions->large_blob);
   }
+}
+
+TEST_F(ResidentKeyAuthenticatorImplTest,
+       GetAssertionLargeBlobWriteExceedsMaxSize) {
+  device::VirtualCtap2Device::Config config;
+  config.pin_support = true;
+  config.pin_uv_auth_token_support = true;
+  config.resident_key_support = true;
+  config.large_blob_extension_support = true;
+  config.ctap2_versions = {std::begin(device::kCtap2Versions2_1),
+                           std::end(device::kCtap2Versions2_1)};
+  virtual_device_factory_->SetCtap2Config(config);
+
+  const std::vector<uint8_t> cred_id = {4, 3, 2, 1};
+  ASSERT_TRUE(virtual_device_factory_->mutable_state()->InjectResidentKey(
+      cred_id, kTestRelyingPartyId,
+      /*user_id=*/{{1, 2, 3, 4}}, std::nullopt, std::nullopt));
+
+  {
+    // A write at exactly `kMaxLargeBlobWriteSize` is allowed.
+    PublicKeyCredentialRequestOptionsPtr options = get_credential_options();
+    options->allow_credentials = {device::PublicKeyCredentialDescriptor(
+        device::CredentialType::kPublicKey, cred_id)};
+    options->extensions->large_blob_write =
+        std::vector<uint8_t>(blink::mojom::kMaxLargeBlobWriteSize, 0x42);
+    GetAssertionResult result = AuthenticatorGetAssertion(std::move(options));
+    ASSERT_EQ(AuthenticatorStatus::SUCCESS, result.status);
+    EXPECT_TRUE(result.response->extensions->large_blob_written);
+  }
+
+  {
+    // A write exceeding `kMaxLargeBlobWriteSize` is a bad Mojo message.
+    PublicKeyCredentialRequestOptionsPtr options = get_credential_options();
+    options->allow_credentials = {device::PublicKeyCredentialDescriptor(
+        device::CredentialType::kPublicKey, cred_id)};
+    options->extensions->large_blob_write =
+        std::vector<uint8_t>(blink::mojom::kMaxLargeBlobWriteSize + 1, 0x42);
+
+    std::string mojo_error;
+    SetMojoErrorHandler(base::BindLambdaForTesting(
+        [&](const std::string& error) { mojo_error = error; }));
+
+    EXPECT_EQ(AuthenticatorGetAssertion(std::move(options)).status,
+              AuthenticatorStatus::NOT_ALLOWED_ERROR);
+    EXPECT_EQ(mojo_error, "large_blob_write exceeds maximum size");
+  }
+}
+
+TEST_F(ResidentKeyAuthenticatorImplTest,
+       VirtualAuthenticatorLargeBlobReadSizeCap) {
+  VirtualAuthenticator::Options options;
+  options.protocol = device::ProtocolVersion::kCtap2;
+  options.ctap2_version = device::Ctap2Version::kCtap2_1;
+  options.has_resident_key = true;
+  options.has_large_blob = true;
+  VirtualAuthenticator authenticator(options);
+
+  const std::vector<uint8_t> cred_id = {4, 3, 2, 1};
+  const std::vector<uint8_t> private_key =
+      device::VirtualFidoDevice::PrivateKey(
+          device::CoseAlgorithmIdentifier::kEs256)
+          .GetPKCS8PrivateKey();
+  ASSERT_TRUE(authenticator.AddResidentRegistration(
+      cred_id, kTestRelyingPartyId, private_key, /*counter=*/0,
+      /*user_handle=*/{1, 2, 3, 4}, /*user_name=*/std::nullopt,
+      /*user_display_name=*/std::nullopt));
+
+  {
+    const std::vector<uint8_t> max_blob(device::kMaxLargeBlobReadSize, 0x00);
+    base::test::TestFuture<bool> set_future;
+    authenticator.SetLargeBlob(cred_id, max_blob, set_future.GetCallback());
+    ASSERT_TRUE(set_future.Get());
+
+    base::test::TestFuture<std::optional<std::vector<uint8_t>>> get_future;
+    authenticator.GetLargeBlob(cred_id, get_future.GetCallback());
+    EXPECT_EQ(get_future.Get(), max_blob);
+  }
+
+  {
+    const std::vector<uint8_t> oversized_blob(device::kMaxLargeBlobReadSize + 1,
+                                              0x00);
+    base::test::TestFuture<bool> set_future;
+    authenticator.SetLargeBlob(cred_id, oversized_blob,
+                               set_future.GetCallback());
+    ASSERT_TRUE(set_future.Get());
+
+    base::test::TestFuture<std::optional<std::vector<uint8_t>>> get_future;
+    authenticator.GetLargeBlob(cred_id, get_future.GetCallback());
+    EXPECT_FALSE(get_future.Get().has_value());
+  }
+}
+
+TEST_F(ResidentKeyAuthenticatorImplTest,
+       VirtualAuthenticatorLargeBlobWithRustCompression) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      device::kWebAuthnLargeBlobRustCompression);
+  base::HistogramTester histograms;
+
+  VirtualAuthenticator::Options options;
+  options.protocol = device::ProtocolVersion::kCtap2;
+  options.ctap2_version = device::Ctap2Version::kCtap2_1;
+  options.has_resident_key = true;
+  options.has_large_blob = true;
+  VirtualAuthenticator authenticator(options);
+
+  const std::vector<uint8_t> cred_id = {4, 3, 2, 1};
+  const std::vector<uint8_t> private_key =
+      device::VirtualFidoDevice::PrivateKey(
+          device::CoseAlgorithmIdentifier::kEs256)
+          .GetPKCS8PrivateKey();
+  ASSERT_TRUE(authenticator.AddResidentRegistration(
+      cred_id, kTestRelyingPartyId, private_key, /*counter=*/0,
+      /*user_handle=*/{1, 2, 3, 4}, /*user_name=*/std::nullopt,
+      /*user_display_name=*/std::nullopt));
+
+  const std::vector<uint8_t> blob = {'r', 'u', 's', 't', '-',
+                                     'b', 'l', 'o', 'b'};
+  {
+    base::test::TestFuture<bool> set_future;
+    authenticator.SetLargeBlob(cred_id, blob, set_future.GetCallback());
+    EXPECT_TRUE(set_future.Get());
+  }
+  {
+    base::test::TestFuture<std::optional<std::vector<uint8_t>>> get_future;
+    authenticator.GetLargeBlob(cred_id, get_future.GetCallback());
+    EXPECT_EQ(get_future.Get(), blob);
+  }
+
+  // Regression test for crbug.com/590092503: 0-byte blobs succeed with Rust.
+  {
+    base::test::TestFuture<bool> set_future;
+    authenticator.SetLargeBlob(cred_id, {}, set_future.GetCallback());
+    EXPECT_TRUE(set_future.Get());
+  }
+  {
+    base::test::TestFuture<std::optional<std::vector<uint8_t>>> get_future;
+    authenticator.GetLargeBlob(cred_id, get_future.GetCallback());
+    ASSERT_TRUE(get_future.Get().has_value());
+    EXPECT_TRUE(get_future.Get()->empty());
+  }
+
+  histograms.ExpectUniqueSample("WebAuthentication.LargeBlob.Deflate.Success",
+                                true, 2);
+  histograms.ExpectUniqueSample("WebAuthentication.LargeBlob.Inflate.Success",
+                                true, 2);
 }
 
 static const char* ProtectionPolicyDescription(
@@ -1100,7 +1265,7 @@ TEST_F(ResidentKeyAuthenticatorImplTest, CredProtectRegistration) {
     config.resident_key_support = true;
     config.cred_protect_support = test.supported_by_authenticator;
     virtual_device_factory_->SetCtap2Config(config);
-    virtual_device_factory_->mutable_state()->registrations.clear();
+    virtual_device_factory_->mutable_state()->ClearRegistrations();
 
     SCOPED_TRACE(::testing::Message() << "uv=" << device::ToString(test.uv));
     SCOPED_TRACE(::testing::Message() << "enforce=" << test.enforce);
@@ -1124,12 +1289,13 @@ TEST_F(ResidentKeyAuthenticatorImplTest, CredProtectRegistration) {
     switch (test.expected_outcome) {
       case kOk: {
         EXPECT_EQ(AuthenticatorStatus::SUCCESS, status);
-        ASSERT_EQ(
-            1u, virtual_device_factory_->mutable_state()->registrations.size());
+        ASSERT_EQ(1u,
+                  virtual_device_factory_->mutable_state()->NumRegistrations());
         const device::CredProtect result =
             virtual_device_factory_->mutable_state()
-                ->registrations.begin()
-                ->second.protection;
+                ->GetAllRegistrations()
+                .front()
+                .second->protection;
 
         switch (test.resulting_policy) {
           case UNSPECIFIED:
@@ -1183,7 +1349,7 @@ TEST_F(ResidentKeyAuthenticatorImplTest, AuthenticatorSetsCredProtect) {
       config.cred_protect_support = true;
       config.force_cred_protect = kDeviceLevels[forced_level];
       virtual_device_factory_->SetCtap2Config(config);
-      virtual_device_factory_->mutable_state()->registrations.clear();
+      virtual_device_factory_->mutable_state()->ClearRegistrations();
 
       PublicKeyCredentialCreationOptionsPtr options = make_credential_options();
       options->authenticator_selection->resident_key =
@@ -1197,12 +1363,13 @@ TEST_F(ResidentKeyAuthenticatorImplTest, AuthenticatorSetsCredProtect) {
 
       if (requested_level <= forced_level) {
         EXPECT_EQ(AuthenticatorStatus::SUCCESS, status);
-        ASSERT_EQ(
-            1u, virtual_device_factory_->mutable_state()->registrations.size());
+        ASSERT_EQ(1u,
+                  virtual_device_factory_->mutable_state()->NumRegistrations());
         const std::optional<device::CredProtect> result =
             virtual_device_factory_->mutable_state()
-                ->registrations.begin()
-                ->second.protection;
+                ->GetAllRegistrations()
+                .front()
+                .second->protection;
         EXPECT_EQ(*result, config.force_cred_protect);
       } else {
         EXPECT_EQ(AuthenticatorStatus::NOT_ALLOWED_ERROR, status);
@@ -1264,7 +1431,7 @@ TEST_F(ResidentKeyAuthenticatorImplTest, AuthenticatorDefaultCredProtect) {
   for (const auto& test : kExpectations) {
     config.default_cred_protect = test.authenticator_default;
     virtual_device_factory_->SetCtap2Config(config);
-    virtual_device_factory_->mutable_state()->registrations.clear();
+    virtual_device_factory_->mutable_state()->ClearRegistrations();
 
     SCOPED_TRACE(::testing::Message()
                  << "result=" << CredProtectDescription(test.result));
@@ -1284,11 +1451,11 @@ TEST_F(ResidentKeyAuthenticatorImplTest, AuthenticatorDefaultCredProtect) {
 
     EXPECT_EQ(AuthenticatorMakeCredential(std::move(options)).status,
               AuthenticatorStatus::SUCCESS);
-    ASSERT_EQ(1u,
-              virtual_device_factory_->mutable_state()->registrations.size());
+    ASSERT_EQ(1u, virtual_device_factory_->mutable_state()->NumRegistrations());
     const device::CredProtect result = virtual_device_factory_->mutable_state()
-                                           ->registrations.begin()
-                                           ->second.protection;
+                                           ->GetAllRegistrations()
+                                           .front()
+                                           .second->protection;
 
     EXPECT_EQ(result, test.result) << CredProtectDescription(result);
   }
@@ -1305,10 +1472,11 @@ TEST_F(ResidentKeyAuthenticatorImplTest, ProtectedNonResidentCreds) {
   virtual_device_factory_->SetCtap2Config(config);
   ASSERT_TRUE(virtual_device_factory_->mutable_state()->InjectRegistration(
       /*credential_id=*/{{4, 3, 2, 1}}, kTestRelyingPartyId));
-  ASSERT_EQ(1u, virtual_device_factory_->mutable_state()->registrations.size());
+  ASSERT_EQ(1u, virtual_device_factory_->mutable_state()->NumRegistrations());
   virtual_device_factory_->mutable_state()
-      ->registrations.begin()
-      ->second.protection = device::CredProtect::kUVRequired;
+      ->GetAllRegistrations()
+      .front()
+      .second->protection = device::CredProtect::kUVRequired;
 
   // |SelectAccount| should not be called when there's only a single response.
   test_client_.delegate_config.expected_accounts = "<invalid>";
@@ -1953,7 +2121,10 @@ TEST_F(ResidentKeyAuthenticatorImplTest,
       options->allow_credentials[0].id, kTestRelyingPartyId,
       /*user_id=*/{{1, 2, 3, 4}}, std::nullopt, std::nullopt));
   device::VirtualFidoDevice::RegistrationData& registration =
-      virtual_device_factory_->mutable_state()->registrations.begin()->second;
+      *virtual_device_factory_->mutable_state()
+           ->GetAllRegistrations()
+           .front()
+           .second;
   const std::array<uint8_t, 32> key1 = {1};
   const std::array<uint8_t, 32> key2 = {2};
   registration.hmac_key.emplace(key1, key2);
@@ -1994,8 +2165,9 @@ TEST_F(ResidentKeyAuthenticatorImplTest, ConditionalUI) {
   options->public_key = std::move(public_key);
   GetAssertionResult result = AuthenticatorGetCredential(std::move(options));
   EXPECT_EQ(AuthenticatorStatus::SUCCESS, result.status);
-  VerifyGetAssertionOutcomeUkm(0, GetAssertionOutcome::kSuccess,
-                               AuthenticationRequestMode::kConditional);
+  VerifyGetAssertionOutcomeUkm(
+      0, webauthn::GetAssertionOutcome::kSuccess,
+      webauthn::AuthenticationRequestMode::kConditional);
 }
 
 // Tests that the AuthenticatorRequestDelegate can choose a known platform

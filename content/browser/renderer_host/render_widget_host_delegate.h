@@ -18,6 +18,7 @@
 #include "content/common/content_export.h"
 #include "content/public/browser/global_routing_id.h"
 #include "content/public/common/drop_data.h"
+#include "content/public/common/page_visibility_state.h"
 #include "services/metrics/public/cpp/ukm_recorder.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/blink/public/common/page/drag_operation.h"
@@ -171,6 +172,19 @@ class CONTENT_EXPORT RenderWidgetHostDelegate {
   virtual void PasteAndMatchStyle() = 0;
   virtual void SelectAll() = 0;
 
+  // Send OS Cut/Copy/Paste/SelectAll/SelectAroundCaret actions directly to
+  // `widget_host` while preserving delegate-level tracking (interaction time,
+  // metrics, and paste observers).
+  virtual void CutForWidget(RenderWidgetHostImpl* widget_host) {}
+  virtual void CopyForWidget(RenderWidgetHostImpl* widget_host) {}
+  virtual void PasteForWidget(RenderWidgetHostImpl* widget_host) {}
+  virtual void SelectAllForWidget(RenderWidgetHostImpl* widget_host) {}
+  virtual void SelectAroundCaretForWidget(
+      RenderWidgetHostImpl* widget_host,
+      blink::mojom::SelectionGranularity granularity,
+      bool should_show_handle,
+      bool should_show_context_menu) {}
+
   // Requests the renderer to move the selection extent to a new position.
   virtual void MoveRangeSelectionExtent(const gfx::Point& extent) {}
 
@@ -237,6 +251,11 @@ class CONTENT_EXPORT RenderWidgetHostDelegate {
 
   // Returns whether the associated tab is in fullscreen mode.
   virtual bool IsFullscreen();
+
+  // Returns the visibility state reported to the pages hosted by this
+  // delegate, taking capturing and Picture-in-Picture into account. Delegates
+  // without a visibility concept report kVisible.
+  virtual PageVisibilityState GetPageVisibilityState() const;
 
   // Returns the per-page base background color last set by the embedder
   // (see `WebContents::SetPageBaseBackgroundColor()`), if any. Nullopt means
@@ -415,6 +434,10 @@ class CONTENT_EXPORT RenderWidgetHostDelegate {
   // line of death (the top of the top-level main frame). See
   // crbug.com/424995036.
   virtual gfx::Rect ConstrainPopupBounds(const gfx::Rect& bounds);
+
+  // Returns the line of death in screen coordinates, or std::nullopt if popups
+  // are not constrained to it. See ConstrainPopupBounds().
+  virtual std::optional<int> GetPopupLineOfDeath();
 
   // Returns the amount that this view has been resized by a showing virtual
   // keyboard or 0 if the virtual keyboard is hidden or in a mode that doesn't

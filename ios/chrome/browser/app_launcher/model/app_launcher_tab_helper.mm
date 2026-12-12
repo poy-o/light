@@ -6,8 +6,12 @@
 
 #import <UIKit/UIKit.h>
 
+#import <algorithm>
+#import <string_view>
+
 #import "base/memory/ptr_util.h"
 #import "base/metrics/histogram_macros.h"
+#import "base/strings/string_util.h"
 #import "base/strings/sys_string_conversions.h"
 #import "components/policy/core/browser/url_list/policy_blocklist_service.h"
 #import "components/policy/core/browser/url_list/url_blocklist_manager.h"
@@ -15,6 +19,7 @@
 #import "ios/chrome/browser/app_launcher/model/app_launcher_abuse_detector.h"
 #import "ios/chrome/browser/app_launcher/model/app_launcher_tab_helper_browser_presentation_provider.h"
 #import "ios/chrome/browser/app_launcher/model/app_launcher_tab_helper_delegate.h"
+#import "ios/chrome/browser/intelligence/actor/model/actor_tab_helper.h"
 #import "ios/chrome/browser/policy_url_blocking/model/policy_url_blocking_service_factory.h"
 #import "ios/chrome/browser/policy_url_blocking/model/policy_url_blocking_util.h"
 #import "ios/chrome/browser/reading_list/model/reading_list_model_factory.h"
@@ -57,6 +62,27 @@ bool UrlHasCallWithPromptScheme(const GURL& url) {
          url.SchemeIs(url::kFaceTimePromptScheme) ||
          url.SchemeIs(url::kFaceTimeAudioScheme) ||
          url.SchemeIs(url::kFaceTimeAudioPromptScheme);
+}
+
+// Returns true if `url` has a scheme handled by Apple's Shortcuts app
+// (formerly Workflow). See crbug.com/476591032 and crbug.com/590670899.
+bool UrlHasShortcutsScheme(const GURL& url) {
+  const std::string_view scheme = url.scheme();
+  if (scheme == "shortcuts" || scheme.starts_with("shortcuts-")) {
+    return true;
+  }
+  if (scheme == "workflow" || scheme.starts_with("workflow-")) {
+    return true;
+  }
+  // Legacy Workflow icon-color schemes have the form "workflow" + 6 hex digits
+  // (e.g., "workflow1b9af7").
+  constexpr std::string_view kWorkflowPrefix = "workflow";
+  if (scheme.starts_with(kWorkflowPrefix) &&
+      scheme.size() == kWorkflowPrefix.size() + 6) {
+    return std::ranges::all_of(scheme.substr(kWorkflowPrefix.size()),
+                               base::IsHexDigit<char>);
+  }
+  return false;
 }
 
 // Returns True if `app_url` has a Chrome bundle URL scheme.
@@ -124,12 +150,14 @@ void AppLauncherTabHelper::RequestToLaunchApp(const GURL& url,
                                               bool link_transition,
                                               bool is_user_initiated,
                                               bool user_tapped_recently) {
-  // Don't open external application if chrome is not active, or if the
-  // web_state is not visible.
+  // Don't open external application if Chrome is not active, if the `WebState`
+  // is not visible, if `browser_presentation_provider_` is missing or the
+  // browser is presenting UI, or if the tab is controlled by the actor.
   if ([[UIApplication sharedApplication] applicationState] !=
           UIApplicationStateActive ||
       !web_state_->IsVisible() || !browser_presentation_provider_ ||
-      [browser_presentation_provider_ isBrowserPresentingUI]) {
+      [browser_presentation_provider_ isBrowserPresentingUI] ||
+      ActorTabHelper::IsActorControlled(web_state())) {
     return;
   }
 
@@ -150,11 +178,9 @@ void AppLauncherTabHelper::RequestToLaunchApp(const GURL& url,
     return;
   }
 
-  // Prompt user before launching shortcuts. See crbug.com/476591032 for more
-  // context.
-  constexpr char kShortcutsScheme[] = "shortcuts";
-  constexpr char kWorkflowScheme[] = "workflow";
-  if (url.SchemeIs(kShortcutsScheme) || url.SchemeIs(kWorkflowScheme)) {
+  // Prompt user before launching Shortcuts. See crbug.com/476591032 and
+  // crbug.com/590670899 for more context.
+  if (UrlHasShortcutsScheme(url)) {
     ShowAppLaunchAlert(AppLauncherAlertCause::kShortcutsURL, url);
     return;
   }
@@ -346,6 +372,12 @@ AppLauncherTabHelper::GetPolicyDecisionAndOptionalAppLaunchRequest(
                 policy_url_blocking_util::CreateBlockedUrlError(
                     blocklist_state.policy_source)),
             kNoAppLaunchRequest};
+  }
+
+  // Suppress external app launches and confirmation prompts while the tab is
+  // controlled by the actor so actuation stays inside Chrome.
+  if (ActorTabHelper::IsActorControlled(web_state())) {
+    return {PolicyDecision::Cancel(), kNoAppLaunchRequest};
   }
 
   // Disallow navigations to call or messaging URLs (tel:, telprompt:,

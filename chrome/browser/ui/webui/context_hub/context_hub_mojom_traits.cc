@@ -4,7 +4,10 @@
 
 #include "chrome/browser/ui/webui/context_hub/context_hub_mojom_traits.h"
 
+#include <array>
+#include <cmath>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -16,6 +19,7 @@
 #include "base/time/time.h"
 #include "chrome/browser/ui/webui/context_hub/context_hub.mojom.h"
 #include "components/personal_context/proto/features/common_data.pb.h"
+#include "components/personal_context/proto/features/project_resume.pb.h"
 #include "mojo/public/cpp/base/time_mojom_traits.h"
 #include "third_party/abseil-cpp/absl/functional/overload.h"
 #include "url/gurl.h"
@@ -23,77 +27,22 @@
 
 namespace mojo {
 
-// static
-browser::context_hub::mojom::AutoTodoStatus
-EnumTraits<browser::context_hub::mojom::AutoTodoStatus,
-           context_hub::AutoTodoEntry::Status>::
-    ToMojom(context_hub::AutoTodoEntry::Status input) {
-  switch (input) {
-    case context_hub::AutoTodoEntry::Status::kActive:
-      return browser::context_hub::mojom::AutoTodoStatus::kActive;
-    case context_hub::AutoTodoEntry::Status::kCompleted:
-      return browser::context_hub::mojom::AutoTodoStatus::kCompleted;
-    case context_hub::AutoTodoEntry::Status::kDismissed:
-      return browser::context_hub::mojom::AutoTodoStatus::kDismissed;
+namespace {
+
+bool IsValidCalendarDate(int32_t year, int32_t month, int32_t day) {
+  if (year < 1 || year > 9999 || month < 1 || month > 12 || day < 1) {
+    return false;
   }
-  NOTREACHED();
+  static constexpr std::array<int32_t, 12> kDaysInMonth = {
+      31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+  int32_t max_day = kDaysInMonth[month - 1];
+  if (month == 2 && ((year % 4 == 0 && year % 100 != 0) || year % 400 == 0)) {
+    max_day = 29;
+  }
+  return day <= max_day;
 }
 
-// static
-context_hub::AutoTodoEntry::Status
-EnumTraits<browser::context_hub::mojom::AutoTodoStatus,
-           context_hub::AutoTodoEntry::Status>::
-    FromMojom(browser::context_hub::mojom::AutoTodoStatus input) {
-  switch (input) {
-    case browser::context_hub::mojom::AutoTodoStatus::kActive:
-      return context_hub::AutoTodoEntry::Status::kActive;
-    case browser::context_hub::mojom::AutoTodoStatus::kCompleted:
-      return context_hub::AutoTodoEntry::Status::kCompleted;
-    case browser::context_hub::mojom::AutoTodoStatus::kDismissed:
-      return context_hub::AutoTodoEntry::Status::kDismissed;
-  }
-  NOTREACHED();
-}
-
-// static
-browser::context_hub::mojom::AutoTodoGroup
-EnumTraits<browser::context_hub::mojom::AutoTodoGroup,
-           context_hub::ThirdPartyData::GroupType>::
-    ToMojom(context_hub::ThirdPartyData::GroupType input) {
-  switch (input) {
-    case context_hub::ThirdPartyData::GroupType::kNoMatch:
-      return browser::context_hub::mojom::AutoTodoGroup::kNoMatch;
-    case context_hub::ThirdPartyData::GroupType::kNudgeToClose:
-      return browser::context_hub::mojom::AutoTodoGroup::kNudgeToClose;
-    case context_hub::ThirdPartyData::GroupType::kReadingList:
-      return browser::context_hub::mojom::AutoTodoGroup::kReadingList;
-    case context_hub::ThirdPartyData::GroupType::kUnfinishedAction:
-      return browser::context_hub::mojom::AutoTodoGroup::kUnfinishedAction;
-    case context_hub::ThirdPartyData::GroupType::kShoppingCart:
-      return browser::context_hub::mojom::AutoTodoGroup::kShoppingCart;
-  }
-  NOTREACHED();
-}
-
-// static
-context_hub::ThirdPartyData::GroupType
-EnumTraits<browser::context_hub::mojom::AutoTodoGroup,
-           context_hub::ThirdPartyData::GroupType>::
-    FromMojom(browser::context_hub::mojom::AutoTodoGroup input) {
-  switch (input) {
-    case browser::context_hub::mojom::AutoTodoGroup::kNoMatch:
-      return context_hub::ThirdPartyData::GroupType::kNoMatch;
-    case browser::context_hub::mojom::AutoTodoGroup::kNudgeToClose:
-      return context_hub::ThirdPartyData::GroupType::kNudgeToClose;
-    case browser::context_hub::mojom::AutoTodoGroup::kReadingList:
-      return context_hub::ThirdPartyData::GroupType::kReadingList;
-    case browser::context_hub::mojom::AutoTodoGroup::kUnfinishedAction:
-      return context_hub::ThirdPartyData::GroupType::kUnfinishedAction;
-    case browser::context_hub::mojom::AutoTodoGroup::kShoppingCart:
-      return context_hub::ThirdPartyData::GroupType::kShoppingCart;
-  }
-  NOTREACHED();
-}
+}  // namespace
 
 // static
 bool StructTraits<browser::context_hub::mojom::GmailReferenceDataView,
@@ -194,77 +143,6 @@ bool UnionTraits<browser::context_hub::mojom::SourceReferenceDataView,
 }
 
 // static
-bool StructTraits<browser::context_hub::mojom::FirstPartyDataDataView,
-                  context_hub::FirstPartyData>::
-    Read(browser::context_hub::mojom::FirstPartyDataDataView data,
-         context_hub::FirstPartyData* out) {
-  return data.ReadActionableUrl(&out->actionable_url) &&
-         data.ReadSourceReferences(&out->source_references);
-}
-
-// static
-bool StructTraits<browser::context_hub::mojom::ThirdPartyDataDataView,
-                  context_hub::ThirdPartyData>::
-    Read(browser::context_hub::mojom::ThirdPartyDataDataView data,
-         context_hub::ThirdPartyData* out) {
-  out->tab_id = data.tab_id();
-  return data.ReadLastActiveTimestamp(&out->last_active_timestamp) &&
-         data.ReadGroupType(&out->group_type);
-}
-
-// static
-bool UnionTraits<
-    browser::context_hub::mojom::AutoTodoDataDataView,
-    std::variant<context_hub::FirstPartyData, context_hub::ThirdPartyData>>::
-    Read(browser::context_hub::mojom::AutoTodoDataDataView data,
-         std::variant<context_hub::FirstPartyData, context_hub::ThirdPartyData>*
-             out) {
-  switch (data.tag()) {
-    case browser::context_hub::mojom::AutoTodoDataDataView::Tag::kFirstParty: {
-      context_hub::FirstPartyData first_party;
-      if (!data.ReadFirstParty(&first_party)) {
-        return false;
-      }
-      *out = std::move(first_party);
-      return true;
-    }
-    case browser::context_hub::mojom::AutoTodoDataDataView::Tag::kThirdParty: {
-      context_hub::ThirdPartyData third_party;
-      if (!data.ReadThirdParty(&third_party)) {
-        return false;
-      }
-      *out = std::move(third_party);
-      return true;
-    }
-  }
-  return false;
-}
-
-// static
-bool StructTraits<browser::context_hub::mojom::AutoTodoItemDataView,
-                  context_hub::AutoTodoEntry>::
-    Read(browser::context_hub::mojom::AutoTodoItemDataView data,
-         context_hub::AutoTodoEntry* out) {
-  if (!data.ReadId(&out->id) || !data.ReadTitle(&out->title) ||
-      !data.ReadDescription(&out->description) ||
-      !data.ReadStatus(&out->status) || !data.ReadData(&out->data)) {
-    return false;
-  }
-  out->importance_score = data.score();
-  return true;
-}
-
-// static
-bool StructTraits<
-    browser::context_hub::mojom::AutoTodosGenerationMetadataDataView,
-    context_hub::AutoTodosGenerationMetadata>::
-    Read(browser::context_hub::mojom::AutoTodosGenerationMetadataDataView data,
-         context_hub::AutoTodosGenerationMetadata* out) {
-  out->has_error = data.has_error();
-  return data.ReadLastGenerationTime(&out->last_generation_time);
-}
-
-// static
 browser::context_hub::mojom::EntryType EnumTraits<
     browser::context_hub::mojom::EntryType,
     context_hub::MemoryBankType>::ToMojom(context_hub::MemoryBankType input) {
@@ -336,8 +214,12 @@ context_hub::GmailReference
 UnionTraits<browser::context_hub::mojom::SourceReferenceDataView,
             personal_context::proto::SourceReference>::
     gmail(const personal_context::proto::SourceReference& ref) {
+  std::string_view url = ref.gmail().message_urls().desktop_web_url();
+  if (url.empty()) {
+    url = ref.gmail().message_url();
+  }
   return context_hub::GmailReference{
-      .url = GURL(ref.gmail().message_url()),
+      .url = GURL(url),
       .subject = std::string(ref.gmail().subject()),
   };
 }
@@ -425,7 +307,8 @@ bool UnionTraits<browser::context_hub::mojom::SourceReferenceDataView,
       if (!data.ReadGmail(&gmail_ref)) {
         return false;
       }
-      out->mutable_gmail()->set_message_url(gmail_ref.url.spec());
+      out->mutable_gmail()->mutable_message_urls()->set_desktop_web_url(
+          gmail_ref.url.spec());
       out->mutable_gmail()->set_subject(gmail_ref.subject);
       return true;
     }
@@ -552,6 +435,230 @@ bool StructTraits<browser::context_hub::mojom::MemoryBankChatMessageDataView,
   }
   out->turn.set_message_content(content);
   out->citations = std::move(citations);
+  return true;
+}
+
+// static
+browser::context_hub::mojom::ProjectCardKind
+EnumTraits<browser::context_hub::mojom::ProjectCardKind,
+           personal_context::proto::ProjectCard::Kind>::
+    ToMojom(personal_context::proto::ProjectCard::Kind input) {
+  switch (input) {
+    case personal_context::proto::ProjectCard::KIND_UNSPECIFIED:
+      return browser::context_hub::mojom::ProjectCardKind::kUnspecified;
+    case personal_context::proto::ProjectCard::KIND_PROJECT:
+      return browser::context_hub::mojom::ProjectCardKind::kProject;
+    case personal_context::proto::ProjectCard::KIND_AREA:
+      return browser::context_hub::mojom::ProjectCardKind::kArea;
+    default:
+      return browser::context_hub::mojom::ProjectCardKind::kUnspecified;
+  }
+}
+
+// static
+personal_context::proto::ProjectCard::Kind
+EnumTraits<browser::context_hub::mojom::ProjectCardKind,
+           personal_context::proto::ProjectCard::Kind>::
+    FromMojom(browser::context_hub::mojom::ProjectCardKind input) {
+  switch (input) {
+    case browser::context_hub::mojom::ProjectCardKind::kUnspecified:
+      return personal_context::proto::ProjectCard::KIND_UNSPECIFIED;
+    case browser::context_hub::mojom::ProjectCardKind::kProject:
+      return personal_context::proto::ProjectCard::KIND_PROJECT;
+    case browser::context_hub::mojom::ProjectCardKind::kArea:
+      return personal_context::proto::ProjectCard::KIND_AREA;
+  }
+  NOTREACHED();
+}
+
+// static
+browser::context_hub::mojom::ProjectCardStatus
+EnumTraits<browser::context_hub::mojom::ProjectCardStatus,
+           personal_context::proto::ProjectCard::Status>::
+    ToMojom(personal_context::proto::ProjectCard::Status input) {
+  switch (input) {
+    case personal_context::proto::ProjectCard::STATUS_UNSPECIFIED:
+      return browser::context_hub::mojom::ProjectCardStatus::kUnspecified;
+    case personal_context::proto::ProjectCard::STATUS_ACTIVE:
+      return browser::context_hub::mojom::ProjectCardStatus::kActive;
+    case personal_context::proto::ProjectCard::STATUS_WAITING:
+      return browser::context_hub::mojom::ProjectCardStatus::kWaiting;
+    case personal_context::proto::ProjectCard::STATUS_WINDING_DOWN:
+      return browser::context_hub::mojom::ProjectCardStatus::kWindingDown;
+    default:
+      return browser::context_hub::mojom::ProjectCardStatus::kUnspecified;
+  }
+}
+
+// static
+personal_context::proto::ProjectCard::Status
+EnumTraits<browser::context_hub::mojom::ProjectCardStatus,
+           personal_context::proto::ProjectCard::Status>::
+    FromMojom(browser::context_hub::mojom::ProjectCardStatus input) {
+  switch (input) {
+    case browser::context_hub::mojom::ProjectCardStatus::kUnspecified:
+      return personal_context::proto::ProjectCard::STATUS_UNSPECIFIED;
+    case browser::context_hub::mojom::ProjectCardStatus::kActive:
+      return personal_context::proto::ProjectCard::STATUS_ACTIVE;
+    case browser::context_hub::mojom::ProjectCardStatus::kWaiting:
+      return personal_context::proto::ProjectCard::STATUS_WAITING;
+    case browser::context_hub::mojom::ProjectCardStatus::kWindingDown:
+      return personal_context::proto::ProjectCard::STATUS_WINDING_DOWN;
+  }
+  NOTREACHED();
+}
+
+// static
+browser::context_hub::mojom::ProjectPendingActionType
+EnumTraits<browser::context_hub::mojom::ProjectPendingActionType,
+           personal_context::proto::ProjectCard::PendingAction::Type>::
+    ToMojom(personal_context::proto::ProjectCard::PendingAction::Type input) {
+  switch (input) {
+    case personal_context::proto::ProjectCard::PendingAction::TYPE_UNSPECIFIED:
+      return browser::context_hub::mojom::ProjectPendingActionType::
+          kUnspecified;
+    case personal_context::proto::ProjectCard::PendingAction::TYPE_REPLY:
+      return browser::context_hub::mojom::ProjectPendingActionType::kReply;
+    case personal_context::proto::ProjectCard::PendingAction::TYPE_REVIEW:
+      return browser::context_hub::mojom::ProjectPendingActionType::kReview;
+    case personal_context::proto::ProjectCard::PendingAction::TYPE_COMMENT:
+      return browser::context_hub::mojom::ProjectPendingActionType::kComment;
+    case personal_context::proto::ProjectCard::PendingAction::TYPE_DECISION:
+      return browser::context_hub::mojom::ProjectPendingActionType::kDecision;
+    case personal_context::proto::ProjectCard::PendingAction::TYPE_OTHER:
+      return browser::context_hub::mojom::ProjectPendingActionType::kOther;
+    default:
+      return browser::context_hub::mojom::ProjectPendingActionType::
+          kUnspecified;
+  }
+}
+
+// static
+personal_context::proto::ProjectCard::PendingAction::Type
+EnumTraits<browser::context_hub::mojom::ProjectPendingActionType,
+           personal_context::proto::ProjectCard::PendingAction::Type>::
+    FromMojom(browser::context_hub::mojom::ProjectPendingActionType input) {
+  switch (input) {
+    case browser::context_hub::mojom::ProjectPendingActionType::kUnspecified:
+      return personal_context::proto::ProjectCard::PendingAction::
+          TYPE_UNSPECIFIED;
+    case browser::context_hub::mojom::ProjectPendingActionType::kReply:
+      return personal_context::proto::ProjectCard::PendingAction::TYPE_REPLY;
+    case browser::context_hub::mojom::ProjectPendingActionType::kReview:
+      return personal_context::proto::ProjectCard::PendingAction::TYPE_REVIEW;
+    case browser::context_hub::mojom::ProjectPendingActionType::kComment:
+      return personal_context::proto::ProjectCard::PendingAction::TYPE_COMMENT;
+    case browser::context_hub::mojom::ProjectPendingActionType::kDecision:
+      return personal_context::proto::ProjectCard::PendingAction::TYPE_DECISION;
+    case browser::context_hub::mojom::ProjectPendingActionType::kOther:
+      return personal_context::proto::ProjectCard::PendingAction::TYPE_OTHER;
+  }
+  NOTREACHED();
+}
+
+// static
+bool StructTraits<browser::context_hub::mojom::ProjectPendingActionDataView,
+                  personal_context::proto::ProjectCard::PendingAction>::
+    Read(browser::context_hub::mojom::ProjectPendingActionDataView data,
+         personal_context::proto::ProjectCard::PendingAction* out) {
+  std::string_view text;
+  personal_context::proto::ProjectCard::PendingAction::Type type;
+  if (!data.ReadText(&text) || !data.ReadType(&type) ||
+      !data.ReadSourceReferences(out->mutable_source_references())) {
+    return false;
+  }
+  out->set_text(text);
+  out->set_type(type);
+  return true;
+}
+
+// static
+bool StructTraits<browser::context_hub::mojom::ProjectHighlightDataView,
+                  personal_context::proto::ProjectCard::Highlight>::
+    Read(browser::context_hub::mojom::ProjectHighlightDataView data,
+         personal_context::proto::ProjectCard::Highlight* out) {
+  std::string_view text;
+  if (!data.ReadText(&text) ||
+      !data.ReadSourceReferences(out->mutable_source_references())) {
+    return false;
+  }
+  out->set_text(text);
+  return true;
+}
+
+// static
+bool StructTraits<browser::context_hub::mojom::ProjectResourceDataView,
+                  personal_context::proto::ProjectCard::Resource>::
+    Read(browser::context_hub::mojom::ProjectResourceDataView data,
+         personal_context::proto::ProjectCard::Resource* out) {
+  std::string_view reason;
+  if (!data.ReadReason(&reason) ||
+      !data.ReadSourceReference(out->mutable_source_reference())) {
+    return false;
+  }
+  out->set_reason(reason);
+  return true;
+}
+
+// static
+bool StructTraits<browser::context_hub::mojom::CalendarDateDataView,
+                  personal_context::proto::Date>::
+    Read(browser::context_hub::mojom::CalendarDateDataView data,
+         personal_context::proto::Date* out) {
+  if (!IsValidCalendarDate(data.year(), data.month(), data.day())) {
+    return false;
+  }
+  out->set_year(data.year());
+  out->set_month(data.month());
+  out->set_day(data.day());
+  return true;
+}
+
+// static
+std::optional<personal_context::proto::Date>
+StructTraits<browser::context_hub::mojom::ProjectCardDataView,
+             personal_context::proto::ProjectCard>::
+    last_activity_date(const personal_context::proto::ProjectCard& card) {
+  if (!card.has_last_activity_date()) {
+    return std::nullopt;
+  }
+  return card.last_activity_date();
+}
+
+// static
+bool StructTraits<browser::context_hub::mojom::ProjectCardDataView,
+                  personal_context::proto::ProjectCard>::
+    Read(browser::context_hub::mojom::ProjectCardDataView data,
+         personal_context::proto::ProjectCard* out) {
+  std::string_view card_id;
+  std::string_view title;
+  std::string_view summary;
+  personal_context::proto::ProjectCard::Kind kind;
+  personal_context::proto::ProjectCard::Status status;
+  std::string_view user_focus;
+  std::optional<personal_context::proto::Date> last_activity_date;
+  if (!std::isfinite(data.score()) || data.score() < 0.0f ||
+      data.score() > 1.0f || !data.ReadCardId(&card_id) ||
+      !data.ReadTitle(&title) || !data.ReadSummary(&summary) ||
+      !data.ReadKind(&kind) || !data.ReadStatus(&status) ||
+      !data.ReadUserFocus(&user_focus) ||
+      !data.ReadPendingActions(out->mutable_pending_actions()) ||
+      !data.ReadHighlights(out->mutable_highlights()) ||
+      !data.ReadResources(out->mutable_resources()) ||
+      !data.ReadSourceReferences(out->mutable_source_references()) ||
+      !data.ReadLastActivityDate(&last_activity_date)) {
+    return false;
+  }
+  out->set_card_id(card_id);
+  out->set_title(title);
+  out->set_summary(summary);
+  out->set_kind(kind);
+  out->set_status(status);
+  out->set_score(data.score());
+  out->set_user_focus(user_focus);
+  if (last_activity_date.has_value()) {
+    *out->mutable_last_activity_date() = std::move(*last_activity_date);
+  }
   return true;
 }
 

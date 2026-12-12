@@ -102,6 +102,19 @@ constexpr std::array kSupportedVideoCodecs{
     media::VideoCodec::kH264, media::VideoCodec::kVP8,
 };
 
+OpenscreenSessionHost::DscpOutcome GetDscpOutcome(
+    const openscreen::cast::SenderSession::ConfiguredSenders& senders) {
+  if (!base::FeatureList::IsEnabled(features::kCastStreamingDscp)) {
+    return OpenscreenSessionHost::DscpOutcome::kDisabled;
+  }
+  if (!senders.dscp_mode) {
+    return OpenscreenSessionHost::DscpOutcome::kNotMarked;
+  }
+  return senders.receiver_supports_dscp
+             ? OpenscreenSessionHost::DscpOutcome::kMarkedWithReceiverSupport
+             : OpenscreenSessionHost::DscpOutcome::kMarkedSansReceiverSupport;
+}
+
 int NumberOfEncodeThreads() {
   // Do not saturate CPU utilization just for encoding. On a lower-end system
   // with only 1 or 2 cores, use only one thread for encoding. On systems with
@@ -284,7 +297,13 @@ OpenscreenSessionHost::OpenscreenSessionHost(
           .environment = openscreen_environment_.get(),
           .message_port = &message_port_,
           .message_source_id = session_params_.source_id,
-          .message_destination_id = session_params_.destination_id});
+          .message_destination_id = session_params_.destination_id,
+          .enable_dscp =
+              base::FeatureList::IsEnabled(features::kCastStreamingDscp),
+          // The receiver's confirmation only covers its own RTCP packets, and
+          // most receivers never send it, so mark our packets regardless.
+          .dscp_marking =
+              openscreen::cast::SenderSession::DscpMarking::kAlways});
 
   if (session_params_.enable_rtcp_reporting) {
     stats_client_ = std::make_unique<OpenscreenStatsClient>();
@@ -357,6 +376,9 @@ void OpenscreenSessionHost::OnNegotiated(
     NegotiateMirroring();
     return;
   }
+
+  base::UmaHistogramEnumeration("CastStreaming.Sender.Dscp.Outcome",
+                                GetDscpOutcome(senders));
 
   const media::AudioCodec audio_codec =
       media::cast::ToAudioCodec(senders.audio_config.codec);
@@ -748,6 +770,12 @@ OpenscreenSessionHost::CreateRemotingDataStreamSender(
 
 void OpenscreenSessionHost::SwitchSourceTab() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  // The session can stop on its own (e.g. on a capture error) before the
+  // browser's switch request arrives. There is nothing to switch in that case.
+  if (state_ == State::kStopped) {
+    return;
+  }
+
   if (observer_) {
     observer_->OnSourceChanged();
   }
@@ -762,7 +790,10 @@ void OpenscreenSessionHost::SwitchSourceTab() {
     return;
   }
 
-  CHECK_EQ(state_, State::kMirroring);
+  if (state_ != State::kMirroring) {
+    // Still negotiating; capture will start with the new source.
+    return;
+  }
 
   // Switch video source tab.
   if (video_capture_client_) {
@@ -772,10 +803,13 @@ void OpenscreenSessionHost::SwitchSourceTab() {
     video_capture_client_->SwitchVideoCaptureHost(std::move(video_host));
   }
 
-  // Switch audio source tab.
+  // Switch audio source tab. The browser closes the old tab's audio stream
+  // when it switches the source, so the old capturer may already have queued a
+  // capture error. Replace the capturer; StopCapturingAudio() drops any such
+  // stale error.
   if (audio_input_device_) {
-    audio_input_device_->Stop();
-    audio_input_device_->Start();
+    StopCapturingAudio();
+    StartCapturingAudio();
   }
 
   if (media_remoter_) {
@@ -919,12 +953,17 @@ void OpenscreenSessionHost::SetConstraints(
     video_config->min_playout_delay =
         std::min(video_config->max_playout_delay,
                  base::Milliseconds(video.max_delay.count()));
-    // `recommendations` is derived from the receiver's ANSWER; ignore
-    // non-positive values (for example when `display.dimensions` omits
-    // `frameRate` and defaults to 0).
+    // Most Cast receivers (including Android TV and CastLite) omit both
+    // `display` and `constraints` in `ANSWER`, leaving `recommendations.video`
+    // at Open Screen's 30 FPS default even after accepting a 60 FPS stream
+    // offer. Only clamp when the receiver reported non-default video
+    // recommendations with a positive frame rate (ignoring omitted
+    // `display.dimensions.frameRate`, which defaults to 0).
+    const bool has_video_recommendations =
+        video != openscreen::cast::capture_recommendations::Video{};
     const double recommended_frame_rate =
         static_cast<double>(video.maximum.frame_rate);
-    if (recommended_frame_rate > 0.0) {
+    if (has_video_recommendations && recommended_frame_rate > 0.0) {
       video_config->max_frame_rate =
           std::min(video_config->max_frame_rate, recommended_frame_rate);
       // Prioritize the stricter of the sender's and receiver's frame rate
@@ -1434,9 +1473,10 @@ void OpenscreenSessionHost::StartCapturingAudio() {
 
   audio_capturing_callback_ = std::make_unique<AudioCapturingCallback>(
       std::move(encode_callback),
-      base::BindPostTaskToCurrentDefault(base::BindOnce(
-          &OpenscreenSessionHost::ReportAndLogError, weak_factory_.GetWeakPtr(),
-          SessionError::AUDIO_CAPTURE_ERROR)),
+      base::BindPostTaskToCurrentDefault(
+          base::BindOnce(&OpenscreenSessionHost::ReportAndLogError,
+                         audio_capture_weak_factory_.GetWeakPtr(),
+                         SessionError::AUDIO_CAPTURE_ERROR)),
       observer_);
 
   audio_input_device_ = base::MakeRefCounted<media::AudioInputDevice>(
@@ -1459,6 +1499,10 @@ void OpenscreenSessionHost::StopCapturingAudio() {
     audio_input_device_.reset();
   }
   audio_capturing_callback_.reset();
+  // Drop any capture error already queued by the stopped capturer. Its stream
+  // may have been closed by the browser (e.g. when it revokes capture of the
+  // old source on a tab switch), which must not tear down the session.
+  audio_capture_weak_factory_.InvalidateWeakPtrs();
 }
 
 media::VideoCaptureParams OpenscreenSessionHost::GetVideoCaptureParams() const {

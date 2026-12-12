@@ -138,10 +138,19 @@ suite('DeleteBrowsingDataDialog', function() {
   }
 
   test('CancelButton', async function() {
+    let cancelFired = false;
+    dialog.addEventListener('cancel', () => {
+      cancelFired = true;
+    }, {once: true});
+    const closeEventPromise = eventToPromise('close', dialog);
     dialog.$.cancelButton.click();
-    await testMetricsBrowserProxy.whenCalled(
-        'recordClearBrowsingDataCancelled');
-    await eventToPromise('close', dialog);
+    await closeEventPromise;
+    assertTrue(cancelFired);
+    assertEquals('', dialog.$.deleteBrowsingDataDialog.getNative().returnValue);
+    assertEquals(
+        1,
+        testMetricsBrowserProxy.getCallCount(
+            'recordClearBrowsingDataCancelled'));
   });
 
   test('DialogEscapeKey', async function() {
@@ -183,6 +192,8 @@ suite('DeleteBrowsingDataDialog', function() {
     await promiseResolver.promise;
   });
 
+  // <if expr="not is_macosx">
+  // TODO(crbug.com/594650277): Flaky on Mac.
   test('DeleteButton', async function() {
     // Initially the button is disabled because no checkbox is selected and the
     // spinner is not visible.
@@ -230,6 +241,7 @@ suite('DeleteBrowsingDataDialog', function() {
     promiseResolver.resolve(
         {showHistoryNotice: false, showPasswordsNotice: false});
   });
+  // </if>
 
   test('DeleteButtonLabel', async function() {
     // Signed out: Button label should be "delete data from device".

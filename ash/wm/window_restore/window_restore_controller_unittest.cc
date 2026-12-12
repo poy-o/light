@@ -9,6 +9,7 @@
 
 #include "ash/accelerators/accelerator_controller_impl.h"
 #include "ash/app_list/app_list_controller_impl.h"
+#include "ash/display/window_tree_host_manager.h"
 #include "ash/screen_util.h"
 #include "ash/session/session_controller_impl.h"
 #include "ash/shelf/hotseat_widget.h"
@@ -42,6 +43,8 @@
 #include "ui/aura/client/aura_constants.h"
 #include "ui/aura/env.h"
 #include "ui/aura/env_observer.h"
+#include "ui/display/manager/display_manager.h"
+#include "ui/display/manager/managed_display_info.h"
 #include "ui/views/test/test_widget_builder.h"
 #include "ui/wm/core/window_util.h"
 
@@ -128,7 +131,7 @@ class WindowRestoreControllerTest : public AshTestBase,
   }
 
   // Returns the restore property clear callbacks.
-  const std::map<aura::Window*, base::CancelableOnceClosure>&
+  const std::map<raw_ptr<aura::Window>, base::CancelableOnceClosure>&
   GetRestorePropertyClearCallbacks() {
     return WindowRestoreController::Get()->restore_property_clear_callbacks_;
   }

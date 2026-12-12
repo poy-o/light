@@ -60,6 +60,7 @@
 #include "third_party/blink/renderer/modules/accessibility/ax_object.h"
 #include "third_party/blink/renderer/modules/accessibility/ax_object_cache_impl.h"
 #include "third_party/blink/renderer/modules/accessibility/ax_position.h"
+#include "third_party/blink/renderer/modules/accessibility/ax_post_layout_callback_queue.h"
 #include "third_party/blink/renderer/modules/accessibility/ax_range.h"
 #include "third_party/blink/renderer/modules/accessibility/ax_selection.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
@@ -334,18 +335,18 @@ bool WebAXObject::CanvasHasFallbackContent() const {
   return private_->CanvasHasFallbackContent();
 }
 
-bool WebAXObject::HasRequestedOCR() const {
+bool WebAXObject::HasRequestedAnnotation() const {
   if (IsDetached()) {
     return false;
   }
-  return private_->HasRequestedOCR();
+  return private_->HasRequestedAnnotation();
 }
 
-void WebAXObject::ClearHasRequestedOCR() const {
+void WebAXObject::ClearHasRequestedAnnotation() const {
   if (IsDetached()) {
     return;
   }
-  private_->ClearHasRequestedOCR();
+  private_->ClearHasRequestedAnnotation();
 }
 
 ax::mojom::InvalidState WebAXObject::InvalidState() const {
@@ -1133,6 +1134,13 @@ bool WebAXObject::IsDirty(const WebDocument& web_document) {
     return false;
 
   return document->ExistingAXObjectCache()->IsDirty();
+}
+
+// static
+bool WebAXObject::IsLayoutClean(const WebDocument& web_document) {
+  const Document* document = web_document.ConstUnwrap<Document>();
+  return document &&
+         AXPostLayoutCallbackQueue::IsFrameTreeLayoutClean(*document);
 }
 
 // static

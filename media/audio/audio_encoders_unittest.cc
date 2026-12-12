@@ -5,6 +5,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <ranges>
 #include <utility>
 #include <vector>
 
@@ -50,6 +51,9 @@
 #include "media/base/channel_layout.h"
 #include "media/base/decoder_status.h"
 #include "media/base/mock_media_log.h"
+#endif
+
+#if HAS_AAC_ENCODER && BUILDFLAG(ENABLE_FFMPEG_AUDIO_DECODERS)
 #include "media/filters/ffmpeg_audio_decoder.h"
 #endif
 
@@ -991,10 +995,9 @@ TEST_P(AudioOpusEncoderTest, DtxTimestamps) {
 
     // Verify timestamps are strictly increasing and we saw a gap > 1 frame.
     bool has_gap = false;
-    for (size_t i = 1; i < timestamps.size(); ++i) {
-      EXPECT_GT(timestamps[i], timestamps[i - 1]);
-      has_gap |= (timestamps[i] - timestamps[i - 1] >
-                  frame_duration + base::Microseconds(1));
+    for (auto [prev, curr] : std::views::pairwise(timestamps)) {
+      EXPECT_GT(curr, prev);
+      has_gap |= (curr - prev > frame_duration + base::Microseconds(1));
     }
     EXPECT_TRUE(has_gap);
 
@@ -1058,8 +1061,7 @@ INSTANTIATE_TEST_SUITE_P(Opus,
 //
 // Feel free to break these conditions up in the future if there are tests where
 // only `HAS_AAC_ENCODER` is required.
-#if HAS_AAC_ENCODER && BUILDFLAG(ENABLE_FFMPEG) && \
-    BUILDFLAG(USE_PROPRIETARY_CODECS)
+#if HAS_AAC_ENCODER && BUILDFLAG(ENABLE_FFMPEG_AUDIO_DECODERS)
 
 class AACAudioEncoderTest : public AudioEncodersTest {
  public:
@@ -1227,7 +1229,6 @@ INSTANTIATE_TEST_SUITE_P(AAC,
                          AACAudioEncoderTest,
                          testing::ValuesIn(kTestAudioParamsAAC));
 
-#endif  // HAS_AAC_ENCODER && BUILDFLAG(ENABLE_FFMPEG) &&
-        // BUILDFLAG(USE_PROPRIETARY_CODECS)
+#endif  // HAS_AAC_ENCODER && BUILDFLAG(ENABLE_FFMPEG_AUDIO_DECODERS)
 
 }  // namespace media

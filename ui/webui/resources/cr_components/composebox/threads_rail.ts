@@ -48,17 +48,107 @@ export enum LhsClientAction {
   FOCUS_REALBOX_AIM = 3,
 }
 
+/**
+ * Enum matching `omnibox::LhsRailConfig::LhsItem::IconRenderMode` in
+ * `third_party/omnibox_proto/lhs_rail_config.proto`.
+ */
+export enum LhsIconRenderMode {
+  UNSPECIFIED = 0,
+  MONOCHROME = 1,
+  MULTICOLOR = 2,
+}
+
+/**
+ * Enum matching `omnibox::LhsRailConfig::LhsItem::Placement` in
+ * `third_party/omnibox_proto/lhs_rail_config.proto`.
+ */
+export enum LhsItemPlacement {
+  UNSPECIFIED = 0,
+  RAIL = 1,
+  BRANDMARK_HOVER = 2,
+}
+
 export interface LhsRailItem {
   iconSvg: string;
+  darkIconSvg?: string;
+  // May hold an unrecognized future server proto value beyond
+  // `LhsIconRenderMode`. Omitted or unrecognized values default to
+  // `MONOCHROME`.
+  iconRenderMode?: LhsIconRenderMode|number;
   name: string;
   // May hold an unrecognized future server proto value beyond
   // `LhsClientAction`.
   clientAction: LhsClientAction|number;
   targetUrl?: string;
+  // May hold an unrecognized future server proto value beyond
+  // `LhsItemPlacement`. Omitted or unrecognized values default to `RAIL`.
+  placement?: LhsItemPlacement|number;
 }
 
 export interface LhsRailConfig {
   items?: LhsRailItem[];
+}
+
+export function isMulticolorLhsRailItem(item: LhsRailItem): boolean {
+  return item.iconRenderMode === LhsIconRenderMode.MULTICOLOR;
+}
+
+/**
+ * Returns the inline CSS declaration for `item`'s icon:
+ * - `background-image: ...;` when `isMulticolorLhsRailItem(item)` is true
+ *   (caller must size/center the background and suppress monochrome masking),
+ * - `--cr-icon-image: ...;` otherwise (for mask-based monochrome rendering).
+ * Selects `darkIconSvg` when `isDark` is true and falls back to `iconSvg`.
+ */
+export function getLhsRailItemIconStyle(
+    item: LhsRailItem, isDark: boolean = false): string {
+  const svg = (isDark && item.darkIconSvg) ? item.darkIconSvg : item.iconSvg;
+  if (!svg) {
+    return '';
+  }
+  const url =
+      `url("data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}")`;
+  return isMulticolorLhsRailItem(item) ? `background-image: ${url};` :
+                                         `--cr-icon-image: ${url};`;
+}
+
+export function dispatchLhsRailItemClick(
+    host: CrLitElement,
+    item: LhsRailItem,
+    e: MouseEvent,
+    navigate: (url: string) => void = url =>
+        WindowProxy.getInstance().navigate(url),
+    ): void {
+  switch (item.clientAction) {
+    case LhsClientAction.EXPAND_RAIL:
+      recordThreadsRailAction(ThreadsRailAction.EXPAND_RAIL_ITEM_CLICKED);
+      host.fire('expand-rail', e);
+      return;
+    case LhsClientAction.FOCUS_REALBOX_AIM:
+      recordThreadsRailAction(ThreadsRailAction.FOCUS_REALBOX_AIM_ITEM_CLICKED);
+      host.fire('open-composebox');
+      return;
+    case LhsClientAction.NAVIGATE:
+      if (item.targetUrl) {
+        recordThreadsRailAction(ThreadsRailAction.NAVIGATE_ITEM_CLICKED);
+        navigate(item.targetUrl);
+      }
+      return;
+    case LhsClientAction.UNSPECIFIED:
+      if (item.targetUrl) {
+        recordThreadsRailAction(
+            ThreadsRailAction.UNSPECIFIED_NAVIGATE_ITEM_CLICKED);
+        navigate(item.targetUrl);
+      }
+      return;
+    default:
+      if (item.targetUrl) {
+        recordThreadsRailAction(
+            ThreadsRailAction.FALLBACK_NAVIGATE_ITEM_CLICKED);
+        navigate(item.targetUrl);
+      }
+      return;
+  }
 }
 
 const ThreadsRailElementBase = I18nMixinLit(CrLitElement);
@@ -83,10 +173,12 @@ export class ThreadsRailElement extends ThreadsRailElementBase {
     return {
       config_: {type: Object},
       hideLogo: {type: Boolean},
+      isDark: {type: Boolean},
     };
   }
 
   accessor hideLogo: boolean = false;
+  accessor isDark: boolean = false;
   private accessor config_: LhsRailConfig =
       loadTimeData.getValue('lhsRailConfig');
 
@@ -107,12 +199,12 @@ export class ThreadsRailElement extends ThreadsRailElementBase {
     return this.config_.items ?? [];
   }
 
+  protected isMulticolorItem_(item: LhsRailItem): boolean {
+    return isMulticolorLhsRailItem(item);
+  }
+
   protected getIconStyle_(item: LhsRailItem): string {
-    if (!item.iconSvg) {
-      return '';
-    }
-    return `--cr-icon-image: url("data:image/svg+xml;charset=utf-8,${
-        encodeURIComponent(item.iconSvg)}");`;
+    return getLhsRailItemIconStyle(item, this.isDark);
   }
 
   protected onRailClick_(e: Event): void {
@@ -129,38 +221,7 @@ export class ThreadsRailElement extends ThreadsRailElementBase {
     if (!item) {
       return;
     }
-
-    switch (item.clientAction) {
-      case LhsClientAction.EXPAND_RAIL:
-        recordThreadsRailAction(ThreadsRailAction.EXPAND_RAIL_ITEM_CLICKED);
-        this.fire('expand-rail', e);
-        return;
-      case LhsClientAction.FOCUS_REALBOX_AIM:
-        recordThreadsRailAction(
-            ThreadsRailAction.FOCUS_REALBOX_AIM_ITEM_CLICKED);
-        this.fire('open-composebox');
-        return;
-      case LhsClientAction.NAVIGATE:
-        if (item.targetUrl) {
-          recordThreadsRailAction(ThreadsRailAction.NAVIGATE_ITEM_CLICKED);
-          WindowProxy.getInstance().navigate(item.targetUrl);
-        }
-        return;
-      case LhsClientAction.UNSPECIFIED:
-        if (item.targetUrl) {
-          recordThreadsRailAction(
-              ThreadsRailAction.UNSPECIFIED_NAVIGATE_ITEM_CLICKED);
-          WindowProxy.getInstance().navigate(item.targetUrl);
-        }
-        return;
-      default:
-        if (item.targetUrl) {
-          recordThreadsRailAction(
-              ThreadsRailAction.FALLBACK_NAVIGATE_ITEM_CLICKED);
-          WindowProxy.getInstance().navigate(item.targetUrl);
-        }
-        return;
-    }
+    dispatchLhsRailItemClick(this, item, e);
   }
 
   protected onLogoClick_(): void {

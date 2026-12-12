@@ -62,6 +62,7 @@
 #include "components/input/utils.h"
 #include "components/viz/host/host_frame_sink_manager.h"
 #include "content/browser/compositor/surface_utils.h"
+#include "content/browser/devtools/render_frame_devtools_agent_host.h"
 #include "content/browser/gpu/compositor_util.h"
 #include "content/browser/gpu/gpu_data_manager_impl.h"
 #include "content/browser/media/session/media_session_impl.h"
@@ -99,6 +100,7 @@
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/context_menu_params.h"
+#include "content/public/browser/devtools_agent_host.h"
 #include "content/public/browser/global_routing_id.h"
 #include "content/public/browser/gpu_data_manager_observer.h"
 #include "content/public/browser/gpu_utils.h"
@@ -666,23 +668,6 @@ class SitePerProcessAutoplayBrowserTest : public SitePerProcessBrowserTest {
                                     : EXECUTE_SCRIPT_NO_USER_GESTURE)
         .ExtractBool();
   }
-};
-
-// Certain tests require the speculative RFH to be created before the browser
-// receives any data from the server. The delay of creating the RFH is set to 0
-// in these tests so that the speculative RFH is created when the request is
-// sent.
-class SitePerProcessBrowserTestWithoutSpeculativeRFHDelay
-    : public SitePerProcessBrowserTest {
- public:
-  SitePerProcessBrowserTestWithoutSpeculativeRFHDelay() {
-    feature_list_for_defer_speculative_rfh_.InitAndEnableFeatureWithParameters(
-        features::kDeferSpeculativeRFHCreation,
-        {{"create_speculative_rfh_delay_ms", "0"}});
-  }
-
- private:
-  base::test::ScopedFeatureList feature_list_for_defer_speculative_rfh_;
 };
 
 // Ensure that navigating subframes in --site-per-process mode works and the
@@ -4695,6 +4680,7 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
     params->frame_token = frame_token;
     params->devtools_frame_token = base::UnguessableToken::Create();
     params->document_token = blink::DocumentToken();
+    params->devtools_navigation_token = base::UnguessableToken::Create();
     params->initiator_state_token = blink::InitiatorStateToken();
     params->policy_container = CreateStubPolicyContainer();
     params->replication_state = blink::mojom::FrameReplicationState::New();
@@ -4798,6 +4784,7 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest, ParentDetachRemoteChild) {
     params->frame_token = frame_token;
     params->devtools_frame_token = base::UnguessableToken::Create();
     params->document_token = blink::DocumentToken();
+    params->devtools_navigation_token = base::UnguessableToken::Create();
     params->initiator_state_token = blink::InitiatorStateToken();
     params->policy_container = CreateStubPolicyContainer();
     agent_scheduling_group->CreateFrame(std::move(params));
@@ -6956,7 +6943,7 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
 // https://crbug.com/653746.
 // The test disables the delay of creating the speculative RFH since it requires
 // the created RFH to be cancelld because of the cross-origin redirect.
-IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTestWithoutSpeculativeRFHDelay,
+IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
                        CommunicateWithProxyAfterCancelPending) {
   GURL a_url(embedded_test_server()->GetURL("a.com", "/title1.html"));
   GURL b_url(embedded_test_server()->GetURL("b.com", "/title2.html"));
@@ -8815,11 +8802,8 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
 
   const bool using_speculative_rfh =
       !!first_child->render_manager()->speculative_frame_host();
-  // Speculative RFH will not be created at this point if we enable deferring.
   EXPECT_EQ(using_speculative_rfh,
-            GetRenderDocumentLevel() >= RenderDocumentLevel::kSubframe &&
-                !base::FeatureList::IsEnabled(
-                    features::kDeferSpeculativeRFHCreation));
+            GetRenderDocumentLevel() >= RenderDocumentLevel::kSubframe);
 
   ASSERT_TRUE(nav_manager.WaitForNavigationFinished());
   // There should be no commit...
@@ -8838,7 +8822,7 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
 // The test disables the delay of creating the speculative RFH since it
 // will check the created speculative RFH for a failing request. The speculative
 // RFH will not be created after receiving the 404 response.
-IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTestWithoutSpeculativeRFHDelay,
+IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
                        ObjectTagCrossSiteNavigationWithHTTPError) {
   // Set up a test page with a same-site child frame hosted in an <object> tag.
   // TODO(dcheng): In the future, it might be useful to also have a test where
@@ -8943,11 +8927,8 @@ IN_PROC_BROWSER_TEST_P(
 
   const bool using_speculative_rfh =
       !!first_child->render_manager()->speculative_frame_host();
-  // Speculative RFH will not be created at this point if we enable deferring.
   EXPECT_EQ(using_speculative_rfh,
-            GetRenderDocumentLevel() >= RenderDocumentLevel::kSubframe &&
-                !base::FeatureList::IsEnabled(
-                    features::kDeferSpeculativeRFHCreation));
+            GetRenderDocumentLevel() >= RenderDocumentLevel::kSubframe);
 
   ASSERT_TRUE(nav_manager.WaitForNavigationFinished());
   // There should be no commit...
@@ -8968,7 +8949,7 @@ IN_PROC_BROWSER_TEST_P(
 // will check the created speculative RFH for a failing request. The speculative
 // RFH will not be created after receiving the 404 response.
 IN_PROC_BROWSER_TEST_P(
-    SitePerProcessBrowserTestWithoutSpeculativeRFHDelay,
+    SitePerProcessBrowserTest,
     ObjectTagCrossSiteNavigationWithHTTPErrorAndFailedBodyLoad) {
   // Set up a test page with a same-site child frame hosted in an <object> tag.
   // TODO(dcheng): In the future, it might be useful to also have a test where
@@ -9045,7 +9026,7 @@ IN_PROC_BROWSER_TEST_P(
 // The test disables the delay of creating the speculative RFH since it
 // will check the created speculative RFH for a failing request. The speculative
 // RFH will not be created after the network error.
-IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTestWithoutSpeculativeRFHDelay,
+IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
                        ObjectTagSameSiteNavigationWithNetworkError) {
   // Set up a test page with a same-site child frame hosted in an <object> tag.
   GURL url1(embedded_test_server()->GetURL("a.com", "/object-frame.html"));
@@ -9092,7 +9073,7 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTestWithoutSpeculativeRFHDelay,
 // The test disables the delay of creating the speculative RFH since it
 // will check the created speculative RFH for a failing request. The speculative
 // RFH will not be created after the network error.
-IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTestWithoutSpeculativeRFHDelay,
+IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
                        ObjectTagCrossSiteNavigationWithNetworkError) {
   // Set up a test page with a same-site child frame hosted in an <object> tag.
   GURL url1(embedded_test_server()->GetURL("a.com", "/object-frame.html"));
@@ -9551,6 +9532,10 @@ class TouchSelectionControllerClientTestWrapper
     return client_->SupportsAnimation();
   }
 
+  bool IsClientFocused() override { return client_->IsClientFocused(); }
+
+  void OnClientDeactivated() override { client_->OnClientDeactivated(); }
+
   void SetNeedsAnimate() override { client_->SetNeedsAnimate(); }
 
   void MoveCaret(const gfx::PointF& position) override {
@@ -9890,6 +9875,34 @@ IN_PROC_BROWSER_TEST_P(TouchSelectionControllerClientAndroidSiteIsolationTest,
   gfx::PointF point_outside_iframe =
       child_rwhv()->TransformPointToRootCoordSpaceF(gfx::PointF(-5.f, -5.f));
   SimpleTap(gfx::Point(point_outside_iframe.x(), point_outside_iframe.y()));
+  selection_controller_client()->Wait();
+
+  EXPECT_EQ(ui::TouchSelectionController::ActiveStatus::kInactive,
+            root_rwhv()->touch_selection_controller()->active_status());
+
+  // Cleanup before shutting down.
+  ShutdownTest();
+}
+
+IN_PROC_BROWSER_TEST_P(TouchSelectionControllerClientAndroidSiteIsolationTest,
+                       FocusChangeFromChildFrameDismissesTouchSelection) {
+  SetupTest();
+
+  gfx::PointF point_f = GetPointInChild();
+  selection_controller_client()->InitWaitForSelectionEvent(
+      ui::SELECTION_HANDLES_SHOWN);
+  SelectWithLongPress(gfx::Point(point_f.x(), point_f.y()));
+  selection_controller_client()->Wait();
+  ASSERT_EQ(ui::TouchSelectionController::ActiveStatus::kSelectionActive,
+            root_rwhv()->touch_selection_controller()->active_status());
+
+  FrameTreeNode* root = static_cast<WebContentsImpl*>(shell()->web_contents())
+                            ->GetPrimaryFrameTree()
+                            .root();
+  selection_controller_client()->InitWaitForSelectionEvent(
+      ui::SELECTION_HANDLES_CLEARED);
+  ASSERT_TRUE(
+      ExecJs(root->child_at(0)->current_frame_host(), "window.top.focus();"));
   selection_controller_client()->Wait();
 
   EXPECT_EQ(ui::TouchSelectionController::ActiveStatus::kInactive,
@@ -11144,8 +11157,8 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest, FrameDepthTest) {
   }
 }
 
-// Disabled due to flakiness. crbug.com/1146083
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+// Disabled on Mac due to flakiness. crbug.com/1146083
+#if BUILDFLAG(IS_MAC)
 #define MAYBE_VisibilityFrameDepthTest DISABLED_VisibilityFrameDepthTest
 #else
 #define MAYBE_VisibilityFrameDepthTest VisibilityFrameDepthTest
@@ -12642,8 +12655,8 @@ IN_PROC_BROWSER_TEST_P(SitePerProcessBrowserTest,
 // the hung renderer dialog used to undesirably show up for background tabs
 // (typically during session restore when many navigations would be happening in
 // backgrounded processes).
-// TODO(crbug.com/40196588): Flaky on Mac and Windows.
-#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+// TODO(crbug.com/40196588): Flaky on Mac.
+#if BUILDFLAG(IS_MAC)
 #define MAYBE_NoCommitTimeoutForInvisibleWebContents \
   DISABLED_NoCommitTimeoutForInvisibleWebContents
 #else
@@ -14617,6 +14630,48 @@ IN_PROC_BROWSER_TEST_F(SitePerProcessWithMainFrameThresholdDevToolsTest,
   ASSERT_NE(main_frame->GetProcess(), second_frame->GetProcess());
 }
 
+// Tests that passively enumerating DevTools targets without attaching a
+// client (e.g. via DevToolsAgentHost::GetOrCreateAll() or
+// chrome.debugger.getTargets()) does not disable main-frame process reuse.
+IN_PROC_BROWSER_TEST_F(SitePerProcessWithMainFrameThresholdDevToolsTest,
+                       PassiveDevToolsEnumerationAllowsReuse) {
+  const GURL kUrl = embedded_test_server()->GetURL("foo.test", "/title1.html");
+
+  ASSERT_TRUE(NavigateToURL(shell(), kUrl));
+  RenderFrameHostImpl* main_frame =
+      static_cast<WebContentsImpl*>(shell()->web_contents())
+          ->GetPrimaryMainFrame();
+
+  // Passively enumerate all DevTools targets. This constructs an unattached
+  // RenderFrameDevToolsAgentHost for the main frame.
+  DevToolsAgentHost::List targets = DevToolsAgentHost::GetOrCreateAll();
+  ASSERT_FALSE(targets.empty());
+  scoped_refptr<DevToolsAgentHost> host = DevToolsAgentHost::GetForId(
+      main_frame->GetDevToolsFrameToken().ToString());
+  ASSERT_TRUE(host);
+  EXPECT_FALSE(host->IsAttached());
+  EXPECT_FALSE(RenderFrameDevToolsAgentHost::WasEverAttachedToAnyFrame());
+
+  // A second same-site main frame should still reuse the process.
+  ASSERT_TRUE(main_frame->GetSiteInstance()->RequiresDedicatedProcess());
+  Shell* second_shell = CreateShellAndNavigateToURL(kUrl);
+  RenderFrameHostImpl* second_frame =
+      static_cast<WebContentsImpl*>(second_shell->web_contents())
+          ->GetPrimaryMainFrame();
+  EXPECT_EQ(main_frame->GetProcess(), second_frame->GetProcess());
+
+  // Once a DevTools client actually attaches, reuse is disallowed.
+  AttachToWebContents(shell()->web_contents());
+  set_agent_host_can_close();
+  EXPECT_TRUE(RenderFrameDevToolsAgentHost::WasEverAttachedToAnyFrame());
+
+  Shell* third_shell = CreateShellAndNavigateToURL(kUrl);
+  RenderFrameHostImpl* third_frame =
+      static_cast<WebContentsImpl*>(third_shell->web_contents())
+          ->GetPrimaryMainFrame();
+  EXPECT_NE(main_frame->GetProcess(), third_frame->GetProcess());
+}
+
 // Helper class to enable subframe process reuse thresholds and set the total
 // allowed memory limit to 8 bytes.
 class SitePerProcessWithSubframeProcessReuseThresholdsTest
@@ -15071,9 +15126,6 @@ INSTANTIATE_TEST_SUITE_P(All,
                          testing::ValuesIn(RenderDocumentFeatureLevelValues()));
 INSTANTIATE_TEST_SUITE_P(All,
                          SitePerProcessNoSharingBrowserTest,
-                         testing::ValuesIn(RenderDocumentFeatureLevelValues()));
-INSTANTIATE_TEST_SUITE_P(All,
-                         SitePerProcessBrowserTestWithoutSpeculativeRFHDelay,
                          testing::ValuesIn(RenderDocumentFeatureLevelValues()));
 INSTANTIATE_TEST_SUITE_P(All,
                          SitePerProcessBrowserTouchActionTest,

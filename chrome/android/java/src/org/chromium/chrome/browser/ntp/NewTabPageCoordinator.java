@@ -273,6 +273,7 @@ public class NewTabPageCoordinator implements ModuleDelegateHost {
     private boolean mUseLightIconTint;
     private @Nullable HomepageStateListener mHomepageStateListener;
     private @Nullable NtpCustomizationConfigManager mNtpCustomizationConfigManager;
+    private @Nullable NtpCustomizationPromoManager mNtpCustomizationPromoManager;
     private @Nullable OnLayoutChangeListener mOnLayoutChangeListener;
     private @Nullable NtpSigninPromoCoordinator mSigninPromoCoordinator;
 
@@ -414,8 +415,9 @@ public class NewTabPageCoordinator implements ModuleDelegateHost {
             initUseLightIconTint();
         }
 
-        NtpCustomizationPromoManager.maybeShowHomepageCustomizationSnackbarOnRecreate(
-                mActivity, mSnackbarManager, ApplicationStatus.getTaskId(mActivity));
+        getNtpCustomizationPromoManager()
+                .maybeShowHomepageCustomizationSnackbarOnRecreate(
+                        mActivity, mSnackbarManager, ApplicationStatus.getTaskId(mActivity));
     }
 
     /**
@@ -1337,8 +1339,8 @@ public class NewTabPageCoordinator implements ModuleDelegateHost {
      */
     void maybeTriggerCustomizationBottomSheet() {
         if (!BottomBarEducationCoordinator.hasEducationShownThisSession()
-                && NtpCustomizationPromoManager.canTriggerCustomizationBottomSheet(
-                        mWindowAndroid, mIsLff, sCount)) {
+                && getNtpCustomizationPromoManager()
+                        .canTriggerCustomizationBottomSheet(mWindowAndroid, mIsLff, sCount)) {
             triggerCustomizationBottomSheet();
         }
     }
@@ -1360,8 +1362,7 @@ public class NewTabPageCoordinator implements ModuleDelegateHost {
         // As long as mComposeplateCoordinator has been initialized, we should update its
         // visibility.
         if (mComposeplateCoordinator != null) {
-            mComposeplateCoordinator.setVisibility(
-                    mCanShowComposeplateButton == TriState.TRUE, mManager.isCurrentPage());
+            mComposeplateCoordinator.setVisibility(mCanShowComposeplateButton == TriState.TRUE);
         }
         updatePreviousButtonVisibilityAndRecordMetrics(
                 shouldShowVoiceSearchButton, shouldShowLensButton);
@@ -1718,8 +1719,8 @@ public class NewTabPageCoordinator implements ModuleDelegateHost {
                                 mModuleRegistrySupplier.get(),
                                 mSnackbarManager);
         mNtpCustomizationCoordinator.showBottomSheet();
-        NtpCustomizationUtils.setThemeTipBottomSheetShownTimestampToSharedPreference(
-                TimeUtils.currentTimeMillis());
+        NtpCustomizationUtils.setThemeTipBottomSheetShownTimestamp(
+                mProfile, TimeUtils.currentTimeMillis());
     }
 
     // ModuleDelegateHost implementation
@@ -2135,6 +2136,13 @@ public class NewTabPageCoordinator implements ModuleDelegateHost {
             mNtpCustomizationConfigManager = NtpCustomizationConfigManager.getInstance();
         }
         return mNtpCustomizationConfigManager;
+    }
+
+    private NtpCustomizationPromoManager getNtpCustomizationPromoManager() {
+        if (mNtpCustomizationPromoManager == null) {
+            mNtpCustomizationPromoManager = NtpCustomizationPromoManager.getForProfile(mProfile);
+        }
+        return mNtpCustomizationPromoManager;
     }
 
     // Called when NTP theme customization is enabled to add a HomepageStateListener.

@@ -27,6 +27,10 @@ namespace apps {
 enum class LaunchSource;
 }
 
+namespace content {
+class WebContents;
+}  // namespace content
+
 namespace safe_browsing {
 enum class SafeBrowsingSettingReferralMethod;
 }
@@ -89,7 +93,6 @@ void ShowChromeWhatsNew(BrowserWindowInterface* browser);
 void LaunchReleaseNotes(Profile* profile, apps::LaunchSource source);
 void ShowChromeEnterpriseReleaseNotes(BrowserWindowInterface* browser);
 void ShowBetaForum(BrowserWindowInterface* browser);
-void ShowSlow(BrowserWindowInterface* browser);
 
 // Constructs a settings GURL for the specified |sub_page|.
 GURL GetSettingsUrl(std::string_view sub_page);
@@ -162,6 +165,10 @@ void ShowEditProfile(BrowserWindowInterface* browser);
 // Same as `ShowEditProfile()`, in a tabbed browser of `profile`, which is
 // opened if there is none.
 void ShowEditProfileForProfile(Profile* profile);
+// Same as `ShowEditProfile()`, in the browser of `web_contents`. For WebUI
+// pages, e.g. chrome://settings, to show the UI on top of themselves. Does
+// nothing if `web_contents` is not a tab of a browser.
+void ShowEditProfileForWebContents(content::WebContents& web_contents);
 #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
 
 // Shows all recent shared tab group activities.

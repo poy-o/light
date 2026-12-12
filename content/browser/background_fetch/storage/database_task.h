@@ -29,6 +29,7 @@ class QuotaManagerProxy;
 namespace content {
 
 class BackgroundFetchDataManager;
+class BrowserContext;
 class ChromeBlobStorageContext;
 class ServiceWorkerContextWrapper;
 
@@ -106,6 +107,7 @@ class DatabaseTask : public DatabaseTaskHost {
   ServiceWorkerContextWrapper* service_worker_context();
   std::set<std::string>& ref_counted_unique_ids();
   ChromeBlobStorageContext* blob_storage_context();
+  BrowserContext* browser_context();
   const scoped_refptr<storage::QuotaManagerProxy>& quota_manager_proxy();
 
   // DatabaseTaskHost implementation.
@@ -119,7 +121,7 @@ class DatabaseTask : public DatabaseTaskHost {
 
   // Quota.
   void IsQuotaAvailable(const blink::StorageKey& storage_key,
-                        int64_t size,
+                        uint64_t size,
                         IsQuotaAvailableCallback callback);
 
   void GetStorageVersion(int64_t service_worker_registration_id,

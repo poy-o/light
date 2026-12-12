@@ -86,14 +86,14 @@ void FakeTabGroupSyncService::RemoveGroup(const base::Uuid& sync_id) {
 
 void FakeTabGroupSyncService::UpdateVisualData(
     const LocalTabGroupID local_group_id,
-    const tab_groups::TabGroupVisualData* visual_data) {
+    const tab_groups::TabGroupVisualData& visual_data) {
   std::optional<int> index = GetIndexOf(local_group_id);
   if (!index.has_value()) {
     return;
   }
   SavedTabGroup& group = groups_[index.value()];
-  group.SetColor(visual_data->color());
-  group.SetTitle(visual_data->title());
+  group.SetColor(visual_data.color());
+  group.SetTitle(visual_data.title());
 
   NotifyObserversOfTabGroupUpdated(group);
 }
@@ -424,6 +424,10 @@ void FakeTabGroupSyncService::ConnectLocalTabGroup(
 
 bool FakeTabGroupSyncService::IsRemoteDevice(
     const std::optional<std::string>& cache_guid) const {
+  return false;
+}
+
+bool FakeTabGroupSyncService::IsSavedBridgeSyncing() const {
   return false;
 }
 

@@ -7,29 +7,47 @@
 #import <Foundation/Foundation.h>
 
 #import "base/apple/foundation_util.h"
+#import "base/feature_list.h"
+#import "base/functional/bind.h"
+#import "base/functional/callback_helpers.h"
+#import "base/memory/raw_ptr.h"
+#import "base/metrics/field_trial.h"
 #import "base/test/metrics/histogram_tester.h"
+#import "base/test/scoped_feature_list.h"
+#import "base/values.h"
+#import "components/feature_engagement/public/feature_constants.h"
+#import "components/feature_engagement/test/mock_tracker.h"
+#import "components/prefs/pref_service.h"
 #import "components/sync/test/test_sync_service.h"
 #import "ios/chrome/app/application_delegate/fake_startup_information.h"
 #import "ios/chrome/app/profile/profile_init_stage.h"
 #import "ios/chrome/app/profile/profile_state.h"
 #import "ios/chrome/app/profile/profile_state_test_utils.h"
 #import "ios/chrome/browser/default_browser/promo/post_restore/public/metrics.h"
+#import "ios/chrome/browser/feature_engagement/model/tracker_factory.h"
+#import "ios/chrome/browser/first_run/public/features.h"
 #import "ios/chrome/browser/promos_manager/coordinator/bannered_promo_view_provider.h"
 #import "ios/chrome/browser/promos_manager/coordinator/promos_manager_coordinator+Testing.h"
 #import "ios/chrome/browser/promos_manager/coordinator/standard_promo_action_handler.h"
+#import "ios/chrome/browser/promos_manager/model/constants.h"
+#import "ios/chrome/browser/promos_manager/model/promos_manager.h"
+#import "ios/chrome/browser/promos_manager/model/promos_manager_factory.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_state.h"
 #import "ios/chrome/browser/shared/coordinator/scene/test/fake_scene_state.h"
+#import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
 #import "ios/chrome/browser/shared/model/browser/browser_provider_interface.h"
-#import "ios/chrome/browser/shared/model/prefs/browser_prefs.h"
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
+#import "ios/chrome/browser/shared/public/commands/credential_provider_promo_commands.h"
 #import "ios/chrome/browser/shared/public/commands/docking_promo_commands.h"
+#import "ios/chrome/browser/shared/public/commands/new_tab_page_commands.h"
 #import "ios/chrome/browser/shared/public/commands/picture_in_picture_commands.h"
 #import "ios/chrome/browser/shared/public/commands/promos_manager_commands.h"
 #import "ios/chrome/browser/shared/public/commands/scene_commands.h"
 #import "ios/chrome/browser/shared/public/commands/scene_sign_in_commands.h"
+#import "ios/chrome/browser/shared/public/commands/whats_new_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
@@ -68,7 +86,14 @@ class PromosManagerCoordinatorTest : public PlatformTest {
         AuthenticationServiceFactory::GetDefaultFactory());
     builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
                               base::BindOnce(&CreateTestSyncService));
+    builder.AddTestingFactory(
+        feature_engagement::TrackerFactory::GetInstance(),
+        base::BindOnce(
+            &std::make_unique<
+                testing::NiceMock<feature_engagement::test::MockTracker>>));
     profile_ = std::move(builder).Build();
+    mock_tracker_ = static_cast<feature_engagement::test::MockTracker*>(
+        feature_engagement::TrackerFactory::GetForProfile(profile_.get()));
 
     view_controller_ = [[UIViewController alloc] init];
     [scoped_key_window_.Get() setRootViewController:view_controller_];
@@ -93,8 +118,14 @@ class PromosManagerCoordinatorTest : public PlatformTest {
     coordinator_ = nil;
     mock_pip_handler_ = nil;
     mock_promos_manager_handler_ = nil;
+    mock_tracker_ = nullptr;
+    mock_whats_new_handler_ = nil;
+    mock_new_tab_page_handler_ = nil;
+    mock_credential_provider_promo_handler_ = nil;
     scene_state_ = nil;
     profile_state_ = nil;
+    [[NSUserDefaults standardUserDefaults]
+        removeObjectForKey:@"NextPromoForDisplayOverride"];
     PlatformTest::TearDown();
   }
 
@@ -119,6 +150,19 @@ class PromosManagerCoordinatorTest : public PlatformTest {
     [browser->GetCommandDispatcher()
         startDispatchingToTarget:mock_scene_sign_in_handler_
                      forProtocol:@protocol(SceneSignInCommands)];
+    mock_whats_new_handler_ = OCMProtocolMock(@protocol(WhatsNewCommands));
+    [browser->GetCommandDispatcher()
+        startDispatchingToTarget:mock_whats_new_handler_
+                     forProtocol:@protocol(WhatsNewCommands)];
+    mock_new_tab_page_handler_ = OCMProtocolMock(@protocol(NewTabPageCommands));
+    [browser->GetCommandDispatcher()
+        startDispatchingToTarget:mock_new_tab_page_handler_
+                     forProtocol:@protocol(NewTabPageCommands)];
+    mock_credential_provider_promo_handler_ =
+        OCMProtocolMock(@protocol(CredentialProviderPromoCommands));
+    [browser->GetCommandDispatcher()
+        startDispatchingToTarget:mock_credential_provider_promo_handler_
+                     forProtocol:@protocol(CredentialProviderPromoCommands)];
 
     coordinator_ = [[PromosManagerCoordinator alloc]
         initWithBaseViewController:view_controller_
@@ -151,11 +195,27 @@ class PromosManagerCoordinatorTest : public PlatformTest {
         view_controller_.presentedViewController);
   }
 
+  // Displays the Default Browser promo. This promo is used because it is
+  // always registered and its display handler only sends a command to
+  // `mock_promos_manager_handler_`.
+  void DisplayDefaultBrowserPromo() {
+    [coordinator_
+        displayPromo:PromoDisplayData{
+                         .promo = promos_manager::Promo::DefaultBrowser,
+                         .was_forced = true}];
+  }
+
+  // Returns the `PromosManager` of the profile.
+  PromosManager* GetPromosManager() {
+    return PromosManagerFactory::GetForProfile(profile_.get());
+  }
+
  protected:
   IOSChromeScopedTestingLocalState scoped_testing_local_state_;
   PromosManagerCoordinator* coordinator_;
   web::WebTaskEnvironment task_environment_;
   std::unique_ptr<TestProfileIOS> profile_;
+  raw_ptr<feature_engagement::test::MockTracker> mock_tracker_;
   ScopedKeyWindow scoped_key_window_;
   UIViewController* view_controller_;
   FakeStartupInformation* startup_information_;
@@ -165,6 +225,9 @@ class PromosManagerCoordinatorTest : public PlatformTest {
   id mock_promos_manager_handler_;
   id mock_scene_handler_;
   id mock_scene_sign_in_handler_;
+  id mock_whats_new_handler_;
+  id mock_new_tab_page_handler_;
+  id mock_credential_provider_promo_handler_;
 };
 
 }  // namespace
@@ -430,6 +493,291 @@ TEST_F(PromosManagerCoordinatorTest, AlertPromoActionAfterStopIsIgnored) {
   TapAlertAction(alert.actions[1]);
   histogram_tester.ExpectTotalCount(
       post_restore_default_browser::kPromptActionHistogramName, 0);
+}
+
+// Tests that `Promo::DeferredFirstRun` is registered when
+// `prefs::kFirstRunDeferredScreens` is non-empty and FRE ablation is enabled.
+TEST_F(PromosManagerCoordinatorTest,
+       RegistersDeferredFirstRunPromoWhenDeferredScreensNonEmpty) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(first_run::kFREAblation);
+
+  base::ListValue deferred_screens;
+  deferred_screens.Append(1);
+  GetApplicationContext()->GetLocalState()->SetList(
+      prefs::kFirstRunDeferredScreens, std::move(deferred_screens));
+
+  CreatePromosManagerCoordinator();
+
+  OCMExpect([mock_promos_manager_handler_ showDeferredFirstRunPromo]);
+  PromoDisplayData promo_display_data = {
+      .promo = promos_manager::Promo::DeferredFirstRun, .was_forced = true};
+  [coordinator_ displayPromo:promo_display_data];
+
+  EXPECT_OCMOCK_VERIFY(mock_promos_manager_handler_);
+}
+
+// Tests that `Promo::DeferredFirstRun` is not registered and the `kFREAblation`
+// trial stays inactive when `prefs::kFirstRunDeferredScreens` is empty, even if
+// FRE ablation is enabled.
+TEST_F(PromosManagerCoordinatorTest,
+       DoesNotRegisterDeferredFirstRunPromoWhenDeferredScreensEmpty) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeaturesAndParameters(
+      {{first_run::kFREAblation,
+        {{first_run::kFREAblationParam,
+          first_run::kFREAblationParamSkipAllExceptSignInAndChoice}}}},
+      {});
+  base::FieldTrial* trial =
+      base::FeatureList::GetFieldTrial(first_run::kFREAblation);
+  ASSERT_NE(trial, nullptr);
+
+  CreatePromosManagerCoordinator();
+
+  OCMReject([mock_promos_manager_handler_ showDeferredFirstRunPromo]);
+  PromoDisplayData promo_display_data = {
+      .promo = promos_manager::Promo::DeferredFirstRun, .was_forced = true};
+  [coordinator_ displayPromo:promo_display_data];
+
+  EXPECT_OCMOCK_VERIFY(mock_promos_manager_handler_);
+  EXPECT_FALSE(base::FieldTrialList::IsTrialActive(trial->trial_name()));
+}
+
+// Tests that `Promo::DeferredFirstRun` is not registered when FRE ablation is
+// disabled, even if `prefs::kFirstRunDeferredScreens` is non-empty.
+TEST_F(PromosManagerCoordinatorTest,
+       DoesNotRegisterDeferredFirstRunPromoWhenFREAblationDisabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(first_run::kFREAblation);
+
+  base::ListValue deferred_screens;
+  deferred_screens.Append(1);
+  GetApplicationContext()->GetLocalState()->SetList(
+      prefs::kFirstRunDeferredScreens, std::move(deferred_screens));
+
+  CreatePromosManagerCoordinator();
+
+  OCMReject([mock_promos_manager_handler_ showDeferredFirstRunPromo]);
+  PromoDisplayData promo_display_data = {
+      .promo = promos_manager::Promo::DeferredFirstRun, .was_forced = true};
+  [coordinator_ displayPromo:promo_display_data];
+
+  EXPECT_OCMOCK_VERIFY(mock_promos_manager_handler_);
+}
+
+// Tests that an alert promo is the current promo of the profile while it is
+// displayed, and no longer is once one of its actions is tapped.
+TEST_F(PromosManagerCoordinatorTest, AlertPromoIsCurrentPromoUntilDismissed) {
+  CreatePromosManagerCoordinator();
+
+  UIAlertController* alert = DisplayPostRestoreDefaultBrowserAlert();
+  ASSERT_TRUE(alert);
+  EXPECT_EQ(promos_manager::Promo::PostRestoreDefaultBrowserAlert,
+            GetPromosManager()->CurrentPromo());
+
+  ASSERT_EQ(2u, alert.actions.count);
+  TapAlertAction(alert.actions[1]);
+
+  EXPECT_FALSE(GetPromosManager()->CurrentPromo().has_value());
+}
+
+// Tests that a promo whose dismissal is reported while it is being displayed
+// is not left as the current promo of the profile.
+TEST_F(PromosManagerCoordinatorTest, PromoDismissedDuringDisplayIsNotCurrent) {
+  CreatePromosManagerCoordinator();
+  // Mirrors `-[BrowserModalHost showAppStoreReviewPrompt]`, which reports the
+  // dismissal of its promo as soon as it is requested.
+  OCMStub([mock_promos_manager_handler_ showDefaultBrowserPromo])
+      .andDo(base::CallbackToBlock(base::IgnoreArgs<NSInvocation*>(
+          base::BindRepeating(&PromosManager::PromoWasDismissed,
+                              GetPromosManager()->AsWeakPtr()))));
+
+  DisplayDefaultBrowserPromo();
+
+  EXPECT_FALSE(GetPromosManager()->CurrentPromo().has_value());
+}
+
+// Tests that stopping the coordinator reports the dismissal of a promo it
+// presented directly.
+TEST_F(PromosManagerCoordinatorTest,
+       StopReportsDismissalOfCoordinatorPresentedPromo) {
+  CreatePromosManagerCoordinator();
+  ASSERT_TRUE(DisplayPostRestoreDefaultBrowserAlert());
+  ASSERT_EQ(promos_manager::Promo::PostRestoreDefaultBrowserAlert,
+            GetPromosManager()->CurrentPromo());
+
+  [coordinator_ stop];
+
+  EXPECT_FALSE(GetPromosManager()->CurrentPromo().has_value());
+}
+
+// Tests that stopping the coordinator leaves a display-handler promo active, as
+// display-handler promos own reporting their own dismissal.
+TEST_F(PromosManagerCoordinatorTest, StopKeepsDisplayHandlerPromo) {
+  CreatePromosManagerCoordinator();
+  DisplayDefaultBrowserPromo();
+  ASSERT_EQ(promos_manager::Promo::DefaultBrowser,
+            GetPromosManager()->CurrentPromo());
+
+  [coordinator_ stop];
+
+  EXPECT_EQ(promos_manager::Promo::DefaultBrowser,
+            GetPromosManager()->CurrentPromo());
+}
+
+// Tests that stopping the coordinator keeps a coordinator-presented promo shown
+// again in another window after this coordinator's instance was dismissed.
+TEST_F(PromosManagerCoordinatorTest,
+       StopKeepsCoordinatorPresentedPromoDisplayedAgainInAnotherWindow) {
+  CreatePromosManagerCoordinator();
+  UIAlertController* alert = DisplayPostRestoreDefaultBrowserAlert();
+  ASSERT_TRUE(alert);
+  ASSERT_EQ(2u, alert.actions.count);
+  TapAlertAction(alert.actions[1]);
+  GetPromosManager()->ForcedPromoWillBeDisplayed(
+      promos_manager::Promo::PostRestoreDefaultBrowserAlert);
+
+  [coordinator_ stop];
+
+  EXPECT_EQ(promos_manager::Promo::PostRestoreDefaultBrowserAlert,
+            GetPromosManager()->CurrentPromo());
+}
+
+// Tests that stopping a coordinator that did not display a promo keeps the
+// current promo of the profile, which is displayed in another window.
+TEST_F(PromosManagerCoordinatorTest, StopKeepsPromoDisplayedInAnotherWindow) {
+  CreatePromosManagerCoordinator();
+  GetPromosManager()->ForcedPromoWillBeDisplayed(
+      promos_manager::Promo::DefaultBrowser);
+
+  [coordinator_ stop];
+
+  EXPECT_EQ(promos_manager::Promo::DefaultBrowser,
+            GetPromosManager()->CurrentPromo());
+}
+
+// Tests that stopping the coordinator keeps the promo displayed in another
+// window when the promo displayed by the coordinator was already dismissed
+// without going through the coordinator.
+TEST_F(PromosManagerCoordinatorTest,
+       StopKeepsOtherPromoAfterOwnPromoWasDismissed) {
+  CreatePromosManagerCoordinator();
+  DisplayDefaultBrowserPromo();
+  GetPromosManager()->PromoWasDismissed();
+  GetPromosManager()->ForcedPromoWillBeDisplayed(
+      promos_manager::Promo::WhatsNew);
+
+  [coordinator_ stop];
+
+  EXPECT_EQ(promos_manager::Promo::WhatsNew,
+            GetPromosManager()->CurrentPromo());
+}
+
+// Tests that promo will not be displayed if another promo is already
+// displayed, in any window of the profile.
+TEST_F(PromosManagerCoordinatorTest,
+       DisplayPromoCallbackSkipsWhenAnotherPromoIsDisplayed) {
+  // Prepare UI for promo display.
+  SetupUIForPromoDisplay();
+  CreatePromosManagerCoordinator();
+
+  id mock_coordinator = OCMPartialMock(coordinator_);
+
+  // Force test promos so there at least one promo to display.
+  ForceTestPromo();
+
+  // Check that test promo will not be displayed.
+  PromoDisplayData promo_display_data = {.promo = promos_manager::Promo::Test,
+                                         .was_forced = true};
+  OCMReject([mock_coordinator displayPromo:promo_display_data]);
+
+  // Simulate a promo displayed in another window of the profile.
+  GetPromosManager()->ForcedPromoWillBeDisplayed(
+      promos_manager::Promo::DefaultBrowser);
+
+  [mock_coordinator displayPromoCallback];
+
+  EXPECT_OCMOCK_VERIFY(mock_coordinator);
+}
+
+// Tests that stopping the coordinator keeps the same promo when it was already
+// dismissed and later displayed again in another window.
+TEST_F(PromosManagerCoordinatorTest,
+       StopKeepsSamePromoDisplayedAgainInAnotherWindow) {
+  CreatePromosManagerCoordinator();
+  DisplayDefaultBrowserPromo();
+  GetPromosManager()->PromoWasDismissed();
+  GetPromosManager()->ForcedPromoWillBeDisplayed(
+      promos_manager::Promo::DefaultBrowser);
+
+  [coordinator_ stop];
+
+  EXPECT_EQ(promos_manager::Promo::DefaultBrowser,
+            GetPromosManager()->CurrentPromo());
+}
+
+// Tests that a non-forced promo selected by `displayPromoCallback` is tracked
+// as the current promo and reports dismissal to the Feature Engagement Tracker
+// when its dismissal is reported.
+TEST_F(PromosManagerCoordinatorTest,
+       DisplayPromoCallbackNonForcedPromoReportsDismissalToTracker) {
+  SetupUIForPromoDisplay();
+  CreatePromosManagerCoordinator();
+
+  GetPromosManager()->RegisterPromoForSingleDisplay(
+      promos_manager::Promo::DefaultBrowser);
+  EXPECT_CALL(
+      *mock_tracker_,
+      WouldTriggerHelpUI(testing::Ref(
+          feature_engagement::kIPHiOSPromoGenericDefaultBrowserFeature)))
+      .WillRepeatedly(testing::Return(true));
+  EXPECT_CALL(
+      *mock_tracker_,
+      ShouldTriggerHelpUI(testing::Ref(
+          feature_engagement::kIPHiOSPromoGenericDefaultBrowserFeature)))
+      .WillOnce(testing::Return(true));
+  OCMExpect([mock_promos_manager_handler_ showDefaultBrowserPromo]);
+
+  [coordinator_ displayPromoCallback];
+
+  EXPECT_OCMOCK_VERIFY(mock_promos_manager_handler_);
+  ASSERT_EQ(promos_manager::Promo::DefaultBrowser,
+            GetPromosManager()->CurrentPromo());
+
+  EXPECT_CALL(
+      *mock_tracker_,
+      Dismissed(testing::Ref(
+          feature_engagement::kIPHiOSPromoGenericDefaultBrowserFeature)));
+  GetPromosManager()->PromoWasDismissed();
+
+  EXPECT_FALSE(GetPromosManager()->CurrentPromo().has_value());
+}
+
+// Tests that a promo that is not registered with the coordinator, and thus
+// cannot be displayed, is not left as the current promo of the profile.
+TEST_F(PromosManagerCoordinatorTest, UnregisteredPromoIsNotCurrentPromo) {
+  CreatePromosManagerCoordinator();
+
+  [coordinator_
+      displayPromo:PromoDisplayData{.promo = promos_manager::Promo::Test,
+                                    .was_forced = true}];
+
+  EXPECT_FALSE(GetPromosManager()->CurrentPromo().has_value());
+}
+
+// Tests that displaying the What's New promo sends `showWhatsNewPromo` to the
+// `WhatsNewCommands` handler, as What's New only reports its dismissal when it
+// is shown with that command.
+TEST_F(PromosManagerCoordinatorTest,
+       DisplayWhatsNewPromoSendsShowWhatsNewPromoCommand) {
+  CreatePromosManagerCoordinator();
+
+  OCMExpect([mock_whats_new_handler_ showWhatsNewPromo]);
+  [coordinator_
+      displayPromo:PromoDisplayData{.promo = promos_manager::Promo::WhatsNew,
+                                    .was_forced = true}];
+
+  EXPECT_OCMOCK_VERIFY(mock_whats_new_handler_);
 }
 
 // TODO(crbug.com/40241101): Add unit tests for promoWasDisplayed being

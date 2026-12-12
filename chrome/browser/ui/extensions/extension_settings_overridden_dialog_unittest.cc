@@ -4,26 +4,41 @@
 
 #include "chrome/browser/ui/extensions/extension_settings_overridden_dialog.h"
 
+#include <utility>
+
+#include "base/functional/bind.h"
+#include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
-#include "base/time/time.h"
+#include "base/values.h"
+#include "build/build_config.h"
+#include "chrome/browser/extensions/extension_service.h"
 #include "chrome/browser/extensions/extension_service_test_base.h"
+#include "chrome/browser/extensions/simple_override_confirmation.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/ui/extensions/search_override_stack.h"
 #include "components/prefs/pref_service.h"
 #include "extensions/browser/disable_reason.h"
-#include "extensions/browser/extension_pref_names.h"
 #include "extensions/browser/extension_prefs.h"
 #include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/uninstall_reason.h"
+#include "extensions/common/extension.h"
 #include "extensions/common/extension_builder.h"
 #include "extensions/common/extension_features.h"
+#include "extensions/common/extension_id.h"
 #include "extensions/common/manifest.h"
+#include "testing/gtest/include/gtest/gtest.h"
 
 namespace {
 
+namespace simple_override_confirmation =
+    extensions::simple_override_confirmation;
 using DialogResult = SettingsOverriddenDialogController::DialogResult;
+using extensions_features::kSearchEngineUnconditionalDialog;
+using simple_override_confirmation::kExtensionSuppressSearchAck;
+using simple_override_confirmation::kMarkedExistingSearchOverrideExtensions;
 
 constexpr char kTestAcknowledgedPreference[] = "TestPreference";
 constexpr char kTestDialogResultHistogramName[] = "TestHistogramName";
@@ -51,7 +66,14 @@ class ExtensionSettingsOverriddenDialogUnitTest
  public:
   void SetUp() override {
     extensions::ExtensionServiceTestBase::SetUp();
-    InitializeEmptyExtensionService();
+    ExtensionServiceInitParams params;
+    params.prefs_content = "";
+    // Provide a search engine service so loading search-overriding extensions
+    // on supported platforms has its required profile dependency.
+    params.testing_factories.emplace_back(
+        TemplateURLServiceFactory::GetInstance(),
+        base::BindRepeating(&TemplateURLServiceFactory::BuildInstanceFor));
+    InitializeExtensionService(std::move(params));
   }
 
   // Adds a new extension with the given `name` and `location` to the profile.
@@ -69,18 +91,40 @@ class ExtensionSettingsOverriddenDialogUnitTest
     }
     scoped_refptr<const extensions::Extension> extension = builder.Build();
     registrar()->AddExtension(extension);
-    SetExtensionInstallTime(extension->id(), base::Time::Now());
     return extension.get();
   }
 
-  // Updates the install time for a specific extension to a specific time.
-  void SetExtensionInstallTime(const extensions::ExtensionId& id,
-                               base::Time time) {
-    extensions::ExtensionPrefs::Get(profile())->UpdateExtensionPref(
-        id, extensions::kPrefFirstInstallTime,
-        base::Value(base::NumberToString(
-            time.ToDeltaSinceWindowsEpoch().InMicroseconds())));
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+  // Adds and enables an extension declaring a search provider entry.
+  const extensions::Extension* AddSearchOverrideExtension(
+      const char* name,
+      bool is_default = true,
+      bool include_extra_perms = false,
+      extensions::mojom::ManifestLocation location =
+          extensions::mojom::ManifestLocation::kUnpacked) {
+    base::DictValue search_provider =
+        base::DictValue()
+            .Set("name", name)
+            .Set("keyword", name)
+            .Set("search_url", "https://example.com/?q={searchTerms}")
+            .Set("favicon_url", "https://example.com/favicon.ico")
+            .Set("encoding", "UTF-8")
+            .Set("is_default", is_default);
+
+    extensions::ExtensionBuilder builder(name);
+    builder.SetLocation(location);
+    builder.SetManifestKey(
+        "chrome_settings_overrides",
+        base::DictValue().Set("search_provider", std::move(search_provider)));
+    if (include_extra_perms) {
+      builder.AddAPIPermission("storage");
+    }
+    scoped_refptr<const extensions::Extension> extension = builder.Build();
+    registrar()->AddExtension(extension);
+    EXPECT_TRUE(registry()->enabled_extensions().Contains(extension->id()));
+    return extension.get();
   }
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
 
   extensions::ExtensionPrefs* GetExtensionPrefs() {
     return extensions::ExtensionPrefs::Get(profile());
@@ -264,9 +308,12 @@ TEST_F(ExtensionSettingsOverriddenDialogUnitTest,
 }
 
 // Tests that simple override extensions don't trigger the settings overridden
-// dialog.
+// dialog when the unconditional dialog feature is disabled.
 TEST_F(ExtensionSettingsOverriddenDialogUnitTest,
        SimpleOverrideExtensionDoesntTriggerDialog) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(kSearchEngineUnconditionalDialog);
+
   const extensions::Extension* extension =
       AddExtension("alpha", extensions::mojom::ManifestLocation::kInternal,
                    /*include_extra_perms=*/false);
@@ -274,118 +321,279 @@ TEST_F(ExtensionSettingsOverriddenDialogUnitTest,
   ExtensionSettingsOverriddenDialog controller(
       CreateTestDialogParams(extension->id()), *profile());
   EXPECT_FALSE(controller.ShouldShow());
-  // The the extension should not be acknowledged. The latter is important to
+  // The extension should not be acknowledged. The latter is important to
   // re-assess the extension in case it updates.
   EXPECT_FALSE(IsExtensionAcknowledged(extension->id()));
 }
 
+// Tests that the first simple-override extension installed on a clean profile
+// after startup initialization triggers the dialog in both regular and
+// off-the-record profiles.
 TEST_F(ExtensionSettingsOverriddenDialogUnitTest,
        SimpleOverrideNewInstallationTriggersDialog) {
   base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(
-      extensions_features::kSearchEngineUnconditionalDialog);
+  scoped_feature_list.InitAndEnableFeature(kSearchEngineUnconditionalDialog);
 
-  // 1. Set the enforcement timestamp to the past.
-  profile()->GetPrefs()->SetTime(ExtensionSettingsOverriddenDialog::
-                                     kSimpleOverrideBeginConfirmationTimestamp,
-                                 base::Time::Now() - base::Days(1));
+  service()->Init();
+  EXPECT_TRUE(profile()->GetPrefs()->GetBoolean(
+      kMarkedExistingSearchOverrideExtensions));
 
-  // 2. Install a simple override extension. Its install time will be "Now",
-  // which is later than the enforcement timestamp.
   const extensions::Extension* extension =
       AddExtension("simple_new", extensions::mojom::ManifestLocation::kInternal,
                    /*include_extra_perms=*/false);
+  EXPECT_FALSE(simple_override_confirmation::IsSearchAckSuppressed(
+      *profile(), extension->id()));
 
   ExtensionSettingsOverriddenDialog controller(
       CreateTestDialogParams(extension->id()), *profile());
-
-  // Since InstallTime > EnforcementTime, it should show.
   EXPECT_TRUE(controller.ShouldShow());
+
+  Profile* otr_profile =
+      profile()->GetPrimaryOTRProfile(/*create_if_needed=*/true);
+  ExtensionSettingsOverriddenDialog otr_controller(
+      CreateTestDialogParams(extension->id()), *otr_profile);
+  EXPECT_TRUE(otr_controller.ShouldShow());
 }
 
 TEST_F(ExtensionSettingsOverriddenDialogUnitTest,
-       SimpleOverrideOldInstallationGrandfathered) {
+       SimpleOverrideSuppressedExtensionDoesntTriggerDialog) {
   base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(
-      extensions_features::kSearchEngineUnconditionalDialog);
+  scoped_feature_list.InitAndEnableFeature(kSearchEngineUnconditionalDialog);
 
-  // 1. Install a simple override extension. Its install time is "Now".
+  service()->Init();
+
   const extensions::Extension* extension =
       AddExtension("simple_old", extensions::mojom::ManifestLocation::kInternal,
                    /*include_extra_perms=*/false);
-
-  // 2. Set the enforcement timestamp to the future.
-  profile()->GetPrefs()->SetTime(ExtensionSettingsOverriddenDialog::
-                                     kSimpleOverrideBeginConfirmationTimestamp,
-                                 base::Time::Now() + base::Days(1));
+  GetExtensionPrefs()->UpdateExtensionPref(
+      extension->id(), kExtensionSuppressSearchAck, base::Value(true));
+  EXPECT_TRUE(simple_override_confirmation::IsSearchAckSuppressed(
+      *profile(), extension->id()));
 
   ExtensionSettingsOverriddenDialog controller(
       CreateTestDialogParams(extension->id()), *profile());
-
-  // Since InstallTime < EnforcementTime, it should NOT show.
   EXPECT_FALSE(controller.ShouldShow());
   EXPECT_FALSE(IsExtensionAcknowledged(extension->id()));
+
+  Profile* otr_profile =
+      profile()->GetPrimaryOTRProfile(/*create_if_needed=*/true);
+  ExtensionSettingsOverriddenDialog otr_controller(
+      CreateTestDialogParams(extension->id()), *otr_profile);
+  EXPECT_FALSE(otr_controller.ShouldShow());
 }
 
 TEST_F(ExtensionSettingsOverriddenDialogUnitTest,
-       SimpleOverrideFirstRunCreatesPrefAndGrandfathers) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(
-      extensions_features::kSearchEngineUnconditionalDialog);
-
-  // 1. Install a simple override extension.
-  const extensions::Extension* extension = AddExtension(
-      "simple_first_run", extensions::mojom::ManifestLocation::kInternal,
-      /*include_extra_perms=*/false);
-
-  // Set the install time to the past to ensure it is strictly before the
-  // "Now" that will be generated inside ShouldShow().
-  SetExtensionInstallTime(extension->id(),
-                          base::Time::Now() - base::Seconds(10));
-
-  // 2. Ensure the preference does not exist yet.
+       SimpleOverrideClearsMigrationPrefWhenDisabled) {
   PrefService* prefs = profile()->GetPrefs();
-  EXPECT_TRUE(prefs
-                  ->GetTime(ExtensionSettingsOverriddenDialog::
-                                kSimpleOverrideBeginConfirmationTimestamp)
-                  .is_null());
+  prefs->SetBoolean(kMarkedExistingSearchOverrideExtensions, true);
 
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(kSearchEngineUnconditionalDialog);
+  service()->Init();
+
+  EXPECT_FALSE(prefs->HasPrefPath(kMarkedExistingSearchOverrideExtensions));
+  EXPECT_FALSE(prefs->GetBoolean(kMarkedExistingSearchOverrideExtensions));
+}
+
+// Checks that evaluating before the startup snapshot runs fails safe by
+// suppressing the dialog without mutating suppression state.
+TEST_F(ExtensionSettingsOverriddenDialogUnitTest,
+       SimpleOverrideDoesNotWritePrefOrShowBeforeInit) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(kSearchEngineUnconditionalDialog);
+
+  const extensions::Extension* extension = AddExtension(
+      "simple_no_init", extensions::mojom::ManifestLocation::kInternal,
+      /*include_extra_perms=*/false);
   ExtensionSettingsOverriddenDialog controller(
       CreateTestDialogParams(extension->id()), *profile());
-
-  // 3. It should not show (Grandfathered), because InstallTime <
-  // EnforcementTime (Now).
   EXPECT_FALSE(controller.ShouldShow());
-
-  // 4. The preference should have been created and set to the current time.
-  EXPECT_FALSE(prefs
-                   ->GetTime(ExtensionSettingsOverriddenDialog::
-                                 kSimpleOverrideBeginConfirmationTimestamp)
-                   .is_null());
+  EXPECT_FALSE(profile()->GetPrefs()->GetBoolean(
+      kMarkedExistingSearchOverrideExtensions));
+  EXPECT_FALSE(simple_override_confirmation::IsSearchAckSuppressed(
+      *profile(), extension->id()));
 }
 
 TEST_F(ExtensionSettingsOverriddenDialogUnitTest,
-       NonSimpleOverrideAlwaysTriggersIgnoresTimestamp) {
+       NonSimpleOverrideAlwaysTriggersEvenWhenSuppressed) {
   base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(
-      extensions_features::kSearchEngineUnconditionalDialog);
+  scoped_feature_list.InitAndEnableFeature(kSearchEngineUnconditionalDialog);
+
+  service()->Init();
 
   const extensions::Extension* extension =
       AddExtension("complex", extensions::mojom::ManifestLocation::kInternal,
                    /*include_extra_perms=*/true);
-
-  // Set the enforcement timestamp to the future. If this were a simple
-  // override, it would be grandfathered. However, for non-simple overrides,
-  // this pref should be irrelevant.
-  profile()->GetPrefs()->SetTime(ExtensionSettingsOverriddenDialog::
-                                     kSimpleOverrideBeginConfirmationTimestamp,
-                                 base::Time::Now() + base::Days(1));
+  // Suppression applies only while the extension remains a simple override.
+  GetExtensionPrefs()->UpdateExtensionPref(
+      extension->id(), kExtensionSuppressSearchAck, base::Value(true));
 
   ExtensionSettingsOverriddenDialog controller(
       CreateTestDialogParams(extension->id()), *profile());
-
   EXPECT_TRUE(controller.ShouldShow());
 }
+
+TEST_F(ExtensionSettingsOverriddenDialogUnitTest,
+       SimpleOverrideSnapshotIgnoresNonSearchExtensions) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(kSearchEngineUnconditionalDialog);
+
+  const extensions::Extension* unrelated =
+      AddExtension("unrelated", extensions::mojom::ManifestLocation::kInternal,
+                   /*include_extra_perms=*/false);
+
+  simple_override_confirmation::MarkPreExistingExtensions(*profile());
+  EXPECT_TRUE(profile()->GetPrefs()->GetBoolean(
+      kMarkedExistingSearchOverrideExtensions));
+  EXPECT_FALSE(simple_override_confirmation::IsSearchAckSuppressed(
+      *profile(), unrelated->id()));
+}
+
+// When extensions are disabled for a session (for example via command-line
+// flags or policy), saved user extensions are omitted from the loaded registry.
+// Verify the snapshot is deferred rather than latching completion on an empty
+// registry and permanently missing pre-existing extensions on the next launch.
+TEST_F(ExtensionSettingsOverriddenDialogUnitTest,
+       SimpleOverrideSnapshotDeferredWhenExtensionsDisabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(kSearchEngineUnconditionalDialog);
+
+  registrar()->set_extensions_enabled_for_test(false);
+  service()->Init();
+  EXPECT_FALSE(profile()->GetPrefs()->HasPrefPath(
+      kMarkedExistingSearchOverrideExtensions));
+  EXPECT_FALSE(profile()->GetPrefs()->GetBoolean(
+      kMarkedExistingSearchOverrideExtensions));
+
+  registrar()->set_extensions_enabled_for_test(true);
+  service()->OnInstalledExtensionsLoadedForTest();
+  EXPECT_TRUE(profile()->GetPrefs()->GetBoolean(
+      kMarkedExistingSearchOverrideExtensions));
+}
+
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+// Verifies that the one-time snapshot marks only pre-existing non-component,
+// default-search simple overrides (including temporarily disabled ones so they
+// stay exempt if re-enabled), leaves user acknowledgment untouched, and does
+// not mark extensions installed afterwards on subsequent runs.
+TEST_F(ExtensionSettingsOverriddenDialogUnitTest,
+       SimpleOverrideSnapshotMarksExistingSearchOverridesOnce) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(kSearchEngineUnconditionalDialog);
+
+  const extensions::Extension* first_enabled =
+      AddSearchOverrideExtension("first_enabled");
+  const extensions::Extension* first_disabled =
+      AddSearchOverrideExtension("first_disabled");
+  registrar()->DisableExtension(
+      first_disabled->id(), {extensions::disable_reason::DISABLE_USER_ACTION});
+  // Built-in component extensions are skipped so they do not accumulate
+  // unnecessary suppression prefs.
+  const extensions::Extension* component = AddSearchOverrideExtension(
+      "component", /*is_default=*/true, /*include_extra_perms=*/false,
+      extensions::mojom::ManifestLocation::kComponent);
+  const extensions::Extension* non_default =
+      AddSearchOverrideExtension("non_default", /*is_default=*/false);
+  const extensions::Extension* non_simple = AddSearchOverrideExtension(
+      "non_simple", /*is_default=*/true, /*include_extra_perms=*/true);
+  const extensions::Extension* unrelated =
+      AddExtension("unrelated", extensions::mojom::ManifestLocation::kInternal,
+                   /*include_extra_perms=*/false);
+
+  // Trigger the post-load hook directly because full startup initialization
+  // requires an empty registry.
+  service()->OnInstalledExtensionsLoadedForTest();
+  EXPECT_TRUE(profile()->GetPrefs()->GetBoolean(
+      kMarkedExistingSearchOverrideExtensions));
+  EXPECT_TRUE(simple_override_confirmation::IsSearchAckSuppressed(
+      *profile(), first_enabled->id()));
+  EXPECT_TRUE(simple_override_confirmation::IsSearchAckSuppressed(
+      *profile(), first_disabled->id()));
+  EXPECT_FALSE(IsExtensionAcknowledged(first_enabled->id()));
+  EXPECT_FALSE(simple_override_confirmation::IsSearchAckSuppressed(
+      *profile(), component->id()));
+  EXPECT_FALSE(simple_override_confirmation::IsSearchAckSuppressed(
+      *profile(), non_default->id()));
+  EXPECT_FALSE(simple_override_confirmation::IsSearchAckSuppressed(
+      *profile(), non_simple->id()));
+  EXPECT_FALSE(simple_override_confirmation::IsSearchAckSuppressed(
+      *profile(), unrelated->id()));
+
+  ExtensionSettingsOverriddenDialog first_controller(
+      CreateTestDialogParams(first_enabled->id()), *profile());
+  EXPECT_FALSE(first_controller.ShouldShow());
+
+  registrar()->EnableExtension(first_disabled->id());
+  ExtensionSettingsOverriddenDialog disabled_controller(
+      CreateTestDialogParams(first_disabled->id()), *profile());
+  EXPECT_FALSE(disabled_controller.ShouldShow());
+
+  // Extensions installed after the snapshot are not marked, even on subsequent
+  // runs.
+  const extensions::Extension* second = AddSearchOverrideExtension("second");
+  EXPECT_FALSE(simple_override_confirmation::IsSearchAckSuppressed(
+      *profile(), second->id()));
+  service()->OnInstalledExtensionsLoadedForTest();
+  EXPECT_FALSE(simple_override_confirmation::IsSearchAckSuppressed(
+      *profile(), second->id()));
+  EXPECT_TRUE(simple_override_confirmation::IsSearchAckSuppressed(
+      *profile(), first_enabled->id()));
+
+  ExtensionSettingsOverriddenDialog second_controller(
+      CreateTestDialogParams(second->id()), *profile());
+  EXPECT_TRUE(second_controller.ShouldShow());
+}
+
+// Verifies the feature rollback edge case: disabling the feature clears the
+// profile completion flag while leaving existing per-extension suppression
+// flags intact, so re-enabling retains earlier exemptions and also covers
+// extensions installed while the feature was off.
+TEST_F(ExtensionSettingsOverriddenDialogUnitTest,
+       SimpleOverrideSnapshotReRunsAfterRollback) {
+  const extensions::Extension* pre_rollback =
+      AddSearchOverrideExtension("pre_rollback");
+
+  {
+    base::test::ScopedFeatureList enabled;
+    enabled.InitAndEnableFeature(kSearchEngineUnconditionalDialog);
+    service()->OnInstalledExtensionsLoadedForTest();
+    EXPECT_TRUE(profile()->GetPrefs()->GetBoolean(
+        kMarkedExistingSearchOverrideExtensions));
+    EXPECT_TRUE(simple_override_confirmation::IsSearchAckSuppressed(
+        *profile(), pre_rollback->id()));
+  }
+
+  {
+    base::test::ScopedFeatureList disabled;
+    disabled.InitAndDisableFeature(kSearchEngineUnconditionalDialog);
+    service()->OnInstalledExtensionsLoadedForTest();
+    EXPECT_FALSE(profile()->GetPrefs()->GetBoolean(
+        kMarkedExistingSearchOverrideExtensions));
+    EXPECT_TRUE(simple_override_confirmation::IsSearchAckSuppressed(
+        *profile(), pre_rollback->id()));
+  }
+
+  const extensions::Extension* interim = AddSearchOverrideExtension("interim");
+
+  base::test::ScopedFeatureList re_enabled;
+  re_enabled.InitAndEnableFeature(kSearchEngineUnconditionalDialog);
+  service()->OnInstalledExtensionsLoadedForTest();
+  EXPECT_TRUE(profile()->GetPrefs()->GetBoolean(
+      kMarkedExistingSearchOverrideExtensions));
+  EXPECT_TRUE(simple_override_confirmation::IsSearchAckSuppressed(
+      *profile(), pre_rollback->id()));
+  EXPECT_TRUE(simple_override_confirmation::IsSearchAckSuppressed(
+      *profile(), interim->id()));
+
+  ExtensionSettingsOverriddenDialog pre_rollback_controller(
+      CreateTestDialogParams(pre_rollback->id()), *profile());
+  EXPECT_FALSE(pre_rollback_controller.ShouldShow());
+
+  ExtensionSettingsOverriddenDialog interim_controller(
+      CreateTestDialogParams(interim->id()), *profile());
+  EXPECT_FALSE(interim_controller.ShouldShow());
+}
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
 
 TEST_F(ExtensionSettingsOverriddenDialogUnitTest,
        RecordsSearchOverrideStackWhenShown) {
@@ -439,4 +647,48 @@ TEST_F(ExtensionSettingsOverriddenDialogUnitTest,
                   .GetTotalCountsForPrefix("Extensions.SettingsOverridden."
                                            "SearchOverriddenDialogResult.")
                   .empty());
+}
+
+TEST_F(ExtensionSettingsOverriddenDialogUnitTest,
+       ExplicitChoiceDialogLimitsToOneActiveDialogAtATime) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(
+      extensions_features::kSearchEngineExplicitChoiceDialog);
+
+  const extensions::Extension* extension_one = AddExtension("one");
+  const extensions::Extension* extension_two = AddExtension("two");
+
+  auto create_explicit_choice_params = [](const extensions::ExtensionId& id) {
+    ExtensionSettingsOverriddenDialog::Params params =
+        CreateTestDialogParams(id);
+    params.content.previous_setting.emplace();
+    params.content.new_setting.emplace();
+    return params;
+  };
+
+  ExtensionSettingsOverriddenDialog first_dialog(
+      create_explicit_choice_params(extension_one->id()), *profile());
+  EXPECT_TRUE(first_dialog.ShouldShow());
+  first_dialog.OnDialogWillBeShown();
+
+  // While an explicit-choice dialog is open, a second one is blocked, while
+  // non-explicit-choice dialogs remain unaffected.
+  ExtensionSettingsOverriddenDialog second_dialog(
+      create_explicit_choice_params(extension_two->id()), *profile());
+  EXPECT_FALSE(second_dialog.ShouldShow());
+  ExtensionSettingsOverriddenDialog other_dialog(
+      CreateTestDialogParams(extension_two->id()), *profile());
+  EXPECT_TRUE(other_dialog.ShouldShow());
+
+  // Closing the first dialog releases the lock before running the result
+  // callback so a follow-up dialog can show immediately.
+  bool callback_ran = false;
+  first_dialog.SetDialogResultCallback(
+      base::BindLambdaForTesting([&](DialogResult) {
+        callback_ran = true;
+        EXPECT_TRUE(second_dialog.ShouldShow());
+      }));
+  first_dialog.HandleDialogResult(DialogResult::kDialogDismissed);
+  EXPECT_TRUE(callback_ran);
+  EXPECT_TRUE(second_dialog.ShouldShow());
 }

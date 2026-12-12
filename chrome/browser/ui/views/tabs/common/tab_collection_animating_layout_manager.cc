@@ -22,7 +22,6 @@
 #include "ui/views/view.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/view_utils.h"
-#include "ui/views/widget/widget.h"
 
 DEFINE_UI_CLASS_PROPERTY_TYPE(
     TabCollectionAnimatingLayoutManager::SourceLayoutInfo*)
@@ -171,6 +170,7 @@ void TabCollectionAnimatingLayoutManager::AnimationCoordinator::
     animation_.Reset(1.0);
     starting_offset_ = 0.0;
     current_offset_ = 1.0;
+    NotifyAnimationStateChanged(false);
   }
 }
 
@@ -205,6 +205,10 @@ void TabCollectionAnimatingLayoutManager::AnimationCoordinator::
     animation_.Reset(0.0);
     animation_.SetSlideDuration(
         gfx::Animation::RichAnimationDuration(base::Milliseconds(200)));
+    // Notify before `Show()`: under reduced motion `Show()` ends synchronously
+    // and notifies `false`, so notifying after would leave
+    // `last_notified_animating_state_` stuck at `true`.
+    NotifyAnimationStateChanged(true);
     animation_.Show();
   } else {
     // We are still early in the animation. Simply update the starting offset
@@ -218,6 +222,8 @@ void TabCollectionAnimatingLayoutManager::AnimationCoordinator::
       }
     }
     if (!animation_.is_animating()) {
+      // Notify before `Show()` for the same reduced-motion ordering reason.
+      NotifyAnimationStateChanged(true);
       animation_.Show();
     }
   }
@@ -235,12 +241,104 @@ void TabCollectionAnimatingLayoutManager::AnimationCoordinator::StopAnimation(
     current_offset_ = 1.0;
   }
   manager->OnAnimationEnded();
+  if (!HasAnimatingManagers()) {
+    NotifyAnimationStateChanged(false);
+  }
 }
 
 void TabCollectionAnimatingLayoutManager::AnimationCoordinator::
     StopAllAnimationsForTesting() {
   animation_.Reset(1.0);
   AnimationEnded(nullptr);
+}
+
+void TabCollectionAnimatingLayoutManager::AnimationCoordinator::
+    CancelAllAnimations() {
+  animation_.Reset(1.0);
+  starting_offset_ = 0.0;
+  current_offset_ = 1.0;
+
+  // Snapshot `managers_` because removing pending-delete views below can
+  // destroy nested managers and mutate `managers_`.
+  absl::InlinedVector<TabCollectionAnimatingLayoutManager*, 8> manager_snapshot(
+      managers_.begin(), managers_.end());
+  // Suppress target recalculations on every manager before ending animations
+  // or removing views so callbacks cannot trigger cascading work.
+  for (TabCollectionAnimatingLayoutManager* manager : manager_snapshot) {
+    manager->suppress_recalculate_target_ = true;
+  }
+
+  for (TabCollectionAnimatingLayoutManager* manager : manager_snapshot) {
+    if (!std::ranges::contains(managers_, manager)) {
+      continue;
+    }
+    const bool was_animating = std::exchange(manager->is_animating_, false);
+    manager->ClearLayoutCaches();
+    if (!manager->host_view()) {
+      continue;
+    }
+    // Clear metadata and notify delegates even when stopping mid-animation so
+    // layers are released and collapsed groups hide their children if close-all
+    // is canceled.
+    manager->ClearViewAnimationMetadata();
+    if (was_animating) {
+      manager->delegate_->OnAnimationEnded();
+    }
+    if (!std::ranges::contains(managers_, manager) || !manager->host_view()) {
+      continue;
+    }
+    manager->RemoveNonAnimatingPendingDeleteViews();
+  }
+
+  for (TabCollectionAnimatingLayoutManager* manager : manager_snapshot) {
+    if (std::ranges::contains(managers_, manager)) {
+      manager->suppress_recalculate_target_ = false;
+    }
+  }
+
+  NotifyAnimationStateChanged(false);
+}
+
+void TabCollectionAnimatingLayoutManager::AnimationCoordinator::
+    InvalidateAllManagers() {
+  absl::InlinedVector<TabCollectionAnimatingLayoutManager*, 8> manager_snapshot(
+      managers_.begin(), managers_.end());
+  // Suppress target recalculations on all managers while invalidating nested
+  // managers so their `needs_layout_` flags and layout caches are cleared
+  // without triggering redundant target recalculations via parent invalidation.
+  for (TabCollectionAnimatingLayoutManager* manager : manager_snapshot) {
+    manager->suppress_recalculate_target_ = true;
+  }
+
+  for (TabCollectionAnimatingLayoutManager* manager : manager_snapshot) {
+    if (!std::ranges::contains(managers_, manager) || !manager->host_view()) {
+      continue;
+    }
+    if (GetTopLevelAnimatingLayoutManager(manager) != manager) {
+      manager->InvalidateHost(/*mark_layouts_changed=*/true);
+    }
+  }
+
+  for (TabCollectionAnimatingLayoutManager* manager : manager_snapshot) {
+    if (std::ranges::contains(managers_, manager)) {
+      manager->suppress_recalculate_target_ = false;
+    }
+  }
+
+  for (TabCollectionAnimatingLayoutManager* manager : manager_snapshot) {
+    if (!std::ranges::contains(managers_, manager) || !manager->host_view()) {
+      continue;
+    }
+    if (GetTopLevelAnimatingLayoutManager(manager) == manager) {
+      manager->InvalidateHost(/*mark_layouts_changed=*/true);
+    }
+  }
+}
+
+base::CallbackListSubscription TabCollectionAnimatingLayoutManager::
+    AnimationCoordinator::RegisterOnAnimationStateChangedCallback(
+        AnimationStateChangedCallback callback) {
+  return on_animation_state_changed_callbacks_.Add(std::move(callback));
 }
 
 double
@@ -281,12 +379,24 @@ void TabCollectionAnimatingLayoutManager::AnimationCoordinator::AnimationEnded(
       manager->OnAnimationEnded();
     }
   }
+  if (!HasAnimatingManagers()) {
+    NotifyAnimationStateChanged(false);
+  }
 }
 
 bool TabCollectionAnimatingLayoutManager::AnimationCoordinator::
     HasAnimatingManagers() const {
   return std::ranges::any_of(
       managers_, &TabCollectionAnimatingLayoutManager::is_animating);
+}
+
+void TabCollectionAnimatingLayoutManager::AnimationCoordinator::
+    NotifyAnimationStateChanged(bool is_animating) {
+  if (last_notified_animating_state_ == is_animating) {
+    return;
+  }
+  last_notified_animating_state_ = is_animating;
+  on_animation_state_changed_callbacks_.Notify(is_animating);
 }
 
 TabCollectionAnimatingLayoutManager::TabCollectionAnimatingLayoutManager(
@@ -313,8 +423,9 @@ TabCollectionAnimatingLayoutManager::~TabCollectionAnimatingLayoutManager() {
 bool TabCollectionAnimatingLayoutManager::OnViewAdded(views::View* host,
                                                       views::View* view) {
   // Do not attempt to animate opacity for views reparented from another
-  // collection.
-  if (!view->GetProperty(kPreviousCollectionBounds) &&
+  // collection or while layout is suppressed.
+  if (!controller_->ShouldSuppressLayout() &&
+      !view->GetProperty(kPreviousCollectionBounds) &&
       !controller_->IsViewDragging(*view) &&
       delegate_->ShouldAnimateOpacityForAddAndRemove(*view)) {
     // Added views should animate opacity from invisible to fully opaque.
@@ -416,7 +527,7 @@ int TabCollectionAnimatingLayoutManager::GetPreferredHeightForWidth(
 
 void TabCollectionAnimatingLayoutManager::OnLayoutChanged() {
   LayoutManagerBase::OnLayoutChanged();
-  if (suppress_recalculate_target_ ||
+  if (suppress_recalculate_target_ || controller_->ShouldSuppressLayout() ||
       GetTopLevelAnimatingLayoutManager(this) != this) {
     // `View::InvalidateLayout()` always bubbles up to `parent()`, whose own
     // `OnLayoutChanged()` will trigger the single top-down
@@ -474,6 +585,9 @@ TabCollectionAnimatingLayoutManager::CalculateProposedLayout(
 }
 
 void TabCollectionAnimatingLayoutManager::LayoutImpl() {
+  if (controller_->ShouldSuppressLayout()) {
+    return;
+  }
   // Recalculate the target layout if the available size bounds changed (e.g.
   // when the host or parent container is resized without invalidating layout).
   if (GetAvailableHostSize() != last_target_size_bounds_) {
@@ -496,6 +610,9 @@ void TabCollectionAnimatingLayoutManager::LayoutImpl() {
 void TabCollectionAnimatingLayoutManager::OnInstalled(views::View* host) {
   LayoutManagerBase::OnInstalled(host);
   host->SetProperty(kHasAnimatingLayoutManagerKey, true);
+  if (controller_->ShouldSuppressLayout()) {
+    return;
+  }
   RecalculateTarget();
 }
 
@@ -684,6 +801,8 @@ bool TabCollectionAnimatingLayoutManager::RecalculateTarget() {
     return false;
   }
 
+  controller_->InvalidateHoverState();
+
   // Animating bounds along the cross-axis is not supported and layout should
   // immediately snap to target for cross-axis bounds changes.
   const bool cross_axis_changed =
@@ -693,8 +812,12 @@ bool TabCollectionAnimatingLayoutManager::RecalculateTarget() {
   const bool started_in_current_turn =
       is_animating_ && animation_coordinator_->current_offset() ==
                            animation_coordinator_->starting_offset();
+  // Snap immediately if this host view itself is being dragged. This is only
+  // for dragged tab groups, which collapse on drag start under
+  // `features::kCollapseTabGroupDuringDrag` while `ShouldAnimateLayout()`
+  // remains true for non-dragged sibling views.
   if ((!controller_->ShouldAnimateLayout() && !started_in_current_turn) ||
-      cross_axis_changed) {
+      controller_->IsViewDragging(*host_view()) || cross_axis_changed) {
     current_layout_ = new_target;
     SetStartingLayout(new_target);
     SetTargetLayout(new_target);
@@ -734,6 +857,10 @@ void TabCollectionAnimatingLayoutManager::AnimateAndDestroyChildView(
     views::View* child_view) {
   CHECK(std::ranges::contains(host_view()->children(), child_view),
         base::NotFatalUntil::M162);
+  if (controller_->ShouldSuppressLayout()) {
+    host_view()->RemoveChildViewT(child_view);
+    return;
+  }
   child_view->SetCanProcessEventsWithinSubtree(false);
   child_view->SetFocusBehavior(views::View::FocusBehavior::NEVER);
   child_view->SetProperty(kPendingDeletion, true);
@@ -753,7 +880,10 @@ void TabCollectionAnimatingLayoutManager::AnimateAndReparentView(
   // Ensure `kPreviousCollectionBounds` metadata is set before adding
   // `view_to_reparent` to ensure view-added lifecycle hooks have the necessary
   // information to determine whether the view was reparented or newly-added.
-  if (!controller_->IsViewDragging(*view_to_reparent) &&
+  // Skip layer allocation and bounds conversion while layout is suppressed
+  // (e.g. split tabs unsplitting during close-all).
+  if (!controller_->ShouldSuppressLayout() &&
+      !controller_->IsViewDragging(*view_to_reparent) &&
       !previous_bounds_in_screen.IsEmpty()) {
     AcquireLayoutAnimationLayer(view_to_reparent.get());
     const views::View* top_host = GetTopLevelAnimatingHostView(host_view());
@@ -1137,19 +1267,9 @@ void TabCollectionAnimatingLayoutManager::
   }
 
   // Remove any pending delete views no longer in `starting_layout_`.
-  int removed_child_count = 0;
   for (auto& [child, should_remove] : pending_delete_child_view_map) {
     if (should_remove) {
       host_view()->RemoveChildViewT(child);
-      removed_child_count++;
-    }
-  }
-
-  // Dispatch synthesized mouse move event using the current mouse location
-  // to refresh hover status.
-  if (removed_child_count > 0) {
-    if (views::Widget* widget = host_view()->GetWidget()) {
-      widget->SynthesizeMouseMoveEvent();
     }
   }
 }
@@ -1158,6 +1278,18 @@ void TabCollectionAnimatingLayoutManager::ClearViewAnimationMetadata() {
   for (views::View* child_view : host_view()->children()) {
     ClearViewAnimationMetadataForView(child_view);
   }
+}
+
+void TabCollectionAnimatingLayoutManager::ClearLayoutCaches() {
+  starting_layout_ = views::ProposedLayout();
+  target_layout_ = views::ProposedLayout();
+  current_layout_ = views::ProposedLayout();
+  start_view_layout_map_.clear();
+  target_view_layout_map_.clear();
+  adding_views_start_x_.reset();
+  closing_views_target_x_.reset();
+  last_target_size_bounds_ = views::SizeBounds();
+  current_layout_content_size_ = 0;
 }
 
 void TabCollectionAnimatingLayoutManager::ClearViewAnimationMetadataForView(

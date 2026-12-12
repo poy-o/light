@@ -65,6 +65,8 @@ class FakeDownloadItem : public download::DownloadItem {
   DownloadCreationType GetDownloadCreationType() const override;
   ::network::mojom::CredentialsMode GetCredentialsMode() const override;
   ::network::mojom::RequestMode GetFetchRequestMode() const override;
+  void SetFetchRequestMode(
+      ::network::mojom::RequestMode fetch_request_mode) override;
   const std::optional<net::IsolationInfo>& GetIsolationInfo() const override;
   bool IsDone() const override;
   const std::string& GetETag() const override;
@@ -152,6 +154,7 @@ class FakeDownloadItem : public download::DownloadItem {
   void SetURL(const GURL& url);
   void SetUrlChain(const std::vector<GURL>& url_chain);
   void SetTargetFilePath(const base::FilePath& file_path);
+  void SetForcedFilePath(const base::FilePath& file_path);
   void SetFileExternallyRemoved(bool is_file_externally_removed);
   void SetStartTime(base::Time start_time);
   void SetEndTime(base::Time end_time);
@@ -177,7 +180,6 @@ class FakeDownloadItem : public download::DownloadItem {
   void SetDangerType(download::DownloadDangerType danger_type);
   void SetInsecureDownloadStatus(
       download::DownloadItem::InsecureDownloadStatus insecure_download_status);
-  void SetFetchRequestMode(::network::mojom::RequestMode fetch_request_mode);
 
  private:
   base::ObserverList<Observer> observers_;
@@ -186,6 +188,7 @@ class FakeDownloadItem : public download::DownloadItem {
   GURL url_;
   std::vector<GURL> url_chain_;
   base::FilePath file_path_;
+  base::FilePath forced_file_path_;
   bool is_file_externally_removed_ = false;
   bool removed_ = false;
   base::Time start_time_;

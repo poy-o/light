@@ -7,18 +7,24 @@
 #include <memory>
 #include <utility>
 
+#include "base/check_deref.h"
 #include "base/feature_list.h"
 #include "base/notreached.h"
 #include "build/build_config.h"
 #include "chrome/browser/ttc/core/features.h"
 #include "chrome/browser/ttc/core/hold_to_speak_controller.h"
+#include "chrome/browser/ttc/core/hotl/hotl_sound_player.h"
 #include "chrome/browser/ttc/core/overlay_controller.h"
-#include "chrome/browser/ttc/core/session_controller.h"
 #include "chrome/browser/ttc/core/session_view_delegate.h"
+#include "chrome/browser/ttc/core/warning_codes.h"
+#include "chrome/browser/ui/actions/chrome_action_id.h"
 #include "chrome/browser/ui/toasts/api/toast_id.h"
 #include "chrome/browser/ui/toasts/toast_controller.h"
+#include "chrome/browser/ui/toolbar/pinned_toolbar/pinned_toolbar_actions_model.h"
 #include "chrome/browser/voice/hotkeys/application_hotkey_registration_delegate.h"
-#include "components/actor/core/actor_features.h"
+#include "components/actor/core/journal_details_builder.h"
+#include "components/ttc/app/public/session_journal.h"
+#include "content/public/browser/web_contents.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "ash/constants/ash_features.h"
@@ -56,12 +62,14 @@ ToastId GetToastIdForError(ErrorCode error) {
   NOTREACHED();
 }
 
-ToastId GetToastIdForSpeakerVolumeWarning(SpeakerVolumeWarning warning) {
+ToastId GetToastIdForWarning(WarningCode warning) {
   switch (warning) {
-    case SpeakerVolumeWarning::kMuted:
+    case WarningCode::kSpeakerMuted:
       return ToastId::kTtcSpeakerMuted;
-    case SpeakerVolumeWarning::kLow:
+    case WarningCode::kSpeakerVolumeLow:
       return ToastId::kTtcSpeakerVolumeLow;
+    case WarningCode::kPageRestricted:
+      return ToastId::kTtcPageRestricted;
   }
   NOTREACHED();
 }
@@ -88,6 +96,10 @@ void SessionViewImpl::OnError(ErrorCode error) {
   ShowToast(GetToastIdForError(error));
 }
 
+void SessionViewImpl::OnWarning(WarningCode warning) {
+  ShowToast(GetToastIdForWarning(warning));
+}
+
 void SessionViewImpl::OnUserAudioLevelUpdate(float audio_level) {
   audio_level_callbacks_.Notify(audio_level);
 }
@@ -112,15 +124,32 @@ void SessionViewImpl::OnSystemMicMuteChanged(bool muted, bool at_stream_start) {
   ShowToast(ToastId::kTtcMicrophoneMuted);
 }
 
-void SessionViewImpl::OnSpeakerVolumeWarning(SpeakerVolumeWarning warning) {
-  ShowToast(GetToastIdForSpeakerVolumeWarning(warning));
-}
-
 void SessionViewImpl::OnPointerLocationsReported(
     base::span<const gfx::Point> points) {
-  if (actor::kActorGetPointerToolShowMark.Get()) {
-    overlay_controller_->ShowPointerMarks(points);
+  // `points` are relative to these contents.
+  if (content::WebContents* contents =
+          delegate().GetVoiceFocusedWebContents()) {
+    overlay_controller_->ShowPointerMarks(*contents, points);
   }
+}
+
+void SessionViewImpl::OnHotlConfirmationRequested(
+    const HotlConfirmationArgs& args) {
+  const bool shown = overlay_controller_->ShowConfirmation(args);
+  delegate().GetJournal().Log(
+      "TtcHotlPromptShown",
+      actor::JournalDetailsBuilder().Add("shown", shown).Build());
+  if (shown) {
+    PlayHotlAttentionChime();
+    delegate().GetJournal().Log("TtcHotlChimePlayed", {});
+  } else {
+    delegate().AnswerHotlConfirmationAsync(/*approved=*/false);
+  }
+}
+
+void SessionViewImpl::OnHotlConfirmationEnded() {
+  overlay_controller_->HideConfirmation();
+  delegate().GetJournal().Log("TtcHotlPromptHidden", {});
 }
 
 void SessionViewImpl::EndSessionAsync() {
@@ -146,6 +175,16 @@ void SessionViewImpl::SaveDebugTrace() {
 
 void SessionViewImpl::AnswerHotlConfirmationAsync(bool approved) {
   delegate().AnswerHotlConfirmationAsync(approved);
+}
+
+bool SessionViewImpl::IsPinnedToToolbar() const {
+  return CHECK_DEREF(PinnedToolbarActionsModel::Get(delegate().GetProfile()))
+      .Contains(kActionTtcToolbar);
+}
+
+void SessionViewImpl::SetPinnedToToolbar(bool pinned) {
+  CHECK_DEREF(PinnedToolbarActionsModel::Get(delegate().GetProfile()))
+      .UpdatePinnedState(kActionTtcToolbar, pinned);
 }
 
 void SessionViewImpl::OnUiStateChanged(UiState state) {

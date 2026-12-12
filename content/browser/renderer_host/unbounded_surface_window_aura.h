@@ -60,6 +60,7 @@ class UnboundedSurfaceWindowAura : public UnboundedSurfaceWindow,
       override;
 
   gfx::Rect GetBounds() const override;
+  bool HasActiveTouch() const override;
   void CopyFromSurface(
       const gfx::Rect& src_subrect,
       const gfx::Size& dst_size,
@@ -102,8 +103,7 @@ class UnboundedSurfaceWindowAura : public UnboundedSurfaceWindow,
                          aura::Window* lost_active) override;
 
   // viz::HostFrameSinkClient overrides:
-  void OnFirstSurfaceActivation(const viz::SurfaceInfo& surface_info) override {
-  }
+  void OnFirstSurfaceActivation(const viz::SurfaceInfo& surface_info) override;
   void OnFrameTokenChanged(uint32_t frame_token,
                            base::TimeTicks activation_time) override {}
 
@@ -130,7 +130,6 @@ class UnboundedSurfaceWindowAura : public UnboundedSurfaceWindow,
   viz::ParentLocalSurfaceIdAllocator local_surface_id_allocator_;
   std::unique_ptr<aura::Window> window_;
   raw_ptr<aura::Window> root_window_ = nullptr;
-  gfx::Size last_surface_size_;
   float last_device_scale_factor_ = 0.0f;
   ui::MotionEventAura pointer_state_;
   std::unique_ptr<DebugBorderDelegate> debug_border_delegate_;

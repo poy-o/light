@@ -100,10 +100,53 @@ ScrollJankV4Result ScrollJankV4Decider::DecideJankForFrameWithScrollUpdates(
 
   auto [vsync_interval, vsync_interval_type] =
       [&]() -> std::pair<base::TimeDelta, VsyncIntervalType> {
-    if (prev_frame_data_.has_value() &&
-        prev_frame_data_->deadline_derived_interval.has_value()) {
-      return {*prev_frame_data_->deadline_derived_interval,
-              VsyncIntervalType::kPreviousDeadlineDerived};
+    static constexpr std::optional<base::TimeDelta> kNoInterval = std::nullopt;
+    const std::optional<base::TimeDelta>& prev_interval =
+        prev_frame_data_.has_value()
+            ? prev_frame_data_->deadline_derived_interval
+            : kNoInterval;
+    const std::optional<base::TimeDelta>& cur_interval =
+        args.deadline_derived_interval;
+    if (cur_interval.has_value()) {
+      if (prev_interval.has_value()) {
+        // Take the larger of the previous and current frames' deadline-derived
+        // VSync intervals (`viz::BeginFrameArgs::deadline_derived_interval`,
+        // denoted `DDI(V)` for VSync `V`). Consider two consecutive frames F2
+        // and F3 whose production started at VSyncs V2 and V3 across a refresh
+        // rate change:
+        //
+        //   * Refresh rate decrease:
+        //
+        //       ... [V1]  N ms [V2] 2N ms [V3] 2N ms [V4] ...
+        //
+        //     V2's frame timelines may not yet reflect the slower refresh rate
+        //     (so DDI(V2) = N ms while DDI(V3) = 2N ms); evaluating F3 against
+        //     DDI(V2) alone would falsely flag a missed VSync across the 2N ms
+        //     gap between V2 and V3.
+        //
+        //   * Refresh rate increase:
+        //
+        //       ... [V1] 2N ms [V2] 2N ms [V3]  N ms [V4] ...
+        //
+        //     DDI(V2) = 2N ms while DDI(V3) = N ms; evaluating F3 against
+        //     DDI(V3) alone would falsely flag a missed VSync across the final
+        //     2N ms gap between V2 and V3.
+        //
+        // Taking max(DDI(V2), DDI(V3)) = 2N ms handles both cases.
+        if (*prev_interval > *cur_interval) {
+          return {*prev_interval,
+                  VsyncIntervalType::kBothDeadlineDerivedPreviousGreater};
+        }
+        if (*cur_interval > *prev_interval) {
+          return {*cur_interval,
+                  VsyncIntervalType::kBothDeadlineDerivedCurrentGreater};
+        }
+        return {*prev_interval, VsyncIntervalType::kBothDeadlineDerivedEqual};
+      }
+      return {*cur_interval, VsyncIntervalType::kCurrentDeadlineDerived};
+    }
+    if (prev_interval.has_value()) {
+      return {*prev_interval, VsyncIntervalType::kPreviousDeadlineDerived};
     }
     return {args.interval, VsyncIntervalType::kCurrentOsProvided};
   }();
@@ -194,7 +237,7 @@ ScrollJankV4Result ScrollJankV4Decider::DecideJankForFrameWithScrollUpdates(
   // Finally, update internal state for the next iteration.
   prev_frame_data_ = {
       .has_inertial_input = updates.real().has_value()
-                                ? updates.real()->has_inertial_input
+                                ? updates.real()->has_inertial_input()
                                 : updates.synthetic()->has_inertial_input,
       .most_recent_real_frame_velocity =
           [&]() {
@@ -207,7 +250,7 @@ ScrollJankV4Result ScrollJankV4Decider::DecideJankForFrameWithScrollUpdates(
           }(),
       .last_input_generation_ts = [&]() -> std::optional<base::TimeTicks> {
         if (updates.real().has_value()) {
-          return updates.real()->last_input_generation_ts;
+          return updates.real()->last_input_generation_ts();
         }
         if (!prev_frame_data_.has_value() ||
             !prev_frame_data_->last_input_generation_ts.has_value() ||
@@ -264,14 +307,15 @@ bool ScrollJankV4Decider::IsValidFrame(
     }
 
     if (updates.real().has_value() &&
-        updates.real()->last_input_generation_ts >= presentation_ts) {
-      // TODO(crbug.com/40913586): Investigate when these edge cases can be
-      // triggered in field and web tests. We have already seen this triggered
-      // in field, and some web tests where an event with null(0) timestamp gets
-      // coalesced with a "normal" inputs.
+        updates.real()->last_input_generation_ts() >= presentation_ts) {
+      // Input generation timestamps can occasionally be at or after
+      // presentation in the field due to OS/display clock skew or fallback
+      // presentation timestamps.
       return false;
     }
 
+    // Note: We don't use `else if` because `updates` might contain both real
+    // and synthetic scroll updates.
     if (updates.synthetic().has_value() &&
         updates.synthetic()->first_input_begin_frame_ts >= presentation_ts) {
       return false;
@@ -279,8 +323,11 @@ bool ScrollJankV4Decider::IsValidFrame(
   }
 
   if (updates.real().has_value() &&
-      updates.real()->first_input_generation_ts >
-          updates.real()->last_input_generation_ts) {
+      updates.real()->first_input_generation_ts() >
+          updates.real()->last_input_generation_ts()) {
+    // TODO(crbug.com/464210135): Remove this early-out once the `CHECK_LE` in
+    // `ScrollJankV4Frame::Stage::ScrollUpdates::Real`'s constructor becomes
+    // fatal in M163.
     return false;
   }
 
@@ -308,10 +355,11 @@ ScrollJankV4Decider::GetScrollVelocity(
     const ScrollUpdates::Real& real_updates) {
   static const double kFastScrollContinuityThreshold =
       features::kScrollJankV4MetricFastScrollContinuityThreshold.Get();
-  if (real_updates.total_raw_delta_pixels >= kFastScrollContinuityThreshold) {
+  if (real_updates.total_raw_delta_pixels() >= kFastScrollContinuityThreshold) {
     return RealScrollVelocityType::kFastPositive;
   }
-  if (real_updates.total_raw_delta_pixels <= -kFastScrollContinuityThreshold) {
+  if (real_updates.total_raw_delta_pixels() <=
+      -kFastScrollContinuityThreshold) {
     return RealScrollVelocityType::kFastNegative;
   }
   return RealScrollVelocityType::kSlow;
@@ -322,8 +370,9 @@ bool ScrollJankV4Decider::IsSufficientlyFastFling(
     const ScrollUpdates::Real& real_updates) {
   static const double kFlingContinuityThreshold =
       features::kScrollJankV4MetricFlingContinuityThreshold.Get();
-  return real_updates.max_abs_inertial_raw_delta_pixels >=
-         kFlingContinuityThreshold;
+  return real_updates.max_abs_inertial_raw_delta_pixels().has_value() &&
+         *real_updates.max_abs_inertial_raw_delta_pixels() >=
+             kFlingContinuityThreshold;
 }
 
 // static
@@ -484,7 +533,7 @@ ScrollJankV4Decider::CalculateRunningDeliveryCutoff(
   if (damaging_frame && updates.real().has_value()) {
     base::TimeDelta cur_delivery_cutoff =
         damaging_frame->presentation_ts -
-        updates.real()->last_input_generation_ts;
+        updates.real()->last_input_generation_ts();
     result.current_delivery_cutoff = cur_delivery_cutoff;
     return discounted_prev_delivery_cutoff.has_value()
                ? std::min(*discounted_prev_delivery_cutoff, cur_delivery_cutoff)
@@ -515,11 +564,11 @@ ScrollJankV4Result::FirstScrollUpdate ScrollJankV4Decider::GetFirstScrollUpdate(
   }();
   if (updates.real().has_value() &&
       (!extrapolated_first_synthetic_input_generation_ts.has_value() ||
-       updates.real()->first_input_generation_ts <=
+       updates.real()->first_input_generation_ts() <=
            *extrapolated_first_synthetic_input_generation_ts)) {
     return ScrollJankV4Result::RealFirstScrollUpdate{
         .actual_input_generation_ts =
-            updates.real()->first_input_generation_ts};
+            updates.real()->first_input_generation_ts()};
   }
   return ScrollJankV4Result::SyntheticFirstScrollUpdate{
       .extrapolated_input_generation_ts =

@@ -13,7 +13,6 @@ import type {BrowserApi} from './browser_api.js';
 import type {ExtendedKeyEvent} from './constants.js';
 import {FittingType} from './constants.js';
 import type {MessageData, PrintPreviewParams} from './controller.js';
-import {PluginController} from './controller.js';
 import type {ViewerPageIndicatorElement} from './elements/viewer_page_indicator.js';
 import type {ViewerZoomToolbarElement} from './elements/viewer_zoom_toolbar.js';
 import {convertDocumentDimensionsMessage, convertLoadProgressMessage, convertSendKeyEventMessage} from './message_converter.js';
@@ -51,7 +50,6 @@ export class PdfViewerPrintElement extends PdfViewerBaseElement {
   private isPrintPreviewLoadingFinished_: boolean = false;
   private inPrintPreviewMode_: boolean = false;
   private dark_: boolean = false;
-  private pluginController_: PluginController = PluginController.getInstance();
   private toolbarManager_: ToolbarManager|null = null;
 
   getBackgroundColor() {
@@ -118,7 +116,7 @@ export class PdfViewerPrintElement extends PdfViewerBaseElement {
         break;  // Ensure escape falls through to the print-preview handler.
       case 'a':
         if (hasCtrlModifierOnly(e)) {
-          this.pluginController_.selectAll();
+          this.pluginController.selectAll();
           // Since we do selection ourselves.
           e.preventDefault();
         }
@@ -145,7 +143,7 @@ export class PdfViewerPrintElement extends PdfViewerBaseElement {
   }
 
   private setBackgroundColorForPrintPreview_() {
-    this.pluginController_.setBackgroundColor(
+    this.pluginController.setBackgroundColor(
         this.dark_ ? PRINT_PREVIEW_DARK_BACKGROUND_COLOR :
                      PRINT_PREVIEW_BACKGROUND_COLOR);
   }
@@ -187,15 +185,10 @@ export class PdfViewerPrintElement extends PdfViewerBaseElement {
     } else {
       pageIndicator.style.visibility = 'hidden';
     }
-
-    this.pluginController_.viewportChanged();
   }
 
-  override handleScriptingMessage(message: MessageEvent) {
-    if (super.handleScriptingMessage(message)) {
-      return true;
-    }
-
+  protected override handleAuthorizedScriptingMessage(message: MessageEvent):
+      boolean {
     if (this.handlePrintPreviewScriptingMessage_(message)) {
       return true;
     }
@@ -206,11 +199,11 @@ export class PdfViewerPrintElement extends PdfViewerBaseElement {
 
     switch (message.data.type.toString()) {
       case 'getSelectedText':
-        this.pluginController_.getSelectedText().then(
+        this.pluginController.getSelectedText().then(
             this.sendScriptingMessage.bind(this));
         break;
       case 'selectAll':
-        this.pluginController_.selectAll();
+        this.pluginController.selectAll();
         break;
       default:
         return false;
@@ -229,7 +222,7 @@ export class PdfViewerPrintElement extends PdfViewerBaseElement {
       case 'loadPreviewPage':
         const loadData =
             messageData as MessageData & {url: string, index: number};
-        this.pluginController_.loadPreviewPage(loadData.url, loadData.index);
+        this.pluginController.loadPreviewPage(loadData.url, loadData.index);
         return true;
       case 'resetPrintPreviewMode':
         const printPreviewData =
@@ -248,7 +241,7 @@ export class PdfViewerPrintElement extends PdfViewerBaseElement {
         this.lastViewportPosition = this.viewport.position;
         this.$.pageIndicator.pageLabels = printPreviewData.pageNumbers;
 
-        this.pluginController_.resetPrintPreviewMode(printPreviewData);
+        this.pluginController.resetPrintPreviewMode(printPreviewData);
         return true;
       case 'sendKeyEvent':
         const extendedKeyEvent = convertSendKeyEventMessage(message.data);
@@ -324,7 +317,7 @@ export class PdfViewerPrintElement extends PdfViewerBaseElement {
 
   /**
    * Handles a notification that print preview has loaded from the
-   * current controller.
+   * plugin controller.
    */
   private handlePrintPreviewLoaded_() {
     this.isPrintPreviewLoadingFinished_ = true;

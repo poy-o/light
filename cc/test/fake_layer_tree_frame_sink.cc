@@ -93,15 +93,18 @@ void FakeLayerTreeFrameSink::SubmitCompositorFrame(viz::CompositorFrame frame,
 void FakeLayerTreeFrameSink::DidNotProduceFrame(const viz::BeginFrameAck& ack,
                                                 FrameSkippedReason reason) {}
 
+void FakeLayerTreeFrameSink::SetLocalSurfaceId(
+    const viz::LocalSurfaceId& local_surface_id) {
+  local_surface_id_ = local_surface_id;
+}
+
 std::unique_ptr<LayerContext> FakeLayerTreeFrameSink::CreateLayerContext(
     LayerTreeHostImpl& host_impl) {
   return std::make_unique<FakeLayerContext>(&layer_context_updates_);
 }
 
 void FakeLayerTreeFrameSink::DidReceiveCompositorFrameAck() {
-  if (!base::FeatureList::IsEnabled(features::kNoCompositorFrameAcks)) {
-    client_->DidReceiveCompositorFrameAck();
-  }
+  client_->DidReceiveCompositorFrameAck();
 }
 
 void FakeLayerTreeFrameSink::ReturnResourcesHeldByParent() {

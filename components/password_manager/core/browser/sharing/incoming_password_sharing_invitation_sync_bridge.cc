@@ -51,7 +51,6 @@ void IncomingPasswordSharingInvitationSyncBridge::OnSyncStarting(
   CHECK(password_receiver_service_);
 }
 
-
 std::optional<syncer::ModelError>
 IncomingPasswordSharingInvitationSyncBridge::MergeFullSyncData(
     std::unique_ptr<syncer::MetadataChangeList> metadata_change_list,
@@ -107,9 +106,9 @@ std::unique_ptr<syncer::DataBatch>
 IncomingPasswordSharingInvitationSyncBridge::GetAllDataForDebugging() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
-  // There is no data stored locally, return an empty result.
-  // TODO(crbug.com/40268334): return at least sync metadata if available. This
-  // requires a storage key list.
+  // There is no data stored locally, return an empty result. Sync metadata is
+  // only kept transiently for tombstones of already processed invitations
+  // until their deletion is committed, so it is not exposed here either.
   return std::make_unique<syncer::MutableDataBatch>();
 }
 
@@ -155,7 +154,10 @@ sync_pb::EntitySpecifics IncomingPasswordSharingInvitationSyncBridge::
 bool IncomingPasswordSharingInvitationSyncBridge::IsEntityDataValid(
     const syncer::EntityData& entity_data) const {
   // Verify that the invitation has some basic correct fields. All the other
-  // fields related to password data is verified by PasswordReceiverService.
+  // fields related to password data are verified by `PasswordReceiverService`.
+  if (!entity_data.specifics.has_incoming_password_sharing_invitation()) {
+    return false;
+  }
   const sync_pb::IncomingPasswordSharingInvitationSpecifics& specifics =
       entity_data.specifics.incoming_password_sharing_invitation();
   return base::Uuid::ParseLowercase(specifics.guid()).is_valid() &&

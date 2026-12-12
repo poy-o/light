@@ -6,6 +6,7 @@ package org.chromium.chrome.browser.customtabs;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -17,8 +18,12 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import android.app.Application;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.ActivityInfo;
+import android.content.pm.ApplicationInfo;
 import android.os.Build;
 import android.view.ContextThemeWrapper;
 import android.view.View;
@@ -37,6 +42,7 @@ import org.mockito.junit.MockitoRule;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowApplication;
+import org.robolectric.shadows.ShadowPackageManager;
 
 import org.chromium.base.ContextUtils;
 import org.chromium.base.supplier.ObservableSuppliers;
@@ -45,6 +51,7 @@ import org.chromium.base.supplier.SupplierUtils;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ActivityTabProvider;
 import org.chromium.chrome.browser.IntentHandler;
@@ -54,8 +61,10 @@ import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntent
 import org.chromium.chrome.browser.browserservices.ui.controller.Verifier;
 import org.chromium.chrome.browser.commerce.ShoppingServiceFactory;
 import org.chromium.chrome.browser.commerce.ShoppingServiceFactoryJni;
+import org.chromium.chrome.browser.firstrun.FirstRunStatus;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.multiwindow.MultiWindowModeStateDispatcher;
+import org.chromium.chrome.browser.preferences.Pref;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.readaloud.ReadAloudController;
 import org.chromium.chrome.browser.segmentation_platform.ContextualPageActionController;
@@ -77,12 +86,18 @@ import org.chromium.components.commerce.core.CommerceFeatureUtilsJni;
 import org.chromium.components.commerce.core.ShoppingService;
 import org.chromium.components.power_bookmarks.PowerBookmarkMeta;
 import org.chromium.components.power_bookmarks.ShoppingSpecifics;
+import org.chromium.components.prefs.PrefService;
+import org.chromium.components.user_prefs.UserPrefs;
+import org.chromium.components.user_prefs.UserPrefsJni;
 import org.chromium.content_public.browser.NavigationController;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.ui.modelutil.MVCListAdapter;
+import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.url.GURL;
 
 import java.util.ArrayList;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
 
 /** Unit tests for {@link CustomTabAppMenuPropertiesDelegate}. */
 @RunWith(BaseRobolectricTestRunner.class)
@@ -100,6 +115,7 @@ public class CustomTabAppMenuPropertiesDelegateUnitTest {
     @Mock private TranslateBridge.Natives mTranslateBridgeJniMock;
     @Mock private ShoppingService mShoppingService;
     @Mock private ShoppingServiceFactory.Natives mShoppingServiceFactoryJniMock;
+    @Mock private UserPrefs.Natives mUserPrefsJniMock;
 
     @Mock private Verifier mVerifier;
 
@@ -112,16 +128,49 @@ public class CustomTabAppMenuPropertiesDelegateUnitTest {
 
     @Before
     public void setUp() {
+        UserPrefsJni.setInstanceForTesting(mUserPrefsJniMock);
+        when(mUserPrefsJniMock.get(any())).thenReturn(PrefService.createForTesting());
+        TabModel currentModel = mock(TabModel.class);
+        when(currentModel.getProfile()).thenReturn(mProfile);
+        when(mTabModelSelector.getCurrentModel()).thenReturn(currentModel);
         mActivityTabProvider.setForTesting(mTab);
         when(mTab.getUrl()).thenReturn(new GURL("https://google.com"));
         when(mTab.isNativePage()).thenReturn(false);
     }
 
-    private boolean isMenuItemPresent(MVCListAdapter.ModelList modelList, @IdRes int itemId) {
+    private static @Nullable PropertyModel findMenuItem(
+            MVCListAdapter.ModelList modelList, @IdRes int itemId) {
         for (MVCListAdapter.ListItem item : modelList) {
-            if (item.model.get(AppMenuItemProperties.MENU_ITEM_ID) == itemId) return true;
+            if (item.model.get(AppMenuItemProperties.MENU_ITEM_ID) == itemId) return item.model;
         }
-        return false;
+        return null;
+    }
+
+    /** Registers a share target activity that handles text/plain ACTION_SEND intents. */
+    private static void addShareTarget(ComponentName component, String label) throws Exception {
+        ShadowPackageManager packageManager =
+                Shadows.shadowOf(ContextUtils.getApplicationContext().getPackageManager());
+        ActivityInfo activityInfo = new ActivityInfo();
+        activityInfo.packageName = component.getPackageName();
+        activityInfo.name = component.getClassName();
+        activityInfo.nonLocalizedLabel = label;
+        activityInfo.applicationInfo = new ApplicationInfo();
+        activityInfo.applicationInfo.packageName = component.getPackageName();
+        packageManager.addOrUpdateActivity(activityInfo);
+        IntentFilter filter = new IntentFilter(Intent.ACTION_SEND);
+        filter.addDataType("text/plain");
+        packageManager.addIntentFilterForActivity(component, filter);
+    }
+
+    private static int findMenuItemIndex(MVCListAdapter.ModelList modelList, @IdRes int itemId) {
+        for (int i = 0; i < modelList.size(); i++) {
+            if (modelList.get(i).model.get(AppMenuItemProperties.MENU_ITEM_ID) == itemId) return i;
+        }
+        return -1;
+    }
+
+    private boolean isMenuItemPresent(MVCListAdapter.ModelList modelList, @IdRes int itemId) {
+        return findMenuItem(modelList, itemId) != null;
     }
 
     @Test
@@ -173,7 +222,8 @@ public class CustomTabAppMenuPropertiesDelegateUnitTest {
                         /* hasClientPackage= */ false,
                         /* pageZoomManager= */ null,
                         /* openInAppMenuItemProvider= */ null,
-                        /* webAppHeaderLayoutCoordinatorSupplier= */ () -> null);
+                        /* webAppHeaderLayoutCoordinatorSupplier= */ () -> null,
+                        /* showTabSwitcherSupplier= */ () -> false);
         MVCListAdapter.ModelList modelList = delegate.getMenuItems();
         assertTrue(isMenuItemPresent(modelList, R.id.enable_price_tracking_menu_id));
         assertFalse(isMenuItemPresent(modelList, R.id.disable_price_tracking_menu_id));
@@ -211,9 +261,54 @@ public class CustomTabAppMenuPropertiesDelegateUnitTest {
                         /* hasClientPackage= */ false,
                         /* pageZoomManager= */ null,
                         /* openInAppMenuItemProvider= */ null,
-                        /* webAppHeaderLayoutCoordinatorSupplier= */ () -> null);
+                        /* webAppHeaderLayoutCoordinatorSupplier= */ () -> null,
+                        /* showTabSwitcherSupplier= */ () -> false);
         MVCListAdapter.ModelList modelList = delegate.getMenuItems();
         assertTrue(isMenuItemPresent(modelList, R.id.price_insights_menu_id));
+    }
+
+    @Test
+    public void directShareButtonUsesCurrentModelProfile() throws Exception {
+        ComponentName regularApp = new ComponentName("test.package.regular", "test.Regular");
+        ComponentName incognitoApp = new ComponentName("test.package.incognito", "test.Incognito");
+        addShareTarget(regularApp, "Regular app");
+        addShareTarget(incognitoApp, "Incognito app");
+
+        // Give the regular and incognito profiles their own prefs with different last shared apps.
+        Profile incognitoProfile = mock(Profile.class);
+        PrefService regularPrefs = PrefService.createForTesting();
+        PrefService incognitoPrefs = PrefService.createForTesting();
+        when(mUserPrefsJniMock.get(mProfile)).thenReturn(regularPrefs);
+        when(mUserPrefsJniMock.get(incognitoProfile)).thenReturn(incognitoPrefs);
+        regularPrefs.setString(
+                Pref.SHARING_LAST_SHARED_COMPONENT_NAME, regularApp.flattenToString());
+        incognitoPrefs.setString(
+                Pref.SHARING_LAST_SHARED_COMPONENT_NAME, incognitoApp.flattenToString());
+
+        // The regular model is not the current one: an incognito tab is showing.
+        TabModel regularModel = mock(TabModel.class);
+        when(regularModel.getProfile()).thenReturn(mProfile);
+        TabModel incognitoModel = mock(TabModel.class);
+        when(incognitoModel.getProfile()).thenReturn(incognitoProfile);
+        when(mTabModelSelector.getModel(false)).thenReturn(regularModel);
+        when(mTabModelSelector.getCurrentModel()).thenReturn(incognitoModel);
+
+        var delegate = createPropertiesDelegate(CustomTabsUiType.DEFAULT);
+        PropertyModel shareItem = findMenuItem(delegate.getMenuItems(), R.id.share_menu_id);
+        assertNotNull(shareItem);
+        MVCListAdapter.ModelList directShare =
+                shareItem.get(AppMenuItemProperties.ADDITIONAL_ICONS);
+        assertNotNull(directShare);
+        assertEquals(
+                R.id.direct_share_menu_id,
+                directShare.get(0).model.get(AppMenuItemProperties.MENU_ITEM_ID));
+        assertTrue(
+                directShare
+                        .get(0)
+                        .model
+                        .get(AppMenuItemProperties.TITLE)
+                        .toString()
+                        .contains("Incognito app"));
     }
 
     @Test
@@ -245,7 +340,8 @@ public class CustomTabAppMenuPropertiesDelegateUnitTest {
                         /* hasClientPackage= */ false,
                         /* pageZoomManager= */ null,
                         /* openInAppMenuItemProvider= */ null,
-                        /* webAppHeaderLayoutCoordinatorSupplier= */ () -> null);
+                        /* webAppHeaderLayoutCoordinatorSupplier= */ () -> null,
+                        /* showTabSwitcherSupplier= */ () -> false);
         MVCListAdapter.ModelList modelList = delegate.getMenuItems();
 
         assertTrue(isMenuItemPresent(modelList, R.id.find_in_page_id));
@@ -287,7 +383,8 @@ public class CustomTabAppMenuPropertiesDelegateUnitTest {
                         /* hasClientPackage= */ false,
                         /* pageZoomManager= */ null,
                         /* openInAppMenuItemProvider= */ null,
-                        /* webAppHeaderLayoutCoordinatorSupplier= */ () -> null);
+                        /* webAppHeaderLayoutCoordinatorSupplier= */ () -> null,
+                        /* showTabSwitcherSupplier= */ () -> false);
         MVCListAdapter.ModelList modelList = delegate.getMenuItems();
 
         assertTrue(isMenuItemPresent(modelList, R.id.find_in_page_id));
@@ -346,7 +443,8 @@ public class CustomTabAppMenuPropertiesDelegateUnitTest {
                         /* hasClientPackage= */ false,
                         /* pageZoomManager= */ null,
                         /* openInAppMenuItemProvider= */ null,
-                        /* webAppHeaderLayoutCoordinatorSupplier= */ () -> null);
+                        /* webAppHeaderLayoutCoordinatorSupplier= */ () -> null,
+                        /* showTabSwitcherSupplier= */ () -> false);
         assertFalse(
                 isMenuItemPresent(delegateNoHeader.getMenuItems(), R.id.extensions_parent_menu_id));
 
@@ -377,7 +475,8 @@ public class CustomTabAppMenuPropertiesDelegateUnitTest {
                         /* hasClientPackage= */ false,
                         /* pageZoomManager= */ null,
                         /* openInAppMenuItemProvider= */ null,
-                        /* webAppHeaderLayoutCoordinatorSupplier= */ () -> headerCoordinator);
+                        /* webAppHeaderLayoutCoordinatorSupplier= */ () -> headerCoordinator,
+                        /* showTabSwitcherSupplier= */ () -> false);
         assertFalse(
                 isMenuItemPresent(
                         delegateNoExtensionsToolbar.getMenuItems(),
@@ -410,12 +509,11 @@ public class CustomTabAppMenuPropertiesDelegateUnitTest {
                         /* hasClientPackage= */ false,
                         /* pageZoomManager= */ null,
                         /* openInAppMenuItemProvider= */ null,
-                        /* webAppHeaderLayoutCoordinatorSupplier= */ () -> headerCoordinator);
+                        /* webAppHeaderLayoutCoordinatorSupplier= */ () -> headerCoordinator,
+                        /* showTabSwitcherSupplier= */ () -> false);
         assertTrue(
                 isMenuItemPresent(
                         delegateWithExtensions.getMenuItems(), R.id.extensions_parent_menu_id));
-
-        ExtensionUi.setBackendForTesting(null);
     }
 
     @Test
@@ -458,16 +556,20 @@ public class CustomTabAppMenuPropertiesDelegateUnitTest {
                         /* hasClientPackage= */ false,
                         /* pageZoomManager= */ null,
                         /* openInAppMenuItemProvider= */ null,
-                        /* webAppHeaderLayoutCoordinatorSupplier= */ () -> null);
+                        /* webAppHeaderLayoutCoordinatorSupplier= */ () -> null,
+                        /* showTabSwitcherSupplier= */ () -> false);
         assertFalse(
                 "Extensions menu item should not be shown on SDK < VANILLA_ICE_CREAM",
                 isMenuItemPresent(delegate.getMenuItems(), R.id.extensions_parent_menu_id));
-
-        ExtensionUi.setBackendForTesting(null);
     }
 
     private CustomTabAppMenuPropertiesDelegate createPropertiesDelegate(
             @CustomTabsUiType int uiType) {
+        return createPropertiesDelegate(uiType, /* showTabSwitcherSupplier= */ () -> false);
+    }
+
+    private CustomTabAppMenuPropertiesDelegate createPropertiesDelegate(
+            @CustomTabsUiType int uiType, BooleanSupplier showTabSwitcherSupplier) {
         Context context =
                 new ContextThemeWrapper(
                         ContextUtils.getApplicationContext(), R.style.Theme_BrowserUI_DayNight);
@@ -484,8 +586,8 @@ public class CustomTabAppMenuPropertiesDelegateUnitTest {
                 /* menuEntries= */ new ArrayList<>(),
                 /* isOpenedByChrome= */ true,
                 /* showShare= */ true,
-                /* showStar= */ true,
-                /* showDownload= */ true,
+                /* showStar= */ false,
+                /* showDownload= */ false,
                 /* isIncognitoBranded= */ false,
                 /* isOffTheRecord= */ false,
                 /* isStartIconMenu= */ true,
@@ -494,7 +596,51 @@ public class CustomTabAppMenuPropertiesDelegateUnitTest {
                 /* hasClientPackage= */ false,
                 /* pageZoomManager= */ null,
                 /* openInAppMenuItemProvider= */ null,
-                /* webAppHeaderLayoutCoordinatorSupplier= */ () -> null);
+                /* webAppHeaderLayoutCoordinatorSupplier= */ () -> null,
+                showTabSwitcherSupplier);
+    }
+
+    @Test
+    public void testTabSwitcherFallbackMenuItem_shownBelowOpenInBrowserWithIcon() {
+        FirstRunStatus.setFirstRunFlowComplete(true);
+        try {
+            var delegate = createPropertiesDelegate(CustomTabsUiType.DEFAULT, () -> true);
+            MVCListAdapter.ModelList modelList = delegate.getMenuItems();
+
+            PropertyModel tabSwitcherItem =
+                    findMenuItem(modelList, R.id.custom_tabs_tab_switcher_menu_id);
+            assertNotNull(tabSwitcherItem);
+            assertEquals(
+                    ContextUtils.getApplicationContext()
+                            .getString(R.string.custom_tabs_tab_switcher_button),
+                    tabSwitcherItem.get(AppMenuItemProperties.TITLE));
+            assertNotNull(tabSwitcherItem.get(AppMenuItemProperties.ICON));
+
+            int openInBrowserIndex = findMenuItemIndex(modelList, R.id.open_in_browser_id);
+            assertNotEquals(-1, openInBrowserIndex);
+            int tabSwitcherIndex =
+                    findMenuItemIndex(modelList, R.id.custom_tabs_tab_switcher_menu_id);
+            assertEquals(openInBrowserIndex + 1, tabSwitcherIndex);
+        } finally {
+            FirstRunStatus.setFirstRunFlowComplete(false);
+        }
+    }
+
+    @Test
+    public void testTabSwitcherFallbackMenuItem_updatesDynamicallyWithSupplier() {
+        AtomicBoolean showFallback = new AtomicBoolean(false);
+        var delegate = createPropertiesDelegate(CustomTabsUiType.DEFAULT, showFallback::get);
+
+        assertFalse(
+                isMenuItemPresent(delegate.getMenuItems(), R.id.custom_tabs_tab_switcher_menu_id));
+
+        showFallback.set(true);
+        assertTrue(
+                isMenuItemPresent(delegate.getMenuItems(), R.id.custom_tabs_tab_switcher_menu_id));
+
+        showFallback.set(false);
+        assertFalse(
+                isMenuItemPresent(delegate.getMenuItems(), R.id.custom_tabs_tab_switcher_menu_id));
     }
 
     @Test

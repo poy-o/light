@@ -4,6 +4,7 @@
 
 #include "components/gcm_driver/gcm_registration_manager_impl.h"
 
+#include <memory>
 #include <optional>
 #include <string>
 
@@ -16,9 +17,11 @@
 #include "base/test/simple_test_clock.h"
 #include "base/test/task_environment.h"
 #include "base/test/test_future.h"
+#include "base/time/time.h"
 #include "components/fcm/engine/checkin_info.h"
 #include "components/fcm/engine/chrome_build_info.h"
 #include "components/fcm/engine/fcm_stats_recorder_impl.h"
+#include "components/gcm_driver/fake_gcm_client.h"
 #include "components/gcm_driver/registration_info.h"
 #include "google_apis/gcm/base/gcm_features.h"
 #include "google_apis/gcm/engine/fake_gcm_store.h"
@@ -91,24 +94,35 @@ class GCMRegistrationManagerImplTest : public testing::Test {
  public:
   GCMRegistrationManagerImplTest() {
     clock_.SetNow(base::Time::Now());
-    registration_manager_.SetDeviceCheckinInfo(
+    gcm_client_.set_device_checkin_info(
         fcm::CheckinInfo(kDeviceAndroidId, kDeviceSecurityToken));
-    registration_manager_.OnRegistrationDataLoaded(GCMStore::LoadResult());
+    registration_manager_ = CreateRegistrationManager();
+    registration_manager_->OnStoreLoaded(GCMStore::LoadResult());
   }
 
+  FakeGCMClient& gcm_client() { return gcm_client_; }
   FakeGCMStore& gcm_store() { return gcm_store_; }
   base::SimpleTestClock& clock() { return clock_; }
   network::TestURLLoaderFactory& url_loader_factory() {
     return test_url_loader_factory_;
   }
   GCMRegistrationManagerImpl& registration_manager() {
-    return registration_manager_;
+    return *registration_manager_;
+  }
+
+  std::unique_ptr<GCMRegistrationManagerImpl> CreateRegistrationManager() {
+    return std::make_unique<GCMRegistrationManagerImpl>(
+        gcm_client_, gcm_store_, clock_, CreateChromeBuildInfo(),
+        base::MakeRefCounted<network::WeakWrapperSharedURLLoaderFactory>(
+            &test_url_loader_factory_),
+        base::SingleThreadTaskRunner::GetCurrentDefault(), recorder_);
   }
 
   void RegisterToken(scoped_refptr<InstanceIDTokenInfo> token_info,
                      const std::string& token) {
     base::test::TestFuture<const std::string&, GCMClient::Result> future;
-    registration_manager_.GetToken(std::move(token_info), future.GetCallback());
+    registration_manager_->GetToken(std::move(token_info),
+                                    future.GetCallback());
     ASSERT_TRUE(test_url_loader_factory_.SimulateResponseForPendingRequest(
         kRegisterUrl, base::StrCat({"token=", token})));
     const auto& [returned_token, result] = future.Get();
@@ -118,18 +132,13 @@ class GCMRegistrationManagerImplTest : public testing::Test {
 
  private:
   base::test::SingleThreadTaskEnvironment task_environment_;
+  FakeGCMClient gcm_client_{base::SingleThreadTaskRunner::GetCurrentDefault(),
+                            base::SingleThreadTaskRunner::GetCurrentDefault()};
   FakeGCMStore gcm_store_;
   base::SimpleTestClock clock_;
   fcm::FcmStatsRecorderImpl recorder_;
   network::TestURLLoaderFactory test_url_loader_factory_;
-  GCMRegistrationManagerImpl registration_manager_{
-      gcm_store_,
-      clock_,
-      CreateChromeBuildInfo(),
-      base::MakeRefCounted<network::WeakWrapperSharedURLLoaderFactory>(
-          &test_url_loader_factory_),
-      base::SingleThreadTaskRunner::GetCurrentDefault(),
-      recorder_};
+  std::unique_ptr<GCMRegistrationManagerImpl> registration_manager_;
 };
 
 TEST_F(GCMRegistrationManagerImplTest, AddAndGetInstanceIDData) {
@@ -159,12 +168,16 @@ TEST_F(GCMRegistrationManagerImplTest, RemoveInstanceIDData) {
               UnorderedElementsAre(Pair(kTestAppId2, "iid_2,extra_2")));
 }
 
-TEST_F(GCMRegistrationManagerImplTest, OnRegistrationDataLoaded) {
+TEST_F(GCMRegistrationManagerImplTest, OnStoreLoaded) {
   registration_manager().AddInstanceIDData(kTestAppId, "old_iid", "old_extra");
+  registration_manager().AddInstanceIDData("stale_app_id", "stale_iid",
+                                           "stale_extra");
 
   scoped_refptr<GCMRegistrationInfo> gcm_info =
       CreateGCMRegistrationInfo(kTestAppId, {kSenderId});
   GCMStore::LoadResult load_result;
+  load_result.device_android_id = kDeviceAndroidId;
+  load_result.device_security_token = kDeviceSecurityToken;
   load_result.registrations[gcm_info->GetSerializedKey()] =
       gcm_info->GetSerializedValue(kRegistrationId);
   load_result.instance_id_data[kTestAppId] = "iid_1,extra,with,comma";
@@ -176,12 +189,12 @@ TEST_F(GCMRegistrationManagerImplTest, OnRegistrationDataLoaded) {
   load_result.instance_id_data["both_empty"] = ",";
   load_result.instance_id_data["empty_string"] = "";
 
-  ASSERT_FALSE(registration_manager().HasStandaloneRegisteredApp());
+  ASSERT_FALSE(gcm_client().started());
   ASSERT_THAT(registration_manager().GetRegisteredAppIds(), IsEmpty());
 
-  registration_manager().OnRegistrationDataLoaded(load_result);
+  registration_manager().OnStoreLoaded(load_result);
 
-  EXPECT_TRUE(registration_manager().HasStandaloneRegisteredApp());
+  EXPECT_TRUE(gcm_client().started());
   EXPECT_THAT(registration_manager().GetRegisteredAppIds(),
               ElementsAre(kTestAppId));
 
@@ -189,6 +202,8 @@ TEST_F(GCMRegistrationManagerImplTest, OnRegistrationDataLoaded) {
               Pair(kInstanceId, "extra,with,comma"));
   EXPECT_THAT(registration_manager().GetInstanceIDData(kTestAppId2),
               Pair("iid_2", "extra_2"));
+  EXPECT_THAT(registration_manager().GetInstanceIDData("stale_app_id"),
+              Pair(IsEmpty(), IsEmpty()));
   EXPECT_THAT(registration_manager().GetInstanceIDData("malformed"),
               Pair(IsEmpty(), IsEmpty()));
   EXPECT_THAT(registration_manager().GetInstanceIDData("empty_iid"),
@@ -201,13 +216,26 @@ TEST_F(GCMRegistrationManagerImplTest, OnRegistrationDataLoaded) {
               Pair(IsEmpty(), IsEmpty()));
 }
 
+TEST_F(GCMRegistrationManagerImplTest,
+       OnStoreLoadedWithoutRegistrationsDoesNotStartClient) {
+  GCMStore::LoadResult load_result;
+  load_result.device_android_id = kDeviceAndroidId;
+  load_result.device_security_token = kDeviceSecurityToken;
+  load_result.instance_id_data[kTestAppId] = "iid_1,extra_1";
+
+  registration_manager().OnStoreLoaded(load_result);
+
+  EXPECT_FALSE(gcm_client().started());
+  EXPECT_THAT(registration_manager().GetRegisteredAppIds(), IsEmpty());
+}
+
 TEST_F(GCMRegistrationManagerImplTest, ValidateRegistration) {
   scoped_refptr<GCMRegistrationInfo> gcm_info =
       CreateGCMRegistrationInfo(kTestAppId, {kSenderId});
   GCMStore::LoadResult load_result;
   load_result.registrations[gcm_info->GetSerializedKey()] =
       gcm_info->GetSerializedValue(kRegistrationId);
-  registration_manager().OnRegistrationDataLoaded(load_result);
+  registration_manager().OnStoreLoaded(load_result);
 
   EXPECT_TRUE(
       registration_manager().ValidateRegistration(gcm_info, kRegistrationId));
@@ -218,8 +246,7 @@ TEST_F(GCMRegistrationManagerImplTest, ValidateRegistration) {
       CreateGCMRegistrationInfo(kTestAppId2, {kSenderId}), kRegistrationId));
 }
 
-TEST_F(GCMRegistrationManagerImplTest,
-       OnRegistrationDataLoadedRemovesDeprecatedData) {
+TEST_F(GCMRegistrationManagerImplTest, OnStoreLoadedRemovesDeprecatedData) {
   base::test::ScopedFeatureList feature_list(
       features::kGCMRemoveDeprecatedStoreData);
   scoped_refptr<GCMRegistrationInfo> deprecated_info =
@@ -230,15 +257,15 @@ TEST_F(GCMRegistrationManagerImplTest,
 
   GCMStore::LoadResult load_result;
   load_result.registrations = gcm_store().registrations();
-  registration_manager().OnRegistrationDataLoaded(load_result);
+  registration_manager().OnStoreLoaded(load_result);
 
-  EXPECT_FALSE(registration_manager().HasStandaloneRegisteredApp());
+  EXPECT_FALSE(gcm_client().started());
   EXPECT_THAT(registration_manager().GetRegisteredAppIds(), IsEmpty());
   EXPECT_THAT(gcm_store().registrations(), IsEmpty());
 }
 
 TEST_F(GCMRegistrationManagerImplTest,
-       OnRegistrationDataLoadedRetainsDeprecatedDataWhenFeatureDisabled) {
+       OnStoreLoadedRetainsDeprecatedDataWhenFeatureDisabled) {
   base::test::ScopedFeatureList feature_list;
   feature_list.InitAndDisableFeature(features::kGCMRemoveDeprecatedStoreData);
   scoped_refptr<GCMRegistrationInfo> deprecated_info =
@@ -249,15 +276,55 @@ TEST_F(GCMRegistrationManagerImplTest,
 
   GCMStore::LoadResult load_result;
   load_result.registrations = gcm_store().registrations();
-  registration_manager().OnRegistrationDataLoaded(load_result);
+  registration_manager().OnStoreLoaded(load_result);
 
-  EXPECT_TRUE(registration_manager().HasStandaloneRegisteredApp());
+  EXPECT_TRUE(gcm_client().started());
   EXPECT_THAT(registration_manager().GetRegisteredAppIds(),
               ElementsAre(kDeprecatedAppId));
   EXPECT_THAT(gcm_store().registrations(),
               UnorderedElementsAre(
                   Pair(deprecated_info->GetSerializedKey(),
                        deprecated_info->GetSerializedValue(kRegistrationId))));
+}
+
+TEST(RegistrationInfoTest, SerializeAndDeserializeGCMRegistrationInfo) {
+  scoped_refptr<GCMRegistrationInfo> gcm_info =
+      CreateGCMRegistrationInfo(kExtensionAppId, {kSenderId, kSenderId2});
+  gcm_info->last_validated = base::Time::FromSecondsSinceUnixEpoch(1700000000);
+
+  auto deserialized_info = base::MakeRefCounted<GCMRegistrationInfo>();
+  std::string deserialized_registration_id;
+  ASSERT_TRUE(deserialized_info->Deserialize(
+      gcm_info->GetSerializedKey(),
+      gcm_info->GetSerializedValue(kRegistrationId),
+      &deserialized_registration_id));
+
+  EXPECT_EQ(deserialized_info->app_id, gcm_info->app_id);
+  EXPECT_EQ(deserialized_info->sender_ids, gcm_info->sender_ids);
+  EXPECT_EQ(deserialized_info->last_validated, gcm_info->last_validated);
+  EXPECT_EQ(deserialized_registration_id, kRegistrationId);
+}
+
+TEST(RegistrationInfoTest, SerializeAndDeserializeInstanceIDTokenInfo) {
+  scoped_refptr<InstanceIDTokenInfo> instance_id_info =
+      CreateInstanceIDTokenInfo(kExtensionAppId, kSenderId2, kScope);
+  instance_id_info->last_validated =
+      base::Time::FromSecondsSinceUnixEpoch(1700000123);
+
+  auto deserialized_info = base::MakeRefCounted<InstanceIDTokenInfo>();
+  std::string deserialized_registration_id;
+  ASSERT_TRUE(deserialized_info->Deserialize(
+      instance_id_info->GetSerializedKey(),
+      instance_id_info->GetSerializedValue(kRegistrationId),
+      &deserialized_registration_id));
+
+  EXPECT_EQ(deserialized_info->app_id, instance_id_info->app_id);
+  EXPECT_EQ(deserialized_info->last_validated,
+            instance_id_info->last_validated);
+  EXPECT_EQ(deserialized_info->authorized_entity,
+            instance_id_info->authorized_entity);
+  EXPECT_EQ(deserialized_info->scope, instance_id_info->scope);
+  EXPECT_EQ(deserialized_registration_id, kRegistrationId);
 }
 
 TEST_F(GCMRegistrationManagerImplTest, GetCachedRegistrationId) {
@@ -271,7 +338,7 @@ TEST_F(GCMRegistrationManagerImplTest, GetCachedRegistrationId) {
   GCMStore::LoadResult load_result;
   load_result.registrations[gcm_info->GetSerializedKey()] =
       gcm_info->GetSerializedValue(kRegistrationId);
-  registration_manager().OnRegistrationDataLoaded(load_result);
+  registration_manager().OnStoreLoaded(load_result);
 
   clock().Advance(base::Days(1));
   EXPECT_THAT(registration_manager().GetCachedRegistrationId(gcm_info),
@@ -384,7 +451,8 @@ TEST_F(GCMRegistrationManagerImplTest, OnRegisterCompletedServerError) {
   EXPECT_THAT(gcm_store().registrations(), IsEmpty());
 }
 
-TEST_F(GCMRegistrationManagerImplTest, CancelPendingRequests) {
+TEST_F(GCMRegistrationManagerImplTest,
+       OnClientStoppedCancelsPendingRegistration) {
   scoped_refptr<GCMRegistrationInfo> gcm_info =
       CreateGCMRegistrationInfo(kTestAppId, {kSenderId});
   registration_manager().AddPendingRegistrationRequest(gcm_info,
@@ -396,7 +464,7 @@ TEST_F(GCMRegistrationManagerImplTest, CancelPendingRequests) {
                      registration_manager().GetPendingRequestWeakPtr(),
                      gcm_info, future.GetCallback());
 
-  registration_manager().CancelPendingRequests();
+  registration_manager().OnClientStopped();
   std::move(request_callback)
       .Run(RegistrationRequest::SUCCESS, kRegistrationId);
 
@@ -485,6 +553,47 @@ TEST_F(GCMRegistrationManagerImplTest, Register) {
       registration_manager().ValidateRegistration(gcm_info_1, "reg_id_2"));
   EXPECT_TRUE(
       registration_manager().ValidateRegistration(gcm_info_2, "reg_id_3"));
+}
+
+TEST_F(GCMRegistrationManagerImplTest, RegisterPersistsAndReloadsFromStore) {
+  scoped_refptr<GCMRegistrationInfo> gcm_info =
+      CreateGCMRegistrationInfo(kExtensionAppId, {kSenderId});
+
+  // Register the app and persist the registration to `gcm_store()`.
+  base::test::TestFuture<const std::string&, GCMClient::Result> reg_future;
+  registration_manager().Register(gcm_info, reg_future.GetCallback());
+  ASSERT_EQ(url_loader_factory().NumPending(), 1);
+  ASSERT_TRUE(url_loader_factory().SimulateResponseForPendingRequest(
+      kRegisterUrl, base::StrCat({"token=", kRegistrationId})));
+  const auto& [reg_id, reg_result] = reg_future.Get();
+  ASSERT_EQ(reg_result, GCMClient::SUCCESS);
+  ASSERT_EQ(reg_id, kRegistrationId);
+
+  // Reload the persisted registration into a fresh manager instance.
+  std::unique_ptr<GCMRegistrationManagerImpl> reloaded_manager =
+      CreateRegistrationManager();
+  ASSERT_THAT(reloaded_manager->GetRegisteredAppIds(), IsEmpty());
+
+  GCMStore::LoadResult load_result;
+  load_result.registrations = gcm_store().registrations();
+  reloaded_manager->OnStoreLoaded(load_result);
+
+  // Use a fresh `GCMRegistrationInfo` without the mutated `last_validated`.
+  scoped_refptr<GCMRegistrationInfo> query_info =
+      CreateGCMRegistrationInfo(kExtensionAppId, {kSenderId});
+  EXPECT_THAT(reloaded_manager->GetRegisteredAppIds(),
+              ElementsAre(kExtensionAppId));
+  EXPECT_TRUE(
+      reloaded_manager->ValidateRegistration(query_info, kRegistrationId));
+
+  // Subsequent `Register()` while fresh should return the reloaded cached ID
+  // without issuing a network request.
+  base::test::TestFuture<const std::string&, GCMClient::Result> cached_future;
+  reloaded_manager->Register(query_info, cached_future.GetCallback());
+  EXPECT_EQ(url_loader_factory().NumPending(), 0);
+  const auto& [cached_reg_id, cached_result] = cached_future.Get();
+  EXPECT_EQ(cached_result, GCMClient::SUCCESS);
+  EXPECT_EQ(cached_reg_id, kRegistrationId);
 }
 
 TEST_F(GCMRegistrationManagerImplTest, Unregister) {
@@ -676,7 +785,7 @@ TEST_F(GCMRegistrationManagerImplTest,
       GServicesSettings::CalculateDigest(load_result.gservices_settings);
   GServicesSettings gservices_settings;
   gservices_settings.UpdateFromLoadResult(load_result);
-  registration_manager().SetGServicesSettings(gservices_settings);
+  gcm_client().set_gservices_settings(gservices_settings);
 
   registration_manager().AddInstanceIDData(kTestAppId, kInstanceId, kExtraData);
   scoped_refptr<InstanceIDTokenInfo> token_info =
@@ -940,7 +1049,7 @@ TEST_F(GCMRegistrationManagerImplTest, DeleteTokenServerError) {
   EXPECT_EQ(delete_future.Get(), GCMClient::SERVER_ERROR);
 }
 
-TEST_F(GCMRegistrationManagerImplTest, CancelPendingRequestsCancelsGetToken) {
+TEST_F(GCMRegistrationManagerImplTest, OnClientStoppedCancelsPendingGetToken) {
   registration_manager().AddInstanceIDData(kExtensionAppId, kInstanceId,
                                            kExtraData);
   scoped_refptr<InstanceIDTokenInfo> token_info =
@@ -950,13 +1059,13 @@ TEST_F(GCMRegistrationManagerImplTest, CancelPendingRequestsCancelsGetToken) {
   registration_manager().GetToken(token_info, future.GetCallback());
   ASSERT_EQ(1, url_loader_factory().NumPending());
 
-  registration_manager().CancelPendingRequests();
+  registration_manager().OnClientStopped();
   EXPECT_EQ(0, url_loader_factory().NumPending());
   EXPECT_FALSE(future.IsReady());
 }
 
 TEST_F(GCMRegistrationManagerImplTest,
-       CancelPendingRequestsCancelsDeleteToken) {
+       OnClientStoppedCancelsPendingDeleteToken) {
   registration_manager().AddInstanceIDData(kExtensionAppId, kInstanceId,
                                            kExtraData);
   scoped_refptr<InstanceIDTokenInfo> token_info =
@@ -967,13 +1076,27 @@ TEST_F(GCMRegistrationManagerImplTest,
   registration_manager().DeleteToken(token_info, delete_future.GetCallback());
   ASSERT_EQ(1, url_loader_factory().NumPending());
 
-  registration_manager().CancelPendingRequests();
+  registration_manager().OnClientStopped();
   EXPECT_EQ(0, url_loader_factory().NumPending());
   EXPECT_FALSE(delete_future.IsReady());
 }
 
-TEST_F(GCMRegistrationManagerImplTest, OnStoreClosedAndReload) {
-  registration_manager().OnStoreClosed();
+TEST_F(GCMRegistrationManagerImplTest, OnClientStoppedAndReload) {
+  // Seed a prior registration and Instance ID entry for another app to verify
+  // that reloading replaces cached state rather than leaving stale entries.
+  scoped_refptr<GCMRegistrationInfo> stale_info =
+      CreateGCMRegistrationInfo(kTestAppId2, {kSenderId2});
+  GCMStore::LoadResult initial_load_result;
+  initial_load_result.registrations[stale_info->GetSerializedKey()] =
+      stale_info->GetSerializedValue("stale_reg_id");
+  initial_load_result.instance_id_data[kTestAppId2] = "stale_iid,stale_extra";
+  registration_manager().OnStoreLoaded(initial_load_result);
+  ASSERT_TRUE(
+      registration_manager().ValidateRegistration(stale_info, "stale_reg_id"));
+  ASSERT_THAT(registration_manager().GetInstanceIDData(kTestAppId2),
+              Pair("stale_iid", "stale_extra"));
+
+  registration_manager().OnClientStopped();
 
   scoped_refptr<GCMRegistrationInfo> gcm_info =
       CreateGCMRegistrationInfo(kTestAppId, {kSenderId});
@@ -982,12 +1105,18 @@ TEST_F(GCMRegistrationManagerImplTest, OnStoreClosedAndReload) {
       gcm_info->GetSerializedValue(kRegistrationId);
   load_result.instance_id_data[kTestAppId] = "iid_1,extra_1";
 
-  registration_manager().OnRegistrationDataLoaded(load_result);
+  registration_manager().OnStoreLoaded(load_result);
 
+  EXPECT_THAT(registration_manager().GetRegisteredAppIds(),
+              ElementsAre(kTestAppId));
   EXPECT_TRUE(
       registration_manager().ValidateRegistration(gcm_info, kRegistrationId));
+  EXPECT_FALSE(
+      registration_manager().ValidateRegistration(stale_info, "stale_reg_id"));
   EXPECT_THAT(registration_manager().GetInstanceIDData(kTestAppId),
               Pair(kInstanceId, kExtraData));
+  EXPECT_THAT(registration_manager().GetInstanceIDData(kTestAppId2),
+              Pair(IsEmpty(), IsEmpty()));
 }
 
 }  // namespace

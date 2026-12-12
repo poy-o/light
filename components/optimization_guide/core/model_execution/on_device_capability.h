@@ -123,23 +123,6 @@ using OptimizationGuideModelExecutionResultStreamingCallback =
 using OptimizationGuideModelSizeInTokenCallback =
     base::OnceCallback<void(std::optional<uint32_t>)>;
 
-// The token sizes of a request's input, counted separately for the input
-// context and the execution input.
-struct InputSizeInTokens {
-  // Tokens in the input context, as formatted by `SetInput()`/`AddContext()`
-  // (rendered from `input_context_substitutions`).
-  uint32_t input_context = 0;
-  // Tokens in the execution input, as formatted by `ExecuteModel()` (rendered
-  // from `execute_substitutions`).
-  uint32_t execution = 0;
-
-  uint32_t total() const { return input_context + execution; }
-};
-
-// The callback for receiving the token sizes of a request's input.
-using OptimizationGuideModelInputSizeInTokensCallback =
-    base::OnceCallback<void(std::optional<InputSizeInTokens>)>;
-
 // The callback for adding a download progress observer to
 // OnDeviceModelDownloadProgressManager.
 using AddDownloadProgressObserverCallback = base::RepeatingCallback<void(
@@ -221,9 +204,12 @@ enum class OnDeviceModelEligibilityReason {
   // The device does not have enough disk space to build caches for the
   // on-device model.
   kInsufficientDiskSpaceForCaches = 19,
+  // Required model assets are not downloaded, and downloads are blocked while
+  // the network connection is metered.
+  kMeteredNetwork = 20,
 
   // Insert new values before this line.
-  kMaxValue = kInsufficientDiskSpaceForCaches,
+  kMaxValue = kMeteredNetwork,
 };
 // LINT.ThenChange(//tools/metrics/histograms/metadata/optimization/enums.xml:OptimizationGuideOnDeviceModelEligibilityReason)
 
@@ -338,13 +324,11 @@ class OnDeviceSession {
       MultimodalMessageReadView request_metadata,
       OptimizationGuideModelSizeInTokenCallback callback) = 0;
 
-  // Gets the sizes in tokens used by request_metadata as it would be formatted
-  // as input context (by `SetInput()`/`AddContext()`) and as execution input
-  // (by `ExecuteModel()`), counted concurrently. The result, or nullopt on
-  // failure, will be passed back through the callback.
+  // Gets the combined token size of `request_metadata` formatted as input
+  // context followed by execution input, or nullopt on failure.
   virtual void GetInputSizeInTokens(
       MultimodalMessageReadView request_metadata,
-      OptimizationGuideModelInputSizeInTokensCallback callback) = 0;
+      OptimizationGuideModelSizeInTokenCallback callback) = 0;
 
   // Return the sampling params for the current session.
   virtual const SamplingParams GetSamplingParams() const = 0;
@@ -408,17 +392,33 @@ class OnDeviceModelControl {
   };
   // LINT.ThenChange(//chrome/browser/resources/settings/ai_page/on_device_ai_browser_proxy.ts:OnDeviceModelStatus)
 
-  // Information about a base model in the manifest.
+  // Information about a user-visible base model in the manifest.
   struct ModelInfo {
+    ModelInfo(OnDeviceBaseModel base_model,
+              ModelStatus status,
+              uint64_t size_bytes,
+              OnDeviceModelCategory category,
+              std::string display_name);
+    ModelInfo(const ModelInfo&);
+    ModelInfo& operator=(const ModelInfo&);
+    ModelInfo(ModelInfo&&);
+    ModelInfo& operator=(ModelInfo&&);
+    ~ModelInfo();
+
     bool operator==(const ModelInfo& other) const = default;
 
     // Identifier of the base model.
-    OnDeviceBaseModel base_model = OnDeviceBaseModel::kUnknown;
+    OnDeviceBaseModel base_model;
     // Current installation status of the model.
-    ModelStatus status = ModelStatus::kReady;
+    ModelStatus status;
     // Disk size of the installed base model directory in bytes (computed via
     // base::ComputeDirectorySize()), or 0 if `status` is not `kReady`.
-    uint64_t size_bytes = 0;
+    uint64_t size_bytes;
+    // User-visible capability category from the manifest.
+    OnDeviceModelCategory category;
+    // Non-empty, non-localized model display name from the manifest (e.g.,
+    // "Gemma 4").
+    std::string display_name;
   };
   using ModelsCallback = base::OnceCallback<void(std::vector<ModelInfo>)>;
 
@@ -429,17 +429,21 @@ class OnDeviceModelControl {
 
   // Installs a specific base model capability identified by `base_model` along
   // with any dependent adaptations and safety models. No-op unless the model
-  // is currently in `kDownloadable` status.
+  // is user-visible (i.e. returned by `GetModels()`) and currently in
+  // `kDownloadable` status.
   virtual void InstallCapability(OnDeviceBaseModel base_model) = 0;
 
   // Uninstalls a specific base model capability identified by `base_model`
   // along with any dependent adaptations and unshared safety models. No-op
-  // unless the model is currently in `kReady` status.
+  // unless the model is user-visible (i.e. returned by `GetModels()`) and
+  // currently in `kReady` status.
   virtual void UninstallCapability(OnDeviceBaseModel base_model) = 0;
 
   // Waits for broker initialization (raising manifest load priority), then
-  // replies on the calling sequence with supported base models, their status,
-  // and their sizes (for `kReady` models) already computed.
+  // replies on the calling sequence with user-visible base models (those with
+  // complete manifest UI metadata that are also enabled by client-side feature
+  // flags), their status, and their sizes (for `kReady` models) already
+  // computed. Models hidden by the manifest or feature flags are omitted.
   virtual void GetModels(ModelsCallback callback) = 0;
 
   // Returns the ledger-tracked installation status for `base_model`.

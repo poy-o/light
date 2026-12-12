@@ -365,7 +365,7 @@ export class ContextualActionMenuElement extends
 
   close() {
     this.unboundedOpenRequestId_++;
-    this.$.menu.close();
+    this.$.menu.close(!this.isConnected);
   }
 
   private onWindowBlur_ = this.close.bind(this);
@@ -384,8 +384,7 @@ export class ContextualActionMenuElement extends
     }
     const height = rect.height;
 
-    if (this.unboundedMenuEnabled &&
-        this.$.menu.getDialog().hasAttribute('unbounded')) {
+    if (this.isUnboundedDialog_()) {
       // Unbounded menus use CSS anchor positioning; do not stamp JS inline
       // coordinates via positionDialog_().
       if (this.shareTabsFlyoutOpen) {
@@ -620,6 +619,9 @@ export class ContextualActionMenuElement extends
       this.reposition_();
     });
     this.layoutResizeObserver_.observe(document.body);
+    if (this.isUnboundedDialog_()) {
+      this.layoutResizeObserver_.observe(this.$.menu.getDialog());
+    }
 
     if (this.contextManagementInComposeboxEnabled) {
       this.updateSharingTabsText_();
@@ -720,7 +722,9 @@ export class ContextualActionMenuElement extends
     return new Set((this.aimThreadRestoredTabs || []).map(t => t.tabId));
   }
 
-  protected getToolLabel_(tool: ToolMode): string {
+  // Takes any key, since the server can send tools that this client doesn't
+  // know.
+  protected getToolLabel_(tool: number): string {
     if (this.inputState) {
       const config = this.inputState.toolConfigs.find(c => c.tool === tool);
       if (config && config.menuLabel) {
@@ -734,23 +738,12 @@ export class ContextualActionMenuElement extends
         return this.i18n('createImages');
       case ToolMode.kCanvas:
         return this.i18n('canvas');
-      case ToolMode.kUnspecified:
-      case ToolMode.kGeminiPro:
-      case ToolMode.kDeepBrowse:
-      case ToolMode.kImageGenSelfie:
-      case ToolMode.kImageGenUpload:
-      case ToolMode.kDisableSuggest:
-      case ToolMode.kAim:
-      case ToolMode.kAimGenPrompt:
-      case ToolMode.kAgentTask:
-      case ToolMode.kSearchMore:
-        return '';
       default:
-        assertNotReachedCase(tool);
+        return '';
     }
   }
 
-  protected getModelLabel_(model: ModelMode): string {
+  protected getModelLabel_(model: number): string {
     if (this.inputState) {
       const config = this.inputState.modelConfigs.find(c => c.model === model);
       if (config && config.menuLabel) {
@@ -758,31 +751,12 @@ export class ContextualActionMenuElement extends
       }
     }
     switch (model) {
-      // We don't have a string for the regular model in the client code.
-      case ModelMode.kGeminiRegular:
-        return '';
       case ModelMode.kGeminiProAutoroute:
         return this.i18n('geminiModelAuto');
       case ModelMode.kGeminiPro:
         return this.i18n('geminiModelThinking');
-      case ModelMode.kUnspecified:
-      case ModelMode.kGeminiProNoGenUi:
-      case ModelMode.kGeminiFlashLatest:
-      case ModelMode.kGeminiProLatest:
-      case ModelMode.kGeminiPreview:
-      case ModelMode.kAimModelAlfa:
-      case ModelMode.kAimModelBravo:
-      case ModelMode.kAimModelCharlie:
-      case ModelMode.kAimModelDelta:
-      case ModelMode.kAimModelEcho:
-      case ModelMode.kAimModelFoxtrot:
-      case ModelMode.kAimModelGolf:
-      case ModelMode.kAimModelHotel:
-      case ModelMode.kAimModelIndia:
-      case ModelMode.kAimModelJuliett:
-        return '';
       default:
-        assertNotReachedCase(model);
+        return '';
     }
   }
 
@@ -896,10 +870,9 @@ export class ContextualActionMenuElement extends
   // Checks if a tab item in the context menu should be disabled.
   protected isTabDisabled_(tab: TabInfo): boolean {
     const isRestored = this.contextManagementInComposeboxEnabled &&
-        (this.aimThreadRestoredTabs || [])
-            .some(
-                restoredTab => restoredTab.tabId === tab.tabId &&
-                    restoredTab.url === tab.url);
+        (this.aimThreadRestoredTabs || []).some(restoredTab => {
+          return restoredTab.tabId === tab.tabId && restoredTab.url === tab.url;
+        });
     if (isRestored) {
       if (this.enableTabDeselection_ && this.isTabSelected_(tab)) {
         return false;
@@ -1208,6 +1181,11 @@ export class ContextualActionMenuElement extends
     }
   }
 
+  private isUnboundedDialog_(): boolean {
+    return this.unboundedMenuEnabled &&
+        this.$.menu.getDialog().hasAttribute('unbounded');
+  }
+
   private updateFlyoutPosition_() {
     this.updateComplete.then(() => {
       const trigger =
@@ -1285,13 +1263,20 @@ export class ContextualActionMenuElement extends
       let flyoutIndent = 0;
       if (this.shareTabsFlyoutPosition_ === 'bottom') {
         const rtl = getComputedStyle(this).direction === 'rtl';
+        const isUnbounded = this.isUnboundedDialog_();
         if (rtl) {
-          const maxRight = triggerRect.right - flyoutWidth - VIEWPORT_BUFFER_PX;
+          const rightAnchor = isUnbounded ?
+              (window.screenX + triggerRect.right - availLeft) :
+              triggerRect.right;
+          const maxRight = rightAnchor - flyoutWidth - VIEWPORT_BUFFER_PX;
           flyoutIndent =
               Math.max(0, Math.min(SHARE_TABS_FLYOUT_INDENT_PX, maxRight));
         } else {
-          const maxLeft = viewportWidth - triggerRect.left - flyoutWidth -
-              VIEWPORT_BUFFER_PX;
+          const availableRight = isUnbounded ?
+              (availLeft + window.screen.availWidth -
+               (window.screenX + triggerRect.left)) :
+              (viewportWidth - triggerRect.left);
+          const maxLeft = availableRight - flyoutWidth - VIEWPORT_BUFFER_PX;
           flyoutIndent =
               Math.max(0, Math.min(SHARE_TABS_FLYOUT_INDENT_PX, maxLeft));
         }
@@ -1439,7 +1424,7 @@ export class ContextualActionMenuElement extends
     return this.supportedTools_.get(mode)?.icon;
   }
 
-  protected getIconForModelMode_(mode: ModelMode): string|undefined {
+  protected getIconForModelMode_(mode: number): string|undefined {
     if (getLoadTimeBoolean('useSearchboxConfigIconIds', false) &&
         this.inputState) {
       const config = this.inputState.modelConfigs.find(c => c.model === mode);
@@ -1459,22 +1444,8 @@ export class ContextualActionMenuElement extends
         return 'composebox:timer';
       case ModelMode.kGeminiFlashLatest:
         return 'composebox:bolt';
-      case ModelMode.kUnspecified:
-      case ModelMode.kGeminiProLatest:
-      case ModelMode.kGeminiPreview:
-      case ModelMode.kAimModelAlfa:
-      case ModelMode.kAimModelBravo:
-      case ModelMode.kAimModelCharlie:
-      case ModelMode.kAimModelDelta:
-      case ModelMode.kAimModelEcho:
-      case ModelMode.kAimModelFoxtrot:
-      case ModelMode.kAimModelGolf:
-      case ModelMode.kAimModelHotel:
-      case ModelMode.kAimModelIndia:
-      case ModelMode.kAimModelJuliett:
-        return undefined;
       default:
-        assertNotReachedCase(mode);
+        return undefined;
     }
   }
 }

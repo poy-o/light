@@ -14,19 +14,23 @@ source_set("glic") {
       "glic_button.h",
       "glic_button_interface.cc",
       "glic_button_interface.h",
+      "wayfinding_cue.cc",
+      "wayfinding_cue.h",
     ]
     public_deps = [
       "//base",
       "//chrome/app:generated_resources_grit",
       "//chrome/app/vector_icons",
+      "//chrome/browser/context_hub/record_replay",
       "//chrome/browser/glic/browser_ui",
-      "//chrome/browser/glic/public:features",
+      "//chrome/browser/ui/webui/context_hub:mojo_bindings_shared",
       "//components/vector_icons",
       "//ui/base",
       "//ui/base:features",
       "//ui/gfx",
     ]
     deps = [
+      "//cc/paint",
       "//chrome/app:command_ids",
       "//chrome/browser/background/glic",
       "//chrome/browser/glic",
@@ -37,8 +41,27 @@ source_set("glic") {
       "//chrome/browser/ui/views",
       "//chrome/browser/ui/views/frame:browser_view_header",
       "//chrome/browser/ui/views/tabs:tab_strip_button",
+      "//skia",
       "//ui/base/metadata",
+      "//ui/compositor",
       "//ui/gfx/geometry",
+      "//ui/views",
+    ]
+  }
+}
+
+if (!is_android) {
+  source_set("unit_tests") {
+    testonly = true
+    sources = [ "wayfinding_cue_unittest.cc" ]
+    deps = [
+      ":glic",
+      "//base",
+      "//base/test:test_support",
+      "//skia",
+      "//testing/gtest",
+      "//ui/gfx",
+      "//ui/gfx:test_support",
       "//ui/views",
     ]
   }

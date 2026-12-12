@@ -15,7 +15,6 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import static org.chromium.base.ThreadUtils.runOnUiThreadBlocking;
-import static org.chromium.base.test.transit.ViewFinder.waitForView;
 import static org.chromium.chrome.test.util.ChromeTabUtils.getTabCountOnUiThread;
 
 import android.content.pm.ActivityInfo;
@@ -47,6 +46,7 @@ import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.Features.DisableFeatures;
+import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.RequiresRestart;
 import org.chromium.base.test.util.Restriction;
 import org.chromium.base.test.util.UrlUtils;
@@ -58,24 +58,26 @@ import org.chromium.chrome.browser.layouts.LayoutType;
 import org.chromium.chrome.browser.layouts.animation.CompositorAnimationHandler;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabSelectionType;
+import org.chromium.chrome.browser.tab_ui.undo_tab_close_snackbar.UndoBarController;
 import org.chromium.chrome.browser.tabmodel.TabClosingSource;
 import org.chromium.chrome.browser.tabmodel.TabClosureParams;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.tabmodel.TabModelSelectorImpl;
-import org.chromium.chrome.browser.tabmodel.TabModelUtils;
 import org.chromium.chrome.browser.tabpersistence.TabStateDirectory;
 import org.chromium.chrome.browser.tabpersistence.TabStateFileManager;
-import org.chromium.chrome.browser.tasks.tab_management.TabUiTestHelper;
+import org.chromium.chrome.browser.ui.messages.snackbar.Snackbar;
+import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.ChromeTriggers;
+import org.chromium.chrome.test.transit.hub.RegularTabSwitcherStation;
 import org.chromium.chrome.test.transit.ntp.IncognitoNewTabPageStation;
+import org.chromium.chrome.test.transit.ntp.RegularNewTabPageStation;
 import org.chromium.chrome.test.transit.page.CtaPageStation;
 import org.chromium.chrome.test.transit.page.WebPageStation;
 import org.chromium.chrome.test.transit.tabmodel.TabClosingCondition;
-import org.chromium.chrome.test.util.BottomBarTestUtils;
 import org.chromium.chrome.test.util.ChromeTabUtils;
 import org.chromium.components.javascript_dialogs.JavascriptTabModalDialog;
 import org.chromium.content_public.browser.WebContents;
@@ -232,7 +234,7 @@ public class TabsTest {
     @Feature({"Android-TabSwitcher"})
     @Restriction(DeviceFormFactor.PHONE)
     public void testOpenAndCloseNewTabButton() {
-        mActivityTestRule.loadUrl(getUrl(TEST_FILE_PATH));
+        WebPageStation page = mActivityTestRule.startOnTestServerUrl(TEST_FILE_PATH);
         Tab tab0 =
                 runOnUiThreadBlocking(
                         () -> {
@@ -244,20 +246,7 @@ public class TabsTest {
                         () -> {
                             return mActivityTestRule.getActivity().getCurrentTabModel().getCount();
                         });
-        View tabSwitcherBtn =
-                BottomBarTestUtils.findViewById(
-                        mActivityTestRule.getActivity(), R.id.tab_switcher_button);
-        waitForView(Matchers.is(tabSwitcherBtn)).click();
-        LayoutTestUtils.waitForHubLayout(mActivityTestRule.getActivity());
-
-        int newTabButtonId =
-                BottomBarTestUtils.isBottomBarVisible(mActivityTestRule.getActivity())
-                        ? R.id.new_tab_button
-                        : R.id.toolbar_action_button;
-        View newTabBtn =
-                BottomBarTestUtils.findViewById(mActivityTestRule.getActivity(), newTabButtonId);
-        waitForView(Matchers.is(newTabBtn)).click();
-        LayoutTestUtils.waitForBrowsingLayout(mActivityTestRule.getActivity());
+        RegularNewTabPageStation ntp = page.openRegularTabSwitcher().openNewTab();
 
         int currentTabCount =
                 runOnUiThreadBlocking(
@@ -274,9 +263,7 @@ public class TabsTest {
                     Criteria.checkThat(title, Matchers.startsWith(expectedTitle));
                 });
 
-        ChromeTabbedActivity activity = mActivityTestRule.getActivity();
-        ChromeTriggers.closeCurrentTabTo(activity)
-                .waitFor(new TabClosingCondition(activity::getCurrentTabModel));
+        ntp.closeCurrentTabFast(WebPageStation.newBuilder());
         currentTabCount =
                 runOnUiThreadBlocking(
                         () -> {
@@ -347,11 +334,7 @@ public class TabsTest {
     @DisabledTest(message = "https://crbug.com/329064612")
     public void testHideKeyboardWhenOpeningWindow() throws Exception {
         // Open a new tab and click an editable node.
-        ChromeTabUtils.fullyLoadUrlInNewTab(
-                InstrumentationRegistry.getInstrumentation(),
-                mActivityTestRule.getActivity(),
-                getUrl(TEST_FILE_PATH),
-                false);
+        mActivityTestRule.startOnBlankPage().openWebPageInNewTab(getUrl(TEST_FILE_PATH));
         assertEquals(
                 "Failed to click textarea.",
                 true,
@@ -520,27 +503,23 @@ public class TabsTest {
             getUrl("/chrome/test/data/android/navigate/three.html")
         };
 
+        WebPageStation page = mActivityTestRule.startOnBlankPage();
         for (String url : urls) {
-            mActivityTestRule.loadUrlInNewTab(url, false);
+            page = page.openWebPageInNewTab(url);
         }
 
         final int lastUrlIndex = urls.length - 1;
-        ChromeTabbedActivity cta = mActivityTestRule.getActivity();
-
-        View button = mActivityTestRule.getActivity().findViewById(R.id.tab_switcher_button);
-        assertNotNull("Could not find 'tab_switcher_button'", button);
-
         for (int i = 0; i < 15; i++) {
             // Wait for UI to show so the back press will apply to the switcher not the tab.
-            TabUiTestHelper.enterTabSwitcher(cta);
+            RegularTabSwitcherStation tabSwitcher = page.openRegularTabSwitcher();
 
             // Switch back to the tab view from the tab-switcher mode.
-            TabUiTestHelper.leaveTabSwitcher(cta);
+            page = tabSwitcher.leaveHubToPreviousTabViaBack(WebPageStation.newBuilder());
 
             assertEquals(
                     "URL mismatch after switching back to the tab from tab-switch mode",
                     urls[lastUrlIndex],
-                    ChromeTabUtils.getUrlStringOnUiThread(mActivityTestRule.getActivityTab()));
+                    ChromeTabUtils.getUrlStringOnUiThread(page.getTab()));
         }
     }
 
@@ -589,6 +568,7 @@ public class TabsTest {
     @Test
     @MediumTest
     @Feature({"Android-TabSwitcher"})
+    @DisableFeatures(ChromeFeatureList.UNDOABLE_TAB_CLOSURE_REWORK)
     public void testLastClosedUndoableTabGetsHidden() {
         final TabModel model =
                 mActivityTestRule.getActivity().getTabModelSelector().getCurrentModel();
@@ -657,11 +637,10 @@ public class TabsTest {
     @Feature({"Android-TabSwitcher"})
     @DisabledTest(message = "https://crbug.com/373446108")
     public void testRequestFocusOnCloseTab() throws Exception {
-        final View urlBar = mActivityTestRule.getActivity().findViewById(R.id.url_bar);
-        final TabModel model =
-                mActivityTestRule.getActivity().getTabModelSelector().getCurrentModel();
-        final Tab oldTab =
-                ThreadUtils.runOnUiThreadBlocking(() -> TabModelUtils.getCurrentTab(model));
+        WebPageStation page = mActivityTestRule.startOnBlankPage();
+        final View urlBar = page.urlBarElement.value();
+        final TabModel model = page.getTabModel();
+        final Tab oldTab = page.getTab();
 
         assertNotNull("Tab should have a view", oldTab.getView());
 
@@ -675,12 +654,7 @@ public class TabsTest {
                 "oldTab should not have been unfocused.", 0, focusListener.getTimesUnfocused());
         assertTrue("oldTab should have focus.", focusListener.hasFocus());
 
-        final Tab newTab =
-                ChromeTabUtils.fullyLoadUrlInNewTab(
-                        InstrumentationRegistry.getInstrumentation(),
-                        mActivityTestRule.getActivity(),
-                        "about:blank",
-                        false);
+        final Tab newTab = page.openWebPageInNewTab("about:blank").getTab();
 
         assertEquals("oldTab should not have been focused.", 0, focusListener.getTimesFocused());
         assertEquals("oldTab should have been unfocused.", 1, focusListener.getTimesUnfocused());
@@ -760,9 +734,9 @@ public class TabsTest {
     @Restriction(DeviceFormFactor.PHONE)
     @Feature({"Android-TabSwitcher"})
     public void testRequestFocusOnSwitchTab() {
-        final TabModel model =
-                mActivityTestRule.getActivity().getTabModelSelector().getCurrentModel();
-        final Tab oldTab = mActivityTestRule.getActivityTab();
+        WebPageStation page = mActivityTestRule.startOnBlankPage();
+        final TabModel model = page.getTabModel();
+        final Tab oldTab = page.getTab();
 
         assertNotNull("Tab should have a view", oldTab.getView());
 
@@ -779,12 +753,7 @@ public class TabsTest {
                 oldTabFocusListener.getTimesUnfocused());
         assertTrue("oldTab should have focus.", oldTabFocusListener.hasFocus());
 
-        final Tab newTab =
-                ChromeTabUtils.fullyLoadUrlInNewTab(
-                        InstrumentationRegistry.getInstrumentation(),
-                        mActivityTestRule.getActivity(),
-                        "about:blank",
-                        false);
+        final Tab newTab = page.openWebPageInNewTab("about:blank").getTab();
         final FocusListener newTabFocusListener = new FocusListener(newTab.getView());
         runOnUiThreadBlocking(
                 () -> {
@@ -1009,6 +978,7 @@ public class TabsTest {
 
     @Test
     @MediumTest
+    @DisableFeatures(ChromeFeatureList.UNDOABLE_TAB_CLOSURE_REWORK)
     public void testTabModelSelectorCloseTabInUndoableState() {
         Tab tab = mActivityTestRule.startOnBlankPage().openNewTabFast().getTab();
         TabModelSelectorImpl selector =
@@ -1048,6 +1018,7 @@ public class TabsTest {
 
     @Test
     @MediumTest
+    @DisableFeatures(ChromeFeatureList.UNDOABLE_TAB_CLOSURE_REWORK)
     public void testTabIsActivated() {
         CtaPageStation page0 = mActivityTestRule.startOnBlankPage();
 
@@ -1082,6 +1053,60 @@ public class TabsTest {
                     assertFalse(tab0.isActivated());
                     assertFalse(tab1.isClosing());
                     assertTrue(tab1.isActivated());
+                });
+    }
+
+    @Test
+    @MediumTest
+    @EnableFeatures(ChromeFeatureList.UNDOABLE_TAB_CLOSURE_REWORK)
+    public void testTabIsActivated_Rework() {
+        mActivityTestRule.startOnBlankPage();
+
+        ChromeTabbedActivity activity = mActivityTestRule.getActivity();
+        TabModel regularModel = activity.getTabModelSelector().getModel(false);
+        assertEquals(1, (int) runOnUiThreadBlocking(regularModel::getCount));
+        Tab tab0 = runOnUiThreadBlocking(() -> regularModel.getTabAt(0));
+        assertTrue(runOnUiThreadBlocking(tab0::isActivated));
+
+        Tab tab1 = mActivityTestRule.loadUrlInNewTab(getUrl(TEST_PAGE_FILE_PATH));
+        assertEquals(2, (int) runOnUiThreadBlocking(regularModel::getCount));
+        assertFalse(runOnUiThreadBlocking(tab0::isActivated));
+        assertTrue(runOnUiThreadBlocking(tab1::isActivated));
+
+        runOnUiThreadBlocking(
+                () -> {
+                    regularModel
+                            .getTabRemover()
+                            .closeTabs(
+                                    TabClosureParams.closeTab(tab1).build(),
+                                    /* allowDialog= */ false);
+                    assertFalse(tab0.isClosing());
+                    assertTrue(tab0.isActivated());
+                    assertTrue(tab1.isClosing());
+                    assertFalse(tab1.isActivated());
+                });
+
+        SnackbarManager snackbarManager = activity.getSnackbarManager();
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    Snackbar current = snackbarManager.getCurrentSnackbarForTesting();
+                    if (current == null
+                            || !(current.getController() instanceof UndoBarController)) {
+                        return false;
+                    }
+                    snackbarManager.onClick(activity.findViewById(R.id.snackbar_button));
+                    return true;
+                },
+                "Undo snackbar did not appear.");
+
+        runOnUiThreadBlocking(
+                () -> {
+                    assertEquals(2, regularModel.getCount());
+                    Tab restoredTab1 = regularModel.getTabAt(1);
+                    assertFalse(tab0.isClosing());
+                    assertFalse(tab0.isActivated());
+                    assertFalse(restoredTab1.isClosing());
+                    assertTrue(restoredTab1.isActivated());
                 });
     }
 

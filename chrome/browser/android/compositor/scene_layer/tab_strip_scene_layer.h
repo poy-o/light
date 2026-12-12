@@ -10,9 +10,8 @@
 
 #include "base/android/jni_android.h"
 #include "base/android/scoped_java_ref.h"
+#include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
-#include "base/token.h"
-#include "cc/input/android/offset_tag_android.h"
 #include "chrome/browser/ui/android/layouts/scene_layer.h"
 #include "components/tab_groups/tab_group_id.h"
 #include "ui/android/resources/resource_manager.h"
@@ -25,6 +24,10 @@ class NinePatchLayer;
 class SolidColorLayer;
 class UIResourceLayer;
 }  // namespace cc::slim
+
+namespace viz {
+class OffsetTag;
+}  // namespace viz
 
 namespace android {
 
@@ -61,15 +64,13 @@ class TabStripSceneLayer : public SceneLayer {
 
   void SetContentTree(SceneLayer* content_tree);
 
-  void BeginBuildingFrame(
-      bool visible,
-      const base::android::JavaRef<jobject>& jresource_manager,
-      LayerTitleCache* layer_title_cache);
+  void BeginBuildingFrame(bool visible,
+                          ui::ResourceManager* resource_manager,
+                          LayerTitleCache* layer_title_cache);
 
   void FinishBuildingFrame();
 
-  void UpdateOffsetTag(JNIEnv* env,
-                       const base::android::JavaRef<jobject>& joffset_tag);
+  void UpdateOffsetTag(const viz::OffsetTag& offset_tag);
 
   void UpdateTabStripLayer(int32_t width,
                            int32_t height,
@@ -256,7 +257,7 @@ class TabStripSceneLayer : public SceneLayer {
                               bool foreground,
                               bool collapsed,
                               bool show_bubble,
-                              const base::Token& group_token,
+                              const tab_groups::TabGroupId& group_id,
                               int32_t tint,
                               int32_t reorder_background_tint,
                               int32_t bubble_tint,
@@ -281,6 +282,11 @@ class TabStripSceneLayer : public SceneLayer {
   SkColor GetBackgroundColor() override;
 
  private:
+  FRIEND_TEST_ALL_PREFIXES(TabStripSceneLayerTest,
+                           HiddenButtonsSkipResourceLookupsAndHideLayers);
+  FRIEND_TEST_ALL_PREFIXES(TabStripSceneLayerTest,
+                           UnshownTabAndGroupResourcesSkippedSafely);
+
   scoped_refptr<TabHandleLayer> GetNextTabLayer(
       LayerTitleCache* layer_title_cache);
 
@@ -290,8 +296,10 @@ class TabStripSceneLayer : public SceneLayer {
   void UpdateCompositorButton(
       scoped_refptr<cc::slim::UIResourceLayer> button,
       scoped_refptr<cc::slim::UIResourceLayer> background,
-      ui::Resource* button_resource,
-      ui::Resource* background_resource,
+      int32_t resource_id,
+      int32_t tint,
+      int32_t bg_resource_id,
+      int32_t background_tint,
       float x,
       float y,
       bool visible,
@@ -299,7 +307,8 @@ class TabStripSceneLayer : public SceneLayer {
       float button_alpha,
       scoped_refptr<cc::slim::UIResourceLayer> keyboard_focus_ring_layer,
       bool is_keyboard_focused,
-      ui::Resource* keyboard_focus_ring_drawable);
+      int32_t keyboard_focus_ring_resource_id,
+      int32_t keyboard_focus_ring_color);
 
   void UpdateGlicButtonInternal(
       scoped_refptr<cc::slim::Layer> container_layer,

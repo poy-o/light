@@ -12,6 +12,7 @@ include_rules = [
   "+components/autofill/content/common",
   "+components/autofill/core/browser",
   "+components/autofill/core/common",
+  "+components/browsing_data/content",
   "+components/cdm/browser",
   "+components/content_settings/core/browser",
   "+components/content_settings/core/common",
@@ -192,3 +193,9 @@ include_rules = [
   "+google_apis/google_api_keys.h",
   "+google_apis/gaia",
 ]
+
+specific_include_rules = {
+  r"(aw_content_browser_client|aw_web_contents_delegate)_unittest\.cc": [
+    "+third_party/blink/public/mojom/window_features/window_features.mojom.h",
+  ],
+}

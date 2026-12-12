@@ -14,7 +14,6 @@ import androidx.annotation.IdRes;
 import androidx.annotation.StringRes;
 import androidx.appcompat.content.res.AppCompatResources;
 
-import org.chromium.base.Token;
 import org.chromium.base.supplier.LazyOneshotSupplier;
 import org.chromium.base.supplier.LazyOneshotSupplierImpl;
 import org.chromium.build.annotations.NullMarked;
@@ -27,6 +26,7 @@ import org.chromium.chrome.browser.ui.appmenu.AppMenuItemWithSubmenuProperties;
 import org.chromium.chrome.browser.ui.favicon.FaviconHelper;
 import org.chromium.chrome.browser.ui.favicon.FaviconUtils;
 import org.chromium.components.browser_ui.widget.RoundedIconGenerator;
+import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.modelutil.MVCListAdapter;
 import org.chromium.ui.modelutil.MVCListAdapter.ListItem;
 import org.chromium.ui.modelutil.MVCListAdapter.ModelList;
@@ -199,7 +199,8 @@ public class AppMenuItemUtils {
      * @param titleId The resource id of the title to be displayed.
      * @param iconResId The resource id of the icon to be displayed (or 0 for no icon).
      * @param secondaryActionId The id of the secondary action.
-     * @param secondaryActionTitle The title for the secondary action.
+     * @param secondaryActionTitle The title for the secondary action, also used as its
+     *     accessibility content description.
      * @param secondaryActionIcon The icon for the secondary action.
      * @param isMenuIconAtStart Whether the menu icon should be placed at the start.
      * @return The property model for this item.
@@ -218,6 +219,7 @@ public class AppMenuItemUtils {
                 new PropertyModel.Builder(AppMenuItemProperties.ALL_KEYS)
                         .with(AppMenuItemProperties.MENU_ITEM_ID, secondaryActionId)
                         .with(AppMenuItemProperties.TITLE, secondaryActionTitle)
+                        .with(AppMenuItemProperties.TITLE_CONDENSED, secondaryActionTitle)
                         .with(AppMenuItemProperties.ICON, secondaryActionIcon)
                         .with(AppMenuItemProperties.ENABLED, true)
                         .build();
@@ -533,7 +535,7 @@ public class AppMenuItemUtils {
     public static LazyOneshotSupplier<Drawable> createIconSupplierForTab(
             Context context,
             GURL faviconUrl,
-            @Nullable Token tabGroupId,
+            @Nullable TabGroupId tabGroupId,
             boolean isOffTheRecord,
             @Nullable Bitmap cachedFavicon,
             boolean fallbackToHost,

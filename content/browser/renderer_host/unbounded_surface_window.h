@@ -30,6 +30,10 @@ namespace ui {
 class Cursor;
 }
 
+namespace viz {
+class ParentLocalSurfaceIdAllocator;
+}
+
 namespace content {
 
 class RenderWidgetHostViewBase;
@@ -58,9 +62,36 @@ class CONTENT_EXPORT UnboundedSurfaceWindow {
     // derived from the target view's position, so they may be stale.
     virtual void OnTargetViewMoved() = 0;
 
+    // Called when the window allocates a new `LocalSurfaceId` on its own,
+    // outside `SetBounds()` (e.g. when it starts a new allocation group), so
+    // that the renderer can be told about it.
+    virtual void OnLocalSurfaceIdChanged() = 0;
+
    protected:
     virtual ~Delegate() = default;
   };
+
+  // How a surface that activated in the window's frame sink changed the
+  // window's `LocalSurfaceId`. See `MergeActivatedSurfaceId()`.
+  enum class ActivatedSurfaceId {
+    // Nothing changed: the surface isn't newer than what the window embeds, or
+    // it is from another allocation group.
+    kNone,
+    // The frame sink allocated a newer child `LocalSurfaceId` (e.g. for a new
+    // size), which the window's id now includes.
+    kNewChildId,
+    // The frame sink restarted from an id that predates child ids the window
+    // embeds, so the window allocated an id in a new allocation group for it.
+    kNewAllocationGroup,
+  };
+
+  // Merges `activated_id`, the id of a surface that activated in the window's
+  // frame sink, into `allocator`, which holds the id that the window embeds.
+  // The caller embeds the allocator's id if the result isn't `kNone`, and
+  // tells the delegate about it for `kNewAllocationGroup`.
+  static ActivatedSurfaceId MergeActivatedSurfaceId(
+      viz::ParentLocalSurfaceIdAllocator& allocator,
+      const viz::LocalSurfaceId& activated_id);
 
   UnboundedSurfaceWindow(base::WeakPtr<RenderWidgetHostViewBase> parent_view,
                          base::WeakPtr<RenderWidgetHostViewBase> subframe_view);
@@ -80,7 +111,15 @@ class CONTENT_EXPORT UnboundedSurfaceWindow {
   // changed, so that the delegate can reposition the window.
   void NotifyTargetViewMoved();
 
+  // Moves/resizes the window. Allocates a new parent LocalSurfaceId only when
+  // the scale factor changed: the renderer allocates child LocalSurfaceIds for
+  // the sizes it draws, which are embedded in OnFirstSurfaceActivation(), and
+  // browser constraints only clip the surface.
   virtual void SetBounds(const gfx::Rect& bounds_in_screen) = 0;
+  // Re-applies parent view content offsets (e.g. browser controls offsets on
+  // Android) to the platform window's position without resizing the surface or
+  // allocating a new LocalSurfaceId.
+  virtual void UpdateContentOffsets() {}
   virtual viz::FrameSinkId GetFrameSinkId() const = 0;
   virtual viz::LocalSurfaceId GetLocalSurfaceId() const = 0;
 
@@ -102,6 +141,15 @@ class CONTENT_EXPORT UnboundedSurfaceWindow {
   // platforms where the surface window pushes cursor updates directly.
   virtual void DisplayCursor(const ui::Cursor& cursor) {}
   virtual gfx::Rect GetBounds() const = 0;
+
+  // Returns true if this window currently has an active touch point.
+  virtual bool HasActiveTouch() const;
+
+  // Returns true if this window is valid and its bounds (optionally outset by
+  // `tolerance` DIPs to absorb float round-trip error) contain `root_point`
+  // (given in the root view's DIP coordinate space).
+  bool ContainsRootPoint(const gfx::PointF& root_point,
+                         float tolerance = 0.0f) const;
   virtual void CopyFromSurface(
       const gfx::Rect& src_subrect,
       const gfx::Size& dst_size,
@@ -119,10 +167,20 @@ class CONTENT_EXPORT UnboundedSurfaceWindow {
   // Helper to schedule DestroyInternal() on the current thread.
   void ScheduleDeferredDestroy();
 
+  // Returns the FrameSinkId of the target view's widget, if any. Its renderer
+  // draws the element, through the LayerContext of the widget's
+  // CompositorFrameSink when TreesInViz is enabled, so it owns the frame sink
+  // that the element is drawn into.
+  std::optional<viz::FrameSinkId> GetTargetViewFrameSinkId() const;
+
   // Tells the delegate, at most once, that the window is gone. Called on
   // destruction, and by subclasses when the platform window is destroyed
   // under them.
   void NotifyWindowDestroyed();
+
+  // Tells the delegate that the window allocated a new `LocalSurfaceId`
+  // outside `SetBounds()`.
+  void NotifyLocalSurfaceIdChanged();
 
   // Platform-specific teardown step that destroys platform surfaces and
   // triggers deletion of this object via the parent view.
@@ -144,6 +202,8 @@ class CONTENT_EXPORT UnboundedSurfaceWindow {
   // leave or window destruction. No-op while the pointer is locked.
   void SetViewUnderCursorOverride(RenderWidgetHostViewBase* target_view);
   void ClearViewUnderCursorOverride();
+  void UpdateCursorPositionOverrideFromScreenPoint(
+      const gfx::PointF& screen_point);
 
   raw_ptr<Delegate> delegate_ = nullptr;
 };

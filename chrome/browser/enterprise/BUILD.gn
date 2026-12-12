@@ -33,6 +33,7 @@ source_set("enterprise") {
     "core/dependency_factory_impl.h",
     "data_protection/data_protection_features.h",
     "data_protection/data_protection_utils.h",
+    "data_protection/network_request_toast.h",
     "data_protection/view_source_navigation_throttle.h",
     "encryption/cache_encryption_provider_impl.h",
     "identifiers/profile_id_delegate_impl.h",
@@ -77,6 +78,7 @@ source_set("enterprise") {
     "//components/enterprise",
     "//components/enterprise/browser/identifiers",
     "//components/enterprise/buildflags",
+    "//components/enterprise/client_certificates/core:profile_context_delegate",
     "//components/enterprise/common:files_scan_data",
     "//components/enterprise/common/proto:connectors_proto",
     "//components/enterprise/common/proto:legacy_tech_events_proto",
@@ -229,6 +231,7 @@ source_set("enterprise") {
       "platform_auth/extensible_enterprise_sso_auth_controller_delegate.h",
       "platform_auth/extensible_enterprise_sso_entra.h",
       "platform_auth/extensible_enterprise_sso_metadata.h",
+      "platform_auth/extensible_enterprise_sso_ping.h",
       "platform_auth/extensible_enterprise_sso_policy_handler.h",
       "platform_auth/extensible_enterprise_sso_prefs_handler.h",
       "platform_auth/extensible_enterprise_sso_provider_mac.h",
@@ -339,9 +342,11 @@ source_set("enterprise") {
   if (enterprise_cloud_content_analysis || is_android) {
     public += [
       "connectors/analysis/content_analysis_delegate.h",
-      "connectors/analysis/content_analysis_dialog_controller_base.h",
+      "connectors/analysis/content_analysis_dialog_delegate_base.h",
       "connectors/analysis/files_request_handler.h",
+      "data_protection/data_protection_file_chooser_utils.h",
     ]
+    public_deps += [ "//third_party/blink/public/mojom:mojom_platform_headers" ]
   }
 
   if (enterprise_cloud_content_analysis) {
@@ -350,6 +355,7 @@ source_set("enterprise") {
       "connectors/analysis/content_analysis_dialog_delegate.h",
       "connectors/analysis/content_analysis_downloads_delegate.h",
       "connectors/analysis/content_analysis_views.h",
+      "connectors/analysis/content_area_account_tab_helper.h",
       "connectors/analysis/copy_warning_delegate_tracker.h",
       "connectors/analysis/network_request_content_analysis_info.h",
       "connectors/analysis/network_request_proxying_url_loader_factory.h",
@@ -367,7 +373,7 @@ source_set("enterprise") {
         [ "//chrome/browser/enterprise/connectors/analysis:sdk_manager" ]
   }
 
-  if (enterprise_content_analysis) {
+  if (enterprise_content_analysis && enable_printing) {
     public += [ "data_protection/print_utils.h" ]
   }
 
@@ -449,6 +455,7 @@ source_set("impl") {
     "data_protection/data_protection_page_user_data.cc",
     "data_protection/data_protection_url_lookup_service_factory.cc",
     "data_protection/data_protection_utils.cc",
+    "data_protection/network_request_toast.cc",
     "data_protection/view_source_navigation_throttle.cc",
     "encryption/cache_encryption_provider_impl.cc",
     "identifiers/profile_id_delegate_impl.cc",
@@ -529,6 +536,7 @@ source_set("impl") {
     "//components/enterprise/client_certificates/core:cloud_management_delegate",
     "//components/enterprise/client_certificates/core:dm_server_client",
     "//components/enterprise/client_certificates/core:management_delegate",
+    "//components/enterprise/client_certificates/core:profile_context_delegate",
     "//components/enterprise/common:files_scan_data",
     "//components/enterprise/common/proto:connectors_proto",
     "//components/enterprise/common/proto:extensions_workflow_events_proto",
@@ -540,7 +548,6 @@ source_set("impl") {
     "//components/enterprise/device_trust/core:device_trust_connector_service",
     "//components/enterprise/device_trust/core:metrics",
     "//components/enterprise/device_trust/core/attestation",
-    "//components/enterprise/device_trust/core/attestation:types",
     "//components/enterprise/device_trust/core/signals",
     "//components/enterprise/encryption/cache",
     "//components/enterprise/net",
@@ -587,6 +594,9 @@ source_set("impl") {
       "//components/enterprise/browser/reporting/android:signals_reporting_scheduler",
       "//components/enterprise/device_attestation/android",
       "//components/enterprise/device_attestation/android:jni_headers",
+      "//components/strings:components_strings_grit",
+      "//ui/android",
+      "//ui/base",
     ]
   } else {
     sources += [
@@ -708,6 +718,7 @@ source_set("impl") {
       "platform_auth/extensible_enterprise_sso_auth_controller_delegate.mm",
       "platform_auth/extensible_enterprise_sso_entra.mm",
       "platform_auth/extensible_enterprise_sso_metadata.cc",
+      "platform_auth/extensible_enterprise_sso_ping.mm",
       "platform_auth/extensible_enterprise_sso_policy_handler.cc",
       "platform_auth/extensible_enterprise_sso_prefs_handler.cc",
       "platform_auth/extensible_enterprise_sso_provider_mac.mm",
@@ -762,9 +773,17 @@ source_set("impl") {
   if (enterprise_cloud_content_analysis || is_android) {
     sources += [
       "connectors/analysis/content_analysis_delegate.cc",
+      "connectors/analysis/content_analysis_dialog_delegate_base.cc",
       "connectors/analysis/files_request_handler.cc",
+      "data_protection/data_protection_file_chooser_utils.cc",
     ]
     deps += [ "//components/enterprise/connectors/core:cloud_content_scanning" ]
+    if (is_chromeos) {
+      deps += [
+        "//chrome/browser/ash/fusebox",
+        "//storage/browser",
+      ]
+    }
   }
 
   if (enterprise_cloud_content_analysis) {
@@ -773,11 +792,16 @@ source_set("impl") {
       "connectors/analysis/content_analysis_dialog_delegate.cc",
       "connectors/analysis/content_analysis_downloads_delegate.cc",
       "connectors/analysis/content_analysis_views.cc",
+      "connectors/analysis/content_area_account_tab_helper.cc",
       "connectors/analysis/copy_warning_delegate_tracker.cc",
       "connectors/analysis/network_request_content_analysis_info.cc",
       "connectors/analysis/network_request_proxying_url_loader_factory.cc",
       "connectors/analysis/page_print_analysis_request.cc",
       "connectors/analysis/page_print_request_handler.cc",
+    ]
+    deps += [
+      "//services/service_manager/public/cpp",
+      "//third_party/blink/public/common:headers",
     ]
   }
 
@@ -860,7 +884,16 @@ source_set("impl") {
   }
 
   if (enterprise_content_analysis) {
-    sources += [ "data_protection/print_utils.cc" ]
+    if (enable_printing) {
+      sources += [ "data_protection/print_utils.cc" ]
+      deps += [ "//chrome/browser/printing" ]
+    }
+    if (!is_android) {
+      deps += [
+        "//chrome/browser/ui/toasts",
+        "//chrome/browser/ui/toasts/api:toasts",
+      ]
+    }
   }
 
   if (enable_extensions_core) {
@@ -896,15 +929,20 @@ source_set("unit_tests") {
   ]
 
   deps = [
+    ":enterprise",
     ":impl",
     "//base",
+    "//base/test:test_support",
     "//chrome/browser/content_settings:content_settings_factory",
     "//chrome/browser/signin",
     "//chrome/browser/signin:identity_test_support",
+    "//chrome/browser/ui:ui_features",
     "//chrome/common:constants",
     "//chrome/test/base:chrome_render_view_host_test_harness",
     "//chrome/test/base:testing_browser_process",
+    "//components/content_settings/core/common",
     "//components/policy/core/common:test_support",
+    "//components/prefs:test_support",
     "//components/signin/public/base",
     "//components/signin/public/identity_manager:test_support",
     "//content/public/browser",
@@ -914,6 +952,10 @@ source_set("unit_tests") {
     "//testing/gtest",
     "//url",
   ]
+
+  if (!is_android) {
+    deps += [ "//components/device_signals/core/browser:pref_names" ]
+  }
 
   if (is_android) {
     sources += [
@@ -928,27 +970,11 @@ source_set("unit_tests") {
       "//components/signin/public/identity_manager",
       "//content/test:test_support",
     ]
-  }
-}
-
-if (!is_android) {
-  source_set("browser_tests") {
-    testonly = true
-    defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
-
-    sources = [ "util/managed_browser_utils_browsertest.cc" ]
-
-    deps = [
-      ":impl",
-      "//base",
-      "//chrome/browser/policy:test_support",
-      "//chrome/browser/ui:ui_features",
-      "//chrome/browser/ui/browser_window",
-      "//chrome/browser/ui/browser_window:create_browser_window",
-      "//components/enterprise:test_support",
-      "//components/policy/core/common:test_support",
-      "//content/test:test_support",
-      "//testing/gmock",
+  } else {
+    deps += [
+      "//components/device_signals/core/browser",
+      "//components/enterprise/device_trust/core:device_trust_connector_service",
+      "//components/keyed_service/core",
     ]
   }
 }

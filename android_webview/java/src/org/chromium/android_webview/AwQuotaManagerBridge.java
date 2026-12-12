@@ -18,6 +18,13 @@ import org.chromium.base.Callback;
 import org.chromium.base.ThreadUtils;
 import org.chromium.url.GURL;
 
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
+
 /**
  * Bridge between android.webview.WebStorage and native QuotaManager. This object is owned by Java
  * AwBrowserContext and the native side is owned by the native AwBrowserContext.
@@ -25,6 +32,34 @@ import org.chromium.url.GURL;
 @Lifetime.Profile
 @JNINamespace("android_webview")
 public class AwQuotaManagerBridge {
+    /** Snapshot of browsing data stored for a single site (eTLD+1 or host). */
+    public static final class BrowsingDataSite {
+        private final String mSite;
+        private final long mStorageSizeBytes;
+
+        public BrowsingDataSite(@NonNull String site, long storageSizeBytes) {
+            mSite = site;
+            mStorageSizeBytes = storageSizeBytes;
+        }
+
+        /**
+         * Returns the site identifier associated with the stored browsing data, typically the
+         * registrable domain (eTLD+1), or the host when no registrable domain applies.
+         */
+        @NonNull
+        public String getSite() {
+            return mSite;
+        }
+
+        /**
+         * Returns the approximate on-disk size, in bytes, of site data stored for this site at the
+         * time this snapshot was captured.
+         */
+        public long getStorageSizeBytes() {
+            return mStorageSizeBytes;
+        }
+    }
+
     /**
      * This class represent the callback value of android.webview.WebStorage.getOrigins. The values
      * are optimized for JNI convenience and need to be converted.
@@ -35,7 +70,11 @@ public class AwQuotaManagerBridge {
         public final long[] mUsages;
         public final long[] mQuotas;
 
-        Origins(String[] origins, long[] usages, long[] quotas) {
+        @CalledByNative
+        Origins(
+                @JniType("std::vector<std::string>") String[] origins,
+                @JniType("std::vector<int64_t>") long[] usages,
+                @JniType("std::vector<int64_t>") long[] quotas) {
             mOrigins = origins;
             mUsages = usages;
             mQuotas = quotas;
@@ -116,6 +155,87 @@ public class AwQuotaManagerBridge {
     }
 
     /**
+     * Delete browsing data stored by WebView with optional site and time-range filtering.
+     *
+     * @param sites Sites (domains or URLs, normalized to eTLD+1) to delete or preserve depending on
+     *     {@code isPreserveMode}. An empty set forces preserve mode (deleting all sites).
+     * @param isPreserveMode If {@code true}, preserves {@code sites} and deletes everything else;
+     *     if {@code false}, deletes only {@code sites}. Ignored (forced {@code true}) when {@code
+     *     sites} is empty.
+     * @param startTimeMillis Start of the deletion range in UTC Unix epoch milliseconds ({@code 0}
+     *     for beginning of time).
+     * @param endTimeMillis End of the deletion range in UTC Unix epoch milliseconds ({@link
+     *     Long#MAX_VALUE} for end of time).
+     * @param resultCallback Callback executed on the UI thread when the deletion completes.
+     * @throws IllegalArgumentException if {@code startTimeMillis < 0}, {@code endTimeMillis <=
+     *     startTimeMillis}, or any site cannot be parsed as a valid domain name or URL.
+     */
+    public void deleteBrowsingDataWithOptions(
+            @NonNull Set<String> sites,
+            boolean isPreserveMode,
+            long startTimeMillis,
+            long endTimeMillis,
+            @NonNull Callback<Boolean> resultCallback) {
+        ThreadUtils.assertOnUiThread();
+        Objects.requireNonNull(sites);
+
+        if (startTimeMillis < 0) {
+            throw new IllegalArgumentException(
+                    "startTimeMillis must be non-negative: " + startTimeMillis);
+        }
+        if (endTimeMillis <= startTimeMillis) {
+            throw new IllegalArgumentException(
+                    "endTimeMillis ("
+                            + endTimeMillis
+                            + ") must be greater than startTimeMillis ("
+                            + startTimeMillis
+                            + ")");
+        }
+
+        if (sites.isEmpty()) {
+            isPreserveMode = true;
+        }
+
+        Set<String> domains = new HashSet<>(sites.size());
+        for (String urlOrDomain : sites) {
+            String domain = urlOrDomain != null ? getDomainName(urlOrDomain) : null;
+            if (domain == null) {
+                throw new IllegalArgumentException("Invalid domain name: " + urlOrDomain);
+            }
+            domains.add(domain);
+        }
+
+        AwQuotaManagerBridgeJni.get()
+                .deleteBrowsingDataWithOptions(
+                        mNativeAwQuotaManagerBridge,
+                        domains,
+                        isPreserveMode,
+                        startTimeMillis,
+                        endTimeMillis,
+                        resultCallback);
+    }
+
+    /**
+     * Enumerates all sites that have stored site browsing data (such as cookies, local storage, and
+     * IndexedDB), excluding non-site storage such as the HTTP cache.
+     *
+     * @param callback Callback invoked on the UI thread with the snapshot list of sites.
+     */
+    public void getBrowsingDataSites(@NonNull Callback<List<BrowsingDataSite>> callback) {
+        ThreadUtils.assertOnUiThread();
+        AwQuotaManagerBridgeJni.get()
+                .getBrowsingDataSites(
+                        mNativeAwQuotaManagerBridge,
+                        siteSizes -> {
+                            List<BrowsingDataSite> result = new ArrayList<>(siteSizes.size());
+                            for (Map.Entry<String, Long> entry : siteSizes.entrySet()) {
+                                result.add(new BrowsingDataSite(entry.getKey(), entry.getValue()));
+                            }
+                            callback.onResult(result);
+                        });
+    }
+
+    /**
      * Attempt to extract the domain name from the passed-in URL or domain name.
      *
      * <p>This method will attempt to parse the value as a URL directly, or as a domain name by
@@ -149,8 +269,7 @@ public class AwQuotaManagerBridge {
      */
     public void getOrigins(@NonNull Callback<Origins> callback) {
         ThreadUtils.assertOnUiThread();
-        AwQuotaManagerBridgeJni.get()
-                .getOrigins(mNativeAwQuotaManagerBridge, AwQuotaManagerBridge.this, callback);
+        AwQuotaManagerBridgeJni.get().getOrigins(mNativeAwQuotaManagerBridge, callback);
     }
 
     /**
@@ -173,15 +292,6 @@ public class AwQuotaManagerBridge {
                 .getUsageAndQuotaForOrigin(mNativeAwQuotaManagerBridge, origin, callback, false);
     }
 
-    @CalledByNative
-    private void onGetOriginsCallback(
-            Callback<Origins> callback,
-            @JniType("std::vector<std::string>") String[] origin,
-            @JniType("std::vector<int64_t>") long[] usages,
-            @JniType("std::vector<int64_t>") long[] quotas) {
-        callback.onResult(new Origins(origin, usages, quotas));
-    }
-
     @NativeMethods
     interface Natives {
         void deleteAllDataFramework(long nativeAwQuotaManagerBridge);
@@ -189,24 +299,38 @@ public class AwQuotaManagerBridge {
         void deleteOriginFramework(
                 long nativeAwQuotaManagerBridge, @JniType("std::u16string") String origin);
 
-        void deleteBrowsingData(long nativeAwQuotaManagerBridge, Callback<Boolean> callback);
+        void deleteBrowsingData(
+                long nativeAwQuotaManagerBridge,
+                @JniType("base::OnceCallback<void(bool)>") Callback<Boolean> callback);
 
         @NonNull
         @JniType("std::string")
         String deleteBrowsingDataForSite(
                 long nativeAwQuotaManagerBridge,
                 @JniType("std::string") String domain,
-                Callback<Boolean> callback);
+                @JniType("base::OnceCallback<void(bool)>") Callback<Boolean> callback);
+
+        void deleteBrowsingDataWithOptions(
+                long nativeAwQuotaManagerBridge,
+                @JniType("std::vector<std::string>") Set<String> domains,
+                boolean isPreserveMode,
+                long startTimeMillis,
+                long endTimeMillis,
+                @JniType("base::OnceCallback<void(bool)>") Callback<Boolean> callback);
+
+        void getBrowsingDataSites(
+                long nativeAwQuotaManagerBridge,
+                @JniType("base::OnceCallback<void(std::map<std::string, int64_t>)>")
+                        Callback<Map<String, Long>> callback);
 
         void getOrigins(
                 long nativeAwQuotaManagerBridge,
-                AwQuotaManagerBridge caller,
-                Callback<Origins> callback);
+                @JniType("AwQuotaManagerBridge::OriginsCallback") Callback<Origins> callback);
 
         void getUsageAndQuotaForOrigin(
                 long nativeAwQuotaManagerBridge,
                 @JniType("std::u16string") String origin,
-                Callback<Long> callback,
+                @JniType("base::OnceCallback<void(int64_t)>") Callback<Long> callback,
                 boolean isQuota);
     }
 }

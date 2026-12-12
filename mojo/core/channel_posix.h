@@ -13,9 +13,9 @@
 #include "base/task/single_thread_task_runner.h"
 #include "base/thread_annotations.h"
 #include "mojo/core/channel.h"
+#include "mojo/public/cpp/platform/platform_channel_endpoint.h"
 
-namespace mojo {
-namespace core {
+namespace mojo::core {
 
 class MessageView;
 
@@ -24,8 +24,7 @@ class ChannelPosix : public Channel,
                      public base::IOWatcher::FdWatcher {
  public:
   ChannelPosix(Delegate* delegate,
-               ConnectionParams connection_params,
-               HandlePolicy handle_policy,
+               PlatformChannelEndpoint endpoint,
                scoped_refptr<base::SingleThreadTaskRunner> io_task_runner);
 
   ChannelPosix(const ChannelPosix&) = delete;
@@ -35,29 +34,15 @@ class ChannelPosix : public Channel,
   void ShutDownImpl() override;
   void Write(MessagePtr message) override LOCKS_EXCLUDED(write_lock_);
   void LeakHandle() override;
-  bool GetReadPlatformHandles(const void* payload,
-                              size_t payload_size,
-                              size_t num_handles,
-                              const void* extra_header,
-                              size_t extra_header_size,
-                              std::vector<PlatformHandle>* handles) override;
   bool GetReadPlatformHandlesForIpcz(
       size_t num_handles,
       std::vector<PlatformHandle>& handles) override;
-  bool OnControlMessage(Message::MessageType message_type,
-                        const void* payload,
-                        size_t payload_size,
-                        std::vector<PlatformHandle> handles) override;
 
  protected:
   ~ChannelPosix() override;
   virtual void StartOnIOThread() LOCKS_EXCLUDED(write_lock_);
   virtual void ShutDownOnIOThread() LOCKS_EXCLUDED(write_lock_);
   virtual void OnWriteError(Error error) LOCKS_EXCLUDED(write_lock_);
-
-  // Keeps the functionality to reject upgrade offers for old (pre-ipcz) clients
-  // that ignored the advertised capabilities and offered an upgrade anyway.
-  void RejectPreIpczUpgradeOffer();
 
   // Keeps the Channel alive at least until explicit shutdown on the IO thread.
   scoped_refptr<Channel> self_;
@@ -103,7 +88,6 @@ class ChannelPosix : public Channel,
   bool leak_handle_ = false;
 };
 
-}  // namespace core
-}  // namespace mojo
+}  // namespace mojo::core
 
 #endif  // MOJO_CORE_CHANNEL_POSIX_H_

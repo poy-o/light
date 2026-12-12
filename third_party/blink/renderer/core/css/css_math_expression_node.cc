@@ -3901,7 +3901,7 @@ String CSSMathExpressionContainerFeature::CustomCSSText() const {
     builder.Append(" of ");
     builder.Append(container_name_->CustomCSSText());
   }
-  return builder.ToString();
+  return builder.ReleaseString();
 }
 
 const CalculationExpressionNode*
@@ -4012,7 +4012,7 @@ String CSSMathExpressionAnchorQuery::CustomCSSText() const {
     result.Append(fallback_->CustomCSSText());
   }
   result.Append(")");
-  return result.ToString();
+  return result.ReleaseString();
 }
 
 bool CSSMathExpressionAnchorQuery::operator==(
@@ -4660,6 +4660,10 @@ class CSSMathExpressionNodeParser {
     if (function_id == CSSValueID::kRangeIndex) {
       return MakeGarbageCollected<CSSMathExpressionRangeIndexFunction>();
     }
+    if (function_id == CSSValueID::kSiblingCount ||
+        function_id == CSSValueID::kSiblingIndex) {
+      context_.Count(WebDXFeature::kSiblingCount);
+    }
     cssvalue::CSSScopedKeywordValue* scoped_function =
         MakeGarbageCollected<cssvalue::CSSScopedKeywordValue>(function_id);
     return MakeGarbageCollected<CSSMathExpressionSiblingFunction>(
@@ -4680,6 +4684,9 @@ class CSSMathExpressionNodeParser {
     if (RuntimeEnabledFeatures::CSSProgressNotationEnabled()) {
       if (CSSMathExpressionNode* progress =
               ParseProgressNotation(function_id, stream, state)) {
+        if (function_id == CSSValueID::kProgress) {
+          context_.Count(WebDXFeature::kProgressFunction);
+        }
         return progress;
       }
     }
@@ -5640,6 +5647,7 @@ AtomicString RandomCacheKey::RandomNameForCaching() const {
 
   return result.ToAtomicString();
 }
+
 bool RandomCacheKey::IsElementScoped() const {
   return std::holds_alternative<RandomName>(value_) &&
          std::get<RandomName>(value_).is_element_scoped;
@@ -5749,11 +5757,10 @@ const RandomCacheKey* RandomCacheKey::Parse(
     random_ua_ident_builder.Append(local_context.CustomFunctionNameAndCnt());
   }
 
-  return MakeGarbageCollected<RandomCacheKey>(
-      ident, element_scoped,
-      random_ua_ident_builder.empty()
-          ? g_null_atom
-          : random_ua_ident_builder.ToAtomicString());
+  AtomicString ua_ident = random_ua_ident_builder.empty()
+                              ? g_null_atom
+                              : random_ua_ident_builder.ToAtomicString();
+  return MakeGarbageCollected<RandomCacheKey>(ident, element_scoped, ua_ident);
 }
 
 const RandomCacheKey* RandomCacheKey::Fixed(double fixed_value) {
@@ -5784,10 +5791,10 @@ String RandomCacheKey::CssText() const {
   if (IsFixed()) {
     result.Append("fixed ");
     result.Append(GetFixed()->CustomCSSText());
-    return result.ToString();
+    return result.ReleaseString();
   }
   result.Append(std::get<RandomName>(value_).CssText());
-  return result.ToString();
+  return result.ReleaseString();
 }
 
 bool RandomCacheKey::operator==(const RandomCacheKey& other) const {
@@ -5937,26 +5944,21 @@ void CSSMathExpressionRandomFunction::AccumulateLengthUnitTypes(
   }
 }
 
-namespace {
-
-double GetRandomBaseValue(const RandomCacheKey* random_cache_key,
-                          const CSSLengthResolver& length_resolver) {
-  DCHECK(random_cache_key);
+double RandomCacheKey::ResolveBaseValue(
+    const CSSLengthResolver& length_resolver) const {
   const Element* element = length_resolver.GetElement();
   CHECK(element);
-  if (random_cache_key->IsFixed()) {
-    double random_base_value = std::clamp(
-        random_cache_key->GetFixed()->ComputeNumber(length_resolver), 0., 1.);
-    if (random_base_value == 1.0) {
-      random_base_value = std::nextafter(1.0f, 0.0f);
+  if (IsFixed()) {
+    double base_value =
+        std::clamp(GetFixed()->ComputeNumber(length_resolver), 0., 1.);
+    if (base_value == 1.0) {
+      base_value = std::nextafter(1.0f, 0.0f);
     }
-    return random_base_value;
+    return base_value;
   }
   return element->GetDocument().GetStyleEngine().GetCachedRandomBaseValue(
-      *random_cache_key, element);
+      *this, element);
 }
-
-}  // namespace
 
 const CalculationExpressionNode*
 CSSMathExpressionRandomFunction::ToCalculationExpression(
@@ -5965,7 +5967,7 @@ CSSMathExpressionRandomFunction::ToCalculationExpression(
     length_resolver.ReferenceElementDependentRandom();
   }
   double random_base_value =
-      GetRandomBaseValue(random_cache_key_, length_resolver);
+      random_cache_key_->ResolveBaseValue(length_resolver);
 
   HeapVector<Member<const CalculationExpressionNode>> operands;
   operands.push_back(
@@ -5985,7 +5987,7 @@ double CSSMathExpressionRandomFunction::ComputeDouble(
     length_resolver.ReferenceElementDependentRandom();
   }
   double random_base_value =
-      GetRandomBaseValue(random_cache_key_, length_resolver);
+      random_cache_key_->ResolveBaseValue(length_resolver);
   double min = min_->ComputeNumber(length_resolver);
   double max = max_->ComputeNumber(length_resolver);
   std::optional<double> step = std::nullopt;
@@ -6043,7 +6045,7 @@ CSSMathExpressionRandomFunction::ComputeValueInCanonicalUnit(
     length_resolver.ReferenceElementDependentRandom();
   }
   double random_base_value =
-      GetRandomBaseValue(random_cache_key_, length_resolver);
+      random_cache_key_->ResolveBaseValue(length_resolver);
   std::optional<double> min =
       min_->ComputeValueInCanonicalUnit(length_resolver);
   if (!min.has_value()) {
@@ -6108,7 +6110,7 @@ String CSSMathExpressionRandomFunction::CustomCSSText() const {
     result.Append(step_->CustomCSSText());
   }
   result.Append(')');
-  return result.ToString();
+  return result.ReleaseString();
 }
 
 bool CSSMathExpressionRandomFunction::operator==(

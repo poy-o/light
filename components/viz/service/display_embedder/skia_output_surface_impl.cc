@@ -37,7 +37,6 @@
 #include "components/viz/common/resources/release_callback.h"
 #include "components/viz/common/resources/shared_image_format_utils.h"
 #include "components/viz/common/resources/transferable_resource.h"
-#include "components/viz/service/debugger/viz_debugger.h"
 #include "components/viz/service/display/external_use_client.h"
 #include "components/viz/service/display/output_surface_client.h"
 #include "components/viz/service/display/output_surface_frame.h"
@@ -191,12 +190,17 @@ struct FulfillForPlane {
   FulfillForPlane() = default;
   FulfillForPlane(const FulfillForPlane&) = default;
   FulfillForPlane& operator=(const FulfillForPlane&) = default;
+  ~FulfillForPlane() = default;
 
   explicit FulfillForPlane(ImageContextImpl* context, int plane_index = 0)
       : context_(context), plane_index_(plane_index) {}
 
   raw_ptr<ImageContextImpl, AcrossTasksDanglingUntriaged> context_ = nullptr;
   int plane_index_ = 0;
+  // Keeps the backing's Ganesh backend texture alive until CleanUp() is
+  // invoked after Skia finishes all GPU work referencing this promise image.
+  scoped_refptr<gpu::SkiaImageRepresentation::GaneshTextureHolder>
+      ganesh_texture_holder_;
 };
 
 sk_sp<GrPromiseImageTexture> FulfillGanesh(void* fulfill) {
@@ -207,9 +211,15 @@ sk_sp<GrPromiseImageTexture> FulfillGanesh(void* fulfill) {
   int plane_index = fulfill_for_plane->plane_index_;
   CHECK(promise_textures.empty() ||
         plane_index < static_cast<int>(promise_textures.size()));
-  return promise_textures.empty()
-             ? nullptr
-             : sk_ref_sp(promise_textures[plane_index].get());
+  if (promise_textures.empty()) {
+    return nullptr;
+  }
+  const auto& holders = fulfill_for_plane->context_->ganesh_texture_holders();
+  if (!holders.empty()) {
+    CHECK_LT(plane_index, static_cast<int>(holders.size()));
+    fulfill_for_plane->ganesh_texture_holder_ = holders[plane_index];
+  }
+  return sk_ref_sp(promise_textures[plane_index].get());
 }
 
 std::tuple<skgpu::graphite::BackendTexture, void*> FulfillGraphite(
@@ -752,9 +762,6 @@ SkiaOutputSurfaceImpl::CreateImageContext(const TransferableResource& resource,
                                             client_id);
 }
 
-DBG_FLAG_FBOOL("skia_gpu.swap_buffers.force_disable_makecurrent",
-               force_disable_makecurrent)
-
 void SkiaOutputSurfaceImpl::SwapBuffers(OutputSurfaceFrame frame) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   DCHECK(!current_paint_);
@@ -764,16 +771,16 @@ void SkiaOutputSurfaceImpl::SwapBuffers(OutputSurfaceFrame frame) {
       base::BindOnce(&SkiaOutputSurfaceImplOnGpu::SwapBuffers,
                      base::Unretained(impl_on_gpu_.get()), std::move(frame));
 
-  // Normally MakeCurrent isn't needed for SwapBuffers, but it used to be called
-  // unconditionally, both for historical reasons and edge cases too.
-  // Now, we call MakeCurrent here only appropriated, and delay it in some other
-  // circumstances.
-  bool make_current =
-      capabilities_.present_requires_make_current &&
-      !force_disable_makecurrent();  // Defaults to false.
-
+  // SwapBuffers() must always make the context current even when root pass
+  // painting is skipped (e.g. partial swap with empty root damage or overlay
+  // only frames). SkiaOutputSurfaceImplOnGpu::SwapBuffers() submits pending
+  // GrDirectContext work (which may complete pending async readbacks) and runs
+  // PostSubmit() to end image accesses and schedule overlays, which require
+  // SharedContextState's GL context to be current under Ganesh GL. On non-GL
+  // backends, SharedContextState::MakeCurrent(nullptr, /*needs_gl=*/false) does
+  // not call GLContext::MakeCurrent.
   EnqueueGpuTask(std::move(callback), std::move(resource_sync_tokens_),
-                 make_current,
+                 /*make_current=*/true,
                  /*need_framebuffer=*/!dependency_->IsOffscreen());
 
   // Recreate |root_ddl_recorder_| after SwapBuffers has been scheduled on GPU
@@ -1167,7 +1174,13 @@ void SkiaOutputSurfaceImpl::InitializeOnGpuThread(
   }
 
   auto shared_context_state = dependency_->GetSharedContextState();
+
   gr_context_type_ = shared_context_state->gr_context_type();
+
+  if (gr_context_type_ == gpu::GrContextType::kGL) {
+    gl_format_caps_ = shared_context_state->GetGLFormatCaps();
+  }
+
   if (auto* gr_context = shared_context_state->gr_context()) {
     gr_context_thread_safe_ = gr_context->threadSafeProxy();
   }
@@ -1516,14 +1529,13 @@ GrBackendFormat SkiaOutputSurfaceImpl::GetGrBackendFormatForTexture(
 #endif  // BUILDFLAG(ENABLE_VULKAN)
     CHECK_EQ(gr_context_type_, gpu::GrContextType::kGL);
     // Convert internal format from GLES2 to platform GL.
-    gpu::GLFormatCaps caps(impl_on_gpu_->GetFeatureInfo());
-    auto gl_format_desc = si_format.PrefersExternalSampler()
-                              ? caps.ToGLFormatDescExternalSampler(si_format)
-                              : caps.ToGLFormatDesc(si_format, plane_index);
+    auto gl_format_desc =
+        si_format.PrefersExternalSampler()
+            ? gl_format_caps_.ToGLFormatDescExternalSampler(si_format)
+            : gl_format_caps_.ToGLFormatDesc(si_format, plane_index);
     auto gl_storage_internal_format = gl_format_desc.storage_internal_format;
     unsigned int texture_storage_format = gpu::GetGrGLBackendTextureFormat(
-        impl_on_gpu_->GetFeatureInfo(), gl_storage_internal_format,
-        gr_context_thread_safe_);
+        gl_storage_internal_format, gr_context_thread_safe_);
 
     return GrBackendFormats::MakeGL(texture_storage_format,
                                     image_context->texture_target());

@@ -31,8 +31,7 @@ export function getHtml(this: GlicSelectionOverlayElement) {
         .regionSelectedGlowEnabled="${this.enableRegionSelectedGlow}"
         .activeRegionId="${this.activeRegionId}"
         .hideHandles="${this.hideHandles}"
-        .hideCloseButton="${this.enableSelectionOverlayPrompt &&
-            !this.enableSelectionOverlayPromptBox}"
+        .hideCloseButton="${this.shouldHideCloseButton()}"
         @activate-region="${this.onActivateRegion}" background-gradient-hidden>
     </post-selection-renderer>
     <region-selection id="regionSelectionLayer"
@@ -41,6 +40,7 @@ export function getHtml(this: GlicSelectionOverlayElement) {
         .borderGlowEnabled="${this.enableBorderGlow}"
         .lineSelectionForTouchEnabled="${this.lineSelectionForTouch}"
         ?skip-scrim-transition="${this.skipIntroAnimation}"
+        @render-post-selection="${this.onRenderPostSelection}"
         region-stroke-color1="#FFFFFF" region-stroke-color2="#FFFFFF"
         region-stroke-color3="#FFFFFF" region-stroke-color4="#FFFFFF"
         region-stroke-color5="#FFFFFF">
@@ -70,16 +70,33 @@ ${this.enableSelectionOverlayPrompt || this.enableSelectionOverlayPromptBox ?
             </div>
           </div>
           <input id="promptInput" class="prompt-input" type="text"
-              placeholder="${this.getActiveEndpointPlaceholder()}"
+              placeholder="${this.getPromptInputPlaceholder()}"
               aria-label="${this.getActiveEndpointPlaceholder()}"
               aria-description="${this.getEndpointSwitchTitle() || nothing}"
               aria-keyshortcuts="${
                   this.hasMultipleEndpoints() ? 'Tab Shift+Tab' : nothing}"
+              ?readonly="${this.isVoiceInputActive()}"
               @input="${this.onPromptInput}" @keydown="${this.onInputKeydown}"
               autocomplete="off">
+          ${this.voiceInputAvailable ? html`
+            <cr-icon-button id="voiceInputButton" class="voice-input-button"
+                ?hidden="${this.isVoiceInputActive()}"
+                title="$i18n{startVoiceInput}"
+                aria-label="$i18n{startVoiceInput}"
+                @click="${this.onVoiceInputClick}">
+            </cr-icon-button>
+            <cr-icon-button id="stopVoiceInputButton"
+                class="stop-voice-input-button"
+                ?hidden="${!this.isVoiceInputActive()}"
+                ?disabled="${this.isVoiceInputFinalizing()}"
+                title="$i18n{stopVoiceInput}" aria-label="$i18n{stopVoiceInput}"
+                @click="${this.onStopVoiceInputClick}">
+            </cr-icon-button>
+          ` : ''}
           <cr-icon-button id="submitPromptButton" class="submit-prompt-button"
-              ?hidden="${!this.hasPromptText}"
-              ?disabled="${!this.pageContextReceived}"
+              ?hidden="${!this.hasPromptText && !this.isVoiceInputActive()}"
+              ?disabled="${
+                  !this.pageContextReceived || this.isVoiceInputFinalizing()}"
               title="${this.getSubmitPromptTitle()}"
               aria-label="$i18n{submitPrompt}"
               @click="${this.onSubmitPromptClick}">
@@ -137,6 +154,13 @@ ${this.enableSelectionOverlayPrompt || this.enableSelectionOverlayPromptBox ?
             @click="${this.onSettingsClick}">
           <div class="settings-icon"></div>
         </cr-button>
+        ${this.sidePanelOpen ? html`
+          <cr-button id="closeRegionButton" class="close-region-button"
+              title="$i18n{close}" aria-label="$i18n{close}"
+              @click="${this.onCloseRegionClick}">
+            <div class="close-region-icon"></div>
+          </cr-button>
+        ` : ''}
         ${this.enableSelectionOverlayDogfoodFeedback ? html`
           <cr-button id="dogfoodFeedbackButton" class="dogfood-feedback-button"
               title="$i18n{sendFeedback}" aria-label="$i18n{sendFeedback}"

@@ -1,0 +1,91 @@
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+// Small DOM and formatting helpers for chrome://ttc-internals.
+
+import {getRequiredElement} from '//resources/js/util.js';
+
+type Child = Node|string|null|undefined;
+
+interface ElementProps {
+  className?: string;
+  title?: string;
+  open?: boolean;
+  // Set as attributes, e.g. 'data-id'.
+  attributes?: Record<string, string>;
+}
+
+// Creates an element with `props` and text or node `children`. Never parses
+// HTML.
+export function el<K extends keyof HTMLElementTagNameMap>(
+    tag: K, props: ElementProps = {},
+    ...children: Child[]): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  if (props.className !== undefined) {
+    node.className = props.className;
+  }
+  if (props.title !== undefined) {
+    node.title = props.title;
+  }
+  if (props.open !== undefined && node instanceof HTMLDetailsElement) {
+    node.open = props.open;
+  }
+  for (const [name, value] of Object.entries(props.attributes || {})) {
+    node.setAttribute(name, value);
+  }
+  node.append(...children.filter(
+      (child): child is Node|string => child !== null && child !== undefined));
+  return node;
+}
+
+// Short alias, as the page looks up elements by id in many places.
+export const $ = getRequiredElement;
+
+export function num(value: bigint|number): number {
+  return typeof value === 'bigint' ? Number(value) : value;
+}
+
+export function formatClock(ms: number): string {
+  const totalSeconds = Math.max(0, ms) / 1000;
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = (totalSeconds % 60).toFixed(1).padStart(4, '0');
+  return `${minutes}:${seconds}`;
+}
+
+// Briefly highlights `node`.
+export function flash(node: HTMLElement) {
+  node.classList.remove('flash');
+  // Restart the animation.
+  void node.offsetWidth;
+  node.classList.add('flash');
+}
+
+// A two-column key/value table, skipping empty values.
+export function kvTable(
+    rows: Array<[string, string | number | null | undefined]>):
+    HTMLTableElement {
+  return el(
+      'table', {className: 'kv'},
+      ...rows
+          .filter(
+              ([, value]) =>
+                  value !== '' && value !== undefined && value !== null)
+          .map(
+              ([key, value]) => el(
+                  'tr', {}, el('td', {}, key), el('td', {}, String(value)))));
+}
+
+export function download(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10000);
+}
+
+// Rejection handler for promises that nothing awaits.
+export function logError(error: unknown) {
+  console.error(error);
+}

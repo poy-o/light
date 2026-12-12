@@ -12,6 +12,18 @@
   padding: 0 8px;
 }
 
+/* In a height-constrained widget, only the events list is clipped so that the
+ * see more link stays visible. */
+:host-context([widget-platform-enabled]) {
+  --calendar-event-group-gutter-size: 0px;
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  overflow: clip;
+  padding: 0;
+}
+
 .row,
 .divider {
   background-color: var(--color-new-tab-page-module-item-background);
@@ -23,16 +35,21 @@
 .row:first-child,
 .row[expanded] + .row:not([double-booked]),
 .row[double-booked] + .row:not([double-booked]),
-.row[expanded] {
+.row[expanded],
+#eventsList:not(:has(> .row)) + #seeMore,
+#eventsList:has(> .row[expanded]:last-child) + #seeMore,
+#eventsList:has(> .row[double-booked]:last-child) + #seeMore {
   border-top-left-radius: 12px;
   border-top-right-radius: 12px;
   margin-top: 8px;
   padding-top: var(--calendar-event-group-gutter-size);
 }
 
-.row:last-child,
+#seeMore,
 .row[double-booked]:has(+ .row:not([double-booked])),
+#eventsList > .row[double-booked]:last-child,
 .row[expanded]:has(+ .row),
+#eventsList > .row[expanded]:last-child,
 .row:has(+ .row[expanded]) {
   border-bottom-left-radius: 12px;
   border-bottom-right-radius: 12px;
@@ -113,14 +130,157 @@ a:focus-visible {
     border-style: solid solid none;
   }
 
-  .row:last-child,
+  #seeMore,
   .row:has(+ .row[double-booked]),
   .row:has(+ .row[expanded]) {
     border-style: none solid solid;
   }
 
   .row[double-booked],
-  .row[expanded] {
+  .row[expanded],
+  #eventsList:has(> .row[double-booked]:last-child) + #seeMore,
+  #eventsList:has(> .row[expanded]:last-child) + #seeMore {
     border-style: solid;
+  }
+}
+
+:host-context([widget-platform-enabled]) #timeline {
+  flex-shrink: 0;
+}
+
+:host-context([widget-platform-enabled]) #eventsList {
+  border-radius: 12px;
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  overflow: clip;
+}
+
+:host-context([widget-platform-enabled]) #eventsList > .row {
+  background-color: var(--color-new-tab-page-module-item-background);
+  border-radius: 4px;
+  flex-shrink: 0;
+  margin: 0;
+  overflow: hidden;
+  padding: 0;
+}
+
+:host-context([widget-platform-enabled]) #eventsList > .row:first-of-type {
+  border-top-left-radius: 12px;
+  border-top-right-radius: 12px;
+}
+
+:host-context([widget-platform-enabled]) #eventsList > .row:last-of-type {
+  border-bottom-left-radius: 12px;
+  border-bottom-right-radius: 12px;
+}
+
+:host-context([widget-platform-enabled]) #eventsList + #seeMore.row {
+  background-color: transparent;
+  border-radius: 0;
+  flex-shrink: 0;
+  margin: 8px 0 0;
+  padding: 0;
+}
+
+:host-context([widget-platform-enabled])
+    #eventsList:not(:has(> .row)) + #seeMore.row {
+  margin-top: 0;
+}
+
+:host-context([widget-platform-enabled]) #seeMore {
+  background-color: transparent;
+  border-radius: 0;
+  flex-shrink: 0;
+  margin-bottom: 0;
+  margin-top: auto;
+  padding: 0;
+}
+
+:host-context([widget-platform-enabled]) #seeMore a {
+  border-radius: 8px;
+  display: inline-block;
+  padding: 4px 2px;
+  width: auto;
+}
+
+#zeroState {
+  align-items: center;
+  background-color: var(--color-new-tab-page-module-item-background);
+  border-radius: var(--ntp-module-item-border-radius, 12px);
+  box-sizing: border-box;
+  display: flex;
+  flex-shrink: 0;
+  gap: 12px;
+  padding: 12px 16px;
+  width: 100%;
+}
+
+#zeroStateIconContainer {
+  align-items: center;
+  display: flex;
+  flex-shrink: 0;
+  height: 44px;
+  justify-content: center;
+  position: relative;
+  width: 44px;
+}
+
+#zeroStateIconBackground {
+  color: var(--color-new-tab-page-module-background);
+  height: 100%;
+  position: absolute;
+  width: 100%;
+}
+
+#zeroStateIcon {
+  color: var(--color-new-tab-page-primary-foreground);
+  height: 18px;
+  position: relative;
+  width: 18px;
+}
+
+#zeroStateText {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+#zeroStateTitle,
+#zeroStateDescription {
+  margin: 0;
+}
+
+#zeroStateTitle {
+  color: var(--color-new-tab-page-primary-foreground);
+  font-size: var(--ntp-module-text-size);
+  line-height: var(--ntp-module-line-height);
+}
+
+#zeroStateDescription {
+  color: var(--color-new-tab-page-secondary-foreground);
+  font-size: var(--ntp-module-secondary-text-size);
+  line-height: var(--ntp-module-secondary-line-height);
+}
+
+@media (forced-colors: active) {
+  :host-context([widget-platform-enabled]) #eventsList:has(> .row) {
+    border: var(--cr-border-hcm);
+  }
+
+  :host-context([widget-platform-enabled]) #eventsList > .row,
+  :host-context([widget-platform-enabled]) #seeMore.row {
+    border: none;
+  }
+
+  #zeroState {
+    border: var(--cr-border-hcm);
+  }
+
+  #zeroStateIcon {
+    color: CanvasText;
   }
 }

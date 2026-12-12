@@ -4,6 +4,7 @@
 
 #import "ios/chrome/browser/overlays/ui_bundled/infobar_modal/permissions/permissions_infobar_modal_overlay_mediator.h"
 
+#import "base/memory/raw_ptr.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/strings/utf_string_conversions.h"
 #import "ios/chrome/browser/overlays/model/public/default/default_infobar_overlay_request_config.h"
@@ -13,8 +14,6 @@
 #import "ios/chrome/browser/permissions/ui_bundled/permission_metrics_util.h"
 #import "ios/chrome/browser/permissions/ui_bundled/permissions_consumer.h"
 #import "ios/chrome/grit/ios_strings.h"
-#import "ios/web/public/navigation/navigation_item.h"
-#import "ios/web/public/navigation/navigation_manager.h"
 #import "ios/web/public/permissions/permissions.h"
 #import "ios/web/public/web_state.h"
 #import "ios/web/public/web_state_observer_bridge.h"
@@ -31,7 +30,9 @@
 
 @end
 
-@implementation PermissionsInfobarModalOverlayMediator
+@implementation PermissionsInfobarModalOverlayMediator {
+  raw_ptr<web::WebState> _webState;
+}
 
 #pragma mark - Public
 
@@ -58,13 +59,11 @@
   _observer = std::make_unique<web::WebStateObserverBridge>(self);
   self.webState->AddObserver(_observer.get());
 
-  web::NavigationItem* visibleItem =
-      self.webState->GetNavigationManager()->GetVisibleItem();
-  const GURL& URL = visibleItem->GetURL();
-
-  NSString* permissionsDescription =
-      l10n_util::GetNSStringF(IDS_IOS_PERMISSIONS_INFOBAR_MODAL_DESCRIPTION,
-                              base::UTF8ToUTF16(URL.GetHost()));
+  // Permissions are only granted to the committed document, so describe that
+  // site rather than the visible item, which can be pending or null.
+  NSString* permissionsDescription = l10n_util::GetNSStringF(
+      IDS_IOS_PERMISSIONS_INFOBAR_MODAL_DESCRIPTION,
+      base::UTF8ToUTF16(self.webState->GetLastCommittedURL().GetHost()));
 
   if ([_consumer respondsToSelector:@selector(setPermissionsDescription:)]) {
     [_consumer setPermissionsDescription:permissionsDescription];
@@ -83,6 +82,14 @@
   return self.request
              ? self.request->GetConfig<DefaultInfobarOverlayRequestConfig>()
              : nullptr;
+}
+
+- (web::WebState*)webState {
+  return _webState.get();
+}
+
+- (void)setWebState:(web::WebState*)webState {
+  _webState = webState;
 }
 
 #pragma mark - OverlayRequestMediator

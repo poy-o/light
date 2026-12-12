@@ -32,6 +32,8 @@
 #include "base/trace_event/memory_dump_manager.h"
 #include "build/build_config.h"
 #include "cc/layers/layer.h"
+#include "cc/paint/paint_flags.h"
+#include "cc/paint/record_paint_canvas.h"
 #include "components/viz/test/test_context_provider.h"
 #include "media/base/decoder_buffer.h"
 #include "media/base/key_systems_impl.h"
@@ -67,7 +69,6 @@
 #include "third_party/blink/public/platform/web_media_player.h"
 #include "third_party/blink/public/platform/web_media_player_encrypted_media_client.h"
 #include "third_party/blink/public/platform/web_media_player_source.h"
-#include "third_party/blink/public/platform/web_security_origin.h"
 #include "third_party/blink/public/platform/web_surface_layer_bridge.h"
 #include "third_party/blink/public/platform/web_url_response.h"
 #include "third_party/blink/public/web/web_local_frame.h"
@@ -635,6 +636,8 @@ class WebMediaPlayerImplTest
     wmpi_->SetDelegateState(state, false);
   }
 
+  void SetOriginTainted() { wmpi_->is_origin_tainted_ = true; }
+
   void SetUpMediaSuspend(bool enable) {
     is_background_suspend_enabled_ = enable;
   }
@@ -936,34 +939,16 @@ class WebMediaPlayerImplTest
     wmpi_->NotifyDownloading(is_downloading);
   }
 
-  void OnCdmCreated(base::RepeatingClosure quit_closure,
-                    std::unique_ptr<WebContentDecryptionModule> cdm,
-                    media::CreateCdmStatus status) {
-    LOG_IF(ERROR, status != media::CreateCdmStatus::kSuccess)
-        << "status = " << static_cast<int>(status);
-    EXPECT_TRUE(cdm);
-    web_cdm_ = std::move(cdm);
-    quit_closure.Run();
-  }
-
   void CreateCdm() {
-    // Must use a supported key system on a secure context.
     media::CdmConfig cdm_config = {media::kClearKeyKeySystem, false, false,
                                    false};
-    auto test_origin =
-        WebSecurityOrigin::CreateFromString(WebString("https://test.origin"));
 
     if (!key_systems_) {
       key_systems_ =
           std::make_unique<media::KeySystemsImpl>(base::NullCallback());
     }
-    base::RunLoop run_loop;
-    WebContentDecryptionModuleImpl::Create(
-        &mock_cdm_factory_, key_systems_.get(), test_origin, cdm_config,
-        blink::BindOnce(&WebMediaPlayerImplTest::OnCdmCreated, Unretained(this),
-                        run_loop.QuitClosure()));
-    run_loop.Run();
-    EXPECT_TRUE(web_cdm_);
+    web_cdm_ = WebContentDecryptionModuleImpl::CreateForTesting(
+        mock_cdm_, cdm_config, key_systems_.get());
   }
 
   void SetCdm() {
@@ -1013,7 +998,6 @@ class WebMediaPlayerImplTest
   // Used to create the media::MockCdm to test encrypted playback.
   scoped_refptr<media::MockCdm> mock_cdm_ =
       base::MakeRefCounted<media::MockCdm>();
-  media::MockCdmFactory mock_cdm_factory_{mock_cdm_};
   std::unique_ptr<WebContentDecryptionModule> web_cdm_;
   media::MockCdmContext mock_cdm_context_;
 
@@ -3076,6 +3060,28 @@ TEST_F(WebMediaPlayerImplTest,
   ForegroundPlayer(BackgroundBehaviorType::Frame);
   EXPECT_FALSE(IsPausedBecausePageHidden());
   EXPECT_FALSE(IsPausedBecauseFrameHidden());
+}
+
+TEST_F(WebMediaPlayerImplTest, PaintMarksReadBackDisallowedWhenOriginTainted) {
+  InitializeWebMediaPlayerImpl();
+  auto frame = media::VideoFrame::CreateColorFrame(gfx::Size(16, 16), 76, 84,
+                                                   255, base::TimeDelta());
+  EXPECT_CALL(*compositor_, GetCurrentFrameOnAnyThread())
+      .WillRepeatedly(Return(frame));
+
+  auto paint_and_record = [&]() {
+    cc::RecordPaintCanvas record_canvas;
+    wmpi_->Paint(&record_canvas, gfx::Rect(16, 16), cc::PaintFlags(),
+                 /*acquire_texture_backing=*/false);
+    return record_canvas.ReleaseAsRecord();
+  };
+
+  ASSERT_FALSE(wmpi_->WouldTaintOrigin());
+  EXPECT_FALSE(paint_and_record().has_read_back_disallowed_content());
+
+  SetOriginTainted();
+  ASSERT_TRUE(wmpi_->WouldTaintOrigin());
+  EXPECT_TRUE(paint_and_record().has_read_back_disallowed_content());
 }
 
 TEST_F(WebMediaPlayerImplTest,

@@ -5,10 +5,10 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_INPUT_SCROLL_MANAGER_H_
 #define THIRD_PARTY_BLINK_RENDERER_CORE_INPUT_SCROLL_MANAGER_H_
 
+#include "third_party/blink/public/common/dom/dom_node_id.h"
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/page/event_with_hit_test_results.h"
 #include "third_party/blink/renderer/core/scroll/scroll_types.h"
-#include "third_party/blink/renderer/platform/graphics/dom_node_id.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/heap/visitor.h"
 #include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
@@ -91,6 +91,8 @@ class CORE_EXPORT ScrollManager : public GarbageCollected<ScrollManager> {
   // Clears |m_resizeScrollableArea|. if |shouldNotBeNull| is true this
   // function DCHECKs to make sure that variable is indeed not null.
   void ClearResizeScrollableArea(bool should_not_be_null);
+  void ClearResizeScrollableAreaIfMatching(
+      PaintLayerScrollableArea* scrollable_area);
   void SetResizeScrollableArea(PaintLayer*, gfx::Point);
 
   // Determines whether the scroll-chain should be propagated upwards given a
@@ -100,7 +102,7 @@ class CORE_EXPORT ScrollManager : public GarbageCollected<ScrollManager> {
 
  private:
   struct ScrollChainResult {
-    Deque<DOMNodeId> chain;
+    Deque<DOMNodeIdType> chain;
     bool can_bubble = true;
   };
   ScrollChainResult RecomputeScrollChain(

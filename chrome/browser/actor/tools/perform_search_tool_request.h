@@ -11,8 +11,8 @@
 #include <string_view>
 
 #include "base/types/expected.h"
-#include "chrome/browser/actor/actor_surface_handle.h"
 #include "chrome/browser/actor/tools/tool_request.h"
+#include "components/actor/core/actor_surface_handle.h"
 #include "components/actor/public/mojom/actor_types.mojom-forward.h"
 #include "url/gurl.h"
 
@@ -47,6 +47,7 @@ class PerformSearchToolRequest : public TabToolRequest {
       Profile& profile,
       std::string_view query);
 
+  bool ActsOnWebContents() const override;
   bool RequiresUrlCheckInCurrentTab() const override;
   void Apply(ToolRequestVisitorFunctor& f) const override;
 

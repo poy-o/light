@@ -80,6 +80,7 @@ class ClientLayerTreeHostImpl;
 class LayerTreeHostImplDelegate;
 class LayerTreeHostSingleThreadDelegate;
 class LayerTreeMutator;
+class LowLatencyDeadlineState;
 class MutatorEvents;
 class MutatorHost;
 class PaintWorkletLayerPainter;
@@ -464,8 +465,12 @@ class CC_EXPORT LayerTreeHost : public MutatorHostDelegate {
   const base::WeakPtr<CompositorDelegateForInput>& GetDelegateForInput() const;
 
   // Detaches the InputDelegateForCompositor (InputHandler) and
-  // RenderFrameMetadataObserver bound on the compositor thread synchronously.p
-  void DetachInputDelegateAndRenderFrameObserver();
+  // RenderFrameMetadataObserver bound on the compositor thread. When
+  // `wait_for_completion` is false, the detach runs asynchronously on the
+  // compositor thread, and callers must keep the input handler client alive
+  // until LayerTreeHost is destroyed or an impl-thread barrier completes.
+  void DetachInputDelegateAndRenderFrameObserver(
+      bool wait_for_completion = true);
 
   // Debugging and benchmarks ---------------------------------
   void SetDebugState(const LayerTreeDebugState& debug_state);
@@ -609,6 +614,12 @@ class CC_EXPORT LayerTreeHost : public MutatorHostDelegate {
 
   void SetMayThrottleIfUndrawnFrames(bool may_throttle_if_undrawn_frames);
   bool GetMayThrottleIfUndrawnFramesForTesting() const;
+
+  // Sets the deadline until which generated frames tag `prefers_low_latency`.
+  // Passing a null `until` clears the deadline. When `tighten_only` is true,
+  // only shortens an already armed deadline without arming or extending it.
+  void SetLowLatencyUntil(base::TimeTicks until, bool tighten_only = false);
+  base::TimeTicks GetLowLatencyUntilForTesting() const;
 
   void SetBrowserControlsParams(const BrowserControlsParams& params);
   void SetBrowserControlsShownRatio(float top_ratio, float bottom_ratio);
@@ -1182,6 +1193,7 @@ class CC_EXPORT LayerTreeHost : public MutatorHostDelegate {
   float recording_scale_factor_ = 1.f;
   // Used to track the out-bound state for ApplyViewportChanges.
   bool is_pinch_gesture_active_from_impl_ = false;
+  std::optional<BrowserControlsState> browser_controls_constraint_from_impl_;
 
   uint32_t defer_main_frame_update_count_ = 0;
   uint32_t pause_rendering_count_ = 0;
@@ -1241,6 +1253,8 @@ class CC_EXPORT LayerTreeHost : public MutatorHostDelegate {
 
   std::unique_ptr<PropertyTreeDelegate> owned_property_tree_delegate_;
   raw_ptr<PropertyTreeDelegate> property_tree_delegate_;
+
+  const scoped_refptr<LowLatencyDeadlineState> low_latency_deadline_state_;
 
   base::WeakPtrFactory<LayerTreeHost> weak_ptr_factory_{this};
 };

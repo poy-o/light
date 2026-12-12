@@ -7,12 +7,13 @@
 #include <vector>
 
 #include "base/functional/bind.h"
-#include "base/memory/raw_ptr.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/test/task_environment.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "components/prefs/testing_pref_service.h"
+#include "components/sessions/core/serialized_navigation_entry.h"
 #include "components/sessions/core/serialized_navigation_entry_test_helper.h"
 #include "components/sync/base/features.h"
 #include "components/sync_device_info/device_info.h"
@@ -21,15 +22,18 @@
 #include "components/sync_sessions/synced_session_tracker.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "url/gurl.h"
 
 namespace sync_sessions {
 namespace {
 
+using base::test::ScopedFeatureList;
 using sessions::SessionTab;
 using testing::ElementsAre;
 using testing::Field;
 using testing::IsEmpty;
 using testing::NiceMock;
+using testing::Pair;
 using testing::Pointee;
 using testing::Property;
 using testing::Return;
@@ -47,6 +51,22 @@ const SessionID kTabId2 = SessionID::FromSerializedValue(222);
 const SessionID kTabId3 = SessionID::FromSerializedValue(333);
 
 void IgnoreForeignSessionDeletion(const std::string& session_tag) {}
+
+void AddPresentableSession(SyncedSessionTracker& tracker,
+                           const std::string& session_tag,
+                           SessionID window_id,
+                           SessionID tab_id,
+                           const std::string& session_name,
+                           base::Time modified_time) {
+  sessions::SerializedNavigationEntry navigation =
+      sessions::SerializedNavigationEntryTestHelper::CreateNavigationForTest();
+  navigation.set_virtual_url(GURL(kUrl1));
+  tracker.PutWindowInSession(session_tag, window_id);
+  tracker.PutTabInWindow(session_tag, window_id, tab_id);
+  tracker.GetTab(session_tag, tab_id)->navigations.push_back(navigation);
+  tracker.GetSession(session_tag)->SetSessionName(session_name);
+  tracker.GetSession(session_tag)->SetModifiedTime(modified_time);
+}
 
 MATCHER_P(HasSessionTag, expected_tag, "") {
   return arg->GetSessionTag() == expected_tag;
@@ -74,6 +94,8 @@ class OpenTabsUIDelegateImplTest : public Test {
   base::test::ScopedFeatureList scoped_feature_list_{
       syncer::kDeviceTabVisibilitySettings};
 #endif
+  base::test::SingleThreadTaskEnvironment task_environment_{
+      base::test::TaskEnvironment::TimeSource::MOCK_TIME};
   TestingPrefServiceSimple pref_service_;
   SessionSyncPrefs session_sync_prefs_;
   NiceMock<MockSyncSessionsClient> mock_sync_sessions_client_;
@@ -115,7 +137,7 @@ TEST_F(OpenTabsUIDelegateImplTest, ShouldSortSessions) {
   session_tracker_.GetSession(kSessionTag3)
       ->SetModifiedTime(kTime0 - base::Seconds(2));
 
-  std::vector<raw_ptr<const SyncedSession, DanglingUntriaged>> sessions;
+  std::vector<const SyncedSession*> sessions;
   EXPECT_TRUE(delegate_.GetAllForeignSessions(
       &sessions, OpenTabsUIDelegate::ForeignSessionFilter::kPresentable));
   EXPECT_EQ(sessions[0]->GetSessionTag(), kSessionTag2);
@@ -158,23 +180,24 @@ TEST_F(OpenTabsUIDelegateImplTest, ShouldSortTabs) {
                                 Property(&SessionID::id, kTabId2.id())))));
 }
 
+// Verifies that `GetAllForeignSessions()` with `kPresentable` skips sessions
+// that have no tab navigations.
 TEST_F(OpenTabsUIDelegateImplTest, ShouldSkipNonPresentable) {
+  const base::Time now = base::Time::Now();
   // Create two sessions, with one window and tab each, but only the second
   // contains a navigation.
   session_tracker_.PutWindowInSession(kSessionTag1, kWindowId1);
   session_tracker_.PutTabInWindow(kSessionTag1, kWindowId1, kTabId1);
   session_tracker_.GetTab(kSessionTag1, kTabId1);
+  session_tracker_.GetSession(kSessionTag1)->SetModifiedTime(now);
 
-  session_tracker_.PutWindowInSession(kSessionTag2, kWindowId2);
-  session_tracker_.PutTabInWindow(kSessionTag2, kWindowId2, kTabId2);
-  session_tracker_.GetTab(kSessionTag2, kTabId2)
-      ->navigations.push_back(sessions::SerializedNavigationEntryTestHelper::
-                                  CreateNavigationForTest());
+  AddPresentableSession(session_tracker_, kSessionTag2, kWindowId2, kTabId2,
+                        "device2", now);
 
-  std::vector<raw_ptr<const SyncedSession, DanglingUntriaged>> sessions;
+  std::vector<const SyncedSession*> sessions;
   EXPECT_TRUE(delegate_.GetAllForeignSessions(
       &sessions, OpenTabsUIDelegate::ForeignSessionFilter::kPresentable));
-  EXPECT_EQ(sessions[0]->GetSessionTag(), kSessionTag2);
+  EXPECT_THAT(sessions, ElementsAre(HasSessionTag(kSessionTag2)));
 }
 
 TEST_F(OpenTabsUIDelegateImplTest, GetAllForeignSessionLastModifiedTimes) {
@@ -216,7 +239,10 @@ TEST_F(OpenTabsUIDelegateImplTest, GetAllForeignSessionLastModifiedTimes) {
   EXPECT_FALSE(timestamps.contains(kSessionTag3));
 }
 
+// Verifies that `GetAllForeignSessions()` with `kPresentable` skips sessions
+// whose tabs only contain non-syncable URLs.
 TEST_F(OpenTabsUIDelegateImplTest, ShouldSkipNonSyncableTabs) {
+  const base::Time now = base::Time::Now();
   ON_CALL(mock_sync_sessions_client_, ShouldSyncURL(GURL(kUrl1)))
       .WillByDefault(Return(false));
 
@@ -230,6 +256,7 @@ TEST_F(OpenTabsUIDelegateImplTest, ShouldSkipNonSyncableTabs) {
   session_tracker_.PutTabInWindow(kSessionTag1, kWindowId1, kTabId1);
   session_tracker_.GetTab(kSessionTag1, kTabId1)
       ->navigations.push_back(nonsyncable_entry);
+  session_tracker_.GetSession(kSessionTag1)->SetModifiedTime(now);
 
   sessions::SerializedNavigationEntry syncable_entry =
       sessions::SerializedNavigationEntryTestHelper::CreateNavigationForTest();
@@ -239,11 +266,12 @@ TEST_F(OpenTabsUIDelegateImplTest, ShouldSkipNonSyncableTabs) {
   session_tracker_.PutTabInWindow(kSessionTag2, kWindowId2, kTabId2);
   session_tracker_.GetTab(kSessionTag2, kTabId2)
       ->navigations.push_back(syncable_entry);
+  session_tracker_.GetSession(kSessionTag2)->SetModifiedTime(now);
 
-  std::vector<raw_ptr<const SyncedSession, DanglingUntriaged>> sessions;
+  std::vector<const SyncedSession*> sessions;
   EXPECT_TRUE(delegate_.GetAllForeignSessions(
       &sessions, OpenTabsUIDelegate::ForeignSessionFilter::kPresentable));
-  EXPECT_EQ(sessions[0]->GetSessionTag(), kSessionTag2);
+  EXPECT_THAT(sessions, ElementsAre(HasSessionTag(kSessionTag2)));
 }
 
 // Verifies that `GetAllForeignSessions()` with `ForeignSessionFilter::kAll`
@@ -251,7 +279,7 @@ TEST_F(OpenTabsUIDelegateImplTest, ShouldSkipNonSyncableTabs) {
 // ordered from most recent to least recent.
 TEST_F(OpenTabsUIDelegateImplTest,
        GetAllForeignSessionsWithFilterAllReturnsZeroTabAndNonSyncableSessions) {
-  std::vector<raw_ptr<const SyncedSession, DanglingUntriaged>> empty_sessions;
+  std::vector<const SyncedSession*> empty_sessions;
   EXPECT_FALSE(delegate_.GetAllForeignSessions(
       &empty_sessions, OpenTabsUIDelegate::ForeignSessionFilter::kAll));
   EXPECT_THAT(empty_sessions, IsEmpty());
@@ -291,14 +319,13 @@ TEST_F(OpenTabsUIDelegateImplTest,
   session_tracker_.GetSession(kSessionTag3)
       ->SetModifiedTime(kTime0 - base::Seconds(2));
 
-  std::vector<raw_ptr<const SyncedSession, DanglingUntriaged>>
-      presentable_sessions;
+  std::vector<const SyncedSession*> presentable_sessions;
   EXPECT_TRUE(delegate_.GetAllForeignSessions(
       &presentable_sessions,
       OpenTabsUIDelegate::ForeignSessionFilter::kPresentable));
   EXPECT_THAT(presentable_sessions, ElementsAre(HasSessionTag(kSessionTag3)));
 
-  std::vector<raw_ptr<const SyncedSession, DanglingUntriaged>> all_sessions;
+  std::vector<const SyncedSession*> all_sessions;
   EXPECT_TRUE(delegate_.GetAllForeignSessions(
       &all_sessions, OpenTabsUIDelegate::ForeignSessionFilter::kAll));
   EXPECT_THAT(all_sessions, ElementsAre(HasSessionTag(kSessionTag2),
@@ -322,20 +349,20 @@ TEST_F(
 
   // Foreign session with an empty window (no tabs).
   session_tracker_.GetSession(kSessionTag1)->SetSessionName("device1");
+  session_tracker_.GetSession(kSessionTag1)->SetModifiedTime(base::Time::Now());
   session_tracker_.PutWindowInSession(kSessionTag1, kWindowId1);
 
   // Foreign session that gets deleted.
   session_tracker_.GetSession(kSessionTag2)->SetSessionName("device2");
   session_tracker_.DeleteForeignSession(kSessionTag2);
 
-  std::vector<raw_ptr<const SyncedSession, DanglingUntriaged>>
-      presentable_sessions;
+  std::vector<const SyncedSession*> presentable_sessions;
   EXPECT_FALSE(delegate_.GetAllForeignSessions(
       &presentable_sessions,
       OpenTabsUIDelegate::ForeignSessionFilter::kPresentable));
   EXPECT_THAT(presentable_sessions, IsEmpty());
 
-  std::vector<raw_ptr<const SyncedSession, DanglingUntriaged>> all_sessions;
+  std::vector<const SyncedSession*> all_sessions;
   EXPECT_TRUE(delegate_.GetAllForeignSessions(
       &all_sessions, OpenTabsUIDelegate::ForeignSessionFilter::kAll));
   EXPECT_THAT(all_sessions, ElementsAre(HasSessionTag(kSessionTag1)));
@@ -356,16 +383,85 @@ TEST_F(OpenTabsUIDelegateImplTest,
       ->navigations.push_back(sessions::SerializedNavigationEntryTestHelper::
                                   CreateNavigationForTest());
 
-  std::vector<raw_ptr<const SyncedSession, DanglingUntriaged>> all_sessions;
+  std::vector<const SyncedSession*> all_sessions;
   EXPECT_FALSE(delegate_.GetAllForeignSessions(
       &all_sessions, OpenTabsUIDelegate::ForeignSessionFilter::kAll));
   EXPECT_THAT(all_sessions, IsEmpty());
 
   // Named 0-tab session alongside the unnamed session.
   session_tracker_.GetSession(kSessionTag2)->SetSessionName("device2");
+  session_tracker_.GetSession(kSessionTag2)->SetModifiedTime(base::Time::Now());
   EXPECT_TRUE(delegate_.GetAllForeignSessions(
       &all_sessions, OpenTabsUIDelegate::ForeignSessionFilter::kAll));
   EXPECT_THAT(all_sessions, ElementsAre(HasSessionTag(kSessionTag2)));
+}
+
+// Verifies that per-tag foreign lookups exclude both the active local session
+// and recent local cache GUIDs while preserving `GetLocalSession()` and
+// genuine foreign session lookups.
+TEST_F(OpenTabsUIDelegateImplTest,
+       ShouldExcludeLocalAndRecentLocalSessionsFromForeignLookups) {
+  constexpr char kLocalTag[] = "local_tag";
+  constexpr char kRecentLocalTag[] = "recent_local_tag";
+  const base::Time now = base::Time::Now();
+
+  session_tracker_.InitLocalSession(kLocalTag, "Local Device",
+                                    syncer::DeviceInfo::DeviceType::kLinux,
+                                    syncer::DeviceInfo::FormFactor::kDesktop);
+  AddPresentableSession(session_tracker_, kLocalTag, kWindowId1, kTabId1,
+                        "Local Device", now);
+
+  ON_CALL(mock_sync_sessions_client_, IsRecentLocalCacheGuid(kRecentLocalTag))
+      .WillByDefault(Return(true));
+  AddPresentableSession(session_tracker_, kRecentLocalTag, kWindowId2, kTabId2,
+                        "Previous Local Device", now);
+
+  AddPresentableSession(session_tracker_, kSessionTag1, kWindowId3, kTabId3,
+                        "Foreign Device", now);
+
+  const SessionTab* foreign_tab =
+      session_tracker_.GetTab(kSessionTag1, kTabId3);
+  ASSERT_NE(foreign_tab, nullptr);
+
+  // Active local session is excluded from all per-tag foreign lookups, and
+  // `GetForeignTab()` resets any pre-populated out-parameter to nullptr.
+  EXPECT_THAT(delegate_.GetForeignSession(kLocalTag), IsEmpty());
+  const SessionTab* tab = foreign_tab;
+  EXPECT_FALSE(delegate_.GetForeignTab(kLocalTag, kTabId1, &tab));
+  EXPECT_EQ(tab, nullptr);
+  std::vector<const SessionTab*> tabs;
+  EXPECT_FALSE(delegate_.GetForeignSessionTabs(kLocalTag, &tabs));
+  EXPECT_THAT(tabs, IsEmpty());
+
+  // Recent local cache GUIDs are likewise excluded from all foreign lookups.
+  EXPECT_THAT(delegate_.GetForeignSession(kRecentLocalTag), IsEmpty());
+  tab = foreign_tab;
+  EXPECT_FALSE(delegate_.GetForeignTab(kRecentLocalTag, kTabId2, &tab));
+  EXPECT_EQ(tab, nullptr);
+  EXPECT_FALSE(delegate_.GetForeignSessionTabs(kRecentLocalTag, &tabs));
+  EXPECT_THAT(tabs, IsEmpty());
+
+  // Empty tags return empty/false without matching any session.
+  EXPECT_THAT(delegate_.GetForeignSession(""), IsEmpty());
+  tab = foreign_tab;
+  EXPECT_FALSE(delegate_.GetForeignTab("", kTabId1, &tab));
+  EXPECT_EQ(tab, nullptr);
+  EXPECT_FALSE(delegate_.GetForeignSessionTabs("", &tabs));
+  EXPECT_THAT(tabs, IsEmpty());
+
+  // `GetLocalSession()` remains unaffected.
+  const SyncedSession* local_session = nullptr;
+  EXPECT_TRUE(delegate_.GetLocalSession(&local_session));
+  ASSERT_NE(local_session, nullptr);
+  EXPECT_EQ(local_session->GetSessionTag(), kLocalTag);
+
+  // Genuine foreign sessions remain accessible via all foreign lookups.
+  EXPECT_EQ(delegate_.GetForeignSession(kSessionTag1).size(), 1u);
+  tab = nullptr;
+  EXPECT_TRUE(delegate_.GetForeignTab(kSessionTag1, kTabId3, &tab));
+  EXPECT_EQ(tab, foreign_tab);
+  EXPECT_TRUE(delegate_.GetForeignSessionTabs(kSessionTag1, &tabs));
+  EXPECT_THAT(tabs, ElementsAre(foreign_tab));
 }
 
 #if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
@@ -400,7 +496,7 @@ TEST_F(OpenTabsUIDelegateImplTest,
   session_sync_prefs_.SetSessionVisibility(kSessionTag1,
                                            SessionVisibility::kHidden);
 
-  std::vector<raw_ptr<const SyncedSession, DanglingUntriaged>> sessions;
+  std::vector<const SyncedSession*> sessions;
   EXPECT_TRUE(delegate_.GetAllForeignSessions(
       &sessions, OpenTabsUIDelegate::ForeignSessionFilter::kPresentable));
   EXPECT_THAT(sessions, ElementsAre(Pointee(Property(
@@ -439,25 +535,121 @@ TEST_F(OpenTabsUIDelegateImplTest,
   scoped_feature_list.InitAndDisableFeature(
       syncer::kDeviceTabVisibilitySettings);
 
-  sessions::SerializedNavigationEntry navigation =
-      sessions::SerializedNavigationEntryTestHelper::CreateNavigationForTest();
-  navigation.set_virtual_url(GURL(kUrl1));
-
-  session_tracker_.PutWindowInSession(kSessionTag1, kWindowId1);
-  session_tracker_.PutTabInWindow(kSessionTag1, kWindowId1, kTabId1);
-  session_tracker_.GetTab(kSessionTag1, kTabId1)
-      ->navigations.push_back(navigation);
+  AddPresentableSession(session_tracker_, kSessionTag1, kWindowId1, kTabId1,
+                        "device1", base::Time::Now());
 
   session_sync_prefs_.SetSessionVisibility(kSessionTag1,
                                            SessionVisibility::kHidden);
 
-  std::vector<raw_ptr<const SyncedSession, DanglingUntriaged>> sessions;
+  std::vector<const SyncedSession*> sessions;
   EXPECT_TRUE(delegate_.GetAllForeignSessions(
       &sessions, OpenTabsUIDelegate::ForeignSessionFilter::kPresentable));
   EXPECT_THAT(sessions, ElementsAre(Pointee(Property(
                             &SyncedSession::GetSessionTag, kSessionTag1))));
 }
 #endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+
+// Verifies that when `kSyncCrossDevice14DayExpiry` is enabled,
+// `GetAllForeignSessions()` and `GetAllForeignSessionLastModifiedTimes()` keep
+// sessions at the exact 14-day boundary and exclude sessions older than 14 days
+// for both `ForeignSessionFilter::kPresentable` and
+// `ForeignSessionFilter::kAll`.
+TEST_F(OpenTabsUIDelegateImplTest,
+       ShouldFilterStaleForeignSessionsWhenUnifiedExpiryEnabled) {
+  ScopedFeatureList feature_list{syncer::kSyncCrossDevice14DayExpiry};
+  const base::Time now = base::Time::Now();
+  const base::Time exact_boundary = now - base::Days(14);
+  const base::Time just_expired = exact_boundary - base::Microseconds(1);
+
+  // Presentable session at exact 14-day boundary: retained.
+  AddPresentableSession(session_tracker_, kSessionTag1, kWindowId1, kTabId1,
+                        "device1", exact_boundary);
+
+  // Stale named 0-tab session (14d + 1us old): excluded under `kAll`.
+  session_tracker_.GetSession(kSessionTag2)->SetSessionName("device2");
+  session_tracker_.GetSession(kSessionTag2)->SetModifiedTime(just_expired);
+
+  // Stale presentable session (14d + 1us old): excluded everywhere.
+  AddPresentableSession(session_tracker_, kSessionTag3, kWindowId3, kTabId3,
+                        "device3", just_expired);
+
+  std::vector<const SyncedSession*> presentable_sessions;
+  EXPECT_TRUE(delegate_.GetAllForeignSessions(
+      &presentable_sessions,
+      OpenTabsUIDelegate::ForeignSessionFilter::kPresentable));
+  EXPECT_THAT(presentable_sessions, ElementsAre(HasSessionTag(kSessionTag1)));
+
+  std::vector<const SyncedSession*> all_sessions;
+  EXPECT_TRUE(delegate_.GetAllForeignSessions(
+      &all_sessions, OpenTabsUIDelegate::ForeignSessionFilter::kAll));
+  EXPECT_THAT(all_sessions, ElementsAre(HasSessionTag(kSessionTag1)));
+
+  const base::flat_map<std::string, base::Time> timestamps =
+      delegate_.GetAllForeignSessionLastModifiedTimes();
+  EXPECT_THAT(timestamps, ElementsAre(Pair(kSessionTag1, exact_boundary)));
+}
+
+// Verifies that when `kSyncCrossDevice14DayExpiry` is enabled and all tracked
+// foreign sessions are older than 14 days, `GetAllForeignSessions()` returns
+// false with an empty list and `GetAllForeignSessionLastModifiedTimes()` is
+// empty.
+TEST_F(OpenTabsUIDelegateImplTest,
+       ShouldReturnFalseWhenAllForeignSessionsAreStale) {
+  ScopedFeatureList feature_list{syncer::kSyncCrossDevice14DayExpiry};
+  const base::Time stale_time =
+      base::Time::Now() - base::Days(14) - base::Microseconds(1);
+
+  AddPresentableSession(session_tracker_, kSessionTag1, kWindowId1, kTabId1,
+                        "device1", stale_time);
+  session_tracker_.GetSession(kSessionTag2)->SetSessionName("device2");
+  session_tracker_.GetSession(kSessionTag2)->SetModifiedTime(stale_time);
+
+  std::vector<const SyncedSession*> presentable_sessions;
+  EXPECT_FALSE(delegate_.GetAllForeignSessions(
+      &presentable_sessions,
+      OpenTabsUIDelegate::ForeignSessionFilter::kPresentable));
+  EXPECT_THAT(presentable_sessions, IsEmpty());
+
+  std::vector<const SyncedSession*> all_sessions;
+  EXPECT_FALSE(delegate_.GetAllForeignSessions(
+      &all_sessions, OpenTabsUIDelegate::ForeignSessionFilter::kAll));
+  EXPECT_THAT(all_sessions, IsEmpty());
+
+  EXPECT_THAT(delegate_.GetAllForeignSessionLastModifiedTimes(), IsEmpty());
+}
+
+// Verifies that when `kSyncCrossDevice14DayExpiry` is disabled,
+// `GetAllForeignSessions()` and `GetAllForeignSessionLastModifiedTimes()`
+// retain sessions older than 14 days.
+TEST_F(OpenTabsUIDelegateImplTest,
+       ShouldRetainOlderForeignSessionsWhenUnifiedExpiryDisabled) {
+  ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(syncer::kSyncCrossDevice14DayExpiry);
+  const base::Time now = base::Time::Now();
+  const base::Time fifteen_days_ago = now - base::Days(15);
+
+  AddPresentableSession(session_tracker_, kSessionTag1, kWindowId1, kTabId1,
+                        "device1", fifteen_days_ago);
+
+  session_tracker_.GetSession(kSessionTag2)->SetSessionName("device2");
+  session_tracker_.GetSession(kSessionTag2)
+      ->SetModifiedTime(now - base::Days(20));
+
+  std::vector<const SyncedSession*> presentable_sessions;
+  EXPECT_TRUE(delegate_.GetAllForeignSessions(
+      &presentable_sessions,
+      OpenTabsUIDelegate::ForeignSessionFilter::kPresentable));
+  EXPECT_THAT(presentable_sessions, ElementsAre(HasSessionTag(kSessionTag1)));
+
+  std::vector<const SyncedSession*> all_sessions;
+  EXPECT_TRUE(delegate_.GetAllForeignSessions(
+      &all_sessions, OpenTabsUIDelegate::ForeignSessionFilter::kAll));
+  EXPECT_THAT(all_sessions, ElementsAre(HasSessionTag(kSessionTag1),
+                                        HasSessionTag(kSessionTag2)));
+
+  EXPECT_THAT(delegate_.GetAllForeignSessionLastModifiedTimes(),
+              ElementsAre(Pair(kSessionTag1, fifteen_days_ago)));
+}
 
 }  // namespace
 }  // namespace sync_sessions

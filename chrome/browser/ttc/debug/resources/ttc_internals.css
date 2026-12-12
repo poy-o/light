@@ -51,6 +51,12 @@ h1 {
   margin: 0 8px 0 0;
 }
 
+h2 {
+  font-size: 14px;
+  line-height: 20px;
+  margin: 0 0 8px;
+}
+
 /* Controls share one height and center their contents, so they line up with
  * each other and with the text next to them. */
 button {
@@ -79,8 +85,94 @@ button:disabled:hover {
   background: white;
 }
 
+/* A checkbox and its text, centered on each other. */
+label:has(> input[type=checkbox]) {
+  align-items: center;
+  cursor: pointer;
+  display: inline-flex;
+  gap: 8px;
+  line-height: 20px;
+  min-height: var(--control-height);
+  user-select: none;
+}
+
+input[type=checkbox] {
+  accent-color: #1a73e8;
+  flex: none;
+  height: 16px;
+  margin: 0;
+  width: 16px;
+}
+
 button:hover {
   background: var(--idle-bg);
+}
+
+.spacer {
+  flex: 1;
+}
+
+/* Read by screen readers, not shown. */
+.visually-hidden {
+  clip-path: inset(50%);
+  height: 1px;
+  overflow: hidden;
+  position: absolute;
+  white-space: nowrap;
+  width: 1px;
+}
+
+.mono {
+  font-family: 'Roboto Mono', monospace;
+}
+
+.hint {
+  color: var(--idle);
+  font-size: 12px;
+}
+
+.chip {
+  border-radius: 12px;
+  font-size: 12px;
+  line-height: 18px;
+  padding: 3px 10px;
+}
+
+.chip.ok {
+  background: var(--ok-bg);
+  color: var(--ok);
+}
+
+.chip.warning {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.chip.error {
+  background: var(--err-bg);
+  color: var(--err);
+}
+
+.chip.idle {
+  background: var(--idle-bg);
+  color: var(--idle);
+}
+
+.banner {
+  background: var(--warn-bg);
+  border: 1px solid #f9d77e;
+  border-radius: 8px;
+  color: var(--warn);
+  font-weight: 500;
+  margin-top: 10px;
+  overflow-wrap: anywhere;
+  padding: 8px 12px;
+}
+
+.banner.error {
+  background: var(--err-bg);
+  border-color: #f6aea9;
+  color: var(--err);
 }
 
 .empty {
@@ -88,3 +180,254 @@ button:hover {
   margin-top: 16px;
 }
 
+.pipeline {
+  align-items: stretch;
+  display: flex;
+  margin-top: 12px;
+}
+
+.stage {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  flex: 1 1 110px;
+  min-width: 0;
+  padding: 8px 10px;
+}
+
+.stage.ok {
+  border-color: #81c995;
+}
+
+.stage.warning {
+  border-color: #fdd663;
+}
+
+.stage.error {
+  border-color: #f28b82;
+}
+
+.stage .name {
+  align-items: center;
+  display: flex;
+  font-weight: 500;
+  gap: 6px;
+}
+
+.stage .light {
+  background: #bdc1c6;
+  border-radius: 50%;
+  display: inline-block;
+  height: 10px;
+  width: 10px;
+}
+
+.stage.ok .light {
+  background: var(--ok);
+}
+
+.stage.warning .light {
+  background: #f9ab00;
+}
+
+.stage.error .light {
+  background: var(--err);
+}
+
+.stage .detail {
+  color: var(--idle);
+  font-size: 12px;
+  margin-top: 4px;
+  overflow-wrap: anywhere;
+}
+
+.arrow {
+  align-self: center;
+  color: #bdc1c6;
+  font-size: 18px;
+  padding: 0 4px;
+}
+
+.counters {
+  color: var(--idle);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-top: 12px;
+}
+
+.counters b {
+  color: #202124;
+}
+
+.card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  margin-top: 16px;
+  min-width: 0;
+  padding: 14px 16px;
+  position: relative;
+}
+
+.card-header {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-bottom: 10px;
+  min-height: var(--control-height);
+}
+
+.empty-message {
+  color: var(--idle);
+  padding: 8px 0 4px;
+}
+
+.card-header h2 {
+  margin: 0;
+}
+
+#session-id {
+  overflow-wrap: anywhere;
+}
+
+table {
+  border-collapse: collapse;
+  width: 100%;
+}
+
+th,
+td {
+  border-bottom: 1px solid #f1f3f4;
+  padding: 6px 8px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.events {
+  font-size: 12px;
+  max-height: 220px;
+  overflow-wrap: anywhere;
+  overflow-y: auto;
+  white-space: pre-wrap;
+}
+
+.events .error {
+  color: var(--err);
+}
+
+/* Problems */
+
+button.chip {
+  border: none;
+  min-height: 0;
+}
+
+.flash {
+  animation: flash 1.5s ease-out;
+}
+
+@keyframes flash {
+  0%,
+  30% {
+    box-shadow: 0 0 0 3px #f28b82;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.problems:empty::before {
+  color: var(--ok);
+  content: 'No problems detected.';
+  display: block;
+  padding: 8px 0 4px;
+}
+
+.problem {
+  border-left: 4px solid var(--idle);
+  border-radius: 4px;
+  margin: 6px 0;
+  padding: 6px 10px;
+}
+
+.problem.sev-error {
+  background: var(--err-bg);
+  border-left-color: var(--err);
+}
+
+.problem.sev-warning {
+  background: var(--warn-bg);
+  border-left-color: #f9ab00;
+}
+
+.problem.sev-info {
+  background: #e8f0fe;
+  border-left-color: #1a73e8;
+}
+
+.problem.resolved {
+  background: var(--idle-bg);
+  border-left-color: #bdc1c6;
+  opacity: 0.75;
+}
+
+.problem .title-row {
+  align-items: baseline;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.problem .title {
+  font-weight: 500;
+}
+
+.problem .detail {
+  margin-top: 2px;
+}
+
+.problem details {
+  margin-top: 4px;
+}
+
+.problem summary {
+  color: var(--idle);
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.kv {
+  font-size: 12px;
+  margin-top: 4px;
+}
+
+.kv td {
+  border: none;
+  padding: 1px 6px 1px 0;
+}
+
+.kv td:first-child {
+  color: var(--idle);
+  white-space: nowrap;
+}
+
+.kv td:last-child {
+  font-family: 'Roboto Mono', monospace;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+@container page (max-width: 720px) {
+  .arrow {
+    display: none;
+  }
+
+  .pipeline {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .card {
+    padding: 12px;
+  }
+}

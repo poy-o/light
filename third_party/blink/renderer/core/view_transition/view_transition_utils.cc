@@ -4,6 +4,7 @@
 
 #include "third_party/blink/renderer/core/view_transition/view_transition_utils.h"
 
+#include "base/functional/function_ref.h"
 #include "third_party/blink/renderer/core/css/style_engine.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/element.h"
@@ -44,9 +45,12 @@ void ViewTransitionUtils::ForEachTransitionPseudo(const Element& element,
 
   switch (transition_pseudo.GetPseudoId()) {
     case kPseudoIdViewTransition:
-    case kPseudoIdViewTransitionGroupChildren:
-      for (const AtomicString& name :
-           transition_pseudo.GetViewTransitionNames()) {
+    case kPseudoIdViewTransitionGroupChildren: {
+      // Snapshot the names before iterating, in case `func` (e.g.,
+      // InspectorDOMAgent::Unbind with a DOM breakpoint) triggers a re-entrant
+      // mutation such as skipTransition() that clears `view_transition_names_`.
+      Vector<AtomicString> names(transition_pseudo.GetViewTransitionNames());
+      for (const AtomicString& name : names) {
         if (PseudoElement* group = transition_pseudo.GetPseudoElement(
                 kPseudoIdViewTransitionGroup, name)) {
           func(group);
@@ -56,6 +60,7 @@ void ViewTransitionUtils::ForEachTransitionPseudo(const Element& element,
         }
       }
       break;
+    }
 
     case kPseudoIdViewTransitionGroup:
       if (PseudoElement* image_pair = transition_pseudo.GetPseudoElement(
@@ -215,6 +220,34 @@ void ViewTransitionUtils::ForEachTransition(
   if (auto* supplement = document.GetViewTransitionsIfExists()) {
     supplement->ForEachTransition(function);
   }
+}
+
+// static
+bool ViewTransitionUtils::HasAnyActiveTransition(const Document& document) {
+  bool has_active = false;
+  ForEachTransition(document, [&](ViewTransition& transition) {
+    if (!has_active && !transition.IsDone()) {
+      has_active = true;
+    }
+  });
+  return has_active;
+}
+
+// static
+void ViewTransitionUtils::ForEachTransitioningElement(
+    const Document& document,
+    base::FunctionRef<void(Element&)> function) {
+  ForEachTransition(document, [&](ViewTransition& transition) {
+    if (transition.IsDone()) {
+      return;
+    }
+    for (Element* element : transition.GetTransitioningElements()) {
+      if (element && element->isConnected() &&
+          &element->GetDocument() == &document) {
+        function(*element);
+      }
+    }
+  });
 }
 
 // static

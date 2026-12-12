@@ -10,12 +10,15 @@
 
 #include "base/feature_list.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/time/time.h"
 #include "third_party/blink/renderer/core/accessibility/ax_object_cache.h"
 #include "third_party/blink/renderer/core/dom/element_traversal.h"
+#include "third_party/blink/renderer/core/dom/space_split_string.h"
 #include "third_party/blink/renderer/core/html/canvas/html_canvas_element.h"
 #include "third_party/blink/renderer/core/html_names.h"
 #include "third_party/blink/renderer/core/layout/layout_box.h"
+#include "third_party/blink/renderer/core/style/computed_style.h"
 #include "third_party/blink/renderer/platform/heap/visitor.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 #include "third_party/blink/renderer/platform/wtf/vector.h"
@@ -41,6 +44,26 @@ bool SufficientlyOverlapping(const gfx::RectF& a, const gfx::RectF& b) {
           HTMLCanvasAccessibilityManager::kSufficientlyOverlappingThreshold);
 }
 
+bool HasApplicationAncestor(const HTMLCanvasElement& canvas_element) {
+  // Walk light/shadow host ancestors rather than FlatTreeTraversal so
+  // synchronous calls during DOM mutations never hit dirty slot assertions.
+  for (const Element* ancestor = canvas_element.ParentOrShadowHostElement();
+       ancestor; ancestor = ancestor->ParentOrShadowHostElement()) {
+    const AtomicString& role =
+        ancestor->FastGetAttribute(html_names::kRoleAttr);
+    if (role.empty()) {
+      continue;
+    }
+    SpaceSplitString roles(role);
+    for (const AtomicString& token : roles) {
+      if (EqualIgnoringAsciiCase(token, "application")) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 }  // namespace
 
 HTMLCanvasAccessibilityManager::HTMLCanvasAccessibilityManager(
@@ -49,9 +72,9 @@ HTMLCanvasAccessibilityManager::HTMLCanvasAccessibilityManager(
     HTMLCanvasElement* canvas_element)
     : is_ignored_(is_ignored),
       uma_timer_(task_runner, this, &HTMLCanvasAccessibilityManager::RecordUma),
-      ocr_timer_(std::move(task_runner),
-                 this,
-                 &HTMLCanvasAccessibilityManager::TriggerOCR),
+      annotation_timer_(std::move(task_runner),
+                        this,
+                        &HTMLCanvasAccessibilityManager::TriggerAnnotation),
       canvas_element_(canvas_element) {
   if (is_ignored_.has_value()) {
     OnUpdate();
@@ -100,10 +123,49 @@ HTMLCanvasAccessibilityManager::ComputeHeuristicResult(
   };
   if (HasNonEmptyAttribute(html_names::kRoleAttr) ||
       HasNonEmptyAttribute(html_names::kAriaLabelAttr) ||
+      HasNonEmptyAttribute(html_names::kAriaLabeledbyAttr) ||
       HasNonEmptyAttribute(html_names::kAriaLabelledbyAttr) ||
       HasNonEmptyAttribute(html_names::kAriaDescribedbyAttr) ||
+      HasNonEmptyAttribute(html_names::kAriaDetailsAttr) ||
+      HasNonEmptyAttribute(html_names::kAriaRoledescriptionAttr) ||
       HasNonEmptyAttribute(html_names::kTitleAttr)) {
     return HeuristicResult::kHasAriaAttributes;
+  }
+
+  // Reverse ARIA relations are evaluated when the canvas or its ignored state
+  // updates, not on every external element attribute mutation.
+  AXObjectCache* cache = canvas_element.GetDocument().ExistingAXObjectCache();
+  if (!cache) {
+    return HeuristicResult::kNeedsA11ySupport;
+  }
+  if (cache->HasReverseAriaRelation(canvas_element)) {
+    return HeuristicResult::kHasAriaAttributes;
+  }
+
+  // Suppress automatic canvas accessibility when the canvas is inside an
+  // application-managed surface (role="application" ancestor, or non-focusable
+  // with pointer-events: none) and the document provides a custom accessibility
+  // mechanism (offscreen or visually hidden active live region plus an
+  // offscreen, visually hidden, or focused text-input proxy).
+  if (cache->HasCustomAppA11yMechanism()) {
+    if (HasApplicationAncestor(canvas_element)) {
+      return HeuristicResult::kManagedByApplication;
+    }
+    const ComputedStyle* style = canvas_element.GetComputedStyle();
+    // Guard IsFocusable(kNoneForAccessibility) against dirty style/layout,
+    // because ComputeHeuristicResult() can run synchronously during DOM
+    // mutations (e.g., AttributeChanged() after SetNeedsStyleRecalc()).
+    bool has_clean_style =
+        !canvas_element.NeedsStyleRecalc() &&
+        !canvas_element.GetDocument()
+             .NeedsLayoutTreeUpdateForNodeIncludingDisplayLocked(
+                 canvas_element);
+    if (has_clean_style &&
+        !canvas_element.IsFocusable(
+            Element::UpdateBehavior::kNoneForAccessibility) &&
+        style && style->UsedPointerEvents() == EPointerEvents::kNone) {
+      return HeuristicResult::kManagedByApplication;
+    }
   }
 
   return HeuristicResult::kNeedsA11ySupport;
@@ -140,14 +202,14 @@ void HTMLCanvasAccessibilityManager::OnUpdate() {
 }
 
 void HTMLCanvasAccessibilityManager::OnOriginTainted() {
-  ocr_timer_.Stop();
-  ClearOCRDeadline();
-  has_requested_ocr_ = false;
+  annotation_timer_.Stop();
+  ClearAnnotationDeadline();
+  has_requested_annotation_ = false;
   // In advanced mode, mark the canvas element dirty so AXCanvasAnnotator drops
-  // cached or in-flight OCR state even if ARIA attributes or fallback content
-  // caused the canvas to exit kNeedsA11ySupport after an earlier OCR, or if a
-  // posted NotifyCanvasIgnoredStateChanged(false) task has not yet updated
-  // `is_ignored_`.
+  // cached or in-flight annotation state even if ARIA attributes or fallback
+  // content caused the canvas to exit kNeedsA11ySupport after an earlier
+  // annotation, or if a posted NotifyCanvasIgnoredStateChanged(false) task has
+  // not yet updated `is_ignored_`.
   if (features::GetCanvasAccessibilityMode() ==
       features::CanvasAccessibilityMode::kAdvanced) {
     if (AXObjectCache* cache =
@@ -183,18 +245,18 @@ void HTMLCanvasAccessibilityManager::SetHeuristicResult(
   }
 
   if (heuristic_result_ != HeuristicResult::kNeedsA11ySupport) {
-    // Accessibility support is not needed; cancel pending OCR and clear
-    // captured text runs.
-    ocr_timer_.Stop();
-    ClearOCRDeadline();
-    has_requested_ocr_ = false;
+    // Accessibility support is not needed; cancel pending annotation request
+    // and clear captured text runs.
+    annotation_timer_.Stop();
+    ClearAnnotationDeadline();
+    has_requested_annotation_ = false;
     ClearRenderedText();
     canvas_annotation_ = String();
     return;
   }
 
   if (base::FeatureList::IsEnabled(::features::kAccessibilityCanvas)) {
-    ScheduleOCRIfNeeded();
+    ScheduleAnnotationIfNeeded();
   }
 }
 
@@ -205,6 +267,13 @@ void HTMLCanvasAccessibilityManager::RecordUma(TimerBase*) {
   is_uma_recorded_ = true;
   base::UmaHistogramEnumeration("Accessibility.Canvas.HeuristicResult",
                                 heuristic_result_);
+  // Only record the number of 2D text runs when `kAccessibilityCanvas` is
+  // enabled; otherwise `text_runs_` is never populated.
+  if (NeedsA11ySupport() &&
+      base::FeatureList::IsEnabled(::features::kAccessibilityCanvas)) {
+    base::UmaHistogramCounts100("Accessibility.Canvas.2DTextRunsCount",
+                                base::saturated_cast<int>(text_runs_.size()));
+  }
 }
 
 void HTMLCanvasAccessibilityManager::FlushUmaIfNeeded() {
@@ -292,7 +361,7 @@ void HTMLCanvasAccessibilityManager::UpdateAnnotation() {
       }
       builder.Append(run.text);
     }
-    new_annotation = builder.ToString();
+    new_annotation = builder.ReleaseString();
   }
 
   // Only mark the canvas element dirty when the synthesized annotation changes
@@ -306,77 +375,78 @@ void HTMLCanvasAccessibilityManager::UpdateAnnotation() {
     }
   }
 
-  ScheduleOCRIfNeeded();
+  ScheduleAnnotationIfNeeded();
 }
 
-void HTMLCanvasAccessibilityManager::ClearOCRDeadline() {
+void HTMLCanvasAccessibilityManager::ClearAnnotationDeadline() {
   // Reset the deadline to null.
-  ocr_deadline_ = base::TimeTicks();
+  annotation_deadline_ = base::TimeTicks();
 }
 
-void HTMLCanvasAccessibilityManager::SetOCRDeadline() {
-  // Set the deadline to `kMaxOCRDelay` after now to ensure that OCR is not
-  // rescheduled beyond the deadline.
-  ocr_deadline_ =
-      base::TimeTicks::Now() + HTMLCanvasAccessibilityManager::kMaxOCRDelay;
+void HTMLCanvasAccessibilityManager::SetAnnotationDeadline() {
+  // Set the deadline to `kMaxAnnotationDelay` after now to ensure that
+  // annotation is not rescheduled beyond the deadline.
+  annotation_deadline_ = base::TimeTicks::Now() +
+                         HTMLCanvasAccessibilityManager::kMaxAnnotationDelay;
 }
 
-bool HTMLCanvasAccessibilityManager::ShouldRunOCR() const {
+bool HTMLCanvasAccessibilityManager::ShouldRequestAnnotation() const {
   if (features::GetCanvasAccessibilityMode() !=
       features::CanvasAccessibilityMode::kAdvanced) {
     return false;
   }
-  // Never run OCR on canvases that are tainted by cross-origin data or blocked
-  // from readback by document settings (crbug.com/581379623).
+  // Never request annotation on canvases that are tainted by cross-origin data
+  // or blocked from readback by document settings (crbug.com/581379623).
   if (!NeedsA11ySupport() || !canvas_element_->OriginClean()) {
     return false;
   }
-  // OCR is needed if no text is extracted, or too much text is extracted.
-  // TODO(crbug.com/498093320): Add histogram metrics on OCR results to help
-  // planning for threshold updates, including:
+  // Visual annotation is needed if no text is extracted, or too much text is
+  // extracted.
+  // TODO(crbug.com/498093320): Add histogram metrics on annotation results to
+  // help planning for threshold updates, including:
   //  - How much text gets extracted from canvases with zero text runs?
-  //  - For various ranges of text run size, how different is the OCR'ed text
-  //    from the canvas annotation?
-  //  - What percentage of canvases that need OCR never get OCR'ed? (e.g. due to
-  //    the timer getting reset constantly.)
+  //  - For various ranges of text run size, how different is the visual
+  //    annotation from the canvas annotation?
+  //  - What percentage of canvases that need visual annotation never get
+  //    annotated? (e.g. due to the timer getting reset constantly.)
   return text_runs_.empty() ||
          text_runs_.size() > HTMLCanvasAccessibilityManager::kMaxTextRuns;
 }
 
-void HTMLCanvasAccessibilityManager::TriggerOCR(TimerBase*) {
-  ClearOCRDeadline();
-  has_requested_ocr_ = true;
+void HTMLCanvasAccessibilityManager::TriggerAnnotation(TimerBase*) {
+  ClearAnnotationDeadline();
+  has_requested_annotation_ = true;
   if (AXObjectCache* cache =
           canvas_element_->GetDocument().ExistingAXObjectCache()) {
     // Marking the element dirty forces an accessibility tree serialization
     // update, during which AXCanvasAnnotator will see the dirty state and
-    // invoke the Screen AI OCR service.
+    // invoke the annotation service.
     cache->MarkElementDirty(canvas_element_);
   }
 }
 
-void HTMLCanvasAccessibilityManager::ScheduleOCRIfNeeded() {
-  if (ShouldRunOCR()) {
-    if (!ocr_timer_.IsActive()) {
-      SetOCRDeadline();
-      ocr_timer_.StartOneShot(HTMLCanvasAccessibilityManager::kOCRDelay,
-                              FROM_HERE);
+void HTMLCanvasAccessibilityManager::ScheduleAnnotationIfNeeded() {
+  if (ShouldRequestAnnotation()) {
+    if (!annotation_timer_.IsActive()) {
+      SetAnnotationDeadline();
+      annotation_timer_.StartOneShot(
+          HTMLCanvasAccessibilityManager::kAnnotationDelay, FROM_HERE);
     } else {
-      if (base::TimeTicks::Now() < ocr_deadline_) {
-        ocr_timer_.StartOneShot(HTMLCanvasAccessibilityManager::kOCRDelay,
-                                FROM_HERE);
+      if (base::TimeTicks::Now() < annotation_deadline_) {
+        annotation_timer_.StartOneShot(
+            HTMLCanvasAccessibilityManager::kAnnotationDelay, FROM_HERE);
       }
     }
   } else {
-    ocr_timer_.Stop();
-    ClearOCRDeadline();
-    has_requested_ocr_ = false;
+    annotation_timer_.Stop();
+    ClearAnnotationDeadline();
+    has_requested_annotation_ = false;
   }
 }
 
 void HTMLCanvasAccessibilityManager::Trace(Visitor* visitor) const {
   visitor->Trace(uma_timer_);
-  visitor->Trace(ocr_timer_);
+  visitor->Trace(annotation_timer_);
   visitor->Trace(canvas_element_);
 }
 

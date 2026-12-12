@@ -104,14 +104,10 @@ bool SendTabToSelfDynamicMenu::ShouldShowSubmenu() const {
     }
     case send_tab_to_self::EntryPointDisplayReason::kOfferSignIn:
     case send_tab_to_self::EntryPointDisplayReason::kOfferReauth:
-      return base::FeatureList::IsEnabled(
-          send_tab_to_self::kSendTabToSelfSubmenuSigninPromos);
     case send_tab_to_self::EntryPointDisplayReason::kInformNoTargetDevice:
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
       return base::FeatureList::IsEnabled(
-                 send_tab_to_self::kSendTabToSelfSubmenuSigninPromos) &&
-             base::FeatureList::IsEnabled(
-                 switches::kCrossDeviceSigninFromDesktopFollowup);
+          switches::kCrossDeviceSigninFromDesktopFollowup);
 #else
       return false;
 #endif
@@ -219,17 +215,22 @@ void SendTabToSelfDynamicMenu::BuildSendTabToSelfActions(
 
   parent_item->AddChild(AppMenuActionItem::CreateDivider());
 
-  parent_item->AddChild(actions::ActionItem::Builder()
-                            .SetText(l10n_util::GetStringUTF16(
-                                IDS_SEND_TAB_TO_SELF_MANAGE_DEVICES))
-                            .SetProperty(AppMenuActionItem::kDisplayTypeKey,
-                                         AppMenuActionItem::DisplayType::kRow)
-                            .SetProperty(AppMenuActionItem::kContainerColorKey,
-                                         ui::kColorMenuBackground)
-                            .SetInvokeActionCallback(base::BindRepeating(
-                                &SendTabToSelfDynamicMenu::ExecuteManageDevices,
-                                weak_ptr_factory_.GetWeakPtr()))
-                            .Build());
+  parent_item->AddChild(
+      actions::ActionItem::Builder()
+          .SetText(
+              l10n_util::GetStringUTF16(IDS_SEND_TAB_TO_SELF_MANAGE_DEVICES))
+          .SetImage(ui::ImageModel::FromVectorIcon(
+              features::IsRoundedIconsEnabled() ? kSettingsIcon
+                                                : kSettingsMenuOldIcon,
+              ui::kColorMenuIcon, ui::SimpleMenuModel::kDefaultIconSize))
+          .SetProperty(AppMenuActionItem::kDisplayTypeKey,
+                       AppMenuActionItem::DisplayType::kRow)
+          .SetProperty(AppMenuActionItem::kContainerColorKey,
+                       ui::kColorMenuBackground)
+          .SetInvokeActionCallback(base::BindRepeating(
+              &SendTabToSelfDynamicMenu::ExecuteManageDevices,
+              weak_ptr_factory_.GetWeakPtr()))
+          .Build());
 }
 
 void SendTabToSelfDynamicMenu::ExecuteDeviceSelection(

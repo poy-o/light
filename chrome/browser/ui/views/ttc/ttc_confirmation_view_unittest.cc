@@ -6,14 +6,11 @@
 
 #include <memory>
 #include <utility>
-#include <vector>
 
-#include "base/callback_list.h"
-#include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/test/bind.h"
 #include "build/build_config.h"
-#include "chrome/browser/ui/views/ttc/ttc_view_delegate.h"
+#include "chrome/browser/ui/views/ttc/test/fake_ttc_view_delegate.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/test/views/chrome_views_test_base.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -45,34 +42,6 @@ namespace {
 
 using ::testing::ElementsAre;
 using ::testing::IsEmpty;
-
-class FakeTtcViewDelegate : public TtcViewDelegate {
- public:
-  const std::vector<bool>& decisions() const { return decisions_; }
-  void set_on_answer(base::RepeatingClosure on_answer) {
-    on_answer_ = std::move(on_answer);
-  }
-
-  // TtcViewDelegate:
-  void EndSessionAsync() override {}
-  base::CallbackListSubscription RegisterAudioLevelCallback(
-      base::RepeatingCallback<void(float)> callback) override {
-    return {};
-  }
-  void ToggleMicMuted() override {}
-  bool CanSaveDebugTrace() const override { return false; }
-  void SaveDebugTrace() override {}
-  void AnswerHotlConfirmationAsync(bool approved) override {
-    decisions_.push_back(approved);
-    if (on_answer_) {
-      on_answer_.Run();
-    }
-  }
-
- private:
-  std::vector<bool> decisions_;
-  base::RepeatingClosure on_answer_;
-};
 
 class TtcConfirmationViewTest : public ChromeViewsTestBase {
  public:
@@ -205,8 +174,7 @@ TEST_F(TtcConfirmationViewTest, EmptyOffscreenOrHiddenAnchorFailsClosed) {
 
   anchor_widget_->Hide();
   EXPECT_FALSE(ShowPrompt(gfx::Rect(10, 10, 50, 20)));
-  EXPECT_THAT(delegate_.decisions(),
-              ElementsAre(false, false, false, false, false, false));
+  EXPECT_THAT(delegate_.decisions(), IsEmpty());
 }
 
 TEST_F(TtcConfirmationViewTest, YesNoAndEscapeResolveOnceAndCloseWidgets) {
@@ -262,10 +230,7 @@ TEST_F(TtcConfirmationViewTest, DelegateCanDestroyViewSynchronously) {
   anchor_view_->SetVisible(false);
   EXPECT_EQ(view_, nullptr);
   anchor_view_->SetVisible(true);
-
-  EXPECT_FALSE(ShowPrompt(gfx::Rect()));
-  EXPECT_EQ(view_, nullptr);
-  EXPECT_THAT(delegate_.decisions(), ElementsAre(true, false, false, false));
+  EXPECT_THAT(delegate_.decisions(), ElementsAre(true, false, false));
 }
 
 TEST_F(TtcConfirmationViewTest, DestroyingViewResolvesNothing) {
@@ -274,6 +239,17 @@ TEST_F(TtcConfirmationViewTest, DestroyingViewResolvesNothing) {
   view_.reset();
 
   EXPECT_THAT(delegate_.decisions(), IsEmpty());
+}
+
+TEST_F(TtcConfirmationViewTest, CloseClosesWidgetsAndDeniesOnce) {
+  ASSERT_TRUE(ShowPrompt(gfx::Rect(10, 10, 50, 20)));
+
+  view_->Close();
+  view_->Close();
+
+  EXPECT_EQ(view_->bubble_widget_for_testing(), nullptr);
+  EXPECT_EQ(view_->highlight_widget_for_testing(), nullptr);
+  EXPECT_THAT(delegate_.decisions(), ElementsAre(false));
 }
 
 TEST_F(TtcConfirmationViewTest, FollowsWindowAncestorAndAnchorBoundsChanges) {

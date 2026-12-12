@@ -20,7 +20,6 @@ import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.UrlUtils;
 import org.chromium.chrome.browser.app.ChromeActivity;
 import org.chromium.chrome.browser.content.WebContentsFactory;
-import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
@@ -28,7 +27,7 @@ import org.chromium.chrome.test.transit.page.WebPageStation;
 import org.chromium.components.embedder_support.view.ContentView;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.content_public.browser.test.transit.HtmlElement;
-import org.chromium.content_public.browser.test.transit.WebPageFacility;
+import org.chromium.content_public.browser.test.transit.WebPage;
 import org.chromium.content_public.browser.test.util.WebContentsUtils;
 import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.base.ViewAndroidDelegate;
@@ -55,7 +54,7 @@ public class SelectPopupOtherContentViewTest {
                             + "</select>"
                             + "</body></html>");
 
-    private static class SelectPageFacility extends WebPageFacility {
+    private static class SelectPage extends WebPage {
         public final HtmlElement selectElement = declareHtmlElement("#select");
     }
 
@@ -74,13 +73,13 @@ public class SelectPopupOtherContentViewTest {
     @DisableIf.Device(DeviceFormFactor.DESKTOP) // https://crbug.com/481445014
     public void testPopupNotClosedByOtherContentView() throws Exception, Throwable {
         // Load the test page.
-        SelectPageFacility selectFacility = new SelectPageFacility();
+        SelectPage selectPage = new SelectPage();
         WebPageStation page =
                 mActivityTestRule.startOnPage(
-                        SELECT_URL, WebPageStation.newBuilder().withFacility(selectFacility));
+                        SELECT_URL, WebPageStation.newBuilder().withState(selectPage));
 
         // Once clicked, the popup should show up.
-        selectFacility
+        selectPage
                 .selectElement
                 .clickTo()
                 .waitFor(
@@ -96,7 +95,9 @@ public class SelectPopupOtherContentViewTest {
                 () -> {
                     WebContents webContents =
                             WebContentsFactory.createWebContents(
-                                    ProfileManager.getLastUsedRegularProfile(), false, false);
+                                    mActivityTestRule.getProfile(/* incognito= */ false),
+                                    false,
+                                    false);
                     ChromeActivity activity = mActivityTestRule.getActivity();
 
                     ContentView cv = ContentView.createContentView(activity, webContents);

@@ -117,8 +117,8 @@ void InspectorDOMDebuggerAgent::CollectEventListeners(
           DynamicTo<JSBasedEventListener>(event_listener);
       if (!v8_event_listener)
         continue;
-      v8::Local<v8::Context> context = ToV8Context(
-          execution_context, v8_event_listener->GetWorldForInspector());
+      v8::Local<v8::Context> context =
+          ToV8Context(execution_context, v8_event_listener->GetWorld());
       // Optionally hide listeners from other contexts.
       if (!report_for_all_contexts && context != isolate->GetCurrentContext())
         continue;
@@ -231,8 +231,10 @@ protocol::Response InspectorDOMDebuggerAgent::disable() {
 }
 
 void InspectorDOMDebuggerAgent::Restore() {
-  if (enabled_.Get())
+  if (enabled_.Get()) {
     instrumenting_agents_->AddInspectorDOMDebuggerAgent(this);
+    dom_agent_->AddDOMListener(this);
+  }
 }
 
 protocol::Response InspectorDOMDebuggerAgent::setEventListenerBreakpoint(
@@ -605,6 +607,11 @@ bool InspectorDOMDebuggerAgent::HasBreakpoint(Node* node, int type) const {
 }
 
 uint32_t InspectorDOMDebuggerAgent::FindBreakpointMask(Node* node) const {
+  // Callers pass parent nodes, which are null for tree roots. A null key is
+  // the empty value of |dom_breakpoints_| and must not be looked up.
+  if (!node) {
+    return 0;
+  }
   auto it = dom_breakpoints_.find(node);
   return it != dom_breakpoints_.end() ? it->value : 0;
 }

@@ -3417,4 +3417,658 @@ TEST_F(ResourceMultiBufferDataProviderTest,
   }
 }
 
+// Regression test for crbug.com/592700905: synthetic Service Worker redirects
+// to non-HTTP(S) schemes (e.g. `ws:`, `data:`) that deliver a cached opaque
+// HTTP 206 must still undergo HTTP status and `Content-Range` verification (so
+// a shifted slice cannot be spliced at `byte_pos()`), while initial `byte_pos()
+// == 0` redirects to `data:` (both via Service Worker and via non-SW MV3 DNR
+// rules, crbug.com/587484147) remain allowed.
+TEST_F(ResourceMultiBufferDataProviderTest,
+       ServiceWorkerRedirectToNonHttpSchemeVerifiesContentRange) {
+  constexpr int kBlockSize = 1 << 15;
+  constexpr char kAppUrl[] = "https://app.example/start";
+  constexpr char kVictimUrl[] = "https://victim.example/private.webm";
+  constexpr char kDataUrl[] = "data:audio/wav;base64,UklGRg==";
+
+  for (const char* non_http_target : {"ws://app.example/hop", kDataUrl}) {
+    url_index_ = std::make_unique<UrlIndex>(
+        &fetch_context_, task_environment_.GetMainThreadTaskRunner());
+    security_origin_ = SecurityOrigin::CreateFromString(kAppUrl);
+    Initialize(kAppUrl, 0);
+    auto reader = CreateReader(kBlockSize);
+    Start();
+
+    WebURL victim_url{KURL(kVictimUrl)};
+    WebURLResponse sw_redir{KURL(kAppUrl)};
+    sw_redir.SetHttpStatusCode(302);
+    sw_redir.SetWasFetchedViaServiceWorker(true);
+    ASSERT_TRUE(loader_->WillFollowRedirect(victim_url, sw_redir));
+
+    EXPECT_CALL(*this, RedirectCallback(testing::NotNull()))
+        .WillOnce([&](const scoped_refptr<UrlData>& new_url_data) {
+          reader.reset();
+          SetUrlDataAndObserveRedirects(new_url_data);
+          reader = CreateReader(kBlockSize);
+        });
+    WebURLResponse resp1{victim_url};
+    resp1.SetHttpStatusCode(kHttpPartialContent);
+    resp1.SetHttpHeaderField(WebString::FromUtf8("Content-Range"),
+                             WebString::FromUtf8("bytes 0-32767/98304"));
+    resp1.SetExpectedContentLength(kBlockSize);
+    resp1.SetType(network::mojom::FetchResponseType::kOpaque);
+    resp1.SetWasFetchedViaServiceWorker(true);
+    resp1.SetUrlListViaServiceWorker(std::vector<WebURL>{victim_url});
+    loader_->DidReceiveResponse(resp1);
+    ASSERT_TRUE(url_data_->has_cross_origin_redirect());
+
+    // Request block 2 (`byte_pos() == 65536`) and return a shifted slice from
+    // byte 0 (`bytes 0-32767/98304`, `Content-Length: 32768`) after a Service
+    // Worker redirect to a non-HTTP(S) scheme. Under the old `else` branch,
+    // `32768 + 65536 == 98304` passed and spliced byte 0 at offset 65536.
+    auto range_loader = std::make_unique<ResourceMultiBufferDataProvider>(
+        url_data_.get(), /*pos=*/2, /*is_client_audio_element=*/false,
+        task_environment_.GetMainThreadTaskRunner());
+    loader_ = range_loader.get();
+    url_data_->multibuffer()->AddProvider(std::move(range_loader));
+    Start();
+
+    WebURL non_http_url{KURL(non_http_target)};
+    ASSERT_TRUE(loader_->WillFollowRedirect(non_http_url, sw_redir));
+
+    EXPECT_CALL(*this, RedirectCallback(scoped_refptr<UrlData>(nullptr)));
+    WebURLResponse shifted_206{victim_url};
+    shifted_206.SetHttpStatusCode(kHttpPartialContent);
+    shifted_206.SetHttpHeaderField(WebString::FromUtf8("Content-Range"),
+                                   WebString::FromUtf8("bytes 0-32767/98304"));
+    shifted_206.SetExpectedContentLength(kBlockSize);
+    shifted_206.SetType(network::mojom::FetchResponseType::kOpaque);
+    shifted_206.SetWasFetchedViaServiceWorker(true);
+    shifted_206.SetUrlListViaServiceWorker(std::vector<WebURL>{victim_url});
+    loader_->DidReceiveResponse(shifted_206);
+    EXPECT_TRUE(url_data_->HasFailed());
+    EXPECT_TRUE(url_data_->is_cors_cross_origin());
+
+    loader_ = nullptr;
+    reader.reset();
+    StopWhenLoad();
+  }
+
+  // Initial redirects to `data:` at byte 0 (both non-SW MV3 DNR rules and
+  // synthetic SW redirects) must still succeed.
+  for (bool via_service_worker : {false, true}) {
+    url_index_ = std::make_unique<UrlIndex>(
+        &fetch_context_, task_environment_.GetMainThreadTaskRunner());
+    security_origin_ = SecurityOrigin::CreateFromString(kAppUrl);
+    Initialize(kVictimUrl, 0);
+    auto reader = CreateReader(kBlockSize);
+    Start();
+
+    WebURL data_url{KURL(kDataUrl)};
+    WebURLResponse redir{KURL(kVictimUrl)};
+    redir.SetHttpStatusCode(307);
+    redir.SetWasFetchedViaServiceWorker(via_service_worker);
+    ASSERT_TRUE(loader_->WillFollowRedirect(data_url, redir));
+
+    EXPECT_CALL(*this, RedirectCallback(testing::NotNull()))
+        .WillOnce([&](const scoped_refptr<UrlData>& new_url_data) {
+          reader.reset();
+          SetUrlDataAndObserveRedirects(new_url_data);
+          reader = CreateReader(kBlockSize);
+        });
+    WebURLResponse data_resp{data_url};
+    data_resp.SetExpectedContentLength(4);
+    data_resp.SetType(network::mojom::FetchResponseType::kBasic);
+    loader_->DidReceiveResponse(data_resp);
+    EXPECT_FALSE(url_data_->HasFailed());
+    EXPECT_EQ(url_data_->url(), KURL(kDataUrl));
+
+    loader_ = nullptr;
+    reader.reset();
+    StopWhenLoad();
+  }
+}
+
+// Regression test for crbug.com/592700905: even if
+// `destination_url_data->url()` is non-HTTP(S), `DidReceiveResponse()` must
+// still run HTTP status and `Content-Range` verification when `response_url` is
+// HTTP(S) or the response was fetched via a Service Worker, while direct opaque
+// non-HTTP(S) range requests (such as Android WebView `file:///android_asset/`
+// loads) continue to succeed.
+TEST_F(ResourceMultiBufferDataProviderTest,
+       NonHttpDestinationWithHttpOrServiceWorkerResponseVerifiesContentRange) {
+  constexpr int kBlockSize = 1 << 15;
+  constexpr char kAppUrl[] = "https://app.example/start";
+  constexpr char kVictimUrl[] = "https://victim.example/private.webm";
+  constexpr char kWsUrl[] = "ws://app.example/hop";
+
+  // 1. Non-SW redirect to `ws:` delivering a cached opaque HTTP 206 whose
+  // `Content-Range` starts at byte 0 while `byte_pos()` is 32768 (and whose
+  // `Content-Length` matches `total - byte_pos()` so the non-HTTP else branch
+  // would previously have accepted it and spliced byte 0 at offset 32768).
+  {
+    url_index_ = std::make_unique<UrlIndex>(
+        &fetch_context_, task_environment_.GetMainThreadTaskRunner());
+    security_origin_ = SecurityOrigin::CreateFromString(kAppUrl);
+    Initialize(kAppUrl, 0);
+    auto reader = CreateReader(kBlockSize);
+    Start();
+
+    WebURL victim_url{KURL(kVictimUrl)};
+    WebURLResponse redir1{KURL(kAppUrl)};
+    redir1.SetHttpStatusCode(302);
+    ASSERT_TRUE(loader_->WillFollowRedirect(victim_url, redir1));
+
+    EXPECT_CALL(*this, RedirectCallback(testing::NotNull()))
+        .WillOnce([&](const scoped_refptr<UrlData>& new_url_data) {
+          reader.reset();
+          SetUrlDataAndObserveRedirects(new_url_data);
+          reader = CreateReader(kBlockSize);
+        });
+    WebURLResponse resp1{victim_url};
+    resp1.SetHttpStatusCode(kHttpPartialContent);
+    resp1.SetHttpHeaderField(WebString::FromUtf8("Content-Range"),
+                             WebString::FromUtf8("bytes 0-32767/98304"));
+    resp1.SetExpectedContentLength(kBlockSize);
+    resp1.SetType(network::mojom::FetchResponseType::kOpaque);
+    resp1.SetWasFetchedViaServiceWorker(true);
+    resp1.SetUrlListViaServiceWorker(std::vector<WebURL>{victim_url});
+    loader_->DidReceiveResponse(resp1);
+    ASSERT_TRUE(url_data_->has_cross_origin_redirect());
+
+    // Request block 2 (`byte_pos() == 65536`) and return a shifted slice from
+    // byte 0 (`bytes 0-32767/98304`, `Content-Length: 32768`). Under the old
+    // non-HTTP `else` branch, `32768 + 65536 == 98304` matched the pinned
+    // length and spliced bytes 0..32767 at offset 65536.
+    auto range_loader = std::make_unique<ResourceMultiBufferDataProvider>(
+        url_data_.get(), /*pos=*/2, /*is_client_audio_element=*/false,
+        task_environment_.GetMainThreadTaskRunner());
+    loader_ = range_loader.get();
+    url_data_->multibuffer()->AddProvider(std::move(range_loader));
+    Start();
+
+    WebURL ws_url{KURL(kWsUrl)};
+    WebURLResponse non_sw_redir{KURL(kAppUrl)};
+    non_sw_redir.SetHttpStatusCode(302);
+    ASSERT_TRUE(loader_->WillFollowRedirect(ws_url, non_sw_redir));
+
+    EXPECT_CALL(*this, RedirectCallback(scoped_refptr<UrlData>(nullptr)));
+    WebURLResponse shifted_206{victim_url};
+    shifted_206.SetHttpStatusCode(kHttpPartialContent);
+    shifted_206.SetHttpHeaderField(WebString::FromUtf8("Content-Range"),
+                                   WebString::FromUtf8("bytes 0-32767/98304"));
+    shifted_206.SetExpectedContentLength(kBlockSize);
+    shifted_206.SetType(network::mojom::FetchResponseType::kOpaque);
+    shifted_206.SetWasFetchedViaServiceWorker(true);
+    shifted_206.SetUrlListViaServiceWorker(std::vector<WebURL>{victim_url});
+    loader_->DidReceiveResponse(shifted_206);
+    EXPECT_TRUE(url_data_->HasFailed());
+
+    loader_ = nullptr;
+    reader.reset();
+    StopWhenLoad();
+  }
+
+  // 2. Direct opaque non-HTTP(S), non-SW follow-up range requests (such as
+  // Android WebView `file:///android_asset/` or `content://` loads via
+  // `AndroidStreamReaderURLLoader`) remain allowed when `content_length +
+  // byte_pos()` matches the pinned length.
+  {
+    constexpr char kAssetUrl[] = "file:///android_asset/video.webm";
+    constexpr int kTotalLength = kBlockSize * 3;
+    url_index_ = std::make_unique<UrlIndex>(
+        &fetch_context_, task_environment_.GetMainThreadTaskRunner());
+    security_origin_ = SecurityOrigin::CreateFromString(kAssetUrl);
+    Initialize(kAssetUrl, 0);
+    auto reader = CreateReader(kBlockSize);
+    Start();
+
+    WebURL asset_url{KURL(kAssetUrl)};
+    WebURLResponse resp1{asset_url};
+    resp1.SetHttpStatusCode(kHttpOK);
+    resp1.SetExpectedContentLength(kTotalLength);
+    resp1.SetType(network::mojom::FetchResponseType::kOpaque);
+    loader_->DidReceiveResponse(resp1);
+    ASSERT_FALSE(url_data_->HasFailed());
+    ASSERT_EQ(url_data_->length(), kTotalLength);
+
+    auto range_loader = std::make_unique<ResourceMultiBufferDataProvider>(
+        url_data_.get(), /*pos=*/1, /*is_client_audio_element=*/false,
+        task_environment_.GetMainThreadTaskRunner());
+    loader_ = range_loader.get();
+    url_data_->multibuffer()->AddProvider(std::move(range_loader));
+    Start();
+
+    WebURLResponse resp2{asset_url};
+    resp2.SetHttpStatusCode(kHttpOK);
+    resp2.SetExpectedContentLength(kTotalLength - kBlockSize);
+    resp2.SetType(network::mojom::FetchResponseType::kOpaque);
+    loader_->DidReceiveResponse(resp2);
+    EXPECT_FALSE(url_data_->HasFailed());
+    EXPECT_EQ(url_data_->length(), kTotalLength);
+
+    loader_ = nullptr;
+    reader.reset();
+    StopWhenLoad();
+  }
+}
+
+// Regression test for crbug.com/592649364: a Service Worker mid-stream
+// same-origin redirect (`victim/upload.mp4 -> victim/private.mp4`) whose final
+// response comes from the network (`WasFetchedViaServiceWorker() == false`)
+// must still be treated as Service-Worker-involved and rejected when
+// `kDisallowMixedOpaqueMediaResponses` is enabled, and fall back to legacy
+// behavior when the kill switch is disabled.
+TEST_F(ResourceMultiBufferDataProviderTest,
+       MidStreamServiceWorkerSameOriginRedirectToNetworkResponseRejected) {
+  constexpr int kBlockSize = 1 << 15;
+  constexpr char kAppUrl[] = "https://attacker.example/page.html";
+  constexpr char kUploadUrl[] = "https://victim.example/upload.mp4";
+  constexpr char kPrivateUrl[] = "https://victim.example/private.mp4";
+
+  for (bool disable_mixed_opaque : {false, true}) {
+    base::test::ScopedFeatureList feature_list;
+    if (disable_mixed_opaque) {
+      feature_list.InitAndDisableFeature(
+          media::kDisallowMixedOpaqueMediaResponses);
+    } else {
+      feature_list.InitAndEnableFeature(
+          media::kDisallowMixedOpaqueMediaResponses);
+    }
+
+    url_index_ = std::make_unique<UrlIndex>(
+        &fetch_context_, task_environment_.GetMainThreadTaskRunner());
+    security_origin_ = SecurityOrigin::CreateFromString(kAppUrl);
+    Initialize(kUploadUrl, 0);
+    auto reader = CreateReader(kBlockSize);
+    Start();
+
+    WebURL upload_url{KURL(kUploadUrl)};
+    WebURLResponse resp1{upload_url};
+    resp1.SetHttpStatusCode(kHttpPartialContent);
+    resp1.SetHttpHeaderField(WebString::FromUtf8("Content-Range"),
+                             WebString::FromUtf8("bytes 0-32767/65536"));
+    resp1.SetExpectedContentLength(kBlockSize);
+    resp1.SetType(network::mojom::FetchResponseType::kOpaque);
+    loader_->DidReceiveResponse(resp1);
+    ASSERT_FALSE(url_data_->HasFailed());
+
+    auto range_loader = std::make_unique<ResourceMultiBufferDataProvider>(
+        url_data_.get(), /*pos=*/1, /*is_client_audio_element=*/false,
+        task_environment_.GetMainThreadTaskRunner());
+    loader_ = range_loader.get();
+    url_data_->multibuffer()->AddProvider(std::move(range_loader));
+    Start();
+
+    WebURL private_url{KURL(kPrivateUrl)};
+    WebURLResponse sw_redir{upload_url};
+    sw_redir.SetHttpStatusCode(302);
+    sw_redir.SetWasFetchedViaServiceWorker(true);
+    ASSERT_TRUE(loader_->WillFollowRedirect(private_url, sw_redir));
+
+    // Final response falls back to the network (`WasFetchedViaServiceWorker()`
+    // is false), but the redirect hop came from the Service Worker.
+    if (disable_mixed_opaque) {
+      EXPECT_CALL(*this, RedirectCallback(testing::NotNull()))
+          .WillOnce([&](const scoped_refptr<UrlData>& new_url_data) {
+            reader.reset();
+            SetUrlData(new_url_data);
+          });
+    } else {
+      EXPECT_CALL(*this, RedirectCallback(scoped_refptr<UrlData>(nullptr)));
+    }
+    WebURLResponse resp2{private_url};
+    resp2.SetHttpStatusCode(kHttpPartialContent);
+    resp2.SetHttpHeaderField(WebString::FromUtf8("Content-Range"),
+                             WebString::FromUtf8("bytes 32768-65535/65536"));
+    resp2.SetExpectedContentLength(kBlockSize);
+    resp2.SetType(network::mojom::FetchResponseType::kOpaque);
+    loader_->DidReceiveResponse(resp2);
+    EXPECT_EQ(url_data_->HasFailed(), !disable_mixed_opaque);
+    EXPECT_TRUE(url_data_->is_cors_cross_origin());
+
+    loader_ = nullptr;
+    reader.reset();
+    StopWhenLoad();
+  }
+}
+
+// Regression test for crbug.com/592649364 (no Service Worker variant): when a
+// page embeds a cross-origin URL that bounces back to the page's own origin
+// (`victim -> attacker/evil -> victim/upload.mp4`), replaying `attacker/evil`
+// on a follow-up range request must not splice a different URL on the same
+// origin (`victim/private.png`).
+TEST_F(ResourceMultiBufferDataProviderTest,
+       CrossOriginBounceBackCannotSpliceDifferentSameOriginUrls) {
+  constexpr int kBlockSize = 1 << 15;
+  constexpr char kVictimPage[] = "https://victim.example/page.html";
+  constexpr char kAttackerUrl[] = "https://attacker.example/evil.mp4";
+  constexpr char kUploadUrl[] = "https://victim.example/upload.mp4";
+  constexpr char kPrivateUrl[] = "https://victim.example/private.png";
+
+  url_index_ = std::make_unique<UrlIndex>(
+      &fetch_context_, task_environment_.GetMainThreadTaskRunner());
+  security_origin_ = SecurityOrigin::CreateFromString(kVictimPage);
+  Initialize(kAttackerUrl, 0);
+  auto reader = CreateReader(kBlockSize);
+  Start();
+
+  WebURL upload_url{KURL(kUploadUrl)};
+  WebURLResponse redir1{KURL(kAttackerUrl)};
+  redir1.SetHttpStatusCode(302);
+  ASSERT_TRUE(loader_->WillFollowRedirect(upload_url, redir1));
+
+  EXPECT_CALL(*this, RedirectCallback(testing::NotNull()))
+      .WillOnce([&](const scoped_refptr<UrlData>& new_url_data) {
+        reader.reset();
+        SetUrlDataAndObserveRedirects(new_url_data);
+        reader = CreateReader(kBlockSize);
+      });
+  WebURLResponse resp1{upload_url};
+  resp1.SetHttpStatusCode(kHttpPartialContent);
+  resp1.SetHttpHeaderField(WebString::FromUtf8("Content-Range"),
+                           WebString::FromUtf8("bytes 0-32767/65536"));
+  resp1.SetExpectedContentLength(kBlockSize);
+  resp1.SetType(network::mojom::FetchResponseType::kBasic);
+  loader_->DidReceiveResponse(resp1);
+  ASSERT_TRUE(url_data_->has_original_request_url());
+  ASSERT_TRUE(url_data_->has_cross_origin_redirect());
+
+  auto range_loader = std::make_unique<ResourceMultiBufferDataProvider>(
+      url_data_.get(), /*pos=*/1, /*is_client_audio_element=*/false,
+      task_environment_.GetMainThreadTaskRunner());
+  loader_ = range_loader.get();
+  url_data_->multibuffer()->AddProvider(std::move(range_loader));
+  Start();
+
+  WebURL private_url{KURL(kPrivateUrl)};
+  WebURLResponse redir2{KURL(kAttackerUrl)};
+  redir2.SetHttpStatusCode(302);
+  ASSERT_TRUE(loader_->WillFollowRedirect(private_url, redir2));
+
+  EXPECT_CALL(*this, RedirectCallback(scoped_refptr<UrlData>(nullptr)));
+  WebURLResponse resp2{private_url};
+  resp2.SetHttpStatusCode(kHttpPartialContent);
+  resp2.SetHttpHeaderField(WebString::FromUtf8("Content-Range"),
+                           WebString::FromUtf8("bytes 32768-65535/65536"));
+  resp2.SetExpectedContentLength(kBlockSize);
+  resp2.SetType(network::mojom::FetchResponseType::kBasic);
+  loader_->DidReceiveResponse(resp2);
+  EXPECT_TRUE(url_data_->HasFailed());
+  EXPECT_TRUE(url_data_->is_cors_cross_origin());
+
+  loader_ = nullptr;
+  reader.reset();
+  StopWhenLoad();
+}
+
+TEST_F(ResourceMultiBufferDataProviderTest,
+       OpaqueServiceWorkerSubstitutionTracking) {
+  constexpr char kSegmentUrl[] = "https://victim.com/media/seg2.m4s";
+  constexpr char kSegmentWithFragmentUrl[] =
+      "https://victim.com/media/seg2.m4s#t=5";
+  constexpr char kRedirectedSegmentUrl[] =
+      "https://victim.com/media/real_seg2.m4s";
+  constexpr char kPrivateUrl[] = "https://victim.com/private.bin";
+  constexpr char kAttackerRedirectUrl[] = "https://attacker.com/redir";
+  constexpr int kBlockSize = 1 << 15;
+
+  url_index_ = std::make_unique<UrlIndex>(
+      &fetch_context_, task_environment_.GetMainThreadTaskRunner());
+  security_origin_ = SecurityOrigin::Create(KURL("https://attacker.com"));
+
+  // 1. Opaque SW pass-through for the requested URL (ignoring fragment) is not
+  // marked as substituted.
+  Initialize(kSegmentWithFragmentUrl, 0);
+  auto reader = CreateReader(kBlockSize);
+  ASSERT_TRUE(loader_);
+  Start();
+  WebURLResponse same_url_resp{KURL(kSegmentWithFragmentUrl)};
+  same_url_resp.SetHttpStatusCode(kHttpOK);
+  same_url_resp.SetExpectedContentLength(kBlockSize);
+  same_url_resp.SetType(network::mojom::FetchResponseType::kOpaque);
+  same_url_resp.SetWasFetchedViaServiceWorker(true);
+  same_url_resp.SetUrlListViaServiceWorker(
+      std::vector<WebURL>{KURL(kSegmentUrl)});
+  loader_->DidReceiveResponse(same_url_resp);
+  EXPECT_TRUE(url_data_->HasOpaqueServiceWorkerResponse());
+  EXPECT_FALSE(url_data_->HasOpaqueServiceWorkerSubstitution());
+  loader_ = nullptr;
+  reader.reset();
+  StopWhenLoad();
+
+  // 2. Opaque SW pass-through that followed a server-side redirect starting at
+  // the requested URL is not marked as substituted.
+  Initialize(kSegmentUrl, 0);
+  reader = CreateReader(kBlockSize);
+  ASSERT_TRUE(loader_);
+  Start();
+  WebURLResponse server_redir_in_sw{KURL(kSegmentUrl)};
+  server_redir_in_sw.SetHttpStatusCode(kHttpOK);
+  server_redir_in_sw.SetExpectedContentLength(kBlockSize);
+  server_redir_in_sw.SetType(network::mojom::FetchResponseType::kOpaque);
+  server_redir_in_sw.SetWasFetchedViaServiceWorker(true);
+  server_redir_in_sw.SetUrlListViaServiceWorker(
+      std::vector<WebURL>{KURL(kSegmentUrl), KURL(kRedirectedSegmentUrl)});
+  loader_->DidReceiveResponse(server_redir_in_sw);
+  EXPECT_TRUE(url_data_->HasOpaqueServiceWorkerResponse());
+  EXPECT_FALSE(url_data_->HasOpaqueServiceWorkerSubstitution());
+  loader_ = nullptr;
+  reader.reset();
+  StopWhenLoad();
+
+  // 3. Opaque SW response fetched from a different same-origin URL is marked
+  // as substituted.
+  Initialize(kSegmentUrl, 0);
+  reader = CreateReader(kBlockSize);
+  ASSERT_TRUE(loader_);
+  Start();
+  WebURLResponse swapped_resp{KURL(kSegmentUrl)};
+  swapped_resp.SetHttpStatusCode(kHttpOK);
+  swapped_resp.SetExpectedContentLength(kBlockSize);
+  swapped_resp.SetType(network::mojom::FetchResponseType::kOpaque);
+  swapped_resp.SetWasFetchedViaServiceWorker(true);
+  swapped_resp.SetUrlListViaServiceWorker(
+      std::vector<WebURL>{KURL(kPrivateUrl)});
+  loader_->DidReceiveResponse(swapped_resp);
+  EXPECT_TRUE(url_data_->HasOpaqueServiceWorkerResponse());
+  EXPECT_TRUE(url_data_->HasOpaqueServiceWorkerSubstitution());
+  loader_ = nullptr;
+  reader.reset();
+  StopWhenLoad();
+
+  // 4. Opaque SW response fetched via an attacker redirect chain is marked as
+  // substituted because the initial URL does not match the requested URL.
+  Initialize(kSegmentUrl, 0);
+  reader = CreateReader(kBlockSize);
+  ASSERT_TRUE(loader_);
+  Start();
+  WebURLResponse attacker_redir_resp{KURL(kSegmentUrl)};
+  attacker_redir_resp.SetHttpStatusCode(kHttpOK);
+  attacker_redir_resp.SetExpectedContentLength(kBlockSize);
+  attacker_redir_resp.SetType(network::mojom::FetchResponseType::kOpaque);
+  attacker_redir_resp.SetWasFetchedViaServiceWorker(true);
+  attacker_redir_resp.SetUrlListViaServiceWorker(
+      std::vector<WebURL>{KURL(kAttackerRedirectUrl), KURL(kPrivateUrl)});
+  loader_->DidReceiveResponse(attacker_redir_resp);
+  EXPECT_TRUE(url_data_->HasOpaqueServiceWorkerResponse());
+  EXPECT_TRUE(url_data_->HasOpaqueServiceWorkerSubstitution());
+  loader_ = nullptr;
+  reader.reset();
+  StopWhenLoad();
+
+  // 5. Non-opaque (CORS) SW substitution is not marked as an opaque
+  // substitution.
+  Initialize(kSegmentUrl, 0);
+  reader = CreateReader(kBlockSize);
+  ASSERT_TRUE(loader_);
+  Start();
+  WebURLResponse cors_swapped_resp{KURL(kSegmentUrl)};
+  cors_swapped_resp.SetHttpStatusCode(kHttpOK);
+  cors_swapped_resp.SetExpectedContentLength(kBlockSize);
+  cors_swapped_resp.SetType(network::mojom::FetchResponseType::kCors);
+  cors_swapped_resp.SetWasFetchedViaServiceWorker(true);
+  cors_swapped_resp.SetUrlListViaServiceWorker(
+      std::vector<WebURL>{KURL(kPrivateUrl)});
+  loader_->DidReceiveResponse(cors_swapped_resp);
+  EXPECT_FALSE(url_data_->HasOpaqueServiceWorkerResponse());
+  EXPECT_FALSE(url_data_->HasOpaqueServiceWorkerSubstitution());
+  loader_ = nullptr;
+  reader.reset();
+  StopWhenLoad();
+
+  // 6. Direct network HTTP redirect for an opaque response is not marked as
+  // substituted.
+  Initialize(kSegmentUrl, 0);
+  reader = CreateReader(kBlockSize);
+  ASSERT_TRUE(loader_);
+  Start();
+  WebURLResponse network_redir{KURL(kSegmentUrl)};
+  network_redir.SetHttpStatusCode(302);
+  ASSERT_TRUE(
+      loader_->WillFollowRedirect(KURL(kRedirectedSegmentUrl), network_redir));
+  EXPECT_CALL(*this, RedirectCallback(testing::NotNull()))
+      .WillOnce([&](const scoped_refptr<UrlData>& new_url_data) {
+        reader.reset();
+        SetUrlDataAndObserveRedirects(new_url_data);
+        reader = CreateReader(kBlockSize);
+      });
+  WebURLResponse direct_opaque_resp{KURL(kRedirectedSegmentUrl)};
+  direct_opaque_resp.SetHttpStatusCode(kHttpOK);
+  direct_opaque_resp.SetExpectedContentLength(kBlockSize);
+  direct_opaque_resp.SetType(network::mojom::FetchResponseType::kOpaque);
+  loader_->DidReceiveResponse(direct_opaque_resp);
+  EXPECT_FALSE(url_data_->HasOpaqueServiceWorkerResponse());
+  EXPECT_FALSE(url_data_->HasOpaqueServiceWorkerSubstitution());
+  loader_ = nullptr;
+  reader.reset();
+  StopWhenLoad();
+}
+
+TEST_F(ResourceMultiBufferDataProviderTest,
+       ServiceWorkerRedirectToDirectNetworkOpaqueIsSubstitutedAndUnindexed) {
+  constexpr char kSegmentUrl[] = "https://victim.com/media/seg2.m4s";
+  constexpr char kPrivateUrl[] = "https://victim.com/private.bin";
+  constexpr int kBlockSize = 1 << 15;
+
+  url_index_ = std::make_unique<UrlIndex>(
+      &fetch_context_, task_environment_.GetMainThreadTaskRunner());
+  security_origin_ = SecurityOrigin::Create(KURL("https://attacker.com"));
+
+  // Seed `url_index_` with an existing direct-network opaque entry for
+  // `kPrivateUrl`.
+  Initialize(kPrivateUrl, 0);
+  auto private_reader = CreateReader(kBlockSize);
+  ASSERT_TRUE(loader_);
+  Start();
+  WebURLResponse seeded_resp{KURL(kPrivateUrl)};
+  seeded_resp.SetHttpStatusCode(kHttpPartialContent);
+  seeded_resp.SetHttpHeaderField(WebString::FromUtf8("Content-Range"),
+                                 WebString::FromUtf8("bytes 0-32767/65536"));
+  seeded_resp.SetExpectedContentLength(kBlockSize);
+  seeded_resp.SetType(network::mojom::FetchResponseType::kOpaque);
+  loader_->DidReceiveResponse(seeded_resp);
+  loader_->DidReceiveData(std::string(kBlockSize, 'p'));
+  scoped_refptr<UrlData> cached_private = url_data_;
+  EXPECT_FALSE(cached_private->HasOpaqueServiceWorkerSubstitution());
+  loader_ = nullptr;
+  private_reader.reset();
+  StopWhenLoad();
+
+  // Now request `kSegmentUrl`, where a Service Worker answers with
+  // `Response.redirect(kPrivateUrl)` and then falls back to network for the
+  // redirected opaque response.
+  Initialize(kSegmentUrl, 0);
+  auto seg_reader = CreateReader(kBlockSize);
+  ASSERT_TRUE(loader_);
+  Start();
+  WebURLResponse sw_redir{KURL(kSegmentUrl)};
+  sw_redir.SetHttpStatusCode(302);
+  sw_redir.SetWasFetchedViaServiceWorker(true);
+  ASSERT_TRUE(loader_->WillFollowRedirect(KURL(kPrivateUrl), sw_redir));
+
+  EXPECT_CALL(*this, RedirectCallback(testing::NotNull()))
+      .WillOnce([&](const scoped_refptr<UrlData>& new_url_data) {
+        seg_reader.reset();
+        SetUrlDataAndObserveRedirects(new_url_data);
+        seg_reader = CreateReader(kBlockSize);
+      });
+  WebURLResponse network_opaque_resp{KURL(kPrivateUrl)};
+  network_opaque_resp.SetHttpStatusCode(kHttpPartialContent);
+  network_opaque_resp.SetHttpHeaderField(
+      WebString::FromUtf8("Content-Range"),
+      WebString::FromUtf8("bytes 0-32767/65536"));
+  network_opaque_resp.SetExpectedContentLength(kBlockSize);
+  network_opaque_resp.SetType(network::mojom::FetchResponseType::kOpaque);
+  loader_->DidReceiveResponse(network_opaque_resp);
+
+  ASSERT_TRUE(url_data_);
+  EXPECT_NE(url_data_, cached_private);
+  EXPECT_TRUE(url_data_->has_original_request_url());
+  EXPECT_EQ(url_data_->request_url(), KURL(kSegmentUrl));
+  EXPECT_TRUE(url_data_->HasOpaqueServiceWorkerResponse());
+  EXPECT_TRUE(url_data_->HasOpaqueServiceWorkerSubstitution());
+  EXPECT_FALSE(cached_private->HasOpaqueServiceWorkerResponse());
+  EXPECT_FALSE(cached_private->HasOpaqueServiceWorkerSubstitution());
+
+  loader_ = nullptr;
+  seg_reader.reset();
+  StopWhenLoad();
+}
+
+TEST_F(ResourceMultiBufferDataProviderTest,
+       MidStreamServiceWorkerRedirectToSameOriginOpaqueIsRejected) {
+  constexpr char kSegmentUrl[] = "https://victim.com/media/seg2.m4s";
+  constexpr char kPrivateUrl[] = "https://victim.com/private.bin";
+  constexpr int kBlockSize = 1 << 15;
+
+  url_index_ = std::make_unique<UrlIndex>(
+      &fetch_context_, task_environment_.GetMainThreadTaskRunner());
+  security_origin_ = SecurityOrigin::Create(KURL("https://attacker.com"));
+
+  // Range 0 completes via direct network (opaque).
+  Initialize(kSegmentUrl, 0);
+  auto reader = CreateReader(kBlockSize * 2);
+  ASSERT_TRUE(loader_);
+  Start();
+  WebURLResponse direct_part0{KURL(kSegmentUrl)};
+  direct_part0.SetHttpStatusCode(kHttpPartialContent);
+  direct_part0.SetHttpHeaderField(WebString::FromUtf8("Content-Range"),
+                                  WebString::FromUtf8("bytes 0-32767/65536"));
+  direct_part0.SetExpectedContentLength(kBlockSize);
+  direct_part0.SetType(network::mojom::FetchResponseType::kOpaque);
+  loader_->DidReceiveResponse(direct_part0);
+  loader_->DidReceiveData(std::string(kBlockSize, 'a'));
+
+  // Range 1 is redirected by a Service Worker to a different same-origin URL
+  // that then falls back to network (opaque) with a matching length.
+  auto range_loader = std::make_unique<ResourceMultiBufferDataProvider>(
+      url_data_.get(), /*pos=*/1, /*is_client_audio_element=*/false,
+      task_environment_.GetMainThreadTaskRunner());
+  ResourceMultiBufferDataProvider* raw_range_loader = range_loader.get();
+  loader_ = nullptr;
+  url_data_->multibuffer()->AddProvider(std::move(range_loader));
+  loader_ = raw_range_loader;
+  Start();
+
+  WebURLResponse sw_redir{KURL(kSegmentUrl)};
+  sw_redir.SetHttpStatusCode(302);
+  sw_redir.SetWasFetchedViaServiceWorker(true);
+  ASSERT_TRUE(loader_->WillFollowRedirect(KURL(kPrivateUrl), sw_redir));
+
+  EXPECT_CALL(*this, RedirectCallback(testing::IsNull()));
+  WebURLResponse direct_private_part1{KURL(kPrivateUrl)};
+  direct_private_part1.SetHttpStatusCode(kHttpPartialContent);
+  direct_private_part1.SetHttpHeaderField(
+      WebString::FromUtf8("Content-Range"),
+      WebString::FromUtf8("bytes 32768-65535/65536"));
+  direct_private_part1.SetExpectedContentLength(kBlockSize);
+  direct_private_part1.SetType(network::mojom::FetchResponseType::kOpaque);
+  loader_->DidReceiveResponse(direct_private_part1);
+  EXPECT_TRUE(url_data_->HasFailed());
+
+  loader_ = nullptr;
+  reader.reset();
+  StopWhenLoad();
+}
+
 }  // namespace blink

@@ -210,6 +210,7 @@ test("components_unittests") {
     "//components/commerce/core:shopping_service_unit_tests",
     "//components/component_updater:unit_tests",
     "//components/component_updater/installer_policies:unit_tests",
+    "//components/compression:unit_tests",
     "//components/consent_auditor:unit_tests",
     "//components/content_capture/common:unit_tests",
     "//components/content_settings/core/browser:unit_tests",
@@ -242,6 +243,7 @@ test("components_unittests") {
     "//components/fcm:unit_tests",
     "//components/feature_engagement:unit_tests",
     "//components/filename_generation:unit_tests",
+    "//components/finch_object_sanitizer:unit_tests",
     "//components/gcm_driver:unit_tests",
     "//components/gcm_driver/crypto:unit_tests",
     "//components/google/core/common:unit_tests",
@@ -374,6 +376,7 @@ test("components_unittests") {
     "//components/system_cpu:unit_tests",
     "//components/system_media_controls:unit_tests",
     "//components/tab_groups:unit_tests",
+    "//components/tabs:unit_tests",
     "//components/test:run_all_unittests",
     "//components/themes:unit_tests",
     "//components/translate/core/browser:unit_tests",
@@ -563,8 +566,6 @@ test("components_unittests") {
       "//components/personal_context/first_run:unit_tests",
       "//components/policy/content:unit_tests",
       "//components/push_messaging:unit_tests",
-      "//components/record_replay/content/browser:unit_tests",
-      "//components/record_replay/core/browser:unit_tests",
       "//components/reporting/resources:unit_tests",
       "//components/services/paint_preview_compositor:unit_tests",
       "//components/services/storage:tests",
@@ -664,7 +665,6 @@ test("components_unittests") {
       "//components/page_info:unit_tests",
       "//components/password_manager/core/browser/actor_login:unit_tests",
       "//components/permissions/prediction_service:unit_tests",
-      "//components/privacy_sandbox/privacy_sandbox_attestations:unit_tests",
       "//components/safety_check:unit_tests",
       "//components/security_interstitials/content:unit_tests",
       "//components/services/quarantine:unit_tests",
@@ -672,7 +672,6 @@ test("components_unittests") {
       "//components/site_isolation:unit_tests",
       "//components/spellcheck/browser:unit_tests",
       "//components/spellcheck/renderer:unit_tests",
-      "//components/tabs:unit_tests",
       "//components/user_data_importer/content:unit_tests",
       "//components/user_education/webui:unit_tests",
     ]
@@ -784,10 +783,7 @@ test("components_unittests") {
     ]
 
     if (enable_chrome_android_internal) {
-      data_deps += [
-        "//clank/build/bot/filters:components_unittests_filters",
-        "//internal/testing/filters:components_unittests_filters",
-      ]
+      data_deps += [ "//internal/testing/filters:components_unittests_filters" ]
     }
   } else {  #!is_android
     deps += [
@@ -814,6 +810,7 @@ test("components_unittests") {
       # TODO(crbug.com/470475787): Enable this test on Android.
       "//components/soda:unit_tests",
       "//components/storage_monitor:unit_tests",
+      "//components/video_texture_publisher:unit_tests",
       "//components/web_modal:unit_tests",
       "//components/zoom:unit_tests",
     ]
@@ -830,7 +827,7 @@ test("components_unittests") {
     }
   }
 
-  if (enable_library_cdms) {
+  if (enable_library_cdms || is_android) {
     deps += [ "//components/cdm/common:unit_tests" ]
   }
 
@@ -1015,6 +1012,14 @@ test("components_unittests") {
     }
   }
 
+  if (enable_screen_ai_service) {
+    deps += [
+      "//components/accessibility/main_content_extraction:unit_tests",
+      "//components/accessibility/ocr:unit_tests",
+      "//components/accessibility/screen_ai:unit_tests",
+    ]
+  }
+
   # The following unit tests cause build failures due to the absence of
   # supported APIs on tvOS.
   if (is_ios && target_platform == "tvos") {
@@ -1071,18 +1076,23 @@ test("components_unittests") {
   }
   fuzztests = [
     "AndroidAppDescriptionToolsFuzzTest.MaintainsSingleActivityInvariant",
-    "Base32ParityTest.EncodeParity",
-    "Base32ParityTest.DecodeParity",
+    "Base32FuzzTest.DecodeDoesNotCrash",
+    "Base32FuzzTest.EncodeAndDecodeRoundTrip",
     "CBORReaderFuzzTest.ReadAndWriteIsIdempotentAndDoesNotCrash",
     "CBORReaderFuzzTest.ReadValidAndTruncatedCBORDoesNotCrash",
     "CBORReaderFuzzTest.ReadValidCBORWithConfigDoesNotCrash",
     "CBORReaderFuzzTest.ReadWithConfigDoesNotCrash",
     "CupFuzzTest.CupTestOneInputDoesNotCrash",
     "CurrencyFormatterFuzzTest.FormatDoesNotCrash",
+    "DeflateFuzzTest.DeflateAndInflateRoundTrip",
+    "DeflateFuzzTest.InflateRespectsMaxSize",
+    "DeflateFuzzTest.ZlibInteropRoundTrip",
+    "ExperimentOverlayFuzzTest.ConflictFromDictDoesNotCrash",
+    "ExperimentOverlayFuzzTest.DecodePayloadDoesNotCrash",
+    "ExperimentOverlayFuzzTest.FromDictDoesNotCrash",
     "LocalDomainsStorageMigrationFuzzTest.MigrationAndMutationsMatchLegacyAdapter",
     "PasswordCsvReaderFuzzTest.ParseDoesNotCrash",
     "PaymentCurrencyAmountFuzzTest.FromValueDictDoesNotCrash",
-    "PrivacySandboxAttestationsParserFuzzTest.ParseAttestationsFromStringDoesNotCrash",
     "PwgEncoderFuzzTest.EncodeDoesNotCrash",
     "RustStreamFramerFuzzTest.FeedDoesNotCrashOnArbitraryChunks",
     "TranslateUtilFuzzTest.GetTranslateSecurityOriginDoesNotCrash",
@@ -1121,6 +1131,11 @@ repack("components_tests_pak") {
     "//components/strings:components_variant_strings",
     "//third_party/libaddressinput:strings",
   ]
+
+  if (enable_cast_receiver) {
+    sources += [ "$root_gen_dir/components/cast/named_message_port_connector/named_message_port_connector_resources.pak" ]
+    deps += [ "//components/cast/named_message_port_connector:resources" ]
+  }
 }
 
 if (is_android) {
@@ -1295,11 +1310,6 @@ if (use_blink) {
       data += [ "$root_out_dir/Content Shell.app/" ]
     }
 
-    if (toolkit_views && !is_mac && !is_castos) {
-      # TODO(crbug.com/349781050): Enable test on Mac.
-      deps += [ "//components/constrained_window:browser_tests" ]
-    }
-
     if (is_ios) {
       bundle_deps = [
         ":components_tests_distiller_bundle_data",
@@ -1402,6 +1412,15 @@ if (use_blink) {
         "//components/printing/common:mojo_interfaces",
         "//components/printing/test:test_support",
       ]
+    }
+
+    # WebRuntimeApplicationBrowserTest relies on --single-process to install
+    # OnLoadScriptInjector in the renderer, which BrowserMainLoop disables in
+    # chrome-branded non-Android/iOS builds.
+    if (enable_cast_receiver &&
+        (is_cast_android ||
+         (!is_chrome_branded && (is_castos || is_fuchsia)))) {
+      deps += [ "//components/cast_receiver/test:browser_tests" ]
     }
 
     # No components should depend on Chrome.
@@ -1579,6 +1598,7 @@ if (is_android) {
       "//components/trusted_vault/android:junit",
       "//components/ukm/android:ukm_junit_tests",
       "//components/variations/android:components_variations_junit_tests",
+      "//components/web_distiller/core/android:junit",
       "//components/webapk/android/libs/client:junit",
       "//components/webapps/browser/android:junit",
       "//components/webauthn/android:junit",

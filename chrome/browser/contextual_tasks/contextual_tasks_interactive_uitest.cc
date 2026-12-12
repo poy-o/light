@@ -269,7 +269,7 @@ class ContextualTasksInteractiveUiTestBase
   }
 
   void TearDownOnMainThread() override {
-    ui::SelectFileDialog::SetFactory(nullptr);
+    dialog_factory_.reset();
     ContextualTasksInteractiveTestBase::TearDownOnMainThread();
   }
 
@@ -1061,6 +1061,9 @@ class ContextualTasksInteractiveUiTestBase
  private:
   gfx::ScopedAnimationDurationScaleMode disable_animations_{
       gfx::ScopedAnimationDurationScaleMode::ZERO_DURATION};
+
+ protected:
+  std::optional<content::ScopedSelectFileDialogFactory> dialog_factory_;
 };
 
 // TestLensSearchController that can use the real LensQueryFlowRouter (and real
@@ -1275,8 +1278,8 @@ IN_PROC_BROWSER_TEST_P(ContextualTasksPinnedToolbarInteractiveUiTest,
       "customize-chrome-app",
       "#toolbarPage",
       base::StrCat({"cr-toggle[aria-label=\"",
-                    l10n_util::GetStringUTF8(
-                        IDS_CONTEXTUAL_TASKS_CUSTOMIZE_CHROME_LABEL),
+                    l10n_util::GetStringUTF8(GetContextualTasksPinningStringId(
+                        IDS_CONTEXTUAL_TASKS_CUSTOMIZE_CHROME_LABEL)),
                     "\"]"}),
   };
 
@@ -1459,8 +1462,8 @@ IN_PROC_BROWSER_TEST_P(ContextualTasksPinnedToolbarInteractiveUiTest,
 //      the original window closes and does not open in the new window.
 //  (6) User clicks the pinned Contextual Tasks toolbar button in the new
 //      window.
-//  (7) Contextual Tasks side panel opens in the new window with a new
-//      zero-state task for the moved tab.
+//  (7) Contextual Tasks side panel opens in the new window and continues the
+//      moved tab's task.
 IN_PROC_BROWSER_TEST_P(ContextualTasksPinnedToolbarInteractiveUiTest,
                        MoveTabToNewWindowAndReopenPanel) {
   SkipIfIncognito("Toolbar pinning is not supported in Incognito");
@@ -1603,7 +1606,7 @@ IN_PROC_BROWSER_TEST_P(ContextualTasksPinnedToolbarInteractiveUiTest,
               kPinnedToolbarActionShowSidePanelContextualTasksElementId),
 
           // (7) The side panel opens in the new window. The pinned button
-          // starts a new zero-state task for the active tab.
+          // continues the active tab's existing task.
           WaitForShow(kContextualTasksSidePanelWebViewElementId),
           NameViewRelative(
               kContextualTasksSidePanelWebViewElementId,
@@ -1620,14 +1623,8 @@ IN_PROC_BROWSER_TEST_P(ContextualTasksPinnedToolbarInteractiveUiTest,
                 ->IsPanelOpenForContextualTask();
           },
           "Side panel is open in the new window"),
-      // The original task is not restored in the new window
-      // (crbug.com/534437253).
-      Check(
-          [&]() {
-            std::optional<base::Uuid> current_task_id = get_task_id();
-            return current_task_id.has_value() && current_task_id != task_id;
-          },
-          "Pinned button starts a new zero-state task for the moved tab"),
+      Check([&]() { return get_task_id() == task_id; },
+            "Pinned button continues the moved tab's task"),
       Check(
           [&]() {
             std::optional<base::Uuid> current_task_id = get_task_id();
@@ -1851,9 +1848,8 @@ IN_PROC_BROWSER_TEST_P(ContextualTasksInteractiveUiTest,
   base::PathService::Get(chrome::DIR_TEST_DATA, &test_data_dir);
   base::FilePath file_path = test_data_dir.AppendASCII("download.pdf");
 
-  ui::SelectFileDialog::SetFactory(
-      std::make_unique<content::FakeSelectFileDialogFactory>(
-          std::vector<base::FilePath>{file_path}));
+  content::ScopedSelectFileDialogFactory dialog_factory(
+      std::vector<base::FilePath>{file_path});
 
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kSidePanelId);
 
@@ -1907,9 +1903,8 @@ IN_PROC_BROWSER_TEST_P(ContextualTasksInteractiveUiTest,
   base::PathService::Get(chrome::DIR_TEST_DATA, &test_data_dir);
   base::FilePath file_path = test_data_dir.AppendASCII("handbag.png");
 
-  ui::SelectFileDialog::SetFactory(
-      std::make_unique<content::FakeSelectFileDialogFactory>(
-          std::vector<base::FilePath>{file_path}));
+  content::ScopedSelectFileDialogFactory dialog_factory(
+      std::vector<base::FilePath>{file_path});
 
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kSidePanelId);
 
@@ -2031,9 +2026,8 @@ IN_PROC_BROWSER_TEST_P(ContextualTasksInteractiveUiTest,
   base::PathService::Get(chrome::DIR_TEST_DATA, &test_data_dir);
   base::FilePath file_path = test_data_dir.AppendASCII("download.pdf");
 
-  ui::SelectFileDialog::SetFactory(
-      std::make_unique<content::FakeSelectFileDialogFactory>(
-          std::vector<base::FilePath>{file_path}));
+  content::ScopedSelectFileDialogFactory dialog_factory(
+      std::vector<base::FilePath>{file_path});
 
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kSidePanelId);
 
@@ -2074,9 +2068,8 @@ IN_PROC_BROWSER_TEST_P(ContextualTasksInteractiveUiTest,
   base::PathService::Get(chrome::DIR_TEST_DATA, &test_data_dir);
   base::FilePath file_path = test_data_dir.AppendASCII("handbag.png");
 
-  ui::SelectFileDialog::SetFactory(
-      std::make_unique<content::FakeSelectFileDialogFactory>(
-          std::vector<base::FilePath>{file_path}));
+  content::ScopedSelectFileDialogFactory dialog_factory(
+      std::vector<base::FilePath>{file_path});
 
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kSidePanelId);
 
@@ -2149,9 +2142,7 @@ IN_PROC_BROWSER_TEST_P(ContextualTasksInteractiveUiTest,
 
       // 3. Set factory for PDF and upload PDF
       Do(base::BindLambdaForTesting([&]() {
-        ui::SelectFileDialog::SetFactory(
-            std::make_unique<content::FakeSelectFileDialogFactory>(
-                std::vector<base::FilePath>{pdf_path}));
+        dialog_factory_.emplace(std::vector<base::FilePath>{pdf_path});
       })),
       ForceClickAddContextEntrypoint(kSidePanelId),
       ForceClickMenuButton(kSidePanelId, "fileUpload"),
@@ -2160,9 +2151,7 @@ IN_PROC_BROWSER_TEST_P(ContextualTasksInteractiveUiTest,
 
       // 4. Set factory for Image 1 and upload Image 1
       Do(base::BindLambdaForTesting([&]() {
-        ui::SelectFileDialog::SetFactory(
-            std::make_unique<content::FakeSelectFileDialogFactory>(
-                std::vector<base::FilePath>{image_path}));
+        dialog_factory_.emplace(std::vector<base::FilePath>{image_path});
       })),
       ForceClickAddContextEntrypoint(kSidePanelId),
       ForceClickMenuButton(kSidePanelId, "imageUpload"),
@@ -2170,9 +2159,7 @@ IN_PROC_BROWSER_TEST_P(ContextualTasksInteractiveUiTest,
 
       // 5. Set factory for Image 2 and upload Image 2
       Do(base::BindLambdaForTesting([&]() {
-        ui::SelectFileDialog::SetFactory(
-            std::make_unique<content::FakeSelectFileDialogFactory>(
-                std::vector<base::FilePath>{image_path}));
+        dialog_factory_.emplace(std::vector<base::FilePath>{image_path});
       })),
       ForceClickAddContextEntrypoint(kSidePanelId),
       ForceClickMenuButton(kSidePanelId, "imageUpload"),
@@ -2281,9 +2268,7 @@ IN_PROC_BROWSER_TEST_P(
 
       // 3. Set factory for PDF and upload PDF
       Do(base::BindLambdaForTesting([&]() {
-        ui::SelectFileDialog::SetFactory(
-            std::make_unique<content::FakeSelectFileDialogFactory>(
-                std::vector<base::FilePath>{pdf_path}));
+        dialog_factory_.emplace(std::vector<base::FilePath>{pdf_path});
       })),
       ForceClickAddContextEntrypoint(kSidePanelId),
       ForceClickMenuButton(kSidePanelId, "fileUpload"),
@@ -2292,9 +2277,7 @@ IN_PROC_BROWSER_TEST_P(
 
       // 4. Set factory for Image 1 and upload Image 1
       Do(base::BindLambdaForTesting([&]() {
-        ui::SelectFileDialog::SetFactory(
-            std::make_unique<content::FakeSelectFileDialogFactory>(
-                std::vector<base::FilePath>{image_path}));
+        dialog_factory_.emplace(std::vector<base::FilePath>{image_path});
       })),
       ForceClickAddContextEntrypoint(kSidePanelId),
       ForceClickMenuButton(kSidePanelId, "imageUpload"),
@@ -2302,9 +2285,7 @@ IN_PROC_BROWSER_TEST_P(
 
       // 5. Set factory for Image 2 and upload Image 2
       Do(base::BindLambdaForTesting([&]() {
-        ui::SelectFileDialog::SetFactory(
-            std::make_unique<content::FakeSelectFileDialogFactory>(
-                std::vector<base::FilePath>{image_path}));
+        dialog_factory_.emplace(std::vector<base::FilePath>{image_path});
       })),
       ForceClickAddContextEntrypoint(kSidePanelId),
       ForceClickMenuButton(kSidePanelId, "imageUpload"),
@@ -3355,9 +3336,8 @@ IN_PROC_BROWSER_TEST_P(
   base::PathService::Get(chrome::DIR_TEST_DATA, &test_data_dir);
   base::FilePath file_path = test_data_dir.AppendASCII("download.pdf");
 
-  ui::SelectFileDialog::SetFactory(
-      std::make_unique<content::FakeSelectFileDialogFactory>(
-          std::vector<base::FilePath>{file_path}));
+  content::ScopedSelectFileDialogFactory dialog_factory(
+      std::vector<base::FilePath>{file_path});
 
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kSidePanelId);
 
@@ -3516,8 +3496,6 @@ IN_PROC_BROWSER_TEST_P(ContextualTasksRecontextUiTest,
                        RecontextualizationAfterContextualSearchboxQuery) {
   SkipIfIncognito("Tab sharing is not supported in Incognito mode.");
 
-  const GURL kGenericPageUrl = embedded_test_server()->GetURL("/title1.html");
-
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kSidePanelWebContentsId);
   DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kOverlayId);
 
@@ -3546,20 +3524,8 @@ IN_PROC_BROWSER_TEST_P(ContextualTasksRecontextUiTest,
   uint64_t session_uuid = 0;
 
   RunTestSequence(
-      InstrumentTab(kPrimaryTab, 0),
-
-      // Navigate active tab to a valid page before opening Lens overlay.
-      NavigateWebContents(kPrimaryTab, kGenericPageUrl),
-      WaitForWebContentsPainted(kPrimaryTab),
-
-      // Trigger Lens Overlay.
-      Do([&]() {
-        LensSearchController* lens_search_controller =
-            LensSearchController::FromTabWebContents(
-                browser()->tab_strip_model()->GetActiveWebContents());
-        lens_search_controller->OpenLensOverlay(
-            lens::LensOverlayInvocationSource::kAppMenu);
-      }),
+      // Navigate active tab to a valid page and trigger Lens Overlay.
+      OpenLensOverlayProgrammatically(),
 
       // Wait for the overlay to load.
       InAnyContext(
@@ -4903,8 +4869,7 @@ IN_PROC_BROWSER_TEST_P(ContextualTasksEphemeralToolbarInteractiveUiTest,
                          return web_view->content_web_view();
                        }),
       InstrumentNonTabWebView(kSidePanelId, "EphemeralReopenSidePanelContents"),
-      WaitForElementVisible(kSidePanelId, kCloseButton),
-      Do([&]() {
+      WaitForElementVisible(kSidePanelId, kCloseButton), Do([&]() {
         task_id_before_close = GetTaskIdForActiveTab();
         content::WebContents* const contents = GetActiveSidePanelWebContents();
         if (contents) {
@@ -4920,17 +4885,19 @@ IN_PROC_BROWSER_TEST_P(ContextualTasksEphemeralToolbarInteractiveUiTest,
       // WebUI hides in response, so do not wait for a JS round trip.
       ClickElement(kSidePanelId, kCloseButton, ExecuteJsMode::kFireAndForget),
 
-      // (4) The side panel closes. In Incognito, the ephemeral button does not
-      // appear and the active tab is disassociated from the task.
+      // (4) The side panel closes. In Incognito, the toolbar button is only
+      // shown while the side panel is open, so it hides and the active tab is
+      // disassociated from the task.
       WaitForHide(kContextualTasksSidePanelWebViewElementId),
       UninstrumentWebContents(kSidePanelId,
                               /*fail_if_not_instrumented=*/false),
       GetParam() == UserVariation::kIncognito
-          ? Steps(EnsureNotPresent(
-                      kPinnedToolbarActionShowSidePanelContextualTasksElementId),
-                  Check([&]() { return !GetTaskIdForActiveTab().has_value(); },
-                        "Active tab is disassociated from the task after "
-                        "closing in Incognito"))
+          ? Steps(
+                WaitForHide(
+                    kPinnedToolbarActionShowSidePanelContextualTasksElementId),
+                Check([&]() { return !GetTaskIdForActiveTab().has_value(); },
+                      "Active tab is disassociated from the task after "
+                      "closing in Incognito"))
           : Steps(
                 WaitForShow(
                     kPinnedToolbarActionShowSidePanelContextualTasksElementId),
@@ -5115,7 +5082,7 @@ class ContextualTasksSidePanelRearchToolbarInteractiveUiTest
   }
 
  protected:
-  // Opens the Lens Overlay from the 3-dot App Menu and submits `query` in its
+  // Opens the Lens Overlay programmatically and submits `query` in its
   // Contextual Searchbox. The search URL is mocked to `aim_url`, so the
   // Contextual Tasks side panel opens on that AI Mode page.
   MultiStep SubmitContextualSearchboxQueryToOpenSidePanel(
@@ -5129,7 +5096,7 @@ class ContextualTasksSidePanelRearchToolbarInteractiveUiTest
         "input",
     };
     return Steps(
-        OpenLensOverlay(),
+        OpenLensOverlayProgrammatically(),
         InAnyContext(
             InstrumentNonTabWebView(overlay_id,
                                     LensOverlayController::kOverlayId),
@@ -5662,7 +5629,7 @@ INSTANTIATE_TEST_SUITE_P(All,
                          &UserVariationToString);
 
 // This tests the following CUJ:
-//  (1) User opens Lens Overlay from the 3-dot App Menu on a web page.
+//  (1) User opens Lens Overlay on a web page.
 //  (2) User types a query into the Lens Overlay Contextual Searchbox and
 //      presses Enter to submit.
 //  (3) The Contextual Tasks side panel opens and navigates to an AI Mode page.
@@ -5691,9 +5658,9 @@ IN_PROC_BROWSER_TEST_P(ContextualTasksSidePanelRearchToolbarInteractiveUiTest,
   };
 
   RunTestSequence(
-      // Steps 1-3: Open the Lens Overlay via the 3-dot App Menu and submit a
-      // query in its Contextual Searchbox to open the Contextual Tasks side
-      // panel on an AI page, then instrument the rearchitecture toolbar.
+      // Steps 1-3: Open the Lens Overlay and submit a query in its Contextual
+      // Searchbox to open the Contextual Tasks side panel on an AI page, then
+      // instrument the rearchitecture toolbar.
       SubmitContextualSearchboxQueryToOpenSidePanel(
           kOverlayId, "hello world",
           GURL("https://www.google.com/search?q=hello+world&udm=50")),
@@ -5725,7 +5692,7 @@ IN_PROC_BROWSER_TEST_P(ContextualTasksSidePanelRearchToolbarInteractiveUiTest,
 }
 
 // This tests the following CUJ:
-//  (1) User opens Lens Overlay from the 3-dot App Menu on a web page.
+//  (1) User opens Lens Overlay on a web page.
 //  (2) User types a query into the Lens Overlay Contextual Searchbox and
 //      presses Enter to submit.
 //  (3) The Contextual Tasks side panel opens on an AI Mode page.
@@ -5845,7 +5812,7 @@ IN_PROC_BROWSER_TEST_P(ContextualTasksSidePanelRearchToolbarInteractiveUiTest,
 }
 
 // This tests the following CUJ:
-//  (1) User opens Lens Overlay from the 3-dot App Menu on a web page.
+//  (1) User opens Lens Overlay on a web page.
 //  (2) User types a query into the Lens Overlay Contextual Searchbox and
 //      presses Enter to submit.
 //  (3) The Contextual Tasks side panel opens on an AI Mode page.
@@ -6187,7 +6154,7 @@ IN_PROC_BROWSER_TEST_P(
 }
 
 // This tests the following CUJ:
-//  (1) User opens Lens Overlay from the 3-dot App Menu on a web page.
+//  (1) User opens Lens Overlay on a web page.
 //  (2) User types a query into the Lens Overlay Contextual Searchbox and
 //      presses Enter to submit.
 //  (3) The Contextual Tasks side panel opens on an AI Mode page and the side
@@ -6278,7 +6245,7 @@ IN_PROC_BROWSER_TEST_P(ContextualTasksSidePanelRearchToolbarInteractiveUiTest,
 }
 
 // This tests the following CUJ:
-//  (1) User opens Lens Overlay from the 3-dot App Menu on a web page.
+//  (1) User opens Lens Overlay on a web page.
 //  (2) User types a query into the Lens Overlay Contextual Searchbox and
 //      presses Enter to submit.
 //  (3) The Contextual Tasks side panel opens on an AI Mode page.
@@ -6391,7 +6358,7 @@ class ContextualTasksSidePanelRearchToolbarProfileIndicatorInteractiveUiTest
 };
 
 // This tests the following CUJ:
-//  (1) User opens Lens Overlay from the 3-dot App Menu on a web page.
+//  (1) User opens Lens Overlay on a web page.
 //  (2) User types a query into the Lens Overlay Contextual Searchbox and
 //      presses Enter to submit.
 //  (3) The Contextual Tasks side panel opens on an AI Mode page, and its
@@ -6506,7 +6473,7 @@ IN_PROC_BROWSER_TEST_P(
 }
 
 // This tests the following CUJ:
-//  (1) User opens Lens Overlay from the 3-dot App Menu on a web page.
+//  (1) User opens Lens Overlay on a web page.
 //  (2) User types a query into the Lens Overlay Contextual Searchbox and
 //      presses Enter to submit.
 //  (3) The Contextual Tasks side panel opens on an AI Mode page, and its
@@ -6658,7 +6625,7 @@ class ContextualTasksSidePanelRearchToolbarPinInteractiveUiTest
 };
 
 // This tests the following CUJ:
-//  (1) User opens Lens Overlay from the 3-dot App Menu on a web page.
+//  (1) User opens Lens Overlay on a web page.
 //  (2) User types a query into the Lens Overlay Contextual Searchbox and
 //      presses Enter to submit.
 //  (3) The Contextual Tasks side panel opens on an AI Mode page.
@@ -6985,6 +6952,9 @@ class ContextualTasksSidePanelTabStateInteractiveUiTest
     } else {
       disabled.push_back(kContextualTasksSidePanelTabState);
     }
+    if (!pinning_v2_enabled_) {
+      disabled.push_back(kContextualTasksPinningV2);
+    }
     if (IsRearchitectureEnabled()) {
       std::erase(disabled, kContextualTasksRearchitecture);
       std::erase(disabled, kContextualTasksSidePanelRearchitecture);
@@ -7179,6 +7149,7 @@ class ContextualTasksSidePanelTabStateInteractiveUiTest
 
   std::string entry_point_ = "toolbar-ephemeral-branded";
   bool tab_state_enabled_ = true;
+  bool pinning_v2_enabled_ = true;
   bool notify_zero_state_rendered_ = false;
   base::Uuid shared_task_id_;
 };
@@ -7394,6 +7365,8 @@ class ContextualTasksSidePanelTabStateNoEntryPointInteractiveUiTest
  public:
   ContextualTasksSidePanelTabStateNoEntryPointInteractiveUiTest() {
     entry_point_ = "no-entry-point";
+    // Pinning V2 also provides an ephemeral entry point.
+    pinning_v2_enabled_ = false;
   }
 };
 

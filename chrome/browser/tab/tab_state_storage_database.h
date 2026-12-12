@@ -13,17 +13,20 @@
 #include <vector>
 
 #include "base/containers/span.h"
-#include "base/files/file_path.h"
 #include "base/functional/callback.h"
 #include "base/types/pass_key.h"
 #include "chrome/browser/tab/storage_id.h"
 #include "chrome/browser/tab/storage_loaded_data.h"
 #include "chrome/browser/tab/tab_storage_type.h"
-#include "sql/database.h"
-#include "sql/meta_table.h"
 #include "sql/transaction.h"
 
+namespace sql {
+class Database;
+}  // namespace sql
+
 namespace tabs {
+
+class StorageDatabaseConnection;
 
 // This class is responsible for all database operations.
 class TabStateStorageDatabase {
@@ -48,8 +51,12 @@ class TabStateStorageDatabase {
     // Returns whether the transaction is valid.
     static bool IsValid(OpenTransaction* transaction);
 
-    // Returns the underlying transaction.
-    sql::Transaction* GetTransaction(base::PassKey<TabStateStorageDatabase>);
+    // Begins the underlying transaction.
+    bool Begin(base::PassKey<TabStateStorageDatabase>);
+
+    // Commits or rolls back the underlying transaction. Must only be called
+    // while the database is open.
+    bool Finish(base::PassKey<TabStateStorageDatabase>);
 
     // Adds a callback to be run after the transaction is successfully
     // committed.
@@ -64,7 +71,7 @@ class TabStateStorageDatabase {
     std::vector<base::OnceClosure> callbacks_;
   };
 
-  TabStateStorageDatabase(const base::FilePath& profile_path,
+  TabStateStorageDatabase(std::unique_ptr<StorageDatabaseConnection> connection,
                           bool support_off_the_record_data);
   ~TabStateStorageDatabase();
   TabStateStorageDatabase(const TabStateStorageDatabase&) = delete;
@@ -107,7 +114,9 @@ class TabStateStorageDatabase {
   // This will silently fail if the node does not already exist.
   bool RemoveNode(OpenTransaction* transaction, StorageId id);
 
-  // Creates an open transaction.
+  // Creates an open transaction, or returns nullptr if the database is closed
+  // or starting the transaction fails. Only pass non-null handles to
+  // CloseTransaction().
   OpenTransaction* CreateTransaction();
 
   // Closes the existing transaction.
@@ -181,10 +190,8 @@ class TabStateStorageDatabase {
                                            std::string_view window_tag,
                                            base::span<const uint8_t> payload);
 
-  const base::FilePath profile_path_;
   const bool support_off_the_record_data_;
-  sql::Database db_;
-  sql::MetaTable meta_table_;
+  std::unique_ptr<StorageDatabaseConnection> db_;
   std::optional<OpenTransaction> open_transaction_;
   int open_transaction_count_ = 0;
 

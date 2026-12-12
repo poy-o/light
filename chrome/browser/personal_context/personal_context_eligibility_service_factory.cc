@@ -4,6 +4,8 @@
 
 #include "chrome/browser/personal_context/personal_context_eligibility_service_factory.h"
 
+#include <memory>
+
 #include "base/strings/string_util.h"
 #include "chrome/browser/account_settings/account_setting_service_factory.h"
 #include "chrome/browser/browser_process.h"
@@ -11,12 +13,12 @@
 #include "chrome/browser/glic/public/glic_provider_latch_factory.h"
 #include "chrome/browser/glic/public/glic_provider_spec.h"
 #include "chrome/browser/global_features.h"
+#include "chrome/browser/personal_context/chrome_gemini_consent_provider.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "components/application_locale_storage/application_locale_storage.h"
 #include "components/personal_context/core/country_type.h"
 #include "components/personal_context/core/personal_context_eligibility_service_impl.h"
-#include "components/personal_context/core/personal_context_features.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/variations/service/variations_service.h"
 #include "components/variations/service/variations_service_utils.h"
@@ -67,11 +69,6 @@ PersonalContextEligibilityServiceFactory::
 std::unique_ptr<KeyedService>
 PersonalContextEligibilityServiceFactory::BuildServiceInstanceForBrowserContext(
     content::BrowserContext* context) const {
-  if (!base::FeatureList::IsEnabled(
-          personal_context::features::kPersonalContext)) {
-    return nullptr;
-  }
-
   Profile* profile = Profile::FromBrowserContext(context);
 
   account_settings::AccountSettingService* account_settings_service =
@@ -89,5 +86,7 @@ PersonalContextEligibilityServiceFactory::BuildServiceInstanceForBrowserContext(
       account_settings_service, identity_manager, profile->GetPrefs(),
       GetCountryCodeFromVariations(),
       g_browser_process->GetFeatures()->application_locale_storage()->GetTag(),
+      std::make_unique<personal_context::ChromeGeminiConsentProvider>(
+          profile->GetPrefs()),
       is_supported_glic_provider);
 }

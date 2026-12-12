@@ -31,6 +31,7 @@
 <translation id="1278833599417554002">Start på nytt for å oppdatere &amp;Chrome</translation>
 <translation id="1289911795790071537">Åpne søk med Chrome</translation>
 <translation id="1290883685122687410">Konfigureringsfeil: <ph name="METAINSTALLER_EXIT_CODE" />. <ph name="WINDOWS_ERROR" /></translation>
+<translation id="1294709357058979305">For å bruke denne profilen med Søk med Chrome, åpne Chrome og logg på</translation>
 <translation id="1330562121671411446">Gjenkjenn språk</translation>
 <translation id="1333654552732143316">Start Chrome</translation>
 <translation id="1341711321000856656">Du kan bytte til å se passord fra en annen Chrome-profil</translation>
@@ -225,6 +226,7 @@ Hvis denne siden ikke fungerer som forventet, kan du prøve å tillate optimalis
 <translation id="3100998948628680988">Gi navn til Chrome-profilen din</translation>
 <translation id="310459126943037700">Kunne ikke avslutte oppgaven(e).</translation>
 <translation id="3112458742631356345">Chrome har blokkert denne nedlastingen fordi filen ikke lastes ned ofte, så den kan være farlig</translation>
+<translation id="3119234755690025886">Vis Chrome-nettstedssnarveier</translation>
 <translation id="3119573284443908657">Chrome har blokkert denne nedlastingen fordi arkivfilen inneholder andre filer som kan skjule skadelig programvare</translation>
 <translation id="3124332159330678621">Tilpass Chrome for å gi nettleseren et nytt utseende</translation>
 <translation id="3125851611828811913">Søk og still spørsmål fra hvor som helst, selv om Chrome er minimert. Lar Chrome kjøre i bakgrunnen.</translation>
@@ -632,13 +634,13 @@ Hvis denne siden ikke fungerer som forventet, kan du prøve å tillate optimalis
 <translation id="7140653346177713799">{COUNT,plural, =0{En ny oppdatering for Chrome er tilgjengelig og tas i bruk når du starter Chrome på nytt.}=1{En ny oppdatering for Chrome er tilgjengelig og tas i bruk når du starter Chrome på nytt. Inkognitovinduet ditt blir ikke gjenåpnet.}other{En ny oppdatering for Chrome er tilgjengelig og tas i bruk når du starter Chrome på nytt. De # inkognitovinduene dine blir ikke gjenåpnet.}}</translation>
 <translation id="7161904924553537242">Velkommen til Google Chrome</translation>
 <translation id="7193885263065350793">Organisasjonen din lukker Chrome når den ikke har vært i bruk på <ph name="TIMEOUT_DURATION" />.</translation>
+<translation id="7194833607346290233">Få mer av informasjonen du har lagret i Chrome</translation>
 <translation id="7274402351400635015">Du kan bruke Chrome hver gang du klikker på linker i meldinger, dokumenter og andre apper. Den festes også til oppgavelinjen.</translation>
 <translation id="7285616922384953075"><ph name="MANAGER" /> administrerer Chrome</translation>
 <translation id="7285990705317078173">Last ned Chrome på telefonen for å spore priser og få varsler om prisfall på et nettsted</translation>
 <translation id="7288567540154601580">Faner og utvidelser</translation>
 <translation id="7290997427370476749">Med knappen «Google Søk-panelet» på verktøylinjen kan du åpne Google Søk-panelet igjen for å stille spørsmål mens du surfer</translation>
 <translation id="7299899569525778554">Søk fra datamaskinen</translation>
-<translation id="7302361266603927550">Noen av Chrome-dataene dine er ikke lagret i Google-kontoen din ennå. Prøv å vente i noen minutter før du logger av. Hvis du logger av nå, blir disse dataene slettet.</translation>
 <translation id="7306401458628386911">Begynn å surfe umiddelbart: Chrome kan nå startes når Windows starter.</translation>
 <translation id="7352651011704765696">Noe gikk galt</translation>
 <translation id="7371412052245999753">Beskytter Chrome-minnet mot andre apper på datamaskinen.</translation>
@@ -783,6 +785,7 @@ Du kan ikke lagre nye bokmerker i kontoen din før du sletter noen. Hvis du logg
 <translation id="8533056045953418157">Angi Google Chrome som standard PDF-visningsprogram</translation>
 <translation id="854593887324189900">Søk i dette bildet med Google Lens</translation>
 <translation id="8555465886620020932">Tjenestefeil: ‏<ph name="SERVICE_ERROR" />.</translation>
+<translation id="8563392812123748563">Når du bruker den samme kontoen i Chrome på alle enheter, kan du få flere av dataene dine og fortsette der du slapp.</translation>
 <translation id="8564408666201523086">Fullført. Med Google Søk i sidepanelet kan du enkelt stille spørsmål mens du surfer.</translation>
 <translation id="856656450041460113">Søk på språklisten</translation>
 <translation id="8568499811906962479">Du kan feste Google Søk-panelet for å stille spørsmål mens du surfer</translation>
@@ -852,6 +855,7 @@ Du kan ikke lagre nye bokmerker i kontoen din før du sletter noen. Hvis du logg
 <translation id="911206726377975832">Vil du slette all nettlesingsdata også?</translation>
 <translation id="9138603949443464873">For å bruke endringene dine må du starte Chrome på nytt</translation>
 <translation id="9148058034647219655">Avslutt</translation>
+<translation id="9199638038421375114">Du kan når som helst administrere kontoen i Chrome fra denne menyen.</translation>
 <translation id="9210313013767007472"><ph name="USER_NAME_OR_EMAIL" />. Google-abonnement.</translation>
 <translation id="922152298093051471">Tilpass Chrome</translation>
 <translation id="93760716455950538">Start ChromeOS Flex på nytt</translation>

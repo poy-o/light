@@ -15,7 +15,6 @@ extern const char kShowWhatsNewAction[];
 extern const char kShowMostVisitedAction[];
 extern const char kMostVisitedAction[];
 extern const char kMostVisitedUrlBlacklistedAction[];
-extern const char kShowReturnToRecentTabTileAction[];
 extern const char kOpenMostRecentTabAction[];
 extern const char kShopCardWithPriceTrackingImpression[];
 extern const char kShopCardWithReviewsImpression[];
@@ -43,7 +42,6 @@ enum class IOSSafetyCheckHiddenReason {
 
 #pragma mark - Histograms
 
-extern const char kTrendingQueriesHistogram[];
 extern const char kMagicStackModuleEngagementHistogram[];
 extern const char kMagicStackModuleEngagementMostVisitedIndexHistogram[];
 extern const char kMagicStackModuleEngagementShortcutsIndexHistogram[];

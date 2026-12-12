@@ -20,6 +20,7 @@
 #include <array>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -396,7 +397,7 @@ uint32_t SharedImageFormatToVAFourCC(viz::SharedImageFormat format) {
 }
 
 media::VAImplementation VendorStringToImplementationType(
-    const std::string& va_vendor_string) {
+    std::string_view va_vendor_string) {
   if (va_vendor_string.starts_with("Mesa Gallium driver")) {
     return media::VAImplementation::kMesaGallium;
   } else if (va_vendor_string.starts_with("Intel i965 driver")) {
@@ -773,7 +774,7 @@ bool IsLowPowerIntelProcessor() {
 bool IsModeDecoding(VaapiWrapper::CodecMode mode) {
   return mode == VaapiWrapper::CodecMode::kDecode
 #if BUILDFLAG(IS_CHROMEOS)
-         || VaapiWrapper::CodecMode::kDecodeProtected
+         || mode == VaapiWrapper::CodecMode::kDecodeProtected
 #endif
       ;
 }
@@ -900,9 +901,73 @@ bool IsVAProfileSupported(VAProfile va_profile, bool is_encoding) {
       &decltype(kMediaToVAProfileMap)::value_type::second);
 }
 
+// Parses the driver version from an Intel iHD VA-API vendor string such as
+// "Intel iHD driver for Intel(R) Gen Graphics - 23.2.4 ()" or
+// "Intel iHD driver - 2.0.0".
+std::optional<base::Version> ParseIntelIHDDriverVersion(
+    std::string_view va_vendor_string) {
+  constexpr std::string_view kSeparator = " - ";
+  const size_t sep_pos = va_vendor_string.find(kSeparator);
+
+  if (sep_pos == std::string_view::npos) {
+    return std::nullopt;
+  }
+
+  std::string_view version_part = base::TrimWhitespaceASCII(
+      va_vendor_string.substr(sep_pos + kSeparator.size()), base::TRIM_LEADING);
+  const size_t version_end = version_part.find_first_not_of("0123456789.");
+  if (version_end != std::string_view::npos) {
+    const char delim = version_part[version_end];
+    if (!base::IsAsciiWhitespace(delim) && delim != '(' && delim != '+' &&
+        delim != '-') {
+      return std::nullopt;
+    }
+    // Reject pre-release suffixes like "-rc1" while allowing distro revisions
+    // like "-1ubuntu1".
+    if (delim == '-' && (version_end + 1 >= version_part.size() ||
+                         !base::IsAsciiDigit(version_part[version_end + 1]))) {
+      return std::nullopt;
+    }
+  }
+  base::Version version(version_part.substr(0, version_end));
+  if (!version.IsValid() || version.components().size() < 2) {
+    return std::nullopt;
+  }
+  return version;
+}
+
+bool IsIntelIHDAV1DecodeBlocked(std::string_view va_vendor_string) {
+  if (VendorStringToImplementationType(va_vendor_string) !=
+      VAImplementation::kIntelIHD) {
+    return false;
+  }
+  // Older Intel iHD drivers (< 23.2.4) allocate only 512 AV1 tile parameter
+  // entries without validating cumulative tile counts across VA buffers,
+  // leading to a heap buffer overflow (crbug.com/556576976,
+  // crbug.com/592297884).
+  const base::Version kMinSafeIntelIHDVersion({23, 2, 4});
+  const std::optional<base::Version> version =
+      ParseIntelIHDDriverVersion(va_vendor_string);
+  return !version || *version < kMinSafeIntelIHDVersion;
+}
+
 bool IsBlockedDriver(VaapiWrapper::CodecMode mode,
                      VAProfile va_profile,
-                     const std::string& va_vendor_string) {
+                     std::string_view va_vendor_string) {
+  const bool is_decoding = IsModeDecoding(mode);
+  const bool is_av1 = va_profile == VAProfileAV1Profile0 ||
+                      va_profile == VAProfileAV1Profile1
+#if VA_CHECK_VERSION(1, 23, 0)
+                      || va_profile == VAProfileAV1Profile2
+#endif
+      ;
+  const bool is_iHD_blocked = IsIntelIHDAV1DecodeBlocked(va_vendor_string);
+  if (is_decoding && is_av1 && is_iHD_blocked) {
+    VLOGF(1) << "Blocking AV1 decode on outdated or unparseable iHD driver: "
+             << va_vendor_string;
+    return true;
+  }
+
   if (!IsModeEncoding(mode)) {
     return false;
   }
@@ -1119,6 +1184,7 @@ class VASupportedProfiles {
     VAEntrypoint va_entrypoint;
     gfx::Size min_resolution;
     gfx::Size max_resolution;
+    uint32_t max_processing_rate = 0;
     std::vector<uint32_t> pixel_formats;
     VaapiWrapper::InternalFormats supported_internal_formats;
   };
@@ -1379,6 +1445,41 @@ bool VASupportedProfiles::FillProfileInfo_Locked(
                << vaProfileStr(va_profile)
                << (is_encoding ? " encoding" : " decoding") << " to "
                << profile_info->min_resolution.ToString();
+    }
+
+    if (is_encoding) {
+      // Chrome Vaapi VP9 encoder (VP9VaapiVideoEncoderDelegate) only supports
+      // a single tile. The max width/height is 4096 in VP9 for a single tile
+      // because a tile can contain up to 64 superblocks and the width/height of
+      // a superblock is 64.
+      if (va_profile >= VAProfileVP9Profile0 &&
+          va_profile <= VAProfileVP9Profile3) {
+        constexpr gfx::Size kMaxVP9EncodeResolution(4096, 4096);
+        profile_info->max_resolution.SetToMin(kMaxVP9EncodeResolution);
+      }
+
+      VAConfigAttrib rate_attrib{};
+      rate_attrib.type = VAConfigAttribProcessingRate;
+      const VAStatus attrib_res = vaGetConfigAttributes(
+          va_display, va_profile, entrypoint, &rate_attrib, 1);
+      if (attrib_res == VA_STATUS_SUCCESS &&
+          rate_attrib.value != VA_ATTRIB_NOT_SUPPORTED &&
+          (rate_attrib.value & VA_PROCESSING_RATE_ENCODE)) {
+        VAProcessingRateParameter proc_buf{};
+        unsigned int processing_rate = 0;
+        const VAStatus rate_res = vaQueryProcessingRate(
+            va_display, va_config_id, &proc_buf, &processing_rate);
+        if (rate_res == VA_STATUS_SUCCESS && processing_rate > 0) {
+          profile_info->max_processing_rate = processing_rate;
+        } else {
+          // Some drivers advertise VAConfigAttribProcessingRate without
+          // implementing vaQueryProcessingRate(); fall back gracefully.
+          DVLOG(1) << "vaQueryProcessingRate unavailable for "
+                   << vaProfileStr(va_profile) << " / "
+                   << vaEntrypointStr(entrypoint) << ": "
+                   << vaErrorStr(rate_res);
+        }
+      }
     }
   }
 
@@ -2008,25 +2109,29 @@ VaapiWrapper::GetSupportedEncodeProfiles() {
     if (!profile_info)
       continue;
 
-    VideoEncodeAccelerator::SupportedProfile profile;
-    profile.profile = media_profile;
-    profile.min_resolution = profile_info->min_resolution;
-    profile.max_resolution = profile_info->max_resolution;
-    // Maximum framerate of encoded profile. This value is an arbitrary
-    // limit and not taken from HW documentation.
-    constexpr int kMaxEncoderFramerate = 30;
-    profile.max_framerate_numerator = kMaxEncoderFramerate;
-    profile.max_framerate_denominator = 1;
-    profile.rate_control_modes = media::VideoEncodeAccelerator::kConstantMode;
+    VideoEncodeAccelerator::SupportedProfile base_profile;
+    base_profile.profile = media_profile;
+    base_profile.min_resolution = profile_info->min_resolution;
+    base_profile.max_framerate_denominator = 1;
+    base_profile.rate_control_modes =
+        media::VideoEncodeAccelerator::kConstantMode;
     // This code assumes that the resolutions are the same between CBR and VBR.
     // This is checked in a test in vaapi_unittest.cc: VbrAndCbrResolutionsMatch
     if (IsVBREncodingSupported(va_profile)) {
-      profile.rate_control_modes |=
+      base_profile.rate_control_modes |=
           media::VideoEncodeAccelerator::kVariableMode;
     }
-    profile.scalability_modes =
+    base_profile.scalability_modes =
         GetSupportedScalabilityModes(media_profile, va_profile);
-    profiles.push_back(profile);
+
+    for (const auto& tier : GetEncodeFramerateAndResolutions(
+             profile_info->min_resolution, profile_info->max_resolution,
+             profile_info->max_processing_rate)) {
+      VideoEncodeAccelerator::SupportedProfile profile = base_profile;
+      profile.max_resolution = tier.max_resolution;
+      profile.max_framerate_numerator = tier.max_framerate;
+      profiles.push_back(std::move(profile));
+    }
   }
   return profiles;
 }
@@ -2253,6 +2358,14 @@ VaapiWrapper::GetSupportedConfigurationsForCodecModeForTesting(CodecMode mode) {
         supported_profile.va_entrypoint);
   }
   return configurations;
+}
+
+// static
+bool VaapiWrapper::IsBlockedDriverForTesting(
+    CodecMode mode,
+    VAProfile va_profile,
+    std::string_view va_vendor_string) {
+  return IsBlockedDriver(mode, va_profile, va_vendor_string);
 }
 
 // static
@@ -3059,9 +3172,12 @@ bool VaapiWrapper::UploadVideoFrameToSurface(const VideoFrame& frame,
     FillNV12Padding(image, visible_size, image_ptr);
   }
   if (needs_va_put_image) {
-    va_res = vaPutImage(va_display_, va_surface_id, image.image_id, 0, 0,
-                        visible_size.width(), visible_size.height(), 0, 0,
-                        visible_size.width(), visible_size.height());
+    va_res = vaPutImage(
+        va_display_, va_surface_id, image.image_id, 0, 0,
+        base::checked_cast<unsigned int>(va_surface_size.width()),
+        base::checked_cast<unsigned int>(va_surface_size.height()), 0, 0,
+        base::checked_cast<unsigned int>(va_surface_size.width()),
+        base::checked_cast<unsigned int>(va_surface_size.height()));
     VA_SUCCESS_OR_RETURN(va_res, VaapiFunctions::kVAPutImage, false);
   }
   return ret == 0;

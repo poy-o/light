@@ -127,7 +127,8 @@ std::vector<SkPixmap> SharedImageTestBase::GetSkPixmaps(
   return pixmaps;
 }
 
-SharedImageTestBase::SharedImageTestBase() {
+SharedImageTestBase::SharedImageTestBase(bool is_thread_safe)
+    : shared_image_manager_(is_thread_safe) {
   gpu_preferences_.use_passthrough_cmd_decoder =
       gles2::UsePassthroughCommandDecoder(
           base::CommandLine::ForCurrentProcess());
@@ -205,7 +206,7 @@ void SharedImageTestBase::InitializeContext(GrContextType context_type) {
                                                    gfx::Size());
   ASSERT_TRUE(gl_surface_);
   gl_context_ = gl::init::CreateGLContext(nullptr, gl_surface_.get(),
-                                          gl::GLContextAttribs());
+                                          GetGLContextAttribs());
   ASSERT_TRUE(gl_context_);
   bool make_current_result = gl_context_->MakeCurrent(gl_surface_.get());
   ASSERT_TRUE(make_current_result);
@@ -373,6 +374,10 @@ bool SharedImageTestBase::DawnForceFallbackAdapter() const {
   return DawnContextProvider::DefaultForceFallbackAdapter();
 }
 #endif
+
+gl::GLContextAttribs SharedImageTestBase::GetGLContextAttribs() const {
+  return gl::GLContextAttribs();
+}
 
 void PrintTo(GrContextType type, std::ostream* os) {
   *os << GrContextTypeToString(type);

@@ -21,7 +21,6 @@
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/browser_url_handler.h"
 #include "content/public/browser/navigation_controller.h"
-#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/url_constants.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
@@ -52,6 +51,8 @@ content::NavigationController::LoadURLParams LoadURLParamsFromNavigateParams(
   load_url_params.redirect_chain = params->redirect_chain;
   load_url_params.transition_type = params->transition;
   load_url_params.extra_headers = params->extra_headers;
+  load_url_params.remove_extra_headers_on_cross_origin_redirect =
+      params->remove_extra_headers_on_cross_origin_redirect;
   load_url_params.should_replace_current_entry =
       params->should_replace_current_entry;
   load_url_params.is_renderer_initiated = params->is_renderer_initiated;
@@ -118,22 +119,7 @@ content::NavigationController::LoadURLParams LoadURLParamsFromNavigateParams(
     NavigateParams* params) {
   auto load_url_params = LoadURLParamsFromNavigateParams(params);
   if (target_contents) {
-    // `frame_tree_node_id` designates the frame to navigate in
-    // `target_contents`: null denotes the primary main frame, and a non-null ID
-    // denotes a specific frame, which can itself be the primary main frame
-    // (e.g. `OpenURLParams::FromNavigationHandle()` copies the ID of the source
-    // navigation). Both forms target the primary main frame.
-    //
-    // TODO(https://crbug.com/517725655): Move this check into a
-    // `NavigateParams` method (e.g. `TargetsPrimaryMainFrameOf(const
-    // content::WebContents&)`) so that the frame-targeting rule lives next to
-    // `frame_tree_node_id`, and decide whether it should also account for
-    // `frame_name`.
-    const bool is_main_frame =
-        params->frame_tree_node_id.is_null() ||
-        params->frame_tree_node_id ==
-            target_contents->GetPrimaryMainFrame()->GetFrameTreeNodeId();
-    if (is_main_frame) {
+    if (params->TargetsPrimaryMainFrameOf(*target_contents)) {
       load_url_params.navigation_ui_data =
           CreateMainFrameNavigationUIData(*params);
     }

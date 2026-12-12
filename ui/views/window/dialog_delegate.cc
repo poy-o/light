@@ -4,6 +4,7 @@
 
 #include "ui/views/window/dialog_delegate.h"
 
+#include <algorithm>
 #include <utility>
 #include <variant>
 
@@ -73,9 +74,9 @@ bool HasCallback(
 }
 
 #if !BUILDFLAG(IS_APPLE)
-bool UseDesktopWidgetOverride(WidgetDelegate* delegate) {
+bool UseTopLevelWidgetForChildModal(const WidgetDelegate* delegate) {
 #if BUILDFLAG(IS_CHROMEOS)
-  return false;
+  return delegate->force_top_level_for_child_modal();
 #else
   return delegate->use_desktop_widget_override();
 #endif
@@ -175,7 +176,21 @@ Widget::InitParams DialogDelegate::GetDialogWidgetInitParams(
   // simultaneously.
   params.child = parent &&
                  (delegate->GetModalType() == ui::mojom::ModalType::kChild) &&
-                 !UseDesktopWidgetOverride(delegate);
+                 !UseTopLevelWidgetForChildModal(delegate);
+
+  // When a child-modal dialog is hosted as a separate top-level widget (for
+  // example outside a floating Document Picture-in-Picture browser window),
+  // match the parent widget's z-order so the dialog is not obscured by a
+  // floating parent window (matching NativeWidgetMac::InitNativeWidget).
+  if (!params.child && parent &&
+      delegate->GetModalType() == ui::mojom::ModalType::kChild &&
+      delegate->force_top_level_for_child_modal()) {
+    if (Widget* parent_widget =
+            Widget::GetTopLevelWidgetForNativeView(parent)) {
+      params.z_order = std::max(params.EffectiveZOrderLevel(),
+                                parent_widget->GetZOrderLevel());
+    }
+  }
 #endif
 
   if (BubbleDialogDelegate* bubble = delegate->AsBubbleDialogDelegate()) {
@@ -384,8 +399,7 @@ std::unique_ptr<FrameView> DialogDelegate::CreateDialogFrameView(
       border->set_rounded_corners(
           gfx::RoundedCornersF(delegate->GetCornerRadius()));
     }
-    frame->SetFootnoteMargins(margins.footnote);
-    frame->SetFootnoteView(delegate->DisownFootnoteView());
+    delegate->ConfigureBubbleFrameView(frame.get());
   } else {
     LayoutProvider* provider = LayoutProvider::Get();
     frame = std::make_unique<BubbleFrameView>(
@@ -640,8 +654,42 @@ int DialogDelegate::GetCornerRadius() const {
       views::ShapeContextTokens::kDialogRadius);
 }
 
-std::unique_ptr<View> DialogDelegate::DisownFootnoteView() {
-  return std::move(footnote_view_);
+void DialogDelegate::ConfigureBubbleFrameView(BubbleFrameView* frame) {
+  if (title_view_) {
+    frame->SetTitleView(std::move(title_view_));
+  }
+  if (header_view_) {
+    frame->SetHeaderView(std::move(header_view_));
+  }
+  frame->SetFootnoteMargins(margins_.footnote);
+  if (footnote_view_) {
+    frame->SetFootnoteView(std::move(footnote_view_));
+  }
+}
+
+void DialogDelegate::SetTitleViewImpl(std::unique_ptr<View> title_view) {
+  CHECK(title_view);
+  if (BubbleFrameView* frame = GetBubbleFrameView()) {
+    frame->SetTitleView(std::move(title_view));
+    return;
+  }
+  title_view_ = std::move(title_view);
+}
+
+void DialogDelegate::SetHeaderViewImpl(std::unique_ptr<View> header_view) {
+  if (BubbleFrameView* frame = GetBubbleFrameView()) {
+    frame->SetHeaderView(std::move(header_view));
+    return;
+  }
+  header_view_ = std::move(header_view);
+}
+
+void DialogDelegate::SetFootnoteViewImpl(std::unique_ptr<View> footnote_view) {
+  if (BubbleFrameView* frame = GetBubbleFrameView()) {
+    frame->SetFootnoteView(std::move(footnote_view));
+    return;
+  }
+  footnote_view_ = std::move(footnote_view);
 }
 
 void DialogDelegate::set_frame_margins(const FrameMarginsParams& margins) {

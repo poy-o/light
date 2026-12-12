@@ -140,7 +140,7 @@ declare_args() {
 # Use another declare_args() to allow dependence on args defined above.
 declare_args() {
   # Enable the Rust port of OpenH264 in the media library.
-  media_use_rust_openh264 = media_use_openh264 && (is_linux || is_mac)
+  media_use_rust_openh264 = media_use_openh264 && (is_linux || is_mac || is_win)
 
   # Enable usage of Symphonia audio decoder within the media library.
   media_use_symphonia_decoder = media_use_symphonia
@@ -208,6 +208,11 @@ assert(!enable_platform_hevc || proprietary_codecs,
 assert(!enable_hevc_parser_and_hw_decoder || enable_platform_hevc,
        "enable_platform_hevc required for enable_hevc_parser_and_hw_decoder")
 
+# FFmpeg is built without FLAC, MP3, PCM, and Vorbis decoders, so those codecs
+# need SymphoniaAudioDecoder.
+assert(!media_use_ffmpeg || media_use_symphonia_decoder,
+       "media_use_symphonia_decoder required for media_use_ffmpeg")
+
 # Most DolbyVision profiles (4, 5, 7, 8, not 9) require HEVC support. It's very
 # unlikely that we support DolbyVision on a new platform without requiring HEVC
 # support. See for details:
@@ -217,9 +222,6 @@ assert(!enable_platform_dolby_vision || enable_platform_hevc,
 
 # Use another declare_args() to pick up possible overrides of |use_cras|.
 declare_args() {
-  # Enables runtime selection of PulseAudio library.
-  use_pulseaudio = false
-
   # Enables runtime selection of ALSA library for audio.
   use_alsa = false
 
@@ -231,18 +233,25 @@ declare_args() {
   if (is_posix && !is_android && !is_apple &&
       (!is_castos || (target_cpu == "x86" || target_cpu == "x64"))) {
     use_alsa = true
+  }
+}
 
-    # Pulse is not supported on Chromecast platforms.
-    #
-    # ASAN and TSAN will occasionally hang during pa_context_connect(), so we
-    # disable PulseAudio when these configurations are enabled.
-    #
-    # TODO(crbug.com/40636948): We shouldn't have to do this, but it's unclear
-    # why our test bots are hanging and all of the ones that don't hang just
-    # fall back to ALSA after a connection error anyways.
-    if (!use_cras && !is_castos && !is_asan && !is_tsan) {
-      use_pulseaudio = true
-    }
+# Use another declare_args() to pick up overrides of `use_cras` and `use_alsa`.
+declare_args() {
+  # Enables runtime selection of PulseAudio library.
+  use_pulseaudio = false
+
+  # ASAN and TSAN will occasionally hang during pa_context_connect(), so we
+  # disable PulseAudio when these configurations are enabled.
+  #
+  # TODO(crbug.com/40636948): We shouldn't have to do this, but it's unclear
+  # why our test bots are hanging and all of the ones that don't hang just
+  # fall back to ALSA after a connection error anyways.
+  if (is_posix && !is_android && !is_apple && !use_cras && !is_asan &&
+      !is_tsan &&
+      (!is_castos ||
+       (use_alsa && (target_cpu == "x86" || target_cpu == "x64")))) {
+    use_pulseaudio = true
   }
 }
 
@@ -256,6 +265,11 @@ declare_args() {
   enable_ffmpeg_video_decoders =
       media_use_ffmpeg && (!is_android || current_cpu != "arm")
 }
+
+# FFmpeg only decodes AAC audio, so FFmpegAudioDecoder is only built with
+# proprietary codecs. SymphoniaAudioDecoder and OpusAudioDecoder handle the
+# other audio codecs.
+enable_ffmpeg_audio_decoders = media_use_ffmpeg && proprietary_codecs
 
 declare_args() {
   # Enables the use of library CDMs that implements the interface defined at

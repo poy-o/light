@@ -8,6 +8,18 @@
 // interfaces out of the WebUI bundle.
 module read_anything.mojom;
 
+// Represents who owns the Reading Mode WebUI.
+// Values start at 1 because 2 and 3 are persisted in the synced pref
+// kAccessibilityReadAnythingLastOpenedPresentationState.
+enum ReadAnythingWebUiOwner {
+  kController = 1,        // The WebUI exists and is held by
+                          // ReadAnythingController, not by a view.
+  kSidePanel = 2,         // Owned by the Side Panel. Does not mean it's
+                          // necessarily showing yet.
+  kImmersiveOverlay = 3,  // Owned by the ImmersiveOverlay. Does not mean it's
+                          // necessarily showing yet.
+};
+
 // Used as identifiers for the Read Anything theme options.
 // Next value: 9
 [Extensible, Stable, Uuid="03f38cfc-a34f-460a-a0a7-faf711f11a64"]
@@ -48,7 +60,10 @@ enum LineSpacing {
 // LINT.ThenChange(/tools/metrics/histograms/metadata/accessibility/enums.xml:ReadAnythingLineSpacing)
 
 [Extensible, Stable, Uuid="b8c27619-fe28-44a6-bb89-f4eda846b0f8"]
+// LINT.IfChange(HighlightGranularity)
 // Granularity used for highlighting text as it's spoken.
+// These values are persisted to logs. Entries should not be renumbered and
+// numeric values should never be reused.
 enum HighlightGranularity {
   // Automatically selects highlighting granularity based on voice speed.
   [Default]kOn = 0,
@@ -62,6 +77,7 @@ enum HighlightGranularity {
   [MinVersion=1] kPhrase = 3,
   [MinVersion=1] kSentence = 4,
 };
+// LINT.ThenChange(/tools/metrics/histograms/metadata/accessibility/enums.xml:ReadAnythingHighlightGranularity)
 
 [Extensible]
 // LINT.IfChange(LineFocus)

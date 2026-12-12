@@ -208,25 +208,29 @@ export function getHtml(this: SettingsGlicSubpageElement) {
               this.onMicrophoneToggleSettingsBooleanControlChange_}">
       </settings-toggle-button>
       <div ?hidden="${this.showGlicDefaultTabContextSetting_}">
-        <settings-toggle-button class="hr" id="tabAccessToggle"
-            pref-key="glic.tab_context_enabled"
-            label="$i18n{glicTabAccessToggle}"
-            sub-label="${this.getTabAccessSubLabel_()}"
-            @learn-more-clicked="${this.onTabAccessToggleLearnMoreClicked_}"
-            @settings-boolean-control-change="${
-                this.onTabAccessToggleSettingsBooleanControlChange_}"
-            no-toggle-on-host-click @click="${this.onTabAccessExpandClick_}"
-            ?hidden="${this.showGlicDefaultTabContextSetting_}">
-          <div id="tabAccessToggleActions" class="toggle-actions-container"
-              slot="more-actions">
+        <div class="settings-row hr">
+          <div id="tabAccessExpandRow" class="expand-toggle-row flex"
+              @click="${this.onTabAccessExpandClick_}">
+            <div class="expand-toggle-label flex">
+              <div>$i18n{glicTabAccessToggle}</div>
+              <div id="tabAccessSubLabel" class="cr-secondary-text">
+                ${this.getTabAccessSubLabel_()}
+              </div>
+            </div>
             <cr-expand-button id="tabAccessExpandButton" no-hover
                 ?expanded="${this.tabAccessToggleExpanded_}"
                 @expanded-changed="${this.onTabAccessToggleExpandedChanged_}"
                 aria-label="$i18n{glicTabAccessToggle}">
             </cr-expand-button>
-            <div class="separator"></div>
           </div>
-        </settings-toggle-button>
+          <div class="separator"></div>
+          <settings-toggle-button id="tabAccessToggle"
+              pref-key="glic.tab_context_enabled"
+              aria-label="$i18n{glicTabAccessToggle}"
+              @settings-boolean-control-change="${
+                  this.onTabAccessToggleSettingsBooleanControlChange_}">
+          </settings-toggle-button>
+        </div>
         <cr-collapse id="tabAccessInfoCollapse"
             ?opened="${this.tabAccessToggleExpanded_}"
             ?hidden="${this.showGlicDefaultTabContextSetting_}">
@@ -278,27 +282,31 @@ export function getHtml(this: SettingsGlicSubpageElement) {
         </cr-collapse>
       </div>
       <div ?hidden="${!this.showGlicDefaultTabContextSetting_}">
-        <settings-toggle-button class="hr" id="defaultTabAccessToggle"
-            pref-key="glic.default_tab_context_enabled"
-            label="$i18n{glicDefaultTabAccessToggle}"
-            sub-label-with-link="${this.getDefaultTabAccessSubLabel_()}"
-            @sub-label-link-clicked="${
-                this.onDefaultTabAccessToggleSubLabelLinkClicked_}"
-            @settings-boolean-control-change="${
-                this.onDefaultTabAccessToggleSettingsBooleanControlChange_}"
-            no-toggle-on-host-click
-            @click="${this.onDefaultTabAccessExpandClick_}">
-          <div id="defaultTabAccessToggleActions"
-              class="toggle-actions-container" slot="more-actions">
+        <div class="settings-row hr">
+          <div id="defaultTabAccessExpandRow" class="expand-toggle-row flex"
+              @click="${this.onDefaultTabAccessExpandClick_}">
+            <div class="expand-toggle-label flex">
+              <div>$i18n{glicDefaultTabAccessToggle}</div>
+              <div class="cr-secondary-text"
+                  .innerHTML="${this.getDefaultTabAccessSubLabel_()}"
+                  @click="${this.onDefaultTabAccessSubLabelClick_}">
+              </div>
+            </div>
             <cr-expand-button id="defaultTabAccessExpandButton" no-hover
                 ?expanded="${this.defaultTabAccessToggleExpanded_}"
                 @expanded-changed="${
                     this.onDefaultTabAccessToggleExpandedChanged_}"
                 aria-label="$i18n{glicDefaultTabAccessToggle}">
             </cr-expand-button>
-            <div class="separator"></div>
           </div>
-        </settings-toggle-button>
+          <div class="separator"></div>
+          <settings-toggle-button id="defaultTabAccessToggle"
+              pref-key="glic.default_tab_context_enabled"
+              aria-label="$i18n{glicDefaultTabAccessToggle}"
+              @settings-boolean-control-change="${
+                  this.onDefaultTabAccessToggleSettingsBooleanControlChange_}">
+          </settings-toggle-button>
+        </div>
         <cr-collapse id="defaultTabAccessInfoCollapse"
             ?opened="${this.defaultTabAccessToggleExpanded_}">
           <div class="settings-columned-section">
@@ -409,62 +417,38 @@ export function getHtml(this: SettingsGlicSubpageElement) {
       </cr-link-row>
     `}
   </div>
-  <div class="section" ?hidden="${!this.webActuationFeatureEnabled_}">
-    <h2 class="cr-title-text">$i18n{glicAutoBrowseSection}</h2>
-    <!-- Glic Policy Disabled - show disabled controls -->
-    ${this.disallowedByAdmin_ ? html`
-      <settings-toggle-button id="webActuationToggleDisabled"
-          pref-key="synthetic.settings.glic.fake_pref" disabled
-          label="$i18n{glicWebActuationToggle}"
-          sub-label-with-link="${this.getWebActuationSubLabel_()}"
-          @sub-label-link-clicked="${
-              this.onWebActuationToggleSubLabelLinkClicked_}">
-      </settings-toggle-button>
-    ` : html`
-      <!-- Glic Policy Enabled -->
-      ${!this.isWebActuationDisabledForEnterprise_ ? html`
-        <settings-toggle-button id="webActuationToggle"
-            pref-key="synthetic.settings.glic.web_actuation_enabled"
-            label="$i18n{glicWebActuationToggle}"
-            sub-label-with-link="${this.getWebActuationSubLabel_()}"
-            @sub-label-link-clicked="${
-                this.onWebActuationToggleSubLabelLinkClicked_}"
+  <settings-glic-web-actuation-section
+      ?disallowed-by-admin="${this.disallowedByAdmin_}">
+    ${!this.disallowedByAdmin_ && this.showGlicExperimentalTriggering_ ?
+        html`
+      <div class="settings-row hr">
+        <div id="experimentalTriggeringExpandRow" class="expand-toggle-row flex"
+            @click="${this.onExperimentalTriggeringExpandClick_}">
+          <div class="expand-toggle-label flex">
+            <div>$i18n{glicExperimentalTriggering}</div>
+            <div class="cr-secondary-text"
+                .innerHTML="${this.getExperimentalTriggeringSubLabel_()}"
+                @click="${this.onExperimentalTriggeringSubLabelClick_}">
+            </div>
+          </div>
+          <cr-expand-button id="experimentalTriggeringExpandButton" no-hover
+              ?expanded="${this.experimentalTriggeringExpanded_}"
+              @expanded-changed="${
+                  this.onExperimentalTriggeringExpandedChanged_}"
+              aria-label="$i18n{glicExperimentalTriggering}">
+          </cr-expand-button>
+        </div>
+        <div class="separator"></div>
+        <settings-toggle-button id="glicExperimentalTriggeringToggle"
+            ?disabled="${this.isExperimentalTriggeringDisabled_()}"
+            pref-key="synthetic.settings.glic.experimental_triggering_enabled"
+            aria-label="$i18n{glicExperimentalTriggering}"
             @settings-boolean-control-change="${
-                this.onWebActuationToggleSettingsBooleanControlChange_}"
-            no-toggle-on-host-click @click="${this.onWebActuationExpandClick_}">
-          <div id="webActuationToggleActions" class="toggle-actions-container"
-              slot="more-actions">
-            <cr-expand-button id="webActuationExpandButton" no-hover
-                ?expanded="${this.webActuationEnabledExpanded_}"
-                @expanded-changed="${
-                    this.onWebActuationEnabledExpandedChanged_}"
-                aria-label="$i18n{glicWebActuationToggle}">
-            </cr-expand-button>
-            <div class="separator"></div>
-          </div>
+                this.onExperimentalTriggeringSettingsBooleanControlChange_}">
         </settings-toggle-button>
-      ` : html`
-        <settings-toggle-button disabled id="webActuationToggle"
-            pref-key="synthetic.settings.glic.web_actuation_disabled_for_enterprise"
-            label="$i18n{glicWebActuationToggle}"
-            sub-label-with-link="${this.getWebActuationSubLabel_()}"
-            @sub-label-link-clicked="${
-                this.onWebActuationToggleSubLabelLinkClicked_}"
-            no-toggle-on-host-click @click="${this.onWebActuationExpandClick_}">
-          <div id="webActuationToggleActions" class="toggle-actions-container"
-              slot="more-actions">
-            <cr-expand-button id="webActuationExpandButton" no-hover
-                ?expanded="${this.webActuationEnabledExpanded_}"
-                @expanded-changed="${
-                    this.onWebActuationEnabledExpandedChanged_}"
-                aria-label="$i18n{glicWebActuationToggle}">
-            </cr-expand-button>
-            <div class="separator"></div>
-          </div>
-        </settings-toggle-button>
-      `}
-      <cr-collapse id="webActuationInfoCollapse"
-          ?opened="${this.webActuationEnabledExpanded_}">
+      </div>
+      <cr-collapse id="experimentalTriggeringInfoCollapse"
+          ?opened="${this.experimentalTriggeringExpanded_}">
         <div class="settings-columned-section">
           <div class="column">
             <h2 class="description-header">$i18n{columnHeadingWhenOn}</h2>
@@ -481,13 +465,14 @@ export function getHtml(this: SettingsGlicSubpageElement) {
                 </cr-icon>
 </if>
                 <div class="secondary">
-                  $i18n{glicWebActuationToggleWhenOn1}
+                  $i18n{glicExperimentalTriggeringWhenOn1}
                 </div>
               </li>
               <li>
-                <cr-icon aria-hidden="true" icon="cr:check-circle"></cr-icon>
+                <cr-icon aria-hidden="true" icon="settings20:agent-mode-2">
+                </cr-icon>
                 <div class="secondary">
-                  $i18n{glicWebActuationToggleWhenOn2}
+                  $i18n{glicExperimentalTriggeringWhenOn2}
                 </div>
               </li>
             </ul>
@@ -496,111 +481,30 @@ export function getHtml(this: SettingsGlicSubpageElement) {
             <h2 class="description-header">$i18n{columnHeadingConsider}</h2>
             <ul class="icon-bulleted-list">
               <li>
-<if expr="not _google_chrome">
-                <cr-icon aria-hidden="true" icon="settings20:web"></cr-icon>
-</if>
-<if expr="_google_chrome">
-                <cr-icon aria-hidden="true"
-                    icon="settings-internal:screensaver-auto">
-                </cr-icon>
-</if>
+                <cr-icon aria-hidden="true" icon="privacy:cookie"></cr-icon>
                 <div class="secondary">
-                  $i18n{glicWebActuationToggleConsider1}
+                  $i18n{glicExperimentalTriggeringConsider1}
                 </div>
               </li>
               <li>
                 <cr-icon aria-hidden="true" icon="settings20:shield"></cr-icon>
-                <div class="secondary"
-                    .innerHTML="${this.getWebActuationToggleConsider_()}">
+                <div class="secondary">
+                  $i18n{glicExperimentalTriggeringConsider2}
+                </div>
+              </li>
+              <li>
+                <cr-icon aria-hidden="true" icon="settings20:stream-science">
+                </cr-icon>
+                <div class="secondary">
+                  $i18nRaw{glicExperimentalTriggeringConsider3}
                 </div>
               </li>
             </ul>
           </div>
         </div>
       </cr-collapse>
-      ${this.showGlicExperimentalTriggering_ ? html`
-        <settings-toggle-button id="glicExperimentalTriggeringToggle" class="hr"
-            ?disabled="${this.isExperimentalTriggeringDisabled_()}"
-            pref-key="synthetic.settings.glic.experimental_triggering_enabled"
-            label="$i18n{glicExperimentalTriggering}"
-            sub-label-with-link="${this.getExperimentalTriggeringSubLabel_()}"
-            @sub-label-link-clicked="${
-                this.onExperimentalTriggeringToggleSubLabelLinkClicked_}"
-            @settings-boolean-control-change="${
-                this.onExperimentalTriggeringSettingsBooleanControlChange_}"
-            no-toggle-on-host-click
-            @click="${this.onExperimentalTriggeringExpandClick_}">
-          <div id="experimentalTriggeringToggleActions"
-              class="toggle-actions-container" slot="more-actions">
-            <cr-expand-button id="experimentalTriggeringExpandButton" no-hover
-                ?expanded="${this.experimentalTriggeringExpanded_}"
-                @expanded-changed="${
-                    this.onExperimentalTriggeringExpandedChanged_}"
-                aria-label="$i18n{glicExperimentalTriggering}">
-            </cr-expand-button>
-            <div class="separator"></div>
-          </div>
-        </settings-toggle-button>
-        <cr-collapse id="experimentalTriggeringInfoCollapse"
-            ?opened="${this.experimentalTriggeringExpanded_}">
-          <div class="settings-columned-section">
-            <div class="column">
-              <h2 class="description-header">$i18n{columnHeadingWhenOn}</h2>
-              <ul class="icon-bulleted-list">
-                <li>
-<if expr="not _google_chrome">
-                  <cr-icon aria-hidden="true"
-                      icon="settings20:arrow-selector-tool">
-                  </cr-icon>
-</if>
-<if expr="_google_chrome">
-                  <cr-icon aria-hidden="true"
-                      icon="settings-internal:arrow-selector-spark-new">
-                  </cr-icon>
-</if>
-                  <div class="secondary">
-                    $i18n{glicExperimentalTriggeringWhenOn1}
-                  </div>
-                </li>
-                <li>
-                  <cr-icon aria-hidden="true" icon="settings20:agent-mode-2">
-                  </cr-icon>
-                  <div class="secondary">
-                    $i18n{glicExperimentalTriggeringWhenOn2}
-                  </div>
-                </li>
-              </ul>
-            </div>
-            <div class="column">
-              <h2 class="description-header">$i18n{columnHeadingConsider}</h2>
-              <ul class="icon-bulleted-list">
-                <li>
-                  <cr-icon aria-hidden="true" icon="privacy:cookie"></cr-icon>
-                  <div class="secondary">
-                    $i18n{glicExperimentalTriggeringConsider1}
-                  </div>
-                </li>
-                <li>
-                  <cr-icon aria-hidden="true" icon="settings20:shield">
-                  </cr-icon>
-                  <div class="secondary">
-                    $i18n{glicExperimentalTriggeringConsider2}
-                  </div>
-                </li>
-                <li>
-                  <cr-icon aria-hidden="true" icon="settings20:stream-science">
-                  </cr-icon>
-                  <div class="secondary">
-                    $i18nRaw{glicExperimentalTriggeringConsider3}
-                  </div>
-                </li>
-              </ul>
-            </div>
-          </div>
-        </cr-collapse>
-      ` : ''}
-    `}
-  </div>
+    ` : ''}
+  </settings-glic-web-actuation-section>
   ${this.showDevicePolicyToggle_ ? html`
     <settings-geic-assistant-switcher id="assistantSwitcher"
         .targetSelection="${GlicAssistantSelection.ENTERPRISE}">

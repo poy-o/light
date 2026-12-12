@@ -51,7 +51,7 @@ class CORE_EXPORT HTMLTextAreaElement final : public TextControlElement {
 
   String Value() const override;
   void SetValue(
-      const String&,
+      const String,
       TextFieldEventBehavior = TextFieldEventBehavior::kDispatchNoEvent,
       TextControlSetValueSelection =
           TextControlSetValueSelection::kSetSelectionToEnd,
@@ -173,9 +173,6 @@ class CORE_EXPORT HTMLTextAreaElement final : public TextControlElement {
   bool ValueMissing(const String*) const;
   bool TooLong(const String*, NeedsToCheckDirtyFlag) const;
   bool TooShort(const String*, NeedsToCheckDirtyFlag) const;
-
-  void DidChangeIsInCanvasSubtree(CanvasSubtreePropagation) final;
-  bool ClearSuggestedValueForCanvas() final;
 
   unsigned rows_;
   unsigned cols_;

@@ -34,6 +34,7 @@
 #include "base/metrics/histogram_macros.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/timer/elapsed_timer.h"
+#include "base/unguessable_token.h"
 #include "net/base/net_errors.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/single_request_url_loader_factory.h"
@@ -530,7 +531,7 @@ DocumentFragment* CreateFragmentFromMarkupWithContext(
   tagged_markup.Append(markup.DeprecatedSubstring(fragment_end));
 
   DocumentFragment* tagged_fragment = CreateFragmentFromMarkup(
-      document, tagged_markup.ToString(), base_url, parser_content_policy);
+      document, tagged_markup.ReleaseString(), base_url, parser_content_policy);
 
   Comment* node_before_context = nullptr;
   Comment* node_after_context = nullptr;
@@ -619,12 +620,12 @@ static void FillContainerFromString(ContainerNode* paragraph,
 
     // there is a tab after every entry, except the last entry
     // (if the last character is a tab, the list gets an extra empty entry)
-    if (i + 1 != num_entries)
+    if (i + 1 != num_entries) {
       tab_text.Append('\t');
-    else if (!tab_text.empty())
+    } else if (!tab_text.empty()) {
       paragraph->AppendChild(
-          CreateTabSpanElement(document, tab_text.ToString()));
-
+          CreateTabSpanElement(document, tab_text.ReleaseString()));
+    }
     first = false;
   }
 }
@@ -847,7 +848,6 @@ static Document* CreateStagingDocumentForMarkupSanitization(
 
   page->GetSettings().SetScriptEnabled(false);
   page->GetSettings().SetPluginsEnabled(false);
-  page->GetSettings().SetAcceleratedCompositingEnabled(false);
   page->GetSettings().SetParserScriptingFlagPolicy(
       ParserScriptingFlagPolicy::kEnabled);
 
@@ -869,6 +869,7 @@ static Document* CreateStagingDocumentForMarkupSanitization(
   frame->SetView(frame_view);
   // TODO(https://crbug.com/1355751) Initialize `storage_key`.
   frame->Init(/*opener=*/nullptr, DocumentToken(),
+              /*devtools_navigation_token=*/base::UnguessableToken::Create(),
               /*initiator_state_token=*/InitiatorStateToken(),
               /*policy_container=*/nullptr, StorageKey(),
               /*document_ukm_source_id=*/ukm::kInvalidSourceId,

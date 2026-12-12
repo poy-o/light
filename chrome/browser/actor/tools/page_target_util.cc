@@ -7,8 +7,8 @@
 #include <variant>
 
 #include "base/feature_list.h"
-#include "chrome/browser/actor/actor_surface.h"
 #include "components/actor/core/actor_features.h"
+#include "components/actor/core/actor_surface.h"
 #include "components/optimization_guide/content/browser/page_content_proto_provider.h"
 #include "components/optimization_guide/content/browser/page_content_proto_util.h"
 #include "content/public/browser/render_frame_host.h"
@@ -96,6 +96,32 @@ std::optional<TargetNodeInfo> FindLastObservedNodeForActionTargetPoint(
   // TODO(rodneyding): Refactor FindNode* API to include optional target frame
   // document identifier to reduce search space.
   return optimization_guide::FindNodeAtPoint(*apc, target_blink_pixels);
+}
+
+RenderFrameHost* GetValidatedFrameForObservedNode(
+    content::WebContents& web_contents,
+    const PageTarget& target,
+    const TargetNodeInfo& node_info) {
+  RenderFrameHost* rfh =
+      optimization_guide::GetRenderFrameForDocumentIdentifier(
+          web_contents, node_info.document_identifier.serialized_token());
+  if (!rfh) {
+    return nullptr;
+  }
+  // Validation check: ensure that the target frame's underlying widget matches
+  // the widget returned by hit testing at the targeted coordinate. This
+  // prevents a compromised renderer from redirecting a coordinate-targeted
+  // action to its own frame via a spoofed popup_window.
+  if (const auto* point = std::get_if<gfx::Point>(&target)) {
+    // FindWidgetAtPoint expects view-relative DIPs. PageTarget points are
+    // already in DIPs.
+    content::RenderWidgetHost* actual_rwh =
+        web_contents.FindWidgetAtPoint(gfx::PointF(*point));
+    if (!actual_rwh || actual_rwh != rfh->GetRenderWidgetHost()) {
+      return nullptr;
+    }
+  }
+  return rfh;
 }
 
 }  // namespace
@@ -214,41 +240,42 @@ autofill::FieldGlobalId GetFieldIdFromPageTarget(
     ActorSurfaceHandle actor_surface_handle,
     const PageTarget& target) {
   ActorSurface* actor_surface = actor_surface_handle.Get();
-  if (!actor_surface) {
+  content::WebContents* web_contents =
+      actor_surface ? actor_surface->GetWebContents() : nullptr;
+  if (!web_contents) {
     return {};
   }
-  if (std::optional<TargetNodeInfo> node_info =
-          FindLastObservedNodeForActionTarget(last_observation, target,
-                                              actor_surface_handle)) {
-    if (content::WebContents* web_contents = actor_surface->GetWebContents()) {
-      if (RenderFrameHost* rfh =
-              optimization_guide::GetRenderFrameForDocumentIdentifier(
-                  *web_contents,
-                  node_info->document_identifier.serialized_token())) {
-        // Validation check: ensure that the target frame's underlying widget
-        // matches the widget returned by hit testing at the targeted
-        // coordinate. This prevents a compromised renderer from redirecting
-        // a coordinate-targeted action to its own frame via a spoofed
-        // popup_window.
-        if (std::holds_alternative<gfx::Point>(target)) {
-          // FindWidgetAtPoint expects view-relative DIPs. PageTarget points are
-          // already in DIPs.
-          const gfx::Point& point = std::get<gfx::Point>(target);
-          content::RenderWidgetHost* actual_rwh =
-              web_contents->FindWidgetAtPoint(gfx::PointF(point));
-          if (!actual_rwh || actual_rwh != rfh->GetRenderWidgetHost()) {
-            return {};
-          }
-        }
-
-        return autofill::FieldGlobalId(
-            autofill::LocalFrameToken(rfh->GetFrameToken().value()),
-            autofill::FieldRendererId(node_info->node->content_attributes()
-                                          .common_ancestor_dom_node_id()));
-      }
-    }
+  std::optional<TargetNodeInfo> node_info = FindLastObservedNodeForActionTarget(
+      last_observation, target, actor_surface_handle);
+  if (!node_info) {
+    return {};
   }
-  return {};
+  RenderFrameHost* rfh =
+      GetValidatedFrameForObservedNode(*web_contents, target, *node_info);
+  if (!rfh) {
+    return {};
+  }
+  return autofill::FieldGlobalId(
+      autofill::LocalFrameToken(rfh->GetFrameToken().value()),
+      autofill::FieldRendererId(
+          node_info->node->content_attributes().common_ancestor_dom_node_id()));
+}
+
+RenderFrameHost* GetRenderFrameHostFromPageTarget(
+    const AnnotatedPageContent* last_observation,
+    ActorSurfaceHandle actor_surface_handle,
+    const PageTarget& target) {
+  ActorSurface* actor_surface = actor_surface_handle.Get();
+  content::WebContents* web_contents =
+      actor_surface ? actor_surface->GetWebContents() : nullptr;
+  if (!web_contents) {
+    return nullptr;
+  }
+  std::optional<TargetNodeInfo> node_info = FindLastObservedNodeForActionTarget(
+      last_observation, target, actor_surface_handle);
+  return node_info ? GetValidatedFrameForObservedNode(*web_contents, target,
+                                                      *node_info)
+                   : nullptr;
 }
 
 }  // namespace actor

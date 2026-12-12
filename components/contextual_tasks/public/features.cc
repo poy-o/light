@@ -4,6 +4,7 @@
 
 #include "components/contextual_tasks/public/features.h"
 
+#include <algorithm>
 #include <limits>
 #include <optional>
 #include <string>
@@ -35,15 +36,6 @@ GetForcedEmbeddedPageHostOverride() {
   return *override_host;
 }
 
-// Allow runtime override of the forced embedded page URL query parameters.
-std::optional<base::flat_map<std::string, std::string>>&
-GetForcedEmbeddedPageParamsOverride() {
-  static base::NoDestructor<
-      std::optional<base::flat_map<std::string, std::string>>>
-      override_params;
-  return *override_params;
-}
-
 struct CachedForcedEmbeddedPageParams {
   std::string raw_params;
   base::flat_map<std::string, std::string> parsed_params;
@@ -52,6 +44,13 @@ struct CachedForcedEmbeddedPageParams {
 CachedForcedEmbeddedPageParams& GetCachedForcedEmbeddedPageParams() {
   static base::NoDestructor<CachedForcedEmbeddedPageParams> cached_params;
   return *cached_params;
+}
+
+bool HasAsciiControlChar(std::string_view value) {
+  return std::ranges::any_of(value, [](char c) {
+    const auto byte = static_cast<unsigned char>(c);
+    return byte < 0x20 || byte == 0x7F;
+  });
 }
 
 base::flat_map<std::string, std::string> ParseForcedEmbeddedPageParams(
@@ -72,16 +71,34 @@ base::flat_map<std::string, std::string> ParseForcedEmbeddedPageParams(
         base::UnescapeRule::SPACES | base::UnescapeRule::PATH_SEPARATORS |
             base::UnescapeRule::URL_SPECIAL_CHARS_EXCEPT_PATH_SEPARATORS |
             base::UnescapeRule::REPLACE_PLUS_WITH_SPACE);
-    if (key.empty()) {
+    std::string value = it.GetUnescapedValue();
+    if (!contextual_tasks::IsValidForcedEmbeddedPageParam(key, value)) {
       continue;
     }
-    params[std::move(key)] = it.GetUnescapedValue();
+    params[std::move(key)] = std::move(value);
   }
   return params;
 }
 
 // Allows tests to override the conditions for having sticky conversation.
 std::optional<bool> g_sticky_conversation_enabled_override;
+
+// Whether the Search in Chrome pinning launch (the Spark Loop arm of the
+// `ContextualTasks_EphemeralPinning_Desktop` study) is on by default. The
+// launch is desktop-only, so Android and iOS keep the pre-launch defaults.
+#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
+constexpr bool kIsPinningLaunched = false;
+#else
+constexpr bool kIsPinningLaunched = true;
+#endif
+
+// Default states for features turned on (or off) by the pinning launch.
+constexpr base::FeatureState kEnabledByPinningLaunch =
+    kIsPinningLaunched ? base::FEATURE_ENABLED_BY_DEFAULT
+                       : base::FEATURE_DISABLED_BY_DEFAULT;
+constexpr base::FeatureState kDisabledByPinningLaunch =
+    kIsPinningLaunched ? base::FEATURE_DISABLED_BY_DEFAULT
+                       : base::FEATURE_ENABLED_BY_DEFAULT;
 
 }  // namespace
 
@@ -102,13 +119,17 @@ BASE_FEATURE(kContextualTasksSidePanel,
 #endif
 );
 
-// Aligns the contextual tasks side panel to the right hand side by default.
-BASE_FEATURE(kContextualTasksSidePanelDefaultRight,
+// Aligns the contextual tasks side panel height with the primary web contents
+// below the browser toolbar.
+BASE_FEATURE(kContextualTasksSidePanelContentHeight,
              base::FEATURE_DISABLED_BY_DEFAULT);
+
+// Aligns the contextual tasks side panel to the right hand side by default.
+BASE_FEATURE(kContextualTasksSidePanelDefaultRight, kEnabledByPinningLaunch);
 
 // Enables the branded entry point for contextual tasks.
 BASE_FEATURE(kContextualTasksEphemeralBrandedEntryPoint,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+             kEnabledByPinningLaunch);
 
 // Enables updated entry points for contextual tasks.
 BASE_FEATURE(kContextualTasksUpdatedEntryPoints,
@@ -122,16 +143,14 @@ BASE_FEATURE(kContextualTasksExtraOauthScopes,
 BASE_FEATURE(kContextualTasksDriveOAuthScope, base::FEATURE_ENABLED_BY_DEFAULT);
 
 // Enables the pin button in the toolbar for contextual tasks.
-BASE_FEATURE(kEnableContextualTasksPinButtonInToolbar,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kEnableContextualTasksPinButtonInToolbar, kEnabledByPinningLaunch);
 
 // Enables the pin button in the side panel header when viewing the SRP.
-BASE_FEATURE(kEnableContextualTasksPinButtonOnSrp,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kEnableContextualTasksPinButtonOnSrp, kEnabledByPinningLaunch);
 
 // Enables V2 pinning behavior that consolidates the pinning and ephemeral
 // toolbar buttons for the new right-hand Search in Chrome (SiC) side panel.
-BASE_FEATURE(kContextualTasksPinningV2, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kContextualTasksPinningV2, kEnabledByPinningLaunch);
 
 // Routes the unpinned Contextual Tasks ephemeral toolbar button through
 // PinnedToolbarActions::ShowActionEphemerallyInToolbar in Pinning V2.
@@ -142,13 +161,13 @@ BASE_FEATURE(kContextualTasksEphemeralPinButtonRefactor,
 // pinned contextual tasks toolbar button when the active tab has an ongoing
 // thread/session.
 BASE_FEATURE(kContextualTasksPinnedButtonActiveIndicator,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+             kEnabledByPinningLaunch);
 
 const base::FeatureParam<bool>
     kContextualTasksPinnedButtonContextMenuCloseSidePanel(
         &kContextualTasksPinnedButtonActiveIndicator,
         "ContextualTasksPinnedButtonContextMenuCloseSidePanel",
-        false);
+        kIsPinningLaunched);
 
 bool ShouldShowCloseSidePanelInPinnedButtonContextMenu() {
   return IsContextualTasksPinnedButtonActiveIndicatorEnabled() &&
@@ -159,7 +178,7 @@ const base::FeatureParam<bool>
     kContextualTasksPinnedButtonActiveIndicatorCircleHighlight(
         &kContextualTasksPinnedButtonActiveIndicator,
         "ContextualTasksPinnedButtonActiveIndicatorCircleHighlight",
-        false);
+        kIsPinningLaunched);
 // Keeps the ephemeral contextual tasks button visible even when the permanent
 // button is pinned in the toolbar.
 BASE_FEATURE(kEphemeralPinningVisibleWhenPermanentlyPinned,
@@ -168,7 +187,7 @@ BASE_FEATURE(kEphemeralPinningVisibleWhenPermanentlyPinned,
 // Enables a context menu on the ephemeral contextual tasks toolbar button to
 // remove it from the toolbar.
 BASE_FEATURE(kContextualTasksEphemeralButtonContextMenu,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+             kEnabledByPinningLaunch);
 
 const base::FeatureParam<bool>
     kContextualTasksEphemeralButtonContextMenuCloseSidePanel(
@@ -190,7 +209,8 @@ const base::FeatureParam<EphemeralButtonContextMenuOption>
     kContextualTasksEphemeralButtonContextMenuOption(
         &kContextualTasksEphemeralButtonContextMenu,
         "ContextualTasksEphemeralButtonContextMenuOption",
-        EphemeralButtonContextMenuOption::kHideSidePanel,
+        kIsPinningLaunched ? EphemeralButtonContextMenuOption::kCloseSidePanel
+                           : EphemeralButtonContextMenuOption::kHideSidePanel,
         &kContextualTasksEphemeralButtonContextMenuOptions);
 
 EphemeralButtonContextMenuOption GetEphemeralButtonContextMenuOption() {
@@ -212,7 +232,7 @@ EphemeralButtonContextMenuOption GetEphemeralButtonContextMenuOption() {
 // disassociates its task after a configurable period of inactivity (in
 // minutes). Defaults to 120 minutes (2 hours).
 BASE_FEATURE(kContextualTasksEphemeralButtonAutoDismiss,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+             kEnabledByPinningLaunch);
 
 const base::FeatureParam<int>
     kContextualTasksEphemeralButtonAutoDismissTimeMinutes(
@@ -234,8 +254,7 @@ int GetContextualTasksEphemeralButtonAutoDismissTimeMinutes() {
 
 // Unifies the logo (Spark, Super G, or Gray Super G) used for both the SIC
 // (Contextual Tasks) permanent toolbar pin button and ephemeral toolbar button.
-BASE_FEATURE(kContextualTasksUnifyPinButtonLogos,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kContextualTasksUnifyPinButtonLogos, kEnabledByPinningLaunch);
 
 constexpr base::FeatureParam<UnifyPinButtonLogoOption>::Option
     kContextualTasksUnifyPinButtonLogoOptions[] = {
@@ -271,8 +290,7 @@ bool ShouldUseGraySuperGIconForPinButtons() {
 
 // Replaces "Google Search AI Mode" across Contextual Tasks pinning, tooltips,
 // IPH, and tutorial strings with the selected string variant.
-BASE_FEATURE(kContextualTasksPinningStringVariants,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kContextualTasksPinningStringVariants, kEnabledByPinningLaunch);
 
 // LINT.IfChange(PinningStringVariant)
 constexpr base::FeatureParam<PinningStringVariant>::Option
@@ -293,7 +311,8 @@ constexpr base::FeatureParam<PinningStringVariant>
     kContextualTasksPinningStringVariant(
         &kContextualTasksPinningStringVariants,
         "ContextualTasksPinningStringVariant",
-        PinningStringVariant::kAiMode,
+        kIsPinningLaunched ? PinningStringVariant::kInChrome
+                           : PinningStringVariant::kAiMode,
         &kContextualTasksPinningStringVariantOptions);
 
 PinningStringVariant GetContextualTasksPinningStringVariant() {
@@ -354,6 +373,9 @@ BASE_FEATURE(kEnableNotifyZeroStateRenderedCapability,
 BASE_FEATURE(kContextualTasksSendFullVersionListEnabled,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
+BASE_FEATURE(kContextualTasksStripAuthHeaderOnRedirect,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
 BASE_FEATURE(kContextualTasksUrlRedirectToAimUrl,
              base::FEATURE_DISABLED_BY_DEFAULT);
 
@@ -371,10 +393,9 @@ BASE_FEATURE(kContextualTasksComposeboxJumpFix,
 // Enables the use of a rounded clip-path for the composebox.
 BASE_FEATURE(kContextualTasksRoundedClipPath, base::FEATURE_ENABLED_BY_DEFAULT);
 
-// Hides the the 3-dot (overflow) menu when viewing an AI page in the side
+// Hides the 3-dot (overflow) menu when viewing an AI page in the side
 // panel. The menu is still shown for lens flows.
-BASE_FEATURE(kContextualTasksHideMenuOnAiPage,
-             base::FEATURE_ENABLED_BY_DEFAULT);
+BASE_FEATURE(kContextualTasksHideMenuOnAiPage, kDisabledByPinningLaunch);
 
 BASE_FEATURE(kContextualTasksUnboundedMenu, base::FEATURE_DISABLED_BY_DEFAULT);
 
@@ -488,13 +509,7 @@ size_t GetABASearchJourneysMinWordsWithoutHint() {
 }
 
 BASE_FEATURE(kContextualTasksEnableSpatialModelToolbarLayout,
-             base::FEATURE_DISABLED_BY_DEFAULT);
-
-BASE_FEATURE(kContextualSearchContextualCuesHandleEdu,
-             base::FEATURE_DISABLED_BY_DEFAULT);
-
-BASE_FEATURE(kContextualSearchContextualCuesHandleShopping,
-             base::FEATURE_DISABLED_BY_DEFAULT);
+             kEnabledByPinningLaunch);
 
 BASE_FEATURE(kContextualTasksRearchitecture, base::FEATURE_DISABLED_BY_DEFAULT);
 
@@ -503,6 +518,9 @@ BASE_FEATURE(kContextualTasksSidePanelRearchitecture,
 
 BASE_FEATURE(kContextualTasksSidePanelRearchitectureExpandToFullTab,
              base::FEATURE_DISABLED_BY_DEFAULT);
+
+BASE_FEATURE(kContextualTasksSidePanelAllowWindowOpen,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 BASE_FEATURE(kContextualTasksEnableStickyConversation,
              base::FEATURE_DISABLED_BY_DEFAULT);
@@ -855,15 +873,31 @@ const base::FeatureParam<std::string> kContextualTasksSignInDomains{
     &kContextualTasks, "contextual-tasks-sign-in-domains",
     "login.corp.google.com"};
 
+namespace {
+
+// Enum denoting which entry point can show when enabled.
+enum class EntryPointOption {
+  kNoEntryPoint,
+  kToolbarEphemeralBranded,
+};
+
 constexpr base::FeatureParam<EntryPointOption>::Option kEntryPointOptions[] = {
     {EntryPointOption::kNoEntryPoint, "no-entry-point"},
     {EntryPointOption::kToolbarEphemeralBranded, "toolbar-ephemeral-branded"}};
 
+// Controls whether the contextual task page action should show. Kept private
+// to this file because a disabled feature's param still reports its default
+// value; callers must use
+// `IsContextualTasksEphemeralBrandedEntryPointEnabled()`, which also checks
+// the feature state.
 const base::FeatureParam<EntryPointOption> kShowEntryPoint(
     &kContextualTasksEphemeralBrandedEntryPoint,
     "ContextualTasksEntryPoint",
-    EntryPointOption::kNoEntryPoint,
+    kIsPinningLaunched ? EntryPointOption::kToolbarEphemeralBranded
+                       : EntryPointOption::kNoEntryPoint,
     &kEntryPointOptions);
+
+}  // namespace
 
 const base::FeatureParam<bool> kEnableRightHandContextualTasksEphemeralButton{
     &kContextualTasksEphemeralBrandedEntryPoint,
@@ -872,7 +906,7 @@ const base::FeatureParam<bool> kEnableRightHandContextualTasksEphemeralButton{
 BASE_FEATURE_PARAM(bool,
                    kEnableCircularEphemeralButtonNextToBatterySaver,
                    &kContextualTasksEphemeralBrandedEntryPoint,
-                   false);
+                   kIsPinningLaunched);
 
 constexpr base::FeatureParam<ExpandButtonOption>::Option kExpandButtonOption[] =
     {{ExpandButtonOption::kSidePanelExpandButton, "side-panel-expand-button"},
@@ -1101,8 +1135,16 @@ bool IsEphemeralPinningVisibleWhenPermanentlyPinnedEnabled() {
          !IsContextualTasksEphemeralPinButtonRefactorEnabled();
 }
 
+bool IsContextualTasksEphemeralBrandedEntryPointEnabled() {
+  // A disabled feature's params still report their default values, so the
+  // feature state has to be checked explicitly for it to work as a killswitch.
+  return base::FeatureList::IsEnabled(
+             kContextualTasksEphemeralBrandedEntryPoint) &&
+         kShowEntryPoint.Get() == EntryPointOption::kToolbarEphemeralBranded;
+}
+
 bool IsContextualTasksEphemeralEntryPointEnabled() {
-  return kShowEntryPoint.Get() == EntryPointOption::kToolbarEphemeralBranded ||
+  return IsContextualTasksEphemeralBrandedEntryPointEnabled() ||
          IsContextualTasksEphemeralPinButtonRefactorEnabled();
 }
 
@@ -1198,10 +1240,15 @@ void SetForcedEmbeddedPageHostOverride(
   GetForcedEmbeddedPageHostOverride() = std::move(host_override);
 }
 
+bool IsValidForcedEmbeddedPageParam(std::string_view key,
+                                    std::string_view value) {
+  // LINT.IfChange(ForcedParamValidation)
+  return !key.empty() && key.find('\'') == std::string_view::npos &&
+         !HasAsciiControlChar(key) && !HasAsciiControlChar(value);
+  // LINT.ThenChange(//chrome/browser/resources/contextual_tasks/internals/app.ts:ForcedParamValidation)
+}
+
 const base::flat_map<std::string, std::string>& GetForcedEmbeddedPageParams() {
-  if (GetForcedEmbeddedPageParamsOverride().has_value()) {
-    return *GetForcedEmbeddedPageParamsOverride();
-  }
   CachedForcedEmbeddedPageParams& cache = GetCachedForcedEmbeddedPageParams();
   std::string raw_params = kContextualTasksForcedEmbeddedPageParams.Get();
   if (raw_params != cache.raw_params) {
@@ -1209,14 +1256,6 @@ const base::flat_map<std::string, std::string>& GetForcedEmbeddedPageParams() {
     cache.raw_params = std::move(raw_params);
   }
   return cache.parsed_params;
-}
-
-void SetForcedEmbeddedPageParamsOverride(
-    std::optional<base::flat_map<std::string, std::string>> params) {
-  if (params.has_value()) {
-    params->erase("");
-  }
-  GetForcedEmbeddedPageParamsOverride() = std::move(params);
 }
 
 std::vector<std::string> GetContextualTasksSignInDomains() {
@@ -1369,6 +1408,11 @@ bool IsContextualTasksSidePanelRearchitectureExpandToFullTabEnabled() {
   return IsContextualTasksSidePanelRearchitectureEnabled() &&
          base::FeatureList::IsEnabled(
              kContextualTasksSidePanelRearchitectureExpandToFullTab);
+}
+
+bool IsContextualTasksSidePanelAllowWindowOpenEnabled() {
+  return IsContextualTasksSidePanelRearchitectureEnabled() &&
+         base::FeatureList::IsEnabled(kContextualTasksSidePanelAllowWindowOpen);
 }
 
 bool IsContextualTasksClobberActiveTabEnabled() {

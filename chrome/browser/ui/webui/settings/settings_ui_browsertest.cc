@@ -8,6 +8,7 @@
 
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/test/with_feature_override.h"
 #include "build/build_config.h"
 #include "chrome/browser/glic/glic_enums.h"
 #include "chrome/browser/glic/glic_pref_names.h"
@@ -34,7 +35,6 @@
 #include "components/autofill/core/common/autofill_payments_features.h"
 #include "components/prefs/pref_service.h"
 #include "components/sync/base/command_line_switches.h"
-#include "components/sync/base/features.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui.h"
 #include "content/public/browser/web_ui_controller.h"
@@ -92,23 +92,11 @@ IN_PROC_BROWSER_TEST_F(SettingsUITest, TriggerHappinessTrackingSurveys) {
 // Test fixture for testing the kDisableSync flag.
 class SettingsUITestDisableSync : public SettingsUITest {
  public:
-  SettingsUITestDisableSync() {
-    std::vector<base::test::FeatureRef> enabled_features;
-#if !BUILDFLAG(IS_CHROMEOS)
-    enabled_features.push_back(syncer::kUnoPhase2FollowUp);
-#endif
-    scoped_feature_list_.InitWithFeatures(enabled_features,
-                                          /*disabled_features=*/{});
-  }
-
   void SetUp() override {
     // Append the switch *before* the profile is built.
     base::CommandLine::ForCurrentProcess()->AppendSwitch(syncer::kDisableSync);
     SettingsUITest::SetUp();
   }
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 // Regression test for crbug.com/484893496 and crbug.com/578427565.
@@ -574,3 +562,36 @@ IN_PROC_BROWSER_TEST_F(SettingsUISearchTest, OneHandlerPerFactoryConnection) {
   EXPECT_EQ("CreateSettingsSearchHandler called more than once.",
             bad_message_observer.WaitForBadMessage());
 }
+
+class SettingsUIAgentsTest : public base::test::WithFeatureOverride,
+                             public SettingsUITest {
+ public:
+  SettingsUIAgentsTest() : base::test::WithFeatureOverride(features::kAgents) {}
+};
+
+IN_PROC_BROWSER_TEST_P(SettingsUIAgentsTest, ShowAgentsSettingsGating) {
+  ASSERT_TRUE(NavigateToURL(browser(), GURL(chrome::kChromeUISettingsURL)));
+  content::WebContents* web_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+  EXPECT_EQ(IsParamFeatureEnabled(),
+            content::EvalJs(
+                web_contents,
+                "import('chrome://resources/js/load_time_data.js').then(m => "
+                "m.loadTimeData.getBoolean('showAgentsSettings'))")
+                .ExtractBool());
+
+#if !BUILDFLAG(IS_CHROMEOS)
+  BrowserWindowInterface* guest_browser = CreateGuestBrowser();
+  ASSERT_TRUE(NavigateToURL(guest_browser, GURL(chrome::kChromeUISettingsURL)));
+  content::WebContents* guest_web_contents =
+      guest_browser->GetTabStripModel()->GetActiveWebContents();
+  EXPECT_FALSE(
+      content::EvalJs(
+          guest_web_contents,
+          "import('chrome://resources/js/load_time_data.js').then(m => "
+          "m.loadTimeData.getBoolean('showAgentsSettings'))")
+          .ExtractBool());
+#endif  // !BUILDFLAG(IS_CHROMEOS)
+}
+
+INSTANTIATE_FEATURE_OVERRIDE_TEST_SUITE(SettingsUIAgentsTest);

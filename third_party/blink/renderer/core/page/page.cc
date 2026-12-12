@@ -301,6 +301,7 @@ Page::Page(base::PassKey<Page>,
       inspector_device_scale_factor_override_(1),
       lifecycle_state_(mojom::blink::PageLifecycleState::New()),
       is_ordinary_(is_ordinary),
+      does_composite_(chrome_client_->DoesComposite()),
       is_cursor_visible_(true),
       subframe_count_(0),
       next_related_page_(this),
@@ -404,8 +405,9 @@ ViewportDescription Page::GetViewportDescription() const {
 }
 
 ScrollingCoordinator* Page::GetScrollingCoordinator() {
-  if (!scrolling_coordinator_ && settings_->GetAcceleratedCompositingEnabled())
+  if (!scrolling_coordinator_ && DoesComposite()) {
     scrolling_coordinator_ = MakeGarbageCollected<ScrollingCoordinator>(this);
+  }
 
   return scrolling_coordinator_.Get();
 }
@@ -604,15 +606,10 @@ void Page::PlatformColorsChanged() {
 }
 
 void Page::ColorSchemeChanged() {
-  for (const Page* page : AllPages())
-    for (Frame* frame = page->MainFrame(); frame;
-         frame = frame->Tree().TraverseNext()) {
-      if (auto* local_frame = DynamicTo<LocalFrame>(frame)) {
-        if (Document* document = local_frame->GetDocument()) {
-          document->ColorSchemeChanged();
-        }
-      }
-    }
+  for (const Page* page : AllPages()) {
+    page->ForEachActiveDocument(
+        [](Document& document) { document.ColorSchemeChanged(); });
+  }
 }
 
 void Page::EmulateForcedColors(bool is_dark_theme) {
@@ -694,22 +691,14 @@ const ui::ColorProvider* Page::GetColorProviderForPainting(
 }
 
 void Page::InitialStyleChanged() {
-  for (Frame* frame = MainFrame(); frame;
-       frame = frame->Tree().TraverseNext()) {
-    auto* local_frame = DynamicTo<LocalFrame>(frame);
-    if (!local_frame)
-      continue;
-    local_frame->GetDocument()->GetStyleEngine().InitialStyleChanged();
-  }
+  ForEachActiveDocument([](Document& document) {
+    document.GetStyleEngine().InitialStyleChanged();
+  });
 }
 
 void Page::UAStyleChanged() {
-  for (Frame* frame = MainFrame(); frame;
-       frame = frame->Tree().TraverseNext()) {
-    if (auto* local_frame = DynamicTo<LocalFrame>(frame)) {
-      local_frame->GetDocument()->GetStyleEngine().UAStyleChanged();
-    }
-  }
+  ForEachActiveDocument(
+      [](Document& document) { document.GetStyleEngine().UAStyleChanged(); });
 }
 
 PluginData* Page::GetPluginData() {
@@ -1048,71 +1037,52 @@ void Page::SettingsChanged(ChangeType change_type) {
       }
       break;
     case ChangeType::kDNSPrefetching:
-      for (Frame* frame = MainFrame(); frame;
-           frame = frame->Tree().TraverseNext()) {
-        if (auto* local_frame = DynamicTo<LocalFrame>(frame))
-          local_frame->GetDocument()->InitDNSPrefetch();
-      }
+      ForEachActiveDocument(
+          [](Document& document) { document.InitDNSPrefetch(); });
       break;
     case ChangeType::kImageLoading:
-      for (Frame* frame = MainFrame(); frame;
-           frame = frame->Tree().TraverseNext()) {
-        if (auto* local_frame = DynamicTo<LocalFrame>(frame)) {
-          // Notify the fetcher that the image loading setting has changed,
-          // which may cause previously deferred requests to load.
-          local_frame->GetDocument()->Fetcher()->ReloadImagesIfNotDeferred();
-          local_frame->GetDocument()->Fetcher()->SetAutoLoadImages(
-              GetSettings().GetLoadsImagesAutomatically());
-        }
-      }
+      ForEachActiveDocument([this](Document& document) {
+        // Notify the fetcher that the image loading setting has changed,
+        // which may cause previously deferred requests to load.
+        document.Fetcher()->ReloadImagesIfNotDeferred();
+        document.Fetcher()->SetAutoLoadImages(
+            GetSettings().GetLoadsImagesAutomatically());
+      });
       break;
     case ChangeType::kFontScaleFactor:
-
-      for (Frame* frame = MainFrame(); frame;
-           frame = frame->Tree().TraverseNext()) {
-        LocalFrame* local_frame = DynamicTo<LocalFrame>(frame);
-        if (!local_frame) {
-          continue;
-        }
-        Document* document = local_frame->GetDocument();
-        if (!document || !document->IsActive()) {
-          continue;
-        }
-        document->GetStyleEngine()
+      ForEachActiveDocument([](Document& document) {
+        document.GetStyleEngine()
             .EnsureEnvironmentVariables()
             .UpdatePreferredTextScaleFromDocument();
-        if (document->TextScaleMetaTagPresent()) {
-          document->GetStyleEngine().InitialStyleChanged();
+        if (document.TextScaleMetaTagPresent()) {
+          document.GetStyleEngine().InitialStyleChanged();
         }
-      }
+      });
       break;
     case ChangeType::kFontFamily:
-      for (Frame* frame = MainFrame(); frame;
-           frame = frame->Tree().TraverseNext()) {
-        if (auto* local_frame = DynamicTo<LocalFrame>(frame))
-          local_frame->GetDocument()
-              ->GetStyleEngine()
-              .UpdateGenericFontFamilySettings();
-      }
+      ForEachActiveDocument([](Document& document) {
+        document.GetStyleEngine().UpdateGenericFontFamilySettings();
+      });
       break;
     case ChangeType::kAcceleratedCompositing:
       UpdateAcceleratedCompositingSettings();
       break;
     case ChangeType::kMediaQuery:
-      for (Frame* frame = MainFrame(); frame;
-           frame = frame->Tree().TraverseNext()) {
-        if (auto* local_frame = DynamicTo<LocalFrame>(frame)) {
-          local_frame->GetDocument()->MediaQueryAffectingValueChanged(
-              MediaValueChange::kOther);
-          if (RuntimeEnabledFeatures::WebPreferencesEnabled()) {
-            auto* navigator = local_frame->DomWindow()->navigator();
-            if (auto* preferences =
-                    NavigatorPreferences::preferences(*navigator)) {
-              preferences->PreferenceMaybeChanged();
-            }
+      if (defer_media_query_invalidation_count_ > 0) {
+        ScheduleDeferredMediaQuerySettingsChanged();
+        break;
+      }
+      has_pending_media_query_settings_changed_ = false;
+      ForEachActiveDocument([](Document& document) {
+        document.MediaQueryAffectingValueChanged(MediaValueChange::kOther);
+        if (RuntimeEnabledFeatures::WebPreferencesEnabled()) {
+          auto* navigator = document.domWindow()->navigator();
+          if (auto* preferences =
+                  NavigatorPreferences::preferences(*navigator)) {
+            preferences->PreferenceMaybeChanged();
           }
         }
-      }
+      });
       break;
     case ChangeType::kAccessibilityState:
       if (!MainFrame() || !MainFrame()->IsLocalFrame()) {
@@ -1129,15 +1099,10 @@ void Page::SettingsChanged(ChangeType change_type) {
       break;
     }
     case ChangeType::kTextTrackKindUserPreference:
-      for (Frame* frame = MainFrame(); frame;
-           frame = frame->Tree().TraverseNext()) {
-        if (auto* local_frame = DynamicTo<LocalFrame>(frame)) {
-          Document* doc = local_frame->GetDocument();
-          if (doc)
-            HTMLMediaElement::SetTextTrackKindUserPreferenceForAllMediaElements(
-                doc);
-        }
-      }
+      ForEachActiveDocument([](Document& document) {
+        HTMLMediaElement::SetTextTrackKindUserPreferenceForAllMediaElements(
+            &document);
+      });
       break;
     case ChangeType::kDOMWorlds: {
       if (!GetSettings().GetForceMainWorldInitialization())
@@ -1153,15 +1118,9 @@ void Page::SettingsChanged(ChangeType change_type) {
       break;
     }
     case ChangeType::kMediaControls:
-      for (Frame* frame = MainFrame(); frame;
-           frame = frame->Tree().TraverseNext()) {
-        auto* local_frame = DynamicTo<LocalFrame>(frame);
-        if (!local_frame)
-          continue;
-        Document* doc = local_frame->GetDocument();
-        if (doc)
-          HTMLMediaElement::OnMediaControlsEnabledChange(doc);
-      }
+      ForEachActiveDocument([](Document& document) {
+        HTMLMediaElement::OnMediaControlsEnabledChange(&document);
+      });
       break;
     case ChangeType::kPlugins:
       break;
@@ -1216,15 +1175,10 @@ void Page::SettingsChanged(ChangeType change_type) {
       }
       break;
     }
-    case ChangeType::kVisionDeficiency: {
-      for (Frame* frame = MainFrame(); frame;
-           frame = frame->Tree().TraverseNext()) {
-        if (auto* local_frame = DynamicTo<LocalFrame>(frame)) {
-          local_frame->GetDocument()->VisionDeficiencyChanged();
-        }
-      }
+    case ChangeType::kVisionDeficiency:
+      ForEachActiveDocument(
+          [](Document& document) { document.VisionDeficiencyChanged(); });
       break;
-    }
     case ChangeType::kForcedColors: {
       InvalidatePlatformColors();
       InvalidateColorScheme();
@@ -1240,33 +1194,45 @@ void Page::SettingsChanged(ChangeType change_type) {
   }
 }
 
-void Page::InvalidateColorScheme() {
+void Page::ForEachActiveDocument(
+    base::FunctionRef<void(Document&)> callback) const {
   for (Frame* frame = MainFrame(); frame;
        frame = frame->Tree().TraverseNext()) {
-    if (auto* local_frame = DynamicTo<LocalFrame>(frame)) {
-      local_frame->GetDocument()->ColorSchemeChanged();
-      if (RuntimeEnabledFeatures::WebPreferencesEnabled()) {
-        auto* navigator = local_frame->DomWindow()->navigator();
-        if (auto* preferences = NavigatorPreferences::preferences(*navigator)) {
-          preferences->PreferenceMaybeChanged();
-        }
-      }
+    auto* local_frame = DynamicTo<LocalFrame>(frame);
+    if (!local_frame) {
+      continue;
     }
+    // Settings and other page-wide changes can be dispatched while a frame is
+    // being detached, after its document was already shut down.
+    Document* document = local_frame->GetDocument();
+    if (!document || !document->IsActive()) {
+      continue;
+    }
+    callback(*document);
   }
 }
 
-void Page::InvalidatePlatformColors() {
-  for (Frame* frame = MainFrame(); frame;
-       frame = frame->Tree().TraverseNext()) {
-    if (auto* local_frame = DynamicTo<LocalFrame>(frame)) {
-      local_frame->GetDocument()->PlatformColorsChanged();
-      if (!::features::IsThemeChangeOptimizationV2Enabled()) {
-        if (LayoutView* view = local_frame->ContentLayoutObject()) {
-          view->InvalidatePaintForViewAndDescendants();
-        }
+void Page::InvalidateColorScheme() {
+  ForEachActiveDocument([](Document& document) {
+    document.ColorSchemeChanged();
+    if (RuntimeEnabledFeatures::WebPreferencesEnabled()) {
+      auto* navigator = document.domWindow()->navigator();
+      if (auto* preferences = NavigatorPreferences::preferences(*navigator)) {
+        preferences->PreferenceMaybeChanged();
       }
     }
-  }
+  });
+}
+
+void Page::InvalidatePlatformColors() {
+  ForEachActiveDocument([](Document& document) {
+    document.PlatformColorsChanged();
+    if (!::features::IsThemeChangeOptimizationV2Enabled()) {
+      if (LayoutView* view = document.GetLayoutView()) {
+        view->InvalidatePaintForViewAndDescendants();
+      }
+    }
+  });
 }
 
 void Page::InvalidatePaint() {
@@ -1440,11 +1406,42 @@ void Page::WillBeDestroyed() {
   page_visibility_observer_set_.clear();
 
   page_scheduler_ = nullptr;
+  has_pending_media_query_settings_changed_ = false;
 
   if (close_task_handler_) {
     close_task_handler_->SetPage(nullptr);
     close_task_handler_ = nullptr;
   }
+}
+
+Page::ScopedDeferMediaQueryInvalidation::ScopedDeferMediaQueryInvalidation(
+    Page& page)
+    : page_(page) {
+  ++page_.defer_media_query_invalidation_count_;
+}
+
+Page::ScopedDeferMediaQueryInvalidation::~ScopedDeferMediaQueryInvalidation() {
+  CHECK_GT(page_.defer_media_query_invalidation_count_, 0);
+  --page_.defer_media_query_invalidation_count_;
+}
+
+void Page::ScheduleDeferredMediaQuerySettingsChanged() {
+  if (has_pending_media_query_settings_changed_ || !MainFrame() ||
+      !GetPageScheduler()) {
+    return;
+  }
+  has_pending_media_query_settings_changed_ = true;
+  GetPageScheduler()->GetAgentGroupScheduler().DefaultTaskRunner()->PostTask(
+      FROM_HERE, BindOnce(&Page::FlushDeferredMediaQuerySettingsChanged,
+                          WrapWeakPersistent(this)));
+}
+
+void Page::FlushDeferredMediaQuerySettingsChanged() {
+  if (!has_pending_media_query_settings_changed_ ||
+      defer_media_query_invalidation_count_ > 0) {
+    return;
+  }
+  SettingsChanged(ChangeType::kMediaQuery);
 }
 
 ScrollbarTheme& Page::GetScrollbarTheme() const {

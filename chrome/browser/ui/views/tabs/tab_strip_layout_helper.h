@@ -103,6 +103,9 @@ class TabStripLayoutHelper {
   // `group_headers`. Returns the total width occupied by the new ideal bounds.
   int UpdateIdealBounds(int available_width);
 
+  // Clears all tracked tab slots and cached group header bounds.
+  void Clear();
+
  private:
   struct TabSlot;
 
@@ -148,7 +151,7 @@ class TabStripLayoutHelper {
   bool SlotIsCollapsedTab(int i) const;
 
   // The owning TabContainer's controller.
-  const raw_ref<const TabContainerController, DanglingUntriaged> controller_;
+  const raw_ref<const TabContainerController> controller_;
 
   // Callback to get the necessary View objects from the owning tabstrip.
   GetTabsCallback get_tabs_callback_;

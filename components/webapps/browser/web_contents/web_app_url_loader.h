@@ -6,6 +6,7 @@
 #define COMPONENTS_WEBAPPS_BROWSER_WEB_CONTENTS_WEB_APP_URL_LOADER_H_
 
 #include <iosfwd>
+#include <memory>
 
 #include "base/functional/callback_forward.h"
 #include "base/memory/weak_ptr.h"
@@ -15,7 +16,9 @@
 class GURL;
 
 namespace content {
+class BrowserContext;
 class NavigationThrottleRegistry;
+class Page;
 class WebContents;
 }  // namespace content
 
@@ -42,7 +45,20 @@ enum class WebAppUrlLoaderResult {
 
 std::ostream& operator<<(std::ostream& os, WebAppUrlLoaderResult result);
 
-// Callback-based wrapper around NavigationController::LoadUrl.
+// Loads URLs into a `WebContents` with three navigation controls:
+// - `PrepareForLoad()`: Resets the `WebContents` to a clean, opaque-origin
+//   `about:blank` page (no-oping if already prepared). `LoadUrl()` runs
+//   this first and propagates failures.
+// - `MaybeCreateAndAddNavigationThrottle()`: Enforces `UrlComparison` redirect
+//   scope during active loads for cross-document primary and prerendered
+//   main-frame navigations.
+// - `CreateBackgroundWebContents()` / `EnablePersistentNavigationPolicy()`:
+//   Opt-in policy for delegate-free background `WebContents`, gated by
+//   `features::kWebAppSharedWebContentsNavigationThrottle`, that blocks
+//   cross-document main-frame navigations and popups outside active loads.
+//   Prefer `CreateBackgroundWebContents()` for new background `WebContents` so
+//   the first `PrepareForLoad()` call also reuses the initial
+//   `BrowsingInstance`.
 class WebAppUrlLoader {
  public:
   // How to compare resolved URL against the given URL for the purpose of
@@ -84,23 +100,70 @@ class WebAppUrlLoader {
       ResultCallback callback);
 
   // Registers a NavigationThrottle on `registry` if `registry`'s
-  // NavigationHandle is currently undergoing a WebAppUrlLoader load. This
-  // ensures redirects are constrained according to `UrlComparison` before
-  // network requests are sent.
+  // NavigationHandle is currently undergoing a WebAppUrlLoader load or targets
+  // the main frame of a WebContents with persistent navigation policy enabled.
+  // This ensures out-of-scope redirects and cross-document primary or
+  // prerendered main-frame navigations without an active load are constrained
+  // before network requests or commits occur.
   static void MaybeCreateAndAddNavigationThrottle(
       content::NavigationThrottleRegistry& registry);
 
+  // Creates a delegate-free background `WebContents` (`browser_context` must
+  // be non-null) with `EnablePersistentNavigationPolicy()` enabled.
+  //
+  // Production callers creating a background `WebContents` should use this
+  // factory instead of calling `EnablePersistentNavigationPolicy()` directly,
+  // and must keep the returned `WebContents` delegate-free (attaching a
+  // delegate triggers the `CHECK` in `HasPersistentNavigationPolicy()`) and
+  // avoid sharing its initial `SiteInstance`.
+  //
+  // Marks the initial blank page so the first `PrepareForLoad()` call reuses
+  // the initial `BrowsingInstance` instead of creating an unnecessary
+  // speculative `RenderFrameHost`, provided the page is still untouched (no
+  // prior navigation, pending load, opener, live frame, prior renderer
+  // exit/crash, other active related `WebContents`, or delegate attached in
+  // embedders without `MaybeCreateAndAddNavigationThrottle()`).
+  static std::unique_ptr<content::WebContents> CreateBackgroundWebContents(
+      content::BrowserContext* browser_context);
+
+  // Enables the persistent navigation policy described in the class comment on
+  // `web_contents` (must be non-null and have no `WebContentsDelegate`, as with
+  // shared background `WebContents`). Unlike `CreateBackgroundWebContents()`,
+  // this does not mark the initial blank page as fresh, so it is intended for
+  // tests or pre-existing delegate-free `WebContents`. Enforcement is gated by
+  // `features::kWebAppSharedWebContentsNavigationThrottle`; the delegate-free
+  // CHECK always runs on tagged `WebContents`.
+  static void EnablePersistentNavigationPolicy(
+      content::WebContents* web_contents);
+
+  // Returns true if `web_contents` has the persistent navigation policy
+  // attached and the policy feature is enabled. CHECK-fails if a tagged
+  // `web_contents` has a `WebContentsDelegate`.
+  static bool HasPersistentNavigationPolicy(content::WebContents* web_contents);
+
   // Used by LoadUrl() to put `web_contents` into a clean state, will noop if
   // called redundantly. Useful for other uses of `web_contents` e.g.
-  // downloading icons.
+  // downloading icons. Invokes `complete` with the load result.
   virtual void PrepareForLoad(content::WebContents* web_contents,
-                              base::OnceClosure complete);
+                              ResultCallback complete);
 
  private:
+  void RunPrepareForLoadNoOp(base::WeakPtr<content::WebContents> web_contents,
+                             base::WeakPtr<content::Page> expected_page,
+                             ResultCallback complete);
+
+  void OnLoadUrlPrepared(
+      content::NavigationController::LoadURLParams load_url_params,
+      base::WeakPtr<content::WebContents> web_contents,
+      UrlComparison url_comparison,
+      ResultCallback callback,
+      Result prepare_result);
+
   void LoadUrlInternal(
       content::NavigationController::LoadURLParams load_url_params,
       base::WeakPtr<content::WebContents> web_contents,
       UrlComparison url_comparison,
+      bool is_about_blank_reset,
       ResultCallback callback);
 
   // Callers assume that destroying this object will avoid any callback given to

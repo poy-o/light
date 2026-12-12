@@ -21,6 +21,7 @@
 #include "base/memory/safe_ref.h"
 #include "base/memory/weak_ptr.h"
 #include "base/sequence_checker.h"
+#include "base/timer/timer.h"
 #include "base/types/id_type.h"
 #include "base/types/optional_ref.h"
 #include "base/types/pass_key.h"
@@ -275,6 +276,7 @@ class ExecutionEngine : public ToolDelegate,
       const std::string& verification_code,
       const std::string& sender_address,
       GmailOtpConfirmationCallback callback) override;
+  bool CanInterruptForFocus() const override;
   void InterruptFromTool() override;
   void InterruptFromTool(bool retain_user_control) override;
   void UninterruptFromTool() override;
@@ -287,8 +289,11 @@ class ExecutionEngine : public ToolDelegate,
   void RemoveActorSurface(ActorSurfaceHandle actor_surface_handle) override;
   base::WeakPtr<actor_login::ActionSequenceDelegate> GetActionSequenceDelegate()
       override;
+  BeginDeferredActionCompletionCallback
+  GetBeginDeferredActionCompletionCallback() override;
   void OnActionTargetFrameResolved(
       content::RenderFrameHost& target_frame) override;
+  bool SupportsOffscreenTabCreation() const override;
 
   // actor_login::ActionSequenceDelegate:
   base::CallbackListSubscription RegisterActionSequenceEnded(
@@ -414,6 +419,9 @@ class ExecutionEngine : public ToolDelegate,
       std::vector<InterceptedJavaScriptDialog> javascript_dialogs);
   void FinishedUiPostInvoke(ToolResultWithLatencyInfo execute_result,
                             mojom::ActionResultPtr ui_result);
+  // Reports the completed request and starts the next one after the
+  // `kActorBundleInterActionDelay` between bundled requests.
+  void FinishedInterActionDelay(ToolResultWithLatencyInfo execute_result);
 
   ExecutionEngineDispatcher& CurrentDispatcher();
   const ExecutionEngineDispatcher& CurrentDispatcher() const;
@@ -423,11 +431,11 @@ class ExecutionEngine : public ToolDelegate,
   // Starts the next ToolRequest by calling SafetyChecksForExecutingTool(). Must
   // only be called if there is a next ToolRequest.
   void StartExecutingNewRequest();
-  // Records Action.ResultCode.AfterSkippedWait for the in-progress ToolRequest
+  // Records the per-action result metrics for the in-progress ToolRequest:
+  // Action.ResultCode.PerAction always, and Action.ResultCode.AfterSkippedWait
   // if it started while a skipped stabilization wait was pending. Called
   // wherever a ToolRequest's result is reported to the dispatcher.
-  void MaybeRecordActionResultCodeAfterSkippedWait(
-      const ToolResult& tool_result);
+  void RecordToolRequestResultMetrics(const ToolResult& tool_result);
   void ReportResultAndStartNext(
       ToolResult tool_result,
       std::vector<InterceptedJavaScriptDialog> javascript_dialogs = {});
@@ -462,18 +470,21 @@ class ExecutionEngine : public ToolDelegate,
   std::vector<InterceptedJavaScriptDialog> TakeInterceptedJavaScriptDialogs(
       const ToolRequest& request);
 
-  // Returns the deferred observation config and bundle-continuation predicate
+  // Returns the deferred observation config and bundle-continuation callback
   // for the currently executing ToolRequest when `kActorStabilizeOncePerBundle`
-  // is enabled and the next queued ToolRequest can reuse the same observation
-  // delayer; returns `std::nullopt` if the current ToolRequest must wait
+  // is enabled, it can start or extend a bundle and another ToolRequest is
+  // queued; returns `std::nullopt` if the current ToolRequest must wait
   // immediately.
   std::optional<ToolController::DeferredObservation> GetDeferredObservation()
       const;
-  // Returns whether the next queued tool request continues the observation
-  // bundle for the given actor surface and target document.
-  bool CanDeferObservationToNextRequest(
+  // Returns why the next queued tool request can't continue the observation
+  // bundle for the given actor surface and target document, or `std::nullopt`
+  // if it can. Returns `invoke_boundary_reason`, the reason found when the tool
+  // was invoked, if set.
+  std::optional<ActorBundleBoundaryReason> GetNextRequestBundleBoundaryReason(
       ActorSurfaceHandle actor_surface,
-      content::WeakDocumentPtr target_document) const;
+      content::WeakDocumentPtr target_document,
+      std::optional<ActorBundleBoundaryReason> invoke_boundary_reason) const;
 
   void LogNavigationGating(const url::Origin& source,
                            base::optional_ref<const url::Origin> initiator,
@@ -498,6 +509,11 @@ class ExecutionEngine : public ToolDelegate,
   void RunSubframeGatingDryRun(base::WeakPtr<content::WebContents> web_contents,
                                origin_gating::ClientTool tool,
                                std::set<url::Origin> origins);
+
+  DeferredActionCompletionCallback BeginDeferredActionCompletion();
+  void OnDeferredActionCompletionFinished(
+      uint64_t expected_request_id,
+      std::optional<mojom::ActionResultCode> failure_reason);
 
   // Called when the browser detects the actor needs to confirm a
   // client-side-initiated navigation to a novel origin.
@@ -577,6 +593,9 @@ class ExecutionEngine : public ToolDelegate,
   // Act is completed.
   base::stack<std::unique_ptr<ExecutionEngineDispatcher>> dispatchers_;
   std::unique_ptr<ToolRequest> executing_request_;
+  // Monotonically incremented whenever `executing_request_` changes, used to
+  // associate deferred completions with the request that started them.
+  uint64_t executing_request_id_ = 0;
   // Only set after `CompleteActCall` is invoked; needed because async
   // observation deferral there can require re-calling `CompleteActCall` on
   // completion or from cancellation.
@@ -601,6 +620,10 @@ class ExecutionEngine : public ToolDelegate,
   // the bundle was still pending when the in-progress ToolRequest started.
   bool tool_request_started_after_skipped_wait_ = false;
 
+  // Number of ToolRequests in the current `Act()` call, including enqueued
+  // follow-ups.
+  size_t act_action_count_ = 0;
+
   // Manages the registration lifetime of this engine's OriginGatingChecker with
   // the OriginGatingService. Automatically unregisters the checker upon
   // destruction.
@@ -622,9 +645,15 @@ class ExecutionEngine : public ToolDelegate,
 
   base::OnceCallbackList<void(bool /*success*/)> act_sequence_ended_callbacks_;
 
-  // If a tool finishes while the task is in a waiting state, the finish
-  // callback and processing is deferred until the task is resumed.
+  // If a tool finishes while the task is in a waiting state or while async
+  // chooser content analysis is in flight, the finish callback and processing
+  // are deferred until ready.
   base::OnceClosure deferred_finish_tool_invoke_;
+  size_t pending_async_completions_ = 0;
+
+  // Delays starting the next request in a bundle by
+  // `kActorBundleInterActionDelay`.
+  base::OneShotTimer inter_action_delay_timer_;
 
   // Run right after the current tool is invoked.
   base::OnceClosure tool_invoke_callback_for_testing_;

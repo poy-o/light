@@ -88,6 +88,7 @@
 #import "ios/chrome/browser/shared/ui/util/omnibox_util.h"
 #import "ios/chrome/browser/shared/ui/util/rtl_geometry.h"
 #import "ios/chrome/browser/shared/ui/util/uikit_ui_util.h"
+#import "ios/chrome/browser/shared/ui/util/vertical_bar_util.h"
 #import "ios/chrome/browser/sync/model/send_tab_to_self_sync_service_factory.h"
 #import "ios/chrome/browser/sync/model/sync_service_factory.h"
 #import "ios/chrome/browser/tips_notifications/model/utils.h"
@@ -393,6 +394,26 @@ void CollectContextMenuInteractions(
   for (UIView* subview in view.subviews) {
     CollectContextMenuInteractions(subview, interactions);
   }
+}
+
+// Returns the presented view (e.g. popover or sheet) containing `view`, or
+// `view` if it isn't in a presented view controller.
+UIView* PresentedContainerView(UIView* view) {
+  // Find the first view controller in the responder chain which is presented.
+  for (UIResponder* responder = view; responder;
+       responder = responder.nextResponder) {
+    if (![responder isKindOfClass:[UIViewController class]]) {
+      continue;
+    }
+    UIViewController* controller =
+        base::apple::ObjCCastStrict<UIViewController>(responder);
+    if (!controller.presentingViewController) {
+      continue;
+    }
+    UIView* container = controller.presentationController.presentedView;
+    return container.window == view.window ? container : view;
+  }
+  return view;
 }
 
 }  // namespace
@@ -1275,6 +1296,11 @@ void CollectContextMenuInteractions(
   return IsDuoSimulator();
 }
 
++ (BOOL)isDuoFoldedLayout {
+  UIWindow* window = [self keyWindow];
+  return window && IsDuoFoldedLayout(window.traitCollection);
+}
+
 + (BOOL)prepareForSimulatedDuoHingeAngle:(double)angleInDegrees {
   return PrepareForSimulatedDuoHingeAngle(angleInDegrees);
 }
@@ -1924,10 +1950,6 @@ void CollectContextMenuInteractions(
   return base::FeatureList::IsEnabled(kTestFeature);
 }
 
-+ (BOOL)isOverflowMenuHomeCustomizationEntrypointEnabled {
-  return base::FeatureList::IsEnabled(kOverflowMenuHomeCustomizationEntrypoint);
-}
-
 + (BOOL)isFullscreenSmoothScrollingSupported {
   return ios::provider::IsFullscreenSmoothScrollingSupported();
 }
@@ -2391,12 +2413,16 @@ void CollectContextMenuInteractions(
 #pragma mark - UI Utilities
 
 + (id<GREYAction>)actionToReadScreenFrame:(EDORemoteVariable*)outFrame
-                                 safeArea:(EDORemoteVariable*)outSafeArea {
+                                 safeArea:(EDORemoteVariable*)outSafeArea
+                       presentedContainer:(BOOL)presentedContainer {
   return [GREYActionBlock
       actionWithName:@"Read view screen bounds"
          constraints:grey_kindOfClass([UIView class])
         performBlock:^BOOL(id element, __strong NSError** errorOrNil) {
           UIView* view = base::apple::ObjCCastStrict<UIView>(element);
+          if (presentedContainer) {
+            view = PresentedContainerView(view);
+          }
           UIWindow* window = view.window;
           if (!window || !window.screen || CGRectIsEmpty(window.bounds)) {
             if (errorOrNil) {

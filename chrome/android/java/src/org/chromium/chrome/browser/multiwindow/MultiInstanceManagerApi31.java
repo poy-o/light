@@ -38,12 +38,12 @@ import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
-import org.chromium.chrome.browser.IntentHandler;
 import org.chromium.chrome.browser.app.tabmodel.TabModelOrchestrator;
 import org.chromium.chrome.browser.app.tabwindow.TabWindowManagerSingleton;
 import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.incognito.IncognitoUtils;
+import org.chromium.chrome.browser.intents.BrowserIntentUtils;
 import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
 import org.chromium.chrome.browser.multiwindow.MultiInstanceState.MultiInstanceStateObserver;
 import org.chromium.chrome.browser.multiwindow.TabbedStartupWindowPolicyDelegate.StartupMode;
@@ -187,6 +187,9 @@ class MultiInstanceManagerApi31 extends MultiInstanceManagerImpl
             if (tabModelSelector == null) return true;
             Profile profile = tabModelSelector.getCurrentModel().getProfile();
             if (profile != null && IncognitoUtils.isIncognitoModeEnabled(profile)) {
+                if (fromMenu) {
+                    RecordUserAction.record("MobileMenuNewIncognitoWindow");
+                }
                 mMultiInstanceOrchestrator.createNewWindow(
                         mActivity,
                         profile.getOrCreatePrimaryOtrProfile(),
@@ -650,14 +653,14 @@ class MultiInstanceManagerApi31 extends MultiInstanceManagerImpl
         ChromeMultiInstancePersistentStore.clearClosureTime(instanceId);
         ChromeMultiInstancePersistentStore.writeIsRecoverable(instanceId, true);
         installTabModelObserver();
-        Set<Integer> appTaskIds = MultiWindowUtils.getAllAppTaskIds(mActivity);
-        recordInstanceCountHistogram(appTaskIds);
-        recordActivityCountHistogram(appTaskIds);
+        MultiWindowUtils.LiveTaskLookup liveTasks = new MultiWindowUtils.LiveTaskLookup();
+        recordInstanceCountHistogram(liveTasks);
+        recordActivityCountHistogram(liveTasks);
         ActivityManager activityManager =
                 (ActivityManager)
                         ContextUtils.getApplicationContext()
                                 .getSystemService(Context.ACTIVITY_SERVICE);
-        String launchActivityName = ChromeTabbedActivity.MAIN_LAUNCHER_ACTIVITY_NAME;
+        String launchActivityName = BrowserIntentUtils.MAIN_LAUNCHER_ACTIVITY_NAME;
         if (activityManager != null) {
             sState =
                     MultiInstanceState.maybeCreate(
@@ -833,7 +836,7 @@ class MultiInstanceManagerApi31 extends MultiInstanceManagerImpl
         return false;
     }
 
-    private void recordActivityCountHistogram(Set<Integer> appTaskIds) {
+    private void recordActivityCountHistogram(MultiWindowUtils.LiveTaskLookup liveTasks) {
         RecordHistogram.recordExactLinearHistogram(
                 "Android.MultiInstance.NumActivities",
                 MultiWindowUtils.getRunningTabbedActivityCount(),
@@ -843,22 +846,22 @@ class MultiInstanceManagerApi31 extends MultiInstanceManagerImpl
                     "Android.MultiInstance.NumActivities.Incognito",
                     MultiWindowUtils.getInstanceCount(
                             PersistedInstanceType.ACTIVE | PersistedInstanceType.OFF_THE_RECORD,
-                            appTaskIds),
+                            liveTasks),
                     TabWindowManager.MAX_SELECTORS_1000 + 1);
         }
     }
 
-    private void recordInstanceCountHistogram(Set<Integer> appTaskIds) {
+    private void recordInstanceCountHistogram(MultiWindowUtils.LiveTaskLookup liveTasks) {
         RecordHistogram.recordExactLinearHistogram(
                 "Android.MultiInstance.NumInstances",
-                MultiWindowUtils.getInstanceCount(PersistedInstanceType.ANY, appTaskIds),
+                MultiWindowUtils.getInstanceCount(PersistedInstanceType.ANY, liveTasks),
                 TabWindowManager.MAX_SELECTORS_1000 + 1);
 
         if (IncognitoUtils.shouldOpenIncognitoAsWindow()) {
             RecordHistogram.recordExactLinearHistogram(
                     "Android.MultiInstance.NumInstances.Incognito",
                     MultiWindowUtils.getInstanceCount(
-                            PersistedInstanceType.OFF_THE_RECORD, appTaskIds),
+                            PersistedInstanceType.OFF_THE_RECORD, liveTasks),
                     TabWindowManager.MAX_SELECTORS_1000 + 1);
         }
     }
@@ -893,7 +896,7 @@ class MultiInstanceManagerApi31 extends MultiInstanceManagerImpl
                         mActivity, instanceId, /* preferNew= */ false, openAdjacently, source);
         if (IncognitoUtils.shouldOpenIncognitoAsWindow()) {
             intent.putExtra(
-                    IntentHandler.EXTRA_OPEN_NEW_INCOGNITO_WINDOW,
+                    BrowserIntentUtils.EXTRA_OPEN_NEW_INCOGNITO_WINDOW,
                     ChromeMultiInstancePersistentStore.readProfileType(instanceId)
                             == SupportedProfileType.OFF_THE_RECORD);
         }
@@ -912,7 +915,7 @@ class MultiInstanceManagerApi31 extends MultiInstanceManagerImpl
 
     @Override
     public void closeWindows(List<Integer> instanceIds, @CloseWindowAppSource int source) {
-        if (MultiWindowUtils.isNewStartupWindowPolicyEnabled()) {
+        if (MultiWindowUtils.isOnStartupWindowPolicySupported()) {
             Set<Integer> activeInstanceIds =
                     MultiWindowUtils.getPersistedInstanceIds(PersistedInstanceType.ACTIVE);
             if (!activeInstanceIds.isEmpty() && instanceIds.containsAll(activeInstanceIds)) {
@@ -969,13 +972,13 @@ class MultiInstanceManagerApi31 extends MultiInstanceManagerImpl
             assumeNonNull(mTabModelOrchestratorSupplier.get()).cleanupInstance(instanceId);
         } else {
             // Windows closed via keyboard shortcut (ctrl+shift+w) or menu are marked for deletion
-            // only when the new startup window policy is enabled (so they are available on Recent
+            // only when the on-startup window policy is supported (so they are available on Recent
             // Tabs, but excluded from MRU instance ID allocation).
             boolean isShortcutOrMenu =
                     source == CloseWindowAppSource.KEYBOARD_SHORTCUT
                             || source == CloseWindowAppSource.MENU;
             boolean markedForDeletion =
-                    !isShortcutOrMenu || MultiWindowUtils.isNewStartupWindowPolicyEnabled();
+                    !isShortcutOrMenu || MultiWindowUtils.isOnStartupWindowPolicySupported();
             ChromeMultiInstancePersistentStore.writeMarkedForDeletion(
                     instanceId, markedForDeletion);
             ChromeMultiInstancePersistentStore.writeIsRecoverable(instanceId, false);
@@ -1285,10 +1288,10 @@ class MultiInstanceManagerApi31 extends MultiInstanceManagerImpl
         // alive (!isFinishing()), the instance remains active and recoverable.
         if (!mActivity.isFinishing()) return true;
 
-        // SessionStartupPolicy.RESTORE_ALL signifies that the session is terminating in bulk
-        // (e.g. app quit), requiring non-empty instances to be preserved for recovery on next
-        // launch.
-        return MultiWindowUtils.isNewStartupWindowPolicyEnabled()
+        // When the on-startup window policy is supported, SessionStartupPolicy.RESTORE_ALL
+        // signifies that the session is terminating in bulk (e.g. app quit), requiring non-empty
+        // instances to be preserved for recovery on next launch.
+        return MultiWindowUtils.isOnStartupWindowPolicySupported()
                 && ChromeMultiInstancePersistentStore.readSessionStartupPolicy()
                         == SessionStartupPolicy.RESTORE_ALL
                 && !MultiWindowUtils.hasNoNormalTabs(instanceId);

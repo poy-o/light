@@ -5,7 +5,7 @@
 import 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
 
 import type {ReadAnythingLogger} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
-import {LinkStatus, ReadAloudSettingsChange, ReadAnythingMathMlDistillationStatus, ReadAnythingSettingsAction, ReadAnythingSettingsChange, ReadAnythingVoiceType, SpeechControls, TimeFrom} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
+import {HighlightGranularity, LinkStatus, ReadAloudSettingsChange, ReadAnythingMathMlDistillationStatus, ReadAnythingSettingsAction, ReadAnythingSettingsChange, ReadAnythingVoiceType, ReadAnythingWebUiOwner, SpeechControls, TimeFrom} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
 import {assertEquals, assertGT, assertLE, assertNotEquals, assertTrue} from 'chrome-untrusted://webui-test/chai_assert.js';
 
 import {createSpeechSynthesisVoice, setupTestEnvironment} from './common.js';
@@ -81,8 +81,8 @@ suite('Logger', () => {
   });
 
   test('highlight granularity change', () => {
-    logger.logHighlightGranularity(0);
-    logger.logHighlightGranularity(4);
+    logger.logHighlightGranularity(HighlightGranularity.kOn);
+    logger.logHighlightGranularity(HighlightGranularity.kSentence);
 
     assertEquals(2, metrics.getCallCount('recordHighlightGranularity'));
   });
@@ -311,8 +311,8 @@ suite('Logger', () => {
         const startTime = Date.now();
 
         visualBrowserProxy.pdf = false;
-        visualBrowserProxy.activePresentationState =
-            visualBrowserProxy.inImmersiveOverlayPresentationState;
+        visualBrowserProxy.webUiOwner =
+            ReadAnythingWebUiOwner.kImmersiveOverlay;
         logger.logSpeechPlaySession(startTime, null);
         let args = await metrics.whenCalled('recordSpeechPlaybackLength');
         assertEquals(
@@ -320,8 +320,7 @@ suite('Logger', () => {
             args[0]);
 
         metrics.reset();
-        visualBrowserProxy.activePresentationState =
-            visualBrowserProxy.inSidePanelPresentationState;
+        visualBrowserProxy.webUiOwner = ReadAnythingWebUiOwner.kSidePanel;
         logger.logSpeechPlaySession(startTime, null);
         args = await metrics.whenCalled('recordSpeechPlaybackLength');
         assertEquals(
@@ -337,8 +336,8 @@ suite('Logger', () => {
             args[0]);
 
         metrics.reset();
-        visualBrowserProxy.activePresentationState =
-            visualBrowserProxy.inImmersiveOverlayPresentationState;
+        visualBrowserProxy.webUiOwner =
+            ReadAnythingWebUiOwner.kImmersiveOverlay;
         logger.logSpeechPlaySession(startTime, null);
         args = await metrics.whenCalled('recordSpeechPlaybackLength');
         assertEquals(
@@ -349,7 +348,7 @@ suite('Logger', () => {
   test('logSpeechPlaySession does not record with invalid page type', () => {
     const startTime = Date.now();
     visualBrowserProxy.pdf = false;
-    visualBrowserProxy.activePresentationState = 10000;
+    visualBrowserProxy.webUiOwner = null;
 
     logger.logSpeechPlaySession(startTime, null);
 

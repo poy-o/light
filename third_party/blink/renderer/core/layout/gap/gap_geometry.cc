@@ -17,6 +17,30 @@
 
 namespace blink {
 
+namespace {
+
+const Length& ResolveRuleInset(const ComputedStyle& style,
+                               GapGeometry::SegmentEndpoint endpoint,
+                               bool is_cap_intersection,
+                               bool is_column_gap) {
+  const bool is_start = endpoint == GapGeometry::SegmentEndpoint::kStart;
+  if (is_cap_intersection) {
+    if (is_column_gap) {
+      return is_start ? style.ColumnRuleInsetCapStart()
+                      : style.ColumnRuleInsetCapEnd();
+    }
+    return is_start ? style.RowRuleInsetCapStart() : style.RowRuleInsetCapEnd();
+  }
+  if (is_column_gap) {
+    return is_start ? style.ColumnRuleInsetJunctionStart()
+                    : style.ColumnRuleInsetJunctionEnd();
+  }
+  return is_start ? style.RowRuleInsetJunctionStart()
+                  : style.RowRuleInsetJunctionEnd();
+}
+
+}  // namespace
+
 bool GapGeometry::operator==(const GapGeometry& other) const {
   // The container types must be equal before the subclass comparison below.
   if (container_type_ != other.container_type_ ||
@@ -124,18 +148,23 @@ GapGeometry::DecorationValueCursor::AdvanceToGap(wtf_size_t gap_index) {
     gap_geometry_.AdvanceCrossGapOwnerCursor(gap_index,
                                              *cross_gap_owner_index_);
   }
-  wtf_size_t stitched_gap_index = paint_order_gap_index_++;
-  if (fragment_to_stitch_) {
-    // The owner tells column flex which line's starting row gap index to use.
-    // TODO(javiercon): Move `StitchedRowGapIndex()` from `LayoutObject` to the
-    // `GapGeometry` subclasses that implement `StitchedRowGapCount()`.
-    stitched_gap_index =
-        fragment_to_stitch_->GetLayoutObject()->StitchedRowGapIndex(
-            *fragment_to_stitch_, stitched_gap_index, cross_gap_owner_index_);
-  }
+  const wtf_size_t paint_order_gap_index = paint_order_gap_index_++;
+  // The owner tells column flex which line's starting row gap index to use.
+  const wtf_size_t stitched_gap_index =
+      fragment_to_stitch_ ? gap_geometry_.StitchedRowGapIndex(
+                                *fragment_to_stitch_, paint_order_gap_index,
+                                cross_gap_owner_index_)
+                          : paint_order_gap_index;
   return gap_geometry_.DecorationValueAssignmentForGap(
       track_direction_, gap_index, stitched_gap_index, gap_slot_count_,
       cross_gap_owner_index_);
+}
+
+wtf_size_t GapGeometry::StitchedRowGapIndex(
+    const PhysicalBoxFragment& box_fragment,
+    wtf_size_t paint_order_gap_index,
+    std::optional<wtf_size_t> cross_gap_owner_index) const {
+  NOTREACHED();
 }
 
 GapGeometry::DecorationValueAssignment
@@ -434,49 +463,20 @@ String GapGeometry::ToString(bool verbose) const {
   return builder.ReleaseString();
 }
 
-LayoutUnit GapGeometry::ComputeInsetEnd(
-    const ComputedStyle& style,
-    bool is_cap_intersection,
-    bool is_column_gap,
-    bool is_main,
-    bool has_joining_decoration,
-    LayoutUnit cross_gap_width,
-    LayoutUnit cross_decoration_width) const {
+LayoutUnit GapGeometry::ComputeInset(const ComputedStyle& style,
+                                     SegmentEndpoint endpoint,
+                                     bool is_cap_intersection,
+                                     bool is_column_gap,
+                                     bool is_main,
+                                     bool has_joining_decoration,
+                                     LayoutUnit cross_gap_width,
+                                     LayoutUnit cross_decoration_width) const {
   // Inset values are used to offset the end points of gap decorations.
   // Percentage values are resolved against the crossing gap width of the
   // intersection point.
   // https://drafts.csswg.org/css-gaps-1/#propdef-column-rule-inset
   const Length& inset =
-      is_cap_intersection ? (is_column_gap ? style.ColumnRuleInsetCapEnd()
-                                           : style.RowRuleInsetCapEnd())
-                          : (is_column_gap ? style.ColumnRuleInsetJunctionEnd()
-                                           : style.RowRuleInsetJunctionEnd());
-
-  if (inset.IsOverlapJoin()) {
-    return ComputeOverlapJoinInset(has_joining_decoration, is_main,
-                                   cross_gap_width, cross_decoration_width);
-  }
-  return ValueForLength(inset, cross_gap_width);
-}
-
-LayoutUnit GapGeometry::ComputeInsetStart(
-    const ComputedStyle& style,
-    bool is_cap_intersection,
-    bool is_column_gap,
-    bool is_main,
-    bool has_joining_decoration,
-    LayoutUnit cross_gap_width,
-    LayoutUnit cross_decoration_width) const {
-  // Inset values are used to offset the end points of gap decorations.
-  // Percentage values are resolved against the crossing gap width of the
-  // intersection point.
-  // https://drafts.csswg.org/css-gaps-1/#propdef-column-rule-inset
-  const Length& inset =
-      is_cap_intersection
-          ? (is_column_gap ? style.ColumnRuleInsetCapStart()
-                           : style.RowRuleInsetCapStart())
-          : (is_column_gap ? style.ColumnRuleInsetJunctionStart()
-                           : style.RowRuleInsetJunctionStart());
+      ResolveRuleInset(style, endpoint, is_cap_intersection, is_column_gap);
 
   if (inset.IsOverlapJoin()) {
     return ComputeOverlapJoinInset(has_joining_decoration, is_main,
@@ -565,26 +565,23 @@ void GapGeometry::BuildMainIntersectionList(
 }
 
 void GapGeometry::GenerateMainIntersectionListForGridAndMulticol(
-    GridTrackSizingDirection direction,
     GapSegmentStateCursor& cursor,
     Vector<GapIntersection>& intersections) const {
-  intersections.reserve(GetCrossGaps().size() + 2);
-
-  LayoutUnit content_start =
-      direction == kForColumns ? content_block_start_ : content_inline_start_;
-  intersections.emplace_back(content_start, cursor.GetNextGapSegmentState());
-
   // Grid tracks and multicol columns align, so every main gap intersects every
   // cross gap.
   CHECK_EQ(GetMainDirection(), kForRows);
+  intersections.reserve(GetCrossGaps().size() + 2);
+
+  intersections.emplace_back(content_inline_start_,
+                             cursor.GetNextGapSegmentState());
+
   for (const auto& cross_gap : GetCrossGaps()) {
     intersections.emplace_back(cross_gap.GetGapOffset().inline_offset,
                                cursor.GetNextGapSegmentState());
   }
 
-  LayoutUnit content_end =
-      direction == kForColumns ? content_block_end_ : content_inline_end_;
-  intersections.emplace_back(content_end, cursor.GetNextGapSegmentState());
+  intersections.emplace_back(content_inline_end_,
+                             cursor.GetNextGapSegmentState());
 }
 
 void GapGeometry::BuildCrossIntersectionList(

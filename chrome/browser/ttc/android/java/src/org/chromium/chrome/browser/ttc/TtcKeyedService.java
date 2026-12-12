@@ -14,6 +14,10 @@ import org.jni_zero.NativeMethods;
 import org.chromium.base.ObserverList;
 import org.chromium.base.ThreadUtils;
 import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
+import org.chromium.ui.base.WindowAndroid;
+
+import java.lang.ref.WeakReference;
 
 /**
  * Java-side representation of the C++ ttc::TtcKeyedService. Lets Android UI start and end a TTC
@@ -54,12 +58,18 @@ public class TtcKeyedService {
 
         /** The party currently speaking in the session changed. */
         default void onSpeakerChanged(@Speaker int speaker) {}
+
+        /** Which windows show the session UI changed, see {@link #shouldShowSessionUi}. */
+        default void onSessionUiWindowChanged() {}
     }
 
     private long mNativePtr;
     private final ObserverList<Observer> mObservers = new ObserverList<>();
     private final TtcSessionWindowTracker mWindowTracker =
-            new TtcSessionWindowTracker(this::endSession);
+            new TtcSessionWindowTracker(this::endSession, this::notifySessionUiWindowChanged);
+    // The window whose tab the active session acts on, i.e. the last one the user was in. Weak
+    // because it may be destroyed before native reports another.
+    private WeakReference<@Nullable WindowAndroid> mVoiceFocusedWindow = new WeakReference<>(null);
 
     @CalledByNative
     @VisibleForTesting
@@ -140,6 +150,26 @@ public class TtcKeyedService {
         return TtcKeyedServiceJni.get().getSpeaker(mNativePtr);
     }
 
+    /**
+     * Returns whether the active session records an in-memory debug trace that can be saved, see
+     * {@link #saveDebugTrace()}.
+     */
+    public boolean canSaveDebugTrace() {
+        ThreadUtils.assertOnUiThread();
+        if (mNativePtr == 0) return false;
+        return TtcKeyedServiceJni.get().canSaveDebugTrace(mNativePtr);
+    }
+
+    /**
+     * Asks the user for a file and saves the active session's in-memory debug trace to it. No-op if
+     * it can't be saved.
+     */
+    public void saveDebugTrace() {
+        ThreadUtils.assertOnUiThread();
+        if (mNativePtr == 0) return;
+        TtcKeyedServiceJni.get().saveDebugTrace(mNativePtr);
+    }
+
     public void addObserver(Observer observer) {
         mObservers.addObserver(observer);
     }
@@ -162,8 +192,28 @@ public class TtcKeyedService {
         mWindowTracker.destroy();
     }
 
+    /**
+     * Whether {@code window} shows the active session's UI. Only the window the session acts on
+     * does, as on desktop. While that window isn't known or isn't hosting a visible session UI,
+     * e.g. it stopped or switched to incognito, every window does, so the UI is never hidden.
+     */
+    public boolean shouldShowSessionUi(WindowAndroid window) {
+        WindowAndroid voiceFocusedWindow = mVoiceFocusedWindow.get();
+        return voiceFocusedWindow == null
+                || voiceFocusedWindow == window
+                || !mWindowTracker.isVisibleWindow(voiceFocusedWindow);
+    }
+
+    /**
+     * @param voiceFocusedWindow The window the session acts on when it becomes active, so that
+     *     observers know it from the start. Null if it isn't known yet.
+     */
     @CalledByNative
-    private void onServiceStateChanged(@ServiceState int state) {
+    @VisibleForTesting
+    void onServiceStateChanged(
+            @ServiceState int state,
+            @JniType("ui::WindowAndroid*") @Nullable WindowAndroid voiceFocusedWindow) {
+        mVoiceFocusedWindow = new WeakReference<>(voiceFocusedWindow);
         for (Observer observer : mObservers) {
             observer.onServiceStateChanged(state);
         }
@@ -213,6 +263,21 @@ public class TtcKeyedService {
         }
     }
 
+    /** The active session moved to {@code window}, e.g. because the user focused it. */
+    @CalledByNative
+    @VisibleForTesting
+    void onVoiceFocusedWindowChanged(@JniType("ui::WindowAndroid*") WindowAndroid window) {
+        if (window == mVoiceFocusedWindow.get()) return;
+        mVoiceFocusedWindow = new WeakReference<>(window);
+        notifySessionUiWindowChanged();
+    }
+
+    private void notifySessionUiWindowChanged() {
+        for (Observer observer : mObservers) {
+            observer.onSessionUiWindowChanged();
+        }
+    }
+
     @NativeMethods
     interface Natives {
         boolean isEnabled(long nativeTtcKeyedServiceAndroid);
@@ -230,5 +295,9 @@ public class TtcKeyedService {
         boolean isMicMuted(long nativeTtcKeyedServiceAndroid);
 
         int getSpeaker(long nativeTtcKeyedServiceAndroid);
+
+        boolean canSaveDebugTrace(long nativeTtcKeyedServiceAndroid);
+
+        void saveDebugTrace(long nativeTtcKeyedServiceAndroid);
     }
 }

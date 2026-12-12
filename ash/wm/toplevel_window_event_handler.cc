@@ -22,6 +22,7 @@
 #include "chromeos/ui/base/app_types.h"
 #include "chromeos/ui/base/window_properties.h"
 #include "ui/aura/client/aura_constants.h"
+#include "ui/aura/client/cursor_client.h"
 #include "ui/aura/env.h"
 #include "ui/aura/window.h"
 #include "ui/aura/window_delegate.h"
@@ -171,6 +172,9 @@ ToplevelWindowEventHandler::ScopedWindowResizer::ScopedWindowResizer(
     bool grab_capture)
     : handler_(handler), resizer_(std::move(resizer)), grabbed_capture_(false) {
   aura::Window* target = resizer_->GetTarget();
+  // `handler_` does not own `this` yet and would miss the destruction of
+  // `target`, so block it while notifying observers and setting capture.
+  aura::Window::ScopedDeleteBlocker blocker(target);
   target->AddObserver(this);
   WindowState::Get(target)->AddObserver(this);
 

@@ -45,6 +45,7 @@
 #include "third_party/blink/renderer/modules/ai/ai_context_observer.h"
 #include "third_party/blink/renderer/modules/ai/ai_interface_proxy.h"
 #include "third_party/blink/renderer/modules/ai/ai_metrics.h"
+#include "third_party/blink/renderer/modules/ai/ai_session_metrics.h"
 #include "third_party/blink/renderer/modules/ai/ai_utils.h"
 #include "third_party/blink/renderer/modules/ai/exception_helpers.h"
 #include "third_party/blink/renderer/modules/ai/feedback_helpers.h"
@@ -341,6 +342,10 @@ class AppendClient : public GarbageCollected<AppendClient>,
       base::RepeatingClosure overflow_callback,
       bool is_ad_script_in_stack,
       Vector<mojom::blink::AILanguageModelPromptPtr> input) {
+    if (!language_model->GetAILanguageModelRemote()) {
+      resolver->Reject(CreateSessionDestroyedException());
+      return;
+    }
     LogPromptMessageMetrics(ExecutionContext::From(script_state), input);
     MakeGarbageCollected<AppendClient>(
         std::move(script_state), std::move(language_model), std::move(resolver),
@@ -584,6 +589,9 @@ ScriptPromise<LanguageModel> LanguageModel::create(
 
   if (!ValidateAndCanonicalizeExpectedInputLanguages(script_state->GetIsolate(),
                                                      options)) {
+    AISessionCreateRecorder::RecordImmediateFailure(
+        AIMetrics::AISessionType::kLanguageModel,
+        AISessionCreateResult::kInvalidOptions);
     return EmptyPromise();
   }
 
@@ -595,6 +603,9 @@ ScriptPromise<LanguageModel> LanguageModel::create(
   ExecutionContext* execution_context = ExecutionContext::From(script_state);
   if (!execution_context->IsFeatureEnabled(
           network::mojom::PermissionsPolicyFeature::kLanguageModel)) {
+    AISessionCreateRecorder::RecordImmediateFailure(
+        AIMetrics::AISessionType::kLanguageModel,
+        AISessionCreateResult::kPermissionsPolicyBlocked);
     resolver->Reject(MakeGarbageCollected<DOMException>(
         DOMExceptionCode::kNotAllowedError, kExceptionMessagePermissionPolicy));
     return promise;
@@ -616,6 +627,9 @@ ScriptPromise<LanguageModel> LanguageModel::create(
   HeapMojoRemote<mojom::blink::AIManager>& ai_manager_remote =
       AIInterfaceProxy::GetAIManagerRemote(execution_context);
   if (!ai_manager_remote.is_connected()) {
+    AISessionCreateRecorder::RecordImmediateFailure(
+        AIMetrics::AISessionType::kLanguageModel,
+        AISessionCreateResult::kUnavailableServiceCrashedOrNotRunning);
     RejectPromiseWithInternalError(resolver);
     return promise;
   }
@@ -624,6 +638,9 @@ ScriptPromise<LanguageModel> LanguageModel::create(
 
   AbortSignal* signal = options->getSignalOr(nullptr);
   if (signal && signal->aborted()) {
+    AISessionCreateRecorder::RecordImmediateFailure(
+        AIMetrics::AISessionType::kLanguageModel,
+        AISessionCreateResult::kAbortedOrContextDestroyed);
     resolver->Reject(signal->reason(script_state));
     return promise;
   }
@@ -636,6 +653,9 @@ ScriptPromise<LanguageModel> LanguageModel::create(
   auto sampling_params_or_exception =
       ResolveSamplingParamsOption(options, execution_context);
   if (!sampling_params_or_exception.has_value()) {
+    AISessionCreateRecorder::RecordImmediateFailure(
+        AIMetrics::AISessionType::kLanguageModel,
+        AISessionCreateResult::kInvalidOptions);
     switch (sampling_params_or_exception.error()) {
       case SamplingParamsOptionError::kOnlyOneOfTopKAndTemperatureIsProvided:
         resolver->Reject(DOMException::Create(
@@ -1016,14 +1036,27 @@ LanguageModel::ValidateAndProcessPromptInput(
     const V8LanguageModelPrompt* input,
     const LanguageModelPromptOptions* options,
     ExceptionState& exception_state) {
-  if (!ValidateInput(script_state, input, options->getSignalOr(nullptr),
-                     exception_state)) {
+  AbortSignal* signal = options->getSignalOr(nullptr);
+  if (!ValidateInput(script_state, input, signal, exception_state)) {
     return std::nullopt;
   }
 
   on_device_model::mojom::blink::ResponseConstraintPtr constraint;
   if (!ParseConstraint(script_state, options, exception_state, constraint)) {
     // ParseConstraint will throw an exception when false is returned.
+    return std::nullopt;
+  }
+
+  // ParseConstraint() can invoke page JS getters via JSON.stringify().
+  if (!script_state->ContextIsValid()) {
+    ThrowInvalidContextException(exception_state);
+    return std::nullopt;
+  }
+  if (HandleAbortSignal(signal, script_state, exception_state)) {
+    return std::nullopt;
+  }
+  if (!language_model_remote_) {
+    ThrowSessionDestroyedException(exception_state);
     return std::nullopt;
   }
 
@@ -1119,6 +1152,19 @@ ScriptPromise<IDLDouble> LanguageModel::measureContextUsage(
 
   on_device_model::mojom::blink::ResponseConstraintPtr constraint;
   if (!ParseConstraint(script_state, options, exception_state, constraint)) {
+    return EmptyPromise();
+  }
+
+  // ParseConstraint() can invoke page JS getters via JSON.stringify().
+  if (!script_state->ContextIsValid()) {
+    ThrowInvalidContextException(exception_state);
+    return EmptyPromise();
+  }
+  if (!language_model_remote_) {
+    ThrowSessionDestroyedException(exception_state);
+    return EmptyPromise();
+  }
+  if (HandleAbortSignal(signal, script_state, exception_state)) {
     return EmptyPromise();
   }
 

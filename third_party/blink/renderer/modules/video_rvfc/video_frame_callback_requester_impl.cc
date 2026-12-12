@@ -8,6 +8,7 @@
 #include <memory>
 #include <utility>
 
+#include "base/feature_list.h"
 #include "base/time/time.h"
 #include "base/trace_event/trace_event.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_video_frame_callback_metadata.h"
@@ -17,6 +18,7 @@
 #include "third_party/blink/renderer/core/loader/document_loader.h"
 #include "third_party/blink/renderer/core/timing/performance.h"
 #include "third_party/blink/renderer/core/timing/time_clamper.h"
+#include "third_party/blink/renderer/modules/mediastream/media_timestamp_clamper.h"
 #include "third_party/blink/renderer/modules/video_rvfc/video_frame_request_callback_collection.h"
 #include "third_party/blink/renderer/modules/xr/xr_frame_provider.h"
 #include "third_party/blink/renderer/modules/xr/xr_session.h"
@@ -25,6 +27,12 @@
 #include "third_party/blink/renderer/platform/wtf/functional.h"
 
 namespace blink {
+
+// Frame capture times and MediaStream media times must not share clamping
+// state with `performance.now()`, so they use the dedicated media clamper, like
+// media timestamps elsewhere.
+BASE_FEATURE(kVideoFrameCallbackDedicatedMediaTimestampClamper,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 
 namespace {
 // Returns whether or not a video's frame rate is close to the browser's frame
@@ -97,10 +105,11 @@ void VideoFrameCallbackRequesterImpl::OnWebMediaPlayerCleared() {
   // pending ScheduleVideoFrameCallbacksExecution are cancelled.
   weak_factory_.Invalidate();
 
-  // If the HTMLVideoElement changes sources, we need to reset this flag.
+  // If the HTMLVideoElement changes sources, we need to reset these flags.
   // This allows the first frame of the new media player (requested in
   // OnWebMediaPlayerCreated()) to restart the rVFC loop.
   pending_execution_ = false;
+  deferred_execution_ = false;
 
   // If we don't reset |last_presented_frames_|, the first frame from video B
   // will appear stale, if we switched away from video A after exactly 1
@@ -235,14 +244,24 @@ void VideoFrameCallbackRequesterImpl::ExecuteVideoFrameCallbacks(
 
   // For files and MSE, `media_time` comes from the media itself, and pages
   // use it to identify frames, so it stays exact. For MediaStreams, it can be
-  // derived from a local clock, so it is clamped like the other timestamps.
+  // derived from a local clock, so it is clamped, using the dedicated media
+  // clamper like `captureTime`.
   const bool is_media_stream = GetSupplementable()->GetLoadType() ==
                                WebMediaPlayer::kLoadTypeMediaStream;
-  metadata->setMediaTime(
-      is_media_stream
-          ? GetClampedTimeInSeconds(frame_metadata->media_time,
-                                    cross_origin_isolated_capability_)
-          : frame_metadata->media_time.InSecondsF());
+  double media_time_seconds;
+  if (!is_media_stream) {
+    media_time_seconds = frame_metadata->media_time.InSecondsF();
+  } else if (base::FeatureList::IsEnabled(
+                 kVideoFrameCallbackDedicatedMediaTimestampClamper)) {
+    media_time_seconds =
+        ClampMediaTimeResolutionAsTimeDelta(frame_metadata->media_time,
+                                            cross_origin_isolated_capability_)
+            .InSecondsF();
+  } else {
+    media_time_seconds = GetClampedTimeInSeconds(
+        frame_metadata->media_time, cross_origin_isolated_capability_);
+  }
+  metadata->setMediaTime(media_time_seconds);
 
   if (frame_metadata->metadata.processing_time) {
     metadata->setProcessingDuration(GetCoarseClampedTimeInSeconds(
@@ -250,10 +269,23 @@ void VideoFrameCallbackRequesterImpl::ExecuteVideoFrameCallbacks(
   }
 
   if (frame_metadata->metadata.capture_begin_time) {
-    metadata->setCaptureTime(GetClampedTimeInMillis(
-        time_converter.MonotonicTimeToZeroBasedDocumentTime(
-            *frame_metadata->metadata.capture_begin_time),
-        cross_origin_isolated_capability_));
+    const base::TimeTicks capture_begin_time =
+        *frame_metadata->metadata.capture_begin_time;
+    double capture_time_ms;
+    if (base::FeatureList::IsEnabled(
+            kVideoFrameCallbackDedicatedMediaTimestampClamper)) {
+      capture_time_ms =
+          MediaMonotonicTimeToRelativeTimeDelta(
+              time_converter.ReferenceMonotonicTime(), capture_begin_time,
+              cross_origin_isolated_capability_)
+              .InMillisecondsF();
+    } else {
+      capture_time_ms = GetClampedTimeInMillis(
+          time_converter.MonotonicTimeToZeroBasedDocumentTime(
+              capture_begin_time),
+          cross_origin_isolated_capability_);
+    }
+    metadata->setCaptureTime(capture_time_ms);
   }
 
   if (frame_metadata->metadata.receive_time) {
@@ -277,6 +309,17 @@ void VideoFrameCallbackRequesterImpl::OnExecution(double high_res_now_ms) {
   TRACE_EVENT1("blink", "VideoFrameCallbackRequesterImpl::OnRenderingSteps",
                "has_callbacks", !callback_collection_->IsEmpty());
   pending_execution_ = false;
+
+  // Do not re-enter callback execution during a nested run loop. Defer
+  // rescheduling until the outer call finishes without advancing
+  // `last_presented_frames_`, so pending callbacks run on the next frame
+  // instead of stalling after the one-shot player request has fired.
+  if (callback_collection_->IsExecuting()) {
+    if (!callback_collection_->IsEmpty()) {
+      deferred_execution_ = true;
+    }
+    return;
+  }
 
   // Callbacks could have been canceled from the time we scheduled their
   // execution.
@@ -302,6 +345,11 @@ void VideoFrameCallbackRequesterImpl::OnExecution(double high_res_now_ms) {
     ExecuteVideoFrameCallbacks(high_res_now_ms, std::move(metadata));
   }
 
+  const bool has_deferred_execution = std::exchange(deferred_execution_, false);
+  if (callback_collection_->IsEmpty()) {
+    return;
+  }
+
   // If the video's frame rate is relatively close to the screen's refresh rate
   // (or brower's current frame rate), schedule ourselves immediately.
   // Otherwise, jittering and thread hopping means that the call to
@@ -310,8 +358,8 @@ void VideoFrameCallbackRequesterImpl::OnExecution(double high_res_now_ms) {
   // Also check |consecutive_stale_frames_| to make sure we don't schedule
   // executions when paused, or in other scenarios where potentially scheduling
   // extra rendering steps would be wasteful.
-  if (is_hfr && !callback_collection_->IsEmpty() &&
-      consecutive_stale_frames_ < 2) {
+  const bool should_auto_reschedule = is_hfr && consecutive_stale_frames_ < 2;
+  if (has_deferred_execution || should_auto_reschedule) {
     ScheduleExecution();
   }
 }

@@ -131,6 +131,17 @@ public class MultiColumnSettingsTest {
         }
     }
 
+    // Stub page that no main menu row opens, like a page that is reached from another page.
+    public static class TestSubPageFragment extends TestFragment {}
+
+    // Fragment that is not an EmbeddableSettingsPage, so an intent must not put it in the detail
+    // pane.
+    @UsedByReflection("MultiColumnSettingsTest.java")
+    public static class NonEmbeddableTestFragment extends Fragment {
+        @UsedByReflection("MultiColumnSettingsTest.java")
+        public NonEmbeddableTestFragment() {}
+    }
+
     @Before
     public void setUp() {
         MainSettings.setSkipPreferencesForTesting(true);
@@ -571,6 +582,49 @@ public class MultiColumnSettingsTest {
                 });
     }
 
+    /**
+     * An intent must not be able to put a fragment that is not an {@link EmbeddableSettingsPage} in
+     * the detail pane. https://crbug.com/592298349
+     */
+    @Test
+    @SmallTest
+    public void testProcessPendingFragmentIntent_NonEmbeddableFragment_NotInstantiated() {
+        Intent intent = new Intent();
+        intent.putExtra(
+                SettingsIntentUtil.EXTRA_SHOW_FRAGMENT, NonEmbeddableTestFragment.class.getName());
+        intent.putExtra(SettingsIntentUtil.EXTRA_SHOW_FRAGMENT_ARGUMENTS, new Bundle());
+
+        mBlankUiActivityTestRule.launchActivity(null);
+        BlankUiTestActivity activity = mBlankUiActivityTestRule.getActivity();
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    TestMultiColumnSettings settings = new TestMultiColumnSettings();
+                    settings.setPendingFragmentIntent(intent);
+
+                    activity.getSupportFragmentManager()
+                            .beginTransaction()
+                            .add(android.R.id.content, settings)
+                            .commitNow();
+
+                    // PreferenceHeaderFragmentCompat already called this during onViewCreated().
+                    // TestMultiColumnSettings caches that result.
+                    Fragment detailFragment = settings.onCreateInitialDetailFragment();
+                    assertFalse(
+                            "A fragment that is not embeddable must not be instantiated",
+                            detailFragment instanceof NonEmbeddableTestFragment);
+                    // The intent is handled as if it named no fragment at all, so the detail pane
+                    // falls back to the fragment of the first preference header.
+                    assertTrue(
+                            "Detail pane should fall back to the default detail fragment",
+                            detailFragment instanceof TestFragment);
+
+                    // The extras are consumed even though they were rejected.
+                    assertFalse(intent.hasExtra(SettingsIntentUtil.EXTRA_SHOW_FRAGMENT));
+                    assertFalse(intent.hasExtra(SettingsIntentUtil.EXTRA_SHOW_FRAGMENT_ARGUMENTS));
+                });
+    }
+
     @Test
     @SmallTest
     @Restriction({DeviceFormFactor.TABLET_OR_DESKTOP})
@@ -983,6 +1037,60 @@ public class MultiColumnSettingsTest {
                     settings.onPreferenceStartFragment(caller, preference);
 
                     Mockito.verifyNoInteractions(mockNavigation);
+                });
+    }
+
+    /**
+     * Regression test for crbug.com/596046011: under URL navigation every page replaces the detail
+     * fragment, so sub-pages have to be told apart from the pages of main menu rows by something
+     * other than the fragment back stack.
+     */
+    @Test
+    @SmallTest
+    @Restriction({DeviceFormFactor.TABLET_OR_DESKTOP})
+    public void testIsShowingUrlNavSubPage() {
+        FeatureOverrides.newBuilder()
+                .enable(ChromeFeatureList.SETTINGS_IN_TAB)
+                .enable(ChromeFeatureList.SETTINGS_IN_TAB_URL_NAV)
+                .apply();
+        mBlankUiActivityTestRule.launchActivity(null);
+        BlankUiTestActivity activity = mBlankUiActivityTestRule.getActivity();
+
+        ThreadUtils.runOnUiThreadBlocking(
+                () -> {
+                    TestMultiColumnSettings settings = new TestMultiColumnSettings();
+                    settings.setIsTwoColumnForTesting(TriState.TRUE);
+                    addSettingsInTab(activity, android.R.id.content, settings);
+                    FragmentManager fragmentManager = settings.getChildFragmentManager();
+
+                    // No main menu row opens TestSubPageFragment.
+                    settings.showDetailFragment(new TestSubPageFragment(), false, null);
+                    fragmentManager.executePendingTransactions();
+                    assertTrue(settings.isShowingUrlNavSubPage());
+
+                    // A page on the fragment back stack was not shown by URL navigation. It has
+                    // a previous title to go back to instead.
+                    settings.showDetailFragment(new TestSubPageFragment(), true, null);
+                    fragmentManager.executePendingTransactions();
+                    assertFalse(settings.isShowingUrlNavSubPage());
+
+                    // The only row of TestMainSettings opens TestFragment, a top-level page.
+                    settings.showDetailFragment(new TestFragment(), false, null);
+                    fragmentManager.executePendingTransactions();
+                    assertFalse(settings.isShowingUrlNavSubPage());
+
+                    // The same page is a sub-page while the main menu does not show its row,
+                    // e.g. because the row moved under another page.
+                    var mainSettings =
+                            (MainSettings)
+                                    fragmentManager.findFragmentById(R.id.preferences_header);
+                    mainSettings.getPreferenceScreen().getPreference(0).setVisible(false);
+                    assertTrue(settings.isShowingUrlNavSubPage());
+
+                    // Without URL navigation, sub-pages are on the fragment back stack and are
+                    // tracked by their titles.
+                    FeatureOverrides.disable(ChromeFeatureList.SETTINGS_IN_TAB_URL_NAV);
+                    assertFalse(settings.isShowingUrlNavSubPage());
                 });
     }
 

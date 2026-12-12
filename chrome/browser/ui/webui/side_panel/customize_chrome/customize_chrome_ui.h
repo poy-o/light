@@ -13,6 +13,7 @@
 #include "base/memory/weak_ptr.h"
 #include "chrome/browser/image_fetcher/image_decoder_impl.h"
 #include "chrome/browser/new_tab_page/modules/new_tab_page_modules.h"
+#include "chrome/browser/new_tab_page/modules/widget_platform/widget_platform.mojom.h"
 #include "chrome/browser/ui/webui/side_panel/customize_chrome/customize_chrome.mojom.h"
 #include "chrome/browser/ui/webui/side_panel/customize_chrome/customize_chrome_section.h"
 #include "chrome/browser/ui/webui/top_chrome/top_chrome_web_ui_controller.h"
@@ -28,7 +29,7 @@
 #include "ui/webui/resources/cr_components/theme_color_picker/theme_color_picker.mojom.h"
 
 #if !BUILDFLAG(IS_ANDROID)
-#include "chrome/browser/ui/webui/side_panel/customize_chrome/customize_toolbar/customize_toolbar.mojom.h"
+#include "chrome/browser/ui/webui/customize_toolbar/customize_toolbar.mojom.h"
 #include "chrome/browser/ui/webui/side_panel/customize_chrome/wallpaper_search/wallpaper_search.mojom.h"
 #endif
 
@@ -45,6 +46,7 @@ class ThemeColorPickerHandler;
 class WallpaperSearchBackgroundManager;
 class WallpaperSearchHandler;
 class WallpaperSearchStringMap;
+class WidgetPlatformPageHandler;
 
 class CustomizeChromeUIConfig
     : public DefaultTopChromeWebUIConfig<CustomizeChromeUI> {
@@ -62,7 +64,8 @@ class CustomizeChromeUI
       public side_panel::mojom::CustomizeChromePageHandlerFactory,
       public customize_color_scheme_mode::mojom::
           CustomizeColorSchemeModeHandlerFactory,
-      public theme_color_picker::mojom::ThemeColorPickerHandlerFactory
+      public theme_color_picker::mojom::ThemeColorPickerHandlerFactory,
+      public ntp::widget_platform::mojom::PageHandlerFactory
 #if !BUILDFLAG(IS_ANDROID)
     ,
       public side_panel::customize_chrome::mojom::WallpaperSearchHandlerFactory,
@@ -81,6 +84,11 @@ class CustomizeChromeUI
   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kChromeThemeBackElementId);
   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kChromeThemeCollectionElementId);
   DECLARE_CLASS_ELEMENT_IDENTIFIER_VALUE(kChromeThemeElementId);
+
+  // Whether the page draws the side panel header itself, in place of the
+  // side panel's common header. Only on Android, as part of the Customize
+  // Chrome refresh.
+  static bool IsSidePanelHeaderEnabled();
 
   // Passthrough that calls the CustomizeChromePage's ScrollToSection.
   void ScrollToSection(CustomizeChromeSection section);
@@ -113,6 +121,10 @@ class CustomizeChromeUI
   void BindInterface(mojo::PendingReceiver<
                      theme_color_picker::mojom::ThemeColorPickerHandlerFactory>
                          pending_receiver);
+
+  void BindInterface(
+      mojo::PendingReceiver<ntp::widget_platform::mojom::PageHandlerFactory>
+          pending_receiver);
 
 #if !BUILDFLAG(IS_ANDROID)
   void BindInterface(
@@ -156,6 +168,12 @@ class CustomizeChromeUI
           client,
       mojo::PendingReceiver<theme_color_picker::mojom::ThemeColorPickerHandler>
           handler) override;
+
+  // ntp::widget_platform::mojom::PageHandlerFactory:
+  void CreatePageHandler(
+      mojo::PendingRemote<ntp::widget_platform::mojom::Page> pending_page,
+      mojo::PendingReceiver<ntp::widget_platform::mojom::PageHandler>
+          pending_page_handler) override;
 
 #if !BUILDFLAG(IS_ANDROID)
   // side_panel::customize_chrome::mojom::WallpaperSearchHandlerFactory:
@@ -205,6 +223,9 @@ class CustomizeChromeUI
   std::unique_ptr<ThemeColorPickerHandler> theme_color_picker_handler_;
   mojo::Receiver<theme_color_picker::mojom::ThemeColorPickerHandlerFactory>
       theme_color_picker_handler_factory_receiver_{this};
+  std::unique_ptr<WidgetPlatformPageHandler> widget_platform_page_handler_;
+  mojo::Receiver<ntp::widget_platform::mojom::PageHandlerFactory>
+      widget_platform_page_factory_receiver_{this};
 
 #if !BUILDFLAG(IS_ANDROID)
   std::unique_ptr<WallpaperSearchBackgroundManager>

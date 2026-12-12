@@ -39,6 +39,8 @@ extern const base::FeatureParam<bool> kSendContextAsync;
 extern const base::FeatureParam<bool> kShowPartials;
 
 // If true, uses the Web Speech API backend instead of the cloud backend.
+// TODO(crbug.com/565835493): Subsumed by `kDictationOnDeviceSetting` /
+// `prefs::kVoiceTypingOnDeviceEnabled`; clean up this feature param.
 extern const base::FeatureParam<bool> kWebSpeechApiBackend;
 
 // If non-empty, instructs the component extension to route the transcription
@@ -71,6 +73,10 @@ extern const base::FeatureParam<base::TimeDelta>
 // press-and-hold (push-to-talk) mode.
 extern const base::FeatureParam<base::TimeDelta>
     kDictationSharedHotkeyPressAndHoldThreshold;
+
+// Enables the "Use on-device model" setting toggle in
+// chrome://settings/ai/dictation.
+BASE_DECLARE_FEATURE(kDictationOnDeviceSetting);
 
 }  // namespace dictation
 

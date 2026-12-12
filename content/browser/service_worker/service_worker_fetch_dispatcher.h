@@ -8,11 +8,13 @@
 #include <memory>
 #include <string>
 
+#include "base/feature.h"
 #include "base/functional/callback.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/sequence_checker.h"
 #include "content/browser/service_worker/service_worker_metrics.h"
+#include "content/browser/service_worker/service_worker_request_id.h"
 #include "content/common/content_export.h"
 #include "content/public/browser/web_contents.h"
 #include "mojo/public/cpp/system/data_pipe.h"
@@ -30,6 +32,11 @@ namespace content {
 class ServiceWorkerClient;
 class ServiceWorkerContextWrapper;
 class ServiceWorkerVersion;
+
+// Controls whether `navigation_redirect_chain` entries are reduced to their
+// origins before dispatching a main-resource fetch event to a service worker.
+CONTENT_EXPORT BASE_DECLARE_FEATURE(
+    kSanitizeServiceWorkerNavigationRedirectChain);
 
 // A helper class to dispatch fetch event to a service worker.
 class CONTENT_EXPORT ServiceWorkerFetchDispatcher {
@@ -71,8 +78,9 @@ class CONTENT_EXPORT ServiceWorkerFetchDispatcher {
 
   static const char* FetchEventResultToSuffix(FetchEventResult result);
 
-  // If appropriate, starts the navigation preload request and creates
-  // |preload_handle_|. Returns true if it started navigation preload.
+  // If appropriate, sets up navigation preload state synchronously and starts
+  // the preload request once any worker network restrictions are registered.
+  // Returns true if navigation preload was initiated.
   bool MaybeStartNavigationPreload(
       const network::ResourceRequest& original_request,
       scoped_refptr<ServiceWorkerContextWrapper> context_wrapper,
@@ -81,7 +89,10 @@ class CONTENT_EXPORT ServiceWorkerFetchDispatcher {
   // Dispatches a fetch event to the |version| given in ctor, and fires
   // |fetch_callback_| (also given in ctor) once a response is received from the
   // service worker. It runs |prepare_callback_| as an intermediate step once
-  // the version is activated and running.
+  // the version is activated and running. When
+  // `kSanitizeServiceWorkerNavigationRedirectChain` is enabled, entries in
+  // `request_->navigation_redirect_chain` are reduced to their origins (or
+  // empty URLs for opaque origins) before dispatch.
   void Run();
 
   bool FetchCallbackIsNull() { return fetch_callback_.is_null(); }
@@ -113,7 +124,7 @@ class CONTENT_EXPORT ServiceWorkerFetchDispatcher {
   void DidFailToDispatch(std::unique_ptr<ResponseCallback> callback,
                          blink::ServiceWorkerStatusCode status);
   void DidFail(blink::ServiceWorkerStatusCode status);
-  void DidFinish(int request_id,
+  void DidFinish(ServiceWorkerRequestId request_id,
                  FetchEventResult fetch_result,
                  blink::mojom::FetchAPIResponsePtr response,
                  blink::mojom::ServiceWorkerStreamHandlePtr body_as_stream,
@@ -133,7 +144,7 @@ class CONTENT_EXPORT ServiceWorkerFetchDispatcher {
   static void OnFetchEventFinished(
       base::WeakPtr<ServiceWorkerFetchDispatcher> fetch_dispatcher,
       ServiceWorkerVersion* version,
-      int event_finish_id,
+      ServiceWorkerRequestId event_finish_id,
       scoped_refptr<URLLoaderAssets> url_loader_assets,
       blink::mojom::ServiceWorkerEventStatus status);
 

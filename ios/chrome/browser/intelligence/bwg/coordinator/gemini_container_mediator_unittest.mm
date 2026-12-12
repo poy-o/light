@@ -273,6 +273,7 @@ int GetUpdateActivePageContextCallCount();
 UIImage* GetLastAttachedImage();
 std::optional<bool> GetLastShouldShowSuggestionChips();
 std::optional<bool> GetLastShouldShowInputPlate();
+std::optional<bool> GetLastShouldShowHeader();
 std::optional<bool> GetLastBlockQuerySubmissionWhileLoading();
 std::optional<bool> GetLastShowPageLoadingSnackbarOnOpeningInvocation();
 bool WasShowAccountSnackbarCalled();
@@ -1460,6 +1461,47 @@ TEST_F(GeminiContainerMediatorTest, TestActuationLifecycle) {
   EXPECT_FALSE(consumer.isActuationActive);
 }
 
+// Tests that requesting the actuation intervention is ignored when not
+// actuating.
+TEST_F(GeminiContainerMediatorTest,
+       TestRequestActuationInterventionIgnoredWhenNotActuating) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      {kAssistantContainer, kIOSGeminiBottomSheetMigration}, {});
+  // Held strongly since `consumer` is a weak property.
+  FakeGeminiContainerConsumer* consumer =
+      [[FakeGeminiContainerConsumer alloc] init];
+  mediator_.consumer = consumer;
+
+  OCMReject([mock_container_handler_
+      animateAssistantContainerToDetent:AssistantContainerDetent::kMedium]);
+  [mediator_ containerDidRequestActuationIntervention];
+  EXPECT_OCMOCK_VERIFY(mock_container_handler_);
+}
+
+// Tests that requesting the actuation intervention while actuating in the
+// minimized detent expands the sheet to the medium detent.
+TEST_F(GeminiContainerMediatorTest,
+       TestRequestActuationInterventionExpandsMinimizedToMedium) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      {kAssistantContainer, kIOSGeminiBottomSheetMigration}, {});
+  AppendActiveWebState();
+  FakeGeminiContainerConsumer* consumer =
+      [[FakeGeminiContainerConsumer alloc] init];
+  mediator_.consumer = consumer;
+  [mediator_ didPresentContainer];
+  [mediator_ setActuationActive:YES];
+  [mediator_ assistantContainer:nil
+                didChangeDetent:AssistantContainerDetent::kMinimized];
+  ASSERT_EQ(ActuationWorklogDisplayModeMinimized, consumer.worklogDisplayMode);
+
+  OCMExpect([mock_container_handler_
+      animateAssistantContainerToDetent:AssistantContainerDetent::kMedium]);
+  [mediator_ containerDidRequestActuationIntervention];
+  EXPECT_OCMOCK_VERIFY(mock_container_handler_);
+}
+
 // Tests that a Gemini actuation task start/stop is forwarded to the delegate,
 // with actuation active while the delegate is notified of both transitions.
 TEST_F(GeminiContainerMediatorTest, TestGeminiActuationTaskNotifiesDelegate) {
@@ -1488,8 +1530,8 @@ TEST_F(GeminiContainerMediatorTest, TestGeminiActuationTaskNotifiesDelegate) {
   EXPECT_FALSE(delegate.actuationActiveOnStop);
 }
 
-// Tests that the input plate is hidden while a Gemini actuation task runs, and
-// shown again once it stops.
+// Tests that the input plate and header are hidden while a Gemini actuation
+// task runs, and shown again once it stops.
 TEST_F(GeminiContainerMediatorTest, TestActuationTaskTogglesInputPlate) {
   base::test::ScopedFeatureList scoped_feature_list;
   scoped_feature_list.InitWithFeatures(
@@ -1505,14 +1547,17 @@ TEST_F(GeminiContainerMediatorTest, TestActuationTaskTogglesInputPlate) {
   [mediator_ actorTaskStoreManager:nil didCreateStore:store];
   EXPECT_EQ(std::make_optional(false),
             ios::provider::GetLastShouldShowInputPlate());
+  EXPECT_EQ(std::make_optional(false),
+            ios::provider::GetLastShouldShowHeader());
 
   [mediator_ actorTaskStoreManager:nil didDisconnectStore:store];
   EXPECT_EQ(std::make_optional(true),
             ios::provider::GetLastShouldShowInputPlate());
+  EXPECT_EQ(std::make_optional(true), ios::provider::GetLastShouldShowHeader());
 }
 
-// Tests that the input plate is left untouched during actuation without the
-// bottom sheet migration, as no worklog replaces it.
+// Tests that the input plate and header are left untouched during actuation
+// without the bottom sheet migration, as no worklog replaces them.
 TEST_F(GeminiContainerMediatorTest,
        TestActuationTaskKeepsInputPlateWithoutMigration) {
   base::test::ScopedFeatureList scoped_feature_list;
@@ -1525,11 +1570,12 @@ TEST_F(GeminiContainerMediatorTest,
                                       actorService:nullptr];
   [mediator_ actorTaskStoreManager:nil didCreateStore:store];
   EXPECT_FALSE(ios::provider::GetLastShouldShowInputPlate().has_value());
+  EXPECT_FALSE(ios::provider::GetLastShouldShowHeader().has_value());
 }
 
-// Tests that presenting the container shows the input plate. Reopening Gemini
-// after a dismissal during actuation presents a new mediator, and the SDK reset
-// on dismissal discards the hidden input plate.
+// Tests that presenting the container shows the input plate and header.
+// Reopening Gemini after a dismissal during actuation presents a new mediator,
+// and the SDK reset on dismissal discards the hidden input plate and header.
 TEST_F(GeminiContainerMediatorTest, TestPresentingContainerShowsInputPlate) {
   base::test::ScopedFeatureList scoped_feature_list;
   scoped_feature_list.InitWithFeatures(
@@ -1543,6 +1589,7 @@ TEST_F(GeminiContainerMediatorTest, TestPresentingContainerShowsInputPlate) {
   [mediator_ didPresentContainer];
   EXPECT_EQ(std::make_optional(true),
             ios::provider::GetLastShouldShowInputPlate());
+  EXPECT_EQ(std::make_optional(true), ios::provider::GetLastShouldShowHeader());
 }
 
 // Tests that the reported actuation height drives the medium detent height and

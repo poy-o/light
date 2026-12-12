@@ -17,10 +17,6 @@
 #include "build/build_config.h"
 #include "chrome/browser/certificate_viewer.h"
 #include "chrome/browser/glic/host/guest_util.h"
-#include "chrome/browser/glic/public/glic_enabling.h"
-#include "chrome/browser/glic/public/glic_keyed_service.h"
-#include "chrome/browser/glic/public/glic_keyed_service_factory.h"
-#include "chrome/browser/glic/public/service/glic_instance_coordinator.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
@@ -59,8 +55,7 @@ namespace {
 
 // Checks that `contents` is for glic.
 bool IsForGlic(content::WebContents* contents) {
-  return glic::IsGlicWebUI(contents) ||
-         glic::IsGlicWebUI(contents->GetOutermostWebContents());
+  return glic::IsGlicGuest(contents);
 }
 
 // Combines IsForGlic with glic dev switch.
@@ -145,10 +140,10 @@ void CertificateSelector::CertificateTableModel::SetObserver(
 
 CertificateSelector::CertificateSelector(net::ClientCertIdentityList identities,
                                          content::WebContents* web_contents)
-    : web_contents_(web_contents) {
+    : content::WebContentsObserver(web_contents) {
   SetCanResize(true);
   SetModalType(ui::mojom::ModalType::kChild);
-  CHECK(web_contents_);
+  CHECK(web_contents);
 
   view_cert_button_ = SetExtraView(std::make_unique<views::MdTextButton>(
       base::BindRepeating(&CertificateSelector::ViewCertButtonPressed,
@@ -222,9 +217,9 @@ void CertificateSelector::Show() {
   // In the event that glic is showing and glic-dev is enabled, always show the
   // certificate picker on the glic window. This is not fully correct, but
   // satisfies the main dev use case with minimal overhead.
-  if (UseGlicDevFlow(web_contents_)) {
+  if (UseGlicDevFlow(web_contents())) {
     Profile* profile =
-        Profile::FromBrowserContext(web_contents_->GetBrowserContext());
+        Profile::FromBrowserContext(web_contents()->GetBrowserContext());
     BrowserWindowInterface* const browser =
         ProfileBrowserCollection::GetForProfile(profile)
             ->GetLastActiveBrowser();
@@ -240,7 +235,7 @@ void CertificateSelector::Show() {
     return;
   }
 
-  constrained_window::ShowWebModalDialogViews(this, web_contents_);
+  constrained_window::ShowWebModalDialogViews(this, web_contents());
 
   // TODO(isandrk): A certificate that was previously provided by *both* the
   // platform and an extension will get incorrectly filtered out if the
@@ -332,13 +327,20 @@ views::View* CertificateSelector::GetInitiallyFocusedView() {
   return table_;
 }
 
+bool CertificateSelector::ShouldAllowKeyEventsDuringInputProtection() const {
+  return false;
+}
+
 void CertificateSelector::ViewCertButtonPressed() {
+  if (!web_contents()) {
+    return;
+  }
   net::ClientCertIdentity* const cert = GetSelectedCert();
   if (!cert) {
     return;
   }
-  ShowCertificateViewerForClientAuth(web_contents_,
-                                     web_contents_->GetTopLevelNativeWindow(),
+  ShowCertificateViewerForClientAuth(web_contents(),
+                                     web_contents()->GetTopLevelNativeWindow(),
                                      cert->certificate());
 }
 
@@ -364,6 +366,12 @@ void CertificateSelector::OnDoubleClick() {
   }
 
   AcceptDialog();
+}
+
+void CertificateSelector::WebContentsDestroyed() {
+  if (views::Widget* widget = GetWidget()) {
+    widget->Close();
+  }
 }
 
 BEGIN_METADATA(CertificateSelector)

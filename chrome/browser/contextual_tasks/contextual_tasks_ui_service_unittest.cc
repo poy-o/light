@@ -64,6 +64,7 @@
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/page_navigator.h"
+#include "content/public/browser/visibility.h"
 #include "content/public/test/browser_task_environment.h"
 #include "content/public/test/test_renderer_host.h"
 #include "content/public/test/web_contents_tester.h"
@@ -78,6 +79,7 @@
 
 #if BUILDFLAG(IS_ANDROID)
 #include "base/android/device_info.h"
+#include "ui/android/view_android.h"
 #else
 #include "chrome/browser/themes/theme_service.h"
 #include "chrome/browser/themes/theme_service_factory.h"
@@ -3259,22 +3261,17 @@ TEST_F(ContextualTasksUiServiceTest,
 
 TEST_F(ContextualTasksUiServiceTest,
        AddRequiredSidePanelUrlChanges_WithForcedParams) {
-  base::ScopedClosureRunner reset(base::BindOnce(
-      &contextual_tasks::SetForcedEmbeddedPageParamsOverride, std::nullopt));
-
   auto web_contents = content::WebContentsTester::CreateTestWebContents(
       profile_.get(), content::SiteInstance::Create(profile_.get()));
   service_for_nav_->SetIsWebContentsInSidePanelForTesting(true);
   ON_CALL(*aim_eligibility_service_, IsAimUrl(_, _))
       .WillByDefault(Return(true));
 
-  base::flat_map<std::string, std::string> forced_params = {{"deb", "0"},
-                                                            {"flag", ""},
-                                                            {"gsc", "1"},
-                                                            {"my param", "1"},
-                                                            {"note", "a'b c"}};
-  contextual_tasks::SetForcedEmbeddedPageParamsOverride(
-      std::move(forced_params));
+  base::flat_map<std::string, std::string> forced_params = {
+      {"deb", "0"},      {"flag", ""},      {"gsc", "1"},
+      {"my param", "1"}, {"note", "a'b c"}, {"nbsp", "\xC2\xA0"}};
+  ContextualTasksUiService::SetForcedEmbeddedPageParamsOverrideForProfile(
+      profile_.get(), std::move(forced_params));
 
   GURL url("https://www.google.com/search?udm=50&q=test&deb=1");
   EXPECT_TRUE(service_for_nav_->ShouldAddRequiredSidePanelUrlChanges(
@@ -3295,11 +3292,13 @@ TEST_F(ContextualTasksUiServiceTest,
   EXPECT_EQ("1", val);
   EXPECT_TRUE(net::GetValueForKeyInQuery(new_url, "note", &val));
   EXPECT_EQ("a'b c", val);
+  EXPECT_TRUE(net::GetValueForKeyInQuery(new_url, "nbsp", &val));
+  EXPECT_EQ("%C2%A0", val);
   EXPECT_TRUE(net::GetValueForKeyInQuery(new_url, "q", &val));
   EXPECT_EQ("test", val);
 
   // Already-rewritten URL requires no further changes even when overriding a
-  // common search param like `gsc`.
+  // common search param like `gsc` or an unescape-blocked Unicode value.
   EXPECT_FALSE(service_for_nav_->ShouldAddRequiredSidePanelUrlChanges(
       CreateOpenUrlParams(new_url, /*is_renderer_initiated=*/true),
       web_contents.get()));
@@ -3318,6 +3317,167 @@ TEST_F(ContextualTasksUiServiceTest,
   const GURL webui_url("chrome://contextual-tasks/?chrome_task_id=123");
   EXPECT_EQ(webui_url, ContextualTasksUiService::AddRequiredSidePanelUrlChanges(
                            webui_url, web_contents.get()));
+}
+
+TEST_F(ContextualTasksUiServiceTest,
+       ForcedEmbeddedPageParams_ScopedPerProfileAndExcludesOtrAndGuest) {
+  ContextualTasksUiService::SetForcedEmbeddedPageParamsOverrideForProfile(
+      profile_.get(), base::flat_map<std::string, std::string>{{"deb", "0"}});
+
+  // A second regular profile does not inherit `profile_`'s runtime override.
+  TestingProfile other_profile;
+  EXPECT_TRUE(ContextualTasksUiService::GetForcedEmbeddedPageParamsForProfile(
+                  &other_profile)
+                  .empty());
+  auto other_wc = content::WebContentsTester::CreateTestWebContents(
+      &other_profile, content::SiteInstance::Create(&other_profile));
+  GURL other_url = ContextualTasksUiService::AddRequiredSidePanelUrlChanges(
+      GURL("https://www.google.com/search?q=test"), other_wc.get());
+  std::string val;
+  EXPECT_FALSE(net::GetValueForKeyInQuery(other_url, "deb", &val));
+
+  // Off-the-record profiles ignore writes and do not read regular profile
+  // runtime overrides.
+  Profile* otr_profile =
+      profile_->GetPrimaryOTRProfile(/*create_if_needed=*/true);
+  EXPECT_TRUE(ContextualTasksUiService::GetForcedEmbeddedPageParamsForProfile(
+                  otr_profile)
+                  .empty());
+  ContextualTasksUiService::SetForcedEmbeddedPageParamsOverrideForProfile(
+      otr_profile, base::flat_map<std::string, std::string>{{"gl", "fr"}});
+  EXPECT_TRUE(ContextualTasksUiService::GetForcedEmbeddedPageParamsForProfile(
+                  otr_profile)
+                  .empty());
+  auto otr_wc = content::WebContentsTester::CreateTestWebContents(
+      otr_profile, content::SiteInstance::Create(otr_profile));
+  GURL otr_url = ContextualTasksUiService::AddRequiredSidePanelUrlChanges(
+      GURL("https://www.google.com/search?q=test"), otr_wc.get());
+  EXPECT_FALSE(net::GetValueForKeyInQuery(otr_url, "deb", &val));
+  EXPECT_FALSE(net::GetValueForKeyInQuery(otr_url, "gl", &val));
+
+  // Guest profiles ignore writes and do not read regular profile runtime
+  // overrides.
+  std::unique_ptr<TestingProfile> guest_profile =
+      TestingProfile::Builder().SetGuestSession().Build();
+  EXPECT_TRUE(ContextualTasksUiService::GetForcedEmbeddedPageParamsForProfile(
+                  guest_profile.get())
+                  .empty());
+  ContextualTasksUiService::SetForcedEmbeddedPageParamsOverrideForProfile(
+      guest_profile.get(),
+      base::flat_map<std::string, std::string>{{"gl", "de"}});
+  EXPECT_TRUE(ContextualTasksUiService::GetForcedEmbeddedPageParamsForProfile(
+                  guest_profile.get())
+                  .empty());
+}
+
+TEST_F(ContextualTasksUiServiceTest,
+       DebugUiBorders_DefaultsOffAndScopedPerProfileExcludesOtrAndGuest) {
+  EXPECT_FALSE(
+      ContextualTasksUiService::IsDebugUiBordersEnabledForProfile(nullptr));
+  ContextualTasksUiService::SetDebugUiBordersEnabledForProfile(nullptr, true);
+  EXPECT_FALSE(
+      ContextualTasksUiService::IsDebugUiBordersEnabledForProfile(nullptr));
+
+  EXPECT_FALSE(ContextualTasksUiService::IsDebugUiBordersEnabledForProfile(
+      profile_.get()));
+  ContextualTasksUiService::SetDebugUiBordersEnabledForProfile(profile_.get(),
+                                                               true);
+  EXPECT_TRUE(ContextualTasksUiService::IsDebugUiBordersEnabledForProfile(
+      profile_.get()));
+
+  // A second regular profile does not inherit `profile_`'s debug border state.
+  TestingProfile other_profile;
+  EXPECT_FALSE(ContextualTasksUiService::IsDebugUiBordersEnabledForProfile(
+      &other_profile));
+  ContextualTasksUiService::SetDebugUiBordersEnabledForProfile(&other_profile,
+                                                               false);
+  EXPECT_TRUE(ContextualTasksUiService::IsDebugUiBordersEnabledForProfile(
+      profile_.get()));
+
+  // Off-the-record profiles always return false and ignore writes.
+  Profile* otr_profile =
+      profile_->GetPrimaryOTRProfile(/*create_if_needed=*/true);
+  EXPECT_FALSE(
+      ContextualTasksUiService::IsDebugUiBordersEnabledForProfile(otr_profile));
+  ContextualTasksUiService::SetDebugUiBordersEnabledForProfile(otr_profile,
+                                                               true);
+  EXPECT_FALSE(
+      ContextualTasksUiService::IsDebugUiBordersEnabledForProfile(otr_profile));
+
+  // Guest profiles always return false and ignore writes.
+  std::unique_ptr<TestingProfile> guest_profile =
+      TestingProfile::Builder().SetGuestSession().Build();
+  EXPECT_FALSE(ContextualTasksUiService::IsDebugUiBordersEnabledForProfile(
+      guest_profile.get()));
+  ContextualTasksUiService::SetDebugUiBordersEnabledForProfile(
+      guest_profile.get(), true);
+  EXPECT_FALSE(ContextualTasksUiService::IsDebugUiBordersEnabledForProfile(
+      guest_profile.get()));
+
+  ContextualTasksUiService::SetDebugUiBordersEnabledForProfile(profile_.get(),
+                                                               false);
+  EXPECT_FALSE(ContextualTasksUiService::IsDebugUiBordersEnabledForProfile(
+      profile_.get()));
+}
+
+TEST_F(ContextualTasksUiServiceTest,
+       ForcedEmbeddedPageParams_InvalidEntriesFilteredAndNoLoop) {
+  auto web_contents = content::WebContentsTester::CreateTestWebContents(
+      profile_.get(), content::SiteInstance::Create(profile_.get()));
+  service_for_nav_->SetIsWebContentsInSidePanelForTesting(true);
+  ON_CALL(*aim_eligibility_service_, IsAimUrl(_, _))
+      .WillByDefault(Return(true));
+
+  ContextualTasksUiService::SetForcedEmbeddedPageParamsOverrideForProfile(
+      profile_.get(),
+      base::flat_map<std::string, std::string>{{"", "ignored"},
+                                               {"a'b", "1"},
+                                               {"ctrl_key\t", "1"},
+                                               {"ctrl_val", "v\t"},
+                                               {"valid", "ok"}});
+
+  const base::flat_map<std::string, std::string> expected = {{"valid", "ok"}};
+  EXPECT_EQ(expected,
+            ContextualTasksUiService::GetForcedEmbeddedPageParamsForProfile(
+                profile_.get()));
+
+  GURL url = ContextualTasksUiService::AddRequiredSidePanelUrlChanges(
+      GURL("https://www.google.com/search?q=test"), web_contents.get());
+  EXPECT_FALSE(service_for_nav_->ShouldAddRequiredSidePanelUrlChanges(
+      CreateOpenUrlParams(url, /*is_renderer_initiated=*/true),
+      web_contents.get()));
+  EXPECT_FALSE(service_for_nav_->AddRequiredSidePanelUrlChanges(
+      CreateOpenUrlParams(url, /*is_renderer_initiated=*/true),
+      web_contents.get()));
+}
+
+TEST_F(
+    ContextualTasksUiServiceTest,
+    ForcedEmbeddedPageParams_EmptyMapSuppressesFeatureParamAndNulloptResets) {
+  base::test::ScopedFeatureList scoped_features;
+  scoped_features.InitAndEnableFeatureWithParameters(
+      contextual_tasks::kContextualTasks,
+      {{"contextual-tasks-forced-embedded-page-params", "hl=ja&cs=1"}});
+
+  const base::flat_map<std::string, std::string> expected_from_flag = {
+      {"cs", "1"}, {"hl", "ja"}};
+  EXPECT_EQ(expected_from_flag,
+            ContextualTasksUiService::GetForcedEmbeddedPageParamsForProfile(
+                profile_.get()));
+
+  // An explicit empty map suppresses feature param defaults.
+  ContextualTasksUiService::SetForcedEmbeddedPageParamsOverrideForProfile(
+      profile_.get(), base::flat_map<std::string, std::string>{});
+  EXPECT_TRUE(ContextualTasksUiService::GetForcedEmbeddedPageParamsForProfile(
+                  profile_.get())
+                  .empty());
+
+  // Passing `std::nullopt` restores the feature param fallback.
+  ContextualTasksUiService::SetForcedEmbeddedPageParamsOverrideForProfile(
+      profile_.get(), std::nullopt);
+  EXPECT_EQ(expected_from_flag,
+            ContextualTasksUiService::GetForcedEmbeddedPageParamsForProfile(
+                profile_.get()));
 }
 
 TEST_F(ContextualTasksUiServiceTest,
@@ -3412,6 +3572,40 @@ TEST_F(ContextualTasksUiServiceTest, IsAllowedSidePanelUrl) {
   EXPECT_FALSE(service_for_nav_->IsAllowedSidePanelUrl(GURL("about:blank")));
   EXPECT_FALSE(service_for_nav_->IsAllowedSidePanelUrl(
       GURL("file:///path/to/test.pdf")));
+}
+
+TEST_F(ContextualTasksUiServiceTest, CanUrlCommitInSidePanel) {
+  EXPECT_CALL(*aim_eligibility_service_, IsAimUrl(_, _))
+      .WillRepeatedly(testing::Return(false));
+  EXPECT_CALL(*aim_eligibility_service_, IsAimUrl(GURL("https://g.ai/"), _))
+      .WillOnce(testing::Return(true));
+  EXPECT_CALL(*aim_eligibility_service_,
+              IsAimUrl(GURL("https://g.ai/#:~:text=highlight"), _))
+      .WillOnce(testing::Return(true));
+
+  // Allowed side panel URLs without text fragments can commit in the panel.
+  EXPECT_TRUE(service_for_nav_->CanUrlCommitInSidePanel(GURL("https://g.ai/")));
+  EXPECT_TRUE(service_for_nav_->CanUrlCommitInSidePanel(
+      GURL("https://www.google.com/search?q=query")));
+  EXPECT_TRUE(service_for_nav_->CanUrlCommitInSidePanel(
+      GURL("https://login.corp.google.com/signin")));
+  EXPECT_TRUE(service_for_nav_->CanUrlCommitInSidePanel(GURL(
+      "https://www.google.com/sorry/index?continue=https://www.google.com/")));
+
+  // Text-fragment citations are routed to the tab strip and cannot commit in
+  // the panel even on otherwise allowed hosts.
+  EXPECT_FALSE(service_for_nav_->CanUrlCommitInSidePanel(
+      GURL("https://www.google.com/search?q=query#:~:text=highlight")));
+  EXPECT_FALSE(service_for_nav_->CanUrlCommitInSidePanel(
+      GURL("https://g.ai/#:~:text=highlight")));
+
+  // Shopping mode, external domains, and non-HTTP(S) schemes cannot commit in
+  // the panel.
+  EXPECT_FALSE(service_for_nav_->CanUrlCommitInSidePanel(
+      GURL("https://www.google.com/search?udm=28&q=shoes")));
+  EXPECT_FALSE(service_for_nav_->CanUrlCommitInSidePanel(
+      GURL("https://www.example.com")));
+  EXPECT_FALSE(service_for_nav_->CanUrlCommitInSidePanel(GURL("about:blank")));
 }
 
 TEST_F(ContextualTasksUiServiceTest, IsRestorableSidePanelUrl) {
@@ -4411,6 +4605,173 @@ TEST_F(
   run_loop.Run();
 }
 
+#if !BUILDFLAG(IS_ANDROID)
+TEST_F(ContextualTasksUiServiceTest,
+       HandleNavigation_PostRearchitecture_AllowsWindowOpenWithUserGesture) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      {contextual_tasks::kContextualTasksSidePanelRearchitecture},
+      {contextual_tasks::kContextualTasksClobberActiveTab});
+
+  ON_CALL(*aim_eligibility_service_, IsAimUrl(_, _))
+      .WillByDefault(testing::Return(false));
+
+  auto web_contents = content::WebContentsTester::CreateTestWebContents(
+      profile_.get(), content::SiteInstance::Create(profile_.get()));
+  content::WebContentsTester::For(web_contents.get())
+      ->SetLastCommittedURL(GURL("https://www.google.com/search?q=shoes"));
+  web_contents->UpdateWebContentsVisibility(content::Visibility::VISIBLE);
+
+  service_for_nav_->SetIsWebContentsInSidePanelForTesting(true);
+
+  const GURL target_url("https://www.example.com/");
+  EXPECT_CALL(*service_for_nav_, OpenUrl(_, _, _)).Times(0);
+
+  content::OpenURLParams params =
+      CreateOpenUrlParams(target_url, /*is_renderer_initiated=*/true);
+  params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
+  params.user_gesture = true;
+
+  // Returning false allows `CanCreateWindow` to return true so `window.open()`
+  // returns a non-null `Window` handle and forwards to `AddNewContents`.
+  EXPECT_FALSE(service_for_nav_->HandleNavigation(
+      std::move(params), web_contents.get(), /*is_from_embedded_page=*/false,
+      /*from_can_create_window=*/true, /*is_same_site_or_from_ui=*/false,
+      /*is_mobile_ua=*/false, std::nullopt, std::nullopt,
+      blink::mojom::WindowFeatures()));
+}
+
+TEST_F(ContextualTasksUiServiceTest,
+       HandleNavigation_PostRearchitecture_KillswitchDisablesWindowOpen) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      {contextual_tasks::kContextualTasksSidePanelRearchitecture},
+      {contextual_tasks::kContextualTasksClobberActiveTab,
+       contextual_tasks::kContextualTasksSidePanelAllowWindowOpen});
+
+  ON_CALL(*aim_eligibility_service_, IsAimUrl(_, _))
+      .WillByDefault(testing::Return(false));
+
+  auto web_contents = content::WebContentsTester::CreateTestWebContents(
+      profile_.get(), content::SiteInstance::Create(profile_.get()));
+  content::WebContentsTester::For(web_contents.get())
+      ->SetLastCommittedURL(GURL("https://www.google.com/search?q=shoes"));
+  web_contents->UpdateWebContentsVisibility(content::Visibility::VISIBLE);
+
+  service_for_nav_->SetIsWebContentsInSidePanelForTesting(true);
+
+  const GURL target_url("https://www.example.com/");
+  base::RunLoop run_loop;
+  EXPECT_CALL(*service_for_nav_, OpenUrl(_, _, _))
+      .WillOnce(testing::InvokeWithoutArgs(&run_loop, &base::RunLoop::Quit));
+
+  content::OpenURLParams params =
+      CreateOpenUrlParams(target_url, /*is_renderer_initiated=*/true);
+  params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
+  params.user_gesture = true;
+
+  EXPECT_TRUE(service_for_nav_->HandleNavigation(
+      std::move(params), web_contents.get(), /*is_from_embedded_page=*/false,
+      /*from_can_create_window=*/true, /*is_same_site_or_from_ui=*/false,
+      /*is_mobile_ua=*/false, std::nullopt, std::nullopt,
+      blink::mojom::WindowFeatures()));
+  run_loop.Run();
+}
+
+TEST_F(ContextualTasksUiServiceTest,
+       HandleNavigation_PostRearchitecture_BlocksDisallowedWindowOpen) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      {contextual_tasks::kContextualTasksSidePanelRearchitecture},
+      {contextual_tasks::kContextualTasksClobberActiveTab});
+
+  auto web_contents = content::WebContentsTester::CreateTestWebContents(
+      profile_.get(), content::SiteInstance::Create(profile_.get()));
+  web_contents->UpdateWebContentsVisibility(content::Visibility::VISIBLE);
+  service_for_nav_->SetIsWebContentsInSidePanelForTesting(true);
+
+  EXPECT_CALL(*service_for_nav_, OpenUrl(_, _, _)).Times(0);
+
+  // Without user gesture.
+  {
+    content::OpenURLParams params = CreateOpenUrlParams(
+        GURL("https://www.example.com/"), /*is_renderer_initiated=*/true);
+    params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
+    params.user_gesture = false;
+    EXPECT_TRUE(service_for_nav_->HandleNavigation(
+        std::move(params), web_contents.get(), /*is_from_embedded_page=*/false,
+        /*from_can_create_window=*/true, /*is_same_site_or_from_ui=*/false,
+        /*is_mobile_ua=*/false, std::nullopt, std::nullopt,
+        blink::mojom::WindowFeatures()));
+  }
+
+  // Disallowed scheme.
+  {
+    content::OpenURLParams params = CreateOpenUrlParams(
+        GURL("javascript:alert(1)"), /*is_renderer_initiated=*/true);
+    params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
+    params.user_gesture = true;
+    EXPECT_TRUE(service_for_nav_->HandleNavigation(
+        std::move(params), web_contents.get(), /*is_from_embedded_page=*/false,
+        /*from_can_create_window=*/true, /*is_same_site_or_from_ui=*/false,
+        /*is_mobile_ua=*/false, std::nullopt, std::nullopt,
+        blink::mojom::WindowFeatures()));
+  }
+
+  // Picture-in-Picture disposition.
+  {
+    content::OpenURLParams params = CreateOpenUrlParams(
+        GURL("https://www.example.com/"), /*is_renderer_initiated=*/true);
+    params.disposition = ui::mojom::WindowOpenDisposition::kNewPictureInPicture;
+    params.user_gesture = true;
+    EXPECT_TRUE(service_for_nav_->HandleNavigation(
+        std::move(params), web_contents.get(), /*is_from_embedded_page=*/false,
+        /*from_can_create_window=*/true, /*is_same_site_or_from_ui=*/false,
+        /*is_mobile_ua=*/false, std::nullopt, std::nullopt,
+        blink::mojom::WindowFeatures()));
+  }
+
+  // Hidden side panel.
+  web_contents->UpdateWebContentsVisibility(content::Visibility::HIDDEN);
+  {
+    content::OpenURLParams params = CreateOpenUrlParams(
+        GURL("https://www.example.com/"), /*is_renderer_initiated=*/true);
+    params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
+    params.user_gesture = true;
+    EXPECT_TRUE(service_for_nav_->HandleNavigation(
+        std::move(params), web_contents.get(), /*is_from_embedded_page=*/false,
+        /*from_can_create_window=*/true, /*is_same_site_or_from_ui=*/false,
+        /*is_mobile_ua=*/false, std::nullopt, std::nullopt,
+        blink::mojom::WindowFeatures()));
+  }
+}
+
+TEST_F(ContextualTasksUiServiceTest,
+       HandleNavigation_PostRearchitecture_BlocksCrossWebContentsOpenerNav) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      {contextual_tasks::kContextualTasksSidePanelRearchitecture},
+      {contextual_tasks::kContextualTasksClobberActiveTab});
+
+  auto panel_contents = content::WebContentsTester::CreateTestWebContents(
+      profile_.get(), content::SiteInstance::Create(profile_.get()));
+  auto child_contents = content::WebContentsTester::CreateTestWebContents(
+      profile_.get(), content::SiteInstance::Create(profile_.get()));
+  service_for_nav_->SetIsWebContentsInSidePanelForTesting(true);
+
+  EXPECT_CALL(*service_for_nav_, OpenUrl(_, _, _)).Times(0);
+
+  EXPECT_TRUE(service_for_nav_->HandleNavigation(
+      CreateOpenUrlParams(GURL("https://www.google.com/search?q=hijack"),
+                          /*is_renderer_initiated=*/true),
+      panel_contents.get(), /*is_from_embedded_page=*/false,
+      /*from_can_create_window=*/false, /*is_same_site_or_from_ui=*/false,
+      /*is_mobile_ua=*/false, std::nullopt,
+      child_contents->GetPrimaryMainFrame()->GetGlobalFrameToken(),
+      blink::mojom::WindowFeatures()));
+}
+#endif  // !BUILDFLAG(IS_ANDROID)
+
 TEST_F(
     ContextualTasksUiServiceTest,
     HandleNavigation_PostRearchitecture_Lens_OrganicResultClick_ClobberEnabled) {
@@ -5162,16 +5523,8 @@ TEST_F(
       std::nullopt, blink::mojom::WindowFeatures()));
 }
 
-// TODO(crbug.com/565086795): Flaky on Android.
-#if BUILDFLAG(IS_ANDROID)
-#define MAYBE_HandleNavigation_WebUI_NotSignedIn_Redirects \
-  DISABLED_HandleNavigation_WebUI_NotSignedIn_Redirects
-#else
-#define MAYBE_HandleNavigation_WebUI_NotSignedIn_Redirects \
-  HandleNavigation_WebUI_NotSignedIn_Redirects
-#endif
 TEST_F(ContextualTasksUiServiceTest,
-       MAYBE_HandleNavigation_WebUI_NotSignedIn_Redirects) {
+       HandleNavigation_WebUI_NotSignedIn_Redirects) {
   base::test::ScopedFeatureList scoped_feature_list(
       contextual_tasks::kContextualTasks);
   GURL webui_url(chrome::kChromeUIContextualTasksURL);
@@ -6251,6 +6604,177 @@ TEST_F(ContextualTasksUiServiceTest,
   std::string cs_value;
   ASSERT_TRUE(net::GetValueForKeyInQuery(url, "cs", &cs_value));
   EXPECT_EQ(cs_value, "1");
+}
+
+TEST_F(ContextualTasksUiServiceTest,
+       AddRequiredSidePanelUrlChanges_UsesPanelControllerViewportSize) {
+  NiceMock<MockBrowserWindowInterface> browser;
+  NiceMock<MockContextualTasksPanelController> panel_controller(&browser);
+  ON_CALL(panel_controller, GetContentViewportSize())
+      .WillByDefault(Return(gfx::Size(440, 720)));
+
+  std::unique_ptr<content::WebContents> panel_contents =
+      content::WebContentsTester::CreateTestWebContents(
+          profile_.get(), content::SiteInstance::Create(profile_.get()));
+  webui::SetBrowserWindowInterface(panel_contents.get(), &browser);
+  service_for_nav_->SetIsWebContentsInSidePanelForTesting(true);
+  ON_CALL(*aim_eligibility_service_, IsAimUrl(_, _))
+      .WillByDefault(Return(true));
+
+  const GURL url("https://www.google.com/search?udm=50&q=test");
+  EXPECT_TRUE(service_for_nav_->ShouldAddRequiredSidePanelUrlChanges(
+      CreateOpenUrlParams(url, /*is_renderer_initiated=*/true),
+      panel_contents.get()));
+
+  const GURL updated_url =
+      ContextualTasksUiService::AddRequiredSidePanelUrlChanges(
+          url, panel_contents.get());
+  std::string biw_val;
+  std::string bih_val;
+  ASSERT_TRUE(net::GetValueForKeyInQuery(updated_url, "biw", &biw_val));
+  ASSERT_TRUE(net::GetValueForKeyInQuery(updated_url, "bih", &bih_val));
+  EXPECT_EQ(biw_val, "440");
+  EXPECT_EQ(bih_val, "720");
+
+  // Presence of biw/bih prevents redirect loops even if the live viewport size
+  // changes slightly after layout or resize.
+  EXPECT_FALSE(service_for_nav_->ShouldAddRequiredSidePanelUrlChanges(
+      CreateOpenUrlParams(updated_url, /*is_renderer_initiated=*/true),
+      panel_contents.get()));
+
+  ON_CALL(panel_controller, GetContentViewportSize())
+      .WillByDefault(Return(gfx::Size(444, 712)));
+  EXPECT_FALSE(service_for_nav_->ShouldAddRequiredSidePanelUrlChanges(
+      CreateOpenUrlParams(updated_url, /*is_renderer_initiated=*/true),
+      panel_contents.get()));
+  EXPECT_EQ(updated_url,
+            ContextualTasksUiService::AddRequiredSidePanelUrlChanges(
+                updated_url, panel_contents.get()));
+}
+
+TEST_F(ContextualTasksUiServiceTest,
+       AddRequiredSidePanelUrlChanges_MissingBiwOrBihTriggersUpdate) {
+  NiceMock<MockBrowserWindowInterface> browser;
+  NiceMock<MockContextualTasksPanelController> panel_controller(&browser);
+  ON_CALL(panel_controller, GetContentViewportSize())
+      .WillByDefault(Return(gfx::Size(440, 720)));
+
+  std::unique_ptr<content::WebContents> panel_contents =
+      content::WebContentsTester::CreateTestWebContents(
+          profile_.get(), content::SiteInstance::Create(profile_.get()));
+  webui::SetBrowserWindowInterface(panel_contents.get(), &browser);
+  service_for_nav_->SetIsWebContentsInSidePanelForTesting(true);
+  ON_CALL(*aim_eligibility_service_, IsAimUrl(_, _))
+      .WillByDefault(Return(true));
+
+  const GURL base_url =
+      ContextualTasksUiService::AddRequiredSidePanelUrlChanges(
+          GURL("https://www.google.com/search?udm=50&q=test"),
+          panel_contents.get());
+
+  // Remove only `bih` and verify it is restored while preserving existing
+  // `biw`.
+  const GURL missing_bih = net::AppendOrReplaceQueryParameter(
+      net::AppendOrReplaceQueryParameter(base_url, "bih", std::nullopt), "biw",
+      "410");
+  EXPECT_TRUE(service_for_nav_->ShouldAddRequiredSidePanelUrlChanges(
+      CreateOpenUrlParams(missing_bih, /*is_renderer_initiated=*/true),
+      panel_contents.get()));
+  const GURL restored_bih =
+      ContextualTasksUiService::AddRequiredSidePanelUrlChanges(
+          missing_bih, panel_contents.get());
+  std::string biw_val;
+  std::string bih_val;
+  ASSERT_TRUE(net::GetValueForKeyInQuery(restored_bih, "biw", &biw_val));
+  ASSERT_TRUE(net::GetValueForKeyInQuery(restored_bih, "bih", &bih_val));
+  EXPECT_EQ(biw_val, "410");
+  EXPECT_EQ(bih_val, "720");
+
+  // Remove only `biw` and verify it is restored while preserving existing
+  // `bih`.
+  const GURL missing_biw = net::AppendOrReplaceQueryParameter(
+      net::AppendOrReplaceQueryParameter(base_url, "biw", std::nullopt), "bih",
+      "650");
+  EXPECT_TRUE(service_for_nav_->ShouldAddRequiredSidePanelUrlChanges(
+      CreateOpenUrlParams(missing_biw, /*is_renderer_initiated=*/true),
+      panel_contents.get()));
+  const GURL restored_biw =
+      ContextualTasksUiService::AddRequiredSidePanelUrlChanges(
+          missing_biw, panel_contents.get());
+  ASSERT_TRUE(net::GetValueForKeyInQuery(restored_biw, "biw", &biw_val));
+  ASSERT_TRUE(net::GetValueForKeyInQuery(restored_biw, "bih", &bih_val));
+  EXPECT_EQ(biw_val, "440");
+  EXPECT_EQ(bih_val, "650");
+}
+
+TEST_F(ContextualTasksUiServiceTest,
+       AddRequiredSidePanelUrlChanges_FallsBackToWebContentsSize) {
+  std::unique_ptr<content::WebContents> panel_contents =
+      content::WebContentsTester::CreateTestWebContents(
+          profile_.get(), content::SiteInstance::Create(profile_.get()));
+  service_for_nav_->SetIsWebContentsInSidePanelForTesting(true);
+  ON_CALL(*aim_eligibility_service_, IsAimUrl(_, _))
+      .WillByDefault(Return(true));
+
+  const GURL url("https://www.google.com/search?udm=50&q=test");
+
+  // When both panel controller size and `WebContents` size are empty, biw/bih
+  // are omitted.
+  const GURL empty_size_url =
+      ContextualTasksUiService::AddRequiredSidePanelUrlChanges(
+          url, panel_contents.get());
+  std::string val;
+  EXPECT_FALSE(net::GetValueForKeyInQuery(empty_size_url, "biw", &val));
+  EXPECT_FALSE(net::GetValueForKeyInQuery(empty_size_url, "bih", &val));
+
+  // When `WebContents` has a non-empty size, biw/bih use that fallback size.
+#if BUILDFLAG(IS_ANDROID)
+  panel_contents->GetNativeView()->SetLayoutForTesting(0, 0, 500, 800);
+#else
+  panel_contents->Resize(gfx::Rect(0, 0, 500, 800));
+#endif
+  const GURL resized_url =
+      ContextualTasksUiService::AddRequiredSidePanelUrlChanges(
+          url, panel_contents.get());
+  ASSERT_TRUE(net::GetValueForKeyInQuery(resized_url, "biw", &val));
+  EXPECT_EQ(val, "500");
+  ASSERT_TRUE(net::GetValueForKeyInQuery(resized_url, "bih", &val));
+  EXPECT_EQ(val, "800");
+}
+
+TEST_F(ContextualTasksUiServiceTest,
+       AddRequiredSidePanelUrlChanges_ForcedParamsOverrideViewportWithoutLoop) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      kContextualTasks,
+      {{"contextual-tasks-forced-embedded-page-params", "biw=320&bih=500"}});
+
+  NiceMock<MockBrowserWindowInterface> browser;
+  NiceMock<MockContextualTasksPanelController> panel_controller(&browser);
+  ON_CALL(panel_controller, GetContentViewportSize())
+      .WillByDefault(Return(gfx::Size(440, 720)));
+
+  std::unique_ptr<content::WebContents> panel_contents =
+      content::WebContentsTester::CreateTestWebContents(
+          profile_.get(), content::SiteInstance::Create(profile_.get()));
+  webui::SetBrowserWindowInterface(panel_contents.get(), &browser);
+  service_for_nav_->SetIsWebContentsInSidePanelForTesting(true);
+  ON_CALL(*aim_eligibility_service_, IsAimUrl(_, _))
+      .WillByDefault(Return(true));
+
+  const GURL url("https://www.google.com/search?udm=50&q=test");
+  const GURL updated_url =
+      ContextualTasksUiService::AddRequiredSidePanelUrlChanges(
+          url, panel_contents.get());
+  std::string val;
+  ASSERT_TRUE(net::GetValueForKeyInQuery(updated_url, "biw", &val));
+  EXPECT_EQ(val, "320");
+  ASSERT_TRUE(net::GetValueForKeyInQuery(updated_url, "bih", &val));
+  EXPECT_EQ(val, "500");
+
+  EXPECT_FALSE(service_for_nav_->ShouldAddRequiredSidePanelUrlChanges(
+      CreateOpenUrlParams(updated_url, /*is_renderer_initiated=*/true),
+      panel_contents.get()));
 }
 
 TEST_F(ContextualTasksUiServiceTest,

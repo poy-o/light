@@ -97,7 +97,7 @@ SceneState* GetSceneStateForScene(UIScene* scene) {
 
 - (instancetype)init {
   if ((self = [super init])) {
-    CHECK(IsEnableNewStartupFlowEnabled());
+    CHECK(IsEnableNewStartupFlowEnabled(), base::NotFatalUntil::M170);
   }
   return self;
 }
@@ -110,7 +110,7 @@ SceneState* GetSceneStateForScene(UIScene* scene) {
   }
 
   const std::string sceneKey = GetSceneIdentifier(task.scene);
-  CHECK(!sceneKey.empty());
+  CHECK(!sceneKey.empty(), base::NotFatalUntil::M170);
 
   SceneInfo& sceneInfo = _sceneInfos[sceneKey];
   sceneInfo.scene = task.scene;
@@ -304,8 +304,7 @@ SceneState* GetSceneStateForScene(UIScene* scene) {
   }
 
   ChangeProfileReason reason;
-  if (IsGoogleOneDeepLinkEnabled() &&
-      IsGoogleOneDeepLinkURL(net::GURLWithNSURL(gaiaTask.URL), nullptr)) {
+  if (IsGoogleOneDeepLinkURL(net::GURLWithNSURL(gaiaTask.URL), nullptr)) {
     reason = ChangeProfileReason::kForGoogleOneSettings;
   } else if (gaiaTask.isFromShareExtension) {
     reason = ChangeProfileReason::kSwitchAccountsFromShareExtension;

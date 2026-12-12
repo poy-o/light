@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <optional>
 #include <utility>
 
 #include "base/android/android_info.h"
@@ -26,6 +27,7 @@
 #include "base/logging.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/ref_counted.h"
+#include "base/memory/weak_ptr.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/notimplemented.h"
 #include "base/rand_util.h"
@@ -121,6 +123,7 @@
 #include "ui/gfx/codec/jpeg_codec.h"
 #include "ui/gfx/geometry/dip_util.h"
 #include "ui/gfx/geometry/insets.h"
+#include "ui/gfx/geometry/point_conversions.h"
 #include "ui/gfx/geometry/rect_conversions.h"
 #include "ui/gfx/geometry/size_conversions.h"
 #include "ui/touch_selection/selection_event_type.h"
@@ -943,7 +946,11 @@ void RenderWidgetHostViewAndroid::GotFocus() {
   if (destroy_pending()) {
     return;
   }
+  auto weak_this = weak_ptr_factory_.GetWeakPtr();
   host()->GotFocus();
+  if (!weak_this) {
+    return;
+  }
   OnFocusInternal();
 }
 
@@ -951,7 +958,11 @@ void RenderWidgetHostViewAndroid::LostFocus() {
   if (destroy_pending()) {
     return;
   }
+  auto weak_this = weak_ptr_factory_.GetWeakPtr();
   host()->LostFocus();
+  if (!weak_this) {
+    return;
+  }
   LostFocusInternal();
 }
 
@@ -1004,10 +1015,15 @@ void RenderWidgetHostViewAndroid::OnRenderFrameMetadataChangedBeforeActivation(
   }
 
   // ViewAndroid::content_offset() must be in dip.
+  float previous_content_offset_dip = view_.content_offset();
   float top_content_offset_dip = top_content_offset / dip_scale;
   view_.UpdateFrameInfo({scrollable_viewport_size_dip, top_content_offset_dip});
   bool controls_changed =
       UpdateControls(metadata.browser_controls_metadata, controls);
+  if (unbounded_surface_window_ &&
+      previous_content_offset_dip != top_content_offset_dip) {
+    unbounded_surface_window_->UpdateContentOffsets();
+  }
 
   // TODO(crbug.com/40219248): Remove toSkColor and make all SkColor4f.
   SetContentBackgroundColor(is_transparent
@@ -1412,6 +1428,22 @@ int RenderWidgetHostViewAndroid::GetMouseWheelMinimumGranularity() const {
 void RenderWidgetHostViewAndroid::UpdateCursor(const ui::Cursor& cursor) {
   if (IsTooltipsEnabled()) {
     GetCursorManager()->UpdateCursor(this, cursor);
+    if (base::FeatureList::IsEnabled(features::kAndroidDisplayCursor)) {
+      // `CursorManager` already applies the filtered cursor via
+      // `DisplayCursor()`, so do not overwrite it unconditionally below.
+      return;
+    }
+  }
+  view_.OnCursorChanged(cursor);
+}
+
+void RenderWidgetHostViewAndroid::UpdateBrowserCursor(
+    const ui::Cursor& cursor) {
+  if (IsTooltipsEnabled()) {
+    GetCursorManager()->UpdateBrowserCursor(this, cursor);
+    if (base::FeatureList::IsEnabled(features::kAndroidDisplayCursor)) {
+      return;
+    }
   }
   view_.OnCursorChanged(cursor);
 }
@@ -1517,6 +1549,10 @@ void RenderWidgetHostViewAndroid::SendStateOnTouchTransfer(
 
 bool RenderWidgetHostViewAndroid::IsMojoRIRDelegateConnectionSetup() {
   return (host()->mojo_rir_delegate() != nullptr);
+}
+
+bool RenderWidgetHostViewAndroid::HasActiveUnboundedSurface() const {
+  return RenderWidgetHostViewBase::HasActiveUnboundedSurface();
 }
 
 viz::FrameSinkId RenderWidgetHostViewAndroid::GetRootFrameSinkId() {
@@ -1932,6 +1968,10 @@ void RenderWidgetHostViewAndroid::ShutdownAndDisconnect() {
 
   weak_ptr_factory_.InvalidateWeakPtrs();
 
+  if (cursor_manager_) {
+    cursor_manager_->ViewBeingDestroyed(this);
+  }
+
   if (GetTextInputManager()) {
     GetTextInputManager()->RemoveObserver(this);
   }
@@ -2247,23 +2287,75 @@ void RenderWidgetHostViewAndroid::SetNeedsAnimate() {
   view_.GetWindowAndroid()->SetNeedsAnimate();
 }
 
+bool RenderWidgetHostViewAndroid::IsClientFocused() {
+  return !destroy_pending() && TextInputManager::IsViewFocused(this);
+}
+
+void RenderWidgetHostViewAndroid::OnFocusedWidgetChanged() {
+  if (destroy_pending() || !touch_selection_controller_client_manager_) {
+    return;
+  }
+  input::ScopedInputDispatchPin pin(this);
+  touch_selection_controller_client_manager_->OnFocusedWidgetChanged();
+  if (!destroy_pending()) {
+    OnUpdateScopedSelectionHandles();
+  }
+}
+
 void RenderWidgetHostViewAndroid::MoveCaret(const gfx::PointF& position) {
-  MoveCaret(gfx::Point(position.x(), position.y()));
+  if (destroy_pending()) {
+    return;
+  }
+  if (!IsClientFocused()) {
+    input::ScopedInputDispatchPin pin(this);
+    if (touch_selection_controller_) {
+      touch_selection_controller_->HideAndDisallowShowingAutomatically();
+    }
+    return;
+  }
+  if (auto* input_handler = host()->GetFrameWidgetInputHandler()) {
+    input_handler->MoveCaret(gfx::Point(position.x(), position.y()));
+  }
 }
 
 void RenderWidgetHostViewAndroid::MoveRangeSelectionExtent(
     const gfx::PointF& extent) {
-  if (!selection_popup_controller_)
+  if (destroy_pending() || !selection_popup_controller_) {
     return;
-  selection_popup_controller_->MoveRangeSelectionExtent(extent);
+  }
+  if (!IsClientFocused()) {
+    input::ScopedInputDispatchPin pin(this);
+    if (touch_selection_controller_) {
+      touch_selection_controller_->HideAndDisallowShowingAutomatically();
+    }
+    return;
+  }
+  if (auto* input_handler = host()->GetFrameWidgetInputHandler()) {
+    input_handler->MoveRangeSelectionExtent(gfx::ToRoundedPoint(extent));
+  }
 }
 
 void RenderWidgetHostViewAndroid::SelectBetweenCoordinates(
     const gfx::PointF& base,
     const gfx::PointF& extent) {
-  if (!selection_popup_controller_)
+  if (destroy_pending() || !selection_popup_controller_) {
     return;
-  selection_popup_controller_->SelectBetweenCoordinates(base, extent);
+  }
+  if (!IsClientFocused()) {
+    input::ScopedInputDispatchPin pin(this);
+    if (touch_selection_controller_) {
+      touch_selection_controller_->HideAndDisallowShowingAutomatically();
+    }
+    return;
+  }
+  gfx::Point base_point = gfx::ToRoundedPoint(base);
+  gfx::Point extent_point = gfx::ToRoundedPoint(extent);
+  if (base_point == extent_point) {
+    return;
+  }
+  if (auto* input_handler = host()->GetFrameWidgetInputHandler()) {
+    input_handler->SelectRange(base_point, extent_point);
+  }
 }
 
 void RenderWidgetHostViewAndroid::OnSelectionEvent(
@@ -2341,6 +2433,13 @@ void RenderWidgetHostViewAndroid::ShowTouchSelectionContextMenu(
   if (destroy_pending()) {
     return;
   }
+  if (!IsClientFocused()) {
+    input::ScopedInputDispatchPin pin(this);
+    if (touch_selection_controller_) {
+      touch_selection_controller_->HideAndDisallowShowingAutomatically();
+    }
+    return;
+  }
   host()->ShowContextMenuAtPoint(location,
                                  ui::mojom::MenuSourceType::kTouchHandle);
 }
@@ -2383,7 +2482,8 @@ void RenderWidgetHostViewAndroid::SynchronousCopyContents(
   canvas.scale(
       (float)output_width / (float)input_size_in_pixel.width(),
       (float)output_height / (float)input_size_in_pixel.height());
-  sync_compositor_->DemandDrawSw(&canvas, /*software_canvas=*/true);
+  sync_compositor_->DemandDrawSw(&canvas, /*software_canvas=*/true,
+                                 /*top_controls_visible_height=*/std::nullopt);
   std::move(callback).Run(viz::CopyOutputBitmapWithMetadata(bitmap));
 }
 
@@ -3417,6 +3517,12 @@ void RenderWidgetHostViewAndroid::OnDetachedFromWindow() {
   }
 }
 
+void RenderWidgetHostViewAndroid::OnContentOffsetXChanged() {
+  if (unbounded_surface_window_) {
+    unbounded_surface_window_->UpdateContentOffsets();
+  }
+}
+
 void RenderWidgetHostViewAndroid::OnAttachCompositor() {
   CHECK(view_.parent(), base::NotFatalUntil::M152);
   CreateOverscrollControllerIfPossible();
@@ -3973,9 +4079,11 @@ void RenderWidgetHostViewAndroid::SetWebContentsAccessibility(
   UpdateRootScrollOffsetUpdateFrequency();
 }
 
-void RenderWidgetHostViewAndroid::SetNeedsBeginFrameForFlingProgress() {
-  if (sync_compositor_)
-    sync_compositor_->RequestOneBeginFrame();
+void RenderWidgetHostViewAndroid::SetNeedsBeginFrameForFlingProgress(
+    base::WeakPtr<RenderWidgetHostImpl> fling_host) {
+  if (sync_compositor_) {
+    sync_compositor_->RequestBeginFrameForFlingProgress(std::move(fling_host));
+  }
 }
 
 const cc::slim::SurfaceLayer* RenderWidgetHostViewAndroid::GetSurfaceLayer()

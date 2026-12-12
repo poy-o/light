@@ -93,7 +93,7 @@ void ReadAnythingImmersiveOverlayView::OnShowImmersive(
 
   if (controller_) {
     ShowUI(controller_->GetOrCreateWebUIWrapper(
-               ReadAnythingController::PresentationState::kInImmersiveOverlay),
+               ReadAnythingController::WebUiOwner::kImmersiveOverlay),
            trigger);
   }
 }
@@ -103,12 +103,12 @@ void ReadAnythingImmersiveOverlayView::OnCloseImmersive() {
   CHECK(controller_);
   if (wrapper) {
     // Return the WebUI before ending the session, as the side panel does, so
-    // Activate(false) observers see kInactive: the page handler sends it with
+    // Activate(false) observers see kController: the page handler sends it with
     // OnReadingModeHidden(), and the omnibox controller only re-shows its entry
     // point when no Reading Mode UI is showing.
     controller_->TransferWebUiOwnership(
         std::move(wrapper),
-        ReadAnythingController::PresentationState::kInImmersiveOverlay);
+        ReadAnythingController::WebUiOwner::kImmersiveOverlay);
     controller_->OnEntryHidden();
   }
 }
@@ -167,7 +167,7 @@ void ReadAnythingImmersiveOverlayView::OnShowUI(
 #if BUILDFLAG(ENABLE_PRINTING)
   // Print the IRM contents instead of the hidden main page while IRM is open.
   // TODO(crbug.com/481315131): Attribute these print jobs to the tab's page
-  // (enterprise policy checks, title and URL) before enabling
+  // (enterprise policy checks, title, and Save as PDF URL) before enabling
   // kImmersiveReadAnythingPrint.
   if (features::IsImmersiveReadAnythingPrintEnabled() && tab &&
       immersive_web_view_ && immersive_web_view_->GetWebContents()) {

@@ -17,6 +17,7 @@
 #include "base/feature_list.h"
 #include "base/files/scoped_temp_dir.h"
 #include "base/format_macros.h"
+#include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
@@ -49,6 +50,7 @@
 #include "chrome/browser/extensions/profile_util.h"
 #include "chrome/browser/extensions/test_standalone_window_controller.h"
 #include "chrome/browser/extensions/window_controller.h"
+#include "chrome/browser/gcm/gcm_profile_service_factory.h"
 #include "chrome/browser/picture_in_picture/picture_in_picture_window_manager.h"
 #include "chrome/browser/prefs/incognito_mode_prefs.h"
 #include "chrome/browser/profiles/profile.h"
@@ -65,7 +67,9 @@
 #include "chrome/browser/ui/zoom/chrome_zoom_level_prefs.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/common/webui_url_constants.h"
+#include "chrome/test/base/testing_profile.h"
 #include "components/enterprise/isolated_mode/scoped_isolated_mode_override_for_testing.h"
+#include "components/gcm_driver/fake_gcm_profile_service.h"
 #include "components/policy/core/common/policy_pref_names.h"
 #include "components/prefs/pref_service.h"
 #include "components/saved_tab_groups/public/tab_group_sync_service.h"
@@ -205,7 +209,7 @@ tabs::TabInterface* OpenTabWithHistory(TabListInterface* tab_list,
 
 struct TabListData {
   std::vector<int> tab_ids;
-  std::vector<raw_ptr<content::WebContents, DanglingUntriaged>> web_contentses;
+  std::vector<raw_ptr<content::WebContents>> web_contentses;
 };
 
 // Opens tabs in `tab_list` until there are `count` tabs, then returns the tab
@@ -3988,7 +3992,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabsTest,
 
   TabListInterface* tab_list1 = GetTabListInterface();
   // original browser has 1 tab, add 4 to make 5.
-  auto [tab_ids1, web_contentses1] = CreateAndGetTabData(tab_list1, 5);
+  std::vector<int> tab_ids1 = CreateAndGetTabData(tab_list1, 5).tab_ids;
 
   constexpr int kNumTabs = 5;
   ASSERT_EQ(kNumTabs, tab_list1->GetTabCount());
@@ -4000,7 +4004,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabsTest,
   TabListInterface* tab_list2 = TabListInterface::From(window_2);
 
   constexpr int kNumTabs2 = 3;
-  auto [tab_ids2, web_contentses2] = CreateAndGetTabData(tab_list2, kNumTabs2);
+  CreateAndGetTabData(tab_list2, kNumTabs2);
   ASSERT_EQ(kNumTabs2, tab_list2->GetTabCount());
 
   tab_list2->CreateTabGroup(
@@ -4314,7 +4318,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabsTest, TabsGroupParamsError) {
   TabListInterface* tab_list = GetTabListInterface();
   // Add several web contents to the browser.
   constexpr int kNumTabs = 5;
-  auto [tab_ids, web_contentses] = CreateAndGetTabData(tab_list, kNumTabs);
+  std::vector<int> tab_ids = CreateAndGetTabData(tab_list, kNumTabs).tab_ids;
   ASSERT_EQ(kNumTabs, tab_list->GetTabCount());
 
   // Add a tab to a group to have an existing group ID.
@@ -4354,7 +4358,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabsTest, TabsGroupAcrossWindows) {
   TabListInterface* tab_list2 = TabListInterface::From(bwi2);
 
   constexpr int kNumTabs2 = 3;
-  auto [tab_ids2, web_contentses2] = CreateAndGetTabData(tab_list2, kNumTabs2);
+  CreateAndGetTabData(tab_list2, kNumTabs2);
   ASSERT_EQ(kNumTabs2, tab_list2->GetTabCount());
 
   std::optional<tab_groups::TabGroupId> group2 =
@@ -4392,7 +4396,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabsTest, TabsGroupForSavedTabGroupTab) {
   TabListInterface* tab_list = GetTabListInterface();
   // Create 2 tabs.
   constexpr int kNumTabs = 2;
-  auto [tab_ids, web_contentses] = CreateAndGetTabData(tab_list, kNumTabs);
+  std::vector<int> tab_ids = CreateAndGetTabData(tab_list, kNumTabs).tab_ids;
   ASSERT_EQ(kNumTabs, tab_list->GetTabCount());
 
   tab_groups::TabGroupSyncService* saved_service =
@@ -4433,7 +4437,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabsTest, TabsUngroupSingleGroup) {
   TabListInterface* tab_list = GetTabListInterface();
   // Add several web contents to the browser.
   constexpr int kNumTabs = 5;
-  auto [tab_ids, web_contentses] = CreateAndGetTabData(tab_list, kNumTabs);
+  std::vector<int> tab_ids = CreateAndGetTabData(tab_list, kNumTabs).tab_ids;
   ASSERT_EQ(kNumTabs, tab_list->GetTabCount());
 
   // Add tabs 1, 2, and 3 to a group.
@@ -4510,7 +4514,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabsTest, TabsUngroupFromMultipleGroups) {
   TabListInterface* tab_list = GetTabListInterface();
   // Add several web contents to the browser.
   constexpr int kNumTabs = 5;
-  auto [tab_ids, web_contentses] = CreateAndGetTabData(tab_list, kNumTabs);
+  std::vector<int> tab_ids = CreateAndGetTabData(tab_list, kNumTabs).tab_ids;
   ASSERT_EQ(kNumTabs, tab_list->GetTabCount());
 
   // Add tabs 1, 2, and 3 to `group1`, and tab 4 to `group2`.
@@ -4985,8 +4989,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabsTest, SplitViewAddedAndRemoved) {
   // Create the `TabsEventRouter`, which is required to get a tab update event.
   TabsWindowsAPI::Get(profile())->InitTabsEventRouter();
 
-  auto [tab_ids, web_contentses] =
-      CreateAndGetTabData(GetTabListInterface(), 4);
+  CreateAndGetTabData(GetTabListInterface(), 4);
 
   TestEventRouterObserver event_observer(EventRouter::Get(profile()));
 
@@ -5010,8 +5013,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabsTest, SplitViewAddedAndRemoved) {
 
 IN_PROC_BROWSER_TEST_F(ExtensionTabsTest, SplitTabsWithHighlightFunction) {
   // Add a couple of web contents to the browser and mark them as split.
-  auto [tab_ids, web_contentses] =
-      CreateAndGetTabData(GetTabListInterface(), 2);
+  CreateAndGetTabData(GetTabListInterface(), 2);
 
   browser()->tab_strip_model()->ActivateTabAt(0);
   browser()->tab_strip_model()->AddToNewSplit(
@@ -5123,8 +5125,8 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabsTest, DuplicateSplitView) {
       ExtensionBuilder("TabsDuplicateSplitView").Build();
 
   // Add a couple of web contents to the browser and mark them as split.
-  auto [tab_ids, web_contentses] =
-      CreateAndGetTabData(GetTabListInterface(), 2);
+  std::vector<int> tab_ids =
+      CreateAndGetTabData(GetTabListInterface(), 2).tab_ids;
   browser()->tab_strip_model()->ActivateTabAt(0);
   browser()->tab_strip_model()->AddToNewSplit(
       {1}, split_tabs::SplitTabVisualData(),
@@ -5159,8 +5161,8 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabsTest, DiscardInactiveTabInActiveSplitView) {
       ExtensionBuilder("TabsDeleteFromSplitView").Build();
 
   // Add a couple of web contents to the browser and mark them as split.
-  auto [tab_ids, web_contentses] =
-      CreateAndGetTabData(GetTabListInterface(), 2);
+  std::vector<int> tab_ids =
+      CreateAndGetTabData(GetTabListInterface(), 2).tab_ids;
   browser()->tab_strip_model()->ActivateTabAt(0);
   browser()->tab_strip_model()->AddToNewSplit(
       {1}, split_tabs::SplitTabVisualData(),
@@ -5192,8 +5194,8 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabsTest, DeleteFromSplitView) {
       ExtensionBuilder("TabsDeleteFromSplitView").Build();
 
   // Add a couple of web contents to the browser and mark them as split.
-  auto [tab_ids, web_contentses] =
-      CreateAndGetTabData(GetTabListInterface(), 2);
+  std::vector<int> tab_ids =
+      CreateAndGetTabData(GetTabListInterface(), 2).tab_ids;
   browser()->tab_strip_model()->ActivateTabAt(0);
   browser()->tab_strip_model()->AddToNewSplit(
       {1}, split_tabs::SplitTabVisualData(),
@@ -5225,8 +5227,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabsTest, QueryWithSplitView) {
 
   // Add a couple of web contents to the browser and mark the first two as
   // split.
-  auto [tab_ids, web_contentses] =
-      CreateAndGetTabData(GetTabListInterface(), 5);
+  CreateAndGetTabData(GetTabListInterface(), 5);
   browser()->tab_strip_model()->ActivateTabAt(0);
   browser()->tab_strip_model()->AddToNewSplit(
       {1}, split_tabs::SplitTabVisualData(),
@@ -5261,8 +5262,8 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabsTest, UngroupSingleTabFromSplitView) {
 
   // Add a couple of web contents to the browser and mark the first two as
   // split.
-  auto [tab_ids, web_contentses] =
-      CreateAndGetTabData(GetTabListInterface(), 5);
+  std::vector<int> tab_ids =
+      CreateAndGetTabData(GetTabListInterface(), 5).tab_ids;
   browser()->tab_strip_model()->ActivateTabAt(0);
   browser()->tab_strip_model()->AddToNewSplit(
       {1}, split_tabs::SplitTabVisualData(),
@@ -5297,8 +5298,8 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabsTest, UngroupBothTabsFromSplitView) {
 
   // Add a couple of web contents to the browser and mark the first two as
   // split.
-  auto [tab_ids, web_contentses] =
-      CreateAndGetTabData(GetTabListInterface(), 5);
+  std::vector<int> tab_ids =
+      CreateAndGetTabData(GetTabListInterface(), 5).tab_ids;
   browser()->tab_strip_model()->ActivateTabAt(0);
   browser()->tab_strip_model()->AddToNewSplit(
       {1}, split_tabs::SplitTabVisualData(),
@@ -5333,8 +5334,8 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabsTest, GroupSingleTabInSplitView) {
       ExtensionBuilder("TabsGroupSingleTabInSplitView").Build();
 
   // Add a couple of web contents to the browser and mark them as split.
-  auto [tab_ids, web_contentses] =
-      CreateAndGetTabData(GetTabListInterface(), 2);
+  std::vector<int> tab_ids =
+      CreateAndGetTabData(GetTabListInterface(), 2).tab_ids;
   browser()->tab_strip_model()->ActivateTabAt(0);
   browser()->tab_strip_model()->AddToNewSplit(
       {1}, split_tabs::SplitTabVisualData(),
@@ -6692,6 +6693,120 @@ IN_PROC_BROWSER_TEST_F(ExtensionTabsTest,
                 base::MakeRefCounted<TabsUpdateFunction>(),
                 base::StringPrintf(R"([%d, {"url": "https://example.com/"}])",
                                    tab_id)));
+}
+
+// Verifies that WindowsEventRouter::OnWindowFocusChanged() only clears the
+// focused window when the unfocused WindowController is the currently focused
+// window in the router's profile, preventing out-of-order or cross-profile
+// focus-loss notifications from clobbering another active window.
+IN_PROC_BROWSER_TEST_F(
+    ExtensionTabsTest,
+    WindowsEventRouter_FocusLossDoesNotClobberOtherActiveWindow) {
+  ASSERT_NE(nullptr, TabsWindowsAPI::Get(profile())->windows_event_router());
+
+  // windows.onFocusChanged is only broadcast while a listener is registered.
+  scoped_refptr<const Extension> extension =
+      ExtensionBuilder("WindowsFocusStandaloneTest").Build();
+  EventRouter* event_router = EventRouter::Get(profile());
+  content::RenderProcessHost* process =
+      GetActiveWebContents()->GetPrimaryMainFrame()->GetProcess();
+  event_router->AddEventListenerForURL(api::windows::OnFocusChanged::kEventName,
+                                       process, extension->url());
+
+  TestEventRouterObserver event_observer(event_router);
+
+  // Focus events only use the controllers' window IDs and profiles.
+  const SessionID window_id_1 = SessionID::NewUnique();
+  const SessionID window_id_2 = SessionID::NewUnique();
+  TestStandaloneWindowController controller_1(
+      /*base_window=*/nullptr, profile(), window_id_1,
+      /*web_contents=*/nullptr);
+  TestStandaloneWindowController controller_2(
+      /*base_window=*/nullptr, profile(), window_id_2,
+      /*web_contents=*/nullptr);
+
+  // On Android, destroying `other_profile` shuts down its push messaging
+  // service, which would create a second GCMDriverAndroid. That is a process
+  // singleton already owned by the browser's profile, so use a fake GCM
+  // service for this profile.
+  std::unique_ptr<TestingProfile> other_profile =
+      TestingProfile::Builder()
+          .AddTestingFactory(gcm::GCMProfileServiceFactory::GetInstance(),
+                             base::BindOnce(&gcm::FakeGCMProfileService::Build))
+          .Build();
+  const SessionID other_window_id = SessionID::NewUnique();
+  TestStandaloneWindowController other_controller(
+      /*base_window=*/nullptr, other_profile.get(), other_window_id,
+      /*web_contents=*/nullptr);
+
+  // Returns the window ID the last windows.onFocusChanged event would deliver
+  // to `extension`. The arguments are computed per listener by the event's
+  // `will_dispatch_callback`.
+  auto last_focused_window_id = [&]() -> std::optional<int> {
+    auto it =
+        event_observer.events().find(api::windows::OnFocusChanged::kEventName);
+    if (it == event_observer.events().end()) {
+      return std::nullopt;
+    }
+    std::optional<base::ListValue> args_out;
+    mojom::EventFilteringInfoPtr event_filtering_info_out;
+    if (!it->second->will_dispatch_callback.Run(
+            profile(), mojom::ContextType::kPrivilegedExtension,
+            extension.get(), /*listener_filter=*/nullptr, args_out,
+            event_filtering_info_out,
+            /*dispatch_separate_event_out=*/nullptr) ||
+        !args_out || args_out->empty()) {
+      return std::nullopt;
+    }
+    return (*args_out)[0].GetIfInt();
+  };
+  auto has_focus_event = [&]() {
+    return event_observer.events().contains(
+        api::windows::OnFocusChanged::kEventName);
+  };
+
+  // Focus `controller_1`.
+  event_observer.ClearEvents();
+  controller_1.NotifyWindowFocusChanged(/*has_focus=*/true);
+  EXPECT_EQ(window_id_1.id(), last_focused_window_id());
+
+  // Simulate out-of-order focus delivery: `controller_2` activates before
+  // `controller_1` reports focus loss. `controller_1` losing focus must not
+  // overwrite `focused_window_id_` to WINDOW_ID_NONE.
+  event_observer.ClearEvents();
+  controller_2.NotifyWindowFocusChanged(/*has_focus=*/true);
+  EXPECT_EQ(window_id_2.id(), last_focused_window_id());
+
+  event_observer.ClearEvents();
+  controller_1.NotifyWindowFocusChanged(/*has_focus=*/false);
+  EXPECT_FALSE(has_focus_event());
+
+  // Cross-profile focus loss must also not clobber `controller_2`.
+  event_observer.ClearEvents();
+  other_controller.NotifyWindowFocusChanged(/*has_focus=*/false);
+  EXPECT_FALSE(has_focus_event());
+
+  // Focusing the currently focused `controller_2` again is deduplicated, which
+  // also confirms `focused_window_id_` remained `window_id_2`.
+  event_observer.ClearEvents();
+  controller_2.NotifyWindowFocusChanged(/*has_focus=*/true);
+  EXPECT_FALSE(has_focus_event());
+
+  // When the currently focused `controller_2` itself loses focus, the router
+  // dispatches WINDOW_ID_NONE.
+  event_observer.ClearEvents();
+  controller_2.NotifyWindowFocusChanged(/*has_focus=*/false);
+  EXPECT_EQ(extension_misc::kUnknownWindowId, last_focused_window_id());
+
+  // Cross-profile focus gain transitions a focused window in `profile()` to
+  // WINDOW_ID_NONE.
+  controller_1.NotifyWindowFocusChanged(/*has_focus=*/true);
+  event_observer.ClearEvents();
+  other_controller.NotifyWindowFocusChanged(/*has_focus=*/true);
+  EXPECT_EQ(extension_misc::kUnknownWindowId, last_focused_window_id());
+
+  event_router->RemoveEventListenerForURL(
+      api::windows::OnFocusChanged::kEventName, process, extension->url());
 }
 
 }  // namespace extensions

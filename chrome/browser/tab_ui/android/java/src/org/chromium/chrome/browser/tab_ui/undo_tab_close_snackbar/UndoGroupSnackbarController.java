@@ -9,6 +9,7 @@ import static org.chromium.build.NullUtil.assumeNonNull;
 import android.content.Context;
 
 import org.chromium.base.Callback;
+import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.tab.Tab;
@@ -23,7 +24,6 @@ import org.chromium.chrome.browser.tabmodel.TabModelSelectorTabModelObserver;
 import org.chromium.chrome.browser.tabmodel.UndoGroupMetadata;
 import org.chromium.chrome.browser.ui.messages.snackbar.Snackbar;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
-import org.chromium.components.tab_groups.TabGroupId;
 import org.chromium.ui.util.TokenHolder;
 
 import java.util.List;
@@ -146,6 +146,8 @@ public class UndoGroupSnackbarController
     @Override
     public void onAction(@Nullable Object actionData) {
         assumeNonNull(actionData);
+        RecordHistogram.recordBooleanHistogram(
+                "TabGroups.ManualCreationUndoBar.Undone", /* sample= */ true);
         UndoGroupMetadata undoGroupMetadata = (UndoGroupMetadata) actionData;
         TabModel tabModel = getTabModel(undoGroupMetadata.isIncognito());
         tabModel.performUndoGroupOperation(undoGroupMetadata);
@@ -154,6 +156,8 @@ public class UndoGroupSnackbarController
     @Override
     public void onDismissNoAction(@Nullable Object actionData) {
         assumeNonNull(actionData);
+        RecordHistogram.recordBooleanHistogram(
+                "TabGroups.ManualCreationUndoBar.Undone", /* sample= */ false);
         UndoGroupMetadata undoGroupMetadata = (UndoGroupMetadata) actionData;
         TabModel tabModel = getTabModel(undoGroupMetadata.isIncognito());
         tabModel.undoGroupOperationExpired(undoGroupMetadata);
@@ -181,9 +185,7 @@ public class UndoGroupSnackbarController
 
     private void showUndoGroupSnackbarInternal(UndoGroupMetadata undoGroupMetadata) {
         TabModel tabModel = getTabModel(undoGroupMetadata.isIncognito());
-        int mergedGroupSize =
-                tabModel.getTabCountForGroup(
-                        TabGroupId.fromRawToken(undoGroupMetadata.getTabGroupId()));
+        int mergedGroupSize = tabModel.getTabCountForGroup(undoGroupMetadata.getTabGroupId());
 
         String content = String.format(Locale.getDefault(), "%d", mergedGroupSize);
         String templateText;

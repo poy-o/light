@@ -127,10 +127,8 @@ void TestAutofillDriverFactory::Reset(TestAutofillDriver& driver) {
 
 void TestAutofillDriverFactory::Delete(TestAutofillDriver& driver) {
   CHECK(Owns(driver));
-  const bool has_child = std::ranges::contains(
-      drivers_, &driver, [](const std::unique_ptr<TestAutofillDriver>& d) {
-        return d->GetParent();
-      });
+  const bool has_child =
+      std::ranges::contains(drivers_, &driver, &TestAutofillDriver::GetParent);
   CHECK(!has_child)
       << "Deleting a TestAutofillDriver while another owned driver still "
          "references it as its parent. Delete child drivers before their "
@@ -252,12 +250,19 @@ void TestAutofillDriverFactory::CheckValidFrameTree() const {
     }
   }
 
+  for (const std::unique_ptr<TestAutofillDriver>& d : drivers_) {
+    CHECK_EQ(d->IsMain(), d->GetParent() == nullptr)
+        << "TestAutofillDriver::IsMain() must agree with "
+           "GetParent() == nullptr."
+        << kSuppressMessage;
+  }
+
   const size_t num_primary_main_frames = std::ranges::count_if(
       drivers_, [](const std::unique_ptr<TestAutofillDriver>& d) {
         return d->IsActive() &&
                d->GetLifecycleState() ==
                    AutofillDriver::LifecycleState::kActive &&
-               !d->IsEmbedded() && !d->GetParent();
+               !d->IsEmbedded() && d->IsMain();
       });
   CHECK(!require_primary_main_frame_ || num_primary_main_frames > 0)
       << "No active primary main frame AutofillDriver found.\n\n"
@@ -266,7 +271,7 @@ void TestAutofillDriverFactory::CheckValidFrameTree() const {
          "`ActivateAutofillDriver()`.\n\n"
          "Otherwise, make sure it satisfies `IsActive()` and "
          "`GetLifecycleState() == kActive` and `!IsEmbedded()` and "
-         "`GetParent() == nullptr`."
+         "`IsMain()` (i.e., `GetParent() == nullptr`)."
       << kSuppressMessage;
   CHECK_LE(num_primary_main_frames, 1u)
       << "Found " << num_primary_main_frames

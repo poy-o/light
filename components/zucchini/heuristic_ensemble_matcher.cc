@@ -7,11 +7,13 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "base/functional/bind.h"
+#include "base/functional/callback.h"
 #include "base/logging.h"
 #include "base/memory/raw_ref.h"
 #include "base/numerics/safe_conversions.h"
@@ -34,7 +36,7 @@ std::optional<std::vector<Element>> FindEmbeddedElements(
     ConstBufferView image,
     const std::string& name,
     offset_t start_scan_at,
-    ElementDetector&& detector) {
+    ElementDetector detector) {
   // Maximum number of Elements in a file. This is enforced because our matching
   // algorithm is O(n^2), which suffices for regular archive files that should
   // have up to 10's of executable files. An archive containing 100's of
@@ -66,10 +68,12 @@ bool UnsafeDifference(const Element& old_element, const Element& new_element) {
   static constexpr size_t kMinWorrysomeDifference = 2 << 20;  // 2MB
   size_t lo_size = std::min(old_element.size, new_element.size);
   size_t hi_size = std::max(old_element.size, new_element.size);
-  if (hi_size - lo_size < kMinWorrysomeDifference)
+  if (hi_size - lo_size < kMinWorrysomeDifference) {
     return false;
-  if (hi_size < lo_size * kMaxBloat)
+  }
+  if (hi_size < lo_size * kMaxBloat) {
     return false;
+  }
   return true;
 }
 
@@ -88,10 +92,10 @@ std::ostream& operator<<(std::ostream& stream, const Element& elt) {
 class MatchingInfoOut {
  protected:
   MatchingInfoOut() = default;
-  MatchingInfoOut(const MatchingInfoOut&) = delete;
-  const MatchingInfoOut& operator=(const MatchingInfoOut&) = delete;
 
  public:
+  MatchingInfoOut(const MatchingInfoOut&) = delete;
+  MatchingInfoOut& operator=(const MatchingInfoOut&) = delete;
   virtual ~MatchingInfoOut() = default;
   virtual void InitSizes(size_t old_size, size_t new_size) {}
   virtual void DeclareTypeMismatch(int iold, int inew) {}
@@ -124,7 +128,7 @@ class MatchingInfoOutTerse : public MatchingInfoOut {
  public:
   MatchingInfoOutTerse() = default;
   MatchingInfoOutTerse(const MatchingInfoOutTerse&) = delete;
-  const MatchingInfoOutTerse& operator=(const MatchingInfoOutTerse&) = delete;
+  MatchingInfoOutTerse& operator=(const MatchingInfoOutTerse&) = delete;
   ~MatchingInfoOutTerse() override = default;
 
   void OutputScores(const std::string& stats) override {
@@ -141,8 +145,7 @@ class MatchingInfoOutVerbose : public MatchingInfoOut {
  public:
   explicit MatchingInfoOutVerbose(std::ostream& out) : out_(out) {}
   MatchingInfoOutVerbose(const MatchingInfoOutVerbose&) = delete;
-  const MatchingInfoOutVerbose& operator=(const MatchingInfoOutVerbose&) =
-      delete;
+  MatchingInfoOutVerbose& operator=(const MatchingInfoOutVerbose&) = delete;
   ~MatchingInfoOutVerbose() override = default;
 
   // Outputs sizes and initializes |text_grid_|.
@@ -212,8 +215,9 @@ class MatchingInfoOutVerbose : public MatchingInfoOut {
         char suffix = (ch == 'I' || ch == 'M') ? ')' : ' ';
         *out_ << prefix << ch << suffix;
       }
-      if (best_dist_[inew] >= 0)
+      if (best_dist_[inew] >= 0) {
         *out_ << "   " << base::StringPrintf("%.5f", best_dist_[inew]);
+      }
       *out_ << std::endl;
     }
     if (!text_grid_.empty()) {
@@ -253,19 +257,22 @@ bool HeuristicEnsembleMatcher::RunMatch(ConstBufferView old_image,
   std::optional<std::vector<Element>> old_elements =
       FindEmbeddedElements(old_image, "Old file", start_scan_at_,
                            base::BindRepeating(DetectElementFromDisassembler));
-  if (!old_elements.has_value())
+  if (!old_elements.has_value()) {
     return false;
+  }
   std::optional<std::vector<Element>> new_elements =
       FindEmbeddedElements(new_image, "New file", start_scan_at_,
                            base::BindRepeating(DetectElementFromDisassembler));
-  if (!new_elements.has_value())
+  if (!new_elements.has_value()) {
     return false;
+  }
 
   std::unique_ptr<MatchingInfoOut> info_out;
-  if (out_)
+  if (out_) {
     info_out = std::make_unique<MatchingInfoOutVerbose>(*out_);
-  else
+  } else {
     info_out = std::make_unique<MatchingInfoOutTerse>();
+  }
 
   const int num_new_elements = base::checked_cast<int>(new_elements->size());
   const int num_old_elements = base::checked_cast<int>(old_elements->size());
@@ -337,10 +344,11 @@ bool HeuristicEnsembleMatcher::RunMatch(ConstBufferView old_image,
     if (best_iold != kUninitIold) {
       const Element& best_old_element = (*old_elements)[best_iold];
       info_out->DeclareMatch(best_iold, inew, best_dist, is_identical);
-      if (is_identical)  // Skip "new" if identical match is found.
+      if (is_identical) {  // Skip "new" if identical match is found.
         ++num_identical_;
-      else
+      } else {
         results.push_back({best_iold, inew, best_dist});
+      }
       info_out->OutputMatch(best_old_element, cur_new_element, is_identical,
                             best_dist);
     }
@@ -352,8 +360,9 @@ bool HeuristicEnsembleMatcher::RunMatch(ConstBufferView old_image,
   if (results.size() > 0) {
     OutlierDetector detector;
     for (const auto& result : results) {
-      if (result.dist > 0)
+      if (result.dist > 0) {
         detector.Add(result.dist);
+      }
     }
     detector.Prepare();
     info_out->OutputScores(detector.RenderStats());

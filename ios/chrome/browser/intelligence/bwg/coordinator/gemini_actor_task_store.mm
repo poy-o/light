@@ -8,165 +8,60 @@
 
 #import "base/check.h"
 #import "base/check_op.h"
+#import "base/ios/block_types.h"
 #import "base/ios/crb_protocol_observers.h"
 #import "base/memory/raw_ptr.h"
 #import "base/not_fatal_until.h"
-#import "base/strings/sys_string_conversions.h"
+#import "base/notreached.h"
 #import "base/types/expected.h"
-#import "components/autofill/core/browser/suggestions/suggestion_type.h"
-#import "components/autofill/ios/browser/form_suggestion.h"
 #import "ios/chrome/browser/intelligence/actor/model/actor_service.h"
 #import "ios/chrome/browser/intelligence/actor/model/crb_protocol_observers_util.h"
-#import "ios/chrome/browser/intelligence/actor/tools/model/actor_form_suggestion.h"
 #import "ios/chrome/browser/intelligence/actor/ui/actuation_worklog_view_data.h"
 #import "ios/chrome/browser/intelligence/actor/ui/actuation_worklog_view_data_builders.h"
 #import "ios/chrome/browser/intelligence/bwg/coordinator/gemini_actuation_worklog_builders.h"
-#import "ios/chrome/browser/shared/ui/symbols/symbols.h"
+#import "ios/chrome/browser/intelligence/bwg/coordinator/intervention/gemini_intervention.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ui/base/l10n/l10n_util.h"
 
 namespace {
 
-// Point size of the SF symbols of the card items.
-constexpr CGFloat kIconSize = 16.0;
-
-// Icon size for SF symbols in accessory items.
-constexpr CGFloat kAccessoryIconSize = 24.0;
-
-// Masked password field to be displayed in credential selection card.
-NSString* const kMaskedPassword = @"••••••••";
-
-// TODO(crbug.com/573515833): Localize the strings.
-// Title of the intervention card shown while the user paused the task.
-NSString* const kTaskPausedCardTitle = @"Task paused";
-// Label of the intervention button resuming the task paused by the user.
-NSString* const kResumeTaskButtonText = @"Resume task";
-
-// Creates an `ActuationWorklogItem` card for a non-federated credential
-// `suggestion`.
-ActuationWorklogItem* CardItemForNonFederatedCredential(
-    ActorFormSuggestion* suggestion) {
-  FormSuggestion* formSuggestion = suggestion.formSuggestion;
-  NSString* username = formSuggestion.value;
-  NSString* site = formSuggestion.displayDescription;
-  UIImage* accessoryIcon = suggestion.icon;
-  if (!accessoryIcon) {
-    accessoryIcon =
-        SymbolWithPointSize(SymbolGlobeAmericas, kAccessoryIconSize);
+// Returns the item ending the worklog of a task that reached the terminal
+// `state`. Tasks without a success or failure outcome, e.g. stopped ones, show
+// that they ended.
+ActuationWorklogItem* TaskEndItemForState(actor::ActorTaskState state) {
+  switch (state) {
+    case actor::ActorTaskState::kFinished:
+      return ActuationWorklogItemForTaskDone();
+    case actor::ActorTaskState::kFailed:
+      return ActuationWorklogItemForTaskFailed(l10n_util::GetNSString(
+          IDS_IOS_GEMINI_ACTUATION_TASK_FAILED_SUBTITLE));
+    case actor::ActorTaskState::kCancelled:
+      return ActuationWorklogItemForTaskEnded();
+    case actor::ActorTaskState::kInit:
+    case actor::ActorTaskState::kActing:
+    case actor::ActorTaskState::kReflecting:
+    case actor::ActorTaskState::kPausedByActor:
+    case actor::ActorTaskState::kPausedByUser:
+    case actor::ActorTaskState::kWaitingOnUser:
+      NOTREACHED();
   }
-
-  NSString* cardTitle =
-      site.length > 0
-          ? l10n_util::GetNSStringF(
-                IDS_IOS_ACTOR_WORKLOG_SUGGESTIONS_CREDENTIAL_TITLE_WITH_SITE,
-                base::SysNSStringToUTF16(site))
-          : l10n_util::GetNSString(
-                IDS_IOS_ACTOR_WORKLOG_SUGGESTIONS_CREDENTIAL_TITLE);
-  NSString* cardSubtitle = l10n_util::GetNSString(
-      IDS_IOS_ACTOR_WORKLOG_SUGGESTIONS_CREDENTIAL_SUBTITLE);
-
-  ActuationWorklogAccessoryItem* credentialAccessory =
-      [[ActuationWorklogAccessoryItem alloc] initWithIcon:accessoryIcon
-                                                    title:username ?: @""
-                                                 subtitle:nil
-                                               detailText:kMaskedPassword
-                                               hasChevron:NO];
-
-  return [ActuationWorklogItem
-      cardItemWithTitle:cardTitle
-               subtitle:cardSubtitle
-                   icon:SymbolWithPointSize(SymbolPassword, kIconSize)
-          accessoryItem:credentialAccessory];
 }
 
-// Creates an `ActuationWorklogItem` card for an address suggestion.
-ActuationWorklogItem* CardItemForAddress(FormSuggestion* suggestion) {
-  NSString* title = suggestion.value;
-  NSString* description = suggestion.displayDescription;
-
-  UIImage* accessoryIcon = nil;
-  switch (suggestion.suggestionIconType) {
-    case SuggestionIconType::kAccountHome:
-      accessoryIcon = SymbolWithPointSize(SymbolHome, kAccessoryIconSize);
-      break;
-    case SuggestionIconType::kAccountWork:
-      accessoryIcon = SymbolWithPointSize(SymbolWork, kAccessoryIconSize);
-      break;
-    case SuggestionIconType::kContact:
-      accessoryIcon =
-          SymbolWithPointSize(SymbolPersonCropCircle, kAccessoryIconSize);
-      break;
-    case SuggestionIconType::kNone:
-      accessoryIcon = SymbolWithPointSize(SymbolLocation, kAccessoryIconSize);
-      break;
-    case SuggestionIconType::kUndoAutofill:
-    case SuggestionIconType::kBackupPassword:
-      NOTREACHED(base::NotFatalUntil::M165);
-      break;
-  }
-
-  ActuationWorklogAccessoryItem* addressAccessory =
-      [[ActuationWorklogAccessoryItem alloc]
-          initWithIcon:accessoryIcon
-                 title:title ?: @""
-              subtitle:nil
-            detailText:description.length > 0 ? description : nil
-            hasChevron:NO];
-
-  int cardTitleId =
-      (suggestion.suggestionIconType == SuggestionIconType::kContact)
-          ? IDS_IOS_ACTOR_WORKLOG_SUGGESTIONS_CONTACT_TITLE
-          : IDS_IOS_ACTOR_WORKLOG_SUGGESTIONS_ADDRESS_TITLE;
-
-  return [ActuationWorklogItem
-      cardItemWithTitle:l10n_util::GetNSString(cardTitleId)
-               subtitle:nil
-                   icon:nil
-          accessoryItem:addressAccessory];
-}
-
-// Creates an `ActuationWorklogItem` card for a credit card suggestion.
-ActuationWorklogItem* CardItemForCreditCard(FormSuggestion* suggestion) {
-  NSString* title = suggestion.value;
-  NSString* description = suggestion.displayDescription;
-
-  UIImage* accessoryIcon = suggestion.icon;
-  if (!accessoryIcon) {
-    accessoryIcon = SymbolWithPointSize(SymbolCreditCard, kAccessoryIconSize);
-  }
-
-  NSString* cardTitle =
-      l10n_util::GetNSString(IDS_IOS_ACTOR_WORKLOG_SUGGESTIONS_PAYMENT_TITLE);
-  NSString* cardSubtitle = l10n_util::GetNSString(
-      IDS_IOS_ACTOR_WORKLOG_SUGGESTIONS_PAYMENT_SUBTITLE);
-
-  ActuationWorklogAccessoryItem* paymentAccessory =
-      [[ActuationWorklogAccessoryItem alloc]
-          initWithIcon:accessoryIcon
-                 title:title ?: @""
-              subtitle:nil
-            detailText:description.length > 0 ? description : nil
-            hasChevron:NO];
-
-  return [ActuationWorklogItem
-      cardItemWithTitle:cardTitle
-               subtitle:cardSubtitle
-                   icon:SymbolWithPointSize(SymbolCreditCard, kIconSize)
-          accessoryItem:paymentAccessory];
-}
-
-// Creates an `ActuationWorklogItem` card for `suggestion`.
-ActuationWorklogItem* CardItemForSuggestion(ActorFormSuggestion* suggestion) {
-  switch (suggestion.type) {
-    case autofill::SuggestionType::kPasswordEntry:
-      return CardItemForNonFederatedCredential(suggestion);
-    case autofill::SuggestionType::kAddressEntry:
-      return CardItemForAddress(suggestion.formSuggestion);
-    case autofill::SuggestionType::kCreditCardEntry:
-      return CardItemForCreditCard(suggestion.formSuggestion);
-    default:
-      NOTREACHED(base::NotFatalUntil::M165);
-      return nil;
+// Returns whether `state` represents an actively running (neither paused nor
+// terminal) task.
+bool IsActuationActive(actor::ActorTaskState state) {
+  switch (state) {
+    case actor::ActorTaskState::kInit:
+    case actor::ActorTaskState::kActing:
+    case actor::ActorTaskState::kReflecting:
+    case actor::ActorTaskState::kWaitingOnUser:
+      return true;
+    case actor::ActorTaskState::kPausedByActor:
+    case actor::ActorTaskState::kPausedByUser:
+    case actor::ActorTaskState::kCancelled:
+    case actor::ActorTaskState::kFinished:
+    case actor::ActorTaskState::kFailed:
+      return false;
   }
 }
 
@@ -181,30 +76,13 @@ ActuationWorklogItem* CardItemForSuggestion(ActorFormSuggestion* suggestion) {
   NSString* _taskTitle;
   // Current state of the task.
   actor::ActorTaskState _taskState;
-  // Entries of the worklog, in display order.
+  // Entries of the worklog, in display order. Shared with the pending
+  // intervention, which may add entries to it.
   NSMutableArray<ActuationWorklogEntry*>* _entries;
   // Latest appended task update, shown as the current step in the header.
   NSString* _latestTaskUpdate;
   // Pending intervention, if any.
-  ActuationInterventionData* _intervention;
-  // Completion of an action-based non-suggestions `_intervention`, called with
-  // the identifier of the action the user resolves it with.
-  void (^_interventionCompletion)(InterventionActionIdentifier);
-  // Completion of a suggestions `_intervention`.
-  ActorSuggestionSelectionCallback _suggestionsCompletion;
-  // Completion of a clarification `_intervention`, called with the user's
-  // answer.
-  ActorClarificationCallback _clarificationCompletion;
-  // Suggestions selectable for `_suggestionsEntry`, if any.
-  NSArray<ActorFormSuggestion*>* _suggestions;
-  // Entry for which `_suggestions` are selectable.
-  ActuationWorklogEntry* _suggestionsEntry;
-  // Index in `_suggestions` of the suggestion resolved by the "Allow" action,
-  // or `NSNotFound` if no suggestion selection is pending.
-  NSInteger _selectedSuggestionIndex;
-  // Worklog entry for the pending navigation confirmation prompt, cleared once
-  // answered so unanswered entries are removed when discarded.
-  ActuationWorklogEntry* _navigationConfirmationEntry;
+  GeminiIntervention* _pendingIntervention;
   // Latest published state, `nil` until the task is registered.
   ActuationWorklogState* _state;
 }
@@ -215,7 +93,6 @@ ActuationWorklogItem* CardItemForSuggestion(ActorFormSuggestion* suggestion) {
   if (self) {
     _taskID = taskID;
     _taskState = actor::ActorTaskState::kInit;
-    _selectedSuggestionIndex = NSNotFound;
     _observers =
         static_cast<CRBProtocolObservers<ActorTaskDataSourceObserver>*>(
             [CRBProtocolObservers
@@ -230,7 +107,7 @@ ActuationWorklogItem* CardItemForSuggestion(ActorFormSuggestion* suggestion) {
 }
 
 - (void)disconnect {
-  // TODO(crbug.com/567035965): A pending intervention or suggestion selection
+  // TODO(crbug.com/594955533): A pending intervention or suggestion selection
   // is dropped without an answer, leaving the task in `kWaitingOnUser`.
   // Re-surface it once the store outlives the container.
   if (_actorService) {
@@ -238,7 +115,7 @@ ActuationWorklogItem* CardItemForSuggestion(ActorFormSuggestion* suggestion) {
     _actorService->RemoveTaskUpdatesObserver(_taskID, self);
     _actorService = nullptr;
   }
-  [self discardIntervention];
+  [self stopPendingIntervention];
   // The store is discarded after disconnecting, so nothing is published, but
   // the dropped intervention must not be replayed to a later observer.
   _state = nil;
@@ -288,12 +165,11 @@ ActuationWorklogItem* CardItemForSuggestion(ActorFormSuggestion* suggestion) {
   if (oldState == actor::ActorTaskState::kPausedByUser ||
       actor::IsTerminalState(newState)) {
     // The intervention is stale once the task resumes or ends.
-    [self cancelSuggestionSelection];
-    [self discardIntervention];
+    [self stopPendingIntervention];
   }
   // Live worklogs end like the ones of completed tasks.
   if (actor::IsTerminalState(newState) && !actor::IsTerminalState(oldState)) {
-    [self appendItem:ActuationWorklogItemForTaskEnded() toolType:std::nullopt];
+    [self appendItem:TaskEndItemForState(newState) toolType:std::nullopt];
   }
   [self showTaskPausedInterventionIfNeeded];
   [self publishState];
@@ -314,71 +190,24 @@ ActuationWorklogItem* CardItemForSuggestion(ActorFormSuggestion* suggestion) {
     selectFromSuggestions:(NSArray<ActorFormSuggestion*>*)suggestions
                  callback:(ActorSuggestionSelectionCallback)callback {
   CHECK(callback);
-  CHECK(!_intervention, base::NotFatalUntil::M165);
-  CHECK(!_interventionCompletion, base::NotFatalUntil::M165);
-  CHECK(!_suggestionsCompletion, base::NotFatalUntil::M165);
-  CHECK(!_clarificationCompletion, base::NotFatalUntil::M165);
-
-  CHECK_GT(suggestions.count, 0u);
-  ActorFormSuggestion* suggestion = suggestions.firstObject;
-  CHECK(suggestion.formSuggestion, base::NotFatalUntil::M165);
-
-  NSString* manuallyEnterButtonText;
-  switch (suggestion.type) {
-    case autofill::SuggestionType::kPasswordEntry:
-      manuallyEnterButtonText = l10n_util::GetNSString(
-          IDS_IOS_ACTOR_WORKLOG_SUGGESTIONS_CREDENTIAL_MANUAL_FILL_BUTTON);
-      break;
-    case autofill::SuggestionType::kAddressEntry:
-    case autofill::SuggestionType::kCreditCardEntry:
-      manuallyEnterButtonText = l10n_util::GetNSString(
-          IDS_IOS_ACTOR_WORKLOG_SUGGESTIONS_MANUAL_FILL_BUTTON);
-      break;
-    default:
-      NOTREACHED(base::NotFatalUntil::M165);
-      break;
-  }
-
-  // Start loading before building `cardItem`. The update handler may run
-  // synchronously on cache hits or asynchronously later; here `_intervention`
-  // is still nil so a synchronous call no-ops while `suggestion.icon` is
-  // populated for `cardItem`.
-  __weak __typeof(self) weakSelf = self;
-  __weak ActorFormSuggestion* weakSuggestion = suggestion;
-  [suggestion loadIconWithUpdateHandler:^{
-    [weakSelf didUpdateIconForSuggestion:weakSuggestion];
-  }];
-
-  ActuationWorklogItem* cardItem = CardItemForSuggestion(suggestion);
-  if (!cardItem) {
+  CHECK(!_pendingIntervention, base::NotFatalUntil::M165);
+  GeminiIntervention* intervention =
+      [GeminiIntervention suggestionSelectionWithSuggestions:suggestions
+                                                    callback:callback];
+  if (!intervention) {
     callback(base::unexpected(actor::InterventionDelegateError::kUnsupported));
     return;
   }
-  _suggestionsEntry = [self appendItem:cardItem toolType:std::nullopt];
-  _suggestions = [suggestions copy];
-  _selectedSuggestionIndex = 0;
-  _suggestionsCompletion = callback;
-
-  // TODO(crbug.com/571139088): Prefix the secondary button with the SF symbol
-  // "hand.tap".
-  ActuationInterventionAction* manualAction =
-      [[ActuationInterventionAction alloc]
-          initWithIdentifier:InterventionActionIdentifier::kManuallyEnter
-                       title:manuallyEnterButtonText];
-  ActuationInterventionAction* allowAction = [[ActuationInterventionAction
-      alloc]
-      initWithIdentifier:InterventionActionIdentifier::kAllow
-                   title:l10n_util::GetNSString(
-                             IDS_IOS_ACTOR_WORKLOG_SUGGESTIONS_ALLOW_BUTTON)];
-  _intervention = [ActuationInterventionData
-      rowItemWithActions:@[ manualAction, allowAction ]];
-  [self publishState];
+  [self startIntervention:intervention];
 }
 
 - (void)actorTaskDidCancelSuggestionSelection:(actor::ActorTaskId)taskID {
-  if ([self cancelSuggestionSelection]) {
-    [self publishState];
+  // Only an intervention offering suggestions is a suggestion selection.
+  if (!_pendingIntervention.suggestions) {
+    return;
   }
+  [self stopPendingIntervention];
+  [self publishState];
 }
 
 - (void)actorTask:(actor::ActorTaskId)taskID
@@ -387,13 +216,12 @@ ActuationWorklogItem* CardItemForSuggestion(ActorFormSuggestion* suggestion) {
                           buttonText:(NSString*)buttonText
                             callback:(ActorConfirmationCallback)callback {
   CHECK(callback);
-  [self showCardInterventionWithTitle:title
-                             subtitle:subtitle
-                           buttonText:buttonText
-                    completionHandler:^{
-                      callback(base::ok());
-                    }];
-  [self publishState];
+  [self startIntervention:[GeminiIntervention cardWithTitle:title
+                                                   subtitle:subtitle
+                                                 buttonText:buttonText
+                                                 completion:^{
+                                                   callback(base::ok());
+                                                 }]];
 }
 
 - (void)actorTask:(actor::ActorTaskId)taskID
@@ -401,125 +229,61 @@ ActuationWorklogItem* CardItemForSuggestion(ActorFormSuggestion* suggestion) {
                                   callback:(ActorNavigationConfirmationCallback)
                                                callback {
   CHECK(callback);
-  [self cancelSuggestionSelection];
-  [self discardIntervention];
-
-  NSString* title = l10n_util::GetNSStringF(
-      IDS_IOS_ACTOR_WORKLOG_NAVIGATION_CONFIRMATION_TITLE,
-      base::SysNSStringToUTF16(domain));
-  NSString* subtitle = l10n_util::GetNSString(
-      IDS_IOS_ACTOR_WORKLOG_NAVIGATION_CONFIRMATION_SUBTITLE);
-
-  ActuationWorklogItem* item = [ActuationWorklogItem
-      labeledItemWithTitle:title
-                  subtitle:subtitle
-                      icon:SymbolWithPointSize(SymbolCustomShield, kIconSize)];
-
-  _navigationConfirmationEntry = [self appendItem:item toolType:std::nullopt];
-
-  _interventionCompletion = ^(InterventionActionIdentifier actionIdentifier) {
-    callback(actionIdentifier == InterventionActionIdentifier::kContinue);
-  };
-
-  ActuationInterventionAction* declineAction = [[ActuationInterventionAction
-      alloc]
-      initWithIdentifier:InterventionActionIdentifier::kDecline
-                   title:
-                       l10n_util::GetNSString(
-                           IDS_IOS_ACTOR_WORKLOG_NAVIGATION_CONFIRMATION_DECLINE_BUTTON)];
-  ActuationInterventionAction* continueAction = [[ActuationInterventionAction
-      alloc]
-      initWithIdentifier:InterventionActionIdentifier::kContinue
-                   title:
-                       l10n_util::GetNSString(
-                           IDS_IOS_ACTOR_WORKLOG_NAVIGATION_CONFIRMATION_CONTINUE_BUTTON)];
-
-  _intervention = [ActuationInterventionData
-      rowItemWithActions:@[ declineAction, continueAction ]];
-  [self publishState];
+  [self startIntervention:[GeminiIntervention
+                              navigationConfirmationForDomain:domain
+                                                     callback:callback]];
 }
 
 - (void)actorTask:(actor::ActorTaskId)taskID
     requestClarificationWithMessage:(NSString*)message
                            callback:(ActorClarificationCallback)callback {
   CHECK(callback);
-  CHECK(!_intervention, base::NotFatalUntil::M165);
-  CHECK(!_interventionCompletion, base::NotFatalUntil::M165);
-  CHECK(!_suggestionsCompletion, base::NotFatalUntil::M165);
-  CHECK(!_clarificationCompletion, base::NotFatalUntil::M165);
-  [self appendQuestion:message];
-  _clarificationCompletion = callback;
-  _intervention = [ActuationInterventionData inputItem];
-  [self publishState];
+  CHECK(!_pendingIntervention, base::NotFatalUntil::M165);
+  [self appendHelpNeededMessage:message];
+  [self startIntervention:[GeminiIntervention
+                              clarificationWithCallback:callback]];
+}
+
+- (void)actorTask:(actor::ActorTaskId)taskID
+    requestUserTakeoverWithMessage:(NSString*)message
+                     startCallback:(ProceduralBlock)startCallback
+                completionCallback:(ActorTakeoverCallback)completionCallback {
+  CHECK(startCallback);
+  CHECK(completionCallback);
+  CHECK_GT(message.length, 0u);
+  CHECK(!_pendingIntervention, base::NotFatalUntil::M165);
+  [self appendHelpNeededMessage:message];
+  [self startIntervention:[GeminiIntervention
+                              takeoverWithStartCallback:startCallback
+                                     completionCallback:completionCallback]];
 }
 
 #pragma mark - ActorTaskActionHandler
 
 - (void)resolveInterventionWithAction:(ActuationInterventionAction*)action {
-  if (!_intervention || !action ||
-      [_intervention.actions indexOfObjectIdenticalTo:action] == NSNotFound) {
+  ActuationInterventionData* intervention = _pendingIntervention.data;
+  if (!intervention || !action ||
+      [intervention.actions indexOfObjectIdenticalTo:action] == NSNotFound) {
     return;
   }
-  ActorSuggestionSelectionCallback suggestionsCompletion =
-      _suggestionsCompletion;
-  ActorFormSuggestion* selectedSuggestion = nil;
-  if (suggestionsCompletion &&
-      action.identifier == InterventionActionIdentifier::kAllow) {
-    CHECK_GE(_selectedSuggestionIndex, 0);
-    CHECK_LT(static_cast<NSUInteger>(_selectedSuggestionIndex),
-             _suggestions.count);
-    selectedSuggestion = _suggestions[_selectedSuggestionIndex];
-  }
-  void (^interventionCompletion)(InterventionActionIdentifier) =
-      _interventionCompletion;
-  // Clear before discarding so the answered entry remains in the worklog.
-  _navigationConfirmationEntry = nil;
-  [self discardIntervention];
-  [self publishState];
-  // Called last, as it may synchronously resume the task.
-  if (suggestionsCompletion) {
-    suggestionsCompletion(
-        actor::SuggestionSelection{.suggestion = selectedSuggestion});
-  } else if (interventionCompletion) {
-    interventionCompletion(action.identifier);
-  }
+  [self finishPendingInterventionIfResolved:[_pendingIntervention
+                                                handleAction:action]];
 }
 
 - (void)resolveIntervention:(ActuationInterventionData*)intervention
                   withReply:(NSString*)reply {
   // Ignore text typed for an ended or non-input intervention.
-  if (!intervention || _intervention != intervention ||
-      !_clarificationCompletion) {
+  if (!intervention || _pendingIntervention.data != intervention ||
+      intervention.type != ActuationInterventionType::kInput) {
     return;
   }
-  CHECK_GT(reply.length, 0u);
-  NSString* answer = [reply copy];
-  ActorClarificationCallback clarificationCompletion = _clarificationCompletion;
-  [self discardIntervention];
-  [self publishState];
-  // Called last, as it may synchronously resume the task.
-  clarificationCompletion(answer);
+  [self finishPendingInterventionIfResolved:[_pendingIntervention
+                                                handleReply:reply]];
 }
 
 - (void)selectSuggestionAtIndex:(NSInteger)index {
-  // While the task waits on the user, the suggestions card is the last entry.
-  if (!_suggestionsEntry || _entries.lastObject != _suggestionsEntry) {
-    return;
-  }
-  CHECK_GE(index, 0);
-  CHECK_LT(static_cast<NSUInteger>(index), _suggestions.count);
-  ActorFormSuggestion* suggestion = _suggestions[index];
-  // Start loading before `-replaceSuggestionsCardWithSuggestionAtIndex:`
-  // updates `_selectedSuggestionIndex` so a cached favicon populates
-  // `suggestion.icon` immediately without a synchronous callback publishing a
-  // duplicate update; the handler may run either synchronously on cache hits or
-  // asynchronously later.
-  __weak __typeof(self) weakSelf = self;
-  __weak ActorFormSuggestion* weakSuggestion = suggestion;
-  [suggestion loadIconWithUpdateHandler:^{
-    [weakSelf didUpdateIconForSuggestion:weakSuggestion];
-  }];
-  [self replaceSuggestionsCardWithSuggestionAtIndex:index];
+  [self finishPendingInterventionIfResolved:[_pendingIntervention
+                                                handleSelectionAtIndex:index]];
 }
 
 - (void)stopTask {
@@ -539,82 +303,12 @@ ActuationWorklogItem* CardItemForSuggestion(ActorFormSuggestion* suggestion) {
 
 #pragma mark - Private
 
-// Replaces any pending intervention with a card showing `title`, `subtitle`
-// and a button labeled `buttonText` that calls `completionHandler`.
-- (void)showCardInterventionWithTitle:(NSString*)title
-                             subtitle:(NSString*)subtitle
-                           buttonText:(NSString*)buttonText
-                    completionHandler:(void (^)(void))completionHandler {
-  [self cancelSuggestionSelection];
-  [self discardIntervention];
-  if (completionHandler) {
-    _interventionCompletion = ^(InterventionActionIdentifier actionIdentifier) {
-      if (actionIdentifier == InterventionActionIdentifier::kContinue) {
-        completionHandler();
-      }
-    };
-  }
-
-  ActuationInterventionAction* action = [[ActuationInterventionAction alloc]
-      initWithIdentifier:InterventionActionIdentifier::kContinue
-                   title:buttonText];
-  _intervention = [ActuationInterventionData cardItemWithTitle:title
-                                                      subtitle:subtitle
-                                                        action:action];
-}
-
-// Shows the card resuming the task if it is paused by the user.
-- (void)showTaskPausedInterventionIfNeeded {
-  if (_taskState != actor::ActorTaskState::kPausedByUser) {
-    return;
-  }
-  // TODO(crbug.com/578069792): Show the input plate to send a message.
-  __weak __typeof(self) weakSelf = self;
-  [self showCardInterventionWithTitle:kTaskPausedCardTitle
-                             subtitle:_taskTitle
-                           buttonText:kResumeTaskButtonText
-                    completionHandler:^{
-                      [weakSelf resumeTask];
-                    }];
-}
-
 // Resumes the task paused by the user.
 - (void)resumeTask {
   if (!_actorService) {
     return;
   }
   _actorService->ResumeTask(_taskID);
-}
-
-// Replaces `_suggestionsEntry` with a card built for `_suggestions[index]`,
-// updates `_selectedSuggestionIndex`, and publishes the new state.
-- (void)replaceSuggestionsCardWithSuggestionAtIndex:(NSInteger)index {
-  // While the task waits on the user, the suggestions card is the last entry.
-  if (!_suggestionsEntry || _entries.lastObject != _suggestionsEntry) {
-    return;
-  }
-  CHECK_GE(index, 0);
-  CHECK_LT(static_cast<NSUInteger>(index), _suggestions.count);
-  ActuationWorklogItem* item = CardItemForSuggestion(_suggestions[index]);
-  if (!item) {
-    return;
-  }
-  _selectedSuggestionIndex = index;
-  // Like the card it replaces, the new card has no tool chip.
-  _suggestionsEntry = [[ActuationWorklogEntry alloc] initWithItem:item
-                                                             chip:nil];
-  _entries[_entries.count - 1] = _suggestionsEntry;
-  [self publishState];
-}
-
-// Replaces the active suggestion card when `suggestion.icon` updates while
-// `suggestion` is the currently selected intervention suggestion.
-- (void)didUpdateIconForSuggestion:(ActorFormSuggestion*)suggestion {
-  if (suggestion && _suggestions && _intervention &&
-      _selectedSuggestionIndex != NSNotFound &&
-      _suggestions[_selectedSuggestionIndex] == suggestion) {
-    [self replaceSuggestionsCardWithSuggestionAtIndex:_selectedSuggestionIndex];
-  }
 }
 
 // Appends a simple item for `taskUpdate` unless it is empty or matches the last
@@ -635,72 +329,101 @@ ActuationWorklogItem* CardItemForSuggestion(ActorFormSuggestion* suggestion) {
   return YES;
 }
 
-// Appends an entry for `item` with the chip of `toolType`, and returns it.
-- (ActuationWorklogEntry*)appendItem:(ActuationWorklogItem*)item
-                            toolType:(std::optional<actor::ToolType>)toolType {
-  ActuationWorklogEntry* entry = [[ActuationWorklogEntry alloc]
-      initWithItem:item
-              chip:ActuationWorklogChipForToolType(toolType)];
-  [_entries addObject:entry];
-  return entry;
+// Appends an entry for `item` with the chip of `toolType`.
+- (void)appendItem:(ActuationWorklogItem*)item
+          toolType:(std::optional<actor::ToolType>)toolType {
+  [_entries
+      addObject:[[ActuationWorklogEntry alloc]
+                    initWithItem:item
+                            chip:ActuationWorklogChipForToolType(toolType)]];
 }
 
-// Appends an item for the clarification `question` unless it repeats the last
-// entry, e.g. when the question is asked again after a pause.
-- (void)appendQuestion:(NSString*)question {
+// Appends a labeled freeform help-needed item for `message` unless it repeats
+// the last entry, e.g. when a prompt is shown again after a pause.
+- (void)appendHelpNeededMessage:(NSString*)message {
   ActuationWorklogItem* lastItem = _entries.lastObject.item;
-  if (lastItem && lastItem.style == ActuationWorklogItemStyle::kFreeform &&
-      [lastItem.title isEqualToString:question]) {
+  if (lastItem &&
+      lastItem.style == ActuationWorklogItemStyle::kLabeledFreeform &&
+      [lastItem.subtitle isEqualToString:message]) {
     return;
   }
-  [self appendItem:[ActuationWorklogItem freeformItemWithText:question]
+  [self appendItem:ActuationWorklogItemForClarification(
+                       l10n_util::GetNSString(
+                           IDS_IOS_GEMINI_ACTUATION_CLARIFICATION_TITLE),
+                       message)
           toolType:std::nullopt];
-}
-
-// Drops any pending suggestion selection without calling its completion, along
-// with its unanswered card, and returns whether one was pending
-// (`_selectedSuggestionIndex` is `NSNotFound` otherwise).
-- (BOOL)cancelSuggestionSelection {
-  if (_selectedSuggestionIndex == NSNotFound) {
-    return NO;
-  }
-  // Removed so that the card is not duplicated if the prompt is retried.
-  if (_suggestionsEntry) {
-    [_entries removeObjectIdenticalTo:_suggestionsEntry];
-  }
-  [self discardIntervention];
-  return YES;
-}
-
-// Clears the pending intervention and its suggestions, drops its completion
-// without calling it, and removes any unanswered navigation confirmation entry.
-- (void)discardIntervention {
-  if (_navigationConfirmationEntry) {
-    [_entries removeObjectIdenticalTo:_navigationConfirmationEntry];
-    _navigationConfirmationEntry = nil;
-  }
-  _interventionCompletion = nil;
-  _suggestionsCompletion = nil;
-  _clarificationCompletion = nil;
-  _intervention = nil;
-  _suggestions = nil;
-  _suggestionsEntry = nil;
-  _selectedSuggestionIndex = NSNotFound;
 }
 
 // Builds the state from the fields and sends it to the observers. Called once
 // per change, so that observers are notified once.
 - (void)publishState {
+  GeminiIntervention* intervention = _pendingIntervention;
   _state = [[ActuationWorklogState alloc]
-      initWithActuationActive:!actor::IsTerminalState(_taskState)
+      initWithActuationActive:IsActuationActive(_taskState)
                 headerContent:ActuationHeaderContentVariantsForTask(
                                   _taskTitle, _taskState, _latestTaskUpdate)
                       entries:_entries
-                 intervention:_intervention
-                  suggestions:_suggestions
-      selectedSuggestionIndex:_selectedSuggestionIndex
-             suggestionsEntry:_suggestionsEntry];
+                 intervention:intervention.data
+                  suggestions:intervention.suggestions
+      selectedSuggestionIndex:intervention
+                                  ? intervention.selectedSuggestionIndex
+                                  : NSNotFound
+             suggestionsEntry:intervention.suggestionsEntry];
   [_observers taskDataSource:self didUpdateState:_state];
+}
+
+#pragma mark - Pending intervention
+
+// Replaces the pending intervention with `intervention`, then publishes.
+- (void)startIntervention:(GeminiIntervention*)intervention {
+  [self setPendingIntervention:intervention];
+  [self publishState];
+}
+
+// Stops any pending intervention and starts `intervention`, publishing its
+// later changes, but not its start.
+- (void)setPendingIntervention:(GeminiIntervention*)intervention {
+  [self stopPendingIntervention];
+  _pendingIntervention = intervention;
+  [intervention startWithEntries:_entries];
+  __weak __typeof(self) weakSelf = self;
+  intervention.changeHandler = ^{
+    [weakSelf publishState];
+  };
+}
+
+// Drops the pending intervention if it is resolved, i.e. if `completion` is
+// set, publishes, then runs `completion`.
+- (void)finishPendingInterventionIfResolved:(ProceduralBlock)completion {
+  if (!completion) {
+    return;
+  }
+  [self stopPendingIntervention];
+  [self publishState];
+  // Called last, as it may synchronously resume the task.
+  completion();
+}
+
+// Stops and drops the pending intervention, if any, without running its
+// completion.
+- (void)stopPendingIntervention {
+  [_pendingIntervention stop];
+  _pendingIntervention = nil;
+}
+
+// Shows the card resuming the task if it is paused by the user. Doesn't
+// publish, as callers publish once for the whole update.
+- (void)showTaskPausedInterventionIfNeeded {
+  if (_taskState != actor::ActorTaskState::kPausedByUser) {
+    return;
+  }
+  __weak __typeof(self) weakSelf = self;
+  ProceduralBlock resumeHandler = ^{
+    [weakSelf resumeTask];
+  };
+  [self setPendingIntervention:[GeminiIntervention
+                                   taskPausedCardWithTaskTitle:_taskTitle
+                                                 resumeHandler:resumeHandler]];
 }
 
 @end

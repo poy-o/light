@@ -15,8 +15,10 @@
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/logging.h"
+#include "base/memory/weak_ptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/scoped_observation.h"
+#include "base/task/bind_post_task.h"
 #include "base/task/single_thread_task_runner.h"
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
@@ -52,8 +54,6 @@
 #include "components/signin/public/identity_manager/tribool.h"
 #include "components/supervised_user/core/common/features.h"
 #include "components/sync/base/data_type_histogram.h"
-#include "content/public/browser/navigation_controller.h"
-#include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/web_contents.h"
 #include "extensions/buildflags/buildflags.h"
 #include "google_apis/gaia/core_account_id.h"
@@ -66,6 +66,8 @@
 
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
 #include "base/strings/utf_string_conversions.h"
+#include "chrome/browser/profiles/profile_attributes_entry.h"
+#include "chrome/browser/profiles/profile_attributes_storage.h"
 #include "chrome/browser/search/search.h"
 #include "chrome/browser/search_engines/ui_thread_search_terms_data.h"
 #include "chrome/browser/signin/account_consistency_mode_manager.h"
@@ -74,11 +76,13 @@
 #include "chrome/browser/signin/logout_tab_helper.h"
 #include "chrome/browser/signin/signin_promo.h"
 #include "chrome/browser/sync/sync_service_factory.h"
+#include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
 #include "chrome/browser/ui/dialogs/browser_dialogs.h"
 #include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/signin/account_switching_bubble.h"
+#include "chrome/browser/ui/signin/account_switching_confirmation_bubble.h"
 #include "chrome/browser/ui/signin/chrome_signout_confirmation_prompt.h"
 #include "chrome/browser/ui/singleton_tabs.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
@@ -101,6 +105,7 @@
 #include "google_apis/gaia/gaia_auth_util.h"
 #include "google_apis/gaia/gaia_urls.h"
 #include "google_apis/google_api_keys.h"
+#include "ui/base/interaction/element_tracker.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/models/dialog_model.h"
 #include "ui/views/view_utils.h"
@@ -153,10 +158,14 @@ class NewTabWebContentsObserver : public content::WebContentsObserver {
   base::OnceCallback<void(content::WebContents*)> callback_;
 };
 
-// Opens a new tab on |url| or reuses the current tab if it is the NTP.
-void ShowTabOverwritingNTP(BrowserWindowInterface* browser,
-                           TabStripModel* tab_strip_model,
-                           const GURL& url) {
+// Opens a new tab on `url` (which `Navigate()` may redirect to another tabbed
+// browser if `browser` cannot host tabs) or reuses the current tab if it is the
+// NTP. Returns the started navigation handle, or null if the navigation could
+// not be started.
+[[nodiscard]] base::WeakPtr<content::NavigationHandle> ShowTabOverwritingNTP(
+    BrowserWindowInterface* browser,
+    TabStripModel* tab_strip_model,
+    const GURL& url) {
   NavigateParams params(browser, url, ui::PAGE_TRANSITION_AUTO_BOOKMARK);
   params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
   params.window_action = NavigateParams::WindowAction::kShowWindow;
@@ -172,7 +181,7 @@ void ShowTabOverwritingNTP(BrowserWindowInterface* browser,
     }
   }
 
-  Navigate(&params);
+  return Navigate(&params);
 }
 
 // Returns the index of an existing re-usable Dice signin tab, or -1.
@@ -404,6 +413,30 @@ bool HasValidRefreshToken(const signin::IdentityManager* identity_manager,
              account_id);
 }
 
+CoreAccountInfo GetValidPrimaryAccount(
+    const signin::IdentityManager* identity_manager) {
+  const CoreAccountInfo primary_account =
+      identity_manager ? identity_manager->GetPrimaryAccountInfo(
+                             signin::ConsentLevel::kSignin)
+                       : CoreAccountInfo();
+  if (primary_account.IsEmpty() || primary_account.email.empty() ||
+      !HasValidRefreshToken(identity_manager, primary_account.account_id)) {
+    return CoreAccountInfo();
+  }
+  return primary_account;
+}
+
+bool IsVisibleAvatarButtonAnchor(const views::BubbleAnchor& anchor) {
+  if (const views::View* anchor_view = anchor.GetIfView()) {
+    return views::IsViewClass<AvatarToolbarButton>(anchor_view) &&
+           anchor_view->IsDrawn();
+  }
+  if (const ui::TrackedElement* anchor_element = anchor.GetIfElement()) {
+    return anchor_element->identifier() == kToolbarAvatarButtonElementId;
+  }
+  return false;
+}
+
 #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
 
 }  // namespace
@@ -599,11 +632,23 @@ bool SigninViewController::HasDiceSigninTabForExtensions(
 
 void SigninViewController::ShowModalInterceptFirstRunExperienceDialog(
     const CoreAccountId& account_id,
-    bool is_forced_intercept) {
+    signin_metrics::AccessPoint access_point,
+    const SigninInterceptFirstRunExperienceOptions& options,
+    base::OnceClosure on_close_callback) {
   CloseModalSignin();
+  base::OnceClosure modal_closed_callback = GetOnModalDialogClosedCallback();
+  if (on_close_callback) {
+    // Post `on_close_callback` asynchronously so it does not run synchronously
+    // inside `Show()` (when `raw_dialog->Show()` closes immediately) or midway
+    // through `CloseModalSignin()` before observers are notified and
+    // `CHECK(!dialog_)` runs.
+    modal_closed_callback = std::move(modal_closed_callback)
+                                .Then(base::BindPostTaskToCurrentDefault(
+                                    std::move(on_close_callback)));
+  }
   auto fre_dialog = std::make_unique<SigninInterceptFirstRunExperienceDialog>(
-      &browser_.get(), account_id, is_forced_intercept,
-      GetOnModalDialogClosedCallback());
+      &browser_.get(), account_id, access_point, options,
+      std::move(modal_closed_callback));
   SigninInterceptFirstRunExperienceDialog* raw_dialog = fre_dialog.get();
   // Casts pointer to a base class.
   dialog_ = std::move(fre_dialog);
@@ -707,12 +752,13 @@ void SigninViewController::MaybeShowChromeSigninDialogForExtensions(
 void SigninViewController::ShowModalProfileCustomizationDialog(
     ProfileCustomizationStyle style) {
   CloseModalSignin();
-  // The supervised user IPH is about newly signed-in or created profiles, and
-  // is not shown when editing an existing profile.
+  // The supervised user and profile switch IPHs are about newly signed-in or
+  // created profiles, and are not shown when editing an existing profile.
   dialog_ = std::make_unique<SigninModalDialogImpl>(
       SigninViewControllerDelegate::CreateProfileCustomizationDelegate(
           &browser_.get(), style,
-          /*show_supervised_user_iph=*/IsProfileCreationStyle(style)),
+          /*show_supervised_user_iph=*/IsProfileCreationStyle(style),
+          /*show_profile_switch_iph=*/IsProfileCreationStyle(style)),
       GetOnModalDialogClosedCallback());
 }
 
@@ -824,15 +870,8 @@ void SigninViewController::OnCrossDeviceSigninQrBubbleClosing(
 }
 
 base::ScopedClosureRunner SigninViewController::ShowAccountSwitchingBubble(
-    const AccountInfo& primary_account,
-    const AccountInfo& target_account,
+    const AccountSwitchingBubbleData& bubble_data,
     base::OnceCallback<void(signin::AccountSwitchingPromoResult)> callback) {
-  CHECK(!primary_account.IsEmpty());
-  CHECK(!target_account.IsEmpty());
-  CHECK(!primary_account.GetEmail().empty());
-  CHECK(!target_account.GetEmail().empty());
-  CHECK_NE(primary_account.GetAccountId(), target_account.GetAccountId());
-
   BrowserView* browser_view =
       BrowserView::GetBrowserViewForBrowser(&browser_.get());
   AvatarToolbarButtonInterface* avatar_button =
@@ -857,14 +896,12 @@ base::ScopedClosureRunner SigninViewController::ShowAccountSwitchingBubble(
 
   avatar_button->RunWhenVisible(base::BindOnce(
       &SigninViewController::OnAccountSwitchingBubbleAnchorResolved,
-      account_switching_bubble_weak_factory_.GetWeakPtr(), primary_account,
-      target_account));
+      account_switching_bubble_weak_factory_.GetWeakPtr(), bubble_data));
   return close_handle;
 }
 
 void SigninViewController::OnAccountSwitchingBubbleAnchorResolved(
-    const AccountInfo& primary_account,
-    const AccountInfo& target_account,
+    const AccountSwitchingBubbleData& bubble_data,
     views::BubbleAnchor anchor,
     base::ScopedClosureRunner keep_visible) {
   auto abort_with_result = [&](signin::AccountSwitchingPromoResult result) {
@@ -887,9 +924,7 @@ void SigninViewController::OnAccountSwitchingBubbleAnchorResolved(
   // Bail out if `RunWhenVisible()` fell back to a non-avatar container view
   // because the avatar button stayed hidden (e.g., single-profile macOS web
   // apps).
-  if (!avatar_button || anchor.IsNull() ||
-      (anchor.GetIfView() &&
-       !views::IsViewClass<AvatarToolbarButton>(anchor.GetIfView()))) {
+  if (!avatar_button || !IsVisibleAvatarButtonAnchor(anchor)) {
     DVLOG(1) << "Not showing account switching bubble: anchor resolved without "
                 "a visible avatar button.";
     abort_with_result(
@@ -902,6 +937,8 @@ void SigninViewController::OnAccountSwitchingBubbleAnchorResolved(
   // `AccountSwitchingBubbleDelegate`'s `IdentityManager::Observer` checks)
   // before creating the bubble so stale promos are not shown after an account
   // signs out, loses its refresh token, or enters a persistent auth error.
+  const AccountInfo& primary_account = bubble_data.primary.account_info;
+  const AccountInfo& target_account = bubble_data.target.account_info;
   signin::IdentityManager* identity_manager =
       IdentityManagerFactory::GetForProfile(GetProfile());
   if (!identity_manager ||
@@ -917,8 +954,7 @@ void SigninViewController::OnAccountSwitchingBubbleAnchorResolved(
 
   bubble_widget_ = ::CreateAccountSwitchingBubble(
       *identity_manager, *avatar_button, anchor, std::move(keep_visible),
-      primary_account, target_account,
-      std::move(pending_account_switching_bubble_callback_),
+      bubble_data, std::move(pending_account_switching_bubble_callback_),
       base::BindOnce(&SigninViewController::OnAccountSwitchingBubbleClosed,
                      account_switching_bubble_weak_factory_.GetWeakPtr()));
   bubble_widget_->Show();
@@ -928,6 +964,79 @@ void SigninViewController::OnAccountSwitchingBubbleClosed(
     views::Widget::ClosedReason reason) {
   account_switching_bubble_weak_factory_.InvalidateWeakPtrs();
   OnBubbleClosed(reason);
+}
+
+void SigninViewController::ShowAccountSwitchingConfirmationBubble(
+    const AccountInfo& previous_account) {
+  ToolbarButtonProvider* provider =
+      ToolbarButtonProvider::From(&browser_.get());
+  AvatarToolbarButtonInterface* avatar_button =
+      provider ? provider->GetAvatarToolbarButtonInterface() : nullptr;
+  if (!avatar_button ||
+      !AvatarToolbarButtonInterface::CanShowForProfile(GetProfile())) {
+    return;
+  }
+
+  const CoreAccountInfo primary_account = GetValidPrimaryAccount(
+      IdentityManagerFactory::GetForProfile(GetProfile()));
+  if (primary_account.IsEmpty()) {
+    return;
+  }
+
+  CloseActiveBubbles();
+  is_pending_account_switching_confirmation_bubble_ = true;
+  // Auto-reset `is_pending_account_switching_confirmation_bubble_` if the
+  // avatar button drops the `RunWhenVisible()` callback without running it
+  // (e.g., WebUI toolbar teardown while `SigninViewController` stays alive).
+  base::ScopedClosureRunner reset_pending(base::BindOnce(
+      [](base::WeakPtr<SigninViewController> controller) {
+        if (controller) {
+          controller->is_pending_account_switching_confirmation_bubble_ = false;
+        }
+      },
+      account_switching_bubble_weak_factory_.GetWeakPtr()));
+  avatar_button->RunWhenVisible(base::BindOnce(
+      &SigninViewController::OnAccountSwitchingConfirmationBubbleAnchorResolved,
+      account_switching_bubble_weak_factory_.GetWeakPtr(),
+      primary_account.account_id, previous_account, std::move(reset_pending)));
+}
+
+void SigninViewController::OnAccountSwitchingConfirmationBubbleAnchorResolved(
+    const CoreAccountId& expected_account_id,
+    AccountInfo previous_account,
+    base::ScopedClosureRunner reset_pending,
+    views::BubbleAnchor anchor,
+    base::ScopedClosureRunner keep_visible) {
+  reset_pending.RunAndReset();
+
+  ToolbarButtonProvider* provider =
+      ToolbarButtonProvider::From(&browser_.get());
+  AvatarToolbarButtonInterface* avatar_button =
+      provider ? provider->GetAvatarToolbarButtonInterface() : nullptr;
+
+  if (!avatar_button || !IsVisibleAvatarButtonAnchor(anchor)) {
+    keep_visible.RunAndReset();
+    account_switching_bubble_weak_factory_.InvalidateWeakPtrs();
+    return;
+  }
+
+  signin::IdentityManager* identity_manager =
+      IdentityManagerFactory::GetForProfile(GetProfile());
+  const CoreAccountInfo primary_account =
+      GetValidPrimaryAccount(identity_manager);
+  if (primary_account.IsEmpty() ||
+      primary_account.account_id != expected_account_id) {
+    keep_visible.RunAndReset();
+    account_switching_bubble_weak_factory_.InvalidateWeakPtrs();
+    return;
+  }
+
+  bubble_widget_ = ::CreateAccountSwitchingConfirmationBubble(
+      *GetProfile(), *identity_manager, *avatar_button, anchor,
+      std::move(keep_visible), primary_account, previous_account,
+      base::BindOnce(&SigninViewController::OnAccountSwitchingBubbleClosed,
+                     account_switching_bubble_weak_factory_.GetWeakPtr()));
+  bubble_widget_->Show();
 }
 
 std::unique_ptr<ScopedWebSigninInterceptionBubbleHandle>
@@ -1069,8 +1178,12 @@ void SigninViewController::OnBubbleClosed(views::Widget::ClosedReason reason) {
   is_showing_qr_bubble_ = false;
 #endif
   if (bubble_widget_) {
+    auto widget = std::move(bubble_widget_);
+    if (!widget->IsClosed()) {
+      widget->Hide();
+    }
     base::SingleThreadTaskRunner::GetCurrentDefault()->DeleteSoon(
-        FROM_HERE, std::move(bubble_widget_));
+        FROM_HERE, std::move(widget));
   }
 }
 
@@ -1128,6 +1241,7 @@ bool SigninViewController::ShowsOrHasPendingBubble() const {
   if (pending_qr_bubble_anchor_ || is_showing_qr_bubble_ ||
       !pending_qr_bubble_closing_callback_.is_null() ||
       !pending_account_switching_bubble_callback_.is_null() ||
+      is_pending_account_switching_confirmation_bubble_ ||
       pending_intercept_bubble_ || intercept_bubble_) {
     return true;
   }
@@ -1168,6 +1282,7 @@ void SigninViewController::CloseBubbleSignin() {
     std::move(flush_closing_qr_bubble_anchor_state_).Run();
   }
   account_switching_bubble_weak_factory_.InvalidateWeakPtrs();
+  is_pending_account_switching_confirmation_bubble_ = false;
   base::OnceCallback<void(signin::AccountSwitchingPromoResult)>
       account_switching_callback =
           std::move(pending_account_switching_bubble_callback_);
@@ -1176,6 +1291,9 @@ void SigninViewController::CloseBubbleSignin() {
     // Extract the pointer so bubble_widget_ is nullified immediately.
     auto widget = std::move(bubble_widget_);
     widget->CloseWithReason(views::Widget::ClosedReason::kUnspecified);
+    if (!widget->IsClosed()) {
+      widget->Hide();
+    }
     base::SingleThreadTaskRunner::GetCurrentDefault()->DeleteSoon(
         FROM_HERE, std::move(widget));
   }
@@ -1274,27 +1392,25 @@ void SigninViewController::ShowDiceSigninTab(
     return;
   }
 
-  // Record metrics only when opening a new signin tab, not when reusing one.
+  base::WeakPtr<content::NavigationHandle> navigation_handle =
+      ShowTabOverwritingNTP(&browser_.get(), GetTabStripModel(), signin_url);
+  if (!navigation_handle) {
+    return;
+  }
+  content::WebContents* signin_tab_contents =
+      navigation_handle->GetWebContents();
+  CHECK(signin_tab_contents);
+
+  // Record metrics only when a new signin navigation starts (not when reusing
+  // an existing tab or when navigation fails to start).
   if (signin_url_info.reauth_proceed_to_challenge_result) {
     signin::RecordReauthProceedToChallengeResult(
         *signin_url_info.reauth_proceed_to_challenge_result);
   }
 
-  ShowTabOverwritingNTP(&browser_.get(), GetTabStripModel(), signin_url);
-  content::WebContents* active_contents =
-      tab_strip_model_->GetActiveWebContents();
-
-  // Checks that we have right contents, in which the signin page is being
-  // loaded. Note that we need to check the original URL, being mindful of
-  // possible redirects, but also the navigation hasn't happened yet.
-  CHECK(active_contents, base::NotFatalUntil::M162);
-  // TODO(crbug.com/591983579): CHECK-exclusion: Convert to a CHECK once we are
-  // confident it won't be triggered.
-  DCHECK_EQ(
-      signin_url,
-      active_contents->GetController().GetVisibleEntry()->GetUserTypedURL());
-  DiceTabHelper::CreateForWebContents(active_contents);
-  DiceTabHelper* tab_helper = DiceTabHelper::FromWebContents(active_contents);
+  DiceTabHelper::CreateForWebContents(signin_tab_contents);
+  DiceTabHelper* tab_helper =
+      DiceTabHelper::FromWebContents(signin_tab_contents);
 
   // Use `redirect_url` and not `continue_url`, so that the `DiceTabHelper` can
   // redirect to chrome:// URLs such as the NTP.
@@ -1344,13 +1460,17 @@ void SigninViewController::ShowGaiaLogoutTab(
 
   // Do not use a singleton tab. A new tab should be opened even if there is
   // already a logout tab.
-  ShowTabOverwritingNTP(&browser_.get(), GetTabStripModel(), logout_url);
+  base::WeakPtr<content::NavigationHandle> navigation_handle =
+      ShowTabOverwritingNTP(&browser_.get(), GetTabStripModel(), logout_url);
+  if (!navigation_handle) {
+    return;
+  }
 
   // Monitor the logout and fallback to local signout if it fails. The
   // LogoutTabHelper deletes itself.
   content::WebContents* logout_tab_contents =
-      tab_strip_model_->GetActiveWebContents();
-  CHECK(logout_tab_contents, base::NotFatalUntil::M162);
+      navigation_handle->GetWebContents();
+  CHECK(logout_tab_contents);
   LogoutTabHelper::CreateForWebContents(logout_tab_contents);
 }
 
@@ -1457,7 +1577,10 @@ void SigninViewController::ShowChromeSigninDialogForExtensions(
         }
         signin::IdentityManager* identity_manager =
             IdentityManagerFactory::GetForProfile(profile.get());
-        if (identity_manager) {
+        // TODO(crbug.com/594545055): Auto-dismiss this dialog if a primary
+        // account is set while it is open.
+        if (identity_manager && !identity_manager->HasPrimaryAccount(
+                                    signin::ConsentLevel::kSignin)) {
           identity_manager->GetPrimaryAccountMutator()->SetPrimaryAccount(
               account_id, signin::ConsentLevel::kSignin,
               signin_metrics::AccessPoint::kExtensions);

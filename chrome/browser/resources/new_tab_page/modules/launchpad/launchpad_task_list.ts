@@ -6,7 +6,9 @@ import './launchpad_task_item.js';
 
 import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 
-import type {LaunchpadTaskData} from './launchpad_task_item.js';
+import type {LaunchpadTask} from '../../launchpad_types.mojom-webui.js';
+
+import {LaunchpadUserAction, recordLaunchpadUserAction} from './launchpad_metrics.js';
 import {getCss} from './launchpad_task_list.css.js';
 import {getHtml} from './launchpad_task_list.html.js';
 
@@ -36,14 +38,22 @@ export class LaunchpadTaskListElement extends CrLitElement {
 
   static override get properties() {
     return {
+      controlsDisabled: {type: Boolean},
+      isRefreshing: {type: Boolean},
       tasks: {type: Array},
     };
   }
 
-  accessor tasks: LaunchpadTaskData[] = [];
+  // Disables all interactive task controls (e.g. when rendering sample tasks).
+  accessor controlsDisabled: boolean = false;
+  // Forwarded to task items to disable agent actuation and status mutations
+  // while the parent widget is refreshing tasks.
+  accessor isRefreshing: boolean = false;
+  accessor tasks: LaunchpadTask[] = [];
 
   protected onSeeMoreLinkClick_() {
     this.fire('usage');
+    recordLaunchpadUserAction(LaunchpadUserAction.SHOW_MORE_CLICKED);
   }
 }
 

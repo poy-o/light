@@ -617,18 +617,23 @@ class MODULES_EXPORT AXObject : public GarbageCollected<AXObject> {
 
   // Internal functions used by name and description, above.
   typedef HeapHashSet<Member<const AXObject>> AXObjectSet;
+  // Unlike aria_label_or_description_root, name_root stays fixed throughout a
+  // name computation. Null preserves per-node action exclusions for
+  // description/value computations.
   virtual String TextAlternative(bool recursive,
                                  const AXObject* aria_label_or_description_root,
                                  AXObjectSet& visited,
                                  ax::mojom::blink::NameFrom& name_from,
                                  AXRelatedObjectVector* related_objects,
-                                 NameSources* name_sources) const {
+                                 NameSources* name_sources,
+                                 const AXObject* name_root) const {
     return String();
   }
   virtual String TextFromDescendants(
       AXObjectSet& visited,
       const AXObject* aria_label_or_description_root,
-      bool recursive) const {
+      bool recursive,
+      const AXObject* name_root) const {
     return String();
   }
 
@@ -658,8 +663,8 @@ class MODULES_EXPORT AXObject : public GarbageCollected<AXObject> {
   virtual RGBA32 ColorValue() const { return Color::kTransparent.Rgb(); }
   virtual bool CanvasHasFallbackContent() const { return false; }
   virtual String CanvasAnnotation() const { return String(); }
-  virtual bool HasRequestedOCR() const { return false; }
-  virtual void ClearHasRequestedOCR() {}
+  virtual bool HasRequestedAnnotation() const { return false; }
+  virtual void ClearHasRequestedAnnotation() {}
   // Returns the font family that was cascaded onto ComputedStyle. This may
   // contain non-user-friendly internal names.
   virtual const AtomicString& ComputedFontFamily() const { return g_null_atom; }
@@ -966,10 +971,6 @@ class MODULES_EXPORT AXObject : public GarbageCollected<AXObject> {
   // on an invoking element, if a details relationship should be set up.
   AXObject* GetCommandForElementForDetailsRelation() const;
 
-  // True if this element invokes a popover, either via `commandfor` with a
-  // popover command, or via `popovertarget`.
-  bool IsPopoverInvoker() const;
-
   // Returns the target of this element's `interestfor`, if that target is a
   // rich hint: a popover whose contents are not plain (see IsPlainContent()).
   // Returns null otherwise, including when the target is a plain hint, which
@@ -1092,6 +1093,9 @@ class MODULES_EXPORT AXObject : public GarbageCollected<AXObject> {
   }
 
   bool IsInCanvasSubtreeWithoutCanvasTransform() const;
+  // Returns true if `node` is styled as being in the flat-tree subtree of a
+  // <canvas> element.
+  static bool IsNodeInCanvasSubtree(const Node* node);
   // Returns the parent node in the flat tree, crossing frame boundaries
   // (e.g. from a document root inside an iframe to the iframe element owner).
   static const Node* GetParentNodeAcrossFrames(const Node* node);
@@ -1615,23 +1619,27 @@ class MODULES_EXPORT AXObject : public GarbageCollected<AXObject> {
   static String RecursiveTextAlternative(
       const AXObject&,
       const AXObject* aria_label_or_description_root,
-      AXObjectSet& visited);
+      AXObjectSet& visited,
+      const AXObject* name_root);
   static String RecursiveTextAlternative(
       const AXObject&,
       const AXObject* aria_label_or_description_root,
       AXObjectSet& visited,
-      ax::mojom::blink::NameFrom& name_from);
+      ax::mojom::blink::NameFrom& name_from,
+      const AXObject* name_root);
   String AriaTextAlternative(bool recursive,
                              const AXObject* aria_label_or_description_root,
                              AXObjectSet& visited,
                              ax::mojom::blink::NameFrom&,
                              AXRelatedObjectVector*,
                              NameSources*,
-                             bool* found_text_alternative) const;
+                             bool* found_text_alternative,
+                             const AXObject* name_root) const;
   String TextFromElements(bool in_aria_labelledby_traversal,
                           AXObjectSet& visited,
                           base::span<const Member<Element>> elements,
-                          AXRelatedObjectVector* related_objects) const;
+                          AXRelatedObjectVector* related_objects,
+                          const AXObject* name_root) const;
   static bool HasAriaLabelledbyElements(Element* from);
 
   // Return true if the ame is from @aria-label / @aria-labelledby.

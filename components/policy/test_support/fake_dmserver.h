@@ -105,21 +105,21 @@ enum class ParseFlagsResult {
   kError,
 };
 
-void InitLogging(const std::optional<std::string>& log_path,
+void InitLogging(const std::optional<base::FilePath>& log_path,
                  bool log_to_console,
                  int min_log_level);
 void PrintHelp();
 
 struct FakeServerConfig {
-  std::string policy_blob_path;
-  std::string client_state_path;
+  base::FilePath policy_blob_path;
+  base::FilePath client_state_path;
   std::string grpc_unix_socket_uri;
-  std::optional<std::string> log_path;
+  std::optional<base::FilePath> log_path;
   base::ScopedFD startup_pipe;
   bool log_to_console = false;
   int min_log_level = 0;
   int port = 0;
-  // std::nullopt disables the FakeFcmServer.
+  // std::nullopt disables the fake FCM/GCM server.
   std::optional<int> fcm_port;
 };
 
@@ -131,8 +131,8 @@ ParseFlagsResult ParseFlags(const base::CommandLine& command_line,
 //
 // Threading model:
 // - The main sequence owns server lifecycle, request handling, gRPC requests,
-//   FakeFcmServer, and PolicyInvalidator. Destruction stops the HTTP server
-//   first so no HTTP tasks can be posted during teardown.
+//   gcm::FakeGCMServer, and PolicyInvalidator. Destruction stops the HTTP
+//   server first so no HTTP tasks can be posted during teardown.
 // - EmbeddedTestServer invokes HandleRequest() on its internal IO thread, which
 //   returns an async HttpResponse wrapper that hops to `main_task_runner_` and
 //   replies back on the IO thread.
@@ -141,8 +141,8 @@ ParseFlagsResult ParseFlags(const base::CommandLine& command_line,
 class FakeDMServer : public policy::EmbeddedPolicyTestServer,
                      public policy::RequestHandlerForAdmin::Delegate {
  public:
-  FakeDMServer(const std::string& policy_blob_path,
-               const std::string& client_state_path,
+  FakeDMServer(const base::FilePath& policy_blob_path,
+               const base::FilePath& client_state_path,
                const std::string& grpc_unix_socket_path,
                scoped_refptr<base::SequencedTaskRunner> debounce_task_runner,
                base::OnceClosure shutdown_cb = base::DoNothing());
@@ -153,17 +153,18 @@ class FakeDMServer : public policy::EmbeddedPolicyTestServer,
   // shut down on its own when the destructor is called.
   // On ChromeOS, starts the gRPC server on the same thread as the
   // fake_dmserver_main thread.
-  // Starts the FakeFcmServer; an FCM port conflict logs a warning and starts
-  // without FCM. Creates the directories of the policy blob file and of the
-  // client state file, and writes a policy blob file with no policies if there
-  // is none. Returns true if the files are ready and the HTTP server starts,
-  // and false otherwise.
-  // If `port` or `fcm_port` is 0, the server listens on a random port. If
-  // `fcm_port` is std::nullopt, the FakeFcmServer does not start.
+  // Starts `gcm::FakeGCMServer`; an FCM port conflict logs a warning and
+  // starts without FCM. Creates the directories of the policy blob file and of
+  // the client state file, and writes a policy blob file with no policies if
+  // there is none. Returns true if the files are ready and the HTTP server
+  // starts, and false otherwise. If `port` or `fcm_port` is 0, the server
+  // listens on a random port. If `fcm_port` is `std::nullopt`,
+  // `gcm::FakeGCMServer` does not start.
   bool StartFakeServer(int port = 0, std::optional<int> fcm_port = 0);
 
-  // Returns the FakeFcmServer.
-  FakeFcmServer* fcm_server() { return policy_invalidator_.fcm_server(); }
+  // Returns the listening FCM/MCS port, or 0 if FCM is disabled or failed to
+  // start.
+  int GetFcmPort() const { return policy_invalidator_.GetFcmPort(); }
 
   // Writes server connection info as JSON to `startup_pipe` (see
   // WriteURLToPipe() for fields). Returns true on success.

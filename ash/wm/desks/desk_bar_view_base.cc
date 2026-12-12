@@ -53,6 +53,7 @@
 #include "chromeos/constants/chromeos_features.h"
 #include "chromeos/utils/haptics_util.h"
 #include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
+#include "ui/base/cursor/mojom/cursor_type.mojom-shared.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/mojom/menu_source_type.mojom.h"
@@ -70,6 +71,7 @@
 #include "ui/views/background.h"
 #include "ui/views/event_monitor.h"
 #include "ui/views/view_class_properties.h"
+#include "ui/wm/core/cursor_manager.h"
 #include "ui/wm/core/window_animations.h"
 
 namespace ash {
@@ -534,7 +536,7 @@ class DeskBarViewBase::AddDeskAnimation
  private:
   const gfx::Rect old_bar_bounds_;
   std::vector<raw_ptr<DeskMiniView, DanglingUntriaged>> new_mini_views_;
-  base::flat_map<views::View*, int> views_previous_x_map_;
+  base::flat_map<raw_ptr<views::View>, int> views_previous_x_map_;
 };
 
 // Scales the size of the `new_desk_button_` or `library_button_`.
@@ -656,7 +658,7 @@ class DeskBarViewBase::RemoveDeskAnimation
  private:
   raw_ptr<DeskMiniView> removed_mini_view_;
   gfx::Rect old_background_bounds_;
-  base::flat_map<views::View*, int> views_previous_x_map_;
+  base::flat_map<raw_ptr<views::View>, int> views_previous_x_map_;
 };
 
 // Runs animations when a desk is reordered.
@@ -1707,9 +1709,9 @@ int DeskBarViewBase::GetFirstMiniViewXOffset() const {
                              : mini_views_[0]->GetMirroredX();
 }
 
-base::flat_map<views::View*, int>
+base::flat_map<raw_ptr<views::View>, int>
 DeskBarViewBase::GetAnimatableViewsCurrentXMap() const {
-  base::flat_map<views::View*, int> result;
+  base::flat_map<raw_ptr<views::View>, int> result;
   auto insert_view = [&](views::View* view) {
     if (view) {
       result.emplace(view, view->GetBoundsInScreen().x());

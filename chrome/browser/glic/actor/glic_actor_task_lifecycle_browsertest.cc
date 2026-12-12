@@ -4,7 +4,6 @@
 
 #include "base/test/test_future.h"
 #include "build/build_config.h"
-#include "chrome/browser/actor/actor_surface_handle.h"
 #include "chrome/browser/actor/actor_test_util.h"
 #include "chrome/browser/actor/tools/one_time_token/attempt_otp_filling_tool_request.h"
 #include "chrome/browser/affiliations/affiliation_service_factory.h"
@@ -18,6 +17,7 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/common/actor_webui.mojom.h"
 #include "chrome/common/chrome_features.h"
+#include "components/actor/core/actor_surface_handle.h"
 #include "components/actor/public/mojom/actor_types.mojom.h"
 #include "components/affiliations/core/browser/fake_affiliation_service.h"
 #include "components/autofill/core/common/autofill_features.h"
@@ -347,9 +347,9 @@ class GlicActorTaskLifecycleGmailOtpEnabledBrowserTest
     content::WaitForCopyableViewInWebContents(web_contents());
     TestFuture<::actor::ActorKeyedService::TabObservationResult>
         tab_observation_future;
-    actor_keyed_service()->RequestTabObservation(
-        *active_tab(), task_id, std::nullopt,
-        tab_observation_future.GetCallback());
+    actor_keyed_service()->RequestActorSurfaceObservation(
+        ::actor::ActorSurfaceHandle::From(active_tab()->GetHandle()), task_id,
+        std::nullopt, tab_observation_future.GetCallback());
     const ::actor::ActorKeyedService::TabObservationResult& result =
         tab_observation_future.Get();
     std::optional<std::string> error_message =
@@ -1293,7 +1293,7 @@ IN_PROC_BROWSER_TEST_F(GlicActorTaskLifecycleFunctionalBrowserTest,
   ToggleGlicForActiveTab();
   EXPECT_OK(WaitForGlicClose());
   EXPECT_OK(
-      WaitForWebUiContentsVisibility(instance, content::Visibility::HIDDEN));
+      WaitForActiveContentsVisibility(instance, content::Visibility::HIDDEN));
   EXPECT_EQ(guest_contents->GetVisibility(), content::Visibility::HIDDEN);
 
 #if !BUILDFLAG(IS_ANDROID)
@@ -1319,7 +1319,7 @@ IN_PROC_BROWSER_TEST_F(GlicActorTaskLifecycleFunctionalBrowserTest,
     ToggleGlicForActiveTab();
     EXPECT_OK(WaitForGlicClose());
     EXPECT_OK(
-        WaitForWebUiContentsVisibility(instance, content::Visibility::HIDDEN));
+        WaitForActiveContentsVisibility(instance, content::Visibility::HIDDEN));
     EXPECT_EQ(guest_contents->GetVisibility(), content::Visibility::HIDDEN);
   } else {
     EXPECT_EQ(guest_contents->GetVisibility(), content::Visibility::HIDDEN);

@@ -165,7 +165,8 @@ class FakeTabContainerController final : public TabContainerController {
   }
 
   bool IsAnimatingInTabStrip() const override {
-    return tab_container_->IsAnimating() || is_animating_outside_container_;
+    return (tab_container_ && tab_container_->IsAnimating()) ||
+           is_animating_outside_container_;
   }
 
   void UpdateAnimationTarget(TabSlotView* tab_slot_view,
@@ -177,7 +178,7 @@ class FakeTabContainerController final : public TabContainerController {
 
  private:
   const raw_ref<TabStripController> tab_strip_controller_;
-  raw_ptr<const TabContainer, DanglingUntriaged> tab_container_;
+  raw_ptr<const TabContainer> tab_container_;
 
   // Set this to true to emulate a tab being animated outside `tab_container_`.
   bool is_animating_outside_container_ = false;
@@ -208,7 +209,6 @@ class TabContainerTest : public ChromeViewsTestBase {
         std::make_unique<FakeTabDragContext>();
     std::unique_ptr<TabContainer> tab_container =
         std::make_unique<TabContainer>(*(tab_container_controller_.get()),
-                                       nullptr /*hover_card_controller*/,
                                        drag_context.get(),
                                        *(tab_slot_controller_.get()));
     tab_container->SetAvailableWidthCallback(base::BindRepeating(
@@ -230,6 +230,8 @@ class TabContainerTest : public ChromeViewsTestBase {
   void TearDown() override {
     drag_context_ = nullptr;
     tab_container_ = nullptr;
+    tab_container_controller_->set_tab_container(nullptr);
+    tab_slot_controller_->set_tab_container(nullptr);
     widget_.reset();
     tab_slot_controller_.reset();
     tab_container_controller_.reset();
@@ -256,7 +258,7 @@ class TabContainerTest : public ChromeViewsTestBase {
     tab_strip_controller_->AddTab(model_index, active, pinned);
 
     if (active == TabActive::kActive) {
-      tab_slot_controller_->set_active_tab(tab);
+      tab_slot_controller_->SetActiveTab(tab);
     }
 
     if (group) {
@@ -1678,7 +1680,7 @@ TEST_F(TabContainerTest, PreferredWidthNotAffectedByTransferTabTo) {
 TEST_F(TabContainerTest, PreferredWidthAddTabToViewModel) {
   // Start with one tab, and one more that is not in the container.
   AddTab(0);
-  const auto owned_tab =
+  auto owned_tab =
       std::make_unique<Tab>(tabs::TabHandle(1), tab_slot_controller_.get());
   const int initial_pref_width = tab_container_->GetPreferredSize().width();
 
@@ -1698,6 +1700,10 @@ TEST_F(TabContainerTest, PreferredWidthAddTabToViewModel) {
   // Preferred width should be changed, even though we still haven't handed the
   // actual view over.
   EXPECT_NE(initial_pref_width, tab_container_->GetPreferredSize().width());
+
+  // Hand ownership of `owned_tab` to `tab_container_` so it outlives
+  // `tab_container_`'s layout helper during `TearDown()`.
+  tab_container_->AddChildView(std::move(owned_tab));
 }
 
 TEST_F(TabContainerTest, TabDestroyedWhileOutOfContainerDoesNotActuallyReturn) {
@@ -1816,7 +1822,7 @@ TEST_F(TabContainerTest, ZOrder_MixedScenario) {
   tab_groups::TabGroupId group = tab_groups::TabGroupId::GenerateNew();
   Tab* grouped_tab = AddTab(1, group);
   Tab* regular_tab = AddTab(2);
-  tab_slot_controller_->set_active_tab(pinned_tab);
+  tab_slot_controller_->SetActiveTab(pinned_tab);
   tab_container_->CompleteAnimationAndLayout();
 
   // Hover over the grouped tab.
@@ -1912,7 +1918,7 @@ TEST_F(TabContainerTest, ZOrder_PinnedTab) {
   EXPECT_LT(it_pinned, it_regular);
 
   // Make the pinned tab active.
-  tab_slot_controller_->set_active_tab(pinned_tab);
+  tab_slot_controller_->SetActiveTab(pinned_tab);
   tab_container_->SetActiveTab(std::nullopt, 0);
   tab_container_->CompleteAnimationAndLayout();
 

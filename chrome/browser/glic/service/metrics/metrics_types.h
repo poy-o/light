@@ -99,10 +99,10 @@ enum class ResponseSegmentation {
   kNavigationCaptureAttachedAudio = 74,
   kNavigationCaptureDetachedText = 75,
   kNavigationCaptureDetachedAudio = 76,
-  kAutoOpenedForPdfAttachedText = 77,
-  kAutoOpenedForPdfAttachedAudio = 78,
-  kAutoOpenedForPdfDetachedText = 79,
-  kAutoOpenedForPdfDetachedAudio = 80,
+  kObsoleteAutoOpenedForPdfAttachedText = 77,
+  kObsoleteAutoOpenedForPdfAttachedAudio = 78,
+  kObsoleteAutoOpenedForPdfDetachedText = 79,
+  kObsoleteAutoOpenedForPdfDetachedAudio = 80,
   kCaptureRegionHotkeyAttachedText = 81,
   kCaptureRegionHotkeyAttachedAudio = 82,
   kCaptureRegionHotkeyDetachedText = 83,
@@ -235,7 +235,11 @@ enum class ResponseSegmentation {
   kContextHubRecordReplayAttachedAudio = 210,
   kContextHubRecordReplayDetachedText = 211,
   kContextHubRecordReplayDetachedAudio = 212,
-  kMaxValue = kContextHubRecordReplayDetachedAudio,
+  kActorTaskTabAddedAttachedText = 213,
+  kActorTaskTabAddedAttachedAudio = 214,
+  kActorTaskTabAddedDetachedText = 215,
+  kActorTaskTabAddedDetachedAudio = 216,
+  kMaxValue = kActorTaskTabAddedDetachedAudio,
 };
 // LINT.ThenChange(//tools/metrics/histograms/metadata/glic/enums.xml:GlicResponseSegmentation)
 
@@ -255,7 +259,6 @@ enum class DaisyChainSource {
   kActorAddTab = 3,
   kNewTab = 4,
   kWebHandoff = 5,
-  kAutoOpenPdf = 6,
   kLastActiveInstance = 7,
   kBookmark = 8,
   kMaxValue = kBookmark,
@@ -295,6 +298,22 @@ enum class GlicDragAndDropContentType {
   kMaxValue = kFile,
 };
 // LINT.ThenChange(//tools/metrics/histograms/metadata/glic/enums.xml:GlicDragAndDropContentType)
+
+// The UI surface and input mode a turn was submitted from.
+// These values are persisted to logs. Entries should not be renumbered and
+// numeric values should never be reused.
+// LINT.IfChange(GlicTurnSource)
+enum class GlicTurnSource {
+  kUnknown = 0,
+  kSidePanelText = 1,
+  kSidePanelAudio = 2,
+  kFloatyText = 3,
+  kFloatyAudio = 4,
+  kTabText = 5,
+  kTabAudio = 6,
+  kMaxValue = kTabAudio,
+};
+// LINT.ThenChange(//tools/metrics/histograms/metadata/glic/enums.xml:GlicTurnSource)
 
 // This enumerates a set of possible lifecycle errors which are logged when the
 // sequence of received events was not expected.
@@ -452,6 +471,16 @@ enum class GlicTabPinnedForSharingResult {
 };
 // LINT.ThenChange(//tools/metrics/histograms/metadata/glic/enums.xml:GlicTabPinnedForSharingResult)
 
+// These values are persisted to logs. Entries should not be renumbered and
+// numeric values should never be reused.
+// LINT.IfChange(GlicOptInFlowSource)
+enum class OptInFlow {
+  kGlicFre = 0,
+  kExperimentalTriggering = 1,
+  kMaxValue = kExperimentalTriggering,
+};
+// LINT.ThenChange(//tools/metrics/histograms/metadata/glic/enums.xml:GlicOptInFlowSource)
+
 std::string GetDaisyChainSourceString(DaisyChainSource source);
 
 ResponseSegmentation GetResponseSegmentation(bool attached,
@@ -462,6 +491,14 @@ std::string GetInvocationSourceString(mojom::InvocationSource source);
 std::string_view GetEmbedderTypeString(EmbedderType type);
 
 ukm::SourceId GetUkmSourceIdForTab(tabs::TabInterface* tab);
+
+// Stateless opt-in flow metrics shared across Glic FRE (consumer and GEiC)
+// and experimental triggering dialogs.
+void RecordOptInShown(OptInFlow flow);
+void RecordOptInImpression(OptInFlow flow);
+void RecordOptInAccepted(OptInFlow flow);
+void RecordOptInDismissed(OptInFlow flow);
+void RecordOptInRejected(OptInFlow flow);
 }  // namespace glic
 
 #endif  // CHROME_BROWSER_GLIC_SERVICE_METRICS_METRICS_TYPES_H_

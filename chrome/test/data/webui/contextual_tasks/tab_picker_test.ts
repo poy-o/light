@@ -59,7 +59,7 @@ class TestTabPickerBrowserProxy extends TestBrowserProxy implements
     this.inputState_ = state;
   }
 
-  getInputState(): Promise<{state: InputState|null}> {
+  getInputState(): Promise<{state: InputState | null}> {
     this.methodCalled('getInputState');
     return Promise.resolve({state: this.inputState_});
   }
@@ -194,14 +194,14 @@ suite('TabPickerTest', () => {
     // `[unbounded]:not(:unbounded) { visibility: hidden }` so menu items remain
     // focusable.
     (HTMLElement.prototype as unknown as
-     Record<string, unknown>)['showUnboundedElement'] = function(
-        this: HTMLElement) {
+     Record<string, unknown>)['showUnboundedElement'] =
+        function(this: HTMLElement) {
       this.style.visibility = 'visible';
       return Promise.resolve();
     };
     (HTMLElement.prototype as unknown as
-     Record<string, unknown>)['hideUnboundedElement'] = function(
-        this: HTMLElement) {
+     Record<string, unknown>)['hideUnboundedElement'] =
+        function(this: HTMLElement) {
       this.style.visibility = '';
       return Promise.resolve();
     };
@@ -211,6 +211,8 @@ suite('TabPickerTest', () => {
       stsMegaplusShareRelevantOpenTabs: 'Share relevant tabs',
       contextualTasksUnboundedMenuEnabled: true,
       contextualTasksSingleTabMenuItemEnabled: false,
+      ShowContextMenuHeaders: true,
+      tabsHeader: 'Tabs',
     });
 
     extensionBrowserProxy = new TestExtensionBrowserProxy();
@@ -982,16 +984,14 @@ suite('TabPickerTest', () => {
             app.inputState.disabledInputTypes.includes(InputType.kBrowserTab));
       });
 
-  test(
-      'Resets inputState to null on disconnectedCallback',
-      async () => {
-        await testProxy.whenCalled('getInputState');
-        await microtasksFinished();
-        assertTrue(!!app.inputState);
+  test('Resets inputState to null on disconnectedCallback', async () => {
+    await testProxy.whenCalled('getInputState');
+    await microtasksFinished();
+    assertTrue(!!app.inputState);
 
-        app.remove();
-        assertEquals(null, app.inputState);
-      });
+    app.remove();
+    assertEquals(null, app.inputState);
+  });
 
   test(
       'Late-resolving getInputState does not overwrite existing inputState',
@@ -1188,7 +1188,7 @@ suite('TabPickerTest', () => {
     assertEquals('light', window.getComputedStyle(app).colorScheme);
     assertEquals(
         'rgb(255, 255, 255)', window.getComputedStyle(dialog).backgroundColor);
-    assertEquals('rgb(31, 31, 31)', window.getComputedStyle(item0).color);
+    assertEquals('rgb(10, 10, 10)', window.getComputedStyle(item0).color);
     assertEquals(
         'rgba(10, 10, 10, 0.08)',
         window.getComputedStyle(app.$.shareTabsTrigger).backgroundColor);
@@ -1260,6 +1260,123 @@ suite('TabPickerTest', () => {
 
     assertEquals(
         'Arial, sans-serif', window.getComputedStyle(item0).fontFamily);
+  });
+
+  test('Applies font family from font URL query param', async () => {
+    const originalUrl = window.location.href;
+    const cases: Array<{
+      query: string,
+      expectedFont: string,
+      expectedAttr: string,
+      expectedFontFamily: string,
+    }> =
+        [
+          {
+            query: '?font=google_sans',
+            expectedFont: 'google_sans',
+            expectedAttr: 'google_sans',
+            expectedFontFamily: '"Google Sans", Roboto, Arial, sans-serif',
+          },
+          {
+            query: '?font=google_sans_flex',
+            expectedFont: 'google_sans_flex',
+            expectedAttr: 'google_sans_flex',
+            expectedFontFamily: '"Google Sans Flex", Roboto, Arial, sans-serif',
+          },
+          {
+            query: '?font=arial',
+            expectedFont: 'arial',
+            expectedAttr: 'arial',
+            expectedFontFamily: 'Arial, sans-serif',
+          },
+          {
+            query: '?font=roboto',
+            expectedFont: 'roboto',
+            expectedAttr: 'roboto',
+            expectedFontFamily: 'Roboto, sans-serif',
+          },
+          {
+            query: '?cs=0',
+            expectedFont: '',
+            expectedAttr: '',
+            expectedFontFamily: 'Arial, sans-serif',
+          },
+          {
+            query: '?font=invalid',
+            expectedFont: '',
+            expectedAttr: '',
+            expectedFontFamily: 'Arial, sans-serif',
+          },
+        ];
+
+    app.remove();
+    loadTimeData.overrideValues({
+      contextualTasksSingleTabMenuItemEnabled: true,
+    });
+    let fontApp: TabPickerAppElement|undefined;
+    try {
+      for (const testCase of cases) {
+        window.history.replaceState({}, '', testCase.query);
+        testProxy.resetResolver('getRecentTabs');
+        fontApp = document.createElement('tab-picker-app');
+        document.body.appendChild(fontApp);
+        await testProxy.whenCalled('getRecentTabs');
+        fontApp.smartTabSharingVisible = true;
+        await microtasksFinished();
+
+        assertEquals(testCase.expectedFont, fontApp.font, testCase.query);
+        assertEquals(
+            testCase.expectedAttr, fontApp.getAttribute('font'),
+            testCase.query);
+
+        const singleTabItem =
+            fontApp.shadowRoot.querySelector<HTMLElement>('#singleTabItem');
+        assert(singleTabItem);
+
+        fontApp.$.shareTabsTrigger.click();
+        await microtasksFinished();
+        assertTrue(fontApp.$.tabMenu.open);
+
+        const flyoutItems =
+            fontApp.$.tabMenu.querySelectorAll<HTMLElement>('.dropdown-item');
+        assertEquals(4, flyoutItems.length);
+        const autoHeader = fontApp.$.tabMenu.querySelector<HTMLElement>(
+            '#automaticallyAddTabsHeader');
+        const manualHeader = fontApp.$.tabMenu.querySelector<HTMLElement>(
+            '#manuallyAddTabsHeader');
+        assert(autoHeader);
+        assert(manualHeader);
+
+        assertEquals(
+            testCase.expectedFontFamily,
+            window.getComputedStyle(fontApp.$.shareTabsTrigger).fontFamily,
+            testCase.query);
+        assertEquals(
+            testCase.expectedFontFamily,
+            window.getComputedStyle(singleTabItem).fontFamily, testCase.query);
+        for (const flyoutItem of flyoutItems) {
+          assertEquals(
+              testCase.expectedFontFamily,
+              window.getComputedStyle(flyoutItem).fontFamily, testCase.query);
+        }
+        assertEquals(
+            testCase.expectedFontFamily,
+            window.getComputedStyle(autoHeader).fontFamily, testCase.query);
+        assertEquals(
+            testCase.expectedFontFamily,
+            window.getComputedStyle(manualHeader).fontFamily, testCase.query);
+
+        fontApp.$.tabMenu.close();
+        fontApp.remove();
+        fontApp = undefined;
+      }
+    } finally {
+      fontApp?.remove();
+      loadTimeData.overrideValues({
+        contextualTasksSingleTabMenuItemEnabled: false,
+      });
+      window.history.replaceState({}, '', originalUrl);
+    }
   });
 
   test(
@@ -2114,6 +2231,37 @@ suite('TabPickerTest', () => {
       assertEquals(3, flyoutItems.length);
     });
 
+    test('Tabs header rendered above item when enabled', async () => {
+      await createSingleTabApp(/*enabled=*/ true);
+
+      const header = app.shadowRoot.querySelector<HTMLElement>('#tabHeader');
+      assertTrue(isVisible(header));
+      assert(header);
+      assertEquals('Tabs', header.textContent.trim());
+      assertEquals('true', header.getAttribute('aria-hidden'));
+      const headerStyle = window.getComputedStyle(header);
+      assertEquals('Arial, sans-serif', headerStyle.fontFamily);
+      assertEquals('11px', headerStyle.fontSize);
+      assertEquals('700', headerStyle.fontWeight);
+
+      const item =
+          app.shadowRoot.querySelector<HTMLButtonElement>('#singleTabItem');
+      assert(item);
+      assertTrue(Boolean(
+          header.compareDocumentPosition(item) &
+          Node.DOCUMENT_POSITION_FOLLOWING));
+    });
+
+    test('Tabs header hidden when headers are disabled', async () => {
+      loadTimeData.overrideValues({ShowContextMenuHeaders: false});
+      await createSingleTabApp(/*enabled=*/ true);
+
+      assertTrue(isVisible(
+          app.shadowRoot.querySelector<HTMLElement>('#singleTabItem')));
+      assertFalse(
+          isVisible(app.shadowRoot.querySelector<HTMLElement>('#tabHeader')));
+    });
+
     test('Item hidden when recentTabId is not a suggestion', async () => {
       await createSingleTabApp(/*enabled=*/ true);
       app.recentTabId = 999;
@@ -2165,6 +2313,8 @@ suite('TabPickerTest', () => {
       await microtasksFinished();
       assertFalse(isVisible(
           app.shadowRoot.querySelector<HTMLElement>('#singleTabItem')));
+      assertFalse(
+          isVisible(app.shadowRoot.querySelector<HTMLElement>('#tabHeader')));
       assertTrue(isVisible(app.$.shareTabsTrigger));
 
       // Active but not visible (feature unavailable) keeps the item shown,
@@ -2342,4 +2492,149 @@ suite('TabPickerTest', () => {
       assertFalse(app.$.tabMenu.open);
     });
   });
+
+  suite('RTL', () => {
+    let originalDir: string;
+
+    setup(() => {
+      originalDir = document.documentElement.dir;
+    });
+
+    teardown(() => {
+      document.documentElement.dir = originalDir;
+    });
+
+    test(
+        'Mirrors chevron, padding, alignment, and feedback button order in RTL',
+        async () => {
+          const arrow = app.$.shareTabsTrigger.querySelector<HTMLElement>(
+              '.share-tabs-arrow');
+          assert(arrow);
+
+          document.documentElement.dir = 'ltr';
+          await microtasksFinished();
+          let triggerStyle = window.getComputedStyle(app.$.shareTabsTrigger);
+          assertEquals('ltr', triggerStyle.direction);
+          assertEquals('2px', triggerStyle.paddingLeft);
+          assertEquals('20px', triggerStyle.paddingRight);
+          assertEquals('start', triggerStyle.textAlign);
+          assertEquals('none', window.getComputedStyle(arrow).transform);
+
+          document.documentElement.dir = 'rtl';
+          app.dogfoodFeedbackEnabled = true;
+          app.selectedTabs = [tab0];
+          await microtasksFinished();
+
+          triggerStyle = window.getComputedStyle(app.$.shareTabsTrigger);
+          assertEquals('rtl', triggerStyle.direction);
+          assertEquals('20px', triggerStyle.paddingLeft);
+          assertEquals('2px', triggerStyle.paddingRight);
+          assertEquals('start', triggerStyle.textAlign);
+          assertEquals(
+              'matrix(-1, 0, 0, 1, 0, 0)',
+              window.getComputedStyle(arrow).transform);
+
+          const button = app.shadowRoot.querySelector<HTMLElement>(
+              '#dogfoodFeedbackButton');
+          const faviconGroup =
+              app.$.shareTabsTrigger.querySelector<HTMLElement>(
+                  'composebox-favicon-group');
+          assert(button);
+          assert(faviconGroup);
+          const arrowRect = arrow.getBoundingClientRect();
+          const buttonRect = button.getBoundingClientRect();
+          const faviconRect = faviconGroup.getBoundingClientRect();
+          assertTrue(
+              Math.round(arrowRect.right) <= Math.round(buttonRect.left));
+          assertTrue(
+              Math.round(buttonRect.right) <= Math.round(faviconRect.left));
+
+          // Open the flyout and verify start alignment in RTL.
+          testProxy.resetResolver('getRecentTabs');
+          app.$.shareTabsTrigger.click();
+          await testProxy.whenCalled('getRecentTabs');
+          await microtasksFinished();
+          assertTrue(app.$.tabMenu.open);
+
+          const [item0] = app.$.tabMenu.querySelectorAll<HTMLButtonElement>(
+              '.dropdown-item');
+          assert(item0);
+          assertEquals('start', window.getComputedStyle(item0).textAlign);
+        });
+
+    test(
+        'Opens menu with ArrowLeft and closes with ArrowRight in RTL',
+        async () => {
+          document.documentElement.dir = 'rtl';
+          await microtasksFinished();
+
+          app.$.shareTabsTrigger.focus();
+          assertFalse(app.$.tabMenu.open);
+
+          // ArrowRight does not open the menu in RTL.
+          app.$.shareTabsTrigger.dispatchEvent(
+              new KeyboardEvent('keydown', {key: 'ArrowRight', bubbles: true}));
+          await microtasksFinished();
+          assertFalse(app.$.tabMenu.open);
+
+          // ArrowLeft opens the menu and focuses the first item in RTL.
+          testProxy.resetResolver('getRecentTabs');
+          app.$.shareTabsTrigger.dispatchEvent(
+              new KeyboardEvent('keydown', {key: 'ArrowLeft', bubbles: true}));
+          await testProxy.whenCalled('getRecentTabs');
+          await microtasksFinished();
+          await new Promise(resolve => requestAnimationFrame(resolve));
+          assertTrue(app.$.tabMenu.open);
+
+          const items = app.$.tabMenu.querySelectorAll<HTMLButtonElement>(
+              '.dropdown-item');
+          assertEquals(3, items.length);
+          assertEquals(items[0], app.shadowRoot.activeElement);
+
+          // ArrowLeft inside the menu does not close it in RTL.
+          app.$.tabMenu.dispatchEvent(
+              new KeyboardEvent('keydown', {key: 'ArrowLeft', bubbles: true}));
+          await microtasksFinished();
+          assertTrue(app.$.tabMenu.open);
+
+          // ArrowRight inside the menu closes it and restores focus to the
+          // trigger in RTL.
+          const closePromise = eventToPromise('close', app.$.tabMenu);
+          app.$.tabMenu.dispatchEvent(
+              new KeyboardEvent('keydown', {key: 'ArrowRight', bubbles: true}));
+          await closePromise;
+          await new Promise(resolve => requestAnimationFrame(resolve));
+          await microtasksFinished();
+          assertFalse(app.$.tabMenu.open);
+          assertEquals(app.$.shareTabsTrigger, app.shadowRoot.activeElement);
+        });
+  });
+
+  test(
+      'Renders debug UI border on host and flyout dialog when root ' +
+          'attribute is set',
+      () => {
+        assertEquals('none', getComputedStyle(app, '::after').content);
+        assertEquals(
+            'none', getComputedStyle(app.$.tabMenu.getDialog()).outlineStyle);
+
+        try {
+          document.documentElement.setAttribute('debug-ui-borders', '');
+          const afterStyle = getComputedStyle(app, '::after');
+          assertEquals('2px', afterStyle.borderTopWidth);
+          assertEquals('dashed', afterStyle.borderTopStyle);
+          assertEquals('rgb(255, 0, 0)', afterStyle.borderTopColor);
+          assertEquals('0px', afterStyle.borderRadius);
+          assertEquals('none', afterStyle.pointerEvents);
+          assertEquals('fixed', afterStyle.position);
+
+          const dialogStyle = getComputedStyle(app.$.tabMenu.getDialog());
+          assertEquals('2px', dialogStyle.outlineWidth);
+          assertEquals('dashed', dialogStyle.outlineStyle);
+          assertEquals('rgb(255, 0, 0)', dialogStyle.outlineColor);
+          assertEquals('-2px', dialogStyle.outlineOffset);
+        } finally {
+          document.documentElement.removeAttribute('debug-ui-borders');
+        }
+      });
 });

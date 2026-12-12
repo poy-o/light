@@ -9,6 +9,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -49,6 +50,7 @@
 #include "third_party/boringssl/src/include/openssl/bytestring.h"
 #include "third_party/boringssl/src/include/openssl/evp.h"
 #include "third_party/boringssl/src/include/openssl/mem.h"
+#include "third_party/boringssl/src/include/openssl/ssl.h"
 #include "third_party/boringssl/src/pki/certificate_policies.h"
 #include "third_party/boringssl/src/pki/extended_key_usage.h"
 #include "third_party/boringssl/src/pki/input.h"
@@ -169,14 +171,17 @@ std::vector<uint8_t> MakeMtcLogId(base::span<const uint8_t> ca_id,
 CertBuilder::SctConfig::SctConfig() = default;
 CertBuilder::SctConfig::SctConfig(std::string log_id,
                                   bssl::UniquePtr<EVP_PKEY> log_key,
-                                  base::Time timestamp)
+                                  base::Time timestamp,
+                                  std::string extensions)
     : log_id(std::move(log_id)),
       log_key(std::move(log_key)),
-      timestamp(timestamp) {}
+      timestamp(timestamp),
+      extensions(std::move(extensions)) {}
 CertBuilder::SctConfig::SctConfig(const SctConfig& other)
     : SctConfig(other.log_id,
                 bssl::UpRef(other.log_key.get()),
-                other.timestamp) {}
+                other.timestamp,
+                other.extensions) {}
 CertBuilder::SctConfig::SctConfig(SctConfig&&) = default;
 CertBuilder::SctConfig::~SctConfig() = default;
 CertBuilder::SctConfig& CertBuilder::SctConfig::operator=(
@@ -184,6 +189,7 @@ CertBuilder::SctConfig& CertBuilder::SctConfig::operator=(
   log_id = other.log_id;
   log_key = bssl::UpRef(other.log_key.get());
   timestamp = other.timestamp;
+  extensions = other.extensions;
   return *this;
 }
 CertBuilder::SctConfig& CertBuilder::SctConfig::operator=(SctConfig&&) =
@@ -1249,19 +1255,16 @@ void CertBuilder::Invalidate() {
 }
 
 void CertBuilder::GenerateECKey() {
-  auto private_key = crypto::keypair::PrivateKey::GenerateEcP256();
-  SetKey(bssl::UpRef(private_key.key()));
+  SetKey(crypto::keypair::PrivateKey::GenerateEcP384());
 }
 
 void CertBuilder::GenerateRSAKey() {
   // TODO(https://crbug.com/426228064): Can we just use a hardcoded key here?
-  auto private_key = crypto::keypair::PrivateKey::GenerateRsa2048();
-  SetKey(bssl::UpRef(private_key.key()));
+  SetKey(crypto::keypair::PrivateKey::GenerateRsa2048());
 }
 
 void CertBuilder::GenerateMldsa44Key() {
-  auto private_key = crypto::keypair::PrivateKey::GenerateMldsa44();
-  SetKey(bssl::UpRef(private_key.key()));
+  SetKey(crypto::keypair::PrivateKey::GenerateMldsa44());
 }
 
 bool CertBuilder::UseKeyFromFile(const base::FilePath& key_file) {
@@ -1276,6 +1279,10 @@ bool CertBuilder::UseKeyFromFile(const base::FilePath& key_file) {
 void CertBuilder::SetKey(bssl::UniquePtr<EVP_PKEY> key) {
   key_ = std::move(key);
   Invalidate();
+}
+
+void CertBuilder::SetKey(crypto::keypair::PrivateKey key) {
+  SetKey(bssl::UpRef(key.key()));
 }
 
 void CertBuilder::GenerateSubjectKeyIdentifier() {
@@ -1494,16 +1501,16 @@ void CertBuilder::BuildSctListExtension(const std::string& pre_tbs_certificate,
     std::string serialized_log_entry;
     std::string serialized_data;
     ASSERT_TRUE(ct::EncodeSignedEntry(entry, &serialized_log_entry));
-    ASSERT_TRUE(ct::EncodeV1SCTSignedData(sct_config.timestamp,
-                                          serialized_log_entry,
-                                          /*extensions=*/"", &serialized_data));
+    ASSERT_TRUE(
+        ct::EncodeV1SCTSignedData(sct_config.timestamp, serialized_log_entry,
+                                  sct_config.extensions, &serialized_data));
 
     scoped_refptr<ct::SignedCertificateTimestamp> sct =
         base::MakeRefCounted<ct::SignedCertificateTimestamp>();
     sct->log_id = sct_config.log_id;
     sct->timestamp = sct_config.timestamp;
-    sct->signature.hash_algorithm = ct::DigitallySigned::HASH_ALGO_SHA256;
-    sct->signature.signature_algorithm = ct::DigitallySigned::SIG_ALGO_ECDSA;
+    sct->extensions = sct_config.extensions;
+    sct->signature.signature_scheme = SSL_SIGN_ECDSA_SECP256R1_SHA256;
 
     bssl::ScopedCBB sct_signature_cbb;
     ASSERT_TRUE(CBB_init(sct_signature_cbb.get(), 0));
@@ -1817,11 +1824,8 @@ std::vector<bssl::Subtree> MtcLogBuilder::GetLandmarkSubtrees() const {
   // so we don't need to be recalculated.
   std::vector<bssl::Subtree> result;
 
-  LogIndex prev_tree_size = landmarks_.front();
-  for (LogIndex tree_size : base::span(landmarks_).subspan(1u)) {
+  for (auto [prev_tree_size, tree_size] : std::views::pairwise(landmarks_)) {
     base::Extend(result, SubtreesForLandmarkRange(prev_tree_size, tree_size));
-
-    prev_tree_size = tree_size;
   }
 
   return result;
@@ -2100,6 +2104,22 @@ bssl::UniquePtr<CRYPTO_BUFFER> MtcLogBuilder::CreateStandaloneCertificateBuffer(
     return x509_util::CreateCryptoBuffer(*cert);
   }
   return nullptr;
+}
+
+bssl::UniquePtr<CRYPTO_BUFFER> MtcLogBuilder::CreateMtcCaCertificateBuffer(
+    const Cosigner* ca_cosigner) const {
+  bssl::SignatureAlgorithm sigalg = bssl::SignatureAlgorithm::kMldsa44;
+  std::vector<uint8_t> spki;
+  if (ca_cosigner) {
+    CHECK(ca_cosigner->id == ca_id_);
+    sigalg = ca_cosigner->signature_algorithm;
+    spki = ca_cosigner->key.ToSubjectPublicKeyInfo();
+  } else {
+    spki =
+        crypto::keypair::PrivateKey::GenerateMldsa44().ToSubjectPublicKeyInfo();
+  }
+  return EncodeChromeRootStoreMtcCaCertificate(ca_id_, sigalg, spki,
+                                               x509_util::GetBufferPool());
 }
 
 #if BUILDFLAG(CHROME_ROOT_STORE_SUPPORTED)

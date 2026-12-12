@@ -23,6 +23,8 @@ found in the LICENSE file.
             android:layout_height="wrap_content"
             android:layout_marginBottom="8dp">
 
+            <!-- Tappable when the avatar customization entry point is
+                 enabled; CentralAccountCardPreference sets that up. -->
             <ImageView
                 android:id="@+id/central_account_image"
                 android:layout_width="@dimen/account_management_picture_size"
@@ -33,21 +35,31 @@ found in the LICENSE file.
 
         </FrameLayout>
 
-        <TextView
-            android:id="@+id/central_account_primary_text"
-            android:layout_width="wrap_content"
+        <!-- One stop for screen readers when the card has a description. -->
+        <LinearLayout
+            android:id="@+id/central_account_texts"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:gravity="center"
-            android:textAlignment="center"
-            android:textAppearance="@style/TextAppearance.TextLarge.Primary"/>
+            android:gravity="center_horizontal"
+            android:orientation="vertical">
 
-        <TextView
-            android:id="@+id/central_account_secondary_text"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:gravity="center"
-            android:textAlignment="center"
-            android:textAppearance="@style/TextAppearance.TextSmall.Secondary"/>
+            <TextView
+                android:id="@+id/central_account_primary_text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:textAlignment="center"
+                android:textAppearance="@style/TextAppearance.TextLarge.Primary"/>
+
+            <TextView
+                android:id="@+id/central_account_secondary_text"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:textAlignment="center"
+                android:textAppearance="@style/TextAppearance.TextSmall.Secondary"/>
+
+        </LinearLayout>
 
     </LinearLayout>
 

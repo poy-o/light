@@ -2263,9 +2263,7 @@ TEST_F(EmailVerifierDelegateTest,
           .FindDict(email);
   ASSERT_TRUE(email_data);
   EXPECT_EQ(email_data->FindBool("allowed"), true);
-  const std::string* issuer_site = email_data->FindString("issuer_site");
-  ASSERT_TRUE(issuer_site);
-  EXPECT_EQ(*issuer_site, "https://example.com");
+  EXPECT_EQ(email_data->FindStr("issuer_site"), "https://example.com");
 }
 
 // Verifies that accepting the permission prompt stores the issuer's logo URL
@@ -2747,6 +2745,26 @@ TEST_F(EmailVerifierDelegateTest,
       EvpAutofillFlowResult::kTokenSentToRenderer, 1);
   ExpectFlowResultLogged(
       "Success: the email verification token was sent to the renderer.");
+}
+
+// Verifies that email verification is a silent no-op in Off-The-Record mode
+// for both form fills and single-field fills.
+TEST_F(EmailVerifierDelegateTest, DoesNotTriggerInOffTheRecordMode) {
+  base::HistogramTester histogram_tester;
+  client().set_is_off_the_record(true);
+  FormStructure* form = SetUpValidForm();
+
+  EXPECT_CALL(driver(), GetNonceForEmailVerification).Times(0);
+  EXPECT_CALL(email_verifier(), CheckIfVerifiable).Times(0);
+  EXPECT_CALL(client(), ShowEmailVerificationPopup).Times(0);
+
+  TriggerDefaultFormFill(*form);
+  delegate().OnFillOrPreviewField(
+      manager(), form->global_id(), form->field(0)->global_id(),
+      mojom::ActionPersistence::kFill, u"johndoe@hades.com", EMAIL_ADDRESS);
+
+  histogram_tester.ExpectTotalCount("Blink.Evp.Autofill.FlowResult", 0);
+  ExpectNoFlowResultLogged();
 }
 
 }  // namespace autofill

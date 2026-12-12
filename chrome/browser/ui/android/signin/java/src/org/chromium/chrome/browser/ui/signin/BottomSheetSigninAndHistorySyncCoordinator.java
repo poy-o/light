@@ -471,9 +471,11 @@ public class BottomSheetSigninAndHistorySyncCoordinator extends SigninAndHistory
                             intent -> {
                                 if (intent == null) {
                                     // AccountManagerFacade couldn't create the intent, use
-                                    // SigninUtils to open settings instead.
+                                    // SigninUtils to open settings instead, unless the device
+                                    // doesn't allow adding accounts.
                                     SigninMetricsUtils.logAddAccountStateHistogram(State.FAILED);
-                                    SigninUtils.openSettingsForAllAccounts(mActivity);
+                                    SigninUtils.openDeviceSettingsForAllAccountsUnlessBlocked(
+                                            mActivity, assertNonNull(mSigninManager));
                                     return;
                                 }
                                 SigninMetricsUtils.logAddAccountStateHistogram(State.STARTED);
@@ -689,6 +691,14 @@ public class BottomSheetSigninAndHistorySyncCoordinator extends SigninAndHistory
 
         switch (mConfig.noAccountSigninMode) {
             case NoAccountSigninMode.BOTTOM_SHEET:
+                if (!assertNonNull(mSigninManager).canAddAccount()) {
+                    // The only action of the sheet would be to add an account, which the device
+                    // doesn't allow. Tell the user instead of showing the sheet. A failed account
+                    // fetch counts as no accounts here, because the alternative is that dead end.
+                    SigninUtils.showCantAddAccountToast(mActivity);
+                    onFlowComplete(SigninAndHistorySyncCoordinator.Result.aborted());
+                    return;
+                }
                 showSigninBottomSheet();
                 SigninMetricsUtils.logSigninStarted(mSigninAccessPoint);
                 break;

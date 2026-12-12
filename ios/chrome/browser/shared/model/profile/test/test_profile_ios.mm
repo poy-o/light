@@ -18,6 +18,7 @@
 #import "base/task/thread_pool.h"
 #import "base/test/test_file_util.h"
 #import "base/threading/thread_restrictions.h"
+#import "base/types/pass_key.h"
 #import "components/policy/core/common/cloud/user_cloud_policy_manager.h"
 #import "components/profile_metrics/browser_profile_type.h"
 #import "components/supervised_user/core/browser/family_link_settings_service.h"
@@ -26,7 +27,7 @@
 #import "components/user_prefs/user_prefs.h"
 #import "ios/chrome/browser/prefs/model/ios_chrome_pref_service_factory.h"
 #import "ios/chrome/browser/profile/model/keyed_service_factories.h"
-#import "ios/chrome/browser/shared/model/prefs/browser_prefs.h"
+#import "ios/chrome/browser/shared/model/prefs/profile_prefs.h"
 #import "ios/chrome/browser/shared/model/profile/internal/profile_dependency_manager_ios.h"
 #import "ios/chrome/browser/shared/model/profile/internal/profile_keyed_service_factory_ios.h"
 #import "ios/chrome/browser/shared/model/profile/internal/refcounted_profile_keyed_service_factory_ios.h"
@@ -324,6 +325,7 @@ TestProfileIOS::Builder& TestProfileIOS::Builder::AddTestingFactories(
 }
 
 TestProfileIOS::Builder& TestProfileIOS::Builder::SetPrefService(
+    base::PassKey<EnterprisePolicyTestHelper>,
     std::unique_ptr<sync_preferences::PrefServiceSyncable> prefs) {
   pref_service_ = std::move(prefs);
   return *this;

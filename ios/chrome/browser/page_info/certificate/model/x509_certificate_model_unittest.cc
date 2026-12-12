@@ -5,9 +5,11 @@
 #include "ios/chrome/browser/page_info/certificate/model/x509_certificate_model.h"
 
 #include <string_view>
+#include <utility>
 
 #include "base/strings/string_view_util.h"
 #include "base/time/time.h"
+#include "crypto/keypair.h"
 #include "net/cert/x509_certificate.h"
 #include "net/cert/x509_util.h"
 #include "net/test/cert_builder.h"
@@ -433,12 +435,26 @@ TEST_F(X509CertificateModelTest, SignatureParametersRawBytes) {
   EXPECT_EQ("04 04 DE AD BE EF", model.GetSignatureParameters());
 }
 
+TEST_F(X509CertificateModelTest, UnsignedSignatureAlgorithm) {
+  // Trust anchor ID 32473.1.
+  constexpr uint8_t kCaId[] = {0x81, 0xfd, 0x59, 0x01};
+  net::MtcLogBuilder mtc_log(kCaId, /*log_number=*/1);
+  bssl::UniquePtr<CRYPTO_BUFFER> cert = mtc_log.CreateMtcCaCertificateBuffer();
+  ASSERT_TRUE(cert);
+
+  X509CertificateModel model(std::move(cert));
+  ASSERT_TRUE(model.is_valid());
+  EXPECT_EQ("Unsigned", model.GetSignatureAlgorithm());
+  EXPECT_EQ("None", model.GetSignatureParameters());
+  EXPECT_EQ("", model.GetSignatureData());
+}
+
 TEST_F(X509CertificateModelTest, ECPublicKey) {
   base::FilePath certs_dir = net::GetTestCertsDirectory();
   std::unique_ptr<net::CertBuilder> builder =
       net::CertBuilder::FromFile(certs_dir.AppendASCII("ok_cert.pem"), nullptr);
   ASSERT_TRUE(builder);
-  builder->GenerateECKey();
+  builder->SetKey(crypto::keypair::PrivateKey::GenerateEcP256());
   // This is a self-signed cert, so the signature algorithm must match the new
   // key type, otherwise signing fails.
   builder->SetSignatureAlgorithm(bssl::SignatureAlgorithm::kEcdsaSha256);

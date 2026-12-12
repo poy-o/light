@@ -15,6 +15,7 @@
 #import "base/test/metrics/histogram_tester.h"
 #import "base/test/run_until.h"
 #import "base/test/scoped_feature_list.h"
+#import "base/test/test_future.h"
 #import "base/time/time.h"
 #import "components/actor/core/task_source_info.h"
 #import "ios/chrome/app/application_delegate/app_state.h"
@@ -28,7 +29,9 @@
 #import "ios/chrome/browser/intelligence/actor/model/actor_service.h"
 #import "ios/chrome/browser/intelligence/actor/model/actor_service_factory.h"
 #import "ios/chrome/browser/intelligence/actor/model/actor_task_background_worker.h"
+#import "ios/chrome/browser/intelligence/actor/public/actor_task_options.h"
 #import "ios/chrome/browser/intelligence/actor/public/actor_types.h"
+#import "ios/chrome/browser/intelligence/actor/public/enterprise_policy_checker.h"
 #import "ios/chrome/browser/intelligence/actor/test/fake_actor_task_intervention_delegate.h"
 #import "ios/chrome/browser/intelligence/features/features.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_state.h"
@@ -88,8 +91,10 @@ class ActorProfileAgentTest : public PlatformTest {
         {kPageActionMenu, kActorTools, kGeminiActor,
          kEnableBackgroundContinuedProcessing},
         {});
-    actor::ActorServiceFactory::GetInstance();
-    profile_ = TestProfileIOS::Builder().Build();
+    TestProfileIOS::Builder builder;
+    builder.AddTestingFactory(actor::ActorServiceFactory::GetInstance(),
+                              actor::ActorServiceFactory::GetDefaultFactory());
+    profile_ = std::move(builder).Build();
 
     mock_app_state_ = OCMClassMock([AppState class]);
     mock_app_agent_ =
@@ -112,13 +117,21 @@ class ActorProfileAgentTest : public PlatformTest {
     return actor::ActorServiceFactory::GetForProfile(profile_.get());
   }
 
-  // Creates a task titled `title` in the profile's actor service.
+  // Creates a task titled `title` in the profile's actor service and waits
+  // until it is active.
   actor::ActorTaskId CreateTask(const std::string& title) {
-    return service()->CreateTask(
-        title,
-        actor::TaskSourceInfo(actor::TaskSourceInfo::Client::kTest,
-                              /*id=*/std::nullopt),
-        /*allow_incognito_web_states=*/false);
+    base::test::TestFuture<actor::ActorTaskId, bool> future;
+    actor::ActorTaskId task_id = service()->CreateTask(
+        actor::ActorTaskOptions(
+            title,
+            actor::TaskSourceInfo(actor::TaskSourceInfo::Client::kTest,
+                                  /*id=*/std::nullopt),
+            policy_checker_.GetWeakPtr()),
+        future.GetCallback());
+    auto [created_id, success] = future.Take();
+    EXPECT_EQ(task_id, created_id);
+    EXPECT_TRUE(success);
+    return task_id;
   }
 
   // Interrupts the task identified by `task_id` so that it waits on the user,
@@ -174,6 +187,7 @@ class ActorProfileAgentTest : public PlatformTest {
   base::test::ScopedFeatureList scoped_feature_list_;
   web::WebTaskEnvironment task_environment_{
       base::test::TaskEnvironment::TimeSource::MOCK_TIME};
+  actor::NullEnterprisePolicyChecker policy_checker_;
   web::ScopedTestingWebClient web_client_;
   std::unique_ptr<TestProfileIOS> profile_;
   id mock_app_state_;
@@ -226,24 +240,30 @@ TEST_F(ActorProfileAgentTest, NoRequestsWithoutProfile) {
 // Tests that no request is returned without an actor service, and that asking
 // does not create the service.
 TEST_F(ActorProfileAgentTest, NoRequestsWithoutServiceAndNoServiceCreation) {
+  std::unique_ptr<TestProfileIOS> profile_without_service =
+      TestProfileIOS::Builder().Build();
+  profile_state_.profile = profile_without_service.get();
   [profile_state_ addAgent:agent_];
 
   EXPECT_NSEQ(@[], agent_.continuedProcessingTaskRequests);
-  EXPECT_EQ(nullptr,
-            actor::ActorServiceFactory::GetForProfileIfExists(profile_.get()));
+  EXPECT_EQ(nullptr, actor::ActorServiceFactory::GetForProfileIfExists(
+                         profile_without_service.get()));
+  profile_state_.profile = nullptr;
 }
 
-// Tests that a service created after an empty ask is picked up by later asks,
-// i.e. the agent does not remember the service's absence, returning a request
-// when backgrounding is available and recording `kBackgroundingDisabled` when
-// it is not.
+// Tests that tasks from a profile attached after an empty ask are picked up by
+// later asks, i.e. the agent does not remember the service's absence,
+// returning a request when backgrounding is available and recording
+// `kBackgroundingDisabled` when it is not.
 TEST_F(ActorProfileAgentTest, RequestsTasksOfServiceCreatedAfterFirstAsk) {
   base::HistogramTester histogram_tester;
+  profile_state_.profile = nullptr;
   [profile_state_ addAgent:agent_];
   ASSERT_NSEQ(@[], agent_.continuedProcessingTaskRequests);
   histogram_tester.ExpectTotalCount(
       actor::kActorBackgroundTaskRequestEligibilityHistogram, 0);
 
+  profile_state_.profile = profile_.get();
   actor::ActorTaskId task_id = CreateTask("Task");
   NSArray<BackgroundContinuedProcessingTaskRequest*>* requests =
       agent_.continuedProcessingTaskRequests;
@@ -562,12 +582,16 @@ TEST_F(ActorProfileAgentBackgroundingTest,
 // Tests that a scene transition without an actor service is a no-op that does
 // not create the service.
 TEST_F(ActorProfileAgentTest, SceneTransitionWithoutServiceDoesNotCreateIt) {
+  std::unique_ptr<TestProfileIOS> profile_without_service =
+      TestProfileIOS::Builder().Build();
+  profile_state_.profile = profile_without_service.get();
   [profile_state_ addAgent:agent_];
   SceneState* scene_state = [[SceneState alloc] init];
 
   [agent_ sceneState:scene_state
       transitionedToActivationLevel:SceneActivationLevelBackground];
 
-  EXPECT_EQ(nullptr,
-            actor::ActorServiceFactory::GetForProfileIfExists(profile_.get()));
+  EXPECT_EQ(nullptr, actor::ActorServiceFactory::GetForProfileIfExists(
+                         profile_without_service.get()));
+  profile_state_.profile = nullptr;
 }

@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -16,6 +17,8 @@
 
 #include "base/auto_reset.h"
 #include "base/byte_size.h"
+#include "base/check.h"
+#include "base/check_deref.h"
 #include "base/check_op.h"
 #include "base/containers/fixed_flat_map.h"
 #include "base/containers/queue.h"
@@ -27,6 +30,7 @@
 #include "base/functional/callback.h"
 #include "base/i18n/char_iterator.h"
 #include "base/i18n/rtl.h"
+#include "base/i18n/string_search.h"
 #include "base/i18n/time_formatting.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
@@ -60,6 +64,7 @@
 #include "pdf/message_util.h"
 #include "pdf/metrics_handler.h"
 #include "pdf/mojom/pdf.mojom.h"
+#include "pdf/page_character_index.h"
 #include "pdf/paint_manager.h"
 #include "pdf/paint_ready_rect.h"
 #include "pdf/parsed_params.h"
@@ -76,6 +81,7 @@
 #include "printing/metafile_skia.h"
 #include "printing/units.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
+#include "third_party/blink/public/common/dom/dom_node_id.h"
 #include "third_party/blink/public/common/input/web_coalesced_input_event.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
 #include "third_party/blink/public/common/input/web_keyboard_event.h"
@@ -108,6 +114,7 @@
 #include "third_party/skia/include/core/SkSize.h"
 #include "ui/base/cursor/cursor.h"
 #include "ui/base/cursor/mojom/cursor_type.mojom-shared.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/base/text/bytes_formatting.h"
 #include "ui/events/base_event_utils.h"
 #include "ui/events/blink/blink_event_util.h"
@@ -277,7 +284,7 @@ bool IsSaveDataSizeValid(size_t size) {
 }
 
 base::DictValue CreateSaveDataBlockMessage(
-    const std::string& token,
+    std::string_view token,
     PdfViewWebPlugin::SaveDataBlock data) {
   return base::DictValue()
       .Set("type", "saveDataBlock")
@@ -287,7 +294,7 @@ base::DictValue CreateSaveDataBlockMessage(
 }
 
 pdf::mojom::SaveRequestType ParseSaveRequestType(
-    const std::string& save_request_type) {
+    std::string_view save_request_type) {
   if (save_request_type == "ANNOTATION") {
     return pdf::mojom::SaveRequestType::kAnnotation;
   } else if (save_request_type == "ORIGINAL") {
@@ -303,6 +310,24 @@ pdf::mojom::SaveRequestType ParseSaveRequestType(
 void ReleaseBuffer(std::vector<uint8_t>& buffer) {
   std::vector<uint8_t> empty;
   buffer.swap(empty);
+}
+
+// Returns `text` with `placement`. Converts `placement`, which is in device
+// coordinates, to the coordinate space of the plugin's input events. This is
+// the reverse of the conversion in `PdfViewWebPlugin::HandleWebInputEvent()`.
+blink::WebPlugin::TextForLookup ToTextForLookup(
+    blink::WebString text,
+    const PDFiumEngine::TextPlacement& placement,
+    float viewport_to_device_scale,
+    const gfx::Vector2dF& available_area_offset) {
+  return blink::WebPlugin::TextForLookup{
+      .text = std::move(text),
+      .font_name = blink::WebString::FromUtf8(placement.font_name),
+      .font_size = placement.font_size / viewport_to_device_scale,
+      .baseline_origin =
+          gfx::ScalePoint(placement.baseline_origin + available_area_offset,
+                          1.0f / viewport_to_device_scale),
+  };
 }
 
 }  // namespace
@@ -412,6 +437,7 @@ class PdfViewWebPlugin::PdfInkModuleClientImpl : public PdfInkModuleClient {
     plugin_->engine_->SetFormHighlight(/*enable_form=*/!enable);
     if (enable) {
       plugin_->engine_->ClearTextSelection();
+      plugin_->engine_->ClearBlockHighlight();
     }
   }
 
@@ -1022,27 +1048,41 @@ blink::WebURL PdfViewWebPlugin::LinkAtPosition(
   return GURL(link_under_cursor_);
 }
 
-std::optional<blink::WebPlugin::WordAtPosition>
+std::optional<blink::WebPlugin::TextForLookup>
 PdfViewWebPlugin::GetWordAtPosition(const gfx::PointF& position) {
   // `engine_` works in device coordinates. This is the same conversion as for
   // input events in HandleWebInputEvent().
   const float viewport_to_device_scale = viewport_to_dip_scale_ * device_scale_;
   const gfx::Vector2dF available_area_offset(available_area_.x(), 0);
-  const std::optional<PDFiumEngine::WordInfo> word = engine_->GetWordAtPoint(
+  const std::optional<PDFiumEngine::TextInfo> word = engine_->GetWordAtPoint(
       gfx::ScalePoint(position, viewport_to_device_scale) -
       available_area_offset);
   if (!word) {
     return std::nullopt;
   }
 
-  return WordAtPosition{
-      .text = blink::WebString::FromUtf16(word->text),
-      .font_name = blink::WebString::FromUtf8(word->font_name),
-      .font_size = word->font_size / viewport_to_device_scale,
-      .baseline_origin =
-          gfx::ScalePoint(word->baseline_origin + available_area_offset,
-                          1.0f / viewport_to_device_scale),
-  };
+  return ToTextForLookup(blink::WebString::FromUtf16(word->text),
+                         word->placement, viewport_to_device_scale,
+                         available_area_offset);
+}
+
+std::optional<blink::WebPlugin::TextForLookup>
+PdfViewWebPlugin::GetSelectedTextForLookup() {
+  if (selected_text_.IsEmpty()) {
+    return std::nullopt;
+  }
+
+  const std::optional<PDFiumEngine::TextPlacement> placement =
+      engine_->GetSelectionPlacement();
+  if (!placement) {
+    return std::nullopt;
+  }
+
+  // The text is exactly what `SetSelectedText()` reported, since the caller
+  // works with ranges in that text.
+  return ToTextForLookup(selected_text_, *placement,
+                         viewport_to_dip_scale_ * device_scale_,
+                         gfx::Vector2dF(available_area_.x(), 0));
 }
 
 bool PdfViewWebPlugin::StartFind(const blink::WebString& search_text,
@@ -1238,8 +1278,9 @@ void PdfViewWebPlugin::ScrollToPage(int page) {
       base::DictValue().Set("type", "goToPage").Set("page", page));
 }
 
-void PdfViewWebPlugin::NavigateTo(const std::string& url,
-                                  WindowOpenDisposition disposition) {
+void PdfViewWebPlugin::NavigateTo(
+    const std::string& url,
+    ui::mojom::WindowOpenDisposition disposition) {
   client_->PostMessage(base::DictValue()
                            .Set("type", "navigate")
                            .Set("url", url)
@@ -1478,10 +1519,11 @@ v8::Isolate* PdfViewWebPlugin::GetIsolate() {
 }
 
 std::vector<PDFiumEngineClient::SearchStringResult>
-PdfViewWebPlugin::SearchString(const std::u16string& needle,
-                               const std::u16string& haystack,
-                               bool case_sensitive) {
-  return TextSearch(/*needle=*/needle, /*haystack=*/haystack, case_sensitive);
+PdfViewWebPlugin::SearchString(
+    const std::u16string& needle,
+    const std::u16string& haystack,
+    base::i18n::StringSearchSensitivity sensitivity) {
+  return TextSearch(/*needle=*/needle, /*haystack=*/haystack, sensitivity);
 }
 
 void PdfViewWebPlugin::DocumentLoadComplete() {
@@ -1952,7 +1994,8 @@ void PdfViewWebPlugin::OnMessage(const base::DictValue& message) {
           {"viewport", &PdfViewWebPlugin::HandleViewportMessage},
       });
 
-  MessageHandler handler = kMessageHandlers.at(*message.FindString("type"));
+  MessageHandler handler =
+      kMessageHandlers.at(CHECK_DEREF(message.FindStr("type")));
   (this->*handler)(message);
 }
 
@@ -1964,7 +2007,8 @@ void PdfViewWebPlugin::HandleDisplayAnnotationsMessage(
 void PdfViewWebPlugin::HandleGetNamedDestinationMessage(
     const base::DictValue& message) {
   std::optional<PDFiumEngine::NamedDestination> named_destination =
-      engine_->GetNamedDestination(*message.FindString("namedDestination"));
+      engine_->GetNamedDestination(
+          std::string(CHECK_DEREF(message.FindStr("namedDestination"))));
 
   const int page_index =
       named_destination.has_value()
@@ -2013,7 +2057,8 @@ void PdfViewWebPlugin::HandleGetPageBoundingBoxMessage(
 void PdfViewWebPlugin::HandleGetPasswordCompleteMessage(
     const base::DictValue& message) {
   DCHECK(password_callback_);
-  std::move(password_callback_).Run(*message.FindString("password"));
+  std::move(password_callback_)
+      .Run(std::string(CHECK_DEREF(message.FindStr("password"))));
 }
 
 void PdfViewWebPlugin::HandleGetSelectedTextMessage(
@@ -2028,9 +2073,9 @@ void PdfViewWebPlugin::HandleGetSelectedTextMessage(
 
 void PdfViewWebPlugin::HandleGetSaveDataBlockMessage(
     const base::DictValue& message) {
-  const std::string& token = *message.FindString("token");
+  std::string_view token = CHECK_DEREF(message.FindStr("token"));
   pdf::mojom::SaveRequestType request_type =
-      ParseSaveRequestType(*message.FindString("saveRequestType"));
+      ParseSaveRequestType(CHECK_DEREF(message.FindStr("saveRequestType")));
   uint32_t offset = static_cast<uint32_t>(message.FindInt("offset").value());
   uint32_t block_size =
       static_cast<uint32_t>(message.FindInt("blockSize").value());
@@ -2059,10 +2104,8 @@ void PdfViewWebPlugin::HandleGetThumbnailMessage(
 
 void PdfViewWebPlugin::HandleHighlightSearchTermsMessage(
     const base::DictValue& message) {
-  std::vector<std::string_view> search_terms = base::ToVector(
-      *message.FindList("searchTerms"), [](const base::Value& term) {
-        return std::string_view(term.GetString());
-      });
+  std::vector<std::string_view> search_terms =
+      base::ToVector(*message.FindList("searchTerms"), &base::Value::GetStr);
   if (engine_->FindAndHighlightSearchTerms(search_terms)) {
     engine_->ScrollToFirstSearchResult(base::checked_cast<uint32_t>(
         message.FindInt("startPageIndex").value()));
@@ -2071,10 +2114,8 @@ void PdfViewWebPlugin::HandleHighlightSearchTermsMessage(
 
 void PdfViewWebPlugin::HandleHighlightTextFragmentsMessage(
     const base::DictValue& message) {
-  std::vector<std::string_view> text_fragments = base::ToVector(
-      *message.FindList("textFragments"), [](const base::Value& fragment) {
-        return std::string_view(fragment.GetString());
-      });
+  std::vector<std::string_view> text_fragments =
+      base::ToVector(*message.FindList("textFragments"), &base::Value::GetStr);
   if (engine_->FindAndHighlightTextFragments(text_fragments)) {
     engine_->ScrollToFirstTextFragment(/*force_smooth_scroll=*/false);
   }
@@ -2114,9 +2155,9 @@ void PdfViewWebPlugin::HandleSaveAttachmentMessage(
 }
 
 void PdfViewWebPlugin::HandleSaveMessage(const base::DictValue& message) {
-  const std::string& token = *message.FindString("token");
+  std::string_view token = CHECK_DEREF(message.FindStr("token"));
   pdf::mojom::SaveRequestType request_type =
-      ParseSaveRequestType(*message.FindString("saveRequestType"));
+      ParseSaveRequestType(CHECK_DEREF(message.FindStr("saveRequestType")));
 
   switch (request_type) {
     case pdf::mojom::SaveRequestType::kAnnotation:
@@ -2173,6 +2214,7 @@ void PdfViewWebPlugin::HandleSetPresentationModeMessage(
       message.FindBool("enablePresentationMode").value();
   engine_->SetReadOnly(presentation_mode);
   if (presentation_mode) {
+    engine_->ClearBlockHighlight();
     cursor_ = ui::mojom::CursorType::kPointer;
   }
 }
@@ -2320,7 +2362,7 @@ void PdfViewWebPlugin::HandleViewportMessage(const base::DictValue& message) {
 }
 
 void PdfViewWebPlugin::SaveToBuffer(pdf::mojom::SaveRequestType request_type,
-                                    const std::string& token) {
+                                    std::string_view token) {
   CHECK(request_type == pdf::mojom::SaveRequestType::kAnnotation ||
         request_type == pdf::mojom::SaveRequestType::kEdited ||
         request_type == pdf::mojom::SaveRequestType::kSearchified);
@@ -2466,7 +2508,7 @@ PdfViewWebPlugin::SaveDataBlock PdfViewWebPlugin::SaveBlockToBuffer(
   return result;
 }
 
-void PdfViewWebPlugin::SaveToFile(const std::string& token) {
+void PdfViewWebPlugin::SaveToFile(std::string_view token) {
   engine_->KillFormFocus();
 
   client_->PostMessage(
@@ -2779,6 +2821,26 @@ void PdfViewWebPlugin::LoadOrReloadAccessibility() {
   if (document_load_state_ == DocumentLoadState::kComplete) {
     LoadAccessibility();
   }
+}
+
+void PdfViewWebPlugin::SetBlockHighlight(const PageCharacterIndex& start,
+                                         const PageCharacterIndex& end) {
+  if (IsPrintPreview() || engine_->IsReadOnly()) {
+    return;
+  }
+#if BUILDFLAG(ENABLE_PDF_INK2)
+  if (IsInAnnotationMode()) {
+    return;
+  }
+#endif  // BUILDFLAG(ENABLE_PDF_INK2)
+  engine_->SetBlockHighlight(start, end);
+}
+
+void PdfViewWebPlugin::ClearBlockHighlight() {
+  if (IsPrintPreview()) {
+    return;
+  }
+  engine_->ClearBlockHighlight();
 }
 
 SkBitmap PdfViewWebPlugin::GetImageBitmap(uint32_t page_index,
@@ -3098,7 +3160,7 @@ void PdfViewWebPlugin::HandleReleaseSaveInBlockBuffers(
 
 void PdfViewWebPlugin::HandleResetPrintPreviewModeMessage(
     const base::DictValue& message) {
-  const std::string& url = *message.FindString("url");
+  std::string_view url = CHECK_DEREF(message.FindStr("url"));
   bool is_grayscale = message.FindBool("grayscale").value();
   int print_preview_page_count = message.FindInt("pageCount").value();
 
@@ -3144,7 +3206,7 @@ void PdfViewWebPlugin::HandleResetPrintPreviewModeMessage(
 
 void PdfViewWebPlugin::HandleLoadPreviewPageMessage(
     const base::DictValue& message) {
-  const std::string& url = *message.FindString("url");
+  std::string_view url = CHECK_DEREF(message.FindStr("url"));
   int dest_page_index = message.FindInt("index").value();
 
   // For security reasons, crash if `url` is not for Print Preview.
@@ -3164,7 +3226,7 @@ void PdfViewWebPlugin::HandleLoadPreviewPageMessage(
   int src_page_index = ExtractPrintPreviewPageIndex(url);
   DCHECK_GE(src_page_index, 0);
 
-  preview_pages_info_.push({.url = url, .dest_page_index = dest_page_index});
+  preview_pages_info_.push({.url{url}, .dest_page_index = dest_page_index});
   LoadAvailablePreviewPage();
 }
 
@@ -3250,7 +3312,7 @@ void PdfViewWebPlugin::CreateAgent(
     mojo::PendingReceiver<blink::mojom::AnnotationAgent> agent_receiver,
     blink::mojom::AnnotationType type,
     blink::mojom::SelectorPtr selector,
-    std::optional<int> search_range_start_node_id) {
+    const std::optional<blink::DOMNodeIdType>& search_range_start_node_id) {
   annotation_agent_ = std::make_unique<PdfAnnotationAgent>(
       engine_.get(), type, std::move(selector), std::move(host_remote),
       std::move(agent_receiver));
@@ -3278,8 +3340,8 @@ void PdfViewWebPlugin::SendThumbnailForTesting(base::DictValue reply,
 void PdfViewWebPlugin::SendThumbnail(base::DictValue reply,
                                      int page_index,
                                      Thumbnail thumbnail) {
-  DCHECK_EQ(*reply.FindString("type"), "getThumbnailReply");
-  DCHECK(reply.FindString("messageId"));
+  DCHECK_EQ(*reply.FindStr("type"), "getThumbnailReply");
+  DCHECK(reply.FindStr("messageId"));
 
   reply.Set("imageData", thumbnail.TakeData());
   reply.Set("width", thumbnail.image_size().width());

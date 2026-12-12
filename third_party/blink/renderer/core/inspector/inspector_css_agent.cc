@@ -28,6 +28,7 @@
 #include <optional>
 #include <utility>
 
+#include "base/auto_reset.h"
 #include "base/check_deref.h"
 #include "third_party/blink/public/common/dom/dom_node_id.h"
 #include "third_party/blink/public/common/metrics/document_update_reason.h"
@@ -112,6 +113,7 @@
 #include "third_party/blink/renderer/core/css/zoom_adjusted_pixel_value.h"
 #include "third_party/blink/renderer/core/display_lock/display_lock_utilities.h"
 #include "third_party/blink/renderer/core/dom/document.h"
+#include "third_party/blink/renderer/core/dom/document_lifecycle.h"
 #include "third_party/blink/renderer/core/dom/dom_exception.h"
 #include "third_party/blink/renderer/core/dom/dom_node_ids.h"
 #include "third_party/blink/renderer/core/dom/element.h"
@@ -138,6 +140,7 @@
 #include "third_party/blink/renderer/core/inspector/inspector_resource_content_loader.h"
 #include "third_party/blink/renderer/core/inspector/inspector_style_resolver.h"
 #include "third_party/blink/renderer/core/inspector/inspector_style_sheet.h"
+#include "third_party/blink/renderer/core/inspector/inspector_task_runner.h"
 #include "third_party/blink/renderer/core/inspector/protocol/css.h"
 #include "third_party/blink/renderer/core/layout/constraint_space.h"
 #include "third_party/blink/renderer/core/layout/hit_test_result.h"
@@ -869,12 +872,54 @@ void InspectorCSSAgent::Restore() {
 }
 
 void InspectorCSSAgent::FlushPendingProtocolNotifications() {
-  if (!invalidated_documents_.size())
+  // Defer flushing while any V8 API interrupt is running on this thread so
+  // probe-driven flushes (such as `MediaQueryResultChanged()`) cannot re-enter
+  // `StyleEngine::UpdateActiveStyle()` from inside an interrupt callback, and
+  // guard against synchronous self-re-entrancy (for example via
+  // `BindStyleSheet()` reporting an `AuditsIssue` that triggers
+  // `GetFrontend()->flush()`). Deferred notifications are flushed later by
+  // `DevToolsSession::FlushProtocolNotifications()`.
+  if (InspectorTaskRunner::IsInterruptingOnCurrentThread() ||
+      is_flushing_pending_protocol_notifications_) {
     return;
-  HeapHashSet<Member<Document>> invalidated_documents;
-  invalidated_documents_.swap(invalidated_documents);
-  for (Document* document : invalidated_documents)
-    UpdateActiveStyleSheets(document);
+  }
+  base::AutoReset<bool> flushing_scope(
+      &is_flushing_pending_protocol_notifications_, true);
+  // Track deferrals separately rather than checking
+  // `invalidated_documents_.empty()` below: `UpdateActiveStyleSheets()` calls
+  // `StyleEngine::ActiveStyleSheetsForInspector()`, whose
+  // `probe::ActiveStyleSheetsUpdated()` synchronously re-inserts `document`
+  // into `invalidated_documents_` even after `SetActiveStyleSheets()` has
+  // already emitted its `styleSheetAdded` events.
+  bool any_deferred = false;
+  if (!invalidated_documents_.empty()) {
+    HeapHashSet<Member<Document>> invalidated_documents;
+    invalidated_documents_.swap(invalidated_documents);
+    for (Document* document : invalidated_documents) {
+      // Defer documents in a lifecycle phase that forbids tree mutations (such
+      // as style recalc, layout, pre-paint, or paint) or currently updating
+      // active stylesheets so we do not re-enter
+      // `StyleEngine::UpdateActiveStyle()`; they remain queued for a later
+      // `DevToolsSession::FlushProtocolNotifications()`.
+      if (!document->Lifecycle().StateAllowsTreeMutations() ||
+          document->InStyleRecalc() ||
+          document->GetStyleEngine().InActiveStyleUpdate()) {
+        invalidated_documents_.insert(document);
+        any_deferred = true;
+        continue;
+      }
+      UpdateActiveStyleSheets(document);
+    }
+  }
+  // Only emit `mediaQueryResultChanged` once no invalidated documents are
+  // deferred so it is never delivered ahead of deferred `styleSheetAdded`
+  // notifications.
+  if (has_pending_media_query_result_changed_ && !any_deferred) {
+    has_pending_media_query_result_changed_ = false;
+    if (auto* frontend = GetFrontend()) {
+      frontend->mediaQueryResultChanged();
+    }
+  }
 }
 
 void InspectorCSSAgent::Reset() {
@@ -883,6 +928,7 @@ void InspectorCSSAgent::Reset() {
   css_style_sheet_to_inspector_style_sheet_.clear();
   document_to_css_style_sheets_.clear();
   invalidated_documents_.clear();
+  has_pending_media_query_result_changed_ = false;
   node_to_inspector_style_sheet_.clear();
   notify_computed_style_updated_node_ids_.clear();
   ResetNonPersistentData();
@@ -964,8 +1010,8 @@ void InspectorCSSAgent::DidCommitLoadForLocalFrame(LocalFrame* frame) {
 }
 
 void InspectorCSSAgent::MediaQueryResultChanged() {
+  has_pending_media_query_result_changed_ = true;
   FlushPendingProtocolNotifications();
-  GetFrontend()->mediaQueryResultChanged();
 }
 
 void InspectorCSSAgent::FontsUpdated(
@@ -2554,14 +2600,13 @@ String InspectorCSSAgent::ResolvePercentagesValues(
   }
 
   ElementResolveContext element_resolve_context(*element);
-  CSSToLengthConversionData::Flags ignored_flags = 0;
   CSSToLengthConversionData length_conversion_data(
       element->ComputedStyleRef(), element_resolve_context.ParentStyle(),
       element_resolve_context.RootElementStyle(),
-      CSSToLengthConversionData::ViewportSize(),
-      CSSToLengthConversionData::ContainerSizes(),
-      CSSToLengthConversionData::AnchorData(),
-      element->GetComputedStyle()->EffectiveZoom(), ignored_flags, element);
+      {
+          .zoom = element->GetComputedStyle()->EffectiveZoom(),
+          .element = element,
+      });
   Length length_value =
       primitive_value->ConvertToLength(length_conversion_data);
   if (!length_value.HasPercent()) {
@@ -2626,12 +2671,15 @@ protocol::Response InspectorCSSAgent::resolveValues(
   ExecutionContext* execution_context = element->GetExecutionContext();
 
   if (pseudo_type.has_value()) {
+    PseudoId pseudo_id =
+        InspectorDOMAgent::ProtocolPseudoTypeToPseudoId(*pseudo_type);
+    if (pseudo_id == kPseudoIdInvalid) {
+      return protocol::Response::InvalidParams("Invalid pseudoType");
+    }
     AtomicString pseudo_argument = pseudo_identifier.has_value()
                                        ? AtomicString(*pseudo_identifier)
                                        : g_null_atom;
-    element = element->GetStyledPseudoElement(
-        InspectorDOMAgent::ProtocolPseudoTypeToPseudoId(*pseudo_type),
-        pseudo_argument);
+    element = element->GetStyledPseudoElement(pseudo_id, pseudo_argument);
     if (!element) {
       return protocol::Response::ServerError(
           "Could not retrieve pseudo element.");

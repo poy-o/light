@@ -88,7 +88,7 @@ BrowserDesktopWindowTreeHostLinux::BrowserDesktopWindowTreeHostLinux(
       browser_widget->browser_native_widget());
   native_widget_->set_host(this);
 
-  browser_widget->set_frame_type(native_widget_->UseCustomFrame()
+  browser_widget->set_frame_type(native_widget_->ShouldRequestCustomFrame()
                                      ? views::Widget::FrameType::kForceCustom
                                      : views::Widget::FrameType::kForceNative);
 
@@ -211,6 +211,14 @@ void BrowserDesktopWindowTreeHostLinux::UpdateFrameHints() {
 
   auto* window = platform_window();
   auto window_state = window->GetPlatformWindowState();
+  // While minimized, the compositor is hidden and retains the frame from before
+  // the window was minimized, so keep the pre-minimize input and opaque
+  // regions. Expanding the opaque region to the outer bounds would paint the
+  // retained client-drawn shadow opaque on unminimize
+  // (https://crbug.com/40848605).
+  if (window_state == ui::PlatformWindowState::kMinimized) {
+    return;
+  }
   float scale = device_scale_factor();
   auto* view = static_cast<BrowserFrameView*>(browser_widget_->GetFrameView());
   const gfx::Size widget_size =
@@ -453,6 +461,9 @@ void BrowserDesktopWindowTreeHostLinux::OnWindowStateChanged(
   }
 
   UpdateFrameHints();
+  if (old_state != new_state && GetWidget() && GetWidget()->non_client_view()) {
+    GetWidget()->non_client_view()->frame_view()->UpdateWindowRoundedCorners();
+  }
 }
 
 void BrowserDesktopWindowTreeHostLinux::OnWindowTiledStateChanged(
@@ -464,6 +475,9 @@ void BrowserDesktopWindowTreeHostLinux::OnWindowTiledStateChanged(
   browser_widget_->set_tiled(new_tiled_edges.top || new_tiled_edges.left ||
                              new_tiled_edges.bottom || new_tiled_edges.right);
   UpdateFrameHints();
+  if (GetWidget() && GetWidget()->non_client_view()) {
+    GetWidget()->non_client_view()->frame_view()->UpdateWindowRoundedCorners();
+  }
   if (SupportsClientFrameShadow()) {
     // Trigger a re-layout as the insets will change even if the bounds don't.
     ScheduleRelayout();
@@ -471,6 +485,22 @@ void BrowserDesktopWindowTreeHostLinux::OnWindowTiledStateChanged(
       // This is needed for the decorated regions, borders etc. to be repainted.
       GetWidget()->non_client_view()->SchedulePaint();
     }
+  }
+}
+
+void BrowserDesktopWindowTreeHostLinux::OnWindowManagerCapabilitiesChanged(
+    ui::WindowManagerCapabilities new_capabilities) {
+  views::DesktopWindowTreeHostLinux::OnWindowManagerCapabilitiesChanged(
+      new_capabilities);
+  if (!browser_widget_ ||
+      browser_widget_->wm_capabilities() == new_capabilities) {
+    return;
+  }
+
+  browser_widget_->set_wm_capabilities(new_capabilities);
+  ScheduleRelayout();
+  if (GetWidget()->non_client_view()) {
+    GetWidget()->non_client_view()->SchedulePaint();
   }
 }
 

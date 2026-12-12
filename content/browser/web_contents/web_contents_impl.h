@@ -489,6 +489,7 @@ class CONTENT_EXPORT WebContentsImpl
       bool is_activity) override;
   bool IsBeingCaptured() override;
   bool IsBeingVisiblyCaptured() override;
+  [[nodiscard]] base::ScopedClosureRunner KeepPageVisible() override;
 #if BUILDFLAG(IS_MAC) && BUILDFLAG(USE_EXTERNAL_POPUP_MENU)
   [[nodiscard]] base::ScopedClosureRunner ForbidExternalPopupMenus() override;
 #endif  // BUILDFLAG(IS_MAC) && BUILDFLAG(USE_EXTERNAL_POPUP_MENU)
@@ -702,6 +703,7 @@ class CONTENT_EXPORT WebContentsImpl
                              bool destination_is_frozen) override;
   ui::mojom::WindowOpenDisposition GetOriginalWindowOpenDisposition()
       const override;
+  bool IsForInitialWebUI() const override;
 
   // Implementation of PageNavigator.
   WebContents* OpenURL(const OpenURLParams& params,
@@ -733,11 +735,12 @@ class CONTENT_EXPORT WebContentsImpl
   void OnManifestUrlChanged(PageImpl& page) override;
   void RenderFrameCreated(RenderFrameHostImpl* render_frame_host) override;
   void RenderFrameDeleted(RenderFrameHostImpl* render_frame_host) override;
-  void ShowContextMenu(
+  bool ShowContextMenu(
       RenderFrameHostImpl& render_frame_host,
       mojo::PendingAssociatedRemote<blink::mojom::ContextMenuClient>
           context_menu_client,
-      const ContextMenuParams& params) override;
+      const ContextMenuParams& params,
+      bool coords_transformed_to_root) override;
   void RunJavaScriptDialog(RenderFrameHostImpl* render_frame_host,
                            const std::u16string& message,
                            const std::u16string& default_prompt,
@@ -1031,6 +1034,7 @@ class CONTENT_EXPORT WebContentsImpl
                          const gfx::Rect& initial_rect,
                          const gfx::Rect& initial_anchor_rect) override;
   gfx::Rect ConstrainPopupBounds(const gfx::Rect& bounds) override;
+  std::optional<int> GetPopupLineOfDeath() override;
   void CreateMediaPlayerHostForRenderFrameHost(
       RenderFrameHostImpl* frame_host,
       mojo::PendingAssociatedReceiver<media::mojom::MediaPlayerHost> receiver)
@@ -1158,7 +1162,8 @@ class CONTENT_EXPORT WebContentsImpl
       HardwareBufferResultCallback callback) override;
 #endif
   bool SupportsForwardTransitionAnimation() override;
-  bool IsForInitialWebUI() const override;
+  // The following function is already listed under WebContents overrides:
+  // bool IsForInitialWebUI() const override;
 
 #if BUILDFLAG(IS_ANDROID)
   void SetSupportsForwardTransitionAnimation(bool supports);
@@ -1167,6 +1172,7 @@ class CONTENT_EXPORT WebContentsImpl
   // RenderWidgetHostDelegate --------------------------------------------------
 
   std::optional<SkColor> GetBaseBackgroundColor() override;
+  PageVisibilityState GetPageVisibilityState() const override;
   void SetTopControlsShownRatio(RenderWidgetHostImpl* render_widget_host,
                                 float ratio) override;
   void SetTopControlsGestureScrollInProgress(bool in_progress) override;
@@ -1209,6 +1215,15 @@ class CONTENT_EXPORT WebContentsImpl
   void SelectAroundCaret(blink::mojom::SelectionGranularity granularity,
                          bool should_show_handle,
                          bool should_show_context_menu) override;
+  void CutForWidget(RenderWidgetHostImpl* widget_host) override;
+  void CopyForWidget(RenderWidgetHostImpl* widget_host) override;
+  void PasteForWidget(RenderWidgetHostImpl* widget_host) override;
+  void SelectAllForWidget(RenderWidgetHostImpl* widget_host) override;
+  void SelectAroundCaretForWidget(
+      RenderWidgetHostImpl* widget_host,
+      blink::mojom::SelectionGranularity granularity,
+      bool should_show_handle,
+      bool should_show_context_menu) override;
   void MoveCaret(const gfx::Point& extent) override;
   base::UnguessableToken GetCompositorFrameSinkGroupingId() const override;
 
@@ -1291,7 +1306,6 @@ class CONTENT_EXPORT WebContentsImpl
       RenderFrameProxyHost* proxy_host,
       const std::optional<base::UnguessableToken>& navigation_metrics_token)
       override;
-  void ReattachOuterDelegateIfNeeded() override;
   void CreateRenderWidgetHostViewForRenderManager(
       RenderViewHost* render_view_host) override;
   void BeforeUnloadFiredFromRenderManager(
@@ -1452,10 +1466,6 @@ class CONTENT_EXPORT WebContentsImpl
   // Update the web contents visibility.
   void UpdateWebContentsVisibility(Visibility visibility) override;
 
-  // Returns the PageVisibilityState for the primary page of this web contents,
-  // taking the capturing state into account.
-  PageVisibilityState GetPageVisibilityState() const;
-
   // Called by FindRequestManager when find replies come in from a renderer
   // process.
   void NotifyFindReply(int request_id,
@@ -1565,6 +1575,9 @@ class CONTENT_EXPORT WebContentsImpl
       scoped_refptr<FileChooserImpl::FileSelectListenerImpl> listener,
       const base::FilePath& directory_path);
 
+  // Clears `active_file_chooser_` if it currently points to `file_chooser`.
+  void ClearActiveFileChooser(FileChooserImpl* file_chooser);
+
 #if BUILDFLAG(IS_ANDROID)
   // Called by FindRequestManager when all of the find match rects are in.
   void NotifyFindMatchRectsReply(int version,
@@ -1596,6 +1609,9 @@ class CONTENT_EXPORT WebContentsImpl
 
   // Reattaches this inner WebContents to its outer WebContents.
   virtual void ReattachToOuterWebContentsFrame();
+
+  // If this is an inner WebContents, reattaches it to its outer WebContents.
+  void ReattachOuterDelegateIfNeeded();
 
   // Notifies observers that this WebContents completed preview activation
   // steps.
@@ -1759,6 +1775,7 @@ class CONTENT_EXPORT WebContentsImpl
   FRIEND_TEST_ALL_PREFIXES(WebContentsImplTest, FrameTreeShape);
   FRIEND_TEST_ALL_PREFIXES(WebContentsImplTest,
                            NonActivityCaptureDoesNotCountAsActivity);
+  FRIEND_TEST_ALL_PREFIXES(WebContentsImplTest, KeepPageVisible);
   FRIEND_TEST_ALL_PREFIXES(WebContentsImplTest, GetLastActiveTimeTicks);
   FRIEND_TEST_ALL_PREFIXES(WebContentsImplTest,
                            LoadResourceFromMemoryCacheWithBadSecurityInfo);
@@ -1770,6 +1787,7 @@ class CONTENT_EXPORT WebContentsImpl
   FRIEND_TEST_ALL_PREFIXES(WebContentsImplTest, FaviconURLsSet);
   FRIEND_TEST_ALL_PREFIXES(WebContentsImplTest, FaviconURLsResetWithNavigation);
   FRIEND_TEST_ALL_PREFIXES(WebContentsImplTest, FaviconURLsUpdateDelay);
+  FRIEND_TEST_ALL_PREFIXES(WebContentsImplTest, ConstrainPopupBoundsWithAnchor);
   FRIEND_TEST_ALL_PREFIXES(WebContentsImplBrowserTest,
                            NotifyFullscreenAcquired);
   FRIEND_TEST_ALL_PREFIXES(WebContentsImplBrowserTest,
@@ -2130,6 +2148,13 @@ class CONTENT_EXPORT WebContentsImpl
   RenderWidgetHostView* GetCreatedWidget(ChildProcessId process_id,
                                          int route_id);
 
+  // Constrains popup bounds so that the top stays at or below the line of
+  // death. When `anchor_rect` is given and `bounds` is placed above it with at
+  // least as much space above as below, clips the top edge to the line of death
+  // instead of shifting the popup down over the anchor.
+  gfx::Rect ConstrainPopupBoundsInternal(const gfx::Rect& bounds,
+                                         std::optional<gfx::Rect> anchor_rect);
+
   // Closes and destroys any pending or shown popup widgets created by
   // `render_frame_host`.
   void ClosePopupWidgetsForFrame(RenderFrameHost* render_frame_host);
@@ -2326,6 +2351,8 @@ class CONTENT_EXPORT WebContentsImpl
                               bool stay_awake,
                               bool is_activity = true);
 
+  void ReleaseKeepPageVisible();
+
 #if BUILDFLAG(IS_MAC) && BUILDFLAG(USE_EXTERNAL_POPUP_MENU)
   // Helper for ForbidExternalPopupMenus() -- called by the ScopedClosureRunner
   // it returns to re-enable external popups (by decrementing
@@ -2362,9 +2389,10 @@ class CONTENT_EXPORT WebContentsImpl
   // A scope that disallows custom cursors has expired.
   void DisallowCustomCursorScopeExpired();
 
-  // Schedules a coalesced task to resync `TextInputManager`'s active view with
-  // focus. Focus changes can happen during destructors, `CommitPending()`, or
-  // input filtering, where running IME observers (which may spin nested message
+  // Schedules a coalesced task to resync `TextInputManager`'s active view and
+  // the root view's touch selection controller with focus. Focus changes can
+  // happen during destructors, `CommitPending()`, or input filtering, where
+  // running IME or touch selection observers (which may spin nested message
   // loops or destroy `this`) synchronously is unsafe.
   void UpdateFocusedViewForTextInputManager();
   void HandleFocusedViewUpdateForTextInputManager();
@@ -2553,6 +2581,7 @@ class CONTENT_EXPORT WebContentsImpl
   // to be hidden but still paint.
   int visible_capturer_count_ = 0;
   int hidden_capturer_count_ = 0;
+  int keep_page_visible_count_ = 0;
 
   // The last notified Capture Handle configuration.
   blink::mojom::CaptureHandleConfig last_notified_capture_handle_config_;

@@ -8,7 +8,6 @@ import android.app.Activity;
 import android.app.ActivityManager.AppTask;
 import android.app.ApplicationExitInfo;
 import android.os.Build;
-import android.util.SparseIntArray;
 
 import androidx.annotation.VisibleForTesting;
 
@@ -106,7 +105,9 @@ import java.util.Map;
             List<Integer> recentlyClosedWindowIds = new ArrayList<>();
             for (CrashRecoveryWindowInfo windowInfo : crashedWindows) {
                 int windowId = windowInfo.windowId;
-                if (windowId == hostActivity.getWindowId()) continue;
+                if (windowId == hostActivity.getWindowId() || shouldSkipWindow(windowId)) {
+                    continue;
+                }
                 // Since recovery is cancelled, mark all windows as non-recoverable. Additionally,
                 // finish tasks for windows without any normal tabs to avoid keeping unusable tasks.
                 int taskId = ChromeMultiInstancePersistentStore.readTaskId(windowId);
@@ -137,8 +138,11 @@ import java.util.Map;
         int nonHostCrashedTaskCount = 0;
         for (CrashRecoveryWindowInfo windowInfo : crashedWindows) {
             int windowId = windowInfo.windowId;
-            // Exclude host activity from crash recovery task.
-            if (hostActivity.getWindowId() == windowInfo.windowId) continue;
+            // Exclude host activity and windows that were already reopened, closed, or deleted
+            // before showing the dialog.
+            if (windowId == hostActivity.getWindowId() || shouldSkipWindow(windowId)) {
+                continue;
+            }
 
             int taskId = ChromeMultiInstancePersistentStore.readTaskId(windowId);
             AppTask task = appTasks.get(taskId);
@@ -176,10 +180,10 @@ import java.util.Map;
                     TAG,
                     "Skipping crash recovery dialog because all other windows already have live"
                             + " tasks and host is not in multi-window mode.");
-            for (CrashRecoveryWindowInfo windowInfo : crashedWindows) {
-                int windowId = windowInfo.windowId;
-                if (windowId == hostActivity.getWindowId()) continue;
-                cleanUpWindow(windowId, /* task= */ null);
+            for (var windowList : List.of(mNonVisibleWindows, mVisibleWindows)) {
+                for (CrashRecoveryWindowInfo windowInfo : windowList) {
+                    cleanUpWindow(windowInfo.windowId, /* task= */ null);
+                }
             }
             resetState();
             return false;
@@ -189,7 +193,7 @@ import java.util.Map;
                 new Callback<>() {
                     @Override
                     public void onResult(ModalDialogManager modalDialogManager) {
-                        showRecoveryDialog(modalDialogManager, hostActivity, appTasks);
+                        showRecoveryDialog(modalDialogManager, hostActivity);
                         modalDialogManagerSupplier.removeObserver(this);
                     }
                 });
@@ -226,42 +230,47 @@ import java.util.Map;
         boolean didLastSessionCrash = didLastSessionCrashWithRecoverableWindows();
         boolean shouldInitializeMetadata = isRecoveryPending || didLastSessionCrash;
 
-        if (shouldInitializeMetadata) {
-            Log.i(
-                    TAG,
-                    "Crash recovery initiated. Pending recovery: %b, New crash detected: %b",
-                    isRecoveryPending,
-                    didLastSessionCrash);
-            // Lazy load mCrashedWindows if it was not loaded yet (e.g. if shouldInitializeMetadata
-            // evaluated to true due to a pending recovery flag from a prior session, which
-            // short-circuited it during didLastSessionCrashWithRecoverableWindows() evaluation).
-            if (mCrashedWindows == null) {
-                mCrashedWindows = ChromeMultiInstancePersistentStore.readCrashRecoveryData();
-            }
-
-            assert !mCrashedWindows.isEmpty()
-                    : "Expected crash-recoverable window list to be non-empty.";
-
-            // Log metric immediately upon caching. Placing it here guarantees that all crash starts
-            // (including single-window post-crash launches) are logged accurately, while preventing
-            // any metric pollution from normal non-crash launches.
-            RecordHistogram.recordExactLinearHistogram(
-                    "Android.MultiWindow.CrashRecoveryWindowCount",
-                    mCrashedWindows.size(),
-                    TabWindowManager.MAX_SELECTORS_1000 + 1);
-
-            // Potentially show the crash recovery dialog if there is at least one crashed window.
-            // At this time, we cannot always evaluate whether the host activity is also a crashed
-            // window (e.g. on desktop devices, a brand new window is likely to be launched in a new
-            // process), so we will defer to until we have this information to decide whether the
-            // recovery dialog needs to be shown.
-            mIsCrashRecoveryEligible = true;
-            Log.i(
-                    TAG,
-                    "Multi-window crash recovery metadata initialized. Total crashed windows: %d.",
-                    mCrashedWindows.size());
+        if (!shouldInitializeMetadata) {
+            resetStateExceptIdsPendingRestoration();
+            return false;
         }
-        return mIsCrashRecoveryEligible;
+
+        List<CrashRecoveryWindowInfo> crashedWindows =
+                ChromeMultiInstancePersistentStore.readCrashRecoveryData();
+        if (crashedWindows.isEmpty()) {
+            // A deferred recovery flag can outlive the windows it was set for (e.g. if they
+            // were closed or pruned before a tabbed window evaluated it), so clear it.
+            Log.i(TAG, "No recoverable windows for pending crash recovery, resetting state.");
+            resetState();
+            return false;
+        }
+
+        Log.i(
+                TAG,
+                "Crash recovery initiated. Pending recovery: %b, New crash detected: %b",
+                isRecoveryPending,
+                didLastSessionCrash);
+        mCrashedWindows = crashedWindows;
+
+        // Log metric immediately upon caching. Placing it here guarantees that all crash starts
+        // (including single-window post-crash launches) are logged accurately, while preventing
+        // any metric pollution from normal non-crash launches.
+        RecordHistogram.recordExactLinearHistogram(
+                "Android.MultiWindow.CrashRecoveryWindowCount",
+                mCrashedWindows.size(),
+                TabWindowManager.MAX_SELECTORS_1000 + 1);
+
+        // Potentially show the crash recovery dialog if there is at least one crashed window.
+        // At this time, we cannot always evaluate whether the host activity is also a crashed
+        // window (e.g. on desktop devices, a brand new window is likely to be launched in a new
+        // process), so we will defer to until we have this information to decide whether the
+        // recovery dialog needs to be shown.
+        mIsCrashRecoveryEligible = true;
+        Log.i(
+                TAG,
+                "Multi-window crash recovery metadata initialized. Total crashed windows: %d.",
+                mCrashedWindows.size());
+        return true;
     }
 
     @VisibleForTesting
@@ -282,21 +291,12 @@ import java.util.Map;
             return false;
         }
 
-        if (mCrashedWindows == null) {
-            mCrashedWindows = ChromeMultiInstancePersistentStore.readCrashRecoveryData();
-        }
-        return !mCrashedWindows.isEmpty();
+        return !ChromeMultiInstancePersistentStore.readCrashRecoveryData().isEmpty();
     }
 
     @VisibleForTesting
-    /* package */ void restoreWindows(
-            ChromeTabbedActivity hostActivity, Map<Integer, AppTask> appTasks) {
-        SparseIntArray initialTabbedActivityIds =
-                MultiWindowUtils.getWindowIdsOfRunningTabbedActivities();
-        assert initialTabbedActivityIds.size() == 1
-                : "Expected exactly one host activity to be present before initiating crash"
-                        + " recovery.";
-
+    /* package */ void restoreWindows(ChromeTabbedActivity hostActivity) {
+        Map<Integer, AppTask> appTasks = MultiWindowUtils.getAppTasksById(hostActivity);
         Log.i(
                 TAG,
                 "Initiating restoration of %d non-visible windows and %d visible windows.",
@@ -306,24 +306,19 @@ import java.util.Map;
         // Restore non-visible windows prior to visible ones to ensure that visible windows end up
         // at the top of the stack. Additionally, the windows restored first may be automatically
         // minimized by Android to honor the system-enforced on-screen visible task limit.
-        for (CrashRecoveryWindowInfo nonVisibleWindow : mNonVisibleWindows) {
-            int windowId = nonVisibleWindow.windowId;
-            int taskId = ChromeMultiInstancePersistentStore.readTaskId(windowId);
-            restoreWindow(
-                    hostActivity,
-                    windowId,
-                    appTasks.get(taskId),
-                    NewWindowAppSource.CRASH_RECOVERY);
-        }
-
-        for (CrashRecoveryWindowInfo visibleWindow : mVisibleWindows) {
-            int windowId = visibleWindow.windowId;
-            int taskId = ChromeMultiInstancePersistentStore.readTaskId(windowId);
-            restoreWindow(
-                    hostActivity,
-                    windowId,
-                    appTasks.get(taskId),
-                    NewWindowAppSource.CRASH_RECOVERY);
+        for (var windowList : List.of(mNonVisibleWindows, mVisibleWindows)) {
+            for (CrashRecoveryWindowInfo windowInfo : windowList) {
+                int windowId = windowInfo.windowId;
+                // Skip any window that was already reopened into a live activity, closed, or
+                // deleted while the recovery dialog remained open.
+                if (shouldSkipWindow(windowId)) continue;
+                int taskId = ChromeMultiInstancePersistentStore.readTaskId(windowId);
+                restoreWindow(
+                        hostActivity,
+                        windowId,
+                        appTasks.get(taskId),
+                        NewWindowAppSource.CRASH_RECOVERY);
+            }
         }
 
         // Clear eligibility and cached window lists immediately so stale state is not retained or
@@ -332,9 +327,7 @@ import java.util.Map;
     }
 
     private void showRecoveryDialog(
-            ModalDialogManager modalDialogManager,
-            ChromeTabbedActivity hostActivity,
-            Map<Integer, AppTask> appTasks) {
+            ModalDialogManager modalDialogManager, ChromeTabbedActivity hostActivity) {
         ModalDialogProperties.Controller controller =
                 new ModalDialogProperties.Controller() {
                     @Override
@@ -346,9 +339,15 @@ import java.util.Map;
                             // restorable regular tabs so they remain restorable from Recent Tabs.
                             long closureTime = TimeUtils.currentTimeMillis();
                             List<Integer> recentlyClosedWindowIds = new ArrayList<>();
+                            Map<Integer, AppTask> appTasks =
+                                    MultiWindowUtils.getAppTasksById(hostActivity);
                             for (var windowList : List.of(mNonVisibleWindows, mVisibleWindows)) {
                                 for (CrashRecoveryWindowInfo windowInfo : windowList) {
                                     int windowId = windowInfo.windowId;
+                                    // Skip any window that was already reopened into a live
+                                    // activity, closed, or deleted while the recovery dialog
+                                    // remained open.
+                                    if (shouldSkipWindow(windowId)) continue;
                                     int taskId =
                                             ChromeMultiInstancePersistentStore.readTaskId(windowId);
                                     cleanUpWindow(windowId, appTasks.get(taskId));
@@ -377,7 +376,7 @@ import java.util.Map;
                                 break;
                             case ModalDialogProperties.ButtonType.POSITIVE:
                                 RecordUserAction.record("Android.MultiWindow.CrashRecoveryOptIn");
-                                restoreWindows(hostActivity, appTasks);
+                                restoreWindows(hostActivity);
                                 modalDialogManager.dismissDialog(
                                         model, DialogDismissalCause.POSITIVE_BUTTON_CLICKED);
                                 break;
@@ -409,6 +408,11 @@ import java.util.Map;
 
         RecordUserAction.record("Android.MultiWindow.CrashRecoveryDialogShown");
         modalDialogManager.showDialog(model, ModalDialogManager.ModalDialogType.APP);
+    }
+
+    private static boolean shouldSkipWindow(int windowId) {
+        return !ChromeMultiInstancePersistentStore.readIsRecoverable(windowId)
+                || MultiWindowUtils.getActivityById(windowId) != null;
     }
 
     private void resetStateExceptIdsPendingRestoration() {

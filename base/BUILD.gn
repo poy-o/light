@@ -83,13 +83,7 @@ declare_args() {
   # only supported on iOS 64-bit architecture, but some project build //base
   # for 32-bit architecture.
   ios_stack_profiler_enabled = true
-
-  # Set to true to enable icu4x transliterator (not built in Cronet).
-  enable_rust_translit = false
 }
-
-assert(!enable_rust_translit || !is_cronet_build,
-       "enable_rust_translit is not supported in Cronet builds")
 
 # Mutex priority inheritance is disabled by default due to security
 # vulnerabilities in older versions of Linux kernel and glibc. However,
@@ -197,7 +191,7 @@ source_set("asan_raw_ptr_service") {
   # Used by raw_ptr_service.cc to override {malloc,free,ignore_free} hooks.
   sources = []
   if (use_asan_backup_ref_ptr) {
-    defines = [ "BASE_IMPLEMENTATION" ]
+    configs += [ ":base_implementation" ]
     sources += [
       "memory/raw_ptr_asan_allocator.cc",
       "memory/raw_ptr_asan_allocator.h",
@@ -250,7 +244,15 @@ source_set("asan_raw_ptr_service") {
 # base compilation units to be linked in where they wouldn't have otherwise.
 # This does not include test code (test support and anything in the test
 # directory) which should use source_set as is recommended for GN targets).
-component("base") {
+#
+# `_base` holds most of the variables of `:base`, so that `:base_headers`
+# below can reuse them:
+# * `public_deps` are forwarded to `:base_headers` (for headers), while `deps`
+#   are forwarded only to `:base` (for `.cc`/`.mm`/`.S` files).
+# * Keep helper variables `_`-prefixed (so `forward_variables_from` skips
+#   them), and keep `configs -=` / `target_name` on `component("base")` (since
+#   `set_defaults("component")` does not run inside `_base`).
+_base = {
   sources = [
     "allocator/allocator_check.cc",
     "allocator/allocator_check.h",
@@ -707,7 +709,6 @@ component("base") {
     "strings/abseil_string_number_conversions.cc",
     "strings/abseil_string_number_conversions.h",
     "strings/cstring_view.h",
-    "strings/durable_string_view.h",
     "strings/escape.cc",
     "strings/escape.h",
     "strings/join_string_internal.h",
@@ -1145,13 +1146,14 @@ component("base") {
   }
 
   all_dependent_configs = []
-  defines = [ "BASE_IMPLEMENTATION" ]
+  public_configs = []
+  defines = []
   data = []
   data_deps = []
   libs = []
   frameworks = []
 
-  configs += [
+  configs = [
     "//build/config:precompiled_headers",
     "//build/config/compiler:prevent_unsafe_narrowing",
     "//build/config/compiler:wglobal_constructors",
@@ -1160,14 +1162,10 @@ component("base") {
   deps = [
     ":base64_rust_shim",
     ":check_version_internal",
-    "//base/allocator:buildflags",
     "//base/third_party/cityhash",
     "//base/third_party/cityhash_v103",
-    "//base/third_party/double_conversion",
     "//base/third_party/superfasthash",
-    "//build:blink_buildflags",
     "//build:branding_buildflags",
-    "//build:ios_buildflags",
     "//build/config/compiler:compiler_buildflags",
     "//third_party/modp_b64",
   ]
@@ -1181,13 +1179,9 @@ component("base") {
     # `.../rust_logger/print_rust_log_ffi.cc` to its own, separate target.
     "logging/rust_logger",
     "logging/rust_logger:cpp_api",
+    "logging/rust_logger:print_rust_log_ffi_headers",
     "//third_party/rust/serde_json_lenient/v0_2/wrapper",
   ]
-
-  # `raw_ptr` cannot be made a component due to CRT symbol issues.
-  # Its gateway to being a component is through `//base`, so we have
-  # to provide the appropriate `#define` here.
-  defines += [ "IS_RAW_PTR_IMPL" ]
 
   # native_unwinder_android is split into a separate target to avoid pulling
   # libunwindstack dependencies into cronet's base.
@@ -1209,12 +1203,16 @@ component("base") {
     ":sanitizer_buildflags",
     ":synchronization_buildflags",
     ":tracing_buildflags",
+    "//base/allocator:buildflags",
     "//base/allocator/partition_allocator:buildflags",
     "//base/allocator/partition_allocator:raw_ptr",
     "//base/logging:log_severity",
     "//base/numerics",
+    "//base/third_party/double_conversion",
     "//base/third_party/icu",
+    "//build:blink_buildflags",
     "//build:chromecast_buildflags",
+    "//build:ios_buildflags",
     "//build:robolectric_buildflags",
     "//third_party/abseil-cpp:absl",
   ]
@@ -1338,6 +1336,7 @@ component("base") {
       "android/sys_utils.h",
       "android/task_scheduler/post_task_android.cc",
       "android/task_scheduler/post_task_android.h",
+      "android/task_scheduler/scoped_blocking_call_android.cc",
       "android/task_scheduler/task_runner_android.cc",
       "android/task_scheduler/task_runner_android.h",
       "android/task_scheduler/task_traits_android.h",
@@ -1358,8 +1357,6 @@ component("base") {
       "memory_coordinator/memory_consumer_android.h",
       "message_loop/message_pump_android.cc",
       "message_loop/message_pump_android.h",
-      "os_compat_android.cc",
-      "os_compat_android.h",
       "power_monitor/energy_monitor_android.h",
       "process/process_android.cc",
       "process/process_info_android.cc",
@@ -1401,7 +1398,6 @@ component("base") {
       ":process_launcher_jni",
       ":screen_state_receiver_jni",
       ":sys_utils_jni",
-      ":system_jni($default_toolchain)",
       ":tasks_jni",
       ":virtual_document_path_jni",
       "//base/android/linker:ashmem",
@@ -1424,10 +1420,6 @@ component("base") {
     if (use_clang_profiling) {
       deps += [ ":clang_profiler_jni" ]
     }
-
-    # Needs to be a public config so that dependent targets link against it as
-    # well when doing a component build.
-    public_configs = [ ":android_system_libs" ]
 
     if (current_cpu == "arm") {
       sources += [
@@ -1504,11 +1496,9 @@ component("base") {
       "android/unguessable_token_android.h",
     ]
     deps += [
-      ":callback_jni($default_toolchain)",
       ":command_line_jni($default_toolchain)",
       ":java_exception_reporter_jni($default_toolchain)",
       ":jni_android_jni($default_toolchain)",
-      ":jni_callback_jni($default_toolchain)",
       ":jni_utils_jni($default_toolchain)",
       ":library_loader_jni($default_toolchain)",
       ":metrics_jni($default_toolchain)",
@@ -1516,6 +1506,8 @@ component("base") {
       ":token_jni($default_toolchain)",
     ]
     public_deps += [
+      ":callback_jni($default_toolchain)",
+      ":jni_callback_jni($default_toolchain)",
       ":system_jni($default_toolchain)",
       "//third_party/jni_zero",
     ]
@@ -1634,6 +1626,7 @@ component("base") {
       "//third_party/fuchsia-sdk/sdk/fidl/fuchsia.mem:fuchsia.mem_hlcpp",
       "//third_party/fuchsia-sdk/sdk/fidl/fuchsia.process.lifecycle:fuchsia.process.lifecycle_cpp",
       "//third_party/fuchsia-sdk/sdk/pkg/async",
+      "//third_party/fuchsia-sdk/sdk/pkg/async-default",
       "//third_party/fuchsia-sdk/sdk/pkg/component_incoming_cpp",
       "//third_party/fuchsia-sdk/sdk/pkg/fdio",
       "//third_party/fuchsia-sdk/sdk/pkg/fidl_cpp",
@@ -1650,7 +1643,6 @@ component("base") {
       "//third_party/fuchsia-sdk/sdk/fidl/fuchsia.hwinfo:fuchsia.hwinfo_cpp",
       "//third_party/fuchsia-sdk/sdk/fidl/fuchsia.io:fuchsia.io_cpp_hlcpp_conversion",
       "//third_party/fuchsia-sdk/sdk/fidl/fuchsia.scheduler:fuchsia.scheduler_cpp",
-      "//third_party/fuchsia-sdk/sdk/pkg/async-default",
       "//third_party/fuchsia-sdk/sdk/pkg/async-loop-cpp",
       "//third_party/fuchsia-sdk/sdk/pkg/async-loop-default",
       "//third_party/fuchsia-sdk/sdk/pkg/fidl",
@@ -1660,7 +1652,7 @@ component("base") {
     # Needed for users of spinning_mutex.h, which for performance reasons,
     # contains inlined calls to `libsync` inside the header file.
     # It appends an entry to the "libs" section of the dependent target.
-    public_configs = [ ":fuchsia_sync_lib" ]
+    public_configs += [ ":fuchsia_sync_lib" ]
   }
 
   sources += [
@@ -1697,7 +1689,6 @@ component("base") {
     "json/json_file_value_serializer.cc",
     "json/json_file_value_serializer.h",
     "logging/rust_logger/print_rust_log_ffi.cc",
-    "logging/rust_logger/print_rust_log_ffi.h",
     "memory/discardable_memory.cc",
     "memory/discardable_memory.h",
     "memory/discardable_memory_allocator.cc",
@@ -2114,10 +2105,6 @@ component("base") {
       "winmm.lib",
       "wintrust.lib",
     ]
-    all_dependent_configs += [
-      ":base_win_linker_flags",
-      "//tools/win/DebugVisualizers:chrome",
-    ]
     inputs = [
       # chrome.natvis listed as an input here instead of in
       # //tools/win/DebugVisualizers:chrome to prevent unnecessary size increase
@@ -2421,13 +2408,13 @@ component("base") {
   # Linux.
   if (is_linux || is_chromeos) {
     # TODO(brettw) this will need to be parameterized at some point.
-    linux_configs = []
+    _linux_configs = []
     if (use_glib) {
-      linux_configs += [ "//build/config/linux:glib" ]
+      _linux_configs += [ "//build/config/linux:glib" ]
     }
 
-    configs += linux_configs
-    all_dependent_configs += linux_configs
+    configs += _linux_configs
+    all_dependent_configs += _linux_configs
     sources += [
       "process/set_process_title_linux.cc",
       "process/set_process_title_linux.h",
@@ -2621,12 +2608,10 @@ component("base") {
     ":memory_dump_provider_name_variants",
     "//base/tracing/protos:chrome_track_event_zero",
     "//third_party/perfetto:libperfetto",
-  ]
-
-  deps += [
-    "//base/tracing/protos:chrome_track_event",
     "//third_party/perfetto/include/perfetto/protozero",
   ]
+
+  deps += [ "//base/tracing/protos:chrome_track_event" ]
 
   all_dependent_configs += [ "//third_party/perfetto/gn:public_config" ]
 
@@ -2677,11 +2662,109 @@ component("base") {
     data_deps +=
         [ "//build/config/clang:llvm-symbolizer_data($host_toolchain)" ]
   }
+}
+
+assert(
+    !defined(_base.public),
+    "Put public headers on `base_headers.public` (with `friend = [ \":base\" ]`), not `_base` or `:base`.")
+
+_header_patterns = [
+  "*.h",
+  "*.inc",
+]
+
+component("base") {
+  # Headers (and the variables that the headers need, e.g. `public_deps`,
+  # `public_configs`, or `allow_circular_includes_from`) come from
+  # `:base_headers` (see below).
+  forward_variables_from(_base,
+                         "*",
+                         [
+                           "all_dependent_configs",
+                           "allow_circular_includes_from",
+                           "configs",
+                           "public_configs",
+                           "public_deps",
+                           "sources",
+                         ])
+  sources = filter_exclude(_base.sources, _header_patterns)
+  public_deps = [ ":base_headers" ]
+
+  # Allow `//base`'s non-header sources to `#include` headers from
+  # `_base.public_deps` (e.g. `"third_party/abseil-cpp/absl/cleanup/cleanup.h"`)
+  # under `check_includes_strict` (which stops traversal at `:base_headers`),
+  # and keep direct deps visible to `gn2bp`.  Added to private `deps` (not
+  # `public_deps`) so `:base` does not re-export `_base.public_deps` to
+  # external dependents under `check_includes_strict`.
+  deps += _base.public_deps
+
+  public_configs = []
+  if (is_android) {
+    # Needs to be a public config so that dependent targets link against it
+    # as well when doing a component build.
+    public_configs += [ ":android_system_libs" ]
+  }
+
+  all_dependent_configs = []
+  if (is_win) {
+    # Linker and visualizer configs belong on `:base`, not `:base_headers`.
+    all_dependent_configs += [
+      ":base_win_linker_flags",
+      "//tools/win/DebugVisualizers:chrome",
+    ]
+  }
+
+  configs += _base.configs
+  configs += [ ":base_implementation" ]
 
   if (!is_debug) {
     configs -= [ "//build/config/compiler:default_optimization" ]
     configs += [ "//build/config/compiler:optimize_max" ]
   }
+}
+
+# Headers-only target: declarations from the headers of `:base`, but no
+# definitions (the definitions come from `:base`).  This lets targets that
+# `:base` depends on (e.g. `//base/logging/rust_logger`) use these headers
+# without creating a dependency cycle.
+#
+# For more details, see
+# `//build/rust/tests/test_rust_api_from_cpp/mutual_recursion/README.md`.
+source_set("base_headers") {
+  sources = filter_include(_base.sources, _header_patterns)
+  forward_variables_from(_base,
+                         [
+                           "all_dependent_configs",
+                           "allow_circular_includes_from",
+                           "public_configs",
+                           "public_deps",
+                         ])
+  if (use_asan_backup_ref_ptr) {
+    # `base/functional/bind_internal.h` includes
+    # `base/memory/raw_ptr_asan_bound_arg_tracker.h` (see
+    # `allow_circular_includes_from` in `_base`).
+    deps = [ ":asan_raw_ptr_service" ]
+  }
+
+  # Targets that depend only on this target would compile, but they would
+  # fail to link (because of the missing definitions).  Therefore other
+  # targets should depend on `:base` instead.
+  visibility = [
+    ":base",
+    "//base/logging/rust_logger:*",
+  ]
+}
+
+# Code that is linked into `:base`, but that is built by other targets (e.g.
+# the C++ code in `//base/logging/rust_logger`), needs the same implementation
+# define (`BASE_IMPLEMENTATION`) as `:base`.
+config("base_implementation") {
+  defines = [ "BASE_IMPLEMENTATION" ]
+  visibility = [
+    ":asan_raw_ptr_service",
+    ":base",
+    "//base/logging/rust_logger:*",
+  ]
 }
 
 if (enable_rust_api_from_cpp) {
@@ -3324,13 +3407,7 @@ static_library("base_static") {
   }
 }
 
-buildflag_header("i18n_transliterator") {
-  header = "transliterator_buildflags.h"
-  header_dir = "base/i18n"
-  flags = [ "BUILD_RUST_TRANSLIT=$enable_rust_translit" ]
-}
-
-if (enable_rust_translit) {
+if (!is_cronet_build) {
   rust_static_library("i18n_transliterator_ffi") {
     allow_unsafe = true  # Needed for FFI that underpins the `cxx` crate.
     crate_root = "i18n/transliterator.rs"
@@ -3413,10 +3490,7 @@ component("i18n") {
       "i18n/unicode_string_util.cc",
       "i18n/unicode_string_util.h",
     ]
-    deps += [ ":i18n_transliterator" ]
-    if (enable_rust_translit) {
-      deps += [ ":i18n_transliterator_ffi" ]
-    }
+    deps += [ ":i18n_transliterator_ffi" ]
   }
   if (!is_debug) {
     configs -= [ "//build/config/compiler:default_optimization" ]
@@ -4216,6 +4290,7 @@ test("base_unittests") {
     "test/gmock_expected_support_unittest.cc",
     "test/gmock_move_support_unittest.cc",
     "test/gtest_links_unittest.cc",
+    "test/gtest_spi_stack_trace_unittest.cc",
     "test/gtest_sub_test_results_unittest.cc",
     "test/gtest_tags_unittest.cc",
     "test/gtest_xml_unittest_result_printer_unittest.cc",
@@ -4385,10 +4460,6 @@ test("base_unittests") {
     "allocator/partition_allocator/src/partition_alloc:test_support",
   ]
 
-  if (!is_cronet_build) {
-    deps += [ ":i18n_transliterator" ]
-  }
-
   # TODO(https://crbug.com/532647976): Add test coverage to ChromeOS and Fuchsia
   # after fixing linking errors found by
   # https://ci.chromium.org/ui/p/chrome/builders/try/chromeos-betty-chrome-gtest/80753/overview
@@ -4442,10 +4513,7 @@ test("base_unittests") {
   }
 
   if (is_android && enable_chrome_android_internal) {
-    data_deps += [
-      "//clank/build/bot/filters:base_unittests_filters",
-      "//internal/testing/filters:base_unittests_filters",
-    ]
+    data_deps += [ "//internal/testing/filters:base_unittests_filters" ]
   }
 
   # Since cpu_unittest depends on __ARM_FEATURE_MEMORY_TAGGING, needs to
@@ -5132,6 +5200,9 @@ if (enable_nocompile_tests) {
       ":base",
       "//base/i18n:language_tag",
     ]
+    if (is_android) {
+      sources += [ "android/scoped_java_ref_nocompile.nc" ]
+    }
   }
 }
 
@@ -5184,6 +5255,12 @@ if (is_android) {
     sources = [
       "android/java/src/org/chromium/base/IntStringCallback.java",
       "android/java/src/org/chromium/base/JniCallbackImpl.java",
+      "android/java/src/org/chromium/base/JniOnceCallback.java",
+      "android/java/src/org/chromium/base/JniOnceCallback2.java",
+      "android/java/src/org/chromium/base/JniOnceRunnable.java",
+      "android/java/src/org/chromium/base/JniRepeatingCallback.java",
+      "android/java/src/org/chromium/base/JniRepeatingCallback2.java",
+      "android/java/src/org/chromium/base/JniRepeatingRunnable.java",
     ]
   }
 
@@ -5839,6 +5916,7 @@ if (is_android) {
       "android/java/src/org/chromium/base/EarlyTraceEvent.java",
       "android/java/src/org/chromium/base/ThreadUtils.java",
       "android/java/src/org/chromium/base/task/PostTask.java",
+      "android/java/src/org/chromium/base/task/ScopedBlockingCall.java",
       "android/java/src/org/chromium/base/task/TaskRunnerImpl.java",
     ]
   }
@@ -5888,6 +5966,7 @@ if (is_android) {
       "android/java/src/org/chromium/base/task/Location.java",
       "android/java/src/org/chromium/base/task/LocationAwareExecutor.java",
       "android/java/src/org/chromium/base/task/PostTask.java",
+      "android/java/src/org/chromium/base/task/ScopedBlockingCall.java",
       "android/java/src/org/chromium/base/task/SequencedTaskRunner.java",
       "android/java/src/org/chromium/base/task/SequencedTaskRunnerImpl.java",
       "android/java/src/org/chromium/base/task/SerialExecutor.java",
@@ -6554,6 +6633,7 @@ if (is_android) {
       "android/junit/src/org/chromium/base/PathUtilsTest.java",
       "android/junit/src/org/chromium/base/PiiEliderTest.java",
       "android/junit/src/org/chromium/base/PostNativeFlagUnitTest.java",
+      "android/junit/src/org/chromium/base/PowerMonitorTest.java",
       "android/junit/src/org/chromium/base/PromiseTest.java",
       "android/junit/src/org/chromium/base/ResettersForTestingTest.java",
       "android/junit/src/org/chromium/base/ScreenStateReceiverTest.java",

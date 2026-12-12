@@ -20,6 +20,7 @@
 #include "ui/events/pointer_details.h"
 #include "ui/events/types/event_type.h"
 #include "ui/gfx/geometry/point_f.h"
+#include "ui/gfx/geometry/vector2d_f.h"
 #include "ui/gfx/native_ui_types.h"
 #include "ui/ozone/platform/wayland/common/wayland_util.h"
 #include "ui/ozone/platform/wayland/host/wayland_input_method_context.h"
@@ -32,10 +33,6 @@
 #include "ui/ozone/platform/wayland/host/wayland_zwp_relative_pointer_manager.h"
 
 struct wl_display;
-
-namespace gfx {
-class Vector2dF;
-}
 
 namespace ui {
 
@@ -196,6 +193,7 @@ class WaylandEventSource : public PlatformEventSource,
   // WaylandZwpRelativePointerManager::Delegate:
   void SetRelativePointerMotionEnabled(bool enabled) override;
   void OnRelativePointerMotion(const gfx::Vector2dF& delta,
+                               const gfx::Vector2dF& delta_unaccel,
                                base::TimeTicks timestamp) override;
 
  private:
@@ -246,9 +244,12 @@ class WaylandEventSource : public PlatformEventSource,
   // The fling velocity is computed the same way as in libgestures.
   gfx::Vector2dF ComputeFlingVelocity();
 
-  // Wrap up method to support async pointer down/up event processing.
-  void OnPointerButtonEventInternal(base::WeakPtr<WaylandWindow> window,
-                                    EventType type);
+  void DispatchPointerMotionEvent(
+      const gfx::PointF& location,
+      base::TimeTicks timestamp,
+      wl::EventDispatchPolicy dispatch_policy,
+      bool is_synthesized,
+      std::optional<gfx::Vector2dF> unadjusted_movement);
 
   // Wrap up method to support async touch release processing.
   void OnTouchReleaseInternal(PointerId id);
@@ -293,6 +294,14 @@ class WaylandEventSource : public PlatformEventSource,
   // Last known relative pointer location (used for pointer lock).
   std::optional<gfx::PointF> relative_pointer_location_;
 
+  // Toplevel widget that `unadjusted_movement_remainder_` belongs to.
+  gfx::AcceleratedWidget unadjusted_movement_widget_ =
+      gfx::kNullAcceleratedWidget;
+
+  // Accumulates fractional parts of unaccelerated relative pointer deltas
+  // because WebMouseEvent::movement_x/y are integers.
+  gfx::Vector2dF unadjusted_movement_remainder_;
+
   // Accumulates the scroll data within a pointer frame internal.
   std::optional<PointerScrollData> pointer_scroll_data_;
 
@@ -315,6 +324,10 @@ class WaylandEventSource : public PlatformEventSource,
   // the next frame event, unless focus is regained (e.g. moving between Chrome
   // surfaces like a window and its context menu popup).
   bool pending_focus_loss_release_ = false;
+  // The window that lost pointer focus, kept so the deferred release in
+  // OnPointerFrameEvent() still has a dispatch target after kImmediate focus
+  // loss clears the current pointer-focused window.
+  base::WeakPtr<WaylandWindow> pending_focus_loss_window_;
 
   // Status of fling.
   bool is_fling_active_ = false;

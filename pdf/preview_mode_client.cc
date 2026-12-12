@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "base/functional/callback.h"
+#include "base/i18n/string_search.h"
 #include "base/notreached.h"
 #include "base/time/time.h"
 #include "pdf/buildflags.h"
@@ -18,6 +19,7 @@
 #include "pdf/loader/url_loader.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/base/cursor/mojom/cursor_type.mojom-shared.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 
 namespace chrome_pdf {
 
@@ -60,8 +62,9 @@ void PreviewModeClient::ScrollToPage(int page) {
   NOTREACHED();
 }
 
-void PreviewModeClient::NavigateTo(const std::string& url,
-                                   WindowOpenDisposition disposition) {
+void PreviewModeClient::NavigateTo(
+    const std::string& url,
+    ui::mojom::WindowOpenDisposition disposition) {
   NOTREACHED();
 }
 
@@ -132,9 +135,10 @@ v8::Isolate* PreviewModeClient::GetIsolate() {
 }
 
 std::vector<PDFiumEngineClient::SearchStringResult>
-PreviewModeClient::SearchString(const std::u16string& needle,
-                                const std::u16string& haystack,
-                                bool case_sensitive) {
+PreviewModeClient::SearchString(
+    const std::u16string& needle,
+    const std::u16string& haystack,
+    base::i18n::StringSearchSensitivity sensitivity) {
   NOTREACHED();
 }
 

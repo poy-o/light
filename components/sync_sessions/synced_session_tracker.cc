@@ -9,7 +9,6 @@
 
 #include "base/functional/callback.h"
 #include "base/logging.h"
-#include "base/memory/raw_ptr.h"
 #include "base/strings/utf_string_conversions.h"
 #include "components/sync/protocol/session_specifics.pb.h"
 #include "components/sync/protocol/sync_enums.pb.h"
@@ -221,12 +220,24 @@ const std::string& SyncedSessionTracker::GetLocalSessionTag() const {
   return local_session_tag_;
 }
 
-std::vector<raw_ptr<const SyncedSession, DanglingUntriaged>>
-SyncedSessionTracker::LookupAllSessions(SessionLookup lookup) const {
+bool SyncedSessionTracker::IsCurrentOrRecentLocalSession(
+    const std::string& session_tag) const {
+  if (session_tag.empty()) {
+    return false;
+  }
+  // Compare against `local_session_tag_` for the currently active sync session
+  // (cache GUID or legacy session tag) and `IsRecentLocalCacheGuid()` for older
+  // values of the local cache GUID.
+  return session_tag == local_session_tag_ ||
+         sessions_client_->IsRecentLocalCacheGuid(session_tag);
+}
+
+std::vector<const SyncedSession*> SyncedSessionTracker::LookupAllSessions(
+    SessionLookup lookup) const {
   return LookupSessions(lookup, /*exclude_local_session=*/false);
 }
 
-std::vector<raw_ptr<const SyncedSession, DanglingUntriaged>>
+std::vector<const SyncedSession*>
 SyncedSessionTracker::LookupAllForeignSessions(SessionLookup lookup) const {
   return LookupSessions(lookup, /*exclude_local_session=*/true);
 }
@@ -377,22 +388,16 @@ SyncedSessionTracker::TrackedSession* SyncedSessionTracker::GetTrackedSession(
   return session;
 }
 
-std::vector<raw_ptr<const SyncedSession, DanglingUntriaged>>
-SyncedSessionTracker::LookupSessions(SessionLookup lookup,
-                                     bool exclude_local_session) const {
-  std::vector<raw_ptr<const SyncedSession, DanglingUntriaged>> sessions;
+std::vector<const SyncedSession*> SyncedSessionTracker::LookupSessions(
+    SessionLookup lookup,
+    bool exclude_local_session) const {
+  std::vector<const SyncedSession*> sessions;
   for (const auto& [session_tag, tracked_session] : session_map_) {
     const SyncedSession& session = tracked_session.synced_session;
     if (!ShouldIncludeSession(sessions_client_, session, lookup)) {
       continue;
     }
-    // The comparison against |local_session_tag_| deals with the currently
-    // active sync session (cache GUID or legacy session tag) but in addition
-    // IsRecentLocalCacheGuid() is used to filter out older values of the
-    // local cache GUID.
-    if (exclude_local_session &&
-        (session_tag == local_session_tag_ ||
-         sessions_client_->IsRecentLocalCacheGuid(session_tag))) {
+    if (exclude_local_session && IsCurrentOrRecentLocalSession(session_tag)) {
       continue;
     }
     sessions.push_back(&session);

@@ -637,19 +637,23 @@ bool AwContentBrowserClient::CanCreateWindow(
     bool user_gesture,
     bool opener_suppressed,
     bool* no_javascript_access) {
-  // We unconditionally allow popup windows at this stage and will give
-  // the embedder the opporunity to handle displaying of the popup in
-  // WebContentsDelegate::AddContents (via the
+  // We allow popup windows at this stage when the opener has a delegate and
+  // either AwSettings allows it or there is a user gesture, and will give
+  // the embedder the opportunity to handle displaying of the popup in
+  // WebContentsDelegate::AddNewContents (via the
   // AwContentsClient.onCreateWindow callback).
-  // Note that if the embedder has blocked support for creating popup
-  // windows through AwSettings, then we won't get to this point as
-  // the popup creation will have been blocked at the WebKit level.
+  // Note that if the embedder has disabled support for multiple windows
+  // through AwSettings, content will reuse the existing window after this
+  // check instead of calling AddNewContents.
   if (no_javascript_access) {
     *no_javascript_access = false;
   }
 
   content::WebContents* web_contents =
       content::WebContents::FromRenderFrameHost(opener);
+  if (!web_contents || !web_contents->GetDelegate()) {
+    return false;
+  }
   AwSettings* settings = AwSettings::FromWebContents(web_contents);
 
   return (settings && settings->GetJavaScriptCanOpenWindowsAutomatically()) ||
@@ -991,8 +995,10 @@ bool AwContentBrowserClient::SupportsAvoidUnnecessaryBeforeUnloadCheckSync() {
   // WebView allows the embedder to override navigation in such a way that
   // might trigger reentrancy if this returned true. See comments in
   // `ContentBrowserClient::SupportsAvoidUnnecessaryBeforeUnloadCheckSync()` for
-  // more details.
-  return false;
+  // more details. Gated behind a feature flag for experimentation
+  // (https://crbug.com/512745436).
+  return base::FeatureList::IsEnabled(
+      features::kWebViewAvoidUnnecessaryBeforeUnloadCheckSync);
 }
 
 content::ContentBrowserClient::ShouldAllowSameSiteRenderFrameHostChangeResult
@@ -1160,12 +1166,28 @@ size_t AwContentBrowserClient::GetMaxRendererProcessCountOverride() {
   // enabling this in production.
   if (content::SiteIsolationPolicy::UseDedicatedProcessesForAllSites() ||
       content::SiteIsolationPolicy::AreIsolatedOriginsEnabled() ||
-      content::SiteIsolationPolicy::IsStrictOriginIsolationEnabled()) {
-    // Do not restrict the max renderer process count for these site isolation
-    // modes. This allows OOPIFs to happen on android webview.
+      content::SiteIsolationPolicy::IsStrictOriginIsolationEnabled() ||
+      base::FeatureList::IsEnabled(
+          features::kWebViewRendererProcessLimitPerShard)) {
+    // Do not restrict the global max renderer process count for these site
+    // isolation modes or when limits are enforced per shard instead.
     return 0u;  // Use default.
   }
   return 1u;
+}
+
+size_t AwContentBrowserClient::GetMaxRendererProcessCountPerShardOverride(
+    content::BrowserContext* browser_context) {
+  if (content::SiteIsolationPolicy::UseDedicatedProcessesForAllSites() ||
+      content::SiteIsolationPolicy::AreIsolatedOriginsEnabled() ||
+      content::SiteIsolationPolicy::IsStrictOriginIsolationEnabled()) {
+    return 0u;
+  }
+  if (base::FeatureList::IsEnabled(
+          features::kWebViewRendererProcessLimitPerShard)) {
+    return 1u;
+  }
+  return 0u;
 }
 
 bool AwContentBrowserClient::AllowSharedWorker(
@@ -1372,7 +1394,8 @@ bool AwContentBrowserClient::WillInterceptWebSocket(
     content::RenderFrameHost* frame,
     content::BrowserContext* browser_context) {
   // WebView only intercepts WebSocket connections to refuse them, so this
-  // returns true only when the BlockNetworkLoads setting applies.
+  // returns true when `BlockNetworkLoads` applies or the `WebContents` has no
+  // `AwSettings` attached yet (e.g. a pending popup).
   if (!base::FeatureList::IsEnabled(
           features::kWebViewBlockNetworkLoadsForWebSockets)) {
     return false;
@@ -1385,7 +1408,7 @@ bool AwContentBrowserClient::WillInterceptWebSocket(
   }
   AwSettings* aw_settings = AwSettings::FromWebContents(
       content::WebContents::FromRenderFrameHost(frame));
-  return aw_settings && aw_settings->GetBlockNetworkLoads();
+  return !aw_settings || aw_settings->GetBlockNetworkLoads();
 }
 
 void AwContentBrowserClient::CreateWebSocket(
@@ -1412,14 +1435,15 @@ AwContentBrowserClient::GetWebSocketOptions(content::RenderFrameHost* frame) {
   }
   content::WebContents* web_contents =
       content::WebContents::FromRenderFrameHost(frame);
-  AwContents* aw_contents = AwContents::FromWebContents(web_contents);
+  AwSettings* aw_settings = AwSettings::FromWebContents(web_contents);
   AwBrowserContext* aw_context =
       AwBrowserContext::FromWebContents(web_contents);
 
   bool global_cookie_policy = aw_context->GetCookieManager()
                                   ->cookie_access_policy()
                                   ->GetShouldAcceptCookies();
-  bool third_party_cookie_policy = aw_contents->AllowThirdPartyCookies();
+  bool third_party_cookie_policy =
+      aw_settings && aw_settings->GetAllowThirdPartyCookies();
   if (!global_cookie_policy) {
     options |= network::mojom::kWebSocketOptionBlockAllCookies;
   } else if (!third_party_cookie_policy) {
